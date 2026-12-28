@@ -1,0 +1,452 @@
+//! Bolts without a locator, at every place they may be in and beside each other: against hand geometry of an M3 cap screw
+//! (head 5.5 mm wide and 3 mm high, tool 7.5 mm) through a lid from z = 0 up into a base below it.
+
+mod common;
+
+use common::bolts::{design, ordered, Random};
+use datum_core::accessibility::check_accessibility;
+use datum_core::assembly::{build_graph, solve};
+use datum_core::assembly_export::plan_assembly_export;
+use datum_core::geom::{AssemblyStepItem, GeometryBackend};
+use datum_core::insertion::{InsertionOrder, OrderOutcome};
+use datum_occt::OcctBackend;
+use OrderOutcome::{Blocked, Indeterminate, Ordered};
+
+type Point = [f64; 2];
+
+const A: Point = [12.0, 0.0];
+const B: Point = [-12.0, 0.0];
+
+/// A round hole (diameter, from, to).
+fn round([x, y]: Point, [d, from, to]: [f64; 3]) -> String {
+    format!("move(bar({d}mm, {from}mm, {to}mm), {x}mm, {y}mm, 0mm)")
+}
+
+/// A square one, so wide.
+fn square([x, y]: Point, [wide, from, to]: [f64; 3]) -> String {
+    let [left, front, high] = [x - 0.5 * wide, y - 0.5 * wide, to - from];
+    format!("move(box({wide}mm, {wide}mm, {high}mm), {left}mm, {front}mm, {from}mm)")
+}
+
+fn plate([from, to]: [f64; 2], holes: &[String]) -> String {
+    let whole = format!("plate(60mm, {from}mm, {to}mm)");
+    let less = |made, hole: &String| format!("cut({made}, {hole})");
+    holes.iter().fold(whole, less)
+}
+
+/// A machine of a base and a lid (5 mm thick), other parts, and M3x12 between those two.
+struct Machine {
+    base: String,
+    lid: String,
+    others: Vec<(&'static str, String)>,
+    /// Each with a locator there, or with none.
+    bolts: Vec<Option<Point>>,
+    /// Whether another part is glued on with locators: then the order is searched along the mates.
+    along_the_mates: bool,
+}
+
+/// One with these holes, square ones of which the first goes through and the others do not.
+fn machine(holes: &[Point], bolts: usize) -> Machine {
+    let thread = |(k, at): (usize, &Point)| {
+        let from = if k == 0 { -21.0 } else { -10.0 };
+        square(*at, [2.6, from, 1.0])
+    };
+    let base: Vec<String> = holes.iter().enumerate().map(thread).collect();
+    let lid: Vec<String> = holes
+        .iter()
+        .map(|at| square(*at, [3.4, -1.0, 6.0]))
+        .collect();
+    Machine {
+        base: plate([-20.0, 0.0], &base),
+        lid: plate([0.0, 5.0], &lid),
+        others: Vec::new(),
+        bolts: vec![None; bolts],
+        along_the_mates: false,
+    }
+}
+
+impl Machine {
+    fn with(mut self, name: &'static str, part: String) -> Machine {
+        self.others.push((name, part));
+        self
+    }
+
+    fn at(mut self, bolts: &[Option<Point>]) -> Machine {
+        self.bolts = bolts.to_vec();
+        self
+    }
+
+    fn along_the_mates(mut self) -> Machine {
+        self.along_the_mates = true;
+        self
+    }
+
+    fn body(&self) -> String {
+        let mut body = format!("let base = {}; let lid = {};\n", self.base, self.lid);
+        let mut names = vec!["base", "lid"];
+        for (name, part) in &self.others {
+            body += &format!("let {name} = {part};\n");
+            names.push(name);
+        }
+        for (k, bolt) in self.bolts.iter().enumerate() {
+            let by = bolt.map(|at| format!(", {}", round(at, [3.0, 0.0, 1.0])));
+            let by = by.unwrap_or_default();
+            body += &format!(
+                "bolt(provide(base.h{k}, Hole {{ d: 3mm }}{by}), provide(lid.h{k}, Hole {{ d: 3mm }}{by}), cap_screw(M3, 12));\n"
+            );
+        }
+        if self.along_the_mates {
+            let spot = round([25.0, 25.0], [3.0, -20.0, -19.0]);
+            body += &format!(
+                "let foot = plate(60mm, -30mm, -20mm); let spot = {spot};
+                 glue(provide(foot.g, Hole {{ d: 3mm }}, spot), provide(base.g, Hole {{ d: 3mm }}, spot));\n"
+            );
+            names.push("foot");
+        }
+        body + &format!("return assembly({});", names.join(", "))
+    }
+}
+
+/// The outcome of the order, and that it is told with all of these words.
+fn is(machine: &Machine, outcome: OrderOutcome, words: &[&str]) -> InsertionOrder {
+    let body = machine.body();
+    let order = ordered(&body);
+    assert_eq!(order.outcome, outcome, "{body}\n{}", order.detail);
+    for word in words {
+        assert!(order.detail.contains(word), "{word:?}: {}", order.detail);
+    }
+    order
+}
+
+/// From 0.5 mm over the lid on, where the heads are (5 to 8 mm), with these round openings.
+fn cover(openings: &[(Point, f64)]) -> String {
+    let opening = |(at, d): &(Point, f64)| round(*at, [*d, 4.0, 10.0]);
+    let openings: Vec<String> = openings.iter().map(opening).collect();
+    plate([5.5, 9.0], &openings)
+}
+
+// Value: protects=the head and the tool of a bolt without a locator are looked for at every place it may be in: a cover
+// over all of them refuses it, one over some leaves it undecided and says which, one over none lets it in, as each does
+// with a locator; fails_when=they are looked for on the stack's axis, where there is no hole (#327); why_new=#327; seam=the
+// parts are hand geometry; no_claim=slots
+#[test]
+fn a_cover_is_looked_for_at_every_hole() {
+    let axis = ([0.0; 2], 9.0);
+    for along in [false, true] {
+        let one = |cover: String| {
+            let made = machine(&[A, B], 1).with("cover", cover);
+            if along {
+                made.along_the_mates()
+            } else {
+                made
+            }
+        };
+        let order = is(
+            &one(cover(&[axis])),
+            Blocked,
+            &["`cover` (part #2) is in the way"],
+        );
+        assert_eq!(order.stuck_hardware[0].blocker, Some(2));
+        let some = one(cover(&[axis, (A, 9.0)]));
+        let words = ["(12, 0)", "(-12, 0)", "give both its interfaces a locator"];
+        is(&some, Indeterminate, &words);
+        is(&one(cover(&[(A, 9.0), (B, 9.0)])), Ordered, &[]);
+        // (A part between them, which is in the way of no hole.)
+        is(&one(square([0.0; 2], [6.0, 5.0, 40.0])), Ordered, &[]);
+    }
+    for (at, outcome) in [(A, Ordered), (B, Blocked)] {
+        let made = machine(&[A, B], 1).with("cover", cover(&[axis, (A, 9.0)]));
+        is(&made.at(&[Some(at)]), outcome, &[]);
+    }
+    // (Two covers, one over each.)
+    let half = |x: f64| format!("move(box(20mm, 60mm, 3.5mm), {x}mm, -30mm, 5.5mm)");
+    let both = machine(&[A, B], 1)
+        .with("right", half(2.0))
+        .with("left", half(-22.0));
+    is(&both, Blocked, &["`right` (part #2)", "`left` (part #3)"]);
+}
+
+// Value: protects=each bolt needs a hole of its own, and one that takes it for good: more bolts than holes are refused with
+// their names and the holes, also where a cover leaves too few, or a bolt with a locator is in one; as many as there are
+// holes go in; fails_when=bolts without a locator are not compared with each other (#333); why_new=#333; seam=the parts are
+// hand geometry; no_claim=nuts
+#[test]
+fn each_bolt_needs_a_hole_of_its_own() {
+    for along in [false, true] {
+        let made = |holes: &[Point], bolts: usize| {
+            let made = machine(holes, bolts);
+            if along {
+                made.along_the_mates()
+            } else {
+                made
+            }
+        };
+        for bolts in [1, 2] {
+            is(&made(&[A, B], bolts), Ordered, &[]);
+        }
+        let order = is(
+            &made(&[A, B], 3),
+            Blocked,
+            &[
+                "`ISO 4762 M3x12`, `ISO 4762 M3x12-2` and `ISO 4762 M3x12-3` cannot all",
+                "only 2 places",
+                "(-12, 0) and (12, 0) mm",
+            ],
+        );
+        assert_eq!(order.stuck_hardware.len(), 3);
+        is(
+            &made(&[A], 2),
+            Blocked,
+            &["cannot both be put in: there is only one place for them, at (12, 0) mm"],
+        );
+        // (Where a cover is over one hole of two.)
+        let one_open = || cover(&[(A, 9.0)]);
+        is(
+            &made(&[A, B], 2).with("cover", one_open()),
+            Blocked,
+            &["only one place for them, at (12, 0) mm"],
+        );
+    }
+    // (A strip on the lid is bolted through one of the holes, with locators: the bolt of the lid is in the other one.)
+    let strip = |holes: &[Point]| {
+        let made = plate(
+            [5.0, 8.0],
+            &[
+                round(A, [3.4, 4.0, 9.0]),
+                round([-24.0, 0.0], [45.0, 4.0, 9.0]),
+            ],
+        );
+        let on = round(A, [3.0, 0.0, 1.0]);
+        let body = machine(holes, 1).with("strip", made).body();
+        let (body, end) = body.split_once("return").expect("a body");
+        format!(
+            "{body} bolt(provide(base.s, Hole {{ d: 3mm }}, {on}), provide(strip.s, Hole {{ d: 3mm }}, {on}), \
+             cap_screw(M3, 16));\nreturn{end}"
+        )
+    };
+    let order = ordered(&strip(&[A, B]));
+    assert!(order.is_ordered(), "{}", order.detail);
+    let order = ordered(&strip(&[A]));
+    assert_eq!(order.outcome, Blocked, "{}", order.detail);
+    let both = "`ISO 4762 M3x12` and `ISO 4762 M3x16` cannot both be put in";
+    assert!(order.detail.contains(both), "{}", order.detail);
+}
+
+// Value: protects=the search with springs asks the same of bolts without a locator: each in a hole of its own, all of
+// those free; fails_when=it takes them all to be in the first hole, or on the axis; why_new=found by reading; seam=the parts
+// are hand geometry; no_claim=a spring over the holes
+#[test]
+fn beside_a_spring_it_is_the_same() {
+    let beside = |made: Machine| {
+        let body = made.body();
+        let (parts, end) = body.split_once("return assembly(").expect("a body");
+        let names = end.split_once(')').expect("its parts").0;
+        let mark = "bar(1mm, 0mm, 1mm)";
+        format!(
+            "{parts}
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 112mm, 12mm, 4mm);
+    let stand = fuse(move(box(48mm, 24mm, 4mm), 100mm, 0mm, 0mm), move(box(8mm, 24mm, 32mm), 140mm, 0mm, 4mm), pin);
+    let bore = move(cylinder(13.6mm, 5mm, datum_z()), 112mm, 12mm, 36mm);
+    let cap = cut(move(box(48mm, 24mm, 4mm), 100mm, 0mm, 36mm), bore);
+    let on = move({mark}, 144mm, 12mm, 36mm);
+    let by = move({mark}, 101mm, 1mm, 0mm);
+    glue(provide(stand.deck, Hole {{ d: 1mm }}, on), provide(cap.deck, Hole {{ d: 1mm }}, on));
+    glue(provide(base.by, Hole {{ d: 1mm }}, by), provide(stand.by, Hole {{ d: 1mm }}, by));
+    let seat = provide(stand.seat, Hole {{ d: 18mm }}, pin);
+    let end = provide(cap.end, Hole {{ d: 18mm }}, bore);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(seat, end, coil, spring_rod(provide(stand.rod, Hole {{ d: 13mm }}, pin), 0.7mm));
+    return assembly({names}, stand, cap);"
+        )
+    };
+    let outcome = |made: Machine| ordered(&beside(made)).outcome;
+    assert_eq!(outcome(machine(&[A, B], 2)), Ordered);
+    assert_eq!(outcome(machine(&[A, B], 3)), Blocked);
+    let covered = machine(&[A, B], 1).with("cover", cover(&[([0.0; 2], 9.0)]));
+    assert_ne!(outcome(covered), Ordered);
+}
+
+// Value: protects=heads that are nearer to each other than they are wide do not both fit, in two holes or along a slot;
+// fails_when=places are counted, and not what fits beside each other; why_new=found by reading; seam=the parts are hand
+// geometry; no_claim=nuts under the base
+#[test]
+fn heads_need_room_beside_each_other() {
+    for (apart, outcome) in [(5.4, Blocked), (5.6, Ordered)] {
+        let near = [A, [A[0] - apart, 0.0]];
+        is(&machine(&near, 2), outcome, &[]);
+    }
+    // (The middle of a slot so long is the way of a bolt from end to end.)
+    let slot = |wide: f64, long: f64, from: f64, to: f64| {
+        let box_long = long + wide;
+        let [left, front, high] = [-0.5 * box_long, -0.5 * wide, to - from];
+        format!("move(box({box_long}mm, {wide}mm, {high}mm), {left}mm, {front}mm, {from}mm)")
+    };
+    let along = |long: f64, bolts: usize| {
+        let mut made = machine(&[], bolts);
+        made.base = plate([-20.0, 0.0], &[slot(2.6, long, -15.0, 1.0)]);
+        made.lid = plate([0.0, 5.0], &[slot(3.4, long, -1.0, 6.0)]);
+        made
+    };
+    is(&along(12.0, 2), Ordered, &[]);
+    is(&along(12.0, 3), Ordered, &[]);
+    is(&along(12.0, 5), Blocked, &["cannot all be put in"]);
+}
+
+// Value: protects=the shank of a bolt without a locator is in the way of a part it is not screwed into; fails_when=only its
+// head and tool are looked at; why_new=found by reading; seam=the parts are hand geometry; no_claim=its own two parts
+#[test]
+fn a_tip_meets_the_part_below() {
+    let made = |deep: f64| {
+        let mut made = machine(&[A], 1);
+        made.base = plate([-5.0, 0.0], &[round(A, [2.5, -6.0, 1.0])]);
+        let floor = plate([-20.0, -5.0], &[round(A, [4.0, -5.0 - deep, -4.0])]);
+        made.with("floor", floor)
+            .body()
+            .replace("assembly(base, lid, floor)", "assembly(floor, base, lid)")
+    };
+    // (It ends 7 mm below the lid: 2 mm in the floor.)
+    let order = ordered(&made(2.5));
+    assert!(order.is_ordered(), "{}", order.detail);
+    let order = ordered(&made(1.5));
+    assert_eq!(order.outcome, Blocked, "{}", order.detail);
+    let shank = "`floor` (part #0) is in the way of its shank";
+    assert!(order.detail.contains(shank), "{}", order.detail);
+}
+
+// Value: protects=a part over a bolt in the finished machine is warned about, also where that is so at one of its holes;
+// fails_when=the finished machine is scanned on the stack's axis; why_new=#327; seam=the parts are hand geometry;
+// no_claim=how the part came to be there
+#[test]
+fn a_later_cover_is_told() {
+    // (It is over the heads, so they are put in before it.)
+    let over = |openings: &[Point]| {
+        let openings: Vec<String> = openings
+            .iter()
+            .map(|at| round(*at, [9.0, 7.0, 13.0]))
+            .collect();
+        machine(&[A, B], 1).with("cover", plate([8.5, 12.0], &openings))
+    };
+    let cases: [(&[Point], usize, &str); 3] = [
+        (
+            &[[0.0; 2]],
+            1,
+            "is covered by `cover` (part #2), which goes in later",
+        ),
+        (
+            &[A],
+            1,
+            "may be in several holes, and at some of them is covered by `cover`",
+        ),
+        (&[A, B], 0, ""),
+    ];
+    for (openings, count, says) in cases {
+        let body = over(openings).body();
+        let order = ordered(&body);
+        assert!(order.is_ordered(), "{}", order.detail);
+        let d = design(&body);
+        let g = build_graph(&d);
+        let mut report = check_accessibility(&d, &g, &solve(&d, &g), &mut OcctBackend::new());
+        let told = report.judge_in_order(&d, &g, &order);
+        assert_eq!((told.len(), report.reachable()), (count, 1), "{told:?}");
+        assert!(told.iter().all(|w| w.message.contains(says)), "{told:?}");
+    }
+}
+
+/// Where the bolts of `body` are drawn, seen from above.
+fn drawn(body: &str) -> Vec<Point> {
+    let d = design(body);
+    let (g, mut b) = (build_graph(&d), OcctBackend::new());
+    let plan = plan_assembly_export(&d, &g, &solve(&d, &g), &mut b).expect("a plan");
+    let screws = plan.items.iter().filter(|i| i.name.starts_with("ISO 4762"));
+    let middle = |i: &AssemblyStepItem| {
+        let at = b.measure_bbox_tight(i.handle).expect("a box");
+        [0, 1].map(|k| (0.5 * (at.min[k] + at.max[k]) * 1e3).round() / 1e3)
+    };
+    screws.map(middle).collect()
+}
+
+// Value: protects=the assembled STEP has each of several bolts without a locator in a hole of its own; fails_when=all of
+// them are drawn in the first one; why_new=#333; seam=the parts are hand geometry; no_claim=holes that differ
+#[test]
+fn each_bolt_is_drawn_in_a_hole_of_its_own() {
+    let round_ones = |holes: &[Point], bolts: usize| {
+        let mut made = machine(holes, bolts);
+        let of = |hole: [f64; 3]| holes.iter().map(|at| round(*at, hole)).collect::<Vec<_>>();
+        made.base = plate([-20.0, 0.0], &of([2.5, -15.0, 1.0]));
+        made.lid = plate([0.0, 5.0], &of([3.4, -1.0, 6.0]));
+        drawn(&made.body())
+    };
+    assert_eq!(round_ones(&[A, B], 1), [B]);
+    assert_eq!(round_ones(&[A, B], 2), [B, A]);
+    let middle = [0.0; 2];
+    assert_eq!(round_ones(&[A, middle, B], 3), [B, middle, A]);
+}
+
+/// Every way to put the bolts `left` into holes of their own, `taken` being in others: whether each comes to one that is
+/// open.
+fn ways(open: &[bool], left: usize, taken: &mut Vec<usize>, found: &mut Vec<bool>) {
+    if left == 0 {
+        found.push(taken.iter().all(|&hole| open[hole]));
+        return;
+    }
+    for hole in 0..open.len() {
+        if !taken.contains(&hole) {
+            taken.push(hole);
+            ways(open, left - 1, taken, found);
+            taken.pop();
+        }
+    }
+}
+
+// Value: protects=what is said of several bolts in several holes under a cover with openings is what trying all ways to put
+// them in says: an order when each way has one, none when no way has, else undecided; fails_when=bolts are judged one by one,
+// or a hole is forgotten; why_new=#327 and #333 were found one design at a time; seam=the right answer is worked out here;
+// no_claim=heads that touch, slots
+#[test]
+fn many_bolts_in_many_holes_are_as_all_ways_to_put_them_in() {
+    let corners = [[15.0, 15.0], [-15.0, 15.0], [15.0, -15.0], [-15.0, -15.0]];
+    let mut random = Random(0x327_0333);
+    let mut met = std::collections::BTreeMap::new();
+    let cases: Vec<(Machine, OrderOutcome)> = (0..40)
+        .map(|_| {
+            let first = random.below(4) as usize;
+            let count = 1 + random.below(4) as usize;
+            let holes: Vec<Point> = (0..count).map(|k| corners[(first + k) % 4]).collect();
+            // (As wide as the tool, just as the head, or none.)
+            let wide = |random: &mut Random| random.of(&[9.0, 6.0, 0.0]);
+            let openings: Vec<(Point, f64)> =
+                holes.iter().map(|at| (*at, wide(&mut random))).collect();
+            let open: Vec<bool> = openings.iter().map(|(_, d)| *d > 0.0).collect();
+            let mut cut: Vec<(Point, f64)> =
+                openings.into_iter().filter(|(_, d)| *d > 0.0).collect();
+            if random.below(2) == 0 {
+                cut.push(([0.0; 2], 9.0));
+            }
+            let bolts = 1 + random.below(4) as usize;
+            let made = machine(&holes, bolts).with("cover", cover(&cut));
+            let mut found = Vec::new();
+            ways(&open, bolts, &mut Vec::new(), &mut found);
+            let right = match (found.contains(&true), found.contains(&false)) {
+                (true, false) => Ordered,
+                (true, true) => Indeterminate,
+                (false, _) => Blocked,
+            };
+            *met.entry(format!("{right:?}")).or_insert(0) += 1;
+            let along = random.below(3) == 0;
+            (if along { made.along_the_mates() } else { made }, right)
+        })
+        .collect();
+    assert_eq!(met.len(), 3, "{met:?}");
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((made, right)) = cases.get(i) else {
+                    return;
+                };
+                is(made, *right, &[]);
+            });
+        }
+    });
+}

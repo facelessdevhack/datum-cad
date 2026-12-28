@@ -475,7 +475,7 @@ fn an_insert_holds_in_a_stepped_hole() {
 
 // Value: protects=a part over the head of a bolt without a locator is in its way; fails_when=the head is looked for on
 // the stack's axis, and drawn in its hole 8 mm beside that; why_new=found by reading; seam=the parts are hand geometry;
-// no_claim=the room for the tool, which stays on the axis
+// no_claim=several bolts
 #[test]
 fn a_cover_over_the_head_in_its_hole_is_in_the_way() {
     let (base, lid) = (
@@ -526,7 +526,7 @@ fn a_cover_over_the_head_in_its_hole_is_in_the_way() {
         is(
             &covered(&two, &cover),
             OrderOutcome::Blocked,
-            "`cover` (part #2) is in the way of its head",
+            "`cover` (part #2) is in the way of its tool",
         );
     }
 }
@@ -560,7 +560,7 @@ fn a_cover_over_one_of_two_holes_refuses_no_bolt() {
         }
         assert!(covered[0].detail.contains("at one of its holes"));
     }
-    // (Two holes that differ, and a bar between them.)
+    // (Two holes that differ, and a bar between them, 1.25 mm beside the room for the tool at each.)
     let deep = [
         square(8.0, [2.6, -8.0, 1.0]),
         square(-8.0, [2.6, -21.0, 1.0]),
@@ -568,7 +568,7 @@ fn a_cover_over_one_of_two_holes_refuses_no_bolt() {
     let between = block([-3.0, 6.0], 40.0, [5.5, 9.0]);
     is(
         &with(&plate([-20.0, 0.0], &deep), M3X12, &between),
-        OrderOutcome::Indeterminate,
+        OrderOutcome::Ordered,
         "",
     );
 }

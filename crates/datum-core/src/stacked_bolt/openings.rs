@@ -164,7 +164,7 @@ impl Points {
     }
 
     /// Whether it is a new one.
-    fn add(&mut self, at: [f64; 2]) -> bool {
+    pub(crate) fn add(&mut self, at: [f64; 2]) -> bool {
         let new = !self.has(at);
         if new {
             self.put(at);

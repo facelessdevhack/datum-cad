@@ -306,6 +306,13 @@ pub(crate) struct Place {
     pub thread: Vec<Stretch>,
 }
 
+/// A place of a bolt: a line along `+Z`, and how high (mm) its head, or the washer under it, sits there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Spot {
+    pub at: [f64; 2],
+    pub seat: f64,
+}
+
 /// Where a bolt can be.
 pub(crate) struct Places {
     pub all: Vec<Place>,
@@ -344,15 +351,24 @@ impl Eligible {
         self.kinds.push(vec![at]);
     }
 
-    /// Whether the bolt may be somewhere else than `at`. `counting`: the measured places that count. (Where those have
-    /// a thread, one without is no place for it.)
-    pub(crate) fn another_than(&self, at: [f64; 2], counting: &[&Place]) -> bool {
+    /// The points a bolt may be at besides the `counting` places, which were measured, each with one of those that is of
+    /// its kind, if any is. (Where those have a thread, one without is no place for it.)
+    pub(crate) fn besides<'a>(&self, counting: &[&'a Place]) -> Vec<([f64; 2], Option<&'a Place>)> {
         let threaded = counting.iter().any(|place| place.threaded);
         let others = self.others.iter().filter(|(_, has)| *has || !threaded);
-        let measured = counting.iter().flat_map(|place| self.like(place));
-        (measured.chain(others.map(|(at, _)| at))).any(|other| !beside(other, &at, 1e-3))
+        let of_kind = counting.iter().flat_map(|place| {
+            let alike = self.like(place).iter();
+            alike.map(|at| (*at, Some(*place)))
+        });
+        let mut known = Points::new(ONE_MM);
+        counting.iter().for_each(|place| known.put(place.at));
+        let all = of_kind.chain(others.map(|(at, _)| (*at, None)));
+        all.filter(|(at, _)| known.add(*at)).collect()
     }
 }
+
+/// Points nearer to each other than this (mm) are one place.
+const ONE_MM: f64 = 1e-3;
 
 /// Why a bolt may have a place nobody looked at, in words.
 pub(crate) type Unseen = &'static str;
@@ -1010,55 +1026,71 @@ pub(crate) type Bolted<'a> = (
     ([usize; 2], [Option<Handle>; 2]),
 );
 
-/// Where the head of a bolt, or the washer under it, sits, and how high its stack is there.
+/// Where the head of a bolt, or the washer under it, sits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stands {
     pub at: [f64; 2],
     pub seat: f64,
-    pub top: f64,
     /// Whether that is its place, or it is but looked for there.
     pub is_its_place: bool,
-}
-
-/// The first of the places of a bolt that are all alike, by its coordinates.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct First {
-    pub at: [f64; 2],
-    pub seat: f64,
 }
 
 impl Stands {
     /// Where a bolt without a place of its own is drawn, that is [`on_the_axis`] so: there where that is its place, else at
     /// the `first` of its places, else on top of the stack.
-    pub(crate) fn drawn(self, first: Option<First>) -> Stands {
+    pub(crate) fn drawn(self, first: Option<Spot>) -> Stands {
         match first.filter(|_| !self.is_its_place) {
-            Some(First { at, seat }) => Stands { at, seat, ..self },
+            Some(Spot { at, seat }) => Stands { at, seat, ..self },
             None => self,
         }
     }
 }
 
-/// Where a bolt without a place of its own is drawn ([`Stands::drawn`]). `None`: nobody knows how high that is.
+/// Where a bolt without a place of its own is drawn ([`Stands::drawn`]), of several between the same two parts each beside
+/// those before it, where all their places are alike. `None`: nobody knows how high that is.
 pub(crate) fn stands(
     design: &Design,
     bolted: Bolted<'_>,
     backend: &mut impl GeometryBackend,
 ) -> Option<Stands> {
     let axis = on_the_axis(design, bolted, backend)?;
-    if axis.is_its_place {
+    let before = before(design, bolted);
+    if axis.is_its_place && before == 0 {
         return Some(axis);
     }
-    Some(axis.drawn(first_of_all(design, bolted, backend)))
+    let one = one_of_all(design, bolted, before, backend);
+    if axis.is_its_place {
+        let beside = one.filter(|spot| !beside(&spot.at, &axis.at, ONE_MM));
+        return Some(beside.map_or(axis, |Spot { at, seat }| Stands { at, seat, ..axis }));
+    }
+    Some(axis.drawn(one))
 }
 
-/// The bolt on the stack's axis, where its tool is looked for: with its head in its seat where that is its place
-/// ([`head_on_the_axis`]), else on top of the stack.
-pub(crate) fn on_the_axis(
+/// How many other bolts without a place of their own the design has before this one between the same two parts.
+fn before(design: &Design, ((graph, _), conn, (members, _)): Bolted<'_>) -> usize {
+    let own = |e: &&crate::assembly::AssemblyEdge| [e.a, e.b] == members || [e.b, e.a] == members;
+    let each = graph
+        .edges
+        .iter()
+        .filter(own)
+        .filter_map(|e| design.connectors.get(e.connector));
+    let loose = each
+        .filter(|c| c.fastener().is_some() && !crate::assembly::connector_is_located(design, c));
+    loose.take_while(|c| !std::ptr::eq(*c, conn)).count()
+}
+
+/// Two members of a solved assembly, with their placed solids.
+pub(crate) type Both<'a> = (
+    (&'a AssemblyGraph, &'a SolveResult),
+    ([usize; 2], [Option<Handle>; 2]),
+);
+
+/// How high (mm) the higher one of two members ends.
+pub(crate) fn top(
     design: &Design,
-    bolted: Bolted<'_>,
+    ((graph, solved), (members, solids)): Both<'_>,
     backend: &mut impl GeometryBackend,
-) -> Option<Stands> {
-    let ((graph, solved), _, (members, solids)) = bolted;
+) -> Option<f64> {
     let mut top = |k: usize| {
         let measured = level(design, graph, solved, members[k], solids[k], backend);
         measured.map(|l| l.top).or_else(|| {
@@ -1068,23 +1100,34 @@ pub(crate) fn on_the_axis(
             Some(solved.placement(members[k])?.trans[2] + height)
         })
     };
-    let top = [top(0), top(1)].into_iter().flatten().reduce(f64::max)?;
+    [top(0), top(1)].into_iter().flatten().reduce(f64::max)
+}
+
+/// The bolt on the stack's axis: with its head in its seat where that is its place ([`head_on_the_axis`]), else on top of
+/// the stack.
+fn on_the_axis(
+    design: &Design,
+    bolted: Bolted<'_>,
+    backend: &mut impl GeometryBackend,
+) -> Option<Stands> {
+    let (of, _, both) = bolted;
+    let top = top(design, (of, both), backend)?;
     let seat = head_on_the_axis(design, bolted, backend);
     Some(Stands {
         at: [0.0; 2],
         // (The same but for the kernel's tolerance.)
         seat: seat.filter(|z| (z - top).abs() > 1e-6).unwrap_or(top),
-        top,
         is_its_place: seat.is_some(),
     })
 }
 
-/// [`Places::first`] of a bolt.
-fn first_of_all(
+/// [`Places::beside`] of a bolt.
+fn one_of_all(
     design: &Design,
     ((graph, solved), conn, (members, solids)): Bolted<'_>,
+    before: usize,
     backend: &mut impl GeometryBackend,
-) -> Option<First> {
+) -> Option<Spot> {
     let bolt = Shank::of(design, conn)?;
     let mark = backend.arena_mark();
     let mut found = || {
@@ -1095,13 +1138,35 @@ fn first_of_all(
     };
     let found = found();
     let _ = backend.arena_truncate(mark);
-    found?.first()
+    found?.beside(before, bolt.bears.max(bolt.head))
 }
 
 impl Places {
+    /// The place of a bolt when so many others are `before` it, each in the first place that is no nearer to the last ones
+    /// than `apart`: [`Self::first`], if there is none left.
+    fn beside(&self, before: usize, apart: f64) -> Option<Spot> {
+        let first = self.first()?;
+        let measured: Vec<&Place> = self.all.iter().collect();
+        let others = self
+            .eligible
+            .besides(&measured)
+            .into_iter()
+            .map(|(at, _)| at);
+        let mut all: Vec<[f64; 2]> = measured.iter().map(|p| p.at).chain(others).collect();
+        all.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        let mut taken = vec![first.at];
+        for at in all {
+            if taken.len() <= before && !taken.iter().any(|o| beside(o, &at, apart)) {
+                taken.push(at);
+            }
+        }
+        let own = taken.get(before).copied();
+        Some(own.map_or(first, |at| Spot { at, ..first }))
+    }
+
     /// The first place by its coordinates, where that is the only one or all are alike. `None`: they are not, or nobody
     /// knows whether there are others.
-    pub(crate) fn first(&self) -> Option<First> {
+    pub(crate) fn first(&self) -> Option<Spot> {
         if self.unseen.is_some() || self.differ {
             return None;
         }
@@ -1122,7 +1187,7 @@ impl Places {
         };
         let first = self.all.iter().min_by(by)?;
         let all_alike = self.all.iter().all(|place| alike(first, place));
-        all_alike.then_some(First {
+        all_alike.then_some(Spot {
             at: first.at,
             seat: first.seat,
         })

@@ -2726,8 +2726,13 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   part it holds is where it stays, past the reference as well. (A bolt between two references that have no
   step of their own, "Reference geometry in the insertion order", is a piece of them: nobody puts it in, and
   its length is not asked.) The mounting instructions list the bolts with size and count: "Put in 4 x ISO
-  4762 M4x12 and tighten". A bolt between un-located interfaces stands along `+Z`; its tool
-  room, its head, its length and the depth of its hole are checked, never other bolts. Its head is on the part
+  4762 M4x12 and tighten". A bolt between un-located interfaces stands along `+Z`, in one of the places both
+  parts have for it, and what is said of it holds at every one of them: its tool room, the way of its head, its
+  shank in other parts, its length and the depth of its hole. Where another part lets it in at none of them it is
+  `OBSTRUCTED`, where at some, the result is INDETERMINATE, and the report says at which: a locator says where the
+  bolt is. Each of several bolts needs a place of its own, beside the heads of the others. With fewer places than
+  bolts, or fewer that are free, there is no order (exit `1`), and the report names the bolts and the places. (So
+  two bolts to one bore in the middle are refused: give each a hole.) Its head is on the part
   that lies over the other one where the bolt is, whichever comes first in `bolt`, and whatever else that
   part has farther down (a skirt round the other, pins into it). Its length is measured at every place along
   `+Z` where the upper part lets it through and holds its head, or its washer, on both sides, and the lower
@@ -2745,9 +2750,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   shank gets through the upper part and into the lower one nowhere, or only where its head falls through;
   the report says which. The bolt is drawn with its head in its seat on the stack's
   axis where that is its place and no other is as good (none at all, or only others along the same slot
-  with the head as high), else at its place, the first by its coordinates of several that are alike, else on
-  the axis on top of the stack. Its head is in the way of other parts there, and they in its way (where it
-  may be at another place, too, or no place is known: INDETERMINATE). The room for its tool is always measured on the axis. Where the holes could not be measured, it is long enough, or too short, when
+  with the head as high), else at its place, the first by its coordinates of several that are alike (of
+  several bolts between the same two parts each in one of its own), else on
+  the axis on top of the stack. Where another part comes near and it cannot be shown that all of its places
+  are known, the result is INDETERMINATE. Where the holes could not be measured, it is long enough, or too short, when
   it is so wherever its hole is: also at the bottom of a recess of the lower part. Else, and where one of several places would do and another not (a slot that is over a thread
   at one end and over a deep recess at the other), or it may hang in a bore wider than its head, the result
   is INDETERMINATE: a locator says where the hole is. Before a bolt is ordered it is shown that no place

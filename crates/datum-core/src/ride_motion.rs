@@ -408,7 +408,7 @@ fn with_hardware(
         .map(|p| crate::geom::placement_of(&placements, p.shape))
         .collect();
     let mut bodies = Vec::new();
-    for h in hardware(design, graph, solved, &handles, backend) {
+    for h in hardware(design, graph, solved, (&handles, &[]), backend) {
         for piece in h.pieces.iter().filter(|_| h.located) {
             let (solid, _) = piece
                 .solid

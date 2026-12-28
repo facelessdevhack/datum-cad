@@ -96,7 +96,9 @@ use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle, Placements,
 };
+use crate::insertion::spots::{told, Loose};
 use crate::ir::{Design, ShapeId, StandardPart};
+use crate::stacked_bolt::Spot;
 
 /// The fixed tool STICK-OUT (mm) added beyond the screw length when sweeping the
 /// tool-clearance cylinder outward from the head. It models the room a tool body /
@@ -154,6 +156,9 @@ enum Cover {
     Around,
 }
 
+/// A bolt, the part over it and whether that is over all of its holes, how the part came to be there, and where the bolts are.
+type Covered = (String, (usize, bool), Cover, Vec<crate::span::Span>);
+
 /// The accessibility result for ONE fastener (one bolted connector).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FastenerAccess {
@@ -168,8 +173,9 @@ pub struct FastenerAccess {
     /// The lattice verdict.
     pub status: Status,
     /// REACHABLE, or OBSTRUCTED by which member. Meaningful when `status` is `Pass`
-    /// (Reachable) or `Fail` (Obstructed); for `Indeterminate` it is the best guess
-    /// (Reachable — no confident obstruction found), but the status governs.
+    /// (Reachable) or `Fail` (Obstructed); for `Indeterminate` the status governs: it is
+    /// Reachable where no confident obstruction was found, and Obstructed where the bolt may
+    /// be in several holes and that member is over some of them.
     pub reach: Reach,
     /// A human-readable detail line.
     pub detail: String,
@@ -245,8 +251,7 @@ impl AccessibilityReport {
     ) -> Vec<crate::diag::Diagnostic> {
         let names = crate::assembly::member_display_names(design, graph);
         let part = |m: usize| crate::assembly::member_in_words(&names, m);
-        // (bolt, the part over it, how that part came to be there, where)
-        let mut covered: Vec<(String, usize, Cover, Vec<crate::span::Span>)> = Vec::new();
+        let mut covered: Vec<Covered> = Vec::new();
         for f in &mut self.fasteners {
             let screw = design
                 .standard_parts
@@ -257,7 +262,10 @@ impl AccessibilityReport {
                 .iter()
                 .find(|s| s.connector == f.connector)
             {
-                let known = matches!(f.reach, Reach::Obstructed { .. }) && f.status == Status::Fail;
+                // (What is over it in the finished machine is not why it cannot go in where no part is.)
+                let known = stuck.blocker.is_some()
+                    && matches!(f.reach, Reach::Obstructed { .. })
+                    && f.status == Status::Fail;
                 if order.has_no_order() && !known {
                     f.status = Status::Fail;
                     if let Some(blocker) = stuck.blocker {
@@ -290,13 +298,14 @@ impl AccessibilityReport {
                 continue;
             }
             let later = match (f.status, f.reach) {
-                (Status::Fail, Reach::Obstructed { blocker }) => Some(blocker),
+                (Status::Fail, Reach::Obstructed { blocker }) => Some((blocker, true)),
+                (Status::Indeterminate, Reach::Obstructed { blocker }) => Some((blocker, false)),
                 _ => None,
             };
             f.status = Status::Pass;
             f.reach = Reach::Reachable;
             f.detail = match later {
-                Some(blocker) => {
+                Some((blocker, everywhere)) => {
                     let span = design
                         .connectors
                         .get(f.connector)
@@ -314,19 +323,22 @@ impl AccessibilityReport {
                         Some(_) => Cover::Moved,
                     };
                     match covered.iter_mut().find(|(s, b, c, _)| {
-                        (s.as_str(), *b, *c) == (screw.as_str(), blocker, cover)
+                        (s.as_str(), *b, *c) == (screw.as_str(), (blocker, everywhere), cover)
                     }) {
                         Some((.., spans)) => spans.push(span),
-                        None => covered.push((screw.clone(), blocker, cover, vec![span])),
+                        None => {
+                            covered.push((screw.clone(), (blocker, everywhere), cover, vec![span]))
+                        }
                     }
                     let then = match cover {
                         Cover::Later => "later",
                         Cover::Joined | Cover::Moved | Cover::Around => "in its final place",
                     };
                     format!(
-                        "a tool reaches the `{screw}` fastener head when it goes in; {} covers it \
+                        "a tool reaches the `{screw}` fastener head when it goes in; {} covers {} \
                          {then}: REACHABLE",
-                        part(blocker)
+                        part(blocker),
+                        if everywhere { "it" } else { "one of its holes" }
                     )
                 }
                 None => format!(
@@ -337,10 +349,14 @@ impl AccessibilityReport {
         }
         covered
             .into_iter()
-            .map(|(screw, blocker, cover, spans)| {
+            .map(|(screw, (blocker, everywhere), cover, spans)| {
+                let is = |are: &str| match everywhere {
+                    true => are.to_string(),
+                    false => format!("may be in several holes, and at some of them {are}"),
+                };
                 let (bolts, them) = match spans.len() {
-                    1 => (format!("bolt `{screw}` is"), "it"),
-                    n => (format!("{n} bolts `{screw}` are"), "them"),
+                    1 => (format!("bolt `{screw}` {}", is("is")), "it"),
+                    n => (format!("{n} bolts `{screw}` {}", is("are")), "them"),
                 };
                 let by = part(blocker);
                 let why = match cover {
@@ -453,15 +469,20 @@ pub fn check_accessibility_with(
             .map(|p| member_handle(&placements, p.shape).and_then(|h| member_box(backend, h)))
             .collect(),
     };
+    let solids: Vec<Option<Handle>> = (graph.parts.iter())
+        .map(|p| member_handle(&placements, p.shape))
+        .collect();
+    let settled = crate::insertion::spots::settle(design, graph, solved, &solids, backend);
     let mut out = Vec::with_capacity(fasteners.len());
     for f in &fasteners {
+        let loose = settled.bolts.iter().find(|b| b.connector == f.connector);
         out.push(check_one_fastener(
             design,
             graph,
             solved,
             &placements,
             &boxes,
-            f,
+            (f, loose),
             backend,
         ));
     }
@@ -533,14 +554,16 @@ fn bolted_fasteners(design: &Design, graph: &AssemblyGraph) -> Vec<BoltedFastene
 
 /// Check ONE bolted fastener: build its tool-clearance cylinder and scan every other
 /// part for an obstruction. The fastener axis is the shared assembly axis (`+Z`); the
-/// tool approaches from OUTSIDE, sweeping outward (+Z) from the head face.
+/// tool approaches from OUTSIDE, sweeping outward (+Z) from the head face. One without a
+/// locator (`loose`) is scanned at every place it may be in: it is reachable, or obstructed, where it is so
+/// at each of them.
 fn check_one_fastener(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     placements: &Placements,
     boxes: &[Option<BBox>],
-    f: &BoltedFastener,
+    (f, loose): (&BoltedFastener, Option<&Loose>),
     backend: &mut impl GeometryBackend,
 ) -> FastenerAccess {
     let joined = (f.a.min(f.b), f.a.max(f.b));
@@ -555,19 +578,56 @@ fn check_one_fastener(
         let part = graph.parts.get(m);
         part.and_then(|p| member_handle(placements, p.shape))
     });
-    let tool = tool_room(
-        design,
-        graph,
-        solved,
-        f.connector,
-        (f.a, f.b),
-        solids,
-        backend,
-    )
-    .and_then(|room| room.build(backend, room.diameter));
-    match tool {
-        Ok(tool) => scan_tool_volume(graph, placements, boxes, f, joined, part, tool, backend),
-        Err(why) => indeterminate_fastener(f, joined, &why),
+    let at = |spot: Option<Spot>, backend: &mut _| {
+        let bolt = (f.connector, spot);
+        let room = tool_room(design, graph, solved, bolt, (f.a, f.b), solids, backend);
+        match room.and_then(|room| room.build(backend, room.diameter)) {
+            Ok(tool) => scan_tool_volume(graph, placements, boxes, f, joined, part, tool, backend),
+            Err(why) => indeterminate_fastener(f, joined, &why),
+        }
+    };
+    let Some(loose) = loose else {
+        return at(None, backend);
+    };
+    if let Some(why) = &loose.open {
+        let why = format!(
+            "where its hole is is not known, and another part comes near it ({why}): give both its \
+             interfaces a locator"
+        );
+        return indeterminate_fastener(f, joined, &why);
+    }
+    let mut each: Vec<FastenerAccess> = Vec::new();
+    for spot in &loose.spots {
+        each.push(at(Some(*spot), backend));
+        if loose.clear {
+            break;
+        }
+    }
+    let of = |st: Status| each.iter().filter(move |a| a.status == st).count();
+    let (free, shut) = (of(Status::Pass), of(Status::Fail));
+    if free > 0 && shut > 0 {
+        let of = |st: Status| -> Vec<[f64; 2]> {
+            let both = each.iter().zip(&loose.spots);
+            both.filter(|(a, _)| a.status == st)
+                .map(|(_, s)| s.at)
+                .collect()
+        };
+        let [free, shut] = [Status::Pass, Status::Fail].map(|st| told(&of(st)));
+        let why = format!(
+            "a tool reaches it at {free} and not at {shut}, and which of its holes it is in is not known: \
+             give both its interfaces a locator"
+        );
+        let covered = each.iter().find(|a| a.status == Status::Fail);
+        return FastenerAccess {
+            reach: covered.map_or(Reach::Reachable, |a| a.reach),
+            ..indeterminate_fastener(f, joined, &why)
+        };
+    }
+    // (The same at all of them, or it could not be measured at one.)
+    let undecided = each.iter().position(|a| a.status == Status::Indeterminate);
+    match each.into_iter().nth(undecided.unwrap_or(0)) {
+        Some(access) => access,
+        None => at(None, backend),
     }
 }
 
@@ -581,8 +641,6 @@ pub(crate) struct ToolRoom {
     pub length: f64,
     /// The conservative diameter against other parts ([`tool_clearance_dims`]).
     pub diameter: f64,
-    /// Where a bolt without a place of its own is taken to be for that ([`crate::stacked_bolt::on_the_axis`]).
-    pub stands: Option<crate::stacked_bolt::Stands>,
 }
 
 impl ToolRoom {
@@ -603,12 +661,12 @@ impl ToolRoom {
 /// screw head bears on the second operand, which lies on the `+Z` side of the mating plane).
 /// Its room starts under the head, or at the mating plane when the bearing face cannot be
 /// measured, and ends the screw's length, the washer and the stick-out beyond the mating
-/// plane. Any other bolt is taken to be on the `+Z` stack axis ([`crate::stacked_bolt::on_the_axis`]).
+/// plane. Any other bolt has its room over the place it is taken to be in (`spot`), along `+Z`.
 pub(crate) fn tool_room(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    connector: usize,
+    (connector, spot): (usize, Option<Spot>),
     (a, b): (usize, usize),
     solids: [Option<Handle>; 2],
     backend: &mut impl GeometryBackend,
@@ -645,7 +703,6 @@ pub(crate) fn tool_room(
             axis,
             length: (length + washer - under_head).max(TOOL_STICKOUT_MM),
             diameter,
-            stands: None,
         });
     }
 
@@ -670,15 +727,15 @@ pub(crate) fn tool_room(
     let (diameter, length) = dims()?;
     // The head bears on top of the stack, or in its seat there; the tool reaches down onto it from above, over the
     // top of the stack: the clearance cylinder is swept from the head OUTWARD (+Z).
-    let stack = ((graph, solved), conn, ([a, b], solids));
-    let on = crate::stacked_bolt::on_the_axis(design, stack, backend)
-        .ok_or("could not derive the fastener head position from the solved assembly")?;
+    let stack = ((graph, solved), ([a, b], solids));
+    let (Some(spot), Some(top)) = (spot, crate::stacked_bolt::top(design, stack, backend)) else {
+        return Err("could not derive the fastener head position from the solved assembly".into());
+    };
     Ok(ToolRoom {
-        origin: [on.at[0], on.at[1], on.seat + washer],
+        origin: [spot.at[0], spot.at[1], spot.seat + washer],
         axis: [0.0, 0.0, 1.0],
-        length: length + (on.top - on.seat).max(0.0),
+        length: length + (top - spot.seat).max(0.0),
         diameter,
-        stands: Some(on),
     })
 }
 
@@ -824,7 +881,7 @@ fn indeterminate_fastener(
 /// modeled SMALLER than the head it must clear; the length is the screw length plus
 /// the fixed tool stick-out. `None` if the part carries no usable head dimension (a
 /// non-screw standard part, or one with no head data).
-fn tool_clearance_dims(part: &StandardPart) -> Option<(f64, f64)> {
+pub(crate) fn tool_clearance_dims(part: &StandardPart) -> Option<(f64, f64)> {
     let head_d = part.dimensions.get("head_diameter").map(|q| q.value);
     let key = part.dimensions.get("key_size").map(|q| q.value);
     // The widest tool span: the head diameter, or the key's across-corners diagonal
