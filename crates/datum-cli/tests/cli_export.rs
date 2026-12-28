@@ -83,7 +83,13 @@ fn source_file(tag: &str, src: &str) -> PathBuf {
 fn export_writes_one_step_and_one_stl_per_assembly_member() {
     // glued_assembly: five members bound `base, disc, board, cover, pad`.
     let out = unique_tmp("glued");
-    let (code, stdout, stderr) = export(&example("glued_assembly.datum"), &out);
+    let (code, stdout, stderr) = run(&[
+        "export",
+        "--ascii-stl",
+        &example("glued_assembly.datum"),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
     assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert_eq!(
         files_in(&out),
@@ -660,4 +666,97 @@ fn identical_parts_are_built_once_and_written_under_their_own_names() {
         std::fs::read(&step).unwrap(),
         std::fs::read(out.join("c.step")).unwrap()
     );
+}
+
+// A box has twelve triangles. Read their layout independently of datum's decoder.
+#[test]
+fn build_and_export_default_to_the_same_binary_stl() {
+    let source = source_file(
+        "binary",
+        "fn main() { process fdm; let plate = box(20mm, 10mm, 4mm); emit plate; }",
+    );
+    let src = source.to_str().unwrap();
+    let dir = source.parent().unwrap();
+    let file = dir.join("box.stl");
+    let (code, stdout, stderr) = run(&["build", src, "-o", file.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!format!("{stdout}{stderr}").contains("W0517"));
+    let bytes = std::fs::read(&file).unwrap();
+    assert_eq!(bytes.len(), 84 + 50 * 12);
+    assert_eq!(bytes[80..84], 12_u32.to_le_bytes());
+    assert_eq!(stl_bounds(&file), [(0., 20.), (0., 10.), (0., 4.)]);
+    for record in bytes[84..].chunks_exact(50) {
+        let coords: Vec<_> = record[..48]
+            .chunks_exact(4)
+            .map(|x| f32::from_le_bytes(x.try_into().unwrap()))
+            .collect();
+        assert_eq!(coords[..3].iter().map(|x| x * x).sum::<f32>(), 1.0);
+        assert!(coords.iter().all(|x| x.is_finite()));
+        assert_eq!(record[48..], [0, 0]);
+    }
+    let parts = dir.join("parts");
+    let (code, stdout, stderr) = export(src, &parts);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!format!("{stdout}{stderr}").contains("W0517"));
+    assert_eq!(std::fs::read(parts.join("plate.stl")).unwrap(), bytes);
+    let (code, stdout, stderr) = run(&["inspect", file.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// At this offset f32 drops the fractional translation. The fallback must keep it,
+// identify the affected file, and leave the other part binary.
+#[test]
+fn ascii_fallback_is_per_file_and_explicit_ascii_is_quiet() {
+    let part = "let far = move(box(8mm, 6mm, 4mm), 20000.00046mm, 0mm, 0mm); emit far;";
+    let source = source_file("precision", &format!("fn main() {{ process fdm; {part} }}"));
+    let src = source.to_str().unwrap();
+    let dir = source.parent().unwrap();
+    let file = dir.join("one.stl");
+    let path = file.to_str().unwrap();
+    let (code, stdout, stderr) = run(&["build", src, "-o", path, "--brief"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let report = format!("{stdout}{stderr}");
+    assert_eq!(report.matches("W0517").count(), 1, "{report}");
+    assert!(
+        report.contains("one.stl") && report.contains("ASCII"),
+        "{report}"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("solid") && text.ends_with("endsolid datum\n"));
+    let xs: Vec<f64> = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("vertex "))
+        .map(|xyz| xyz.split_whitespace().next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(xs.len(), 36);
+    for expected in [20000.00046, 20008.00046] {
+        assert!(xs.iter().any(|x| (x - expected).abs() < 1e-9), "{xs:?}");
+    }
+    let (code, stdout, stderr) = run(&["build", src, "-o", path, "--ascii-stl"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!format!("{stdout}{stderr}").contains("W0517"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
+    std::fs::write(
+        &source,
+        format!("fn main() {{ process fdm; {part} let plate = box(8mm, 6mm, 4mm); emit plate; }}"),
+    )
+    .unwrap();
+    let parts = dir.join("parts");
+    let (code, stdout, stderr) = export(src, &parts);
+    assert_eq!(code, Some(0), "{stderr}");
+    let report = format!("{stdout}{stderr}");
+    let warnings: Vec<_> = report.lines().filter(|l| l.contains("W0517")).collect();
+    assert_eq!(warnings.len(), 1, "{report}");
+    assert!(warnings[0].contains("far.stl"), "{report}");
+    assert_eq!(
+        std::fs::read_to_string(parts.join("far.stl")).unwrap(),
+        text
+    );
+    assert_eq!(
+        std::fs::metadata(parts.join("plate.stl")).unwrap().len(),
+        84 + 50 * 12
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
