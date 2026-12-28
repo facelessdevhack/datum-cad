@@ -4090,7 +4090,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   ```
   The machine is put together outside of it and set into it as a whole; how it gets in there is not
   searched, and the report says so. What is screwed into it (a bolt, a panel nut behind it, a printed
-  screw) goes in when the machine stands there, past all of the place: last, if a tool reaches it with
+  screw) goes in when the machine stands there, past all of the place (and until then nothing moves a
+  body of the place, on a rail or otherwise): last, if a tool reaches it with
   everything on. A part that covers it goes in after it, so that part has to pass the place as well: a lid over
   the bolt does not go through the roof of the case, and then there is no order. The mounting
   instructions say when the machine is set into its place. A bolt that the chain of a `ride` covers is

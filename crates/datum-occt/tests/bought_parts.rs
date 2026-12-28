@@ -1605,9 +1605,18 @@ fn a_rail_moves_nothing_of_the_place() {
     glue(provide(sled.roof, Seat { d: 1mm }, onroof), provide(roof.sled, Seat { d: 1mm }, onroof));
 ";
     let cases = [
-        (roofed(&rides, ", roof", false), "`lid` (part #1), in the way"),
-        (roofed(&runs_over, ", roof", false), "`lid` (part #1), in the way"),
-        (roofed(sled, ", sled, roof", true), "`sled` (part #2), in the way"),
+        (
+            roofed(&rides, ", roof", false),
+            "`lid` (part #1), in the way",
+        ),
+        (
+            roofed(&runs_over, ", roof", false),
+            "`lid` (part #1), in the way",
+        ),
+        (
+            roofed(sled, ", sled, roof", true),
+            "`sled` (part #2), in the way",
+        ),
     ];
     for (src, who) in cases {
         let (order, _) = mounted_by(&src, OrderSearch::Pruned);
@@ -1615,6 +1624,45 @@ fn a_rail_moves_nothing_of_the_place() {
         assert!(order.detail.contains(who), "{}", order.detail);
         assert!(order.detail.contains("`roof` (part #"), "{}", order.detail);
     }
+}
+
+// Value: protects=a bolt that goes in after the one into the place comes down past the place, too, though it is not
+// screwed into it: a pin of the place high over its head keeps it out; fails_when=only bolts into the place are
+// swept past it (ORDERED); why_new=no second bolt went in there; seam=none
+#[test]
+fn every_later_lowered_bolt_comes_down_past_the_place() {
+    let machine = |pin: &str| {
+        format!(
+            "struct Bore {{ d: Length, fit: FitClass }}
+fn plate(d: Length, hole: Length, x: Length, z: Length) -> Solid {{
+    let body = move(bore_hole(cylinder(d, 6mm, datum_z()), hole, datum_z()), x, 0mm, z);
+    provide(body.inner, Bore {{ d: hole, fit: H12 }});
+    return body;
+}}
+fn main() {{
+    process fdm;
+    let base = plate(40mm, 9mm, 0mm, 0mm);
+    let table = reference(plate(80mm, 9mm, 0mm, -6mm));
+    bolt(base.inner, table.inner, cap_screw(M8, 25));
+    let low = plate(30mm, 3.4mm, 14mm, 17mm);
+    let high = plate(30mm, 3.4mm, 14mm, 23mm);
+    bolt(low.inner, high.inner, cap_screw(M3, 10));
+    let ring = reference(cut(cylinder(60mm, 17mm, datum_z()), move(cylinder(44mm, 19mm, datum_z()), 0mm, 0mm, -1mm)));
+    let pin = reference(move(cylinder(2mm, 5mm, datum_z()), {pin}, 0mm, 200mm));
+    place(table);
+    place(pin);
+    emit assembly(base, ring, low, high, table, pin);
+}}
+"
+        )
+    };
+    // (Over the small bolt, clear of the tool of the one into the table.)
+    let (order, _) = mounted_by(&machine("14mm"), OrderSearch::Pruned);
+    assert!(order.has_no_order(), "{}", order.detail);
+    let why = "`ISO 4762 M3x10` cannot be put in: `pin` (part #5) is in the way of its head";
+    assert!(order.detail.contains(why), "{}", order.detail);
+    let (order, _) = mounted_by(&machine("100mm"), OrderSearch::Pruned);
+    assert!(order.is_ordered(), "{}", order.detail);
 }
 
 // Value: protects=the same where nothing has a position and the parts are lowered one by one: the bolt into the table,

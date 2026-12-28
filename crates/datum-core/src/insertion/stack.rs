@@ -279,9 +279,9 @@ impl Stack<'_> {
             for m in (0..n).filter(|m| !b.members.contains(m)) {
                 verdicts[i * n + m] = match (&b.bodies, members[m]) {
                     (Ok(its), Some(body)) => {
-                        // A part comes down after the bolt. The place stands: the bolt and its tool
-                        // come down past that, from outside of everything.
-                        let stands = self.is_place(m) && self.goes_into_the_place(b);
+                        // A part comes down after the bolt. The place stands: a bolt that goes in there
+                        // comes down past it, with its tool, from outside of everything.
+                        let stands = self.is_place(m);
                         let head = Shares::HARDWARE;
                         let way = its.way;
                         let way = way.map(|way| self.past(backend, way, body, stands, head));

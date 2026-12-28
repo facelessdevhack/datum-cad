@@ -424,7 +424,10 @@ impl State<'_, '_> {
                 }
                 continue;
             };
-            if self.geom.moves_the_place((0..group.len()).filter(|&k| group[k])) {
+            if self
+                .geom
+                .moves_the_place((0..group.len()).filter(|&k| group[k]))
+            {
                 continue;
             }
             match self.run_out(backend, off, (e, joint), m, &group) {

@@ -396,10 +396,7 @@ fn what_is_glued_to_one_body_of_a_place_holds_a_spring_on_another() {
             "provide(base.spring_guide,",
             "provide(table.spring_guide,".into(),
         ),
-        (
-            "glue(provide(base.deck,",
-            "glue(provide(post.deck,".into(),
-        ),
+        ("glue(provide(base.deck,", "glue(provide(post.deck,".into()),
         (
             "    emit assembly(base, cap);",
             "    let fix = move(marker, 30mm, 2mm, 0mm);
