@@ -5,6 +5,7 @@
 
 pub mod algo;
 pub mod alerts;
+mod new_vertices;
 pub mod options;
 pub mod pave_filler;
 mod pave_filler_1;
