@@ -307,7 +307,9 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
         let list: Vec<&Piece> = if up {
             way.pieces.iter().filter(|p| p.b.t() > 0.0).collect()
         } else {
-            (way.pieces.iter().rev()).filter(|p| p.a.t() < 0.0).collect()
+            (way.pieces.iter().rev())
+                .filter(|p| p.a.t() < 0.0)
+                .collect()
         };
         for p in list {
             for k in 0..=10 {
@@ -332,7 +334,11 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
                         continue;
                     }
                     let turns = design.mech_joints[j].kind.is_angular();
-                    let want = if turns { unwound(truth[j], last[j]) } else { truth[j] };
+                    let want = if turns {
+                        unwound(truth[j], last[j])
+                    } else {
+                        truth[j]
+                    };
                     last[j] = want;
                     let off = (want - on(i)).abs();
                     // What the formula itself rounds, and the drawing in 12 digits.
@@ -348,7 +354,14 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
     if way.solved() > 1500 && std::env::var("DATUM_LINKAGES").is_ok() {
         eprintln!("{} solved: {l:?} {range:?}", way.solved());
     }
-    let (lo, hi) = way.covers().expect("a way");
+    // Drawn at the very end of its way, between two ends.
+    let Some((lo, hi)) = way.covers() else {
+        tally.turned_back += 2;
+        assert!([way.low, way.high]
+            .iter()
+            .all(|s| s.is_some_and(|s| s.shown)));
+        return;
+    };
     for (stop, end, to) in [(way.low, lo, range.0), (way.high, hi, range.1)] {
         let Some(stop) = stop else {
             tally.whole += 1;
@@ -366,13 +379,16 @@ fn hold(l: &dyn Truth, range: (f64, f64), tally: &mut Tally, random: &mut Random
         }
         tally.turned_back += 1;
         let past = stop.before + (to - end).signum() * 1e-6;
-        if stop.why != Why::TurnsBack || l.joints(past).is_some() || (stop.before - end).abs() > 1e-4
+        if stop.why != Why::TurnsBack
+            || l.joints(past).is_some()
+            || (stop.before - end).abs() > 1e-4
         {
             tally.wrong(l, format!("{stop:?} is no end"));
         }
     }
     // Two places: distance and angle over a part of the way, against the formula.
-    let at = |random: &mut Random| -> P { [random.between(-60.0, 60.0), random.between(-60.0, 60.0)] };
+    let at =
+        |random: &mut Random| -> P { [random.between(-60.0, 60.0), random.between(-60.0, 60.0)] };
     let (g, m) = (at(random), at(random));
     let place = |member: usize, [x, y]: P| Place {
         member,
@@ -454,6 +470,7 @@ fn random_four_bar(random: &mut Random, small: f64) -> FourBar {
     }
 }
 
+// Value: protects=the true pose, distance, angle and travel of random four-bars are inside of what is proven, and an end that is shown is one; fails_when=an enclosure misses the formula, the other branch is taken or an end is made up; why_new=no proof between solved positions existed; seam=none; no_claim=how tight the bounds are is only printed
 #[test]
 fn a_four_bar_is_where_the_formula_says() {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
@@ -466,6 +483,7 @@ fn a_four_bar_is_where_the_formula_says() {
     tally.checked("four-bar");
 }
 
+// Value: protects=the same for slider-cranks driven by either end, on a keyed and on a round slide whose turn is an unknown; fails_when=as for the four-bar, or a travel is taken for a turn; why_new=as for the four-bar; seam=none; no_claim=as for the four-bar
 #[test]
 fn a_slider_crank_is_where_the_formula_says() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
@@ -492,35 +510,317 @@ fn a_slider_crank_is_where_the_formula_says() {
     tally.checked("slider-crank");
 }
 
+/// Bars and blocks by the pins they share: `(kind, a, b, marker, what comes behind)`.
+fn linkage(marks: &[Mark], joints: &[(&str, &str, &str, &str, &str)], parts: &str) -> Design {
+    let joints: String = (joints.iter())
+        .map(|(kind, a, b, at, more)| joint(kind, a, b, at, more))
+        .collect();
+    design_of(&machine(marks, &joints, parts))
+}
+
+fn prove<'a>(
+    d: &'a Design,
+    drive: (usize, (f64, f64)),
+    held: &[(usize, f64)],
+    b: usize,
+) -> Result<Way<'a>, Stop> {
+    Way::prove(d, &build_graph(d), drive, held, &[(0, b)], 4000)
+}
+
+fn at(member: usize, x: f64, y: f64) -> Place {
+    Place {
+        member,
+        frame: Transform::translation(x, y, 0.0),
+    }
+}
+
+const DEG: f64 = PI / 180.0;
+
+// Value: protects=a crank pin on a straight guide closes at both ends of its way and is up to 11.7 mm open in between: the way stops where it opens, shown; fails_when=the equation left over is assumed to hold or only looked at in the solved positions; why_new=two attempts passed this machine; seam=none; no_claim=nothing about a gap below 1 um
 #[test]
-fn debug_machines() {
-    let read = |f: &str| std::fs::read_to_string(format!("{}/tmp/agent-usable/ev/{f}", std::env::var("HOME").unwrap())).unwrap();
-    let carrier = design_of(&read("open/carry-datum/transfer.datum"));
-    let gripper = design_of(&read("quality/grip-datum/gripper.datum"));
-    let deg = 1f64.to_radians();
-    let place = |member, x, y, z| Place { member, frame: Transform::translation(x, y, z) };
-    for (d, range, pairs) in [
-        (&carrier, (-2.5 * deg, 133.26 * deg), vec![(place(0, -45.0, 0.0, 32.0), place(3, -45.0, 0.0, 32.0))]),
-        (&gripper, (0.0, 25.0), vec![(place(0, 10.0, 0.0, 24.0), place(3, 10.0, 0.0, 24.0)), (place(0, -10.0, 0.0, 24.0), place(2, -10.0, 0.0, 24.0))]),
-    ] {
-        let graph = build_graph(d);
-        for (a, b) in pairs {
-            let clock = std::time::Instant::now();
-            let mut way = Way::prove(d, &graph, (0, range), &[], &[(a.member, b.member)], 20_000).unwrap_or_else(|s| panic!("{s:?}"));
-            let t0 = clock.elapsed();
-            eprintln!("way {:?} {:?} {:?} gap {:e} solved {} pieces {} unknowns {} equations {} in {t0:?}", way.covers(), way.low, way.high, way.gap(), way.solved(), way.pieces.len(), way.machine.size(), way.machine.equations());
-            let loads: Vec<String> = way.pieces.iter().step_by(12).map(|p| format!("{:.2}/{:.4}", p.load, p.b.t() - p.a.t())).collect();
-            eprintln!("{loads:?}");
-            let f = 0.05 * deg;
-            let angle = way.angle(&a, &b, range, |e| e.greatest.bound - e.greatest.seen <= f);
-            eprintln!("angle {angle:?} solved {} in {:?}", way.solved(), clock.elapsed());
-            let distance = way.distance(&a, &b, range, |e| e.greatest.bound - e.greatest.seen <= 0.05 && e.least.seen - e.least.bound <= 0.05);
-            eprintln!("distance {distance:?} solved {} in {:?}", way.solved(), clock.elapsed());
-            let end = way.distance(&a, &b, (range.1, range.1), |_| false);
-            eprintln!("at the end {end:?} solved {}", way.solved());
-            let line = if a.frame.trans[0] < 0.0 && b.member == 2 { [-1.0, 0.0, 0.0] } else { [1.0, 0.0, 0.0] };
-            let travel = way.travel(&a, &b, line, range, |t| t.back.1 <= 0.0);
-            eprintln!("travel {travel:?} solved {} in {:?}", way.solved(), clock.elapsed());
+fn a_loop_that_is_open_between_two_closed_poses_is_not_passed() {
+    for (crank, from, by) in [(20.0, 60.0 * DEG, 60.0 * DEG), (30.0, -0.4, 0.8)] {
+        let pin = [crank * from.cos(), crank * from.sin()];
+        let marks = [
+            ("o", [0.0; 2], None),
+            ("a", pin, None),
+            ("s", pin, Some(0.0)),
+        ];
+        for sides in [("block", "crank"), ("crank", "block")] {
+            let joints = [
+                ("pivot", "base", "crank", "o", ""),
+                ("rail", "base", "block", "s", ", -99mm, 99mm"),
+                ("pivot", sides.0, sides.1, "a", ""),
+            ];
+            let d = linkage(&marks, &joints, "base, crank, block");
+            let way = prove(&d, (0, (0.0, by)), &[], 2).expect("closed as drawn");
+            let stop = way.high.expect("an end");
+            assert!(matches!(stop.why, Why::Open(_)) && stop.shown, "{stop:?}");
+            assert!(stop.before < 2e-3, "{stop:?}");
         }
+    }
+}
+
+// Value: protects=where two ways meet or part the proof ends undecided or with both shown, for equal bars, for bars of 0.1 and 1000 mm and at a stretched pose, and a range that bars one of them decides; fails_when=a way across the flat pose is called the only one, or the ranged slider-crank is given up; why_new=a small singular value was dropped here before; seam=none; no_claim=does not follow both ways
+#[test]
+fn two_ways_are_never_taken_for_one() {
+    for (long, short, from) in [(40.0, 30.0, -20.0), (1000.0, 0.1, -3.5), (40.0, 30.0, 0.0)] {
+        let l = FourBar {
+            ground: long,
+            crank: short,
+            rod: long,
+            rocker: short,
+            drawn: from * DEG,
+            side: -1.0,
+        };
+        let d = design_of(&l.source());
+        match prove(&d, (0, (0.0, 30.0 * DEG)), &[], 2) {
+            Ok(way) => {
+                let stop = way.high.expect("an end");
+                let undecided = matches!(stop.why, Why::Close | Why::OutOfWork);
+                assert!(undecided && !stop.shown, "{l:?}: {stop:?}");
+                assert!(stop.after < -l.drawn, "{stop:?}");
+            }
+            Err(stop) => assert!(from == 0.0 && !stop.shown, "{l:?}: {stop:?}"),
+        }
+    }
+    // Stretched out, driven by the slider; the crank's range leaves one elbow.
+    let stretched = |crank: &str, slide: f64| {
+        let marks = [
+            ("o", [0.0; 2], None),
+            ("a", [20.0, 0.0], None),
+            ("b", [70.0, 0.0], None),
+            ("s", [70.0, 0.0], Some(0.0)),
+        ];
+        let joints = [
+            ("rail", "base", "block", "s", ", -200mm, 9mm"),
+            ("pivot", "base", "crank", "o", crank),
+            ("pivot", "crank", "rod", "a", ""),
+            ("pivot", "block", "rod", "b", ""),
+        ];
+        let d = linkage(&marks, &joints, "base, crank, rod, block");
+        let way = prove(&d, (0, (slide, 1.0)), &[], 1).expect("closed as drawn");
+        (way.low, way.high, way.covers())
+    };
+    let (low, high, _) = stretched("", -160.0);
+    let (low, high) = (low.expect("an end"), high.expect("an end"));
+    assert!(low.why == Why::TwoWays && low.shown, "{low:?}");
+    assert!(high.why == Why::TurnsBack && high.shown && high.before < 1e-3);
+    let (low, _, covers) = stretched(", 0deg, 30deg", -3.0);
+    assert_eq!((low, covers.map(|c| c.0)), (None, Some(-3.0)));
+    // At 30 degrees the slider has gone 3.6922 mm.
+    let (low, ..) = stretched(", 0deg, 30deg", -5.0);
+    let low = low.expect("an end");
+    let gone = 70.0 - (20.0 * (30.0 * DEG).cos() + (2500.0_f64 - 100.0).sqrt());
+    assert!(matches!(low.why, Why::PastRange(1)) && low.shown, "{low:?}");
+    assert!(
+        -low.after <= gone + 1e-6 && -low.before >= gone - 1e-6,
+        "{low:?}"
+    );
+    // A toggle of 10 and 20 mm on an arm of 1000 mm.
+    let marks = [
+        ("o", [0.0; 2], None),
+        ("a", [1000.0, 0.0], None),
+        ("b", [1000.0, 10.0], None),
+        ("q", [1000.0, 30.0], None),
+    ];
+    let joints = [
+        ("pivot", "base", "crank", "o", ""),
+        ("pivot", "crank", "rod", "a", ""),
+        ("pivot", "rod", "rocker", "b", ""),
+        ("pivot", "base", "rocker", "q", ""),
+    ];
+    let d = linkage(&marks, &joints, "base, crank, rod, rocker");
+    let way = prove(&d, (0, (-1e-4, 1e-4)), &[], 2).expect("closed as drawn");
+    let ends = [way.low, way.high].map(|s| s.map(|s| (s.why, s.shown)));
+    let want = [Some((Why::TurnsBack, true)), Some((Why::TwoWays, true))];
+    assert_eq!(ends, want);
+}
+
+// Value: protects=bars of very different length, several full turns, and a range whose far end is the pose as drawn a turn on are followed the way the drive goes; fails_when=a small arm is dropped, or an angle is wrapped; why_new=each of the three failed in a solver that follows by samples; seam=none; no_claim=none
+#[test]
+fn small_bars_and_full_turns_are_followed() {
+    let (mut tally, mut random) = (Tally::default(), Random(77));
+    let l = |ground, crank, rod, rocker, drawn, side| FourBar {
+        ground,
+        crank,
+        rod,
+        rocker,
+        drawn,
+        side,
+    };
+    let small = l(8000.0, 0.08, 8000.0, 0.1, PI / 2.0, 1.0);
+    hold(&small, (-PI / 2.0, 0.0), &mut tally, &mut random);
+    let turning = l(50.0, 10.0, 45.0, 30.0, 0.3, 1.0);
+    hold(&turning, (-TAU, 2.0 * TAU), &mut tally, &mut random);
+    assert_eq!(tally.whole, 4, "{tally:?}");
+    let folded = SliderCrank {
+        crank: 30.0,
+        rod: 20.0,
+        off: 0.0,
+        drawn: 0.0,
+        side: 1.0,
+        by_slider: false,
+        keyed: true,
+    };
+    hold(&folded, (0.0, TAU), &mut tally, &mut random);
+    assert_eq!((tally.whole, tally.turned_back), (5, 1), "{tally:?}");
+    tally.checked("small bars and full turns");
+}
+
+/// Three equal cranks under one bar, the last `more` longer: one equation more than it takes.
+fn three_cranks(more: f64) -> Design {
+    let a = 60.0 * DEG;
+    let pin = |x: f64, r: f64| [x + r * a.cos(), r * a.sin()];
+    let marks = [
+        ("o", [0.0; 2], None),
+        ("p", [30.0, 0.0], None),
+        ("q", [80.0, 0.0], None),
+        ("a", pin(0.0, 50.0), None),
+        ("b", pin(30.0, 50.0), None),
+        ("c", pin(80.0, 50.0 + more), None),
+    ];
+    let joints = [
+        ("pivot", "base", "crank", "o", ""),
+        ("pivot", "base", "second", "p", ""),
+        ("pivot", "base", "third", "q", ""),
+        ("pivot", "crank", "bar", "a", ""),
+        ("pivot", "second", "bar", "b", ""),
+        ("pivot", "third", "bar", "c", ""),
+    ];
+    linkage(&marks, &joints, "base, crank, bar, second, third")
+}
+
+// Value: protects=an equation more than unknowns is shown to hold all along where it does and shown to be open where a bar is 0.1 mm long; fails_when=the rows left over are not measured, or a machine with a third equal crank is refused; why_new=a least-squares step sees neither; seam=none; no_claim=the gap is bounded to 1 um, not to 0
+#[test]
+fn one_equation_more_than_unknowns_is_checked() {
+    let d = three_cranks(0.0);
+    let mut way = prove(&d, (0, (0.0, 1.0)), &[], 2).expect("closed as drawn");
+    assert_eq!((way.low, way.high), (None, None));
+    assert!(way.gap() > 0.0 && way.gap() <= 1e-3, "{}", way.gap());
+    let good = |e: &Extent| e.greatest.bound <= 0.05 * DEG;
+    let turned = way.angle(&at(0, 0.0, 0.0), &at(2, 0.0, 0.0), (0.0, 1.0), good);
+    assert!(good(&turned.expect("an angle")));
+    let d = three_cranks(0.1);
+    let stop = prove(&d, (0, (0.0, 1.0)), &[], 2)
+        .expect("closed as drawn")
+        .high;
+    assert!(
+        stop.is_some_and(|s| s.shown && matches!(s.why, Why::Open(_))),
+        "{stop:?}"
+    );
+}
+
+// Value: protects=what no loop decides is named and never given a place: a five-bar with one drive, a pin that can spin between two bars, a part on a free pivot; what such a joint does not move is still decided; fails_when=a least-norm step stands in for a decision, or a free pin makes the whole machine undecided; why_new=equal ranks were taken for one way; seam=none; no_claim=slides without ends are not looked at
+#[test]
+fn what_is_free_is_named() {
+    let marks = [
+        ("o", [0.0; 2], None),
+        ("a", [0.0, 20.0], None),
+        ("b", [30.0, 45.0], None),
+        ("c", [60.0, 25.0], None),
+        ("q", [60.0, 0.0], None),
+    ];
+    let joints = [
+        ("pivot", "base", "crank", "o", ""),
+        ("pivot", "crank", "rod", "a", ""),
+        ("pivot", "rod", "bar", "b", ""),
+        ("pivot", "bar", "rocker", "c", ""),
+        ("pivot", "base", "rocker", "q", ""),
+    ];
+    let d = linkage(&marks, &joints, "base, crank, rod, bar, rocker");
+    let stop = prove(&d, (0, (0.0, 0.1)), &[], 2).map(|_| ());
+    assert!(
+        matches!(stop, Err(s) if matches!(s.why, Why::Loose(_)) && !s.shown),
+        "{stop:?}"
+    );
+    let marks = [
+        ("o", [0.0; 2], None),
+        ("a", [0.0, 20.0], None),
+        ("c", [60.0, 25.0], None),
+        ("q", [60.0, 0.0], None),
+        ("k", [-50.0, 0.0], None),
+    ];
+    let joints = [
+        ("pivot", "base", "crank", "o", ""),
+        ("pivot", "crank", "pin", "a", ""),
+        ("pivot", "pin", "rod", "a", ""),
+        ("pivot", "rocker", "rod", "c", ""),
+        ("pivot", "base", "rocker", "q", ""),
+        ("pivot", "base", "knob", "k", ""),
+    ];
+    let source = {
+        let joints: String = (joints.iter().enumerate())
+            .map(|(k, (kind, a, b, at, more))| {
+                joint(kind, a, b, at, more)
+                    .replace("_a,", &format!("_a{k},"))
+                    .replace("_b,", &format!("_b{k},"))
+            })
+            .collect();
+        machine(&marks, &joints, "base, crank, pin, rod, rocker, knob")
+    };
+    let d = design_of(&source);
+    let graph = build_graph(&d);
+    let pairs = [(0, 2), (0, 3), (0, 5)];
+    let way = Way::prove(&d, &graph, (0, (0.0, 0.5)), &[], &pairs, 4000);
+    let mut way = way.expect("a way");
+    assert_eq!((way.low, way.high), (None, None));
+    let (whole, any) = ((0.0, 0.5), |_: &Extent| true);
+    let o = at(0, 0.0, 0.0);
+    let on_pin = way
+        .distance(&o, &at(2, 0.0, 20.0), whole, |e| e.greatest.bound < 20.0001)
+        .expect("on its line");
+    assert!((on_pin.greatest.bound - 20.0).abs() < 1e-4, "{on_pin:?}");
+    let beside = way.distance(&o, &at(2, 1.0, 20.0), whole, any);
+    assert!(matches!(beside, Err(Why::Loose(_))), "{beside:?}");
+    let turned = way.angle(&o, &at(2, 0.0, 20.0), whole, any);
+    assert!(matches!(turned, Err(Why::Loose(_))), "{turned:?}");
+    assert!(way.angle(&o, &at(3, 0.0, 20.0), whole, any).is_ok());
+    assert!(way.distance(&o, &at(5, -50.0, 0.0), whole, any).is_ok());
+    let knob = way.distance(&o, &at(5, -50.0, 1.0), whole, any);
+    assert_eq!(knob, Err(Why::Loose(5)));
+}
+
+// Value: protects=the other drives stand where they are held, reached from the drawing, and the way starts there; fails_when=a held drive is left at 0 or its loop is not followed to its value; why_new=as above; seam=none; no_claim=one held drive only
+#[test]
+fn other_drives_are_held() {
+    let marks = [("s", [0.0; 2], Some(0.0)), ("o", [10.0, 0.0], None)];
+    let joints = [
+        ("rail", "base", "stage", "s", ", 0mm, 9mm"),
+        ("pivot", "stage", "arm", "o", ", 0deg, 90deg"),
+    ];
+    let d = linkage(&marks, &joints, "base, stage, arm");
+    let mut way = prove(&d, (1, (0.0, PI / 2.0)), &[(0, 5.0)], 2).expect("a way");
+    let end = way.distance(
+        &at(0, 0.0, 0.0),
+        &at(2, 30.0, 0.0),
+        (PI / 2.0, PI / 2.0),
+        |_| true,
+    );
+    let (end, want) = (end.expect("a distance"), 15.0_f64.hypot(20.0));
+    assert!((end.greatest.seen - want).abs() < 1e-6 && (end.least.bound - want).abs() < 1e-6);
+}
+
+// Value: protects=a carriage on a curved path is never given a place, whatever is driven; fails_when=a path is taken for a straight rail; why_new=a follower that leaves and comes back between samples passed before; seam=none; no_claim=no bound for paths exists
+#[test]
+fn a_path_is_not_treated() {
+    let d = design_of(include_str!("../../../../examples/path_rail_drive.datum"));
+    let graph = build_graph(&d);
+    let j = (d.mech_joints.iter())
+        .position(|m| matches!(m.kind, crate::ir::MechKind::PathRail { .. }))
+        .expect("a path");
+    let edge = (graph.edges.iter())
+        .find(|e| d.connectors[e.connector].kind.mech_joint() == Some(j))
+        .expect("its edge");
+    for drive in 0..d.mech_joints.len() {
+        let way = Way::prove(
+            &d,
+            &graph,
+            (drive, (0.0, 1.0)),
+            &[],
+            &[(edge.a, edge.b)],
+            99,
+        );
+        assert!(matches!(way, Err(s) if s.why == Why::Untreated(j) && !s.shown));
     }
 }

@@ -158,7 +158,8 @@ impl<'a> Way<'a> {
         let mut drives = vec![Drive {
             joint: drive,
             from: 0.0,
-            per: 0.0,
+            // Still while the others go to their places; where there are none its way begins.
+            per: if far > 0.0 { 0.0 } else { 1.0 },
         }];
         drives.extend(held.iter().map(|&(joint, to)| Drive {
             joint,
@@ -280,7 +281,9 @@ impl<'a> Way<'a> {
         let dir = (to - at.t()).signum();
         let mut out: Vec<Piece> = Vec::new();
         let mut h = if t == 0 { whole } else { whole / 8.0 };
-        let (mut shown, mut doubt, mut came) = (None, None, None);
+        // What is shown of a pose farther on stays so when the way there is cut finer.
+        let mut shown: Option<Stop> = None;
+        let (mut doubt, mut came) = (None, None);
         let mut around_from = usize::MAX;
         while at.t() != to {
             let left = (to - at.t()).abs();
@@ -309,7 +312,7 @@ impl<'a> Way<'a> {
                     at = p.b.clone();
                     h *= (0.8 / p.load.max(1e-9)).clamp(0.5, 4.0);
                     out.push(p);
-                    (shown, doubt, came) = (None, None, None);
+                    (doubt, came) = (None, None);
                     continue;
                 }
                 Err(f) => f,
@@ -321,6 +324,8 @@ impl<'a> Way<'a> {
             }
             if h <= FINE {
                 let last = || self.stop(fail, doubt, (at.t(), end), &at.z);
+                let after = at.t();
+                let shown = shown.map(|s| Stop { after, ..s });
                 return (out, Some(shown.unwrap_or_else(last)));
             }
             h = (h / 2.0).max(FINE.min(h));

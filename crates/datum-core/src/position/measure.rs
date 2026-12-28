@@ -400,14 +400,20 @@ impl Way<'_> {
 
     /// What a chain's end moves with the coordinates going at `chord`, what it may be off with the
     /// coordinates being `off`, and the same for the turn.
-    fn rates(&self, rates: &[Rate], chord: &[Num], off: &[f64]) -> ([Num; 3], [f64; 3], [Num; 3], f64) {
+    fn rates(
+        &self,
+        rates: &[Rate],
+        chord: &[Num],
+        off: &[f64],
+    ) -> ([Num; 3], [f64; 3], [Num; 3], f64) {
         let known = || {
             rates.iter().filter_map(|r| {
                 let (col, per) = self.machine.column(r.source)?;
                 Some((r, col, per))
             })
         };
-        let shift = [0, 1, 2].map(|i| dot(known().map(|(r, c, per)| (r.d.0[i][3], per * chord[c]))));
+        let shift =
+            [0, 1, 2].map(|i| dot(known().map(|(r, c, per)| (r.d.0[i][3], per * chord[c]))));
         let astray = [0, 1, 2].map(|i| {
             up(known()
                 .map(|(r, c, per)| up((r.d.0[i][3] * per).size() * off[c]))
@@ -491,6 +497,8 @@ impl Way<'_> {
 /// How far a turn may be from its middle: the angle between two turns is at most the size of their
 /// difference (Frobenius).
 fn around(r: &Rigid) -> f64 {
-    let square: f64 = (r.0.iter().flat_map(|row| &row[..3])).map(|n| n.r * n.r).sum();
+    let square: f64 = (r.0.iter().flat_map(|row| &row[..3]))
+        .map(|n| n.r * n.r)
+        .sum();
     up(2.0 * square.sqrt())
 }

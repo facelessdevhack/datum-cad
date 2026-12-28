@@ -163,7 +163,11 @@ impl Basis {
         let k = rows.len();
         // Inverted on the columns' scales, which can lie far apart.
         let square = DMatrix::from_fn(k, k, |i, j| jac[rows[i] * n + cols[j]].c / size(cols[j]));
-        let mut inv = if k == 0 { square } else { square.try_inverse()? };
+        let mut inv = if k == 0 {
+            square
+        } else {
+            square.try_inverse()?
+        };
         for (j, &col) in cols.iter().enumerate() {
             inv.row_mut(j).scale_mut(1.0 / size(col));
         }
@@ -381,7 +385,10 @@ pub(super) fn piece(
     };
     let k = n - 1;
     let chord = p.chord();
-    let point = |z: &[f64]| m.gaps(&z.iter().map(|x| Num::exact(*x)).collect::<Vec<_>>()).0;
+    let point = |z: &[f64]| {
+        m.gaps(&z.iter().map(|x| Num::exact(*x)).collect::<Vec<_>>())
+            .0
+    };
     let (f, jac) = m.gaps(&p.all());
     let (f0, f1) = (point(&p.a.z), point(&p.b.z));
     let basis = Basis::of(&jac, m.equations(), n, Some(by)).ok_or(Fail::TooLong)?;
@@ -454,14 +461,14 @@ pub(super) fn piece(
         let (gap, row) = left_over(m, &p, &basis, &area, [&f0, &f1])?;
         p.gap = gap.0.max(gap.1);
         p.load = 2.0 * part;
+        if gap.0 > CLOSED.0 || gap.1 > CLOSED.1 * ARM_MM {
+            return Err(Fail::Unsure(Why::Open(m.connector(row).unwrap_or(0))));
+        }
         if gap.0 <= open.0 && gap.1 <= open.1 {
             if ranged {
                 in_range(m, &p)?;
             }
             return Ok(p);
-        }
-        if gap.0 > CLOSED.0 || gap.1 > CLOSED.1 * ARM_MM {
-            return Err(Fail::Unsure(Why::Open(m.connector(row).unwrap_or(0))));
         }
         open = (open.0.max(2.0 * gap.0), open.1.max(2.0 * gap.1));
     }

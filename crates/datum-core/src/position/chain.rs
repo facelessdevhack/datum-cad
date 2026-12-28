@@ -357,7 +357,10 @@ impl<'a> Machine<'a> {
             Some(c.rail)
         };
         let treated = |j: &usize| self.kind(*j).is_some_and(|k| ways(k).is_some());
-        match needed.iter().find(|j| !treated(j) || coupled(**j).is_some()) {
+        match needed
+            .iter()
+            .find(|j| !treated(j) || coupled(**j).is_some())
+        {
             Some(&j) => Err(Why::Untreated(coupled(j).unwrap_or(j))),
             None => Ok(taken),
         }
@@ -403,8 +406,8 @@ impl<'a> Machine<'a> {
         }
         let spins = |j: usize| {
             let turns = matches!(self.kind(j), Some(MechKind::Pivot | MechKind::Slide));
-            let ranged = self.kind(j) == Some(MechKind::Pivot)
-                && self.design.mech_joints[j].range.is_some();
+            let ranged =
+                self.kind(j) == Some(MechKind::Pivot) && self.design.mech_joints[j].range.is_some();
             turns && !ranged && !self.driven(j)
         };
         let one_line = |side: &[(usize, Transform)]| {
@@ -442,13 +445,7 @@ impl<'a> Machine<'a> {
     }
 
     /// Append joint `j`, its first side first where `forward`. `loose`: a body beside it spins.
-    fn joint(
-        &self,
-        chain: &mut Chain,
-        j: usize,
-        forward: bool,
-        loose: bool,
-    ) -> Result<(), Why> {
+    fn joint(&self, chain: &mut Chain, j: usize, forward: bool, loose: bool) -> Result<(), Why> {
         let kind = self.kind(j).ok_or(Why::Untreated(j))?;
         let list = ways(kind).ok_or(Why::Untreated(j))?;
         let drive = self.drives.iter().position(|d| d.joint == j);
@@ -603,4 +600,3 @@ impl<'a> Machine<'a> {
         (f, jac)
     }
 }
-
