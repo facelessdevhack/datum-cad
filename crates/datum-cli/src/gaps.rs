@@ -12,7 +12,8 @@ const TELLING_MM: f64 = 0.01;
 const NAMED: usize = 4;
 
 /// What a requirement names or what is nearer than [`NEAR_MM`] always; the rest is left out with
-/// `--brief`, but not a pair that was not measured.
+/// `--brief`, but not a pair that was not measured. How small a gap may be elsewhere is told in
+/// the full report, and with `--brief` for what a requirement names.
 pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> String) {
     let shown = Shown::of(design, sweep.joint);
     let drive = format!(
@@ -29,7 +30,9 @@ pub(crate) fn print(design: &Design, sweep: &Sweep, name: impl Fn(usize) -> Stri
             Nearest::Seen { gap, at, least } => {
                 // (`at` counts as the report does.)
                 let at = shown.text(at - shown.value(0.0));
-                let bound = if gap - least > TELLING_MM {
+                // (With `--brief` only for what a requirement names: nearly every level stretch
+                // of a machine has such a bound.)
+                let bound = if gap - least > TELLING_MM && (g.asked || !report::brief()) {
                     format!("; elsewhere it may be down to {least:.3}mm")
                 } else {
                     String::new()

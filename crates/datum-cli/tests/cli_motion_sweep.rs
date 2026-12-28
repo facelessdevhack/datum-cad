@@ -379,6 +379,13 @@ fn a_carriage_running_into_a_panel_nut_fails_the_motion() {
         "{out}"
     );
     assert_eq!(code, Some(1), "{out}");
+    // Short of the nut: the gap line says what was measured beside the part as drawn.
+    let short = NUT_RAIL.replace("0mm, 130mm, AT", "0mm, 30mm, 10mm");
+    let (_, out) = run(&["assembly", &write(&dir, "short.datum", &short)]);
+    assert!(
+        out.contains("gap: `base` with its panel nut / `sleeve` — smallest gap seen "),
+        "{out}"
+    );
 }
 
 /// A wedge: `drive` slides in +X on the base, `lift` in +Y, and the slanted rail between them ties
@@ -484,4 +491,39 @@ fn main() {{
         );
         assert_eq!(code, Some(1), "{out}");
     }
+}
+
+// Value: protects=a machine whose second carriage gets to the ends of its rail only where the first one makes way is left undecided, and the line says what decides it; fails_when=the stretch the others can follow is passed, or the line gives no way on; why_new=no test had a joint that only goes on where another makes way; seam=drives::pick; no_claim=what the poses beyond the stretch hold
+#[test]
+fn a_joint_that_others_have_to_make_way_for_is_undecided_and_says_what_to_do() {
+    let dir = scratch("make_way");
+    let rail = |a: &str, b: &str, k: usize, hi: u32, at: &str| {
+        format!("rail(provide({a}.r{k}, S {{ d: 2.4mm }}, way(2.4mm)), provide({b}.r{k}, S {{ d: 2mm }}, way(2mm)), -{hi}mm, {hi}mm{at});\n")
+    };
+    let machine = |at: &str| {
+        format!(
+            "struct S {{ d: Length }}
+fn way(d: Length) -> Solid {{ return rotate(cylinder(d, 10mm, datum_z()), 0, 1, 0, 90deg); }}
+fn main() {{
+    process fdm;
+    let base = move(box(60mm, 60mm, 2mm), -30mm, -30mm, -30mm);
+    let a = move(box(4mm, 4mm, 4mm), -2mm, -2mm, 14mm);
+    let b = move(box(2mm, 4mm, 4mm), -1mm, -2mm, 2mm);
+    {}{}{}    emit assembly(base, a, b);
+}}",
+            rail("base", "a", 0, 11, ""),
+            rail("base", "b", 1, 18, ""),
+            rail("a", "b", 2, 12, at),
+        )
+    };
+    let (_, out) = run(&["assembly", &write(&dir, "no_at.datum", &machine(""))]);
+    let line = out.lines().find(|l| l.contains("have to make way for it"));
+    let line = line.unwrap_or_else(|| panic!("{out}"));
+    assert!(line.trim_start().starts_with("INDETERMINATE: "), "{line}");
+    assert!(
+        line.ends_with("put `at` on the joint that drives the machine"),
+        "{line}"
+    );
+    let (_, out) = run(&["assembly", &write(&dir, "at.datum", &machine(", 0mm"))]);
+    assert!(!out.contains("INDETERMINATE: motion of"), "{out}");
 }

@@ -348,7 +348,8 @@ impl Probe<'_> {
                     let shown = super::Shown::of(design, d.joint);
                     cut.undersampled = Some(format!(
                         "{} #{} is swept from {} to {} only: farther on in its range other joints \
-                         have to make way for it, and those poses are not looked at",
+                         have to make way for it, and those poses are not looked at; put `at` on the \
+                         joint that drives the machine",
                         design.mech_joints[d.joint].kind.form(),
                         d.joint,
                         shown.text(part.0),

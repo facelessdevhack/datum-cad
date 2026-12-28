@@ -102,6 +102,22 @@ fn a_near_pair_is_told_with_its_gap_and_its_place() {
     }
 }
 
+// Value: protects=the short report keeps to the gap seen for a pair no requirement names; how small it may be elsewhere is told in the full report, and for a named pair in both; fails_when=--brief repeats the bound on every level stretch, or a requirement loses it; why_new=the other tests read the --brief line only; seam=gaps::print; no_claim=none
+#[test]
+fn the_bound_elsewhere_is_left_out_of_the_short_report_unless_asked() {
+    let bound = |source: &str, args: &[&str]| {
+        let text = assembly(source, args, true);
+        let line = line(&text, "post").unwrap_or_else(|| panic!("{text}"));
+        told(line).2
+    };
+    let unasked = passing("");
+    assert!(bound(&unasked, &[]).is_some());
+    assert_eq!(bound(&unasked, &["--brief"]), None);
+    let asked = passing("obligation(clearance(car, post) >= 0.1mm, fdm);");
+    assert!(bound(&asked, &[]).is_some());
+    assert!(bound(&asked, &["--brief"]).is_some());
+}
+
 // Value: protects=a pair that stays beyond 2 mm is said to only where a requirement asks for it, and never with a number that was not measured; fails_when=the distance of boxes is printed, or a requirement gets no answer; why_new=as above; seam=as above; no_claim=none
 #[test]
 fn a_pair_beyond_two_millimetres_has_no_number() {
