@@ -816,7 +816,7 @@ pub(crate) fn render(
 ) -> Result<Vec<PathBuf>, Fail> {
     use datum_core::dimension::{driven_dimensions, project_dims};
     use datum_core::draw::ViewDir;
-    use datum_core::geom::{lower_shape_to, GeometryBackend, GeometryError};
+    use datum_core::geom::{lower_shape_to_with_warnings, GeometryBackend, GeometryError};
     use datum_core::Severity;
     use datum_render::pictures::{Painter, RenderView};
 
@@ -852,8 +852,10 @@ pub(crate) fn render(
     let root = (eval.root).ok_or_else(|| failed("nothing to draw", &"the part is empty"))?;
 
     let mut backend = datum_occt::OcctBackend::new();
-    let (part, _) = lower_shape_to(&eval.design, &mut backend, root)
+    let lowered = lower_shape_to_with_warnings(&eval.design, &mut backend, root)
         .map_err(|e| target.rejected(&e, "the part does not build with these values"))?;
+    report::diagnostics(&lowered.warnings, &target.sources);
+    let part = lowered.handle;
     let no_picture = |e: GeometryError| match e.code {
         Some(code) => failed(&format!("[{code}] no picture"), &e.message),
         None => failed("no picture", &e.message),

@@ -5097,6 +5097,7 @@ fn run_optimize(
 
     // MATERIAL SELECTION mode: `--material <budget grams>`.
     if let Some(budget) = material_budget {
+        report_left_out(input, file);
         return run_material_selection(input, budget);
     }
 
@@ -5208,7 +5209,40 @@ fn run_optimize(
         _ => Status::Fail,
     };
     let outcome = run_param_search(&config, &verdict);
+    report_left_out(input, file);
     report_optimize_outcome(&config, &outcome, &filename)
+}
+
+/// Say once (`W0448`) which surfaces of an imported assembly the measured volume is without. The
+/// probes build without warnings, so only such a design is built once more, at its defaults.
+fn report_left_out(input: datum_core::pipeline::CompileInput, file: &Path) {
+    #[cfg(feature = "occt")]
+    {
+        let result = input.compile_with_overrides(&Default::default());
+        let Some(design) = result.design.as_ref().filter(|_| result.accepted()) else {
+            return;
+        };
+        let imports =
+            |s: &datum_core::ir::Shape| matches!(s.kind, datum_core::ir::ShapeKind::ImportedAssembly { .. });
+        if !design.shapes.iter().any(imports) {
+            return;
+        }
+        let mut backend = datum_occt::OcctBackend::new();
+        let mut left_out: Vec<datum_core::Diagnostic> = Vec::new();
+        for root in emit_roots(&result) {
+            let Ok(lowered) =
+                datum_core::geom::lower_shape_to_with_warnings(design, &mut backend, root)
+            else {
+                continue; // the outcome says what does not build
+            };
+            for warning in lowered.warnings {
+                if warning.code.as_deref() == Some("W0448") && !left_out.contains(&warning) {
+                    left_out.push(warning);
+                }
+            }
+        }
+        report::diagnostics(&left_out, &result.source_map(&file.display().to_string()));
+    }
 }
 
 /// Parse a `<lo>..<hi>` range string into `(lo, hi)`. A missing `..`, an

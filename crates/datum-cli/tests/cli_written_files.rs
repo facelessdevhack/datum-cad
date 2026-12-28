@@ -340,3 +340,40 @@ fn no_part_and_no_file(source: &str, machine: bool) {
     let old = std::fs::read_to_string(dir.path().join("old.step")).expect("the old file");
     assert_eq!(old, "before");
 }
+
+// Value: protects=`optimize` and the pictures of `configure` say that a surface of an imported assembly is left out, as the other commands do; fails_when=the mass or the picture is without it and nobody is told; why_new=both were silent (#207); seam=none; no_claim=the number.
+#[test]
+fn optimize_and_the_pictures_say_that_a_surface_is_left_out() {
+    let dir = design(
+        "import_assembly a \"a.step\";\nfn main() { process fdm; emit p(); }\n\
+         fn p(w: Length = 3mm) -> Part { return assembly(a, move(box(w, w, w), 100mm, 0mm, 0mm)); }\n",
+    );
+    let file = include_str!("../../datum-occt/tests/fixtures/solid_and_sheet.step");
+    std::fs::write(dir.path().join("a.step"), file).expect("write the file");
+    for args in [
+        vec!["optimize", "d.datum", "--material", "100000"],
+        vec![
+            "optimize",
+            "d.datum",
+            "--var",
+            "w",
+            "--range",
+            "2..4",
+            "--minimize",
+            "param",
+        ],
+        vec![
+            "configure",
+            "d.datum",
+            "--headless",
+            "-o",
+            "c.datum",
+            "--render",
+            "r",
+        ],
+    ] {
+        let (code, said) = datum(dir.path(), &args);
+        assert_eq!(code, Some(0), "{args:?}:\n{said}");
+        assert_eq!(said.matches("[W0448]").count(), 1, "{args:?}:\n{said}");
+    }
+}

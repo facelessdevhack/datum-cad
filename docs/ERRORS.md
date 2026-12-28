@@ -4063,9 +4063,9 @@ disambiguation.
   `import_assembly` holds surfaces that are no part of a solid, usually left over from the construction in the
   program it comes from. The message names their products (the first five). They are no members of the
   assembly, and **no check sees them as an obstacle**: a collision with one is not found. The exit code is
-  unaffected. Printed by `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`, `robot-plan` and
-  `verify` with obligations to measure, and shown in the viewer and the answers of `datum mcp`. `optimize`
-  and the pictures of `configure` leave the surfaces out without the warning; `check` reads no file.
+  unaffected. Printed by `build -o`, `export`, `draw`, `inspect`, `lookup`, `assembly`, `robot-plan`,
+  `optimize` (its mass or volume is of the solids only), `configure --render` and `verify` with obligations
+  to measure, and shown in the viewer and the answers of `datum mcp`. `check` reads no file.
   **Fix:** nothing, if they are left over; if one stands for a part (a sheet, a
   membrane), export that part as a solid with its thickness.
 - **`E0449` (geom): illegal in-place edit of an imported solid.** An `import_geometry` part is a **foreign,
