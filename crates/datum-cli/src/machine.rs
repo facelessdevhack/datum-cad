@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 use crate::bodies::Written;
 use crate::report;
 
+mod retention;
+
 /// What the command was asked to hand out.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Asked<'a> {

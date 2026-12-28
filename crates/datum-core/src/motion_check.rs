@@ -112,6 +112,7 @@ mod nearest;
 mod poses;
 pub mod position;
 mod shown;
+mod slide;
 mod springs;
 mod statics;
 #[cfg(test)]
@@ -121,6 +122,7 @@ pub(crate) use along::{Side, TURN_SLACK};
 pub use nearest::{Nearest, PairGap, GAP_MM, NEAR_MM};
 pub use poses::SteppedPose;
 pub use shown::Shown;
+pub(crate) use slide::slide_pairs;
 pub use springs::SpringRange;
 pub use statics::StaticsRange;
 

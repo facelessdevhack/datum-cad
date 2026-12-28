@@ -3564,34 +3564,7 @@ fn report_checks(
     let retention_design = datum_core::mechanism::retention_view(design);
     let retention = retention_report(&retention_design, graph, solved, &loose);
     datum_core::ride_assembly::note("assembly: retention", t_phase);
-    for r in &retention.results {
-        let what = match r.claim.kind {
-            datum_core::assembly::ClaimKind::Lift => "lift-out",
-            datum_core::assembly::ClaimKind::Spin => "spin",
-            datum_core::assembly::ClaimKind::Axial => "slide-off",
-            datum_core::assembly::ClaimKind::Travel => "run-off",
-        };
-        let tag = match r.status {
-            datum_core::discharge::Status::Pass => "RETAINED",
-            datum_core::discharge::Status::Fail => "NOT RETAINED",
-            datum_core::discharge::Status::Indeterminate => "INDETERMINATE",
-        };
-        let on = if r.claim.kind == datum_core::assembly::ClaimKind::Axial {
-            "on its pin / guide"
-        } else if r.claim.kind == datum_core::assembly::ClaimKind::Travel {
-            "along its path"
-        } else if datum_core::assembly::claim_is_dovetail(design, &r.claim) {
-            "dovetail"
-        } else {
-            "nest"
-        };
-        report::check(
-            "retention",
-            r.status,
-            tag,
-            format_args!("part #{} {on} {what} — {}", r.member, r.detail),
-        );
-    }
+    machine.retention(&retention);
     datum_core::retention::apply_retention(&mut loose, &retention);
     let mut retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
     if let Some(motion) = &settled_motion {
@@ -4053,10 +4026,7 @@ fn report_checks(
                 report::warning("a dovetail's proof could not be decided (indeterminate)");
             }
             if loose.has_pending() {
-                report::warning(
-                    "a nested part's retention could not be confidently proven \
-                     (indeterminate)",
-                );
+                report::warning("a part is not proven to be held, nor to be loose (indeterminate)");
             }
             if collision.indeterminate() > 0 {
                 report::warning(format_args!(

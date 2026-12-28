@@ -1,0 +1,74 @@
+//! Whether every part stays where it is held: a line for each claim, and a record with its numbers.
+
+use datum_core::assembly::{claim_is_dovetail, ClaimKind};
+use datum_core::discharge::Status;
+use datum_core::retention::{ClaimResult, RetentionReport};
+use datum_core::Span;
+use serde_json::{json, Value};
+
+use super::{exact, exact_all, status, Machine};
+use crate::report;
+
+impl Machine<'_> {
+    /// Every claim of `found`, in its order.
+    pub(crate) fn retention(&self, found: &RetentionReport) {
+        for r in &found.results {
+            let way = match r.claim.kind {
+                ClaimKind::Lift => "lift-out",
+                ClaimKind::Spin => "spin",
+                ClaimKind::Axial => "slide-off",
+                ClaimKind::Travel => "run-off",
+            };
+            let on = match r.claim.kind {
+                ClaimKind::Axial => "on its pin / guide",
+                ClaimKind::Travel => "along its path",
+                _ if claim_is_dovetail(self.design, &r.claim) => "dovetail",
+                _ => "nest",
+            };
+            let tag = match r.status {
+                Status::Pass => "RETAINED",
+                Status::Fail => "NOT RETAINED",
+                Status::Indeterminate => "INDETERMINATE",
+            };
+            let text = format!("part #{} {on} {way} — {}", r.member, r.detail);
+            report::check("retention", r.status, tag, text);
+            // (What passed is counted there.)
+            if report::json() && !(report::brief() && r.status == Status::Pass) {
+                self.claim(r, way);
+            }
+        }
+    }
+
+    fn claim(&self, r: &ClaimResult, way: &str) {
+        let connector = self.design.connectors.get(r.claim.connector);
+        let mm = |v: Option<f64>| v.map(exact);
+        let mut in_the_way: Vec<usize> = r.blockers.clone();
+        in_the_way.extend(r.slid.met.iter().map(|m| m.0));
+        in_the_way.sort_unstable();
+        in_the_way.dedup();
+        let in_the_way: Vec<Value> = (in_the_way.into_iter())
+            .map(|m| json!({ "part": self.name(m), "within_mm": mm(r.slid.meets(m)) }))
+            .collect();
+        let value = json!({
+            "part": self.name(r.member),
+            "partner": self.name(r.claim.partner),
+            "connector": connector.map(|c| c.kind.name()),
+            "joint": connector.and_then(|c| c.kind.mech_joint()),
+            "motion": way,
+            "direction": exact_all(r.claim.axis),
+            "status": status(r.status),
+            "reason": r.detail,
+            "held_by": r.holder.map(|m| self.name(m)),
+            "in_the_way": in_the_way,
+            "guide_holds_over_mm": mm(r.slid.held),
+            "off_after_mm": mm(r.slid.off),
+            "tested_mm": mm(r.slid.tested),
+            "tested_deg": mm(r.slid.turned.map(f64::to_degrees)),
+        });
+        self.record(
+            "retention",
+            connector.map_or(Span::new(0, 0), |c| c.span),
+            value,
+        );
+    }
+}
