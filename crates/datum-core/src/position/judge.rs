@@ -70,6 +70,9 @@ fn assemblies<'d>(design: &'d Design, roots: &[ShapeId]) -> Vec<Assembly<'d>> {
 /// Why a drive position does not fit the joints: a code and what to say.
 type Wrong = (&'static str, String);
 
+/// The joints that stand still, and where.
+type Held = Vec<(usize, f64)>;
+
 impl Assembly<'_> {
     fn owner(&self, interface: usize) -> Owner {
         let shape = self.design.interfaces.get(interface).map(|i| i.face.shape);
@@ -211,8 +214,8 @@ impl Assembly<'_> {
     }
 
     /// The stated drive positions. `Ok(None)`: one of the joints is not in this assembly.
-    fn stated(&self, spec: &PositionSpec) -> Result<Option<Vec<(usize, f64)>>, (Wrong, DriveAt)> {
-        let mut held: Vec<(usize, f64)> = Vec::new();
+    fn stated(&self, spec: &PositionSpec) -> Result<Option<Held>, (Wrong, DriveAt)> {
+        let mut held = Held::new();
         for at in &spec.at {
             let Some(j) = self.joint(at).map_err(|w| (w, *at))? else {
                 return Ok(None);

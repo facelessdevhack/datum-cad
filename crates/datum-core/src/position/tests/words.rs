@@ -86,7 +86,7 @@ fn a_link_that_is_too_short_fails_with_its_true_numbers() {
         drawn: 60.0_f64.to_radians(),
         side: 1.0,
     };
-    let (pin, rod, _) = [1.0, -1.0]
+    let (_, rod, _) = [1.0, -1.0]
         .into_iter()
         .filter_map(|side| FourBar { side, ..bar }.pose(bar.drawn))
         .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
