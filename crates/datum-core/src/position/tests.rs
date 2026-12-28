@@ -6,7 +6,9 @@ use crate::assembly::build_graph;
 use std::f64::consts::{PI, TAU};
 
 mod edges;
+mod holds;
 mod spatial;
+mod whole;
 mod words;
 
 type P = [f64; 2];

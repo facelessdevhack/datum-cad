@@ -31,7 +31,7 @@ fn carrier(gap: f64, range: &str, more: &str) -> String {
     machine(&marks, &(joints + more), "base, crank, plate, rocker")
 }
 
-fn verdicts(src: &str) -> Vec<ObligationResult> {
+pub(super) fn verdicts(src: &str) -> Vec<ObligationResult> {
     let r = crate::pipeline::compile(src);
     assert!(r.accepted(), "{:#?}\n{src}", r.diagnostics);
     let roots: Vec<_> = r.emits.iter().filter_map(|e| e.shape).collect();
@@ -39,12 +39,12 @@ fn verdicts(src: &str) -> Vec<ObligationResult> {
     super::super::judge(&design, &roots).into_values().collect()
 }
 
-fn ask(what: &str) -> String {
+pub(super) fn ask(what: &str) -> String {
     format!("    obligation({what}, fdm);\n")
 }
 
 /// As [`carrier`], with the sides of joint 0 given a name.
-fn with_sides(gap: f64, more: &str) -> String {
+pub(super) fn with_sides(gap: f64, more: &str) -> String {
     let src = carrier(gap, ", 0deg, 60deg", more);
     let sides = "    let one = provide(base.o_a, Seat { d: 1mm }, o);\n    \
                  let two = provide(crank.o_b, Seat { d: 1.2mm }, o);\n    pivot(one, two";

@@ -213,16 +213,19 @@ fn travelled(ends: &[Span], rates: &[Step]) -> (Travel, (f64, Option<usize>)) {
     (travel, open)
 }
 
-/// The distance (mm) and the angle (rad) of two places with no joint between them.
-pub(super) fn fixed(m: &Machine, a: &Place, b: &Place) -> Result<[Span; 2], Why> {
+/// The distance (mm) or the angle (rad) of two places with no joint between them.
+pub(super) fn fixed(m: &Machine, a: &Place, b: &Place, angle: bool) -> Result<Span, Why> {
     let chain = m.between(a, b)?;
     let (end, _) = chain.end(|_| Num::ZERO);
+    let (_, rates) = chain.end(|s| m.value(&[], s));
+    let what = if angle { What::Angle } else { What::Distance };
+    let free = Way::free(what, &rates)?;
+    if angle {
+        return Ok(on_turn(&end, [0.0; 3], around(&end) + free + BAND.1));
+    }
     let mid = [0, 1, 2].map(|i| end.0[i][3].c);
     let off = up(length([0, 1, 2].map(|i| end.0[i][3].r)));
-    Ok([
-        on_line(mid, [0.0; 3], off + BAND.0),
-        on_turn(&end, [0.0; 3], around(&end) + BAND.1),
-    ])
+    Ok(on_line(mid, [0.0; 3], off + free + BAND.0))
 }
 
 impl Way<'_> {
@@ -483,7 +486,7 @@ impl Way<'_> {
     fn free(what: What, rates: &[Rate]) -> Result<f64, Why> {
         let mut all = 0.0;
         for r in rates {
-            let Source::Free { joint, up_to } = r.source else {
+            let Source::Free { by, up_to } = r.source else {
                 continue;
             };
             let speed: f64 = match what {
@@ -491,7 +494,7 @@ impl Way<'_> {
                 _ => r.d.0.iter().map(|row| row[3].size()).sum(),
             };
             if !(speed <= STILL && (up_to.is_finite() || speed <= f64::MIN_POSITIVE * 8.0)) {
-                return Err(Why::Loose(joint));
+                return Err(by);
             }
             all += speed * if up_to.is_finite() { up_to } else { 0.0 };
         }

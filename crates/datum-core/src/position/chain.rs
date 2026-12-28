@@ -1,5 +1,6 @@
 //! The joints of a machine as chains of rigid motions with a radius, and what each coordinate moves.
 
+use super::holds::{one_line, Holds, Open};
 use super::number::{dot, up, Num, Rigid};
 use super::{Why, SIZE};
 use crate::assembly::{AssemblyGraph, Transform};
@@ -11,7 +12,13 @@ use std::f64::consts::{PI, TAU};
 /// Rotation rows count as on this arm (mm), as in datum's solver.
 pub(super) const ARM_MM: f64 = 10.0;
 /// Axes this near to each other (mm, rad) count as one line that a body can spin about.
-const ONE_LINE: (f64, f64) = (1e-10, 1e-13);
+pub(super) const ONE_LINE: (f64, f64) = (1e-10, 1e-13);
+
+/// Two parts drawn this near (mm, sines) are drawn where a connector puts them.
+const STILL: f64 = 1e-9;
+
+/// Two places nearer to each other (mm) than this give no direction.
+const APART: f64 = 1e-3;
 
 /// How far past its range a joint counts as inside (mm, rad), as for `E0777`.
 pub(super) const ON_RANGE: f64 = 1e-7;
@@ -32,8 +39,8 @@ pub(super) enum Source {
     Unknown(usize),
     /// A driven joint: [`Machine::drives`] of this index.
     Drive(usize),
-    /// A joint nothing holds; it may stand anywhere up to this far from 0.
-    Free { joint: usize, up_to: f64 },
+    /// What nothing holds: it may stand anywhere up to this far from 0. `by` names it.
+    Free { by: Why, up_to: f64 },
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +217,9 @@ pub(super) struct Machine<'a> {
     spinners: Vec<Vec<usize>>,
     spun: BTreeSet<usize>,
     body: Vec<usize>,
+    holds: Holds,
+    /// The members as drawn.
+    placed: Vec<Option<Transform>>,
     pub(super) drives: Vec<Drive>,
     loops: Vec<(usize, Chain)>,
     /// What the gaps leave out: how far the spins that were given away move them.
@@ -255,8 +265,13 @@ impl<'a> Machine<'a> {
         for (k, e) in walk.tree.iter().enumerate() {
             parent[e.child] = Some(k);
         }
+        let placed = walk.place(design, &zero);
+        let driven = |j: usize| drives.iter().any(|d| d.joint == j);
+        let holds = Holds::of(design, graph, &walk, &placed, &driven);
         let mut m = Machine {
             design,
+            holds,
+            placed,
             parent,
             unknowns: Vec::new(),
             first: BTreeMap::new(),
@@ -280,8 +295,12 @@ impl<'a> Machine<'a> {
         // The others move on their own.
         let near = m.drives.iter().map(|d| d.joint).collect();
         let (cuts, _) = m.linked(near)?;
-        m.give_away_spins(&cuts, &zero);
+        m.give_away_spins(&cuts);
+        let mut as_drawn = m.body.clone();
         for &(c, ref joints) in &cuts {
+            if m.says_nothing(c, &mut as_drawn) {
+                continue;
+            }
             for &j in joints {
                 if m.settled(j) || m.first.contains_key(&j) {
                     continue;
@@ -311,6 +330,10 @@ impl<'a> Machine<'a> {
                 Some(j) => m.joint(&mut chain, j, false, false)?,
                 None => {
                     let conn = &design.connectors[cut.connector];
+                    let [a, b] = [cut.member_a, cut.member_b].map(|x| m.holds.group[x]);
+                    if a != b && !m.pinned(cut.connector) {
+                        return Err(Why::Unheld(cut.connector));
+                    }
                     let twist = crate::assembly::located_twist(design, conn, &[]);
                     chain.fixed(&frame(&twist)?.inverse());
                 }
@@ -318,10 +341,43 @@ impl<'a> Machine<'a> {
             chain.fixed(&frame(&cut.f_a)?.inverse());
             m.route(&mut chain, cut.member_a, cut.member_b, &BTreeSet::new())?;
             chain.fixed(&frame(&cut.f_b)?);
+            // How far it is turned would have to be known.
+            let open = |l: &Link| match l.source {
+                Source::Free { by, .. } => matches!(by, Why::Unheld(_)).then_some(by),
+                _ => None,
+            };
+            if let Some(why) = chain.links.iter().find_map(open) {
+                return Err(why);
+            }
             m.hidden = m.hidden.max(m.slip(&chain).0 + m.slip(&chain).1 * ARM_MM);
             m.loops.push((cut.connector, chain));
         }
         Ok(m)
+    }
+
+    /// Whether the loop of cut `c` only repeats one that is there: a second bolt between two parts
+    /// that another one holds as drawn already. `as_drawn`: the bodies with what the loops so far
+    /// join in one. (Where the parts are drawn apart there, it is a loop of its own.)
+    fn says_nothing(&self, c: usize, as_drawn: &mut [usize]) -> bool {
+        let cut = &self.walk.cuts[c];
+        let [a, b] = [cut.member_a, cut.member_b];
+        if cut.joint.is_some() || self.holds.group[a] != self.holds.group[b] {
+            return false;
+        }
+        let [x, y] = [a, b].map(|m| root(as_drawn, self.body[m]));
+        if x != y {
+            as_drawn[y] = x;
+            return false;
+        }
+        let at = |m: usize, f: &Transform| Some(self.placed[m]?.compose(f));
+        let (Some(e), Some(f)) = (at(a, &cut.f_a), at(b, &cut.f_b)) else {
+            return false;
+        };
+        let conn = &self.design.connectors[cut.connector];
+        let twist = crate::assembly::located_twist(self.design, conn, &[]);
+        let r = e.compose(&twist).inverse().compose(&f);
+        let still = |i: usize, j: usize| (r.rot[i][j] - f64::from(u8::from(i == j))).abs() < STILL;
+        r.trans.iter().all(|x| x.abs() < STILL) && (0..9).all(|k| still(k / 3, k % 3))
     }
 
     /// The loops with joints that hang together with those of `near` by joints they share, by their
@@ -383,7 +439,7 @@ impl<'a> Machine<'a> {
     /// How far (mm, rad) the end of a chain is off by the spins that were given away: a body turned
     /// back about one of its axes instead of another is off by twice what lies between the two.
     pub(super) fn slip(&self, chain: &Chain) -> (f64, f64) {
-        let n = self.spinners.len() as f64;
+        let n = (self.spinners.len() + self.holds.pins.len()) as f64;
         let turn = 3.0 * ONE_LINE.1;
         (up(n * (3.0 * ONE_LINE.0 + turn * chain.reach())), n * turn)
     }
@@ -436,8 +492,8 @@ impl<'a> Machine<'a> {
     /// joint what it takes from the others, so one of them can stand at 0 without losing a pose.
     /// The joints put to 0 must not close a ring, nor join two bodies that cannot spin: then each
     /// can be brought to 0, one body after the other.
-    fn give_away_spins(&mut self, cuts: &[(usize, BTreeSet<usize>)], zero: &[Vec<f64>]) {
-        let placed = self.walk.place(self.design, zero);
+    fn give_away_spins(&mut self, cuts: &[(usize, BTreeSet<usize>)]) {
+        let placed = &self.placed;
         let mut sides: BTreeMap<usize, Vec<(usize, Transform)>> = BTreeMap::new();
         let mut ends: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
         let mut meet = |j: usize, sites: [(usize, Transform); 2]| {
@@ -476,12 +532,7 @@ impl<'a> Machine<'a> {
             turns && !ranged && !self.driven(j)
         };
         let one_line = |side: &[(usize, Transform)]| {
-            let near = |e: &Transform, f: &Transform| {
-                let r = e.inverse().compose(f);
-                let off = r.trans[0].abs().max(r.trans[1].abs());
-                off <= ONE_LINE.0 && r.rot[0][2].abs().max(r.rot[1][2].abs()) <= ONE_LINE.1
-            };
-            (side.iter()).all(|(_, e)| side.iter().all(|(_, f)| near(e, f)))
+            (side.iter()).all(|(_, e)| side.iter().all(|(_, f)| one_line(e, f)))
         };
         let mut group: Vec<usize> = (0..self.body.len()).collect();
         let mut still = vec![true; self.body.len()];
@@ -534,7 +585,10 @@ impl<'a> Machine<'a> {
                         Motion::Along(_) => f64::INFINITY,
                     };
                     let up_to = range.map_or(full, |(lo, hi)| lo.abs().max(hi.abs()));
-                    Source::Free { joint: j, up_to }
+                    Source::Free {
+                        by: Why::Loose(j),
+                        up_to,
+                    }
                 }
             };
             moves.push((way, source));
@@ -543,7 +597,7 @@ impl<'a> Machine<'a> {
             moves.push((
                 Motion::About,
                 Source::Free {
-                    joint: j,
+                    by: Why::Loose(j),
                     up_to: PI,
                 },
             ));
@@ -565,7 +619,30 @@ impl<'a> Machine<'a> {
         b: usize,
         loose: &BTreeSet<usize>,
     ) -> Result<(), Why> {
-        for (e, down) in self.edges(a, b)? {
+        let edges = self.edges(a, b)?;
+        let fixed = |e: usize| matches!(self.walk.tree[e].motion, EdgeMotion::Fixed(_));
+        let group = |m: usize| self.holds.group[m];
+        let behind = |&(e, down): &(usize, bool)| {
+            let e = &self.walk.tree[e];
+            if down {
+                e.child
+            } else {
+                e.parent
+            }
+        };
+        // Up to here the way comes back to the group it is in: what is between stands as drawn.
+        let (mut here, mut back) = (a, 0);
+        for (k, &(e, down)) in edges.iter().enumerate() {
+            if k >= back && fixed(e) {
+                let run = edges[k..].iter().take_while(|(e, _)| fixed(*e));
+                let same = run.map(behind).enumerate();
+                let last = same.filter(|(_, m)| group(*m) == group(here)).last();
+                back = last.map_or(k, |(i, _)| k + i + 1);
+                if k >= back {
+                    self.leave(chain, self.walk.tree[e].connector, here)?;
+                }
+            }
+            here = behind(&(e, down));
             match &self.walk.tree[e].motion {
                 EdgeMotion::Fixed(t) => {
                     let t = frame(t)?;
@@ -587,6 +664,40 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
+    /// Whether a connector carries a pin: its turn moves only that.
+    fn pinned(&self, connector: usize) -> bool {
+        self.holds.pins.values().any(|c| *c == connector)
+    }
+
+    /// Append what connector `c` leaves open, seen from member `m` on one side of it.
+    fn leave(&self, chain: &mut Chain, c: usize, m: usize) -> Result<(), Why> {
+        match self.holds.open.get(&c) {
+            Some(_) if self.pinned(c) => Ok(()),
+            None => Ok(()),
+            Some(Open::More) => Err(Why::Unheld(c)),
+            Some(Open::Turn(line)) => self.turn(chain, c, line, m),
+        }
+    }
+
+    fn turn(&self, chain: &mut Chain, c: usize, line: &Transform, m: usize) -> Result<(), Why> {
+        let at = self.placed[m].ok_or(Why::Apart)?.inverse().compose(line);
+        let by = Why::Unheld(c);
+        chain.fixed(&frame(&at)?);
+        chain.moving(Motion::About, 1.0, Source::Free { by, up_to: PI });
+        chain.fixed(&frame(&at)?.inverse());
+        Ok(())
+    }
+
+    /// What is open of a place on a pin, seen from anywhere else.
+    fn on_pin(&self, chain: &mut Chain, m: usize, other: usize) -> Result<(), Why> {
+        let of = |m: usize| self.holds.group[m];
+        let pin = self.holds.pins.get(&of(m)).filter(|_| of(m) != of(other));
+        match pin.and_then(|c| Some((c, self.holds.open.get(c)?))) {
+            Some((&c, Open::Turn(line))) => self.turn(chain, c, line, m),
+            _ => Ok(()),
+        }
+    }
+
     /// From the frame `a` on one member to the frame `b` on another. A spinning body that the way
     /// goes through by two of its joints moves nothing behind it: what it adds to one it takes from
     /// the other. With one of them alone its spin is a free coordinate.
@@ -601,9 +712,23 @@ impl<'a> Machine<'a> {
         }
         let mut chain = Chain::new();
         chain.fixed(&frame(&a.frame)?.inverse());
+        self.on_pin(&mut chain, a.member, b.member)?;
         self.route(&mut chain, a.member, b.member, &loose)?;
+        self.on_pin(&mut chain, b.member, a.member)?;
         chain.fixed(&frame(&b.frame)?);
         Ok(chain)
+    }
+
+    /// The unit vector from one place to another that stands to it as drawn, in the frame of the
+    /// first. `None`: they are not fixed to each other, or at one place.
+    pub(super) fn line(&self, from: &super::Place, to: &super::Place) -> Option<[f64; 3]> {
+        if self.holds.group.get(from.member) != self.holds.group.get(to.member) {
+            return None;
+        }
+        let (end, _) = self.between(from, to).ok()?.end(|_| Num::ZERO);
+        let way = [0, 1, 2].map(|i| end.0[i][3].c);
+        let size = way.iter().map(|x| x * x).sum::<f64>().sqrt();
+        (size > APART).then(|| way.map(|x| x / size))
     }
 
     /// The number of unknowns; the way's own coordinate `t` stands behind them.

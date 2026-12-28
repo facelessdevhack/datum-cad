@@ -19,7 +19,8 @@
 //! - A drive that starts at a place where it turns back may be drawn just short of it, and has to
 //!   give way first: once, by at most the band.
 //!
-//! Not counted, at misfits and sizes no machine is made with: loops that leave gaps between them as
+//! Not counted, at misfits and sizes no machine is made with: of several connectors that hold the
+//! same two parts one is asked whether it closes, and the others are where it puts them; loops that leave gaps between them as
 //! drawn (up to what counts as closed, 0.001 mm) may share them otherwise than the first pose here
 //! does, so a joint drawn that near its stop may be called past it; and a travel at the end of a
 //! lever some hundred thousand times as long as the crank that turns it (80 m on 0.1 mm) may be off
@@ -33,9 +34,12 @@
 //! # The argument
 //!
 //! *Assumed.* The joints are ideal, their frames are the ones the source gives (made true turns:
-//! `number::Rigid::of`), a connector that is no joint holds its two parts as drawn, and the drive
+//! `number::Rigid::of`), the connectors that hold two parts hold them as drawn, and the drive
 //! is moved, the other drives held, all else follows. Numbers carry a radius that holds every
-//! rounding (`number`), so an inequality that is computed is one that holds.
+//! rounding (`number`), so an inequality that is computed is one that holds. What the connectors
+//! that are no joints leave open (`holds`) may stand anywhere: it is let into the bounds where it
+//! moves nothing, and ends the proof where it moves something or is in a loop. The turn of a pin
+//! that only spins in place does not count for what stands on its joints.
 //!
 //! *Equations.* `z` are the coordinates of all joints in the loops that hang together with the
 //! drives by shared joints (what moves elsewhere binds none of them), `t` the way's own
@@ -86,6 +90,7 @@
 //! works two ways may meet. There the proof ends undecided.
 
 mod chain;
+mod holds;
 mod judge;
 mod measure;
 mod number;
@@ -99,7 +104,7 @@ use chain::{Drive, Machine};
 use number::Num;
 use proof::{Fail, Piece, Station};
 
-pub use judge::{judge, wrong_drives};
+pub use judge::{judge, wrong_places};
 pub use measure::{Bound, Extent, Travel};
 
 /// The largest length, offset, range and travel (mm) and turn (rad, 100 full ones) spoken of.
@@ -129,6 +134,9 @@ pub enum Why {
     Close,
     /// Nothing decides where this joint stands: it can move with the drives held.
     Loose(usize),
+    /// Nothing decides how this connector lets its two parts stand to each other: how far a printed
+    /// screw or a part on a single bolt is turned.
+    Unheld(usize),
     /// A joint without a straight or round way of its own (`rail_along`, `flexure_joint`), or a
     /// drive that is none.
     Untreated(usize),

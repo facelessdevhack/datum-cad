@@ -287,7 +287,7 @@ fn run_semantic_phases(
         // diagnostic two deliverables share is reported once.
         let roots: Vec<crate::ir::ShapeId> = result.emits.iter().filter_map(|e| e.shape).collect();
         let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
-        let wrong = crate::position::wrong_drives(&eval.design, &roots);
+        let wrong = crate::position::wrong_places(&eval.design, &roots);
         result.diagnostics.extend(wrong);
         let mut checked = vec![(&graph, solved)];
         for g in &graphs {
