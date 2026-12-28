@@ -957,11 +957,12 @@ fn too_coarse(t: &TooCoarse, member: Option<String>, run: Box<FemRun>) -> FemInd
         cause: match t.cause {
             CoarseCause::InfillBehindWall => FemCoarseCause::InfillBehindWall,
             CoarseCause::InnerRound { radius } => FemCoarseCause::InnerRound { radius },
+            CoarseCause::BetweenEdges { gap } => FemCoarseCause::BetweenEdges { gap },
         },
         member,
         safety_factor: t.safety_factor,
         location: t.location,
-        mesh_size: t.needed.size,
+        mesh_size: t.mesh_size(),
         run,
     }
 }

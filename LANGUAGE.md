@@ -2852,8 +2852,8 @@ fn main() {
   **Two meshes that agree are not enough** where neither can show the stress: elements that hold
   wall and infill at once are too stiff where the load goes through both, one after the other (a pad
   that is pressed flat). There the case is solved once more with elements as small as the wall is
-  thick (`h … mm where that was too coarse` in the report). Where such a mesh does not fit under the
-  cap, or is not enough, the case is INDETERMINATE (`W0802`, `NOT SETTLED`), never a pass.
+  thick (`h … mm where that was too coarse` in the report). Where such a mesh is too large, or not
+  enough, the case is INDETERMINATE (`W0802`, `NOT SETTLED`), never a pass.
   **Small fillets are refined automatically:** a curved face of radius `R` (a fillet, a hole, a
   round) gets elements of about `2πR / 12` (12 per full turn — three across a quarter-round
   fillet), never larger than `h` and never smaller than `h / 4`; the refined solve uses 20 per
@@ -2863,8 +2863,8 @@ fn main() {
   `h / 4` only; if its stress then grows, the `W0802` hint names the face's radius and the mesh
   size that lets the refinement reach it. A **hole or inner rounding** too small for that (`R` under
   about `0.3 h`: the mesher's least number of edges, the same on both meshes, would make it) gets its
-  12 and 20 elements per turn all the same where that at most doubles the mesh. Otherwise a case in
-  which it lies in stressed material (half of the governing stress) is INDETERMINATE (`W0802`,
+  12 and 20 elements per turn all the same where that at most doubles the mesh, or leaves it below
+  150,000 tetrahedra (an assembly 10,000). Otherwise a case in which it lies in stressed material (half of the governing stress) is INDETERMINATE (`W0802`,
   `NOT SETTLED`, with the radius and the mesh size it needs). Known are cylinders, cones, spheres
   and tori, not free-form faces.
 - **Singular edges — peaks that keep rising never govern.** Some edges are stress singularities
@@ -2898,6 +2898,12 @@ fn main() {
     vanishes: when the safety factor it implies is below the governing one it is reported as
     warning **`W0816`** with the member, location, stress and the safety factor it would imply
     — a warning only: it never changes a verdict or the exit code.
+
+  The hot-spot stress needs room: in a thin web between a clamp and a step it would be read in the
+  thick block behind it. Where a zone itself carries more than what is reported, or where the next
+  edge leaves no place for both readings, the case is solved once more with elements a third of the
+  web's thickness (and a sixth of its length), and edge zones as wide as those. That second solve
+  is held to the same limits. Where that is not enough, the case is INDETERMINATE (`W0802`, `NOT SETTLED`), never a pass.
 
   So a sharp re-entrant corner is no longer NOT CONVERGED: its singular peak is a `W0816`, the
   part is judged by the stresses around it. Its real peak depends on the corner's actual

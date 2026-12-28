@@ -312,3 +312,48 @@ fn a_hole_the_mesh_cannot_resolve_has_no_safety_factor() {
     let from_axis = (t.location[0] - 30.0).hypot(t.location[1] - 10.0);
     assert!(from_axis < 1.0, "{:?}", t.location);
 }
+
+#[test]
+fn a_web_between_a_clamp_and_a_step_has_the_bending_stress_of_a_beam() {
+    // A block of 14 mm on a web of 2 mm × 12 mm × 2.6 mm: every place in the web is nearer to the
+    // clamp or to the step than a mesh size.
+    let (length, width, thickness, load) = (2.0, 12.0, 2.6, 20.0);
+    let g = Geometry::GeoScript(format!(
+        "SetFactory(\"OpenCASCADE\");\n\
+         Box(1) = {{0, 0, 0, {}, {width}, 14}};\n\
+         Box(2) = {{-1, -1, {thickness}, {}, 14, 14}};\n\
+         BooleanDifference{{ Volume{{1}}; Delete; }}{{ Volume{{2}}; Delete; }}\n",
+        length + 14.0,
+        length + 1.0,
+    ));
+    let case = LoadCase::new("press").fix("clamp", plane_x(0.0)).force(
+        "end",
+        plane_x(length + 14.0),
+        [0.0, 0.0, -load],
+    );
+    let problem = Problem {
+        geometry: &g,
+        case: &case,
+        material: &pla(),
+        print: &PrintModel::solid(),
+    };
+    // Three elements across the narrow clamp, as `datum simulate` asks for.
+    let size = thickness / 3.0;
+    let settings = Settings {
+        local_sizes: vec![LocalSize {
+            min: [-size; 3],
+            max: [size, width + size, thickness + size],
+            size,
+        }],
+        ..Settings::with_mesh_size(3.0)
+    };
+    let a = engine().analyze(&problem, &settings).unwrap();
+    let bending = 6.0 * load * (length + 14.0) / (width * thickness * thickness);
+    let r = a.result().expect("the web gets a mesh of its own");
+    let beam = pla().tensile_strength_xy / bending;
+    assert!(
+        r.safety_factor.value < 1.1 * beam,
+        "safety factor {} where a beam has {beam}",
+        r.safety_factor.value
+    );
+}

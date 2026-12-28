@@ -15,6 +15,7 @@ fn mesh_in(dir: &Path) -> (TetMesh, String) {
     let opts = MeshOptions {
         size: 2.5,
         refinement: 1.0,
+        finer_from: 1.0,
         local: Vec::new(),
         curvature: None,
         element_cap: 1_000_000,

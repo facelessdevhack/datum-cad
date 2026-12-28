@@ -803,3 +803,26 @@ fn main() {
     let factor = safety_factor_note(&out, "plate / pull");
     assert!((factor / (50.8 / 30.0) - 1.0).abs() < 0.1, "{factor}");
 }
+
+#[test]
+fn a_thin_web_beside_a_clamp_is_no_pass_where_it_breaks() {
+    // The 60 N act 6.4 mm above the middle of a web of 12 mm × 1.2 mm: a shear stress of 71 MPa
+    // (thin rectangle), 123 MPa von Mises with the bending, a safety factor of 0.41.
+    let (code, out) = simulate(
+        "web",
+        r#"
+fn main() {
+    process fdm { infill: 1.0 };
+    let bar = box(14mm + 3.4mm, 12mm, 14mm);
+    let part = cut(bar, move(box(3.4mm + 1mm, 14mm, 14mm), -1mm, -1mm, 1.2mm));
+    part.material = pla;
+    let push = load_case(part, [fixture(move(box(1mm, 12mm, 14mm), -1mm, 0mm, 0mm))], [force(move(box(1mm, 12mm, 14mm), 14mm + 3.4mm, 0mm, 0mm), (0N, 60N, 0N))]);
+    obligation(safety_factor(part, push) >= 2.0, fdm);
+    emit part;
+}
+"#,
+    );
+    assert_eq!(code, Some(1), "{out}");
+    let factor = safety_factor_note(&out, "part / push");
+    assert!((factor / 0.41 - 1.0).abs() < 0.1, "{factor}");
+}

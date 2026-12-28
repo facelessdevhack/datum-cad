@@ -232,6 +232,7 @@ fn curvature_refined_meshes_are_identical_and_finer_on_a_small_hole() {
         let opts = MeshOptions {
             size: 2.0,
             refinement: 1.0,
+            finer_from: 1.0,
             local: Vec::new(),
             curvature,
             element_cap: 1_000_000,

@@ -1041,6 +1041,12 @@ pub enum FemCoarseCause {
         /// Its radius, mm.
         radius: f64,
     },
+    /// The stress between two clamped or sharp edges: what is left of it without their peaks is
+    /// read beyond them.
+    BetweenEdges {
+        /// How far apart they are, mm.
+        gap: f64,
+    },
 }
 
 impl FemCoarseCause {
@@ -1051,6 +1057,9 @@ impl FemCoarseCause {
             }
             FemCoarseCause::InnerRound { radius } => {
                 format!("a hole or inner rounding of radius {radius:.3} mm in stressed material")
+            }
+            FemCoarseCause::BetweenEdges { gap } => {
+                format!("the stress between two clamped or sharp edges {gap:.3} mm apart")
             }
         }
     }
@@ -1269,7 +1278,7 @@ impl FemIndeterminate {
                 Some(run)
             }
             FemIndeterminate::TooCoarse {
-                cause: FemCoarseCause::InnerRound { .. },
+                cause: FemCoarseCause::InnerRound { .. } | FemCoarseCause::BetweenEdges { .. },
                 run,
                 ..
             } => Some(run),

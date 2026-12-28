@@ -61,7 +61,7 @@ use crate::error::{FemError, RegionKind};
 use crate::geom::{add, dot, norm, scale, sub, NearestTriangles, Vec3};
 use crate::material::{check as check_material, level_fraction, Material, PrintModel};
 use crate::mesh::{mesh_geometry, BoundaryFacet, Geometry, LocalSize, MeshOptions, TetMesh};
-use crate::settled::{passes, round_too_coarse, too_coarse, TooCoarse};
+use crate::settled::{passes, Agreed, TooCoarse};
 use crate::solve::{
     classify_edge_zone, fixture_rim_edges, post_process, reentrant_edges, shell_levels, Extremum,
     Level, PostInput, SingularEdge, Solution, Timings,
@@ -447,14 +447,6 @@ pub fn assembly_convergence(
             deflection_body = b;
         }
     }
-    let weakest = bodies
-        .get(governing)
-        .map_or(0.0, |r| 1.0 / r.safety_factor.value);
-    for (b, refined) in refined.bodies.iter().enumerate() {
-        if let Some(detail) = too_coarse(refined, weakest) {
-            return AssemblyConvergence::TooCoarse { body: b, detail };
-        }
-    }
     let mut flags = (false, false, false);
     for r in &bodies {
         if let Bound::MeshLimitedUpperBound {
@@ -599,11 +591,17 @@ struct Model {
     fasteners: Vec<PlacedFastener>,
 }
 
+/// The members of an assembly are small against its mesh size, and a contact takes dozens of solves:
+/// only a refined member that would be nearly the base one again is made finer
+/// ([`MeshOptions::finer_from`]).
+const MEMBER_FINER_FROM: f64 = 0.85;
+
 pub(crate) fn solve_assembly_level(
     tools: &Toolchain,
     problem: &AssemblyProblem<'_>,
     level: &Level,
     exclusion_distance: f64,
+    finer: &[LocalSize],
     limits: &crate::solve::Limits,
     classifier: &mut dyn FacetClassifier,
 ) -> Result<AssemblySolution, FemError> {
@@ -623,6 +621,7 @@ pub(crate) fn solve_assembly_level(
         let opts = MeshOptions {
             size: h,
             refinement: level.refinement,
+            finer_from: MEMBER_FINER_FROM,
             local: level.local.clone(),
             curvature: level.curvature,
             element_cap: left,
@@ -808,6 +807,7 @@ pub(crate) fn solve_assembly_level(
             ],
             exclusion_distance,
             crate::solve::corner_zone_depth(problem.bodies[b].print),
+            finer,
         );
         let body = &problem.bodies[b];
         let sol = post_process(
@@ -1563,6 +1563,7 @@ impl Engine {
                 problem,
                 &settings.level(refinement, finer, dir.join(name)),
                 excl,
+                finer,
                 &settings.limits,
                 classifier,
             )
@@ -1577,11 +1578,23 @@ impl Engine {
                 .bodies
                 .get(r.governing)
                 .map_or(0.0, |b| 1.0 / b.safety_factor.value);
-            let found = refined
+            let bodies = r
                 .bodies
                 .iter()
+                .zip(coarse.bodies.iter().zip(&refined.bodies));
+            let found = bodies
                 .enumerate()
-                .find_map(|(body, s)| Some((body, round_too_coarse(s, settings, weakest)?)));
+                .find_map(|(body, (told, (coarse, refined)))| {
+                    let agreed = Agreed {
+                        coarse,
+                        refined,
+                        told,
+                        reported: weakest,
+                        settings,
+                        finer,
+                    };
+                    Some((body, agreed.too_coarse()?))
+                });
             if let Some((body, detail)) = found {
                 convergence = AssemblyConvergence::TooCoarse { body, detail };
             }

@@ -386,6 +386,7 @@ fn a_script_handed_in_as_step_never_runs() {
     let options = MeshOptions {
         size: 5.0,
         refinement: 1.0,
+        finer_from: 1.0,
         local: Vec::new(),
         curvature: None,
         element_cap: 1_000_000,

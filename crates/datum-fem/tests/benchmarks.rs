@@ -157,6 +157,7 @@ fn tension_bar_from_step_bytes() {
     let options = MeshOptions {
         size: 10.0,
         refinement: 1.0,
+        finer_from: 1.0,
         local: Vec::new(),
         curvature: None,
         element_cap: 10_000,

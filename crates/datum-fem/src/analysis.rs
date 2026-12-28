@@ -57,7 +57,7 @@ use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
 use crate::mesh::{CurvatureRefinement, Geometry, InnerRound, LocalSize, GMSH_EDGES_PER_TURN};
-use crate::settled::{passes, round_too_coarse, too_coarse, TooCoarse};
+use crate::settled::{affordable, passes, Agreed, TooCoarse};
 use crate::solve::{
     cmp_point, solve_level, EdgeZone, Extremum, FixtureExclusion, LayerPeak, Level, Limits,
     Problem, SafetyFactor, SingularEdge, Solution, StressDirection,
@@ -333,11 +333,11 @@ fn envelope(a: Extremum, b: Extremum) -> Extremum {
     }
 }
 
-struct ZoneVerdict<'a> {
-    edge: SingularEdge,
-    levels: Vec<&'a EdgeZone>,
+pub(crate) struct ZoneVerdict<'a> {
+    pub edge: SingularEdge,
+    pub levels: Vec<&'a EdgeZone>,
     growth: f64,
-    singular: bool,
+    pub singular: bool,
 }
 
 /// How far apart the two levels' traces of one edge may lie and still vote for each other: twice
@@ -441,7 +441,7 @@ fn best_partners(from: &[&EdgeZone], to: &[&EdgeZone], reach: f64) -> Vec<Option
 /// utilization's signed change from the base to the refined mesh (relative to the
 /// larger), and singular when that exceeds `tolerance`. Sorted by kind, then by
 /// location.
-fn zone_verdicts<'a>(
+pub(crate) fn zone_verdicts<'a>(
     coarse: &'a Solution,
     refined: &'a Solution,
     tolerance: f64,
@@ -514,13 +514,7 @@ pub fn convergence(
     policy: &ConvergencePolicy,
     material: &Material,
 ) -> Convergence {
-    match convergence_scaled(coarse, refined, policy, material, 0.0) {
-        Convergence::Converged(r) => match too_coarse(refined, 1.0 / r.safety_factor.value) {
-            Some(t) => Convergence::TooCoarse(t),
-            None => Convergence::Converged(r),
-        },
-        other => other,
-    }
+    convergence_scaled(coarse, refined, policy, material, 0.0)
 }
 
 /// The utilization the gate normalizes a part's stress changes by: the larger
@@ -719,6 +713,7 @@ pub(crate) fn check_settings(settings: &Settings) -> Result<(), FemError> {
     crate::mesh::check_options(&crate::mesh::MeshOptions {
         size: settings.mesh_size,
         refinement: 1.0,
+        finer_from: 1.0,
         local: settings.local_sizes.clone(),
         curvature: settings.curvature.at(settings.mesh_size, 1.0),
         element_cap: settings.limits.element_cap,
@@ -848,6 +843,7 @@ impl Engine {
             h,
             || level.mesh(&self.tools, problem.geometry, limits),
             exclusion.distance(h),
+            &[],
             limits.timeout,
             classifier,
         )
@@ -930,8 +926,7 @@ impl Engine {
         Ok(analysis)
     }
 
-    /// [`Settings::with_small_rounds`] where that at most doubles the base mesh of `geometries` and
-    /// leaves the refined one within the cap. `None`: `settings` as they are.
+    /// [`Settings::with_small_rounds`] where the refined mesh with them can be paid for. `None`: `settings` as they are.
     pub(crate) fn resolve_rounds(
         &self,
         geometries: &[&Geometry],
@@ -953,10 +948,13 @@ impl Engine {
             let without = count(settings, "plain");
             (with.join().unwrap_or(None), without)
         });
-        let with = with?;
-        let refined = with / settings.convergence.refinement.powi(3);
-        let fits = without
-            .is_none_or(|n| with <= 2.0 * n && refined <= settings.limits.element_cap as f64);
+        let refined = |base: f64| base / settings.convergence.refinement.powi(3);
+        let most = affordable(
+            geometries.len(),
+            without.map_or(f64::INFINITY, refined),
+            settings.limits.element_cap,
+        );
+        let fits = refined(with?) <= most;
         fits.then_some(fine)
     }
 
@@ -983,6 +981,7 @@ impl Engine {
                     h,
                     || base.mesh(&self.tools, problem.geometry, limits),
                     excl,
+                    finer,
                     limits.timeout,
                     classifier,
                 )
@@ -993,19 +992,25 @@ impl Engine {
             h * r,
             || fine_mesh,
             excl,
+            finer,
             limits.timeout,
             classifier,
         )?;
-        let convergence =
-            match convergence(&coarse, &refined, &settings.convergence, problem.material) {
-                Convergence::Converged(r) => {
-                    match round_too_coarse(&refined, settings, 1.0 / r.safety_factor.value) {
-                        Some(t) => Convergence::TooCoarse(t),
-                        None => Convergence::Converged(r),
-                    }
-                }
-                other => other,
+        let mut convergence =
+            convergence(&coarse, &refined, &settings.convergence, problem.material);
+        if let Convergence::Converged(told) = &convergence {
+            let agreed = Agreed {
+                coarse: &coarse,
+                refined: &refined,
+                told,
+                reported: 1.0 / told.safety_factor.value,
+                settings,
+                finer,
             };
+            if let Some(t) = agreed.too_coarse() {
+                convergence = Convergence::TooCoarse(t);
+            }
+        }
         Ok((coarse, refined, convergence))
     }
 }
@@ -1303,6 +1308,8 @@ pub(crate) mod tests {
             },
             hot_spot_von_mises: None,
             hot_spot_interlayer: None,
+            held: None,
+            read_twice: true,
         }
     }
 
@@ -1752,7 +1759,7 @@ pub(crate) mod tests {
                 [[s, 0.0, 0.0, 0.0, 0.0, 0.0]; 4],
             ));
         }
-        let zones = classify_edge_zone(&nodes, edges, d, 0.0);
+        let zones = classify_edge_zone(&nodes, edges, d, 0.0, &[]);
         let still = vec![[0.0; 3]; nodes.len()];
         post((h, d), nodes, &elements, still, zones, &PrintModel::solid())
     }

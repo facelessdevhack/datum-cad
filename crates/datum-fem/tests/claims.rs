@@ -26,6 +26,7 @@ fn level_in(
     let options = MeshOptions {
         size: size * refinement,
         refinement,
+        finer_from: refinement,
         local: Vec::new(),
         curvature: None,
         element_cap: 100_000,
@@ -335,6 +336,7 @@ fn a_part_is_refused_by_the_elements_it_has_not_by_their_estimate() {
             let options = MeshOptions {
                 size,
                 refinement: 1.0,
+                finer_from: 1.0,
                 local: Vec::new(),
                 curvature: None,
                 element_cap,

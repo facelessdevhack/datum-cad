@@ -88,6 +88,12 @@ pub struct LocalSize {
     pub size: f64,
 }
 
+impl LocalSize {
+    pub(crate) fn holds(&self, p: Vec3) -> bool {
+        (0..3).all(|k| self.min[k] <= p[k] && p[k] <= self.max[k])
+    }
+}
+
 /// Default elements per full turn (2π) of a curved surface or curve at the
 /// base mesh level ([`CurvatureRefinement::elements_per_turn`]): 12 = three
 /// quadratic elements across a quarter-round fillet, element size ≈ `0.52 R`.
@@ -201,6 +207,10 @@ pub struct MeshOptions {
     pub size: f64,
     /// `size` over the base level's, in `(0, 1]`; 1 for a base level.
     pub refinement: f64,
+    /// gmsh makes no element larger than a tenth of the model's diagonal, whatever `size` is. A
+    /// refined level whose `size` is above this part of that tenth takes [`Self::refinement`] of the
+    /// tenth instead.
+    pub finer_from: f64,
     /// Local refinement boxes (each `size` ≤ h is meaningful).
     pub local: Vec<LocalSize>,
     /// Curvature sizing (`None`: sizes from h and `local` only).
@@ -504,9 +514,11 @@ fn driver_script(geometry: &Geometry, opts: &MeshOptions) -> String {
     };
     let largest = if opts.refinement < 1.0 {
         format!(
-            "datum_largest = {:e} * General.BoundingBoxSize;\n\
-             If (datum_largest > {h:e})\n  datum_largest = {h:e};\nEndIf\n\
+            "datum_largest = {h:e};\n\
+             If ({:e} * General.BoundingBoxSize < {h:e})\n  \
+             datum_largest = {:e} * General.BoundingBoxSize;\nEndIf\n\
              Mesh.MeshSizeMax = datum_largest;",
+            opts.finer_from * GMSH_POINT_SIZE,
             opts.refinement * GMSH_POINT_SIZE
         )
     } else {
@@ -1009,6 +1021,7 @@ mod tests {
         let opts = MeshOptions {
             size: 2.0,
             refinement: 1.0,
+            finer_from: 1.0,
             local: vec![LocalSize {
                 min: [0.0; 3],
                 max: [1.0; 3],
@@ -1114,6 +1127,7 @@ mod tests {
         let mut opts = MeshOptions {
             size: 1.0,
             refinement: 1.0,
+            finer_from: 1.0,
             local: Vec::new(),
             curvature: Some(CurvatureSizing {
                 elements_per_turn: 12,
