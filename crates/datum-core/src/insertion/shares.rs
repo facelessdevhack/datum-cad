@@ -6,19 +6,19 @@
 //! by GROWTH. What the two share where the way starts may stay shared until they are apart, and no more
 //! than nothing comes to the least they shared so far. Once they are apart nothing is excused any more.
 //!
-//! A sweep is judged as if nothing were shared at its start first. Only one that finds something is
-//! asked for what that is ([`leave`] on the meshes, [`Swept::leave`] by the kernel).
+//! A sweep is judged as if nothing were shared at its start first. Only one that finds something looks
+//! at what that is, from the start on ([`out_of_the_place`]).
 
 use super::between::{bends, shared, Swept};
 use super::{
     box_separation, clip_for_offsets, decide_overlap, offset_queries, shifted_box, worst,
-    LocatedGeom, MESH_PROOF_ATTEMPTS, MESH_PROVE_AT_ONCE_MM, MOTION_CLEARANCE_ALLOWANCE as NOTHING,
+    LocatedGeom, MESH_PROOF_ATTEMPTS, MOTION_CLEARANCE_ALLOWANCE as NOTHING,
 };
 use crate::assembly::Transform;
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
-use crate::collide::MeshInstance;
+use crate::collide::{judge, judge_quick, MeshInstance, Quick, Verdict};
 use crate::discharge::Status;
-use crate::geom::{GeometryBackend, Handle};
+use crate::geom::{BBox, GeometryBackend, Handle};
 
 /// How thick (mm) what two touching parts share may be, spread over the whole cross-section of the one
 /// that moves. The parts of real machines that touch share up to 0.0015 of it.
@@ -75,11 +75,11 @@ impl Shares {
         }
     }
 
-    /// The most (mm³) they may share at a sample after it, however much it was before.
-    fn at_a_sample(self) -> f64 {
+    /// The most (mm³) they may share at a sample after it, however much it was before; `start`: at that.
+    fn at_a_sample(self, start: f64) -> f64 {
         match self {
             Shares::Seat => PRESS_FIT_ALLOWANCE,
-            Shares::AtMost(_) | Shares::Contact => f64::INFINITY,
+            Shares::AtMost(_) | Shares::Contact => start + NOTHING,
         }
     }
 
@@ -133,129 +133,57 @@ pub(super) fn mean_section(
     }
 }
 
-/// The way out of a place two bodies share something at, on their meshes ([`leave`]).
-pub(super) enum Leaving {
-    /// They share more than they may.
-    Blocked,
-    /// The poses [`grows`] has to look at.
-    Out {
-        /// In their order, the start first, each with the most (mm³) they may share there at all.
-        on: Vec<(f64, f64)>,
-        /// Where they are apart, or as good as: from there on nothing is excused.
-        apart: Option<f64>,
-        /// A bound of the work was reached.
-        unsure: bool,
-    },
+/// What two bodies share at a pose on the way out of their place.
+enum There {
+    Nothing,
+    Something,
+    /// More than they may, whatever they shared before.
+    TooMuch,
 }
 
-/// The way of `moving` along `axis` out of a place it shares something with `still` at, on their
-/// meshes. `None` when they share nothing there. `known`: its samples from the start (0) on; `is_apart`: whether
-/// the boxes of the two are; `across`: [`Shares::at_the_start`].
-pub(super) fn leave(
+/// Whether the way of `moving` along `axis` may still be free, though the meshes say that it runs into
+/// `still` so far (`hit`, mm) on it: when the two share something at its start too, and at `hit` no more than
+/// that may be. `sampled`: `hit` is one of the samples.
+pub(super) fn may_leave(
     (moving, still): (&MeshInstance, &MeshInstance),
     axis: [f64; 3],
-    known: &[f64],
-    is_apart: impl Fn(f64) -> bool,
+    (hit, sampled): (f64, bool),
     shares: Shares,
-    across: impl FnOnce() -> f64,
-) -> Option<Leaving> {
-    use crate::collide::{judge, judge_quick, Quick, Verdict};
-    let posed = |at: f64| {
-        let [x, y, z] = axis.map(|a| a * at);
-        moving.moved(&Transform::translation(x, y, z))
+) -> bool {
+    if !shares.excuses() {
+        return false;
+    }
+    // (Most of what is in the way is far more than a contact.)
+    let start = shares.at_the_start(|| moving.across(axis));
+    let most = match sampled && hit > 0.0 {
+        true => shares.at_a_sample(start),
+        false => start + NOTHING,
     };
-    if known.first() != Some(&0.0) || is_apart(0.0) {
-        return None;
-    }
-    let clear = |q: &Quick| matches!(q, Quick::Done(Verdict::Apart(_) | Verdict::Touch));
-    let quick = |at: f64| judge_quick(&posed(at), still, NOTHING, 1.0);
-    let start = quick(0.0);
-    if clear(&start) {
-        return None;
-    }
-    let at_most = shares.at_the_start(across);
-    let proven = |at: f64| {
-        let most = match at == 0.0 {
-            true => at_most,
-            false => shares.at_a_sample().min(at_most + NOTHING),
-        };
-        most.is_finite() && judge(&posed(at), still, most, 1.0) == Verdict::Collide
-    };
-    // (Deep in something: proven at once. The deepest of the others at the end.)
-    let mut proofs = MESH_PROOF_ATTEMPTS;
-    let mut deep: Vec<(f64, f64)> = Vec::new();
-    let mut on: Vec<(f64, f64)> = Vec::new();
-    let mut apart = None;
-    for &at in known {
-        let there = match at == 0.0 {
-            true => start,
-            false if is_apart(at) => {
-                apart = Some(at);
-                break;
-            }
-            false => quick(at),
-        };
-        if clear(&there) {
-            apart = Some(at);
-            break;
-        }
-        match there {
-            Quick::Deep(depth) if depth > MESH_PROVE_AT_ONCE_MM && proofs > 0 => {
-                proofs -= 1;
-                if proven(at) {
-                    return Some(Leaving::Blocked);
-                }
-            }
-            Quick::Deep(depth) => deep.push((depth, at)),
-            Quick::Done(_) => {}
-        }
-        let most = match at == 0.0 {
-            true => at_most,
-            false => shares.at_a_sample(),
-        };
-        on.push((at, most));
-    }
-    deep.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if deep.iter().take(proofs).any(|&(_, at)| proven(at)) {
-        return Some(Leaving::Blocked);
-    }
-    let poses: Vec<f64> = on.iter().map(|p| p.0).chain(apart).collect();
-    let bends = bends((moving, still), axis, &poses);
-    let unsure = bends.is_none();
-    on.extend(bends.into_iter().flatten().map(|at| (at, f64::INFINITY)));
-    on.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(Leaving::Out { on, apart, unsure })
+    let too_much = most.is_finite() && proves(moving, still, axis, hit, most);
+    !too_much && !matches!(quick(moving, still, axis, 0.0), Quick::Done(v) if is_clear(v))
 }
 
-/// Whether two bodies share more than they may on the way out of their place, `on` it from its start on
-/// ([`Leaving::Out`]): there more than a contact, or later more than nothing beyond the least they shared
-/// before (`Fail`).
-pub(super) fn grows(
-    backend: &mut impl GeometryBackend,
-    (moving, still): (Handle, Handle),
-    axis: [f64; 3],
-    on: &[(f64, f64)],
-) -> Status {
-    let Some(&(_, at_most)) = on.first() else {
-        return Status::Pass;
-    };
-    let offsets: Vec<f64> = on.iter().map(|p| p.0).collect();
-    let mark = backend.arena_mark();
-    let (moving, still) = clip_for_offsets(backend, moving, axis, &offsets, still);
-    let queries: Vec<_> = offset_queries(moving, axis, &offsets, still).collect();
-    // (More than that is a collision, whatever came before.)
-    let too_much = |v: f64| decide_overlap(v, at_most + NOTHING) == Status::Fail;
-    let answers =
-        backend.pair_queries_until(&queries, &|a| a.first.as_ref().is_ok_and(|&v| too_much(v)));
-    let _ = backend.arena_truncate(mark);
-    let volumes = answers
-        .iter()
-        .map(|a| a.as_ref()?.first.as_ref().ok().copied());
-    growth(on.iter().zip(volumes).map(|(&(_, most), v)| (most, v)))
+/// `moving` carried `at` mm along `axis`.
+fn posed(moving: &MeshInstance, axis: [f64; 3], at: f64) -> MeshInstance {
+    let [x, y, z] = axis.map(|a| a * at);
+    moving.moved(&Transform::translation(x, y, z))
 }
 
-/// The verdict of [`grows`] on what the two share (mm³; `None`: not measured) at the poses in their order,
-/// each with the most they may share there.
+fn quick(moving: &MeshInstance, still: &MeshInstance, axis: [f64; 3], at: f64) -> Quick {
+    judge_quick(&posed(moving, axis, at), still, NOTHING, 1.0)
+}
+
+fn proves(moving: &MeshInstance, still: &MeshInstance, axis: [f64; 3], at: f64, most: f64) -> bool {
+    judge(&posed(moving, axis, at), still, most, 1.0) == Verdict::Collide
+}
+
+fn is_clear(v: Verdict) -> bool {
+    matches!(v, Verdict::Apart(_) | Verdict::Touch)
+}
+
+/// The verdict on what two bodies share (mm³; `None`: not measured) on the way out of their place, at the
+/// poses in their order, the start first, each with the most they may share there at all: more than that, or
+/// more than nothing beyond the least they shared before, is a collision.
 fn growth(shared: impl Iterator<Item = (f64, Option<f64>)>) -> Status {
     let mut found = Status::Pass;
     let mut least = f64::INFINITY;
@@ -272,14 +200,14 @@ fn growth(shared: impl Iterator<Item = (f64, Option<f64>)>) -> Status {
     found
 }
 
-/// The verdict of one sweep by the kernel. `strictly` judges it as if the two shared nothing where it
-/// starts; what they share there may stay, on the way out of there ([`Swept::leave`]).
+/// The verdict of the sweep `swept`, which `strictly` finds to be `found`, as if the two shared nothing where
+/// it starts. What they share there may stay on the way out of there ([`Swept::leave`]).
 pub(super) fn out_of_the_place<B: GeometryBackend>(
     backend: &mut B,
-    swept: Swept,
-    strictly: impl Fn(&mut B, &Swept) -> Status,
+    swept: &Swept,
+    found: Status,
+    strictly: impl FnOnce(&mut B, &Swept) -> Status,
 ) -> Status {
-    let found = strictly(backend, &swept);
     if found == Status::Pass || !swept.shares.excuses() {
         return found;
     }
@@ -290,7 +218,7 @@ pub(super) fn out_of_the_place<B: GeometryBackend>(
         Some((out, Some(apart))) => {
             let rest = Swept {
                 from: Some(apart),
-                ..swept
+                ..*swept
             };
             worst(out, strictly(backend, &rest))
         }
@@ -298,70 +226,120 @@ pub(super) fn out_of_the_place<B: GeometryBackend>(
 }
 
 impl Swept {
-    /// The way out of a place the two share something at, by the kernel: the verdict up to where they are
-    /// apart, or as good as, and that pose. `None` when they share nothing at the start of it.
-    pub(super) fn leave(
-        &self,
-        backend: &mut impl GeometryBackend,
-    ) -> Option<(Status, Option<f64>)> {
-        let (axis, bodies) = (self.axis, (self.moving.0, self.still.0));
+    /// The way out of a place the two share something at: the verdict up to where they are apart, or as good
+    /// as, and that pose. `None` when they share nothing where it starts.
+    fn leave(&self, backend: &mut impl GeometryBackend) -> Option<(Status, Option<f64>)> {
         let boxes = self.boxes(backend);
         let known = self.known(&boxes);
         if known.first() != Some(&0.0) {
             return None;
         }
-        let is_apart = |at: f64| {
-            boxes.is_some_and(|(a, b)| box_separation(&shifted_box(&a, axis, at), &b).is_some())
-        };
-        let nothing =
-            |v: Option<f64>| v.is_some_and(|v| decide_overlap(v, NOTHING) == Status::Pass);
-        let start = shared(backend, bodies, axis, 0.0);
-        if nothing(start) {
-            return None;
+        let mark = backend.arena_mark();
+        let mut bodies = (self.moving.0, self.still.0);
+        let mut meshes = meshes_of(backend, bodies);
+        if meshes.is_none() && backend.all_solid(bodies.0) && backend.all_solid(bodies.1) {
+            // (What is left of a body without a mesh mostly has one.)
+            bodies = clip_for_offsets(backend, bodies.0, self.axis, &known, bodies.1);
+            meshes = meshes_of(backend, bodies);
         }
-        let across = match backend.collision_mesh(bodies.0) {
+        let out = self.leave_as(backend, (bodies, meshes), boxes, &known);
+        let _ = backend.arena_truncate(mark);
+        out
+    }
+
+    /// [`Self::leave`] with the `bodies` that stand for the two, and their meshes.
+    fn leave_as(
+        &self,
+        backend: &mut impl GeometryBackend,
+        (bodies, meshes): ((Handle, Handle), Option<(MeshInstance, MeshInstance)>),
+        boxes: Option<(BBox, BBox)>,
+        known: &[f64],
+    ) -> Option<(Status, Option<f64>)> {
+        let axis = self.axis;
+        let across = match backend.collision_mesh(self.moving.0) {
             Some(mesh) => mesh.across(axis),
-            None => mean_section(backend, bodies.0, axis),
+            None => mean_section(backend, self.moving.0, axis),
         };
-        let mut seen = vec![(0.0, self.shares.at_the_start(|| across), start)];
+        let start = self.shares.at_the_start(|| across);
+        let mut proofs = MESH_PROOF_ATTEMPTS;
+        let mut there = |backend: &mut _, at: f64, most: f64| {
+            let apart = |(a, b): &(BBox, BBox)| box_separation(&shifted_box(a, axis, at), b);
+            if boxes.as_ref().and_then(apart).is_some() {
+                return There::Nothing;
+            }
+            if let Some((mi, si)) = meshes.as_ref().filter(|_| crate::collide::enabled()) {
+                return match quick(mi, si, axis, at) {
+                    Quick::Done(v) if is_clear(v) => There::Nothing,
+                    Quick::Deep(_) if most.is_finite() && proofs > 0 => {
+                        proofs -= 1;
+                        match proves(mi, si, axis, at, most) {
+                            true => There::TooMuch,
+                            false => There::Something,
+                        }
+                    }
+                    _ => There::Something,
+                };
+            }
+            match shared(backend, bodies, axis, at) {
+                Some(v) if decide_overlap(v, NOTHING) == Status::Pass => There::Nothing,
+                Some(v) if decide_overlap(v, most) == Status::Fail => There::TooMuch,
+                _ => There::Something,
+            }
+        };
+        // The samples up to where they are apart, each with the most they may share there.
+        let mut on: Vec<(f64, f64)> = Vec::new();
         let mut apart = None;
-        let judged =
-            |seen: &[(f64, f64, Option<f64>)]| growth(seen.iter().map(|&(_, most, v)| (most, v)));
-        for &at in &known[1..] {
-            if judged(&seen) == Status::Fail {
-                return Some((Status::Fail, None));
+        for &at in known {
+            let most = match at == 0.0 {
+                true => start,
+                false => self.shares.at_a_sample(start),
+            };
+            match there(backend, at, most) {
+                There::Nothing if at == 0.0 => return None,
+                There::Nothing => {
+                    apart = Some(at);
+                    break;
+                }
+                There::Something => on.push((at, most)),
+                There::TooMuch => return Some((Status::Fail, None)),
             }
-            let there = (!is_apart(at)).then(|| shared(backend, bodies, axis, at));
-            if there.is_none_or(nothing) {
-                apart = Some(at);
-                break;
-            }
-            seen.push((at, self.shares.at_a_sample(), there.flatten()));
         }
-        // Between them: all that bends, and without a mesh only what the boxes clear.
-        let poses: Vec<f64> = seen.iter().map(|p| p.0).chain(apart).collect();
-        let meshes = (backend.collision_mesh(bodies.0)).zip(backend.collision_mesh(bodies.1));
+        // Between them: where that bends, and without a mesh only what the boxes and the distance clear.
+        let poses: Vec<f64> = on.iter().map(|p| p.0).chain(apart).collect();
         let mut found = Status::Pass;
         match &meshes {
             Some((mi, si)) => match bends((mi, si), axis, &poses) {
                 Some(more) => {
-                    for at in more {
-                        seen.push((at, f64::INFINITY, shared(backend, bodies, axis, at)));
-                    }
-                    seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    on.extend(more.into_iter().map(|at| (at, f64::INFINITY)));
+                    on.sort_by(|a, b| a.0.total_cmp(&b.0));
                 }
                 None => found = Status::Indeterminate,
             },
             None => {
-                let most = seen.iter().filter_map(|p| p.2).fold(0.0, f64::max) + NOTHING;
                 let open = poses.windows(2).map(|w| (w[0], w[1])).collect();
-                let look = |backend: &mut _, at: f64| {
-                    shared(backend, bodies, axis, at)
-                        .map_or(Status::Indeterminate, |v| decide_overlap(v, most))
-                };
+                // (What is there may be what was there before.)
+                let look = |_: &mut _, _| Status::Indeterminate;
                 found = self.without_a_mesh(backend, boxes, open, NOTHING, look);
             }
         }
-        Some((worst(found, judged(&seen)), apart))
+        let offsets: Vec<f64> = on.iter().map(|p| p.0).collect();
+        let (moving, still) = clip_for_offsets(backend, bodies.0, axis, &offsets, bodies.1);
+        let queries: Vec<_> = offset_queries(moving, axis, &offsets, still).collect();
+        // (No answer is read after one with more than they may ever share.)
+        let too_much = |v: f64| decide_overlap(v, start + NOTHING) == Status::Fail;
+        let answers =
+            backend.pair_queries_until(&queries, &|a| a.first.as_ref().is_ok_and(|&v| too_much(v)));
+        let volumes = answers
+            .iter()
+            .map(|a| a.as_ref()?.first.as_ref().ok().copied());
+        let grown = growth(on.iter().zip(volumes).map(|(&(_, most), v)| (most, v)));
+        Some((worst(found, grown), apart))
     }
+}
+
+fn meshes_of(
+    backend: &mut impl GeometryBackend,
+    (moving, still): (Handle, Handle),
+) -> Option<(MeshInstance, MeshInstance)> {
+    (backend.collision_mesh(moving)).zip(backend.collision_mesh(still))
 }
