@@ -1,16 +1,9 @@
 //! ## Stress recovery
 //!
 //! FieldCraft evaluates the stress tensor at the four integration points of each
-//! C3D10. Within an element the four values define a linear field exactly;
-//! it is extrapolated to the corners (`c_i = (f_i − b·Σf) / (a − b)` with the
-//! 4-point rule's barycentric coordinates `a = 0.5854…`, `b = 0.1382…`;
-//! mid-edge nodes take the edge mean). The nodal material stress is the
-//! stiffness-weighted mean of the sharing elements' material stresses
-//! `σ*_e = σ_e · E / E_e` (see [`crate::material`]), i.e. `Σ σ_e / Σ (E_e /
-//! E)`: at a shell/infill interface the load-carrying material dominates, so
-//! a coarse element mostly made of soft infill cannot inflate the wall
-//! stress. Extrapolation recovers surface peaks (bending) that the interior
-//! integration points underestimate.
+//! C3D10; they are extrapolated linearly to its nodes. The nodal material
+//! stress is `Σ σ_e / Σ (E_e / E)` over the sharing elements (see
+//! [`crate::material`]).
 //!
 //! ## Strength checks (three modes)
 //!
@@ -21,9 +14,9 @@
 //!   interlayer equivalent stress `√(max(σn, 0)² + 3·τ²)` (von Mises form of
 //!   the interface traction) is checked against the Z tensile strength. It is
 //!   reported as [`StressDirection::LayerNormal`] when the tension term
-//!   dominates (`σn² ≥ 3τ²`), else [`StressDirection::LayerShear`]. With no
-//!   cited interlayer shear strength available for the generic FDM
-//!   materials, the shear allowable is the von Mises one, `S_z / √3`.
+//!   dominates (`σn² ≥ 3τ²`), else [`StressDirection::LayerShear`]. The shear
+//!   allowable is thus `S_z / √3`: an assumption, no interlayer shear strength
+//!   is cited for the generic FDM materials.
 //!
 //! ## Edge zones (singular-edge candidates)
 //!
@@ -35,29 +28,17 @@
 //!   tie, a contact pair's boundary, a screw head's bearing edge);
 //! * **sharp re-entrant edges** — concave boundary edges whose outward facet
 //!   normals turn by more than [`REENTRANT_TURN_DEG`] (interior angle above
-//!   240°: an unfilleted step, a dovetail root). A meshed fillet turns by at
-//!   most about 45° between two facets (its arc is at most 90° and a facet's
-//!   normal is its chord's), so a fillet is never taken for a sharp edge, at
-//!   any mesh level: its finite concentration is judged like any stress.
+//!   240°: an unfilleted step, a dovetail root). A meshed fillet of at
+//!   most 90° turns by at most about 45° between two facets, so it is judged like
+//!   any stress; a hole or slot end on few facets (a hole of 0.4 mm radius at
+//!   h = 1.6 mm) is taken for a sharp edge.
 //!
-//! The candidate edges of a kind fall into EDGE GROUPS: edges that touch or lie
-//! within one exclusion distance of each other are one group — a fixture's rim,
-//! one side of a joint face, the start ring of a screw's tied thread zone, one
-//! re-entrant corner (with every concave edge it runs into). Nodes within the
-//! exclusion distance ([`FixtureExclusion`], default one BASE mesh size `h` at
-//! both levels) of a group's edges form that group's EDGE ZONE (a node within
-//! reach of several groups of a kind belongs to the nearest edge's). The
-//! convergence gate judges only the stresses outside every zone
-//! ([`Solution::max_von_mises`], [`Solution::max_interlayer`]). Each zone's own
-//! maxima, lowest safety factor and hot-spot stress are kept PER GROUP
-//! ([`Solution::edge_zones`], each with its [`EdgeZone::trace`] — where its edges
-//! lie, so that the two levels' groups can be matched): whether a zone's peak is
-//! a singularity (it GROWS under refinement — then it never governs the safety
-//! factor) or a finite stress that merely lies next to the edge (a cantilever's
-//! root bending stress at its clamp — then it counts) is decided per group by
-//! comparing both levels ([`crate::analysis`]), so a singular clamp edge never
-//! decides about a stress next to another fixture or corner. The clamp face
-//! interior is evaluated like any other surface. Deflection is never excluded.
+//! The candidate edges of a kind that touch or come within about one exclusion
+//! distance ([`FixtureExclusion`]) of each other are one EDGE GROUP: a fixture's
+//! rim, one side of a joint face, one re-entrant corner. The nodes within that
+//! distance of a group's edges are its EDGE ZONE ([`Solution::edge_zones`]);
+//! [`crate::analysis`] decides which of them count. The clamp face interior is
+//! evaluated like any other surface.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -123,36 +104,28 @@ pub enum SingularEdge {
 pub struct EdgeZone {
     pub edge: SingularEdge,
     /// Where the group's edges lie: points along them, one per cubic cell of half
-    /// the exclusion distance, in cell order (the first point — the lowest cell —
-    /// is the zones' sort key after the kind). The two levels' zones of one edge
-    /// are matched by these points ([`crate::analysis`]); a zone without them is
-    /// never matched (its peak counts).
+    /// the exclusion distance, in cell order. The first point is the zones' sort
+    /// key after the kind.
     pub trace: Vec<Vec3>,
     pub nodes: usize,
     /// Max von Mises stress in the zone, MPa.
     pub max_von_mises: Extremum,
     pub max_interlayer: LayerPeak,
     pub safety_factor: SafetyFactor,
-    /// The HOT-SPOT von Mises stress at the edge: the field outside the zone
-    /// extrapolated linearly back to the edge (see [`hot_spot`]) from the bands
-    /// round THIS group's edges (a band node belongs to its nearest edge); what
-    /// stands in for the zone when its own peak is singular. `None`: no node in
-    /// the first band outside the zone.
+    /// The HOT-SPOT von Mises stress at the edge (see [`hot_spot`]). `None`: no
+    /// node in the first band outside the zone; then nothing stands in for a
+    /// singular peak.
     pub hot_spot_von_mises: Option<Extremum>,
     /// The hot-spot interlayer equivalent stress (its normal / shear scaled
     /// alike).
     pub hot_spot_interlayer: Option<LayerPeak>,
 }
 
-/// The hot-spot (structural) stress at an edge, as in the IIW structural
-/// hot-spot method: the stress field just outside the edge zone, linearly
-/// extrapolated back to the edge from two reference points — the peak `s1` at
-/// distance `r1` in the first band outside the zone (`(d, 2d]`) and the peak
-/// `s2` at `r2` in the second (`(2d, 3d]`): `s1 + (s1 − s2) · r1 / (r2 − r1)`
-/// (the spacing taken as at least `d / 2`), never below `s1`. It keeps the
-/// nominal stress gradient toward the edge (a cantilever's root bending stress)
-/// and drops only the singular rise inside the zone. Without a second-band
-/// value it is `s1`.
+/// The hot-spot (structural) stress at an edge: extrapolated linearly to it from
+/// the peak `s1` at distance `r1` in the first band outside the edge zone
+/// (`(d, 2d]`) and the peak `s2` at `r2` in the second (`(2d, 3d]`), as in the IIW
+/// structural hot-spot method, whose reference points lie at 0.4 and 1.0 plate
+/// thicknesses instead. Without a second-band value it is `s1`.
 pub fn hot_spot(s1: f64, r1: f64, second: Option<(f64, f64)>, d: f64) -> f64 {
     match second {
         Some((s2, r2)) if s1 > s2 => {
@@ -165,8 +138,7 @@ pub fn hot_spot(s1: f64, r1: f64, second: Option<(f64, f64)>, d: f64) -> f64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FixtureExclusion {
-    /// Nodes within one (base) mesh size of the edge. The default: the same
-    /// zone at every refinement level of an analysis.
+    /// Nodes within one BASE mesh size of the edge (the default).
     MeshSize,
     /// Nodes within this distance (mm) of the edge.
     Distance(f64),
@@ -398,8 +370,7 @@ pub struct Solution {
     pub max_layer_normal: Extremum,
     /// Maximum layer-plane shear stress outside the edge zones, MPa.
     pub max_layer_shear: Extremum,
-    /// The lowest safety factor over the nodes OUTSIDE every edge zone (the
-    /// analysis combines it with the zones that are not singular).
+    /// The lowest safety factor over the nodes OUTSIDE every edge zone.
     pub safety_factor: SafetyFactor,
     /// Per edge group present, sorted by kind, then by location (the first
     /// [`EdgeZone::trace`] point): the zone's maxima, lowest safety factor and
@@ -414,9 +385,7 @@ pub struct Solution {
 }
 
 impl Solution {
-    /// This solution without its nodal / element fields ([`Field`] empty):
-    /// every reported number, none of the per-node arrays. What the result
-    /// cache stores unless fields are requested.
+    /// This solution with an empty [`Field`].
     pub fn without_field(&self) -> Solution {
         Solution {
             mesh_size: self.mesh_size,
@@ -498,7 +467,6 @@ pub(crate) fn shell_levels(mesh: &TetMesh, boundary: &TriangleIndex, shell_depth
                 .iter()
                 .map(|q| norm([q[0] - c[0], q[1] - c[1], q[2] - c[2]]))
                 .fold(0.0, f64::max);
-            // Every point of the element is within `reach` of its centroid.
             if !boundary.within(c, shell_depth + reach) {
                 return 0; // no point within the shell depth
             }
@@ -550,10 +518,7 @@ pub(crate) fn fixture_rim_edges(
 }
 
 /// Sharp re-entrant edges among the boundary facets `subset` (see the module
-/// docs): corner edges shared by exactly two of them whose outward normals turn
-/// by more than [`REENTRANT_TURN_DEG`] and that are CONCAVE (each facet's
-/// opposite corner lies on the outer side of the other facet's plane). Sorted,
-/// deterministic.
+/// docs), sorted.
 pub(crate) fn reentrant_edges(
     nodes: &[Vec3],
     facets: &[BoundaryFacet],
@@ -618,9 +583,8 @@ pub(crate) struct EdgeZoneMap {
 }
 
 /// The edge groups of `segs`: a group index per segment, numbered in the order of
-/// each group's first segment. Segments that touch or come within `link` of each
-/// other (measured from points along each segment at most `link` apart, at most 16
-/// per segment) are one group.
+/// each group's first segment. Gaps are measured from points at most `link` apart
+/// along each segment (at most 16): one of nearly `link` can be missed.
 fn edge_groups(segs: &[[Vec3; 2]], index: &SegmentIndex, link: f64) -> Vec<usize> {
     fn root(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
@@ -655,9 +619,7 @@ fn edge_groups(segs: &[[Vec3; 2]], index: &SegmentIndex, link: f64) -> Vec<usize
         .collect()
 }
 
-/// Where the segments `segs` lie (see [`EdgeZone::trace`]): points along each
-/// segment at most `cell` apart (at most 1024 per segment), one kept per cubic cell
-/// of size `cell` (the first one met), in cell order.
+/// Where the segments `segs` lie (see [`EdgeZone::trace`]).
 fn edge_trace<'a>(segs: impl Iterator<Item = &'a [Vec3; 2]>, cell: f64) -> Vec<Vec3> {
     let mut cells: BTreeMap<[i64; 3], Vec3> = BTreeMap::new();
     for &[a, b] in segs {
@@ -690,11 +652,10 @@ pub(crate) fn cmp_point(a: Option<&Vec3>, b: Option<&Vec3>) -> std::cmp::Orderin
     }
 }
 
-/// Per node: the edge group whose zone it lies in (the first kind of `edges` with a
-/// segment within its zone width — `distance`, a re-entrant corner's `corner_depth`
-/// more — and of that kind the nearest segment's group), or, outside every zone,
-/// the extrapolation band it lies in; and the edge groups of every kind (see the
-/// module docs). No zones when `distance = 0`.
+/// Per node: the edge group whose zone it lies in, or, outside every zone, the
+/// extrapolation band it lies in; and the edge groups of every kind (see the module
+/// docs). Zones are `distance` wide, a re-entrant corner's `corner_depth` more. No
+/// zones when `distance = 0`.
 pub(crate) fn classify_edge_zone(
     points: &[Vec3],
     edges: &[(SingularEdge, Vec<[Vec3; 2]>)],
@@ -711,10 +672,6 @@ pub(crate) fn classify_edge_zone(
     let mut groups: Vec<EdgeGroup> = Vec::new();
     let mut indices: Vec<(SegmentIndex, Vec<usize>, f64)> = Vec::new();
     for (kind, segs) in edges.iter().filter(|(_, segs)| !segs.is_empty()) {
-        // A re-entrant corner's zone reaches `corner_depth` further: the print-zone model's
-        // stiff shell follows both faces, so the shell / infill boundary has its own
-        // re-entrant corner one shell depth inside the part — a singularity of the MODEL,
-        // not of the print.
         let d = if *kind == SingularEdge::ReentrantCorner {
             distance + corner_depth.max(0.0)
         } else {
@@ -758,10 +715,9 @@ pub(crate) fn classify_edge_zone(
     EdgeZoneMap { nodes, groups }
 }
 
-/// How far a re-entrant corner's edge zone reaches beyond the mesh size when the print
-/// model has a softer infill: its shell / infill boundary has a re-entrant corner of its own
-/// one shell depth inside BOTH faces — `√2 ×` the shell depth from a right-angled edge — and
-/// that corner's zone is one mesh size round it. Nothing for a uniform (solid) print.
+/// How far a re-entrant corner's edge zone reaches beyond the mesh size, mm: `√2 ×` the shell
+/// depth when the infill is softer than the shell, else 0. (The shell / infill boundary itself
+/// runs round the edge as an arc at ONE shell depth.)
 pub(crate) fn corner_zone_depth(print: &PrintModel) -> f64 {
     if print.infill_ratio() < 1.0 {
         std::f64::consts::SQRT_2 * print.shell_depth()
@@ -1075,8 +1031,6 @@ pub(crate) fn post_process(
                 ));
             }
         }
-        // (A zone index always names a group; were it ever out of range the node
-        // would be judged like any other — the safe side.)
         let (peaks, best) = match at.zone.and_then(|g| zone_acc.get_mut(g)) {
             Some(slot) => {
                 slot.nodes += 1;
@@ -1223,8 +1177,342 @@ pub(crate) fn post_process(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::analysis::tests::material;
+
+    /// An element's ten nodes, its shell level and its four integration points' stresses.
+    type Element = ([u32; 10], u8, [[f64; 6]; 4]);
+
+    /// A body put together by hand, post-processed. `(h, d)`: base mesh size and zone width.
+    pub(crate) fn post(
+        (h, d): (f64, f64),
+        nodes: Vec<Vec3>,
+        elements: &[Element],
+        displacement: Vec<Vec3>,
+        edges: EdgeZoneMap,
+        print: &PrintModel,
+    ) -> Solution {
+        post_process(
+            PostInput {
+                mesh: TetMesh {
+                    nodes,
+                    elements: elements.iter().map(|e| e.0).collect(),
+                },
+                levels: elements.iter().map(|e| e.1).collect(),
+                ip_stress: elements.iter().map(|e| e.2).collect(),
+                displacement,
+                edges,
+                exclusion_distance: d,
+                h,
+                fixtures: Vec::new(),
+                forces: Vec::new(),
+            },
+            &material(),
+            print,
+            [0.0, 0.0, 1.0],
+            Instant::now(),
+            (Duration::ZERO, Duration::ZERO, Duration::ZERO),
+        )
+        .unwrap()
+    }
+
+    /// 20 % infill: `0.2² = 0.04` of the solid's stiffness.
+    pub(crate) fn sparse() -> PrintModel {
+        PrintModel {
+            infill: 0.2,
+            ..PrintModel::solid()
+        }
+    }
+
+    fn pull(s: f64) -> [[f64; 6]; 4] {
+        [[s, 0.0, 0.0, 0.0, 0.0, 0.0]; 4]
+    }
+
+    /// Numbers in `0..1`, the same on every run.
+    pub(crate) fn random() -> impl FnMut() -> f64 {
+        let mut state = 1u64;
+        move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 33) as f64 / (1u64 << 31) as f64
+        }
+    }
+
+    #[test]
+    fn wall_and_infill_break_at_the_same_strain() {
+        // Hooke: strained to S_xy / E a solid strand carries S_xy, so it is at its limit, in
+        // the wall (E), in the infill (0.04 E) and in an element half of each (0.52 E).
+        let m = material();
+        let strain = m.tensile_strength_xy / m.youngs_modulus;
+        for (level, stiffness) in [(64, 1.0), (32, 0.52), (0, 0.04)] {
+            let smeared = m.youngs_modulus * stiffness * strain;
+            let element = (std::array::from_fn(|i| i as u32), level, pull(smeared));
+            let s = post(
+                (1.0, 0.0),
+                vec![[0.0; 3]; 10],
+                &[element],
+                vec![[0.0; 3]; 10],
+                EdgeZoneMap::default(),
+                &sparse(),
+            );
+            assert!(
+                (s.safety_factor.value - 1.0).abs() < 1e-12,
+                "an element of {stiffness} times the solid's stiffness is about to break and gets \
+                 safety factor {} from {} MPa",
+                s.safety_factor.value,
+                s.max_von_mises.value
+            );
+        }
+    }
+
+    #[test]
+    fn soft_infill_moves_the_wall_stress_by_its_share_of_the_stiffness_at_most() {
+        // A wall element at 20 MPa and an infill element (4 % of its stiffness) on the same
+        // nodes. `strand`: the stress in the infill's strands, 4 % of it smeared.
+        for strand in [0.0, 100.0] {
+            let nodes: [u32; 10] = std::array::from_fn(|i| i as u32);
+            let s = post(
+                (1.0, 0.0),
+                vec![[0.0; 3]; 10],
+                &[
+                    (nodes, SHELL_SAMPLES as u8, pull(20.0)),
+                    (nodes, 0, pull(0.04 * strand)),
+                ],
+                vec![[0.0; 3]; 10],
+                EdgeZoneMap::default(),
+                &sparse(),
+            );
+            let wall = s.max_von_mises.value;
+            assert!(
+                (wall - 20.0).abs() <= 0.04 * (strand - 20.0f64).abs(),
+                "a wall at 20 MPa is reported at {wall} MPa because of the infill behind it"
+            );
+        }
+    }
+
+    #[test]
+    fn deflection_next_to_an_edge_is_reported() {
+        let rim = [(
+            SingularEdge::FixtureRim,
+            vec![[[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]],
+        )];
+        let nodes: Vec<Vec3> = [[0.0, 1.0, 5.0], [0.0, 20.0, 5.0]]
+            .into_iter()
+            .flat_map(|p| [p; 10])
+            .collect();
+        let edges = classify_edge_zone(&nodes, &rim, 2.0, 0.0);
+        let mut displacement = vec![[0.0, 0.0, 0.1]; 20];
+        displacement[3] = [0.0, 0.0, 2.0];
+        let element = |first: u32| (std::array::from_fn(|i| first + i as u32), 64, pull(1.0));
+        let s = post(
+            (2.0, 2.0),
+            nodes,
+            &[element(0), element(10)],
+            displacement,
+            edges,
+            &PrintModel::solid(),
+        );
+        assert_eq!(s.excluded_nodes, 10);
+        assert_eq!(
+            s.max_deflection.value, 2.0,
+            "a part that gives way right at its support passes a deflection limit"
+        );
+    }
+
+    #[test]
+    fn a_node_in_a_zone_that_does_not_exist_is_judged_like_any_other() {
+        let edges = EdgeZoneMap {
+            nodes: vec![
+                NodeEdge {
+                    zone: Some(7),
+                    band: None
+                };
+                10
+            ],
+            groups: Vec::new(),
+        };
+        let nodes: Vec<Vec3> = vec![[0.0; 3]; 20];
+        let element = |first: u32, s: f64| (std::array::from_fn(|i| first + i as u32), 64, pull(s));
+        let s = post(
+            (1.0, 1.0),
+            nodes,
+            &[element(0, 40.0), element(10, 5.0)],
+            vec![[0.0; 3]; 20],
+            edges,
+            &PrintModel::solid(),
+        );
+        assert_eq!(
+            s.max_von_mises.value, 40.0,
+            "40 MPa are neither outside the zones nor in one: nobody sees them"
+        );
+    }
+
+    #[test]
+    fn one_solves_safety_factor_is_that_outside_the_zones() {
+        // XY strength 50 MPa: 40 MPa in a clamp edge's zone, 10 MPa outside it.
+        let rim = [(
+            SingularEdge::FixtureRim,
+            vec![[[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]],
+        )];
+        let nodes: Vec<Vec3> = [[0.0, 1.0, 5.0], [0.0, 20.0, 5.0]]
+            .into_iter()
+            .flat_map(|p| [p; 10])
+            .collect();
+        let edges = classify_edge_zone(&nodes, &rim, 2.0, 0.0);
+        let element = |first: u32, s: f64| (std::array::from_fn(|i| first + i as u32), 64, pull(s));
+        let s = post(
+            (2.0, 2.0),
+            nodes,
+            &[element(0, 40.0), element(10, 10.0)],
+            vec![[0.0; 3]; 20],
+            edges,
+            &PrintModel::solid(),
+        );
+        assert_eq!(
+            (s.safety_factor.value, s.edge_zones[0].safety_factor.value),
+            (5.0, 1.25),
+            "the safety factor observed on one mesh mixes a clamp edge's peak into the part's"
+        );
+    }
+
+    #[test]
+    fn an_elements_shell_share_does_not_depend_on_its_shape() {
+        // Elements above a wide wall in the plane z = 0, shell depth 1 mm, some of them
+        // slivers: each of the 64 parts of an element is shell when its centre is at most
+        // 1 mm above the wall.
+        let mut random = random();
+        let mut mesh = TetMesh {
+            nodes: Vec::new(),
+            elements: Vec::new(),
+        };
+        for k in 0..400u32 {
+            let flat = [0.1, 1.0, 4.0][k as usize % 3];
+            let base = 2.0 * random();
+            let corners = (0..4).map(|_| [4.0 * random(), 4.0 * random(), base + flat * random()]);
+            mesh.nodes.extend(corners);
+            mesh.elements
+                .push(std::array::from_fn(|i| 4 * k + i as u32 % 4));
+        }
+        let wall = [[-1e3, -1e3, 0.0], [1e3, -1e3, 0.0], [0.0, 1e3, 0.0]];
+        let levels = shell_levels(&mesh, &TriangleIndex::new([wall]), 1.0);
+        let samples = sub_tet_centroids();
+        let mut mixed = 0;
+        for (e, &level) in mesh.elements.iter().zip(&levels) {
+            let height =
+                |b: &[f64; 4]| -> f64 { (0..4).map(|i| b[i] * mesh.nodes[e[i] as usize][2]).sum() };
+            let inside = samples.iter().filter(|b| height(b) <= 1.0).count();
+            mixed += usize::from(inside % 64 != 0);
+            assert_eq!(
+                usize::from(level),
+                inside,
+                "64ths of an element that are solid wall: the model gets the stiffness of infill \
+                 where the print has a wall, or the other way round"
+            );
+        }
+        assert!(mixed > 50, "{mixed}");
+    }
+
+    #[test]
+    fn a_node_lies_in_the_zone_of_its_nearest_edge_and_only_within_the_zone_width() {
+        use SingularEdge::{FixtureRim, ReentrantCorner};
+        let mut random = random();
+        let mut point = |size: f64| -> Vec3 { std::array::from_fn(|_| size * random()) };
+        let mut segments = |n: usize| -> Vec<[Vec3; 2]> {
+            (0..n)
+                .map(|_| {
+                    let (a, b) = (point(30.0), point(4.0));
+                    [a, [a[0] + b[0], a[1] + b[1], a[2] - b[2]]]
+                })
+                .collect()
+        };
+        let edges = [(FixtureRim, segments(25)), (ReentrantCorner, segments(25))];
+        // (zone width, corner depth): a corner's zone is 2 + 0.7 mm wide.
+        let (d, depth) = (2.0, 0.7);
+        let own: Vec<Vec<usize>> = edges
+            .iter()
+            .map(|(_, segs)| {
+                let middle: Vec<Vec3> = segs
+                    .iter()
+                    .map(|[a, b]| std::array::from_fn(|k| 0.5 * (a[k] + b[k])))
+                    .collect();
+                let only = [(FixtureRim, segs.clone())];
+                let map = classify_edge_zone(&middle, &only, d, 0.0);
+                map.nodes.iter().map(|n| n.zone.unwrap()).collect()
+            })
+            .collect();
+        // Two edges are one group when a chain of gaps of at most `d` joins them. The gap is
+        // taken between points along the edges, so one just below `d` may be missed.
+        for (segs, group) in edges.iter().map(|e| &e.1).zip(&own) {
+            let along = |[a, b]: [Vec3; 2], t: f64| -> Vec3 {
+                std::array::from_fn(|k| a[k] + t * (b[k] - a[k]))
+            };
+            let gap = |i: usize, j: usize| {
+                (0..=400)
+                    .map(|k| {
+                        let p = along(segs[i], f64::from(k) / 400.0);
+                        crate::geom::point_segment_dist2(p, segs[j][0], segs[j][1]).sqrt()
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let joined = |limit: f64| {
+                let mut g: Vec<usize> = (0..segs.len()).collect();
+                for i in 0..segs.len() {
+                    for j in 0..i {
+                        if gap(i, j) <= limit && g[i] != g[j] {
+                            let (from, to) = (g[i], g[j]);
+                            g.iter_mut().filter(|x| **x == from).for_each(|x| *x = to);
+                        }
+                    }
+                }
+                g
+            };
+            let (near, reach) = (joined(0.86 * d), joined(d + 1e-3));
+            for i in 0..segs.len() {
+                for j in 0..i {
+                    assert!(near[i] != near[j] || group[i] == group[j], "{i} {j} apart");
+                    assert!(
+                        group[i] != group[j] || reach[i] == reach[j],
+                        "edges {i} and {j} have nothing to do with each other and are judged \
+                         together: one singular edge takes the other's real stress out"
+                    );
+                }
+            }
+        }
+        let points: Vec<Vec3> = (0..4000).map(|_| point(34.0)).collect();
+        let map = classify_edge_zone(&points, &edges, d, depth);
+        let mut seen = [0; 3];
+        for (p, node) in points.iter().zip(&map.nodes) {
+            let nearest = |k: usize| {
+                let segs = edges[k].1.iter().enumerate();
+                segs.map(|(i, &[a, b])| {
+                    let (u, v) = (sub(b, a), sub(*p, a));
+                    let t = (dot(u, v) / dot(u, u)).clamp(0.0, 1.0);
+                    let foot = std::array::from_fn(|k| a[k] + t * u[k]);
+                    (norm(sub(*p, foot)), i)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .unwrap()
+            };
+            let ((rim, r), (corner, c)) = (nearest(0), nearest(1));
+            let rims = own[0].iter().max().unwrap() + 1;
+            let expected = if rim <= d {
+                seen[0] += 1;
+                Some(own[0][r])
+            } else if corner <= d + depth {
+                seen[1] += 1;
+                Some(rims + own[1][c])
+            } else {
+                seen[2] += 1;
+                None
+            };
+            assert_eq!(
+                node.zone, expected,
+                "a node {rim} mm from a clamp edge and {corner} mm from a corner: its stress is \
+                 judged with the wrong edge's, or left out of the gate"
+            );
+        }
+        assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
+    }
 
     #[test]
     fn a_reentrant_corner_zone_reaches_one_shell_depth_further_with_a_soft_infill() {
@@ -1320,22 +1608,50 @@ mod tests {
     }
 
     #[test]
-    fn extrapolation_recovers_a_linear_field() {
-        // f(L) = 1·L1 + 2·L2 + 3·L3 + 4·L4 sampled at the 4 integration points.
-        let c = [1.0, 2.0, 3.0, 4.0];
-        let f: Vec<f64> = (0..4)
-            .map(|i| {
-                (0..4)
-                    .map(|j| c[j] * if i == j { IP_A } else { IP_B })
-                    .sum()
-            })
-            .collect();
-        let sum: f64 = f.iter().sum();
-        for i in 0..4 {
-            let back = (f[i] - IP_B * sum) / (IP_A - IP_B);
-            assert!((back - c[i]).abs() < 1e-12);
+    fn a_stress_that_rises_to_the_surface_is_reported_as_high_as_it_is_there() {
+        // One tetrahedron in the field σxx = 30 + 2x − y + 3z MPa. The solver knows it at the
+        // four integration points only, at (5 + 3√5) / 20 and (5 − √5) / 20 (Zienkiewicz &
+        // Taylor, 4-point rule of degree 2).
+        let field = |p: Vec3| 30.0 + 2.0 * p[0] - p[1] + 3.0 * p[2];
+        let corners: [Vec3; 4] = [
+            [0.0, 0.0, 0.0],
+            [4.0, 1.0, 0.0],
+            [1.0, 3.0, 0.5],
+            [0.5, 1.0, 5.0],
+        ];
+        let at = |weights: [f64; 4]| -> Vec3 {
+            std::array::from_fn(|k| (0..4).map(|i| weights[i] * corners[i][k]).sum())
+        };
+        let root5 = 5f64.sqrt();
+        let (near, far) = ((5.0 + 3.0 * root5) / 20.0, (5.0 - root5) / 20.0);
+        let points = std::array::from_fn(|i| {
+            let mut weights = [far; 4];
+            weights[i] = near;
+            [field(at(weights)), 0.0, 0.0, 0.0, 0.0, 0.0]
+        });
+        let middle = |i: usize, j: usize| {
+            let mut weights = [0.0; 4];
+            (weights[i], weights[j]) = (0.5, 0.5);
+            at(weights)
+        };
+        let mut nodes = corners.to_vec();
+        nodes.extend([(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)].map(|(i, j)| middle(i, j)));
+        let s = post(
+            (1.0, 0.0),
+            nodes.clone(),
+            &[(std::array::from_fn(|i| i as u32), 64, points)],
+            vec![[0.0; 3]; 10],
+            EdgeZoneMap::default(),
+            &PrintModel::solid(),
+        );
+        for (p, stress) in nodes.iter().zip(&s.field.stress) {
+            assert!(
+                (stress[0] - field(*p)).abs() < 1e-9,
+                "{} MPa at the surface point {p:?} are reported as {} MPa",
+                field(*p),
+                stress[0]
+            );
         }
-        assert!((IP_A + 3.0 * IP_B - 1.0).abs() < 1e-15);
     }
 
     #[test]

@@ -6,10 +6,7 @@
 //! load case (names, selector boxes as exact float bits, predicate / external
 //! keys, force vectors as exact bits), the material, the print model, the
 //! analysis settings except the timeout (local refinement boxes included), and
-//! the Gmsh version and numerical backend identity. Values are the [`Analysis`] encoded with postcard
-//! (floats stored bit-exact, so a cached rerun returns identical numbers).
-//!
-//!
+//! the Gmsh version and numerical backend identity. Values are the [`Analysis`] encoded with postcard.
 //!
 //! ## Failure handling
 //!

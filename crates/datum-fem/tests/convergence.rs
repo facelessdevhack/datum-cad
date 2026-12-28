@@ -65,6 +65,30 @@ fn reentrant_corner_peak_is_an_edge_peak_not_the_safety_factor() {
     let a = engine()
         .analyze(&problem, &Settings::with_mesh_size(4.0))
         .unwrap();
+    // The inner corner's edge and the clamp's rim, a square.
+    let edges = [
+        ([10.0, 10.0, 0.0], [10.0, 10.0, 10.0]),
+        ([0.0, 40.0, 0.0], [10.0, 40.0, 0.0]),
+        ([10.0, 40.0, 0.0], [10.0, 40.0, 10.0]),
+        ([10.0, 40.0, 10.0], [0.0, 40.0, 10.0]),
+        ([0.0, 40.0, 10.0], [0.0, 40.0, 0.0]),
+    ];
+    for s in [&a.coarse, &a.refined] {
+        for (p, excluded) in s.field.mesh.nodes.iter().zip(&s.field.excluded) {
+            // Axis-parallel edges: the distance to the box they span.
+            let distance = |(a, b): &(Vec3, Vec3)| {
+                let gap = |k: usize| p[k] - p[k].clamp(a[k].min(b[k]), a[k].max(b[k]));
+                (gap(0).powi(2) + gap(1).powi(2) + gap(2).powi(2)).sqrt()
+            };
+            let r = edges.iter().map(distance).fold(f64::INFINITY, f64::min);
+            assert!(
+                (r - 4.0).abs() < 1e-6 || *excluded == (r < 4.0),
+                "on the {} mm mesh the zones do not end 4 mm from the edges (a node at {r} mm): \
+                 the two meshes compare different places",
+                s.mesh_size
+            );
+        }
+    }
     let corner = |s: &Solution| {
         s.edge_zones
             .iter()

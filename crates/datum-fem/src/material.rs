@@ -15,33 +15,30 @@
 //! by sampling the centroids of its 64 equal-volume sub-tetrahedra (two
 //! levels of red refinement) against the distance to the boundary, and the
 //! Voigt (parallel) mix `E_e = E · (φ + (1 − φ) · infill^k)`
-//! ([`PrintModel::stiffness_ratio`]). Where the mesh resolves the shell this
-//! is exactly the two-zone model (φ is 0 or 1); where elements are coarser
-//! than the shell depth it keeps the shell's stiffness in the boundary
-//! element layer instead of dropping or inflating it.
+//! ([`PrintModel::stiffness_ratio`]).
+//!
+//! Where the load passes through shell and infill one after the other the mix is
+//! far too stiff until the mesh resolves the shell: a 30 × 30 × 4 mm pad (20 %
+//! infill, 0.9 mm shell) pressed flat with 2 MPa reads 6 MPa and safety factor
+//! 8.5 at h = 8 mm, accepted by the gate, and 38 MPa and 1.3 at h = 1 mm.
 //!
 //! Why not "element centroid within the shell depth → solid": on a mesh
 //! coarser than the shell depth (0.9 mm for two 0.45 mm perimeters) only a
 //! few scattered boundary elements qualify, so the part's stiffness and peak
 //! stresses swing by 30–60 % between `h` and `0.6·h` and the convergence
 //! gate reports every infill < 100 % analysis as NON-CONVERGED (measured with
-//! gmsh 4.12.1 / ccx 2.21 while building this crate). The volume fraction
-//! converges to the same two-zone model under refinement.
+//! gmsh 4.12.1 / ccx 2.21 while building this crate).
 //!
 //! ## Strength: strain equivalence
 //!
 //! The material (wall / strand) stress of an element is its smeared stress
 //! scaled back to solid: `σ* = σ · E / E_e` (= `E · ε`; in a pure-shell
-//! element `σ* = σ`). The infill fails when its smeared strain reaches the
-//! solid's failure strain, so one criterion holds for both zones:
+//! element `σ* = σ`). One criterion holds for both zones:
 //!
 //! * in-plane: von Mises of `σ*` against the XY tensile strength;
 //! * interlayer: the traction of `σ*` on the layer plane — normal `σn` and
 //!   shear `τ` — as `√(max(σn, 0)² + 3τ²)` against the reduced Z tensile
 //!   strength (layer-normal or layer-shear mode, see [`crate::solve`]).
-//!
-//! The reported stresses ([`crate::Solution::max_von_mises`],
-//! [`crate::Solution::max_interlayer`], …) are these material stresses.
 
 use crate::error::FemError;
 use crate::geom::{norm, Vec3};
@@ -50,9 +47,9 @@ use crate::geom::{norm, Vec3};
 ///
 /// `2.0` is the Gibson–Ashby bending-dominated cellular-solid scaling
 /// (`E*/E_s ≈ (ρ*/ρ_s)²`, L. J. Gibson & M. F. Ashby, *Cellular Solids*,
-/// 2nd ed., Cambridge University Press 1997, ch. 5). Stretch-dominated infill
-/// patterns (grid, triangles under in-plane load) are closer to `k ≈ 1`;
-/// `2.0` is the conservative (more compliant) choice.
+/// 2nd ed., Cambridge University Press 1997, ch. 5). \[unverified\]
+/// Stretch-dominated infill patterns (grid, triangles under in-plane load) are
+/// closer to `k ≈ 1`.
 pub const DEFAULT_INFILL_STIFFNESS_EXPONENT: f64 = 2.0;
 
 /// Smallest infill stiffness ratio used (stands in for an empty, 0 % infill interior).
@@ -118,10 +115,11 @@ impl PrintModel {
 
     /// Mesh-size guidance for parts with infill < 1: `1.2 × shell_depth`.
     ///
-    /// The volume-fraction model converges from above (coarse meshes smear the shell inward: more
-    /// deflection, more stress — the conservative side). Measured with gmsh 4.12.1 / ccx 2.21: a 12
-    /// mm box beam with a 1.5 mm shell changed 0.3 % in peak stress between h = 1.2·d and 0.72·d; a
-    /// 10 mm beam with a 0.9 mm shell still changed 23 % between h = 1.67·d and 1.0·d.
+    /// In bending the volume-fraction model converges from above (coarse meshes smear the shell
+    /// inward), under a load through shell and infill from below (see the module docs). Measured
+    /// with gmsh 4.12.1 / ccx 2.21: a 12 mm box beam with a 1.5 mm shell changed 0.3 % in peak
+    /// stress between h = 1.2·d and 0.72·d; a 10 mm beam with a 0.9 mm shell still changed 23 %
+    /// between h = 1.67·d and 1.0·d.
     pub fn resolving_mesh_size(&self) -> f64 {
         1.2 * self.shell_depth()
     }

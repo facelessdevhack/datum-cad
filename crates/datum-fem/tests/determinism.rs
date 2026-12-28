@@ -85,9 +85,12 @@ fn cached_rerun_returns_identical_numbers() {
     second_cmp.from_cache = false;
     assert!(!second.refined.has_field() && !second.coarse.has_field());
     let mut first_cmp = first.clone();
-    first_cmp.coarse = first.coarse.without_field();
-    first_cmp.refined = first.refined.without_field();
-    assert_eq!(first_cmp, second_cmp);
+    first_cmp.coarse.field = Field::default();
+    first_cmp.refined.field = Field::default();
+    assert_eq!(
+        first_cmp, second_cmp,
+        "the second run of a case reports other numbers than the first"
+    );
 
     let other = LoadCase::new("cantilever").fix("root", plane_x(0.0)).force(
         "tip",

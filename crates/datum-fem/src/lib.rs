@@ -77,11 +77,10 @@
 //!   stress that grows under mesh refinement outside the singular-edge zone
 //!   (a point-like load, an unresolved concentration) →
 //!   [`Convergence::NonConverged`] naming the location, never a number.
-//! * **Never on the unsafe side**: the convergence gate is one-sided
-//!   (approximate FEM, user decision D1). Every reported value is the larger
-//!   of the base- and refined-mesh values; a value that shrank under
-//!   refinement is reported as a [`Bound::MeshLimitedUpperBound`]. See
-//!   [`analysis`] for the rule.
+//! * **One-sided convergence gate** (approximate FEM, user decision D1): see
+//!   [`analysis`]. Of the two meshes' values the larger is reported, which can
+//!   still be below the true one: 11.45 MPa instead of 12 MPa at the root of the
+//!   20 mm benchmark beam at h = 2 mm.
 //! * **Deterministic**: Gmsh uses one thread and the numerical backend uses deterministic ordering; all iteration is over `Vec`s / sorted keys. Identical inputs give
 //!   identical numbers run-to-run (tested).
 //! * **Units**: millimetres, newtons, megapascals throughout.
@@ -104,10 +103,7 @@
 //! singularities of the model; nodes within [`Settings::exclusion`] (default:
 //! one base mesh size; a re-entrant edge's `√2 ×` the print shell depth more when the
 //! infill is softer than the shell) of such an edge form its edge zone, which the
-//! convergence gate does not judge. A zone whose peak GROWS under mesh
-//! refinement is singular: it never governs the safety factor and is reported
-//! separately ([`Reported::edge_peaks`]); a zone whose peak settles counts like
-//! any stress. See [`solve`] and [`analysis`].
+//! convergence gate does not judge. See [`solve`] and [`analysis`].
 
 pub mod analysis;
 pub mod assembly;

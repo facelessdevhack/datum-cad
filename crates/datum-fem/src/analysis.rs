@@ -3,13 +3,11 @@
 //! interlayer equivalent stress (`√(max(σn,0)² + 3τ²)` on the layer plane,
 //! see [`crate::solve`]) and the maximum deflection.
 //!
-//! ## The one-sided (conservative) gate
+//! ## The one-sided gate
 //!
 //! This is approximate FEM by the user's decision (D1: "approximately …
-//! with assumptions like 20 % infill"), so the gate accepts a result that is
-//! provably on the safe side and only refuses a number that could be on the
-//! unsafe side. Per quantity, with `δ` the signed change from the base to the
-//! refined mesh and `t` its tolerance:
+//! with assumptions like 20 % infill"). Per quantity, with `δ` the signed
+//! change from the base to the refined mesh and `t` its tolerance:
 //!
 //! | change | verdict | reported value |
 //! |---|---|---|
@@ -17,23 +15,13 @@
 //! | `δ < −t` (shrinks under refinement) | accepted: **mesh-limited upper bound** | the larger (= base-mesh) value |
 //! | `δ > t` (grows under refinement) | **NON-CONVERGED** (INDETERMINATE) | none |
 //!
-//! * A **growing** stress (outside the edge zones, below) is the signature of
-//!   a singularity (a point-like load, a corner the edge detection does not
-//!   take for sharp) or an unresolved concentration: it has no finite answer,
-//!   so no number is ever reported; [`NonConvergence::location`] names the
-//!   spot to fillet.
-//! * A **shrinking** stress or deflection means the base mesh was too coarse
-//!   and erred on the safe side — typically the print-shell zone model, which
-//!   converges from above ([`crate::PrintModel::resolving_mesh_size`]). The
-//!   larger (base-mesh) value is an upper bound of the refined one, so it is
-//!   reported, flagged [`Bound::MeshLimitedUpperBound`] for display (`datum
-//!   simulate` prints it); refining the mesh tightens it.
-//! * A growing deflection means the mesh is too coarse for the part's
-//!   stiffness (or a point-like load): NON-CONVERGED.
-//!
-//! The reported values are therefore the envelope (maximum) of both meshes
-//! for every quantity, never a value on the unsafe side; the safety factor is
-//! computed from the envelope stresses ([`Reported::safety_factor`]).
+//! * A **growing** stress (outside the edge zones, below) is a singularity (a
+//!   point-like load, a corner the edge detection does not take for sharp) or an
+//!   unresolved concentration; [`NonConvergence::location`] names the spot to
+//!   fillet. A singularity that grows by less than `t` passes: a corner of 200°
+//!   interior angle does.
+//! * An "upper bound" is the larger of the two meshes' values, not a bound of the
+//!   true one.
 //!
 //! Stress changes are measured as changes of *utilization* (stress /
 //! strength: von Mises / XY strength, interlayer equivalent / Z strength),
@@ -45,40 +33,23 @@
 //!
 //! The gate judges the stresses OUTSIDE the edge zones (at fixture / joint rims
 //! and sharp re-entrant edges; their width: see the crate docs). Each EDGE's zone
-//! is then judged on its own — per edge group (a fixture's rim, one side of a
-//! joint face, one corner), never per kind: a singular clamp edge decides nothing about a stress next to another
-//! fixture or corner — with the same signed utilization change `δ` of its peak
-//! (relative to the larger of its two levels) and the same stress tolerance
-//! `t`. The two meshes' groups of one edge are matched by where their edges lie
-//! ([`crate::solve::EdgeZone::trace`]): each group votes for the group of the
-//! same kind on the other level that most of its trace points lie nearest to
-//! (within twice the larger of the base mesh size and the zone width), and two
-//! groups are judged together only on a MUTUAL best match — each the other's
-//! most-voted group, most of each one's trace within that larger size of the
-//! other's. A group without such a match cannot be compared: its peak counts (a
-//! stress is never discarded unless it is shown to grow). So a group found on one
-//! mesh only (a rim island, another edge a mesh size or two away), a parallel rim
-//! whose votes cross over to its neighbour's partner, or a further piece of an edge
-//! found in pieces is never judged with another edge's peaks: its own peak counts,
-//! and a settled real stress next to it keeps its own verdict.
+//! is then judged on its own, by the signed utilization change `δ` of its peak
+//! (relative to the larger of its two levels) and the same stress tolerance `t`.
 //!
 //! * `δ ≤ t` (settled or shrinking): a FINITE stress that merely lies next to
 //!   the edge — a short cantilever's root bending stress at its clamp
 //!   (12.45 → 12.55 MPa, +0.8 %, on the 20 mm benchmark beam at h = 4 mm). It
-//!   counts like any stress: its envelope enters the reported maxima and the
-//!   safety factor ([`Reported::governing_edge`] says when it governs).
-//!   Dropping it would under-report the root stress by the stress gradient
+//!   counts. Dropping it would under-report the root stress by the stress gradient
 //!   over the zone (9.41 MPa instead of 12, −22 %, on that beam).
 //! * `δ > t` (grows under refinement): a SINGULARITY of the model — an idealized clamp or tie edge,
-//!   an unfilleted re-entrant corner (FE peaks there grow like `h^-0.46` at 270°, ~+26 % for the
-//!   0.6 step). In its place the zone contributes its HOT-SPOT stress ([`crate::solve::hot_spot`],
-//!   as in the IIW structural hot-spot method): the field one to three zone widths outside its own
-//!   edges, linearly extrapolated back to the edge. That keeps the nominal gradient toward the edge
-//!   — a clamped cantilever's root bending stress, which merely dropping the zone would
-//!   under-report by the gradient over one mesh size (−13 % on the 20 mm benchmark beam at h = 2
-//!   mm) — and drops only the singular rise. The peak never vanishes either: when the safety factor
-//!   it implies (the lower of both levels) is below the governing one it is listed in
-//!   [`Reported::edge_peaks`] with its location, stress and growth (a warning upstream).
+//!   an unfilleted re-entrant corner. In its place the zone contributes its HOT-SPOT stress
+//!   ([`crate::solve::hot_spot`]).
+//!
+//! The hot spot fails on a stretch shorter than about two zone widths between two edges (a stub
+//! between a clamp and a block, a short neck): the field outside the zones is then the
+//! neighbouring body's, or there is none (`None`), and the stress of the stretch itself is only in
+//! [`Reported::edge_peaks`]. A stub 1.2 mm thick got safety factor 2.46 at a length of 3.4 mm, 0.58
+//! at 3.2 mm and 0.62 at 3.5 mm.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -98,15 +69,11 @@ use crate::solve::{
 use crate::tools::Toolchain;
 
 /// Default refinement factor: the second solve uses `0.6 × h` (about 4.6×
-/// the elements). Large enough that a singular peak (growing like
-/// `h^-0.46` at a 270° re-entrant edge) moves by ~25 %, small enough to
-/// keep the cost of the gate bounded.
+/// the elements).
 pub const DEFAULT_REFINEMENT: f64 = 0.6;
 
 /// Default stress tolerance of the convergence gate: 10 % (of the governing
-/// utilization) between `h` and the refined size. A smooth field on
-/// second-order tetrahedra changes by a few percent at this refinement step;
-/// a re-entrant-corner singularity grows by ~20–25 %.
+/// utilization) between `h` and the refined size.
 pub const DEFAULT_STRESS_TOLERANCE: f64 = 0.10;
 
 /// Default deflection tolerance: 5 % relative change of the maximum deflection.
@@ -145,8 +112,7 @@ pub struct Settings {
     /// Element cap and deadline per mesh or solve.
     pub limits: Limits,
     pub convergence: ConvergencePolicy,
-    /// Fixture exclusion zone (resolved once from the base size, so both
-    /// levels evaluate the same region).
+    /// Width of the edge zones, on both levels from the BASE mesh size.
     pub exclusion: FixtureExclusion,
 }
 
@@ -193,9 +159,8 @@ pub struct NonConvergence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Bound {
     Settled,
-    /// At least one quantity shrank beyond its tolerance under refinement:
-    /// the reported value is the base-mesh value, an upper bound (safe side)
-    /// limited by the mesh. The flags say which.
+    /// At least one quantity shrank beyond its tolerance under refinement; its
+    /// base-mesh value is reported. The flags say which.
     MeshLimitedUpperBound {
         von_mises: bool,
         interlayer: bool,
@@ -213,13 +178,11 @@ pub struct Changes {
 }
 
 /// A SINGULAR edge zone's peak (it grew under refinement): the safety factor it
-/// would imply. Reported, never governing (see the module docs). One per singular
-/// edge (edge group).
+/// would imply. One per singular edge (edge group).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgePeak {
     pub edge: SingularEdge,
-    /// The lower of the two levels' lowest safety factors in the edge's zone, with
-    /// its stress, strength, mode, location and zone.
+    /// The lower of the two levels'.
     pub safety_factor: SafetyFactor,
     /// The signed utilization change of the zone's peak from the base to the
     /// refined mesh (relative to the larger; `> tolerance`: it grew).
@@ -234,23 +197,18 @@ pub struct GoverningEdge {
     pub hot_spot: bool,
 }
 
-/// The measured values of a gated analysis: the envelope (maximum) of the
-/// base and refined solves for every quantity — stresses outside the singular
-/// edge zones (deflection over the whole part).
+/// The measured values of a gated analysis.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Reported {
-    /// Max von Mises material stress, MPa, with the location of the level it
-    /// came from: outside the zones, settled zones' peaks, singular zones'
-    /// hot-spot stresses — never a singular peak.
+    /// Max von Mises material stress, MPa; no singular edge's peak.
     pub max_von_mises: Extremum,
-    /// Max interlayer equivalent stress (the same sources).
+    /// Max interlayer equivalent stress, MPa; no singular edge's peak.
     pub max_interlayer: LayerPeak,
     /// Max layer-normal stress outside the edge zones, MPa (informational;
     /// `≤ 0`: no tension across the layers).
     pub max_layer_normal: Extremum,
     /// Max layer-plane shear stress outside the edge zones, MPa (informational).
     pub max_layer_shear: Extremum,
-    /// Safety factor from those envelope stresses:
     /// `min(S_xy / max_von_mises, S_z / max_interlayer)`, with the governing
     /// mode (xy / layer-normal / layer-shear).
     pub safety_factor: SafetyFactor,
@@ -262,9 +220,8 @@ pub struct Reported {
     pub max_deflection: Extremum,
     pub bound: Bound,
     pub changes: Changes,
-    /// The singular edge zones (one per singular edge) whose peak implies a LOWER
-    /// safety factor than [`Reported::safety_factor`], sorted by kind, then by
-    /// location: they do not govern but must be shown (empty: none).
+    /// The singular edges whose peak implies a LOWER safety factor than
+    /// [`Reported::safety_factor`]. Callers must show them.
     pub edge_peaks: Vec<EdgePeak>,
 }
 
@@ -272,7 +229,7 @@ pub struct Reported {
 pub enum Convergence {
     /// The gate passed (settled or a mesh-limited upper bound).
     Converged(Box<Reported>),
-    /// NON-CONVERGED: a quantity grew; no number is a measurement (INDETERMINATE).
+    /// A quantity grew beyond its tolerance (INDETERMINATE).
     NonConverged(NonConvergence),
 }
 
@@ -287,10 +244,8 @@ pub struct Analysis {
     pub solver_work: String,
     pub elapsed: Duration,
     /// `true` when this value was loaded from the result cache (then
-    /// `elapsed` is the original computation's time). A cached analysis
-    /// carries every reported number but its [`Solution::field`]s are empty
-    /// unless the engine caches fields ([`Engine::cache_fields`]; then the
-    /// refined level's fields are kept).
+    /// `elapsed` is the original computation's time). Its [`Solution::field`]s
+    /// are empty; with [`Engine::cache_fields`] the refined level has them.
     pub from_cache: bool,
     /// Why this freshly computed analysis could NOT be stored in the result cache (unwritable
     /// directory, over the size cap, …).
@@ -329,7 +284,6 @@ fn signed_change(coarse: f64, refined: f64, scale: f64) -> f64 {
     (refined - coarse) / scale.max(f64::MIN_POSITIVE)
 }
 
-/// The larger of two extrema (ties → the second).
 fn envelope(a: Extremum, b: Extremum) -> Extremum {
     if a.value > b.value {
         a
@@ -357,12 +311,8 @@ fn match_reach(coarse: &Solution, refined: &Solution) -> f64 {
 
 /// The edges of one kind: the two levels' zones `coarse` / `refined` paired into the
 /// edges they belong to, each as (coarse indices, refined indices) — one zone of each
-/// level, or one zone alone — ordered by the coarse index, then the refined one.
-///
-/// Two zones are one edge only on a MUTUAL best match — each the other's most-voted zone — when,
-/// besides, most of each one's trace points lie within `reach / 2` (about the zone width) of the
-/// other's trace. Any other zone stays alone (unmatched: its own peak counts, the conservative
-/// side).
+/// level, or one zone alone (unmatched: its own peak counts, the conservative side) —
+/// ordered by the coarse index, then the refined one.
 fn match_zones(
     coarse: &[&EdgeZone],
     refined: &[&EdgeZone],
@@ -448,9 +398,8 @@ fn best_partners(from: &[&EdgeZone], to: &[&EdgeZone], reach: f64) -> Vec<Option
 
 /// Judge every edge's zone present on either level (see the module docs): its peak
 /// utilization's signed change from the base to the refined mesh (relative to the
-/// larger), and singular when that exceeds `tolerance`. A zone without a match on
-/// the other level cannot be compared: it counts (the safe side). Sorted by kind,
-/// then by location.
+/// larger), and singular when that exceeds `tolerance`. Sorted by kind, then by
+/// location.
 fn zone_verdicts<'a>(
     coarse: &'a Solution,
     refined: &'a Solution,
@@ -472,7 +421,7 @@ fn zone_verdicts<'a>(
             1.0 / sf
         }
     };
-    // The largest utilization of a set of zones (a NaN never hides: it wins).
+    // The largest utilization of a set of zones.
     let peak = |zones: &[&EdgeZone]| {
         zones.iter().map(|z| utilization(z)).fold(0.0, |a: f64, u| {
             if a.is_nan() || u.is_nan() {
@@ -503,7 +452,6 @@ fn zone_verdicts<'a>(
                 edge,
                 levels: c.into_iter().chain(r).collect(),
                 growth,
-                // Grows beyond the tolerance (a NaN / non-finite change is +∞).
                 singular: growth.is_nan() || growth > tolerance,
             });
         }
@@ -592,7 +540,6 @@ pub(crate) fn convergence_scaled(
         ),
     ];
     for (quantity, change, tolerance, (c, r), location) in checks {
-        // Grows beyond the tolerance (or NaN: `change <= tolerance` is false).
         let within = change <= tolerance;
         if !within {
             return Convergence::NonConverged(NonConvergence {
@@ -663,7 +610,7 @@ pub(crate) fn convergence_scaled(
                     a
                 }
             })?;
-            // A NaN never hides: it is listed.
+            // A NaN of the refined level is lost in the `reduce` above; the solvers return none.
             (lowest.value.is_nan() || lowest.value < safety_factor.value).then_some(EdgePeak {
                 edge: v.edge,
                 safety_factor: lowest,
@@ -685,9 +632,7 @@ pub(crate) fn convergence_scaled(
     }))
 }
 
-/// `min(S_xy / σ_vm, S_z / σ_il)` from envelope stresses. Strengths are not
-/// zone-scaled (strain equivalence, see [`crate::material`]), so this equals
-/// the per-node minimum.
+/// `min(S_xy / σ_vm, S_z / σ_il)`.
 fn envelope_safety_factor(vm: &Extremum, il: &LayerPeak, s_xy: f64, s_z: f64) -> SafetyFactor {
     let sf_vm = if vm.value > 0.0 {
         s_xy / vm.value
@@ -861,9 +806,9 @@ impl Engine {
     /// Solve at `settings.mesh_size` and at the refined size and apply the convergence gate.
     ///
     /// Errors: every [`FemError`] variant; a non-converged analysis is NOT an
-    /// error (it is `Ok` with [`Convergence::NonConverged`]). A case with a
-    /// [`crate::FacetSelector::External`] selector needs
-    /// [`Engine::analyze_with`] ([`FemError::SelectorFailed`] here).
+    /// error (it is `Ok` with [`Convergence::NonConverged`]). A
+    /// [`crate::FacetSelector::External`] selector is [`FemError::SelectorFailed`]
+    /// here: use [`Engine::analyze_with`].
     pub fn analyze(
         &self,
         problem: &Problem<'_>,
@@ -1693,37 +1638,21 @@ pub(crate) mod tests {
         probes: &[(Vec3, f64)],
     ) -> Solution {
         use crate::material::{PrintModel, SHELL_SAMPLES};
-        use crate::solve::{classify_edge_zone, post_process, PostInput};
+        use crate::solve::{classify_edge_zone, tests::post};
         let mut nodes = Vec::new();
         let mut elements = Vec::new();
-        let mut ip_stress = Vec::new();
         for (k, &(p, s)) in probes.iter().enumerate() {
             let first = u32::try_from(10 * k).unwrap();
             nodes.extend([p; 10]);
-            elements.push(std::array::from_fn(|i| first + i as u32));
-            ip_stress.push([[s, 0.0, 0.0, 0.0, 0.0, 0.0]; 4]);
+            elements.push((
+                std::array::from_fn(|i| first + i as u32),
+                SHELL_SAMPLES as u8,
+                [[s, 0.0, 0.0, 0.0, 0.0, 0.0]; 4],
+            ));
         }
-        let edges = classify_edge_zone(&nodes, edges, d, 0.0);
-        let n = nodes.len();
-        post_process(
-            PostInput {
-                mesh: TetMesh { nodes, elements },
-                levels: vec![SHELL_SAMPLES as u8; probes.len()],
-                ip_stress,
-                displacement: vec![[0.0; 3]; n],
-                edges,
-                exclusion_distance: d,
-                h,
-                fixtures: Vec::new(),
-                forces: Vec::new(),
-            },
-            &material(),
-            &PrintModel::solid(),
-            [0.0, 0.0, 1.0],
-            Instant::now(),
-            (Duration::ZERO, Duration::ZERO, Duration::ZERO),
-        )
-        .unwrap()
+        let zones = classify_edge_zone(&nodes, edges, d, 0.0);
+        let still = vec![[0.0; 3]; nodes.len()];
+        post((h, d), nodes, &elements, still, zones, &PrintModel::solid())
     }
 
     #[test]
@@ -1890,6 +1819,172 @@ pub(crate) mod tests {
             matches!(gate_at(1.9), Convergence::Converged(_)),
             "the singular edge's own zone refuses the whole part"
         );
+    }
+
+    #[test]
+    fn the_larger_of_both_meshes_is_reported_whichever_mesh_it_is_on() {
+        let mut a = sol(10.0, 5.0, 1.0, 0.0);
+        let mut b = sol(10.5, 4.8, 1.02, 1.0);
+        (a.max_layer_normal, b.max_layer_normal) = (ext(4.0, 0.0), ext(3.0, 1.0));
+        (a.max_layer_shear, b.max_layer_shear) = (ext(1.0, 0.0), ext(2.0, 1.0));
+        for (coarse, refined) in [(&a, &b), (&b, &a)] {
+            let Convergence::Converged(rep) = gate(coarse, refined) else {
+                panic!("expected converged");
+            };
+            let reported = [
+                rep.max_von_mises.value,
+                rep.max_interlayer.value,
+                rep.max_layer_normal.value,
+                rep.max_layer_shear.value,
+                rep.max_deflection.value,
+            ];
+            assert_eq!(
+                reported,
+                [10.5, 5.0, 4.0, 2.0, 1.02],
+                "the smaller of two values that both count as settled is reported"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zone_without_a_number_on_one_mesh_never_counts_as_settled() {
+        let mut finite = sol(10.0, 1.0, 1.0, 0.0);
+        finite.edge_zones = vec![zone(SingularEdge::JointRim, 12.0, 5.0)];
+        let mut nan = finite.clone();
+        nan.edge_zones[0].safety_factor.value = f64::NAN;
+        for (coarse, refined) in [(&finite, &nan), (&nan, &finite)] {
+            let Convergence::Converged(rep) = gate(coarse, refined) else {
+                panic!("expected converged");
+            };
+            let growth: Vec<f64> = rep.edge_peaks.iter().map(|p| p.growth).collect();
+            assert_eq!(
+                growth,
+                [f64::INFINITY],
+                "12 MPa on one mesh and no number on the other pass as a settled stress"
+            );
+        }
+    }
+
+    #[test]
+    fn an_edge_found_up_to_one_mesh_size_apart_on_the_two_meshes_is_one_edge() {
+        // A clamp region that ends in the middle of a face: its rim runs along element edges,
+        // up to one element beside the region's end, on each mesh elsewhere. `d`: zone width.
+        for (d, apart) in [(0.0, 0.9), (3.0, 2.7)] {
+            let mut c = sol(10.0, 1.0, 1.0, 25.0);
+            let mut r = sol(10.1, 1.0, 1.0, 25.0);
+            (c.exclusion_distance, r.exclusion_distance) = (d, d);
+            c.edge_zones = vec![zone(SingularEdge::FixtureRim, 40.0, 0.0)];
+            r.edge_zones = vec![zone(SingularEdge::FixtureRim, 70.0, apart)];
+            let Convergence::Converged(rep) = gate(&c, &r) else {
+                panic!("expected converged");
+            };
+            assert_eq!(
+                (rep.max_von_mises.value, rep.edge_peaks.len()),
+                (10.1, 1),
+                "a clamp edge {apart} mm apart on two 1 mm meshes is taken for two edges, and its \
+                 singular 70 MPa for the part's stress"
+            );
+        }
+    }
+
+    #[test]
+    fn singular_edges_are_listed_by_kind_and_place_not_by_the_order_they_were_found_in() {
+        use SingularEdge::{FixtureRim, JointRim};
+        let zones = |s: f64| {
+            vec![
+                zone(JointRim, s, 5.0),
+                zone(FixtureRim, s, 39.0),
+                zone(FixtureRim, s, 20.0),
+            ]
+        };
+        let mut c = sol(10.0, 1.0, 1.0, 0.0);
+        c.edge_zones = zones(20.0);
+        let mut r = sol(10.0, 1.0, 1.0, 0.0);
+        r.edge_zones = zones(30.0);
+        let Convergence::Converged(rep) = gate(&c, &r) else {
+            panic!("expected converged");
+        };
+        let listed: Vec<_> = rep
+            .edge_peaks
+            .iter()
+            .map(|p| (p.edge, p.safety_factor.location[0]))
+            .collect();
+        assert_eq!(
+            listed,
+            [(FixtureRim, 20.0), (FixtureRim, 39.0), (JointRim, 5.0)],
+            "the same part lists its edges in another order from run to run"
+        );
+    }
+
+    #[test]
+    fn a_sharp_corner_grows_beyond_the_tolerance_in_one_refinement() {
+        // Williams 1952, a corner of interior angle ω pulled open: the stress goes with
+        // r^(λ − 1), sin λω + λ sin ω = 0, so on elements `f` times as large with f^(λ − 1).
+        let policy = ConvergencePolicy::default();
+        let sharp = 180 + crate::solve::REENTRANT_TURN_DEG as u32;
+        for degrees in (sharp..=360).step_by(10) {
+            let angle = f64::from(degrees).to_radians();
+            let (mut low, mut high) = (0.5, 1.0);
+            for _ in 0..60 {
+                let middle: f64 = 0.5 * (low + high);
+                if (middle * angle).sin() + middle * angle.sin() > 0.0 {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let refined = policy.refinement.powf(low - 1.0);
+            let growth = signed_change(1.0, refined, refined);
+            assert!(
+                growth > policy.stress_tolerance,
+                "the stress in a sharp corner of {degrees}° grows by {growth} from mesh to mesh \
+                 without end and counts as settled: the mesh decides the safety factor"
+            );
+        }
+    }
+
+    #[test]
+    fn the_safety_factor_is_the_lowest_of_all_nodes() {
+        use crate::solve::{tests, EdgeZoneMap};
+        let mut random = tests::random();
+        let mut by_layer = 0;
+        for _ in 0..200 {
+            let elements: Vec<_> = (0..12u32)
+                .map(|k| {
+                    let level = if random() < 0.5 { 0 } else { 64 };
+                    // Across the layers less than along them, so that either may decide.
+                    let across = 1.2 * random();
+                    let stress: [f64; 6] = [1.0, 1.0, across, 1.0, across, across]
+                        .map(|share| share * (20.0 * random() - 10.0));
+                    let smeared = stress.map(|s| if level == 0 { 0.04 * s } else { s });
+                    let nodes = std::array::from_fn(|i| 10 * k + i as u32);
+                    (nodes, level, [smeared; 4])
+                })
+                .collect();
+            let s = tests::post(
+                (1.0, 0.0),
+                vec![[0.0; 3]; 120],
+                &elements,
+                vec![[0.0; 3]; 120],
+                EdgeZoneMap::default(),
+                &tests::sparse(),
+            );
+            let field = s.field.von_mises.iter().zip(&s.field.interlayer);
+            let lowest = field
+                .map(|(vm, il)| (S_XY / vm).min(S_Z / il))
+                .fold(f64::INFINITY, f64::min);
+            let Convergence::Converged(rep) = gate(&s, &s) else {
+                panic!("expected converged");
+            };
+            by_layer += usize::from(rep.safety_factor.direction != StressDirection::InPlane);
+            for sf in [rep.safety_factor.value, s.safety_factor.value] {
+                assert!(
+                    (sf - lowest).abs() < 1e-12,
+                    "the part breaks where its safety factor is {lowest}, reported is {sf}"
+                );
+            }
+        }
+        assert!((10..190).contains(&by_layer), "{by_layer} of 200");
     }
 
     #[test]
