@@ -61,7 +61,7 @@ datum help cylinder                         # a builtin, an error code (E0422) o
 - `--brief` keeps every failure, warning and measured requirement and only counts datum's own checks that passed. `--json` prints JSON Lines.
 - `build` and `export` write **binary STL** by default. When rounding would lose detail, datum writes ASCII and warns
   with `W0517`. Use `--ascii-stl` for text. The default deflection is 0.01 mm. A single part is turned as it is printed.
-  Measure with `datum inspect`.
+  Measure with `datum inspect` instead of a script of your own.
 - Look things up with `datum help <name>`. The manuals (`LANGUAGE.md`, `AUTHORING.md`, `ERRORS.md`) are too long to read whole.
 
 ## More than one part
