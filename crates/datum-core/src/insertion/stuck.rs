@@ -1,0 +1,677 @@
+//! When the search with springs ([`SpringSearch`]) goes back, and which parts go in in no order.
+//!
+//! It takes the machine apart, and what has left is in the way of nothing. So where nothing more gets
+//! out, the same steps in another order end with the same parts, and there is nothing to go back to. An
+//! earlier state holds more than a later one only by what a part does while it is there, beside being
+//! in the way ([`SpringSearch::does_more`] is the one place that says so):
+//!
+//! - a spring asks for it ([`crate::spring_mount::Scene::asks_for`]): it bears on it, is guided or kept by
+//!   it, is let go against it, or opens to where it stands;
+//! - with it a closing member is let go that is held by hand, and only one is held at a time;
+//! - it holds others together that leave as one: a group, a unit of a carry;
+//! - a printed screw can be tilted out of it as long as it is there.
+//!
+//! What gets out in no order at all is found in one go ([`SpringSearch::left_in_every_order`]): each of
+//! these is taken to be granted, so everything leaves that might, and more is only ever let out than
+//! gets out in truth. With something left then no step is worth going back for, and no dear work is.
+
+use super::fastener_path::Met;
+use super::{
+    advanced, between, continuous_slide_status, group_axes, place, retraction_along, rigid_path,
+    spring_judge, GeometryBackend, Handle, ScrewCut, SpringScrew, SpringSearch, Status,
+    StepRec, FASTENER_EXIT_CLEARANCE_MM,
+};
+use crate::diag::{Diagnostic, Severity};
+use crate::geom::BBox;
+use crate::mounting::and_list;
+use std::collections::BTreeSet;
+
+/// How many parts a message names.
+const SAID: usize = 6;
+
+/// How every order from a state on ends, once one of them says it for all.
+pub(super) type Ends = Option<Diagnostic>;
+
+/// Whether that is all there is to say of the state: a warning is what it ends with whatever else is
+/// found there. (For an error what else is refused there is still looked at.)
+pub(super) fn is_said(ends: &Ends) -> bool {
+    ends.as_ref()
+        .is_some_and(|d| d.severity == Severity::Warning)
+}
+
+/// What is known of the parts that get out in no order, in one search: of the machine, or of a group on
+/// the bench.
+#[derive(Default)]
+pub(super) struct Stuck {
+    /// What is [`SpringSearch::left_in_every_order`].
+    left: Option<Vec<bool>>,
+    /// Whether some part gets out in no order, on no path with turns either where those are searched.
+    certain: bool,
+}
+
+/// What kept a screw from being tilted out in one state.
+pub(super) struct Blocked {
+    /// It is not tilted out as long as all of these are there,
+    by: BTreeSet<Handle>,
+    /// and these springs, when it ran into one.
+    springs: Option<Vec<BBox>>,
+}
+
+/// A part that goes in in no order.
+pub(super) struct NeverIn {
+    member: usize,
+    /// The members in its way that are there in every order.
+    past: Vec<usize>,
+}
+
+impl NeverIn {
+    pub(super) fn members(self) -> impl Iterator<Item = usize> {
+        std::iter::once(self.member).chain(self.past)
+    }
+}
+
+impl SpringSearch<'_> {
+    /// Go on without what `step` took out of the state `present`: what is there `after` it. Where another
+    /// order of the same parts ends no better, how this one does is how all of them `ends`.
+    pub(super) fn go_on(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+        step: StepRec,
+        after: Vec<bool>,
+        ends: &mut Ends,
+    ) -> Result<(), Diagnostic> {
+        if let Some(d) = ends {
+            return Err(d.clone());
+        }
+        let does_more = self.does_more(&step, present, &after);
+        self.steps.push(step);
+        let result = self.withdraw(backend, after);
+        if result.is_ok() || self.exhausted {
+            return result;
+        }
+        self.steps.pop();
+        if self.stuck.certain || !does_more {
+            *ends = result.as_ref().err().cloned();
+        }
+        result
+    }
+
+    /// Whether what leaves the state `present` with `step` does more there than being in the way of what
+    /// stays (`after`): then what stays may get out in another order although it does not in this one.
+    fn does_more(&self, step: &StepRec, present: &[bool], after: &[bool]) -> bool {
+        let geom = self.geom;
+        let members = geom.graph.parts.len();
+        let gone = |m: usize| m < members && present[m] && !after[m];
+        let stays = |m: usize| m < members && after[m];
+        if step.carry.is_some()
+            || !step.releases.is_empty()
+            || (0..members).any(|m| gone(m) && self.scene.asks_for(m))
+        {
+            return true;
+        }
+        let mut threads = self.screws.iter().flatten();
+        if threads.any(|s| gone(s.hole) && stays(s.thread)) {
+            return true;
+        }
+        // (Nothing is fastened to a group: it is all that is fastened together.)
+        if step.group.is_some() {
+            return false;
+        }
+        let own = step.member;
+        let mut mates: BTreeSet<usize> = BTreeSet::new();
+        for e in &geom.graph.edges {
+            let other = match (gone(e.a), gone(e.b)) {
+                (true, false) => e.b,
+                (false, true) => e.a,
+                _ => continue,
+            };
+            mates.extend(geom.aboard.part(other));
+        }
+        let mut taken = step.hardware.iter().filter_map(|&(h, _)| geom.item(h));
+        if mates.len() > 1
+            || taken.any(|i| i.mounted.iter().any(|m| *m != own && !mates.contains(m)))
+        {
+            return true;
+        }
+        // What hangs on one part alone holds nothing together, and leaves along no way that the part does
+        // not have. But a group is put together on its largest part.
+        let mate = mates.first().filter(|&&m| !self.fixed[m]);
+        mate.is_some_and(|&m| {
+            let size = |m: usize| super::pieces::volume(&geom.boxes[m]);
+            geom.with_load(&[own]).len() > 1 || size(own) >= size(m)
+        })
+    }
+
+    /// Nothing gets out of the state `present`: whether that is so in every order.
+    pub(super) fn at_a_dead_end(&mut self, backend: &mut impl GeometryBackend, present: &[bool]) {
+        if !self.stuck.certain {
+            let stuck = self.some_stay(backend, present);
+            self.stuck.certain = stuck && (!self.widen || self.every_path_asked || self.rigid_budget.spent());
+        }
+    }
+
+    /// Whether a screw is not tilted out of the state `present`, although it might be: some part gets
+    /// out in no order, so that changes nothing. (It takes minutes on a large machine.)
+    pub(super) fn waits_for_the_verdict(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> bool {
+        let waits = !self.tilt_always && self.some_stay(backend, present);
+        self.tilt_left_out |= waits;
+        waits
+    }
+
+    /// Whether something of the state `present` gets out in no order.
+    fn some_stay(&mut self, backend: &mut impl GeometryBackend, present: &[bool]) -> bool {
+        // (On a path with turns some of it may have left since that was asked.)
+        let known = self.stuck.left.take();
+        let known = known.filter(|left| left.iter().zip(present).all(|(x, there)| !x || *there));
+        let left = known.unwrap_or_else(|| {
+            let began = std::time::Instant::now();
+            let left = self.left_in_every_order(backend, present);
+            let what = "  mounting search: what gets out in no order";
+            crate::ride_assembly::note(what, began);
+            left
+        });
+        let some = self.stays(&left).next().is_some();
+        self.stuck.left = Some(left);
+        some
+    }
+
+    /// The parts and the hardware of the state `left` that would have to leave.
+    fn stays<'s>(&'s self, left: &'s [bool]) -> impl Iterator<Item = usize> + 's {
+        let hardware = self.geom.hardware();
+        let members = (1..self.geom.graph.parts.len()).filter(|&m| !self.fixed[m]);
+        members.chain(hardware).filter(|&x| left[x])
+    }
+
+    /// What of the state `present` is left when everything has left that gets out in some order. Maybe
+    /// more has left than does: what the springs ask for is not looked at, nor whether a group can be put
+    /// together on its own, nor a screw tilted once its thread is out.
+    fn left_in_every_order(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> Vec<bool> {
+        let geom = self.geom;
+        let mut left = present.to_vec();
+        loop {
+            let mut out: Vec<usize> = Vec::new();
+            for h in geom.hardware().filter(|&h| present[h]) {
+                if left[h] && self.hardware_gets_out(backend, h, &left) {
+                    left[h] = false;
+                    out.push(h);
+                }
+            }
+            if geom.the_place().any(|p| left[p]) && !self.stays_there && self.sub_base.is_none() {
+                let judge = self.judge.get_or_insert_with(|| spring_judge(geom));
+                if place::waiting(geom, judge, backend, &left).is_empty() {
+                    out.extend(geom.the_place());
+                    geom.the_place().for_each(|p| left[p] = false);
+                }
+            }
+            for m in 1..geom.graph.parts.len() {
+                if left[m] && !self.fixed[m] && self.gets_out_alone(backend, m, &left) {
+                    for x in geom.with_load(&[m]) {
+                        left[x] = false;
+                    }
+                    out.push(m);
+                }
+            }
+            if out.is_empty() {
+                out = self.gets_out_as_one(backend, &left);
+                out.iter().for_each(|&x| left[x] = false);
+            }
+            if out.is_empty() {
+                return left;
+            }
+        }
+    }
+
+    /// Whether the hardware `h` leaves the state `left`.
+    fn hardware_gets_out(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        h: usize,
+        left: &[bool],
+    ) -> bool {
+        // (A leaf that stands there relaxed is another body than with more parts in.)
+        match self.hardware_way(backend, left, h) {
+            Ok(way) => way.is_some(),
+            Err(_) => self.scene.a_leaf_stands_relaxed(left),
+        }
+    }
+
+    /// Whether `m` leaves the state `left` by itself, straight, round a corner or, where its thread gets
+    /// free, tilted.
+    fn gets_out_alone(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        left: &[bool],
+    ) -> bool {
+        if !self.plain(m) || self.geom.held(m, left) {
+            return false;
+        }
+        let mut there = left.to_vec();
+        for &r in &self.attached[m] {
+            there[r] = false;
+        }
+        let mated = |&r: &usize| self.joint_neighbors[r].iter().any(|&o| o != m && there[o]);
+        if self.attached[m].iter().any(mated) {
+            return false;
+        }
+        let seat = self.scene.is_spring_seat(m);
+        let everything = vec![true; left.len()];
+        for k in 0..self.geom.cands[m].len() {
+            let bent = self.geom.cands[m][k].pre.is_some();
+            if bent && seat || self.out_of_the_thread(left, (m, k)).is_err() {
+                continue;
+            }
+            let hub = !bent && self.attached[m].is_empty() && self.scene.torsion_hub(&everything, m);
+            let way = self.rigid_way(backend, (m, k), &there);
+            if hub || way.is_ok_and(|[rigid, _]| rigid == Status::Pass) {
+                if self.clears_the_springs(backend, (m, k), left) {
+                    return true;
+                }
+            }
+        }
+        self.gets_out_of_its_thread(backend, m, left)
+    }
+
+    /// Whether `m`, with what goes along, clears the springs of the state `left` on its way `k`, as far as
+    /// they stand there the same with more parts in: not where a spring is put in or let go with it.
+    fn clears_the_springs(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        (m, k): (usize, usize),
+        left: &[bool],
+    ) -> bool {
+        let bodies = self.geom.with_load(&[m]);
+        if bodies.iter().any(|&x| self.scene.installs(x)) || self.scene.a_leaf_stands_relaxed(left) {
+            return true;
+        }
+        let way = self.geom.cands[m][k];
+        let (axis, travel) = way.pre.unwrap_or((way.axis, way.retraction));
+        let mark = backend.arena_mark();
+        let clear = bodies.into_iter().filter(|&x| left[x]).all(|x| {
+            let first = self.scene.transition(backend, left, x, axis, travel, true);
+            let then = way.pre.map_or(Ok(()), |pre| {
+                let (axis, travel) = (way.axis, way.retraction);
+                self.scene.check_departure(backend, left, x, pre, axis, travel)
+            });
+            first.is_ok() && then.is_ok()
+        });
+        backend.arena_truncate(mark).is_err() || clear
+    }
+
+    /// Whether the thread of screw `m` gets free past what is `left` ([`SpringSearch::fastener_lead`]).
+    fn gets_out_of_its_thread(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        left: &[bool],
+    ) -> bool {
+        if !self.attached[m].is_empty() || self.scene.is_spring_seat(m) || !self.geom.both_ways[m] {
+            return false;
+        }
+        let engaged = |s: &SpringScrew| left[s.hole] && left[s.thread];
+        for s in self.screws[m].clone() {
+            let other = |o: &&SpringScrew| o.hole != s.hole || o.thread != s.thread;
+            if self.screws[m].iter().filter(other).any(engaged) {
+                continue;
+            }
+            let Some((cut, way)) = self.lead_of(m, &s) else {
+                continue;
+            };
+            let mut others = (0..left.len()).filter(|&o| o != m && left[o]);
+            if others.all(|o| self.lead_past(backend, m, o, (&cut, way)) == Status::Pass) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The straight way of screw `m` out of its thread, and that thread.
+    pub(super) fn lead_of(
+        &self,
+        m: usize,
+        screw: &SpringScrew,
+    ) -> Option<(ScrewCut, between::Straight)> {
+        if !screw.turns || screw.thread != m {
+            return None;
+        }
+        let mut cuts = self.geom.screw_cuts.iter();
+        let cut = *cuts.find(|c| c.hole == screw.hole && c.screw == m)?;
+        let lead = screw.disengagement?[0] + FASTENER_EXIT_CLEARANCE_MM;
+        (lead.is_finite() && lead > 0.0).then_some((cut, (cut.axis.map(|x| -x), lead)))
+    }
+
+    /// The verdict of screw `m` against `o` on that `way` out of the thread `cut`, certified
+    /// continuously.
+    pub(super) fn lead_past(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        o: usize,
+        (cut, way): (&ScrewCut, between::Straight),
+    ) -> Status {
+        if o != cut.hole {
+            return self.slides_past(backend, m, o, way);
+        }
+        let geom = self.geom;
+        let known = self.own_leads.entry(cut.connector);
+        *known.or_insert_with(|| match (geom.sboxes[m], cut.out.1) {
+            (Some(own), Some(its)) => {
+                let (axis, travel) = way;
+                let shares = geom.shares(m, o);
+                let body = geom.handles[m];
+                continuous_slide_status(backend, body, &own, cut.out.0, &its, axis, travel, shares)
+            }
+            _ => Status::Indeterminate,
+        })
+    }
+
+    /// The bodies that leave the state `left` together: the most of what is fastened together that
+    /// nothing else keeps in, straight along one axis, or along the stroke of a carry. Empty: none.
+    fn gets_out_as_one(&mut self, backend: &mut impl GeometryBackend, left: &[bool]) -> Vec<usize> {
+        if self.sub_base.is_some() {
+            return Vec::new();
+        }
+        let geom = self.geom;
+        let free = |search: &Self, m: usize| {
+            !search.fixed[m] && search.plain(m) && !search.scene.is_spring_seat(m)
+        };
+        let units = self.fastened_together(&|m| free(self, m)).into_iter();
+        for unit in units.filter(|u| u.len() > 1) {
+            for axis in group_axes(geom, &unit) {
+                let travel = |x: usize| retraction_along(&geom.boxes, &geom.boxes[x], axis);
+                let out = self.moves_as_one(backend, &unit, left, (axis, &travel), true);
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+        let plans: Vec<_> = self.carry_plans.values().cloned().collect();
+        for plan in plans {
+            // (The closing member with what is fastened to it, and its guides with what is to them.)
+            let carried = |m: &usize| *m == plan.closer || plan.carriers.contains(m);
+            let units = self.fastened_together(&|m| !self.fixed[m]).into_iter();
+            let goes =
+                |m: &usize| self.attached[*m].is_empty() && (*m == plan.closer || free(self, *m));
+            let units = units.filter(|u| u.iter().any(carried)).flatten();
+            let unit: Vec<usize> = units.filter(goes).collect();
+            let stroke = |_: usize| plan.stroke;
+            let out = self.moves_as_one(backend, &unit, left, (plan.axis, &stroke), false);
+            if !out.is_empty() {
+                return out;
+            }
+        }
+        Vec::new()
+    }
+
+    /// The members that `may` leave together, by what fastens them to each other in the finished machine:
+    /// what is fastened together in any state is part of one of these.
+    fn fastened_together(&self, may: &dyn Fn(usize) -> bool) -> Vec<Vec<usize>> {
+        let geom = self.geom;
+        let n = geom.graph.parts.len();
+        let all: Vec<bool> = (0..geom.handles.len()).map(|x| x < n || geom.is_in(x)).collect();
+        let edges = geom.graph.edges.iter().filter_map(|e| geom.fastened(e, &all));
+        let edges: Vec<[usize; 2]> = edges.filter(|e| e.iter().all(|&m| may(m))).collect();
+        let mut label: Vec<usize> = (0..n).collect();
+        for [a, b] in edges {
+            let (keep, gone) = (label[a].min(label[b]), label[a].max(label[b]));
+            label.iter_mut().filter(|l| **l == gone).for_each(|l| *l = keep);
+        }
+        let units = (1..n).map(|l| (1..n).filter(|&m| label[m] == l && may(m)).collect());
+        units.filter(|u: &Vec<usize>| !u.is_empty()).collect()
+    }
+
+    /// The most of `unit` that moves as one, with what goes along, out of the state `left`: nothing that
+    /// stays is in the way of any of it on its way (`travel`: how far, by body), and nothing that stays is
+    /// fastened to it (`loose`), or on the other end of a printed screw.
+    fn moves_as_one(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        unit: &[usize],
+        left: &[bool],
+        (axis, travel): ([f64; 3], &dyn Fn(usize) -> f64),
+        loose: bool,
+    ) -> Vec<usize> {
+        let geom = self.geom;
+        let mut unit: Vec<usize> = unit.iter().copied().filter(|&m| left[m]).collect();
+        while !unit.is_empty() {
+            let inside = self.unit(&unit, left);
+            let outside: Vec<bool> = left.iter().zip(&inside).map(|(l, i)| *l && !i).collect();
+            let stays = unit.iter().position(|&m| {
+                let screwed = self.screws[m].iter().any(|s| outside[s.hole] || outside[s.thread]);
+                let bolted = geom.fittings(m, left).iter().any(|&h| !inside[h]);
+                let fastened = || geom.fastened_to(m, left).iter().any(|&o| outside[o]);
+                screwed
+                    || bolted
+                    || loose && (fastened() || geom.aboard.turns(m, left))
+                    || geom.with_load(&[m]).into_iter().any(|x| {
+                        left[x]
+                            && self
+                                .translation_clear(backend, x, axis, travel(x), &outside)
+                                .is_ok_and(|(status, _)| status != Status::Pass)
+                    })
+            });
+            let Some(at) = stays else {
+                return (0..left.len()).filter(|&x| inside[x]).collect();
+            };
+            unit.remove(at);
+        }
+        unit
+    }
+
+    /// The state in which there is nothing but what is there in every order, of the finished machine
+    /// `whole`.
+    fn what_is_always_there(&self, whole: &[bool]) -> Vec<bool> {
+        let geom = self.geom;
+        let comes_later = |x: usize| geom.is_of_the_place(x) && !self.stays_there;
+        let members = geom.graph.parts.len();
+        (0..whole.len())
+            .map(|x| x < members && whole[x] && self.fixed[x] && !comes_later(x) && {
+                geom.aboard.part(x).is_none_or(|part| self.fixed[part])
+            })
+            .collect()
+    }
+
+    /// The parts that go in in no order even past nothing but what is there in every order, by the
+    /// search so far, each with that state and it.
+    fn stay_on_their_own(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        whole: &[bool],
+    ) -> Vec<(usize, Vec<bool>)> {
+        let Some(left) = self.stuck.left.clone() else {
+            return Vec::new();
+        };
+        let always = self.what_is_always_there(whole);
+        let members = self.stays(&left).filter(|&x| self.geom.item(x).is_none());
+        let members: Vec<usize> = members.collect();
+        let mut out = Vec::new();
+        for m in members {
+            let mut there = always.clone();
+            for x in self.geom.with_load(&[m]) {
+                there[x] = whole[x];
+            }
+            if self.left_in_every_order(backend, &there)[m] {
+                out.push((m, there));
+            }
+        }
+        out
+    }
+
+    /// Whether some part that gets out in no order otherwise does not on a path with turns either: not
+    /// past what is there in every order, so not past more. Then there is no order.
+    pub(super) fn has_no_order(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        whole: &[bool],
+    ) -> bool {
+        let alone = self.stay_on_their_own(backend, whole);
+        let geom = self.geom;
+        let on_a_path = |search: &Self, m: usize, there: &[bool]| {
+            !search.scene.is_spring_seat(m) && advanced::free_to_remove(geom, there, &[m])
+        };
+        if alone.iter().any(|(m, there)| !on_a_path(self, *m, there)) {
+            return true;
+        }
+        // (A limit of its own: what is spent here is not missing where there is an order.)
+        let limit = std::mem::replace(&mut self.rigid_budget, rigid_path::Budget::full());
+        let none = alone.into_iter().any(|(m, there)| {
+            let mut stays = there.clone();
+            geom.with_load(&[m]).into_iter().for_each(|x| stays[x] = false);
+            let of = |s: &[bool]| -> Vec<Handle> {
+                let there = (0..s.len()).filter(|&x| s[x]);
+                there.map(|x| geom.handles[x]).collect()
+            };
+            let unit: Vec<bool> = there.iter().zip(&stays).map(|(a, b)| *a && !b).collect();
+            let key = [of(&unit), of(&stays)];
+            if self.judged.no_path.borrow().contains(&key) {
+                return true;
+            }
+            let found = [true, false].into_iter().any(|quick| {
+                let path = self.path_out(backend, &[m], (&there, &stays), quick);
+                !matches!(path, Ok(None))
+            });
+            if !found {
+                self.judged.no_path.borrow_mut().insert(key);
+            }
+            !found
+        });
+        self.rigid_budget = limit;
+        none
+    }
+
+    /// Whether a bought part with a step of its own gets out in no order, as far as what is there in
+    /// every order and the other ones say.
+    pub(super) fn a_bought_part_stays(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        whole: &[bool],
+    ) -> bool {
+        let geom = self.geom;
+        let mut there = self.what_is_always_there(whole);
+        for m in (1..geom.graph.parts.len()).filter(|&m| geom.bought(m)) {
+            for x in geom.with_load(&[m]) {
+                there[x] = whole[x];
+            }
+        }
+        let stuck = self.some_stay(backend, &there) && self.has_no_order(backend, whole);
+        if !stuck {
+            self.stuck.left = None;
+        }
+        stuck
+    }
+
+    /// The parts that go in in no order, and what is in their way.
+    pub(super) fn never_in(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        whole: &[bool],
+    ) -> Vec<NeverIn> {
+        let alone = self.stay_on_their_own(backend, whole);
+        let past = |(member, there): (usize, Vec<bool>)| NeverIn {
+            member,
+            past: self.least_in_the_way(backend, member, &there),
+        };
+        alone.into_iter().map(past).collect()
+    }
+
+    /// The members of the state `there` in the way of `m`, on the straight way of its where that is
+    /// least. None: it is not they that keep it in.
+    fn least_in_the_way(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        there: &[bool],
+    ) -> Vec<usize> {
+        let own = self.geom.with_load(&[m]);
+        let members = 0..self.geom.graph.parts.len();
+        let others: Vec<usize> = members.filter(|o| there[*o] && !own.contains(o)).collect();
+        let ways = 0..self.geom.cands[m].len();
+        let straight = |k: &usize| {
+            let bent = self.geom.cands[m][*k].pre.is_some();
+            !bent && self.plain(m) && self.out_of_the_thread(there, (m, *k)).is_ok()
+        };
+        let ways: Vec<usize> = ways.filter(straight).collect();
+        let in_way = |k: usize| {
+            let blocks = |o: &usize| {
+                let mut alone = vec![false; there.len()];
+                (alone[m], alone[*o]) = (true, true);
+                let way = self.rigid_way(backend, (m, k), &alone);
+                way.is_ok_and(|[rigid, _]| rigid != Status::Pass)
+            };
+            others.iter().copied().filter(blocks).collect::<Vec<usize>>()
+        };
+        ways.into_iter().map(in_way).min_by_key(Vec::len).unwrap_or_default()
+    }
+
+    /// That in words. Where no part stays by itself: which ones keep each other out.
+    pub(super) fn why_never_in(&self, never_in: &[NeverIn]) -> Option<String> {
+        const HOW: &str = "neither straight nor round a corner in any order";
+        let list = |all: &[usize]| -> String {
+            let names = all.iter().take(SAID).map(|&x| self.in_words(x));
+            let more = all.len().saturating_sub(SAID);
+            let more = (more > 0).then(|| format!("{more} more"));
+            and_list(&names.chain(more).collect::<Vec<_>>())
+        };
+        if never_in.is_empty() {
+            let left: Vec<usize> = self.stays(self.stuck.left.as_deref()?).collect();
+            return (left.len() > 1)
+                .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
+        }
+        let kept: Vec<&NeverIn> = never_in.iter().filter(|n| !n.past.is_empty()).collect();
+        let each = kept.iter().take(SAID).map(|n| {
+            let is = if n.past.len() == 1 { "is" } else { "are" };
+            let [own, past] = [&[n.member][..], &n.past].map(list);
+            format!("{own} goes in {HOW}: {past} {is} always in its way")
+        });
+        let more = kept.len().saturating_sub(SAID);
+        let more = (more > 0).then(|| format!("nor do {more} more parts"));
+        let all: Vec<String> = each.chain(more).collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
+    fn in_words(&self, x: usize) -> String {
+        super::dismantle::called(self.geom, &self.names, x).1
+    }
+
+    /// Whether what kept screw `m` from being tilted out in an earlier state still does in the state
+    /// `present`.
+    pub(super) fn still_blocks_the_tilt(&self, m: usize, present: &[bool]) -> bool {
+        let Some(known) = self.tilts_blocked.get(&m) else {
+            return false;
+        };
+        let there = present.iter().zip(&self.geom.handles);
+        let there: BTreeSet<Handle> = there.filter_map(|(p, h)| p.then_some(*h)).collect();
+        let springs = self.scene.departure_spring_bounds(present);
+        known.iter().any(|b| {
+            let same = |s: &Vec<BBox>| s.iter().all(|b| springs.contains(b));
+            b.by.is_subset(&there) && b.springs.as_ref().is_none_or(same)
+        })
+    }
+
+    /// Screw `m` was not tilted out past `obstacles` and `springs`: what it `met`. (Where that search
+    /// reached a limit, less in its way may let it out.)
+    pub(super) fn no_tilt_past(
+        &mut self,
+        m: usize,
+        (met, limited): (Met, bool),
+        (obstacles, springs): (&[(Handle, BBox)], &[BBox]),
+    ) {
+        let all = limited || met.cut_short;
+        let by = match all {
+            true => obstacles.iter().map(|o| o.0).collect(),
+            false => met.obstacles,
+        };
+        let springs = (all || met.springs).then(|| springs.to_vec());
+        let known = self.tilts_blocked.entry(m).or_default();
+        known.push(Blocked { by, springs });
+    }
+}

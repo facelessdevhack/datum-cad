@@ -34,7 +34,7 @@
 use super::{Scene, SpringStep, AXIAL_EPS};
 use crate::assembly::world_interface_frame;
 use crate::diag::Diagnostic;
-use crate::geom::GeometryBackend;
+use crate::geom::{BBox, GeometryBackend};
 use crate::ir::ConnectorKind;
 use std::collections::BTreeMap;
 
@@ -424,6 +424,70 @@ impl Scene<'_> {
             .iter()
             .find(|s| s.guide_first() == Some(m) && s.pose.members.b != m && s.installed(present))
             .map(|s| s.pose.site.0)
+    }
+
+    /// Whether the springs ask for member `m` as more than an obstacle, so that one may be installed with
+    /// `m` there and not without it: it bears on `m`, or is guided or hooked on with it; `m` is joined to
+    /// a closing member that is let go onto a stop ([`Self::released`], [`Self::rail_release`]); or `m`
+    /// stands where that opens to, which what goes in later must leave free.
+    pub(crate) fn asks_for(&self, m: usize) -> bool {
+        // Its members, its guide, and how far and from where it opens onto a stop.
+        let coils = self.springs.iter().map(|s| {
+            let open = s.pose.coil.free_length() - s.pose.length();
+            let guide = s.pose.guide.map(|g| g.member);
+            (s.pose.members, guide, Some((open, s.body.bounds)))
+        });
+        let general = self.general.iter();
+        let general = general.map(|s| (s.pose.members, s.coil_guide(), s.opens_onto_a_stop()));
+        let slides = |b: usize| {
+            self.mates(b).any(|(_, kind)| {
+                matches!(kind, ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. })
+            })
+        };
+        let reaches = |of: &BBox, open: f64| {
+            // (A millimetre for what a release is measured with.)
+            let more = open.abs() + 1.0;
+            let wide = BBox {
+                min: of.min.map(|x| x - more),
+                max: of.max.map(|x| x + more),
+            };
+            self.members.get(m).is_some_and(|own| {
+                crate::assembly_collision::box_separation(&own.bounds, &wide).is_none()
+            })
+        };
+        self.installs(m)
+            || coils.chain(general).any(|(members, guide, opens)| {
+                let b = members.b;
+                let in_the_way = |(open, body): (f64, BBox)| {
+                    let closer = self.members.get(b).is_some_and(|c| reaches(&c.bounds, open));
+                    closer || reaches(&body, open)
+                };
+                guide == Some(m)
+                    || slides(b)
+                        && (self.mates(b).any(|(o, _)| o == m) || opens.is_some_and(in_the_way))
+            })
+    }
+
+    /// Whether a spring is put in or let go when member `m` goes in: it bears on it or is hooked on with it.
+    pub(crate) fn installs(&self, m: usize) -> bool {
+        self.is_spring_seat(m) || self.general.iter().any(|s| s.hooks_on_with(m))
+    }
+
+    /// Whether a printed leaf stands relaxed on its host in the state `present`: its closing member is not in.
+    pub(crate) fn a_leaf_stands_relaxed(&self, present: &[bool]) -> bool {
+        self.general.iter().any(|s| s.relaxed_leaf(present))
+    }
+
+    /// What member `m` is joined to, and how.
+    fn mates(&self, m: usize) -> impl Iterator<Item = (usize, ConnectorKind)> + '_ {
+        self.graph.edges.iter().filter_map(move |e| {
+            let other = match (e.a == m, e.b == m) {
+                (true, _) => e.b,
+                (_, true) => e.a,
+                _ => return None,
+            };
+            Some((other, self.design.connectors.get(e.connector)?.kind))
+        })
     }
 
     /// The first seats of the springs that closing member `b` closes along a straight axial

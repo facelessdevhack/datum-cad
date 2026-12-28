@@ -231,6 +231,7 @@ mod reach;
 mod rigid_path;
 mod shares;
 mod stack;
+mod stuck;
 pub mod threading;
 use aboard::{Aboard, Count};
 use bench::Piece;
@@ -751,7 +752,8 @@ pub fn solve_order_with_search(
     let mut order = solve(design, backend);
     // (The search along the mates has asked that itself.)
     if !along_the_mates(design) {
-        order = aboard::in_a_place(design, graph, order, |design| solve(design, backend));
+        let solve = |design: &Design| solve(design, backend);
+        order = aboard::in_a_place(design, graph, (order, &BTreeSet::new()), solve);
     }
     fold_untraced(design, graph.parts.len(), order, &untraced).outside_the_place(design, graph)
 }
@@ -1143,20 +1145,23 @@ fn solve_order_located(
     seed_trials: bool,
 ) -> InsertionOrder {
     let mut untraced = Vec::new();
+    // (Where the machine stands changes no shape: every search finds the ones of the first.)
+    let judged = Judged::default();
+    let as_written = design;
     let mut solve = |design: &Design, backend: &mut _| {
-        let mut solve = |count: Count| {
+        let mut solve = |count: Count, wanted: Wanted| {
             solve_order_located_on(
-                design,
+                (design, as_written),
                 graph,
                 solved,
                 backend,
                 uncertified,
                 (search, seed_trials),
-                (count, false),
-                &mut untraced,
+                (count, false, wanted),
+                (&mut untraced, &judged),
             )
         };
-        let mut order = solve(Count::Aboard);
+        let mut order = solve(Count::Aboard, Wanted::Verdict);
         // The search with springs has no way back to a bought part that has to go on later than its
         // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
         let springs = !design.spring_sites.is_empty();
@@ -1167,7 +1172,7 @@ fn solve_order_located(
                 let Some(count) = count.filter(|_| !order.is_ordered()) else {
                     break;
                 };
-                let with_steps = solve(count);
+                let with_steps = solve(count, Wanted::Order);
                 if with_steps.is_ordered() {
                     order = with_steps;
                 }
@@ -1176,23 +1181,26 @@ fn solve_order_located(
         order
     };
     let order = solve(design, backend);
-    let order = aboard::in_a_place(design, graph, order, |design| solve(design, backend));
+    let in_the_way = judged.in_the_way.take();
+    let solve = |design: &Design| solve(design, backend);
+    let order = aboard::in_a_place(design, graph, (order, &in_the_way), solve);
     fold_untraced(design, graph.parts.len(), order, &untraced)
 }
 
 /// [`solve_order_located`] before its [`fold_untraced`]: its lowering records the screwed
 /// parts the view could not turn in `untraced`. `each`: whatever a link of a chain carries has a step
-/// of its own, also what only hangs on it.
+/// of its own, also what only hangs on it. `as_written`: the design without the places that a search
+/// tries; `judged`: what the searches before this one have judged.
 #[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
-    design: &Design,
+    (design, as_written): (&Design, &Design),
     graph: &AssemblyGraph,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
     uncertified: &[usize],
     (search, seed_trials): (OrderSearch, bool),
-    (count, each): (Count, bool),
-    untraced: &mut Vec<crate::mechanism::UntracedTurn>,
+    (count, each, wanted): (Count, bool, Wanted),
+    (untraced, judged): (&mut Vec<crate::mechanism::UntracedTurn>, &Judged),
 ) -> InsertionOrder {
     let n = graph.parts.len();
     let indeterminate = |detail: String| InsertionOrder {
@@ -1214,7 +1222,7 @@ fn solve_order_located_on(
     let with_springs = !spring_poses.elements.is_empty()
         || !spring_poses.general.is_empty()
         || !spring_poses.diagnostics.is_empty();
-    let placements = match lower_with_placements_with_warnings(design, backend) {
+    let placements = match lower_with_placements_with_warnings(as_written, backend) {
         Ok(l) => {
             *untraced = l.untraced;
             l.placements
@@ -1637,14 +1645,15 @@ fn solve_order_located_on(
         extra,
         coax: CoaxialPairs::new(design, graph),
         screw_cuts,
-        sweeps: SweepMemo::default(),
-        plans: PlanMemo::default(),
-        resolves: ResolveMemo::default(),
-        corner_meshes: CornerMeshes::default(),
-        pieces: Default::default(),
+        sweeps: judged.sweeps.clone(),
+        plans: judged.plans.clone(),
+        resolves: judged.resolves.clone(),
+        corner_meshes: judged.corner_meshes.clone(),
+        pieces: judged.pieces.clone(),
     };
     if with_springs {
-        return solve_spring_order(&mut geom, solved, spring_poses, hardware, backend);
+        let scene = (spring_poses, hardware);
+        return solve_spring_order(&mut geom, solved, scene, (wanted, judged), backend);
     }
     // A bolt between two bought bodies on one part goes along like them ([`aboard`]).
     geom.reload_hardware();
@@ -1868,14 +1877,14 @@ fn solve_order_located_on(
                 };
                 if hanging && checked.iter().any(open) {
                     return solve_order_located_on(
-                        design,
+                        (design, as_written),
                         graph,
                         solved,
                         backend,
                         uncertified,
                         (search, seed_trials),
-                        (count, true),
-                        untraced,
+                        (count, true, wanted),
+                        (untraced, judged),
                     );
                 }
                 for (h, way) in last {
@@ -2597,8 +2606,8 @@ fn undecided_detail(why: &str, detail: &str) -> String {
 fn solve_spring_order(
     geom: &mut LocatedGeom<'_>,
     solved: &SolveResult,
-    poses: crate::spring_pose::PoseSet,
-    hardware: Vec<hardware::Hardware>,
+    (poses, hardware): (crate::spring_pose::PoseSet, Vec<hardware::Hardware>),
+    (wanted, judged): (Wanted, &Judged),
     backend: &mut impl GeometryBackend,
 ) -> InsertionOrder {
     const BACKTRACK_STATES: usize = 256;
@@ -2772,6 +2781,8 @@ fn solve_spring_order(
         sub_base: None,
         group_pairs: BTreeMap::new(),
         group_slides: BTreeMap::new(),
+        own_leads: BTreeMap::new(),
+        judged,
         sub_orders: BTreeMap::new(),
         carry_plans: BTreeMap::new(),
         carry_pairs: BTreeMap::new(),
@@ -2779,7 +2790,14 @@ fn solve_spring_order(
         carry_blockers: BTreeMap::new(),
         rigid_budget: rigid_path::Budget::full(),
         tilt_budget: rigid_path::Budget::full_ones(SpringSearch::TILTS * SpringSearch::TILT),
+        again_budget: rigid_path::Budget::full_ones(SpringSearch::TILTS * SpringSearch::TILT),
+        tilted: BTreeSet::new(),
         tilt_limited: false,
+        tilts_blocked: BTreeMap::new(),
+        tilt_always: false,
+        tilt_left_out: false,
+        stuck: Default::default(),
+        every_path_asked: false,
         leads: None,
         unmeasured_paths: Vec::new(),
         bench_budget: rigid_path::Budget::full(),
@@ -2826,6 +2844,12 @@ fn solve_spring_order(
         Ok(_) => {}
     }
     let t_search = std::time::Instant::now();
+    // (A machine with one of the bought parts on its part has no order. With a step for each there is none
+    // either where one of them cannot get out at all.)
+    if wanted == Wanted::Order && search.a_bought_part_stays(backend, &present) {
+        crate::ride_assembly::note("  mounting search: a bought part stays", t_search);
+        return failure(search.warning("a bought part gets out in no order"));
+    }
     let mut searched = search.withdraw(backend, present.clone());
     if search.exhausted && !search.carry_blockers.is_empty() {
         // Retry with obstructions learned late in the first traversal. Keep the
@@ -2835,7 +2859,25 @@ fn solve_spring_order(
         search.states_left = n.saturating_add(BACKTRACK_STATES);
         searched = search.withdraw(backend, present.clone());
     }
-    if let Err(standard) = searched {
+    let is_error = |searched: &Result<(), crate::diag::Diagnostic>| {
+        let error = searched.as_ref().err();
+        error.is_some_and(|d| d.severity == crate::diag::Severity::Error)
+    };
+    if search.tilt_left_out && !search.exhausted && is_error(&searched) {
+        // What was witnessed there may be the screws' doing that were left in.
+        search.steps.clear();
+        search.failed.clear();
+        search.sub_orders.clear();
+        search.deepest_stall = None;
+        search.states_left = n.saturating_add(BACKTRACK_STATES);
+        search.tilt_always = true;
+        searched = search.withdraw(backend, present.clone());
+    }
+    // (A witnessed conflict has to stand where every path has been tried.)
+    let no_order = searched.is_err()
+        && !is_error(&searched)
+        && search.has_no_order(backend, &present);
+    if let (Err(standard), false) = (searched.clone(), no_order) {
         // Retry only after the existing path families have had their full search.
         // A failed state or bench order may now have additional legal moves.
         let standard_stall = search.deepest_stall.take();
@@ -2892,9 +2934,18 @@ fn solve_spring_order(
                 stall.depth, result.detail,
             );
             if search.exhausted {
-                result
-                    .detail
-                    .push_str(" (mounting search state budget exhausted)");
+                result.detail.push_str(&format!(
+                    " (mounting search state budget exhausted; parts {} are left)",
+                    member_list(&stall.remaining)
+                ));
+            }
+            if wanted == Wanted::Verdict {
+                let never_in = search.never_in(backend, &present);
+                if let Some(why) = search.why_never_in(&never_in) {
+                    result.detail.push_str(&format!("; {why}"));
+                }
+                let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
+                judged.in_the_way.borrow_mut().extend(in_the_way);
             }
             if search.tilt_limited {
                 let what = " (the search for ways to tilt screws out reached its work limit)";
@@ -3446,6 +3497,10 @@ struct SpringSearch<'a> {
     /// The group withdrawals' continuous certificates ([`continuous_slide_status`]) by
     /// `(member, other, axis bits, travel bits)` ([`Self::withdraw_groups`]).
     group_slides: BTreeMap<(usize, usize, [u64; 3], u64), Status>,
+    /// The same of a printed screw out of its thread, by its connector ([`Self::lead_past`]).
+    own_leads: BTreeMap<usize, Status>,
+    /// What the searches for this assembly have judged.
+    judged: &'a Judged,
     /// Each subassembly's own mounting order once searched ([`Self::subassembly`]).
     sub_orders: BTreeMap<Vec<bool>, Option<Withdrawn>>,
     /// The CARRIES open to closing members ([`Self::guide_conflicts`]), by closing member.
@@ -3461,8 +3516,20 @@ struct SpringSearch<'a> {
     rigid_budget: rigid_path::Budget,
     /// The work limit of all screws that could not be tilted out ([`Self::tilt_fastener`]).
     tilt_budget: rigid_path::Budget,
+    /// The same for those that were tilted out in an earlier state already.
+    again_budget: rigid_path::Budget,
+    tilted: BTreeSet<usize>,
     /// Whether one of them reached a limit.
     tilt_limited: bool,
+    /// What kept a screw from being tilted out ([`stuck`]).
+    tilts_blocked: BTreeMap<usize, Vec<stuck::Blocked>>,
+    /// Whether screws are tilted although some part gets out in no order, and whether one was not.
+    tilt_always: bool,
+    tilt_left_out: bool,
+    /// Which parts get out in no order, once that is asked ([`stuck`]).
+    stuck: stuck::Stuck,
+    /// Whether the last search for paths with turns asked every part that is still in.
+    every_path_asked: bool,
     /// The faces of all the parts, for the paths with turns ([`leads`]).
     leads: Option<leads::Leads>,
     /// What could not be measured where a path with turns is neither found nor ruled out.
@@ -3472,6 +3539,10 @@ struct SpringSearch<'a> {
     bench_budget: rigid_path::Budget,
     widen: bool,
 }
+
+/// How many stuck parts and groups, and how many screws beside them, one state searches for a path with
+/// turns.
+const MAX_PATHS: usize = 8;
 
 impl SpringSearch<'_> {
     /// How many full work limits one screw may take to be tilted out. (Those of a machine of 200 parts take
@@ -3610,17 +3681,23 @@ impl SpringSearch<'_> {
         if self.widen {
             trials.push(Trial::RigidPaths);
         }
+        // (Where the parts there are end up in every order from here on, once that is known.)
+        let mut ends: stuck::Ends = None;
         for trial in trials {
+            if stuck::is_said(&ends) {
+                break;
+            }
             let (m, bent, past_hardware) = match trial {
                 Trial::Single(m, bent) => (m, bent, false),
                 Trial::PastHardware(m, bent) => (m, bent, true),
+                Trial::RigidPaths | Trial::TiltFastener(_) if ends.is_some() => continue,
                 Trial::RigidPaths => {
                     if self.withdraw_rigid_paths(
                         backend,
                         &present,
                         &members,
-                        &tried_removal,
-                        &tried_groups,
+                        (&tried_removal, &tried_groups),
+                        &mut ends,
                     )? {
                         return Ok(());
                     }
@@ -3652,7 +3729,7 @@ impl SpringSearch<'_> {
                     };
                     tried_removal[m] = true;
                     descended = true;
-                    self.steps.push(StepRec {
+                    let step = StepRec {
                         member: m,
                         candidate,
                         fastener_path: Some(path),
@@ -3665,12 +3742,11 @@ impl SpringSearch<'_> {
                         group: None,
                         carriers: Vec::new(),
                         carry: None,
-                    });
-                    let result = self.withdraw(backend, remaining);
+                    };
+                    let result = self.go_on(backend, &present, step, remaining, &mut ends);
                     if result.is_ok() || self.exhausted {
                         return result;
                     }
-                    self.steps.pop();
                     if let Err(d) = result {
                         unresolved.get_or_insert(d);
                     }
@@ -3679,7 +3755,8 @@ impl SpringSearch<'_> {
                 Trial::Carry => {
                     let mut errors = Vec::new();
                     let mut refused = None;
-                    if self.withdraw_carry(backend, &present, &mut errors, &mut refused)? {
+                    let told = (&mut errors, &mut refused, &mut ends);
+                    if self.withdraw_carry(backend, &present, told)? {
                         return Ok(());
                     }
                     if !errors.is_empty() {
@@ -3706,7 +3783,7 @@ impl SpringSearch<'_> {
                         &present,
                         hold,
                         &mut tried_groups,
-                        &mut errors,
+                        (&mut errors, &mut ends),
                     ) {
                         Ok(true) => return Ok(()),
                         Ok(false) => {}
@@ -3785,107 +3862,24 @@ impl SpringSearch<'_> {
                 if candidate.pre.is_some() && self.scene.is_spring_seat(m) {
                     continue;
                 }
-                if !matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
-                    || self.geom.extra.get(m).is_some_and(|extra| {
-                        extra.unbuilt
-                            || extra.carved_self.is_some()
-                            || !extra.partners.is_empty()
-                            || !extra.press.is_empty()
-                            || !extra.locked_by.is_empty()
-                    })
-                {
+                if !self.plain(m) {
                     unresolved.get_or_insert_with(|| {
                         self.warning("a keyed or elastic snap transition could not be bounded")
                     });
                     continue;
                 }
-                let mut screw_part = None;
-                let mut screws = self.screws[m]
-                    .iter()
-                    .filter(|s| present[s.hole] && present[s.thread]);
-                if let Some(&SpringScrew {
-                    hole,
-                    thread,
-                    turns,
-                    disengagement,
-                }) = screws.next()
-                {
-                    let along = self
-                        .geom
-                        .screw_cuts
-                        .iter()
-                        .find(|c| c.hole == hole && c.screw == thread);
-                    let relative = entry_axis.map(|d| if m == thread { d } else { -d });
-                    let other = if m == thread { hole } else { thread };
-                    if !turns {
-                        screw_wait.get_or_insert_with(|| {
-                            self.warning(&format!(
-                                "{} cannot withdraw until its printed screw mate {} turns free",
-                                self.member(m),
-                                self.member(other),
-                            ))
-                        });
+                let screw_part = match self.out_of_the_thread(&present, (m, k)) {
+                    Ok(mate) => mate,
+                    Err((untraced, why)) => {
+                        let slot = if untraced {
+                            &mut unresolved
+                        } else {
+                            &mut screw_wait
+                        };
+                        slot.get_or_insert_with(|| self.warning(&why));
                         continue;
                     }
-                    let trace = if !references.is_empty() {
-                        Some("has attached reference geometry that would turn with it")
-                    } else if screws.next().is_some() {
-                        Some("is still engaged with multiple printed screw mates")
-                    } else if self.scene.is_spring_seat(m) {
-                        Some("would turn a spring seat")
-                    } else if along.is_none() {
-                        Some("has no measured thread-zone allowance")
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = trace {
-                        unresolved.get_or_insert_with(|| {
-                            self.warning(&format!(
-                                "printed screw connection between {} and {}: {} {reason}",
-                                self.member(hole),
-                                self.member(thread),
-                                self.member(m),
-                            ))
-                        });
-                        continue;
-                    }
-                    let Some(cut) = along else {
-                        continue;
-                    };
-                    let axial = cut
-                        .axis
-                        .into_iter()
-                        .zip(relative)
-                        .map(|(a, b)| a * b)
-                        .sum::<f64>();
-                    let direction = if axial < -1.0 + 1e-9 {
-                        0
-                    } else if axial > 1.0 - 1e-9 && cut.deeper.is_some() {
-                        1
-                    } else {
-                        screw_wait.get_or_insert_with(|| {
-                            self.warning(&format!(
-                                "{} must withdraw axially from its printed screw mate {}",
-                                self.member(m),
-                                self.member(other),
-                            ))
-                        });
-                        continue;
-                    };
-                    if candidate.pre.is_some()
-                        && !disengagement.is_some_and(|d| entry_travel >= d[direction] + 1e-6)
-                    {
-                        screw_wait.get_or_insert_with(|| {
-                            self.warning(&format!(
-                                "{} cannot clear its printed thread in {} before the bend",
-                                self.member(m),
-                                self.member(other),
-                            ))
-                        });
-                        continue;
-                    }
-                    screw_part = Some(if m == thread { hole } else { thread });
-                }
+                };
                 let mut statics = without_references.clone();
                 let mut fitted = fitted.clone();
                 let mut hardware = own_hardware.clone();
@@ -3899,52 +3893,12 @@ impl SpringSearch<'_> {
                     }
                     hardware.extend(more);
                 }
-                let mv = *self.movers[m].get_or_insert_with(|| self.geom.mover(backend, m));
-                let seed = if mv.taint {
-                    Status::Indeterminate
-                } else {
-                    Status::Pass
-                };
-                // The member's row and its references' rows of slot `k`, judged by
-                // [`LocatedGeom::row_verdict`]: the verdicts are the reference scan's
-                // ([`member_from_pairs`]) — a pair's verdict never depends on who else is
-                // present — and the scan's memo, which names the obstacle, is replayed from
-                // the calls only when an obstacle is reported ([`Self::obstacle`]).
-                let geom = self.geom;
-                let mark = backend.arena_mark();
-                let row =
-                    geom.row_verdict(backend, &mut self.rigid_pairs[k], m, &statics, seed, &|o| {
-                        geom.mover_specs(&mv, m, k, o, &self.screws[m])
-                    });
+                let [rigid, row] = self.rigid_way(backend, (m, k), &statics)?;
+                // (The scan's memo, which names the obstacle, is replayed from the calls only when an
+                // obstacle is reported ([`Self::obstacle`]).)
                 if row == Status::Fail {
-                    self.rows
-                        .entry((k, m))
-                        .or_default()
-                        .calls
-                        .push(bits_of(&statics));
-                }
-                let mut rigid = row;
-                statics[m] = false;
-                for &r in &references {
-                    if rigid == Status::Fail {
-                        break;
-                    }
-                    let along = geom.mover_along(backend, r, m);
-                    rigid = worst(
-                        rigid,
-                        geom.row_verdict(
-                            backend,
-                            &mut self.rigid_pairs[k],
-                            r,
-                            &statics,
-                            Status::Pass,
-                            &|o| geom.specs_along(&along, r, (m, k), o),
-                        ),
-                    );
-                }
-                statics[m] = true;
-                if let Err(e) = backend.arena_truncate(mark) {
-                    return Err(self.warning(&e.message));
+                    let rows = self.rows.entry((k, m)).or_default();
+                    rows.calls.push(bits_of(&statics));
                 }
                 if rigid != Status::Pass
                     && (candidate.pre.is_some()
@@ -4077,7 +4031,7 @@ impl SpringSearch<'_> {
                     Ok((step, releases)) => {
                         descended = true;
                         tried_removal[m] = true;
-                        self.steps.push(StepRec {
+                        let step = StepRec {
                             member: m,
                             candidate: *candidate,
                             fastener_path: None,
@@ -4090,12 +4044,11 @@ impl SpringSearch<'_> {
                             group: None,
                             carriers: Vec::new(),
                             carry: None,
-                        });
-                        let result = self.withdraw(backend, remaining);
+                        };
+                        let result = self.go_on(backend, &present, step, remaining, &mut ends);
                         if result.is_ok() || self.exhausted {
                             return result;
                         }
-                        self.steps.pop();
                         result
                     }
                     Err(d) => Err(d),
@@ -4135,8 +4088,120 @@ impl SpringSearch<'_> {
                 diagnostic: d.clone(),
             });
         }
+        if !descended {
+            self.at_a_dead_end(backend, &present);
+        }
         self.failed.insert((present, self.sub_base), d.clone());
         Err(d)
+    }
+
+    /// The mate of `m` in the printed screw that it turns out of on its way `k` out of the state
+    /// `present` (`None`: it is in no thread). `Err`: that way does not lead out of the thread; whether
+    /// what is missing is a proof, and why.
+    fn out_of_the_thread(
+        &self,
+        present: &[bool],
+        (m, k): (usize, usize),
+    ) -> Result<Option<usize>, (bool, String)> {
+        let candidate = &self.geom.cands[m][k];
+        let (axis, travel) = candidate
+            .pre
+            .unwrap_or((candidate.axis, candidate.retraction));
+        let mut engaged = self.screws[m]
+            .iter()
+            .filter(|s| present[s.hole] && present[s.thread]);
+        let Some(&SpringScrew {
+            hole,
+            thread,
+            turns,
+            disengagement,
+        }) = engaged.next()
+        else {
+            return Ok(None);
+        };
+        let other = if m == thread { hole } else { thread };
+        let [own, mate] = [m, other].map(|x| self.member(x));
+        if !turns {
+            let why = format!("{own} cannot withdraw until its printed screw mate {mate} turns free");
+            return Err((false, why));
+        }
+        let mut cuts = self.geom.screw_cuts.iter();
+        let cut = cuts.find(|c| c.hole == hole && c.screw == thread);
+        let untraced = if !self.attached[m].is_empty() {
+            Some("has attached reference geometry that would turn with it")
+        } else if engaged.next().is_some() {
+            Some("is still engaged with multiple printed screw mates")
+        } else if self.scene.is_spring_seat(m) {
+            Some("would turn a spring seat")
+        } else {
+            None
+        };
+        let cut = cut.ok_or("has no measured thread-zone allowance");
+        let cut = untraced.map_or(cut, Err).map_err(|reason| {
+            let [hole, thread] = [hole, thread].map(|x| self.member(x));
+            let why = format!("printed screw connection between {hole} and {thread}: {own} {reason}");
+            (true, why)
+        })?;
+        let relative = axis.map(|d| if m == thread { d } else { -d });
+        let axial = fastener_path::dot(cut.axis, relative);
+        let direction = if axial < -1.0 + 1e-9 {
+            0
+        } else if axial > 1.0 - 1e-9 && cut.deeper.is_some() {
+            1
+        } else {
+            let why = format!("{own} must withdraw axially from its printed screw mate {mate}");
+            return Err((false, why));
+        };
+        if candidate.pre.is_some()
+            && !disengagement.is_some_and(|d| travel >= d[direction] + 1e-6)
+        {
+            let why = format!("{own} cannot clear its printed thread in {mate} before the bend");
+            return Err((false, why));
+        }
+        Ok(Some(other))
+    }
+
+    /// The verdict of `m` and of what goes along with it on its way `k` past `statics`, in which that is
+    /// not (`m` is): the worst of both, and its own.
+    ///
+    /// The member's row and its references' rows of slot `k`, judged by [`LocatedGeom::row_verdict`]:
+    /// the verdicts are the reference scan's ([`member_from_pairs`]) — a pair's verdict never depends on
+    /// who else is present.
+    fn rigid_way(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        (m, k): (usize, usize),
+        statics: &[bool],
+    ) -> Result<[Status; 2], crate::diag::Diagnostic> {
+        let geom = self.geom;
+        let mv = *self.movers[m].get_or_insert_with(|| geom.mover(backend, m));
+        let seed = if mv.taint {
+            Status::Indeterminate
+        } else {
+            Status::Pass
+        };
+        let mark = backend.arena_mark();
+        let pairs = &mut self.rigid_pairs[k];
+        let own = geom.row_verdict(backend, pairs, m, statics, seed, &|o| {
+            geom.mover_specs(&mv, m, k, o, &self.screws[m])
+        });
+        let mut rigid = own;
+        let mut there = statics.to_vec();
+        there[m] = false;
+        for &r in &self.attached[m] {
+            if rigid == Status::Fail {
+                break;
+            }
+            let along = geom.mover_along(backend, r, m);
+            let row = geom.row_verdict(backend, pairs, r, &there, Status::Pass, &|o| {
+                geom.specs_along(&along, r, (m, k), o)
+            });
+            rigid = worst(rigid, row);
+        }
+        match backend.arena_truncate(mark) {
+            Ok(()) => Ok([rigid, own]),
+            Err(e) => Err(self.warning(&e.message)),
+        }
     }
 
     /// Whether `m` leaves its group on the bench past the bolts, washers and nuts that
@@ -4212,9 +4277,10 @@ impl SpringSearch<'_> {
         backend: &mut impl GeometryBackend,
         present: &[bool],
         members: &[usize],
-        tried: &[bool],
-        tried_groups: &[Vec<usize>],
+        (tried, tried_groups): (&[bool], &[Vec<usize>]),
+        ends: &mut stuck::Ends,
     ) -> Result<bool, crate::diag::Diagnostic> {
+        self.every_path_asked = true;
         if self.rigid_budget.spent() {
             return Ok(false);
         }
@@ -4242,17 +4308,23 @@ impl SpringSearch<'_> {
             .collect();
         let mut groups = Vec::new();
         for group in candidates {
+            if groups.len() == MAX_PATHS {
+                self.every_path_asked = false;
+                break;
+            }
             let Some((first, fitted)) = self.loosen(backend, &group, present) else {
                 continue;
             };
             if advanced::free_to_remove(self.geom, &fitted, &group) {
                 groups.push((group, first, fitted));
             }
-            if groups.len() == 8 {
-                break;
-            }
         }
-        let envelopes = self.scene.departure_spring_bounds(present);
+        let screws = members.iter().copied();
+        let mut screws: Vec<_> = screws
+            .filter(|&m| !tried[m] && !self.screws[m].is_empty())
+            .collect();
+        self.every_path_asked &= screws.len() <= MAX_PATHS;
+        screws.truncate(MAX_PATHS);
         // The quick poses of every part first, before the grid spends the work limit on one.
         for seed_only in [true, false] {
             for (group, first, fitted) in &groups {
@@ -4267,54 +4339,8 @@ impl SpringSearch<'_> {
                 let Ok(releases) = self.scene.hold_transition(present, &after) else {
                     continue;
                 };
-                let Some(mut moving) = advanced::solids(self.geom, self.geom.with_load(group))
-                else {
-                    continue;
-                };
-                let Some(hardware) = self.scene.carried_hardware(&inside) else {
-                    continue;
-                };
-                moving.extend(hardware);
-                let Some(fixed) = advanced::solids(self.geom, advanced::remaining(&after, &[]))
-                else {
-                    continue;
-                };
-                let Some(pivot) = rigid_path::center(&moving) else {
-                    continue;
-                };
-                let mut axes = group_axes(self.geom, group);
-                let leads = self.leads.get_or_insert_with(|| {
-                    let members = 0..self.geom.graph.parts.len();
-                    let bodies: Vec<_> = members.map(|m| (m, self.geom.handles[m])).collect();
-                    leads::Leads::read(backend, &bodies)
-                });
-                for &m in group {
-                    axes.extend(leads.major(m, &self.geom.boxes[m]));
-                }
-                let unmeasured = Default::default();
-                let mark = backend.arena_mark();
-                let path = rigid_path::Search {
-                    moving: &moving,
-                    fixed: &fixed,
-                    shares: &|m, o| self.geom.shares_of(m, o),
-                    envelopes: &envelopes,
-                    joints: &[],
-                    pivot,
-                    preferred: &axes,
-                    budget: &self.rigid_budget,
-                    turned: None,
-                    unmeasured: &unmeasured,
-                }
-                .find(backend, RigidWaypoint::default(), false, seed_only);
-                if let Err(e) = backend.arena_truncate(mark) {
-                    return Err(self.warning(&e.message));
-                }
-                let Some(path) = path else {
-                    if let Some(what) = advanced::unmeasured(self.geom, &unmeasured) {
-                        if !self.unmeasured_paths.contains(&what) {
-                            self.unmeasured_paths.push(what);
-                        }
-                    }
+                let states = (&fitted[..], &after[..]);
+                let Some(path) = self.path_out(backend, group, states, seed_only)? else {
                     continue;
                 };
                 let base = group_base(self.geom, group);
@@ -4326,7 +4352,7 @@ impl SpringSearch<'_> {
                 } else {
                     None
                 };
-                self.steps.push(StepRec {
+                let step = StepRec {
                     member: base,
                     candidate: Candidate {
                         axis: [0.0; 3],
@@ -4343,20 +4369,16 @@ impl SpringSearch<'_> {
                     group: inner,
                     carriers: Vec::new(),
                     carry: None,
-                });
-                let result = self.withdraw(backend, after);
+                };
+                let result = self.go_on(backend, present, step, after, ends);
                 if result.is_ok() || self.exhausted {
                     return result.map(|()| true);
                 }
-                self.steps.pop();
+                if ends.is_some() {
+                    return Ok(false);
+                }
             }
-            let screws: Vec<_> = members
-                .iter()
-                .copied()
-                .filter(|&m| !tried[m] && !self.screws[m].is_empty())
-                .take(8)
-                .collect();
-            for m in screws {
+            for &m in &screws {
                 let mut after = present.to_vec();
                 after[m] = false;
                 if !self.scene.springs_unchanged(present, &after) {
@@ -4399,7 +4421,7 @@ impl SpringSearch<'_> {
                 let Some((candidate, path)) = planned else {
                     continue;
                 };
-                self.steps.push(StepRec {
+                let step = StepRec {
                     member: m,
                     candidate,
                     fastener_path: None,
@@ -4412,19 +4434,82 @@ impl SpringSearch<'_> {
                     group: None,
                     carriers: Vec::new(),
                     carry: None,
-                });
-                let result = self.withdraw(backend, after);
+                };
+                let result = self.go_on(backend, present, step, after, ends);
                 if result.is_ok() || self.exhausted {
                     return result.map(|()| true);
                 }
-                self.steps.pop();
+                if ends.is_some() {
+                    return Ok(false);
+                }
             }
         }
         Ok(false)
     }
 
+    /// A path with turns of `group` with what goes along, out of the state `present`: of what is there
+    /// and not `after` it. `quick`: only the poses that cost little.
+    fn path_out(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        group: &[usize],
+        (present, after): (&[bool], &[bool]),
+        quick: bool,
+    ) -> Result<Option<RigidPath>, crate::diag::Diagnostic> {
+        let gone = present.iter().zip(after).map(|(p, a)| *p && !a);
+        let gone: Vec<bool> = gone.collect();
+        let Some(mut moving) = advanced::solids(self.geom, self.geom.with_load(group)) else {
+            return Ok(None);
+        };
+        let Some(hardware) = self.scene.carried_hardware(&gone) else {
+            return Ok(None);
+        };
+        moving.extend(hardware);
+        let Some(fixed) = advanced::solids(self.geom, advanced::remaining(after, &[])) else {
+            return Ok(None);
+        };
+        let Some(pivot) = rigid_path::center(&moving) else {
+            return Ok(None);
+        };
+        let mut axes = group_axes(self.geom, group);
+        let leads = self.leads.get_or_insert_with(|| {
+            let members = 0..self.geom.graph.parts.len();
+            let bodies: Vec<_> = members.map(|m| (m, self.geom.handles[m])).collect();
+            leads::Leads::read(backend, &bodies)
+        });
+        for &m in group {
+            axes.extend(leads.major(m, &self.geom.boxes[m]));
+        }
+        let unmeasured = Default::default();
+        let mark = backend.arena_mark();
+        let path = rigid_path::Search {
+            moving: &moving,
+            fixed: &fixed,
+            shares: &|m, o| self.geom.shares_of(m, o),
+            envelopes: &self.scene.departure_spring_bounds(present),
+            joints: &[],
+            pivot,
+            preferred: &axes,
+            budget: &self.rigid_budget,
+            turned: None,
+            unmeasured: &unmeasured,
+        }
+        .find(backend, RigidWaypoint::default(), false, quick);
+        if let Err(e) = backend.arena_truncate(mark) {
+            return Err(self.warning(&e.message));
+        }
+        if path.is_none() {
+            if let Some(what) = advanced::unmeasured(self.geom, &unmeasured) {
+                if !self.unmeasured_paths.contains(&what) {
+                    self.unmeasured_paths.push(what);
+                }
+            }
+        }
+        Ok(path)
+    }
+
     fn fastener_lead(
-        &self,
+        &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
         m: usize,
@@ -4433,36 +4518,18 @@ impl SpringSearch<'_> {
             || self.scene.is_spring_seat(m)
             || self.geom.held(m, present)
             || !self.geom.both_ways[m]
-            || !matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
-        {
-            return None;
-        }
-        let extra = &self.geom.extra[m];
-        if extra.unbuilt
-            || extra.carved_self.is_some()
-            || !extra.partners.is_empty()
-            || !extra.press.is_empty()
-            || !extra.locked_by.is_empty()
+            || !self.plain(m)
         {
             return None;
         }
         let mut engaged = self.screws[m]
             .iter()
             .filter(|s| present[s.hole] && present[s.thread]);
-        let screw = engaged.next()?;
-        if !screw.turns || screw.thread != m || engaged.next().is_some() {
+        let screw = *engaged.next()?;
+        if engaged.next().is_some() {
             return None;
         }
-        let cut = self
-            .geom
-            .screw_cuts
-            .iter()
-            .find(|c| c.hole == screw.hole && c.screw == m)?;
-        let lead = screw.disengagement?[0] + FASTENER_EXIT_CLEARANCE_MM;
-        let outward = cut.axis.map(|x| -x);
-        if !lead.is_finite() || lead <= 0.0 {
-            return None;
-        }
+        let (cut, (outward, lead)) = self.lead_of(m, &screw)?;
         let bounds = self.geom.sboxes[m]?;
         let body = self.geom.handles[m];
         let mut obstacles = Vec::new();
@@ -4471,21 +4538,7 @@ impl SpringSearch<'_> {
                 continue;
             }
             let whole = (self.geom.handles[o], self.geom.sboxes[o]?);
-            let (stationary, b) = if o == cut.hole {
-                (cut.out.0, cut.out.1?)
-            } else {
-                whole
-            };
-            let checked = continuous_slide_status(
-                backend,
-                body,
-                &bounds,
-                stationary,
-                &b,
-                outward,
-                lead,
-                self.geom.shares(m, o),
-            );
+            let checked = self.lead_past(backend, m, o, (&cut, (outward, lead)));
             if checked != Status::Pass {
                 if crate::ride_assembly::profiling() {
                     eprintln!("[assembly-profile]     mounting search: tilted withdrawal of {} cannot certify its {lead:.3} mm lead past {} ({checked:?})", self.member(m), self.member(o));
@@ -4531,8 +4584,13 @@ impl SpringSearch<'_> {
         present: &[bool],
         m: usize,
     ) -> Option<(Candidate, FastenerPath)> {
-        if self.tilt_budget.spent() {
+        // (Every state asks every screw again: what one takes after it has got out once counts apart.)
+        let again = self.tilted.contains(&m);
+        if [&self.tilt_budget, &self.again_budget][usize::from(again)].spent() {
             self.tilt_limited = true;
+            return None;
+        }
+        if self.still_blocks_the_tilt(m, present) {
             return None;
         }
         let FastenerLead {
@@ -4544,13 +4602,19 @@ impl SpringSearch<'_> {
             pivot,
             lead,
         } = self.fastener_lead(backend, present, m)?;
+        // (That takes minutes on a large machine: not where some part gets out in no order.)
+        if self.waits_for_the_verdict(backend, present) {
+            return None;
+        }
         let scene_bounds: Vec<_> = obstacles
             .iter()
             .map(|&(_, bounds)| bounds)
             .chain(springs.iter().copied())
             .collect();
         let t0 = std::time::Instant::now();
-        let budget = self.tilt_budget.share(Self::TILT);
+        let limit = [&self.tilt_budget, &self.again_budget][usize::from(again)];
+        let budget = limit.share(Self::TILT);
+        let met = Default::default();
         let path = fastener_path::Search {
             body,
             bounds,
@@ -4561,11 +4625,18 @@ impl SpringSearch<'_> {
             pivot,
             lead,
             budget: &budget,
+            met: &met,
         }
         .find(backend);
-        if path.is_none() {
+        if path.is_none() || again {
+            limit.settle(Self::TILT, &budget);
+        }
+        if path.is_some() {
+            self.tilted.insert(m);
+        } else {
             self.tilt_limited |= budget.spent();
-            self.tilt_budget.settle(Self::TILT, &budget);
+            let found = (met.into_inner(), budget.spent());
+            self.no_tilt_past(m, found, (&obstacles, &springs));
         }
         if crate::ride_assembly::profiling() {
             eprintln!(
@@ -4831,7 +4902,7 @@ impl SpringSearch<'_> {
         present: &[bool],
         hold: bool,
         tried: &mut Vec<Vec<usize>>,
-        errors: &mut Vec<crate::diag::Diagnostic>,
+        (errors, ends): (&mut Vec<crate::diag::Diagnostic>, &mut stuck::Ends),
     ) -> Result<bool, crate::diag::Diagnostic> {
         if self.sub_base.is_some() {
             return Ok(false);
@@ -4839,7 +4910,7 @@ impl SpringSearch<'_> {
         let geom = self.geom;
         let n = present.len();
         for group in self.groups(present) {
-            if tried.contains(&group) {
+            if tried.contains(&group) || stuck::is_said(ends) {
                 continue;
             }
             let Some((first, fitted)) = self.loosen(backend, &group, present) else {
@@ -4895,28 +4966,7 @@ impl SpringSearch<'_> {
                     'members: for &i in &moving {
                         let r = retraction(i);
                         for o in (0..n).filter(|&o| after[o]) {
-                            let slide_key = (i, o, key, r.to_bits());
-                            let st = match self.group_slides.get(&slide_key) {
-                                Some(&st) => st,
-                                None => {
-                                    let st = match (geom.sboxes[i], geom.sboxes[o]) {
-                                        (Some(mb), Some(sb)) => continuous_slide_status(
-                                            backend,
-                                            geom.handles[i],
-                                            &mb,
-                                            geom.handles[o],
-                                            &sb,
-                                            axis,
-                                            r,
-                                            geom.shares(i, o),
-                                        ),
-                                        _ => Status::Indeterminate,
-                                    };
-                                    self.group_slides.insert(slide_key, st);
-                                    st
-                                }
-                            };
-                            status = worst(status, st);
+                            status = worst(status, self.slides_past(backend, i, o, (axis, r)));
                             if status != Status::Pass {
                                 break 'members;
                             }
@@ -4978,13 +5028,18 @@ impl SpringSearch<'_> {
                 let Ok(releases) = self.scene.hold_transition(present, &after) else {
                     break;
                 };
+                if let Some(d) = ends {
+                    tried.push(group.clone());
+                    errors.push(d.clone());
+                    break;
+                }
                 let Some(inner) = self.subassembly(backend, &group, &fitted)? else {
                     break;
                 };
                 let base = group_base(geom, &group);
                 let travel = moving.iter().map(|&i| retraction(i)).fold(0.0, f64::max);
                 tried.push(group.clone());
-                self.steps.push(StepRec {
+                let step = StepRec {
                     member: base,
                     candidate: Candidate {
                         axis,
@@ -5001,14 +5056,11 @@ impl SpringSearch<'_> {
                     group: Some(inner),
                     carriers: Vec::new(),
                     carry: None,
-                });
-                match self.withdraw(backend, after) {
+                };
+                match self.go_on(backend, present, step, after, ends) {
                     Ok(()) => return Ok(true),
                     Err(d) if self.exhausted => return Err(d),
-                    Err(d) => {
-                        self.steps.pop();
-                        errors.push(d);
-                    }
+                    Err(d) => errors.push(d),
                 }
                 break;
             }
@@ -5053,8 +5105,11 @@ impl SpringSearch<'_> {
         &mut self,
         backend: &mut impl GeometryBackend,
         present: &[bool],
-        errors: &mut Vec<crate::diag::Diagnostic>,
-        refused: &mut Option<crate::diag::Diagnostic>,
+        (errors, refused, ends): (
+            &mut Vec<crate::diag::Diagnostic>,
+            &mut Option<crate::diag::Diagnostic>,
+            &mut stuck::Ends,
+        ),
     ) -> Result<bool, crate::diag::Diagnostic> {
         if self.sub_base.is_some() {
             return Ok(false);
@@ -5403,6 +5458,10 @@ impl SpringSearch<'_> {
                     continue;
                 }
             };
+            if let Some(d) = ends {
+                errors.push(d.clone());
+                continue;
+            }
             // A group must be pre-assemblable on its own.
             let (base, inner) = if self.pre_assembled(&group, present) {
                 match self.subassembly(backend, &group, present)? {
@@ -5447,7 +5506,7 @@ impl SpringSearch<'_> {
                 refused.get_or_insert(d);
                 continue;
             }
-            self.steps.push(StepRec {
+            let step = StepRec {
                 member: base,
                 candidate: Candidate {
                     axis,
@@ -5472,14 +5531,11 @@ impl SpringSearch<'_> {
                     carrier_groups: Vec::new(),
                     center_coils: plan.center_coils,
                 }),
-            });
-            match self.withdraw(backend, after) {
+            };
+            match self.go_on(backend, present, step, after, ends) {
                 Ok(()) => return Ok(true),
                 Err(d) if self.exhausted => return Err(d),
-                Err(d) => {
-                    self.steps.pop();
-                    errors.push(d);
-                }
+                Err(d) => errors.push(d),
             }
         }
         Ok(false)
@@ -5711,27 +5767,7 @@ impl SpringSearch<'_> {
         let mut verdict = (row, obstacle);
         if row == Status::Pass {
             for o in (0..n).filter(|&o| o != m && against[o]) {
-                let slide_key = (m, o, key.0, key.1);
-                let st = match self.group_slides.get(&slide_key) {
-                    Some(&st) => st,
-                    None => {
-                        let st = match (geom.sboxes[m], geom.sboxes[o]) {
-                            (Some(mb), Some(sb)) => continuous_slide_status(
-                                backend,
-                                geom.handles[m],
-                                &mb,
-                                geom.handles[o],
-                                &sb,
-                                axis,
-                                travel,
-                                geom.shares(m, o),
-                            ),
-                            _ => Status::Indeterminate,
-                        };
-                        self.group_slides.insert(slide_key, st);
-                        st
-                    }
-                };
+                let st = self.slides_past(backend, m, o, (axis, travel));
                 if st != Status::Pass {
                     verdict = (st, Some(o));
                     break;
@@ -5742,6 +5778,31 @@ impl SpringSearch<'_> {
             return Err(self.warning(&e.message));
         }
         Ok(verdict)
+    }
+
+    /// [`continuous_slide_status`] of `m` past `o` ([`Self::group_slides`]).
+    fn slides_past(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        o: usize,
+        (axis, travel): between::Straight,
+    ) -> Status {
+        let geom = self.geom;
+        let known = self.group_slides.entry((m, o, axis.map(f64::to_bits), travel.to_bits()));
+        *known.or_insert_with(|| match (geom.sboxes[m], geom.sboxes[o]) {
+            (Some(mb), Some(sb)) => continuous_slide_status(
+                backend,
+                geom.handles[m],
+                &mb,
+                geom.handles[o],
+                &sb,
+                axis,
+                travel,
+                geom.shares(m, o),
+            ),
+            _ => Status::Indeterminate,
+        })
     }
 
     /// Whether member `m`'s withdrawal is a plain straight one: no joint motion, no snap
@@ -5783,16 +5844,6 @@ impl SpringSearch<'_> {
             let r = find(&mut root, m);
             components.entry(r).or_default().push(m);
         }
-        let plain = |m: usize| {
-            matches!(self.geom.motions.get(m), Some(JointMotion::Straight))
-                && self.geom.extra.get(m).is_some_and(|extra| {
-                    !(extra.unbuilt
-                        || extra.carved_self.is_some()
-                        || !extra.partners.is_empty()
-                        || !extra.press.is_empty()
-                        || !extra.locked_by.is_empty())
-                })
-        };
         components
             .into_values()
             .filter(|group| {
@@ -5800,7 +5851,7 @@ impl SpringSearch<'_> {
                     && group.iter().all(|&m| {
                         !self.fixed[m]
                             && !self.scene.is_spring_seat(m)
-                            && plain(m)
+                            && self.plain(m)
                             && !self.geom.aboard.turns(m, present)
                     })
             })
@@ -5831,12 +5882,14 @@ impl SpringSearch<'_> {
         let base = group_base(self.geom, group);
         let was_fixed = std::mem::replace(&mut self.fixed[base], true);
         let stall = self.deepest_stall.take();
+        let of_the_machine = std::mem::take(&mut self.stuck);
         self.sub_base = Some(base);
         let mark = self.steps.len();
         std::mem::swap(&mut self.rigid_budget, &mut self.bench_budget);
         let result = self.withdraw(backend, alone.clone());
         std::mem::swap(&mut self.rigid_budget, &mut self.bench_budget);
         self.sub_base = None;
+        self.stuck = of_the_machine;
         self.fixed[base] = was_fixed;
         self.deepest_stall = stall;
         let inner = match result {
@@ -8047,6 +8100,30 @@ struct LocatedGeom<'a> {
     corner_meshes: CornerMeshes,
     /// What was cut out of bodies without a collision mesh ([`pieces`]).
     pieces: pieces::Pieces,
+}
+
+/// What the searches for one assembly have judged so far, one after the other: every key names its
+/// shapes, so it holds whatever is in and whatever goes along with what.
+#[derive(Default)]
+struct Judged {
+    sweeps: SweepMemo,
+    plans: PlanMemo,
+    resolves: ResolveMemo,
+    corner_meshes: CornerMeshes,
+    pieces: pieces::Pieces,
+    /// The bodies for which no path with turns was found past those others ([`stuck`]).
+    no_path: std::cell::RefCell<BTreeSet<[Vec<Handle>; 2]>>,
+    /// The members that go in in no order, and those in their way, in the searches for the verdict.
+    in_the_way: std::cell::RefCell<BTreeSet<usize>>,
+}
+
+/// What an answer of the search is wanted for.
+#[derive(Clone, Copy, PartialEq)]
+enum Wanted {
+    /// It is the answer.
+    Verdict,
+    /// Only an order counts: without one the answer there is already stands.
+    Order,
 }
 
 /// Where a memoized sweep's moving body starts ([`LocatedGeom::swept`]): a shape itself, or
