@@ -680,7 +680,8 @@ fn mounting_directions_are_named_in_words() {
     // Not an axis nor a face diagonal: the vector itself.
     assert_eq!(w([0.6, 0.0, 0.8]), "along (0.600, 0.000, 0.800)");
     let s = 1.0 / 3f64.sqrt();
-    assert_eq!(w([s, s, s]), "along (0.577, 0.577, 0.577)");
+    // (With as many places as it takes to follow it: 0.577 is 0.15 mm off after 250 mm.)
+    assert_eq!(w([s, s, s]), "along (0.57735, 0.57735, 0.57735)");
 }
 
 /// A bracket keyed in the square hole of a plate (the ground) by `panel_mount`, an M8 printed
