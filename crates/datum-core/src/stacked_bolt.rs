@@ -21,6 +21,7 @@ use crate::bearing::{
 };
 use crate::geom::display::{FaceSurface, PlacedMesh};
 use crate::geom::{BBox, GeometryBackend, GeometryError, GeometryResult, Handle};
+use crate::insertion::spots::seats::{one_way, Group, Rod};
 use crate::ir::{Connector, Design, StandardPartKind};
 use crate::mechanism::place;
 use cells::{near, near_each};
@@ -1066,17 +1067,52 @@ pub(crate) fn stands(
     Some(axis.drawn(one))
 }
 
-/// How many other bolts without a place of their own the design has before this one between the same two parts.
-fn before(design: &Design, ((graph, _), conn, (members, _)): Bolted<'_>) -> usize {
-    let own = |e: &&crate::assembly::AssemblyEdge| [e.a, e.b] == members || [e.b, e.a] == members;
+/// So many of the `places` for as many bolts, no two of them nearer than `apart`, as the search of the insertion order
+/// finds them.
+fn own_places(places: &[[f64; 2]], count: usize, apart: f64) -> Option<Vec<[f64; 2]>> {
+    let rod = |&at: &[f64; 2]| Rod {
+        at,
+        play: 0.0,
+        pieces: [[0.5 * apart, 0.0, 1.0]; 4],
+    };
+    let all = Group {
+        count,
+        rods: places.iter().map(rod).collect(),
+    };
+    let found = one_way(&[all])?;
+    Some(found.into_iter().map(|(_, k)| places[k]).collect())
+}
+
+/// How many bolts without a place of their own the design has after this one between the same two parts.
+fn after(
+    design: &Design,
+    (graph, conn, members): (&AssemblyGraph, &Connector, [usize; 2]),
+) -> usize {
+    let each = loose_between(design, graph, members);
+    let after = each.skip_while(|c| !std::ptr::eq(*c, conn));
+    after.count().saturating_sub(1)
+}
+
+/// The connectors of the bolts without a place of their own between these two parts, in their order.
+fn loose_between<'a>(
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+    members: [usize; 2],
+) -> impl Iterator<Item = &'a Connector> {
+    let own =
+        move |e: &&crate::assembly::AssemblyEdge| [e.a, e.b] == members || [e.b, e.a] == members;
     let each = graph
         .edges
         .iter()
         .filter(own)
         .filter_map(|e| design.connectors.get(e.connector));
-    let loose = each
-        .filter(|c| c.fastener().is_some() && !crate::assembly::connector_is_located(design, c));
-    loose.take_while(|c| !std::ptr::eq(*c, conn)).count()
+    each.filter(|c| c.fastener().is_some() && !crate::assembly::connector_is_located(design, c))
+}
+
+/// How many other bolts without a place of their own the design has before this one between the same two parts.
+fn before(design: &Design, ((graph, _), conn, (members, _)): Bolted<'_>) -> usize {
+    let each = loose_between(design, graph, members);
+    each.take_while(|c| !std::ptr::eq(*c, conn)).count()
 }
 
 /// Two members of a solved assembly, with their placed solids.
@@ -1138,13 +1174,17 @@ fn one_of_all(
     };
     let found = found();
     let _ = backend.arena_truncate(mark);
-    found?.beside(before, bolt.bears.max(bolt.head))
+    found?.beside(
+        before,
+        after(design, (graph, conn, members)),
+        bolt.bears.max(bolt.head),
+    )
 }
 
 impl Places {
     /// The place of a bolt when so many others are `before` it, each in the first place that is no nearer to the last ones
     /// than `apart`: [`Self::first`], if there is none left.
-    fn beside(&self, before: usize, apart: f64) -> Option<Spot> {
+    fn beside(&self, before: usize, after: usize, apart: f64) -> Option<Spot> {
         let first = self.first()?;
         let measured: Vec<&Place> = self.all.iter().collect();
         let others = self
@@ -1154,10 +1194,17 @@ impl Places {
             .map(|(at, _)| at);
         let mut all: Vec<[f64; 2]> = measured.iter().map(|p| p.at).chain(others).collect();
         all.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        let count = before + 1 + after;
         let mut taken = vec![first.at];
-        for at in all {
-            if taken.len() <= before && !taken.iter().any(|o| beside(o, &at, apart)) {
+        for &at in &all {
+            if taken.len() < count && !taken.iter().any(|o| beside(o, &at, apart)) {
                 taken.push(at);
+            }
+        }
+        // (One after the other may leave a later one none, though all of them have places beside each other.)
+        if taken.len() < count {
+            if let Some(found) = own_places(&all, count, apart) {
+                taken = found;
             }
         }
         let own = taken.get(before).copied();

@@ -1130,7 +1130,8 @@ part open somewhere under it with no thread, a hole of few facets in an STL, or,
 short at those that were, more than 64 places that differ, some where it seemed to be long enough and of
 which only one was measured, or so many walls that the search for openings ended at its limit. Give both
 its interfaces a locator. The same helps where a part is in the way of a bolt without a locator at one of its
-holes and not at another: that is INDETERMINATE, and the report names both. Bolt and washer are tried as one piece. Where only the one after the other gets
+holes and not at another: that is INDETERMINATE, and the report names both. Without a locator its washer and its
+nut (as it stands when tight) need room like its head and shank. Bolt and washer are tried as one piece. Where only the one after the other gets
 in (the washer from the side under a roof, then the bolt through a hole in that) the report says so, and
 the result is INDETERMINATE. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the
 interface to where the hole is. So is one that points away from that part: name the part with the thread

@@ -491,3 +491,218 @@ fn many_bolts_in_many_holes_are_as_all_ways_to_put_them_in() {
         }
     });
 }
+
+fn block([x0, y0, z0]: [f64; 3], [x1, y1, z1]: [f64; 3]) -> String {
+    let [w, l, h] = [x1 - x0, y1 - y0, z1 - z0];
+    format!("move(box({w}mm, {l}mm, {h}mm), {x0}mm, {y0}mm, {z0}mm)")
+}
+
+fn less(whole: String, holes: &[String]) -> String {
+    let each = |made, hole: &String| format!("cut({made}, {hole})");
+    holes.iter().fold(whole, each)
+}
+
+/// These parts, the first one the ground, with these bolts.
+fn built(parts: &[(&str, String)], bolts: &str) -> String {
+    let lets = parts.iter().map(|(n, made)| format!("let {n} = {made};\n"));
+    let names: Vec<&str> = parts.iter().map(|p| p.0).collect();
+    let lets: String = lets.collect();
+    format!("{lets}{bolts}return assembly({});", names.join(", "))
+}
+
+/// Bolt `k` between `into` and `under`.
+fn bolt_k(k: usize, [into, under]: [&str; 2], screw: &str) -> String {
+    format!(
+        "bolt(provide({into}.h{k}, Hole {{ d: 3mm }}), provide({under}.h{k}, Hole {{ d: 3mm }}), {screw});\n"
+    )
+}
+
+fn says(body: &str, outcome: OrderOutcome, words: &[&str]) {
+    let order = ordered(body);
+    assert_eq!(order.outcome, outcome, "{body}\n{}", order.detail);
+    for word in words {
+        assert!(order.detail.contains(word), "{word:?}: {}", order.detail);
+    }
+}
+
+/// A base with a square tapped hole at [`A`] and [`B`] each, so deep, and its lid.
+fn two_holes(deep: [f64; 2]) -> [(&'static str, String); 2] {
+    let tapped = [
+        square(A, [2.6, -deep[0], 1.0]),
+        square(B, [2.6, -deep[1], 1.0]),
+    ];
+    let through = [A, B].map(|at| square(at, [3.4, -1.0, 6.0]));
+    [
+        ("base", plate([-20.0, 0.0], &tapped)),
+        ("lid", plate([0.0, 5.0], &through)),
+    ]
+}
+
+// Value: protects=a slot with more places than are listed leaves the bolt undecided, with the reason; fails_when=the list
+// that is not complete is looked into and datum panics; why_new=second reader; seam=hand geometry; no_claim=other limits
+#[test]
+fn a_list_of_places_that_is_not_complete_is_no_crash() {
+    let holes = |wide: [f64; 2], from: f64, to: f64| {
+        let [small, slot] = wide;
+        vec![
+            round(A, [small, from, to]),
+            round(B, [small, from, to]),
+            block([30.0, -0.5 * slot, from], [630.0, 0.5 * slot, to]),
+        ]
+    };
+    let flat = |from: f64, to: f64| block([-20.0, -30.0, from], [660.0, 30.0, to]);
+    let parts = [
+        (
+            "base",
+            less(flat(-20.0, 0.0), &holes([2.5, 2.5], -10.0, 1.0)),
+        ),
+        ("lid", less(flat(0.0, 5.0), &holes([3.4, 3.4], -1.0, 6.0))),
+        ("cover", flat(5.5, 9.0)),
+    ];
+    let body = built(&parts, &bolt_k(0, ["base", "lid"], "cap_screw(M3, 12)"));
+    says(&body, Indeterminate, &["there are more than 400 of them"]);
+}
+
+// Value: protects=a part that goes on over the head of a bolt has to go past its washer, too; fails_when=only the head is
+// asked, and a ring that ends in the washer counts as put on; why_new=second reader; seam=hand geometry; no_claim=nuts
+#[test]
+fn a_part_goes_past_the_washer_too() {
+    let [base, lid] = two_holes([21.0, 10.0]);
+    let ring = less(round(A, [10.0, 5.0, 5.4]), &[round(A, [6.0, 4.0, 7.0])]);
+    let parts = [base, lid, ("ring", ring)];
+    let screw = "cap_screw(M3, 12), plain_washer(M3)";
+    let body = built(&parts, &bolt_k(0, ["base", "lid"], screw));
+    says(&body, Indeterminate, &["(12, 0)", "(-12, 0)"]);
+}
+
+// Value: protects=the nut of a bolt needs room under the part it is screwed into; fails_when=a plate that stands where the
+// nut is does not count, as only shank, washer and head are bodies; why_new=second reader; seam=hand geometry;
+// no_claim=bolts with a locator, the corners of the nut
+#[test]
+fn the_nut_of_a_bolt_needs_room() {
+    let through = |wide: f64| {
+        let back = less(
+            "plate(60mm, -10mm, -4mm)".to_string(),
+            &[round(A, [wide, -11.0, -3.0])],
+        );
+        let clear = |from: f64| [square(A, [3.4, from - 1.0, from + 6.0])];
+        let parts = [
+            ("back", back),
+            ("base", plate([-4.0, 0.0], &clear(-4.0))),
+            ("lid", plate([0.0, 5.0], &clear(0.0))),
+        ];
+        let screw = "cap_screw(M3, 12), hex_nut(M3)";
+        built(&parts, &bolt_k(0, ["base", "lid"], screw))
+    };
+    says(
+        &through(4.0),
+        Blocked,
+        &["`back` (part #0) is in the way of its nut"],
+    );
+    says(&through(12.0), Ordered, &[]);
+}
+
+// Value: protects=too few places are told also where nobody knows about other bolts, in either order of the source;
+// fails_when=the first group of bolts that is undecided ends the search; why_new=second reader; seam=hand geometry;
+// no_claim=more than two groups
+#[test]
+fn too_few_places_count_before_an_undecided_pair() {
+    let two = [[-2.7, 0.0], [2.7, 0.0]];
+    let flat = |from: f64, to: f64, x: [f64; 2]| block([x[0], -20.0, from], [x[1], 20.0, to]);
+    let clear = |from: f64| two.map(|at| round(at, [3.4, from - 1.0, from + 6.0]));
+    let parts = [
+        ("base", less(flat(-4.0, 0.0, [-20.0, 20.0]), &clear(-4.0))),
+        ("lid", less(flat(0.0, 5.0, [-20.0, 20.0]), &clear(0.0))),
+        (
+            "other",
+            less(
+                flat(-20.0, 0.0, [40.0, 80.0]),
+                &[square([60.0, 0.0], [2.6, -10.0, 1.0])],
+            ),
+        ),
+        (
+            "top",
+            less(
+                flat(0.0, 5.0, [40.0, 80.0]),
+                &[square([60.0, 0.0], [3.4, -1.0, 6.0])],
+            ),
+        ),
+    ];
+    let nutted = [0, 1].map(|k| bolt_k(k, ["base", "lid"], "cap_screw(M3, 12), hex_nut(M3)"));
+    let tapped = [0, 1].map(|k| bolt_k(k, ["other", "top"], "cap_screw(M3, 12)"));
+    for bolts in [[&nutted, &tapped], [&tapped, &nutted]] {
+        let bolts: String = bolts.iter().flat_map(|b| b.iter().cloned()).collect();
+        says(
+            &built(&parts, &bolts),
+            Blocked,
+            &["there is only one place for them, at (60, 0)"],
+        );
+    }
+}
+
+// Value: protects=what a bolt reaches is asked of the places left for it, not of one a bolt with a locator has;
+// fails_when=the short hole, which is taken, keeps the bolt undecided; why_new=second reader; seam=hand geometry;
+// no_claim=two loose bolts
+#[test]
+fn a_taken_hole_says_nothing_of_the_reach() {
+    let [base, lid] = two_holes([5.5, 10.0]);
+    let tab = less(
+        block([6.0, -6.0, 5.0], [18.0, 6.0, 6.0]),
+        &[square(A, [3.4, 4.0, 7.0])],
+    );
+    let spot = round(A, [3.0, 0.0, 1.0]);
+    let located = format!(
+        "bolt(provide(base.t, Hole {{ d: 3mm }}, {spot}), provide(tab.t, Hole {{ d: 3mm }}, {spot}), cap_screw(M3, 10));\n"
+    );
+    let bolts = bolt_k(0, ["base", "lid"], "cap_screw(M3, 12)") + &located;
+    says(&built(&[base, lid, ("tab", tab)], &bolts), Ordered, &[]);
+}
+
+// Value: protects=the assembled STEP draws bolts where they fit beside each other; fails_when=the first one takes a hole
+// that leaves none for the second, which is then drawn inside it; why_new=second reader; seam=hand geometry; no_claim=bolts
+// of other parts
+#[test]
+fn bolts_are_drawn_where_they_fit_beside_each_other() {
+    let spots = [[10.0, 0.0], [14.0, -3.0], [14.0, 3.0]];
+    let holes = |d: f64, from: f64, to: f64| spots.map(|at| round(at, [d, from, to]));
+    let parts = [
+        ("base", plate([-20.0, 0.0], &holes(2.5, -10.0, 1.0))),
+        ("lid", plate([0.0, 5.0], &holes(3.4, -1.0, 6.0))),
+    ];
+    let bolts = [0, 1].map(|k| bolt_k(k, ["base", "lid"], "cap_screw(M3, 12)"));
+    assert_eq!(drawn(&built(&parts, &bolts.concat())), [spots[1], spots[2]]);
+}
+
+// Value: protects=a bolt no part comes near is judged in one of its holes, also where they differ and it is drawn on the
+// stack's axis; fails_when=the body on the axis, which stands in another part, is judged and the design refused;
+// why_new=random check; seam=hand geometry; no_claim=where it is drawn
+#[test]
+fn a_bolt_is_not_judged_where_it_has_no_hole() {
+    let spot = round(A, [3.0, 0.0, 1.0]);
+    let aside = |x: [f64; 2], from: f64, to: f64| block([x[0], -30.0, from], [x[1], 30.0, to]);
+    let deep = [
+        ([115.0, 15.0], 15.0),
+        ([115.0, -15.0], 12.0),
+        ([85.0, -15.0], 15.0),
+    ];
+    let tapped = deep.map(|(at, d)| square(at, [2.6, -d, 1.0]));
+    let through = deep.map(|(at, _)| square(at, [3.4, -1.0, 6.0]));
+    let parts = [
+        ("base", plate([-20.0, 0.0], &[square(A, [2.6, -15.0, 1.0])])),
+        ("lid", plate([0.0, 5.0], &[square(A, [3.4, -1.0, 6.0])])),
+        (
+            "tab",
+            less(
+                block([6.0, -6.0, 5.0], [18.0, 6.0, 6.0]),
+                &[square(A, [3.4, 4.0, 7.0])],
+            ),
+        ),
+        ("other", less(aside([70.0, 130.0], -20.0, 0.0), &tapped)),
+        ("top", less(aside([70.0, 130.0], 0.0, 5.0), &through)),
+    ];
+    let located = format!(
+        "bolt(provide(base.t, Hole {{ d: 3mm }}, {spot}), provide(tab.t, Hole {{ d: 3mm }}, {spot}), cap_screw(M3, 12));\n"
+    );
+    let bolts = located + &bolt_k(0, ["other", "top"], "cap_screw(M3, 12)");
+    says(&built(&parts, &bolts), Ordered, &[]);
+}
