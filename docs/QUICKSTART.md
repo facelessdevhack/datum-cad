@@ -69,5 +69,6 @@ datum help cylinder                         # a builtin, an error code (E0422) o
 
 Parts that are screwed together, move or are sprung are an **assembly** with connectors, never solids moved into place and
 grouped with `union`: a union passes `datum check` and proves nothing about fit, motion or mounting. Read
-`datum help mechanisms` ([MECHANISMS.md](MECHANISMS.md), 6 KB) before you write one: a whole machine with its requirements, and
-what the one command `datum assembly machine.datum --brief` proves, so that you need no checking program of your own.
+`datum help mechanisms` ([MECHANISMS.md](MECHANISMS.md), 7 KB) before you write one: a whole machine with its requirements, and
+what the one command `datum assembly` proves and hands out (poses, one STL for each moving body), so that you need no checking or
+export program of your own.
