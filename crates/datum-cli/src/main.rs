@@ -950,6 +950,7 @@ enum Command {
 
 fn main() -> ExitCode {
     memory::share_arenas();
+    report::end_quietly_on_a_closed_pipe();
     // Mesa's graphics drivers name every card that is not theirs on stderr, whenever one of them
     // is looked for. (Set while there is just this one thread.)
     if std::env::var_os("MESA_LOG").is_none() {
@@ -1505,6 +1506,9 @@ fn run_configure(
     render: Option<&Path>,
     bind: std::net::SocketAddr,
 ) -> ExitCode {
+    if !headless && render.is_none() {
+        report::serves(); // the viewer
+    }
     if let Some(code) = missing_file_guard(file) {
         return code;
     }
@@ -1545,7 +1549,12 @@ fn run_configure(
         return open_configure_viewer(file, panel, bind);
     }
 
-    match configure::write_wrapper(file, output, &target, &set_pins) {
+    let checked = match configure::numbers_kept(output, &target, &set_pins) {
+        Ok(held) => held,
+        Err(theirs) => return theirs.fail().print(),
+    };
+
+    match configure::write_wrapper(file, output, &target, &set_pins, Some(&checked)) {
         Ok(written) => {
             println!("{}", written.line);
             for note in written.notes {
@@ -3605,7 +3614,7 @@ fn report_checks(
         .map(|u| u.warning(design))
         .collect();
     report::diagnostics(&turn_warnings, source);
-    report::diagnostics(&collision.left_out, source);
+    report::diagnostics_once(&collision.warnings, source);
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
@@ -5135,6 +5144,7 @@ fn run_optimize(
 
     // MATERIAL SELECTION mode: `--material <budget grams>`.
     if let Some(budget) = material_budget {
+        report_left_out(&input.compile_with_overrides(&Default::default()), file);
         return run_material_selection(input, budget);
     }
 
@@ -5246,7 +5256,45 @@ fn run_optimize(
         _ => Status::Fail,
     };
     let outcome = run_param_search(&config, &verdict);
+    let answered = match outcome.point() {
+        Some(p) => config.compile_at(p.value),
+        None => input.compile_with_overrides(&Default::default()),
+    };
+    report_left_out(&answered, file);
     report_optimize_outcome(&config, &outcome, &filename)
+}
+
+/// Say once (`W0448`) which surfaces of an imported assembly the measured volume is without. The
+/// probes build without warnings, so only such a design is built once more: `result`, at the values
+/// of the answer, or at its defaults where there is none.
+fn report_left_out(result: &CompileResult, file: &Path) {
+    #[cfg(feature = "occt")]
+    {
+        let Some(design) = result.design.as_ref().filter(|_| result.accepted()) else {
+            return;
+        };
+        let imports = |s: &datum_core::ir::Shape| {
+            matches!(s.kind, datum_core::ir::ShapeKind::ImportedAssembly { .. })
+        };
+        if !design.shapes.iter().any(imports) {
+            return;
+        }
+        let mut backend = datum_occt::OcctBackend::new();
+        let mut left_out: Vec<datum_core::Diagnostic> = Vec::new();
+        for root in emit_roots(result) {
+            let Ok(lowered) =
+                datum_core::geom::lower_shape_to_with_warnings(design, &mut backend, root)
+            else {
+                continue; // the outcome says what does not build
+            };
+            for warning in lowered.warnings {
+                if warning.code.as_deref() == Some("W0448") && !left_out.contains(&warning) {
+                    left_out.push(warning);
+                }
+            }
+        }
+        report::diagnostics(&left_out, &result.source_map(&file.display().to_string()));
+    }
 }
 
 /// Parse a `<lo>..<hi>` range string into `(lo, hi)`. A missing `..`, an

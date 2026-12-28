@@ -519,9 +519,12 @@ fn csv(file: &Path, include_retired: bool, output: Option<&Path>) -> ExitCode {
     let text = datum_core::partlist::to_csv(&sheet, pl.separator);
     match output {
         None => {
-            use std::io::Write;
-            if let Err(e) = std::io::stdout().write_all(text.as_bytes()) {
-                return refuse(format!("cannot write the part list: {e}"));
+            if let Err((code, why)) = crate::report::answer(&mut std::io::stdout(), text.as_bytes())
+            {
+                if !why.is_empty() {
+                    crate::report::error(why);
+                }
+                return ExitCode::from(code);
             }
         }
         Some(out) => {

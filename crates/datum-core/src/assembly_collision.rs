@@ -159,8 +159,8 @@ pub struct CollisionReport {
     /// The screwed parts the check view could not turn (`W0771`): measured at their
     /// modeled angle only, so none of their pairs / nuts passes (INDETERMINATE).
     pub untraced: Vec<crate::mechanism::UntracedTurn>,
-    /// What imported assemblies left out (`W0448`): no pair here knows it.
-    pub left_out: Vec<crate::diag::Diagnostic>,
+    /// The warnings of the build (`W0491`, `W0448`); `W0771` is in [`Self::untraced`].
+    pub warnings: Vec<crate::diag::Diagnostic>,
 }
 
 impl CollisionReport {
@@ -250,7 +250,7 @@ pub fn check_collisions_in_view(
     let t_lower = std::time::Instant::now();
     let lowered = lower_with_placements_with_warnings(design, backend);
     crate::ride_assembly::note("  collision: the geometry", t_lower);
-    let (mut placements, untraced, mut left_out) = match lowered {
+    let (mut placements, untraced, mut warnings) = match lowered {
         Ok(l) => (l.placements, l.untraced, l.warnings),
         Err(diags) => {
             // The geometry could not be built: report every pair as indeterminate
@@ -288,12 +288,12 @@ pub fn check_collisions_in_view(
                 washers,
                 bolt_hardware,
                 untraced: Vec::new(),
-                left_out: Vec::new(),
+                warnings: Vec::new(),
             };
         }
     };
 
-    left_out.retain(|w| w.code.as_deref() == Some("W0448"));
+    warnings.retain(|w| w.code.as_deref() != Some("W0771"));
     let t_step = crate::profile::Stamp::now();
     let relaxed = (!actual.printed_leaves.is_empty()).then(|| placements.clone());
     if relaxed.is_some() {
@@ -509,7 +509,7 @@ pub fn check_collisions_in_view(
         washers,
         bolt_hardware,
         untraced,
-        left_out,
+        warnings,
     }
 }
 
