@@ -1319,7 +1319,7 @@ first part or parameter value changes (a version of its own, also with `--only` 
 checks), so a push that ends anywhere after leaves them owed; and before the first step of a run of
 `--checks-only`, for the checks it runs. A `--checks-only` with others or fewer leaves the rest, as does one
 with `--start-at` that skips a step of a check; one of another export than the folder holds adds nothing, nor
-does one while a part or the parameters document is edited in Fusion. A check that the export has no more is
+does one, in one folder, while a part or the parameters document is edited in Fusion. A check that the export has no more is
 not owed. A run ends `new versions: n — <documents>` or `up to date: no
 document changed`.
 

@@ -1443,6 +1443,21 @@ fn a_push_that_breaks_off_after_a_part_leaves_the_checks_owed() {
     assert_eq!(bench.push(&[]).0, [""; 0]);
 }
 
+// Value: protects=checks that run on a part that someone changed in Fusion are not recorded as passed
+// for datum's; fails_when=`--checks-only` stamps them, and after the edit is undone no push runs them;
+// why_new=no check ran on an edited document; seam=finalize; no_claim=as above
+#[test]
+fn checks_of_an_edited_part_do_not_count() {
+    let bench = Bench::new("edited_checks");
+    bench.export_with(RIG, &["--param-check", "w=45mm"]);
+    let (every, _) = check_steps_run(&bench, &[]);
+    bench.fusion().named("plate").edited = true;
+    assert_eq!(check_steps_run(&bench, &["--checks-only"]).0, every);
+    assert_eq!(bench.passed(), None);
+    bench.fusion().named("plate").edited = false;
+    assert_eq!(check_steps_run(&bench, &[]).0, every);
+}
+
 // Value: protects=the stamp of datum v0.45.26.0, the checks that are owed, is read as owed, and
 // checks that passed for other fingerprints than the documents have now (an older datum changed a part
 // and left the stamp) do not count; fails_when=either is taken for passed; why_new=no document here was
