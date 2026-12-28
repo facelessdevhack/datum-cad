@@ -10,8 +10,8 @@
 
 use super::reach::{self, Reach};
 use super::{
-    sweep_pair, worst, HardwareKind, HardwareStep, InsertionOrder, OrderOutcome, StuckHardware,
-    Sweep, RETRACTION_MARGIN_MM,
+    sweep_pair, worst, HardwareKind, HardwareStep, InsertionOrder, OrderOutcome, Shares,
+    StuckHardware, Sweep, RETRACTION_MARGIN_MM,
 };
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::assembly_collision::{member_box, PRESS_FIT_ALLOWANCE};
@@ -173,6 +173,7 @@ impl Stack<'_> {
         (body, bounds): Boxed,
         (other, others): Boxed,
         lifted: bool,
+        shares: Shares,
     ) -> Status {
         let (travel, samples) = if lifted {
             (self.sweep.retraction, self.sweep.samples)
@@ -188,8 +189,7 @@ impl Stack<'_> {
             samples,
             other,
             others.as_ref(),
-            false,
-            PRESS_FIT_ALLOWANCE,
+            shares,
         )
     }
 
@@ -229,6 +229,7 @@ impl Stack<'_> {
             .iter()
             .map(|h| h.map(|h| (h, self.boxed(backend, h))))
             .collect();
+        let room = Shares::AtMost(PRESS_FIT_ALLOWANCE);
         // Per bolt and member.
         let n = members.len();
         let mut verdicts: Vec<Verdicts> = vec![[Status::Pass; 3]; bolts.len() * n];
@@ -236,15 +237,17 @@ impl Stack<'_> {
             for m in (0..n).filter(|m| !b.members.contains(m)) {
                 verdicts[i * n + m] = match (&b.bodies, members[m]) {
                     (Ok(its), Some(body)) => {
-                        let way = its.way.map(|way| self.past(backend, way, body, false));
-                        let head = self.past(backend, body, its.head, true);
+                        let head = Shares::HARDWARE;
+                        let way = its.way;
+                        let way = way.map(|way| self.past(backend, way, body, false, head));
+                        let head = self.past(backend, body, its.head, true, head);
                         // (At another place it may not be in the way.)
                         let known = |st: Status| match st {
                             Status::Fail if its.or_elsewhere => Status::Indeterminate,
                             st => st,
                         };
                         [
-                            self.past(backend, its.tool, body, false),
+                            self.past(backend, its.tool, body, false, room),
                             known(head),
                             known(way.unwrap_or(Status::Pass)),
                         ]

@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use occt_brepbuilder::MakeEdge;
+use occt_brepbuilder::{MakeEdge, MakeFace, MakePolygon};
 use occt_geom::{Line, Plane, SphericalSurface, Surface};
 use occt_gp::{Ax3, Dir, Vec3};
 
@@ -79,4 +79,22 @@ fn a_polynomial_shows_at_the_places() {
             }
         }
     }
+}
+
+/// A bulge in a narrow tip, between all the places of the box around the face and with nothing to see on the border. (The free
+/// surface at a corner was 0.04 mm off there, and nothing said so.)
+#[test]
+fn a_bulge_in_a_narrow_tip_is_seen() {
+    let corners = [(0.0, 0.0), (9.0, 5.9), (10.0, 7.2)].map(|(x, y)| Pnt::new(x, y, 0.0));
+    let outline = MakePolygon::from_points(&corners, true).unwrap();
+    let plane: HSurface = Arc::new(Surface::Plane(Plane::new(Ax3::new(corners[0], Dir::DZ, Dir::DX).unwrap())));
+    let face = MakeFace::surface_wire(&plane, outline.wire().unwrap(), true).unwrap();
+    let face = face.face_result().unwrap();
+    let (low, high) = (5.9 / 9.0, 0.72);
+    let bulge = |p: &XYZ| {
+        let (a, b) = (p.y() - low * p.x(), high * p.x() - p.y());
+        Some(if p.x() < 1.2 { 0.16 * a * b / (a + b).powi(2) } else { 0.0 })
+    };
+    let (told, at) = farthest(face, true, bulge).unwrap();
+    assert!((told - 0.04).abs() < 1.0e-4 && at.x() < 1.2, "{told} at {at:?}");
 }

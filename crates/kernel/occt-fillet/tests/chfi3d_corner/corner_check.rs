@@ -8,10 +8,12 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use occt_brepbuilder::MakeFace;
-use occt_geom::{BSplineSurface, CylindricalSurface, Plane, SphericalSurface, Surface};
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::{BSplineSurface, CylindricalSurface, Plane, PropsSurface, SphericalSurface, Surface};
 use occt_gp::{Ax3, Dir};
 
 use super::*;
+use crate::chfi3d::run_out::run_out;
 
 const BIG: f64 = 30.0;
 const R: f64 = 10.0;
@@ -44,6 +46,7 @@ fn corner(y: f64) -> Corner {
     let end = |one: (i32, &HSurface, [Pnt2d; 2]), two: (i32, &HSurface, [Pnt2d; 2])| End {
         faces: [one, two].map(|(number, s, at)| (number, s.clone(), at.to_vec())),
         round: (top.clone(), vec![]),
+        odd: false,
     };
     let ends = [
         end((1, &side, straight.0), (2, &top, straight.1)),
@@ -90,6 +93,12 @@ fn a_ball_that_is_too_near_to_the_third_face_does_not_count() {
 /// the walls bends the other way than the two on top. The ball under the top touches a wall until that round begins, 10 mm
 /// from the corner, and then rolls over that round: its middle goes along a circle of 20 mm about (10, 10).
 fn inner_corner() -> Corner {
+    Corner::new(&inner_ends(-R), R, vec![]).unwrap().unwrap()
+}
+
+/// The ends of the round on the top of one wall, of that in the hollow, which goes up to `high` on the other wall, and of the
+/// third one.
+fn inner_ends(high: f64) -> [End; 3] {
     let (top, wall_x, wall_y) = (plane(Dir::DZ, Dir::DX), plane(Dir::DX, Dir::DY), plane(Dir::DY, Dir::DZ));
     let axis = Ax3::new(Pnt::new(R, R, 0.0), Dir::DZ, Dir::DX).unwrap();
     let hollow: HSurface = Arc::new(Surface::Cylinder(CylindricalSurface::new(axis, R).unwrap()));
@@ -98,13 +107,12 @@ fn inner_corner() -> Corner {
     let on_x = |y: f64| (2, wall_x.clone(), vec![at(y, -R), at(R, -R)]);
     let on_y = |x: f64| (3, wall_y.clone(), vec![at(-R, x), at(-R, R)]);
     let on_top = |x: f64, y: f64| (1, top.clone(), vec![at(x, y), at(x.min(R), y.min(R))]);
-    let between = [(2, wall_x.clone(), vec![at(R, -30.0), at(R, -R)]), (3, wall_y.clone(), vec![at(-30.0, R), at(-R, R)])];
-    let ends = [
-        End { faces: [on_top(-R, 30.0), on_x(30.0)], round: (top.clone(), vec![]) },
-        End { faces: between, round: (hollow, vec![at(1.25 * PI, -30.0), at(1.25 * PI, -R)]) },
-        End { faces: [on_top(30.0, -R), on_y(30.0)], round: (top.clone(), vec![]) },
-    ];
-    Corner::new(&ends, R, vec![]).unwrap().unwrap()
+    let between = [(2, wall_x.clone(), vec![at(R, -30.0), at(R, -R)]), (3, wall_y.clone(), vec![at(-30.0, R), at(high, R)])];
+    [
+        End { faces: [on_top(-R, 30.0), on_x(30.0)], round: (top.clone(), vec![]), odd: false },
+        End { faces: between, round: (hollow, vec![at(1.25 * PI, -30.0), at(1.25 * PI, -R)]), odd: true },
+        End { faces: [on_top(30.0, -R), on_y(30.0)], round: (top.clone(), vec![]), odd: false },
+    ]
 }
 
 /// How far `p` lies outside of the ring at the inner corner of the L.
@@ -156,6 +164,108 @@ fn the_ring_round_an_inner_corner_is_right() {
     }
 }
 
+/// The same corner, but the edge on top of the wall y = 0 stays sharp. The round on top of the other wall runs out there, and
+/// each place between the top, the round in the hollow and the ring is right. Places beyond them are as far off as they lie
+/// beyond. This was not measured at all (#367).
+#[test]
+fn a_round_that_runs_out_lies_between_the_ring_and_the_body_before_it() {
+    let [ridge, hollow, _] = inner_ends(0.0);
+    let [_, hollow_again, _] = inner_ends(0.0);
+    let [ridge_again, ..] = inner_ends(0.0);
+    for ends in [[ridge, hollow], [hollow_again, ridge_again]] {
+        let corner = Corner::new(&ends, R, vec![]).unwrap().unwrap();
+        let told = |p: XYZ| off_at(&corner, &p).unwrap();
+        for way in [0.05, 0.7, 1.5f64] {
+            // From the axis of the hollow.
+            let place = |far: f64, z: f64| XYZ::new(R - far * way.cos(), R - far * way.sin(), z);
+            for z in [-8.0, -3.0, -0.5f64] {
+                // On the round in the hollow, and as far as the ring.
+                let ring = 2.0 * R - (R * R - (z + R).powi(2)).sqrt();
+                for part in [0.0, 0.3, 1.0] {
+                    let off = told(place(R + part * (ring - R), z));
+                    assert!(off.abs() < 1.0e-6, "{off} at {z}, {part}");
+                }
+                assert!((told(place(R - 0.2, z)) - 0.2).abs() < 1.0e-6);
+                let inside = place(ring + 0.1, z);
+                assert!(off_ring(&inside) < -0.01 && (told(inside) - off_ring(&inside)).abs() < 1.0e-6);
+            }
+            assert!(told(place(R + 3.0, 0.0)).abs() < 1.0e-6);
+            assert!((told(place(R + 3.0, 0.1)) - 0.1).abs() < 1.0e-6);
+        }
+        // Beside the sharp edge, on the wall and out of it.
+        assert!(told(XYZ::new(15.0, 0.0, -0.5)).abs() < 1.0e-6);
+        assert!((told(XYZ::new(15.0, 0.1, -0.5)) - 0.1).abs() < 1.0e-6);
+    }
+}
+
+/// The ball that gets smaller on its way round the hollow makes a surface that keeps both limits. At its borders it has the
+/// direction of the round before it, of the top and of the round in the hollow.
+#[test]
+fn a_ball_that_gets_smaller_keeps_both_limits() {
+    let [ridge, hollow, _] = inner_ends(0.0);
+    let corner = Corner::new(&[ridge, hollow], R, vec![]).unwrap().unwrap();
+    // Where the ball touches the top and the round in the hollow, and where this one ends: angles and heights.
+    let first = [Pnt2d::new(-R, R), Pnt2d::new(PI, -R)];
+    let made = run_out(corner.runs_out().unwrap(), R, first, Pnt2d::new(1.5 * PI, 0.0)).unwrap().unwrap();
+    let near = |a: XYZ, b: XYZ| assert!((a - b).modulus() < 1.0e-5, "{a:?} is not {b:?}");
+    let parts = || (0..=30).map(|i| f64::from(i) / 30.0);
+    for v in parts() {
+        let turn = PI + v * PI / 2.0;
+        let ball = R * (1.0 - v).powi(2) * (1.0 + 2.0 * v);
+        let middle = XYZ::new(R + (R + ball) * turn.cos(), R + (R + ball) * turn.sin(), -ball);
+        for u in parts() {
+            let at = made.surface.d1(u, v).unwrap();
+            assert!(((at.p.xyz() - middle).modulus() - ball).abs() < 1.0e-6);
+            assert!(off_at(&corner, &at.p.xyz()).is_some_and(|off| off.abs() < 1.0e-6));
+            // At the end of the round on the ridge the surface has the direction of the ball.
+            if v == 0.0 {
+                let aslant = at.d1v.xyz().dot(at.p.xyz() - middle) / (at.d1v.magnitude() * R);
+                assert!(aslant.abs() < 1.0e-6, "{aslant}");
+            }
+        }
+        let [top, round] = [0.0, 1.0].map(|u| made.surface.d1(u, v).unwrap());
+        let out = XYZ::new(turn.cos(), turn.sin(), 0.0);
+        near(top.p.xyz(), XYZ::new(middle.x(), middle.y(), 0.0));
+        near(round.p.xyz(), XYZ::new(R + R * out.x(), R + R * out.y(), -ball));
+        assert!(top.d1u.xyz().z().abs() < 1.0e-6 && round.d1u.xyz().dot(out).abs() < 1.0e-6);
+        let (on_top, on_round) = (made.on_top.value(v).unwrap(), made.on_round.value(v).unwrap());
+        near(XYZ::new(on_top.x(), on_top.y(), 0.0), top.p.xyz());
+        near(XYZ::new(on_round.x(), on_round.y(), 0.0), XYZ::new(turn, -ball, 0.0));
+    }
+}
+
+/// The round on the ridge is a cylinder about x = z = -10. It may not begin before y = 10, where its ball touches the round in
+/// the hollow. Far from the corner a face of it on the other side of its ball is wrong, too.
+#[test]
+fn a_round_is_measured_at_the_corner_and_far_from_it() {
+    let [mut ridge, hollow, _] = inner_ends(0.0);
+    ridge.faces[0].2.push(Pnt2d::new(-R, 60.0));
+    ridge.faces[1].2.push(Pnt2d::new(60.0, -R));
+    let corner = Corner::new(&[ridge, hollow], R, vec![]).unwrap().unwrap();
+    // Angles from the top to the wall x = 0, and y.
+    let axis = Ax3::new(Pnt::new(-R, 0.0, -R), Dir::DY, Dir::DZ).unwrap();
+    let round: HSurface = Arc::new(Surface::Cylinder(CylindricalSurface::new(axis, R).unwrap()));
+    let worst = |from: f64, to: f64, low: f64, high: f64| {
+        let face = MakeFace::surface_bounds(&round, from, to, low, high, 1.0e-7).unwrap();
+        corner.worst(face.face_result().unwrap(), Some(0)).unwrap().0
+    };
+    assert!(worst(0.0, PI / 2.0, R, 60.0).abs() < 1.0e-6);
+    let begins = |turn: f64| -off_ring(&XYZ::new(R * (turn.sin() - 1.0), R - 3.0, R * (turn.cos() - 1.0)));
+    let deepest = (0..=1000).map(|i| begins(f64::from(i) / 1000.0 * PI / 2.0)).fold(0.0, f64::max);
+    let told = worst(0.0, PI / 2.0, R - 3.0, 60.0);
+    assert!(deepest > 0.1 && (told - deepest).abs() < 1.0e-3, "{told} is not {deepest}");
+    // The place that lies deepest below both faces.
+    let told = worst(PI / 2.0, 2.0 * PI, 40.0, 60.0);
+    assert!((told - R * (1.0 + 0.5f64.sqrt())).abs() < 1.0e-3, "{told}");
+}
+
+/// If the round in the hollow ends below the top, it is not known in which order the rounds were made.
+#[test]
+fn a_hollow_that_does_not_reach_the_top_tells_no_limits() {
+    let [ridge, hollow, _] = inner_ends(-1.0);
+    assert!(Corner::new(&[ridge, hollow], R, vec![]).unwrap().is_none());
+}
+
 /// The surface of one piece that lies `high` outside of an eighth of the ball about the origin in its middle, and on it at
 /// its borders, with the same sides there.
 fn bulged(high: f64) -> Face {
@@ -194,11 +304,11 @@ fn a_bulge_is_measured_at_its_top() {
         let (one, next) = (k, (k + 1) % 3);
         let place = |i: usize, t: f64| if i == one { Pnt2d::new(0.0, t) } else { Pnt2d::new(t, 0.0) };
         let on = |i: usize| (i as i32 + 1, sides[i].clone(), vec![place(i, -20.0), place(i, 0.0)]);
-        End { faces: [on(one), on(next)], round: (sides[k].clone(), vec![]) }
+        End { faces: [on(one), on(next)], round: (sides[k].clone(), vec![]), odd: false }
     });
     let corner = Corner::new(&ends, R, vec![]).unwrap().unwrap();
     for high in [0.0, 0.0101, -0.0101] {
-        let (told, at) = corner.worst(&bulged(high)).unwrap();
+        let (told, at) = corner.worst(&bulged(high), None).unwrap();
         assert!((told - f64::abs(high)).abs() < 1.0e-6, "{told}, not {high}, at {at:?}");
     }
 }

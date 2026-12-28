@@ -7,6 +7,7 @@
 //! on after it.
 
 use super::advanced::{plain, remaining, solids};
+use super::between::Straight;
 use super::rigid_path::Solid;
 use super::{Handle, LocatedGeom};
 use crate::discharge::Status;
@@ -210,7 +211,6 @@ impl<'a, 'g> Workbench<'a, 'g> {
         (0..geom.cands[x].len()).find(|&k| {
             let way = geom.cands[x][k];
             let leg = way.pre.unwrap_or((way.axis, way.retraction));
-            let allowance = geom.allowance((x, k));
             // Out of its seat, where an engaged thread is no obstacle and a coaxial seat is excused,
             // as on the samples; round the corner nothing is.
             let whole = |cut: Option<(Handle, Option<BBox>)>, body: Solid| match cut {
@@ -227,19 +227,19 @@ impl<'a, 'g> Workbench<'a, 'g> {
                     whole(cut, its)
                         .zip(whole(geom.hole_cut(m, o, back), own))
                         .is_some_and(|(its, own)| {
-                            let limits = (allowance, geom.coax.contains(m, o));
-                            slides_clear(backend, own, its, leg, limits)
+                            slides_clear(backend, own, its, (&[], leg), geom.shares(m, o))
                         })
                 })
                 && way.pre.is_none_or(|(axis, travel)| {
-                    let on = (way.axis, way.retraction);
-                    ours.iter().all(|&(body, bounds)| {
+                    let on = (&[(axis, travel)][..], (way.axis, way.retraction));
+                    moving.iter().zip(&ours).all(|(&m, &(body, bounds))| {
                         let corner = super::translate_sample(backend, body, axis, travel);
                         corner.is_ok_and(|h| {
                             let at_corner = (h, super::shifted_box(&bounds, axis, travel));
-                            let mut there = theirs.iter();
-                            there.all(|&s| {
-                                slides_clear(backend, at_corner, s, on, (allowance, false))
+                            let mut there = obstacles.iter().zip(&theirs);
+                            there.all(|(&o, &its)| {
+                                let shares = geom.round_the_corner(m, o);
+                                slides_clear(backend, at_corner, its, on, shares)
                             })
                         })
                     })
@@ -248,16 +248,14 @@ impl<'a, 'g> Workbench<'a, 'g> {
     }
 }
 
-/// Whether `body` moved along `axis` by `travel` is certified clear of `other` all the way
-/// ([`super::continuous_slide_status`]).
+/// Whether `body` moved on by the last stretch of its `way` is certified clear of `other` all along that
+/// ([`super::slide_on`]).
 fn slides_clear(
     backend: &mut impl GeometryBackend,
     (body, bounds): Solid,
     (other, its): Solid,
-    (axis, travel): ([f64; 3], f64),
-    (allowance, excused): (f64, bool),
+    way: (&[Straight], Straight),
+    shares: super::Shares,
 ) -> bool {
-    super::continuous_slide_status(
-        backend, body, &bounds, other, &its, axis, travel, allowance, excused,
-    ) == Status::Pass
+    super::slide_on(backend, (body, &bounds), (other, &its), way, shares) == Status::Pass
 }
