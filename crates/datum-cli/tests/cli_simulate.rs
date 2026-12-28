@@ -805,6 +805,27 @@ fn main() {
 }
 
 #[test]
+fn a_very_small_free_form_hole_is_no_pass_below_its_stress_peak() {
+    // The same plate with an ellipse that is nearly a circle.
+    let (code, out) = simulate(
+        "small_ellipse",
+        r#"
+fn main() {
+    process fdm { infill: 1.0 };
+    let hole = extrude(ellipse_profile(0.4mm, 0.41mm), 6mm, datum_z());
+    let plate = cut(box(60mm, 20mm, 4mm), move(hole, 30mm, 10mm, -1mm));
+    plate.material = pla;
+    let pull = load_case(plate, [fixture(move(box(1mm, 20mm, 4mm), -1mm, 0mm, 0mm))], [force(move(box(1mm, 20mm, 4mm), 60mm, 0mm, 0mm), (800N, 0N, 0N))]);
+    obligation(safety_factor(plate, pull) >= 2.0, fdm);
+    emit plate;
+}
+"#,
+    );
+    assert_eq!(code, Some(3), "{out}");
+    assert!(!out.contains("PASS:"), "{out}");
+}
+
+#[test]
 fn a_thin_web_beside_a_clamp_is_no_pass_where_it_breaks() {
     // The 60 N act 6.4 mm above the middle of a web of 12 mm × 1.2 mm: a shear stress of 71 MPa
     // (thin rectangle), 123 MPa von Mises with the bending, a safety factor of 0.41.

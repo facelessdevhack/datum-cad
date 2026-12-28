@@ -78,9 +78,9 @@ use datum_fem::{
     Analysis, Bound, CoarseCause, Convergence, ConvergencePolicy, CurvatureRefinement, Engine,
     Extremum, FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry,
     InnerRound, LayerPeak, Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity,
-    RegionKind, Reported, ResultCache, SafetyFactor, Settings, Solution, Stage, StressDirection,
-    TooCoarse, ToolKind, Toolchain, Zone, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE,
-    GMSH_EDGES_PER_TURN, INSTALL_HINT,
+    RegionKind, Reported, ResultCache, SafetyFactor, Settings, SingularEdge, Solution, Stage,
+    StressDirection, TooCoarse, ToolKind, Toolchain, Zone, DEFAULT_DEFLECTION_TOLERANCE,
+    DEFAULT_STRESS_TOLERANCE, GMSH_EDGES_PER_TURN, INSTALL_HINT,
 };
 use sha2::{Digest, Sha256};
 
@@ -885,6 +885,12 @@ fn structural_with(
         );
     }
     let run = run_of(&analysis, auto, vtu, &named);
+    if let Convergence::Converged(told) = &analysis.convergence {
+        if let Some(t) = round_told_as_a_corner(backend, case.part, told, mesh_size) {
+            let refused = too_coarse(&t, None, Box::new(run));
+            return Ok(FemOutcome::Indeterminate(Box::new(refused)));
+        }
+    }
     Ok(match &analysis.convergence {
         Convergence::Converged(r) => FemOutcome::Measured(Box::new(FemReport {
             case: analysis.case.clone(),
@@ -949,6 +955,46 @@ fn structural_with(
         Convergence::TooCoarse(t) => {
             FemOutcome::Indeterminate(Box::new(too_coarse(t, None, Box::new(run))))
         }
+    })
+}
+
+/// A hole of any shape whose few elements make sharp inner edges that the part itself does not
+/// have, where one of these governs or is left out as a singular peak. ([`inner_rounds`] knows the
+/// radius of some faces only.)
+fn round_told_as_a_corner(
+    backend: &mut OcctBackend,
+    part: Handle,
+    told: &Reported,
+    mesh_size: f64,
+) -> Option<TooCoarse> {
+    let governs = told
+        .governing_edge
+        .filter(|g| g.edge == SingularEdge::ReentrantCorner)
+        .map(|_| told.safety_factor.location);
+    let peaks = told
+        .edge_peaks
+        .iter()
+        .filter(|p| p.edge == SingularEdge::ReentrantCorner)
+        .map(|p| p.safety_factor.location);
+    let curvature = CurvatureRefinement::default();
+    let floor = curvature.min_size_fraction * mesh_size;
+    governs.into_iter().chain(peaks).find_map(|location| {
+        let near = backend.surface_curvature_near(part, location, 0.5 * floor);
+        let Ok((Some(radius), false)) = near else {
+            return None;
+        };
+        let around = std::f64::consts::TAU * radius;
+        let size = around / f64::from(curvature.elements_per_turn) / curvature.min_size_fraction;
+        (around < GMSH_EDGES_PER_TURN * floor).then(|| TooCoarse {
+            cause: CoarseCause::InnerRound { radius },
+            safety_factor: told.safety_factor.value,
+            location,
+            needed: vec![LocalSize {
+                min: location,
+                max: location,
+                size,
+            }],
+        })
     })
 }
 
@@ -1473,6 +1519,14 @@ pub(crate) fn structural_assembly(
         vtu,
         cache_warning: analysis.cache_warning.clone(),
     };
+    if let AssemblyConvergence::Converged(rep) = &analysis.convergence {
+        for (m, told) in case.members.iter().zip(&rep.bodies) {
+            if let Some(t) = round_told_as_a_corner(backend, m.part, told, mesh_size) {
+                let refused = too_coarse(&t, Some(m.name.clone()), Box::new(run));
+                return Ok(FemOutcome::Indeterminate(Box::new(refused)));
+            }
+        }
+    }
     match &analysis.convergence {
         AssemblyConvergence::Converged(rep) => Ok(FemOutcome::Measured(Box::new(assembly_report(
             &analysis, rep, run,

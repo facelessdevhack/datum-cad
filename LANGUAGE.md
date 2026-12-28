@@ -2868,8 +2868,9 @@ fn main() {
   about `0.3 h`: the mesher's least number of edges, the same on both meshes, would make it) gets its
   12 and 20 elements per turn all the same where that at most doubles the mesh, or leaves it below
   150,000 tetrahedra (an assembly 10,000). Otherwise a case in which it lies in stressed material (half of the governing stress) is INDETERMINATE (`W0802`,
-  `NOT SETTLED`, with the radius and the mesh size it needs). Known are cylinders, cones, spheres
-  and tori, not free-form faces.
+  `NOT SETTLED`, with the radius and the mesh size it needs). Of free-form faces the radius is not
+  known before; a hole of that kind is refused where its edges on the mesh govern, or are left out,
+  as sharp ones.
 - **Singular edges — peaks that keep rising never govern.** Some edges are stress singularities
   of the MODEL: there the FE stress grows without bound as the mesh is refined, so its value is
   the mesh's, not the part's. datum knows three kinds: a **fixture's edge** (an idealized all-DOF
