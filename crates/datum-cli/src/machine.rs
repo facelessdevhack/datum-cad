@@ -32,6 +32,8 @@ pub(crate) struct Asked<'a> {
     pub(crate) number: usize,
     /// A part is known not to be where it is required to be: no file is written.
     pub(crate) misplaced: bool,
+    /// How many connectors join nothing (W0368): the last line does not call those reachable.
+    pub(crate) joins_nothing: usize,
 }
 
 impl Asked<'_> {

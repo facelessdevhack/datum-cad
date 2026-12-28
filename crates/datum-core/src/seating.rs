@@ -1446,7 +1446,7 @@ impl Design {
 }
 
 /// The shapes that the edges and faces in a `kind` are named on.
-fn sub_shapes(kind: &mut ShapeKind) -> Vec<&mut ShapeId> {
+pub(crate) fn sub_shapes(kind: &mut ShapeKind) -> Vec<&mut ShapeId> {
     match kind {
         ShapeKind::Shell { open, .. } => open.iter_mut().map(|r| &mut r.shape).collect(),
         ShapeKind::FilletEdges { edges: r, .. }

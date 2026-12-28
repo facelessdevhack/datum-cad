@@ -2531,6 +2531,9 @@ Reserved callee names, parsed as ordinary calls; **positional args only**; all r
 (so they are written as statements) except `provide`, which returns the interface it registers
 (`let seat = provide(...);`, §9.5) and may still be written as a statement.
 
+Every call of a builder function makes a new shape: bind a feature once with `let` and use that name
+both where it is cut or fused into its part and in the connector (else `E0368` / `W0368`).
+
 | Form | Arity | Argument types | Notes |
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |

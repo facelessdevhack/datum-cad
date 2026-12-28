@@ -853,31 +853,38 @@ bolt(base.h2, lid.h2, cap_screw(M3, 10));   // [E0365] `h2` / `h2` … 0.5000mm 
 **Fix:** move the feature (or its locator) so the mates coincide.
 
 #### E0368 — a connector joins a shape that is in no emitted deliverable (genuinely fires, `check`)
-A connector (`screw`, `bolt`, `connect`, `attach`, …) joins a part of an emitted ASSEMBLY to a
-shape that is not inside ANY emitted deliverable — fused into / cut from nothing that is emitted.
-Such a connector cannot join two members, so without this error the assembly would be solved
-without it: the part it was to hold stays where it was built (LOOSE, colliding with its copies,
-no build pose). The usual cause is a second call of a builder function: each call makes a NEW
-shape, so `th()` fused into the bolt and another `th()` passed to `screw` are two different
-threads, and the screwed one is material of nothing. The caret is on the connector call; a
-second label marks where the orphaned shape was built (and the `provide` of its interface, when
-that is elsewhere). The message says when the shape belongs to a part that is not emitted (it
-is built into one); a shape fused into / cut from nothing may be a separate copy or a whole part
-left out of the `emit` — the two look alike, so the message names both and both repairs.
+Every call of a builder function makes a NEW shape. A connector (`screw`, `bolt`, `glue`,
+`pivot`, …) on such a second copy holds nothing: it would be left out of the assembly without a
+word. Two cases are this error:
+
+- **One side is in an emitted ASSEMBLY**, the other in no emitted deliverable (a second call, or
+  a whole part left out of the `emit`).
+- **Neither side is in an emitted assembly**, and what the connector stands on is built a second
+  time: the same operations with the same numbers as something that is emitted. The message names
+  the emitted part that has the equal shape.
+
 ```
-fn th() -> Solid { return printed_thread(6mm, 1mm, 5mm); }
-…
-let bolt = fuse(head, th());   // the thread IN the bolt
-screw(hole, th());             // [E0368] a second, separate thread: fused into nothing
-emit assembly(block, bolt);
+let base = cut(plate(), hole());                    // the hole IN the part
+bolt(hole().wall …, lid_hole.wall …, cap_screw(M3, 10));   // [E0368] a second, separate hole
+emit assembly(base, lid);
 ```
-Not reported: a connector whose two sides are both in emitted deliverables (also when they are
-emitted separately), a connector wholly on geometry that is not emitted (it touches no
-deliverable), and a connector to a part emitted on its own (a lone part is placed by no
-connector). A joint or dovetail that joins nothing keeps its own `E0723` / `E0794`.
-**Fix:** bind the feature once (`let thread = th();`), fuse / cut that binding into the part and
-pass the same binding to the connector — or, if the other side is a whole part, emit it with
-the assembly.
+Not reported: a connector on parts that this file does not emit (a print file of one part of a
+machine; `datum assembly` and `datum verify` say how many connectors they did not check), a
+connector between two parts built alike of which one is emitted (equal legs), one that repeats a
+connection the machine has, and one that any one of several deliverables has. A joint or dovetail
+that joins nothing keeps its own `E0723` / `E0794`.
+**Fix:** bind the feature once (`let pilot = hole();`), cut / fuse that name into the part and
+pass the same name to the connector — or, if the other side is a whole part, emit it with the
+assembly.
+
+#### W0368 — a connector joins nothing that is emitted (`check`)
+A side of the connector is on a shape that no part has, that nothing is built from and that no
+`let`, loop or parameter names: a builder call inside the connector's own line, with numbers that
+no emitted shape has (with the same numbers it is `E0368`). The connector is left out: it is not
+checked, `datum bom` lists no hardware for it, and `datum assembly` does not say that all
+fasteners are reachable.
+**Fix:** bind the feature once with `let` and use that name in both places, or remove the
+connector.
 
 #### E0335 — too many groups inside one another (genuinely fires, `check`)
 Connectors place the parts of a group inside a part (`E0338`), and the groups in it come first. Each group

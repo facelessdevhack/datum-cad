@@ -56,6 +56,7 @@ pub mod build_chain;
 pub mod ir;
 pub mod seating;
 pub mod shapes;
+pub mod unjoined;
 
 // Construction-history READERS: pure, backend-independent functions over a
 // `Design` that descend a shape's `inputs[0]` history to read a fact about the

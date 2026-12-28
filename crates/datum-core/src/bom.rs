@@ -138,8 +138,11 @@ impl Bom {
             BTreeMap::new()
         });
         let made = |c: usize| places.get(&c).copied().unwrap_or(1);
+        // A connector that joins nothing (W0368) has no hardware in the machine.
+        let unjoined = crate::unjoined::unjoined(design, &roots).joins_nothing;
         for (c, connector) in design.connectors.iter().enumerate() {
-            let counted = held.as_ref().is_none_or(|h| h.counts_connector(c));
+            let counted =
+                !unjoined.contains(&c) && held.as_ref().is_none_or(|h| h.counts_connector(c));
             let panel_nut = connector.panel_nut.and_then(|n| match n.nut {
                 crate::ir::NutRef::Standard(index) => Some(index),
                 crate::ir::NutRef::Solid(_) => None,
@@ -211,6 +214,7 @@ impl Bom {
             .enumerate()
             .filter(|&(c, connector)| {
                 connector.kind == crate::ir::ConnectorKind::Glued
+                    && !unjoined.contains(&c)
                     && held.as_ref().is_none_or(|h| h.counts_connector(c))
             })
             .map(|(c, _)| made(c))
