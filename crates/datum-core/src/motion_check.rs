@@ -118,6 +118,7 @@ mod along;
 pub mod drives;
 pub(crate) mod effort;
 mod nearest;
+mod poses;
 pub mod position;
 mod shown;
 mod slide;
@@ -128,7 +129,9 @@ mod undecided;
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
-pub use nearest::{Nearest, PairGap, GAP_MM, NEAR_MM};
+pub use nearest::{required_gaps, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
+pub(crate) use poses::standing;
+pub use poses::{NoPose, SteppedPose, NO_REST};
 pub use shown::Shown;
 pub(crate) use slide::slide_pairs;
 pub use springs::SpringRange;
@@ -153,6 +156,23 @@ pub struct PairMotion {
     pub detail: String,
 }
 
+impl PairMotion {
+    /// A pair that collides first at the driver value `at`, for the tests of what a report says.
+    #[doc(hidden)]
+    pub fn colliding(a: usize, b: usize, at: f64) -> PairMotion {
+        PairMotion {
+            a,
+            b,
+            status: Status::Fail,
+            certified: false,
+            min_separation: None,
+            at: Some(at),
+            looked: Vec::new(),
+            detail: String::new(),
+        }
+    }
+}
+
 /// One swept motion.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sweep {
@@ -173,8 +193,16 @@ pub struct Sweep {
     pub partly: Vec<(usize, f64, f64)>,
     /// The samples at which the loops did not close (driver values).
     pub unsolved: Vec<f64>,
+    /// The samples at which the loops close and the springs, stops and loads find no rest, and why.
+    pub unsettled: Vec<(f64, String)>,
     /// The samples whose pose is not decided.
     pub undecided: Vec<Undecided>,
+    /// As many even steps as were asked for ([`check_motion_with_poses`]).
+    pub poses: Vec<SteppedPose>,
+    /// `(joint, lowest, highest value)` at the samples and `poses`, for every joint that moves.
+    pub travels: Vec<(usize, f64, f64)>,
+    /// A pair that is not in `pairs` stands still or is shown to stay apart over the whole travel.
+    pub others_apart: bool,
     /// Bounds for each applicable spring, in stable site order.
     pub springs: Vec<SpringRange>,
     pub statics: Vec<StaticsRange>,
@@ -185,7 +213,8 @@ pub struct Sweep {
 impl Sweep {
     pub fn status(&self) -> Status {
         let mut st = Status::Pass;
-        if !self.out_of_range.is_empty() || !self.unsolved.is_empty() {
+        let none = self.unsolved.is_empty() && self.unsettled.is_empty();
+        if !self.out_of_range.is_empty() || !none {
             return Status::Fail;
         }
         if !self.undecided.is_empty() {
@@ -212,6 +241,8 @@ pub struct MotionReport {
     /// sample of every sweep (a pivot a loop drives with the swept joint, a link pivot
     /// of a swept yoke, is not one): their turn is not checked. Joint indices, ascending.
     pub unswept_free: Vec<usize>,
+    /// The drives that were not swept: `error`, `statics` or `spring_diagnostics` say why.
+    pub unswept: Vec<usize>,
     /// A failure that prevented the check (geometry could not be built).
     pub error: Option<String>,
     /// Spring checks that could not be assigned to a ranged driver.
@@ -237,6 +268,11 @@ impl MotionReport {
         }
         st
     }
+}
+
+/// Whether a joint's value is past an end of its range (mm or rad), the solver's rounding aside.
+fn outside(v: f64, (lo, hi): (f64, f64)) -> bool {
+    v < lo - 1e-6 || v > hi + 1e-6
 }
 
 /// The placements of every member with the driver of `route` at `v` (`None` when the linkage is
@@ -278,7 +314,7 @@ const SAMPLE_TURN: f64 = std::f64::consts::FRAC_PI_4;
 fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>, Option<String>) {
     let even = |intervals: usize| -> Vec<f64> {
         (0..=intervals)
-            .map(|i| lo + (hi - lo) * i as f64 / intervals as f64)
+            .map(|i| crate::range_sample::sample(lo, hi, i, intervals))
             .collect()
     };
     let start = even(16);
@@ -836,6 +872,19 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
     backend: &mut impl GeometryBackend,
     side: Option<&(dyn Fn() -> S + Sync)>,
 ) -> MotionReport {
+    check_motion_with_poses(design, actual, graph, backend, side, 0)
+}
+
+/// [`check_motion_on_lanes`], with the pose of the machine at `steps` even steps of every drive
+/// ([`Sweep::poses`]).
+pub fn check_motion_with_poses<S: GeometryBackend>(
+    design: &Design,
+    actual: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    side: Option<&(dyn Fn() -> S + Sync)>,
+    steps: usize,
+) -> MotionReport {
     let t_fn = crate::profile::Stamp::now();
     let mut report = MotionReport::default();
     let wants_statics = crate::spring_statics::requested(actual);
@@ -873,6 +922,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                     .map(|d| format!("geometry could not be built: {}", d.message))
                     .unwrap_or_else(|| "geometry could not be built".into()),
             );
+            report.unswept = poses::unswept((design, actual, graph), &base_solved, ranged);
             return report;
         }
     };
@@ -955,6 +1005,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             );
             report.statics = proof;
             if report.statics.status() != Status::Pass {
+                report.unswept = poses::unswept((design, actual, graph), base_solved, ranged);
                 return report;
             }
             finished
@@ -1006,6 +1057,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 }
                 Err(d) => {
                     report.spring_diagnostics.push(d);
+                    report.unswept = poses::unswept((design, actual, graph), base_solved, ranged);
                     return report;
                 }
             }
@@ -1093,7 +1145,9 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             usize::MAX
         };
         let (motions, left_out) = drives::choose(&posing, &ranged, &base_values, most);
-        if let Some(j) = left_out {
+        if let Some(&j) = left_out.first() {
+            report.unswept = poses::unswept((design, actual, graph), base_solved, ranged.clone());
+            report.unswept.retain(|k| left_out.contains(k));
             report.spring_diagnostics.push(
                 crate::diag::Diagnostic::warning(
                     format!("settled motion exceeds the {MAX_SETTLED_SWEEPS}-driver sweep budget"),
@@ -1103,7 +1157,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             );
         }
         note_motion("the drives", t_sub);
-        let asked = nearest::asked(actual, graph);
+        let asked = nearest::held_apart(actual, graph);
         let mut with = vec![""; n];
         if design.check_view {
             for (m, ..) in crate::mechanism::screwed_members(design, graph) {
@@ -1184,7 +1238,11 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 out_of_range: Vec::new(),
                 partly: Vec::new(),
                 unsolved: Vec::new(),
+                unsettled: Vec::new(),
                 undecided: Vec::new(),
+                poses: Vec::new(),
+                travels: Vec::new(),
+                others_apart: false,
                 springs: Vec::new(),
                 statics: Vec::new(),
                 spring_diagnostics: Vec::new(),
@@ -1201,13 +1259,14 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
             if design.mech_joints[j].at.is_none() {
                 sweep.partly = drives::partly(design, (j, lo, hi), &moved_with, &running);
             }
-            for (s, (q, v)) in qs.iter().zip(values).enumerate() {
+            sweep.travels = poses::travels(&running);
+            for (s, (q, v)) in qs.iter().zip(&values).enumerate() {
                 let Some(v) = v else {
                     sweep.unsolved.push(*q);
                     continue;
                 };
-                for (k, v) in v.into_iter().enumerate() {
-                    if let (Some(v), Some(b)) = (&v, base_values.get(k).cloned().flatten()) {
+                for (k, v) in v.iter().enumerate() {
+                    if let (Some(v), Some(b)) = (v, base_values.get(k).cloned().flatten()) {
                         if report.unswept_free.contains(&k) && drives::turned(v[0], b[0]) {
                             free_turned[k] = true;
                         }
@@ -1219,7 +1278,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                         .get(s)
                         .and_then(|t| t.get(k).copied().flatten())
                         .unwrap_or(v[0]);
-                    if (x < lo_k - 1e-6 || x > hi_k + 1e-6)
+                    if outside(x, (lo_k, hi_k))
                         && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
                     {
                         sweep.out_of_range.push((k, *q, x));
@@ -1231,6 +1290,27 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 (sweep.unsolved, sweep.undecided) =
                     undecided::sorted_out(j, (&qs, &sweep.unsolved), &mut sweep.out_of_range, stop);
             }
+            let first_unsolved = sweep.unsolved.first().copied();
+            let unsettled = |q: f64| posing.unsettled(&route, q);
+            sweep.unsolved.retain(|&q| match unsettled(q) {
+                Some(why) => {
+                    sweep.unsettled.push((q, why));
+                    false
+                }
+                None => true,
+            });
+            poses::even(
+                (design, graph),
+                &mut sweep,
+                steps,
+                &poses::Finder {
+                    at: &at,
+                    stop: &|q| posing.stop(&route, q),
+                    unsettled: &unsettled,
+                },
+                (&qs, &values),
+                &base_values,
+            );
             let mut plan = SweepPlan {
                 joint: j,
                 lo,
@@ -1238,7 +1318,7 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 fixed: fixed.clone(),
                 route: route.clone(),
                 drivers: ranged.clone(),
-                first_unsolved: sweep.unsolved.first().copied(),
+                first_unsolved,
                 qs: qs.clone(),
                 poses: Vec::new(),
                 known: std::collections::BTreeMap::new(),
@@ -1338,6 +1418,14 @@ pub fn check_motion_on_lanes<S: GeometryBackend>(
                 let open = |a: usize, b: usize| sprung || !path.bounds(a, b);
                 undersampled_sweep(design, graph, &mut sweep, why, &open);
             }
+            // (A sample past the range of a joint has no pose either.)
+            sweep.others_apart = pls.len() >= 2
+                && pls.len() == qs.len()
+                && sweep.unsolved.is_empty()
+                && sweep.unsettled.is_empty()
+                && sweep.undecided.is_empty()
+                && undersampled.is_none()
+                && hidden.is_none();
             note_motion(&format!("joint {j}: pairs"), t_sub);
             let t_sub = crate::profile::Stamp::now();
             if !pls.is_empty() {
@@ -1537,7 +1625,6 @@ impl SpringSweep {
             let unmeasured = |p: &PairMotion| PairGap {
                 a: p.a,
                 b: p.b,
-                asked: false,
                 with: [""; 2],
                 nearest: Nearest::Unmeasured { least: 0.0 },
             };
@@ -4379,7 +4466,7 @@ fn mesh_samples(t: &PairTask, m: &PairMeshes) -> Vec<MeshSample> {
 pub const MOTION_DISTANCE_CAP_MM: f64 = 2.0;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::assembly::build_graph;
     use crate::geom::StubBackend;
@@ -4412,7 +4499,7 @@ fn main() {
 }
 "#;
 
-    pub(super) fn design_of(src: &str) -> Design {
+    pub(crate) fn design_of(src: &str) -> Design {
         let r = crate::pipeline::compile(src);
         let errors: Vec<String> = r
             .diagnostics

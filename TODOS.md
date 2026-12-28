@@ -821,11 +821,20 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #148, #151,
 #153 to #155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266,
-#271, #295, #304, #318, #319, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371,
-#375 to #377, #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402, #406 to #409, #412, #414, #415, #417, #418, #420, #421, #424, #426,
-#427, #430, #431, #433, #436, #437, #439, #441, #447 to #452, #454 to #458. Worst first (label `P1`): #375, #402, #406, #439, #447, #452.
+#271, #295, #318, #319, #324, #327, #328, #333, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376,
+#377, #379, #382 to #385, #389 to #391, #393 to #397, #399, #400, #402, #406 to #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430,
+#431, #436, #437, #441, #447 to #450, #452, #454 to #458, #460 to #462, #464, #467, #469, #470, #473 to #479, #482, #485, #487 to #498. Worst first
+(label `P1`): #402, #406, #447, #452, #460, #490.
 
 ## Completed
+
+- **[P2] The count of `datum bom` finished (#451, #483, #484)** — **Completed:** v0.46.33.0 (2026-12-28). `places.rs`: a place is one kind of hardware between two bodies at one frame. Springs are counted like screws, what is written again on a copy counts once, and poses of one machine are bought once.
+
+- **[P1] A part that goes on after a bolt into the place (#375)** — **Completed:** v0.46.32.0 (2026-12-28). `insertion/place.rs`: the place is there as long as something screwed into it is in; what has to go in after that is checked against it, with its way and its tool.
+
+- **[P1] Loose parts inside of a moved group (#424, #433, #439)** — **Completed:** v0.46.31.0 (2026-12-28). `bodies.rs`: a moved, mirrored or patterned group is taken apart into its bodies, each connector goes to the body it is on, and every body has to be held; `attach` carries only from a made part to a bought one.
+
+- **[P2] A command refused its own new file (#471)** — **Completed:** v0.46.30.0 (2026-12-28). `writes.rs` holds the sources open while a command runs, so that their file numbers cannot be given to a new file.
 
 - **[P1] Commands that wrote over the design's own files (#445)** — **Completed:** v0.46.28.0 (2026-12-28). `crates/datum-cli/src/writes.rs`: the sources a run has read are known by path and by identity; every command that writes a file asks before the first byte, and says `E0510`.
 

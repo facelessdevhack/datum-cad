@@ -12597,7 +12597,11 @@ impl<'a> Evaluator<'a> {
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind,
             range,
-            at,
+            // (What `E0773` let pass as rounding stands on the end.)
+            at: match range {
+                Some((lo, hi)) => at.map(|v| crate::range_sample::within(v, lo, hi)),
+                None => at,
+            },
             fit,
             span,
         });
@@ -12928,7 +12932,7 @@ impl<'a> Evaluator<'a> {
         self.design.mech_joints.push(crate::ir::MechJoint {
             kind: crate::ir::MechKind::PathRail { rail: k },
             range: Some((lo - home, hi - home)),
-            at: at.map(|v| v - home),
+            at: at.map(|v| crate::range_sample::within(v, lo, hi) - home),
             fit: None,
             span,
         });
@@ -13361,13 +13365,26 @@ impl<'a> Evaluator<'a> {
         }
         let made = |root: &ShapeId| {
             let graph = crate::assembly::build_graph_for(design, *root);
-            let is_made = |b: usize| !design.is_reference(graph.parts[b].shape);
-            let mut edges = graph.edges.iter();
-            let on = edges.find(|e| by_group(&design.connectors[e.connector]) && is_made(e.b));
-            on.map(|e| design.connectors[e.connector].span)
+            let bodies = crate::bodies::Bodies::new(design, &[*root], &graph);
+            let mut connectors = design.connectors.iter().enumerate();
+            let on = connectors.find(|(i, c)| {
+                by_group(c) && bodies.as_ref().is_none_or(|b| b.is_on_a_made_body(*i))
+            });
+            on.map(|(_, c)| (c.span, bodies.is_none()))
         };
-        if let Some(span) = roots.iter().find_map(made) {
-            self.attached_to_a_made_part(span);
+        match roots.iter().find_map(made) {
+            Some((span, false)) => self.attached_to_a_made_part(span),
+            Some((span, true)) => self.fatal(
+                format!(
+                    "`attach` fixes REFERENCE geometry to a part, and whether this one is on a made \
+                     part cannot be told: the assembly has more than {} bodies, too many to look at. \
+                     Mark the attached part itself with `reference(…)`",
+                    crate::bodies::MAX_BODIES
+                ),
+                span,
+                "E0782",
+            ),
+            None => {}
         }
     }
 

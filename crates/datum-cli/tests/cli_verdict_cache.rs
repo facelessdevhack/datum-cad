@@ -150,6 +150,71 @@ fn replay_matches_fresh(case: &str, cache: &Path) -> (Run, Run, Run) {
     (a1, a2, v1)
 }
 
+// Value: protects=the smallest gap on the way, which the motion finds and the requirement tells, is
+// the same from `assembly` and `verify`, from the store and measured anew, for each of two emitted poses;
+// fails_when=the line is gone in a second run, or a stored motion is told with another one's gap;
+// why_new=it goes from one stored report to another; seam=Outcome of a verdict with its `Way`s;
+// no_claim=none
+#[test]
+fn the_smallest_gap_on_the_way_is_told_from_the_store() {
+    let dir = tmp("on_the_way");
+    let source =
+        std::fs::read_to_string(workspace().join("examples/compression_spring_travel.datum"))
+            .expect("the example");
+    let source = source.replace(
+        "    return assembly(base, plunger, keeper);",
+        "    obligation(clearance(base, plunger) >= 0.1mm, fdm);
+    return assembly(base, plunger, keeper);",
+    );
+    let file = dir.join("d.datum");
+    std::fs::write(&file, source).expect("write");
+    let case = file.to_str().expect("a path");
+    let (a1, a2, v1) = replay_matches_fresh(case, &dir.join("cache"));
+    assert!(
+        a2.reused() >= 3 && v1.reused() >= 2,
+        "{}\n{}",
+        a2.profile,
+        v1.profile
+    );
+    // The key and its slot leave 0.2 mm all along.
+    let gaps = |run: &Run| -> Vec<String> {
+        let mut lines = run.stdout.lines();
+        let mut under = Vec::new();
+        while let Some(line) = lines.next() {
+            if line.starts_with("PASS: clearance(base, plunger)") {
+                under.push(lines.next().expect("a line under it").to_string());
+            }
+        }
+        under
+    };
+    let told = gaps(&a1);
+    for (k, line) in told.iter().enumerate() {
+        let start =
+            format!("  gap: `base` / `plunger` — smallest gap seen 0.200mm, with rail #{k} at ");
+        assert!(line.starts_with(&start), "{line}");
+    }
+    assert_eq!(told.len(), 2, "{}", a1.stdout);
+    assert_eq!(gaps(&v1), told, "{}", v1.stdout);
+    // The motion is checked before an export as well; where nothing judges the requirement, the gap
+    // is told with what it asks for.
+    let out = dir.join("out");
+    let export = |more: &[&str]| {
+        let args = ["export", case, "-o", out.to_str().expect("a path")];
+        datum(&[&args, more].concat(), Some(&dir.join("cache")), &[])
+    };
+    assert_eq!(gaps(&export(&[])), told);
+    let unjudged = export(&["--no-check-obligations"]);
+    for line in &told {
+        let line = line.replace("  gap: ", "  gap: clearance(base, plunger) >= 0.1mm: ");
+        assert!(
+            unjudged.stdout.contains(&line),
+            "{line}: {}",
+            unjudged.stdout
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Value: protects=a report stored in one form is never shown in another: plain, `--brief` and
 // `--json` each get their own entry; fails_when=the form is not part of the key; why_new=new
 // forms; seam=none
@@ -608,4 +673,21 @@ fn a_capture_that_cannot_start_never_changes_or_poisons_the_output() {
         assert_same(case, &format!("a run after ulimit -n {n}"), &after, &fresh);
     }
     assert!(skipped >= 1, "some limit made the silent capture fail");
+}
+
+// Value: protects=after a run with `--poses`, whose poses count for the motion, `datum verify` checks the
+// springs itself: it asks for no poses; fails_when=the spring check of such a run is stored for it;
+// seam=none.
+#[test]
+fn a_run_with_poses_stores_no_spring_check() {
+    let dir = tmp("poses");
+    // (A spring over the range of a drive.)
+    let case = "examples/compression_spring_travel.datum";
+    for (poses, reused) in [(&["--poses", "3"][..], false), (&[], true)] {
+        let cache = dir.join(format!("cache{}", poses.len()));
+        datum(&[&["assembly", case], poses].concat(), Some(&cache), &[]);
+        let verify = datum(&["verify", case], Some(&cache), &[]);
+        let said = "spring checks of emitted root #1 reused";
+        assert_eq!(verify.profile.contains(said), reused, "{}", verify.profile);
+    }
 }

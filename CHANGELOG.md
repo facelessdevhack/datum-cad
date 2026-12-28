@@ -4,6 +4,94 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.36.0] - 2026-12-28
+
+### Changed
+
+- **The guide for machines (`datum help mechanisms`) starts with a whole machine.** It shows the requirements, the one command that checks all of it,
+  and the command that hands its poses and STL files to another program. It also says what datum does not check, for example two drives moved together.
+- `datum help` for a connector, a load or a requirement answers with the signature, what holds the part, the mistake made most often and an example.
+  `--all` still prints everything.
+- `datum help records` is new: the fields of `datum assembly --json`.
+
+### Fixed
+
+- With `--json`, a moving pair that no sample shows nearer than 2 mm no longer says `gap_at_least_mm: 2` where it may come nearer between two
+  samples (#507).
+
+## [0.46.35.0] - 2026-12-28
+
+### Fixed
+
+- **A machine with a load, a spring or a stop is swept to the exact end of each joint's range.** For some ranges, for example -30° to 60°, the last
+  sample could land one rounding step above the upper limit, and the machine failed with `E0842` (#487).
+- An `at` that is computed and meets the end of the range apart from rounding (`0.1deg * 3` with a limit of `0.3deg`) is put on that end.
+
+## [0.46.34.0] - 2026-12-28
+
+### Changed
+
+- **A `clearance` requirement tells the smallest gap on the way in one line.** Under it stands how near its parts come while the machine moves: the
+  nearest pair, the place in the travel, and of how many pairs. Before, every pair had a line of its own, and a requirement between two groups names
+  thousands of them. Verdicts and measurements are the same. In a report, the pairs that no requirement names still stand under their motion.
+- With `--json`, the `check` of such a requirement has `on_the_way` with the same facts (`docs/CLI.md`). Stored reports of an older version are not
+  read, the next run measures them again.
+
+## [0.46.33.0] - 2026-12-28
+
+### Fixed
+
+- **`datum bom` counts a spring in a copied pair once for each copy**, like the screws since v0.46.27.0 (#451).
+- **Two poses of one machine are bought once, also with a copied pair in it.** Since v0.46.27.0 its screws and adhesive were listed twice (#483).
+- A joint or a spring that is written again on a copy counts once (#484), and two springs at one site count as two at every copy.
+- `E0359` (too many copies to count) now looks at a whole deliverable: more than two million places in all.
+
+## [0.46.32.0] - 2026-12-28
+
+### Changed
+
+- **What goes on after a bolt into the place has to pass the place.** A machine stands in a `place(…)` and is bolted to it. If a part covers that bolt,
+  the part goes on afterwards, inside of the place, and `datum assembly` did not check it against the place: a lid could go through the roof of a
+  closed case. Now it is checked with its way and its tool. If it does not fit, there is no order, and the bolt, the part and the place are named
+  (#375).
+- The mounting steps say when the machine is set into its place.
+
+## [0.46.31.0] - 2026-12-28
+
+### Changed
+
+- **Every part of a group that is moved as a whole has to be held.** `datum assembly` knew only the whole group, so one connector on any part of it
+  held all of them, and a printed part that nothing fastens passed as "no loose parts". Now moved, turned, mirrored and patterned groups are taken
+  apart, and each part gets the answer that it gets when it is listed by itself (#433). `attach` holds only what is bought, never a printed part that
+  is moved together with it (#424).
+- **A part that only lies in a `nest` inside of a moved group is told as not proven** (exit 3). It passed without a check (#439). List the parts one by
+  one in `assembly(…)` to have it proven.
+- Whether an assembly is held no longer depends on the order in which its parts are listed.
+
+## [0.46.30.0] - 2026-12-28
+
+### Fixed
+
+- **A command no longer refuses its own new file when a source was replaced while it ran.** An editor that saves by a rename frees the number of the
+  old file; on ext4 and xfs the next new file gets it, and datum said `E0510` ("is read by the design"). No file was lost (#471).
+
+## [0.46.29.0] - 2026-12-28
+
+### Changed
+
+- **`datum assembly` measures the requirements (`obligation(…)`) of the design too, as `datum verify` does.** Its exit code can change by it: `1` if one
+  fails, `3` if one is not measured, which includes simulation requirements without `--fem`.
+- A file of `-o` that cannot be written no longer ends the report. It is told beside the verdict, and a machine that failed a check keeps exit `1`.
+
+### Added
+
+- **`datum assembly --json` hands out the machine as records:** what can move and what drives it, every joint, the parts that move as one, every motion
+  with the smallest gap of each pair, what holds each part, and the value and limit of each requirement about a place. `docs/CLI.md` lists the fields.
+- **`--poses N`** says where every body stands at N evenly spaced values of each drive. Such a pose counts for the verdict of its motion.
+- **`--bodies DIR`** writes one STL for each body, where it stands in the machine: all files or none. It replaces and removes only files that it
+  wrote for this design and that nobody changed. Any other file in the way is the error `E0510`. With `-o` as well, both are written or neither.
+- The text has a line on what can move, for example `can move: 1 degree of freedom, driven by pivot #0; nothing else is free`.
+
 ## [0.46.28.0] - 2026-12-28
 
 ### Fixed

@@ -52,6 +52,12 @@ pub(crate) fn allow_write(status: Status) -> Result<(), ExitCode> {
     }
 }
 
+/// The verdict on the springs, and what the motions have seen of the `clearance` requirements.
+type Checked = (Status, Vec<crate::gaps::Way>);
+
+/// Of a root without anything to report.
+const NOTHING: Checked = (Status::Pass, Vec::new());
+
 /// The spring checks of every emitted root (`roots`, or the whole design when there is
 /// none), each reported in root order under `Springs in emitted pose #N:` when there are
 /// several. `mounting`: the gate's joint report and insertion orders (`verify` and the
@@ -71,9 +77,9 @@ pub(crate) fn check_roots(
     roots: &[ShapeId],
     source: &SourceMap,
     mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
-) -> Status {
+) -> Checked {
     if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
-        return Status::Pass;
+        return NOTHING;
     }
     let orders = mounting.map(|(joints, gate)| Orders::new(design, roots, joints, gate));
     let orders = orders.as_ref();
@@ -97,7 +103,7 @@ pub(crate) fn check_roots(
         .iter()
         .map(|&(i, root)| root_unit(digest.as_ref(), root, i, several, mounting))
         .collect();
-    let mut hits: Vec<Option<Hit<Status>>> = units
+    let mut hits: Vec<Option<Hit<Checked>>> = units
         .iter()
         .map(|u| u.as_ref().and_then(Unit::lookup))
         .collect();
@@ -107,7 +113,11 @@ pub(crate) fn check_roots(
         .filter(|(_, hit)| hit.is_none())
         .map(|(root, _)| *root)
         .collect();
-    let mut status = Status::Pass;
+    let (mut status, mut ways) = NOTHING;
+    let mut add = |(of_root, seen): Checked| {
+        status = joint::worst(status, of_root);
+        ways.extend(seen);
+    };
     let threads = root_threads(design, &todo);
     let lanes = crate::phases::concurrent();
     if distinct.len() > 1 && datum_core::ride_assembly::profiling() {
@@ -124,7 +134,7 @@ pub(crate) fn check_roots(
         let mut measured = false;
         for (n, &(i, root)) in distinct.iter().enumerate() {
             if let Some(hit) = hits[n].take() {
-                status = joint::worst(status, hit.replay());
+                add(hit.replay());
                 continue;
             }
             if measured {
@@ -133,15 +143,14 @@ pub(crate) fn check_roots(
             measured = true;
             let check = || {
                 measure_root(design, i, root, orders, lanes)
-                    .map_or(Status::Pass, |check| check.report(source, several))
+                    .map_or(NOTHING, |check| check.report(source, several))
             };
-            let s = match &units[n] {
+            add(match &units[n] {
                 Some(unit) => unit.record(check),
                 None => check(),
-            };
-            status = joint::worst(status, s);
+            });
         }
-        return status;
+        return (status, ways);
     }
     // Measured at once (printing nothing but profile lines: a measurement that printed more
     // stores no report, which would lack it), then reported in root order. Captured only when
@@ -156,18 +165,17 @@ pub(crate) fn check_roots(
     let mut measured = measured.into_iter();
     for (n, hit) in hits.into_iter().enumerate() {
         if let Some(hit) = hit {
-            status = joint::worst(status, hit.replay());
+            add(hit.replay());
             continue;
         }
         let check = measured.next().flatten();
-        let report = || check.map_or(Status::Pass, |c| c.report(source, several));
-        let s = match units[n].as_ref().filter(|_| storable) {
+        let report = || check.map_or(NOTHING, |c| c.report(source, several));
+        add(match units[n].as_ref().filter(|_| storable) {
             Some(unit) => unit.record(report),
             None => report(),
-        };
-        status = joint::worst(status, s);
+        });
     }
-    status
+    (status, ways)
 }
 
 /// The verdict-cache unit of root `root` (`index` among the emitted roots, `several` of them
@@ -242,6 +250,8 @@ fn root_threads_from(asked: Option<&str>, roots: usize, auto: impl FnOnce() -> u
 struct RootCheck<'d> {
     /// The root's index among the emitted roots (`Springs in emitted pose #index+1`).
     index: usize,
+    /// Which `emit` of the program it is.
+    emit: usize,
     /// The design scoped to the root, and its graph.
     scoped: std::borrow::Cow<'d, Design>,
     graph: assembly::AssemblyGraph,
@@ -425,7 +435,7 @@ fn measure_root<'d>(
         let searched = lane_orders.map(|orders| lane.add(move || search(orders)));
         lane.start(scope, &format!("datum-springs-order-{}", i + 1));
         let t0 = Stamp::now();
-        let motion = crate::motion_report(&check, &scoped, &graph, lanes);
+        let motion = crate::motion_report(&check, &scoped, &graph, lanes, 0);
         step("motion", t0);
         if !has_report(&scoped, &springs, &motion) {
             return None;
@@ -442,6 +452,7 @@ fn measure_root<'d>(
     })?;
     Some(RootCheck {
         index: i,
+        emit: crate::emit_number(design, root),
         scoped,
         graph,
         springs,
@@ -461,15 +472,7 @@ fn settled_retention(
 ) -> Option<SettledRetention> {
     (mounting && motion.statics.equilibrium.is_some()).then(|| {
         let solved = assembly::solve(scoped, graph);
-        let mut loose =
-            assembly::loose_parts_with_preload(scoped, graph, &solved, &motion.statics.stops);
-        let retained = crate::retention_report(
-            &datum_core::mechanism::retention_view(scoped),
-            graph,
-            &solved,
-            &loose,
-        );
-        datum_core::retention::apply_retention(&mut loose, &retained);
+        let (loose, retained) = crate::loose_report(scoped, graph, &solved, &motion.statics.stops);
         let mut diagnostics = datum_core::retention::retention_diagnostics(scoped, &retained);
         diagnostics.extend(datum_core::retention::preload_diagnostics(
             scoped,
@@ -489,9 +492,10 @@ fn settled_retention(
 impl RootCheck<'_> {
     /// Print the measured root (its header when `several` roots were emitted) and return
     /// its verdict.
-    fn report(&self, source: &SourceMap, several: bool) -> Status {
+    fn report(&self, source: &SourceMap, several: bool) -> Checked {
         RootReport {
             index: self.index,
+            emit: self.emit,
             scoped: &self.scoped,
             graph: &self.graph,
             springs: &self.springs,
@@ -507,6 +511,7 @@ impl RootCheck<'_> {
 /// `datum assembly` measured, [`prefill_from_assembly`]).
 struct RootReport<'a> {
     index: usize,
+    emit: usize,
     scoped: &'a Design,
     graph: &'a assembly::AssemblyGraph,
     springs: &'a SpringCollisionReport,
@@ -517,13 +522,14 @@ struct RootReport<'a> {
 
 impl RootReport<'_> {
     /// Print the root (its header when `several` roots were emitted) and return its verdict.
-    fn report(&self, source: &SourceMap, several: bool) -> Status {
+    fn report(&self, source: &SourceMap, several: bool) -> Checked {
         if several {
             crate::report::line(format_args!("Springs in emitted pose #{}:", self.index + 1));
         }
-        if !self.motion.sweeps.is_empty() {
-            crate::print_motion(self.scoped, self.graph, self.motion);
-        }
+        let ways = match self.motion.sweeps.is_empty() {
+            true => Vec::new(),
+            false => crate::print_motion(self.scoped, self.graph, self.motion, self.emit),
+        };
         let mut status = self.motion.status();
         if let Some(retention) = self.retention {
             crate::report::diagnostics(&retention.diagnostics, source);
@@ -537,10 +543,8 @@ impl RootReport<'_> {
         if let Some(order) = self.order.filter(|o| o.mounting_pose.is_some()) {
             crate::report::line(format_args!("mounting order: {}", order.detail));
         }
-        joint::worst(
-            status,
-            render(self.scoped, source, self.springs, self.motion, self.order),
-        )
+        let springs = render(self.scoped, source, self.springs, self.motion, self.order);
+        (joint::worst(status, springs), ways)
     }
 }
 
@@ -619,7 +623,7 @@ pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
         return;
     }
     if !measured_at_all(a.design, a.graph) {
-        p.unit.record_silently(|| Status::Pass);
+        p.unit.record_silently(|| NOTHING);
         return;
     }
     // `check_roots` runs the motion check whenever it measures a root; the assembly ran the
@@ -627,6 +631,10 @@ pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
     let Some(motion) = a.motion else {
         return;
     };
+    // It asks for no `--poses`, and those count for a motion.
+    if motion.sweeps.iter().any(|s| !s.poses.is_empty()) {
+        return;
+    }
     // `check_roots` measures the springs with `measure_spring_collisions` on the finished
     // design: the collision check's report is exactly that, or both are the empty report.
     let springs_same = if a.design.spring_sites.is_empty() || a.graph.parts.len() < 2 {
@@ -638,7 +646,7 @@ pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
         return;
     }
     if !has_report(a.design, a.springs, motion) {
-        p.unit.record_silently(|| Status::Pass);
+        p.unit.record_silently(|| NOTHING);
         return;
     }
     // The order: the gate's own (equal), or the same search with the same uncertified joints.
@@ -661,6 +669,7 @@ pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
     };
     let report = RootReport {
         index: p.index,
+        emit: crate::emit_number(a.design, p.root),
         scoped: a.design,
         graph: a.graph,
         springs: a.springs,
@@ -960,7 +969,12 @@ fn motion_error_diagnostic(
 }
 
 /// Print only the obligations that must be discharged before a geometry write.
-pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Status {
+pub(crate) fn force_obligations(
+    design: &Design,
+    roots: &[ShapeId],
+    source: &SourceMap,
+    within: crate::requirements::Within,
+) -> Status {
     if !design.obligations.iter().any(discharge::is_spring_metric) {
         return Status::Pass;
     }
@@ -973,7 +987,7 @@ pub(crate) fn force_obligations(design: &Design, roots: &[ShapeId], source: &Sou
         return Status::Pass;
     }
     crate::report::diagnostics(&report.warnings, source);
-    crate::print_obligation_results(&report, source);
+    crate::print_obligation_results(design, &report, source, within, &[]);
     if report.has_hard_failure() {
         Status::Fail
     } else if report.indeterminate() > 0 {

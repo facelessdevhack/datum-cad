@@ -457,17 +457,21 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
     }
     export_profile("build export geometry", t0);
     let t0 = Instant::now();
-    if let Err(code) = crate::pre_write_gate(
+    let gate = crate::pre_write_gate(
         design,
         &roots,
         &source,
         args.check_obligations,
         args.fem,
         None,
-    ) {
-        crate::report::error("the design was refused before writing — nothing was written");
-        return code;
-    }
+    );
+    let ways = match gate {
+        Ok(ways) => ways,
+        Err(code) => {
+            crate::report::error("the design was refused before writing — nothing was written");
+            return code;
+        }
+    };
     export_profile("pre-write gate (joint proofs + insertion)", t0);
     let t0 = Instant::now();
     if args.check_obligations {
@@ -475,9 +479,9 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
             crate::discharge_obligations_with_backend(
                 design,
                 &source,
-                true,
+                crate::Within::Verify,
                 args.fem,
-                &roots,
+                (&roots, &ways),
                 Some(&mut backend),
             )
         });
@@ -1330,8 +1334,8 @@ fn unknown_part(want: &str, model: &str, names: &[String]) -> Vec<datum_core::Di
 
 /// FNV-1a 64 of `s` (a content hash without a dependency).
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
-fn fnv(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+pub(crate) fn fnv(s: &[u8]) -> u64 {
+    s.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
 }
@@ -1340,7 +1344,7 @@ fn fnv(s: &str) -> u64 {
 /// line is `body`: `// datum export <stem> <hash of body>`.
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
 fn mark_line(stem: &str, body: &str) -> String {
-    format!("// datum export {stem} {:016x}\n", fnv(body))
+    format!("// datum export {stem} {:016x}\n", fnv(body.as_bytes()))
 }
 
 /// `body` as the export writes it: its [`mark_line`] first. A later export of the same stem
