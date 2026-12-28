@@ -32,11 +32,11 @@ fn told(source: &str) -> Result<Vec<String>, Vec<String>> {
     told_with(source, None)
 }
 
-/// [`told`], with an answer in place of the boxes to which body of a group a point is on.
-fn told_with(
-    source: &str,
-    is_on: Option<fn(&[(ShapeId, [f64; 3])]) -> Option<usize>>,
-) -> Result<Vec<String>, Vec<String>> {
+/// Which body of a group a point is on.
+type IsOn = fn(&[(ShapeId, [f64; 3])]) -> Option<usize>;
+
+/// [`told`], with an answer in place of the one that the boxes give.
+fn told_with(source: &str, is_on: Option<IsOn>) -> Result<Vec<String>, Vec<String>> {
     let compiled = compile(source);
     if !compiled.accepted() {
         let codes = compiled.diagnostics.into_iter().filter_map(|d| d.code);

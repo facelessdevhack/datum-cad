@@ -2652,8 +2652,9 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
 - **Loose parts in a group.** A connector holds the body that its interface is on, not all of the member that
   this body is in. In a `union` that is moved as a whole, each part that is made needs connectors that hold it,
   as if `assembly(…)` listed it by itself; else `datum assembly` names it as LOOSE. A `fuse` is one body, and
-  so is a group that is bought as a whole. What only sits in a `nest` or a dovetail in such a group is not
-  measured there (exit 3): list the parts one by one.
+  so is a group that is bought as a whole. What only sits in a `nest` or a dovetail in such a group is
+  `UNPROVEN` (exit 3), and whether a hub or a carriage slides off its pin or guide there is not measured: list
+  the parts one by one.
 - **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
   direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
   part swept out along the nest axis must hit a member anchored to ground without it (never the

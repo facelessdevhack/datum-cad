@@ -21,7 +21,7 @@ use crate::seating::{connector_shapes, owners, Joined, Owner};
 use crate::spring_statics::VerifiedStop;
 
 /// The most bodies of one assembly that are told apart.
-const MAX_BODIES: usize = 20_000;
+const MAX_BODIES: usize = 2_000;
 
 /// The ball (mm) that stands for a point, and by how much nearer a point is to the body that it is on.
 const POINT_MM: f64 = 0.05;
@@ -160,17 +160,20 @@ impl<'d> Bodies<'d> {
                 let here = of.at.compose(&moved);
                 let group = groups.entry(id);
                 let group = group.or_insert_with(|| inside(joined.holding_in(design, id)));
-                let mut slots = vec![usize::MAX; group.graph.parts.len()];
+                let index = group.graph.parts.iter().map(|p| (p.shape, p.index));
+                let index: BTreeMap<ShapeId, usize> = index.collect();
+                let mut slots = vec![usize::MAX; index.len()];
                 for (part, way) in parts_of(design, id, way) {
-                    let leaves = leaf_members(design, part).into_iter();
-                    let leaves: BTreeSet<ShapeId> = leaves.map(|s| as_built(design, s)).collect();
                     let new = nodes.len();
-                    for (slot, p) in slots.iter_mut().zip(&group.graph.parts) {
-                        if *slot == usize::MAX && leaves.contains(&p.shape) {
+                    let mut is_new = false;
+                    for leaf in leaf_members(design, part) {
+                        let slot = index.get(&as_built(design, leaf));
+                        if let Some(slot @ &mut usize::MAX) = slot.map(|&i| &mut slots[i]) {
                             *slot = new;
+                            is_new = true;
                         }
                     }
-                    if slots.contains(&new) {
+                    if is_new {
                         let built = as_built(design, part);
                         let seat = path_transform(design, part, built);
                         let at = here.compose(&seat.unwrap_or(Transform::IDENTITY));
@@ -292,8 +295,9 @@ impl<'d> Bodies<'d> {
                     Some((body.shape, self.frame(body, interface)?.trans))
                 };
                 let points: Option<Vec<_>> = side.iter().map(point).collect();
-                if let Some(i) = points.and_then(|points| nearest(&points)) {
-                    *side = vec![side[i]];
+                let is_on = points.and_then(|points| nearest(&points));
+                if let Some(&body) = is_on.and_then(|i| side.get(i)) {
+                    *side = vec![body];
                 }
             }
         }
