@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 
 use crate::diag::{Diagnostic, Label};
 use crate::fit::{self, FitClassKind};
-use crate::ir::{Connection, Design, Interface, ShapeId, Signature};
+use crate::ir::{Connection, Design, Interface, InterfaceValue, ShapeId, Signature};
 use crate::span::Span;
 use crate::spring::{
     AxialGap, SpringBindings, SpringEnd, SpringKind, BUCKLING_MARGIN, SEAT_ANGLE_TOLERANCE,
@@ -646,29 +646,43 @@ impl Checker<'_> {
             );
             return;
         }
-        // The fields that are not the same: what is on the first side, and on the other.
+        // The fields that are not the same, and how each says so.
         let number = crate::ir::format_quantity;
-        let mut differing: Vec<(&String, String, Option<String>)> = lf
+        let mut differing: Vec<(String, Option<String>)> = lf
             .iter()
             .filter(|(key, lv)| !rf.get(*key).is_some_and(|rv| quantity_eq(**lv, *rv)))
-            .map(|(key, lv)| (key, number(lv), rf.get(key).map(number)))
+            .map(|(key, lv)| {
+                let said = rf
+                    .get(key)
+                    .map(|rv| format!("is `{}` ≠ `{}`", number(lv), number(rv)));
+                (key.clone(), said)
+            })
             .collect();
         let quote = |t: &String| crate::string_lit::quote(t);
         let texts = |i: usize| self.design.interface_texts.get(&i);
         for (key, lt) in texts(conn.lhs).into_iter().flatten() {
             let rt = texts(conn.rhs).and_then(|t| t.get(key));
             if rt != Some(lt) {
-                differing.push((key, quote(lt), rt.map(quote)));
+                let said = rt.map(|rt| format!("is `{}` ≠ `{}`", quote(lt), quote(rt)));
+                differing.push((key.clone(), said));
             }
         }
-        for (key, lv, rv) in differing {
-            match rv {
+        let lists = |i: usize| self.design.interface_lists.get(&i);
+        for (key, lv) in lists(conn.lhs).into_iter().flatten() {
+            match lists(conn.rhs).and_then(|l| l.get(key)) {
                 Some(rv) => {
+                    if let Some((at, said)) = first_difference(lv, rv) {
+                        differing.push((format!("{key}{at}"), Some(said)));
+                    }
+                }
+                None => differing.push((key.clone(), None)),
+            }
+        }
+        for (field, said) in differing {
+            match said {
+                Some(said) => {
                     self.error_labeled(
-                        format!(
-                            "`{}` interfaces do not unify: field `{}` is `{}` ≠ `{}`",
-                            ln, key, lv, rv
-                        ),
+                        format!("`{ln}` interfaces do not unify: field `{field}` {said}"),
                         conn.span,
                         Label::new(rhs.span, "second interface declared here"),
                         "E0410",
@@ -677,8 +691,8 @@ impl Checker<'_> {
                 None => {
                     self.error(
                         format!(
-                            "`{}` interfaces do not unify: field `{}` missing on the other side",
-                            ln, key
+                            "`{ln}` interfaces do not unify: field `{field}` missing on the \
+                             other side"
                         ),
                         conn.span,
                         "E0410",
@@ -710,6 +724,32 @@ impl Checker<'_> {
             );
         }
         count
+    }
+}
+
+/// Where two values of one field first differ, as the indices into its lists (`[1][0]`, empty
+/// for the field itself), and how: lists are compared element by element with the rule of
+/// single fields.
+fn first_difference(a: &InterfaceValue, b: &InterfaceValue) -> Option<(String, String)> {
+    use InterfaceValue as V;
+    let number = crate::ir::format_quantity;
+    let quote = |t: &String| crate::string_lit::quote(t);
+    let said = |a: String, b: String| Some((String::new(), format!("is `{a}` ≠ `{b}`")));
+    match (a, b) {
+        (V::Number(a), V::Number(b)) if !quantity_eq(*a, *b) => said(number(a), number(b)),
+        (V::Text(a), V::Text(b)) if a != b => said(quote(a), quote(b)),
+        (V::List(a), V::List(b)) if a.len() != b.len() => {
+            let elements = |n: usize| match n {
+                1 => "1 element".to_string(),
+                n => format!("{n} elements"),
+            };
+            let said = format!("has {} ≠ {}", elements(a.len()), elements(b.len()));
+            Some((String::new(), said))
+        }
+        (V::List(a), V::List(b)) => a.iter().zip(b).enumerate().find_map(|(i, (a, b))| {
+            first_difference(a, b).map(|(at, said)| (format!("[{i}]{at}"), said))
+        }),
+        _ => None,
     }
 }
 
@@ -826,7 +866,7 @@ mod tests {
 
     // Value: protects=two interfaces fit together only when their texts are the same too, however
     // they were made; fails_when=a `Text` field is dropped on the way to the check; why_new=a
-    // struct can hold a text now; no_claim=lists in an interface
+    // struct can hold a text now; no_claim=lists (the next test)
     #[test]
     fn a_text_of_an_interface_is_compared() {
         let said = |a: &str, b: &str| {
@@ -850,6 +890,53 @@ mod tests {
         assert_eq!(
             message,
             ["`Seat` interfaces do not unify: field `name` is `\"A\"` ≠ `\"2\\\"\"`"]
+        );
+    }
+
+    // Value: protects=two interfaces fit together only when their lists are the same too,
+    // element by element and in length (#149); fails_when=a list field is dropped on the way to
+    // the check; why_new=only numbers and texts were compared; no_claim=structs in a list
+    #[test]
+    fn a_list_of_an_interface_is_compared() {
+        let said = |ty: &str, a: &str, b: &str| {
+            let r = check(&format!(
+                "struct Pin {{ d: Length, steps: {ty} }}
+                 fn main() {{
+                     process fdm;
+                     let (a, b) = (cylinder(9mm, 9mm, datum_z()), cylinder(9mm, 9mm, datum_z()));
+                     provide(a.axis, Pin {{ d: 8mm, steps: {a} }});
+                     provide(b.axis, Pin {{ d: 8mm, steps: {b} }});
+                     connect(a.axis, b.axis);
+                     emit assembly(a, b);
+                 }}"
+            ));
+            let codes = r.diagnostics.iter().filter_map(|d| d.code.as_deref());
+            (codes.collect::<Vec<_>>().join(" "), error_messages(&r))
+        };
+        let same = (String::new(), Vec::<String>::new());
+        let refused = |what: &str| {
+            let message = format!("`Pin` interfaces do not unify: field {what}");
+            ("E0410".to_string(), vec![message])
+        };
+        let lengths = "[Length]";
+        assert_eq!(said(lengths, "[1mm, 2mm]", "[1mm, 2mm]"), same);
+        // The tolerance the plain numbers have.
+        assert_eq!(said(lengths, "[0.1mm + 0.2mm]", "[0.3mm]"), same);
+        assert_eq!(
+            said(lengths, "[1mm, 2mm]", "[3mm]"),
+            refused("`steps` has 2 elements ≠ 1 element")
+        );
+        assert_eq!(
+            said(lengths, "[1mm, 2mm]", "[1mm, 3mm]"),
+            refused("`steps[1]` is `2mm` ≠ `3mm`")
+        );
+        assert_eq!(
+            said("[Text]", "[\"A\"]", "[\"B\"]"),
+            refused("`steps[0]` is `\"A\"` ≠ `\"B\"`")
+        );
+        assert_eq!(
+            said("[[Length]]", "[[1mm], [2mm]]", "[[1mm], [2mm, 3mm]]"),
+            refused("`steps[1]` has 1 element ≠ 2 elements")
         );
     }
 

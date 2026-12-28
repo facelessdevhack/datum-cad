@@ -9909,9 +9909,15 @@ impl<'a> Evaluator<'a> {
             }
         }
         let idx = self.design.interfaces.len();
-        let texts = text::text_fields(sig_fields);
-        if matches!(signature, Signature::Generic { .. }) && !texts.is_empty() {
-            self.design.interface_texts.insert(idx, texts);
+        if matches!(signature, Signature::Generic { .. }) {
+            let lists = list_fields(&sig_fields);
+            if !lists.is_empty() {
+                self.design.interface_lists.insert(idx, lists);
+            }
+            let texts = text::text_fields(sig_fields);
+            if !texts.is_empty() {
+                self.design.interface_texts.insert(idx, texts);
+            }
         }
         self.design.interfaces.push(Interface {
             face,
@@ -15761,6 +15767,25 @@ fn bound_element<'s>(scope: &'s Scope, name: &str, path: &[usize]) -> Option<&'s
         }
     }
     Some(v)
+}
+
+/// The list fields among the `fields` of a struct value, by name: what an interface keeps of
+/// them for `connect` to compare.
+fn list_fields(fields: &BTreeMap<String, Value>) -> BTreeMap<String, crate::ir::InterfaceValue> {
+    use crate::ir::InterfaceValue;
+    fn kept(value: &Value) -> InterfaceValue {
+        match value {
+            Value::Number(q, _) => InterfaceValue::Number(*q),
+            Value::Text(t) => InterfaceValue::Text(t.content().to_string()),
+            Value::List(items) => InterfaceValue::List(items.iter().map(kept).collect()),
+            _ => InterfaceValue::Other,
+        }
+    }
+    fields
+        .iter()
+        .filter(|(_, value)| matches!(value, Value::List(_)))
+        .map(|(name, value)| (name.clone(), kept(value)))
+        .collect()
 }
 
 /// The sources of an interface signature's numbers, in the slot order

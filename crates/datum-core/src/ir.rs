@@ -976,6 +976,17 @@ pub enum Signature {
     },
 }
 
+/// A list field of a generic interface ([`Design::interface_lists`]), or an element of one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InterfaceValue {
+    Number(Quantity),
+    Text(String),
+    List(Vec<InterfaceValue>),
+    /// An element of a kind that is not compared, like a field of that kind. It keeps the
+    /// length of its list.
+    Other,
+}
+
 impl Signature {
     /// The struct name this signature corresponds to, for diagnostics.
     pub fn struct_name(&self) -> &str {
@@ -2920,6 +2931,9 @@ pub struct Design {
     /// The `Text` fields of a [`Signature::Generic`] interface, by its index into
     /// [`Design::interfaces`] and by name. Rendered only when non-empty.
     pub interface_texts: BTreeMap<usize, BTreeMap<String, String>>,
+    /// The list fields of a [`Signature::Generic`] interface, indexed like
+    /// [`Design::interface_texts`]. Rendered only when non-empty.
+    pub interface_lists: BTreeMap<usize, BTreeMap<String, InterfaceValue>>,
     /// The calls and loop passes each shape was built in ([`Design::build_chain`]), filled by
     /// [`Design::add_shape`]. Never rendered.
     pub(crate) build_chains: crate::build_chain::BuildChains,
@@ -3158,6 +3172,7 @@ impl std::fmt::Debug for Design {
             part_names,
             coil_names,
             interface_texts,
+            interface_lists,
             // Every design with a helper or a loop has chains, so "omitted while empty" would
             // still change nearly every golden dump.
             build_chains: _,
@@ -3268,6 +3283,9 @@ impl std::fmt::Debug for Design {
         // Only a design with a text in an interface renders them.
         if !interface_texts.is_empty() {
             d.field("interface_texts", interface_texts);
+        }
+        if !interface_lists.is_empty() {
+            d.field("interface_lists", interface_lists);
         }
         // Only a design with a connector inside a part that moves something renders them.
         if !seated.is_empty() {
