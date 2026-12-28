@@ -1786,11 +1786,8 @@ or model a physical hold.
 #### E0782 — `attach` to something that is not a reference (eval)
 `attach(part, reference)` fixes ENVIRONMENT geometry to a part; its second operand must be an
 interface on a `reference(…)` solid, or on a group or a part of a group marked so (what is joined to the part there
-has to be bought: a part that the design also has by itself is made, and so is a copy moved out of the group). It also fires when
-a made part is one member of the assembly with what is attached (a `union` moved as a whole, a `fuse`) and no
-connector fastens it, directly or over other parts, to the reference or to the ground part (`nest`, `rest` and a
-dovetail alone do not). **Fix:** join made parts with a real connector, or give the made part its own place in
-`assembly(…)`.
+has to be bought: a part that the design also has by itself is made, and so is a copy moved out of the group). **Fix:** join made parts with a real connector. (An
+`attach` holds nothing that is made: a part that only it would hold is `LOOSE` in `datum assembly`.)
 
 #### E0783 — `place` names nothing the machine can stand in (eval, check)
 `place(x);` says that the machine stands in `x` (LANGUAGE.md §9.5): it is put together outside, and the

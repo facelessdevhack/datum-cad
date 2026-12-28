@@ -1361,7 +1361,7 @@ impl Group {
 }
 
 /// The groups whose parts a connector joins.
-struct Joined {
+pub(crate) struct Joined {
     /// The interface shapes of every connector ([`connector_shapes`]).
     shapes: Vec<[ShapeId; 2]>,
     /// All of the design.
@@ -1374,7 +1374,33 @@ struct Joined {
 }
 
 impl Joined {
-    fn new(design: &Design, roots: &[ShapeId]) -> Self {
+    /// The parts of the `union` with this `id` inside of a part, and only the connectors that hold something to
+    /// each other there: those that are followed in it, and whose sides meet where the parts stand (not asked
+    /// of a joint that moves: its pose is the solver's).
+    pub(crate) fn holding_in(&self, design: &Design, id: ShapeId) -> AssemblyGraph {
+        let Some(group) = self.groups.get(&id) else {
+            let mut alone = crate::assembly::build_graph_for(design, id);
+            alone.edges.clear();
+            alone.dangling.clear();
+            return alone;
+        };
+        let elsewhere = self.followed_elsewhere(design, id, group);
+        let meets = |c: &Connector| {
+            let is_ride = matches!(c.kind, crate::ir::ConnectorKind::Ride { .. });
+            let moves = is_ride || c.kind.mech_joint().is_some();
+            let is_located = crate::assembly::connector_is_located(design, c);
+            moves || !is_located || meet_as_built(design, id, c)
+        };
+        let holds = |connector: &usize| {
+            !elsewhere.contains(connector) && design.connectors.get(*connector).is_some_and(meets)
+        };
+        let mut graph = group.graph.clone();
+        graph.edges.retain(|e| holds(&e.connector));
+        graph.dangling.retain(holds);
+        graph
+    }
+
+    pub(crate) fn new(design: &Design, roots: &[ShapeId]) -> Self {
         let shapes = connector_shapes(design);
         let groups = joined_groups(design, &shapes);
         let mut by: BTreeMap<usize, BTreeMap<ShapeId, Vec<ShapeId>>> = BTreeMap::new();

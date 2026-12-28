@@ -465,15 +465,7 @@ fn settled_retention(
 ) -> Option<SettledRetention> {
     (mounting && motion.statics.equilibrium.is_some()).then(|| {
         let solved = assembly::solve(scoped, graph);
-        let mut loose =
-            assembly::loose_parts_with_preload(scoped, graph, &solved, &motion.statics.stops);
-        let retained = crate::retention_report(
-            &datum_core::mechanism::retention_view(scoped),
-            graph,
-            &solved,
-            &loose,
-        );
-        datum_core::retention::apply_retention(&mut loose, &retained);
+        let (loose, retained) = crate::loose_report(scoped, graph, &solved, &motion.statics.stops);
         let mut diagnostics = datum_core::retention::retention_diagnostics(scoped, &retained);
         diagnostics.extend(datum_core::retention::preload_diagnostics(
             scoped,

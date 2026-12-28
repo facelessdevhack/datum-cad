@@ -2647,6 +2647,11 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
   do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only
   to a nested disc rides out with it).
+- **Loose parts in a group.** A connector holds the body that its interface is on, not all of the member that
+  this body is in. In a `union` that is moved as a whole, each part that is made needs connectors that hold it,
+  as if `assembly(…)` listed it by itself; else `datum assembly` names it as LOOSE. A `fuse` is one body, and
+  so is a group that is bought as a whole. What only sits in a `nest` or a dovetail in such a group is not
+  measured there (exit 3): list the parts one by one.
 - **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
   direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
   part swept out along the nest axis must hit a member anchored to ground without it (never the
@@ -4013,9 +4018,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   part. A `union(part, field)` that is moved as a whole is printed without the field, and without an import in
   it in any design (what is bought is in no print file); a `fuse` of both is one body, printed whole
   (`W0492`); a hole that is cut with a reference is there. `attach(part, reference)` fixes one to a part
-  (`E0782` when the second operand is not a reference). It fixes only what is bought: a made part that is one
-  member of the assembly with the reference (a `union` that is moved as a whole, a `fuse`) needs a connector
-  of its own, such as `glue`, `screw` or `bolt`, to the reference or to a part that is held (`E0782`).
+  (`E0782` when the second operand is not a reference), and holds nothing that is made: not a part that is moved
+  as one group with the reference, nor two parts to each other that both have it.
 - **Reference geometry in the insertion order.** What stays where it is on a part (glue, `attach`, a
   bolt, a `panel_mount`, a printed screw, a dovetail, a `nest`, whichever of the two has the pocket;
   directly or through other reference geometry) is on that part from the start: it goes where the part
