@@ -34,6 +34,9 @@ pub struct Wanted {
     pub identity: String,
     pub fp: String,
     pub structure: String,
+    /// The same with the values that conditions hold parameters at left in, where that is another
+    /// one (`sync::structure_held`).
+    pub structure_held: Option<String>,
     pub build: Option<BuildHints>,
     /// The assembly's insert / joints / check script counts.
     pub counts: Option<[usize; 3]>,
@@ -67,6 +70,7 @@ impl Wanted {
             identity: s("identity").unwrap_or_default(),
             fp: s("fp")?,
             structure: s("structure")?,
+            structure_held: s("structure_held"),
             build: None,
             counts,
             folder: s("folder"),
@@ -142,10 +146,10 @@ pub struct Found {
     /// what is known of its faces, its `fp` ([`Found::is_compared`]) or [`failed_check`] of it. It
     /// stands here because a datum that knows nothing of it takes `parts` off every part it saves.
     pub parts: Option<String>,
-    /// `datum` / `checks` of an assembly: the parameter checks (`<param>=<value>`) that have not passed
-    /// since a part or the parameters document changed. The first push of an export with one of them
-    /// that finds every part right runs them.
-    pub checks_owed: BTreeSet<String>,
+    /// `datum` / `passed` of an assembly: the parameter checks (`<param>=<value>`) that have passed
+    /// for the parts and values it was saved with (`parts`). Every other check of an export is
+    /// owed: the first push that finds every part right runs them.
+    pub passed: BTreeSet<String>,
     /// `datum` / `export` (an older export's identity) and `datum` / `parameters`.
     pub export: Option<String>,
     pub parameters: Option<String>,
@@ -177,6 +181,16 @@ impl Found {
     /// part as current, marks included, so nothing else tells.
     pub fn is_compared(&self) -> bool {
         self.fp.is_some() && self.parts == self.fp
+    }
+
+    /// Whether a push of `wanted` does no more to this part than hold it against its new build
+    /// ([`Found::is_compared`]): nothing that a parameter check reads changes by that.
+    pub fn only_compared(&self, wanted: &Wanted) -> bool {
+        wanted.kind == "part"
+            && !self.is_compared()
+            && self.fp.as_deref() == Some(wanted.fp.as_str())
+            && !self.hand_edited()
+            && !self.lost
     }
 
     /// Whether a part is datum's whole build of its `fp`, saved although its check failed
@@ -227,8 +241,7 @@ impl Found {
                 }
             }
         }
-        (self.same_structure(&wanted.structure) == Some(false))
-            .then_some("different build structure")
+        (self.same_structure(wanted) == Some(false)).then_some("different build structure")
     }
 
     /// Whether datum made it (any of its stamps).
@@ -263,16 +276,17 @@ impl Found {
             if recipe(a).is_some() && recipe(a) == recipe(b) && a != b)
     }
 
-    /// Whether the STRUCTURE it was saved with is `wanted`'s: `Some(true)` / `Some(false)` when
+    /// Whether the STRUCTURE it was saved with is `wanted`'s (either of its two): `Some(true)` / `Some(false)` when
     /// both are by the same recipe (`s2:<hash>`, `sync::STRUCTURE_RECIPE`), `None` when they
     /// cannot be compared — stamped by another recipe (an older datum's, untagged) or not at
     /// all: such a document is unchanged when its scripts are, else REBUILT (edited in place
     /// first) and then stamped with this recipe — an update's checks cannot see every change (a
     /// hole moved inside a plate keeps solids, volume, area and box), so a document whose
     /// structure cannot be compared is never only updated.
-    pub fn same_structure(&self, wanted: &str) -> Option<bool> {
+    pub fn same_structure(&self, wanted: &Wanted) -> Option<bool> {
         let s = self.structure.as_deref()?;
-        (recipe(s).is_some() && recipe(s) == recipe(wanted)).then(|| s == wanted)
+        (recipe(s).is_some() && recipe(s) == recipe(&wanted.structure))
+            .then(|| s == wanted.structure || Some(s) == wanted.structure_held.as_deref())
     }
 }
 
@@ -381,8 +395,12 @@ pub fn owner(f: &Found, scope: Option<&str>, root: Option<(&str, &str)>) -> Owne
 pub struct Plan {
     /// One step per wanted document, in the wanted order.
     pub steps: Vec<Step>,
-    /// datum documents of the folder the export no longer has: never deleted, reported.
+    /// datum documents of the folder the export no longer has: never deleted, reported. One of
+    /// those that could be a part of the export (`ambiguous`) is none: it may be in use.
     pub removed: Vec<usize>,
+    /// Where two or more documents could be one document of the export: the refusal that names
+    /// them (also in `refusals`), which a push of some parts alone tells of the ones it leaves out.
+    pub ambiguous: Vec<String>,
     /// Refusals (`E0929` unless `--force` covers them; `E0928` for a foreign name).
     pub refusals: Vec<String>,
     /// Whether a foreign document holds a wanted name (`E0928`).
@@ -433,6 +451,18 @@ pub fn plan(wanted: &[Wanted], found: &[Found], force: bool) -> Plan {
     plan_scoped(wanted, found, force, None)
 }
 
+/// Whether `f`, a document of an older datum export (no key), could be `w`: a part by its
+/// component name, the parameters and assembly documents by their kind.
+fn older_of(f: &Found, w: &Wanted) -> bool {
+    f.legacy().is_some_and(|(kind, name)| {
+        kind == w.kind
+            && (kind != "part"
+                || (name.is_some()
+                    && (name.as_deref() == w.legacy.as_deref()
+                        || name.as_deref() == Some(w.name.as_str()))))
+    })
+}
+
 /// Plan the push of `wanted` into a folder — or a folder TREE shared by several exports, of
 /// which this one has `scope` — holding `found`. Only a document that provably belongs to THIS
 /// export ([`owner`]: the same scope, or an export stamp naming this export) is a candidate: the
@@ -467,15 +497,24 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             }
         }
     }
+    // Documents of which datum cannot tell which one a wanted document is: none of them gone.
+    let mut unsure: Vec<bool> = vec![false; found.len()];
     for (k, is) in &by_key {
         if is.len() > 1 {
             let names: Vec<String> = is.iter().map(|&i| format!("`{}`", found[i].name)).collect();
-            out.refusals.push(format!(
-                "{} documents carry the datum identity `{k}`: {} — keep one (rename or move the \
-                 others out of the folder)",
+            let why = format!(
+                "{} documents carry the datum identity `{k}`: {} — datum cannot tell them apart: \
+                 keep one (rename or move the others out of the folder)",
                 is.len(),
                 names.join(", ")
-            ));
+            );
+            if wanted.iter().any(|w| w.key == *k) {
+                for &i in is {
+                    unsure[i] = true;
+                }
+                out.ambiguous.push(why.clone());
+            }
+            out.refusals.push(why);
         }
     }
     let mut matched: Vec<Option<usize>> = vec![None; wanted.len()];
@@ -517,16 +556,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
         let cands: Vec<usize> = found
             .iter()
             .enumerate()
-            .filter(|(i, f)| {
-                !taken[*i]
-                    && f.legacy().is_some_and(|(kind, name)| {
-                        kind == w.kind
-                            && (kind != "part"
-                                || (name.is_some()
-                                    && (name.as_deref() == w.legacy.as_deref()
-                                        || name.as_deref() == Some(w.name.as_str()))))
-                    })
-            })
+            .filter(|(i, f)| !taken[*i] && older_of(f, w))
             .map(|(i, _)| i)
             .collect();
         match cands.as_slice() {
@@ -541,11 +571,35 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                     .iter()
                     .map(|&i| format!("`{}`", found[i].name))
                     .collect();
-                out.refusals.push(format!(
-                    "{} documents of an older datum export could be `{}`: {} — keep one",
+                let why = format!(
+                    "{} documents of an older datum export could be `{}`: {} — datum cannot tell \
+                     them apart: move all but the one in use as `{}` out of the folder",
                     many.len(),
                     w.name,
-                    names.join(", ")
+                    names.join(", "),
+                    w.name
+                );
+                for &i in many {
+                    unsure[i] = true;
+                }
+                out.ambiguous.push(why.clone());
+                out.refusals.push(why);
+            }
+        }
+    }
+    // An older export's document beside the one that has the identity of what it was: a copy of
+    // it may carry that, and this one be the one in use. None to delete.
+    for (w, m) in wanted.iter().zip(&matched) {
+        let Some(k) = m.filter(|&i| found[i].key.is_some()) else {
+            continue;
+        };
+        for (i, f) in found.iter().enumerate() {
+            if !taken[i] && !unsure[i] && older_of(f, w) {
+                unsure[i] = true;
+                out.ambiguous.push(format!(
+                    "`{}` carries the datum identity of `{}`, and `{}` of an older datum export \
+                     could be it as well — datum cannot tell which of them is in use",
+                    found[k].name, w.name, f.name
                 ));
             }
         }
@@ -559,6 +613,8 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
                 .iter()
                 .enumerate()
                 .find(|(i, f)| !used[*i] && f.name == w.name)
+                // (one of those that could be this very document is refused above already)
+                .filter(|(i, _)| !unsure[*i])
             {
                 let place = if f.folder.is_empty() {
                     "/"
@@ -662,7 +718,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             {
                 (Action::Unchanged, "same scripts, same parts".to_string())
             } else {
-                match f.same_structure(&w.structure) {
+                match f.same_structure(w) {
                     Some(true) => (
                         Action::Update,
                         "same structure: references updated, poses checked".to_string(),
@@ -676,8 +732,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
             }
         } else if w.kind != "parameters"
             && !f.is_compared()
-            && (f.fp.as_deref() == Some(w.fp.as_str())
-                || f.same_structure(&w.structure) == Some(true))
+            && (f.fp.as_deref() == Some(w.fp.as_str()) || f.same_structure(w) == Some(true))
         {
             (Action::Rebuild, NOT_COMPARED.to_string())
         } else if f.fp.as_deref() == Some(w.fp.as_str()) {
@@ -685,7 +740,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
         } else if w.kind == "parameters" {
             (Action::Update, "parameter values changed".to_string())
         } else {
-            match f.same_structure(&w.structure) {
+            match f.same_structure(w) {
                 Some(true) => (
                     Action::Update,
                     "only values changed (parameters it reads)".to_string(),
@@ -704,7 +759,7 @@ pub fn plan_scoped(wanted: &[Wanted], found: &[Found], force: bool, scope: Optio
     }
     // Only this export's documents are reported (another export's are not this one's to miss).
     for i in 0..found.len() {
-        if !used[i] && out.owner[i] == Owner::Ours {
+        if !used[i] && !unsure[i] && out.owner[i] == Owner::Ours {
             out.removed.push(i);
         }
     }
@@ -1028,6 +1083,7 @@ mod tests {
             identity: format!("rig.{name}.fusion (component #0 {name}) 0123"),
             fp: fp.into(),
             structure: tagged(st),
+            structure_held: None,
             build: None,
             counts: None,
             folder: None,
@@ -1043,6 +1099,7 @@ mod tests {
             identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
             structure: tagged("s"),
+            structure_held: None,
             build: None,
             counts: None,
             folder: None,
@@ -1058,6 +1115,7 @@ mod tests {
             identity: "rig.fusion (assembly) 0123".into(),
             fp: fp.into(),
             structure: tagged(st),
+            structure_held: None,
             build: None,
             counts: Some([1, 1, 1]),
             folder: None,
@@ -1246,9 +1304,9 @@ mod tests {
             actions(&plan(&w, &f, false)),
             ["unchanged", "rebuild", "unchanged", "rebuild"]
         );
-        assert_eq!(old[1].same_structure(&w[1].structure), None);
-        assert_eq!(saved(&w)[1].same_structure(&w[1].structure), Some(true));
-        assert_eq!(saved(&w0)[1].same_structure(&w[1].structure), Some(false));
+        assert_eq!(old[1].same_structure(&w[1]), None);
+        assert_eq!(saved(&w)[1].same_structure(&w[1]), Some(true));
+        assert_eq!(saved(&w0)[1].same_structure(&w[1]), Some(false));
     }
 
     // Value: protects=a part that lost its link to the parameters document is rebuilt whole by
@@ -1403,6 +1461,24 @@ mod tests {
             p.removed.is_empty(),
             "the outside document is no datum document"
         );
+    }
+
+    #[test]
+    fn a_keyed_copy_does_not_make_the_original_one_to_delete() {
+        let w = base();
+        let mut f = saved(&w);
+        f.push(Found {
+            id: "old".into(),
+            name: "b original".into(),
+            export: Some("rig.b.fusion (component #1 b) 77".into()),
+            ..Found::default()
+        });
+        let p = plan(&w, &f, false);
+        assert!(p.removed.is_empty(), "{:?}", p.removed);
+        assert!(p.refusals.is_empty(), "{:?}", p.refusals);
+        assert_eq!(p.ambiguous.len(), 1, "{:?}", p.ambiguous);
+        let why = &p.ambiguous[0];
+        assert!(why.contains("`b`") && why.contains("`b original`"), "{why}");
     }
 
     #[test]

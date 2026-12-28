@@ -393,6 +393,8 @@ fn middle_of(whole: &MassProperties, others: &[Correction], reach: f64) -> Answe
 struct Mate {
     diameter: f64,
     depth: f64,
+    /// Where it begins along the axis, from the location of that.
+    start: f64,
     area: f64,
     centre: [f64; 3],
     axis: Ax1,
@@ -431,17 +433,20 @@ pub fn measure_mate(ctx: Pin<&mut OcctCtx>, h: usize, mate_code: u8) -> Result<M
             }
             let along_u = (surface.last_u_parameter() - surface.first_u_parameter()).abs();
             let along_v = (surface.last_v_parameter() - surface.first_v_parameter()).abs();
-            let (diameter, depth, axis) = match kind {
-                SurfaceType::Plane => (along_u.min(along_v), 0.0, *surface.plane()?.axis()),
+            let (diameter, depth, start, axis) = match kind {
+                SurfaceType::Plane => (along_u.min(along_v), 0.0, 0.0, *surface.plane()?.axis()),
                 _ => {
                     let cylinder = surface.cylinder()?;
-                    (2.0 * cylinder.radius(), along_v, *cylinder.axis())
+                    // (`v` is the length along the axis.)
+                    let start = surface.first_v_parameter();
+                    (2.0 * cylinder.radius(), along_v, start, *cylinder.axis())
                 }
             };
             let measured = area_properties(&face)?;
             found.push(Mate {
                 diameter,
                 depth,
+                start,
                 area: measured.mass.value,
                 centre: measured.centre.to_array(),
                 axis,
@@ -473,6 +478,7 @@ pub fn measure_mate(ctx: Pin<&mut OcctCtx>, h: usize, mate_code: u8) -> Result<M
         Ok(MateResult {
             diameter: best.diameter,
             depth: best.depth,
+            start: best.start,
             axis_dir_x: direction.x(),
             axis_dir_y: direction.y(),
             axis_dir_z: direction.z(),

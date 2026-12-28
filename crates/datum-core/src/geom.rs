@@ -66,6 +66,7 @@ pub mod asset;
 pub mod brep;
 pub mod display;
 pub mod fem;
+mod mate_seat;
 pub mod memo;
 pub mod origin;
 pub mod parallel;
@@ -189,6 +190,10 @@ pub struct MateMeasurement {
     /// to (a cylinder's height; a planar face's `0`). Used to bound the lead-in (E0453:
     /// the lead-in may not exceed the engagement depth).
     pub depth: f64,
+    /// Where the feature begins along [`Self::axis_dir`], in mm from [`Self::axis_loc`]; it ends
+    /// [`Self::depth`] further on. Of the very face that was measured: another one of the part can
+    /// have the same diameter, depth and axis.
+    pub start: f64,
     /// The mate AXIS DIRECTION (unit vector): the cylinder's axis for a
     /// `mate_outer`/`mate_bore`, the plane NORMAL for a `mate_face`. It is UNORIENTED as
     /// the kernel returns it — the sign has no physical meaning until it is pinned from
@@ -4276,6 +4281,7 @@ impl GeometryBackend for StubBackend {
             // A deterministic engagement depth proportional to the diameter (a plug is
             // roughly as deep as it is wide); zero for a planar seating face.
             depth: if mate_code == 2 { 0.0 } else { diameter * 1.5 },
+            start: 0.0,
             // A PLACEHOLDER axis: the dependency-free stub has no real B-rep to resolve a
             // cylinder axis on, so it reports a canonical +Z axis through the origin. This
             // never feeds a real inference — the no-OCCT motion path is Indeterminate (the
@@ -6835,6 +6841,10 @@ pub struct Lowered {
     /// Every analysis of the view reads them — a verdict that rests on one is
     /// INDETERMINATE, never a pass. Empty off a view.
     pub untraced: Vec<crate::mechanism::UntracedTurn>,
+    /// Where the root is a `pocket_to_fit` or its `insertion_bevel` that an obligation holds against the part it is made
+    /// for: that part in it, or why it is not known where it stands. No other pocket's part is told here, and none is
+    /// among the placements.
+    pub seat: Option<Result<(ShapeId, Handle), String>>,
 }
 
 /// [`lower_with_placements`], also returning the lowering's non-fatal warnings (the
@@ -6911,6 +6921,7 @@ fn lower_purchased_deliverable(
                 placements: Vec::new(),
                 warnings: Vec::new(),
                 untraced: Vec::new(),
+                seat: None,
             })
             .map_err(|e| vec![e.into_diagnostic(part.span)]);
     }
@@ -6992,7 +7003,8 @@ fn lower_root(
 ) -> Result<Lowered, Vec<Diagnostic>> {
     let mut lowerer = Lowerer::new(design, backend);
     lowerer.root = Some(root);
-    match lowerer.lower_shape(root) {
+    lowerer.poses = MemberTransforms::to_lower(design, root).map_err(|d| vec![d])?;
+    match lowerer.lower_member(root) {
         Ok(Some(h)) => {
             // The root itself is a placed member (covers a single-part design,
             // where the root is the deliverable part rather than a union). Record
@@ -7002,10 +7014,10 @@ fn lower_root(
                 lowerer.placements.push((root, h));
             }
             // Make the auto-emitted Pillar-5 fit obligations MEASURABLE: place each
-            // operand they reference (the derived pocket/bevel and the foreign part) at a
+            // operand they reference (the derived pocket/bevel, and in it the foreign part) at a
             // handle the discharge engine can measure. This is the load-bearing step that
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
-            lowerer.place_fit_obligation_operands();
+            let seat = lowerer.place_fit_obligation_operands();
             let mut placements = std::mem::take(&mut lowerer.placements);
             let mut warnings = std::mem::take(&mut lowerer.warnings);
             for part in centres::parts_to_measure(design, root) {
@@ -7048,6 +7060,7 @@ fn lower_root(
                 }
             }
             Ok(Lowered {
+                seat,
                 handle,
                 placements,
                 warnings,
@@ -7325,9 +7338,9 @@ pub fn design_is_unplaced(design: &Design) -> bool {
         && design.fem_cases.is_empty()
 }
 
-/// Content keys for measurements of shapes lowered in their modeling frames.
-/// Fuses can share a key only when all their operands retain their original pose.
-/// Placed unions are excluded because they can pick a graph scoped to the root.
+/// Content keys for measurements of shapes lowered in their modeling frames. A `fuse` has its members
+/// where the design has them; a `union` by itself may be an assembly, whose connectors place them, so
+/// it has no key, nor has what is made from it.
 pub fn part_measurement_digests(design: &Design) -> Vec<Option<memo::GeomDigest>> {
     if design.check_view {
         return Vec::new();
@@ -7335,29 +7348,14 @@ pub fn part_measurement_digests(design: &Design) -> Vec<Option<memo::GeomDigest>
     if design_is_unplaced(design) {
         return memo::shape_digests(design);
     }
-    let fuse_members: std::collections::BTreeSet<_> = crate::history::assembly_root(design)
-        .into_iter()
-        .flat_map(|root| crate::assembly::leaf_members(design, root))
-        .collect();
-    let fuse_poses = std::cell::OnceCell::new();
     memo::content_digests(design, None, &|shape| {
-        if matches!(shape.kind, ShapeKind::Union) {
-            return false;
-        }
-        if !shape.inputs.iter().any(|id| fuse_members.contains(id)) {
-            return true;
-        }
-        let poses = fuse_poses.get_or_init(|| MemberTransforms::new(design, None, false));
-        shape
-            .inputs
-            .iter()
-            .all(|&id| poses.get(id) == crate::assembly::Transform::IDENTITY)
+        !matches!(shape.kind, ShapeKind::Union)
     })
 }
 
 /// P4: whether a `fuse` / `union` may be served by the persistent geometry cache.
-/// Lowering one places each member by the design-wide connector solve and RECORDS its
-/// placement, which the discharge (obligation operands) and the assembly analyses read; a
+/// Lowering one RECORDS the placement of each member, which the discharge (obligation operands)
+/// and the assembly analyses read, and a deliverable's own unions are placed by its connectors; a
 /// compound read back from the cache records none. So only one in a design without
 /// connectors, assemblies, joints, rides or FEM cases (every member stays where it was
 /// built) whose members no obligation measures.
@@ -7370,65 +7368,44 @@ fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
         })
 }
 
-/// The connector graph a union is placed by. A separate emitted union uses its
-/// own graph, while a union lowered inside a single part uses the design's graph.
-fn union_assembly_graph(design: &Design, root: Option<ShapeId>) -> crate::assembly::AssemblyGraph {
-    match scoped_union_root(design, root) {
-        Some(root) => crate::assembly::build_graph_for(design, root),
-        None => crate::assembly::build_graph(design),
-    }
-}
-
-fn scoped_union_root(design: &Design, root: Option<ShapeId>) -> Option<ShapeId> {
-    root.filter(|&root| {
-        matches!(
-            design.shapes.get(root.0).map(|shape| &shape.kind),
-            Some(crate::ir::ShapeKind::Union)
-        ) && Some(root) != crate::history::assembly_root(design)
-    })
-}
-
-/// The SOLVED placement the lowering applies to each member (`inputs`, in order) of the
-/// `union` / `fuse` shape `id` when it builds the deliverable `root` — the identity for a
-/// member the solver does not place, exactly as `lower_union` / `lower_fuse` place them.
-/// Empty for any other kind (the parametric export reads it: a member placed by a
+/// Where the building of the deliverable `root` puts each input of the `union` / `fuse` shape `id`, in
+/// order: the connectors of an assembly place the parts of its own unions, and in a group inside a part
+/// each part is where the design has it, those included that the group's own connectors moved there
+/// ([`Design::seated`]). Empty for any other kind (the parametric export reads it: a member placed by a
 /// connector is no plain body of its part).
 pub fn member_transforms(
     design: &Design,
     root: ShapeId,
     id: ShapeId,
 ) -> Vec<crate::assembly::Transform> {
-    let Some(shape) = design.shapes.get(id.0) else {
-        return Vec::new();
-    };
-    if !matches!(shape.kind, ShapeKind::Union | ShapeKind::Fuse) {
-        return Vec::new();
-    }
-    let transforms =
-        MemberTransforms::new(design, Some(root), matches!(shape.kind, ShapeKind::Union));
-    shape.inputs.iter().map(|&id| transforms.get(id)).collect()
+    MemberTransforms::new(design, root).inside(design, id)
 }
 
-/// Member placements for one assembly graph. A union can be scoped to its deliverable,
-/// while a fuse always uses the design's graph. Nested operations share these poses.
+/// Where the connectors of a deliverable put the members of its unions: those that the assembly takes
+/// apart, and no others. Nothing where the deliverable is a part.
 #[derive(Clone, Default)]
-pub struct MemberTransforms(std::collections::BTreeMap<ShapeId, crate::assembly::Transform>);
+pub struct MemberTransforms {
+    /// The unions, by shape id.
+    unions: Vec<ShapeId>,
+    members: std::collections::BTreeMap<ShapeId, crate::assembly::Transform>,
+}
 
 impl MemberTransforms {
-    pub fn new(design: &Design, root: Option<ShapeId>, union: bool) -> Self {
-        let graph = if union {
-            union_assembly_graph(design, root)
-        } else {
-            crate::assembly::build_graph(design)
-        };
+    pub fn new(design: &Design, root: ShapeId) -> Self {
+        if !is_union(design, root) {
+            return Self::default();
+        }
+        let graph = crate::assembly::build_graph_for(design, root);
         let solved = crate::assembly::solve(design, &graph);
         Self::from_solve(&graph, &solved)
     }
 
-    /// Where the lowering of the deliverable `root` puts the members of its unions, or what it
-    /// fails with when it cannot place them.
-    pub(crate) fn of_unions(design: &Design, root: Option<ShapeId>) -> Result<Self, Diagnostic> {
-        let graph = union_assembly_graph(design, root);
+    /// The same for the lowering of `root`, or what it fails with when it cannot place them.
+    pub(crate) fn to_lower(design: &Design, root: ShapeId) -> Result<Self, Diagnostic> {
+        if !is_union(design, root) {
+            return Ok(Self::default());
+        }
+        let graph = crate::assembly::build_graph_for(design, root);
         // A gear train the closed-form solver cannot place (3+ meshing gears — the
         // IR carries no mesh bearing angle) is REJECTED here rather than built with
         // wrong, collinearly-stacked geometry. A single gear pair is never flagged.
@@ -7449,6 +7426,35 @@ impl MemberTransforms {
         Ok(Self::from_solve(&graph, &solved))
     }
 
+    /// [`member_transforms`] of the deliverable these are for.
+    pub fn inside(&self, design: &Design, id: ShapeId) -> Vec<crate::assembly::Transform> {
+        let shape = design.shapes.get(id.0);
+        let group = shape.filter(|s| matches!(s.kind, ShapeKind::Union | ShapeKind::Fuse));
+        let inputs = group.map_or(&[][..], |s| &s.inputs);
+        let seat = |input: &ShapeId| {
+            let part = *design.seated.get(input)?;
+            crate::assembly::path_transform(design, *input, part).ok()
+        };
+        let at = |input: &ShapeId| match self.takes_apart(id) {
+            true => self.get(*input),
+            false => seat(input).unwrap_or(crate::assembly::Transform::IDENTITY),
+        };
+        inputs.iter().map(at).collect()
+    }
+
+    /// Whether the assembly takes this shape apart: it is the deliverable, or a union in it.
+    pub(crate) fn takes_apart(&self, id: ShapeId) -> bool {
+        self.unions.binary_search(&id).is_ok()
+    }
+
+    /// Whether the assembly takes this shape apart and has one of its parts somewhere else than where it
+    /// was built.
+    fn moves_inside(&self, design: &Design, id: ShapeId) -> bool {
+        let home = crate::assembly::Transform::IDENTITY;
+        let mut parts = crate::assembly::leaf_members(design, id).into_iter();
+        self.takes_apart(id) && parts.any(|part| self.get(part) != home)
+    }
+
     fn from_solve(
         graph: &crate::assembly::AssemblyGraph,
         solved: &crate::assembly::SolveResult,
@@ -7461,7 +7467,10 @@ impl MemberTransforms {
                     .unwrap_or(crate::assembly::Transform::IDENTITY)
             });
         }
-        Self(by_shape)
+        Self {
+            unions: graph.groups.clone(),
+            members: by_shape,
+        }
     }
 
     /// The members that are put somewhere else than where they were built (by more than rounding).
@@ -7473,16 +7482,21 @@ impl MemberTransforms {
             let mut shifted = at.trans.iter().zip(&home.trans);
             turned.all(|(a, b)| is_near(a, b)) && shifted.all(|(a, b)| is_near(a, b))
         };
-        let moved = self.0.iter().filter(move |(_, at)| !is_home(at));
+        let moved = self.members.iter().filter(move |(_, at)| !is_home(at));
         moved.map(|(id, _)| *id)
     }
 
     pub fn get(&self, id: ShapeId) -> crate::assembly::Transform {
-        self.0
+        self.members
             .get(&id)
             .copied()
             .unwrap_or(crate::assembly::Transform::IDENTITY)
     }
+}
+
+fn is_union(design: &Design, id: ShapeId) -> bool {
+    let shape = design.shapes.get(id.0);
+    shape.is_some_and(|s| matches!(s.kind, ShapeKind::Union))
 }
 
 /// The walker that lowers one shape (and, recursively, its inputs).
@@ -7510,18 +7524,13 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// digests name: the import itself and everything on top of it. Their digests are wrong for
     /// them, so they are never stored ([`Self::note_import`]).
     unpinned: std::collections::BTreeSet<ShapeId>,
-    /// The deliverable this lowering builds ([`lower_root`]'s `root`): its assembly is
-    /// PLACED by its own connector graph ([`union_assembly_graph`]) — an emitted
-    /// deliverable that is not the design's last-built shape is still solved, never
-    /// drawn / exported with its members unplaced (W7 bug 3).
+    /// The deliverable this lowering builds ([`lower_root`]'s `root`).
     root: Option<ShapeId>,
-    union_poses: Option<MemberTransforms>,
-    union_uses_fuse_graph: bool,
-    fuse_poses: Option<MemberTransforms>,
-    /// Only assembly leaves can receive a transform when a fuse places its operands.
-    fuse_members: Option<std::collections::BTreeSet<ShapeId>>,
-    /// Roots whose geometry includes a compound with a connector-transformed member.
-    transformed_compounds: std::collections::BTreeSet<ShapeId>,
+    /// Where the connectors put its members, if it is an assembly. Everything else is built where the design has it, so
+    /// `cache` says nothing about where a shape stands in the assembly.
+    poses: MemberTransforms,
+    /// The unions that the assembly takes apart, with their members placed.
+    assemblies: std::collections::BTreeMap<ShapeId, Handle>,
     /// Whether this walker may hand independent sub-trees to worker backends
     /// ([`parallel`]): the top-level walker of a lowering, never a worker's own.
     may_fork: bool,
@@ -7567,11 +7576,8 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             assets: std::sync::Arc::new(assets),
             unpinned: std::collections::BTreeSet::new(),
             root: None,
-            union_poses: None,
-            union_uses_fuse_graph: false,
-            fuse_poses: None,
-            fuse_members: None,
-            transformed_compounds: std::collections::BTreeSet::new(),
+            poses: MemberTransforms::default(),
+            assemblies: std::collections::BTreeMap::new(),
             may_fork: true,
             jobs: None,
         }
@@ -7665,9 +7671,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let started = digest.map(|_| std::time::Instant::now());
         let built = self.build_shape(id)?;
         if let Some(shape) = self.design.shapes.get(id.0) {
-            if self.contains_transformed_compound(shape) {
-                self.transformed_compounds.insert(id);
-            }
             if shape.inputs.iter().any(|i| self.unpinned.contains(i)) {
                 self.unpinned.insert(id);
             }
@@ -7727,26 +7730,16 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
     }
 
-    fn contains_transformed_compound(&self, shape: &crate::ir::Shape) -> bool {
-        !self.transformed_compounds.is_empty()
-            && shape
-                .inputs
-                .iter()
-                .any(|id| self.transformed_compounds.contains(id))
-    }
-
     /// Reuse a boolean result only after its operands have been lowered, so every
     /// recorded placement remains available to the proof and export paths. Never one whose
-    /// operands are not what its digest names (a transformed compound, a replaced import).
+    /// operands are not what its digest names (a replaced import). They stand where the design has them:
+    /// only the unions of an assembly are placed, and nothing is cut from or fused with these.
     fn memoized_boolean_result(
         &mut self,
         shape: &crate::ir::Shape,
         build: impl FnOnce(&mut B) -> Result<Handle, Diagnostic>,
     ) -> Result<Handle, Diagnostic> {
-        if self.transformed_compounds.contains(&shape.id)
-            || self.contains_transformed_compound(shape)
-            || shape.inputs.iter().any(|i| self.unpinned.contains(i))
-        {
+        if shape.inputs.iter().any(|i| self.unpinned.contains(i)) {
             return build(self.backend);
         }
         let sid = self
@@ -8115,7 +8108,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Loft { profiles, height } => {
                 self.lower_loft(shape, profiles, height.value, span)?
             }
-            ShapeKind::Union => self.lower_union(shape, span)?,
+            ShapeKind::Union => self.lower_union(shape, span, false)?,
             ShapeKind::Fuse => self.lower_fuse(shape, span)?,
             ShapeKind::Cut => self.lower_cut(shape, span)?,
             ShapeKind::CutOpt => self.lower_cut_opt(shape, span)?,
@@ -9707,12 +9700,21 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// `None` if the chain does not bottom out in a `box` (then [`Self::pocket_site`] measures
     /// the base, and an insertion channel is refused, `E0461`).
     fn base_box_extents(&self, id: ShapeId) -> Option<(f64, f64, f64)> {
+        self.base_box(id).map(|(extents, _)| extents)
+    }
+
+    /// [`Self::base_box_extents`], and whether a bore is on the way: it can take away a whole end of the
+    /// box.
+    fn base_box(&self, id: ShapeId) -> Option<((f64, f64, f64), bool)> {
         let mut cur = id;
+        let mut bored = false;
         // Bounded walk (the IR is acyclic; cap defensively at the shape count).
         for _ in 0..=self.design.shapes.len() {
             let s = self.design.shapes.get(cur.0)?;
             match &s.kind {
-                ShapeKind::Box { dx, dy, dz } => return Some((dx.value, dy.value, dz.value)),
+                ShapeKind::Box { dx, dy, dz } => {
+                    return Some(((dx.value, dy.value, dz.value), bored));
+                }
                 ShapeKind::Shell { .. }
                 | ShapeKind::Fillet { .. }
                 | ShapeKind::Chamfer { .. }
@@ -9723,6 +9725,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 | ShapeKind::BoreHole { .. }
                 | ShapeKind::PocketToFit { .. }
                 | ShapeKind::InsertionBevel { .. } => {
+                    bored |= matches!(s.kind, ShapeKind::BoreHole { .. });
                     cur = *s.inputs.first()?;
                 }
                 _ => return None,
@@ -9824,32 +9827,26 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// engine can MEASURE the fit against the real foreign B-rep — the load-bearing step
     /// that makes the fit a COMPILER GATE rather than a hope (§3.4).
     ///
-    /// For each obligation on a `pocket_to_fit` / `insertion_bevel` node and the part that it
-    /// is made for ([`Design::fit_pair`]), we:
-    ///  - record the pocket/bevel at its built (cached) handle, and
-    ///  - record the FOREIGN part at a COAXIALLY-PLACED copy seated inside the
-    ///    pocket: the imported solid (built on the Z axis at the origin) translated to the
-    ///    pocket centre and sunk so it inserts from the mouth. THEN
-    ///    `interference(pocket, part)` measures whether the part overlaps the pocket walls
-    ///    (a correctly-sized pocket clears the seated part → ~0, a too-tight one overlaps
-    ///    → a positive volume that HARD-FAILS), and `clearance(pocket, part)` the gap.
+    /// Every pocket and bevel that an obligation holds against the part it is made for
+    /// ([`Design::fit_pair`]) is recorded at its built (cached) handle. Where the root is one of
+    /// them, a copy of the FOREIGN part is seated in it ([`Self::seat_imported_in_pocket`]) and
+    /// returned ([`Lowered::seat`]): a pocket is asked for its part by a lowering of its own, so
+    /// each one has a seat of its own, or a reason why it has none. THEN `interference(pocket,
+    /// part)` measures whether the part overlaps the pocket walls (a correctly-sized pocket clears
+    /// the seated part → ~0, a too-tight one overlaps → a positive volume that HARD-FAILS), and
+    /// `clearance(pocket, part)` the gap.
     ///
-    /// A part already given a connector-derived placement keeps it (the lookup finds the
-    /// first match; this only fills sub-shapes with no placement). Deterministic:
-    /// obligations are a `Vec`, walked in source order; the translate is a pure function
-    /// of the pocket geometry.
-    fn place_fit_obligation_operands(&mut self) {
-        // Collect the (pocket_node, imported_node) pairs to place first, so we do not hold
+    /// Deterministic: obligations are a `Vec`, walked in source order; the seat is a pure function
+    /// of the pocket geometry and the part.
+    fn place_fit_obligation_operands(&mut self) -> Option<Result<(ShapeId, Handle), String>> {
+        // Collect the (pocket_node, imported_node) pairs first, so we do not hold
         // a borrow of `self.design.obligations` across the `&mut self` placement calls.
-        let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
-        for ob in &self.design.obligations {
-            if let Some(pred) = &ob.predicate {
-                pairs.extend(self.design.fit_pair(pred.a, pred.b));
-            }
-        }
-        // (Of two pockets for one part the one that is asked for seats it.)
-        pairs.sort_by_key(|(pocket_id, _)| Some(*pocket_id) != self.root);
-        for (pocket_id, imported_id) in pairs {
+        let predicates = self.design.obligations.iter();
+        let predicates = predicates.filter_map(|ob| ob.predicate.as_ref());
+        let pairs: std::collections::BTreeMap<ShapeId, ShapeId> = predicates
+            .filter_map(|pred| self.design.fit_pair(pred.a, pred.b))
+            .collect();
+        for &pocket_id in pairs.keys() {
             // Record the pocket/bevel at its built handle: it is the design root or a
             // sub-shape. A sub-shape of a root that the geometry cache read back whole was not
             // walked, so it is lowered here (one that fails leaves the obligation
@@ -9862,22 +9859,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     }
                 }
             }
-            // Record the foreign part COAXIALLY seated in the pocket. Find the pocket the
-            // bevel sits on (a bevel's `inputs[0]` is the pocket), re-derive its geometry,
-            // and translate the imported handle there. A failure to derive (a non-pocket,
-            // or a measurement error already surfaced at build) falls back to the origin
-            // handle so the obligation is still measured, never silently dropped. (A pocket that is not
-            // in the root seats nothing.)
-            let is_there = placement_of(&self.placements, pocket_id).is_some();
-            if is_there && placement_of(&self.placements, imported_id).is_none() {
-                let placed = self.seat_imported_in_pocket(pocket_id, imported_id);
-                if let Some(handle) = placed {
-                    self.placements.push((imported_id, handle));
-                } else if let Some(Some(ih)) = self.cache.get(imported_id.0) {
-                    self.placements.push((imported_id, *ih));
-                }
-            }
         }
+        let pocket_id = self.root?;
+        let imported_id = *pairs.get(&pocket_id)?;
+        let seat = self.seat_imported_in_pocket(pocket_id, imported_id);
+        Some(seat.map(|handle| (imported_id, handle)))
     }
 
     /// Whether shape `id` is `root` or in its sub-tree.
@@ -9897,64 +9883,65 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         false
     }
 
-    /// Build a COAXIALLY-SEATED copy of the imported part inside the `pocket_id`
-    /// pocket/bevel (Pillar 5 §3.4): the foreign solid (built on the Z axis at the origin)
-    /// translated to the pocket centre `(cx, cy)` and sunk so its top is flush with the
-    /// pocket mouth (`top_z`). Returns the placed [`Handle`], or `None` if the pocket
-    /// geometry cannot be derived (the caller then measures the part at the origin). Pure
-    /// in the pocket geometry, so the placement is deterministic.
+    /// The bought part in the `pocket_id` pocket/bevel (Pillar 5 §3.4), by its mate face, wherever it
+    /// stands in its file ([`mate_seat`]): the axis of that on the axis of the pocket, its upper end
+    /// level with the mouth, so its lower end where the pocket is as deep as the face is long. An error
+    /// says why it cannot be seated.
     fn seat_imported_in_pocket(
         &mut self,
         pocket_id: ShapeId,
         imported_id: ShapeId,
-    ) -> Option<Handle> {
-        let span = self
-            .design
-            .shapes
-            .get(pocket_id.0)
-            .map(|s| s.span)
-            .unwrap_or(Span::new(0, 0));
+    ) -> Result<Handle, String> {
+        let no_pocket = || "the pocket it is made for could not be found".to_string();
+        let shape = self.design.shapes.get(pocket_id.0).ok_or_else(no_pocket)?;
+        let span = shape.span;
         // A bevel sits on a pocket (its `inputs[0]`); resolve to the underlying pocket
         // node so we read the same derived geometry the pocket cut used.
-        let pocket_node = match self.design.shapes.get(pocket_id.0).map(|s| &s.kind) {
-            Some(ShapeKind::PocketToFit { .. }) => pocket_id,
-            Some(ShapeKind::InsertionBevel { .. }) => {
-                *self.design.shapes.get(pocket_id.0)?.inputs.first()?
-            }
-            _ => return None,
+        let pocket_node = match &shape.kind {
+            ShapeKind::InsertionBevel { .. } => shape.inputs.first().copied(),
+            _ => Some(pocket_id),
         };
-        let mate = match self.design.shapes.get(pocket_node.0).map(|s| &s.kind) {
+        let pocket = pocket_node.and_then(|id| self.design.shapes.get(id.0));
+        let mate = match pocket.map(|s| &s.kind) {
             Some(ShapeKind::PocketToFit { mate, .. }) => *mate,
-            _ => return None,
+            _ => return Err(no_pocket()),
         };
-        let geom = self.derive_pocket_geometry(pocket_node, span).ok()??;
-        // The part's axial extent — the measured mate engagement depth (a cylinder's
-        // height) — so we can seat its TOP flush with the pocket mouth.
-        let part_height = self
-            .measure_mate_feature(imported_id, mate, span)
-            .ok()
-            .map(|m| m.depth)
-            .unwrap_or(0.0);
+        let geom = self.derive_pocket_geometry(pocket_node.unwrap_or(pocket_id), span);
+        let site = geom.map_err(|d| d.message)?.ok_or_else(no_pocket)?.site;
         // The part as its file has it: a `move` or `rotate` of it in the source is no place in the
         // pocket.
         let part = crate::history::strip_rigid_transforms(self.design, imported_id);
-        let imported = self.lower_shape(part).ok()??;
-        // Seat the part coaxially: translate to the pocket centre `(cx, cy)` and sink it
-        // so its top (`z = part_height` for a part built from z=0 on +Z) is flush with the
-        // pocket mouth (`top_z`). A planar/unknown part (depth 0) seats its origin there.
-        let site = geom.site;
-        let seated = self
-            .backend
-            .translate(imported, site.cx, site.cy, site.top_z - part_height)
-            .ok()?;
-        // A pocket that a connector placed is measured there, so its part goes along.
-        let pose = [&self.union_poses, &self.fuse_poses]
-            .into_iter()
-            .flatten()
-            .map(|p| p.get(pocket_id))
-            .next()
-            .unwrap_or(crate::assembly::Transform::IDENTITY);
-        self.apply_transform(seated, &pose, span).ok()
+        let (imported, stand, depth) = self.standing_part(part, mate, span)?;
+        let kernel = |e: GeometryError| e.message;
+        let [x, y, z] = stand.trans;
+        let (x, y, z) = (site.cx + x, site.cy + y, site.top_z - depth + z);
+        let seated = if stand.rotation_is_identity() {
+            self.backend.translate(imported, x, y, z)
+        } else {
+            let there = crate::assembly::Transform {
+                trans: [x, y, z],
+                ..stand
+            };
+            crate::mechanism::place(self.backend, imported, &there)
+        };
+        seated.map_err(kernel)
+    }
+
+    /// The bought `part` as its file has it, the motion that stands it on the `+Z` axis with the lower end
+    /// of its mate face at z = 0 ([`mate_seat::standing`]), and how long that face is. What a
+    /// pocket, its bevel and a fitted channel seat the part by.
+    fn standing_part(
+        &mut self,
+        part: ShapeId,
+        mate: crate::ir::MateKind,
+        span: Span,
+    ) -> Result<(Handle, crate::assembly::Transform, f64), String> {
+        let measured = self.measure_mate_feature(part, mate, span);
+        let measured = measured.map_err(|d| d.message)?;
+        let handle = self.lower_shape(part).map_err(|d| d.message)?;
+        let handle = handle.ok_or("the bought part is no solid")?;
+        let stand = mate_seat::standing(self.backend, handle, &measured)?;
+        Ok((handle, stand, measured.depth))
     }
 
     /// Re-derive a `pocket_to_fit` node's geometry — its DERIVED diameter, the centre
@@ -9997,16 +9984,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     }
 
     /// The one place that says where a pocket goes. A plain `box` (edited in place or not) has its
-    /// extents in the design; any other base (moved, turned, cut, fused, …) is built and measured.
+    /// extents in the design; any other base (moved, turned, cut, fused, …) is built and measured, and
+    /// so is a box with a bore, which has its own extents if the bore leaves them.
     fn pocket_site(&mut self, base_id: ShapeId, span: Span) -> Result<PocketSite, Diagnostic> {
-        if let Some((dx, dy, dz)) = self.base_box_extents(base_id) {
-            return Ok(PocketSite {
-                cx: dx / 2.0,
-                cy: dy / 2.0,
-                top_z: dz,
-                depth: dz,
-                footprint: dx.min(dy),
-            });
+        let in_design = self.base_box(base_id);
+        let of_box = |(dx, dy, dz): (f64, f64, f64)| PocketSite {
+            cx: dx / 2.0,
+            cy: dy / 2.0,
+            top_z: dz,
+            depth: dz,
+            footprint: dx.min(dy),
+        };
+        if let Some((extents, false)) = in_design {
+            return Ok(of_box(extents));
         }
         let base = self.lower_pocket_base(base_id, span)?;
         let b = self.backend.measure_bbox_tight(base).map_err(|e| {
@@ -10025,6 +10015,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             b.max[1] - b.min[1],
             b.max[2] - b.min[2],
         );
+        if let Some((extents @ (x, y, z), _)) = in_design {
+            let off = [dx - x, dy - y, dz - z].into_iter().chain(b.min);
+            if off.map(f64::abs).fold(0.0, f64::max) <= 1e-4 {
+                return Ok(of_box(extents));
+            }
+        }
         Ok(PocketSite {
             cx: b.min[0] + dx / 2.0,
             cy: b.min[1] + dy / 2.0,
@@ -10350,8 +10346,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     ///  3. SEAT the insert: rotate its authored `+Z` onto `d` ([`crate::insertion::align_z_to`]),
     ///     then translate its origin to the entry-face centre sunk inward (`−d`) by
     ///     `depth`. (The insert is ASSUMED authored with its insertion axis along `+Z`
-    ///     through its origin, the same coaxial-on-`+Z` assumption `seat_imported_in_pocket`
-    ///     makes — see the caveat in the feature docs.)
+    ///     through its origin — see the caveat in the feature docs. The `_fit` form is stood there by
+    ///     its mate face, [`Self::standing_part`].)
     ///  4. CLEARANCE: grow the seated insert outward by the radial clearance — an explicit
     ///     `Length`, or the `Fit` band's radial gap (an interference/transition fit has
     ///     none → E0463). A kernel offset failure is E0459.
@@ -10530,14 +10526,30 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
 
         // (3) SEAT the insert: lower it, rotate its authored `+Z` onto `d`, then place
-        // its origin on the entry-face centre sunk inward by `depth`.
-        let insert = self.lower_shape(insert_id)?.ok_or_else(|| {
+        // its origin on the entry-face centre sunk inward by `depth`. The `_fit` form goes by the
+        // insert's mate face, so it stands on that like the part of a pocket ([`mate_seat`]), and
+        // is turned from there as the source turns it.
+        let mut insert = self.lower_shape(insert_id)?.ok_or_else(|| {
             Diagnostic::error(
                 "insertion_channel's insert is a construction datum, not a solid",
                 span,
             )
             .with_code("E0407")
         })?;
+        if let crate::ir::ChannelClearance::Fit(_) = clearance {
+            let part = crate::history::strip_rigid_transforms(self.design, insert_id);
+            let refused = |why: String| {
+                let message = format!("the insert could not be seated in its channel: {why}");
+                Diagnostic::error(message, span).with_code("E0459")
+            };
+            let (as_filed, stand, _) = self.standing_part(part, mate, span).map_err(refused)?;
+            if stand != crate::assembly::Transform::IDENTITY {
+                let turned = crate::assembly::path_transform(self.design, insert_id, part);
+                let there = turned.map_err(refused)?.compose(&stand);
+                let placed = crate::mechanism::place(self.backend, as_filed, &there);
+                insert = placed.map_err(|e| refused(e.message))?;
+            }
+        }
         let (ax, ay, az, ang) = crate::insertion::align_z_to(d);
         let seated = if ang.abs() <= 1.0e-12 {
             insert
@@ -10673,8 +10685,28 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         })
     }
 
-    /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its placed
-    /// members, applying the CONNECTOR-DERIVED SOLVED transforms (Milestone 4).
+    /// Lower a member of the deliverable, or the deliverable: like [`Self::lower_shape`], but the
+    /// unions that the assembly takes apart have their members where its connectors put them. The
+    /// same `union` inside a part is another thing: there its members are where the design has them.
+    fn lower_member(&mut self, id: ShapeId) -> Result<Option<Handle>, Diagnostic> {
+        let design = self.design;
+        let Some(shape) = design.shapes.get(id.0) else {
+            return self.lower_shape(id);
+        };
+        if !self.poses.moves_inside(design, id) {
+            return self.lower_shape(id);
+        }
+        if let Some(h) = self.assemblies.get(&id) {
+            return Ok(Some(*h));
+        }
+        let h = self.lower_union(shape, shape.span, true)?;
+        self.assemblies.insert(id, h);
+        origin::mark(design, self.backend, id, h);
+        Ok(Some(h))
+    }
+
+    /// Lower a `union(a, b, ...)` to a [`GeometryBackend::compound`] of its members. In a union that
+    /// the assembly takes apart (`placed`) each member goes where the connector solve puts it.
     ///
     /// `union` GROUPS its members without WELDING them — the compound keeps each
     /// member a SEPARABLE solid (many bodies, exported as many `MANIFOLD_SOLID_BREP`s),
@@ -10682,81 +10714,63 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// assembly-motion inference reads survives). To weld overlapping solids into ONE
     /// cuttable body use `fuse` (the explicit boolean weld), not `union`.
     ///
-    /// This REPLACES the old `+X` placement heuristic: instead of guessing a
-    /// running offset, we build the kernel-agnostic assembly graph
-    /// ([`crate::assembly::build_graph`]) and SOLVE it
-    /// ([`crate::assembly::solve`]) — every member's frame is DERIVED from the
-    /// connector graph by propagation from the ground member (identity frame). The
-    /// gear-mesh center distance, the bolted plate stack, etc. all come out of the
-    /// solver, so a gear pair still exports its two gears at the derived center
-    /// distance (`module*(z1+z2)/2`), now THROUGH the solver rather than a special
-    /// case here.
-    ///
-    /// The union's members are exactly the solver's sub-parts in the same order
-    /// (member `i` ⇔ `shape.inputs[i]`), so the solved transform for member `i`
-    /// places `shape.inputs[i]`. Every closed-form transform the solver produces is
-    /// a pure translation in the current surface (parts share the `+Z` axis / `Z=0`
-    /// plane), so we apply it with [`GeometryBackend::translate`]; a non-identity
-    /// rotation is asserted absent at this boundary (the trait has no `rotate`, and
-    /// no surface construct yields one yet). A member the solver could not position
-    /// (disconnected) is placed at identity here so the export still produces a
-    /// solid — the loose-part check is what flags it.
-    fn lower_union(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
+    /// The places come from the kernel-agnostic assembly graph
+    /// ([`crate::assembly::build_graph_for`]) and its solve ([`crate::assembly::solve`]): every
+    /// member's frame is DERIVED from the connector graph by propagation from the ground member
+    /// (identity frame), the gear-mesh center distance like the bolted plate stack. A member the
+    /// solver could not position (disconnected) stays where it was built, so the export still
+    /// produces a solid — the loose-part check is what flags it.
+    fn lower_union(
+        &mut self,
+        shape: &crate::ir::Shape,
+        span: Span,
+        placed: bool,
+    ) -> Result<Handle, Diagnostic> {
         if shape.inputs.is_empty() {
             return Err(
                 Diagnostic::error("union has no members to combine", span).with_code("E0406")
             );
         }
-
-        // Build + solve the assembly graph ONCE.
-        if self.union_poses.is_none() {
-            self.union_poses = Some(MemberTransforms::of_unions(self.design, self.root)?);
-            self.union_uses_fuse_graph = scoped_union_root(self.design, self.root).is_none();
-        }
-        let poses: Vec<_> = shape
-            .inputs
-            .iter()
-            .map(|&id| {
-                self.union_poses
-                    .as_ref()
-                    .map_or(crate::assembly::Transform::IDENTITY, |p| p.get(id))
-            })
-            .collect();
-        if poses
-            .iter()
-            .any(|tf| *tf != crate::assembly::Transform::IDENTITY)
-        {
-            self.transformed_compounds.insert(shape.id);
-        }
         // The members' independent sub-trees may be lowered on worker backends meanwhile
         // ([`parallel`]); the walk below adopts each where it reaches it.
-        let placed = self.with_jobs(shape.id, |this| {
-            let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-            for (&input, tf) in shape.inputs.iter().zip(poses) {
-                let member = this.lower_shape(input)?.ok_or_else(|| {
+        let members = self.with_jobs(shape.id, |this| {
+            let mut members: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
+            for &input in &shape.inputs {
+                let member = match placed {
+                    true => this.lower_member(input)?,
+                    false => this.lower_shape(input)?,
+                };
+                let mut member = member.ok_or_else(|| {
                     Diagnostic::error("union member is a construction datum, not a solid", span)
                         .with_code("E0407")
                 })?;
-                // The solved transform for this member (identity if unsolved).
-                let placed_member = this.apply_transform(member, &tf, span)?;
-                placed.push(placed_member);
+                if placed {
+                    let at = this.poses.get(input);
+                    member = this.apply_transform(member, &at, span)?;
+                    // A group inside a part that was built before has recorded its own.
+                    let inside = this.placements.iter_mut().find(|(id, _)| *id == input);
+                    if let Some((_, recorded)) = inside {
+                        *recorded = member;
+                    }
+                }
+                members.push(member);
                 // Record the member's PLACED handle against the IR shape it was built
                 // from, so the discharge engine / collision check can measure it in
                 // assembly position.
-                this.placements.push((input, placed_member));
+                this.placements.push((input, member));
             }
-            Ok(placed)
+            Ok(members)
         })?;
-        if placed.len() == 1 {
+        if members.len() == 1 {
             // A single-member union is just that member.
-            return Ok(placed[0]);
+            return Ok(members[0]);
         }
         // A COMPOUND (not a boolean fuse) of the placed members: the members stay
         // SEPARABLE (many bodies, many exported solids), which multi-body
         // deliverables need. To weld overlapping solids into ONE cuttable body, use
         // `fuse` (which folds with `GeometryBackend::fuse`), not `union`.
         self.backend
-            .compound(&placed)
+            .compound(&members)
             .map_err(|e| e.into_diagnostic(span))
     }
 
@@ -10930,36 +10944,23 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// solids FOLDED with [`GeometryBackend::fuse`] (`acc = fuse(acc, next)`). `fuse`
     /// is the EXPLICIT variadic weld builtin — it requires 2+ operands and folds them
     /// into a single connected body (one solid) — where
-    /// [`lower_union`](Self::lower_union) composes a connector-derived assembly. Members
-    /// are placed by the SAME solved connector transforms `union` uses, so a fuse of
-    /// connector-placed geometry still seats correctly.
+    /// [`lower_union`](Self::lower_union) composes a connector-derived assembly. Its members are
+    /// where the design has them: what its own connectors move the evaluator has moved
+    /// ([`crate::seating`]).
     ///
     /// A degenerate fuse is rejected HERE, at the kernel boundary, mirroring the cut
     /// (E0468) degeneracy guard:
     ///  - fewer than two real solids to fuse => E0480 (a weld needs two bodies),
     ///  - a boolean result that measures empty (the fold collapsed to nothing) => E0480.
     fn lower_fuse(&mut self, shape: &crate::ir::Shape, span: Span) -> Result<Handle, Diagnostic> {
-        let transforms = self.fuse_transforms(&shape.inputs);
-        let poses: Vec<_> = shape
-            .inputs
-            .iter()
-            .map(|&id| transforms.map_or(crate::assembly::Transform::IDENTITY, |p| p.get(id)))
-            .collect();
-        if poses
-            .iter()
-            .any(|tf| *tf != crate::assembly::Transform::IDENTITY)
-        {
-            self.transformed_compounds.insert(shape.id);
-        }
         let mut placed: Vec<Handle> = Vec::with_capacity(shape.inputs.len());
-        for (&input, tf) in shape.inputs.iter().zip(poses) {
+        for &input in &shape.inputs {
             let member = self.lower_shape(input)?.ok_or_else(|| {
                 Diagnostic::error("fuse member is a construction datum, not a solid", span)
                     .with_code("E0407")
             })?;
-            let placed_member = self.apply_transform(member, &tf, span)?;
-            placed.push(placed_member);
-            self.placements.push((input, placed_member));
+            placed.push(member);
+            self.placements.push((input, member));
         }
         if placed.len() < 2 {
             return Err(Diagnostic::error(
@@ -10992,25 +10993,6 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             Ok(acc)
         })
-    }
-
-    fn fuse_transforms(&mut self, inputs: &[ShapeId]) -> Option<&MemberTransforms> {
-        if self.union_uses_fuse_graph {
-            return self.union_poses.as_ref();
-        }
-        let members = self.fuse_members.get_or_insert_with(|| {
-            crate::history::assembly_root(self.design)
-                .into_iter()
-                .flat_map(|root| crate::assembly::leaf_members(self.design, root))
-                .collect()
-        });
-        if !inputs.iter().any(|id| members.contains(id)) {
-            return None;
-        }
-        Some(
-            self.fuse_poses
-                .get_or_insert_with(|| MemberTransforms::new(self.design, None, false)),
-        )
     }
 
     /// Lower a `linear_pattern(solid, count, spacing, axis)` to a
@@ -11286,32 +11268,6 @@ mod tests {
             result.diagnostics
         );
         result.design
-    }
-
-    #[test]
-    fn local_boolean_features_do_not_trigger_an_assembly_solve() {
-        let design = design_of(include_str!("../../../examples/printed_leaf_stem.datum"));
-        let graph = crate::assembly::build_graph(&design);
-        let local = design
-            .shapes
-            .iter()
-            .find(|s| {
-                s.kind == ShapeKind::Fuse
-                    && s.inputs
-                        .iter()
-                        .all(|id| graph.parts.iter().all(|p| p.shape != *id))
-            })
-            .unwrap();
-        let mut backend = StubBackend::new();
-        let mut lowerer = Lowerer::new(&design, &mut backend);
-        assert!(lowerer.fuse_transforms(&local.inputs).is_none());
-        assert!(lowerer.fuse_poses.is_none());
-
-        let members: Vec<_> = graph.parts.iter().map(|p| p.shape).collect();
-        let placed = lowerer.fuse_transforms(&members).unwrap();
-        assert!(members
-            .iter()
-            .any(|&id| placed.get(id) != crate::assembly::Transform::IDENTITY));
     }
 
     const GEAR_PAIR: &str = r#"

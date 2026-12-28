@@ -188,25 +188,55 @@ impl Drag {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::io::Write;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Once;
 
     use datum_view_proto::{Limit, MoveRow, Settle, SourceRef};
 
     use super::*;
 
-    #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<u8>>>);
+    thread_local! {
+        /// What this thread has logged since it called [`logged`].
+        static LOG: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    }
+
+    struct Log;
 
     impl Write for Log {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
+            LOG.with_borrow_mut(|log| {
+                if let Some(log) = log {
+                    log.extend_from_slice(bytes);
+                }
+            });
             Ok(bytes.len())
         }
 
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// The lines `run` logs on this thread.
+    ///
+    /// The subscriber is the one of the whole test program, not one for this thread: `tracing`
+    /// asks once for each line of code whether anybody wants it and keeps the answer. While there
+    /// is a single subscriber of one thread, it asks the thread that comes there first, and a
+    /// test beside this one has none: then the line is off here too (#401).
+    fn logged(run: impl FnOnce()) -> String {
+        static SUBSCRIBER: Once = Once::new();
+        SUBSCRIBER.call_once(|| {
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(|| Log)
+                .init();
+            // For a line that was asked for while the subscriber was being set.
+            tracing::callsite::rebuild_interest_cache();
+        });
+        LOG.set(Some(Vec::new()));
+        run();
+        String::from_utf8(LOG.take().unwrap_or_default()).unwrap()
     }
 
     fn step(drag: u64) -> Query {
@@ -265,13 +295,7 @@ mod tests {
     // or each step writes a line.
     #[test]
     fn the_log_has_one_line_for_a_drag_and_one_for_its_numbers() {
-        let log = Log::default();
-        let writer = log.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        let log = logged(|| {
             let mut drags = Drags::new(3);
             let took = Duration::from_millis(2);
             drags.heard(Some(1), &step(1), Ok(&stopped()), took);
@@ -292,7 +316,6 @@ mod tests {
             drags.heard(Some(1), &step(2), Err(&gone), took);
             drags.end_all();
         });
-        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = log.lines().collect();
         assert_eq!(lines.len(), 3, "{log}");
         assert!(lines[0].contains("no numbers"), "{log}");
@@ -313,13 +336,7 @@ mod tests {
     // counts as the end of a drag.
     #[test]
     fn two_drags_of_one_tab_at_once_have_a_line_each() {
-        let log = Log::default();
-        let writer = log.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
+        let log = logged(|| {
             let mut drags = Drags::new(3);
             let mut heard = |query: &Query, answer: &Answer| {
                 drags.heard(Some(1), query, Ok(answer), Duration::from_millis(2));
@@ -340,7 +357,6 @@ mod tests {
                 heard(&settle, &Answer::Settled(Settled::Unchanged));
             }
         });
-        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
         for drag in ["drag=1 ", "drag=2 "] {
             let lines: Vec<&str> = log.lines().filter(|l| l.contains(drag)).collect();
             assert_eq!(lines.len(), 1, "{log}");

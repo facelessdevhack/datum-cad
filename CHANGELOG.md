@@ -4,6 +4,87 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.13.0] - 2026-12-28
+
+### Fixed
+
+- **`datum assembly` calls a hub or carriage loose only when it really comes off its pin or guide, and no longer misses a thin stop** (#363). It judges
+  the finished shape: a guide glued together from several parts counts whole, a hub with a counterbore is no longer called loose, and how long the
+  locators are no longer decides anything.
+- **A part is no longer called held** where only a thin end of the pin is left in a hub with a slot, or where the play lets it move past its stop. What
+  cannot be shown is `INDETERMINATE` (exit 3, the part's line starts with `UNPROVEN`) and says why.
+
+## [0.46.12.0] - 2026-12-28
+
+### Changed
+
+- **The assembly document in Fusion says which parameter checks have passed**, instead of which are owed. A check counts only for the state of the parts it
+  ran on and for the values it asked for; everything else is owed, also a check that was added to a design that is already pushed (#331, #337). **Every
+  pushed design with `--param-check` runs its checks once more with the first push after this update.**
+
+### Fixed
+
+- **`datum fusion-push` never tells to delete a document that may be in use.** Where two documents could be the same part it names both and says that it
+  cannot tell them apart (#370).
+- **A part whose held value changed is updated, not rebuilt** (#330).
+
+## [0.46.11.0] - 2026-12-28
+
+### Fixed
+
+- **A test of the viewer's log no longer fails now and then** (#401). It turned pull requests red that had nothing to do with it.
+
+## [0.46.10.0] - 2026-12-28
+
+### Changed
+
+- **`datum configure --headless` refuses to replace a number in the file that no `--set` names** (E0479, with the line and what is in it). It put the
+  default back without a word, also over a number that was changed by hand (#150).
+
+### Fixed
+
+- **`datum assembly` prints the warnings of the build**, for example W0491 for a cut that removes nothing (#182).
+- **`datum inspect` of a design lists the surfaces that stand beside its solids** as a body of their own (#183).
+- **`datum optimize` and the pictures of `datum configure` say that surfaces of an imported file are left out** (W0448, #207).
+- **`datum … | head` ends quietly** (exit code 141) instead of with a panic; servers go on when nobody reads their log any more (#381).
+
+## [0.46.9.0] - 2026-12-28
+
+### Changed
+
+- `datum build` and `datum export` write smaller binary STL files by default. When rounding to 32-bit
+  coordinates would lose detail, datum writes the affected file in ASCII and reports `W0517`.
+  Use `--ascii-stl` to request text files explicitly.
+
+## [0.46.8.0] - 2026-12-28
+
+### Fixed
+
+- **Many right bodies that were refused with E0417 are built**: cylinders that touch along a line, balls that touch a wall or whose pole lies on an
+  edge, two bodies that hold the same sphere and cylinder, and a turned pocket with round ends and a slot (#329, #332). Of 1200 random bodies of
+  these kinds 1196 are built instead of 1040.
+- **A cylinder cut by one that nearly touches it has the right wall.** `cut(cylinder(12mm, 9mm, …), move(cylinder(7mm, 6mm, …), 2.50000025mm, 0mm, 0mm))`
+  came out with 622.82 instead of 697.43 mm² of surface, without an error.
+- **A cut or common that loses the whole overlap of two nearly flush bodies is an error** (E0417), no longer a wrong body (part of #295).
+
+## [0.46.7.0] - 2026-12-28
+
+### Added
+
+- **Section views of an assembly**: `emit cut(union(base, lid), half);` shows the parts in their seats, in any order of the `emit` lines, also without the
+  assembly (#323). A group inside a part (`union`, `fuse`) is placed by its own connectors: the first part stays, the others stand in their seats.
+
+### Fixed
+
+- **A fused body stays one body.** When the assembly moved one of the parts it was made from, the STEP had it torn in two, and datum said OK (#320).
+- **The fit of a bought part in its pocket is right wherever the part stands in its STEP file.** A press fit that does not go in passed with "64 mm of
+  clearance". A mate face that is flat gives no seat, so its fit is INDETERMINATE now; it passed before (#310).
+- **A connector with both sides on the same part is an error** (E0339, #311). It did nothing.
+- **A part that is made from itself and a moved copy can be seated**: `cut(lid, move(lid, …))` was refused with E0364 (#321).
+- **`pocket_to_fit` goes in the middle of what a `bore_hole` has left** (#313).
+- **Measures of a named group see its parts in their seats**: `volume(pair)` of a group that is moved or cut later. Groups can lie in each other up to 128
+  deep; more is E0335.
+
 ## [0.46.6.0] - 2026-12-28
 
 ### Fixed

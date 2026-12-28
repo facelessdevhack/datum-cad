@@ -493,3 +493,15 @@ pub fn ball_that_touches(s1: &SurfaceAdaptor, s2: &SurfaceAdaptor) -> bool {
     };
     deep.abs() < 1e-12 * size.max(c.x().abs()).max(c.y().abs()).max(c.z().abs())
 }
+
+/// Do two cylinders with parallel axes cross by no more than `tol`, from outside or one in the other? OCCT gives two lines beside
+/// each other then, the port one between them (DEPARTURES.md, `perform_cylinder_cylinder` of `occt-intana`).
+pub fn cylinders_that_touch(s1: &SurfaceAdaptor, s2: &SurfaceAdaptor, tol: f64) -> bool {
+    let (Ok(a), Ok(b)) = (s1.cylinder(), s2.cylinder()) else { return false };
+    if !a.axis().is_parallel(b.axis(), occt_gp::precision::angular()) {
+        return false;
+    }
+    let (far, r, s) = (occt_gp::Lin::new(*a.axis()).distance(b.location()), a.radius(), b.radius());
+    let deep = (r + s - far).min(far - (r - s).abs());
+    deep > 0.0 && deep <= tol
+}

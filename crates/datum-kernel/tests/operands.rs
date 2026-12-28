@@ -293,6 +293,20 @@ fn a_swept_body_and_the_pieces_of_a_shape() {
     let slanted = b.0.pin_mut().prism_solid(block, 1.0, 1.0, 1.0).unwrap();
     near(b.0.volume(slanted).unwrap(), 24.0 + 12.0 + 8.0 + 6.0);
     assert!(b.0.pin_mut().prism_solid(block, 0.0, 0.0, 0.0).is_err());
+    // Along each edge of a box, both ways, less far than the box is long, just so far, and farther (issue #169).
+    let bar = b.cube([0.0; 3], [10.0, 20.0, 30.0]);
+    for (axis, long) in [10.0, 20.0, 30.0].into_iter().enumerate() {
+        for by in [5.0, long, 200.0, -5.0, -long, -200.0] {
+            let mut way = [0.0; 3];
+            way[axis] = by;
+            let [x, y, z] = way;
+            let swept = b.0.pin_mut().prism_solid(bar, x, y, z).unwrap();
+            near(
+                b.0.volume(swept).unwrap(),
+                6000.0 / long * (long + by.abs()),
+            );
+        }
+    }
     // A post along its axis, and askew, where its wall looks both ahead and back.
     let post = b.pin([0.0; 3], 10.0, 10.0);
     let longer = b.0.pin_mut().prism_solid(post, 0.0, 0.0, -5.0).unwrap();
@@ -436,4 +450,52 @@ fn a_box_and_a_group_of_boxes_that_touch_or_overlap() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// Issue #329: a pocket as long as it is wide, with two round ends that touch in its middle, turned by 120 degrees and written
+/// to nine digits, and a slot through its floor there.
+#[test]
+fn a_pocket_with_round_ends_that_touch_and_a_slot() {
+    let b = &mut Build(ctx());
+    let turned = |b: &mut Build, h: usize| {
+        let h = b.0.pin_mut().rotate_z(h, 2.0 * PI / 3.0).unwrap();
+        b.at(h, [20.0, -17.1, 0.0])
+    };
+    let pocket = b.cube([-4.0; 3], [8.0, 8.0, 5.0]);
+    let pocket = turned(b, pocket);
+    let ends = [
+        b.pin([18.0, -13.635898385, -4.0], 8.0, 5.0),
+        b.pin([22.0, -20.564101615, -4.0], 8.0, 5.0),
+    ];
+    let slot = b.cube([-1.2, -1.2, -10.0], [2.4, 2.4, 6.5]);
+    let slot = turned(b, slot);
+    let all = [pocket, ends[0], ends[1], slot];
+    let all = b.0.pin_mut().fuse_many(&all).unwrap();
+    let volume = b.0.volume(all).unwrap();
+    let wanted = 320.0 + 80.0 * PI + 2.4 * 2.4 * 6.0;
+    assert!((volume - wanted).abs() < 1e-5, "{volume} is not {wanted}");
+}
+
+/// Issue #332: a pin on a ball, built twice, once with one more ball whose circle goes through the pole of the first.
+#[test]
+fn two_bodies_that_hold_the_same_ball() {
+    let b = &mut Build(ctx());
+    let ball = |b: &mut Build, at: [f64; 3], diameter: f64| {
+        let h = b.0.pin_mut().sphere(diameter).unwrap();
+        b.at(h, at)
+    };
+    let body = |b: &mut Build| {
+        let pin = b.pin([4.0; 3], 8.0, 12.0);
+        let ball = ball(b, [-2.0, -1.0, 0.0], 16.0);
+        b.boolean(FUSE, pin, ball)
+    };
+    let (one, other) = (body(b), body(b));
+    let small = ball(b, [1.0, -1.0, -4.0], 10.0);
+    let more = b.boolean(FUSE, other, small);
+    let wanted = b.0.volume(more).unwrap();
+    let all = b.boolean(FUSE, one, more);
+    let volume = b.0.volume(all).unwrap();
+    assert!((volume - wanted).abs() < 1e-3, "{volume} is not {wanted}");
+    // By lines through the formulas of the bodies.
+    assert!((volume - 2819.196).abs() < 0.02, "{volume}");
 }
