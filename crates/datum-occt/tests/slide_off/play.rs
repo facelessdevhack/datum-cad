@@ -574,7 +574,7 @@ fn wrong(seed: u64) -> Option<String> {
 }
 
 /// A stop that catches a carriage by more than this (mm) wherever that can be holds it.
-const SURE_MM: f64 = 0.15;
+pub(super) const SURE_MM: f64 = 0.15;
 
 // Value: protects=a stop holds a carriage where, and only where, it is in the way at every place and
 // turn across the way that the play in its guide leaves it, and neither the side of the `rail` that is
@@ -601,7 +601,7 @@ fn a_stop_holds_a_carriage_exactly_beyond_its_play() {
 
 /// Whether the carriage `car` on the ground part `base` is held, `+x` and `-x`, with either of the two
 /// `ways` named first in its `rail`.
-fn either_way(body: &str, ways: [&str; 2], members: &str) -> [[(Status, String); 2]; 2] {
+pub(super) fn either_way(body: &str, ways: [&str; 2], members: &str) -> [[(Status, String); 2]; 2] {
     let of = |a: &str, b: &str| {
         let rail = format!("    rail({a}, {b}, -0.1mm, 0.1mm);\n");
         slides_off(&machine(&format!("{body}{rail}"), members), 0)
@@ -672,63 +672,6 @@ fn a_carriage_round_its_guide_is_held_whichever_side_is_named_first() {
                 assert_eq!(back.0, Pass, "{car}: {}", back.1);
                 assert_eq!(on.0 == Pass, held, "{car} to {to}: {}", on.1);
             }
-        }
-    }
-}
-
-// Value: protects=a plate in one of two flat slots that are one room behind it is not held by the end of
-// its own slot: it goes back, up, and out through the other one; it is held where that one ends too, and
-// where the room behind does not reach it; fails_when=each way is asked by itself, from where the plate is
-// drawn, though it comes back from the other one beside it (a false pass); why_new=the room that holds it
-// was looked for one way at a time; seam=none; no_claim=none
-#[test]
-fn a_carriage_that_comes_back_beside_its_own_way_is_not_held_by_a_stop_in_it() {
-    for (other, room, held) in [(61.0, 2.6, false), (30.0, 2.6, true), (61.0, 0.6, true)] {
-        let slot = "-11.2mm, 11.2mm";
-        let body = format!(
-            "    let base = cut(slab(-64mm, 60mm, -15.2mm, 15.2mm, -4.6mm, 6.6mm), fuse(slab(-24.5mm, 30mm, {slot}, -0.6mm, 0.6mm), slab(-24.5mm, {other}mm, {slot}, 1.4mm, 2.6mm), slab(-60mm, -24mm, {slot}, -0.6mm, {room}mm)));
-    let car = slab(-20mm, 0mm, -10mm, 10mm, -0.4mm, 0.4mm);
-"
-        );
-        let ways = [
-            "provide(base.way, Fit { d: 8mm }, alongx(8mm, 20mm, -20mm, 0mm, 0mm))",
-            "provide(car.body, Fit { d: 8.4mm }, alongx(8.4mm, 20mm, -20mm, 0mm, 0mm))",
-        ];
-        for [on, back] in either_way(&body, ways, "base, car") {
-            let both = on.0 == Pass && back.0 == Pass;
-            assert_eq!(both, held, "{other} {room}: {} / {}", on.1, back.1);
-        }
-    }
-}
-
-// Value: protects=a sleeve on a square bar that has a hollow waist can turn by up to 10 degrees there, and
-// a stop that its nose passes so holds nothing; on the straight bar the same stop holds it;
-// fails_when=a guide that stops the turn is taken for one that leaves it free, because that is shown
-// sooner, and the stop is asked as it is drawn (a false pass); why_new=the word of a `rail` was taken where
-// its guide could have been read; seam=none; no_claim=a guide that lets a carriage turn by more than 32
-// degrees
-#[test]
-fn a_guide_that_stops_the_turn_is_not_taken_for_one_that_leaves_it_free() {
-    let hollow = [1.0, -1.0].map(|s: f64| {
-        let at = 34.0 * s;
-        format!("move(rotate(cylinder(60mm, 60mm, datum_z()), 1, 0, 0, 90deg), 21.5mm, 30mm, {at}mm), move(cylinder(60mm, 60mm, datum_z()), 21.5mm, {at}mm, -30mm)")
-    });
-    let bar = "slab(-40mm, 80mm, -5mm, 5mm, -5mm, 5mm)";
-    let waist = format!("cut({bar}, union({}))", hollow.join(", "));
-    for (bar, held) in [(bar, true), (&waist, false)] {
-        let body = format!(
-            "    let base = fuse({bar}, slab(-44mm, -38mm, -20mm, 24mm, -20mm, 20mm), slab(-44mm, 34mm, 20mm, 24mm, 9mm, 11.5mm), slab(32mm, 34mm, -0.2mm, 22mm, 9mm, 11.5mm));
-    let sleeve = cut(slab(-10mm, -2mm, -8mm, 8mm, -8mm, 8mm), slab(-20mm, 5mm, -5.2mm, 5.2mm, -5.2mm, 5.2mm));
-    let car = fuse(sleeve, slab(-10mm, -2mm, -8mm, -3mm, 7mm, 14mm), slab(-10mm, -2mm, -8mm, 1mm, 12.5mm, 14mm), slab(-10mm, 6mm, -1mm, 1mm, 12.5mm, 14mm), slab(5mm, 6mm, -1mm, 1mm, 9mm, 14mm));
-"
-        );
-        let ways = [
-            "provide(base.way, Fit { d: 8mm }, alongx(8mm, 20mm, -20mm, 0mm, 0mm))",
-            "provide(car.body, Fit { d: 8.4mm }, alongx(8.4mm, 20mm, -20mm, 0mm, 0mm))",
-        ];
-        for [on, back] in either_way(&body, ways, "base, car") {
-            assert_eq!(back.0, Pass, "{}", back.1);
-            assert_eq!(on.0 == Pass, held, "{}", on.1);
         }
     }
 }

@@ -8,6 +8,8 @@ use datum_occt::OcctBackend;
 
 #[path = "slide_off/play.rs"]
 mod play;
+#[path = "slide_off/way.rs"]
+mod way;
 
 /// The verdict on the part on the guide (part #1) sliding off, along `+` and against the axis `i`.
 fn slides_off(src: &str, i: usize) -> [(Status, String); 2] {
