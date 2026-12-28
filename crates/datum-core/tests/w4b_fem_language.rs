@@ -15,9 +15,9 @@ use datum_core::fem_run::{run_fem_cases, FemRunOptions, FemRunOutcome};
 use datum_core::geom::{
     FemAssemblyReport, FemBound, FemCase, FemChanges, FemEdgeKind, FemEdgePeak, FemExtremum,
     FemForceReport, FemGoverningEdge, FemIndeterminate, FemInvalid, FemJointReport, FemLayerPeak,
-    FemLevel, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStressMode,
-    FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle,
-    StubBackend,
+    FemLevel, FemMemberReport, FemOutcome, FemRegionKind, FemReport, FemRun, FemSafetyFactor,
+    FemStressMode, FemTimings, FemTool, FemZone, GeometryBackend, GeometryError, GeometryResult,
+    Handle, StubBackend,
 };
 use datum_core::ir::{CompareOp, Design, FemCaseId, Metric};
 use datum_core::pipeline::{compile, CompileResult};
@@ -361,6 +361,7 @@ fn assembly_outcome(joint_gap: Option<f64>, joints: Vec<FemJointReport>) -> FemO
                 location: [40.0, 5.0, 10.0],
                 zone: None,
             }),
+            gaps_missed: Vec::new(),
             joints,
             fasteners: Vec::new(),
         }));
@@ -376,6 +377,7 @@ fn joint(tied: bool, closed: f64, gap: Option<f64>) -> FemJointReport {
         b: 1,
         tied,
         area: 400.0,
+        exact_area: 400.0,
         closed_area: closed,
         max_gap: gap.map(|value| FemExtremum {
             value,
@@ -433,6 +435,75 @@ fn a_joint_gap_nothing_measured_is_indeterminate_w0808_never_a_pass() {
         vec![joint(false, 400.0, Some(0.08))],
     ));
     assert_eq!(r.failed(), 1, "{:#?}", r.results);
+}
+
+fn assembly_of(outcome: &mut FemOutcome) -> &mut FemAssemblyReport {
+    let FemOutcome::Measured(r) = outcome else {
+        panic!("not measured");
+    };
+    r.assembly.as_mut().expect("an assembly")
+}
+
+#[test]
+fn a_joint_without_a_gap_keeps_the_joint_gap_from_passing_but_not_from_failing() {
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(joint_gap(both, c) <= 0.05mm, fdm);",
+    ));
+    for (gap, status, code) in [
+        (Some(0.01), Status::Indeterminate, Some("W0808")),
+        (Some(0.08), Status::Fail, None),
+        (None, Status::Indeterminate, Some("W0808")),
+    ] {
+        let mut outcome = assembly_outcome(gap, vec![joint(false, 400.0, gap)]);
+        assembly_of(&mut outcome).gaps_missed = vec![(0, 2)];
+        let r = discharge_with(&d, &mut Scripted::new(outcome), &fem_opts());
+        let o = &r.results[0];
+        assert_eq!((o.status, o.code), (status, code), "{gap:?}: {}", o.detail);
+        if status == Status::Indeterminate {
+            assert!(o.detail.contains("was not measured on both mesh levels"));
+        }
+    }
+}
+
+#[test]
+fn a_member_that_the_load_does_not_reach_is_named() {
+    let d = accepted(&two_block_src(
+        "",
+        "obligation(safety_factor(both, c) >= 2, fdm);",
+    ));
+    let FemOutcome::Measured(whole) = report(3.0, 1.0, FemBound::Settled, false) else {
+        panic!("not measured");
+    };
+    let named = |stresses: [f64; 2]| {
+        let mut outcome = assembly_outcome(None, Vec::new());
+        assembly_of(&mut outcome).members = [("low", stresses[0]), ("up", stresses[1])]
+            .map(|(name, value)| FemMemberReport {
+                name: name.into(),
+                max_von_mises: FemExtremum {
+                    value,
+                    ..whole.max_von_mises
+                },
+                max_interlayer: whole.max_interlayer,
+                safety_factor: whole.safety_factor,
+                governing_edge: None,
+                max_deflection: whole.max_deflection,
+                bound: FemBound::Settled,
+            })
+            .to_vec();
+        let r = discharge_with(&d, &mut Scripted::new(outcome), &fem_opts());
+        assert!(r.is_all_pass(), "{:#?}", r.results);
+        let of = |w: &&datum_core::Diagnostic| w.code.as_deref() == Some("W0817");
+        let warnings = r.warnings.iter().filter(of).map(|w| w.message.clone());
+        warnings.collect::<Vec<_>>()
+    };
+    assert_eq!(named([10.0, 0.01]), [""; 0]);
+    let warnings = named([10.0, 0.0]);
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0].contains("does not reach member `up`"),
+        "{warnings:?}"
+    );
 }
 
 #[test]
@@ -881,6 +952,22 @@ fn an_indeterminate_case_carries_its_reason_and_code() {
             },
             "W0809",
             "fastener `screw-1` got no preload at h = 4.000 mm",
+        ),
+        (
+            FemIndeterminate::JointMissed {
+                detail: "the joint between `low` and `up`".into(),
+                needed: Some(0.667),
+            },
+            "W0810",
+            "a mesh size of at most 0.667 mm",
+        ),
+        (
+            FemIndeterminate::JointMissed {
+                detail: "the design joins `low` and `up` (rest)".into(),
+                needed: None,
+            },
+            "W0810",
+            "the design joins `low` and `up` (rest)",
         ),
     ];
     for (i, code, needle) in cases {

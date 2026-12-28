@@ -372,7 +372,13 @@ pub fn discharge_with(
     warnings.extend(
         fem_runs
             .values()
-            .filter_map(|r| fem_edge_peak_warning(design, r)),
+            .flat_map(|r| {
+                [
+                    fem_edge_peak_warning(design, r),
+                    fem_unloaded_warning(design, r),
+                ]
+            })
+            .flatten(),
     );
     DischargeReport {
         results,
@@ -2206,6 +2212,31 @@ pub fn fem_edge_peak_warning(design: &Design, run: &FemCaseRun) -> Option<crate:
     )
 }
 
+/// `W0817`: the members of a measured assembly case that the load does not reach. Their
+/// safety factor says nothing about them.
+pub fn fem_unloaded_warning(design: &Design, run: &FemCaseRun) -> Option<crate::diag::Diagnostic> {
+    let FemRunOutcome::Outcome(FemOutcome::Measured(r)) = &run.outcome else {
+        return None;
+    };
+    let members = r.assembly.as_ref()?.unloaded();
+    if members.is_empty() {
+        return None;
+    }
+    let span = design.fem_cases.get(run.id.0)?.span;
+    let one = members.len() == 1;
+    let message = format!(
+        "load case `{}` (part `{}`): the load does not reach member{} `{}`: {} no stress, and \
+         the safety factor says nothing about {}",
+        run.case,
+        run.part,
+        if one { "" } else { "s" },
+        members.join("`, `"),
+        if one { "it has" } else { "they have" },
+        if one { "it" } else { "them" },
+    );
+    Some(crate::diag::Diagnostic::warning(message, span).with_code("W0817"))
+}
+
 /// Discharge ONLY the FEM obligations of `design` against already-run load cases
 /// (`datum simulate`, which runs every case once for its table), in IR order. An
 /// obligation whose case has no run is INDETERMINATE (`W0804`), never a pass.
@@ -2274,7 +2305,7 @@ fn fem_indeterminate(
 }
 
 /// The code of an INDETERMINATE FEM outcome (`W0801`–`W0804`, `W0806`, `W0807`,
-/// `W0809`).
+/// `W0809`, `W0810`).
 pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
     match i {
         FemIndeterminate::NoKernel { .. }
@@ -2293,7 +2324,18 @@ pub fn fem_indeterminate_code(i: &FemIndeterminate) -> &'static str {
         // A fastener the mesh could not preload: the mesh size, not the case, is at
         // fault — and a joint without its clamping is no measurement.
         FemIndeterminate::PreloadNotApplied { .. } => "W0809",
+        FemIndeterminate::JointMissed { .. } => "W0810",
     }
+}
+
+/// Which joints lack a gap that both mesh levels measured.
+pub fn fem_gaps_missed_text(asm: &crate::geom::FemAssemblyReport) -> String {
+    let joints: Vec<String> = asm.gaps_missed.iter().map(|&j| asm.joint_name(j)).collect();
+    format!(
+        "the gap of joint{} {} was not measured on both mesh levels",
+        if joints.len() == 1 { "" } else { "s" },
+        joints.join(", ")
+    )
 }
 
 /// The reason + fix of an INDETERMINATE FEM outcome in one line (the tool variants'
@@ -2705,6 +2747,8 @@ pub fn fem_obligation_result(
                                 .to_string()
                         } else if contact == 0 {
                             "every joint is tied (a tied face never opens)".to_string()
+                        } else if !asm.gaps_missed.is_empty() {
+                            fem_gaps_missed_text(asm)
                         } else {
                             format!(
                                 "no face of its {contact} contact joint{} touches in the \
@@ -2767,6 +2811,20 @@ pub fn fem_obligation_result(
     let mut status = evaluate_predicate(measured, pred);
     let mut code = None;
     let mut detail = verdict_detail(status, [measured; 2], pred);
+    let missed = report.assembly.as_ref();
+    let missed = missed.filter(|a| !a.gaps_missed.is_empty());
+    if let (Status::Pass, Metric::JointGap(_), Some(asm)) = (status, pred.metric, missed) {
+        status = Status::Indeterminate;
+        code = Some("W0808");
+        detail = format!(
+            "{}: the largest gap of the other joints, {}mm, is within the required {} {}mm, but \
+             this one may open further — give `load_case` a smaller mesh size",
+            fem_gaps_missed_text(asm),
+            trim(measured),
+            pred.op.symbol(),
+            trim(pred.threshold.value),
+        );
+    }
     if status == Status::Fail && upper {
         status = Status::Indeterminate;
         code = Some("W0805");

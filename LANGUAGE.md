@@ -2980,10 +2980,19 @@ fn main() {
   *Which faces are joints* is found geometrically, whatever connector placed the parts: every
   pair of member faces that face each other (normals opposed within ~45°) closer than the
   CONTACT DISTANCE — 1.5 × the members' largest `running_clearance` (0.45 mm with the FDM
-  defaults; 0.05 mm without an FDM member) — is an interface. A dovetail's flanks, a split
-  plane, a screw head on its plate, a part resting on another are all just that. The initial
+  defaults; 0.05 mm without an FDM member) — with nothing of the two members between them is an
+  interface, whichever member the design names first. A dovetail's flanks, a split
+  plane, a screw head on its plate, a part resting on another are all just that. Two members can
+  have several joints: each foot of a beam on a plate is one. The initial
   gap is the MODELLED gap (builders model the process's fit play in the geometry: a printed
   thread, a dovetail).
+
+  Both meshes must have every joint of the geometry: its area on each is compared with the exact
+  one. A joint narrower than an element, or one that a mesh lacks, is meshed finer by itself (three
+  elements across it; not a joint more than ten times as long as wide). A joint that a mesh still
+  lacks is `W0810` (INDETERMINATE) with the mesh size it needs, and so is
+  a connector whose members face each other nowhere within the contact distance. A member that the
+  load does not reach is named (`W0817`).
 
   *The joint model* (the last argument):
   - `contact()` (the default) / `contact(friction)`: surface contact —
@@ -3025,25 +3034,28 @@ fn main() {
     analysed tied, its force unmeasured (a note).
 
   *Results* (the `datum simulate` notes, the obligations): per member the safety factor,
-  max von Mises and deflection; per joint its area (and the part touching in the design), the
-  largest GAP opening, slip and contact pressure; per fastener the preload reached and the force
+  max von Mises and deflection; per joint its area on the refined mesh, the exact one and the part
+  of it that touches in the design, the largest GAP opening, slip and contact pressure; per fastener the preload reached and the force
   under load. The headline row is the assembly's: the GOVERNING member's safety factor, the
   whole's max deflection — the deflection the LOAD causes (after the preload step: preloading
   squeezes the parts but is no deflection). `safety_factor(assembly, case)` is the minimum over
   the members, `max_deflection(assembly, case)` the whole's, `joint_gap(assembly, case)` the
   largest opening (mm) over every CONTACT interface of faces that TOUCH in the design (modelled
-  play of at most 0.1 mm, or a third of the contact distance when less; a larger play is no
-  opening) — `joint_gap` only on an assembly `contact()` case (`E0816` on a single part, and on
+  play of at most 0.1 mm, or a third of the contact distance when less, at any point of the joint;
+  a larger play is no opening) — `joint_gap` only on an assembly `contact()` case (`E0816` on a single part, and on
   a `tied()` case: a tied face never opens, so its gap is zero by the model, not a
   measurement), and only `<=` / `<` (an upper bound). When no contact joint has faces that touch
   in the design on both mesh levels (all play, nothing within the contact distance, every joint
-  glued) the gap measured nothing: `W0808` (INDETERMINATE), never `0 mm`. The joint rims (where an interface, a tied
+  glued) the gap measured nothing: `W0808` (INDETERMINATE), never `0 mm`. When one joint that
+  touches was not measured on both, the largest gap of the others can still fail the limit, but not
+  pass it (`W0808`). The joint rims (where an interface, a tied
   thread zone or a head's bearing ends) and each member's sharp re-entrant edges are edge zones
   like a fixture's rim (above): a singular peak there (the start of a thread's tie, a contact
   pair's boundary, a dovetail root, a screw head's edge) does not count in the member's safety
   factor and is a `W0816` naming the member.
   Both mesh levels are solved; each member is gated like a part, the joint gap on its OWN
-  scale: its change between the levels relative to the larger gap (at least 0.05 mm, half the
+  scale: each joint is compared with itself, and the largest change between the levels counts,
+  relative to the largest gap (at least 0.05 mm, half the
   touching play — or the assembly's own deflection when that is smaller) within the 5 %
   deflection tolerance, else `W0802` — a gap doubling from 0.02 to 0.04 mm is no settled value
   however compliant the assembly, and on a stiff one deflecting 0.02 mm a gap growing from
@@ -5301,8 +5313,9 @@ tools / kernel missing, `W0802` not converged, `W0803` element cap / timeout, `W
 failure, `W0805` a FAIL on a mesh-limited upper bound, `W0806` a region (or an assembly member's
 share of it) the mesh cannot resolve, `W0807` an assembly's contact solve not converged,
 `W0808` a `joint_gap` that measured nothing (no faces touching in the design), `W0809` a
-fastener the mesh could not preload; a warning that changes no verdict and no exit code: `W0816`
-singular edge peaks not counted in the safety factor. Full entries: `docs/ERRORS.md` §4c.
+fastener the mesh could not preload, `W0810` a joint that the mesh or the geometry lacks; warnings
+that change no verdict and no exit code: `W0816` singular edge peaks not counted in the safety
+factor, `W0817` a member that the load does not reach. Full entries: `docs/ERRORS.md` §4c.
 
 **Springs (E0830–E0851, W0830–W0834, §9.6)** — `E0830` stock or dimensions,
 `E0831` binding or accessor, `E0832` alignment, `E0833` below the minimum working

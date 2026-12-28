@@ -6307,7 +6307,7 @@ fn discharge_obligations_with_backend(
         let turns: Vec<datum_core::Diagnostic> = report
             .warnings
             .iter()
-            .filter(|w| matches!(w.code.as_deref(), Some("W0771" | "W0816")))
+            .filter(|w| matches!(w.code.as_deref(), Some("W0771" | "W0816" | "W0817")))
             .cloned()
             .collect();
         report::diagnostics(&turns, source);
