@@ -86,7 +86,7 @@ It prints the few that say most, and of a long section its beginning and the lis
 | `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
 | `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`export`/`bom`/`lex`), ambiguous `-o` over multiple emits (use `datum export -o <dir>` to write every part), an `export -o` that is not a directory (`E0508`) or a design with nothing to fabricate (`E0509`), optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
 | `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without a geometry kernel), or FEM obligations were not run (`build`/`verify` without `--fem`, `W0800`). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3.** |
-| `141` | The reader of the output closed the pipe (`datum help export \| head`): datum ends at once, without a word. What it had not done yet is not done. |
+| `141` | The reader of the output closed the pipe (`datum help export \| head`): datum ends at once, without a word. What it had not done yet is not done. `datum mcp` and the viewer of `datum configure` do not end so: they drop a line that nobody can read, and serve on. |
 
 (Note: a missing _entry_ file is caught uniformly by `missing_file_guard` → exit
 `2` for `check`/`build`/`verify`/`assembly`/`export`/`bom` (and `read_source` for `lex`),

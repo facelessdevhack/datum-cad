@@ -321,6 +321,7 @@ fn a_reader_that_closes_the_pipe_ends_the_program_quietly() {
         &["help", "export"][..],
         &["check", path],
         &["check", path, "--json"],
+        &["lookup", path, "--at", "0.5,0,0", "--json"],
     ] {
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);

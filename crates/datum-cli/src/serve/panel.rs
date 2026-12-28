@@ -600,7 +600,7 @@ impl PanelJob {
                 pins.insert(name.clone(), q);
             }
             configure::replaceable(&output, &target).map_err(|e| e.to_string())?;
-            configure::write_wrapper(&self.design, &output, &target, &pins)
+            configure::write_wrapper(&self.design, &output, &target, &pins, None)
                 .map_err(|fail| fail.drawn())?;
             Ok(output)
         };

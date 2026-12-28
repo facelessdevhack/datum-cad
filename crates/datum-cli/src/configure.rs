@@ -411,6 +411,8 @@ pub(crate) enum NotOurs<'a> {
     OtherText(&'a Path, String),
     /// A number, `w: 7mm` in this line, that this run would replace and no `--set` names.
     OtherNumber(&'a Path, usize, String, String),
+    /// A number in it has changed since this run checked it.
+    Changed(&'a Path),
 }
 
 impl NotOurs<'_> {
@@ -440,6 +442,10 @@ impl NotOurs<'_> {
                  different `-o`",
                 file.display()
             ),
+            NotOurs::Changed(file) => format!(
+                "[E0479] a number in `{}` was changed while this run checked it — run it again",
+                file.display()
+            ),
         })
     }
 }
@@ -466,6 +472,7 @@ impl std::fmt::Display for NotOurs<'_> {
                 file,
                 format!("its line {line} holds `{name}: {value}`, which would be replaced"),
             ),
+            NotOurs::Changed(file) => (file, "a number in it was changed".to_string()),
         };
         let file = file.display();
         write!(
@@ -504,12 +511,12 @@ pub(crate) fn replaceable<'a>(
 
 /// `--headless` writes the defaults and `sets`. A number in the file that this would change, and
 /// that no `--set` names, may be somebody's edit (the file keeps no record of what datum wrote), so
-/// it stays.
+/// it stays. `Ok`: the numbers the file holds, for [`write_wrapper`] to find unchanged.
 pub(crate) fn numbers_kept<'a>(
     output: &'a Path,
     target: &Target,
     sets: &BTreeMap<String, Quantity>,
-) -> Result<(), NotOurs<'a>> {
+) -> Result<BTreeMap<String, Quantity>, NotOurs<'a>> {
     let model = &target.model;
     let held = earlier(output, model)?.pins;
     let mut pinned = default_pins(model);
@@ -519,7 +526,8 @@ pub(crate) fn numbers_kept<'a>(
         .iter()
         .filter(|(name, q)| !sets.contains_key(*name) && new.get(*name) != Some(*q));
     let Some((name, _)) = lost.next() else {
-        return Ok(());
+        drop(lost);
+        return Ok(held);
     };
     let text = std::fs::read_to_string(output).unwrap_or_default();
     let values = generated_call(&text).map(|(_, values)| values);
@@ -724,6 +732,7 @@ pub(crate) fn write_wrapper(
     output: &Path,
     target: &Target,
     sets: &BTreeMap<String, Quantity>,
+    checked: Option<&BTreeMap<String, Quantity>>,
 ) -> Result<Written, Fail> {
     let Target {
         program,
@@ -818,6 +827,14 @@ pub(crate) fn write_wrapper(
                  part in its own single-module directory so the Go-style sibling resolves it"
             ),
         ));
+    }
+
+    // The checks above take a while: the viewer may have saved a number meanwhile.
+    if let Some(checked) = checked {
+        let held = earlier(output, model).map_err(|e| e.fail())?.pins;
+        if held != *checked {
+            return Err(NotOurs::Changed(output).fail());
+        }
     }
 
     std::fs::write(output, &text)
@@ -972,5 +989,37 @@ fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=a number saved while `--headless` checks its values is not replaced; fails_when=the file is written without being read once more; why_new=it was; seam=none; no_claim=an edit between that reading and the write.
+    #[test]
+    fn a_number_saved_during_the_run_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("part.datum");
+        let output = dir.path().join("out.gen.datum");
+        let part = "fn main() { process fdm; emit tiny(); }\n\
+                    fn tiny(w: Length = 5mm, h: Length = 2mm) -> Solid { return box(w, w, h); }\n";
+        std::fs::write(&file, part).unwrap();
+        let target = load(&file, None, &output).map_err(|f| f.why).unwrap();
+        let mm = |v| Quantity::new(v, datum_core::units::Dimension::Length);
+        let write = |name: &str, v: f64, checked: Option<&BTreeMap<String, Quantity>>| {
+            let sets = BTreeMap::from([(name.to_string(), mm(v))]);
+            write_wrapper(&file, &output, &target, &sets, checked).map_err(|f| f.why)
+        };
+        write("w", 5.0, None).unwrap();
+        let sets = BTreeMap::from([("h".to_string(), mm(3.0))]);
+        let checked = numbers_kept(&output, &target, &sets).ok().unwrap();
+        let saved = std::fs::read_to_string(&output)
+            .unwrap()
+            .replace("w: 5mm", "w: 7mm");
+        std::fs::write(&output, &saved).unwrap();
+        let why = write("h", 3.0, Some(&checked));
+        assert!(why.is_err_and(|why| why.contains("[E0479]")));
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), saved);
     }
 }

@@ -341,6 +341,31 @@ fn no_part_and_no_file(source: &str, machine: bool) {
     assert_eq!(old, "before");
 }
 
+// Value: protects=`optimize` says what the answer it found is measured without; fails_when=it asks at the default values, where the design may not pass; why_new=it did; seam=none; no_claim=a search without an answer.
+#[test]
+fn optimize_asks_for_the_left_out_surface_at_the_values_of_its_answer() {
+    let dir = design(
+        "import_assembly a \"a.step\";\nfn main() { process fdm; emit p(); }\n\
+         fn p(w: Length = 1mm) -> Part { require(w >= 2mm); \
+         return assembly(a, move(box(w, w, w), 100mm, 0mm, 0mm)); }\n",
+    );
+    let file = include_str!("../../datum-occt/tests/fixtures/solid_and_sheet.step");
+    std::fs::write(dir.path().join("a.step"), file).expect("write the file");
+    let args = [
+        "optimize",
+        "d.datum",
+        "--var",
+        "w",
+        "--range",
+        "2..4",
+        "--minimize",
+        "param",
+    ];
+    let (code, said) = datum(dir.path(), &args);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(said.matches("[W0448]").count(), 1, "{said}");
+}
+
 // Value: protects=`optimize` and the pictures of `configure` say that a surface of an imported assembly is left out, as the other commands do; fails_when=the mass or the picture is without it and nobody is told; why_new=both were silent (#207); seam=none; no_claim=the number.
 #[test]
 fn optimize_and_the_pictures_say_that_a_surface_is_left_out() {
