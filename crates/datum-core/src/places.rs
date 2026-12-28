@@ -9,6 +9,7 @@ use crate::ir::{Connector, ConnectorKind, Design, Shape, ShapeId};
 use crate::seating::Step;
 use crate::span::Span;
 use crate::spring::{SpringBindings, SpringEnd};
+use crate::taken_apart::Machine;
 use crate::tree_walk::{walk, Frame};
 
 /// The most places of the parts of all connectors and springs together that are kept of one
@@ -483,12 +484,13 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
         };
         let mut budget = MAX_STEPS;
         let mut whole = true;
-        for (part, &pose) in graph.parts.iter().zip(&poses) {
+        let machine = Machine::new(design, &graph);
+        for body in &machine.bodies {
             let start = Material {
                 design,
-                at: Some(pose),
+                at: Some(poses[body.member].compose(&body.at)),
             };
-            whole &= walk(design, part.shape, start, &mut budget, |id, m| {
+            whole &= walk(design, body.shape, start, &mut budget, |id, m| {
                 let Some(at) = m.at else {
                     return false;
                 };
@@ -502,6 +504,12 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
         // A group that was taken apart can have an interface as a whole.
         for &group in &graph.groups {
             whole &= record(&mut found, group, &Transform::IDENTITY);
+        }
+        for group in &machine.groups {
+            for (shape, at) in &group.shapes {
+                let at = poses[group.whole.member].compose(at);
+                whole &= record(&mut found, *shape, &at);
+            }
         }
         if !whole {
             let most = |c: &usize| found[*c][0].len.max(found[*c][1].len);

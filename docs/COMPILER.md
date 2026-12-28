@@ -101,7 +101,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     step_names.rs            the named product tree of a union deliverable (its STEP, `interference(x)` reports)
     shapes.rs                `Shapes`, a design's shape list with an identity: a kept `ShapeId` is read only against the list it was for
     bought.rs                what is bought and not made: a mark `reference(…)` or an import on the WAY from what is emitted to a body (`Way`, `occurrences`), never asked of a shape inside of a part by itself
-    bodies.rs                the bodies of an assembly's members (a `union` that is moved as a whole is several) and which of them the connectors hold: `loose_bodies`, the no-loose-parts check asked of each body
+    taken_apart.rs           the bodies of an assembly, each listed once with its place (a `union` that is moved as a whole and a pattern are several), and which of them each connector is on: the one place that looks into such a group
+    bodies.rs                which of these bodies the connectors hold: `loose_bodies`, the no-loose-parts check asked of each body
     build_chain.rs           `Design::build_chain`: the calls and loop passes each shape was built in
     inspect.rs               `datum inspect` analysis: body survey, section-curve fits, ray reports, thread fit (axis, pitch, ISO 68-1 match) + screw/hole pairs
     printed_thread.rs        `printed_thread` / `printed_thread_hole` (+ `_iso`): FDM thread clearances from tested sets, the ISO basis (`Basis`), the ISO export view of STEPs (`iso_export_view`, rewritten in place) and the plain view of the Fusion export (`plain_view`)

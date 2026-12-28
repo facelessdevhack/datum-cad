@@ -13365,12 +13365,13 @@ impl<'a> Evaluator<'a> {
         }
         let made = |root: &ShapeId| {
             let graph = crate::assembly::build_graph_for(design, *root);
-            let bodies = crate::bodies::Bodies::new(design, &[*root], &graph);
+            let machine = crate::taken_apart::Machine::new(design, &graph);
+            let joints = machine.joints(design, &[*root], &graph);
             let mut connectors = design.connectors.iter().enumerate();
             let on = connectors.find(|(i, c)| {
-                by_group(c) && bodies.as_ref().is_none_or(|b| b.is_on_a_made_body(*i))
+                by_group(c) && (machine.too_many || machine.is_on_a_made_body(&joints, *i))
             });
-            on.map(|(_, c)| (c.span, bodies.is_none()))
+            on.map(|(_, c)| (c.span, machine.too_many))
         };
         match roots.iter().find_map(made) {
             Some((span, false)) => self.attached_to_a_made_part(span),
@@ -13379,7 +13380,7 @@ impl<'a> Evaluator<'a> {
                     "`attach` fixes REFERENCE geometry to a part, and whether this one is on a made \
                      part cannot be told: the assembly has more than {} bodies, too many to look at. \
                      Mark the attached part itself with `reference(…)`",
-                    crate::bodies::MAX_BODIES
+                    crate::taken_apart::MAX_BODIES
                 ),
                 span,
                 "E0782",
