@@ -942,10 +942,20 @@ pub fn write_assembly_step(
     backend: &mut impl GeometryBackend,
 ) -> Result<ExportPlan, Vec<Diagnostic>> {
     let plan = plan_assembly_export(design, graph, solved, backend)?;
+    write_assembly_plan(&plan, top_name, path, backend)?;
+    Ok(plan)
+}
+
+/// The writing half of [`write_assembly_step`].
+pub fn write_assembly_plan(
+    plan: &ExportPlan,
+    top_name: &str,
+    path: &std::path::Path,
+    backend: &mut impl GeometryBackend,
+) -> Result<(), Vec<Diagnostic>> {
     backend
         .write_step_assembly(&plan.items, top_name, path)
-        .map_err(|e| not_written(path, plan.span, &e))?;
-    Ok(plan)
+        .map_err(|e| not_written(path, plan.span, &e))
 }
 
 /// Canonicalize the PRESENTATION (colour) block of an ISO-10303-21 text so the file

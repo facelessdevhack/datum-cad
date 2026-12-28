@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.29.0] - 2026-12-28
+
+### Changed
+
+- **`datum assembly` measures the requirements (`obligation(…)`) of the design too, as `datum verify` does.** Its exit code can change by it: `1` if one
+  fails, `3` if one is not measured, which includes simulation requirements without `--fem`.
+- A file of `-o` that cannot be written no longer ends the report. It is told beside the verdict, and a machine that failed a check keeps exit `1`.
+
+### Added
+
+- **`datum assembly --json` hands out the machine as records:** what can move and what drives it, every joint, the parts that move as one, every motion
+  with the smallest gap of each pair, what holds each part, and the value and limit of each requirement about a place. `docs/CLI.md` lists the fields.
+- **`--poses N`** says where every body stands at N evenly spaced values of each drive. Such a pose counts for the verdict of its motion.
+- **`--bodies DIR`** writes one STL for each body, where it stands in the machine: all files or none. It replaces and removes only files that it
+  wrote for this design and that nobody changed. Any other file in the way is the error `E0510`. With `-o` as well, both are written or neither.
+- The text has a line on what can move, for example `can move: 1 degree of freedom, driven by pivot #0; nothing else is free`.
+
+## [0.46.28.0] - 2026-12-28
+
+### Fixed
+
+- **No command writes over a file that the design is made from.** `datum export -o .` and `datum build -o tray.stl` replaced an imported `tray.stl` or
+  `tray.step` of the same name, with OK and exit 0; the original was lost. Now `export`, `build`, `assembly`, `draw`, `simulate`, `names`, `configure`
+  and the viewer refuse with `E0510`, name the file and write nothing. This holds for the `.datum` files, imports, fonts, `datum.toml` and the
+  printer calibration, also through links and folders that do not exist yet (#445).
+
+## [0.46.27.0] - 2026-12-28
+
+### Fixed
+
+- **`datum bom` counts the hardware of a joined pair once for each copy.** A bolted pair copied by a pattern or a mirror (#435), or standing beside a
+  moved copy of itself (#440), had its screws, washers, nuts and adhesive listed once.
+- A nut that two panel mounts share as one binding (`let n = hex_nut(…)`) is listed once for each mount.
+- More than about a million places of one connector are the error `E0359`; `datum bom` printed a wrong number.
+
+## [0.46.26.0] - 2026-12-28
+
+### Added
+
+- **`W0776`: a linkage that is drawn apart and can still move.** datum moves its parts to the nearest pose that closes the loop. It did so without a
+  word; now it says which loop, how far a part was moved, and gives the position to paste (`at`) (#302).
+- **`W0773` for a linkage that is built with `at` past a pose it can leave in two ways.** It can stand parallel or folded over there, and datum took
+  one of the two without a word. The warning names the value where the ways part (#428).
+
+No pose, verdict or exit code changes by these warnings.
+
 ## [0.46.25.0] - 2026-12-28
 
 ### Fixed

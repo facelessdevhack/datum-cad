@@ -388,6 +388,62 @@ fn a_carriage_running_into_a_panel_nut_fails_the_motion() {
     );
 }
 
+fn of_kind(records: &str, kind: &str) -> Vec<serde_json::Value> {
+    (records.lines())
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|r| r["kind"] == kind)
+        .collect()
+}
+
+// Value: protects=the records of a motion say what its lines say: with what a gap was measured, and
+// where and why it is not decided how the linkage goes, for the sweep and for each pose there;
+// fails_when=a program that reads the records alone takes such a pose for a failure or a pass;
+// why_new=the records are new; seam=none
+#[test]
+fn the_records_of_a_motion_say_what_its_lines_say() {
+    let dir = scratch("records");
+    let short = NUT_RAIL.replace("0mm, 130mm, AT", "0mm, 30mm, 10mm");
+    let (_, out) = run(&["assembly", &write(&dir, "nut.datum", &short), "--json"]);
+    let motion = &of_kind(&out, "motion")[0];
+    let pairs = motion["pairs"].as_array().expect("pairs");
+    let pair = (pairs.iter()).find(|p| p["a"] == "base" && p["b"] == "sleeve");
+    let pair = pair.unwrap_or_else(|| panic!("{motion}"));
+    assert_eq!(
+        pair["measured_as"],
+        serde_json::json!(["`base` with its panel nut"])
+    );
+
+    // Through the pose at -3 deg where all cranks lie in one line: beyond it there are two ways.
+    let through = FLAT_LINKAGE.replace("RANGE", "-6deg, 1deg");
+    let file = write(&dir, "through.datum", &through);
+    let (code, out) = run(&["assembly", &file, "--json", "--poses", "8"]);
+    assert_eq!(code, Some(3), "{out}");
+    let motion = &of_kind(&out, "motion")[0];
+    assert_eq!(motion["status"], "indeterminate", "{motion}");
+    assert_eq!(motion["not_closed_at_drive"], serde_json::json!([]));
+    let open = motion["undecided"].as_array().expect("a list");
+    assert_eq!(open.len(), 1, "{motion}");
+    assert_eq!(open[0]["from_drive"], -6.0);
+    assert_eq!(motion["reason"], open[0]["reason"]);
+    let poses = of_kind(&out, "pose");
+    assert_eq!(poses.len(), 8, "{out}");
+    for pose in &poses {
+        let q = pose["drive_value"].as_f64().expect("a value");
+        let beyond = q < -3.5;
+        if (-3.5..-2.5).contains(&q) {
+            continue;
+        }
+        let want = if beyond { "indeterminate" } else { "pass" };
+        assert_eq!(pose["status"], want, "{pose}");
+        let why = pose["reason"].as_str().unwrap_or("");
+        assert_eq!(
+            why.contains("the linkage can go two ways"),
+            beyond,
+            "{pose}"
+        );
+    }
+}
+
 /// A wedge: `drive` slides in +X on the base, `lift` in +Y, and the slanted rail between them ties
 /// the two. `first`: whether the drive's rail (with its `at`) is written above the lift's.
 fn wedge(first: bool, at: &str) -> String {
@@ -523,6 +579,16 @@ fn main() {{
     assert!(
         line.ends_with("put `at` on each joint that drives the machine"),
         "{line}"
+    );
+    // The record of that motion says it too.
+    let file = dir.join("no_at.datum").to_string_lossy().to_string();
+    let (_, records) = run(&["assembly", &file, "--json"]);
+    let open = of_kind(&records, "motion");
+    let open = open.iter().find(|m| m["status"] == "indeterminate");
+    let why = open.and_then(|m| m["reason"].as_str()).expect(&records);
+    assert!(
+        why.ends_with("put `at` on each joint that drives the machine"),
+        "{why}"
     );
     let (_, out) = run(&["assembly", &write(&dir, "at.datum", &machine(", 0mm"))]);
     assert!(!out.contains("INDETERMINATE: motion of"), "{out}");

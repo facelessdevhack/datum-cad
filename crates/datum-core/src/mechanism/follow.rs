@@ -25,8 +25,10 @@ use super::*;
 
 mod route;
 mod stuck;
+mod unsaid;
 pub use route::Route;
 use stuck::Ended;
+pub(crate) use unsaid::unsaid;
 
 /// The first attempt at a motion of the drivers: this many equal jumps.
 const RAMP_STEPS: usize = 8;
@@ -34,6 +36,11 @@ const RAMP_STEPS: usize = 8;
 const MAX_ITERATIONS: usize = 60;
 /// The same for a jump that was halved: from a pose close enough to be sure of, a few do.
 const HALVED_ITERATIONS: usize = 20;
+#[cfg(test)]
+thread_local! {
+    /// How often [`Leg::felt_by`] ran on this thread.
+    static FELT_BY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 /// The most work one motion of the drivers may take: solver iterations, a look at what they
 /// found counting as two. A crank turned half round to within [`STUCK_MM`] of a flat pose takes
 /// about 300.
@@ -86,7 +93,8 @@ pub enum Halt {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stop {
     pub why: Halt,
-    /// The values of the overridden coordinates there (none: the way to the built pose).
+    /// The values of the overridden coordinates there; on the way to the built pose those of the
+    /// joints with an `at` that drive the loops it stopped in.
     pub at: Vec<CoordOverride>,
     /// The joints out of their range where the loops close, and what they reach.
     pub beyond: Vec<(usize, f64)>,
@@ -366,12 +374,15 @@ impl<'a> Leg<'a> {
             converged: residual <= CLOSED_MM,
             stop,
             statics_diagnostic: None,
+            neutral: None,
         }
     }
 
     /// The loops (cuts) that feel joint `joint` turn: one side of the cut is carried along and
     /// the other is not, or not by the same edge.
     fn felt_by(&self, joint: usize) -> Vec<usize> {
+        #[cfg(test)]
+        FELT_BY.with(|n| n.set(n.get() + 1));
         let driven = |j: usize| {
             let mut all = self.walk.couplings.iter();
             all.any(|c| c.rail == joint && c.pivot == j)
@@ -405,14 +416,26 @@ impl<'a> Leg<'a> {
                 self.felt_by(j).into_iter().for_each(|c| moved[c] = true);
             }
         }
-        let felt: Vec<Vec<usize>> = self
-            .unknowns
-            .iter()
-            .map(|&(j, _)| self.felt_by(j))
-            .collect();
+        self.linkage(moved)
+    }
+
+    /// The loops that feel each unknown.
+    fn felt(&self) -> Vec<Vec<usize>> {
+        let felt = |&(j, _): &(usize, usize)| self.felt_by(j);
+        self.unknowns.iter().map(felt).collect()
+    }
+
+    /// The same motion with nothing but the loops `moved` and those that move with them. `None`:
+    /// no unknown moves any of them.
+    fn linkage(&self, moved: Vec<bool>) -> Option<Leg<'a>> {
+        self.linkage_of(moved, &self.felt())
+    }
+
+    /// [`Self::linkage`] with what [`Self::felt`] says, for one who asks for many.
+    fn linkage_of(&self, mut moved: Vec<bool>, felt: &[Vec<usize>]) -> Option<Leg<'a>> {
         loop {
             let before = moved.iter().filter(|m| **m).count();
-            for felt in &felt {
+            for felt in felt {
                 if felt.iter().any(|&c| moved[c]) {
                     felt.iter().for_each(|&c| moved[c] = true);
                 }
@@ -788,8 +811,7 @@ impl<'a> Leg<'a> {
     }
 
     /// Follow the linkage from the pose `start` until the drivers are at their full value.
-    /// `even`: the pose equal jumps from the built pose end in. `Err`: how far the drivers got,
-    /// why not further, and the joints that are out of their range if that is why.
+    /// `even`: the pose equal jumps from the built pose end in.
     pub(super) fn follow(
         &self,
         start: &[Vec<f64>],
@@ -802,14 +824,27 @@ impl<'a> Leg<'a> {
         };
         let (end, unsteady) = match loops.run_on(here, work, &mut |_| {}) {
             Ok(done) => done,
-            Err(Ended::Spent(s)) => return Err((s, Halt::OutOfWork, Vec::new())),
+            Err(Ended::Spent(s)) => {
+                return Err(NotFollowed {
+                    s,
+                    why: Halt::OutOfWork,
+                    beyond: Vec::new(),
+                    parting: Vec::new(),
+                })
+            }
             Err(Ended::Stuck(here, ways)) => {
                 let even = |work: &mut Work| {
                     work.spend(RAMP_STEPS * MAX_ITERATIONS / 4);
                     Some(even()).filter(|q| self.closes(q))
                 };
+                let parting = loops.parting(&here, &ways);
                 let (why, beyond) = loops.why_stuck(&here, ways, even);
-                return Err((here.s, why, beyond));
+                return Err(NotFollowed {
+                    s: here.s,
+                    why,
+                    beyond,
+                    parting,
+                });
             }
         };
         // Coordinates the loops leave free, and a pose where two ways meet, come out a little
@@ -938,7 +973,15 @@ impl<'a> Leg<'a> {
 }
 
 /// Why a leg was not followed to its end ([`Leg::follow`]).
-type NotFollowed = (f64, Halt, Vec<(usize, f64)>);
+pub(super) struct NotFollowed {
+    /// How far the drivers got.
+    pub(super) s: f64,
+    pub(super) why: Halt,
+    /// The joints that are out of their range if that is why.
+    pub(super) beyond: Vec<(usize, f64)>,
+    /// The joints that stand differently on the ways that lead on from there ([`Leg::parting`]).
+    pub(super) parting: Vec<usize>,
+}
 
 /// A joint and its frame on each of the two members it holds.
 type Spot = (Option<usize>, [(usize, Transform); 2]);
