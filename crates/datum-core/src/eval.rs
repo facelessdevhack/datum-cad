@@ -29,6 +29,7 @@
 use std::collections::BTreeMap;
 
 use crate::ast::{Arg, BinOp, Block, Expr, FieldInit, FnDecl, ForIter, Item, Program, Stmt, UnOp};
+use crate::bought::AttachFault;
 use crate::build_chain::{Chain, Step};
 use crate::configure::is_text;
 use crate::context::module_of;
@@ -13335,31 +13336,32 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Put into the design what is bought because of a group round it, now that the deliverables are
-    /// known, and refuse the `attach` to a part that the design has by itself too.
+    /// known, and refuse the `attach` that would hold a made part ([`crate::bought::attach_fault`]).
     fn buy_by_group(&mut self) {
         let mut roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
         if roots.is_empty() {
             roots.extend(crate::history::assembly_root(&self.design));
         }
         self.design.bought_by_group = crate::part_plan::bought_by_group(&self.design, &roots);
-        let design = &self.design;
-        // (What is attached by its group's mark may be in another member there, as that group moved.)
-        let by_group = |c: &Connector| {
-            let on = design.interfaces.get(c.b).map(|i| i.face.shape);
-            c.kind == ConnectorKind::Attach && on.is_some_and(|on| !design.is_reference(on))
-        };
-        if !design.connectors.iter().any(by_group) {
-            return;
-        }
-        let made = |root: &ShapeId| {
-            let graph = crate::assembly::build_graph_for(design, *root);
-            let is_made = |b: usize| !design.is_reference(graph.parts[b].shape);
-            let mut edges = graph.edges.iter();
-            let on = edges.find(|e| by_group(&design.connectors[e.connector]) && is_made(e.b));
-            on.map(|e| design.connectors[e.connector].span)
-        };
-        if let Some(span) = roots.iter().find_map(made) {
-            self.attached_to_a_made_part(span);
+        match crate::bought::attach_fault(&self.design, &roots) {
+            None => {}
+            Some(AttachFault::OnAMadePart(span)) => self.attached_to_a_made_part(span),
+            Some(AttachFault::Unfastened { attach, part, name }) => {
+                let name = name.map_or_else(String::new, |n| format!(" `{n}`"));
+                let message = format!(
+                    "`attach` fixes only what is bought: the made part{name} is one member of \
+                     the assembly with what is attached, and nothing fastens it. Give it a \
+                     connector of its own (`glue`, `screw`, `bolt`, … to the reference or to a \
+                     part that is held), or its own place in `assembly(…)`"
+                );
+                let mut d = Diagnostic::error(message, attach).with_code("E0782");
+                if let Some(shape) = self.design.shapes.get(part.0) {
+                    let label = "nothing fastens this part";
+                    d = d.with_label(crate::diag::Label::new(shape.span, label));
+                }
+                self.diagnostics.push(d);
+                self.aborted = true;
+            }
         }
     }
 

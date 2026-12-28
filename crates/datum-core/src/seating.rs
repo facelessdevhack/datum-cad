@@ -639,7 +639,7 @@ fn connector_sides(
 }
 
 /// The two interface shapes of every connector, in connector order.
-fn connector_shapes(design: &Design) -> Vec<[ShapeId; 2]> {
+pub(crate) fn connector_shapes(design: &Design) -> Vec<[ShapeId; 2]> {
     let of = |i: usize| match design.interfaces.get(i) {
         Some(i) => i.face.shape,
         // No shape has this id: the connector belongs to no member.

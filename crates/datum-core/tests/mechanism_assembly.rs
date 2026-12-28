@@ -1055,3 +1055,131 @@ fn main() {{
         assert!(found.contains(&code.to_string()), "{emits} {found:?}");
     }
 }
+
+// A plate, a bought plug on it and printed blocks beside the plug, each of which stands on the plate and
+// touches its neighbour: plug x = 3..7, `bracket` x = 7..11, `tail` x = 11..15, all from z = 5.
+fn moved_together(joints: &str, unit: &str, emits: &str) -> String {
+    format!(
+        r#"
+struct S {{ d: Length }}
+fn spot(x: Length, z: Length) -> Solid {{
+    let at = move(cylinder(0.5mm, 0.2mm, datum_z()), x, 5mm, z);
+    return at;
+}}
+fn side(x: Length) -> Solid {{
+    let at = move(rotate(cylinder(0.5mm, 0.2mm, datum_z()), 0, 1, 0, 90deg), x, 5mm, 7mm);
+    return at;
+}}
+fn main() {{
+    process fdm;
+    let plate = box(20mm, 20mm, 5mm);
+    let plug = reference(move(box(4mm, 4mm, 4mm), 3mm, 3mm, 5mm));
+    let other = reference(move(box(4mm, 4mm, 4mm), 3mm, 12mm, 5mm));
+    let bracket = move(box(4mm, 4mm, 4mm), 7mm, 3mm, 5mm);
+    let tail = move(box(4mm, 4mm, 4mm), 11mm, 3mm, 5mm);
+    let unit = {unit};
+    attach(provide(plate.top, S {{ d: 1mm }}, spot(5mm, 5mm)), provide(plug.under, S {{ d: 1mm }}, spot(5mm, 5mm)));
+    {joints}
+    emit assembly({emits});
+}}
+"#
+    )
+}
+
+const UNIT: &str = "move(union(bracket, plug), 0mm, 0mm, 0mm)";
+const TO_PLUG: &str = "glue(provide(plug.right, S { d: 1mm }, side(7mm)), provide(bracket.left, S { d: 1mm }, side(7mm)));";
+const TO_PLATE: &str = "glue(provide(plate.lid, S { d: 1mm }, spot(9mm, 5mm)), provide(bracket.under, S { d: 1mm }, spot(9mm, 5mm)));";
+
+fn refusal(source: &str) -> Vec<String> {
+    let found = compile(source).diagnostics.into_iter();
+    found
+        .filter(|d| d.code.as_deref() == Some("E0782"))
+        .map(|d| d.message)
+        .collect()
+}
+
+// Value: protects=an `attach` to a reference that is moved together with a printed part is refused and names
+// that part, however the group was moved; fails_when=the attach holds the whole member; why_new=#424; seam=-;
+// no_claim=-
+#[test]
+fn an_attach_does_not_hold_the_printed_part_that_is_moved_with_the_reference() {
+    for unit in [
+        UNIT,
+        "move(move(union(bracket, plug), 0mm, 0mm, 1mm), 0mm, 0mm, -1mm)",
+        "rotate(union(bracket, plug), 0, 0, 1, 180deg)",
+        "move(union(move(union(bracket, plug), 0mm, 0mm, 0mm), other), 0mm, 0mm, 0mm)",
+        "fuse(bracket, plug)",
+    ] {
+        let found = refusal(&moved_together("", unit, "plate, unit"));
+        assert_eq!(found.len(), 1, "{unit}: {found:?}");
+        let named = if unit.starts_with("fuse") {
+            "`unit`"
+        } else {
+            "`bracket`"
+        };
+        assert!(found[0].contains(named), "{unit}: {found:?}");
+    }
+    // A joint to the reference alone, and one that leaves the part free, do not fasten it.
+    for joints in [
+        "glue(provide(plate.lid, S { d: 1mm }, spot(4mm, 5mm)), provide(plug.foot, S { d: 1mm }, spot(4mm, 5mm)));",
+        "nest(provide(plug.right, S { d: 1mm }, side(7mm)), provide(bracket.left, S { d: 1mm }, side(7mm)));",
+    ] {
+        let found = refusal(&moved_together(joints, UNIT, "plate, unit"));
+        assert!(found.len() == 1 && found[0].contains("`bracket`"), "{joints}: {found:?}");
+    }
+    // Of two printed parts the one that is joined to nothing is named.
+    let two = "move(union(bracket, plug, tail), 0mm, 0mm, 0mm)";
+    let found = refusal(&moved_together(TO_PLUG, two, "plate, unit"));
+    assert!(found.len() == 1 && found[0].contains("`tail`"), "{found:?}");
+    // The first member of the assembly is the ground, and a printed part in it is not held for that.
+    assert_eq!(refusal(&moved_together("", UNIT, "unit, plate")).len(), 1);
+    // A joint to a part that hangs on nothing but the printed part does not hold it.
+    let lid = "let lid = move(box(4mm, 4mm, 4mm), 7mm, 3mm, 9mm); glue(provide(bracket.top, S { d: 1mm }, spot(9mm, 9mm)), provide(lid.under, S { d: 1mm }, spot(9mm, 9mm)));";
+    let found = refusal(&moved_together(lid, UNIT, "plate, unit, lid"));
+    assert!(
+        found.len() == 1 && found[0].contains("`bracket`"),
+        "{found:?}"
+    );
+    // Two printed parts that are joined to each other only.
+    let chain = "glue(provide(bracket.right, S { d: 1mm }, side(11mm)), provide(tail.left, S { d: 1mm }, side(11mm)));";
+    assert_eq!(refusal(&moved_together(chain, two, "plate, unit")).len(), 1);
+}
+
+// Value: protects=a printed part with a connector of its own, and a group of bought parts only, stay accepted;
+// fails_when=every member with a printed part is refused; why_new=#424; seam=-; no_claim=-
+#[test]
+fn a_printed_part_with_a_joint_of_its_own_may_be_moved_with_an_attached_reference() {
+    let two = "move(union(bracket, plug, tail), 0mm, 0mm, 0mm)";
+    let chain = format!(
+        "{TO_PLUG} glue(provide(bracket.right, S {{ d: 1mm }}, side(11mm)), provide(tail.left, S {{ d: 1mm }}, side(11mm)));"
+    );
+    for (joints, unit, emits) in [
+        (TO_PLUG, UNIT, "plate, unit"),
+        (TO_PLATE, UNIT, "plate, unit"),
+        (TO_PLUG, UNIT, "unit, plate"),
+        (
+            TO_PLUG,
+            "move(move(union(bracket, plug), 0mm, 0mm, 1mm), 0mm, 0mm, -1mm)",
+            "plate, unit",
+        ),
+        (
+            TO_PLUG,
+            "move(union(move(union(bracket, plug), 0mm, 0mm, 0mm), other), 0mm, 0mm, 0mm)",
+            "plate, unit",
+        ),
+        (chain.as_str(), two, "plate, unit"),
+        ("", "move(union(plug, other), 0mm, 0mm, 0mm)", "plate, unit"),
+        ("", "plug", "plate, unit"),
+        ("", "union(bracket, plug)", "plate, plug"),
+    ] {
+        accepted(&moved_together(joints, unit, emits));
+    }
+    // One that a mark on a group made bought, in a group that is moved with a printed part.
+    let marked = moved_together(
+        TO_PLATE,
+        "move(union(bracket, reference(union(plug))), 0mm, 0mm, 0mm)",
+        "plate, unit",
+    )
+    .replace("let plug = reference(", "let plug = (");
+    accepted(&marked);
+}
