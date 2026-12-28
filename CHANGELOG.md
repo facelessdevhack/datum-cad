@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.17.0] - 2026-12-28
+
+### Fixed
+
+- **A machine with closed loops gets the same motion check wherever in its range it is drawn** (a parallelogram, a slider-crank, a carrier on cranks). datum
+  follows the linkage from the drawn pose in steps that it checks, and no longer takes eight equal jumps. Some sweeps that did not end are checked in seconds.
+- **A linkage no longer passes on the wrong branch.** Where it can go two ways, or datum cannot show that it gets to a position, the sweep is `INDETERMINATE`
+  and says at which driver value. A position where no closed pose is found, or only one with a joint out of its range, is still a failure. A range on a passive
+  joint now decides which way a linkage goes out of a dead centre. Known exceptions that start exactly in a dead centre are left to a later change.
+- **A force balance says why a pose was not reached** (W0830 or E0842) before it says that there is none.
+
 ## [0.46.16.0] - 2026-12-28
 
 ### Fixed
