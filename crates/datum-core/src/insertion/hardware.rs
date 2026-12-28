@@ -34,9 +34,10 @@
 //!   which is not there before the machine is: [`super::place`]);
 //! - the part a panel nut is threaded onto may be turned out of a nut that stays: a nut that
 //!   only gets in sideways through a window goes in BEFORE that part;
-//! - a LEGACY bolt (its connector has no position, so it stands on the stack axis) is judged
-//!   by its tool room alone, never against its own parts or other hardware, and only its head
-//!   is in the way of later parts.
+//! - a LEGACY bolt (its connector has no locator) has a list of places it may be in ([`super::spots`]), and is judged
+//!   at all of them at once: its tool room and itself against every other part and the bolts that have a locator, never
+//!   against its own parts. Where that finds no order, it is asked whether there is one without it, or with it at one of
+//!   them ([`super::spots::wherever`]).
 //!
 //! What a link of a ride's chain carries is bolted to it on the bench, each piece past the others
 //! that are there; in the closed chain such a bolt has to be clear of the other links too. A bolt
@@ -53,16 +54,20 @@ use super::aboard::Aboard;
 use super::grip::Hold;
 use super::reach::{self, Reach};
 use super::rigid_path::Solid;
+use super::spots::seats::Rod;
+use super::spots::Loose;
 use super::{
     better, retraction_along, shifted_box, trusted_box, worst, Candidate, InsertionOrder,
     LocatedGeom, RigidPath, Shares, SweepFrom, SweepSpec, DIAGONALS, WORLD,
 };
+use crate::accessibility::ToolRoom;
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{member_box, spring_hardware, PRESS_FIT_ALLOWANCE};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{Design, Envelope, Quantity, Signature};
 use crate::ride_assembly::Fitted;
+use crate::stacked_bolt::Spot;
 
 /// What a piece of hardware is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,10 +218,13 @@ pub(crate) struct Hardware {
     /// Its line: `+Z` is the way off (a bolt toward its head, a nut away from its panel).
     pub axis: Option<Transform>,
     pub located: bool,
-    /// A bolt, then its washer; a nut.
+    /// A bolt, then its washer; a nut. (Of a bolt without a locator that other parts come near: all of it, at each of its
+    /// places.)
     pub pieces: Vec<Piece>,
     /// How far a bolt gets into the part it is screwed into (`None`: a nut).
     pub reach: Option<Reach>,
+    /// A bolt without a locator: where it may be.
+    pub loose: Option<Loose>,
 }
 
 impl Hardware {
@@ -226,6 +234,9 @@ impl Hardware {
 
     /// Why nothing is known about its way in.
     pub(super) fn unknown(&self) -> String {
+        if let Some(why) = self.loose.as_ref().and_then(Loose::unknown) {
+            return why;
+        }
         let placed = self.pieces.iter().all(|p| p.solid.is_some());
         let reach = self.reach.as_ref().filter(|_| placed);
         reach
@@ -250,25 +261,42 @@ impl Hardware {
 }
 
 /// Every bolt and panel nut of the assembly at its solved place (connector order, bolts
-/// first), on the members' placed solids `handles`.
+/// first), on the members' placed solids `handles`. `loose`: what is known of those without a locator.
 pub(crate) fn hardware(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    handles: &[Option<Handle>],
+    (handles, loose): (&[Option<Handle>], &[Loose]),
     backend: &mut impl GeometryBackend,
 ) -> Vec<Hardware> {
     let mut out: Vec<Hardware> = Vec::new();
-    let mut stacked = reach::Stacked::default();
     for h in spring_hardware(design, graph, solved, handles, backend) {
-        let piece = Piece {
-            solid: h
-                .handle
-                .ok()
-                .and_then(|solid| Some((solid, member_box(backend, solid)?))),
-            name: h.name,
+        let own = loose.iter().find(|b| b.connector == h.connector);
+        let drawn = (h.handle.ok()).and_then(|solid| Some((solid, member_box(backend, solid)?)));
+        // (A bolt whose holes differ is drawn on the stack's axis, which may be no place of its at all: that body
+        // answers nothing. One that no part comes near is then judged in one of its places.)
+        let everywhere = own.filter(|b| {
+            let at_one = |bounds: BBox| {
+                let middle = [0, 1].map(|k| 0.5 * (bounds.min[k] + bounds.max[k]));
+                let mut spots = b.spots.iter();
+                spots.any(|s| (s.at[0] - middle[0]).hypot(s.at[1] - middle[1]) < 1e-3)
+            };
+            !b.rods.is_empty() && (!b.clear || drawn.is_some_and(|(_, bounds)| !at_one(bounds)))
+        });
+        let known = out.iter_mut().find(|x| x.connector == h.connector);
+        if known.is_some() && everywhere.is_some() {
+            continue;
+        }
+        let solid = match everywhere {
+            Some(b) if b.clear => at_every_place(&b.rods[..1], backend),
+            Some(b) => at_every_place(&b.rods, backend),
+            None => drawn,
         };
-        if let Some(whole) = out.iter_mut().find(|x| x.connector == h.connector) {
+        let piece = Piece {
+            name: h.name,
+            solid,
+        };
+        if let Some(whole) = known {
             whole.pieces.push(piece);
             continue;
         }
@@ -282,12 +310,9 @@ pub(crate) fn hardware(
             Some(screw) => {
                 let solids = h.members.map(|m| handles.get(m).copied().flatten());
                 let reach = match (solids, frame, h.pose) {
-                    (solids, _, _) if !located => {
-                        let parts = [0, 1].map(|k| {
-                            let (m, solid) = (h.members[k], solids[k]);
-                            crate::stacked_bolt::level(design, graph, solved, m, solid, backend)
-                        });
-                        stacked.reach(design, conn, parts, backend).0
+                    _ if !located => {
+                        let unknown = || Reach::Unknown("where it is is not known".into());
+                        own.map_or_else(unknown, |b| b.reach.clone())
                     }
                     ([Some(into), Some(clamped)], Some(w), Some(pose)) => {
                         reach::located(design, conn, &w, pose.trans, (into, clamped), backend)
@@ -322,6 +347,7 @@ pub(crate) fn hardware(
             located,
             pieces: vec![piece],
             reach,
+            loose: own.cloned(),
         });
     }
     out
@@ -420,7 +446,8 @@ pub(super) struct Item {
     pub(super) rank: usize,
     /// Its solid where the assembly was solved (a maneuver moves the search's own copy).
     pub(super) home: Handle,
-    legacy: bool,
+    /// In how many places it may be. `None`: it has a locator, or is no bolt.
+    places: Option<usize>,
     /// Its body for a motion along its axis against the member it is threaded with (a bolt: the
     /// one it is screwed into), the thread excepted.
     threaded: Option<(usize, Boxed)>,
@@ -551,7 +578,7 @@ pub(super) fn items(
                 holds: Vec::new(),
                 rank,
                 home: solid.0,
-                legacy: !h.located,
+                places: h.loose.as_ref().map(|b| b.spots.len()),
                 threaded,
                 shank,
                 apart,
@@ -678,9 +705,14 @@ fn bolt(
     let (head, height) = (dim("head_diameter")?, dim("head_height")?);
     let solids = h.members.map(|m| handles.get(m).copied());
     let ends = (h.members[0], h.members[1]);
-    let room =
-        crate::accessibility::tool_room(design, graph, solved, h.connector, ends, solids, backend)
-            .ok()?;
+    let mut room = |spot: Option<Spot>, backend: &mut _| {
+        let bolt = (h.connector, spot);
+        crate::accessibility::tool_room(design, graph, solved, bolt, ends, solids, backend).ok()
+    };
+    if !h.located {
+        return at_its_places(h, head, engaged, &mut room, backend);
+    }
+    let room = room(None, backend)?;
     let boxed = |backend: &mut _, h: Handle| (h, member_box(backend, h));
     let tool =
         [room.diameter, head].map(|d| room.build(backend, d).ok().map(|t| boxed(backend, t)));
@@ -701,19 +733,6 @@ fn bolt(
         let (x, y, z, angle) = crate::insertion::align_z_to(room.axis);
         GeometryBackend::locate(backend, solid, [x, y, z], angle, at(from)).ok()
     };
-    if !h.located {
-        let solid = stand(backend, &[(head, height)], 0.0)?;
-        return Some(Body {
-            solid: (solid, member_box(backend, solid)?),
-            threaded: None,
-            shank: None,
-            apart: None,
-            tool,
-            engaged,
-            off_thread: 0.0,
-            legs: vec![(room.axis, None)],
-        });
-    }
     let length = dim("length")?;
     // The thread's core: a hole tapped, or drilled for a screw that forms its thread, is wider.
     let nominal = dim("nominal")?;
@@ -769,6 +788,59 @@ fn bolt(
         engaged,
         off_thread: length,
         legs,
+    })
+}
+
+/// These as one body. `None`: it could not be built, or there are none.
+fn as_one(all: &[Handle], backend: &mut impl GeometryBackend) -> Option<Solid> {
+    let one = match all {
+        [] => return None,
+        [one] => *one,
+        _ => backend.compound(all).ok()?,
+    };
+    Some((one, member_box(backend, one)?))
+}
+
+/// A bolt in each of these places, as one body.
+fn at_every_place(rods: &[Rod], backend: &mut impl GeometryBackend) -> Option<Solid> {
+    let mut all = Vec::new();
+    for rod in rods {
+        for [r, low, high] in rod.pieces.into_iter().filter(|[_, low, high]| high > low) {
+            let piece = backend.cylinder(2.0 * r, high - low).ok()?;
+            all.push(backend.translate(piece, rod.at[0], rod.at[1], low).ok()?);
+        }
+    }
+    as_one(&all, backend)
+}
+
+/// A bolt without a locator at all of its places at once: one body, and one room for its tool.
+fn at_its_places<B: GeometryBackend>(
+    h: &Hardware,
+    head: f64,
+    engaged: [f64; 2],
+    room: &mut impl FnMut(Option<Spot>, &mut B) -> Option<ToolRoom>,
+    backend: &mut B,
+) -> Option<Body> {
+    let loose = h.loose.as_ref().filter(|b| b.unknown().is_none())?;
+    let (mut rooms, mut own_rooms) = (Vec::new(), Vec::new());
+    let mut axis = [0.0, 0.0, 1.0];
+    for spot in loose.at_once() {
+        let room = room(Some(*spot), backend)?;
+        axis = room.axis;
+        rooms.push(room.build(backend, room.diameter).ok()?);
+        own_rooms.push(room.build(backend, head).ok()?);
+    }
+    let mut boxed =
+        |all: &[Handle]| as_one(all, backend).map(|(solid, bounds)| (solid, Some(bounds)));
+    Some(Body {
+        solid: h.pieces.first()?.solid?,
+        threaded: None,
+        shank: None,
+        apart: None,
+        tool: Some([boxed(&rooms)?, boxed(&own_rooms)?]),
+        engaged,
+        off_thread: 0.0,
+        legs: vec![(axis, None)],
     })
 }
 
@@ -1017,24 +1089,24 @@ impl LocatedGeom<'_> {
             }
     }
 
-    /// Whether `x` is a legacy bolt: judged by its tool room alone, past other parts.
+    /// Whether `x` is a legacy bolt: judged by its tool room and where it stands, past other parts.
     pub(super) fn by_tool_alone(&self, x: usize) -> bool {
-        self.is_legacy(x) && !self.aboard.goes_along(x)
+        self.places(x).is_some() && !self.aboard.goes_along(x)
     }
 
-    fn is_legacy(&self, x: usize) -> bool {
-        self.item(x).is_some_and(|i| i.legacy)
+    /// [`Item::places`].
+    fn places(&self, x: usize) -> Option<usize> {
+        self.item(x).and_then(|i| i.places)
     }
 
-    /// Whether nothing about the pair `(x, o)` is judged: a legacy bolt stands on the stack
-    /// axis, wherever its hole really is, so its place says nothing about its own parts and
-    /// other hardware.
+    /// Whether nothing about the pair `(x, o)` is judged: a legacy bolt and its own parts, or two of which one may be
+    /// in several places (that each has one beside the other is known: [`super::spots`]).
     pub(super) fn unjudged(&self, x: usize, o: usize) -> bool {
-        let legacy_pair = |h: usize, y: usize| {
-            self.is_legacy(h)
-                && (self.item(y).is_some() || self.item(h).is_some_and(|i| i.members.contains(&y)))
+        let own = |h: usize, y: usize| {
+            self.places(h).is_some() && self.item(h).is_some_and(|i| i.members.contains(&y))
         };
-        legacy_pair(x, o) || legacy_pair(o, x)
+        let both = self.places(x).zip(self.places(o));
+        own(x, o) || own(o, x) || both.is_some_and(|(a, b)| a > 1 || b > 1)
     }
 
     /// The tool room of `x` against `o`, when it is judged ([`Self::unjudged`]).
@@ -1174,7 +1246,7 @@ impl LocatedGeom<'_> {
     }
 
     /// `body` of a piece of hardware where it is against `o`, as a sweep of no length.
-    fn in_place(&self, (body, bounds): Boxed, o: usize) -> SweepSpec {
+    pub(super) fn in_place(&self, (body, bounds): Boxed, o: usize) -> SweepSpec {
         SweepSpec {
             from: SweepFrom::Seat(body),
             mbox: bounds,

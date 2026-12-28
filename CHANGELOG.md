@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.41.0] - 2026-12-28
+
+### Changed
+
+- **A bolt without a locator is checked at every hole it may be in.** datum looked at the axis between the holes, where no hole is, and could say
+  ORDERED although a cover stands over every hole (#327). Free at every place: the order holds. Free at none: it is refused, with the part named. Free
+  at some: undecided, with the places; give the bolt a locator.
+- **Two bolts never share a hole.** Two or more bolts without a locator could all be put into the same one (#333). Now each needs a place of its own.
+- The examples `bolted_assembly`, `blocked_screw` and `sub_assembly` had several bolts in one bore. Each bolt has its own hole and a locator now.
+
+### Fixed
+
+- The shank of such a bolt that meets a third part is seen, and the viewer turns it about its own axis.
+
 ## [0.46.40.0] - 2026-12-28
 
 ### Fixed

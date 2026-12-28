@@ -243,8 +243,8 @@ The Fusion recipe (`docs/targets/fusion/spike/15-joint-origins.ts`, engine `Late
   the pose the model computes (1e-5) and throws otherwise.
 
 **The replay** (`crates/datum-occt/tests/param_assembly.rs`, CI): every example whose
-deliverable is an assembly and lowers (15, plus `pegboard` and the `hinge` acceptance
-source), replayed at the default point and at each free Length / Angle parameter × 1.25, every
+deliverable is an assembly and lowers (15, plus `pegboard`, `hinge`, `bolted_stack` and `nested_stack`,
+acceptance sources in `crates/datum-param/tests/acceptance`), replayed at the default point and at each free Length / Angle parameter × 1.25, every
 component, member occurrence and fastener / panel nut compared with datum's own build (the
 fasteners and nuts against `assembly_export::place_hardware`, the assembled STEP's): at the
 default point all equal (worst 1.6e-15 relative); at the moved points only the `W0920`
@@ -252,8 +252,8 @@ occurrences and the frozen components (and their occurrences) deviate.
 
 | assembly | moved | deviates there | why |
 | --- | --- | --- | --- |
-| `bolted_assembly` | `plate_d`, `plate_height` | — | the stack height and the screws' seat follow |
-| `sub_assembly`, `blocked_screw`, `bolt_circle` | every parameter | — | |
+| `bolted_stack` | `plate_d`, `plate_height` | — | the stack height and the screws' seat follow |
+| `nested_stack`, `bolt_circle` | every parameter | — | |
 | `pegboard`, `hinge` | every parameter | — | located frames follow their locators; the pivot's frames follow `pin_x`, `plate_t` |
 | `glued_assembly`, `bayonet_mount` | (no parameter) | — | |
 | `panel_mount_nut` | `nut_t` | `socket nut` (`W0920`) | the nut's top is MEASURED on the nut solid |
@@ -265,8 +265,8 @@ stripped, `MCP.IO` STEP into a new empty directory, `datum inspect` against `dat
 
 | case | default | after the change | joints |
 | --- | --- | --- | --- |
-| `bolted_assembly` | 4 / 4 bodies identical | `plate_d` 40 → 50, `plate_height` 6 → 8: 4 / 4 identical — `b` at z 8..16, both screws −24..24 | 3 rigid (b on a's top; the screws on b's top, offset −40 mm); `a` grounded |
-| `sub_assembly` | 7 / 7 identical (`br:1/a:1`, `br:1/a:2`, `a:3`, 4 screws) | `plate_d` 40 → 50: 7 / 7 identical (nothing reads it) | 6 rigid, nested through proxies; `br` and `br/a` grounded |
+| `bolted_stack` | 4 / 4 bodies identical | `plate_d` 40 → 50, `plate_height` 6 → 8: 4 / 4 identical — `b` at z 8..16, both screws −24..24 | 3 rigid (b on a's top; the screws on b's top, offset −40 mm); `a` grounded |
+| `nested_stack` | 7 / 7 identical (`br:1/a:1`, `br:1/a:2`, `a:3`, 4 screws) | `plate_d` 40 → 50: 7 / 7 identical (nothing reads it) | 6 rigid, nested through proxies; `br` and `br/a` grounded |
 | `hinge` (acceptance source) | 3 / 3 identical (the base's top merged by Fusion: 9 faces vs datum's 12, same measures) | `pin_x` 10 → 12, `plate_t` 10 → 12: 3 / 3 identical; the lever's revolute joint driven to −45° = datum built with `at: 45deg`: 3 / 3 identical | lever: REVOLUTE about z, limits −60° … 30° (datum's −30° … 60°, reversed: the lever is the pivot's first operand); a value of 40° is refused by the limit; cap: rigid |
 | `pegboard` (script check) | `POSE` checks pass | `w` 60 → 80, `t` 5 → 7: the pegs at x 20 / 60, z 7 | 2 rigid, origins `w / 4`, `3 w / 4`, `d / 2`, `t` |
 
@@ -441,25 +441,25 @@ with the changed values, against datum built from a copy of the source with thos
 | Case | default | after the change | notes |
 | --- | --- | --- | --- |
 | `box_plate` (single part) | 0 / 0 (12000 mm³, 5800 mm²; centroid, box, 6 faces, 12 edges identical) | width 60 → 80: 0 / 0 (16000 / 7600) | one component built in the root, three user parameters |
-| `sub_assembly` (nested, copies, purchased) | all 7 bodies identical to `datum assembly -o` (volume, area, centroid, box, faces); component `a` = `datum export`'s `br_a` / `br_b` / `cover` | plate_d 40 → 50: unchanged on both sides (no part reads `plate_d`) | Fusion's tree `br:1/a:1`, `br:1/a:2`, `a:3` (ONE component `a`, 3 occurrences), `ISO 4762 M8x40:1…4` (purchased, part number set, envelope frozen) |
-| `bolted_assembly` (purchased, copies made differently) | all 4 bodies identical to `datum assembly -o`; `a`, `b` = `datum export`'s | plate_d 40 → 50, plate_height 6 → 8: both components follow exactly (15305.8394 mm³, 5284.1588 mm², own frame = `datum export`); poses FIXED — `b` stays at z 6 (datum 8), the screws at −28 (datum −24): exactly the three `W0920` the export printed | two components (`a` machined, `b` printed: datum's distinct-print rule), one purchased with 2 occurrences |
-| `sub_assembly` split (`DATUM_FUSION_CALL_BYTES=8000`) | `product.fusion.data-1.ts` then `product.fusion.ts` in the active document: every measure equal to the inline run | — | the frozen envelope read back from the design's attributes |
+| `nested_stack` (nested, copies, purchased) | all 7 bodies identical to `datum assembly -o` (volume, area, centroid, box, faces); component `a` = `datum export`'s `br_a` / `br_b` / `cover` | plate_d 40 → 50: unchanged on both sides (no part reads `plate_d`) | Fusion's tree `br:1/a:1`, `br:1/a:2`, `a:3` (ONE component `a`, 3 occurrences), `ISO 4762 M8x40:1…4` (purchased, part number set, envelope frozen) |
+| `bolted_stack` (purchased, copies made differently) | all 4 bodies identical to `datum assembly -o`; `a`, `b` = `datum export`'s | plate_d 40 → 50, plate_height 6 → 8: both components follow exactly (15305.8394 mm³, 5284.1588 mm², own frame = `datum export`); poses FIXED — `b` stays at z 6 (datum 8), the screws at −28 (datum −24): exactly the three `W0920` the export printed | two components (`a` machined, `b` printed: datum's distinct-print rule), one purchased with 2 occurrences |
+| `nested_stack` split (`DATUM_FUSION_CALL_BYTES=8000`) | `product.fusion.data-1.ts` then `product.fusion.ts` in the active document: every measure equal to the inline run | — | the frozen envelope read back from the design's attributes |
 
 The "poses FIXED" entries above are the runs before the joints (Phase 6): with joints every pose
 follows the parameters (§3.2, the same examples re-run).
 
 **Report labels.** Fusion lists the occurrences `addNewComponent` made before those
-`addExistingComponent` made (the root of `sub_assembly`: `br:1`, `ISO 4762 M8x40:1`, `a:3` =
+`addExistingComponent` made (the root of `nested_stack`: `br:1`, `ISO 4762 M8x40:1`, `a:3` =
 `cover`, then screws 2–4), so index paths would label `bodies` entries with the wrong member.
 Every occurrence the script places carries the script's own id instead — an attribute
 (`datum` / `occurrence`) on the native occurrence, set by `tag(oK, K)` right where it is placed,
 numbered in placement order (`writer::occurrence_ids`, the same map that names the `o<id>`
 variables) — and `MEMBERS` holds the paths of those ids, which the prelude's `occAt` matches in
 the build script and in the separate parameters script alike. Checked in real Fusion (fourth
-session, engine `Latest`): `sub_assembly` and `bolted_assembly` label all 7 / 4 bodies with their
+session, engine `Latest`): `nested_stack` and `bolted_stack` label all 7 / 4 bodies with their
 member, each equal to `datum assembly -o`'s STEP body of that name (volume, area, centroid,
 box); after the parameters scripts (`plate_d` 50; `plate_d` 50, `plate_height` 8) the same
-members are found by tag (`bolted_assembly`: 15305.8394 mm³ per plate as before).
+members are found by tag (`bolted_stack`: 15305.8394 mm³ per plate as before).
 
 ## 7. The IR → model lowering (`datum_param::lower`)
 

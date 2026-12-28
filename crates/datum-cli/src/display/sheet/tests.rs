@@ -33,6 +33,8 @@ impl Fixture {
     }
 
     fn at(design: &std::path::Path) -> Fixture {
+        // What `main` does first: a stack is measured by the kernel.
+        datum_occt::measure_stacks();
         let args = BuildArgs::default();
         let compiled = compile(design, &args);
         let Outcome::Built(mut built) = construct(design, &args, &compiled, None) else {
@@ -274,7 +276,7 @@ fn the_same_parts_are_one_row_as_in_the_bill_of_materials() {
     assert_eq!(super::tests::rows(&sub.sheet(Units::Parts).layout), wanted);
 }
 
-/// Such bolts are drawn on the axis of the stack: the order holds for them, the place does not.
+/// Such bolts are drawn in a hole they may be in: the order holds for them wherever they are, the place is not known.
 #[test]
 fn a_proven_order_says_that_the_place_of_a_bolt_is_not_known() {
     let titled = |mut fixture: Fixture| {
@@ -286,17 +288,17 @@ fn a_proven_order_says_that_the_place_of_a_bolt_is_not_known() {
         title.map(str::to_string).collect::<Vec<_>>()
     };
     let proven = "mounting order proven: every part leaves the way it goes in";
-    let stacked = titled(Fixture::example("bolted_assembly"));
+    let fixture = |name: &str| {
+        let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/hardware");
+        Fixture::at(&std::path::Path::new(fixtures).join(name))
+    };
+    let stacked = titled(fixture("bolts_without_a_locator.datum"));
     assert_eq!(stacked[2], proven);
     let entry = mounting::UNPLACED;
-    let remark = format!("not checked: {entry} (these bolts stand on the stack axis)");
+    let remark = format!("not checked: {entry} (each is drawn in one it may be in)");
     assert_eq!((stacked.len(), &stacked[3]), (5, &remark));
 
-    let placed = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/hardware/mixed_bolts.datum"
-    );
-    let placed = titled(Fixture::at(std::path::Path::new(placed)));
+    let placed = titled(fixture("mixed_bolts.datum"));
     assert_eq!((placed.len(), placed[2].as_str()), (4, proven));
 }
 

@@ -158,7 +158,7 @@ fn remark(subject: &Subject<'_>) -> Option<String> {
     let ordered = subject.mountings.proven(subject.assembly.node)?;
     let unplaced = ordered.not_checked.iter().find(|n| *n == UNPLACED)?;
     Some(format!(
-        "not checked: {unplaced} (these bolts stand on the stack axis)"
+        "not checked: {unplaced} (each is drawn in one it may be in)"
     ))
 }
 

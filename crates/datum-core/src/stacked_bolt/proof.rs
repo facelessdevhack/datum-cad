@@ -635,6 +635,8 @@ pub(crate) enum Shows {
     NoPlace,
     /// Nor would there be one if its head held everywhere: its core gets into both parts nowhere.
     NoWay,
+    /// There is none but those it was told of ([`Proof::takes_note`]).
+    Listed,
 }
 
 /// A point where something is in the way of a bolt: so much (`more`, mm³) more of that is in its core than may be, from the
@@ -1048,7 +1050,7 @@ impl Proof {
         let core = self.core();
         let half = 0.5 * self.bolt.nominal;
         let held = usize::from(self.threaded);
-        if self.goal.shows == Shows::Holds
+        if matches!(self.goal.shows, Shows::Holds | Shows::Listed)
             && h < half
             && self.held[held].has_within(square.at, half - h)
         {
@@ -1590,7 +1592,7 @@ impl Proof {
         let mut beside = beside.map(|(far, off)| far + off + h);
         let room = match self.goal.shows {
             Shows::NoPlace | Shows::NoWay => self.room_in(l),
-            Shows::Holds | Shows::Not => self.core(),
+            Shows::Holds | Shows::Not | Shows::Listed => self.core(),
         };
         if beside.any(|far| far < room) {
             return true;

@@ -211,6 +211,8 @@ fn cases() -> Vec<PathBuf> {
     let mut out = inputs_under(&repo().join("examples"));
     out.push(repo().join("crates/datum-param/tests/acceptance/pegboard.datum"));
     out.push(repo().join("crates/datum-param/tests/acceptance/hinge.datum"));
+    out.push(repo().join("crates/datum-param/tests/acceptance/bolted_stack"));
+    out.push(repo().join("crates/datum-param/tests/acceptance/nested_stack.datum"));
     out
 }
 
@@ -218,7 +220,7 @@ fn cases() -> Vec<PathBuf> {
 // lowered assembly (nested, copies, purchased hardware, panel nuts, located glue / nest /
 // bolt frames, a pivot, gears) reproduces datum at the default point, and at a point moving
 // each parameter the joints put every part where datum's re-solve does (only W0920 / frozen
-// sites may differ); bolted_assembly and the hinge follow every parameter; fails_when=a
+// sites may differ); bolted_stack and the hinge follow every parameter; fails_when=a
 // joint frame, its direction or its motion drifts from datum's solve, a warned pose is not
 // the only deviation, a fastener stays behind; why_new=Phase 6 joints (poses follow the
 // parameters); seam=the replay (OCCT); no_claim=real Fusion (the acceptance runs)
@@ -228,13 +230,15 @@ check_in_parts!(
 );
 
 /// Cases that certainly are assemblies the export lowers.
-const LOWERED: [&str; 6] = [
+const LOWERED: [&str; 8] = [
     "examples/sub_assembly.datum",
     "examples/bolted_assembly",
     "examples/panel_mount_nut.datum",
     "examples/glued_assembly.datum",
     "crates/datum-param/tests/acceptance/pegboard.datum",
     "crates/datum-param/tests/acceptance/hinge.datum",
+    "crates/datum-param/tests/acceptance/bolted_stack",
+    "crates/datum-param/tests/acceptance/nested_stack.datum",
 ];
 
 fn follow_the_parameters(part: usize, parts: usize) {
@@ -285,7 +289,7 @@ fn follows(case: &str, path: &Path) -> Result<Vec<String>, String> {
     Ok(failures)
 }
 
-// Value: protects=the Phase 6 promise on the cases the user named: bolted_assembly's plate b
+// Value: protects=the Phase 6 promise on the cases the user named: bolted_stack's plate b
 // and both screws follow `plate_height` (6 → 8: b at z 8, the screws at −24) and `plate_d`
 // with NO W0920, every body equal to datum's assembled STEP; the hinge's lever and cap follow
 // `pin_x` / `plate_t`, its pivot a revolute joint limited to datum's range (reversed: the
@@ -293,7 +297,7 @@ fn follows(case: &str, path: &Path) -> Result<Vec<String>, String> {
 // why_new=Phase 6; seam=the replay (OCCT); no_claim=real Fusion (MODEL.md §3.2)
 #[test]
 fn bolted_plates_and_the_hinge_follow_every_parameter() {
-    let path = repo().join("examples/bolted_assembly");
+    let path = repo().join("crates/datum-param/tests/acceptance/bolted_stack");
     let l = lowered(&path).expect("lowered");
     assert!(
         !l.diagnostics

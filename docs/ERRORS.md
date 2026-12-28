@@ -1139,7 +1139,12 @@ there. The report names both lengths:
 ```
 So is one that is in its thread, its nut or its insert by less than one turn, one that meets the floor of its
 hole before its head is down, and one that has no place in its two parts (their holes are not in line, or its
-head falls through the upper one).
+head falls through the upper one). And so are bolts without a locator that are more than the holes for them, or
+than those that are free:
+```
+`ISO 4762 M8x40` and `ISO 4762 M8x40-2` cannot both be put in: there is only one place for them, at (0, 0) mm (x, y)
+```
+**Fix:** a hole for each bolt, and a locator on both its interfaces.
 **Fix:** a longer bolt, a deeper seat for its head, or a wider one when the head sits on its rim. A bolt
 that ends in a wide stretch of its hole, before the stretch of its own width, or in a hole wider than its
 head with no thread farther in, is INDETERMINATE (exit `3`): an insert or a nut may hold it there or
@@ -1155,7 +1160,9 @@ not all places could be looked at, the report says why in brackets: two STLs, an
 part open somewhere under it with no thread, a hole of few facets in an STL, or, for a bolt that is too
 short at those that were, more than 64 places that differ, some where it seemed to be long enough and of
 which only one was measured, or so many walls that the search for openings ended at its limit. Give both
-its interfaces a locator. Bolt and washer are tried as one piece. Where only the one after the other gets
+its interfaces a locator. The same helps where a part is in the way of a bolt without a locator at one of its
+holes and not at another: that is INDETERMINATE, and the report names both. Without a locator its washer and its
+nut (as it stands when tight) need room like its head and shank. Bolt and washer are tried as one piece. Where only the one after the other gets
 in (the washer from the side under a roof, then the bolt through a hole in that) the report says so, and
 the result is INDETERMINATE. One that stands beside the part it is screwed into is `OBSTRUCTED`: move the
 interface to where the hole is. So is one that points away from that part: name the part with the thread

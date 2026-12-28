@@ -188,6 +188,35 @@ fn a_place_the_search_missed_is_found() {
     }
 }
 
+// Value: protects=a list of places is told to be complete only when no other hole holds the bolt or may, however well it
+// holds there; fails_when=a hole that the search missed is passed over because the bolt is long enough in it (a cover over
+// that one is not looked for); why_new=the proof of the length says nothing of such a hole; seam=what the search found is
+// handed in here; no_claim=how high the head sits
+#[test]
+fn a_place_that_is_not_on_the_list_is_found() {
+    let hole = |at, wide| square(at, wide, THROUGH);
+    let lid = [hole(A, 3.4), hole(B, 3.4)];
+    let thread = |at| square(at, 2.6, [-18.0, 1.0]);
+    let clear = |at| square(at, 3.4, [-21.0, 1.0]);
+    let listed = |base: &[Block], threaded: bool, known: &[[f64; 2]]| {
+        let mut proof = proof(&lid, base, threaded, known);
+        proof.goal.shows = Shows::Listed;
+        missed(proof)
+    };
+    let near = |at: Option<[f64; 2]>, hole: [f64; 2]| {
+        at.is_some_and(|at| (at[0] - hole[0]).hypot(at[1] - hole[1]) < 1.6)
+    };
+    let both = [thread(A), thread(B)];
+    assert!(near(listed(&both, true, &[A]), B));
+    assert_eq!(listed(&both, true, &[A, B]), None);
+    // (A hole that is merely open is none beside one with a thread, and one where there is none.)
+    let one = [thread(A), clear(B)];
+    assert_eq!(listed(&one, true, &[A]), None);
+    let open = [clear(A), clear(B)];
+    assert!(near(listed(&open, false, &[A]), B));
+    assert_eq!(listed(&open, false, &[A, B]), None);
+}
+
 /// As [`proof`], of a base that is `a_mesh`, or not.
 fn of_facets(lid: &[Block], base: &[Block], goal: Goal, a_mesh: bool) -> Proof {
     let whole = |heights| block([0.0; 2], [60.0, 30.0], heights);

@@ -1660,7 +1660,7 @@ fn main() {{
     // (Over the small bolt, clear of the tool of the one into the table.)
     let (order, _) = mounted_by(&machine("14mm"), OrderSearch::Pruned);
     assert!(order.has_no_order(), "{}", order.detail);
-    let why = "`ISO 4762 M3x10` cannot be put in: `pin` (part #5) is in the way of its head";
+    let why = "`ISO 4762 M3x10` cannot be put in: `pin` (part #5) is in the way of its tool";
     assert!(order.detail.contains(why), "{}", order.detail);
     let (order, _) = mounted_by(&machine("100mm"), OrderSearch::Pruned);
     assert!(order.is_ordered(), "{}", order.detail);

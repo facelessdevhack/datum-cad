@@ -2503,14 +2503,14 @@ async fn stdout_carries_the_protocol_and_nothing_else() {
     agent.close().await;
 }
 
-/// The same with the real child on an example of the repository: what the user clicks, what the
+/// The same with the real child on a design of the repository: what the user clicks, what the
 /// agent looks up and what it changes are one and the same bore.
 #[cfg(feature = "occt")]
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_real_kernel_a_click_leads_to_the_source_and_back() {
     let agent = Agent::with(false, false).await;
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sub_assembly.datum");
-    let source = std::fs::read_to_string(example).unwrap();
+    let acceptance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../datum-param/tests/acceptance");
+    let source = std::fs::read_to_string(acceptance.join("nested_stack.datum")).unwrap();
     agent.put("sub_assembly.datum", &source);
     let design = agent.dir.path().join("sub_assembly.datum");
     let bore = 1 + source
