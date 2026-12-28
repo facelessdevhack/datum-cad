@@ -476,6 +476,19 @@ impl Placed {
         Ok(false)
     }
 
+    /// Whether a corner of `other` lies in this solid, farther than `deep` (mm) from its surface. The surfaces of the two may
+    /// touch and cross.
+    pub fn holds_a_corner(&self, other: &Placed, deep: f64) -> Answer<bool> {
+        let there = self.towards(other);
+        for p in &other.known.corners {
+            work::tick();
+            if self.known.room_around(&moved(p, &there))? > deep {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether its box holds a corner of `other`.
     fn may_hold(&self, other: &Placed) -> Answer<bool> {
         let around = self.known.around()?;

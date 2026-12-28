@@ -75,10 +75,10 @@ impl Stack<'_> {
         for f in named.fasteners {
             let e = &self.graph.edges[f.edge];
             let conn = &self.design.connectors[e.connector];
-            let (Some(screw), false) = (
-                conn.fastener(),
-                bolts.iter().any(|b| b.connector == e.connector),
-            ) else {
+            // (What holds the place the machine stands in together is in from the start.)
+            let known = bolts.iter().any(|b| b.connector == e.connector)
+                || self.is_place(e.a) && self.is_place(e.b);
+            let (Some(screw), false) = (conn.fastener(), known) else {
                 continue;
             };
             let kind = HardwareKind::Bolt {
@@ -154,6 +154,16 @@ impl Stack<'_> {
 
     fn boxed(&self, backend: &mut impl GeometryBackend, h: Handle) -> Option<BBox> {
         self.gated.then(|| member_box(backend, h)).flatten()
+    }
+
+    fn is_place(&self, m: usize) -> bool {
+        self.design.is_place(self.graph.parts[m].shape)
+    }
+
+    /// Whether `bolt` meets member `m` where the parts `present` are in: one into the place the machine
+    /// stands in goes in there, and all of that is there.
+    fn meets(&self, bolt: &Bolt, m: usize, present: &[bool]) -> bool {
+        present[m] || self.is_place(m) && bolt.members.iter().any(|&own| self.is_place(own))
     }
 
     /// `body` lifted by the sweep's whole height (or not at all) past `other`.
@@ -251,7 +261,7 @@ impl Stack<'_> {
         }
         let tool = |i: usize, present: &[bool]| -> Status {
             (0..n)
-                .filter(|&m| present[m])
+                .filter(|&m| self.meets(&bolts[i], m, present))
                 .map(|m| worst(verdicts[i * n + m][0], verdicts[i * n + m][2]))
                 .fold(Status::Pass, worst)
         };
@@ -260,7 +270,8 @@ impl Stack<'_> {
         let ranks = super::hardware::ranks(self.design, &all);
         let mut backwards: Vec<usize> = (0..bolts.len()).collect();
         backwards.sort_by_key(|&i| std::cmp::Reverse((ranks[i], i)));
-        let mut present = vec![true; n];
+        // (Not the place the machine stands in.)
+        let mut present: Vec<bool> = (0..n).map(|m| !self.is_place(m)).collect();
         let mut fitted = vec![true; bolts.len()];
         let mut taken: Vec<Result<usize, usize>> = Vec::new(); // a member, or (`Err`) a bolt
         let mut open = false;
@@ -271,7 +282,8 @@ impl Stack<'_> {
                 .copied()
                 .filter(|&m| m != 0 && present[m])
                 .collect();
-            if left.is_empty() {
+            // (A bolt between the ground part and the place is still in then.)
+            if left.is_empty() && !fitted.contains(&true) {
                 break;
             }
             open = false;
@@ -392,7 +404,7 @@ impl Stack<'_> {
         };
         let mut out = Vec::new();
         for (i, b) in bolts.iter().enumerate().filter(|(i, _)| fitted[*i]) {
-            let there = || (0..present.len()).filter(|&m| present[m]);
+            let there = || (0..present.len()).filter(|&m| self.meets(b, m, present));
             let blocks = |what: usize, st| there().find(|&m| verdicts(i, m)[what] == st);
             let blocker = (blocks(0, Status::Fail).map(|m| (m, "tool")))
                 .or_else(|| blocks(2, Status::Fail).map(|m| (m, "head")));

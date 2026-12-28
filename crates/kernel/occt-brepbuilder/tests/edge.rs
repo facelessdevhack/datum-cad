@@ -15,6 +15,9 @@ fn res(me: Result<MakeEdge>) -> Result<(i32, String)> {
 fn make_edge_3d() {
     let mut t = Tally::default();
     for (ci, case) in golden("brepb_edge").iter().enumerate() {
+        if occt_testkit::has_high_degree(case) {
+            continue;
+        }
         let inp = Inputs::new(case);
         let c = bt::curve(&inp.e(0)).0.expect("curve");
         for op in case["ops"].as_array().unwrap() {

@@ -56,6 +56,7 @@ pub mod ch_builder;
 mod ch_builder_c2;
 mod ch_builder_c3;
 pub mod ch_fi3d;
+mod corner_check;
 pub mod fil_builder;
 mod fil_builder_c2;
 mod fil_builder_c3;

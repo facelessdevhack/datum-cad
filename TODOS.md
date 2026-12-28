@@ -826,12 +826,21 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
-Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103 to #105, #110, #129, #133, #138 to #140,
-#142, #143, #148 to #151, #153 to #155, #157, #162, #169, #172, #178, #179, #181 to #186, #189, #190, #195 to #199, #201 to #203, #206 to #208, #217,
-#218, #220, #229, #231 to #234, #238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304 to #306, #310, #311, #313, #317 to #324, #327
-to #333, #336 to #338, #340, #341, #343 to #347, #352 to #354, #356. Worst first: wrong geometry or results that pass (#310, #189, #190).
+Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #98, #103, #110, #129, #133, #138, #139, #142,
+#143, #148 to #151, #153 to #155, #157, #169, #172, #178, #179, #181 to #186, #195 to #199, #203, #206 to #208, #217, #218, #220, #231, #232, #234,
+#238, #239, #243, #244, #246, #258, #260, #264, #266, #271, #295, #304, #310, #311, #313, #318 to #324, #327 to #333, #337, #338, #340, #341, #343 to
+#347, #352 to #354, #356, #358, #359, #361, #363 to #365, #367, #368, #370 to #372, #374 to #379, #381 to #384. Worst first: wrong geometry or results
+that pass (#310).
 
 ## Completed
+
+- **[P1] Measures that were wrong and stated as facts (#105, #162, #229)** — **Completed:** v0.46.5.0 (2026-12-28). Splines above degree 14 are evaluated in another way, the shared area of a region that comes out empty is held against the crossings, and the centre of mass counts shared places once.
+
+- **[P1] Bought parts as obstacles, `place(…)` (#189, #190, #201, #202, #233)** — **Completed:** v0.46.4.0 (2026-12-28). `insertion/aboard.rs` counts every bought part but the ones that `place` names, also beside springs; bolts into the place are checked against all of it.
+
+- **[P2] Fit of a part in copies of its pocket, `fusion-push --only` (#305, #306, #336)** — **Completed:** v0.46.3.0 (2026-12-27). `discharge/held/places.rs` holds every copy of a part against every copy of its tray, what is emitted is measured where the pocket was built, and `--only` compares with the whole export.
+
+- **[P1] Corners where several rounds meet (#317)** — **Completed:** v0.46.2.0 (2026-12-27). `corner_check.rs` measures the surface at a corner against the balls that may stand there; corners that the ball touches on three faces are a piece of the ball.
 
 - **[P2] Mounting steps of chains, robot plan, swept bodies without a mesh (#191, #194, #200, #326, #342)** — **Completed:** v0.45.31.0 (2026-12-27). Every load of a link is checked in the state of its step, `robot-plan` takes the emitted assembly, and walls of one patch have their bounds, so ramps have a collision mesh.
 

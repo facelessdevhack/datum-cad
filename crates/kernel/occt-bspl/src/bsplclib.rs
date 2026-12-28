@@ -8,6 +8,7 @@
 //!
 //! Flat ("homogeneous") pole arrays of dimension `dim` store pole `i` (1-based) at `[(i-1)*dim, i*dim)`.
 
+use crate::high_degree::{self, MOST_FOR_POWERS};
 use crate::{epsilon, in_period, plib, Coords, Error, MAX_DEGREE};
 
 // =====================================================================================================
@@ -767,6 +768,7 @@ pub fn derivative(degree: i32, knots: &[f64], dim: usize, length: i32, order: i3
 #[inline]
 pub fn bohm(u: f64, degree: i32, n: i32, knots: &[f64], dim: usize, poles: &mut [f64]) {
     match dim {
+        _ if degree > MOST_FOR_POWERS => high_degree::derivatives(u, degree, n, knots, dim, poles),
         1 => bohm1(u, degree, n, knots, poles),
         2 => bohm_const::<2>(u, degree, n, knots, poles),
         3 => bohm_const::<3>(u, degree, n, knots, poles),
@@ -1563,6 +1565,7 @@ pub fn build_cache<P: Coords<D>, const D: usize>(
 
 /// BSplCLib::BuildCache (Array2 version, used by BSplCLib_Cache): rows of `Degree+1` Taylor coefficients,
 /// each `D` values plus a weight column when `weights` is given. `span_index` is the flat-knot span (1-based).
+/// Above [`MOST_FOR_POWERS`] the poles on the span instead.
 #[allow(clippy::too_many_arguments)]
 pub fn build_cache_array2<P: Coords<D>, const D: usize>(
     parameter: f64,
@@ -1580,6 +1583,14 @@ pub fn build_cache_array2<P: Coords<D>, const D: usize>(
         let (param, rational, dim) =
             prepare_eval::<P, D>(parameter, span_index, degree, periodic, poles, weights, flat_knots, None, &mut l.poles, &mut l.knots);
         let shift = if weights.is_some() && !rational { dim + 1 } else { dim };
+        if degree > MOST_FOR_POWERS {
+            high_degree::poles_of_span(degree, &l.knots, dim, &mut l.poles);
+            for (row, pole) in cache.chunks_exact_mut(shift).zip(l.poles.chunks_exact(dim)).take(degree as usize + 1) {
+                row.fill(1.0);
+                row[..dim].copy_from_slice(pole);
+            }
+            return Ok(());
+        }
         bohm(param, degree, degree, &l.knots, dim, &mut l.poles);
         let mut coeff = 1.0;
         let mut c = 0usize;

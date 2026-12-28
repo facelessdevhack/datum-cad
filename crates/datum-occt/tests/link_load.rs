@@ -59,6 +59,28 @@ fn order(compiled: CompileResult) -> InsertionOrder {
     solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new())
 }
 
+// Value: protects=the place a machine stands in is in no link's way when the chain is laid in (#202), and a
+// bought roof over it that is no place is, and is named with the word; fails_when=the chain's own check takes
+// every member for an obstacle, while the order of the rest leaves the place out; why_new=no ride had a place;
+// seam=none
+#[test]
+fn a_chain_is_laid_in_past_all_but_the_place() {
+    // (The beacon is in no way, and not named.)
+    let raw = "    let b1 = raw;
+    let beacon = reference(move(box(5mm, 5mm, 5mm), 400mm, 0mm, 0mm));
+    let roof = reference(move(box(200mm, 200mm, 2mm), -100mm, -100mm, 60mm));";
+    let under = chain("b1", raw, "beacon, roof");
+    let kept_out = order(compile(&under));
+    assert!(kept_out.has_no_order(), "{}", kept_out.detail);
+    let word = "if the machine stands in it, write `place(roof);`";
+    assert!(kept_out.detail.ends_with(word), "{}", kept_out.detail);
+    let emit = "    emit chain;";
+    assert!(under.contains(emit), "the example changed");
+    let placed = under.replace(emit, &format!("    place(roof);\n{emit}"));
+    let found = order(compile(&placed));
+    assert!(found.is_ordered(), "{}", found.detail);
+}
+
 // Value: protects=a part goes onto its link along the pocket it sits in, at whatever angle the link stands
 // in the track and the pocket in the link, and one that is shut in has no order; fails_when=only the mate's
 // axis and the world's are tried (NO-ORDER on a link that lies along neither); why_new=the pod of

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use occt_bndbase::BndBox;
 use occt_bop::Operation;
 use occt_brepextrema::nearest::{crossing, nearest, within, ONE_POINT};
+use occt_gp::XYZ;
 use occt_parallel::work;
 use occt_topo::brep::tool::{degenerated, tolerance_edge};
 use occt_topo::top_exp::map_shapes;
@@ -22,7 +23,7 @@ use crate::context::{OcctCtx, UniquePtr};
 use crate::error::{
     at_most, called, fail, in_words, keep_a_reserve, message, Answer, Failure, Result,
 };
-use crate::integral::Integral;
+use crate::integral::{volume_properties, Integral};
 use crate::operands::{common_room, Operands, Piece, Placed};
 use crate::second_look::{ball_in_both, ball_outside, is_little, off, Ball};
 use crate::skins::remedy_for;
@@ -280,7 +281,7 @@ fn shared_at_least(a: &Placed, b: &Placed, volume: f64) -> Answer<Option<Ball>> 
 
 /// A place where a face of the one goes through the other, by a search of its own that ends soon. (The boolean looks for all
 /// of them, and says so itself when it cannot tell.)
-fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
+pub(crate) fn where_they_cross(a: &Placed, b: &Placed) -> Answer<Option<[f64; 3]>> {
     let place = crossing(&a.known.body, &b.known.body, &a.towards(b))?;
     let point = place.map(|place| place.points[0].transformed(a.place().transformation()));
     Ok(point.map(|p| [p.x(), p.y(), p.z()]))
@@ -734,6 +735,126 @@ impl OcctCtx {
             Ok(told)
         })
     }
+}
+
+/// So many places that several bodies share are looked at for one centre of mass.
+const MOST_SHARED: usize = 2_000;
+
+/// A volume that counts too often (-1) or not often enough (1) where the bodies of a shape are added up.
+pub(crate) struct Correction {
+    pub sign: f64,
+    /// Its volume (mm³). What that may be off by is somewhere in the shape.
+    pub volume: Integral,
+    pub centre: XYZ,
+    pub centre_error: f64,
+}
+
+impl Correction {
+    /// `body`, whose volume is off by no more than `error` (mm³).
+    fn of(sign: f64, body: &Shape, error: f64) -> Answer<Correction> {
+        let all = volume_properties(body)?;
+        Ok(Correction {
+            sign,
+            volume: Integral { error, ..all.mass },
+            centre: all.centre,
+            centre_error: all.centre_error,
+        })
+    }
+
+    /// Nothing, give or take `error` (mm³).
+    fn unsure(error: f64) -> Correction {
+        Correction {
+            sign: 1.0,
+            volume: Integral { value: 0.0, error },
+            centre: XYZ::default(),
+            centre_error: 0.0,
+        }
+    }
+}
+
+/// What has to be added to the bodies of `s` one by one, or taken off them, so that every place counts once.
+pub(crate) fn counted_too_often(kept: &Operands, s: &Shape) -> Answer<Vec<Correction>> {
+    let mut parts = Vec::new();
+    let loose = Explorer::new(s, ShapeEnum::Face, ShapeEnum::Solid).more();
+    if loose || Explorer::find(s, ShapeEnum::Solid).take(2).count() > 1 {
+        keep_a_reserve();
+        shared_among(kept, &kept.bodies_that_add_up(s)?, -1.0, &mut parts)?;
+    }
+    Ok(parts)
+}
+
+/// What a body shares with another one: the number of that, the volume they share, and how far (mm³) it is off.
+type SharedWith = (usize, Shape, f64);
+
+/// All bodies hold together what each one holds, less what it shares with those before it. That again are bodies that
+/// may overlap. One that lies in another adds nothing, and nobody has to ask what else it shares.
+fn shared_among(
+    kept: &Operands,
+    bodies: &[Piece],
+    sign: f64,
+    parts: &mut Vec<Correction>,
+) -> Answer<()> {
+    // By number those that lie in no other one so far, each with what it shares with those before it.
+    let mut own: Vec<(usize, Vec<SharedWith>)> = Vec::new();
+    for (k, x) in bodies.iter().enumerate() {
+        let (mut shares, mut within, mut gone) = (Vec::new(), false, Vec::new());
+        for &(i, _) in &own {
+            work::tick();
+            let shared = match share(x, &bodies[i], "centroid") {
+                // A range of what they share tells no middle.
+                Err(Failure::Between(_, _, why)) => return Err(*why),
+                told => told?,
+            };
+            let Integral { value, error } = shared.volume;
+            let Some(body) = shared.body.as_ref().filter(|_| value > 0.0) else {
+                continue;
+            };
+            if let Some(rest) = left_of(x, &shared)? {
+                parts.push(Correction::of(sign, &x.shape().shape, rest)?);
+                within = true;
+                break;
+            }
+            if let Some(rest) = left_of(&bodies[i], &shared)? {
+                parts.push(Correction::of(sign, &bodies[i].shape().shape, rest)?);
+                gone.push(i);
+            } else if value > NOTHING_SHARED {
+                shares.push((i, body.clone(), Overlap::or_nothing(&shared)?.error));
+            } else {
+                parts.push(Correction::unsure(value + error));
+            }
+        }
+        own.retain(|(i, _)| !gone.contains(i));
+        if !within {
+            own.push((k, shares));
+        }
+    }
+    let stays: Vec<usize> = own.iter().map(|(k, _)| *k).collect();
+    for (_, shares) in own {
+        let mut both = Vec::new();
+        for (_, body, error) in shares.iter().filter(|(i, ..)| stays.contains(i)) {
+            work::tick();
+            if parts.len() >= MOST_SHARED {
+                fail!("its bodies overlap in more than {MOST_SHARED} places");
+            }
+            parts.push(Correction::of(sign, body, *error)?);
+            both.append(&mut kept.pieces(&kept.of(body)?)?);
+        }
+        shared_among(kept, &both, -sign, parts)?;
+    }
+    Ok(())
+}
+
+/// Where all of `x` lies in the body that it shares `shared` with: how much (mm³) of it need not, for the volumes are only so
+/// exact.
+fn left_of(x: &Piece, shared: &Shared) -> Answer<Option<f64>> {
+    let whole = x.solid("centroid")?.known.volume()?;
+    let rest = whole.value - shared.volume.value;
+    let off = off(
+        whole.value + shared.volume.value,
+        whole.error + shared.volume.error,
+    );
+    let little = off.is_finite() && is_little(rest, whole.value.min(1.0), off);
+    Ok(little.then_some(rest.abs() + off))
 }
 
 /// Every two of `pieces`.

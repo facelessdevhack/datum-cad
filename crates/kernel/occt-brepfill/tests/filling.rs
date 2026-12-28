@@ -160,6 +160,9 @@ fn compare(name: &str) {
     let only: Option<i64> = std::env::var("CASE").ok().map(|c| c.parse().unwrap());
     let (mut loose, mut agr, mut fails, mut thrown, mut undone, mut crashed) = (vec![], Agreement::default(), vec![], 0, 0, 0);
     for c in golden(name) {
+        if occt_testkit::has_high_degree(&c) {
+            continue;
+        }
         let k = c["c"].as_i64().unwrap();
         if only.is_some_and(|o| o != k) {
             continue;

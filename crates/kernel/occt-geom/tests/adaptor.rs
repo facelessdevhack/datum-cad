@@ -44,6 +44,7 @@ fn build_curve(i: &mut In) -> Result<Curve> {
         }
         7 => {
             let (deg, per, rat, nk) = (i.int(), i.bool(), i.bool(), i.int() as usize);
+            i.degree(deg);
             let knots = i.fs(nk);
             let mults = i.ints(nk);
             let np = i.int() as usize;
@@ -57,6 +58,7 @@ fn build_curve(i: &mut In) -> Result<Curve> {
         }
         8 => {
             let (np, rat) = (i.int() as usize, i.bool());
+            i.degree(np as i32 - 1);
             let poles = i.pnts(np);
             if rat {
                 let w = i.fs(np);
@@ -284,6 +286,6 @@ fn dump_case() {
     let cases = occt_testkit::golden("geom_adaptor");
     let c = &cases[ci.parse::<usize>().unwrap()];
     let a: Vec<f64> = c["a"].as_array().unwrap().iter().map(occt_testkit::f).collect();
-    let r = seq(c["op"].as_str().unwrap(), &mut In { a: &a, i: 0 });
+    let r = seq(c["op"].as_str().unwrap(), &mut In::new(&a));
     println!("RUST {:?}", r.map(|v| v.iter().map(|x| format!("{x:e}")).collect::<Vec<_>>().join(" ")));
 }
