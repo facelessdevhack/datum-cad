@@ -130,8 +130,8 @@ pub use material::{
 };
 pub use mesh::{
     mesh_geometry, parse_msh, BoundaryFacet, CurvatureRefinement, CurvatureSizing, Geometry,
-    LocalSize, MeshOptions, TetMesh, DEFAULT_CURVATURE_ELEMENTS, DEFAULT_CURVATURE_MIN_FRACTION,
-    TETS_PER_CUBIC_SIZE,
+    InnerRound, LocalSize, MeshOptions, TetMesh, DEFAULT_CURVATURE_ELEMENTS,
+    DEFAULT_CURVATURE_MIN_FRACTION, GMSH_EDGES_PER_TURN, TETS_PER_CUBIC_SIZE,
 };
 pub use settled::{CoarseCause, Estimate, TooCoarse};
 pub use solve::{

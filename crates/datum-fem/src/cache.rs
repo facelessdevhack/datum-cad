@@ -50,6 +50,7 @@ struct KeyMaterial<'a> {
     mesh_size: u64,
     local_sizes: Vec<([u64; 3], [u64; 3], u64)>,
     curvature: (u32, u64),
+    inner_rounds: &'a [crate::mesh::InnerRound],
     element_cap: u64,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
@@ -80,6 +81,7 @@ struct AssemblyKeyMaterial<'a> {
     mesh_size: u64,
     local_sizes: Vec<([u64; 3], [u64; 3], u64)>,
     curvature: (u32, u64),
+    inner_rounds: &'a [crate::mesh::InnerRound],
     element_cap: u64,
     convergence: &'a crate::analysis::ConvergencePolicy,
     exclusion: &'a crate::solve::FixtureExclusion,
@@ -156,6 +158,7 @@ pub fn assembly_cache_key(
             settings.curvature.elements_per_turn,
             settings.curvature.min_size_fraction.to_bits(),
         ),
+        inner_rounds: &settings.inner_rounds,
         element_cap: settings.limits.element_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
@@ -245,6 +248,7 @@ pub fn cache_key(problem: &Problem<'_>, settings: &Settings, tools: &Toolchain) 
             settings.curvature.elements_per_turn,
             settings.curvature.min_size_fraction.to_bits(),
         ),
+        inner_rounds: &settings.inner_rounds,
         element_cap: settings.limits.element_cap,
         convergence: &settings.convergence,
         exclusion: &settings.exclusion,
@@ -658,6 +662,10 @@ mod tests {
                     max: [1.0; 3],
                     size: 0.5,
                 }],
+                inner_rounds: vec![crate::InnerRound {
+                    radius: 0.2,
+                    points: vec![[0.0; 3]],
+                }],
                 ..Settings::with_mesh_size(1.0)
             },
             tools: Toolchain {
@@ -742,6 +750,12 @@ mod tests {
         ("the curvature floor", |r| {
             r.settings.curvature.min_size_fraction = 0.3;
         }),
+        ("the radius of a hole", |r| {
+            r.settings.inner_rounds[0].radius = 0.3
+        }),
+        ("the place of a hole", |r| {
+            r.settings.inner_rounds[0].points[0][0] = 0.1
+        }),
         ("the element cap", |r| r.settings.limits.element_cap += 1),
         ("the refinement", |r| {
             r.settings.convergence.refinement = 0.5
@@ -818,6 +832,7 @@ mod tests {
             mesh_size: _,
             local_sizes: _,
             curvature: _,
+            inner_rounds: _,
             limits:
                 crate::Limits {
                     element_cap: _,

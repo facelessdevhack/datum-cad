@@ -45,6 +45,7 @@
 //!   an unfilleted re-entrant corner. In its place the zone contributes its HOT-SPOT stress
 //!   ([`crate::solve::hot_spot`]).
 
+use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -55,8 +56,8 @@ use crate::case::{FacetClassifier, NoClassifier};
 use crate::error::FemError;
 use crate::geom::Vec3;
 use crate::material::{Material, Zone};
-use crate::mesh::{CurvatureRefinement, LocalSize};
-use crate::settled::{passes, too_coarse, TooCoarse};
+use crate::mesh::{CurvatureRefinement, Geometry, InnerRound, LocalSize, GMSH_EDGES_PER_TURN};
+use crate::settled::{passes, round_too_coarse, too_coarse, TooCoarse};
 use crate::solve::{
     cmp_point, solve_level, EdgeZone, Extremum, FixtureExclusion, LayerPeak, Level, Limits,
     Problem, SafetyFactor, SingularEdge, Solution, StressDirection,
@@ -101,6 +102,9 @@ pub struct Settings {
     pub local_sizes: Vec<LocalSize>,
     /// Curvature-based local refinement of small fillets / holes / rounds.
     pub curvature: CurvatureRefinement,
+    /// The holes and inner roundings of the geometry. Those too small for `curvature` get elements
+    /// of their own size where that at most doubles the mesh; the others are not measured.
+    pub inner_rounds: Vec<InnerRound>,
     /// Element cap and deadline per mesh or solve.
     pub limits: Limits,
     pub convergence: ConvergencePolicy,
@@ -115,10 +119,31 @@ impl Settings {
             mesh_size,
             local_sizes: Vec::new(),
             curvature: CurvatureRefinement::default(),
+            inner_rounds: Vec::new(),
             limits: Limits::default(),
             convergence: ConvergencePolicy::default(),
             exclusion: FixtureExclusion::MeshSize,
         }
+    }
+
+    /// The rounds at which gmsh's least number of edges, not a size, makes the base mesh.
+    pub(crate) fn pinned_rounds(&self) -> impl Iterator<Item = &InnerRound> {
+        let floor = self
+            .curvature
+            .at(self.mesh_size, 1.0)
+            .map_or(self.mesh_size, |c| c.min_size);
+        self.inner_rounds
+            .iter()
+            .filter(move |r| TAU * r.radius < GMSH_EDGES_PER_TURN * floor)
+    }
+
+    /// These settings with a curvature floor that gives the smallest pinned round its elements.
+    pub(crate) fn with_small_rounds(&self) -> Option<Settings> {
+        let radius = self.pinned_rounds().map(|r| r.radius).reduce(f64::min)?;
+        let elements = f64::from(self.curvature.elements_per_turn.max(1));
+        let mut fine = self.clone();
+        fine.curvature.min_size_fraction = TAU * radius / elements / self.mesh_size;
+        (self.curvature.elements_per_turn > 0).then_some(fine)
     }
 
     /// `finer` in boxes, at the base level's size, beside [`Settings::local_sizes`].
@@ -866,6 +891,8 @@ impl Engine {
         let before = datum_cudss::usage();
         let start = Instant::now();
         let scratch = self.scratch()?;
+        let resolved = self.resolve_rounds(&[problem.geometry], settings, scratch.path());
+        let settings = resolved.as_ref().unwrap_or(settings);
         let ((coarse, refined, convergence), finer) = passes(
             |finer| self.two_levels(problem, settings, finer, scratch.path(), classifier),
             |(_, refined, convergence)| match convergence {
@@ -901,6 +928,36 @@ impl Engine {
             }
         }
         Ok(analysis)
+    }
+
+    /// [`Settings::with_small_rounds`] where that at most doubles the base mesh of `geometries` and
+    /// leaves the refined one within the cap. `None`: `settings` as they are.
+    pub(crate) fn resolve_rounds(
+        &self,
+        geometries: &[&Geometry],
+        settings: &Settings,
+        dir: &Path,
+    ) -> Option<Settings> {
+        let fine = settings.with_small_rounds()?;
+        let count = |settings: &Settings, name: &str| {
+            let mut total = 0;
+            for g in geometries {
+                let level = settings.level(1.0, &[], dir.join(name));
+                let (mesh, _) = level.mesh(&self.tools, g, &settings.limits).ok()?;
+                total += mesh.elements.len();
+            }
+            Some(total as f64)
+        };
+        let (with, without) = std::thread::scope(|scope| {
+            let with = scope.spawn(|| count(&fine, "rounds"));
+            let without = count(settings, "plain");
+            (with.join().unwrap_or(None), without)
+        });
+        let with = with?;
+        let refined = with / settings.convergence.refinement.powi(3);
+        let fits = without
+            .is_none_or(|n| with <= 2.0 * n && refined <= settings.limits.element_cap as f64);
+        fits.then_some(fine)
     }
 
     /// Both levels and their verdict, with the mesh as fine as `finer` in its boxes.
@@ -939,7 +996,16 @@ impl Engine {
             limits.timeout,
             classifier,
         )?;
-        let convergence = convergence(&coarse, &refined, &settings.convergence, problem.material);
+        let convergence =
+            match convergence(&coarse, &refined, &settings.convergence, problem.material) {
+                Convergence::Converged(r) => {
+                    match round_too_coarse(&refined, settings, 1.0 / r.safety_factor.value) {
+                        Some(t) => Convergence::TooCoarse(t),
+                        None => Convergence::Converged(r),
+                    }
+                }
+                other => other,
+            };
         Ok((coarse, refined, convergence))
     }
 }

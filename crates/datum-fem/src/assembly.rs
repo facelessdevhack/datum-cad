@@ -61,7 +61,7 @@ use crate::error::{FemError, RegionKind};
 use crate::geom::{add, dot, norm, scale, sub, NearestTriangles, Vec3};
 use crate::material::{check as check_material, level_fraction, Material, PrintModel};
 use crate::mesh::{mesh_geometry, BoundaryFacet, Geometry, LocalSize, MeshOptions, TetMesh};
-use crate::settled::{passes, too_coarse, TooCoarse};
+use crate::settled::{passes, round_too_coarse, too_coarse, TooCoarse};
 use crate::solve::{
     classify_edge_zone, fixture_rim_edges, post_process, reentrant_edges, shell_levels, Extremum,
     Level, PostInput, SingularEdge, Solution, Timings,
@@ -1504,6 +1504,9 @@ impl Engine {
         let before = datum_cudss::usage();
         let start = Instant::now();
         let scratch = self.scratch()?;
+        let geometries: Vec<&Geometry> = problem.bodies.iter().map(|b| b.geometry).collect();
+        let resolved = self.resolve_rounds(&geometries, settings, scratch.path());
+        let settings = resolved.as_ref().unwrap_or(settings);
         let ((coarse, refined, convergence), finer) = passes(
             |finer| self.two_assembly_levels(problem, settings, finer, scratch.path(), classifier),
             |(_, refined, convergence)| match convergence {
@@ -1567,8 +1570,22 @@ impl Engine {
         let coarse = level("h0", 1.0)?;
         let refined = level("h1", settings.convergence.refinement)?;
         let materials: Vec<&Material> = problem.bodies.iter().map(|b| b.material).collect();
-        let convergence =
+        let mut convergence =
             assembly_convergence(&coarse, &refined, &settings.convergence, &materials);
+        if let AssemblyConvergence::Converged(r) = &convergence {
+            let weakest = r
+                .bodies
+                .get(r.governing)
+                .map_or(0.0, |b| 1.0 / b.safety_factor.value);
+            let found = refined
+                .bodies
+                .iter()
+                .enumerate()
+                .find_map(|(body, s)| Some((body, round_too_coarse(s, settings, weakest)?)));
+            if let Some((body, detail)) = found {
+                convergence = AssemblyConvergence::TooCoarse { body, detail };
+            }
+        }
         Ok((coarse, refined, convergence))
     }
 }

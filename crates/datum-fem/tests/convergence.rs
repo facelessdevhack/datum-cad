@@ -260,3 +260,55 @@ fn the_refined_level_is_finer_inside_a_local_size_box_too() {
         );
     }
 }
+
+/// A plate of 60 × 20 × 4 mm with a hole of 0.4 mm under 10 MPa, at a mesh size of 2 mm.
+fn plate_with_a_small_hole(element_cap: u64) -> Analysis {
+    let g = Geometry::GeoScript(
+        "SetFactory(\"OpenCASCADE\");\n\
+         Box(1) = {0, 0, 0, 60, 20, 4};\n\
+         Cylinder(2) = {30, 10, -1, 0, 0, 6, 0.2};\n\
+         BooleanDifference{ Volume{1}; Delete; }{ Volume{2}; Delete; }\n"
+            .to_string(),
+    );
+    let case = LoadCase::new("pull").fix("left", plane_x(0.0)).force(
+        "right",
+        plane_x(60.0),
+        [10.0 * 20.0 * 4.0, 0.0, 0.0],
+    );
+    let mut settings = Settings::with_mesh_size(2.0);
+    settings.limits.element_cap = element_cap;
+    settings.inner_rounds = vec![InnerRound {
+        radius: 0.2,
+        points: vec![[30.0, 10.2, 0.0], [30.0, 10.2, 4.0]],
+    }];
+    let problem = Problem {
+        geometry: &g,
+        case: &case,
+        material: &pla(),
+        print: &PrintModel::solid(),
+    };
+    engine().analyze(&problem, &settings).unwrap()
+}
+
+#[test]
+fn a_hole_far_below_the_mesh_size_has_the_stress_of_a_hole() {
+    // Kirsch: three times the stress far away from it.
+    let a = plate_with_a_small_hole(1_000_000);
+    let stress = a
+        .result()
+        .expect("the hole is resolved")
+        .max_von_mises
+        .value;
+    assert!((stress / 30.0 - 1.0).abs() < 0.1, "{stress} MPa");
+}
+
+#[test]
+fn a_hole_the_mesh_cannot_resolve_has_no_safety_factor() {
+    let a = plate_with_a_small_hole(30_000);
+    let Convergence::TooCoarse(t) = &a.convergence else {
+        panic!("{:?}", a.convergence);
+    };
+    assert_eq!(t.cause, CoarseCause::InnerRound { radius: 0.2 });
+    let from_axis = (t.location[0] - 30.0).hypot(t.location[1] - 10.0);
+    assert!(from_axis < 1.0, "{:?}", t.location);
+}

@@ -2446,7 +2446,8 @@ geometry within one refined element of the peak:
 The same code says that nothing grew, but both meshes are too coarse for a stress, also after the
 second try with a finer one (LANGUAGE.md §9.2): `` NOT SETTLED: the meshes (h = 8.000 mm and
 4.800 mm) are too coarse for the infill behind a wall, through which the load goes at … ; the safety
-factor is lower than the 8.4930 they agree on ``. **Fix:** the mesh size that the message names.
+factor is lower than the 8.4930 they agree on ``, or `` … for a hole or inner rounding of radius
+0.200 mm in stressed material … ``. **Fix:** the mesh size that the message names.
 
 Exit 3.
 

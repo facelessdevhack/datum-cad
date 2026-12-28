@@ -101,6 +101,19 @@ pub const DEFAULT_CURVATURE_ELEMENTS: u32 = 12;
 /// meshed at the floor.
 pub const DEFAULT_CURVATURE_MIN_FRACTION: f64 = 0.25;
 
+/// A hole or an inner rounding of the part.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InnerRound {
+    /// The radius of the hole, or of the rounding, mm.
+    pub radius: f64,
+    /// Points on its edges, mm.
+    pub points: Vec<Vec3>,
+}
+
+/// gmsh gives a quarter of a circle at least two edges, whatever size is asked for
+/// (`Mesh.MinimumCurveNodes`), and a whole one six (`Mesh.MinimumCircleNodes`).
+pub const GMSH_EDGES_PER_TURN: f64 = 8.0;
+
 /// Curvature sizing of ONE gmsh run: gmsh `Mesh.MeshSizeFromCurvature` = `elements_per_turn` and
 /// `Mesh.MeshSizeMin` = `min_size`. A curved face of radius `R` gets elements of about `max(2πR /
 /// elements_per_turn, min_size)`, capped at h.

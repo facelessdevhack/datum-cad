@@ -2459,7 +2459,7 @@ fn fem_deflection_despite_stress(
         metric: Some(pred.metric),
         detail: format!(
             "{detail} — load case `{case}` (the envelope of {} mm at h = {} mm and {} mm at h = \
-             {} mm; its STRESS did not converge — a sharp corner — so no safety factor is \
+             {} mm; its STRESS did not settle — a sharp corner, a very small hole — so no safety factor is \
              claimed)",
             trim(c),
             trim(levels.coarse.mesh_size),
@@ -2502,21 +2502,17 @@ pub fn fem_obligation_result(
             // (a sharp corner of the one-piece part) does not stop a stiffness comparison.
             let levels = match &ref_run.outcome {
                 FemRunOutcome::Outcome(FemOutcome::Measured(rep)) => &rep.run,
-                FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.as_ref() {
-                    FemIndeterminate::NonConverged { quantity, run, .. }
-                        if *quantity != crate::geom::FemQuantity::MaxDeflection =>
-                    {
-                        run.as_ref()
-                    }
-                    other => {
+                FemRunOutcome::Outcome(FemOutcome::Indeterminate(i)) => match i.deflection() {
+                    Some(run) => run,
+                    None => {
                         return fem_indeterminate(
                             obligation,
                             pred,
-                            fem_indeterminate_code(other),
+                            fem_indeterminate_code(i),
                             format!(
                                 "the reference load case `{}`: {}; left indeterminate",
                                 ref_run.case,
-                                fem_indeterminate_detail(other)
+                                fem_indeterminate_detail(i)
                             ),
                         );
                     }
@@ -2589,17 +2585,8 @@ pub fn fem_obligation_result(
     // obligation, as it does not stop the reference of a comparison. Its value is the
     // envelope of both mesh levels and must itself have converged (it grows ≤ 5 %).
     if let FemOutcome::Indeterminate(i) = outcome {
-        if let FemIndeterminate::NonConverged {
-            quantity,
-            run: levels,
-            ..
-        } = i.as_ref()
-        {
-            if matches!(pred.metric, Metric::MaxDeflection(_))
-                && *quantity != crate::geom::FemQuantity::MaxDeflection
-            {
-                return fem_deflection_despite_stress(obligation, pred, case, levels);
-            }
+        if let (Metric::MaxDeflection(_), Some(levels)) = (pred.metric, i.deflection()) {
+            return fem_deflection_despite_stress(obligation, pred, case, levels);
         }
     }
     let report = match outcome {

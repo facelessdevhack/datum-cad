@@ -781,3 +781,25 @@ fn main() {
     assert_ne!(code, Some(0), "{out}");
     assert!(!out.contains("PASS:"), "{out}");
 }
+
+#[test]
+fn a_very_small_hole_is_no_pass_below_its_stress_peak() {
+    // 800 N on 20 mm × 4 mm are 10 MPa, and three times that at a small round hole (Kirsch): a
+    // safety factor of 50.8 / 30.
+    let (code, out) = simulate(
+        "small_hole",
+        r#"
+fn main() {
+    process fdm { infill: 1.0 };
+    let plate = cut(box(60mm, 20mm, 4mm), move(cylinder(0.4mm, 10mm, datum_z()), 30mm, 10mm, -3mm));
+    plate.material = pla;
+    let pull = load_case(plate, [fixture(move(box(1mm, 20mm, 4mm), -1mm, 0mm, 0mm))], [force(move(box(1mm, 20mm, 4mm), 60mm, 0mm, 0mm), (800N, 0N, 0N))]);
+    obligation(safety_factor(plate, pull) >= 2.0, fdm);
+    emit plate;
+}
+"#,
+    );
+    assert_eq!(code, Some(1), "{out}");
+    let factor = safety_factor_note(&out, "plate / pull");
+    assert!((factor / (50.8 / 30.0) - 1.0).abs() < 0.1, "{factor}");
+}

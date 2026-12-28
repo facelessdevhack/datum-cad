@@ -62,13 +62,13 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use datum_core::geom::{
-    BBox, FemAssemblyCase, FemAssemblyReport, FemBound, FemCase, FemChanges, FemCoarseCause,
-    FemEdgeKind, FemEdgePeak, FemExtremum, FemFastenerKind, FemFastenerReport, FemFixtureReport,
-    FemForceReport, FemGoverningEdge, FemIndeterminate, FemInterfaceModel, FemInvalid,
-    FemJointReport, FemLayerPeak, FemLeafGauge, FemLeafLevel, FemLeafRun, FemLevel,
-    FemMemberReport, FemOutcome, FemPeakSurface, FemQuantity, FemRegionKind, FemReport, FemRun,
-    FemSafetyFactor, FemStage, FemStressMode, FemTimings, FemTool, FemVtu, FemZone,
-    GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
+    BBox, BrepCurve, BrepDesc, BrepEdge, BrepFace, BrepSurface, FemAssemblyCase, FemAssemblyReport,
+    FemBound, FemCase, FemChanges, FemCoarseCause, FemEdgeKind, FemEdgePeak, FemExtremum,
+    FemFastenerKind, FemFastenerReport, FemFixtureReport, FemForceReport, FemGoverningEdge,
+    FemIndeterminate, FemInterfaceModel, FemInvalid, FemJointReport, FemLayerPeak, FemLeafGauge,
+    FemLeafLevel, FemLeafRun, FemLevel, FemMemberReport, FemOutcome, FemPeakSurface, FemQuantity,
+    FemRegionKind, FemReport, FemRun, FemSafetyFactor, FemStage, FemStressMode, FemTimings,
+    FemTool, FemVtu, FemZone, GeometryBackend, GeometryError, GeometryResult, Handle, PointClass,
 };
 use datum_fem::assembly::{
     AssemblyAnalysis, AssemblyConvergence, AssemblyProblem, AssemblyReported, AssemblySolution,
@@ -77,10 +77,10 @@ use datum_fem::assembly::{
 use datum_fem::{
     Analysis, Bound, CoarseCause, Convergence, ConvergencePolicy, CurvatureRefinement, Engine,
     Extremum, FacetClassifier, FacetGeometry, FacetSelector, FemError, FixtureExclusion, Geometry,
-    LayerPeak, Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity, RegionKind,
-    Reported, ResultCache, SafetyFactor, Settings, Solution, Stage, StressDirection, TooCoarse,
-    ToolKind, Toolchain, Zone, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE,
-    INSTALL_HINT,
+    InnerRound, LayerPeak, Limits, LoadCase, LocalSize, Material, PrintModel, Problem, Quantity,
+    RegionKind, Reported, ResultCache, SafetyFactor, Settings, Solution, Stage, StressDirection,
+    TooCoarse, ToolKind, Toolchain, Zone, DEFAULT_DEFLECTION_TOLERANCE, DEFAULT_STRESS_TOLERANCE,
+    GMSH_EDGES_PER_TURN, INSTALL_HINT,
 };
 use sha2::{Digest, Sha256};
 
@@ -343,6 +343,91 @@ fn round_sig(x: f64, digits: i32) -> f64 {
     }
     let scale = 10f64.powi(digits - 1 - x.log10().floor() as i32);
     (x * scale).round() / scale
+}
+
+/// The holes and inner roundings of `part` that a curvature floor of a fraction of `mesh_size`
+/// leaves to gmsh's least number of edges, with points at most that floor apart on their edges. The
+/// B-rep names a radius for cylinders, cones, spheres and tori only.
+fn inner_rounds(backend: &mut OcctBackend, part: Handle, mesh_size: f64) -> Vec<InnerRound> {
+    let floor = CurvatureRefinement::default().min_size_fraction * mesh_size;
+    let Ok(brep) = backend.describe_brep(part) else {
+        return Vec::new();
+    };
+    let edge_points = |face: &BrepFace| -> Vec<[f64; 3]> {
+        face.loops
+            .iter()
+            .flat_map(|l| &l.coedges)
+            .filter_map(|c| brep.edges.get(c.edge))
+            .flat_map(|e| points_on(e, &brep, floor))
+            .collect()
+    };
+    let mut rounds = Vec::new();
+    for face in &brep.faces {
+        let (frame, radius) = match &face.surface {
+            BrepSurface::Cylinder { frame, radius } | BrepSurface::Sphere { frame, radius } => {
+                (frame, *radius)
+            }
+            BrepSurface::Torus {
+                frame,
+                minor_radius,
+                ..
+            } => (frame, *minor_radius),
+            // The hole a cone widens: the tip of a drill has no radius to resolve.
+            BrepSurface::Cone { frame, .. } => {
+                let from_axis = |p: &[f64; 3]| {
+                    let v = [0, 1, 2].map(|k| p[k] - frame.origin[k]);
+                    let along = (0..3).map(|k| v[k] * frame.z[k]).sum::<f64>();
+                    (0..3)
+                        .map(|k| (v[k] - along * frame.z[k]).powi(2))
+                        .sum::<f64>()
+                        .sqrt()
+                };
+                let points = edge_points(face);
+                (frame, points.iter().map(from_axis).fold(0.0, f64::max))
+            }
+            BrepSurface::Plane { .. } | BrepSurface::BSpline(_) => continue,
+        };
+        // The natural normal of a right-handed frame points away from the axis.
+        let towards_axis = face.reversed == frame.right_handed();
+        let small = radius > 0.0 && std::f64::consts::TAU * radius < GMSH_EDGES_PER_TURN * floor;
+        if towards_axis && small {
+            rounds.push(InnerRound {
+                radius,
+                points: edge_points(face),
+            });
+        }
+    }
+    rounds
+}
+
+/// Points at most `step` mm apart on `edge`, with its ends; of a curve that is no line and no
+/// circle the ends only.
+fn points_on(edge: &BrepEdge, brep: &BrepDesc, step: f64) -> Vec<[f64; 3]> {
+    let [from, to] = edge.range;
+    let (length, at): (f64, Box<dyn Fn(f64) -> [f64; 3]>) = match &edge.curve {
+        Some(BrepCurve::Line { origin, dir }) => (
+            to - from,
+            Box::new(move |t| [0, 1, 2].map(|k| origin[k] + t * dir[k])),
+        ),
+        Some(BrepCurve::Circle { frame, radius }) => (
+            (to - from) * radius,
+            Box::new(move |t: f64| {
+                let (sin, cos) = t.sin_cos();
+                [0, 1, 2].map(|k| frame.origin[k] + radius * (cos * frame.x[k] + sin * frame.y[k]))
+            }),
+        ),
+        _ => {
+            return [edge.start, edge.end]
+                .iter()
+                .filter_map(|&v| brep.vertices.get(v))
+                .map(|v| v.point)
+                .collect();
+        }
+    };
+    let n = (length / step).ceil().clamp(1.0, 1000.0) as usize;
+    (0..=n)
+        .map(|i| at(from + (to - from) * i as f64 / n as f64))
+        .collect()
 }
 
 /// The region selectors' classifier: one `classify_points` batch per selector and
@@ -670,6 +755,7 @@ fn structural_with(
         mesh_size,
         local_sizes,
         curvature: CurvatureRefinement::default(),
+        inner_rounds: inner_rounds(backend, case.part, mesh_size),
         limits: Limits {
             element_cap: case.limits.element_cap,
             timeout: case.limits.timeout,
@@ -870,6 +956,7 @@ fn too_coarse(t: &TooCoarse, member: Option<String>, run: Box<FemRun>) -> FemInd
     FemIndeterminate::TooCoarse {
         cause: match t.cause {
             CoarseCause::InfillBehindWall => FemCoarseCause::InfillBehindWall,
+            CoarseCause::InnerRound { radius } => FemCoarseCause::InnerRound { radius },
         },
         member,
         safety_factor: t.safety_factor,
@@ -1116,10 +1203,15 @@ pub(crate) fn structural_assembly(
             })
         })
         .collect();
+    let mut rounds = Vec::new();
+    for m in &case.members {
+        rounds.extend(inner_rounds(backend, m.part, mesh_size));
+    }
     let settings = Settings {
         mesh_size,
         local_sizes,
         curvature: CurvatureRefinement::default(),
+        inner_rounds: rounds,
         limits: Limits {
             element_cap: case.limits.element_cap,
             timeout: case.limits.timeout,

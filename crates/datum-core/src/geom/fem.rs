@@ -1036,6 +1036,11 @@ impl FemQuantity {
 pub enum FemCoarseCause {
     /// Infill behind a wall, with the load going through both.
     InfillBehindWall,
+    /// A hole or an inner rounding of a part that is large against it.
+    InnerRound {
+        /// Its radius, mm.
+        radius: f64,
+    },
 }
 
 impl FemCoarseCause {
@@ -1044,13 +1049,9 @@ impl FemCoarseCause {
             FemCoarseCause::InfillBehindWall => {
                 "the infill behind a wall, through which the load goes".to_string()
             }
-        }
-    }
-
-    /// Whether the two meshes' deflection can be told all the same.
-    pub fn leaves_deflection(self) -> bool {
-        match self {
-            FemCoarseCause::InfillBehindWall => false,
+            FemCoarseCause::InnerRound { radius } => {
+                format!("a hole or inner rounding of radius {radius:.3} mm in stressed material")
+            }
         }
     }
 }
@@ -1259,6 +1260,23 @@ impl FemPeakSurface {
 }
 
 impl FemIndeterminate {
+    /// The analysis where only a stress could not be told: its deflection can.
+    pub fn deflection(&self) -> Option<&FemRun> {
+        match self {
+            FemIndeterminate::NonConverged { quantity, run, .. }
+                if *quantity != FemQuantity::MaxDeflection =>
+            {
+                Some(run)
+            }
+            FemIndeterminate::TooCoarse {
+                cause: FemCoarseCause::InnerRound { .. },
+                run,
+                ..
+            } => Some(run),
+            _ => None,
+        }
+    }
+
     /// The actionable fix for the user, one line.
     pub fn hint(&self) -> String {
         match self {

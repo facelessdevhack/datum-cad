@@ -2861,7 +2861,12 @@ fn main() {
   tests the fillet. A 1.4 mm fillet at `h = 2 mm` is meshed at ≈ 0.73 mm, so normal printed parts
   need no hand-tuned `mesh_size`. A face below the floor (`R` under about `0.48 h`) is meshed at
   `h / 4` only; if its stress then grows, the `W0802` hint names the face's radius and the mesh
-  size that lets the refinement reach it.
+  size that lets the refinement reach it. A **hole or inner rounding** too small for that (`R` under
+  about `0.3 h`: the mesher's least number of edges, the same on both meshes, would make it) gets its
+  12 and 20 elements per turn all the same where that at most doubles the mesh. Otherwise a case in
+  which it lies in stressed material (half of the governing stress) is INDETERMINATE (`W0802`,
+  `NOT SETTLED`, with the radius and the mesh size it needs). Known are cylinders, cones, spheres
+  and tori, not free-form faces.
 - **Singular edges — peaks that keep rising never govern.** Some edges are stress singularities
   of the MODEL: there the FE stress grows without bound as the mesh is refined, so its value is
   the mesh's, not the part's. datum knows three kinds: a **fixture's edge** (an idealized all-DOF

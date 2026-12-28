@@ -1,7 +1,12 @@
 //! Where two meshes agree on a stress that neither of them can show.
 
-use rayon::prelude::*;
+use std::f64::consts::TAU;
 
+use rayon::prelude::*;
+use rstar::primitives::GeomWithData;
+use rstar::RTree;
+
+use crate::analysis::Settings;
 use crate::error::FemError;
 use crate::geom::{dot, norm, sub, NearestTriangles, Vec3};
 use crate::material::{level_fraction, Material, PrintModel};
@@ -47,6 +52,8 @@ impl Estimate {
 pub enum CoarseCause {
     /// Elements hold wall and infill at once and are pressed or sheared through both.
     InfillBehindWall,
+    /// A hole or an inner rounding of this radius (mm) has as few edges as gmsh makes.
+    InnerRound { radius: f64 },
 }
 
 /// The two meshes agree, but are too coarse for the stress at `location`.
@@ -182,6 +189,57 @@ pub(crate) fn too_coarse(refined: &Solution, reported: f64) -> Option<TooCoarse>
     })
 }
 
+/// The stress at a hole or rounding with as few edges as gmsh makes is told too low by up to this
+/// factor.
+const ROUND_PEAK: f64 = 2.0;
+
+/// Whether a round that no size of `settings` reaches ([`Settings::pinned_rounds`]) lies in stressed
+/// material: its peak can be above what is `reported`.
+pub(crate) fn round_too_coarse(
+    refined: &Solution,
+    settings: &Settings,
+    reported: f64,
+) -> Option<TooCoarse> {
+    let near = 0.5 * settings.mesh_size;
+    let rounds: Vec<_> = settings.pinned_rounds().collect();
+    let points: Vec<GeomWithData<Vec3, f64>> = rounds
+        .iter()
+        .flat_map(|r| r.points.iter().map(|&p| GeomWithData::new(p, r.radius)))
+        .collect();
+    if points.is_empty() {
+        return None;
+    }
+    let tree = RTree::bulk_load(points);
+    let (nodes, factors) = (&refined.field.mesh.nodes, &refined.field.safety_factor);
+    let mut worst: Option<(f64, Vec3, f64)> = None;
+    for (&p, factor) in nodes.iter().zip(factors) {
+        let utilization = ROUND_PEAK / factor;
+        if utilization <= SLACK * reported || worst.is_some_and(|w| w.0 >= utilization) {
+            continue;
+        }
+        let radius = tree
+            .locate_within_distance(p, near * near)
+            .map(|q| q.data)
+            .reduce(f64::min);
+        if let Some(radius) = radius {
+            worst = Some((utilization, p, radius));
+        }
+    }
+    let (_, location, radius) = worst?;
+    let elements = f64::from(settings.curvature.elements_per_turn.max(1));
+    let floor = settings.curvature.min_size_fraction;
+    Some(TooCoarse {
+        cause: CoarseCause::InnerRound { radius },
+        safety_factor: 1.0 / reported,
+        location,
+        needed: LocalSize {
+            min: location,
+            max: location,
+            size: TAU * radius / elements / floor,
+        },
+    })
+}
+
 /// `pass` without a finer box, and once more with the one `finer` asks for. The first answer stays
 /// where the second mesh or its solve is too large. With the base mesh size (mm) in the box that
 /// the answer comes from.
@@ -217,6 +275,7 @@ impl TooCoarse {
         }
         let boxes = match self.cause {
             CoarseCause::InfillBehindWall => vec![whole, self.needed],
+            CoarseCause::InnerRound { .. } => Vec::new(),
         };
         boxes
             .into_iter()
