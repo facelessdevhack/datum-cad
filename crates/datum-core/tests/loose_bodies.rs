@@ -29,6 +29,14 @@ fn away(design: &Design, shape: ShapeId, p: [f64; 3]) -> Option<f64> {
 /// The parts that `datum assembly` calls loose (`LOOSE`) or not proven to be held (`UNPROVEN`), each with
 /// what it says of it. `Err`: the codes of a design that is refused.
 fn told(source: &str) -> Result<Vec<String>, Vec<String>> {
+    told_with(source, None)
+}
+
+/// [`told`], with an answer in place of the boxes to which body of a group a point is on.
+fn told_with(
+    source: &str,
+    is_on: Option<fn(&[(ShapeId, [f64; 3])]) -> Option<usize>>,
+) -> Result<Vec<String>, Vec<String>> {
     let compiled = compile(source);
     if !compiled.accepted() {
         let codes = compiled.diagnostics.into_iter().filter_map(|d| d.code);
@@ -40,6 +48,9 @@ fn told(source: &str) -> Result<Vec<String>, Vec<String>> {
     let solved = solve(&design, &graph);
     let members = loose_parts(&design, &graph, &solved);
     let nearest = &mut |bodies: &[(ShapeId, [f64; 3])]| {
+        if let Some(is_on) = is_on {
+            return is_on(bodies);
+        }
         let away = bodies.iter().map(|&(shape, p)| away(&design, shape, p));
         let away: Vec<f64> = away.collect::<Option<_>>()?;
         let on = (0..away.len()).filter(|&i| away[i] < 1e-6);
@@ -448,4 +459,61 @@ fn a_part_of_a_marked_group_is_attached_beside_a_made_one() {
     )
     .replace("let plug = reference(", "let plug = (");
     assert_eq!(told(&source), Ok(Vec::new()));
+}
+
+/// A pocket in a block and a part that stands in it, joined there by `kind`: a `pair` that is placed as in `placed`.
+fn pocketed(kind: &str, placed: &str) -> String {
+    format!(
+        r#"
+struct S {{ d: Length }}
+fn main() {{
+    process fdm;
+    let pocket = move(box(10mm, 10mm, 2mm), 10mm, 10mm, 8mm);
+    let base = cut(box(30mm, 30mm, 10mm), pocket);
+    let insert = box(9.8mm, 9.8mm, 4mm);
+    {kind}(provide(base.seat, S {{ d: 1mm }}, move(box(1mm, 1mm, 1mm), 15mm, 15mm, 8mm)),
+        provide(insert.foot, S {{ d: 1mm }}, move(box(1mm, 1mm, 1mm), 4.9mm, 4.9mm, 0mm)));
+    let pair = union(base, insert);
+    let a = move(pair, 0mm, 0mm, 0mm);
+    let b = move(pair, 30mm, 0mm, 0mm);
+    {placed}
+}}
+"#
+    )
+}
+
+// Value: protects=a part that only sits in a nest inside of a moved group is told as not proven to be held, also where
+// that group is the only member, and in each place of a group that is placed twice, while a glue there holds it in
+// each; fails_when=nobody asks what is in the group; why_new=#439; seam=seating::Joined; no_claim=a nest that is closed
+// by a cover in the group is not proven either
+#[test]
+fn a_nest_inside_of_a_moved_group_is_not_taken_for_a_hold() {
+    let alone = told(&pocketed("nest", "emit assembly(a);")).expect("accepted");
+    assert_eq!(alone.len(), 1, "{alone:?}");
+    assert!(
+        alone[0].starts_with("UNPROVEN #0 `insert` in the group `a`"),
+        "{alone:?}"
+    );
+    assert_eq!(told(&pocketed("glue", "emit assembly(a);")), Ok(vec![]));
+    // The group itself emitted, as a print or a picture, is no assembly.
+    assert_eq!(told(&pocketed("nest", "emit a;")), Ok(vec![]));
+    let apart = told(&pocketed("nest", "emit assembly(base, insert);")).expect("accepted");
+    assert!(apart[0].starts_with("UNPROVEN #1"), "{apart:?}");
+    let beside = "glue(provide(a.r, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 30mm, 15mm, 5mm)),
+        provide(b.l, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 30mm, 15mm, 5mm)));
+        emit assembly(a, b);";
+    // (The two blocks are what touches there, the first part of each group.)
+    let twice = |kind: &str| told_with(&pocketed(kind, beside), Some(|_| Some(0)));
+    let nested = twice("nest").expect("accepted");
+    assert_eq!(nested.len(), 2, "{nested:?}");
+    for (line, member) in nested.iter().zip([
+        "#0 `insert` in the group `a`",
+        "#1 `insert` in the group `b`",
+    ]) {
+        assert!(
+            line.starts_with(&format!("UNPROVEN {member}")),
+            "{nested:?}"
+        );
+    }
+    assert_eq!(twice("glue"), Ok(vec![]));
 }

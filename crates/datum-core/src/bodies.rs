@@ -447,9 +447,11 @@ pub fn loose_bodies(
         let connector = design.connectors.get(e.connector);
         connector.is_some_and(|c| c.kind == ConnectorKind::Attach)
     };
-    // (A group that is emitted alone is one print, no assembly.)
+    // (A group that is emitted by itself, not in an `assembly(…)`, is one print.)
+    let root = crate::history::assembly_root(design);
+    let is_print = |p: &SubPart| root == Some(p.shape);
     let asked = graph.parts.iter().any(is_group) || graph.edges.iter().any(is_attach);
-    if !asked || graph.parts.len() < 2 {
+    if !asked || graph.parts.iter().any(is_print) {
         return Vec::new();
     }
     let told = |member, shape, reason, detail| LoosePart {
@@ -460,7 +462,6 @@ pub fn loose_bodies(
         detail: Some(detail),
         claims: Vec::new(),
     };
-    let root = crate::history::assembly_root(design);
     let Some(mut bodies) = Bodies::new(design, root.as_slice(), graph) else {
         let many =
             format!("it is in an assembly of more than {MAX_BODIES} bodies, too many to look at");
