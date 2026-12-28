@@ -209,6 +209,9 @@ impl Tally {
             "{what}: right {} ends {} undecided {} ends before a pose {} wrong {n}",
             self.right, self.ends, self.open, self.behind
         );
+        let of = |why: &str| self.wrong.iter().filter(|w| w.starts_with(why)).count();
+        let kinds = ["None", "Some(Ends)", "Some(TwoWays)", "Some(NotShown)"].map(of);
+        eprintln!("{what}: wrong as reached, end, two ways, not shown: {kinds:?}");
         assert!(few.is_empty(), "{n} wrong: {few:#?}");
         assert!(
             self.right >= right,

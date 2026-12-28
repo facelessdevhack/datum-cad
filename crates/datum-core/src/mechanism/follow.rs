@@ -878,6 +878,7 @@ impl<'a> Leg<'a> {
         passed: &mut dyn FnMut(&Place),
     ) -> Result<(Place, bool), Halted> {
         let mut halved = false;
+        let mut before: Option<(f64, Vec<Vec<f64>>)> = None;
         for step in 1..=self.ramp {
             let goal = step as f64 / self.ramp as f64;
             let mut far = goal - here.s;
@@ -891,11 +892,20 @@ impl<'a> Leg<'a> {
                 if work.0 == 0 {
                     return Err(Halted::Spent(here.s));
                 }
-                let Some(there) = self.solved(here.q.clone(), s, iterations, work) else {
+                // Between the equal jumps the solver starts where the last one points to: long bars
+                // that turn together would otherwise come round to it in small steps.
+                let mut start = here.q.clone();
+                if let Some((at, q)) = before.as_ref().filter(|_| halved) {
+                    let on = (s - here.s) / (here.s - at);
+                    for &(j, c) in &self.unknowns {
+                        start[j][c] += on * (here.q[j][c] - q[j][c]);
+                    }
+                }
+                let Some(there) = self.solved(start, s, iterations, work) else {
                     return Err(Halted::Spent(here.s));
                 };
                 if self.sure(&here, &there) {
-                    here = there;
+                    before = Some((here.s, std::mem::replace(&mut here, there).q));
                     passed(&here);
                     far *= 2.0;
                     continue;
