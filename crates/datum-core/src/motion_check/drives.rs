@@ -292,15 +292,17 @@ impl Drive {
     }
 }
 
+/// What [`choose`] finds.
+pub(super) type Chosen = (Vec<(Motion, Vec<Drive>)>, Option<usize>);
+
 /// The motions of the `ranged` joints with their drives at the starting samples, in the order of
 /// the drives. At most `most` drives: the first joint left out for that is the second result.
-#[allow(clippy::type_complexity)]
 pub(super) fn choose(
     posing: &Posing<'_>,
     ranged: &[usize],
     base_values: &[Option<Vec<f64>>],
     most: usize,
-) -> (Vec<(Motion, Vec<Drive>)>, Option<usize>) {
+) -> Chosen {
     let design = posing.design;
     let stated = |j: usize| design.mech_joints[j].at.is_some();
     let probe = Probe {
