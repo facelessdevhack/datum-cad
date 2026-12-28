@@ -144,6 +144,7 @@ pub fn copies(seed: usize) -> Copies {
     let mut r = Random::new(seed);
     let r = &mut r;
     let (mut text, mut members) = (String::new(), Vec::new());
+    let mut ground = None;
     let (mut pieces, mut glued) = (0, 0);
     let kinds = [
         Joined::Screw,
@@ -197,7 +198,11 @@ pub fn copies(seed: usize) -> Copies {
         let direct = kind == Joined::Spring || r.hits(70);
         if direct {
             let form = r.of(&["pair#", "base#, cap#", "pair#, pair#"]);
-            members.push(form.replace('#', &i.to_string()));
+            let form = form.replace('#', &i.to_string());
+            match kind {
+                Joined::Spring => ground = Some(form),
+                _ => members.push(form),
+            }
             bases.push(Motion::NONE);
             caps.push(Motion::NONE);
         }
@@ -260,6 +265,8 @@ pub fn copies(seed: usize) -> Copies {
         }
     }
     r.shuffle(&mut members);
+    // (Nothing joins the pairs to each other, and a spring is refused where its seats have no place.)
+    let members: Vec<String> = ground.into_iter().chain(members).collect();
     let source = format!(
         "struct S {{ d: Length }}\nfn main() {{\n    process fdm;\n{text}    emit assembly({});\n}}\n",
         members.join(", ")

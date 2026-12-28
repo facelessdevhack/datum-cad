@@ -151,13 +151,42 @@ impl Motions {
     }
 }
 
-/// The face between two neighbours, and the marker there.
-fn marker(a: Cell, b: Cell) -> String {
-    let axis = (0..3).find(|&i| a[i] != b[i]).expect("two cells");
-    let turn = ["0, 1, 0, 90deg", "1, 0, 0, -90deg", "0, 0, 1, 0deg"][axis];
-    let at: [String; 3] = std::array::from_fn(|i| mm(5.0 * (a[i] + b[i] + 1) as f64));
-    let disc = format!("rotate(cylinder(0.5mm, 0.2mm, datum_z()), {turn})");
-    format!("move({disc}, {})", at.join(", "))
+/// A disc on the face between two neighbours.
+#[derive(Clone, Copy)]
+struct Marker {
+    axis: usize,
+    at: [f64; 3],
+}
+
+impl Marker {
+    fn between(a: Cell, b: Cell) -> Self {
+        Marker {
+            axis: (0..3).find(|&i| a[i] != b[i]).expect("two cells"),
+            at: std::array::from_fn(|i| 5.0 * (a[i] + b[i] + 1) as f64),
+        }
+    }
+
+    fn solid(&self) -> String {
+        let turn = ["0, 1, 0, 90deg", "1, 0, 0, -90deg", "0, 0, 1, 0deg"][self.axis];
+        let disc = format!("rotate(cylinder(0.5mm, 0.2mm, datum_z()), {turn})");
+        format!("move({disc}, {})", self.at.map(mm).join(", "))
+    }
+
+    /// Where it is in the coordinates of a group with these motions. (A locator has no `mirror`, `E0356`: there the
+    /// place itself is computed. Both sides of such a connector are in the group, so they agree.)
+    fn inside(mut self, motions: &Motions) -> String {
+        if !motions.is_mirrored() {
+            return motions.undone(self.solid());
+        }
+        for motion in motions.0.iter().rev() {
+            match motion {
+                Motion::Move(by) => (0..3).for_each(|i| self.at[i] -= by[i] as f64),
+                Motion::Mirror => self.at[0] = -self.at[0],
+                Motion::Turn(..) => unreachable!("a mirrored group is not turned"),
+            }
+        }
+        self.solid()
+    }
 }
 
 /// Where a side of a connector is provided.
@@ -176,11 +205,11 @@ struct Text {
 }
 
 impl Text {
-    fn glue(&mut self, sides: [Side; 2], marker: &str) {
+    fn glue(&mut self, sides: [Side; 2], marker: Marker) {
         self.count += 1;
         let name = format!("n{}", self.count);
         let [a, b] = sides.map(|side| {
-            let at = side.inside.undone(marker.to_string());
+            let at = marker.inside(&side.inside);
             format!("provide({}.{name}, S {{ d: 1mm }}, {at})", side.on)
         });
         let _ = writeln!(self.joints, "    glue({a}, {b});");
@@ -311,13 +340,18 @@ pub fn machine(seed: usize) -> Machine {
             }
             for (part, &cell) in cells.iter().enumerate() {
                 let name = format!("p{}", first + part);
+                // (What a pattern of a single part is called.)
+                let told = match kind == Kind::Pattern && cells.len() == 1 {
+                    true => "a body",
+                    false => &name,
+                };
                 let body = Body {
                     cell: Some(shifted(cell, by)),
                     wide: wide[part],
                     member: names.len() - 1,
                     own: (kind != Kind::One).then(|| {
                         let copy = (kind == Kind::Pattern).then_some(copy + 1);
-                        (name.clone(), copy)
+                        (told.to_string(), copy)
                     }),
                 };
                 if copy == 0 {
@@ -378,7 +412,7 @@ pub fn machine(seed: usize) -> Machine {
                     on: parts[part].clone(),
                     inside: round(part),
                 });
-                grouped.glue(sides, &marker(cells[a], cells[b]));
+                grouped.glue(sides, Marker::between(cells[a], cells[b]));
                 let copies = (0..step.len()).map(|copy| first + copy * cells.len());
                 joints.extend(copies.map(|at| [at + a, at + b]));
             }
@@ -417,7 +451,7 @@ pub fn machine(seed: usize) -> Machine {
                 inside: taken.inside.clone(),
             }
         });
-        grouped.glue(sides, &marker(a, b));
+        grouped.glue(sides, Marker::between(a, b));
         joints.push(pair);
     }
     // The members in any order, and the list in the same one.
@@ -446,7 +480,7 @@ pub fn machine(seed: usize) -> Machine {
             let above = || shifted(bodies[other].cell.expect("a cube"), [0, 0, -1]);
             bodies[body].cell.unwrap_or_else(above)
         };
-        listed.glue(sides, &marker(cell(a, b), cell(b, a)));
+        listed.glue(sides, Marker::between(cell(a, b), cell(b, a)));
     }
     let members: Vec<String> = order.iter().map(|&m| names[m].clone()).collect();
     let all: Vec<String> = (0..bodies.len()).map(|b| format!("b{b}")).collect();

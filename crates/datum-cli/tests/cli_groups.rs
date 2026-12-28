@@ -367,11 +367,14 @@ fn cubes_in_groups(part: usize, parts: usize) {
                 format!("{:?}", said.exit),
                 format!("{:?}", Some(i32::from(!is_right))),
             );
-            wrong(
-                "boxes",
-                format!("{:?}", boxes_of(&step)),
-                format!("{boxes:?}"),
-            );
+            // (`E0503`: there is no STEP of a machine with a loose member.)
+            if step.is_file() || machine.loose().is_empty() {
+                wrong(
+                    "boxes",
+                    format!("{:?}", boxes_of(&step)),
+                    format!("{boxes:?}"),
+                );
+            }
             let bom = datum("bom", &design, &[]);
             let glued = number(&bom.text, "adhesive for ").map_or(0, |(n, _)| n);
             wrong(
