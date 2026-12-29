@@ -7340,6 +7340,7 @@ pub fn design_is_unplaced(design: &Design) -> bool {
         && design.joints.is_empty()
         && design.rides.is_empty()
         && design.fem_cases.is_empty()
+        && design.stands.is_empty()
 }
 
 /// Content keys for measurements of shapes lowered in their modeling frames. A `fuse` has its members

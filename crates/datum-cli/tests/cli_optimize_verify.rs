@@ -249,10 +249,10 @@ fn every_emitted_deliverable_is_measured() {
     }
 }
 
-// Value: protects=two parts that an assembly moves differently are not measured where they are not;
-// fails_when=a part of a union below a `move` is measured as if the `move` were not there: a pass at
-// 40 mm for two parts that lie in one another; why_new=the tests of it had a `union` for the deliverable
-// and no connector; seam=Pose::frame; no_claim=measuring them where the `move` puts them
+// Value: protects=two parts that an assembly moves differently are measured where they are: the parts of a moved
+// group are parts of the assembly; fails_when=a part of a union below a `move` is measured as if the `move` were not
+// there: a pass at 40 mm for two parts that lie in one another; why_new=the tests of it had a `union` for the
+// deliverable and no connector; seam=Pose::frame; no_claim=a part that is moved by itself
 #[test]
 fn a_part_that_a_move_carries_is_not_measured_where_it_was_built() {
     let glue = "let base = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 90mm);
@@ -274,9 +274,9 @@ fn a_part_that_a_move_carries_is_not_measured_where_it_was_built() {
             }}"
         );
         let (code, said) = verify(&source);
-        assert!(said.contains("INDETERMINATE: clearance(a, c)"), "{said}");
+        assert!(said.contains("FAIL: clearance(a, c)"), "{said}");
         assert!(said.contains("PASS: clearance(a, b)"), "{said}");
-        assert_eq!(code, Some(3), "{said}");
+        assert_eq!(code, Some(1), "{said}");
     }
 }
 
@@ -559,7 +559,7 @@ fn a_violation_in_one_deliverable_is_told_whatever_is_open_in_another() {
     for swapped in [false, true] {
         let mut emits = [
             "emit assembly(a, b);",
-            "emit assembly(move(union(a, c), 45mm, 0mm, 0mm), b);",
+            "emit assembly(move(a, 45mm, 0mm, 0mm), c, b);",
         ];
         if swapped {
             emits.reverse();
@@ -3068,7 +3068,8 @@ fn random_design(seed: usize, gap: f64) -> Made {
             4 => {
                 let mut told = clearance("a", "b", &mut tally);
                 if r.below(2) == 0 {
-                    tally[2] += 1;
+                    // (The group is lifted into `c`.)
+                    tally[1] += 1;
                     told += "obligation(clearance(a, c) >= 5mm, fdm);";
                 }
                 (
@@ -3174,6 +3175,8 @@ struct Has {
     moved: Option<usize>,
     /// Where a connector sets it, or the body that it is a piece of.
     seat: Option<[f64; 3]>,
+    /// Whether it is a part of a group that is moved as a whole.
+    in_group: bool,
 }
 
 impl Has {
@@ -3182,6 +3185,7 @@ impl Has {
         how: How::Itself,
         moved: None,
         seat: None,
+        in_group: false,
     };
 
     /// Whether it is a piece of a body that a connector moves. It is measured as it was built.
@@ -3315,9 +3319,36 @@ impl Boxes {
         there.all(|has| has.moved == first.moved && (members || has.seat == first.seat))
     }
 
+    /// For a requirement about `parts`, of which one is in a group that is moved as a whole, and each one a part of
+    /// some deliverable: the same deliverables with that group taken for its parts, each where the group puts it.
+    fn listed(&self, parts: &[usize]) -> Option<Boxes> {
+        let of = |part: usize| self.deliverables.iter().filter_map(move |d| d[part]);
+        let is_part = |has: Has| has.how == How::Itself && (has.moved.is_none() || has.in_group);
+        let grouped = parts.iter().any(|&part| of(part).any(|has| has.in_group));
+        if !grouped || !parts.iter().all(|&part| of(part).any(is_part)) {
+            return None;
+        }
+        let there = |has: Has| match has.in_group {
+            true => Has {
+                seat: Some([0.0, 0.0, 20.0 * has.moved.unwrap_or(0) as f64]),
+                ..Has::ITSELF
+            },
+            false => has,
+        };
+        let all = self.deliverables.iter();
+        Some(Boxes {
+            deliverables: all.map(|d| d.map(|has| has.map(there))).collect(),
+            glued: true,
+            grouped: false,
+        })
+    }
+
     /// What each deliverable, or all of them together, say of how two operands stand to each other, and what
     /// `measure` gives there.
     fn told(&self, a: Operand, b: Operand, measure: &dyn Fn(&At) -> f64) -> Vec<(Says, f64)> {
+        if let Some(listed) = self.listed(&[a.1, b.1].concat()).filter(|_| a.2 && b.2) {
+            return listed.told(a, b, measure);
+        }
         let built = |part: usize| Some(How::Itself.emitted(part));
         let as_built = measure(&built);
         let of: Vec<usize> = a.1.iter().chain(b.1).copied().collect();
@@ -3412,7 +3443,11 @@ impl Boxes {
     /// What they say of the volume of an operand: it is the same wherever each part of it stands, and where two of
     /// them stand to each other as they were built. Where nobody emits any of them it is told of the operand itself.
     /// And where they are apart in some deliverable, one that has them as they were built still violates what it does.
-    fn told_of_volume(&self, (_, of, itself): Operand) -> Vec<Says> {
+    fn told_of_volume(&self, operand: Operand) -> Vec<Says> {
+        let (_, of, itself) = operand;
+        if let Some(listed) = self.listed(of).filter(|_| itself) {
+            return listed.told_of_volume(operand);
+        }
         let emitted = of.iter().filter(|&&part| self.uses(part).next().is_some());
         let less = |a: Says, b: Says| if a > b { a } else { b };
         let all: Vec<_> = emitted.map(|&part| self.anywhere(part)).collect();
@@ -3589,6 +3624,7 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
                             how,
                             moved,
                             seat: None,
+                            in_group: how == How::Itself && is_moved && body.len() > 1,
                         });
                     }
                 }
@@ -3657,6 +3693,7 @@ fn random_parts(r: &mut Random, glued: bool, grouped: bool, tally: &mut Tally) -
                 how,
                 moved: None,
                 seat,
+                in_group: false,
             })
         };
         boxes.deliverables.push([0, 1, 2].map(has));

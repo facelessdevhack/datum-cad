@@ -6,12 +6,14 @@
 //! answer that its bodies would get if `assembly(…)` listed them one by one; of a pattern that is each copy.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use crate::assembly::{
     interface_member_frame, loose_parts_with_preload, member_display_names, source_name,
     AssemblyEdge, AssemblyGraph, ClaimKind, LoosePart, LooseReason, LooseReport, RetentionClaim,
     SolveResult, SubPart,
 };
+use crate::diag::Diagnostic;
 use crate::geom::GeometryBackend;
 use crate::ir::{ConnectorKind, Design, DofSet, ShapeId};
 use crate::spring_statics::VerifiedStop;
@@ -28,24 +30,69 @@ const NEARER_MM: f64 = 0.01;
 /// interface is on a group as a whole, whose bodies the source does not tell apart.
 pub type Nearest<'a> = dyn FnMut(&[(ShapeId, [f64; 3])]) -> Option<usize> + 'a;
 
+/// How far (mm) each of these bodies is from its point, given in the body's own coordinates (mm).
+pub fn away(
+    design: &Design,
+    bodies: &[(ShapeId, [f64; 3])],
+    backend: &mut impl GeometryBackend,
+) -> Vec<Option<f64>> {
+    let mut one = |&(shape, [x, y, z]): &(ShapeId, [f64; 3])| {
+        let (body, _) = crate::geom::lower_shape_to(design, backend, shape).ok()?;
+        let point = backend.sphere(POINT_MM).ok()?;
+        let point = backend.translate(point, x, y, z).ok()?;
+        Some(backend.separation(body, point).ok()?.max(0.0))
+    };
+    bodies.iter().map(&mut one).collect()
+}
+
+/// Those that are as near as the nearest one; none where one of them is not measured.
+pub(crate) fn all_nearest(away: &[Option<f64>]) -> Vec<usize> {
+    let Some(away) = away.iter().copied().collect::<Option<Vec<f64>>>() else {
+        return Vec::new();
+    };
+    let least = away.iter().copied().reduce(f64::min).unwrap_or(0.0);
+    let is_near = |i: &usize| away[*i] - least <= NEARER_MM;
+    (0..away.len()).filter(is_near).collect()
+}
+
 /// [`Nearest`], measured.
 pub fn nearest(
     design: &Design,
     bodies: &[(ShapeId, [f64; 3])],
     backend: &mut impl GeometryBackend,
 ) -> Option<usize> {
-    let mut away = Vec::new();
-    for (i, &(shape, [x, y, z])) in bodies.iter().enumerate() {
-        let (body, _) = crate::geom::lower_shape_to(design, backend, shape).ok()?;
-        let point = backend.sphere(POINT_MM).ok()?;
-        let point = backend.translate(point, x, y, z).ok()?;
-        away.push((backend.separation(body, point).ok()?.max(0.0), i));
-    }
-    away.sort_by(|a, b| a.0.total_cmp(&b.0));
-    match away[..] {
-        [(near, i), (next, _), ..] if next - near > NEARER_MM => Some(i),
+    match all_nearest(&away(design, bodies, backend))[..] {
+        [one] => Some(one),
         _ => None,
     }
+}
+
+/// [`away`] with a kernel of its own.
+pub type Away = fn(&Design, &[(ShapeId, [f64; 3])]) -> Vec<Option<f64>>;
+
+static AWAY: OnceLock<Away> = OnceLock::new();
+
+/// Name the kernel that tells for every design from now on which part of a group a connector on the group as
+/// a whole is on. A second one is ignored. Without one a group with such a connector is not taken apart.
+pub fn measure_with(kernel: Away) {
+    let _ = AWAY.set(kernel);
+}
+
+/// [`away`] by the kernel that is named ([`measure_with`]).
+pub(crate) fn measured_away(design: &Design, bodies: &[(ShapeId, [f64; 3])]) -> Vec<Option<f64>> {
+    let kernel = AWAY.get().filter(|_| !bodies.is_empty());
+    kernel.map_or(vec![None; bodies.len()], |away| away(design, bodies))
+}
+
+/// `E0921`: a group of the deliverable `root` that is moved as a whole, with something in it that moves or springs, for
+/// a command that makes one part of the group and would lose that.
+pub fn moving_in_a_group(design: &Design, root: ShapeId) -> Option<Diagnostic> {
+    let (group, what, span) = crate::taken_apart::moving_inside(design, root)?;
+    let message = format!(
+        "the group `{group}` is moved as a whole, so it would be exported as one part, without the {what} between \
+         its parts: list these in `assembly(…)` one by one"
+    );
+    Some(Diagnostic::error(message, span).with_code("E0921"))
 }
 
 /// The bodies of an assembly and what is on them.
@@ -361,9 +408,6 @@ pub fn loose_bodies(
     let is_print = |p: &SubPart| root == Some(p.shape);
     let asked =
         graph.parts.iter().any(|p| is_group(design, p.shape)) || graph.edges.iter().any(is_attach);
-    if !asked || graph.parts.iter().any(is_print) {
-        return Vec::new();
-    }
     let told = |member, shape, reason, detail| LoosePart {
         member,
         shape,
@@ -372,6 +416,17 @@ pub fn loose_bodies(
         detail: Some(detail),
         claims: Vec::new(),
     };
+    let names = member_display_names(design, graph);
+    let unseen = root.and_then(|root| design.unseen.get(&root));
+    let unseen = unseen.into_iter().flatten().filter_map(|(shape, why)| {
+        let member = graph.parts.iter().position(|p| p.shape == *shape)?;
+        let detail = format!("the group `{}`: {why}", names[member]);
+        Some(told(member, *shape, LooseReason::NotLookedInto, detail))
+    });
+    let unseen: Vec<LoosePart> = unseen.collect();
+    if !asked || graph.parts.iter().any(is_print) {
+        return unseen;
+    }
     let machine = Machine::new(design, graph);
     if machine.too_many {
         let many =
@@ -381,7 +436,7 @@ pub fn loose_bodies(
     }
     // (Groups without a part are no bodies.)
     if machine.bodies.is_empty() {
-        return Vec::new();
+        return unseen;
     }
     let mut joints = machine.joints(design, root.as_slice(), graph);
     machine.settle(design, &mut joints, nearest);
@@ -390,7 +445,6 @@ pub fn loose_bodies(
         machine: &machine,
         joints,
     };
-    let names = member_display_names(design, graph);
     let mut found = Vec::new();
     for (l, unclear) in held.judge(solved, stops) {
         let body = &machine.bodies[l.member];
@@ -447,5 +501,11 @@ pub fn loose_bodies(
         found.push((depth, told(body.member, body.shape, reason, detail)));
     }
     found.sort_by_key(|(depth, l)| (l.member, *depth));
-    found.into_iter().map(|(_, l)| l).collect()
+    let found = found.into_iter().map(|(_, l)| l);
+    // (That a nest in it is not proven is a part of what is not looked into.)
+    let is_new = |l: &LoosePart| {
+        l.reason != LooseReason::PendingRetention || unseen.iter().all(|u| u.member != l.member)
+    };
+    let found: Vec<LoosePart> = found.filter(is_new).collect();
+    unseen.into_iter().chain(found).collect()
 }

@@ -196,7 +196,12 @@ impl Aboard {
 
     /// Which bought bodies the machine may stand in though the design does not say so, of those that
     /// were still there when nothing but the ground part and the members `stuck` was.
-    fn maybe_the_place(&self, design: &Design, stuck: &[usize]) -> Vec<usize> {
+    fn maybe_the_place(
+        &self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        stuck: &[usize],
+    ) -> Vec<usize> {
         let maybe = self.maybe_the_place.iter().copied();
         let own: Vec<usize> = maybe.clone().filter(|m| stuck.contains(m)).collect();
         if !own.is_empty() {
@@ -204,7 +209,7 @@ impl Aboard {
         }
         // (The search with springs says nothing of what goes along with a part; and a chain goes in
         // last, past all of them, as the last part does where they are lowered one by one.)
-        let past_all = !design.rides.is_empty() || !super::along_the_mates(design);
+        let past_all = !design.rides.is_empty() || !super::along_the_mates(design, graph);
         let there = |m: usize| match self.of[m] {
             Some(part) => part == 0 || stuck.contains(&part),
             None => past_all,
@@ -427,7 +432,7 @@ pub(crate) fn on_the_parts(
     graph: &AssemblyGraph,
     mounted: &dyn Fn(usize) -> bool,
 ) -> Vec<Vec<usize>> {
-    if !super::along_the_mates(design) {
+    if !super::along_the_mates(design, graph) {
         // (Along `+Z` a bought part goes in like the others.)
         return vec![Vec::new(); graph.parts.len()];
     }
@@ -499,7 +504,7 @@ pub(super) fn in_a_place(
     // (Every round names one more at least.)
     while without.as_ref().is_none_or(|w| !w.is_ordered()) {
         let stuck = without.as_ref().map_or(&order.blocked, |w| &w.blocked);
-        let more = Aboard::read(&placed(&named), graph).maybe_the_place(design, stuck);
+        let more = Aboard::read(&placed(&named), graph).maybe_the_place(design, graph, stuck);
         if more.is_empty() {
             break;
         }
@@ -517,7 +522,7 @@ pub(super) fn in_a_place(
     }
     let there_is = match without {
         // (The search that lowers the parts one by one does not try every order.)
-        Some(w) if w.is_ordered() && !super::along_the_mates(design) => "there is an order",
+        Some(w) if w.is_ordered() && !super::along_the_mates(design, graph) => "there is an order",
         Some(w) if w.is_ordered() => "there is an order only",
         Some(w) if !w.is_stuck() && order.is_stuck() => "that is not proven",
         // It does not go together for another reason. What gets in in no order for the sake of a bought
@@ -1075,7 +1080,7 @@ mod tests {
         let read = Aboard::read(&design, &graph);
         assert!(read.stands(4) && !read.stands(3));
         assert_eq!(read.part(3), Some(0));
-        assert_eq!(read.maybe_the_place(&design, &[]), [3]);
+        assert_eq!(read.maybe_the_place(&design, &graph, &[]), [3]);
     }
 
     // Value: protects=which bought parts are named where a machine does not go together, as what it may stand
@@ -1089,7 +1094,7 @@ mod tests {
         let maybe = |base: &str, joins: &str| {
             let (design, graph) = machine(base, joins);
             let read = Aboard::read(&design, &graph);
-            read.maybe_the_place(&design, &[1, 3])
+            read.maybe_the_place(&design, &graph, &[1, 3])
         };
         for (joins, wanted) in [
             ("attach(base.s, servo.s);", true),

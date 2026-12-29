@@ -273,11 +273,11 @@ impl<'a> OptimizeConfig<'a> {
         }
     }
 
-    /// The source with the variable set to `value`.
+    /// The source with the variable set to `value`, as the checks read it ([`CompileResult::into_machine`]).
     pub fn compile_at(&self, value: f64) -> CompileResult {
         let value = Quantity::new(value, self.dimension);
         let overrides = BTreeMap::from([(self.variable.clone(), value)]);
-        self.input.compile_with_overrides(&overrides)
+        self.input.compile_with_overrides(&overrides).into_machine()
     }
 
     /// Override the dimension the range/override values are interpreted as.

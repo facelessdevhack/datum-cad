@@ -1305,6 +1305,11 @@ fn compile_input(file: &Path) -> CompileResult {
     compile_changed(file, load_calibration(file), |_| {}, None)
 }
 
+/// [`compile_input`] as the checks read it: with the parts of moved groups listed one by one.
+fn compile_machine(file: &Path) -> CompileResult {
+    compile_input(file).into_machine()
+}
+
 /// [`compile_input`] with the calibration `loaded` of `file`, and of the module as `change` leaves
 /// it. `joints`: positions to put in place of the source's ([`datum_core::joints`]).
 pub(crate) fn compile_changed(
@@ -1411,9 +1416,15 @@ fn describe_deliverables(result: &CompileResult, filename: &str) -> String {
                 if part.is_leaf() {
                     String::new()
                 } else {
+                    // (A group that is moved as a whole is taken for its parts.)
+                    let listed = e
+                        .shape
+                        .filter(|root| design.stands.keys().any(|(r, _)| r == root));
+                    let parts = listed.map_or(part.children().len(), |root| {
+                        datum_core::assembly::leaf_members(design, root).len()
+                    });
                     format!(
-                        " {{assembly: {} parts joined by {} connector(s); positions derived — see `datum assembly`}}",
-                        part.children().len(),
+                        " {{assembly: {parts} parts joined by {} connector(s); positions derived — see `datum assembly`}}",
                         part.connectors().len()
                     )
                 }
@@ -1480,7 +1491,7 @@ fn run_compile(file: &Path) -> ExitCode {
         return code;
     }
     let filename = file.display().to_string();
-    let result = compile_input(file);
+    let result = compile_machine(file);
     let source = result.source_map(&filename);
 
     report_compile(&result, &source, &filename)
@@ -1742,7 +1753,7 @@ fn run_build(
         return code;
     }
     let filename = file.display().to_string();
-    let result = compile_input(file);
+    let result = compile_machine(file);
     let source = result.source_map(&filename);
 
     let Some(output) = output else {
@@ -2489,7 +2500,7 @@ fn run_export(
     }
     let filename = file.display().to_string();
     let t_compile = std::time::Instant::now();
-    let result = compile_input(file);
+    let result = compile_machine(file);
     part_export::export_profile("compile (check)", t_compile);
     let source = result.source_map(&filename);
 
@@ -2708,7 +2719,7 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
         return code;
     }
     let filename = file.display().to_string();
-    let result = compile_input(file);
+    let result = compile_machine(file);
     let source = result.source_map(&filename);
 
     if !result.accepted() {
@@ -2854,6 +2865,31 @@ fn verify_design(
 /// the FEM obligations (see [`simulate`]). A rejected program is exit `1`; an `-o` that
 /// exists and is not a directory is `E0811` (exit `2`, before anything runs).
 fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> ExitCode {
+    let mut looked = ExitCode::SUCCESS;
+    let code = simulate_design(file, output, motion, fem, &mut looked);
+    combine_exit(code, looked)
+}
+
+/// Says `W0418` where the command takes a moved group for one part ([`CompileResult::into_machine`]). That is
+/// no pass.
+fn say_not_looked_into(result: &CompileResult, source: &SourceMap) -> ExitCode {
+    match result.groups_not_looked_into() {
+        Some(told) => {
+            report::diagnostics(&[told], source);
+            ExitCode::from(EXIT_INDETERMINATE)
+        }
+        None => ExitCode::SUCCESS,
+    }
+}
+
+/// `looked`: whether it looked into all that it simulates.
+fn simulate_design(
+    file: &Path,
+    output: Option<&Path>,
+    motion: bool,
+    fem: bool,
+    looked: &mut ExitCode,
+) -> ExitCode {
     if let Some(code) = missing_file_guard(file) {
         return code;
     }
@@ -2881,6 +2917,12 @@ fn run_simulate(file: &Path, output: Option<&Path>, motion: bool, fem: bool) -> 
         report::error("internal: compile succeeded but produced no IR to simulate");
         return ExitCode::from(2);
     };
+    // (A load case on one part has nothing to do with what the machine is put together from.)
+    let is_sprung = !design.spring_sites.is_empty() || !design.rides.is_empty();
+    let of_machine = is_sprung || design.fem_cases.iter().any(|c| c.assembly.is_some());
+    if of_machine {
+        *looked = say_not_looked_into(&result, &source);
+    }
     #[cfg(feature = "occt")]
     let mut backend = datum_occt::OcctBackend::new();
     #[cfg(not(feature = "occt"))]
@@ -3275,7 +3317,7 @@ fn run_assembly(
     }
     let filename = file.display().to_string();
     let t_front = datum_core::profile::Stamp::now();
-    let result = compile_input(file);
+    let result = compile_machine(file);
     datum_core::ride_assembly::note("assembly: compile (load, parse, check, evaluate)", t_front);
     let source = result.source_map(&filename);
 
@@ -4400,7 +4442,7 @@ fn run_bom(file: &Path) -> ExitCode {
     }
 
     let filename = file.display().to_string();
-    let result = compile_input(file);
+    let result = compile_machine(file);
     let source = result.source_map(&filename);
 
     if !result.accepted() {
@@ -4509,7 +4551,7 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
     }
 
     let filename = file.display().to_string();
-    let result = compile_input(file);
+    let result = compile_machine(file);
     let source = result.source_map(&filename);
 
     if !result.accepted() {
@@ -4760,6 +4802,12 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
         report::error("internal: compile succeeded but produced no IR to plan");
         return ExitCode::from(2);
     };
+    // (With `--infer` the parts are those of an import, and no connector is read.)
+    #[cfg(feature = "occt")]
+    let looked = match infer {
+        true => ExitCode::SUCCESS,
+        false => say_not_looked_into(&result, &source),
+    };
 
     // No-OCCT gate (exactly like `draw`): robot-plan can only MEASURE grasps with the kernel;
     // without it every grasp is INDETERMINATE, so the plan is never produced — exit 3. Under
@@ -4810,7 +4858,7 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
         match robot_plan(&design, (&inputs, output), &source) {
             Ok(message) => {
                 println!("{message}");
-                ExitCode::SUCCESS
+                looked
             }
             Err(diags) => {
                 report::diagnostics(&diags, &source);

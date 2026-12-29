@@ -432,6 +432,8 @@ impl CutEdge {
 #[derive(Clone, Debug)]
 pub(crate) struct FastWalk {
     n: usize,
+    /// Where the first member stands.
+    ground: Transform,
     pub(crate) tree: Vec<TreeEdge>,
     pub(crate) cuts: Vec<CutEdge>,
     /// The `rack_drive`s: each a pivot coordinate set by a `rail_along`'s
@@ -748,6 +750,7 @@ impl FastWalk {
         };
         FastWalk {
             n,
+            ground: graph.ground_stands(),
             tree,
             cuts,
             couplings,
@@ -767,7 +770,7 @@ impl FastWalk {
     ) -> Vec<Option<Transform>> {
         let mut p: Vec<Option<Transform>> = vec![None; self.n];
         if self.n > 0 {
-            p[0] = Some(Transform::IDENTITY);
+            p[0] = Some(self.ground);
         }
         let coupled;
         let q = if self.couplings.is_empty() {

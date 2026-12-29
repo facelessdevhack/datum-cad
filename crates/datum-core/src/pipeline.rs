@@ -91,9 +91,29 @@ pub struct CompileResult {
     /// The design's mechanism joints, when the compile was asked about them
     /// ([`compile_loaded_with_joints`]) and reached their evaluation.
     pub joints: Option<crate::joints::JointReport>,
+    /// The form of the design that the checks read, where it is another one ([`Self::into_machine`]).
+    pub listed: Option<Box<crate::taken_apart::Listed>>,
 }
 
 impl CompileResult {
+    /// With [`Self::design`] and [`Self::emits`] as the checks read them: an assembly has the parts of a
+    /// group that is moved as a whole as members of its own, and none of its members is such a group, but
+    /// for those that cannot be taken apart (LANGUAGE.md §9.1). Everything else is as the source has it, by the same
+    /// ids. A command that does not take this form has to say so ([`Self::groups_not_looked_into`]).
+    pub fn into_machine(mut self) -> Self {
+        if let Some(listed) = self.listed.take() {
+            self.design = Some(listed.design);
+            self.emits = listed.emits;
+        }
+        self
+    }
+
+    /// `W0418`, what a command has to say that reads the source, where [`Self::into_machine`] takes a group
+    /// apart: what is not measured is no pass.
+    pub fn groups_not_looked_into(&self) -> Option<Diagnostic> {
+        self.listed.as_ref()?.not_looked_into()
+    }
+
     /// Whether any hard error was produced.
     pub fn has_errors(&self) -> bool {
         self.diagnostics
@@ -264,10 +284,16 @@ fn run_semantic_phases(
     }
 
     // --- Phase: Check ---
-    let check = crate::check::check_design_for_roots(
-        &eval.design,
-        result.emits.iter().filter_map(|emit| emit.shape),
-    );
+    // The checks read the machine; what the author wrote about its parts is asked of the source.
+    let source = &eval.design;
+    let listed = crate::taken_apart::listed(source, &result.emits);
+    let machine = listed.as_ref().filter(|listed| !listed.apart.is_empty());
+    let (design, emits) = match machine {
+        Some(machine) => (&machine.design, &machine.emits),
+        None => (source, &result.emits),
+    };
+    let roots: Vec<crate::ir::ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
+    let check = crate::check::check_design_for_roots(design, roots.iter().copied());
     result.deferred_obligations = check.deferred_obligations;
     result.diagnostics.extend(check.diagnostics);
 
@@ -275,9 +301,9 @@ fn run_semantic_phases(
     // carried into its member (E0364) or a redundant located connector whose frames
     // do not coincide in the solved pose (E0365) is rejected by `check` itself.
     {
-        let graph = crate::assembly::build_graph(&eval.design);
-        let (solved, pose) = crate::assembly::solve_with_pose(&eval.design, &graph);
-        let refused = crate::assembly::connector_frame_diagnostics(&eval.design, &graph, &solved);
+        let graph = crate::assembly::build_graph(design);
+        let (solved, pose) = crate::assembly::solve_with_pose(design, &graph);
+        let refused = crate::assembly::connector_frame_diagnostics(design, &graph, &solved);
         // The poses of the machines with a loop that nothing here refuses.
         let is_open = |solved: &crate::assembly::SolveResult, refused: &[Diagnostic]| {
             !solved.redundant_connectors.is_empty()
@@ -293,17 +319,16 @@ fn run_semantic_phases(
         // B4: with several `emit`s, an EARLIER deliverable's located connectors are
         // checked in its own graph too (the root graph above is the last one's); a
         // diagnostic two deliverables share is reported once.
-        let roots: Vec<crate::ir::ShapeId> = result.emits.iter().filter_map(|e| e.shape).collect();
-        let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
-        let wrong = crate::position::wrong_places(&eval.design, &roots);
+        let graphs = crate::joint::deliverable_graphs(design, &roots);
+        let wrong = crate::position::wrong_places(design, &roots);
         result.diagnostics.extend(wrong);
         let mut checked = vec![(&graph, solved)];
         for g in &graphs {
             if checked.iter().any(|(c, _)| *c == g) {
                 continue;
             }
-            let (solved, pose) = crate::assembly::solve_with_pose(&eval.design, g);
-            let refused = crate::assembly::connector_frame_diagnostics(&eval.design, g, &solved);
+            let (solved, pose) = crate::assembly::solve_with_pose(design, g);
+            let refused = crate::assembly::connector_frame_diagnostics(design, g, &solved);
             if is_open(&solved, &refused) {
                 stand.push((g, pose));
             }
@@ -322,9 +347,9 @@ fn run_semantic_phases(
             true => std::slice::from_ref(&graph),
             false => &graphs[..],
         };
-        let stands = joint_stands(&eval.design, machines, &stand);
+        let stands = joint_stands(design, machines, &stand);
         for (g, pose) in &stand {
-            for (joint, d) in crate::mechanism::unsaid(&eval.design, g, pose, &stands) {
+            for (joint, d) in crate::mechanism::unsaid(design, g, pose, &stands) {
                 let of = (joint, d.code.clone());
                 if !told.contains(&of) {
                     told.push(of);
@@ -333,11 +358,10 @@ fn run_semantic_phases(
             }
         }
         // A part whose place in a stack of plates is not known (W0370).
-        let unplaced = crate::stack_height::warnings(&eval.design, machines);
+        let unplaced = crate::stack_height::warnings(design, machines);
         result.diagnostics.extend(unplaced);
         // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
-        let [not_followed, on_one_part] =
-            crate::seating::diagnostics(&eval.design, &roots, &checked);
+        let [not_followed, on_one_part] = crate::seating::diagnostics(design, &roots, &checked);
         for d in not_followed {
             if !result.diagnostics.contains(&d) {
                 result.diagnostics.push(d);
@@ -350,14 +374,14 @@ fn run_semantic_phases(
         } else {
             &graphs[..]
         };
-        for d in crate::ride::emitted_diagnostics(&eval.design, emitted_graphs) {
+        for d in crate::ride::emitted_diagnostics(design, emitted_graphs) {
             if !result.diagnostics.contains(&d) {
                 result.diagnostics.push(d);
             }
         }
         // A `rack_drive` no emitted deliverable couples (its `rail_along` and `pivot` in no
         // one emitted assembly together) is E0526, never skipped.
-        for d in crate::mechanism::split_drive_diagnostics(&eval.design, emitted_graphs) {
+        for d in crate::mechanism::split_drive_diagnostics(design, emitted_graphs) {
             if !result.diagnostics.contains(&d) {
                 result.diagnostics.push(d);
             }
@@ -372,34 +396,34 @@ fn run_semantic_phases(
         // Mechanism joints (pivot / slide / rail / rest): the kernel-free fit warnings.
         result
             .diagnostics
-            .extend(crate::mechanism::check_diagnostics(&eval.design));
+            .extend(crate::mechanism::check_diagnostics(design));
         // Printed screws: which part turns, when the declaration looks like the wrong one
         // (W0772, a hint only).
         if !eval.design.screws.is_empty() {
-            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
+            let graphs = crate::joint::deliverable_graphs(design, &roots);
             result
                 .diagnostics
-                .extend(crate::mechanism::screw_turning_hints(&eval.design, &graphs));
+                .extend(crate::mechanism::screw_turning_hints(design, &graphs));
         }
         if !eval.design.joints.is_empty() {
             result
                 .diagnostics
-                .extend(crate::joint::analytic_diagnostics(&eval.design, &graphs));
+                .extend(crate::joint::analytic_diagnostics(design, &graphs));
         }
         // Dovetails: the analytic proofs (cannot pull apart, the fit, the tail's strength,
         // printable) with each half's resolved tolerance, material and print orientation;
         // the measured ones run in `datum assembly`.
         if !eval.design.dovetails.is_empty() {
-            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
+            let graphs = crate::joint::deliverable_graphs(design, &roots);
             result
                 .diagnostics
-                .extend(crate::dovetail::analytic_diagnostics(&eval.design, &graphs));
+                .extend(crate::dovetail::analytic_diagnostics(design, &graphs));
         }
         // A connector with a side in no deliverable is dropped by every graph
         // (`crate::unjoined`, E0368 / W0368). A connector whose own proof already rejected it
         // at the same call (a joint's E0723, a dovetail's E0794) keeps that more specific
         // error alone. The same for a connector with both sides on one part (E0339).
-        let orphans = crate::unjoined::unjoined(&eval.design, &roots).diagnostics;
+        let orphans = crate::unjoined::unjoined(design, &roots).diagnostics;
         for d in orphans.into_iter().chain(on_one_part) {
             let reported = result.diagnostics.iter().any(|e| {
                 (e.severity == crate::diag::Severity::Error || e.code == d.code) && e.span == d.span
@@ -414,7 +438,7 @@ fn run_semantic_phases(
     // LANGUAGE.md §7.5: every name names one distinct part, follows the project's
     // convention and agrees with its registry (kernel-free).
     result.diagnostics.extend(crate::naming::check_design(
-        &eval.design,
+        source,
         &result.program,
         result.project.as_ref(),
     ));
@@ -429,11 +453,12 @@ fn run_semantic_phases(
     // the evaluated IR deterministically.
     result
         .diagnostics
-        .extend(crate::dfm::check_dfm(&eval.design, &result.emits));
+        .extend(crate::dfm::check_dfm(design, emits));
 
     result.reached = Some(Phase::Check);
     // Hand the evaluated IR to the caller (geometry lowering needs it). The
     // borrow above is finished, so we can move it out of `eval`.
+    result.listed = listed.map(Box::new);
     result.design = Some(eval.design);
 }
 

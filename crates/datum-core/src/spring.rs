@@ -562,7 +562,8 @@ pub(crate) use crate::seating::Owner;
 impl<'a> SpringBindings<'a> {
     /// Look up the member of every interface, by the rule of the connector graph.
     pub fn new(design: &'a Design, graph: &'a AssemblyGraph) -> Self {
-        let shapes: Vec<ShapeId> = design.interfaces.iter().map(|i| i.face.shape).collect();
+        let interfaces = 0..design.interfaces.len();
+        let shapes: Vec<ShapeId> = interfaces.map(|i| graph.shape_of(design, i)).collect();
         let owners = crate::seating::owners(design, graph, &shapes);
         Self {
             design,
@@ -604,13 +605,9 @@ impl<'a> SpringBindings<'a> {
             ));
         }
         if site.mount == SpringMount::Leaf {
-            let placed = self
-                .design
-                .interfaces
-                .get(a.interface)
-                .map(|i| i.face.shape);
+            let placed = self.graph.shape_of(self.design, a.interface);
             let host = self.graph.parts.get(a_member).map(|p| p.shape);
-            if !host.zip(placed).is_some_and(|(host, placed)| {
+            if !host.is_some_and(|host| {
                 host != placed
                     && !self.design.is_reference(host)
                     && printed::has_material(self.design, host, placed)
@@ -730,6 +727,20 @@ impl<'a> SpringBindings<'a> {
 }
 
 impl SpringSite {
+    /// The interfaces that the site names, by their roles.
+    pub(crate) fn frames(&self) -> impl Iterator<Item = (&'static str, PartFrame)> {
+        let SpringEnd::Located(a) = self.a;
+        let legs = match self.mount {
+            SpringMount::Pivot { legs: [a, b], .. } => Some([("first leg", a), ("second leg", b)]),
+            _ => None,
+        };
+        let guide = self.mount.guide().map(|g| ("guide", g.frame));
+        [("first seat", a), ("second seat", self.b)]
+            .into_iter()
+            .chain(guide)
+            .chain(legs.into_iter().flatten())
+    }
+
     /// Attach the site operands, `provide` calls, and locator/host spans to a diagnostic.
     pub fn diagnostic(
         &self,
@@ -737,23 +748,13 @@ impl SpringSite {
         message: impl Into<String>,
         code: &str,
     ) -> Diagnostic {
-        let SpringEnd::Located(a) = self.a;
-        let guide = self.mount.guide();
-        let legs = match self.mount {
-            SpringMount::Pivot { legs: [a, b], .. } => Some([("first leg", a), ("second leg", b)]),
-            _ => None,
-        };
         let mut diagnostic = if code.starts_with('W') {
             Diagnostic::warning(message, self.span)
         } else {
             Diagnostic::error(message, self.span)
         }
         .with_code(code);
-        let frames = [("first seat", a), ("second seat", self.b)]
-            .into_iter()
-            .chain(guide.map(|g| ("guide", g.frame)))
-            .chain(legs.into_iter().flatten());
-        for (role, frame) in frames {
+        for (role, frame) in self.frames() {
             diagnostic = diagnostic.with_label(Label::new(frame.span, format!("spring {role}")));
             if let Some(interface) = design.interfaces.get(frame.interface) {
                 diagnostic = diagnostic.with_label(Label::new(

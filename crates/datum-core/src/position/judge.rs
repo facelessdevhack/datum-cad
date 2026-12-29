@@ -130,10 +130,9 @@ type Held = Vec<(usize, f64)>;
 
 impl Assembly<'_> {
     fn owner(&self, interface: usize) -> Owner {
-        let shape = self.design.interfaces.get(interface).map(|i| i.face.shape);
-        let of = shape.map(|s| crate::seating::owners(&self.design, &self.graph, &[s]));
-        of.and_then(|o| o.first().copied())
-            .unwrap_or(Owner::Missing)
+        let shape = self.graph.shape_of(&self.design, interface);
+        let of = crate::seating::owners(&self.design, &self.graph, &[shape]);
+        of.first().copied().unwrap_or(Owner::Missing)
     }
 
     fn place(&self, interface: usize) -> Result<Place, NoPlace> {

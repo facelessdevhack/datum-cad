@@ -78,14 +78,22 @@ fn main() {
 }
 "#;
 
-// Value: protects=in a design without connectors an obligation is never measured with its operands where the deliverable does not put them; fails_when=an operand the deliverable moves (`emit union(move(a, 50mm, …), b)`, or `a` inside a moved sub-union, whose member placement is recorded where it was built) is measured at its built pose next to an unmoved one, so `clearance(a, b) >= 15mm` FAILS at 10 mm although the deliverable keeps them 20 mm apart; why_new=no test moved one operand of an obligation in the deliverable; seam=none; no_claim=does not measure the moved pair at the deliverable's pose (it is left indeterminate)
+// Value: protects=in a design without connectors an obligation is never measured with its operands where the deliverable does not put them; fails_when=an operand the deliverable moves (`emit union(move(a, 50mm, …), b)`, or `a` inside a moved sub-union, whose member placement is recorded where it was built) is measured at its built pose next to an unmoved one, so `clearance(a, b) >= 15mm` FAILS at 10 mm although the deliverable keeps them 20 mm apart (the parts of a moved group are measured there); why_new=no test moved one operand of an obligation in the deliverable; seam=none; no_claim=does not measure a part that is moved by itself at the deliverable's pose (it is left indeterminate)
 #[test]
 fn an_obligation_on_operands_the_deliverable_moves_apart_is_indeterminate() {
     let dir = scratch("frames");
     let unframed = "INDETERMINATE: clearance(a, b) >= 15mm [fdm] — the emitted deliverable places the two operands differently";
-    for (name, emit) in [
-        ("moved", "union(move(a, 50mm, 0mm, 0mm), b, c)"),
-        ("nested", "union(move(union(a, c), 50mm, 0mm, 0mm), b)"),
+    // A part that is moved by itself is a copy; the parts of a group that is moved are the parts, 20 mm from `b`
+    // at 50 mm.
+    let apart = "PASS: clearance(a, b) >= 15mm [fdm] — measured clearance 20mm";
+    for (name, emit, told, exit) in [
+        ("moved", "union(move(a, 50mm, 0mm, 0mm), b, c)", unframed, 3),
+        (
+            "nested",
+            "union(move(union(a, c), 50mm, 0mm, 0mm), b)",
+            apart,
+            0,
+        ),
     ] {
         let f = write(
             &dir,
@@ -93,12 +101,11 @@ fn an_obligation_on_operands_the_deliverable_moves_apart_is_indeterminate() {
             &TWO_CUBES.replace("EMIT", emit),
         );
         let (code, out) = run(&["verify", &f]);
-        assert!(out.contains(unframed), "{name}: {out}");
+        assert!(out.contains(told), "{name}: {out}");
         assert!(!out.contains("FAIL: clearance(a, b)"), "{name}: {out}");
-        assert_eq!(code, Some(3), "{name}: {out}");
+        assert_eq!(code, Some(exit), "{name}: {out}");
     }
-    // `a` and `c` moved together are measured where they were built (their gap is the
-    // deliverable's); `b` beside them unmoved is not.
+    // `a` and `c` moved together keep their gap.
     let f = write(
         &dir,
         "nested_pair.datum",

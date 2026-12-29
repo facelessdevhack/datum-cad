@@ -1,6 +1,6 @@
 //! A group that is moved as a whole (`move(union(a, b), …)`) says where its parts stand, not what they are:
-//! `datum assembly` has to say of it what it says of the same parts listed by themselves. Where it does not
-//! yet, [`OPEN`] has the design and its issue.
+//! `datum assembly` has to say of it what it says of the same parts listed by themselves, or that it did not
+//! look inside. Where it does not yet, [`OPEN`] has the design and its issue.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -39,170 +39,71 @@ fn datum(command: &str, design: &Path, more: &[&Path]) -> Said {
 }
 
 /// How the group of all parts of an example stands in the machine.
-const STANDS: [(&str, &str, &str); 2] = [
-    ("moved", "move(", ", 100mm, 20mm, 0mm)"),
-    ("turned", "rotate(", ", 0, 0, 1, 90deg)"),
+struct Stands {
+    how: &'static str,
+    before: &'static str,
+    after: &'static str,
+    point: fn([f64; 3]) -> [f64; 3],
+    direction: fn([f64; 3]) -> [f64; 3],
+    /// The words for directions that say nothing there: of several ways a part can go in, the one is taken that is
+    /// tried first, and they are tried along the axes of the machine.
+    words: &'static [&'static str],
+}
+
+/// An interface on the group that nothing uses: it says nothing of the machine.
+const SPARE: &str = "
+struct SpareOnAGroup { d: Length }
+fn with_spare(group: Solid) -> Solid {
+    provide(group.spare, SpareOnAGroup { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 1mm, 2mm, 3mm));
+    return group;
+}
+";
+
+const STANDS: [Stands; 2] = [
+    Stands {
+        how: "moved",
+        before: "move(",
+        after: ", 100mm, 20mm, 0mm)",
+        point: |[x, y, z]| [x + 100.0, y + 20.0, z],
+        direction: |d| d,
+        words: &[],
+    },
+    Stands {
+        how: "turned",
+        before: "with_spare(rotate(",
+        after: ", 0, 0, 1, 90deg))",
+        point: |[x, y, z]| [-y, x, z],
+        direction: |[x, y, z]| [-y, x, z],
+        words: &["+X", "−X", "+Y", "−Y"],
+    },
 ];
 
-/// What a group is not told alike for: its issue, and the beginnings of the lines that may be others for it.
-struct Why {
-    issue: &'static str,
-    lines: &'static [&'static str],
-}
-
-const fn why(issue: &'static str, lines: &'static [&'static str]) -> Why {
-    Why { issue, lines }
-}
-
-const COLLISION: Why = why(
-    "#529: its parts are not held against each other",
-    &[
-        "PASS: parts #",
-        "FAIL: parts #",
-        "collision: ",
-        "OK: assembly is fully",
-        "error: the assembly has colliding",
-        "error: the assembly itself",
-    ],
-);
-const ORDER: Why = why(
-    "#551: the order of its parts is not searched",
-    &[
-        "ORDERED: ",
-        "insertion order",
-        "NO-ORDER: ",
-        "INDETERMINATE: insertion order",
-        "INDETERMINATE: no way found for ",
-        "Mounting instructions",
-        "[W0369] ",
-    ],
-);
-const MOTION: Why = why(
-    "#550: its joints are not swept",
-    &[
-        "PASS: motion of ",
-        "can move: ",
-        "joint ",
-        "RETAINED: ",
-        "body ",
-        "note: ",
-    ],
-);
-const SCREWS: Why = why(
-    "#436: its screws have no step and no tool room",
-    &[
-        "REACHABLE: ",
-        "OBSTRUCTED: ",
-        "accessibility: ",
-        "PASS: washer at ",
-        "PASS: panel nut of ",
-        "FAIL: `ISO ",
-        "[W0560] ",
-    ],
-);
-const NEST: Why = why(
-    "#449: a nest that a cover closes is not proven",
-    &["RETAINED: ", "no loose parts"],
-);
-/// Lines that are about the members, of which a group is one.
-const OF_MEMBERS: &str = "note: ";
-/// The lines that sum up a report: they are others where the exit code is.
-const SUMS_UP: [&str; 3] = ["OK: assembly is fully", "error: ", "warning: "];
-
-/// What `datum assembly` says of an example as a group.
-enum Open {
-    /// It is refused with these errors, so many of each, and says nothing else.
-    Refused(&'static [(&'static str, usize)], &'static str),
-    /// It ends with this exit code. Every line that no [`Why`] has is that of the list.
-    Told(i32, &'static [Why]),
-}
-
-const SPRINGS: Open = Open::Refused(&[("E0831", 1)], "#498: a spring is refused");
-const PLATES: Open = Open::Refused(&[("E0512", 1)], "#555: its plates are refused as one part");
-const DOVETAIL: Open = Open::Refused(&[("E0794", 2)], "#552: a dovetail is refused");
-const RIDE: Open = Open::Refused(
-    &[("E0723", 8), ("E0751", 1)],
-    "#554, #553: a ride and its printed joints are refused",
-);
-
-/// The examples whose group is not told as their list is, moved or turned. One that is told alike must not be here.
-const OPEN: &[(&str, Open)] = &[
-    ("bayonet_mount.datum", Open::Told(0, &[COLLISION, ORDER])),
-    (
-        "blocked_screw.datum",
-        Open::Told(0, &[SCREWS, COLLISION, ORDER]),
-    ),
-    (
-        "bolted_assembly",
-        Open::Told(0, &[SCREWS, COLLISION, ORDER]),
-    ),
-    ("colliding_gears.datum", Open::Told(0, &[COLLISION, ORDER])),
-    ("compression_spring.datum", SPRINGS),
-    ("compression_spring_travel.datum", SPRINGS),
-    ("disc_spring.datum", SPRINGS),
-    ("dovetail_split_block.datum", DOVETAIL),
-    ("extension_spring.datum", SPRINGS),
-    ("gear_chain.datum", Open::Told(0, &[COLLISION, ORDER])),
-    ("gear_pair", Open::Told(0, &[COLLISION, ORDER])),
-    ("gear_train.datum", Open::Told(0, &[COLLISION, ORDER])),
-    (
-        "glued_assembly.datum",
-        Open::Told(3, &[NEST, SCREWS, COLLISION, ORDER]),
-    ),
-    ("import_connect.datum", Open::Told(1, &[COLLISION, ORDER])),
-    (
-        "indeterminate_obligation.datum",
-        Open::Told(3, &[COLLISION, ORDER]),
-    ),
-    (
-        "interference_demo.datum",
-        Open::Told(1, &[COLLISION, ORDER]),
-    ),
-    ("lap_dovetail_block.datum", DOVETAIL),
-    ("laser_plate_stack.datum", PLATES),
-    ("laser_slot_stand.datum", PLATES),
-    ("loose_bracket.datum", Open::Told(1, &[COLLISION, ORDER])),
-    (
-        "optimize_clearance.datum",
-        Open::Told(0, &[COLLISION, ORDER]),
-    ),
-    (
-        "panel_mount_nut.datum",
-        Open::Told(0, &[SCREWS, COLLISION, ORDER]),
-    ),
-    (
-        "path_rail_drive.datum",
-        Open::Told(0, &[MOTION, COLLISION, ORDER]),
-    ),
-    ("printed_coil_spring.datum", SPRINGS),
-    ("printed_leaf_spring.datum", SPRINGS),
-    ("printed_leaf_stem.datum", SPRINGS),
-    ("printed_living_hinge.datum", SPRINGS),
-    (
-        "robot_arm.datum",
-        Open::Told(0, &[MOTION, SCREWS, COLLISION, ORDER]),
-    ),
-    ("spaced_gears.datum", Open::Told(0, &[COLLISION, ORDER])),
-    ("spring_o_ring.datum", SPRINGS),
-    (
-        "spring_plunger.datum",
-        Open::Refused(&[("E0831", 1), ("E0841", 1)], "#498: a spring is refused"),
-    ),
-    ("stand_in_chain.datum", RIDE),
-    (
-        "stand_in_gate.datum",
-        Open::Refused(
-            &[("E0804", 1)],
-            "#556: the material does not reach its parts",
-        ),
-    ),
-    ("stand_in_locked_chain.datum", RIDE),
-    ("torsion_spring.datum", SPRINGS),
-    ("wave_spring.datum", SPRINGS),
+/// The examples with a connector without a locator: turned, their group is not looked into, and `datum assembly`
+/// has to say that.
+const WITHOUT_LOCATOR: [&str; 11] = [
+    "bayonet_mount.datum",
+    "colliding_gears.datum",
+    "gear_chain.datum",
+    "gear_pair",
+    "gear_train.datum",
+    "import_connect.datum",
+    "indeterminate_obligation.datum",
+    "interference_demo.datum",
+    "loose_bracket.datum",
+    "optimize_clearance.datum",
+    "spaced_gears.datum",
 ];
 
-/// The parts of `glued_assembly.datum` that [`NEST`] leaves unproven in its group.
-const UNPROVEN_NEST: [&str; 2] = ["board", "disc"];
+/// The examples that take a minute as a list: these are not turned as well.
+const LONG: [&str; 3] = [
+    "path_rail_drive.datum",
+    "robot_arm.datum",
+    "stand_in_locked_chain.datum",
+];
+
+/// The examples whose group is refused although their list is not: with which errors, and the issue. One that is told
+/// alike must not be here.
+const OPEN: &[(&str, &str, &str)] = &[];
 
 /// Examples whose last assembly is not all of the machine, or has parts that a `union` does not take.
 const NO_GROUP: [&str; 2] = ["gripper.datum", "sub_assembly.datum"];
@@ -270,174 +171,128 @@ fn copy_all(from: &Path, to: &Path) {
     }
 }
 
-/// The lines of a report without what is another one for each way to write the machine: the names and the numbers
-/// of shapes, the places in the source, and how many parts the assembly has.
-fn verdict(said: &Said) -> Vec<String> {
+/// A line of a report, its places (mm) and directions by themselves.
+#[derive(Clone, Debug)]
+struct Line {
+    text: String,
+    points: Vec<[f64; 3]>,
+    directions: Vec<[f64; 3]>,
+}
+
+impl Line {
+    fn new(line: &str) -> Self {
+        let mut found = Line {
+            text: String::new(),
+            points: Vec::new(),
+            directions: Vec::new(),
+        };
+        let mut rest = line;
+        while let Some(at) = rest.find('(') {
+            let end = rest[at..].find(')').map_or(rest.len(), |n| at + n);
+            let numbers = rest[at + 1..end].split(", ");
+            let numbers = numbers.map(|n| n.trim_end_matches("mm").parse().ok());
+            let numbers: Option<Vec<f64>> = numbers.collect();
+            found.text += &rest[..=at];
+            rest = &rest[at + 1..];
+            if let Some(Ok(three)) = numbers.map(<[f64; 3]>::try_from) {
+                match found.text.ends_with(" at (") {
+                    true => found.points.push(three),
+                    false => found.directions.push(three),
+                }
+                rest = &rest[end - at - 1..];
+            }
+        }
+        found.text += rest;
+        found
+    }
+
+    fn without(mut self, words: &[&str]) -> Self {
+        for word in words {
+            self.text = self.text.replace(word, "so");
+        }
+        self
+    }
+
+    /// The line of a list as a group has it that `stands` so.
+    fn there(self, stands: &Stands) -> Self {
+        Line {
+            points: self.points.iter().map(|&p| (stands.point)(p)).collect(),
+            directions: self
+                .directions
+                .iter()
+                .map(|&d| (stands.direction)(d))
+                .collect(),
+            ..self.without(stands.words)
+        }
+    }
+
+    /// (A report has places to four digits.)
+    fn is(&self, other: &Line) -> bool {
+        let near = |a: &[[f64; 3]], b: &[[f64; 3]], by: f64| {
+            let pairs = a.as_flattened().iter().zip(b.as_flattened());
+            a.len() == b.len() && pairs.into_iter().all(|(a, b)| (a - b).abs() <= by)
+        };
+        self.text == other.text
+            && near(&self.points, &other.points, 0.11)
+            && near(&self.directions, &other.directions, 2e-3)
+    }
+}
+
+/// The lines of a report without what is another one for each way to write the machine: the names of the group
+/// and the numbers of shapes, the places in the source, and how many boxes met on the way.
+fn verdict(said: &Said) -> Vec<Line> {
     let lines = said.text.lines().filter(|l| !l.starts_with([' ', '\t']));
-    let lines = lines.filter(|l| !(l.starts_with("OK: ") && l.contains(" compiled; ")));
     let without = |line: &str| {
-        let mut line = line.to_string();
+        let mut line = line.replace("`move/", "`").replace("`with_spare/", "`");
         while let Some(at) = line.find(" (shape ") {
             let end = at + line[at..].find(')').expect("the number ends") + 1;
             let name = line[..at].rfind(" `").filter(|_| line[..at].ends_with('`'));
             line.replace_range(name.unwrap_or(at)..end, "");
         }
-        line
+        // (A part name beside another name of the part.)
+        while let Some(at) = line.find(" «") {
+            let end = at + line[at..].find('»').expect("the name ends") + "»".len();
+            line.replace_range(at..end, "");
+        }
+        if let Some(at) = line.find(" moving pair(s) certified clear") {
+            let number = line[..at].rfind(' ').expect("a number");
+            line.replace_range(number..at, "");
+        }
+        Line::new(&line)
     };
     let lines = lines.filter(|l| !l.contains("` rejected with "));
     lines.map(without).collect()
 }
 
-/// What is bought and glued, without the list of the named parts: that counts the members of the assembly.
-fn bought(design: &Path) -> Option<String> {
+/// What `datum bom` lists.
+fn bill(design: &Path) -> Option<String> {
     let said = datum("bom", design, &[]);
-    let whole = said.stdout.split("named parts:").next().map(str::to_string);
-    whole.filter(|_| said.exit == Some(0))
+    let whole = said.stdout.replace("move/", "");
+    let whole = whole.replace("with_spare/", "");
+    (said.exit == Some(0)).then_some(whole)
 }
 
 /// The first line that only one of two reports has.
-fn first_difference(list: &[String], group: &[String]) -> String {
-    let shown = |line: Option<&String>| line.map_or("the end".into(), |l| format!("`{l}`"));
-    let at = (0..)
-        .find(|&i| list.get(i) != group.get(i))
-        .expect("they differ");
+fn first_difference(list: &[Line], group: &[Line]) -> Option<String> {
+    let at = (0..list.len().max(group.len())).find(|&i| match (list.get(i), group.get(i)) {
+        (Some(list), Some(group)) => !group.is(list),
+        _ => true,
+    })?;
+    let shown = |line: Option<&Line>| line.map_or("the end".into(), |l| format!("{l:?}"));
     let [list, group] = [list, group].map(|all| shown(all.get(at)));
-    format!("listed: {list}\n    group: {group}")
+    Some(format!("listed: {list}\n    group: {group}"))
 }
 
-/// The first thing in `marks` of `text`.
-fn marked<'t>(text: &'t str, before: &str, after: char) -> Option<&'t str> {
-    let rest = &text[text.find(before)? + before.len()..];
-    rest.split(after).next()
-}
-
-/// The loose parts of a report by their names, each with the motions that are left to it.
-fn loose_by_name(said: &Said) -> BTreeSet<(String, String)> {
-    let loose = said.text.lines().filter(|l| l.starts_with("LOOSE: "));
-    let named = loose.map(|line| {
-        let free = marked(line, "{", '}').unwrap_or_default().to_string();
-        // A group names the part; a list has the name in the step of that number.
-        let own = marked(line, "no connector holds `", '`');
-        let own = own.or_else(|| marked(line, "): `", '`'));
-        let name = own.or_else(|| {
-            let part = format!("{} `", marked(line, "part ", ' ')?);
-            let mut steps = said.text.lines().filter(|l| l.contains(". "));
-            steps.find_map(|step| marked(step, &part, '`'))
-        });
-        (name.unwrap_or(line).to_string(), free)
-    });
-    named.collect()
-}
-
-/// The lines that are compared one by one: not those that count members, and not those on what is loose,
-/// which are compared by the names.
-fn compared(said: &Said) -> Vec<String> {
-    let lines = verdict(said).into_iter().filter(|line| {
-        let step = line.split_once(". ");
-        let is_step = step.is_some_and(|(n, _)| n.parse::<usize>().is_ok());
-        let on_loose = line.starts_with("LOOSE: ") || line.starts_with("UNPROVEN: ");
-        !is_step && !on_loose && !(line.starts_with(OF_MEMBERS) && line.contains("redundant"))
-    });
-    lines.collect()
-}
-
-fn without(lines: &[String], beginnings: &[&str]) -> Vec<String> {
-    let kept = lines
-        .iter()
-        .filter(|l| !beginnings.iter().any(|b| l.starts_with(b)));
-    kept.cloned().collect()
-}
-
-/// What is not as `open` says, of what was said of a group and of its list.
-fn not_as_open(open: &Open, group: &Said, list: &Said) -> Vec<String> {
-    let mut wrong = Vec::new();
-    let (exit, whys) = match *open {
-        Open::Refused(errors, issue) => {
-            let mut told = BTreeMap::new();
-            let lines = verdict(group);
-            for line in &lines {
-                if let Some(code) = line.strip_prefix('[').and_then(|l| l.split(']').next()) {
-                    if code.starts_with('E') {
-                        *told.entry(code.to_string()).or_insert(0) += 1;
-                    }
-                }
-            }
-            let want: BTreeMap<String, i32> = errors
-                .iter()
-                .map(|&(code, n)| (code.to_string(), n as i32))
-                .collect();
-            if group.exit != Some(1) || told != want || lines.iter().any(|l| !l.starts_with('[')) {
-                wrong.push(format!(
-                    "exit {:?} with {told:?}, OPEN has it refused with {want:?} ({issue})",
-                    group.exit
-                ));
-            }
-            return wrong;
-        }
-        Open::Told(exit, whys) => (exit, whys),
-    };
-    if group.exit != Some(exit) {
-        wrong.push(format!("exit {:?}, OPEN has {exit}", group.exit));
-    }
-    let is_nest = whys.iter().any(|w| w.issue == NEST.issue);
-    let [mut group_loose, list_loose] = [group, list].map(loose_by_name);
-    if group_loose != list_loose {
-        wrong.push(format!("loose {group_loose:?}, listed {list_loose:?}"));
-    }
-    group_loose = group
-        .text
-        .lines()
-        .filter(|l| l.starts_with("UNPROVEN: "))
-        .map(|l| {
-            let name = marked(l, "): `", '`').unwrap_or(l);
-            (name.to_string(), String::new())
-        })
-        .collect();
-    let want: &[&str] = if is_nest { &UNPROVEN_NEST } else { &[] };
-    let is: Vec<&str> = group_loose.iter().map(|(name, _)| name.as_str()).collect();
-    let listed_unproven = list.text.lines().any(|l| l.starts_with("UNPROVEN: "));
-    if !listed_unproven && is != want {
-        wrong.push(format!("unproven {is:?}, OPEN has {want:?}"));
-    }
-    let [is, want] = [group, list].map(compared);
-    let mut may: Vec<&str> = whys.iter().flat_map(|w| w.lines.iter().copied()).collect();
-    if group.exit != list.exit {
-        may.extend(SUMS_UP);
-    }
-    let [is_rest, want_rest] = [&is, &want].map(|lines| without(lines, &may));
-    if is_rest != want_rest {
-        wrong.push(first_difference(&want_rest, &is_rest));
-    }
-    let none = "collision: 0 pair(s) clear, 0 colliding, 0 indeterminate";
-    let counted = is.iter().find(|l| l.starts_with("collision: "));
-    if whys.iter().any(|w| w.issue == COLLISION.issue) && counted.is_some_and(|l| l != none) {
-        wrong.push(format!("{counted:?}, one group has no pair"));
-    }
-    for why in whys {
-        let of_it = |lines: &[String]| -> Vec<String> {
-            let kept = lines
-                .iter()
-                .filter(|l| why.lines.iter().any(|b| l.starts_with(b)));
-            kept.cloned().collect()
-        };
-        if of_it(&is) == of_it(&want) && why.issue != NEST.issue {
-            wrong.push(format!("nothing is another for {}: take it out", why.issue));
-        }
-    }
-    wrong
-}
-
-// Value: protects=what `datum assembly` and `datum bom` say of an example does not change when all its parts are put
-// into one group that is moved or turned as a whole, and what is still told otherwise is written down with its issue;
-// fails_when=an example gets another answer as a group than [`OPEN`] says, or an entry of it is told as its list
-// is, or the group needs other screws; why_new=every check walked through groups by itself, and nothing held the two forms against each other;
-// seam=none; no_claim=the lines of the designs in [`OPEN`], groups beside other parts (the machines of cubes)
+// Value: protects=what `datum assembly`, `verify` and `bom` say of an example does not change when all its parts are put
+// into one group that is moved or turned as a whole, but for its places and directions, which go with the group;
+// fails_when=an example gets another answer as a group, or needs other screws, or an entry of [`OPEN`] is accepted; why_new=every check walked through groups by itself, and nothing held the two forms against each other;
+// seam=none; no_claim=turned groups with a connector that has no locator, groups beside other parts (the machines of cubes)
 check_in_parts!(an_example_as_one_group_is_told_as_its_list, as_one_group);
 
 fn as_one_group(part: usize, parts: usize) {
     let cases = assemblies();
     let known = |name: &str| cases.iter().any(|(c, _)| in_parts::example_name(c) == name);
-    for (name, _) in OPEN {
+    for name in OPEN.iter().map(|o| o.0).chain(WITHOUT_LOCATOR).chain(LONG) {
         assert!(known(name), "{name} is no example with an assembly");
     }
     let dir = designs::scratch("as_one_group");
@@ -449,11 +304,16 @@ fn as_one_group(part: usize, parts: usize) {
         let below = |p: &Path| dir.join(in_parts::example_name(p));
         let (design, file) = (below(example), below(&cases[n].1));
         let list = datum("assembly", &design, &[]);
-        let list_bought = bought(&design);
+        let is_long = LONG.contains(&name.as_str());
+        let list_verified = (!is_long).then(|| datum("verify", &design, &[]));
+        let list_bill = bill(&design);
         let source = read(&file);
         let at = last_assembly(&source).expect("an assembly");
         let mut out = Vec::new();
-        for (how, before, after) in STANDS {
+        for stands in &STANDS[..STANDS.len() - usize::from(is_long)] {
+            let Stands {
+                how, before, after, ..
+            } = stands;
             let parts = source[at.clone()]
                 .strip_prefix("assembly")
                 .expect("its name");
@@ -462,34 +322,50 @@ fn as_one_group(part: usize, parts: usize) {
                 at.clone(),
                 &format!("assembly({before}union{parts}{after})"),
             );
+            group += SPARE;
             std::fs::write(&file, group).expect("write the group");
             let group = datum("assembly", &design, &[]);
-            let open = OPEN.iter().find(|(open, _)| *open == name);
-            // (A group that is refused has no bill; every other one has that of its list.)
-            let group_bought = bought(&design);
-            let is_refused = matches!(open, Some((_, Open::Refused(..))));
-            if group_bought != list_bought && !(group_bought.is_none() && is_refused) {
-                out.push(format!(
-                    "{how}: bought {group_bought:?}, listed {list_bought:?}"
-                ));
+            if let Some((_, code, issue)) = OPEN.iter().find(|(open, ..)| *open == name) {
+                let refused = group.text.contains(&format!("[{code}]"));
+                if group.exit != Some(1) || !refused {
+                    out.push(format!(
+                        "{how}: exit {:?}, not {code}: take it out ({issue})",
+                        group.exit
+                    ));
+                }
+                continue;
             }
-            let [is, want] = [&group, &list].map(verdict);
-            let alike = group.exit == list.exit && is == want;
-            match open {
-                None if !alike => out.push(format!(
-                    "{how}: exit {:?}, listed {:?}\n    {}",
-                    group.exit,
-                    list.exit,
-                    first_difference(&want, &is)
-                )),
-                Some(_) if alike => {
-                    out.push(format!("{how}: told as its list, take it out of OPEN"))
+            let group_bill = bill(&design);
+            if group_bill != list_bill {
+                out.push(format!("{how}: bill {group_bill:?}, listed {list_bill:?}"));
+            }
+            if *how == "turned" && WITHOUT_LOCATOR.contains(&name.as_str()) {
+                let said = "it is turned, and one of its connectors has no locator";
+                let is_said = group.text.contains(said) && group.text.contains("UNPROVEN: part #0");
+                let is_no_pass = matches!(group.exit, Some(1 | 3));
+                if !is_said || !is_no_pass || group.exit == Some(1) && list.exit != Some(1) {
+                    out.push(format!("{how}: exit {:?}, {}", group.exit, group.text));
                 }
-                Some((_, open)) => {
-                    let wrong = not_as_open(open, &group, &list);
-                    out.extend(wrong.into_iter().map(|w| format!("{how}: {w}")));
+                continue;
+            }
+            let verified = list_verified.as_ref();
+            let verified = verified.map(|list| (datum("verify", &design, &[]), list));
+            for (group, list) in [Some((group, &list)), verified].into_iter().flatten() {
+                let there: Vec<Line> = (verdict(list).into_iter())
+                    .map(|line| line.there(stands))
+                    .collect();
+                let is: Vec<Line> = (verdict(&group).into_iter())
+                    .map(|line| line.without(stands.words))
+                    .collect();
+                let differs = first_difference(&there, &is);
+                if group.exit != list.exit || differs.is_some() {
+                    out.push(format!(
+                        "{how}: exit {:?}, listed {:?}\n    {}",
+                        group.exit,
+                        list.exit,
+                        differs.unwrap_or_default()
+                    ));
                 }
-                None => {}
             }
         }
         out
@@ -633,7 +509,7 @@ fn cubes_in_groups(part: usize, parts: usize) {
                 format!("{loose:?}"),
                 format!("{:?}", Ok::<_, String>(machine.loose())),
             );
-            // Two bodies of one member are not held against each other: #529.
+            // (The parts of a group that stays one part are not held against each other.)
             let pairs = machine
                 .colliding()
                 .into_iter()
@@ -728,7 +604,9 @@ fn copied_pairs(part: usize, parts: usize) {
 fn said_of(name: &str, command: &str, body: &str) -> Said {
     let dir = designs::scratch(name);
     let design = dir.join("design.datum");
-    let source = format!("struct S {{ d: Length }}\nfn main() {{\n    process fdm;\n{body}}}\n");
+    let hole = "fn hole(d: Length, at: Length, z: Length) -> Solid { return move(cylinder(d, 20mm, datum_z()), at, at, z); }";
+    let source =
+        format!("struct S {{ d: Length }}\n{hole}\nfn main() {{\n    process fdm;\n{body}}}\n");
     std::fs::write(&design, source).expect("write a design");
     let said = datum(command, &design, &[]);
     let _ = std::fs::remove_dir_all(&dir);
@@ -815,4 +693,663 @@ fn a_shared_row_of_pairs_is_counted() {
         "{}",
         said.text
     );
+}
+
+/// A machine, its parts, and what is wrong or right with it: the exit code and a line of the report.
+struct Known {
+    issue: usize,
+    body: &'static str,
+    parts: &'static str,
+    exit: i32,
+    says: &'static str,
+}
+
+const KNOWN: [Known; 7] = [
+    Known {
+        issue: 447,
+        body: "    let pin = move(cylinder(6mm, 9mm, datum_z()), 10mm, 10mm, 5mm);
+    let base = fuse(box(20mm, 20mm, 5mm), pin);
+    let bore = move(cylinder(6.4mm, 6mm, datum_z()), 10mm, 10mm, 5mm);
+    let hub = cut(move(cylinder(12mm, 5mm, datum_z()), 10mm, 10mm, 5mm), bore);
+    pivot(provide(base.pin, S { d: 6mm }, pin), provide(hub.bore, S { d: 6.4mm }, bore));
+",
+        parts: "base, hub",
+        exit: 1,
+        says: "LOOSE: part #1 (free to slide off its pin / guide)",
+    },
+    Known {
+        issue: 529,
+        body: "    let a = box(14mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 10mm, 0mm, 0mm);
+    let at = move(box(1mm, 1mm, 1mm), 10mm, 0mm, 0mm);
+    glue(provide(a.side, S { d: 1mm }, at), provide(b.side, S { d: 1mm }, at));
+",
+        parts: "a, b",
+        exit: 1,
+        says: "FAIL: parts #0 / #1 — common volume 400mm³",
+    },
+    Known {
+        issue: 550,
+        body: "    let plate = move(box(100mm, 100mm, 10mm), -20mm, -20mm, -5mm);
+    let wall = move(box(10mm, 10mm, 20mm), -5mm, 40mm, 5mm);
+    let base = fuse(plate, move(cylinder(12mm, 19mm, datum_z()), 0mm, 0mm, 5mm), wall);
+    let bore = cylinder(12.6mm, 6mm, datum_z());
+    let lever = cut(move(box(76mm, 16mm, 6mm), -10mm, -8mm, 0mm), bore);
+    let post = move(cylinder(12mm, 5.5mm, datum_z()), 0mm, 0mm, 10.5mm);
+    pivot(provide(base.post, S { d: 12mm }, post), provide(lever.bore, S { d: 12.6mm }, bore), -10deg, 90deg, 0deg);
+    let hood = fuse(move(cylinder(20mm, 2mm, datum_z()), 0mm, 0mm, 24mm), move(cylinder(16mm, 7mm, datum_z()), 0mm, 0mm, 17mm));
+    let cup = cut(hood, move(cylinder(12mm, 8mm, datum_z()), 0mm, 0mm, 16mm));
+    let top = move(cylinder(3mm, 1mm, datum_z()), 0mm, 0mm, 24mm);
+    glue(provide(base.top, S { d: 3mm }, top), provide(cup.inner, S { d: 3mm }, top));
+",
+        parts: "base, lever, cup",
+        exit: 1,
+        says: "FAIL: motion of pivot #0 from -10.00° to 90.00°",
+    },
+    Known {
+        issue: 551,
+        body: "    let shell = cut(box(30mm, 30mm, 30mm), move(box(20mm, 20mm, 20mm), 5mm, 5mm, 5mm));
+    let core = move(box(10mm, 10mm, 10mm), 10mm, 10mm, 5mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 5mm);
+    glue(provide(shell.floor, S { d: 1mm }, at), provide(core.foot, S { d: 1mm }, at));
+",
+        parts: "shell, core",
+        exit: 1,
+        says: "NO-ORDER: no insertion order: parts #1 are trapped",
+    },
+    Known {
+        issue: 436,
+        body: "    let base = cut(cut(box(30mm, 30mm, 12mm), hole(2.5mm, 8mm, 2mm)), hole(2.5mm, 22mm, 2mm));
+    let lid = cut(cut(box(30mm, 30mm, 5mm), hole(3.4mm, 8mm, -5mm)), hole(3.4mm, 22mm, -5mm));
+    bolt(provide(base.t1, S { d: 3mm }, hole(3mm, 8mm, 12mm)), provide(lid.h1, S { d: 3mm }, hole(3mm, 8mm, 0mm)), cap_screw(M3, 10));
+    bolt(provide(base.t2, S { d: 3mm }, hole(3mm, 22mm, 12mm)), provide(lid.h2, S { d: 3mm }, hole(3mm, 22mm, 0mm)), cap_screw(M3, 10));
+",
+        parts: "base, lid",
+        exit: 0,
+        says: "accessibility: 2 fastener(s) reachable",
+    },
+    Known {
+        issue: 448,
+        body: "    let pin = move(cylinder(6mm, 9mm, datum_z()), 10mm, 10mm, 5mm);
+    let base = fuse(box(20mm, 20mm, 5mm), pin);
+    let bore = move(cylinder(6.4mm, 8mm, datum_z()), 10mm, 10mm, 6mm);
+    let hub = cut(move(cylinder(12mm, 5mm, datum_z()), 10mm, 10mm, 7mm), bore);
+    let spot = move(cylinder(1mm, 1mm, datum_z()), 10mm, 10mm, 5mm);
+    rest(provide(base.top, S { d: 1mm }, spot), provide(hub.low, S { d: 1mm }, spot));
+",
+        parts: "base, hub",
+        exit: 1,
+        says: "[E0786]",
+    },
+    Known {
+        issue: 449,
+        body: "    let pocket = move(box(10mm, 10mm, 2mm), 10mm, 10mm, 8mm);
+    let base = cut(box(30mm, 30mm, 10mm), pocket);
+    let insert = box(9.8mm, 9.8mm, 4mm);
+    nest(provide(base.seat, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 15mm, 15mm, 8mm)),
+         provide(insert.foot, S { d: 1mm }, move(box(1mm, 1mm, 1mm), 4.9mm, 4.9mm, 0mm)));
+    let frame = cut(move(box(30mm, 30mm, 2mm), 0mm, 0mm, 10mm), move(box(10mm, 10mm, 2mm), 10mm, 10mm, 10mm));
+    let cover = fuse(move(box(30mm, 30mm, 4mm), 0mm, 0mm, 12mm), frame);
+    let at = move(box(1mm, 1mm, 1mm), 2mm, 2mm, 10mm);
+    glue(provide(base.top, S { d: 1mm }, at), provide(cover.low, S { d: 1mm }, at));
+",
+        parts: "base, insert, cover",
+        exit: 0,
+        says: "RETAINED: part #1 nest lift-out",
+    },
+];
+
+// Value: protects=a fault between the parts of a moved group is found, and a right group passes, as the same parts
+// do in a list; fails_when=a check reads the members of the source; why_new=each of these passed, or was undecided
+// (#447, #529, #550, #551, #436, #448, #449); seam=none; no_claim=copies of a group
+#[test]
+fn what_is_wrong_inside_of_a_moved_group_is_found() {
+    for known in &KNOWN {
+        let Known {
+            issue,
+            body,
+            parts,
+            exit,
+            says,
+        } = known;
+        let forms = [
+            format!("assembly({parts})"),
+            format!("assembly(move(union({parts}), 50mm, 0mm, 0mm))"),
+            format!("assembly(move(rotate(union({parts}), 0, 0, 1, 90deg), 50mm, 0mm, 0mm))"),
+        ];
+        for (i, form) in forms.iter().enumerate() {
+            let body = format!("{body}    emit {form};\n");
+            let said = said_of(&format!("known_{issue}_{i}"), "assembly", &body);
+            assert_eq!(said.exit, Some(*exit), "#{issue}, {form}: {}", said.text);
+            assert!(said.text.contains(says), "#{issue}, {form}: {}", said.text);
+        }
+    }
+}
+
+/// Two plates with a lever between them that turns on a pin, in a function of their own, and a group of them.
+const LEVER: &str = "struct S { d: Length }
+fn rig(turn: Angle = 0deg) -> Part {
+    let pin = cylinder(6mm, 14mm, datum_z());
+    let base = fuse(move(box(40mm, 20mm, 5mm), -10mm, -10mm, 0mm), pin);
+    let bore = move(cylinder(6.6mm, 5mm, datum_z()), 0mm, 0mm, 5.5mm);
+    let lever = cut(move(box(20mm, 10mm, 5mm), -5mm, -5mm, 5.5mm), bore);
+    let on = move(cylinder(6mm, 5mm, datum_z()), 0mm, 0mm, 5.5mm);
+    pivot(provide(base.pin, S { d: 6mm }, on), provide(lever.bore, S { d: 6.6mm }, bore), 0deg, 40deg, turn);
+    let cap = cut(move(cylinder(12mm, 3mm, datum_z()), 0mm, 0mm, 11mm), move(cylinder(6mm, 3mm, datum_z()), 0mm, 0mm, 11mm));
+    glue(provide(base.top, S { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 14mm)),
+         provide(cap.top, S { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, 14mm)));
+    obligation(clearance(lever, cap) >= 0.4mm, fdm);
+    return assembly(GROUP);
+}
+fn main() { process fdm; emit rig(30deg); }
+";
+
+// Value: protects=each command either takes the parts of a group one by one or says that it did not and does not end
+// with 0; fails_when=a command reads the source and says nothing, or a file has the group as one print; why_new=the
+// commands that write files take the listed form from now on; seam=none; no_claim=the viewer, what is simulated
+#[test]
+fn every_command_takes_the_parts_or_says_that_it_does_not() {
+    let dir = designs::scratch("group_commands");
+    let design = dir.join("rig.datum");
+    let out = dir.join("out");
+    let group = "move(union(base, lever, cap), 50mm, 0mm, 0mm)";
+    std::fs::write(&design, LEVER.replace("GROUP", group)).expect("write a design");
+    let run = |command: &str, more: &[&str]| {
+        let more: Vec<&Path> = more.iter().map(Path::new).collect();
+        datum(command, &design, &more)
+    };
+    let out = out.to_str().expect("a path");
+    let sheet = dir.join("sheet.svg");
+    let sheet = sheet.to_str().expect("a path");
+    let step = dir.join("rig.step");
+    let step = step.to_str().expect("a path");
+    let plan = dir.join("plan.json");
+    let plan = plan.to_str().expect("a path");
+    for (command, more, exit, says) in [
+        (
+            "check",
+            &[][..],
+            0,
+            "{assembly: 3 parts joined by 2 connector(s)",
+        ),
+        ("verify", &[], 0, "PASS: clearance(lever, cap)"),
+        (
+            "assembly",
+            &["-o", step],
+            0,
+            "PASS: motion of pivot #0 from 0.00° to 40.00°",
+        ),
+        ("bom", &[], 0, "adhesive for 1 bonded joint"),
+        ("export", &["-o", out], 0, "OK: wrote 3 parts"),
+        (
+            "draw",
+            &["--exploded", "-o", sheet],
+            0,
+            "exploded: 3 bodies",
+        ),
+        ("robot-plan", &["-o", plan], 3, "[W0418]"),
+        ("export", &["--target", "fusion", "-o", out], 1, "[E0921]"),
+    ] {
+        let said = run(command, more);
+        assert_eq!(said.exit, Some(exit), "{command} {more:?}: {}", said.text);
+        assert!(
+            said.text.contains(says),
+            "{command} {more:?}: {}",
+            said.text
+        );
+    }
+    // The lever stands at 30° in the machine, 50 mm along X.
+    let boxes = boxes_of(Path::new(step));
+    let widest = boxes.iter().map(|b| b[3]).max().expect("a body");
+    let lever = boxes
+        .iter()
+        .find(|b| b[2] == 5_500 && b[5] == 10_500)
+        .expect("the lever");
+    let turned = |x: f64, y: f64| x * 30_f64.to_radians().cos() - y * 30_f64.to_radians().sin();
+    let want = (1000.0 * (50.0 + turned(15.0, -5.0))).round() as i64;
+    assert!((lever[3] - want).abs() <= 1, "{lever:?}, not {want}");
+    assert_eq!(widest, 80_000, "{boxes:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=a requirement on a group, on a part of it and on the assembly is measured where the machine has them;
+// fails_when=the id of the group is lost with its list, or its parts are measured where they were built; why_new=the
+// requirements name shapes of the source; seam=none; no_claim=load cases
+#[test]
+fn requirements_name_a_group_and_its_parts() {
+    let body = "    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm);
+    let c = move(box(10mm, 10mm, 10mm), 35mm, 0mm, 0mm);
+    glue(provide(a.t, S { d: 1mm }, hole(1mm, 5mm, 10mm)), provide(b.l, S { d: 1mm }, hole(1mm, 5mm, 10mm)));
+    let pair = union(a, b);
+    let one = move(pair, 5mm, 0mm, 0mm);
+    let rig = assembly(one, c);
+    glue(provide(a.s, S { d: 1mm }, hole(1mm, 0mm, 5mm)), provide(c.s, S { d: 1mm }, move(hole(1mm, 0mm, 5mm), 5mm, 0mm, 0mm)));
+    obligation(clearance(one, c) >= 19mm, fdm);
+    obligation(clearance(a, c) >= 19mm, fdm);
+    obligation(clearance(pair, c) <= 21mm, fdm);
+    obligation(volume(rig) <= 10mm * 10mm * 30.1mm, fdm);
+    obligation(volume(rig) >= 10mm * 10mm * 29.9mm, fdm);
+    obligation(volume(one) >= 10mm * 10mm * 19.9mm, fdm);
+    obligation(interference(one) <= 0.1, fdm);
+    emit rig;
+";
+    let said = said_of("group_requirements", "verify", body);
+    assert!(
+        said.text.contains("obligations: 7 passed, 0 failed"),
+        "{}",
+        said.text
+    );
+    assert_eq!(said.exit, Some(0), "{}", said.text);
+}
+
+/// Two parts, one on the other.
+const PAIR: &str = "    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm);
+    glue(provide(a.t, S { d: 1mm }, hole(1mm, 5mm, 10mm)), provide(b.l, S { d: 1mm }, hole(1mm, 5mm, 10mm)));
+";
+
+/// The two parts by themselves.
+const NO_BOND: &str = "    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm);
+";
+
+/// A deliverable of parts that another one has in a moved group.
+struct Beside {
+    what: &'static str,
+    /// [`PAIR`] or [`NO_BOND`].
+    pair: &'static str,
+    parts: &'static str,
+    /// Its `emit`, and that of the group.
+    emits: [&'static str; 2],
+    /// Lines that `datum assembly` says of it.
+    says: &'static [&'static str],
+    exit: i32,
+}
+
+const BESIDE: [Beside; 6] = [
+    Beside {
+        what: "what holds a bought part that no connector is on",
+        pair: NO_BOND,
+        parts: "    let field = reference(move(box(50mm, 50mm, 5mm), 0mm, 0mm, -25mm));\n",
+        emits: ["a, field", "move(union(a, field), 50mm, 0mm, 0mm)"],
+        says: &["LOOSE: part #1 (no path to ground)"],
+        exit: 1,
+    },
+    Beside {
+        what: "a connector on the group as a whole",
+        pair: PAIR,
+        parts: "    let wall = move(box(5mm, 10mm, 20mm), -5mm, 0mm, 0mm);
+    let g = move(union(a, b), 0mm, 0mm, 0mm);
+    glue(provide(wall.f, S { d: 1mm }, hole(1mm, 0mm, 4mm)), provide(g.f, S { d: 1mm }, hole(1mm, 0mm, 4mm)));
+",
+        emits: ["wall, a", "wall, g"],
+        says: &["LOOSE: part #1 (no path to ground)"],
+        exit: 1,
+    },
+    Beside {
+        what: "a connector on a `union` that only one of the two moves",
+        pair: PAIR,
+        parts: "    let wall = move(box(5mm, 10mm, 20mm), -5mm, 0mm, 0mm);
+    let u = union(a, b);
+    glue(provide(wall.f, S { d: 1mm }, hole(1mm, 0mm, 14mm)), provide(u.f, S { d: 1mm }, hole(1mm, 0mm, 14mm)));
+",
+        emits: ["wall, u", "wall, move(u, 0mm, 0mm, 0mm)"],
+        says: &[
+            "LOOSE: part #1 (no path to ground)",
+            "LOOSE: part #2 (no path to ground)",
+        ],
+        exit: 1,
+    },
+    Beside {
+        what: "names",
+        pair: PAIR,
+        parts: "",
+        emits: ["a, b", "move(union(a, b), 50mm, 0mm, 0mm)"],
+        says: &["1. Place part #0 `a` (shape", "2. Bond part #1 `b` (shape"],
+        exit: 0,
+    },
+    Beside {
+        what: "the mark of a group in the group",
+        pair: PAIR,
+        parts: "    let c = move(box(10mm, 10mm, 5mm), 0mm, 0mm, -5mm);
+    let d = move(box(10mm, 10mm, 4mm), 0mm, 0mm, -9mm);
+    glue(provide(a.u, S { d: 1mm }, hole(1mm, 5mm, 0mm)), provide(c.t, S { d: 1mm }, hole(1mm, 5mm, 0mm)));
+    glue(provide(c.u, S { d: 1mm }, hole(1mm, 5mm, -5mm)), provide(d.t, S { d: 1mm }, hole(1mm, 5mm, -5mm)));
+",
+        emits: [
+            "a, c",
+            "move(union(a, b, reference(union(c, d))), 9mm, 0mm, 0mm)",
+        ],
+        says: &["2. Bond part #1 `c` (shape"],
+        exit: 0,
+    },
+    Beside {
+        what: "that the group is there twice",
+        pair: NO_BOND,
+        parts: "    let c = box(14mm, 10mm, 10mm);
+    let d = move(box(10mm, 10mm, 10mm), 10mm, 0mm, 0mm);
+    glue(provide(c.s, S { d: 1mm }, hole(1mm, 0mm, 0mm)), provide(d.s, S { d: 1mm }, hole(1mm, 0mm, 0mm)));
+    let g = move(union(c, d), 50mm, 0mm, 0mm);
+",
+        emits: ["g", "g, move(g, 0mm, 40mm, 0mm)"],
+        says: &["FAIL: parts #0 / #1 — common volume 400mm³"],
+        exit: 1,
+    },
+];
+
+// Value: protects=a deliverable is told alike whether another one has its parts in a moved group or not, and in either
+// order; fails_when=what is made for a group (what holds a bought part, the part that a connector is on, a name, a
+// mark) is in the design that both share; why_new=`datum assembly` ended with 0 for a loose part; seam=none;
+// no_claim=how the parts are made (`listed_groups.rs` in datum-core)
+#[test]
+fn what_a_group_brings_is_in_its_own_deliverable_only() {
+    for (n, beside) in BESIDE.iter().enumerate() {
+        let Beside {
+            what,
+            pair,
+            parts,
+            emits: [own, group],
+            says,
+            exit,
+        } = beside;
+        let told = [[own, group], [group, own]].map(|emits| {
+            let emits = emits.map(|parts| format!("    emit assembly({parts});\n"));
+            let body = format!("{pair}{parts}{}", emits.concat());
+            let first = emits[0].contains(group);
+            let said = said_of(
+                &format!("beside_{n}_{}", usize::from(first)),
+                "assembly",
+                &body,
+            );
+            assert_eq!(said.exit, Some(*exit), "{what}: {}", said.text);
+            let mut each = said.stdout.split("== assembly `assembly` ==").skip(1);
+            let of_it = each.nth(usize::from(first));
+            let of_it = of_it.expect("a report of each");
+            for line in *says {
+                assert!(said.text.contains(line), "{what}: {line}\n{}", said.text);
+            }
+            of_it.to_string()
+        });
+        assert_eq!(told[0], told[1], "{what}");
+    }
+}
+
+// Value: protects=a group that is emitted by itself is one print where it stands, also where an assembly has its parts,
+// and these are prints of their own; fails_when=every `emit` of the group gets the parts; why_new=its file was gone,
+// and it lost its place; seam=none; no_claim=names of files
+#[test]
+fn a_group_that_is_emitted_beside_its_assembly_is_one_print() {
+    let dir = designs::scratch("print_beside");
+    let parts = "    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 5mm), 20mm, 0mm, 0mm);
+    let g = move(union(a, b), 50mm, 0mm, 0mm);\n";
+    for emits in [
+        ["emit g;", "emit assembly(g);"],
+        ["emit assembly(g);", "emit g;"],
+    ] {
+        let design = dir.join("design.datum");
+        let out = dir.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let source = format!(
+            "fn main() {{\n    process fdm;\n{parts}{}}}\n",
+            emits.concat()
+        );
+        std::fs::write(&design, source).expect("write a design");
+        let said = datum("export", &design, &[Path::new("-o"), &out]);
+        assert_eq!(said.exit, Some(0), "{emits:?}: {}", said.text);
+        assert!(
+            said.text.contains("OK: wrote 3 parts"),
+            "{emits:?}: {}",
+            said.text
+        );
+        let boxes = boxes_of(&out.join("g.step"));
+        let want = [
+            [50_000, 0, 0, 60_000, 10_000, 10_000],
+            [70_000, 0, 0, 80_000, 10_000, 5_000],
+        ];
+        assert_eq!(boxes, want, "{emits:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=no reason to keep a group in one piece is seen where it is not there, so that a right machine passes;
+// fails_when=an interface that nothing uses, a setting that changes after the `emit`, a part that the group names twice,
+// two mirrors or a whole turn count; why_new=the first three ended with 3; seam=none; no_claim=the reasons themselves
+// (`listed_groups.rs` in datum-core)
+#[test]
+fn a_right_group_is_looked_into() {
+    let dir = designs::scratch("right_groups");
+    let moved = "move(union(base, lever, cap), 50mm, 0mm, 0mm)";
+    let spare = format!(
+        "let g = {moved};
+    provide(g.spare, S {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 53.15mm, 0mm, 8mm));
+    "
+    );
+    for (what, before, group, after, motions) in [
+        ("unused interface", &spare[..], "g", "", 1),
+        (
+            "another process after it",
+            "",
+            moved,
+            "process cnc_mill; emit box(10mm, 10mm, 10mm);",
+            1,
+        ),
+        (
+            "a part twice",
+            "",
+            "move(union(union(base, lever), base, cap), 50mm, 0mm, 0mm)",
+            "",
+            1,
+        ),
+        (
+            "mirrored twice",
+            "",
+            "mirror(mirror(union(base, lever, cap), 1, 0, 0), 1, 0, 0)",
+            "",
+            1,
+        ),
+        (
+            "turned once round",
+            "",
+            "rotate(union(base, lever, cap), 0, 0, 1, 360deg)",
+            "",
+            1,
+        ),
+        (
+            "another one of the same function",
+            "",
+            moved,
+            "emit rig(10deg);",
+            2,
+        ),
+    ] {
+        let source = LEVER.replace(
+            "return assembly(GROUP);",
+            &format!("{before}return assembly({group});"),
+        );
+        let source = source.replace("emit rig(30deg);", &format!("emit rig(30deg); {after}"));
+        let design = dir.join("design.datum");
+        std::fs::write(&design, source).expect("write a design");
+        let said = datum("assembly", &design, &[]);
+        assert_eq!(said.exit, Some(0), "{what}: {}", said.text);
+        let is = said.text.matches("PASS: motion of pivot #").count();
+        assert_eq!(is, motions, "{what}: {}", said.text);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A design that `datum check` refuses: the code, the parts, what `assembly(…)` lists, and what follows it.
+struct Refused {
+    code: &'static str,
+    parts: &'static str,
+    listed: &'static str,
+    after: &'static str,
+}
+
+const REFUSED: [Refused; 9] = [
+    Refused {
+        code: "E0499",
+        parts: "    let t = printed_thread(6mm, 1mm, 10mm);
+    t.process = cnc_mill;
+    let c = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
+",
+        listed: "t, c",
+        after: "",
+    },
+    Refused {
+        code: "E0358",
+        parts: "    let c = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 20mm);
+    connect(provide(b.t, S { d: 1mm }), provide(c.l, S { d: 1mm }));
+",
+        listed: "a, b, c",
+        after: "",
+    },
+    Refused {
+        code: "E0708",
+        parts: "    a.process = cnc_mill;
+    a.material = aluminium_6061;
+    b.material = aluminium_6061;
+",
+        listed: "a, b",
+        after: "",
+    },
+    Refused {
+        code: "E0707",
+        parts: "    let c = move(box(10mm, 10mm, 5mm), 0mm, 0mm, -5mm);
+    let other = assembly(a, c);
+    other.material = petg;
+    emit other;
+",
+        listed: "a, b",
+        after: "",
+    },
+    Refused {
+        code: "E0500",
+        parts: "    let ring = bore_hole(cylinder(12mm, 3mm, datum_z()), 10mm, datum_z());
+",
+        listed: "ring, a",
+        after: "    ring.process = laser_cut;\n",
+    },
+    // Each of the two pieces has both sides of the bond in the same way.
+    Refused {
+        code: "E0336",
+        parts: "    let pair = union(a, b);
+    let one = move(cut(move(box(60mm, 60mm, 30mm), -10mm, -10mm, -3mm), pair), 100mm, 0mm, 0mm);
+    let two = move(cut(move(box(60mm, 60mm, 30mm), -10mm, -10mm, -3mm), pair), 200mm, 0mm, 0mm);
+",
+        listed: "one, two",
+        after: "",
+    },
+    // The bolt is not emitted.
+    Refused {
+        code: "E0368",
+        parts: "    let bore = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), bore);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm), thread);
+    screw(bore, thread);
+    let spacer = move(box(5mm, 5mm, 5mm), 30mm, 0mm, 0mm);
+",
+        listed: "block, spacer",
+        after: "",
+    },
+    // One part is there by itself, too, and so it is made.
+    Refused {
+        code: "E0782",
+        parts: "    let one = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 20mm);
+    let two = move(box(4mm, 4mm, 4mm), 8mm, 0mm, 20mm);
+    let note = reference(union(one, two));
+    attach(provide(b.u, S { d: 1mm }, hole(1mm, 0mm, 20mm)), provide(one.l, S { d: 1mm }, hole(1mm, 0mm, 20mm)));
+",
+        listed: "a, b, note, one",
+        after: "",
+    },
+    Refused {
+        code: "E0783",
+        parts: "    let one = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 20mm);
+    let two = move(box(4mm, 4mm, 4mm), 8mm, 0mm, 20mm);
+    let note = reference(union(one, two));
+    place(one);
+",
+        listed: "a, b, note, one",
+        after: "",
+    },
+];
+
+// Value: protects=a design that is refused as a list is refused as a moved group, for the same reason; fails_when=a rule
+// is asked of the members of the source; why_new=each of these was accepted; seam=none; no_claim=a group that stays one
+// part, right designs
+#[test]
+fn what_is_refused_as_a_list_is_refused_as_a_group() {
+    for refused in &REFUSED {
+        let Refused {
+            code,
+            parts,
+            listed,
+            after,
+        } = refused;
+        let codes = [
+            format!("assembly({listed})"),
+            format!("assembly(move(union({listed}), 50mm, 0mm, 0mm))"),
+            format!("assembly(move(union({listed}), 0mm, 50mm, 0mm), move(box(1mm, 1mm, 1mm), 0mm, 0mm, 90mm))"),
+        ]
+        .map(|emit| {
+            let bond = if listed.contains("a, b") || listed.contains("one, two") { PAIR } else { NO_BOND };
+            let body = format!("{bond}{parts}    emit {emit};\n{after}");
+            let said = said_of(&format!("refused_{code}"), "check", &body);
+            let codes: BTreeSet<String> = said
+                .text
+                .match_indices("[E")
+                .filter_map(|(at, _)| Some(said.text.get(at + 1..at + 6)?.to_string()))
+                .collect();
+            assert_eq!(said.exit, Some(1), "{code}, {emit}: {}", said.text);
+            assert!(codes.contains(*code), "{emit}: {}", said.text);
+            codes
+        });
+        assert_eq!(codes[0], codes[1], "{code}");
+        assert_eq!(codes[0], codes[2], "{code}");
+    }
+}
+
+// Value: protects=a load case on a group as a whole is on that one body where the group stands, whatever is emitted;
+// fails_when=it is moved to the list of the parts, which stand where they were built (`E0806`); why_new=a right design
+// was refused; seam=none; no_claim=the stress, load cases on an assembly
+#[test]
+fn a_load_case_on_a_group_is_where_the_group_stands() {
+    let body = |emit: &str| {
+        format!(
+            "    let a = box(20mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm);
+    glue(provide(a.t, S {{ d: 1mm }}, hole(1mm, 5mm, 10mm)), provide(b.l, S {{ d: 1mm }}, hole(1mm, 5mm, 10mm)));
+    let g = move(union(a, b), 50mm, 0mm, 0mm);
+    g.material = petg;
+    let root = move(box(1mm, 20mm, 30mm), 49mm, -5mm, -5mm);
+    let tip = move(box(1mm, 20mm, 30mm), 70mm, -5mm, -5mm);
+    let load = load_case(g, [fixture(root)], [force(tip, (0N, 0N, -5N))]);
+    obligation(safety_factor(g, load) >= 2, fdm);
+    {emit}\n"
+        )
+    };
+    let dir = designs::scratch("group_load");
+    for (n, emit) in ["emit assembly(g);", "emit g; emit assembly(g);"]
+        .into_iter()
+        .enumerate()
+    {
+        let design = dir.join(format!("{n}.datum"));
+        let hole = "fn hole(d: Length, at: Length, z: Length) -> Solid { return move(cylinder(d, 20mm, datum_z()), at, at, z); }";
+        let source = format!(
+            "struct S {{ d: Length }}\n{hole}\nfn main() {{\n    process fdm;\n{}}}\n",
+            body(emit)
+        );
+        std::fs::write(&design, source).expect("write a design");
+        let said = datum("verify", &design, &[Path::new("--fem")]);
+        assert_eq!(said.exit, Some(0), "{emit}: {}", said.text);
+        assert!(
+            said.text.contains("PASS: safety_factor(g, load) >= 2"),
+            "{emit}: {}",
+            said.text
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

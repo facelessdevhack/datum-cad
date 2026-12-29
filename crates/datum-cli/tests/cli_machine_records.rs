@@ -1040,14 +1040,13 @@ fn main() {
     let all = records(&run);
     let not_held = &of_kind(&all, "freedom")[0]["not_held"];
     assert_eq!(not_held.as_array().map(Vec::len), Some(1), "{not_held}");
-    assert_eq!(not_held[0]["part"], "unit", "{not_held}");
+    assert_eq!(not_held[0]["part"], "unit/tail", "{not_held}");
     assert_eq!(not_held[0]["status"], "fail", "{not_held}");
-    let detail = not_held[0]["detail"].as_str().unwrap_or_default();
-    assert!(detail.contains("`tail` in the group `unit`"), "{not_held}");
+    assert_eq!(not_held[0]["reason"], "no path to ground", "{not_held}");
     let checks = of_kind(&all, "check");
     let told = checks.iter().any(|c| {
         let text = c["text"].as_str().unwrap_or_default();
-        c["check"] == "loose parts" && text.contains("`tail`")
+        c["check"] == "loose parts" && text.contains("part #2 (no path to ground)")
     });
     assert!(told, "{checks:?}");
 }
