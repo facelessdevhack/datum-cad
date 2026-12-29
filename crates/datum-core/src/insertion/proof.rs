@@ -6,13 +6,22 @@
 
 use super::{
     InsertionOrder, JointMotion, LocatedGeom, OrderOutcome, SweepFrom, SweepSpec, TwistSpec,
+    MOTION_CLEARANCE_ALLOWANCE,
 };
 use crate::assembly::{member_display_names, member_in_words, AssemblyGraph, SolveResult};
 use crate::assembly_collision::{colliding_pair, spring_hardware, PRESS_FIT_ALLOWANCE};
 use crate::diag::{Diagnostic, Severity};
 use crate::discharge::Status;
 use crate::geom::{placement_of, GeometryBackend, Handle};
-use crate::ir::Design;
+use crate::ir::{ConnectorKind, Design};
+use crate::mounting::fmt;
+
+mod apart;
+
+use apart::{Apart, Body};
+
+/// So many pairs of parts are asked at most whether they never come apart.
+const PAIRS: usize = 24;
 
 /// Why there is no order. The names are those of the report.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +42,12 @@ pub(super) enum Proof {
     Overlap { what: String, by: String },
     /// An error of a spring where it stands.
     Fault { code: String },
+    /// Two parts that no motion takes apart.
+    Never {
+        one: String,
+        other: String,
+        why: Apart,
+    },
 }
 
 impl Proof {
@@ -58,6 +73,19 @@ impl Proof {
             Proof::Fault { code } => format!(
                 "the spring itself is refused where it stands ({code}), in whatever order it is mounted"
             ),
+            Proof::Never { one, other, why } => match why {
+                Apart::ClosedIn { disc } => format!(
+                    "{one} never gets out of {other}, nor into it, however it is turned: a disc of {} mm in \
+                     it is wider than every opening round it",
+                    fmt(down(*disc))
+                ),
+                Apart::Threaded { hole, ends } => format!(
+                    "{one} and {other} never come apart, however they are turned: {other} goes through a hole \
+                     of {one} that is at most {} mm across, and is at least {} mm wide on both sides of it",
+                    fmt(up(*hole)),
+                    fmt(down(*ends))
+                ),
+            },
         }
     }
 
@@ -65,6 +93,15 @@ impl Proof {
     pub(super) fn added_to(&self, detail: &str) -> String {
         format!("{detail}; proven: {}", self.said())
     }
+}
+
+/// To a tenth of a millimetre, on the safe side.
+fn up(x: f64) -> f64 {
+    (x * 10.0).ceil() / 10.0
+}
+
+fn down(x: f64) -> f64 {
+    (x * 10.0).floor() / 10.0
 }
 
 /// The proof in an error of a spring where it stands, but for those that are about its way in (E0840) or about
@@ -193,7 +230,8 @@ impl LocatedGeom<'_> {
     }
 }
 
-/// `order`, with the proof that there is none where one is found: two bodies that collide where they stand.
+/// `order`, with the proof that there is none where one is found: two bodies that collide where they stand, or two
+/// parts that never come apart.
 pub(super) fn explained(
     design: &Design,
     graph: &AssemblyGraph,
@@ -204,10 +242,8 @@ pub(super) fn explained(
     if order.outcome != OrderOutcome::Blocked || order.detail.contains("; proven: ") {
         return order;
     }
-    let mark = backend.arena_mark();
     let started = std::time::Instant::now();
     let found = of_the_bodies(design, graph, solved, &order.blocked, backend);
-    let _ = backend.arena_truncate(mark);
     crate::ride_assembly::note("insertion order: whether there can be one", started);
     match found {
         Some(proof) => InsertionOrder {
@@ -244,7 +280,102 @@ fn of_the_bodies(
             by: called(m),
         });
     }
-    None
+    let rigid = |m: usize| is_rigid(design, graph, m);
+    let coaxial = crate::assembly_collision::CoaxialPairs::new(design, graph);
+    let mut pairs = Vec::new();
+    for &a in stuck.iter().filter(|&&m| rigid(m)) {
+        for b in (0..graph.parts.len()).filter(|&b| b != a && rigid(b)) {
+            // (Two that are both stuck are asked once.)
+            if !(stuck.contains(&b) && b < a || made_as_one(design, graph, [a, b])) {
+                pairs.push([a, b]);
+            }
+        }
+    }
+    let mut boxed = |m: usize| backend.measure_bbox(solids[m]?).ok();
+    pairs.retain(|pair| {
+        let [Some(one), Some(other)] = pair.map(&mut boxed) else {
+            return false;
+        };
+        (0..3).all(|k| one.min[k] < other.max[k] && other.min[k] < one.max[k])
+    });
+    pairs.into_iter().take(PAIRS).find_map(|[a, b]| {
+        let both = [solids[a]?, solids[b]?];
+        let (first, why) = never_apart(backend, both, coaxial.contains(a, b))?;
+        let (one, other) = if first { (a, b) } else { (b, a) };
+        Some(Proof::Never {
+            one: called(one),
+            other: called(other),
+            why,
+        })
+    })
+}
+
+/// Two bodies of one solid each that no motion takes apart, and whether the first is the first of [`Apart`].
+/// `coaxial`: they have a seat in each other, and may share more on the way out of it.
+fn never_apart(
+    backend: &mut impl GeometryBackend,
+    solids: [Handle; 2],
+    coaxial: bool,
+) -> Option<(bool, Apart)> {
+    let mut meshes = Vec::new();
+    for h in solids {
+        meshes.push(backend.collision_mesh(h)?);
+    }
+    let look = |shared: f64| {
+        let [one, other] = [0, 1].map(|i| Body::new(meshes[i].clone(), shared));
+        apart::never(&one, &other)
+    };
+    let allowed = if coaxial {
+        PRESS_FIT_ALLOWANCE
+    } else {
+        MOTION_CLEARANCE_ALLOWANCE
+    };
+    let found = look(allowed)?;
+    // (Asked only now: they take longer.)
+    for h in solids {
+        if !backend.valid_single_solid(h).ok()? {
+            return None;
+        }
+    }
+    let shared = backend.common_volume(solids[0], solids[1]).ok()?;
+    match shared {
+        s if s <= 1e-6 => Some(found),
+        // (What they share at their places they may share on the way.)
+        s if s <= PRESS_FIT_ALLOWANCE => look(allowed + s),
+        _ => None,
+    }
+}
+
+/// Whether member `m` is made for this machine as one rigid body, and stands in it as it is made. (Nobody knows of a
+/// bought part whether it bends, or comes in pieces; and the machine is not built in the place it stands in.)
+fn is_rigid(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
+    let shape = graph.parts[m].shape;
+    let bends = graph
+        .edges
+        .iter()
+        .filter(|e| e.a == m || e.b == m)
+        .any(|e| {
+            let kind = design.connectors.get(e.connector).map(|c| c.kind);
+            kind.is_none_or(|k| {
+                // (A screwed part stands in the view as all it sweeps in a turn.)
+                matches!(
+                    k,
+                    ConnectorKind::Ball { .. }
+                        | ConnectorKind::Hinge { .. }
+                        | ConnectorKind::Peg { .. }
+                        | ConnectorKind::Lock { .. }
+                        | ConnectorKind::Ride { .. }
+                        | ConnectorKind::Flexure { .. }
+                        | ConnectorKind::Bayonet { .. }
+                        | ConnectorKind::Screw { .. }
+                )
+            })
+        });
+    !(bends
+        || design.is_reference(shape)
+        || design.is_environment(shape)
+        || design.printed_leaves.contains_key(&shape)
+        || has_a_thread(design, graph, m))
 }
 
 /// Whether member `m` has a printed thread: the view that is checked has more material there than the part.
@@ -252,6 +383,14 @@ fn has_a_thread(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
     let part = graph.parts[m].shape;
     let mut threads = design.threads.iter();
     threads.any(|t| crate::joint::part_contains(design, part, t.shape))
+}
+
+/// Whether two members come together: one is attached to the other.
+fn made_as_one(design: &Design, graph: &AssemblyGraph, pair: [usize; 2]) -> bool {
+    graph.edges.iter().any(|e| {
+        let kind = design.connectors.get(e.connector).map(|c| c.kind);
+        pair.contains(&e.a) && pair.contains(&e.b) && kind == Some(ConnectorKind::Attach)
+    })
 }
 
 /// A bolt with a place of its own that stands in a part which it does not hold: with its head, or with more of its

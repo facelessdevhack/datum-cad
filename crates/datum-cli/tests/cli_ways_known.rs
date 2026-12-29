@@ -332,7 +332,10 @@ fn channel(seed: u64, limbs: usize) -> Known {
 fn channels_along_a_known_way() {
     let (boxes, limbs): (Vec<u64>, Vec<u64>) = match by_hand() {
         Some(n) => ((0..n as u64).collect(), (0..n as u64).collect()),
-        None => (vec![4, 5, 6, 12, 13, 15, 20, 22, 28, 31, 32], vec![2, 6]),
+        None => (
+            vec![4, 5, 6, 12, 13, 15, 20, 22, 28, 31, 32],
+            vec![0, 2, 3, 6],
+        ),
     };
     let boxes = boxes.into_iter().map(|k| channel(k, 1));
     let limbs = limbs.into_iter().map(|k| channel(k, 2 + (k % 2) as usize));
@@ -344,7 +347,13 @@ fn channels_along_a_known_way() {
         "channel_1_31_open",
         "channel_2_6_open",
     ];
-    check(boxes.chain(limbs).collect(), &not_found, &[]);
+    let proven = [
+        "channel_1_5_shut",
+        "channel_1_20_shut",
+        "channel_1_32_shut",
+        "channel_2_2_shut",
+    ];
+    check(boxes.chain(limbs).collect(), &not_found, &proven);
 }
 
 // ---- Grooves: a slide in a T-groove, with a post before its mouth (#501) ----
@@ -420,7 +429,7 @@ fn groove(seed: u64) -> Option<Known> {
 fn grooves_with_a_post_before_them() {
     let seeds: Vec<u64> = match by_hand() {
         Some(n) => (0..n as u64).collect(),
-        None => vec![0, 14, 15, 24, 25],
+        None => vec![0, 9, 14, 15, 24, 25],
     };
     check(seeds.into_iter().filter_map(groove).collect(), &[], &[]);
 }
@@ -513,7 +522,11 @@ fn lids_through_an_opening() {
         Some(n) => (0..n as u64).collect(),
         None => vec![3, 11, 12, 15, 26, 46, 53],
     };
-    check(seeds.into_iter().filter_map(lid).collect(), &[], &[]);
+    check(
+        seeds.into_iter().filter_map(lid).collect(),
+        &[],
+        &["lid_3_shut", "lid_12_shut"],
+    );
 }
 
 // ---- What a proof must not say ----
@@ -614,9 +627,13 @@ fn hub(seed: u64) -> Option<Known> {
 fn hubs_on_pins_with_heads() {
     let seeds: Vec<u64> = match by_hand() {
         Some(n) => (0..n as u64).collect(),
-        None => vec![2, 3, 8, 11, 12, 15, 17, 18, 20, 24, 29, 30, 122],
+        None => vec![2, 3, 8, 11, 12, 15, 17, 18, 20, 24, 29, 30, 75, 122],
     };
-    check(seeds.into_iter().filter_map(hub).collect(), &[], &[]);
+    check(
+        seeds.into_iter().filter_map(hub).collect(),
+        &[],
+        &["hub_75_round_shut"],
+    );
 }
 
 /// A box of `size` with walls of 4 mm and `openings` in them.
@@ -822,8 +839,8 @@ fn disc_through(at: V, d: f64, long: f64) -> String {
     )
 }
 
-/// These take minutes in the test profile: they are asked by hand only.
-const SLOW: [&str; 3] = ["tee_askew", "wheel", "wheel_too_wide"];
+/// These take longest: they are asked by hand only.
+const SLOW: [&str; 2] = ["tee_askew", "wheel_too_wide"];
 
 // Value: protects=none of these is told a false reason why it cannot be built; fails_when=a proof counts
 // a mouth, a gap or a film as a wall, or a part that bends or is bought as rigid.
@@ -832,7 +849,7 @@ fn what_a_proof_must_not_say() {
     let mut all = temptations();
     all.retain(|k| by_hand().is_some() || !SLOW.contains(&k.name.as_str()));
     let not_found = ["window_above", "behind_a_film"];
-    check(all, &not_found, &[]);
+    check(all, &not_found, &["captive_ring", "behind_a_sheet"]);
 }
 
 // ---- A spring that stands apart ----
@@ -978,4 +995,107 @@ fn issues_that_were_found_to_be_gone() {
     let all = [("slide", SLIDE), ("servo", SERVO)];
     let all = all.map(|(name, source)| known(name, Way, source.to_string()));
     check(all.into(), &[], &[]);
+}
+
+// ---- What is proven ----
+
+/// #517: a table on a post with a collar over it, on rails.
+const TABLE: &str = r#"struct Fit { d: Length }  // `d` is the diameter a joint compares
+
+// A place: its +Z points up.
+fn mark(x: Length, y: Length, z: Length) -> Solid {
+    return move(cylinder(1mm, 1mm, datum_z()), x, y, z);
+}
+
+// A square bar standing on z.
+fn bar(w: Length, h: Length, z: Length) -> Solid {
+    return move(extrude(rect_profile(w, w), h, datum_z()), 0mm, 0mm, z);
+}
+
+// A table that climbs a post.
+fn lift() -> Part {
+    let base = fuse(bar(60mm, 5mm, 0mm), bar(12mm, 45mm, 5mm), bar(20mm, 3mm, 40mm));
+    let table = cut(bar(40mm, 12mm, 5mm), bar(12.6mm, 14mm, 4mm));
+    let cap = bar(20mm, 4mm, 50mm);
+
+    // Drawn where they stand, so both sides of a joint get the same mark.
+    let foot = mark(0mm, 0mm, 5mm);
+    let top = mark(0mm, 0mm, 50mm);
+    let any = Fit { d: 1mm };
+    let guide = provide(base.guide, Fit { d: 12mm }, foot);
+    let hub = provide(table.hub, Fit { d: 12.6mm }, foot);
+    rail(guide, hub, 0mm, 20mm, 0mm);
+    glue(provide(base.top, any, top), provide(cap.under, any, top));
+
+    return assembly(base, table, cap);
+}
+
+fn main() {
+    process fdm;
+    emit lift();
+}
+"#;
+
+/// The head of the bolt stands in the cover.
+const COVERED: &str = r#"struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let base = cut(box(20mm, 20mm, 12mm), move(cylinder(2.5mm, 14mm, z), 10mm, 10mm, -1mm));
+    let plate = cut(move(box(20mm, 20mm, 4mm), 0mm, 0mm, 12mm), move(cylinder(3.4mm, 9mm, z), 10mm, 10mm, 10mm));
+    let cover = move(box(20mm, 20mm, 4mm), 0mm, 0mm, 16mm);
+    let at = move(cylinder(3mm, 1mm, z), 10mm, 10mm, 12mm);
+    bolt(provide(base.thread, Seat { d: 3mm }, at), provide(plate.hole, Seat { d: 3mm }, at), cap_screw(M3, 12));
+    let on = move(cylinder(1mm, 1mm, z), 3mm, 3mm, 16mm);
+    glue(provide(plate.cover, Seat { d: 1mm }, on), provide(cover.plate, Seat { d: 1mm }, on));
+    emit assembly(base, plate, cover);
+}
+"#;
+
+// Value: protects=each kind of proof is told, with its reason, and a machine without one says none; fails_when=a
+// proof is lost, or told of an import that only stands too high.
+#[test]
+fn each_proof_says_why() {
+    let repository = |path: &str| {
+        let path = designs::workspace().join(path);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let tests = "crates/datum-cli/tests";
+    let all = [
+        (
+            repository(&format!("{tests}/fixtures/hardware/bolt_under_roof.datum")),
+            "`a` (part #0) is there in every order when `ISO 4762 M3x12` goes in",
+        ),
+        (
+            repository(&format!(
+                "{tests}/fixtures/hardware/roof_of_the_clamped.datum"
+            )),
+            "it is measured on the bolts and the parts they hold alone",
+        ),
+        (
+            COVERED.to_string(),
+            "`ISO 4762 M3x12` and `cover` (part #2) collide where they stand",
+        ),
+        (
+            repository("examples/loose_bracket.datum"),
+            "`g1` (part #0) and `f` (part #2) collide where they stand",
+        ),
+        (
+            repository(&format!("{tests}/fixtures/spring-review/bind_hidden.datum")),
+            "the spring itself is refused where it stands (E0833)",
+        ),
+        (
+            TABLE.to_string(),
+            "`base` (part #0) goes through a hole of `table` (part #1) that is at most 18.",
+        ),
+    ];
+    for (source, why) in all {
+        let said = assembly(&known("proof", NoWay, source));
+        let proven = said.proven.unwrap_or_default();
+        assert!(proven.contains(why), "`{why}` is not in `{proven}`");
+    }
+    // An imported pin that is wider than its bore: nobody knows whether it is one rigid body.
+    let bought = designs::workspace().join("examples/import_connect.datum");
+    let said = said_of(&bought).expect("a verdict");
+    assert_eq!((said.order, said.proven), ("NO-ORDER", None));
 }

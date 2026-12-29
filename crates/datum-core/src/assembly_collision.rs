@@ -1870,16 +1870,20 @@ pub(crate) fn colliding_pair(
             if !asked || screwed || apart || coax.contains(i, j) {
                 continue;
             }
-            // (What the meshes prove needs no boolean.)
-            let meshes = placed(i)
-                .zip(placed(j))
-                .filter(|_| crate::collide::enabled());
+            // (No boolean for what the meshes know.)
+            let meshes = placed(i).zip(placed(j));
+            let meshes = meshes.filter(|_| crate::collide::enabled());
             let meshes =
                 meshes.and_then(|(a, b)| backend.collision_mesh(a).zip(backend.collision_mesh(b)));
-            if meshes
-                .is_some_and(|(a, b)| crate::collide::proves_overlap(&a, &b, PRESS_FIT_ALLOWANCE))
-            {
-                return Some([i, j]);
+            if let Some((a, b)) = meshes {
+                use crate::collide::{judge_verdict, proves_overlap, Verdict};
+                if proves_overlap(&a, &b, PRESS_FIT_ALLOWANCE) {
+                    return Some([i, j]);
+                }
+                let there = judge_verdict(&a, &b, PRESS_FIT_ALLOWANCE, 1.0);
+                if matches!(there, Verdict::Apart(_) | Verdict::Touch) {
+                    continue;
+                }
             }
             let row = match plan_pair(graph, &placements, i, j, false, true, None, backend) {
                 PairPlan::Done(row) => row,

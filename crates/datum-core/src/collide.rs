@@ -178,23 +178,23 @@ const MAX_PROBES: usize = 512;
 type V = [f64; 3];
 
 #[inline]
-fn sub(a: V, b: V) -> V {
+pub(crate) fn sub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 #[inline]
-fn add(a: V, b: V) -> V {
+pub(crate) fn add(a: V, b: V) -> V {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 #[inline]
-fn scale(a: V, s: f64) -> V {
+pub(crate) fn scale(a: V, s: f64) -> V {
     [a[0] * s, a[1] * s, a[2] * s]
 }
 #[inline]
-fn dot(a: V, b: V) -> f64 {
+pub(crate) fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 #[inline]
-fn cross(a: V, b: V) -> V {
+pub(crate) fn cross(a: V, b: V) -> V {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -206,7 +206,7 @@ fn norm2(a: V) -> f64 {
     dot(a, a)
 }
 #[inline]
-fn unit(a: V) -> Option<V> {
+pub(crate) fn unit(a: V) -> Option<V> {
     let n = norm2(a).sqrt();
     (n.is_finite() && n > 1e-300).then(|| scale(a, 1.0 / n))
 }
@@ -555,6 +555,14 @@ impl MeshInstance {
             .map(|k| way[k].abs() * long[(k + 1) % 3] * long[(k + 2) % 3])
             .sum();
         seen.min(boxed)
+    }
+
+    /// The point of the surface nearest to `p`, how far (mm) it is, and whether `p` is inside; `None` where that
+    /// is too close to call. All of the mesh, which is up to its [`CollisionMesh::deviation`] beside the body.
+    pub(crate) fn around(&self, p: V) -> Option<(V, f64, bool)> {
+        let own = self.pose.inverse().apply(p);
+        let (at, far) = self.mesh.nearest(own, f64::INFINITY);
+        Some((self.pose.apply(at), far, self.mesh.inside(own)?))
     }
 
     /// The world box of the mesh at its pose (conservative for a rotation).
@@ -953,7 +961,13 @@ impl CollisionMesh {
 
     /// The distance from `p` (mesh frame) to the surface, or `cap` when it is farther.
     fn point_distance(&self, p: V, cap: f64) -> f64 {
-        let mut best2 = cap * cap;
+        self.nearest(p, cap).1
+    }
+
+    /// The point of the surface nearest to `p` (mesh frame), and how far it is: `p` itself and `cap` where
+    /// none is nearer than that.
+    fn nearest(&self, p: V, cap: f64) -> (V, f64) {
+        let (mut at, mut best2) = (p, cap * cap);
         let mut stack = vec![0u32];
         while let Some(ni) = stack.pop() {
             let node = self.bvh.nodes[ni as usize];
@@ -964,7 +978,10 @@ impl CollisionMesh {
                 for &t in &self.bvh.idx[node.start as usize..(node.start + node.count) as usize] {
                     let [a, b, c] = self.tri(t);
                     let q = closest_pt_tri(p, a, b, c);
-                    best2 = best2.min(norm2(sub(p, q)));
+                    let d2 = norm2(sub(p, q));
+                    if d2 < best2 {
+                        (at, best2) = (q, d2);
+                    }
                 }
             } else {
                 let (l, r) = (node.start, node.start + 1);
@@ -979,7 +996,7 @@ impl CollisionMesh {
                 }
             }
         }
-        best2.sqrt()
+        (at, best2.sqrt())
     }
 
     /// Whether `p` (mesh frame) lies inside the closed mesh: the WINDING number of ray
