@@ -27,6 +27,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A cut is no longer refused (E0417) where two faces of the tool cross a wall in one and the same edge, in and out again.
 - A face could stay whole though a line goes across it, where an edge leaves its corner slowly.
 
+## [0.46.51.0] - 2026-12-29
+
+### Fixed
+
+- **The collision mesh of an imported body with a crease in a spline face is as near to it as it says.** The deviation was measured at a few points and
+  proven from second derivatives, which say nothing across a crease: a fin 0.1 mm wide and 3 mm high could be missing from the mesh, told as "deviation 0",
+  and a part that ran into it passed. The jump of the slope counts now, and triangles end at the crease; where nothing can be proven, the check is
+  `INDETERMINATE` or asks the exact geometry.
+- **A sound STEP body whose edges have a loose tolerance gets a collision mesh again.** The tolerance of the worst face at an edge was added to faces that fit
+  the edge exactly, and the whole body was refused a mesh. Everything past such a body was measured exactly: one foot of a machine on such a plate took over 25 minutes,
+  now about a minute.
+
 ## [0.46.50.0] - 2026-12-29
 
 ### Fixed

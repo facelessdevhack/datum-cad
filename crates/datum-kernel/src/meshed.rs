@@ -257,7 +257,7 @@ pub(crate) fn sides_along(nodes: &[usize]) -> impl Iterator<Item = Side> + '_ {
     nodes.windows(2).map(|n| side(n[0], n[1]))
 }
 
-fn sides_of([a, b, c]: [usize; 3]) -> [Side; 3] {
+pub(crate) fn sides_of([a, b, c]: [usize; 3]) -> [Side; 3] {
     [side(a, b), side(b, c), side(c, a)]
 }
 

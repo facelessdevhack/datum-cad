@@ -431,9 +431,13 @@ motion check — and the collision check's apart pairs are judged on triangle me
 kernel boolean per sample. Each part is meshed once (a private copy at 0.005 mm, its deviation
 MEASURED against the surface; over 0.0125 mm it is meshed again at a quarter of that deflection,
 and only a part still over keeps the kernel — the ladder below). A curved face whose BRepMesh
-figure is over the bound takes a PROVEN two-sided bound when that is smaller (second-derivative
+figure is over the bound, or whose spline surface has a crease inside a triangle (which no measured point
+need be near), takes a PROVEN two-sided bound (second-derivative
 bounds from B-spline control nets, closed form for cylinder, cone, sphere and torus; a face it
-cannot prove keeps the figure), and on a swept wall (a B-spline face of degree ≥ 4) a triangle
+cannot prove keeps the figure; the outline counts with the edges' tolerances, and where these alone are
+beyond the bound, as on many a bought body, it is measured in the face's own parameters instead; every edge
+counts from end to end, and a crease of a spline surface inside a triangle with the jump of its slope:
+`datum-kernel/src/mesh_bounds.rs`), and on a swept wall (a B-spline face of degree ≥ 4) a triangle
 still over it has only its interior edges split (boundary polygons and UV seams keep their
 nodes, so adjacent faces still mate) before the finer retry (`datum-occt/tests/mesh_bounds.rs`). A pose is apart (with
 a certified gap), a contact within 0.025 mm, a PROVEN overlap above the allowance (disjoint balls
@@ -505,9 +509,7 @@ built instead of 770 - 840, about 8 % less CPU). A measured REFUSAL (a deviation
 or triangles that make no collision mesh) is also recorded in the persistent geometry cache,
 one record per meshing (under `shared_meshes::refusal_key` of its key, behind the cache's salt
 of every source and version; only for a shape whose bytes read back exactly), and a later run
-settles that meshing as refused without meshing: on the Verschalung one B-spline part was meshed
-at two deflections, both above the bound, in every run (about 19 s of meshing and a 3.5 GB
-transient), and a tapered part refused at the coarse deflection goes straight to the fine one;
+settles that meshing as refused without meshing: a tapered part refused at the coarse deflection goes straight to the fine one;
 warm, the meshing drops from 25 s to under 5 s and the peak with every lane from 10.9 - 11.6 GB
 to 9.0 - 9.8 GB (in sequence 8.9 GB to 5.8 GB). A lane gives the memory its finished checks freed back to the system
 (`memory::give_back_freed`, glibc `malloc_trim`), so the checks still running do not grow on
