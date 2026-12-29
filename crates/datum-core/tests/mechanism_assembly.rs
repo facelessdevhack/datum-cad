@@ -1099,8 +1099,8 @@ MORE
 #[test]
 fn what_is_fixed_to_a_screwed_part_is_in_its_unit() {
     use datum_core::mechanism::turning::Turns;
-    let units = |more: &str| {
-        let d = accepted(&KNOB.replace("MORE", more));
+    let units_of = |source: &str| {
+        let d = accepted(source);
         let g = build_graph(&d);
         let named = |of: &[bool]| (0..of.len()).filter(|&m| of[m]).collect::<Vec<_>>();
         let turns = Turns::of(&d, &g, &solve(&d, &g));
@@ -1110,6 +1110,7 @@ fn what_is_fixed_to_a_screwed_part_is_in_its_unit() {
             .map(|t| (t.member, named(&t.round), named(&t.along)));
         each.collect::<Vec<_>>()
     };
+    let units = |more: &str| units_of(&KNOB.replace("MORE", more));
     let small = (4, vec![4, 5], vec![4, 5]);
     let to_the_nut = (1, vec![1, 2, 4, 5], vec![1, 2, 3, 4, 5]);
     let free = (1, vec![1, 2, 4, 5, 6, 7], vec![1, 2, 3, 4, 5, 6, 7]);
@@ -1117,6 +1118,9 @@ fn what_is_fixed_to_a_screwed_part_is_in_its_unit() {
     // A bolt on the axis holds the knob to the base at any angle.
     let bolt = "    bolt(provide(base.d, Pin { d: 3mm }, move(cylinder(3mm, 1mm, z), 0mm, 0mm, -5mm)), provide(knob.d, Pin { d: 3mm }, move(cylinder(3mm, 1mm, z), 0mm, 0mm, -5mm)), cap_screw(M3, 10));";
     assert_eq!(units(bolt), [free, small.clone(), to_the_nut.clone()]);
+    // One that turns on the axis itself stays while the screw does.
+    let axle = |hub: &str| KNOB.replace("MORE", "").replace("-12mm, 0mm, 9mm", hub);
+    assert_eq!(units_of(&axle("0mm, 0mm, 9mm"))[0].2, [1, 2, 4, 5, 6, 7]);
     let alone = |m: usize| (m, vec![m], vec![m]);
     // The flag is held by the base, too: the nut stands, and the knob turns between the two.
     let flag = "    glue(provide(base.h, Pin { d: 1mm }, at(0mm, 18mm, -5mm)), provide(flag.h, Pin { d: 1mm }, at(0mm, 18mm, -5mm)));";

@@ -3875,8 +3875,9 @@ through other parts) turns with it, and so do the screws, washers and nuts there
 drawn, and to everything else at every angle: clear at each one passes, and meeting at one of them is a collision like
 that of the screwed part itself (told `at some angle` of the screw; a slanted body is taken in slices, each as wide as
 at its widest). What hangs on them by a joint that moves (the grip on the pin of a hand wheel) stands to them as it is
-drawn, and to all others at the drawn angle only. A stop on a turned part holds what does not turn with it only by what
-is there at every angle: a round collar does, a tab does not. A tool reaches a bolt on a turned part where that is
+drawn, and to all others at the drawn angle only; what turns or lies on the axis of the thread itself (a lever whose pin
+is the screw) stays where it is while the screw turns. A stop on a turned part holds what does not turn with it only by
+what is there at every angle: a round collar does, a tab does not. A tool reaches a bolt on a turned part where that is
 drawn: till the thread is tight it can be turned there. A part that the machine holds at a second place as well (a bolt
 beside the axis from the knob to the base; the ground part on its side of the thread) does not turn: what is fixed to it
 stays as it is drawn, and it is taken at every angle itself, by its turn envelope, against all others. A nut or a bolt

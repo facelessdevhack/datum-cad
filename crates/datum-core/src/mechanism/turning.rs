@@ -38,7 +38,7 @@ pub struct Turn {
     pub axis: Option<Transform>,
     /// The members that stand at every angle: the part, and what is fixed to it.
     pub round: Vec<bool>,
-    /// Those that stand to each of these as they are drawn: also what hangs on them by a joint that moves.
+    /// Those that stand to each of these as they are drawn: also what hangs on them by a joint beside the axis.
     pub along: Vec<bool>,
     /// The machine holds the part at a second place, so what is fixed to it does not turn. It is taken at every angle itself,
     /// for all others.
@@ -311,10 +311,14 @@ impl Turn {
             joins(e) && !turns.contains(&e.connector)
         });
         let held = axis.is_none() || stands(&along);
-        // What a joint about the same axis bears goes along where nothing else holds it.
+        // What is fixed over a thread or a clamp on the same axis goes along where nothing else holds it. (What turns there or
+        // lies there stays while the screw turns.)
         let mut more = !held;
         while more {
-            let mut across = graph.edges.iter().filter(|e| turns.contains(&e.connector));
+            let is_fixed = |e: &&AssemblyEdge| kind(e).is_some_and(stays_on);
+            let mut across = (graph.edges.iter())
+                .filter(|e| turns.contains(&e.connector))
+                .filter(is_fixed);
             let next = across.find_map(|e| {
                 let to = match [along[e.a], along[e.b]] {
                     [true, false] => e.b,
