@@ -702,6 +702,15 @@ impl Net {
     fn of(s: &BSplineSurface, du: f64, dv: f64) -> Answer<Option<Net>> {
         let mut s = s.clone();
         let degree = [s.u_degree(), s.v_degree()];
+        // (With fewer knots at an end the surface ends somewhere between its knots.)
+        let is_whole = |mults: &[i32], degree| {
+            let ends = [mults[0], mults[mults.len() - 1]];
+            ends.iter().all(|&end| end == degree + 1)
+        };
+        if !(is_whole(s.u_multiplicities(), degree[0]) && is_whole(s.v_multiplicities(), degree[1]))
+        {
+            return Ok(None);
+        }
         let mut cuts = CUTS;
         let (u, v) = loop {
             let (u, v) = (cut(s.u_knots(), du, cuts), cut(s.v_knots(), dv, cuts));
@@ -860,7 +869,8 @@ fn around([a, b, c]: [(f64, f64); 3]) -> ((f64, f64), (f64, f64)) {
 }
 
 /// How far the creases of a surface bring it from the triangles that they run through, at most (mm). What is measured at
-/// some points of a triangle tells nothing of a fold between them. 0 for a surface whose creases are not known.
+/// some points of a triangle tells nothing of a fold between them. 0 for a surface with weights: nothing is known of its
+/// creases, nor are they looked for.
 pub(crate) fn creased(face: &MeshedFace) -> Answer<f64> {
     let mesh = face.mesh.read();
     let (Some(surface), true) = (&face.surface, mesh.has_uv_nodes()) else {
@@ -875,8 +885,11 @@ pub(crate) fn creased(face: &MeshedFace) -> Answer<f64> {
     {
         return Ok(0.0);
     }
-    let Some(bends) = Bends::of(surface, width(&mesh, Pnt2d::x), width(&mesh, Pnt2d::y))? else {
+    if s.is_u_rational() || s.is_v_rational() {
         return Ok(0.0);
+    }
+    let Some(bends) = Bends::of(surface, width(&mesh, Pnt2d::x), width(&mesh, Pnt2d::y))? else {
+        return Ok(f64::INFINITY);
     };
     let mut worst = 0.0_f64;
     for t in &mesh.triangles {

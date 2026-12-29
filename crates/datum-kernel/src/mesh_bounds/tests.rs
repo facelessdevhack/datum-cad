@@ -556,9 +556,27 @@ fn the_derivatives_are_within_their_bounds() {
             }
         }
     }
-    // Nothing is known of a surface that begins again, nor far beyond the end.
+    // Nothing is known of a surface that begins again, of one that ends between its knots, nor far beyond the end.
     let tube = HSurface::new(tube());
     assert!(Bends::of(&tube, 0.1, 0.1).unwrap().is_none());
+    let poles: Vec<Pnt> = (0..8)
+        .map(|n| Pnt::new(f64::from(n / 2), f64::from(n % 2), 0.0))
+        .collect();
+    let (us, mu) = ([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [1; 7]);
+    let loose = BSplineSurface::new(
+        &poles,
+        2,
+        &us,
+        &[0.0, 1.0],
+        &mu,
+        &[2, 2],
+        2,
+        1,
+        false,
+        false,
+    );
+    let loose = HSurface::new(Surface::BSpline(loose.unwrap()));
+    assert!(Bends::of(&loose, 0.1, 0.1).unwrap().is_none());
     let sheet = HSurface::new(hills(0.7));
     let bends = Bends::of(&sheet, 0.1, 0.1).unwrap().unwrap();
     assert!(bends.over((-0.1, 0.0), (0.2, 0.3)).is_none());
