@@ -2024,7 +2024,7 @@ fn solve_order_located_on(
                 detail = if found == Status::Pass {
                     format!("{detail}; {}", lines.join("; "))
                 } else {
-                    notes.append(&mut lines.clone());
+                    notes.extend(lines.iter().cloned());
                     format!(
                         "{} (the rest of the assembly orders: {detail})",
                         lines.join("; ")

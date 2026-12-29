@@ -2895,7 +2895,8 @@ between samples (the loop might not close there — the verdict is INDETERMINATE
 past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
 resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
-entry, a threaded clearance or joint range) could not be shown. A threaded ride also needs
+entry, a threaded clearance or joint range) could not be shown, or ran into something other than the chain and its
+track, which might go on after the chain (what `E0763`–`E0767` say where that is proven). A threaded ride also needs
 the circulation to certify at least 0.0002 mm of clearance between each link body and static
 structure. A smaller or unmeasured margin blocks `assembly` and geometry writes with exit 3.
 The diagnostic reports the margin. With `--allow-indeterminate`, the command can write and still exits 3.

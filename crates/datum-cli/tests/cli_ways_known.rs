@@ -1108,7 +1108,19 @@ fn beside_a_spring_a_proof_says_no_more() {
         beside_a_spring(k, first)
     };
     let all: Vec<Known> = all.iter().map(beside).collect();
-    check(all, &[], &[]);
+    // (The same as without the spring.)
+    let not_found = [
+        "window_above_beside_a_spring",
+        "behind_a_film_beside_a_spring",
+        "supplied_beside_a_spring",
+        "wing_beside_a_spring",
+        "wing_and_bolt_beside_a_spring",
+    ];
+    let proven = [
+        "captive_ring_beside_a_spring",
+        "behind_a_sheet_beside_a_spring",
+    ];
+    check(all, &not_found, &proven);
 }
 
 // ---- A spring that stands apart ----
