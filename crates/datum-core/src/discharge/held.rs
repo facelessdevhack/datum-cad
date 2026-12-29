@@ -212,7 +212,17 @@ pub(super) fn copies(kind: &ShapeKind) -> bool {
 /// piece of it, but a body of its own that goes in there.
 fn made_from(shape: &Shape) -> &[ShapeId] {
     match shape.kind {
-        ShapeKind::PocketToFit { .. }
+        // Primitive builders whose sole input is a datum axis carry no material input.
+        ShapeKind::Cylinder { .. }
+        | ShapeKind::Cone { .. }
+        | ShapeKind::Revolve { .. }
+        | ShapeKind::Extrude { .. }
+        | ShapeKind::Loft { .. } => &[],
+        // Ops whose trailing input is a datum axis or foreign insert reference, not material.
+        ShapeKind::BoreHole { .. }
+        | ShapeKind::LinearPattern { .. }
+        | ShapeKind::CircularPattern { .. }
+        | ShapeKind::PocketToFit { .. }
         | ShapeKind::InsertionBevel { .. }
         | ShapeKind::InsertionChannel { .. } => shape.inputs.get(..1).unwrap_or_default(),
         _ => &shape.inputs,

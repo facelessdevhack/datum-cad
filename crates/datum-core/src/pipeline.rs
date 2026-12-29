@@ -264,20 +264,55 @@ fn run_semantic_phases(
     }
 
     // --- Phase: Check ---
-    let check = crate::check::check_design_for_roots(
+    result.deferred_obligations = check_evaluated_design(
         &eval.design,
-        result.emits.iter().filter_map(|emit| emit.shape),
+        &result.emits,
+        &result.program,
+        result.project.as_ref(),
+        &mut result.diagnostics,
     );
-    result.deferred_obligations = check.deferred_obligations;
-    result.diagnostics.extend(check.diagnostics);
+
+    result.reached = Some(Phase::Check);
+    // Hand the evaluated IR to the caller (geometry lowering needs it). The
+    // borrow above is finished, so we can move it out of `eval`.
+    result.design = Some(eval.design);
+}
+
+/// Run every kernel-free `Phase::Check` pass over an evaluated [`crate::ir::Design`],
+/// appending diagnostics to `diagnostics` and returning the deferred obligation count.
+///
+/// Shared by the native `.datum` compiler and external frontends (such as `datum-py`)
+/// so every design goes through the exact same static checks.
+pub fn check_evaluated_design(
+    design: &crate::ir::Design,
+    emits: &[crate::eval::EmittedDeliverable],
+    program: &Program,
+    project: Option<&crate::naming::LoadedProject>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> usize {
+    let check = crate::check::check_design_for_roots(
+        design,
+        emits.iter().filter_map(|emit| emit.shape),
+    );
+    let deferred_obligations = check.deferred_obligations;
+    diagnostics.extend(check.diagnostics);
+
+    // Manufacturing validity (E0702, E0708): native `.datum` runs this at eval end;
+    // re-checking here (deduplicated) guarantees external frontends reject steel-in-FDM
+    // and unprintable FDM settings with the exact same E-codes.
+    for d in check_manufacturing(design) {
+        if !diagnostics.contains(&d) {
+            diagnostics.push(d);
+        }
+    }
 
     // Located-interface consistency (kernel-free): a mate frame that cannot be
     // carried into its member (E0364) or a redundant located connector whose frames
     // do not coincide in the solved pose (E0365) is rejected by `check` itself.
     {
-        let graph = crate::assembly::build_graph(&eval.design);
-        let (solved, pose) = crate::assembly::solve_with_pose(&eval.design, &graph);
-        let refused = crate::assembly::connector_frame_diagnostics(&eval.design, &graph, &solved);
+        let graph = crate::assembly::build_graph(design);
+        let (solved, pose) = crate::assembly::solve_with_pose(design, &graph);
+        let refused = crate::assembly::connector_frame_diagnostics(design, &graph, &solved);
         // The poses of the machines with a loop that nothing here refuses.
         let is_open = |solved: &crate::assembly::SolveResult, refused: &[Diagnostic]| {
             !solved.redundant_connectors.is_empty()
@@ -289,27 +324,27 @@ fn run_semantic_phases(
         if is_open(&solved, &refused) {
             stand.push((&graph, pose));
         }
-        result.diagnostics.extend(refused);
+        diagnostics.extend(refused);
         // B4: with several `emit`s, an EARLIER deliverable's located connectors are
         // checked in its own graph too (the root graph above is the last one's); a
         // diagnostic two deliverables share is reported once.
-        let roots: Vec<crate::ir::ShapeId> = result.emits.iter().filter_map(|e| e.shape).collect();
-        let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
-        let wrong = crate::position::wrong_places(&eval.design, &roots);
-        result.diagnostics.extend(wrong);
+        let roots: Vec<crate::ir::ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
+        let graphs = crate::joint::deliverable_graphs(design, &roots);
+        let wrong = crate::position::wrong_places(design, &roots);
+        diagnostics.extend(wrong);
         let mut checked = vec![(&graph, solved)];
         for g in &graphs {
             if checked.iter().any(|(c, _)| *c == g) {
                 continue;
             }
-            let (solved, pose) = crate::assembly::solve_with_pose(&eval.design, g);
-            let refused = crate::assembly::connector_frame_diagnostics(&eval.design, g, &solved);
+            let (solved, pose) = crate::assembly::solve_with_pose(design, g);
+            let refused = crate::assembly::connector_frame_diagnostics(design, g, &solved);
             if is_open(&solved, &refused) {
                 stand.push((g, pose));
             }
             for d in refused {
-                if !result.diagnostics.contains(&d) {
-                    result.diagnostics.push(d);
+                if !diagnostics.contains(&d) {
+                    diagnostics.push(d);
                 }
             }
             checked.push((g, solved));
@@ -322,25 +357,24 @@ fn run_semantic_phases(
             true => std::slice::from_ref(&graph),
             false => &graphs[..],
         };
-        let stands = joint_stands(&eval.design, machines, &stand);
+        let stands = joint_stands(design, machines, &stand);
         for (g, pose) in &stand {
-            for (joint, d) in crate::mechanism::unsaid(&eval.design, g, pose, &stands) {
+            for (joint, d) in crate::mechanism::unsaid(design, g, pose, &stands) {
                 let of = (joint, d.code.clone());
                 if !told.contains(&of) {
                     told.push(of);
-                    result.diagnostics.push(d);
+                    diagnostics.push(d);
                 }
             }
         }
         // A part whose place in a stack of plates is not known (W0370).
-        let unplaced = crate::stack_height::warnings(&eval.design, machines);
-        result.diagnostics.extend(unplaced);
+        let unplaced = crate::stack_height::warnings(design, machines);
+        diagnostics.extend(unplaced);
         // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
-        let [not_followed, on_one_part] =
-            crate::seating::diagnostics(&eval.design, &roots, &checked);
+        let [not_followed, on_one_part] = crate::seating::diagnostics(design, &roots, &checked);
         for d in not_followed {
-            if !result.diagnostics.contains(&d) {
-                result.diagnostics.push(d);
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
             }
         }
         // A missing chain stays an error even if an un-emitted inferred assembly
@@ -350,62 +384,47 @@ fn run_semantic_phases(
         } else {
             &graphs[..]
         };
-        for d in crate::ride::emitted_diagnostics(&eval.design, emitted_graphs) {
-            if !result.diagnostics.contains(&d) {
-                result.diagnostics.push(d);
+        for d in crate::ride::emitted_diagnostics(design, emitted_graphs) {
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
             }
         }
         // A `rack_drive` no emitted deliverable couples (its `rail_along` and `pivot` in no
         // one emitted assembly together) is E0526, never skipped.
-        for d in crate::mechanism::split_drive_diagnostics(&eval.design, emitted_graphs) {
-            if !result.diagnostics.contains(&d) {
-                result.diagnostics.push(d);
+        for d in crate::mechanism::split_drive_diagnostics(design, emitted_graphs) {
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
             }
         }
-        // Retained joints (W5): the ANALYTIC proofs (assembleable / retained / free,
-        // worst-case tolerances, Lipschitz-certified) are geometry-free, so `check`
-        // rejects a joint that can fall apart (E0725–E0733) and warns about a keyed
-        // joint's conditional retention (W0720). The kernel parts run before writes.
-        // Each joint is proven inside the EMITTED deliverable that holds it (B4: a
-        // second `emit` made the inferred root — the last unconsumed shape — the only
-        // graph, and every joint of an earlier deliverable read unjoined).
         // Mechanism joints (pivot / slide / rail / rest): the kernel-free fit warnings.
-        result
-            .diagnostics
-            .extend(crate::mechanism::check_diagnostics(&eval.design));
+        diagnostics.extend(crate::mechanism::check_diagnostics(design));
         // Printed screws: which part turns, when the declaration looks like the wrong one
         // (W0772, a hint only).
-        if !eval.design.screws.is_empty() {
-            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
-            result
-                .diagnostics
-                .extend(crate::mechanism::screw_turning_hints(&eval.design, &graphs));
+        if !design.screws.is_empty() {
+            let graphs = crate::joint::deliverable_graphs(design, &roots);
+            diagnostics.extend(crate::mechanism::screw_turning_hints(design, &graphs));
         }
-        if !eval.design.joints.is_empty() {
-            result
-                .diagnostics
-                .extend(crate::joint::analytic_diagnostics(&eval.design, &graphs));
+        if !design.joints.is_empty() {
+            diagnostics.extend(crate::joint::analytic_diagnostics(design, &graphs));
         }
         // Dovetails: the analytic proofs (cannot pull apart, the fit, the tail's strength,
         // printable) with each half's resolved tolerance, material and print orientation;
         // the measured ones run in `datum assembly`.
-        if !eval.design.dovetails.is_empty() {
-            let graphs = crate::joint::deliverable_graphs(&eval.design, &roots);
-            result
-                .diagnostics
-                .extend(crate::dovetail::analytic_diagnostics(&eval.design, &graphs));
+        if !design.dovetails.is_empty() {
+            let graphs = crate::joint::deliverable_graphs(design, &roots);
+            diagnostics.extend(crate::dovetail::analytic_diagnostics(design, &graphs));
         }
         // A connector with a side in no deliverable is dropped by every graph
         // (`crate::unjoined`, E0368 / W0368). A connector whose own proof already rejected it
         // at the same call (a joint's E0723, a dovetail's E0794) keeps that more specific
         // error alone. The same for a connector with both sides on one part (E0339).
-        let orphans = crate::unjoined::unjoined(&eval.design, &roots).diagnostics;
+        let orphans = crate::unjoined::unjoined(design, &roots).diagnostics;
         for d in orphans.into_iter().chain(on_one_part) {
-            let reported = result.diagnostics.iter().any(|e| {
+            let reported = diagnostics.iter().any(|e| {
                 (e.severity == crate::diag::Severity::Error || e.code == d.code) && e.span == d.span
             });
             if !reported {
-                result.diagnostics.push(d);
+                diagnostics.push(d);
             }
         }
     }
@@ -413,28 +432,71 @@ fn run_semantic_phases(
     // --- Phase: Check / part names ---
     // LANGUAGE.md §7.5: every name names one distinct part, follows the project's
     // convention and agrees with its registry (kernel-free).
-    result.diagnostics.extend(crate::naming::check_design(
-        &eval.design,
-        &result.program,
-        result.project.as_ref(),
-    ));
+    diagnostics.extend(crate::naming::check_design(design, program, project));
 
     // --- Phase: Check / DFM ---
     // Design-for-manufacture obligations (buildability pillar): measure each
     // emitted deliverable against its DECLARED process and reject an
     // unmanufacturable part (v1: a too-thin bored-cylinder wall) with a localized
-    // E-code. Runs in the same `Check` phase as the static composition checks, so
-    // `datum check`/`datum build` both honor it via `result.accepted()`. It reads
-    // the effective per-emit process from `result.emits` (set above) and traverses
-    // the evaluated IR deterministically.
-    result
-        .diagnostics
-        .extend(crate::dfm::check_dfm(&eval.design, &result.emits));
+    // E-code.
+    diagnostics.extend(crate::dfm::check_dfm(design, emits));
 
-    result.reached = Some(Phase::Check);
-    // Hand the evaluated IR to the caller (geometry lowering needs it). The
-    // borrow above is finished, so we can move it out of `eval`.
-    result.design = Some(eval.design);
+    deferred_obligations
+}
+
+/// Kernel-free manufacturing compatibility check (`E0702` unprintable FDM settings,
+/// `E0708` non-filament material with `fdm` process).
+fn check_manufacturing(design: &crate::ir::Design) -> Vec<Diagnostic> {
+    use crate::ir::ShapeId;
+    use crate::process::BuiltinProcess;
+    use std::collections::BTreeSet;
+
+    let resolver = design.manufacturing_resolver();
+    let mut out = Vec::new();
+    let mut reported: BTreeSet<crate::span::Span> = BTreeSet::new();
+    for i in 0..design.shapes.len() {
+        let id = ShapeId(i);
+        let pm = resolver.part(id);
+        if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
+            if let Some(shape) = design.shapes.get(i) {
+                if reported.insert(shape.span) {
+                    out.push(
+                        Diagnostic::error(
+                            format!(
+                                "this part's resolved FDM settings (the declared block, \
+                                 its assemblies' and its own) are unprintable: {msg}"
+                            ),
+                            shape.span,
+                        )
+                        .with_code("E0702"),
+                    );
+                }
+            }
+        }
+        let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
+            continue;
+        };
+        if mat.fdm_filament() {
+            continue;
+        }
+        let Some((ident, Some(span))) = resolver.material_source(id) else {
+            continue;
+        };
+        if reported.insert(span) {
+            out.push(
+                Diagnostic::error(
+                    format!(
+                        "material `{ident}` cannot be printed by `fdm` (an FDM part needs a \
+                         filament: pla, petg or abs); give the part an FDM material or \
+                         a process that can make it (`cnc_mill`, `turning`, `casting`)"
+                    ),
+                    span,
+                )
+                .with_code("E0708"),
+            );
+        }
+    }
+    out
 }
 
 /// Run the full M0 pipeline (lex → check). Convenience wrapper.

@@ -1,0 +1,24 @@
+[package]
+name = "datum-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Python bindings (PyO3) for datum CAD: dimensioned modeling, symbolic expressions, parameter tracking, source mapping, verification, and export."
+
+[lib]
+name = "datum_py"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Enable when building a Python extension wheel (maturin sets this via pyproject.toml).
+extension-module = ["pyo3/extension-module"]
+# Optional OpenCASCADE C++ backend instead of the default pure-Rust kernel.
+opencascade = ["datum-occt/opencascade"]
+
+[dependencies]
+datum-core = { path = "../datum-core" }
+datum-occt = { path = "../datum-occt" }
+datum-param = { path = "../datum-param" }
+pyo3 = { version = "0.30.1" }

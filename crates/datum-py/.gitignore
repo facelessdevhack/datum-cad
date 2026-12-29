@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+*.so
+*.pyd
+*.dylib
+*.egg-info/
+.venv/
+dist/
+build/
+*.whl
