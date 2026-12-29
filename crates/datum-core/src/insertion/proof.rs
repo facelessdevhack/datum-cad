@@ -286,7 +286,7 @@ fn of_the_bodies(
     for &a in stuck.iter().filter(|&&m| rigid(m)) {
         for b in (0..graph.parts.len()).filter(|&b| b != a && rigid(b)) {
             // (Two that are both stuck are asked once.)
-            if !(stuck.contains(&b) && b < a || made_as_one(design, graph, [a, b])) {
+            if !stuck.contains(&b) || a < b {
                 pairs.push([a, b]);
             }
         }
@@ -383,14 +383,6 @@ fn has_a_thread(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
     let part = graph.parts[m].shape;
     let mut threads = design.threads.iter();
     threads.any(|t| crate::joint::part_contains(design, part, t.shape))
-}
-
-/// Whether two members come together: one is attached to the other.
-fn made_as_one(design: &Design, graph: &AssemblyGraph, pair: [usize; 2]) -> bool {
-    graph.edges.iter().any(|e| {
-        let kind = design.connectors.get(e.connector).map(|c| c.kind);
-        pair.contains(&e.a) && pair.contains(&e.b) && kind == Some(ConnectorKind::Attach)
-    })
 }
 
 /// A bolt with a place of its own that stands in a part which it does not hold: with its head, or with more of its
