@@ -515,3 +515,49 @@ fn main() {{
     assert!(order.starts_with("NO-ORDER: "), "{order}");
     assert!(dear < 1_000, "{dear} dear poses");
 }
+
+/// So many cubes glued in channels of their own, each 0.3 mm wider on both sides, under a roof that ends after
+/// 125 mm; the channel ends after 136 mm. On the far end of the base sits a ball with a fine mesh.
+fn in_channels(cubes: usize) -> String {
+    let (mut channels, mut parts, mut names) = (Vec::new(), String::new(), String::new());
+    for i in 0..cubes {
+        let y = 4 + 16 * i;
+        for (from, high) in [("-0.3mm", "10.3mm"), ("125mm", "17mm")] {
+            channels.push(format!(
+                "move(box(136mm - {from}, 10.6mm, {high}), {from}, {y}mm - 0.3mm, 0mm)"
+            ));
+        }
+        parts += &format!(
+            "    let cube_{i} = move(box(10mm, 10mm, 10mm), 0mm, {y}mm, 0mm);
+    let on_{i} = move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm + {y}mm, 0mm);
+    glue(provide(base.cube_{i}, Seat {{ d: 1mm }}, on_{i}), provide(cube_{i}.base, Seat {{ d: 1mm }}, on_{i}));
+"
+        );
+        names += &format!(", cube_{i}");
+    }
+    let (wide, channels) = (16 * cubes + 2, channels.join(", "));
+    format!(
+        "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let block = move(box(144mm, {wide}mm, 22mm), -4mm, 0mm, -6mm);
+    let ball = move(sphere(40mm), 158mm, {wide}mm / 2.0, 0mm);
+    let base = fuse(cut(block, fuse({channels})), ball);
+{parts}    emit assembly(base{names});
+}}
+"
+    )
+}
+
+// Value: protects=a way is found however fine the mesh of a body is that it is judged against: each of three
+// cubes slides 125.5 mm on under its roof and is lifted out, beside a ball of 20 000 triangles that none of
+// them comes near; fails_when=a share of the work is smaller than one sweep and is lost with it, or a pose is
+// priced by triangles that are nowhere near it (NO-ORDER, "reached its work limit"); why_new=#572 gave the
+// stuck parts one limit; seam=none; no_claim=how long it takes.
+#[test]
+fn a_fine_mesh_elsewhere_does_not_use_up_the_search() {
+    let (code, order, step) = assembly(&in_channels(3), "cube_1");
+    assert!(code == Some(0) && order.starts_with("ORDERED: "), "{order}");
+    let length = last_leg(&step);
+    assert!((125.0..=126.0).contains(&length), "{step}");
+}

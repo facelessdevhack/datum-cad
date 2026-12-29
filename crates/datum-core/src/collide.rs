@@ -934,6 +934,22 @@ impl CollisionMesh {
         self.tris.len()
     }
 
+    /// About how many triangles reach into `region` (its own frame): all of a box of the tree that does.
+    fn triangles_in(&self, region: &Aabb) -> usize {
+        let (mut found, mut stack) = (0, vec![0u32]);
+        while let Some(k) = stack.pop() {
+            let node = self.bvh.nodes[k as usize];
+            if node.bb.dist2(region) > 0.0 {
+                continue;
+            }
+            match node.count {
+                0 => stack.extend([node.start, node.start + 1]),
+                count => found += count as usize,
+            }
+        }
+        found
+    }
+
     /// The mesh's box in its own frame.
     pub fn local_box(&self) -> BBox {
         BBox {
@@ -2236,6 +2252,14 @@ pub fn near_area(a: &MeshInstance, b: &MeshInstance, reach: f64) -> Option<f64> 
         })
         .sum();
     Some(2.0 * area)
+}
+
+/// How many triangles of the two bodies are where their boxes meet: what judging the pose takes grows with
+/// those, not with what the bodies are made of elsewhere.
+pub(crate) fn triangles_between(a: &MeshInstance, b: &MeshInstance) -> usize {
+    let to_b = b.pose.inverse().compose(&a.pose);
+    let of_a = a.mesh.triangles_in(&b.mesh.bb.moved(&to_b.inverse()));
+    of_a + b.mesh.triangles_in(&a.mesh.bb.moved(&to_b))
 }
 
 /// A pose judged by [`judge_quick`]: decided, or deeper than the contact band with the
