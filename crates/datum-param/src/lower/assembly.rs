@@ -17,8 +17,7 @@
 //!   [`super::part::lower_part`] from its first copy, in the part's own modeling frame.
 //! - **Hardware**: every bolted fastener and every `panel_mount` nut is placed and named
 //!   exactly as the assembled STEP places and names it
-//!   ([`datum_core::assembly_export::hardware`], [`datum_core::assembly_export::fastener_pose`],
-//!   [`datum_core::assembly_export::panel_nut_pose`]). A fastener or norm nut is a
+//!   ([`datum_core::fitted::bodies`], [`datum_core::fitted::Fitted::pose`]). A fastener or norm nut is a
 //!   `Purchased` component (its envelope a frozen body, one component per distinct
 //!   standard part); a custom nut solid is a made part like any other.
 //! - **Environment** geometry (`reference(…)`, an imported part) is a `Reference`
@@ -37,10 +36,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::assembly::{build_graph_for, member_display_names, Transform};
-use datum_core::assembly_export::{fastener_pose, hardware, panel_nut_pose};
 use datum_core::diag::Diagnostic;
 use datum_core::geom::{GeometryBackend, Handle};
-use datum_core::ir::{ConnectorKind, Design, NutRef, ShapeId};
+use datum_core::ir::{ConnectorKind, Design, ShapeId};
 use datum_core::param::check::DependencyReport;
 use datum_core::param::slots::{object_numbers, Slot};
 use datum_core::param::{Binding, ExprId as DatumExprId, Sym};
@@ -449,9 +447,9 @@ fn plan_deliverable_impl<B: GeometryBackend>(
         });
     }
     // The hardware, named and placed exactly like the assembled STEP's.
-    let named = hardware(design, &graph, names.clone());
+    let fitted = datum_core::fitted::bodies(design, &graph, &names);
     // Bolts and springs sit where the finished members at their solved poses carry them.
-    let placements = if !named.fasteners.is_empty()
+    let placements = if fitted.iter().any(|f| !f.piece.is_panel_nut())
         || datum_core::assembly_export::spring_assembly_graph(design, root).is_some()
     {
         datum_core::geom::measure_deliverable(design, backend, root)?
@@ -481,54 +479,33 @@ fn plan_deliverable_impl<B: GeometryBackend>(
             purchased.push((key, c));
             c
         };
-    for f in &named.fasteners {
-        let e = &graph.edges[f.edge];
-        let conn = &design.connectors[e.connector];
-        let solids: [Option<Handle>; 2] = [e.a, e.b].map(|m| {
-            let part = graph.parts.get(m);
-            part.and_then(|p| placed_handles.get(&p.shape).copied())
-        });
-        let pose = fastener_pose(
-            design,
-            &graph,
-            &solved,
-            e,
-            &design.standard_parts[f.part],
-            solids,
-            backend,
-        )
-        .map_err(|why| {
-            vec![no_pose(
-                format!("cannot place the fastener `{}`: {why}", f.name),
-                conn.span,
-            )]
+    let members: Vec<Option<Handle>> = (graph.parts.iter())
+        .map(|p| placed_handles.get(&p.shape).copied())
+        .collect();
+    for f in &fitted {
+        let is_nut = f.piece.is_panel_nut();
+        let pose = f.pose(design, (&graph, &solved), &members, backend);
+        let pose = pose.map_err(|why| {
+            let what = if is_nut { "panel nut" } else { "fastener" };
+            let text = format!("cannot place the {what} `{}`: {why}", f.name);
+            vec![no_pose(text, f.span)]
         })?;
-        let component = purchased_component(f.part, &mut plan, &mut taken);
-        plan.occurrences.push(PlannedOccurrence {
-            path: vec![f.name.replace('/', "_")],
-            component,
-            pose,
-            placed: Placed::Fastener(e.connector),
-        });
-    }
-    for n in &named.nuts {
-        let conn = &design.connectors[n.site.connector];
-        let (_, pose) =
-            panel_nut_pose(design, &graph, &solved, &n.site, backend).map_err(|why| {
-                vec![no_pose(
-                    format!("cannot place the panel nut `{}`: {why}", n.name),
-                    conn.span,
-                )]
-            })?;
-        let component = match n.site.nut.nut {
-            NutRef::Standard(i) => purchased_component(i, &mut plan, &mut taken),
-            NutRef::Solid(s) => component_of(s, &n.name, &mut plan, &mut taken),
+        let component = match (f.piece.bought(), f.piece.made()) {
+            (Some(i), _) => purchased_component(i, &mut plan, &mut taken),
+            (_, Some(s)) => component_of(s, &f.name, &mut plan, &mut taken),
+            _ => continue,
         };
         plan.occurrences.push(PlannedOccurrence {
-            path: path_of(&n.name),
+            path: match is_nut {
+                true => path_of(&f.name),
+                false => vec![f.name.replace('/', "_")],
+            },
             component,
             pose,
-            placed: Placed::Nut(n.site.connector),
+            placed: match is_nut {
+                true => Placed::Nut(f.connector),
+                false => Placed::Fastener(f.connector),
+            },
         });
     }
     let springs = datum_core::assembly_export::plan_springs(
@@ -538,8 +515,7 @@ fn plan_deliverable_impl<B: GeometryBackend>(
         names
             .iter()
             .map(String::as_str)
-            .chain(named.fasteners.iter().map(|f| f.name.as_str()))
-            .chain(named.nuts.iter().map(|n| n.name.as_str())),
+            .chain(fitted.iter().map(|f| f.name.as_str())),
         &placements,
         backend,
     )?;

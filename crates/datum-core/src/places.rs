@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::Transform;
+use crate::fitted::Piece;
 use crate::ir::{Connector, ConnectorKind, Design, Shape, ShapeId};
 use crate::seating::Step;
 use crate::span::Span;
@@ -278,11 +279,7 @@ pub(crate) fn installs(design: &Design, of: Counted) -> Vec<(Item, usize)> {
             let Some(connector) = design.connectors.get(c) else {
                 return Vec::new();
             };
-            let panel_nut = connector.panel_nut.and_then(|n| match n.nut {
-                crate::ir::NutRef::Standard(index) => Some(index),
-                crate::ir::NutRef::Solid(_) => None,
-            });
-            let bought = connector.bought().chain(panel_nut);
+            let bought = crate::fitted::of(connector).filter_map(Piece::bought);
             let parts = bought.filter_map(|i| design.standard_parts.get(i));
             items.extend(parts.map(|p| Item::Line(crate::bom::line_key(p))));
             if connector.kind == ConnectorKind::Glued {
@@ -382,9 +379,8 @@ fn count(statements: &[Statement], places: &Pairs<Vec<usize>>, emit: usize, made
 /// deliverables (`roots`, each with the number of its `emit`). `Err` with the one with the most
 /// places where these are too many to follow.
 pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result<Made, Counted> {
-    let needs = |c: &Connector| {
-        c.kind == ConnectorKind::Glued || c.bought().next().is_some() || c.panel_nut.is_some()
-    };
+    let needs =
+        |c: &Connector| c.kind == ConnectorKind::Glued || crate::fitted::of(c).next().is_some();
     let connectors = design.connectors.iter().enumerate();
     let connectors = connectors
         .filter(|(_, c)| needs(c) && crate::assembly::connector_is_located(design, c))

@@ -20,7 +20,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{gear_train_diagnostics, member_display_names, solve, AssemblyGraph};
-use datum_core::assembly_export::hardware;
 use datum_core::insertion::{InsertionOrder, OrderOutcome};
 use datum_core::ir::{Design, ShapeId};
 use datum_core::mounting_pose::{set_back, Deliverable};
@@ -89,10 +88,9 @@ impl Members {
 /// as long as these are the same, member 3 is still what it was.
 pub(super) fn names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
     let members = member_display_names(design, graph);
-    let named = hardware(design, graph, members.clone());
-    let fasteners = named.fasteners.into_iter().map(|f| f.name);
-    let nuts = named.nuts.into_iter().map(|n| n.name);
-    members.into_iter().chain(fasteners).chain(nuts).collect()
+    let fitted = datum_core::fitted::bodies(design, graph, &members);
+    let fitted = fitted.into_iter().map(|f| f.name);
+    members.into_iter().chain(fitted).collect()
 }
 
 /// The answer about the build in `dir`.
