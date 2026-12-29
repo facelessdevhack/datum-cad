@@ -180,6 +180,8 @@ pub(super) fn probe_travel(
         unproven: None,
         held: None,
         slid: Slid::default(),
+        at_their_angle: Vec::new(),
+        may_be_held: None,
     };
     let taint = |p: &mut Probe, why: String| {
         p.tainted = true;

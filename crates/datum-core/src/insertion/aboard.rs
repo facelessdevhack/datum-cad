@@ -68,12 +68,8 @@ pub(super) struct Aboard {
 /// Whether `e` keeps two bodies in one place to each other: it holds them, or one sits in a pocket of
 /// the other. (What only lies there, turns or slides does not stay.)
 fn stays_on(design: &Design, e: &AssemblyEdge) -> bool {
-    let kind = design.connectors.get(e.connector).map(|c| c.kind);
-    let nested = matches!(
-        kind,
-        Some(ConnectorKind::Nested | ConnectorKind::Dovetail { .. })
-    );
-    fixes(design, e) || nested
+    let c = design.connectors.get(e.connector);
+    c.is_some_and(|c| crate::mechanism::turning::stays_on(c.kind))
 }
 
 /// The bought bodies counted in one search.

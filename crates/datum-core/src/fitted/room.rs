@@ -13,6 +13,7 @@ use crate::insertion::spots::{
 };
 use crate::ir::Design;
 use crate::mechanism::place;
+use crate::mechanism::turning::Standing;
 use crate::stacked_bolt::Shank;
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_3;
@@ -70,6 +71,8 @@ pub(crate) struct Body {
     /// The first of the bodies that are alike and may be in the same places, which speaks for all of them. (Only of bolts
     /// without a locator.)
     pub like: usize,
+    /// Whether a printed screw turns it: its places are then all that it takes up in a turn.
+    pub turned: bool,
 }
 
 impl Body {
@@ -99,6 +102,9 @@ impl Body {
 
     /// [`Self::told`] by another `name`.
     pub(crate) fn told_as(&self, name: &str, told: Option<Told>, part: &str) -> String {
+        if self.turned {
+            return format!("{name} on `{part}` at some angle of its printed screw");
+        }
         let whole = matches!(self.fitted.piece, Piece::Screw(_));
         match self.or_nut(told) {
             Some(Told::Head) => format!("the head of {name} on `{part}`"),
@@ -267,6 +273,7 @@ impl<'a> Room<'a> {
             places: vec![Place::exact(solid, made_of)],
             open: None,
             like: 0,
+            turned: false,
         }
     }
 
@@ -285,6 +292,7 @@ impl<'a> Room<'a> {
                 places,
                 open: None,
                 like: 0,
+                turned: false,
             },
             Err(why) => self.round_its_line(fitted, bolt, why, backend),
         }
@@ -421,6 +429,7 @@ impl<'a> Room<'a> {
             places: place.into_iter().collect(),
             open: Some(why),
             like: 0,
+            turned: false,
         }
     }
 
@@ -487,6 +496,36 @@ impl<'a> Room<'a> {
         self.renew(backend);
     }
 
+    /// Makes of each body on what a printed screw turns all that it takes up in a turn, for those that go along with only the
+    /// `shared` turns of it.
+    pub(crate) fn turn(
+        &mut self,
+        standing: &Standing,
+        shared: &[usize],
+        backend: &mut impl GeometryBackend,
+    ) {
+        for body in self.bodies.iter_mut().filter(|b| !b.turned) {
+            let on = body.fitted.joins;
+            let rounds = standing.turns.rounds(on, shared);
+            if rounds.is_empty() {
+                continue;
+            }
+            body.turned = true;
+            for place in &mut body.places {
+                let mut round = |solid| standing.piece(&rounds, solid, backend);
+                let both = round(place.within).and_then(|within| {
+                    Ok((within, place.surely.map(round).transpose()?.flatten()))
+                });
+                match both {
+                    Ok((within, surely)) => {
+                        (place.within, place.surely) = (within.unwrap_or(place.within), surely);
+                    }
+                    Err(e) => body.open = Some(format!("it could not be turned: {}", e.message)),
+                }
+            }
+        }
+    }
+
     /// Whether anybody has [looked](Self::look).
     pub(crate) fn is_known(&self) -> bool {
         self.known.is_some()
@@ -530,7 +569,9 @@ impl<'a> Room<'a> {
                 each.collect::<Option<Vec<Place>>>()
             });
             match places {
-                Ok(Some(places)) => (body.places, body.open) = (places, None),
+                Ok(Some(places)) => {
+                    (body.places, body.open, body.turned) = (places, None, false);
+                }
                 Ok(None) => body.open = Some("it could not be built".into()),
                 Err(why) => body.open = Some(why.clone()),
             }

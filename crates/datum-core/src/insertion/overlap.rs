@@ -41,7 +41,8 @@ impl LocatedGeom<'_> {
         let within = |state: &Vec<bool>| there.iter().zip(state).all(|(&x, &known)| known || !x);
         if !asked.states.iter().any(within) {
             let mark = backend.arena_mark();
-            let found = colliding_pairs(self.design, self.graph, &self.seated, there, backend);
+            let stood = (&self.seated.0, &self.seated.1);
+            let found = colliding_pairs(self.design, self.graph, stood, there, backend);
             if backend.arena_truncate(mark).is_err() {
                 return Vec::new();
             }
@@ -70,7 +71,7 @@ impl LocatedGeom<'_> {
         proof::who_collides(
             self.design,
             self.graph,
-            &self.seated,
+            (&self.seated.0, &self.seated.1),
             (pairs, stuck),
             backend,
         )
