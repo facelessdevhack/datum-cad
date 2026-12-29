@@ -26,6 +26,16 @@ type Piece = (BBox, Option<Handle>);
 pub(super) struct Pieces(Arc<Mutex<BTreeMap<Handle, Option<Vec<Piece>>>>>);
 
 impl Pieces {
+    /// The pieces of `body` that were cut out so far.
+    pub(super) fn known(&self, backend: &mut impl GeometryBackend, body: Handle) -> Vec<Handle> {
+        let all = self.0.lock();
+        let of = all.ok().and_then(|all| all.get(&body).cloned().flatten());
+        let of = of.unwrap_or_default().into_iter();
+        // (One made between two marks of the arena may be gone.)
+        let of = of.filter_map(|(_, piece)| piece);
+        of.filter(|&h| backend.measure_bbox(h).is_ok()).collect()
+    }
+
     /// What of `body` (within `bounds`) is in the box `space`, and maybe some more of it: a body
     /// that stays all inside `space` has the same volume in common with it as with the whole.
     /// `None`: that is not much less than the whole, or it could not be cut.

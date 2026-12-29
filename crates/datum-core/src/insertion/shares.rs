@@ -79,7 +79,7 @@ impl Shares {
     }
 
     /// The most (mm³) they may share at a sample after it, however much it was before; `start`: at that.
-    fn at_a_sample(self, start: f64) -> f64 {
+    pub(super) fn at_a_sample(self, start: f64) -> f64 {
         match self {
             Shares::Seat => PRESS_FIT_ALLOWANCE,
             Shares::AtMost(_) | Shares::Contact => start + NOTHING,

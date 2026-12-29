@@ -200,14 +200,21 @@ impl<'a> Asked<'a> {
         })
     }
 
-    /// Whether two bodies run into each other on that sweep: by their meshes, or, without, so `soon` (mm) after
-    /// its start.
+    /// Whether two bodies run into each other on that sweep: by their meshes, or, where the one that stands has
+    /// none, so `soon` (mm) after its start by those of its pieces ([`super::pieces`]).
     fn hits(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec, soon: f64) -> bool {
         if apart_all_the_way(sweep) {
             return false;
         }
-        if let Some(pair) = Pair::of(backend, sweep, (self.poses, self.work)) {
-            return pair.first_hit(sweep, sweep.travel).is_some();
+        let meet = |backend: &mut _, sweep: &SweepSpec| {
+            let pair = Pair::of(backend, sweep, (self.poses, self.work))?;
+            Some(pair.first_hit(sweep, sweep.travel).is_some())
+        };
+        if let Some(known) = meet(backend, sweep) {
+            return known;
+        }
+        if !matches!(sweep.from, SweepFrom::Seat(_)) {
+            return false;
         }
         let travel = sweep.travel.min(soon);
         let near = SweepSpec {
@@ -215,8 +222,44 @@ impl<'a> Asked<'a> {
             samples: super::sample_count(travel),
             ..*sweep
         };
-        matches!(sweep.from, SweepFrom::Seat(_))
-            && self.judged(backend, &near, true) == Some(Status::Fail)
+        // (Where it meets too much of it for one piece: those that are there, and then the whole.)
+        let (pieces, is_all) = match self.geom.piece_of(backend, &near) {
+            Some(None) => return false,
+            Some(Some(piece)) => (vec![piece], true),
+            None => (self.geom.pieces.known(backend, sweep.stat), false),
+        };
+        let mut open = !is_all;
+        for stat in pieces {
+            match meet(backend, &SweepSpec { stat, ..near }) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => open = true,
+            }
+        }
+        open && self.shares_too_much(backend, &near)
+    }
+
+    /// Whether two bodies share more at the end of that sweep than they may ([`super::Shares`]).
+    fn shares_too_much(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> bool {
+        let (SweepFrom::Seat(body) | SweepFrom::Corner(body, ..)) = sweep.from;
+        let bodies = (body, sweep.stat);
+        let to = sweep.axis.map(|a| a * sweep.travel);
+        if let Some(clear) = self.poses.get(bodies, to).and_then(|known| known.clear) {
+            return !clear;
+        }
+        let mut shared = |at: f64| super::between::shared(backend, bodies, sweep.axis, at);
+        let clear = shared(sweep.travel).is_none_or(|there| {
+            there <= sweep.shares.nothing()
+                || sweep.shares.excuses()
+                    && shared(0.0).is_none_or(|start| there <= sweep.shares.at_a_sample(start))
+        });
+        let known = Known {
+            there: There::Unsure,
+            cap: 0.0,
+            clear: Some(clear),
+        };
+        self.poses.set(bodies, to, known);
+        !clear
     }
 
     /// Whether it gets `far` (mm) straight along `axis`.
