@@ -62,10 +62,6 @@ struct Unit<'a> {
     riders: Vec<(usize, Asked<'a>)>,
     /// The ways that the ground part has, each with what does not come along.
     found: Vec<(Legs, Vec<usize>)>,
-    /// Whether every way is asked that may leave as little behind as another one does, or, for less work, only
-    /// one that may leave less; and whether there were others then.
-    every: bool,
-    others: bool,
 }
 
 impl Unit<'_> {
@@ -84,8 +80,7 @@ impl Unit<'_> {
         let held = held.filter_map(|(x, own)| own.runs_into_it(backend, way).then_some(*x));
         let held = machine.with_what_it_holds(held.collect()).len();
         let fewest = self.fewest().map_or(usize::MAX, Vec::len);
-        if held > fewest || held == fewest && !self.every {
-            self.others |= held == fewest;
+        if held > fewest {
             return;
         }
         let left = self.riders.iter_mut();
@@ -96,26 +91,26 @@ impl Unit<'_> {
 }
 
 impl<'a> LocatedGeom<'a> {
-    /// Take the machine out of its place on that one of the ways that leave the least behind ([`Out`]), if there are
-    /// so many. What bears on a spring's `seats` does not come last, nor what a bolt goes through.
+    /// Take the machine out of its place on that one of the ways that leave the least behind ([`Out`]). What bears on
+    /// a spring's `seats` does not come last, nor what a bolt goes through.
     pub(super) fn leave_the_place(
         &mut self,
         way: usize,
         (solved, parents): (&SolveResult, &[Option<usize>]),
         seats: &[usize],
         backend: &mut impl GeometryBackend,
-    ) -> bool {
+    ) {
         let began = std::time::Instant::now();
         let last = super::place::that_come_last(self.design, self.graph);
         if !seats.iter().any(|m| last.contains(m)) && self.through(&last, backend).is_empty() {
             self.out.last = last;
         }
-        let (ways, others) = self.ways_out((solved, parents), way > 0, backend);
-        self.out.ways = (ways.len() + usize::from(others)).min(MOST_WAYS);
+        let ways = self.ways_out((solved, parents), backend);
+        self.out.ways = ways.len().min(MOST_WAYS);
         let Some((legs, left)) = ways.into_iter().nth(way) else {
             // (Without that all of the place is there at once.)
             self.out.last.clear();
-            return way == 0;
+            return;
         };
         for cluster in self.aboard.clusters(self.design, self.graph) {
             if left.contains(&cluster[0]) {
@@ -134,17 +129,15 @@ impl<'a> LocatedGeom<'a> {
         let how =
             format!("  out of the place along {legs:?}: {left:?} stay, {first:?} lie there first");
         crate::ride_assembly::note(&how, began);
-        true
     }
 
-    /// The ways out of the place that leave the least behind, each with that: `every` one, or the first, and
-    /// whether there may be others. None: nothing is asked, or all of it comes along on one.
+    /// The ways out of the place that leave the least behind, each with that. None: nothing is asked, or all of it
+    /// comes along on one.
     fn ways_out(
         &self,
         (solved, parents): (&SolveResult, &[Option<usize>]),
-        every: bool,
         backend: &mut impl GeometryBackend,
-    ) -> (Vec<(Legs, Vec<usize>)>, bool) {
+    ) -> Vec<(Legs, Vec<usize>)> {
         let there: Vec<usize> = self.the_place().collect();
         let stands = |m: usize| self.aboard.stands(m);
         let edges = self.graph.edges.iter();
@@ -153,7 +146,7 @@ impl<'a> LocatedGeom<'a> {
         let joined: BTreeSet<usize> = of_place.chain(self.through(&there, backend)).collect();
         let riders = self.riders(parents, &joined);
         if riders.is_empty() {
-            return (Vec::new(), false);
+            return Vec::new();
         }
         // (Lifted first: of two ways that leave as little behind the first one counts.)
         let of_those = joined.iter().flat_map(|&m| self.asides(solved, m));
@@ -166,8 +159,6 @@ impl<'a> LocatedGeom<'a> {
             ground: asked(&[0]),
             riders: riders.iter().map(|(x, own)| (*x, asked(own))).collect(),
             found: Vec::new(),
-            every,
-            others: false,
         };
         along
             .iter()
@@ -206,7 +197,7 @@ impl<'a> LocatedGeom<'a> {
         let fewest = unit.fewest().map_or(0, Vec::len);
         unit.found
             .retain(|(_, left)| fewest > 0 && left.len() == fewest);
-        (unit.found, unit.others && fewest > 0)
+        unit.found
     }
 
     /// The parts that a bolt or a printed screw through a hole of these bodies of the place holds to each other.
@@ -381,6 +372,9 @@ pub(crate) fn left_behind(
     handles: Vec<Handle>,
     backend: &mut impl GeometryBackend,
 ) -> Vec<usize> {
+    if design.places.is_empty() {
+        return Vec::new();
+    }
     let boxes = handles
         .iter()
         .map(|&h| crate::assembly_collision::member_box(backend, h));
@@ -391,7 +385,7 @@ pub(crate) fn left_behind(
     let mut geom = super::bare_geom(design, graph, handles, boxes);
     geom.reload(|aboard| *aboard = Aboard::counted(design, graph, Count::Each));
     let known = (solved, &crate::assembly::parent_edges(graph)[..]);
-    let mut ways = geom.ways_out(known, false, backend).0.into_iter();
+    let mut ways = geom.ways_out(known, backend).into_iter();
     ways.next().map(|(_, left)| left).unwrap_or_default()
 }
 

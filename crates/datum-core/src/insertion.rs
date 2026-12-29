@@ -1793,9 +1793,7 @@ fn solve_order_located_on(
     let springs = spring_poses.elements.iter().map(|s| s.members);
     let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
     let seats: Vec<usize> = springs.flat_map(|m| [m.a, m.b]).collect();
-    if !geom.leave_the_place(judged.way_out.get(), (solved, &parents), &seats, backend) {
-        return indeterminate("there is no other way out of the place".to_string());
-    }
+    geom.leave_the_place(judged.way_out.get(), (solved, &parents), &seats, backend);
     judged.out.replace(geom.out.clone());
     if with_springs {
         let scene = (spring_poses, hardware);
