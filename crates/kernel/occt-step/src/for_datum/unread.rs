@@ -7,7 +7,9 @@
 
 use std::collections::BTreeSet;
 
-use crate::entities::step_basic::ProductDefinition;
+use crate::entities::step_basic::{
+    ConversionBasedUnitAndLengthUnit, ConversionBasedUnitAndPlaneAngleUnit, ProductDefinition, SiUnit,
+};
 use crate::entities::step_repr::{
     MappedItem, NextAssemblyUsageOccurrence, ProductDefinitionShape, RepresentationRelationship,
     RepresentationRelationshipWithTransformation, ShapeRepresentationRelationship,
@@ -15,7 +17,9 @@ use crate::entities::step_repr::{
 use crate::entities::step_shape as ss;
 use crate::entities::step_visual::{TessellatedFace, TessellatedSolid, TessellatedStructuredItem};
 use crate::entities::{Any, ClassId, EntityClass, Ref, Text, ToAny};
+use crate::step_construct::UnitContext;
 use crate::step_control::WorkSession;
+use crate::step_data::StepFactors;
 
 /// Something in a file that belongs to a body and could not be read.
 #[derive(Clone, Debug)]
@@ -95,9 +99,20 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
             break;
         }
         let read = model.report_entity(model.number(r)).map_or(&[][..], |report| &report.check.fails);
-        if let Some(fail) = read.iter().find(|fail| !HARMLESS.iter().any(|h| fail.contains(h))) {
+        // The prefix and name of an SI unit are enumerations that set the scale.
+        let si = model.is_kind(r, SiUnit::CLASS);
+        if let Some(fail) = read.iter().find(|fail| si || !HARMLESS.iter().any(|h| fail.contains(h))) {
             out.push(unread(ws, r, fail));
             continue;
+        }
+        // The factor of a converted unit is a reference to any entity. It must give a measure in an SI unit.
+        let converted = [ConversionBasedUnitAndLengthUnit::CLASS, ConversionBasedUnitAndPlaneAngleUnit::CLASS];
+        if converted.iter().any(|&class| model.is_kind(r, class)) {
+            let status = UnitContext::default().compute_factors_of_unit(model, model.cast(r), &StepFactors::default());
+            if !matches!(status, Ok(0)) {
+                out.push(unread(ws, r, "the conversion factor of a unit cannot be read"));
+                continue;
+            }
         }
         let made = tp.find(r);
         let fails = made.map_or(&[][..], |m| &m.check.fails);

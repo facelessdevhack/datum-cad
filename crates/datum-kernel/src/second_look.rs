@@ -255,4 +255,4 @@ pub(crate) fn against(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -242,6 +242,7 @@ pub(crate) mod spots;
 mod stack;
 mod stuck;
 pub mod threading;
+mod together;
 use aboard::{Aboard, Count};
 use bench::Piece;
 use dismantle::{
@@ -267,6 +268,7 @@ use crate::geom::{
     GeometryResult, Handle, Placements,
 };
 use crate::ir::{ConnectorKind, Design};
+use crate::mechanism::turning::Standing;
 
 /// The world axes, in the order a way along them is tried.
 const WORLD: [[f64; 3]; 6] = [
@@ -1308,10 +1310,10 @@ fn solve_order_located_on(
     let with_springs = !spring_poses.elements.is_empty()
         || !spring_poses.general.is_empty()
         || !spring_poses.diagnostics.is_empty();
-    let placements = match lower_with_placements_with_warnings(as_written, backend) {
+    let (placements, standing) = match lower_with_placements_with_warnings(as_written, backend) {
         Ok(l) => {
             *untraced = l.untraced;
-            l.placements
+            (l.placements, l.standing)
         }
         Err(diags) => {
             return indeterminate(
@@ -1385,7 +1387,9 @@ fn solve_order_located_on(
     }
     // What is bought and fixed to a part goes along with it ([`aboard`]).
     let aboard = Aboard::counted(design, graph, count);
+    // (A bolt is where its two parts are as they are drawn, also on what a printed screw turns.)
     let of_members: Vec<Option<Handle>> = handles.iter().copied().map(Some).collect();
+    let of_members = standing.as_drawn(&of_members);
     // The bolts without a locator: where each may be, with the others in places of their own.
     let settled = match loose {
         Some(_) => spots::Settled::default(),
@@ -1644,9 +1648,11 @@ fn solve_order_located_on(
     }
     let mut jobs = Vec::new();
     for &(e, _, region, deeper) in &exempt {
-        jobs.push((crate::geom::BooleanOp::Cut, handles[e.a], region));
+        let hole = standing.solid(e.a, [e.b; 2], Some(handles[e.a]));
+        let hole = hole.unwrap_or(handles[e.a]);
+        jobs.push((crate::geom::BooleanOp::Cut, hole, region));
         if let Some(Some(r)) = deeper {
-            jobs.push((crate::geom::BooleanOp::Cut, handles[e.a], r));
+            jobs.push((crate::geom::BooleanOp::Cut, hole, r));
         }
     }
     let mut cuts = backend.booleans(&jobs).into_iter();
@@ -1733,15 +1739,33 @@ fn solve_order_located_on(
     }
     // The hardware, each piece an item with an index after the members' ([`hardware`]).
     let mut items = Vec::with_capacity(hardware.len());
-    for built in hardware::items(
+    let fixed_to: Vec<[usize; 2]> = ((0..n).map(|m| [m; 2]))
+        .chain(hardware.iter().map(|h| h.members))
+        .collect();
+    let mut together = together::Together::of(&standing, &fixed_to, &handles, backend);
+    let on: Vec<Handle> = (0..n)
+        .map(|m| of_members[m].unwrap_or(handles[m]))
+        .collect();
+    let built = hardware::items(
         design,
         graph,
         solved,
         &hardware,
-        (&handles, &boxes),
+        (&on, &boxes),
         &aboard,
         backend,
-    ) {
+    );
+    for (h, built) in built.into_iter().enumerate() {
+        let built = match built {
+            Some((item, solid, ways)) => {
+                let x = (n + h, fixed_to[n + h]);
+                match together.take(&standing, x, solid, backend) {
+                    Ok(solid) => Some((item, solid, ways)),
+                    Err(why) => return indeterminate(why),
+                }
+            }
+            None => None,
+        };
         // (An unmeasured one keeps its index, and is never in.)
         let (item, solid, ways) = match built {
             Some((item, solid, ways)) => (Some(item), solid, ways),
@@ -1782,7 +1806,8 @@ fn solve_order_located_on(
         resolves: judged.resolves.clone(),
         corner_meshes: judged.corner_meshes.clone(),
         pieces: judged.pieces.clone(),
-        seated: std::sync::Arc::new(placements.clone()),
+        seated: std::sync::Arc::new((placements.clone(), standing)),
+        together,
         overlaps: judged.overlaps.clone(),
         poses: judged.poses.clone(),
     };
@@ -8611,8 +8636,10 @@ struct LocatedGeom<'a> {
     corner_meshes: CornerMeshes,
     /// What was cut out of bodies without a collision mesh ([`pieces`]).
     pieces: pieces::Pieces,
-    /// The members where they stand, also after a maneuver.
-    seated: std::sync::Arc<Placements>,
+    /// The members where they stand, also after a maneuver, and how they do to each other.
+    seated: std::sync::Arc<(Placements, Standing)>,
+    /// The bodies that turn with the same printed screw, for each other ([`Self::body`]).
+    together: together::Together,
     /// Which of them collide there ([`overlap`]).
     overlaps: overlap::Overlaps,
     /// The poses judged where parts turn aside.
@@ -9230,15 +9257,16 @@ fn move_is_clear(
             if !here || moving.contains(&o) {
                 continue;
             }
+            let ((body, bounds), (still, around)) = (geom.body(c, o), geom.body(o, c));
             let st = sweep_pair(
                 backend,
-                geom.handles[c],
-                geom.sboxes[c].as_ref(),
+                body,
+                bounds.as_ref(),
                 axis,
                 d,
                 sample_count(d),
-                geom.handles[o],
-                geom.sboxes[o].as_ref(),
+                still,
+                around.as_ref(),
                 geom.shares(c, o),
             );
             if st != Status::Pass {
@@ -9307,6 +9335,10 @@ fn apply_move(
         }
     }
     let moves = |m: usize| bodies.contains(&m);
+    let mut together = Vec::new();
+    for (key, h) in geom.together.all().filter(|(key, _)| moves(key.0)) {
+        together.push((key, backend.locate(h, [0.0; 3], 0.0, t)?));
+    }
     // The carved bodies: `(member, its joint's carved partner, its joint's carved self)`
     // relocated, `(member, extra partner slot, relocated)`, `(member, relocated carved self)`.
     let mut snaps: Vec<(usize, Option<Handle>, Option<Handle>)> = Vec::new();
@@ -9352,6 +9384,9 @@ fn apply_move(
         geom.handles[m] = h;
         shift(&mut geom.boxes[m]);
         geom.sboxes[m] = trusted_box(&geom.boxes[m]);
+    }
+    for (key, h) in together {
+        geom.together.moved(key, h, t);
     }
     for (h, item) in fittings {
         geom.items[h - geom.graph.parts.len()] = Some(item);
@@ -10297,14 +10332,15 @@ impl LocatedGeom<'_> {
         (axis, length): ([f64; 3], f64),
         candidate: &Candidate,
     ) -> SweepSpec {
+        let ((body, bounds), (stat, sbox)) = (self.body(moving, other), self.body(other, moving));
         SweepSpec {
-            from: SweepFrom::corner(self.handles[moving], axis, length),
-            mbox: self.sboxes[moving].map(|b| shifted_box(&b, axis, length)),
+            from: SweepFrom::corner(body, axis, length),
+            mbox: bounds.map(|b| shifted_box(&b, axis, length)),
             axis: candidate.axis,
             travel: candidate.retraction,
             samples: sample_count(candidate.retraction),
-            stat: self.handles[other],
-            sbox: self.sboxes[other],
+            stat,
+            sbox,
             shares: self.round_the_corner(moving, other),
         }
     }
@@ -10314,14 +10350,15 @@ impl LocatedGeom<'_> {
     /// sweep — a straight both-ways withdrawal's sweeps, with nothing exempt (no fastener
     /// joins the group to `o`).
     fn group_specs(&self, i: usize, o: usize, axis: [f64; 3], travel: f64) -> Vec<SweepSpec> {
+        let ((body, mbox), (stat, sbox)) = (self.body(i, o), self.body(o, i));
         let spec = |travel, samples| SweepSpec {
-            from: SweepFrom::Seat(self.handles[i]),
-            mbox: self.sboxes[i],
+            from: SweepFrom::Seat(body),
+            mbox,
             axis,
             travel,
             samples,
-            stat: self.handles[o],
-            sbox: self.sboxes[o],
+            stat,
+            sbox,
             shares: self.shares(i, o),
         };
         let (near, samples) = near_seat(travel);
@@ -10436,7 +10473,7 @@ impl LocatedGeom<'_> {
         let mut sweeps = Vec::with_capacity(4);
         sweeps.extend(self.tool_spec(m, o));
         if self.by_tool_alone(m) {
-            sweeps.push(self.in_place((self.handles[m], self.sboxes[m]), o));
+            sweeps.push(self.in_place(m, self.body(m, o), o));
             if self.is_of_the_place(o) {
                 // (Past the place it comes with its tool from outside of everything: [`stack`].)
                 let from_outside = |sweep: &SweepSpec| SweepSpec {
@@ -10576,7 +10613,7 @@ impl LocatedGeom<'_> {
                 .threaded(o, m)
                 .or_else(|| self.hole_cut(o, m, self.first_leg(way)))
                 .or_else(snapped)
-                .unwrap_or((self.handles[o], self.sboxes[o])),
+                .unwrap_or(self.body(o, m)),
         }
     }
 
@@ -10592,7 +10629,10 @@ impl LocatedGeom<'_> {
     ) -> (Handle, Option<BBox>) {
         self.threaded(m, o)
             .or_else(|| self.hole_cut(m, o, self.first_leg(way).map(|x| -x)))
-            .unwrap_or((mv.moving, mv.bbox))
+            .unwrap_or_else(|| match mv.moving == self.handles[m] {
+                true => self.body(m, o),
+                false => (mv.moving, mv.bbox),
+            })
     }
 
     /// The bodies the SECOND leg of `m`'s L-shaped withdrawal is judged with against `o`
@@ -10606,9 +10646,9 @@ impl LocatedGeom<'_> {
         let body = if mv.twist.is_some() {
             (mv.moving, mv.bbox)
         } else {
-            (self.handles[m], self.sboxes[m])
+            self.body(m, o)
         };
-        [body, (self.handles[o], self.sboxes[o])]
+        [body, self.body(o, m)]
     }
 
     /// The MESH half of [`Self::pair_pruned`] — PURE, so a member's pairs are judged in
@@ -12878,6 +12918,7 @@ fn bare_geom<'a>(
         corner_meshes: CornerMeshes::default(),
         pieces: Default::default(),
         seated: Default::default(),
+        together: Default::default(),
         overlaps: Default::default(),
         poses: Default::default(),
     }

@@ -6841,6 +6841,8 @@ pub struct Lowered {
     /// Every analysis of the view reads them — a verdict that rests on one is
     /// INDETERMINATE, never a pass. Empty off a view.
     pub untraced: Vec<crate::mechanism::UntracedTurn>,
+    /// On an assembly view: how the members stand to each other where printed screws turn them.
+    pub standing: crate::mechanism::turning::Standing,
     /// Where the root is a `pocket_to_fit` or its `insertion_bevel` that an obligation holds against the part it is made
     /// for: that part in it, or why it is not known where it stands. No other pocket's part is told here, and none is
     /// among the placements.
@@ -6921,6 +6923,7 @@ fn lower_purchased_deliverable(
                 placements: Vec::new(),
                 warnings: Vec::new(),
                 untraced: Vec::new(),
+                standing: Default::default(),
                 seat: None,
             })
             .map_err(|e| vec![e.into_diagnostic(part.span)]);
@@ -7049,11 +7052,11 @@ fn lower_root(
             // envelope (its final angle is not controlled); the retention view: as its
             // turn core. One it cannot turn stays at its modeled angle (W0771), and every
             // analysis of the view reads that it did (`Lowered::untraced`).
-            let mut untraced = Vec::new();
+            let (mut standing, mut untraced) = Default::default();
             let mut handle = h;
             if design.check_view {
                 let before = placements.clone();
-                untraced =
+                (standing, untraced) =
                     crate::mechanism::substitute_turn_envelopes(design, backend, &mut placements);
                 warnings.extend(untraced.iter().map(|u| u.warning(design)));
                 // The unions that hold a turned part — the root among them — are rebuilt
@@ -7069,6 +7072,7 @@ fn lower_root(
                 placements,
                 warnings,
                 untraced,
+                standing,
             })
         }
         Ok(None) => Err(vec![Diagnostic::error(
