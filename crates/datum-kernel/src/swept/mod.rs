@@ -26,7 +26,7 @@
 //! | `corners.rs`, `table.rs` | The corners, each made once: which borders end in it, and where. Loops round the regions. |
 //! | `fit.rs` | For each chain, from corner to corner, the exact points on the surfaces beside it, and curves through them. |
 //! | `faces.rs`, `settle.rs` | Faces, walls and their edges, each shared by two faces, as a solid. |
-//! | `check.rs` | The result against the part, at places all over both. |
+//! | `check.rs` | The result against the part, at places all over both and beside every border. |
 //! | `cavity.rs` | A block that the result is cut out of: whether a cavity comes of it. |
 //! | `ladder.rs` | The attempts, one after the other, the mending of what they leave wrong, and the limit of work. |
 //! | `spots.rs`, `mend.rs` | Where a result is wrong; one sheet carried on over the others there. |
@@ -48,8 +48,8 @@
 //!
 //! **How exact it is.** The curves between the corners are exact to [`Options::fit`]. Where two of them run closer
 //! to each other than that, no solid may come of them; there one face is carried on over the others ([`Mend`]). The
-//! check of the result sees what is wider than about 0.003 mm, and with a clearance that no wall is nearer to the
-//! part than the clearance less as much.
+//! check of the result looks beside every border, at places all along it: a wall that stands more than 0.003 mm beside
+//! its place there is refused, and with a clearance one that is nearer to the part than the clearance less as much.
 //!
 //! What depends on the number of faces or curves, each for the time it takes:
 //!

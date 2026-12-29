@@ -835,7 +835,7 @@ fn rounded_up(width: f64) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::cavity::tests::with_a_tongue;
     use super::super::mend::tests::pyramid;
     use super::super::Vec2;
@@ -848,7 +848,7 @@ mod tests {
 
     /// A cube of 6 mm whose six sides are spline patches that do not quite meet: every pole is up to `off` (mm) beside its
     /// place, another way for each number `seed`. Seen along a side it has places that do not come out.
-    fn rough_cube(off: f64, seed: u64) -> Shape {
+    pub(in crate::swept) fn rough_cube(off: f64, seed: u64) -> Shape {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut aside = || {
             state ^= state << 13;
@@ -906,7 +906,7 @@ mod tests {
     }
 
     /// That cube, seen nearly along its sides: the first exact attempts do not come out right.
-    const ROUGH: (f64, u64) = (1.2e-2, 16);
+    const ROUGH: (f64, u64) = (1.2e-2, 7);
 
     fn rough_ladder(solid: &Shape, scan: bool, steps: u64) -> Ladder<'_> {
         let mut ladder = ladder(solid, scan, steps);
@@ -971,10 +971,10 @@ mod tests {
     fn what_was_wrong_is_said_where_the_steps_run_out() {
         let cube = rough_cube(ROUGH.0, ROUGH.1);
         // Enough for the attempt, but not for the mending; and not even for the attempt.
-        let Err(Failure::Said(said)) = rough_ladder(&cube, true, 2_500_000).run() else {
+        let Err(Failure::Said(said)) = rough_ladder(&cube, true, 4_000_000).run() else {
             panic!("no fault of the geometry");
         };
-        let why = "the result differs from the part at 1 of 114 places";
+        let why = "a face's border jumps by ";
         assert!(said.contains(why), "{said}");
         assert!(said.contains(" (in space near "), "{said}");
         let ran_out = "ran out after 1 attempt(s), while it was mended";

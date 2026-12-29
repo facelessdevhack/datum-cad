@@ -2196,10 +2196,14 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     nearer to the part than the clearance less 0.003 mm (less a quarter of a clearance below 0.012 mm). Measured on a
     scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to 0.3016 mm on the faces, at least 0.2997 mm
     beside the walls.
-  - **Every result is checked before it is returned.** It is held against the part at tens of thousands of places:
-    it must begin where the part begins, end where the part ends plus the travel, and be solid in between. That sees
-    what is wider than about 0.003 mm. Then a block is cut with it once: a valid solid has to be left, with all faces
-    of the cavity. What does not pass is refused.
+  - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
+    the part begins, end where the part ends plus the travel, and be solid in between. The places are the middles of up
+    to 20,000 triangles of each of the two, and 0.003 mm to either side of the upright walls and the edges, all along
+    them: at least four on a wall, no farther apart than 1/100 of the part's width. So a wall that stands more than
+    0.003 mm beside its place over more than that is found. What is wrong in the middle of a face and falls between
+    the places is not. Where the faces of the part miss each other along an edge, nobody can tell where it ends: what
+    is no wider than one and a half times that gap and 0.003 mm more is let pass there. Then a block is cut with it
+    once: a valid solid has to be left, with all faces of the cavity. What does not pass is refused.
   - **`W0967`: single places are mended.** Where several faces that stand nearly upright to the move meet, their
     borders can fail to come together, mostly in scans of thousands of faces. One face is carried on over the others
     there, over some hundredths of a mm and at most 0.002 mm outside of the exact volume. The warning says at how many

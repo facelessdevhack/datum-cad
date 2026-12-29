@@ -1040,6 +1040,21 @@ impl Sweep {
         found
     }
 
+    /// How far (mm) round it a loose edge does not tell where its faces end, for the loosest one that `p` lies so close to. 0
+    /// if there is none. Unlike [`Sweep::loose_edges_near`] also in a corner.
+    pub fn untold_round(&self, p: Vec2) -> f64 {
+        let near = self.loose_edges.at(p, |_| true).into_iter().map(|(i, t)| {
+            let t = self.closest(i, t, p);
+            let near = WITHIN * self.looseness(&self.curves[i], t);
+            if distance(self.curve_xy(i, t), p) < near {
+                near
+            } else {
+                0.0
+            }
+        });
+        near.fold(0.0, f64::max)
+    }
+
     pub(super) fn place(&self, k: &Curve, t: f64) -> Vec2 {
         let p = self.curve_point(k, t);
         [p.x(), p.y()]

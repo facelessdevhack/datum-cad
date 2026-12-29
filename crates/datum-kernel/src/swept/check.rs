@@ -1,4 +1,4 @@
-//! Whether a swept volume is the one of its part: held against the part itself, all over both.
+//! Whether a swept volume is the one of its part: held against the part itself, all over both and beside every border.
 //!
 //! The kernel calls a solid valid if its faces, edges and corners fit together, which does not say it is the right solid.
 //! Over a place in the plane the right one begins where the part begins, ends where the part ends plus the travel, and has
@@ -13,8 +13,9 @@ use occt_gp::{Pnt, Trsf};
 use occt_topo::Shape;
 
 use super::borders::visible_hit;
+use super::map::cross;
 use super::mend::Post;
-use super::{each, only, Chain, Fitted, Hit, Kind, Life, Options, Step, Surf, Sweep, Vec2};
+use super::{each, only, Chain, End, Fitted, Hit, Kind, Life, Options, Step, Surf, Sweep, Vec2};
 use crate::error::Answer;
 
 /// About so many places are looked at on each of the two.
@@ -22,6 +23,23 @@ const PLACES: usize = 20_000;
 
 /// Round each spot where a sheet was carried on so many places are looked at, along each of two directions.
 const IN_SPOT: usize = 24;
+
+/// mm. So far to either side of a border of the result the two are compared. What is wrong there counts if it is wrong on the
+/// way to the border, too: at these parts of it, and as much along the border. On one line all of them could lie on a seam,
+/// where a face answers twice or not at all.
+const ASIDE: f64 = 3e-3;
+const ON_THE_WAY: [[f64; 2]; 3] = [[1.0, 0.0], [0.65, 0.3], [0.3, -0.3]];
+/// Along a wall: so many places at least, one for each turn by so much (radians), and no farther apart than this part of the
+/// part's width.
+const LEAST: usize = 4;
+const TURN: f64 = 0.35;
+const APART: f64 = 1e-2;
+/// Along an edge between two faces that meet there: one at least, and so many times as far apart. None where the cosine
+/// between the two is more than this: they go on into each other, and where between them it runs makes next to no difference.
+const SHARED: f64 = 4.0;
+const SMOOTH: f64 = 0.95;
+/// A border is measured in so many steps.
+const STEPS: usize = 32;
 
 /// Parts of the way along a wall at which its play is measured.
 const ALONG: [f64; 3] = [0.17, 0.5, 0.83];
@@ -37,19 +55,10 @@ const THIRDS: usize = 25;
 /// Where the two differ: places of the map, and of how many that were looked at. `part` is the sweep that made `result`.
 ///
 /// Where a sheet was carried on the result may be larger than the part, by no more than it says. Neither there nor elsewhere
-/// does this see what is less than about 0.003 mm ([`far`]).
+/// does this see what is less than about 0.003 mm in height ([`far`]). A wall that stands beside its place leaves a strip
+/// there that is wrong: that is found by looking beside the borders ([`wrong_beside`]).
 pub(super) fn differences(part: &Sweep, result: &Shape, travel: f64) -> Step<(Vec<Vec2>, usize)> {
-    let mut is = Sweep {
-        options: Options {
-            sketch: true,
-            posts: Vec::new(),
-            ..part.options.clone()
-        },
-        ..Sweep::default()
-    };
-    is.load(result)?;
-    is.own_faces = is.faces.len();
-    is.make_locator();
+    let is = located(part, result)?;
     let mut places = middles(&part.faces);
     places.extend(middles(&is.faces));
     for post in &part.options.posts {
@@ -65,10 +74,149 @@ pub(super) fn differences(part: &Sweep, result: &Shape, travel: f64) -> Step<(Ve
                     && differs(x - 0.7 * e, y + 0.8 * e)
                     && differs(x - 0.2 * e, y - e)
             })
+            && is_told(part, [x, y])
     });
-    let all = places.len();
+    let borders = sides_of_borders(part)?;
+    let beside = each(borders.len(), |i| {
+        wrong_beside(part, &is, travel, borders[i])
+    });
+    let all = places.len() + borders.len();
     let wrong = places.into_iter().zip(off).filter(|(_, off)| *off);
-    Ok((wrong.map(|(p, _)| p).collect(), all))
+    let wrong = wrong.map(|(p, _)| p).chain(beside.into_iter().flatten());
+    Ok((wrong.collect(), all))
+}
+
+/// A place on a border of the result, and the way to one side of it, of length 1.
+type OnBorder = (Vec2, Vec2);
+
+/// Places all along the borders of the result, each once for either side.
+fn sides_of_borders(part: &Sweep) -> Step<Vec<OnBorder>> {
+    let borders: Vec<&Chain> = (part.chains.iter().zip(&part.life))
+        .filter(|(_, life)| **life == Life::Alive)
+        .map(|(c, _)| c)
+        .collect();
+    let longest = APART * f64::hypot(part.hi[0] - part.lo[0], part.hi[1] - part.lo[1]);
+    let places = each(borders.len(), |i| -> Step<Vec<OnBorder>> {
+        let c = borders[i];
+        if c.kind != Kind::Shared {
+            return places_along(&c.lo, longest, LEAST);
+        }
+        let mut places = places_along(&c.lo, longest * SHARED, 1)?;
+        places.retain(|(p, _)| !part.goes_on_over(c, *p));
+        Ok(places)
+    });
+    let mut all = Vec::new();
+    for places in places {
+        for (p, [x, y]) in places? {
+            all.extend([(p, [-y, x]), (p, [y, -x])]);
+        }
+    }
+    Ok(all)
+}
+
+/// Places along a border, each with the direction it runs in there. None if it is one place of the map.
+fn places_along(border: &Fitted, longest: f64, least: usize) -> Step<Vec<OnBorder>> {
+    let Some(line) = &border.c else {
+        return Ok(Vec::new());
+    };
+    let mut chords = Vec::new();
+    let mut last: Option<Vec2> = None;
+    for i in 0..=STEPS {
+        occt_parallel::tick();
+        let p = line.d0(border.t0 + (border.t1 - border.t0) * i as f64 / STEPS as f64)?;
+        let p = [p.x(), p.y()];
+        chords.extend(last.map(|q| [p[0] - q[0], p[1] - q[1]]));
+        last = Some(p);
+    }
+    let long: Vec<f64> = chords.iter().map(|d| d[0].hypot(d[1])).collect();
+    let whole: f64 = long.iter().sum();
+    if !whole.is_finite() || whole <= 0.0 {
+        return Ok(Vec::new());
+    }
+    let turn: f64 = (chords.windows(2))
+        .map(|d| {
+            cross(d[0], d[1])
+                .atan2(d[0][0] * d[1][0] + d[0][1] * d[1][1])
+                .abs()
+        })
+        .sum();
+    let count = (whole / longest).max(turn / TURN).ceil() as usize;
+    let count = count.max(least);
+    let (mut step, mut before) = (0, 0.0);
+    let mut places = Vec::with_capacity(count);
+    for i in 0..count {
+        occt_parallel::tick();
+        let to = whole * (i as f64 + 0.5) / count as f64;
+        while step + 1 < STEPS && before + long[step] < to {
+            before += long[step];
+            step += 1;
+        }
+        let along = (step as f64 + ((to - before) / long[step]).min(1.0)) / STEPS as f64;
+        let at = line.d1(border.t0 + (border.t1 - border.t0) * along)?;
+        let d = [at.d1.x(), at.d1.y()];
+        let l = d[0].hypot(d[1]);
+        if l > 1e-9 * at.d1.magnitude() {
+            places.push(([at.p.x(), at.p.y()], [d[0] / l, d[1] / l]));
+        }
+    }
+    Ok(places)
+}
+
+/// Whether the part says what is over `p`. Along a loose edge a face can reach over the next one, with no material behind, or
+/// not quite to it: so near to it the part is known no better.
+fn is_told(part: &Sweep, p: Vec2) -> bool {
+    part.untold_round(p) == 0.0
+}
+
+/// The place beside a border at which the result is not that of the part, if it is not from there up to the border. Along a
+/// loose edge of the part all of that is as much farther out as the edge is loose.
+fn wrong_beside(part: &Sweep, result: &Sweep, travel: f64, (p, to): OnBorder) -> Option<Vec2> {
+    let untold = part.untold_round(p);
+    let along = [-to[1], to[0]];
+    let places = ON_THE_WAY.map(|[across, further]| {
+        [0, 1].map(|i| p[i] + (untold + ASIDE * across) * to[i] + ASIDE * further * along[i])
+    });
+    let differs = |p: &Vec2| {
+        !is_same_at_once(part, result, travel, *p)
+            && differ_at(part, result, travel, *p)
+            && is_told(part, *p)
+    };
+    places.iter().all(differs).then_some(places[0])
+}
+
+/// Whether the quick search finds the two the same over `p`. If it does not, they may be the same yet.
+fn is_same_at_once(part: &Sweep, result: &Sweep, travel: f64, p: Vec2) -> bool {
+    let is_at_post = |post: &Post| post.depth(p) > -1e-6;
+    if part.options.posts.iter().any(is_at_post) {
+        return false;
+    }
+    let (was, now) = (part.hits(p, None), result.hits(p, None));
+    if !part.sane(&was) {
+        return false;
+    }
+    match (visible_hit(&was, 0).zip(visible_hit(&was, 1)), &now[..]) {
+        (None, []) => true,
+        (Some((low, high)), [begin, end]) => {
+            !far(part, &low, begin.z) && !far(part, &high, end.z - travel)
+        }
+        _ => false,
+    }
+}
+
+/// The result of `part` with what it takes to find its layers.
+fn located(part: &Sweep, result: &Shape) -> Step<Sweep> {
+    let mut is = Sweep {
+        options: Options {
+            sketch: true,
+            posts: Vec::new(),
+            ..part.options.clone()
+        },
+        ..Sweep::default()
+    };
+    is.load(result)?;
+    is.own_faces = is.faces.len();
+    is.make_locator();
+    Ok(is)
 }
 
 fn places_round(post: &Post) -> Vec<Vec2> {
@@ -207,6 +355,22 @@ pub(super) fn walls_too_near(part: &Sweep, given: &Given) -> Step<(Vec<Near>, us
 }
 
 impl Sweep {
+    /// Whether the two faces that meet at a border go on into each other at `p`.
+    fn goes_on_over(&self, c: &Chain, p: Vec2) -> bool {
+        let outward = |end: &End| {
+            let h = end.h?;
+            let s = &self.faces[h.face];
+            let (_, (u, v)) = self.nearest(s, p, (h.u, h.v));
+            let d = s.d1(u, v);
+            Some(d.d1u.crossed(&d.d1v) * s.sign)
+        };
+        let [a, b] = &c.e[c.m];
+        let (Some(a), Some(b)) = (outward(a), outward(b)) else {
+            return false;
+        };
+        a.dot(&b) > SMOOTH * a.magnitude() * b.magnitude()
+    }
+
     /// The upright line of a wall at a part of its way, where the solid is. None where the wall is so low that nothing along
     /// it can be much nearer than its ends.
     fn line_of_wall(&self, c: &Chain, along: f64) -> Step<Option<(Pnt, Pnt)>> {
@@ -278,7 +442,21 @@ fn middle([p, q, r]: [Vec2; 3]) -> Option<Vec2> {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::FRAC_PI_2;
+    use std::sync::Arc;
+
+    use occt_geom::Line;
+    use occt_gp::{gp, Ax3, Dir, Vec3};
+    use occt_prim::api::MakeOneAxis;
+    use occt_topo::brep::tool;
+    use occt_topo::{topods, Builder, Explorer, Location, ShapeEnum};
+
+    use super::super::ladder::tests::rough_cube;
+    use super::super::mend::polyhedron;
     use super::*;
+    use crate::brep::is_valid;
+    use crate::context::private_copy;
+    use crate::transforms::transformed;
 
     /// A ball, and a small one that looks out of it below. Seen from there the small one stands in front of the large one.
     fn balls(large: f64, small: f64) -> Shape {
@@ -290,7 +468,7 @@ mod tests {
         );
         let small = c.translate(small, 0.0, 0.0, -11.0).unwrap();
         let both = c.fuse(large, small).unwrap();
-        c.shape(both).unwrap().clone()
+        private_copy(c.shape(both).unwrap()).unwrap()
     }
 
     #[test]
@@ -319,6 +497,209 @@ mod tests {
             for radius in radii {
                 let is_there = |x: &Near| (x.at[0].hypot(x.at[1]) - radius).abs() < 1e-4;
                 assert!(near.iter().any(is_there), "{radius}");
+            }
+        }
+    }
+
+    /// What a step moving up by 20 mm passes through: 10 mm deep and 3 high, behind `x = 6` twice as high. From `y = 3` to 5
+    /// its outer wall stands `outer` mm too far out, and the one over the step `inner`.
+    fn with_walls_aside(outer: f64, inner: f64) -> Shape {
+        let ring = |x: f64, aside: f64| {
+            let there = x + aside;
+            [
+                [x, 0.0],
+                [x, 3.0],
+                [there, 3.0],
+                [there, 5.0],
+                [x, 5.0],
+                [x, 8.0],
+            ]
+        };
+        let at = |ring: &[Vec2], z: f64| -> Vec<Pnt> {
+            ring.iter().map(|p| Pnt::new(p[0], p[1], z)).collect()
+        };
+        // 0 to 5: the outer ring below, 6 to 11: above. 12 to 17: the inner one below, 18 to 23: above. Then the corners at x = 0.
+        let (outer, inner) = (ring(10.0, outer), ring(6.0, inner));
+        let mut points = [at(&outer, 0.0), at(&outer, 23.0), at(&inner, 23.0)].concat();
+        points.extend(at(&inner, 26.0));
+        points.extend(
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 8.0, 0.0],
+                [0.0, 8.0, 26.0],
+                [0.0, 0.0, 26.0],
+            ]
+            .map(|p| Pnt::new(p[0], p[1], p[2])),
+        );
+        let mut faces = vec![
+            vec![24, 25, 5, 4, 3, 2, 1, 0],
+            vec![27, 18, 19, 20, 21, 22, 23, 26],
+            vec![11, 17, 16, 15, 14, 13, 12, 6, 7, 8, 9, 10],
+            vec![24, 0, 6, 12, 18, 27],
+            vec![25, 26, 23, 17, 11, 5],
+            vec![24, 27, 26, 25],
+        ];
+        for from in [0, 12] {
+            faces.extend((from..from + 5).map(|i| vec![i, i + 1, i + 7, i + 6]));
+        }
+        polyhedron(&points, &faces).unwrap()
+    }
+
+    #[test]
+    fn a_wall_beside_its_place_is_told_with_the_place() {
+        let swept = |deep: f64| {
+            let mut ctx = crate::context::empty_ctx();
+            let mut c = ctx.pin_mut();
+            let (low, high) = (
+                c.box3(deep, 8.0, 3.0).unwrap(),
+                c.box3(6.0, 8.0, 6.0).unwrap(),
+            );
+            let step = c.fuse(low, high).unwrap();
+            let step = private_copy(c.shape(step).unwrap()).unwrap();
+            let mut sweep = Sweep::default();
+            let result = sweep.run(&step, 20.0).unwrap();
+            (sweep, result)
+        };
+        let (mut sweep, result) = swept(10.0);
+        assert!(differences(&sweep, &result, 20.0).unwrap().0.is_empty());
+        let wrong = |outer: f64, inner: f64| {
+            let result = with_walls_aside(outer, inner);
+            assert!(is_valid(&result).unwrap());
+            differences(&sweep, &result, 20.0).unwrap().0
+        };
+        for [outer, inner] in [[5e-4, -5e-4], [-5e-4, 5e-4]] {
+            assert!(wrong(outer, inner).is_empty());
+        }
+        for (x, aside) in [(10.0, 0.01), (10.0, -0.01), (6.0, 0.01), (6.0, -0.01)] {
+            let wrong = match x {
+                6.0 => wrong(2e-4, aside),
+                _ => wrong(aside, 2e-4),
+            };
+            assert!(!wrong.is_empty(), "{x} {aside}");
+            for [at, y] in wrong {
+                let off = (at - x) / aside;
+                assert!((0.0..1.0).contains(&off) && y > 3.0 && y < 5.0, "{at} {y}");
+            }
+        }
+        // The sweep itself takes a wall to be there, all of it.
+        let (other, result) = swept(10.01);
+        (sweep.chains, sweep.life) = (other.chains, other.life);
+        let (wrong, _) = differences(&sweep, &result, 20.0).unwrap();
+        assert!(!wrong.is_empty() && wrong.iter().all(|p| p[0] > 10.0 && p[0] < 10.01));
+    }
+
+    /// A block with a square hole in it, `wide` mm, along the move, and a tunnel from there to its side at `x = 20`: 2 mm wide,
+    /// from height 4 to 6.
+    fn holed(wide: f64) -> Shape {
+        let mut ctx = crate::context::empty_ctx();
+        let mut c = ctx.pin_mut();
+        let mut part = c.box3(20.0, 20.0, 10.0).unwrap();
+        for (size, at) in [
+            (
+                [wide, wide, 12.0],
+                [10.0 - wide / 2.0, 10.0 - wide / 2.0, -1.0],
+            ),
+            ([15.0, 2.0, 2.0], [10.0, 9.0, 4.0]),
+        ] {
+            let away = c.box3(size[0], size[1], size[2]).unwrap();
+            let away = c.translate(away, at[0], at[1], at[2]).unwrap();
+            part = c.cut(part, away).unwrap();
+        }
+        private_copy(c.shape(part).unwrap()).unwrap()
+    }
+
+    /// Moves the edge of the tunnel's floor `over` mm into the hole. The floor goes along, the wall of the hole does not.
+    fn let_floor_reach(part: &Shape, over: f64) {
+        let of = |s: &Shape, kind| Vec::from_iter(Explorer::find(s, kind));
+        let is_there = |v: &Shape| {
+            let p = tool::pnt(&topods::vertex(v).unwrap());
+            (p.x() - 13.0).abs() < 1e-9 && (p.z() - 4.0).abs() < 1e-9
+        };
+        let is_edge = |e: &Shape| of(e, ShapeEnum::Vertex).iter().all(is_there);
+        let edge = of(part, ShapeEnum::Edge).into_iter().find(is_edge).unwrap();
+        let edge = topods::edge(&edge).unwrap();
+        let loose = 1.03 * over;
+        // A plane needs no curve of its own for an edge.
+        for face in of(part, ShapeEnum::Face) {
+            let face = topods::face(&face).unwrap();
+            (Builder.update_edge_pcurve_face(&edge, None, &face, loose)).unwrap();
+        }
+        let (Some(line), from, to) = tool::curve_transformed(&edge).unwrap() else {
+            panic!("the edge has no curve");
+        };
+        let at = |t: f64| {
+            let p = line.d0(t).unwrap();
+            Pnt::new(p.x() - over, p.y(), p.z())
+        };
+        let along = Dir::from_vec(Vec3::from_points(&at(from), &at(to))).unwrap();
+        let line = Some(Arc::new(Line::from_pnt_dir(at(0.0), along).into()));
+        (Builder.update_edge_curve(&edge, line, &Location::default(), loose)).unwrap();
+        for v in of(&edge, ShapeEnum::Vertex) {
+            (Builder.update_vertex_tol(&topods::vertex(&v).unwrap(), loose)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_face_that_reaches_over_a_loose_edge_is_no_material() {
+        let part = holed(6.0);
+        let_floor_reach(&part, 6e-3);
+        let mut sweep = Sweep::default();
+        let result = sweep.run(&part, 20.0).unwrap();
+        let is_floor = |s: &Surf| s.plane && s.p.iter().all(|p| (p.z() - 4.0).abs() < 1e-9);
+        let floor = sweep.faces.iter().position(is_floor).unwrap();
+        // The kernel takes the end of a face for a little slanted there.
+        let reaches = |x: f64| {
+            [9.5, 10.5].iter().any(|&y| {
+                let at = sweep.solve(&sweep.faces[floor], [x, y], (0.0, 0.0), 0.2);
+                at.is_some_and(|(u, v)| sweep.inside(floor, u, v))
+            })
+        };
+        assert!(reaches(12.997) && !reaches(12.991));
+        assert!(is_valid(&part).unwrap() && is_valid(&result).unwrap());
+
+        assert_eq!(differences(&sweep, &result, 20.0).unwrap().0, [[0.0; 2]; 0]);
+        // All along the wall, past both corners of the tunnel.
+        let is = located(&sweep, &result).unwrap();
+        for i in 0..=2200 {
+            let p = [13.0, 8.9 + f64::from(i) * 1e-3];
+            for to in [[-1.0, 0.0], [1.0, 0.0]] {
+                assert_eq!(wrong_beside(&sweep, &is, 20.0, (p, to)), None, "{p:?}");
+            }
+        }
+        // A wall that stands farther aside than the edge is loose is told all the same.
+        let mut other = Sweep::default();
+        let wider = other.run(&holed(6.04), 20.0).unwrap();
+        assert!(!differences(&sweep, &wider, 20.0).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn faces_that_miss_each_other_are_not_held_against_the_result() {
+        let along = Dir::new(0.01, 0.02, 1.0).unwrap();
+        let mut turn = Trsf::default();
+        turn.set_transformation_to(&Ax3::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), along));
+        for seed in 1..=4 {
+            let mut sweep = Sweep::default();
+            sweep.options.spread = true;
+            let cube = transformed(&rough_cube(5e-3, seed), &turn).unwrap();
+            let result = sweep.run(&cube, 20.0).unwrap();
+            let (wrong, all) = differences(&sweep, &result, 20.0).unwrap();
+            assert!(wrong.is_empty(), "{seed}: {wrong:?} of {all}");
+        }
+    }
+
+    #[test]
+    fn a_seam_that_runs_to_a_border_is_no_fault() {
+        // Moved square to its axis: the seam round its tube is seen as a line, which ends at the outline at `x = 3`.
+        let ring = MakeOneAxis::torus(10.0, 3.0).solid().unwrap();
+        let mut turn = Trsf::default();
+        turn.set_rotation(&gp::OY, FRAC_PI_2);
+        let ring = transformed(&ring.clone().into(), &turn).unwrap();
+        let mut sweep = Sweep::default();
+        let result = sweep.run(&ring, 40.0).unwrap();
+        let is = located(&sweep, &result).unwrap();
+        for x in [3.0, -3.0] {
+            for to in [[-1.0, 0.0], [1.0, 0.0]] {
+                assert_eq!(wrong_beside(&sweep, &is, 40.0, ([x, 0.0], to)), None);
             }
         }
     }

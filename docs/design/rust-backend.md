@@ -166,11 +166,11 @@ The C++ side has none, and says so (`E0967`). With a clearance the part is grown
 kernel's offset: that one can come out valid and still lack a piece, or run through itself.
 
 Several attempts are made (`swept/ladder.rs`), and none passes unchecked: the volume has to be a valid solid seen from both sides, is
-held against the part (`swept/check.rs`), and a block is cut with it once, by the boolean of a `cut` (`swept/cavity.rs`). A border that
-cannot be drawn does not end an attempt: it is noted with its place, so that the mending gets all places at once. A part with more than
-5,000 faces is mended after its first attempt (`swept/mend.rs`) and refused if that does not do, any other after all of them. The
-lowering tells the user where, and the geometry cache keeps that beside the shape (`datum-core/src/geom/mends.rs`). All of it has a limit
-of work of its own, which grows with the faces of the part.
+held against the part in the middles of triangles and 0.003 mm beside its walls and edges (`swept/check.rs`), and a block is cut with it once,
+by the boolean of a `cut` (`swept/cavity.rs`). A border that cannot be drawn does not end an attempt: it is noted with its place, so that
+the mending gets all places at once. A part with more than 5,000 faces is mended after its first attempt (`swept/mend.rs`) and refused if
+that does not do, any other after all of them. The lowering tells the user where, and the geometry cache keeps that beside the shape
+(`datum-core/src/geom/mends.rs`). All of it has a limit of work of its own, which grows with the faces of the part.
 
 Each of these questions is answered in one place, and nowhere a second time with a number of its own: two places that decide the same
 with two numbers contradict each other at some part, and the borders there do not close.

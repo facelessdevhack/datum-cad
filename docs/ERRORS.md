@@ -3475,8 +3475,10 @@ The message says which of these it is:
 - `the swept volume could not be built exactly: …`: no attempt gave a valid solid that is the volume of the part and that a
   block can be cut with (`a block cannot be cut with it: …`). The message says what was wrong and near which place, and for
   places that could not be mended (`W0967`) how wide a flat post would have to be that covers them; no program can ask for
-  such a post yet. **Fix:** a direction a few degrees off. If the part comes out of a file, look at how well its faces meet:
-  where they are more than about 0.00001 mm apart along an edge, the volume often does not come out.
+  such a post yet. `the result differs from the part at 3 of 35641 places` is one of these reasons: a wall or a face of it is
+  not where the part ends (what this comparison finds, and what not: LANGUAGE.md §8.1). **Fix:** a direction a few degrees
+  off. If the part comes out of a file, look at how well its faces meet: where they are more than about 0.00001 mm apart along
+  an edge, the volume often does not come out.
 - The same with `the steps of work for a part of this size ran out after 1 attempt(s), while it was mended`: the work for one
   part has a limit, which grows with its faces. It counts steps, not time. **Fix:** as above. A part that is stopped before
   anything was found wrong with it is `E0519`.
