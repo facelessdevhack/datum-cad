@@ -46,15 +46,25 @@ impl Placed {
         }
     }
 
-    pub fn node_of(&self, piece: &Fitted) -> Option<u32> {
-        if piece.piece.is_panel_nut() {
-            let nut = self.nuts.iter().find(|n| n.connector == piece.connector);
-            return nut.map(|n| n.node);
-        }
-        let washer = matches!(piece.piece, Piece::Washer(_));
-        let mut fasteners = self.fasteners.iter();
-        let found = fasteners.find(|f| (f.edge, f.washer) == (piece.edge, washer));
-        found.map(|f| f.node)
+    /// The node of each of `pieces`. The placed records are gone through once for all of them.
+    pub fn nodes_of<'p>(
+        &'p self,
+        pieces: &'p [Fitted],
+    ) -> impl Iterator<Item = (&'p Fitted, Option<u32>)> {
+        // (Of two records of one piece the first stays.)
+        let fasteners = self.fasteners.iter().rev();
+        let bolts: BTreeMap<(usize, bool), u32> =
+            fasteners.map(|f| ((f.edge, f.washer), f.node)).collect();
+        let nuts: BTreeMap<usize, u32> = (self.nuts.iter().rev())
+            .map(|n| (n.connector, n.node))
+            .collect();
+        pieces.iter().map(move |piece| {
+            let node = match piece.piece {
+                Piece::PanelNut(_) => nuts.get(&piece.connector),
+                of_bolt => bolts.get(&(piece.edge, matches!(of_bolt, Piece::Washer(_)))),
+            };
+            (piece, node.copied())
+        })
     }
 }
 

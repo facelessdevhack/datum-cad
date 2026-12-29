@@ -812,9 +812,10 @@ fn nodes(assembled: &Assembled, here: &Deliverable<'_>) -> Vec<Vec<u32>> {
     let mut nodes: Vec<Vec<u32>> = (placed.members.iter())
         .map(|node| node.iter().copied().collect())
         .collect();
-    for piece in datum_core::fitted::bodies(&here.design, &here.graph, &[]) {
+    let pieces = datum_core::fitted::bodies(&here.design, &here.graph, &[]);
+    for (piece, node) in placed.nodes_of(&pieces) {
         if let Some(with) = nodes.get_mut(piece.goes_with.member()) {
-            with.extend(placed.node_of(&piece));
+            with.extend(node);
         }
     }
     nodes
