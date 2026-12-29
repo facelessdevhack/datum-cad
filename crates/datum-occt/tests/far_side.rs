@@ -1,0 +1,621 @@
+//! What is fastened from the far side of the place the machine stands in (`place(…)`), on the kernel. Each machine
+//! is one whose answer is known from how it is made: what comes along when it is lifted, pushed or unhooked out of its
+//! place, and what is on the other side of a table or a wall and can only be brought there once the machine stands.
+mod common;
+
+use common::bolts::Random;
+use common::orders::{says, Says};
+use datum_core::assembly::{build_graph, member_display_names, solve};
+use datum_core::insertion::{solve_order_with_search, OrderSearch};
+use datum_occt::OcctBackend;
+
+/// How a machine gets into its place.
+#[derive(Clone, Debug, PartialEq)]
+enum Goes {
+    /// As one, put together outside.
+    AsOne,
+    /// Without these parts, which go in there, in this order.
+    Then(&'static [&'static str]),
+    /// No way is found for this part.
+    NotWith(&'static str),
+}
+use Goes::{AsOne, NotWith, Then};
+
+/// What is said of a design.
+struct Found {
+    says: Says,
+    detail: String,
+    /// What goes in when the machine stands in its place, in that order; `None`: it is set in as one.
+    there: Option<Vec<String>>,
+}
+
+fn order_of(src: &str) -> Found {
+    datum_occt::measure_stacks();
+    let compiled = datum_core::pipeline::compile(src);
+    assert!(compiled.accepted(), "{:?}\n{src}", compiled.diagnostics);
+    let d = datum_core::mechanism::check_view(&compiled.design.expect("design"));
+    let graph = build_graph(&d);
+    let solved = solve(&d, &graph);
+    let search = OrderSearch::Pruned;
+    let order = solve_order_with_search(&d, &graph, &solved, &mut OcctBackend::new(), &[], search);
+    let names = member_display_names(&d, &graph);
+    let there = order.in_place.map(|p| &order.order[p.members..]);
+    Found {
+        says: says(&order),
+        there: there.map(|all| all.iter().map(|&m| names[m].clone()).collect()),
+        detail: order.detail,
+    }
+}
+
+fn assert_goes(what: &str, src: &str, goes: &Goes) {
+    let found = order_of(src);
+    let told = format!("{what}: {}\n{src}", found.detail);
+    let there = match goes {
+        NotWith(part) => {
+            assert_eq!(found.says, Says::NotFound, "{told}");
+            let who = format!("no way found for `{part}`");
+            assert!(found.detail.contains(&who), "{told}");
+            return;
+        }
+        Then(parts) => Some(parts.iter().map(|p| p.to_string()).collect()),
+        AsOne => None,
+    };
+    assert_eq!(found.says, Says::Ordered, "{told}");
+    assert_eq!(found.there, there, "{told}");
+}
+
+fn machine(lines: &str) -> String {
+    format!(
+        "struct Seat {{ d: Length }}
+struct Panel {{ d: Length, t: Length }}
+fn main() {{
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+{lines}}}
+"
+    )
+}
+
+/// Parts `a` and `b` joined by `kind` in a frame at `at` that looks along `+Z`, or is turned by `turn`.
+fn joined(kind: &str, [a, b]: [&str; 2], at: &str, turn: &str) -> String {
+    let marker = match turn {
+        "" => format!("move(m, {at})"),
+        turn => format!("move(rotate(m, {turn}), {at})"),
+    };
+    let i = format!("{a}_{b}_{kind}");
+    format!(
+        "    let {i} = {marker};
+    {kind}(provide({a}.{i}, Seat {{ d: 1mm }}, {i}), provide({b}.{i}, Seat {{ d: 1mm }}, {i}));\n"
+    )
+}
+
+/// Along `+X`, and along `+Y`.
+const X: &str = "0, 1, 0, 90deg";
+const Y: &str = "1, 0, 0, -90deg";
+
+const SLAB: &str = "move(box(100mm, 100mm, 10mm), -35mm, -35mm, -10mm)";
+/// The slab as the lid of a closed box.
+const CLOSED: &str =
+    "cut(move(box(100mm, 100mm, 60mm), -35mm, -35mm, -60mm), move(box(80mm, 80mm, 40mm), -25mm, -25mm, -50mm))";
+
+/// The slab as the floor of a case with a roof; `deep` 200 mm it is open at one side, 120 mm it is not.
+fn in_a_case(deep: &str) -> String {
+    format!("cut(move(box(140mm, 140mm, 130mm), -55mm, -55mm, -10mm), move(box(120mm, {deep}, 110mm), -45mm, -45mm, 0mm))")
+}
+
+/// A foot on the `table`, glued to a plate under it through a hole of that.
+fn plate_below(table: &str) -> String {
+    machine(&format!(
+        "    let foot = box(30mm, 30mm, 14mm);
+    let table = reference(cut({table}, move(cylinder(12.4mm, 20mm, z), 15mm, 15mm, -15mm)));
+    let neck = move(cylinder(12mm, 10mm, z), 15mm, 15mm, -10mm);
+    let plate = fuse(neck, move(cylinder(40mm, 4mm, z), 15mm, 15mm, -14mm));
+{}{}{}    place(table);
+    emit assembly(foot, plate, table);
+",
+        joined("attach", ["foot", "table"], "5mm, 5mm, 0mm", ""),
+        joined("glue", ["table", "plate"], "28mm, 15mm, -10mm", ""),
+        joined("glue", ["foot", "plate"], "15mm, 15mm, 0mm", ""),
+    ))
+}
+
+/// A foot and a tall leg beside it, both on the `table`.
+fn leg_on(table: &str) -> String {
+    machine(&format!(
+        "    let foot = box(30mm, 30mm, 14mm);
+    let leg = move(box(10mm, 30mm, 60mm), 30mm, 0mm, 0mm);
+    let table = reference({table});
+{}{}{}    place(table);
+    emit assembly(foot, leg, table);
+",
+        joined("attach", ["foot", "table"], "5mm, 5mm, 0mm", ""),
+        joined("attach", ["leg", "table"], "35mm, 5mm, 0mm", ""),
+        joined("glue", ["foot", "leg"], "30mm, 15mm, 7mm", X),
+    ))
+}
+
+/// The machine of #460: a disc under the table, its neck in a hole of that, and a printed screw through both into
+/// the foot. `disc`: nothing, or the word that it is bought.
+fn screwed_from_below(table: &str, disc: &str) -> String {
+    machine(&format!(
+        "    let tap = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
+    let foot = cut(box(30mm, 30mm, 14mm), tap);
+    let slot = move(cylinder(12.4mm, 6mm, z), 15mm, 15mm, -5mm);
+    let table = reference(cut({table}, slot));
+    let neck = move(cylinder(12mm, 3.6mm, z), 15mm, 15mm, -4mm);
+    let flange = move(cylinder(24mm, 3mm, z), 15mm, 15mm, -7mm);
+    let disc = {disc}(cut(fuse(neck, flange), move(cylinder(6.6mm, 9mm, z), 15mm, 15mm, -8mm)));
+    let thread = printed_thread(6mm, 1mm, 8mm);
+    let shank = move(cylinder(5.2mm, 7.1mm, z), 0mm, 0mm, -7mm);
+    let s = fuse(thread, shank, move(cylinder(11mm, 6mm, z), 0mm, 0mm, -13mm));
+    screw(tap, thread);
+    let at = move(rotate(m, 1, 0, 0, 180deg), 15mm, 15mm, -4mm);
+    panel_mount(provide(table.slot, Panel {{ d: 12mm, t: 4mm }}, at), provide(disc.neck, Panel {{ d: 12mm, t: 4mm }}, at));
+{}    place(table);
+    emit assembly(foot, disc, s, table);
+",
+        joined("glue", ["table", "foot"], "25mm, 25mm, 0mm", ""),
+    ))
+}
+
+/// A foot on the `table` and a plate under it, held to each other by two bolts, and by nothing to the table.
+fn clamped(table: &str) -> String {
+    machine(&format!(
+        "    let holes = fuse(move(cylinder(3.4mm, 30mm, z), 8mm, 15mm, -20mm), move(cylinder(3.4mm, 30mm, z), 22mm, 15mm, -20mm));
+    let taps = fuse(move(cylinder(2.5mm, 9mm, z), 8mm, 15mm, -0.5mm), move(cylinder(2.5mm, 9mm, z), 22mm, 15mm, -0.5mm));
+    let foot = cut(box(30mm, 30mm, 14mm), taps);
+    let table = reference({table});
+    let plate = cut(move(box(30mm, 30mm, 4mm), 0mm, 0mm, -8mm), holes);
+    let a = move(rotate(m, 1, 0, 0, 180deg), 8mm, 15mm, 0mm);
+    let b = move(rotate(m, 1, 0, 0, 180deg), 22mm, 15mm, 0mm);
+    bolt(provide(foot.a, Seat {{ d: 1mm }}, a), provide(plate.a, Seat {{ d: 1mm }}, a), cap_screw(M3, 16));
+    bolt(provide(foot.b, Seat {{ d: 1mm }}, b), provide(plate.b, Seat {{ d: 1mm }}, b), cap_screw(M3, 16));
+{}    place(table);
+    emit assembly(foot, plate, table);
+",
+        joined("attach", ["foot", "table"], "28mm, 28mm, 0mm", ""),
+    ))
+}
+
+/// Two halves of a clamp, bolted to each other round a `post`. `rear` is joined to that, too, if it `holds`.
+fn clamp(head: &str, holds: bool) -> String {
+    let rear = joined("attach", ["rear", "post"], "0mm, 10mm, 50mm", Y);
+    machine(&format!(
+        "    let along = rotate(cylinder(1mm, 1mm, z), 1, 0, 0, -90deg);
+    let bore = move(cylinder(20.4mm, 30mm, z), 0mm, 0mm, 35mm);
+    let ears = move(box(80mm, 12mm, 20mm), -40mm, -6mm, 40mm);
+    let whole = cut(fuse(move(cylinder(50mm, 20mm, z), 0mm, 0mm, 40mm), ears), bore);
+    let hole = rotate(cylinder(3.4mm, 40mm, z), 1, 0, 0, 90deg);
+    let tap = rotate(cylinder(2.5mm, 5.8mm, z), 1, 0, 0, 90deg);
+    let taps = fuse(move(tap, 33mm, 0.2mm, 50mm), move(tap, -33mm, 0.2mm, 50mm));
+    let holes = fuse(move(hole, 33mm, 20mm, 50mm), move(hole, -33mm, 20mm, 50mm));
+    let front = cut(whole, fuse(move(box(100mm, 60mm, 40mm), -50mm, 0mm, 30mm), taps));
+    let rear = cut(whole, fuse(move(box(100mm, 60mm, 40mm), -50mm, -60mm, 30mm), holes));
+    let post = reference(fuse(cylinder(20mm, 120mm, z), move(cylinder(90mm, 5mm, z), 0mm, 0mm, -5mm){head}));
+    let a = move(along, 33mm, 0mm, 50mm);
+    let b = move(along, -33mm, 0mm, 50mm);
+    bolt(provide(front.a, Seat {{ d: 1mm }}, a), provide(rear.a, Seat {{ d: 1mm }}, a), cap_screw(M3, 10));
+    bolt(provide(front.b, Seat {{ d: 1mm }}, b), provide(rear.b, Seat {{ d: 1mm }}, b), cap_screw(M3, 10));
+{}{}    place(post);
+    emit assembly(front, rear, post);
+",
+        joined("attach", ["front", "post"], "0mm, -10mm, 50mm", Y),
+        if holds { &rear } else { "" },
+    ))
+}
+
+const HEAD: &str = ", move(cylinder(40mm, 10mm, z), 0mm, 0mm, 110mm)";
+
+/// A plate with two keyholes, on two pins of the wall with heads: 14 mm up, then off. A box is glued to it.
+fn on_hooks(members: &str) -> String {
+    machine(&format!(
+        "    let lying = rotate(cylinder(1mm, 1mm, z), 1, 0, 0, 90deg);
+    let pin = fuse(rotate(cylinder(5mm, 12mm, z), 1, 0, 0, 90deg), move(rotate(cylinder(10mm, 3mm, z), 1, 0, 0, 90deg), 0mm, -8mm, 0mm));
+    let wall = reference(fuse(move(box(200mm, 6mm, 160mm), -100mm, 0mm, -40mm), move(pin, -20mm, 0mm, 40mm), move(pin, 20mm, 0mm, 40mm)));
+    let round = rotate(cylinder(5.6mm, 6mm, z), 1, 0, 0, 90deg);
+    let wide = rotate(cylinder(11mm, 6mm, z), 1, 0, 0, 90deg);
+    let keyhole = fuse(move(wide, 0mm, 1mm, 26mm), move(box(5.6mm, 6mm, 14mm), -2.8mm, -5mm, 26mm), move(round, 0mm, 1mm, 40mm));
+    let hung = cut(move(box(70mm, 4mm, 50mm), -35mm, -4mm, 10mm), fuse(move(keyhole, -20mm, 0mm, 0mm), move(keyhole, 20mm, 0mm, 0mm)));
+    let case = cut(move(box(70mm, 40mm, 50mm), -35mm, -44mm, 10mm), move(box(60mm, 20mm, 40mm), -30mm, -20mm, 15mm));
+{}{}    place(wall);
+    emit assembly({members}, wall);
+",
+        joined("glue", ["case", "hung"], "-33mm, -4mm, 12mm", Y),
+        joined("attach", ["hung", "wall"], "-33mm, 0mm, 50mm", Y),
+    ))
+}
+
+/// A foot in a pocket of the table, which it only leaves upward, and a hood over it with a runner in an undercut
+/// groove, which it only leaves along X.
+fn hood_in_a_groove(more: &str) -> String {
+    machine(&format!(
+        "    let foot = move(box(30mm, 30mm, 20mm), 0mm, 0mm, -3mm);
+    let pocket = move(box(30.4mm, 30.4mm, 5mm), -0.2mm, -0.2mm, -3mm);
+    let groove = fuse(move(box(200mm, 6.4mm, 5mm), -20mm, 40mm, -4mm), move(box(200mm, 12.4mm, 3.4mm), -20mm, 37mm, -7mm));
+    let slab = cut(move(box(130mm, 100mm, 20mm), -50mm, -30mm, -20mm), fuse(pocket, groove));
+    let table = reference({more});
+    let runner = fuse(move(box(30mm, 6mm, 7mm), 0mm, 40.2mm, -4mm), move(box(30mm, 12mm, 3mm), 0mm, 37.2mm, -6.8mm));
+    let hood = fuse(runner, move(box(30mm, 6mm, 20mm), 0mm, 40.2mm, 0mm), move(box(30mm, 46mm, 4mm), 0mm, 0mm, 17mm));
+{}{}{}    place(table);
+    emit assembly(foot, hood, table);
+",
+        joined("rest", ["foot", "hood"], "5mm, 5mm, 17mm", ""),
+        joined("attach", ["hood", "table"], "15mm, 43.2mm, -6.8mm", X),
+        joined("attach", ["foot", "table"], "15mm, 15mm, -3mm", ""),
+    ))
+}
+
+/// `src` with a second place, a floor `gap` under the table's plane.
+fn over_a_floor(src: &str, gap: &str) -> String {
+    let floor = format!(
+        "    let floor = reference(move(box(140mm, 140mm, 10mm), -55mm, -55mm, {gap} - 10mm));
+{}    place(floor);
+    place(table);",
+        joined(
+            "attach",
+            ["table", "floor"],
+            &format!("-30mm, -30mm, {gap}"),
+            ""
+        )
+    );
+    src.replace("    place(table);", &floor)
+        .replace("table);\n}", "table, floor);\n}")
+}
+
+// Value: protects=what a connector joins to the place comes along when the machine is lifted, pushed or unhooked out of
+// it, and the machine is put together outside as before: a leg beside the foot, under a roof and in a closed room, a
+// bracket that hangs on two hooks (up, then off), whichever of the two is the ground part, a clamp on a plain post,
+// parts bolted together through a slot that is open at the table's edge; fails_when=only straight ways are asked (the
+// bracket stays behind and nothing goes in), or a room without a way out leaves everything behind; why_new=nothing was
+// asked of these parts (#460); seam=none
+#[test]
+fn what_comes_along_is_put_together_outside() {
+    let slot = "cut(move(box(100mm, 100mm, 4mm), -35mm, -35mm, -4mm), move(box(24mm, 60mm, 10mm), 3mm, 13mm, -7mm))";
+    for (what, src) in [
+        ("a leg on a table", leg_on(SLAB)),
+        ("in a case open at one side", leg_on(&in_a_case("200mm"))),
+        ("in a closed room", leg_on(&in_a_case("120mm"))),
+        ("a bracket on hooks", on_hooks("case, hung")),
+        ("a bracket on hooks, the ground", on_hooks("hung, case")),
+        ("a clamp on a plain post", clamp("", true)),
+        ("a slot open at the edge", clamped(slot)),
+    ] {
+        assert_goes(what, &src, &AsOne);
+    }
+}
+
+// Value: protects=a part that is joined to the place, or bolted through it, on the far side goes in when the machine
+// stands there, with what goes in after it, and not at all where that side is closed: #460 with a disc that is made
+// and one that is bought, a plate glued on from below or held by two bolts through the table alone, the second half of
+// a clamp on a post with a head, a hood in an undercut groove; fails_when=it is put together outside (ORDERED with no
+// step for the place, all of them); why_new=#460; seam=none
+#[test]
+fn what_is_on_the_far_side_goes_in_when_the_machine_stands_there() {
+    let (thin, box_460) = (
+        "move(box(100mm, 100mm, 4mm), -35mm, -35mm, -4mm)",
+        "cut(move(box(100mm, 100mm, 64mm), -35mm, -35mm, -64mm), move(box(80mm, 80mm, 50mm), -25mm, -25mm, -54mm))",
+    );
+    let shut = "fuse(slab, move(box(6mm, 100mm, 40mm), 76mm, -30mm, -20mm), move(box(6mm, 100mm, 40mm), -52mm, -30mm, -20mm))";
+    let with_holes = |table: &str| clamped(&format!("cut({table}, holes)"));
+    for (what, open, there, closed, stays) in [
+        (
+            "a disc and a screw",
+            screwed_from_below(thin, ""),
+            &["disc", "s"][..],
+            Some(screwed_from_below(box_460, "")),
+            "disc",
+        ),
+        (
+            "a bought disc",
+            screwed_from_below(thin, "reference"),
+            &["disc", "s"],
+            Some(screwed_from_below(box_460, "reference")),
+            "disc",
+        ),
+        (
+            "a plate glued on",
+            plate_below(SLAB),
+            &["plate"],
+            Some(plate_below(CLOSED)),
+            "plate",
+        ),
+        (
+            "a plate bolted on",
+            with_holes(thin),
+            &["plate"],
+            Some(with_holes(box_460)),
+            "plate",
+        ),
+        ("half a clamp", clamp(HEAD, true), &["rear"], None, ""),
+        (
+            "a hood in a groove",
+            hood_in_a_groove("slab"),
+            &["hood"],
+            Some(hood_in_a_groove(shut)),
+            "hood",
+        ),
+        // (The roof is over the table: under that there is room.)
+        (
+            "under a case",
+            plate_below(&in_a_case("120mm")),
+            &["plate"],
+            None,
+            "",
+        ),
+    ] {
+        assert_goes(what, &open, &Then(there));
+        if let Some(closed) = closed {
+            assert_goes(&format!("{what}, closed"), &closed, &NotWith(stays));
+        }
+    }
+}
+
+// Value: protects=several places are there at once: a floor with room under the table changes nothing, one so near that
+// the plate does not come out over it leaves its way in open, and the message says why; a wall beside the machine keeps
+// nothing in; fails_when=only the place that the part is joined to is in its way (ORDERED over the near floor);
+// why_new=no part had two places round it; seam=none
+#[test]
+fn several_places_are_there_at_once() {
+    let far = over_a_floor(&plate_below(SLAB), "-60mm");
+    assert_goes("a floor 60 mm down", &far, &Then(&["plate"]));
+    // (The plate is 14 mm high, and there are 6 mm under the table.)
+    let near = over_a_floor(&plate_below(SLAB), "-16mm");
+    assert_goes("a floor 16 mm down", &near, &NotWith("plate"));
+    let beside = leg_on(SLAB).replace(
+        "    place(table);",
+        &format!(
+            "    let wall = reference(move(box(100mm, 5mm, 80mm), -35mm, 30mm, 0mm));
+{}    place(wall);
+    place(table);",
+            joined("attach", ["leg", "wall"], "35mm, 30mm, 10mm", Y)
+        ),
+    );
+    let beside = beside.replace("table);\n}", "table, wall);\n}");
+    assert_goes("a wall beside it", &beside, &AsOne);
+}
+
+/// A foot with two others glued to it: `up` is on a pin of the table, `side` on one of the wall that looks along X.
+/// The first pin is beside the foot, or, `ahead`, where the foot would pass if all of it came along X.
+fn on_two_pins(ahead: bool) -> String {
+    let ([x, y], turn) = match ahead {
+        true => (["30mm", "0mm"], X),
+        false => (["0mm", "30mm"], Y),
+    };
+    let at = if ahead {
+        "30mm, 15mm, 7mm"
+    } else {
+        "15mm, 30mm, 7mm"
+    };
+    machine(&format!(
+        "    let foot = box(30mm, 30mm, 14mm);
+    let block = box(30mm, 30mm, 14mm);
+    let pin = move(cylinder(8mm, 12mm, z), 15mm + {x}, 15mm + {y}, 0mm);
+    let up = cut(move(block, {x}, {y}, 0mm), move(cylinder(8.4mm, 16mm, z), 15mm + {x}, 15mm + {y}, -1mm));
+    let lying = move(rotate(cylinder(8mm, 14mm, z), 0, 1, 0, 90deg), -24mm, 15mm, 8mm);
+    let bore = move(rotate(cylinder(8.4mm, 20mm, z), 0, 1, 0, 90deg), -28mm, 15mm, 8mm);
+    let ear = cut(move(box(14mm, 30mm, 16mm), -24mm, 0mm, 0mm), bore);
+    let side = fuse(ear, move(box(10mm, 10mm, 5mm), -10mm, 0mm, 0mm));
+    let table = reference(fuse({SLAB}, pin, lying, move(box(6mm, 100mm, 60mm), -30mm, -35mm, 0mm)));
+{}{}{}{}{}    place(table);
+    emit assembly(foot, up, side, table);
+",
+        joined("attach", ["foot", "table"], "5mm, 5mm, 0mm", ""),
+        joined("attach", ["up", "table"], &format!("5mm + {x}, 5mm + {y}, 0mm"), ""),
+        joined("attach", ["side", "table"], "-24mm, 5mm, 3mm", X),
+        joined("glue", ["foot", "up"], at, turn),
+        joined("glue", ["foot", "side"], "0mm, 5mm, 2mm", X),
+    ))
+}
+
+// Value: protects=which way the machine goes into its place is found where only one of them works: lowered, it would
+// leave behind the part on the wall's pin, which does not go in past the foot; pushed onto that pin, it leaves the
+// other one, which is lowered then; where the first pin is in the way of that, nothing goes in; fails_when=only the
+// first of the ways that leave one part behind is tried (no way found for `side`); why_new=#460; seam=none
+#[test]
+fn another_way_into_the_place_is_tried() {
+    assert_goes("a pin beside the way", &on_two_pins(false), &Then(&["up"]));
+    assert_goes("a pin in the way", &on_two_pins(true), &NotWith("side"));
+}
+
+// Value: protects=what the part from below carries goes in with it: a flange on its neck, though only the neck is
+// joined to the table, and a knob over the table that nothing else holds; fails_when=only the joined part is asked (the
+// flange is glued on outside), or the knob is put on nothing before the machine stands; why_new=#460; seam=none
+#[test]
+fn what_it_carries_goes_in_there_too() {
+    let flange = machine(&format!(
+        "    let foot = box(30mm, 30mm, 14mm);
+    let table = reference(cut({SLAB}, move(cylinder(12.4mm, 20mm, z), 15mm, 15mm, -15mm)));
+    let neck = move(cylinder(12mm, 14mm, z), 15mm, 15mm, -14mm);
+    let flange = move(cylinder(40mm, 4mm, z), 15mm, 15mm, -18mm);
+{}{}{}{}    place(table);
+    emit assembly(foot, neck, flange, table);
+",
+        joined("attach", ["foot", "table"], "5mm, 5mm, 0mm", ""),
+        joined("attach", ["neck", "table"], "15mm, 15mm, -10mm", ""),
+        joined("glue", ["foot", "neck"], "15mm, 15mm, 0mm", ""),
+        joined("glue", ["neck", "flange"], "15mm, 15mm, -14mm", ""),
+    ));
+    assert_goes("a flange on a neck", &flange, &Then(&["flange"]));
+    let own = joined("glue", ["foot", "plate"], "15mm, 15mm, 0mm", "");
+    let knob = format!(
+        "    let knob = move(cylinder(20mm, 6mm, z), 15mm, 15mm, 0mm);
+{}    place(table);",
+        joined("glue", ["plate", "knob"], "15mm, 15mm, 0mm", "")
+    );
+    let held = plate_below(SLAB)
+        .replace(&own, "")
+        .replace(
+            "let foot = box(30mm, 30mm, 14mm);",
+            "let foot = cut(box(30mm, 30mm, 14mm), move(cylinder(24mm, 20mm, z), 15mm, 15mm, -1mm));",
+        )
+        .replace("    place(table);", &knob)
+        .replace("assembly(foot, plate, table)", "assembly(foot, plate, knob, table)");
+    assert_goes("a knob on it", &held, &Then(&["plate", "knob"]));
+}
+
+// Value: protects=a machine without locators says that a part on the far side is not known to go in, and one on this
+// side comes along; fails_when=the first is ORDERED; why_new=that search is one of its own; seam=none
+#[test]
+fn a_machine_without_locators_leaves_it_open() {
+    let machine = |z: &str, neck: &str| {
+        format!(
+            "struct Bore {{ d: Length, fit: FitClass }}
+fn main() {{
+    process fdm;
+    let foot = cylinder(40mm, 6mm, datum_z());
+    let slab = move(bore_hole(cylinder(200mm, 6mm, datum_z()), 9mm, datum_z()), 50mm, 0mm, -6mm);
+    provide(slab.inner, Bore {{ d: 9mm, fit: H7 }});
+    let table = reference(slab);
+    let disc = fuse(move(cylinder(30mm, 6mm, datum_z()), 50mm, 0mm, {z}), move(cylinder(8.9mm, 4mm, datum_z()), 50mm, 0mm, {neck}));
+    connect(table.inner, provide(disc.seat, Bore {{ d: 9mm, fit: g6 }}));
+    place(table);
+    emit assembly(foot, disc, table);
+}}
+"
+        )
+    };
+    assert_goes("a disc on the table", &machine("0mm", "-4mm"), &AsOne);
+    assert_goes(
+        "a disc under it",
+        &machine("-12mm", "-6mm"),
+        &NotWith("disc"),
+    );
+}
+
+/// What is beside the foot of a machine that is drawn, at one of its four sides.
+#[derive(Clone, Copy, PartialEq)]
+enum Beside {
+    Nothing,
+    /// On the table.
+    Leg,
+    /// In a hole of the table, from above.
+    Peg,
+    /// Through a hole of the table from below, with a flange under it.
+    Flanged,
+}
+
+/// What is under the table: `None`: nothing at all; a floor so far (mm) below it, in the place as well.
+type Under = Option<u64>;
+
+/// A machine on a table 10 mm thick, turned about `tilt` (an axis and an angle) as a whole.
+fn drawn(sides: [Beside; 4], under: Under, tilt: &str) -> String {
+    let (mut parts, mut mates, mut holes) = (String::new(), String::new(), String::new());
+    let mut members = String::from("foot");
+    for (k, side) in sides.into_iter().enumerate() {
+        // The block of 20 mm at that side of the foot, which is 30 mm wide, and a pin that touches it there.
+        let [x, y] = [[30, 5], [5, 30], [-20, 5], [5, -20]][k];
+        let [cx, cy] = [[34, 15], [15, 34], [-4, 15], [15, -4]][k];
+        let disc = |d: &str, from: i32, to: i32| {
+            let long = to - from;
+            format!("move(cylinder({d}, {long}mm, z), {cx}mm, {cy}mm, {from}mm)")
+        };
+        let block = format!("move(box(20mm, 20mm, 14mm), {x}mm, {y}mm, 0mm)");
+        let (own, on) = match side {
+            Beside::Nothing => continue,
+            Beside::Leg => (block, [x + 1, y + 1, 0]),
+            Beside::Peg => (
+                format!("fuse({block}, {})", disc("8mm", -8, 1)),
+                [x + 1, y + 1, 0],
+            ),
+            Beside::Flanged => (
+                format!("fuse({}, {})", disc("8mm", -14, 8), disc("16mm", -14, -10)),
+                [cx + 6, cy, -10],
+            ),
+        };
+        if side != Beside::Leg {
+            holes += &format!(", {}", disc("8.6mm", -11, 1));
+        }
+        let turn = if k % 2 == 0 { X } else { Y };
+        let beside = [[30, 15, 4], [15, 30, 4], [0, 15, 4], [15, 0, 4]][k];
+        parts += &format!("    let p{k} = askew({own});\n");
+        let turned = format!("rotate(m, {turn})");
+        for (to, marker, [u, v, w]) in [("foot", turned.as_str(), beside), ("table", "m", on)] {
+            mates += &format!(
+                "    let i{k}{to} = askew(move({marker}, {u}mm, {v}mm, {w}mm));
+    glue(provide({to}.i{k}, Seat {{ d: 1mm }}, i{k}{to}), provide(p{k}.{to}, Seat {{ d: 1mm }}, i{k}{to}));\n"
+            );
+        }
+        members += &format!(", p{k}");
+    }
+    let mut places = String::from("    place(table);\n");
+    let mut there = String::from(", table");
+    if let Some(gap) = under {
+        parts += &format!(
+            "    let floor = reference(askew(move(box(140mm, 140mm, 5mm), -55mm, -55mm, -{}mm)));
+    let post = reference(askew(move(box(5mm, 5mm, {gap}mm), -50mm, -50mm, -{}mm)));\n",
+            gap + 15,
+            gap + 10,
+        );
+        mates += &format!(
+            "    let low = askew(move(m, -48mm, -48mm, -{}mm));
+    let high = askew(move(m, -48mm, -48mm, -10mm));
+    glue(provide(floor.post, Seat {{ d: 1mm }}, low), provide(post.floor, Seat {{ d: 1mm }}, low));
+    glue(provide(table.post, Seat {{ d: 1mm }}, high), provide(post.table, Seat {{ d: 1mm }}, high));\n",
+            gap + 10
+        );
+        places += "    place(union(floor, post));\n";
+        there += ", floor, post";
+    }
+    let main = machine(&format!(
+        "    let slab = move(box(130mm, 130mm, 10mm), -50mm, -50mm, -10mm);
+    let table = reference(askew(cut(slab, fuse(move(cylinder(1mm, 1mm, z), -40mm, -40mm, -0.5mm), move(cylinder(1mm, 1mm, z), -44mm, -40mm, -0.5mm){holes}))));
+    let foot = askew(box(30mm, 30mm, 14mm));
+    let on = askew(move(m, 5mm, 5mm, 0mm));
+    attach(provide(foot.on, Seat {{ d: 1mm }}, on), provide(table.on, Seat {{ d: 1mm }}, on));
+{parts}{mates}{places}    emit assembly({members}{there});
+"
+    ));
+    main.replacen(
+        "fn main()",
+        &format!("fn askew(s: Solid) -> Solid {{ return rotate(s, {tilt}); }}\nfn main()"),
+        1,
+    )
+}
+
+// Value: protects=random machines on a table, however they stand: what is set on the table or has a peg in it comes
+// along; what reaches through it with a flange underneath goes in from there, where the floor is far enough down for all
+// of it to come out of its hole, and else no way is found; fails_when=a way is only looked for along the axes of the
+// world, a part that comes along stays behind, or one that does not is put on outside; why_new=#460; seam=none
+#[test]
+fn a_random_machine_leaves_behind_what_has_a_flange_under_the_table() {
+    let by_hand = std::env::var("DATUM_WAYS_KNOWN").ok();
+    let many: u64 = by_hand.and_then(|n| n.parse().ok()).unwrap_or(10);
+    let mut wrong = Vec::new();
+    for seed in 1..=many {
+        let mut random = Random(seed);
+        let kinds = [Beside::Nothing, Beside::Leg, Beside::Peg, Beside::Flanged];
+        let sides = [(); 4].map(|()| kinds[random.below(4) as usize]);
+        // (Out of the table it is 18 mm farther down, and reaches 22 mm under that.)
+        let under = [None, Some(9), Some(40)][random.below(3) as usize];
+        let turns = [
+            "0, 0, 1, 0deg",
+            "3, 1, 2, 37deg",
+            "1, 0, 0, 90deg",
+            "1, 2, 0, 180deg",
+        ];
+        let src = drawn(sides, under, turns[random.below(4) as usize]);
+        let found = order_of(&src);
+        let mut behind: Vec<String> = (0..4)
+            .filter(|&k| sides[k] == Beside::Flanged)
+            .map(|k| format!("p{k}"))
+            .collect();
+        let shut = !behind.is_empty() && under == Some(9);
+        let right = match (shut, &found.there) {
+            (true, _) => found.says == Says::NotFound,
+            (false, there) => {
+                let mut there = there.clone().unwrap_or_default();
+                there.sort();
+                behind.sort();
+                found.says == Says::Ordered && there == behind
+            }
+        };
+        if !right {
+            wrong.push(format!(
+                "{seed}: {behind:?}, {under:?}: {}\n{src}",
+                found.detail
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

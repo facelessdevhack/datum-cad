@@ -14,8 +14,8 @@ use super::fastener_path::dot;
 use super::rigid_path::{price, KERNEL_WORK, SLIDE_WORK};
 use super::{
     advanced, box_union, retraction_along, shifted_box, sweep_window, Candidate, GeometryBackend,
-    Judge, LocatedGeom, Mover, OrderSearch, PairMemo, SpringSearch, SweepFrom, SweepSpec, Table,
-    DIAGONALS, MESH_DISTANCE_CAP_MM, MOTION_CLEARANCE_ALLOWANCE, WORLD,
+    JointMotion, Judge, LocatedGeom, Mover, OrderSearch, PairMemo, SpringSearch, SweepFrom,
+    SweepSpec, Table, DIAGONALS, MESH_DISTANCE_CAP_MM, MOTION_CLEARANCE_ALLOWANCE, WORLD,
 };
 use crate::assembly::{SolveResult, Transform};
 use crate::assembly_collision::box_separation;
@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 const NEAR_MM: f64 = 0.05;
 
 /// The ways that go at least this far (mm) straight on are asked before the shorter ones.
-const LONG_MM: f64 = 1.0;
+pub(super) const LONG_MM: f64 = 1.0;
 
 /// How much farther (mm) than it has to a part goes before it turns, where there is room for that and as
 /// much again.
@@ -66,6 +66,10 @@ const DEEP_WORK: usize = 3;
 /// So many triangles of the two near a pose take as long as all else about judging it.
 const NEAR_A_JUDGEMENT: usize = 60;
 
+/// A way out: its first leg (a direction and how far, mm) if it goes round a corner, and the direction in
+/// which it leads out.
+pub(super) type Legs = (Option<([f64; 3], f64)>, [f64; 3]);
+
 /// The two legs of a way round a corner.
 #[derive(Clone, Copy, PartialEq)]
 enum Leg {
@@ -74,7 +78,7 @@ enum Leg {
 }
 
 /// A part that is asked where it can turn aside.
-struct Asked<'a> {
+pub(super) struct Asked<'a> {
     /// The machine, in which the way it is asked about is the only one the part has.
     geom: LocatedGeom<'a>,
     m: usize,
@@ -113,6 +117,73 @@ impl<'a> Asked<'a> {
             poses,
             work,
         }
+    }
+
+    /// The `bodies`, which move as one with the ground part, past what is `there`.
+    pub(super) fn with_the_ground(
+        geom: &LocatedGeom<'a>,
+        backend: &mut impl GeometryBackend,
+        (bodies, there): (&[usize], &[usize]),
+        (poses, work): (&'a Poses, &'a Purse),
+    ) -> Asked<'a> {
+        let mut geom = geom.clone();
+        geom.both_ways[0] = true;
+        // (Hardware that is carried along needs no tool.)
+        for i in bodies
+            .iter()
+            .filter_map(|x| x.checked_sub(geom.graph.parts.len()))
+        {
+            geom.items[i] = None;
+        }
+        // (What snaps into one of them does so when all of it goes in.)
+        let snaps = |x: usize| match geom.motions.get(x) {
+            Some(JointMotion::Snap { partner, .. }) => there.contains(partner),
+            _ => false,
+        };
+        let unit = bodies.iter().map(|&x| match snaps(x) {
+            true => (x, geom.mover(backend, x)),
+            false => (x, geom.mover_along(backend, x, 0)),
+        });
+        let unit: Vec<(usize, Mover)> = unit.collect();
+        let pairs = there
+            .iter()
+            .flat_map(|&o| (0..bodies.len()).map(move |i| (i, o)));
+        Asked {
+            m: 0,
+            pairs: pairs.collect(),
+            reach: box_union(&geom.boxes, bodies),
+            unit,
+            geom,
+            poses,
+            work,
+        }
+    }
+
+    /// Whether it gets out along `axis`, after that `first` leg if there is one.
+    pub(super) fn gets_out(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        (first, axis): Legs,
+    ) -> bool {
+        let way = match first {
+            Some(first) => self.way(first, axis),
+            None => Candidate {
+                axis,
+                retraction: retraction_along(&self.geom.boxes, &self.reach, axis),
+                pre: None,
+            },
+        };
+        self.free(backend, way)
+    }
+
+    /// Whether it gets `far` (mm) straight along `axis`.
+    pub(super) fn goes(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        axis: [f64; 3],
+        far: f64,
+    ) -> bool {
+        self.room(backend, axis).is_some_and(|room| room >= far)
     }
 
     /// So far along `first`, then along `axis` out of the machine.
@@ -292,6 +363,38 @@ impl<'a> Asked<'a> {
             }
         }
         (by.is_some() || !open).then_some((far, by))
+    }
+
+    /// Its ways out that turn aside where nothing is in the way, along each pair of a direction `straight`
+    /// on, `least` (mm) at least, and one of the `asides`: at most `most`, and those that are found for its work.
+    pub(super) fn ways_aside(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        (straight, asides): (&[[f64; 3]], &[[f64; 3]]),
+        (most, least): (usize, f64),
+    ) -> Vec<Candidate> {
+        let mut found = Vec::new();
+        // Every straight leg that leads somewhere: the long ones first.
+        let mut short = Vec::new();
+        for &axis in straight {
+            let Some(room) = self.room(backend, axis) else {
+                continue;
+            };
+            if room < least {
+                continue;
+            }
+            if room < LONG_MM {
+                short.push((axis, room));
+            } else if self.turns(backend, (axis, room), asides, (&mut found, most)) {
+                return found;
+            }
+        }
+        for leg in short {
+            if self.turns(backend, leg, asides, (&mut found, most)) {
+                break;
+            }
+        }
+        found
     }
 
     /// Add to `found` the ways that turn off the straight leg `(axis, room)`. Whether there are `most`.
@@ -608,7 +711,7 @@ pub(super) fn nearest([mut yes, mut no]: [f64; 2], mut holds: impl FnMut(f64) ->
 }
 
 /// `axes` and what comes with them, each once.
-fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
+pub(super) fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
     let mut out: Vec<[f64; 3]> = Vec::new();
     for a in axes {
         let known = out.iter().any(|&x| dot(x, a) > 1.0 - 1e-9);
@@ -621,12 +724,20 @@ fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
 
 /// What one part has spent, and up to where it may begin something new. What has begun is finished and
 /// counts, whatever it costs.
-struct Purse {
+pub(super) struct Purse {
     may: usize,
     spent: Cell<usize>,
 }
 
 impl Purse {
+    /// One that is never empty.
+    pub(super) fn full() -> Purse {
+        Purse {
+            may: usize::MAX,
+            spent: Cell::new(0),
+        }
+    }
+
     fn empty(&self) -> bool {
         self.spent.get() >= self.may
     }
@@ -646,7 +757,7 @@ const PART_WORK: usize = 10_000;
 /// their end, up to the same for each, and so on until it is spent: so the order of the parts does not
 /// decide which of them finds its way, and many stuck parts take no longer than a few. (What was judged is
 /// known the next time: [`Poses`].) There is at least as much as one sweep takes for each part.
-struct Limit {
+pub(super) struct Limit {
     all: usize,
     /// What each may have spent in this round, and what each has.
     may: usize,
@@ -672,7 +783,7 @@ impl Limit {
     }
 
     /// The next part to ask, and what it may spend.
-    fn next(&mut self) -> Option<(usize, Purse)> {
+    pub(super) fn next(&mut self) -> Option<(usize, Purse)> {
         loop {
             while let Some(m) = self.round.pop() {
                 let spent = self.spent[&m];
@@ -709,7 +820,7 @@ impl Limit {
     }
 
     /// Note what `m` has spent now: how much that was this time.
-    fn settle(&mut self, m: usize, purse: &Purse) -> usize {
+    pub(super) fn settle(&mut self, m: usize, purse: &Purse) -> usize {
         if purse.empty() {
             self.open.push(m);
         }
@@ -789,7 +900,7 @@ impl<'a> LocatedGeom<'a> {
     }
 
     /// The limit of work of `parts` of the state `present`.
-    fn limit(
+    pub(super) fn limit(
         &self,
         backend: &mut impl GeometryBackend,
         parts: Vec<usize>,
@@ -805,7 +916,7 @@ impl<'a> LocatedGeom<'a> {
 
     /// The directions `m` may turn aside to: along the world, along the frames of what joins it to
     /// others, and along the diagonals.
-    fn asides(&self, solved: &SolveResult, m: usize) -> Vec<[f64; 3]> {
+    pub(super) fn asides(&self, solved: &SolveResult, m: usize) -> Vec<[f64; 3]> {
         let edges = self.graph.edges.iter();
         let of_mates = edges.filter(|e| e.a == m || e.b == m).filter_map(|e| {
             let c = self.design.connectors.get(e.connector)?;
@@ -829,13 +940,12 @@ impl<'a> LocatedGeom<'a> {
         (most, work): (usize, &Purse),
     ) -> Vec<Candidate> {
         let asks = self.both_ways[m] && !self.slid[m] && advanced::plain(self, m);
-        let mut found = Vec::new();
         if !asks || self.aboard.turns(m, present) {
-            return found;
+            return Vec::new();
         }
         let collide = self.colliding(backend, present);
         if self.ends_in_another(&collide, &[m]) {
-            return found;
+            return Vec::new();
         }
         let minor = &self.minor[m];
         let straight = self.cands[m].iter().enumerate();
@@ -845,24 +955,7 @@ impl<'a> LocatedGeom<'a> {
         let straight = each_once(straight.chain(WORLD).chain(DIAGONALS));
         let asides = self.asides(solved, m);
         let mut asked = Asked::new(self, backend, (m, present), (&self.poses, work));
-        // Every straight leg that leads somewhere: the long ones first.
-        let mut short = Vec::new();
-        for axis in straight {
-            let Some(room) = asked.room(backend, axis) else {
-                continue;
-            };
-            if room < LONG_MM {
-                short.push((axis, room));
-            } else if asked.turns(backend, (axis, room), &asides, (&mut found, most)) {
-                return found;
-            }
-        }
-        for leg in short {
-            if asked.turns(backend, leg, &asides, (&mut found, most)) {
-                break;
-            }
-        }
-        found
+        asked.ways_aside(backend, (&straight, &asides), (most, NEAR_MM))
     }
 
     /// Whether something would leave the state `present` if it could turn aside elsewhere

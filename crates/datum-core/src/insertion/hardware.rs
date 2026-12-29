@@ -473,7 +473,7 @@ pub(super) struct Item {
     /// sideways while the part it is threaded onto is in.
     off_thread: f64,
     /// The unit direction off along its axis.
-    off: [f64; 3],
+    pub(super) off: [f64; 3],
     /// What is wrong with a bolt that does not reach its thread: it has no way in.
     pub(super) short: Option<reach::Wrong>,
 }

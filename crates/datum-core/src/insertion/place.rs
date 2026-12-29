@@ -51,6 +51,13 @@ impl LocatedGeom<'_> {
         all.sort_by_key(|&h| std::cmp::Reverse(self.rank(h)));
         let turned = self.aboard.turned_into_the_place().into_iter();
         all.extend(turned.filter(|&m| present[m]));
+        let left = self.left_behind.iter().copied();
+        let left = left.filter(|&x| present[x] && !self.aboard.goes_along(x));
+        for x in left {
+            if !all.contains(&x) {
+                all.push(x);
+            }
+        }
         all
     }
 
@@ -314,11 +321,25 @@ pub(super) fn why_stuck(
     let Some((x, over)) = covered else {
         // (What keeps a bolt out is said of that itself.)
         let x = waiting.into_iter().find(|&x| geom.item(x).is_none())?;
-        let there = ask.least_in_way(x).into_iter().map(who).collect::<Vec<_>>();
-        return Some(goes_in_there(&who(x), &there));
+        let there = ask.least_in_way(x);
+        let all: Vec<String> = there.iter().copied().map(who).collect();
+        return Some(goes_in_there(&who(x), &all) + all_at_once(geom, &there));
     };
-    let there: Vec<String> = ask.least_in_way(over).into_iter().map(who).collect();
-    Some(would_go_in_after([who(over), who(x)], &there))
+    let there = ask.least_in_way(over);
+    let all: Vec<String> = there.iter().copied().map(who).collect();
+    Some(would_go_in_after([who(over), who(x)], &all) + all_at_once(geom, &there))
+}
+
+/// A word on several places, where one of them is in the way.
+fn all_at_once(geom: &LocatedGeom<'_>, in_the_way: &[usize]) -> &'static str {
+    let is_place = in_the_way.iter().any(|&o| geom.is_of_the_place(o));
+    match is_place && geom.design.places.len() > 1 {
+        true => {
+            "; all that the design names with `place` is there at once, and whether it goes in where the machine \
+             is set into one after the other is not searched"
+        }
+        false => "",
+    }
 }
 
 /// Why there is no order where the part `x` goes into the place, and what is `there` is in its way.

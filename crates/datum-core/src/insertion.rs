@@ -224,6 +224,7 @@ mod aside;
 mod bench;
 mod between;
 mod dismantle;
+mod far_side;
 mod fastener_path;
 mod grip;
 pub(crate) mod hardware;
@@ -1002,6 +1003,14 @@ fn solve_order_legacy(
                 None => insertion_status(design, graph, &placements, backend, c, placed, sweep),
                 Some(t) => t.status(backend, c, placed, sweep),
             });
+            if let stack::Fitted::Order(order, _, in_place) = &fitted {
+                let outside = &order[..in_place.map_or(order.len(), |p| p.members)];
+                let bodies = (&stack.handles[..], outside);
+                let behind = far_side::behind_the_lowered(design, graph, bodies, backend);
+                if !behind.is_empty() {
+                    return far_side::not_lowered(design, graph, behind);
+                }
+            }
             return match fitted {
                 stack::Fitted::Order(order, hardware, in_place) => InsertionOrder {
                     outcome: OrderOutcome::Ordered,
@@ -1209,7 +1218,21 @@ fn solve_order_located(
             )
         };
         judged.whatever_is_bought.set(false);
+        judged.way_out.set(0);
         let mut order = solve(Count::Aboard, Wanted::Verdict);
+        // (What the machine leaves behind on one way out of its place may not go in there, and on the next
+        // one it does.)
+        for way in 1..judged.ways_out.get() {
+            if order.is_ordered() {
+                break;
+            }
+            judged.way_out.set(way);
+            let other = solve(Count::Aboard, Wanted::Verdict);
+            match other.is_ordered() {
+                true => order = other,
+                false => judged.way_out.set(0),
+            }
+        }
         // The search with springs has no way back to a bought part that has to go on later than its
         // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
         let springs = !design.spring_sites.is_empty();
@@ -1373,6 +1396,7 @@ fn solve_order_located_on(
             let mut in_the_ways = Vec::new();
             let order = spots::wherever(&settled.bolts, |bolts| {
                 let own = Judged::default();
+                own.way_out.set(judged.way_out.get());
                 let order = solve_order_located_on(
                     (design, as_written),
                     graph,
@@ -1383,6 +1407,7 @@ fn solve_order_located_on(
                     (count, each, Some(bolts), aside, wanted),
                     (untraced, &own),
                 );
+                judged.ways_out.set(own.ways_out.get());
                 in_the_ways.push((order.detail.clone(), own.in_the_way.take()));
                 order
             });
@@ -1725,6 +1750,7 @@ fn solve_order_located_on(
         graph,
         items,
         aboard,
+        left_behind: Vec::new(),
         sboxes: boxes.iter().map(trusted_box).collect(),
         handles,
         boxes,
@@ -1747,12 +1773,20 @@ fn solve_order_located_on(
         overlaps: judged.overlaps.clone(),
         poses: judged.poses.clone(),
     };
+    if !with_springs {
+        // A bolt between two bought bodies on one part goes along like them ([`aboard`]).
+        geom.reload_hardware();
+    }
+    // Along the way that this search is to take out of the place the machine stands in.
+    let ways_out = geom.left_behind(solved, &parents, backend);
+    judged.ways_out.set(ways_out.len());
+    if let Some(left) = ways_out.get(judged.way_out.get()) {
+        geom.leave_behind(left);
+    }
     if with_springs {
         let scene = (spring_poses, hardware);
         return solve_spring_order(&mut geom, solved, scene, (wanted, judged), backend);
     }
-    // A bolt between two bought bodies on one part goes along like them ([`aboard`]).
-    geom.reload_hardware();
     crate::ride_assembly::note(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
         t_order,
@@ -8513,6 +8547,9 @@ struct LocatedGeom<'a> {
     items: Vec<Option<hardware::Item>>,
     /// The environment geometry that goes along with a part ([`aboard`]).
     aboard: Aboard,
+    /// What goes into the place the machine stands in from the far side of it, the last one first
+    /// ([`far_side`]).
+    left_behind: Vec<usize>,
     /// Each member's seated handle.
     handles: Vec<Handle>,
     /// Each member's measured box (the retraction is derived from it).
@@ -8583,6 +8620,10 @@ struct Judged {
     tilts_blocked: std::cell::RefCell<BTreeMap<usize, Vec<stuck::Blocked>>>,
     /// Whether some part goes in in no order wherever the bought parts go in.
     whatever_is_bought: std::cell::Cell<bool>,
+    /// Which of the ways out of the place the machine stands in is taken ([`far_side`]), and how many
+    /// the last search had.
+    way_out: std::cell::Cell<usize>,
+    ways_out: std::cell::Cell<usize>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,
 }
@@ -15175,6 +15216,7 @@ mod tests {
             graph,
             items: Vec::new(),
             aboard: Aboard::default(),
+            left_behind: Vec::new(),
             sboxes: boxes.iter().map(trusted_box).collect(),
             handles,
             boxes,

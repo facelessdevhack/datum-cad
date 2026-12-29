@@ -188,6 +188,11 @@ impl Aboard {
         read
     }
 
+    /// How many connectors `x` is away from the ground (hardware: as far as can be).
+    pub(super) fn depth(&self, x: usize) -> usize {
+        self.depth.get(x).copied().unwrap_or(usize::MAX)
+    }
+
     /// The one of `members` nearest to the ground.
     fn nearest(&self, members: impl IntoIterator<Item = usize>) -> Option<usize> {
         let members = members.into_iter();
@@ -213,7 +218,7 @@ impl Aboard {
     }
 
     /// What is aboard, by the bodies that go along together.
-    fn clusters(&self, design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
+    pub(super) fn clusters(&self, design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
         let mut out = Vec::new();
         let mut seen = vec![false; self.on.len()];
         for m in 0..self.on.len() {
@@ -351,7 +356,7 @@ impl Aboard {
 
     /// Take the bodies of a cluster for a part like the others: the one nearest to the ground, and
     /// the others go along with that. Or, with `each`, every one of them. Which ones have a step then.
-    fn set_apart(&mut self, cluster: &[usize], each: bool) -> Vec<usize> {
+    pub(super) fn set_apart(&mut self, cluster: &[usize], each: bool) -> Vec<usize> {
         let Some(first) = self.nearest(cluster.iter().copied()) else {
             return Vec::new();
         };
