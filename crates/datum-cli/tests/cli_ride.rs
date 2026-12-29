@@ -497,12 +497,13 @@ fn a_channel_too_low_to_thread_through_is_e0765() {
             && stderr.contains("runs into cover"),
         "{stderr}"
     );
-    // (The cover may be put on after the chain.)
-    assert!(!stdout.contains("proven: "), "{stdout}");
+    // (The cover might go on after the chain, but it stands in the links there.)
+    let proven = "proven: `cover` (part #2) and `b3` (part #6) collide where they stand";
+    assert!(stdout.contains(proven), "{stdout}");
 }
 
-// Value: protects=a chain is proven to have no way in only where its own track is in the way (a cover of its own may
-// go on later: the test above); fails_when=nothing is proven of a track that is its own roof.
+// Value: protects=a chain is proven to have no way in only where its own track is in the way (a cover that is a
+// part of its own might go on later); fails_when=nothing is proven of a track that is its own roof.
 #[test]
 fn a_track_with_a_roof_of_its_own_too_low_is_proven() {
     let mut src = source();
