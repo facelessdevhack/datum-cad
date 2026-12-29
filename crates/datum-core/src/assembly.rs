@@ -43,6 +43,7 @@
 //! constrained). The conservative direction — over-reporting looseness — is the
 //! safe one, and a part with no ground path is ALWAYS loose.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::Diagnostic;
@@ -1131,8 +1132,8 @@ fn first_of_each_train(meshes: impl Iterator<Item = [usize; 2]>) -> BTreeMap<usi
     for &start in meshes_with.keys() {
         let mut open = vec![start];
         while let Some(gear) = open.pop() {
-            if !first.contains_key(&gear) {
-                first.insert(gear, start);
+            if let Entry::Vacant(new) = first.entry(gear) {
+                new.insert(start);
                 open.extend(&meshes_with[&gear]);
             }
         }
