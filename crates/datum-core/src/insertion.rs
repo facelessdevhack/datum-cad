@@ -1210,7 +1210,8 @@ fn solve_order_located(
     let as_written = design;
     let mut solve = |design: &Design, backend: &mut _| {
         let mut solve = |count: Count, wanted: Wanted| {
-            solve_order_located_on(
+            judged.some_last.set(false);
+            let mut order = solve_order_located_on(
                 (design, as_written),
                 graph,
                 solved,
@@ -1219,7 +1220,11 @@ fn solve_order_located(
                 (search, seed_trials),
                 (count, false, None, false, wanted),
                 (&mut untraced, &judged),
-            )
+            );
+            if let Some(at) = &mut order.in_place {
+                at.some_last = judged.some_last.get();
+            }
+            order
         };
         judged.whatever_is_bought.set(false);
         let mut order = along_a_way_out(&judged, || solve(Count::Aboard, Wanted::Verdict));
@@ -1258,44 +1263,31 @@ fn solve_order_located(
 /// The order that `solve` finds, taking the machine out of its place on one way after the other
 /// ([`Judged::way_out`]) until there is one, or else what it says of the first way.
 fn along_a_way_out(judged: &Judged, mut solve: impl FnMut() -> InsertionOrder) -> InsertionOrder {
-    let mut along = |way: WayOut| {
+    let mut along = |way: usize, to_the_end: bool| {
         judged.way_out.set(way);
-        judged.next_way.set(None);
+        judged.to_the_end.set(to_the_end);
+        judged.ways_out.set(0);
         judged.gave_up.set(false);
-        let mut order = solve();
-        if way.some_last && order.is_ordered() {
-            let all = InPlace {
-                members: order.order.len(),
-                hardware: order.hardware.len(),
-                some_last: true,
-            };
-            order.in_place = Some(InPlace {
-                some_last: true,
-                ..order.in_place.unwrap_or(all)
-            });
-        }
-        order
+        solve()
     };
-    judged.to_the_end.set(false);
-    let order = along(WayOut::default());
-    if order.is_ordered() || judged.next_way.get().is_none() {
-        return order;
+    let first = along(0, false);
+    let (many, gave_up) = (judged.ways_out.get(), judged.gave_up.get());
+    if first.is_ordered() || many < 2 {
+        return first;
     }
-    let gave_up = judged.gave_up.get();
-    while let Some(way) = judged.next_way.get() {
-        let other = along(way);
-        if other.is_ordered() {
-            return other;
-        }
+    if let Some(other) = (1..many)
+        .map(|way| along(way, false))
+        .find(InsertionOrder::is_ordered)
+    {
+        return other;
     }
-    judged.to_the_end.set(true);
-    let order = match gave_up {
-        true => along(WayOut::default()),
-        false => order,
+    let first = match gave_up {
+        true => along(0, true),
+        false => first,
     };
+    judged.way_out.set(0);
     judged.to_the_end.set(false);
-    judged.way_out.set(WayOut::default());
-    order
+    first
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1441,8 +1433,9 @@ fn solve_order_located_on(
                     (count, each, Some(bolts), aside, wanted),
                     (untraced, &own),
                 );
-                judged.next_way.set(own.next_way.get());
+                judged.ways_out.set(own.ways_out.get());
                 judged.gave_up.set(own.gave_up.get());
+                judged.some_last.set(own.some_last.get());
                 in_the_ways.push((order.detail.clone(), own.in_the_way.take()));
                 order
             });
@@ -1815,24 +1808,21 @@ fn solve_order_located_on(
     }
     // Along the way that this search is to take out of the place the machine stands in.
     let began = std::time::Instant::now();
-    let way = judged.way_out.get();
     let springs = spring_poses.elements.iter().map(|s| s.members);
     let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
-    let mut last = place::that_may_come_last(design, graph);
-    if springs.flat_map(|m| [m.a, m.b]).any(|m| last.contains(&m)) {
-        last.clear();
-    }
-    if way.some_last {
-        geom.last = last.clone();
+    let last = place::that_may_come_last(design, graph);
+    if !springs.flat_map(|m| [m.a, m.b]).any(|m| last.contains(&m)) {
+        geom.last = last;
     }
     let ways_out = geom.left_behind(solved, &parents, backend);
     crate::ride_assembly::note("insertion order: out of the place as one", began);
-    judged
-        .next_way
-        .set(way.next(ways_out.len(), !last.is_empty()));
-    if let Some(left) = ways_out.get(way.at) {
-        geom.leave_behind(left);
+    judged.ways_out.set(ways_out.len());
+    match ways_out.get(judged.way_out.get()) {
+        Some(left) => geom.leave_behind(left),
+        // (Without that all of the place is there at once.)
+        None => geom.last.clear(),
     }
+    judged.some_last.set(!geom.last.is_empty());
     if with_springs {
         let scene = (spring_poses, hardware);
         return solve_spring_order(&mut geom, solved, scene, (wanted, judged), backend);
@@ -2008,7 +1998,8 @@ fn solve_order_located_on(
                 continue;
             }
             // (Another way out of the place may do without a search for paths with turns.)
-            if judged.next_way.get().is_some() && !judged.to_the_end.get() {
+            let others = judged.way_out.get() + 1 < judged.ways_out.get();
+            if others && !judged.to_the_end.get() {
                 judged.gave_up.set(true);
                 return indeterminate("another way out of the place comes first".to_string());
             }
@@ -8678,35 +8669,17 @@ struct Judged {
     tilts_blocked: std::cell::RefCell<BTreeMap<usize, Vec<stuck::Blocked>>>,
     /// Whether some part goes in in no order wherever the bought parts go in.
     whatever_is_bought: std::cell::Cell<bool>,
-    /// The way out of the place that is taken, and the one to take where that finds no order.
-    way_out: std::cell::Cell<WayOut>,
-    next_way: std::cell::Cell<Option<WayOut>>,
-    /// Whether a search is made to its end though there is a next way, and whether the last one was not.
+    /// Which way out of the place is taken, where that leaves something behind ([`far_side`]), and how many
+    /// the last search had.
+    way_out: std::cell::Cell<usize>,
+    ways_out: std::cell::Cell<usize>,
+    /// Whether a search is made to its end though there is another way, and whether the last one was not.
     to_the_end: std::cell::Cell<bool>,
     gave_up: std::cell::Cell<bool>,
+    /// Whether the last one had places that come last ([`place::that_may_come_last`]).
+    some_last: std::cell::Cell<bool>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,
-}
-
-/// How the machine is taken out of the place it stands in, where it leaves something behind ([`far_side`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct WayOut {
-    /// Which of the ways it is.
-    at: usize,
-    /// Whether the places that may come last ([`place::that_may_come_last`]) are not there yet.
-    some_last: bool,
-}
-
-impl WayOut {
-    /// The next one, where there are so `many`, and places that `may` come last.
-    fn next(self, many: usize, may: bool) -> Option<WayOut> {
-        let at = self.at + 1;
-        let last = (may && many > 0 && !self.some_last).then_some(WayOut {
-            at: 0,
-            some_last: true,
-        });
-        (at < many).then_some(WayOut { at, ..self }).or(last)
-    }
 }
 
 /// What an answer of the search is wanted for.
@@ -10562,11 +10535,27 @@ impl LocatedGeom<'_> {
             return st;
         }
         let st = match spec.from.build(backend) {
+            _ if self.ends_at_once(backend, spec) => Status::Fail,
             Ok(h) => self.swept_at(backend, spec, &key, h),
             Err(()) => Status::Indeterminate,
         };
         self.sweeps.set(key, st);
         st
+    }
+
+    /// Whether a long sweep fails on its first few millimetres already, past a body without a mesh: that is
+    /// soon known, by the piece of it there ([`pieces`]).
+    fn ends_at_once(&self, backend: &mut impl GeometryBackend, spec: &SweepSpec) -> bool {
+        const FIRST_MM: f64 = 10.0;
+        let near = SweepSpec {
+            travel: FIRST_MM,
+            samples: sample_count(FIRST_MM),
+            ..*spec
+        };
+        spec.travel > 2.0 * FIRST_MM
+            && crate::collide::enabled()
+            && backend.collision_mesh(spec.stat).is_none()
+            && self.swept(backend, &near) == Status::Fail
     }
 
     /// [`Self::swept`] with the moving body built (`moving`), not memoized here.

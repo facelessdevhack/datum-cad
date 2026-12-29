@@ -11,7 +11,7 @@ use super::{Judge, LocatedGeom, StuckHardware};
 use crate::assembly::AssemblyGraph;
 use crate::discharge::Status;
 use crate::geom::GeometryBackend;
-use crate::ir::{ConnectorKind, Design};
+use crate::ir::{ConnectorKind, Design, ShapeId};
 
 /// What to do next with a machine that stands in its place.
 #[derive(Debug, PartialEq)]
@@ -368,7 +368,13 @@ pub(super) fn why_stuck(
 /// A word on several places, where one of them is in the way.
 fn all_at_once(geom: &LocatedGeom<'_>, in_the_way: &[usize]) -> &'static str {
     let is_place = in_the_way.iter().any(|&o| geom.is_of_the_place(o));
-    match is_place && geom.design.places.len() > 1 {
+    let last = |shape: &ShapeId| {
+        let mut last = geom.last.iter();
+        last.any(|&m| geom.graph.parts[m].shape == *shape)
+    };
+    let places = geom.design.places.iter();
+    let there = places.filter(|p| !p.members.iter().all(last));
+    match is_place && there.count() > 1 {
         true => {
             "; all that the design names with `place` is there at once, and whether it goes in where the machine \
              is set into one after the other is not searched"

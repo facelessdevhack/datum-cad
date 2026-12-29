@@ -401,11 +401,10 @@ fn a_place_that_nothing_goes_into_comes_last() {
         "Set the machine, with all that it stands in, into its place in `floor`",
     ];
     assert!(steps.map(at).is_sorted(), "{}", found.steps);
-    let far = src.replace("-33mm", "-93mm").replace("-28mm", "-88mm");
-    let found = order_of(&far);
-    let in_both = "into its place in `table` and `floor`, where";
-    assert!(found.steps.contains(in_both), "{}", found.detail);
-    assert!(!found.detail.contains("last"), "{}", found.detail);
+    // (And where nothing is on the far side, all of it is one place, as before.)
+    let leg = over_a_loose_floor(&leg_on(SLAB), "-16mm");
+    assert_goes("a leg over a loose floor", &leg, &AsOne);
+    assert!(!order_of(&leg).detail.contains("last"));
 }
 
 // Value: protects=several places are there at once: a floor with room under the table changes nothing, one so near that

@@ -156,6 +156,9 @@ impl<'a> LocatedGeom<'a> {
                 let bodies: Vec<usize> = load.chain([0]).collect();
                 let known = (&self.poses, &work);
                 let mut both = Asked::with_the_ground(self, backend, (&bodies, &there), known);
+                if !both.has_meshes(backend) {
+                    continue;
+                }
                 let ways = both.ways_aside(backend, (&along, &along), (1, LONG_MM));
                 for way in ways {
                     if unit.goes_out(backend, (way.pre, way.axis)) {

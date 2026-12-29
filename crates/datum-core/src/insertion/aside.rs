@@ -41,6 +41,9 @@ const PAST_MM: f64 = 2.0;
 /// How far apart (mm) the poses of a body that slides along another one are looked at.
 const STEP_MM: f64 = 1.0;
 
+/// So far (mm) from its place it is asked whether a body is held there by one without a mesh.
+const SOON_MM: f64 = 10.0;
+
 /// Two bodies that reach deeper (mm) into each other than this run into each other: more than their
 /// meshes are off.
 const DEEP_MM: f64 = 2.0 * CONTACT_TOLERANCE_MM;
@@ -183,7 +186,7 @@ impl<'a> Asked<'a> {
         self.pairs.iter().any(|&pair| {
             let legs = [Leg::First, Leg::Second].into_iter();
             let mut sweeps = legs.flat_map(|leg| self.sweeps(pair, leg));
-            sweeps.any(|sweep| self.hits(backend, &sweep, STEP_MM))
+            sweeps.any(|sweep| self.hits(backend, &sweep, SOON_MM))
         })
     }
 
@@ -201,7 +204,7 @@ impl<'a> Asked<'a> {
     }
 
     /// Whether two bodies run into each other on that sweep: by their meshes, or, where the one that stands has
-    /// none, so `soon` (mm) after its start by those of its pieces ([`super::pieces`]).
+    /// none, so `soon` (mm) after its start by its pieces ([`super::pieces`]).
     fn hits(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec, soon: f64) -> bool {
         if apart_all_the_way(sweep) {
             return false;
@@ -216,27 +219,25 @@ impl<'a> Asked<'a> {
         if !matches!(sweep.from, SweepFrom::Seat(_)) {
             return false;
         }
-        let travel = sweep.travel.min(soon);
-        let near = SweepSpec {
+        let so_far = |travel: f64| SweepSpec {
             travel,
             samples: super::sample_count(travel),
             ..*sweep
         };
-        // (Where it meets too much of it for one piece: those that are there, and then the whole.)
-        let (pieces, is_all) = match self.geom.piece_of(backend, &near) {
+        let near = so_far(sweep.travel.min(soon));
+        // (Where it meets too much of it for one piece: by those that are there, and then the whole.)
+        let (pieces, stat, places) = match self.geom.piece_of(backend, &near) {
             Some(None) => return false,
-            Some(Some(piece)) => (vec![piece], true),
-            None => (self.geom.pieces.known(backend, sweep.stat), false),
+            Some(Some(piece)) => (vec![piece], piece, 4),
+            None => (self.geom.pieces.known(backend, sweep.stat), sweep.stat, 1),
         };
-        let mut open = !is_all;
-        for stat in pieces {
-            match meet(backend, &SweepSpec { stat, ..near }) {
-                Some(true) => return true,
-                Some(false) => {}
-                None => open = true,
-            }
+        if (pieces.iter()).any(|&stat| meet(backend, &SweepSpec { stat, ..near }) == Some(true)) {
+            return true;
         }
-        open && self.shares_too_much(backend, &near)
+        let places = (0..places).map(|k| STEP_MM * f64::from(1 << k));
+        places
+            .take_while(|at| *at <= near.travel)
+            .any(|at| self.shares_too_much(backend, &SweepSpec { stat, ..so_far(at) }))
     }
 
     /// Whether two bodies share more at the end of that sweep than they may ([`super::Shares`]).
@@ -449,6 +450,16 @@ impl<'a> Asked<'a> {
             }
         }
         (by.is_some() || !open).then_some((far, by))
+    }
+
+    /// Whether all that moves and all that it may meet has a mesh: without, looking for a place to turn takes far
+    /// too long.
+    pub(super) fn has_meshes(&self, backend: &mut impl GeometryBackend) -> bool {
+        let mut all = self.pairs.iter().map(|&(i, o)| (self.unit[i].1.moving, o));
+        all.all(|(own, o)| {
+            let handles = [own, self.geom.handles[o]];
+            handles.iter().all(|&h| backend.collision_mesh(h).is_some())
+        })
     }
 
     /// Its ways out that turn aside where nothing is in the way, along each pair of a direction `straight`
