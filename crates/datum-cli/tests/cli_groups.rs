@@ -103,11 +103,7 @@ const LONG: [&str; 3] = [
 
 /// The examples whose group is refused although their list is not: with which errors, and the issue. One that is told
 /// alike must not be here.
-const OPEN: &[(&str, &str, &str)] = &[(
-    "stand_in_gate.datum",
-    "E0804",
-    "#556: the material of the assembly does not reach the parts of a group",
-)];
+const OPEN: &[(&str, &str, &str)] = &[];
 
 /// Examples whose last assembly is not all of the machine, or has parts that a `union` does not take.
 const NO_GROUP: [&str; 2] = ["gripper.datum", "sub_assembly.datum"];
