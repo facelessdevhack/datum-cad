@@ -52,25 +52,47 @@ struct Said {
 }
 
 fn assembly(k: &Known) -> Said {
-    let dir = designs::scratch("ways_known");
-    let file = dir.join(format!("{}.datum", k.name));
-    std::fs::write(&file, &k.source).expect("write the design");
-    let said = said_of(&file);
-    let _ = std::fs::remove_dir_all(&dir);
+    let said = in_a_file(k, said_of);
     said.unwrap_or_else(|text| panic!("{}: no verdict\n{}\n{text}", k.name, k.source))
 }
 
-/// Of the design in a file; all that is said, where there is no verdict.
-fn said_of(file: &Path) -> Result<Said, String> {
+fn in_a_file<T>(k: &Known, ask: impl FnOnce(&Path) -> T) -> T {
+    let dir = designs::scratch("ways_known");
+    let file = dir.join(format!("{}.datum", k.name));
+    std::fs::write(&file, &k.source).expect("write the design");
+    let said = ask(&file);
+    let _ = std::fs::remove_dir_all(&dir);
+    said
+}
+
+/// Checks that every part is one solid: the right answer is worked out for parts that hold together.
+fn assert_whole(k: &Known) {
+    let (_, emitted) = k.source.split_once("emit assembly(").expect("an assembly");
+    let (parts, _) = emitted.split_once(')').expect("its parts");
+    let bodies = in_a_file(k, |file| run("inspect", file));
+    let solids = bodies.lines().filter(|l| l.contains(" shell"));
+    let solids: Vec<&str> = solids.map(str::trim).collect();
+    let whole = solids.iter().all(|l| l.starts_with("1 solid, "));
+    let count = parts.split(',').count();
+    assert!(whole && solids.len() == count, "{}: {bodies}", k.name);
+}
+
+/// All that `datum` says to a command about the design in a file.
+fn run(command: &str, file: &Path) -> String {
     let program = std::env::var_os("DATUM_WAYS_PROGRAM").map(PathBuf::from);
     let program = program.unwrap_or_else(|| env!("CARGO_BIN_EXE_datum").into());
     let out = Command::new(program)
-        .args(["assembly", file.to_str().expect("a path in UTF-8")])
+        .args([command, file.to_str().expect("a path in UTF-8")])
         .env("DATUM_GATE_CACHE", "off")
         .output()
         .expect("run datum");
     let text = [out.stdout, out.stderr].map(|s| String::from_utf8_lossy(&s).into_owned());
-    let text = text.concat();
+    text.concat()
+}
+
+/// Of the design in a file; all that is said, where there is no verdict.
+fn said_of(file: &Path) -> Result<Said, String> {
+    let text = run("assembly", file);
     let verdicts = ["ORDERED", "NO-ORDER", "INDETERMINATE"];
     let line = text.lines().find_map(|l| {
         let order = verdicts.into_iter().find(|v| {
@@ -105,6 +127,9 @@ fn check(all: Vec<Known>, not_found: &[&str], proven: &[&str]) {
             scope.spawn(|| loop {
                 let i = next.lock().expect("the queue").next();
                 let Some(i) = i else { break };
+                if all[i].right != AsOne {
+                    assert_whole(&all[i]);
+                }
                 let started = std::time::Instant::now();
                 let answer = assembly(&all[i]);
                 if by_hand().is_some() {
@@ -400,7 +425,7 @@ fn groove(seed: u64) -> Option<Known> {
     ];
     let pump = fuse(&[
         x([x0 - back, -10.0, 25.0], [nose, 10.0, 25.0 + high]),
-        x([x0, -1.8, 20.0], [x0 + tenon, 1.8, 26.0]),
+        x([x0, -1.8, 19.0], [x0 + tenon, 1.8, 26.0]),
         x([x0, -3.8, 17.2], [x0 + tenon, 3.8, 19.8]),
     ]);
     let t = |s: &str| turned(s, [0, 0, 1], turn);
