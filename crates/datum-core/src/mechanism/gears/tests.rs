@@ -1,7 +1,9 @@
 use super::*;
 
+type Follows = (usize, Vec<(usize, f64)>);
+
 /// The turns of a train of plain pivots, joint 0 leading: `(joint, follows, by)`.
-fn turns(rows: &[&[(usize, i128)]]) -> (Vec<(usize, Vec<(usize, f64)>)>, Vec<Fault>) {
+fn turns(rows: &[&[(usize, i128)]]) -> (Vec<Follows>, Vec<Fault>) {
     let design = Design::default();
     let order = Order {
         design: &design,
@@ -253,4 +255,54 @@ fn a_connect_that_leaves_a_turn_open_carries_no_gear() {
     let of_gears: Vec<_> = found.iter().filter(|e| e.0 == "E0526").collect();
     assert_eq!(of_gears.len(), 1, "{found:?}");
     assert!(of_gears[0].1.contains("`connect`"), "{found:?}");
+}
+
+// Value: protects=a pair whose teeth let go of each other when a pivot beside its axis has turned half round;
+// fails_when=the contact ratio is asked at the drawn distance alone; why_new=new; seam=misfit
+#[test]
+fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
+    // Two gears of 24 teeth, module 2, 30 degrees, 48.9243 mm apart: 1.0001 drawn, below 1 from 48.925 mm on.
+    let drive = GearDrive {
+        gears: [crate::ir::ShapeId(0); 2],
+        operands: [crate::ir::ShapeId(0); 2],
+        module: 2.0,
+        pressure_angle: 30f64.to_radians(),
+        teeth: [24, 24],
+        widths: [6.0, 6.0],
+        span: crate::span::Span::new(0, 0),
+    };
+    let at = |distance: f64| {
+        let frames = [
+            Transform::IDENTITY,
+            Transform::translation(distance, 0.0, 0.0),
+        ];
+        let g = drive.geometry(&frames);
+        (
+            g.contact_ratio,
+            misfit(&drive, &g).map_or(String::new(), |m| m.1),
+        )
+    };
+    let (ratio, why) = at(48.9243);
+    assert!(ratio > 1.0 && ratio < 1.001, "{ratio}");
+    assert!(why.contains("contact ratio 0.99"), "{why}");
+    // (Closer, the next thing is said: here a tooth stands on a tooth.)
+    assert!(!at(48.8).1.contains("contact ratio"));
+}
+
+#[test]
+fn racks_that_agree_on_the_straight_only_are_not_shown_to_agree() {
+    let source = include_str!("../../../tests/fixtures/gear_differential.datum");
+    let d = crate::motion_check::tests::design_of(source);
+    // The same way on both pitch circles, one forth and one back, the racks 5 mm apart: they part in the bend.
+    let on = |drive: usize, way: f64| Rolled {
+        drive,
+        rail: 0,
+        by: way * d.rack_drives[drive].pitch_radius(),
+    };
+    let why = slip(&d, &[on(0, 1.0), on(1, -1.0)]).expect("they part");
+    assert!(
+        why.contains("not shown") && !why.contains("cannot move"),
+        "{why}"
+    );
+    assert_eq!(slip(&d, &[on(0, 1.0), on(0, -1.0)]), None);
 }

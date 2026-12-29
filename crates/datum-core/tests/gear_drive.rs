@@ -242,3 +242,36 @@ fn what_has_no_teeth_or_other_teeth_is_refused() {
         &[],
     );
 }
+
+// Value: protects=two racks at different speeds in a bend, a carrier that turns and two planets on it turn as a
+// calculation on paper has them, at eleven stations; fails_when=a carrier's own turn is left out, a sign is wrong or
+// the bend is taken as a straight; why_new=no design had all of it at once; seam=solve_pose; no_claim=the kernel
+#[test]
+fn a_differential_on_two_racks_in_a_bend_turns_as_worked_out_by_hand() {
+    let result = compile(include_str!("fixtures/gear_differential.datum"));
+    assert!(result.accepted(), "{:#?}", result.diagnostics);
+    let design = result.design.expect("a design");
+    let graph = datum_core::assembly::build_graph(&design);
+    for k in 0..=10 {
+        let s = 20.0 + 10.0 * f64::from(k);
+        // The path: 50 mm straight on, then to the left about a centre 90 mm away. The racks run 5.5 and 10.5 mm to
+        // the left, so nearer to that centre; the pinions (pitch radii 5 and 10) roll on them. Backwards past a pinion
+        // on its left goes the rack, so it turns to the left: positive about the axis that points up.
+        let way = |x: f64| s.min(50.0) - 20.0 + (s - 50.0).max(0.0) * (90.0 - x) / 90.0;
+        let (low, high) = (way(5.5) / 5.0, way(10.5) / 10.0);
+        // Equal suns that turn each other through two planets: the carrier goes the mean way. On it each sun of 18
+        // turns by half the difference, and a planet of 12 by 18/12 of that, the one against the other.
+        let carrier = (low + high) / 2.0;
+        let planet = 18.0 / 12.0 * (low - high) / 2.0;
+        let want = [s - 20.0, low, high, carrier, -planet, planet];
+        let pose = datum_core::mechanism::solve_pose(&design, &graph, &[(0, 0, s - 20.0)]);
+        assert!(pose.reached());
+        for (j, want) in want.into_iter().enumerate() {
+            let got = pose.coords[j][0];
+            assert!(
+                (got - want).abs() < 1e-7,
+                "s = {s}, joint {j}: {got}, by hand {want}"
+            );
+        }
+    }
+}
