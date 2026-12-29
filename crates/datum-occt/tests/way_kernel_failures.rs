@@ -1,12 +1,15 @@
 //! Ways in past something the kernel cannot measure, or has no mesh of: open in the answer, neither
 //! blocked nor clear.
 
+mod common;
+
+use common::orders::{says, Says, BOLTS};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::geom::{
     BBox, ConicalSpan, CylindricalSpan, GeometryBackend, GeometryError, GeometryResult, Handle,
     PathSpec,
 };
-use datum_core::insertion::{solve_order, InsertionOrder, OrderOutcome};
+use datum_core::insertion::{solve_order, InsertionOrder};
 use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
 
@@ -137,8 +140,8 @@ fn order(source: &str, distance: Distance) -> InsertionOrder {
     solve_order(&design, &graph, &solve(&design, &graph), &mut kernel)
 }
 
-fn is(order: &InsertionOrder, outcome: OrderOutcome, why: &str) {
-    assert_eq!(order.outcome, outcome, "{}", order.detail);
+fn is(order: &InsertionOrder, outcome: Says, why: &str) {
+    assert_eq!(says(&order), outcome, "{}", order.detail);
     assert!(order.detail.contains(why), "{}", order.detail);
 }
 
@@ -156,15 +159,11 @@ fn a_distance_that_could_not_be_measured_blocks_no_way() {
             glue(provide(frame.seat, Seat { d: 1mm }, at), provide(key.seat, Seat { d: 1mm }, at));
             emit assembly(frame, key);
         }";
-    is(
-        &order(source, Distance::Measured),
-        OrderOutcome::Blocked,
-        "",
-    );
+    is(&order(source, Distance::Measured), BOLTS, "");
     for distance in [Distance::Fails, Distance::NoNumber] {
         is(
             &order(source, distance),
-            OrderOutcome::Indeterminate,
+            Says::NotMeasured,
             "how far `key` (part #1) is from `frame` (part #0) could not be measured",
         );
     }
@@ -196,16 +195,16 @@ fn without_a_mesh_nothing_passes_on_samples_alone() {
     let block = "move(box(1mm, 1mm, 4mm), 3.5mm, 3.5mm, 0.5mm)";
     for up in [0.86, 0.96] {
         let shut = order(&under_a_roof(up, 2.0, block), Distance::Measured);
-        is(&shut, OrderOutcome::Blocked, "");
+        is(&shut, BOLTS, "");
     }
     let open = order(&under_a_roof(0.86, 11.0, block), Distance::Measured);
-    is(&open, OrderOutcome::Ordered, "");
+    is(&open, Says::Ordered, "");
     // It touches a post beside it all the way out.
     let post = "move(box(1.5mm, 1.5mm, 6mm), 3.5mm, 9mm, 0.5mm)";
     let slides = order(&under_a_roof(0.86, 11.0, post), Distance::Measured);
     is(
         &slides,
-        OrderOutcome::Indeterminate,
+        Says::NotMeasured,
         "the way of `sheet` (part #1) past `frame` (part #0) could not be measured",
     );
 }
@@ -240,7 +239,7 @@ fn main() {
 }";
     is(
         &order(source, Distance::FailsForTheKey),
-        OrderOutcome::Indeterminate,
+        Says::NotMeasured,
         "how far `key` (part #1) is from `base` (part #0) could not be measured",
     );
 }

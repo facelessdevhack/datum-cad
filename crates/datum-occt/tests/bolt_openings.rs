@@ -4,10 +4,11 @@
 mod common;
 
 use common::bolts::{design, ordered, ordered_as, Random};
+use common::orders::{says, Says, BOLTS};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::assembly_export::plan_assembly_export;
 use datum_core::geom::GeometryBackend;
-use datum_core::insertion::{InsertionOrder, OrderOutcome};
+use datum_core::insertion::InsertionOrder;
 use datum_occt::OcctBackend;
 use std::collections::BTreeMap;
 
@@ -374,11 +375,11 @@ fn a_bolt_stands_wherever_an_opening_lets_it() {
         }
         let all = || found.iter().flat_map(|(_, g)| *g);
         let expected = if all().all(|deep| deep > 0.0) {
-            OrderOutcome::Ordered
+            Says::Ordered
         } else if all().all(|deep| deep <= 0.0) {
-            OrderOutcome::Blocked
+            BOLTS
         } else {
-            OrderOutcome::Indeterminate
+            Says::NotMeasured
         };
         cases.push((
             thick,
@@ -404,7 +405,7 @@ fn a_bolt_stands_wherever_an_opening_lets_it() {
                 let parts = [("base", base.as_str()), ("lid", lid.as_str())];
                 let order = ordered_as("bolt_openings", parts, *kinds, &bolted(*bolt));
                 let told = format!("{i}: {thick} {bolt} {kinds:?} {sites:?}: {}", order.detail);
-                assert_eq!(order.outcome, *expected, "{told}");
+                assert_eq!(says(&order), *expected, "{told}");
                 if order.is_ordered() {
                     let found = order.hardware[0].engaged;
                     assert!((found - least).abs() < 1e-4, "{told}: {found}, not {least}");
@@ -422,16 +423,16 @@ const CASES: usize = 30;
 
 type OutcomeName = &'static str;
 
-fn name(outcome: OrderOutcome) -> OutcomeName {
+fn name(outcome: Says) -> OutcomeName {
     match outcome {
-        OrderOutcome::Ordered => "ordered",
-        OrderOutcome::Blocked => "blocked",
+        Says::Ordered => "ordered",
+        BOLTS => "blocked",
         _ => "undecided",
     }
 }
 
-fn is(order: &InsertionOrder, outcome: OrderOutcome, why: &str) {
-    assert_eq!(order.outcome, outcome, "{why}: {}", order.detail);
+fn is(order: &InsertionOrder, outcome: Says, why: &str) {
+    assert_eq!(says(&order), outcome, "{why}: {}", order.detail);
 }
 
 // Value: protects=a square hole at the bottom of a recess, and a bore wider than the head under a slot, are places
@@ -470,10 +471,7 @@ fn a_place_that_is_round_in_neither_part_counts() {
                 at(12.0, &slot(4.0, round))
             );
             let parts = [("base", base.as_str()), ("lid", lid.as_str())];
-            for (length, outcome) in [
-                (8.0, OrderOutcome::Indeterminate),
-                (16.0, OrderOutcome::Ordered),
-            ] {
+            for (length, outcome) in [(8.0, Says::NotMeasured), (16.0, Says::Ordered)] {
                 let order = ordered_as("bolt_square", parts, [base_is, None], &bolted(length));
                 is(&order, outcome, "a square hole in a recess");
             }
@@ -484,7 +482,7 @@ fn a_place_that_is_round_in_neither_part_counts() {
             let lid = format!("cut(plate(40mm, 0mm, 5mm), {})", at(8.0, &slot(6.0, round)));
             let parts = [("base", base.as_str()), ("lid", lid.as_str())];
             let order = ordered_as("bolt_bore", parts, [base_is, None], &bolted(12.0));
-            is(&order, OrderOutcome::Indeterminate, "a bore under a slot");
+            is(&order, Says::NotMeasured, "a bore under a slot");
         }
     }
 }
@@ -567,7 +565,7 @@ fn plain_designs_with_slots_are_decided() {
             bolted(12.0)
         );
         let order = ordered(&body);
-        is(&order, OrderOutcome::Ordered, why);
+        is(&order, Says::Ordered, why);
         let found = order.hardware[0].engaged;
         assert!((found - deep).abs() < 1e-4, "{why}: {found}, not {deep}");
         if why != "a seat" {
@@ -644,19 +642,16 @@ fn a_few_hundredths_decide() {
     };
     // The tip of an M3x8 is 4 mm below the lid, and one turn of it is 0.5 mm.
     for (a, b, outcome) in [
-        (3.495, 3.505, OrderOutcome::Indeterminate),
-        (3.485, 3.495, OrderOutcome::Ordered),
-        (3.505, 3.515, OrderOutcome::Blocked),
+        (3.495, 3.505, Says::NotMeasured),
+        (3.485, 3.495, Says::Ordered),
+        (3.505, 3.515, BOLTS),
     ] {
         let base = base(two(&thread, &thread), two(&recess(a), &recess(b)));
         let order = ordered(&held(&base, &lid, 8.0));
         is(&order, outcome, &format!("recesses of {a} and {b}"));
     }
     // A thread is in what stands within 3.06 mm.
-    for (wide, outcome) in [
-        (3.04, OrderOutcome::Indeterminate),
-        (3.08, OrderOutcome::Ordered),
-    ] {
+    for (wide, outcome) in [(3.04, Says::NotMeasured), (3.08, Says::Ordered)] {
         let holes = two(&thread, &square(wide, -26.0, 1.0));
         let recesses = [at(12.0, 0.0, &recess(12.0))];
         let base = cut("plate(50mm, -25mm, 0mm)", &[&holes[..], &recesses].concat());
@@ -671,7 +666,7 @@ fn a_few_hundredths_decide() {
     let base = cut("plate(50mm, -25mm, 0mm)", &base);
     let lid = two(&round(3.4, -1.0, 5.0), &square(5.48, -1.0, 5.0));
     let order = ordered(&held(&base, &cut("plate(50mm, 0mm, 4mm)", &lid), 10.0));
-    is(&order, OrderOutcome::Indeterminate, "a window");
+    is(&order, Says::NotMeasured, "a window");
 }
 
 // Value: protects=the head of a bolt is drawn in its seat on the stack's axis only when no other place is as good, in
@@ -759,7 +754,7 @@ fn many_openings_beside_the_bolts_leave_it_decided() {
         ("a domed lid", domed, 7.0),
     ] {
         let order = ordered(&held(&base, &lid, 10.0));
-        is(&order, OrderOutcome::Ordered, why);
+        is(&order, Says::Ordered, why);
         let found = order.hardware[0].engaged;
         assert!((found - deep).abs() < 1e-4, "{why}: {found}, not {deep}");
     }
@@ -890,11 +885,7 @@ fn a_place_that_is_hard_to_see_is_judged_too() {
                 };
                 let base = cut("plate(50mm, -25mm, 0mm)", base);
                 let lid = cut(&format!("plate(50mm, 0mm, {thick}mm)"), lid);
-                is(
-                    &ordered(&held(&base, &lid, 8.0)),
-                    OrderOutcome::Indeterminate,
-                    why,
-                );
+                is(&ordered(&held(&base, &lid, 8.0)), Says::NotMeasured, why);
             });
         }
     });
@@ -909,11 +900,7 @@ fn a_place_that_is_hard_to_see_is_judged_too() {
     ];
     let base = cut("plate(50mm, -25mm, 0mm)", &base);
     let order = ordered(&held(&base, &cut("plate(50mm, 0mm, 4mm)", &two()), 8.0));
-    is(
-        &order,
-        OrderOutcome::Ordered,
-        "two that are cut away in between",
-    );
+    is(&order, Says::Ordered, "two that are cut away in between");
     let found = order.hardware[0].engaged;
     assert!((found - 1.5).abs() < 1e-4, "{found}, not 1.5");
 }
@@ -930,10 +917,10 @@ fn a_short_gap_in_a_groove_leaves_it_one_place() {
     };
     let lid = cut("plate(60mm, 0mm, 4mm)", &[slot(40.0, 3.4, -1.0, 5.0)]);
     for (wide, x, outcome) in [
-        (2.0, 0.0, OrderOutcome::Ordered),
-        (2.0, 7.13, OrderOutcome::Ordered),
-        (6.0, 0.0, OrderOutcome::Indeterminate),
-        (6.0, 7.13, OrderOutcome::Indeterminate),
+        (2.0, 0.0, Says::Ordered),
+        (2.0, 7.13, Says::Ordered),
+        (6.0, 0.0, Says::NotMeasured),
+        (6.0, 7.13, Says::NotMeasured),
     ] {
         let gap = at(x, 0.0, &slab(wide, 12.0, -10.0));
         let base = cut("plate(60mm, -20mm, 0mm)", &[slab(50.0, 2.6, -16.0), gap]);
@@ -943,7 +930,7 @@ fn a_short_gap_in_a_groove_leaves_it_one_place() {
 }
 
 /// Asks for the outcome of each of these (what it is, its lid, its base, the length of its M3, and what the report says).
-fn are(cases: &[(&str, String, String, f64, OrderOutcome, &str)]) {
+fn are(cases: &[(&str, String, String, f64, Says, &str)]) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..4 {
@@ -982,7 +969,7 @@ fn a_thread_under_the_corner_of_a_window_is_no_place() {
     let (open, thread) = (|| round(3.4, -21.0, 1.0), || square(2.6, -18.0, 1.0));
     let pit = format!("fuse({}, {})", open(), square(9.0, -10.0, 1.0));
     let deep = [thread(), square(8.0, -10.0, 1.0)];
-    let [no, not_known] = [OrderOutcome::Blocked, OrderOutcome::Indeterminate];
+    let [no, not_known] = [BOLTS, Says::NotMeasured];
     are(&[
         (
             "inside the lid",
@@ -1005,7 +992,7 @@ fn a_thread_under_the_corner_of_a_window_is_no_place() {
             window(4.0),
             base([thread(), thread()], &deep),
             8.0,
-            OrderOutcome::Ordered,
+            Says::Ordered,
             "",
         ),
     ]);
@@ -1043,7 +1030,7 @@ fn a_thread_beside_the_window_at_a_slots_end_is_no_place() {
     let falls = (2.75_f64.powi(2) - 2.0_f64.powi(2)).sqrt();
     let beside = |by: f64| base(falls - by, 0.0);
     // (Then its own hole decides, which it ends over, in a recess that a nut may be in.)
-    let (no, yes) = (OrderOutcome::Indeterminate, OrderOutcome::Ordered);
+    let (no, yes) = (Says::NotMeasured, Says::Ordered);
     let case = |why, lid: String, base: String, outcome| {
         let says = if outcome == no {
             "width of its head"
@@ -1082,11 +1069,11 @@ fn a_narrow_hole_that_is_all_an_stl_has_leaves_the_bolt_undecided() {
     let lid = cut("plate(40mm, 0mm, 4mm)", &[round(3.4, -1.0, 5.0)]);
     let body = format!("    let lid = {lid};\n{}", bolted(12.0));
     for (d, kind, outcome) in [
-        (2.5, Some("stl"), OrderOutcome::Indeterminate),
+        (2.5, Some("stl"), Says::NotMeasured),
         // (2.31 mm between two flats, and the core is 2.375 wide: whether it cuts its way in is not known.)
-        (2.5, None, OrderOutcome::Indeterminate),
-        (2.6, None, OrderOutcome::Ordered),
-        (2.7, Some("stl"), OrderOutcome::Ordered),
+        (2.5, None, Says::NotMeasured),
+        (2.6, None, Says::Ordered),
+        (2.7, Some("stl"), Says::Ordered),
     ] {
         let base = cut("plate(40mm, -4mm, 0mm)", &[of_eight(d)]);
         let parts = [("base", base.as_str()), ("top", "plate(1mm, 0mm, 1mm)")];
@@ -1130,7 +1117,7 @@ fn a_hole_the_search_does_not_see_is_judged_too() {
     let other = at(18.0, 0.0, &wider_below(0.0));
     let both = [&short[..], &[other]].concat();
     let recess = |off: f64| base(&[square(5.0, -8.0, 1.0), at(off, 0.0, &wider_below(-8.0))]);
-    let [no, not_known] = [OrderOutcome::Blocked, OrderOutcome::Indeterminate];
+    let [no, not_known] = [BOLTS, Says::NotMeasured];
     are(&[
         (
             "another has a thread",
@@ -1162,7 +1149,7 @@ fn a_hole_the_search_does_not_see_is_judged_too() {
             lid(&[0.0]),
             base(&[square(5.0, -8.0, 1.0)]),
             8.0,
-            OrderOutcome::Ordered,
+            Says::Ordered,
             "",
         ),
     ]);
@@ -1183,7 +1170,7 @@ fn a_bolt_through_two_plates_a_little_out_of_line_is_ordered() {
             &format!("plate(80mm, -{thick}mm, 0mm)"),
             &two(25.0 + off[0], off[1], other),
         );
-        (why, lid, base, 8.0, OrderOutcome::Ordered, "")
+        (why, lid, base, 8.0, Says::Ordered, "")
     };
     let (small, wide, bore) = (
         &square(3.2, -7.0, 5.0),
@@ -1224,7 +1211,7 @@ fn what_is_near_a_hole_out_of_line_leaves_the_bolt_ordered() {
     let trap = format!("fuse({small}, {nut})");
     let [plain, thick] = ["plate(80mm, -3mm, 0mm)", "plate(80mm, -4mm, 0mm)"];
     let rib = "fuse(plate(80mm, -3mm, 0mm), move(box(80mm, 2mm, 15mm), -40mm, 18.5mm, -15mm))";
-    let [yes, not_known] = [OrderOutcome::Ordered, OrderOutcome::Indeterminate];
+    let [yes, not_known] = [Says::Ordered, Says::NotMeasured];
     let m3 = ("M3", 8.0);
     let m5 = bolted((5.2, 0.18), plain, &wide, ("M5", 12.0));
     is(&m5, yes, "free in the lower hole");

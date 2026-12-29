@@ -229,6 +229,7 @@ mod grip;
 pub(crate) mod hardware;
 mod leads;
 mod links;
+mod no_way;
 mod overlap;
 mod pieces;
 mod place;
@@ -250,6 +251,8 @@ pub use fastener_path::{FastenerPath, FastenerPose};
 pub(crate) use grip::short_insert;
 pub use grip::{Hold, HoldBy};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
+pub use no_way::{NoWay, Stuck};
+pub use proof::Proof;
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 pub(crate) use shares::Shares;
 
@@ -405,18 +408,16 @@ struct Sweep {
 }
 
 /// The outcome of the greedy insertion-order search.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum OrderOutcome {
     /// A full collision-free insertion order was found (every part placed).
     #[default]
     Ordered,
-    /// No insertion order was found: at some step every remaining part was
-    /// confidently BLOCKED by an already-placed part. The [`InsertionOrder::blocked`]
-    /// list names them.
-    Blocked,
-    /// The order could not be confidently decided: at some step no remaining part
-    /// was confidently clear, and at least one could not be confidently measured (a
-    /// near-boundary value, or no kernel — the stub). A SOFT fail, NEVER a silent
+    /// There is no order, whatever is tried.
+    Blocked(Proof),
+    /// The order could not be confidently decided: no way was found for some part, and nothing
+    /// shows that there is none ([`InsertionOrder::no_way`]), or something could not be
+    /// measured (a near-boundary value, or no kernel — the stub). A SOFT fail, NEVER a silent
     /// "assemblable". The [`InsertionOrder::blocked`] list names the parts that
     /// remained un-placed.
     Indeterminate,
@@ -424,10 +425,10 @@ pub enum OrderOutcome {
 
 impl OrderOutcome {
     /// A short, stable label for reports.
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             OrderOutcome::Ordered => "ORDERED",
-            OrderOutcome::Blocked => "NO-ORDER",
+            OrderOutcome::Blocked(_) => "NO-ORDER",
             OrderOutcome::Indeterminate => "INDETERMINATE",
         }
     }
@@ -444,11 +445,12 @@ pub struct InsertionOrder {
     /// prefix that could be placed before the search stalled.
     pub order: Vec<usize>,
     /// The members that could NOT be placed (empty for [`OrderOutcome::Ordered`]).
-    /// For a [`OrderOutcome::Blocked`] result these are confidently blocked; for an
-    /// [`OrderOutcome::Indeterminate`] result their insertion could not be measured.
     pub blocked: Vec<usize>,
     /// A human-readable detail line.
     pub detail: String,
+    /// What no way was found for, where that is why there is no order. (`None`: there is one, or something
+    /// could not be measured.)
+    pub no_way: Option<NoWay>,
     /// When a ride's chain decided the outcome (the rest of the assembly ordered): its
     /// localized diagnostics (`E0763`–`E0767`, `W0750`), to report INSTEAD of a generic
     /// "no order"; when a screwed part the view could not turn left it INDETERMINATE: its
@@ -496,8 +498,10 @@ pub struct InsertionOrder {
     /// as soon as the parts it holds together are in, and later only where it would be in the
     /// way of something. Empty when there is no order.
     pub hardware: Vec<HardwareStep>,
-    /// The hardware that cannot go in, when that is why there is no order.
+    /// The hardware that no way was found for, when there is no order.
     pub stuck_hardware: Vec<StuckHardware>,
+    /// The connectors of the hardware that goes in in no order, by a proof about itself.
+    pub hopeless_hardware: BTreeSet<usize>,
     /// How each ride's chain goes into its track ([`crate::ride_assembly`]), when the chains
     /// were proven to.
     pub chain_ways: Vec<crate::ride_assembly::ChainWay>,
@@ -590,12 +594,26 @@ impl InsertionOrder {
         self.outcome == OrderOutcome::Ordered
     }
 
-    /// Whether the search confidently found NO insertion order (some part is
-    /// genuinely blocked in every order the greedy search reached). The CLI exits
-    /// nonzero iff this holds (an indeterminate result is a soft fail, like a
-    /// collision / an obstruction).
+    /// Whether it is proven that there is NO insertion order.
     pub fn has_no_order(&self) -> bool {
-        self.outcome == OrderOutcome::Blocked
+        self.proof().is_some()
+    }
+
+    /// The proof that there is none.
+    pub fn proof(&self) -> Option<&Proof> {
+        match &self.outcome {
+            OrderOutcome::Blocked(proof) => Some(proof),
+            _ => None,
+        }
+    }
+
+    /// The outcome on the proof lattice.
+    pub fn status(&self) -> Status {
+        match self.outcome {
+            OrderOutcome::Ordered => Status::Pass,
+            OrderOutcome::Blocked(_) => Status::Fail,
+            OrderOutcome::Indeterminate => Status::Indeterminate,
+        }
     }
 
     /// Whether the order could not be confidently decided (a soft fail).
@@ -996,15 +1014,19 @@ fn solve_order_legacy(
                 },
                 stack::Fitted::Short(order) => *order,
                 stack::Fitted::Stuck(status, blocked, stuck_hardware) => {
-                    let (outcome, lead) = if status == Status::Fail {
-                        (OrderOutcome::Blocked, "no insertion order")
-                    } else {
-                        (
-                            OrderOutcome::Indeterminate,
-                            "insertion order is indeterminate, not silently reported as assemblable",
-                        )
+                    let lead = match status {
+                        Status::Fail => "no insertion order",
+                        _ => {
+                            "insertion order is indeterminate, not silently reported as assemblable"
+                        }
                     };
-                    let why: Vec<&str> = stuck_hardware.iter().map(|s| s.why.as_str()).collect();
+                    let whys = || stuck_hardware.iter().map(|s| s.why.clone());
+                    let why: Vec<String> = whys().collect();
+                    let no_way = (status == Status::Fail).then(|| NoWay {
+                        tried: FROM_ABOVE.into(),
+                        notes: whys().collect(),
+                        ..NoWay::default()
+                    });
                     let who = match blocked.is_empty() {
                         true => String::new(),
                         false => format!(
@@ -1013,9 +1035,10 @@ fn solve_order_legacy(
                         ),
                     };
                     InsertionOrder {
-                        outcome,
+                        outcome: OrderOutcome::Indeterminate,
                         order: vec![0],
                         detail: format!("{lead}: {who}{}", why.join("; ")),
+                        no_way,
                         blocked,
                         stuck_hardware,
                         ..Default::default()
@@ -1062,14 +1085,11 @@ fn solve_order_legacy(
 
         // No remaining part could be confidently inserted. If any was merely
         // indeterminate, the result is INDETERMINATE (a soft fail, never a silent
-        // "assemblable"); otherwise every remaining part is confidently BLOCKED.
-        let outcome = if any_indeterminate {
-            OrderOutcome::Indeterminate
-        } else {
-            OrderOutcome::Blocked
-        };
-        let detail = match outcome {
-            OrderOutcome::Blocked => {
+        // "assemblable"); otherwise every remaining part is confidently BLOCKED on this one way.
+        let mut no_way = None;
+        let detail = match any_indeterminate {
+            false => {
+                let mut notes = Vec::new();
                 let mut detail = format!(
                     "no insertion order: parts {} are blocked in every order found \
                      (each collides with an already-placed part along its insertion axis)",
@@ -1080,15 +1100,32 @@ fn solve_order_legacy(
                 let in_the_way = |c: &usize| status(*c, &alone) == Status::Fail;
                 if design.is_reference(graph.parts[0].shape) && remaining.iter().any(in_the_way) {
                     let ground = &crate::assembly::member_display_names(design, graph)[0];
-                    detail.push_str(&format!(
-                        "; `{ground}`, the first part, is bought and in the way: if the machine stands \
+                    notes.push(format!(
+                        "`{ground}`, the first part, is bought and in the way: if the machine stands \
                          in it, name a part of the machine first in `assembly(…)`, and write {}",
                         aboard::place_call(ground)
                     ));
                 }
+                for note in &notes {
+                    detail.push_str(&format!("; {note}"));
+                }
+                let handles = graph
+                    .parts
+                    .iter()
+                    .map(|p| placement_of(&placements, p.shape));
+                let from_above = no_way::FromAbove {
+                    names: crate::assembly::member_display_names(design, graph),
+                    handles: handles.collect(),
+                    coax: CoaxialPairs::new(design, graph),
+                    far: sweep.retraction,
+                };
+                no_way = Some(NoWay {
+                    notes,
+                    ..from_above.no_way(backend, &remaining, &placed)
+                });
                 detail
             }
-            OrderOutcome::Indeterminate => {
+            true => {
                 let names = crate::assembly::member_display_names(design, graph);
                 let mut open = |c, placed: &[bool]| status(c, placed) == Status::Indeterminate;
                 let part = remaining.iter().copied().find(|&c| open(c, &placed));
@@ -1107,13 +1144,13 @@ fn solve_order_legacy(
                     not_measured(pair)
                 )
             }
-            OrderOutcome::Ordered => String::new(),
         };
         return InsertionOrder {
-            outcome,
+            outcome: OrderOutcome::Indeterminate,
             order,
             blocked: remaining,
             detail,
+            no_way,
             ..Default::default()
         };
     }
@@ -1903,7 +1940,8 @@ fn solve_order_located_on(
             // Found taking the machine apart, listed in mounting order.
             subassemblies.reverse();
             let mut detail = order_detail(&order_excluding_ground(&order));
-            let mut outcome = OrderOutcome::Ordered;
+            let mut found = Status::Pass;
+            let mut notes = Vec::new();
             let mut chain_diagnostics = Vec::new();
             let mut chain_ways = Vec::new();
             let mut chain_proof = None;
@@ -1922,7 +1960,7 @@ fn solve_order_located_on(
                 ) {
                     Ok(found) => found,
                     Err(e) => {
-                        outcome = OrderOutcome::Indeterminate;
+                        found = Status::Indeterminate;
                         lines.push(format!(
                             "the ride's chain could not be measured past the structure's \
                              hardware ({})",
@@ -1979,17 +2017,12 @@ fn solve_order_located_on(
                         loaded: loaded.unwrap_or_default(),
                         ..way
                     }));
-                    match ca.status() {
-                        Status::Fail => outcome = OrderOutcome::Blocked,
-                        Status::Indeterminate if outcome == OrderOutcome::Ordered => {
-                            outcome = OrderOutcome::Indeterminate
-                        }
-                        _ => {}
-                    }
+                    found = worst(found, ca.status());
                 }
-                detail = if outcome == OrderOutcome::Ordered {
+                detail = if found == Status::Pass {
                     format!("{detail}; {}", lines.join("; "))
                 } else {
+                    notes.append(&mut lines.clone());
                     format!(
                         "{} (the rest of the assembly orders: {detail})",
                         lines.join("; ")
@@ -2004,40 +2037,42 @@ fn solve_order_located_on(
                     Status::Fail => "no insertion order",
                     _ => "insertion order is indeterminate",
                 };
-                if outcome == OrderOutcome::Ordered {
+                if found == Status::Pass {
                     detail = format!("the rest of the assembly orders: {detail}");
                 }
                 detail = format!("{lead}: {why} ({detail})");
-                outcome = match (st, outcome) {
-                    (_, OrderOutcome::Blocked) | (Status::Fail, _) => OrderOutcome::Blocked,
-                    _ => OrderOutcome::Indeterminate,
-                };
+                notes.push(why.clone());
+                found = worst(found, *st);
             }
             let undecided = geom.undecided(&hardware);
             if let Some(first) = undecided.first() {
                 detail = undecided_detail(&first.why, &detail);
-                if outcome == OrderOutcome::Ordered {
-                    outcome = OrderOutcome::Indeterminate;
+                notes.push(first.why.clone());
+                found = worst(found, Status::Indeterminate);
+            }
+            let ordered = found == Status::Pass;
+            let blocked = found == Status::Fail;
+            if blocked && chain_proof.is_none() {
+                let collide = geom.colliding(backend, &vec![true; n]);
+                if let Some(proof::Collision::Always(proof)) =
+                    geom.who_collides(backend, &collide, &chain)
+                {
+                    chain_proof = Some(proof);
                 }
             }
-            let ordered = outcome == OrderOutcome::Ordered;
-            if outcome == OrderOutcome::Blocked {
-                let overlap = || {
-                    let collide = geom.colliding(backend, &vec![true; n]);
-                    match geom.who_collides(backend, &collide, &chain)? {
-                        proof::Collision::Always(proof) => Some(proof),
-                        proof::Collision::Seen(_) => None,
-                    }
-                };
-                if let Some(proof) = chain_proof.or_else(overlap) {
-                    detail = proof.added_to(&detail);
-                }
-            }
-            return InsertionOrder {
+            let result = InsertionOrder {
                 blocked: if ordered { Vec::new() } else { chain.clone() },
-                outcome,
+                outcome: match ordered {
+                    true => OrderOutcome::Ordered,
+                    false => OrderOutcome::Indeterminate,
+                },
                 order,
                 detail,
+                no_way: blocked.then(|| NoWay {
+                    tried: "the steps in which a chain goes into its track".into(),
+                    notes,
+                    ..NoWay::default()
+                }),
                 chain_diagnostics: if ordered {
                     Vec::new()
                 } else {
@@ -2057,6 +2092,10 @@ fn solve_order_located_on(
                 joint_ways: geom.joint_ways(&maneuvers),
                 in_place: in_place.filter(|_| ordered),
                 ..Default::default()
+            };
+            return match chain_proof {
+                Some(proof) => result.proven(proof),
+                None => result,
             };
         }
         // The first clear LEAF in member order, else the first clear member — each with the
@@ -2408,9 +2447,13 @@ fn solve_order_located_on(
         let who_collides = geom.who_collides(backend, &collide, &remaining);
         // Only the ground is a confirmed prefix: the removed parts go in LAST.
         let order = vec![0usize];
-        let (outcome, detail) = if let Some(why) = unapplied {
+        let mut notes = Vec::new();
+        let mut limited = no_path == advanced::NoPath::LimitReached
+            || !geom.poses.cut_short(&remaining).is_empty();
+        let mut on_the_run = false;
+        let (blocked, detail) = if let Some(why) = unapplied {
             (
-                OrderOutcome::Indeterminate,
+                false,
                 format!(
                     "insertion order is indeterminate: parts {} could only come out after a \
                      maneuver that could not be applied ({why}); not silently reported as \
@@ -2419,14 +2462,13 @@ fn solve_order_located_on(
                 ),
             )
         } else if let Some(why) = thread_unsure {
-            (
-                OrderOutcome::Indeterminate,
-                format!(
-                    "insertion order is indeterminate: parts {} could not be confidently \
-                     withdrawn: {why}; not silently reported as assemblable",
-                    member_list(&remaining)
-                ),
-            )
+            (on_the_run, limited) = (true, false);
+            let detail = format!(
+                "no insertion order: parts {}: {why}",
+                member_list(&remaining)
+            );
+            notes.push(why);
+            (true, detail)
         } else if any_indeterminate {
             let measured = (stuck.iter()).any(|s| s.why.ends_with(dismantle::WASHER_FIRST));
             let why = match (&no_path, measured) {
@@ -2437,7 +2479,7 @@ fn solve_order_located_on(
                 (_, false) => not_measured(judge.unmeasured_pair(&geom, backend, &state.present)),
             };
             (
-                OrderOutcome::Indeterminate,
+                false,
                 format!(
                     "insertion order is indeterminate: parts {} could not be confidently \
                      withdrawn{why}; not silently reported as assemblable",
@@ -2456,11 +2498,15 @@ fn solve_order_located_on(
                 .collect();
             let pressed = match pressed.is_empty() {
                 true => String::new(),
-                false => format!(
-                    " (pressing several snap joints at once needs more than the joints allow: {}; \
-                     raise `max_insert` or let the parts snap one joint at a time)",
-                    pressed.join(", ")
-                ),
+                false => {
+                    let pressed = format!(
+                        "pressing several snap joints at once needs more than the joints allow: {}; \
+                         raise `max_insert` or let the parts snap one joint at a time",
+                        pressed.join(", ")
+                    );
+                    notes.push(pressed.clone());
+                    format!(" ({pressed})")
+                }
             };
             let trapped = if remaining.is_empty() {
                 "no insertion order".to_string()
@@ -2494,44 +2540,85 @@ fn solve_order_located_on(
                     }
                 )
             };
-            (OrderOutcome::Blocked, trapped)
+            (true, trapped)
         };
         let over = stands_there
             .then(|| place::why_stuck(&geom, &mut judge, backend, &state.present))
             .flatten();
-        let blocked = outcome == OrderOutcome::Blocked;
         let seen = who_collides.iter().filter_map(|c| match c {
             proof::Collision::Seen(why) if !(blocked && none_ends) => Some(why),
             _ => None,
         });
         let whys = seen.chain(stuck.iter().map(|s| &s.why)).chain(&over);
-        let mut detail = whys.fold(detail, |detail, why| format!("{detail}; {why}"));
+        let mut whys: Vec<String> = whys.cloned().collect();
         let names = crate::assembly::member_display_names(design, graph);
         for &m in remaining.iter().filter(|&&m| geom.left_out[m] > 0) {
-            detail.push_str(&format!(
-                "; {} was not tried along {} directions of smaller faces round it",
+            whys.push(format!(
+                "{} was not tried along {} directions of smaller faces round it",
                 crate::assembly::member_in_words(&names, m),
                 geom.left_out[m]
             ));
         }
-        if let Some(proof::Collision::Always(proof)) = who_collides {
-            detail = proof.added_to(&detail);
-        } else if blocked && maneuvers.is_empty() {
-            // (A maneuver has moved what the other proofs are about.)
-            if let Some(proof) = geom.proof(backend) {
-                detail = proof.added_to(&detail);
-            }
+        let detail = whys.iter().fold(detail, |d, why| format!("{d}; {why}"));
+        let mut proven = None;
+        let mut hopeless_hardware = BTreeSet::new();
+        // (A maneuver has moved what the other proofs are about.)
+        if blocked && !on_the_run && maneuvers.is_empty() {
+            (proven, hopeless_hardware) = geom.proof(backend);
         }
-        return InsertionOrder {
-            outcome,
+        let mut result = InsertionOrder {
+            outcome: OrderOutcome::Indeterminate,
             order,
             blocked: remaining,
             detail,
             stuck_hardware: stuck,
+            hopeless_hardware,
             ..Default::default()
         };
+        if let Some(proof::Collision::Always(proof)) = who_collides {
+            if !blocked {
+                result.detail = format!(
+                    "no insertion order: parts {} are trapped",
+                    member_list(&result.blocked)
+                );
+            }
+            return result.proven(proof);
+        }
+        if let Some(proof) = proven {
+            return result.proven(proof);
+        }
+        if blocked {
+            if let Some(proof::Collision::Seen(why)) = who_collides.filter(|_| none_ends) {
+                notes.push(why);
+            }
+            notes.extend(whys);
+            let tried = match on_the_run {
+                true => ON_ITS_RAIL,
+                false => EVERY_WAY,
+            };
+            result.no_way = Some(NoWay {
+                notes,
+                limited,
+                ..NoWay::of(&geom, backend, &result.blocked, &state.present, tried)
+            });
+        }
+        return result;
     }
 }
+
+/// Where the search for a machine without locators looks for ways.
+const FROM_ABOVE: &str = "straight down, one part after the other";
+
+/// Where it looks for ways of what runs on a `rail_along`.
+const ON_ITS_RAIL: &str = "along its path to an open end";
+
+/// Where the search for a machine with springs looks for ways.
+const WITH_SPRINGS: &str =
+    "straight along the mates, round a corner and on a path with turns, with what each spring \
+                            needs on the way";
+
+/// Where the search along the mates looks for ways.
+const EVERY_WAY: &str = "straight along the mates, round a corner, and on a path with turns";
 
 /// Take member `m` out, the hardware it waits for first ([`Judge::leave`]): its way.
 fn take_out(
@@ -2738,13 +2825,14 @@ fn solve_spring_order(
     let bodies = geom.handles.len();
     let undecided = geom.undecided(&hardware);
     let failure = |diagnostic: crate::diag::Diagnostic| InsertionOrder {
-        outcome: if diagnostic.severity == crate::diag::Severity::Error {
-            OrderOutcome::Blocked
-        } else {
-            OrderOutcome::Indeterminate
-        },
+        outcome: OrderOutcome::Indeterminate,
         blocked: (1..n).collect(),
         detail: diagnostic.message.clone(),
+        no_way: (diagnostic.severity == crate::diag::Severity::Error).then(|| NoWay {
+            tried: WITH_SPRINGS.into(),
+            notes: vec![diagnostic.message.clone()],
+            ..NoWay::default()
+        }),
         chain_diagnostics: vec![diagnostic],
         ..Default::default()
     };
@@ -2753,10 +2841,7 @@ fn solve_spring_order(
         let proof = proof::of_a_fault(&d);
         let order = failure(d);
         match proof {
-            Some(proof) => InsertionOrder {
-                detail: proof.added_to(&order.detail),
-                ..order
-            },
+            Some(proof) => order.proven(proof),
             None => order,
         }
     };
@@ -2957,19 +3042,20 @@ fn solve_spring_order(
             let mut blocked: Vec<usize> = conflicts.iter().flat_map(|(_, m)| *m).collect();
             blocked.sort_unstable();
             blocked.dedup();
-            // One witnessed conflict proves that no order exists; unproven carries alone leave
-            // the verdict open.
+            // (The one of which every way that is tried is blocked, before one of which that is not shown.)
             let witnessed = conflicts
                 .iter()
                 .find(|(d, _)| d.severity == crate::diag::Severity::Error);
-            let (outcome, lead) = match witnessed {
-                Some((d, _)) => (OrderOutcome::Blocked, d),
-                None => (OrderOutcome::Indeterminate, &conflicts[0].0),
-            };
+            let lead = witnessed.map_or(&conflicts[0], |found| found);
+            let [closer, _] = lead.1;
             return InsertionOrder {
-                outcome,
+                outcome: OrderOutcome::Indeterminate,
+                detail: lead.0.message.clone(),
+                no_way: Some(NoWay {
+                    notes: vec![lead.0.message.clone()],
+                    ..NoWay::of(geom, backend, &[closer], &present, WITH_SPRINGS)
+                }),
                 blocked,
-                detail: lead.message.clone(),
                 chain_diagnostics: conflicts.into_iter().map(|(d, _)| d).collect(),
                 ..Default::default()
             };
@@ -3015,6 +3101,7 @@ fn solve_spring_order(
             let mut why_never = search.why_never_in(&never_in, carry.is_some());
             let mut collide: Vec<_> = stuck::NeverIn::collisions(&never_in).into_iter().collect();
             let nobody = never_in.is_empty();
+            let never: Vec<usize> = never_in.iter().map(|n| n.member).collect();
             let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
             judged.in_the_way.borrow_mut().extend(in_the_way);
             let diagnostic = if let Some(carry) = carry {
@@ -3040,6 +3127,19 @@ fn solve_spring_order(
             };
             let mut result = failure(diagnostic);
             let total = search.fixed.iter().filter(|&&fixed| !fixed).count();
+            // (A member that no order gets in says more than all that are left at the stall.)
+            let told = match never.is_empty() {
+                true => &stall.remaining,
+                false => &never,
+            };
+            let left = |m: usize| m >= n || m == 0 || search.fixed[m] || told.contains(&m);
+            let there: Vec<bool> = (0..bodies).map(|x| present[x] && left(x)).collect();
+            result.no_way = Some(NoWay {
+                limited: search.exhausted
+                    || search.tilt_limited
+                    || !search.geom.poses.cut_short(told).is_empty(),
+                ..NoWay::of(&search.geom, backend, told, &there, WITH_SPRINGS)
+            });
             result.detail = format!(
                 "{} of {total} withdrawals verified before the deepest stall: {}",
                 stall.depth, result.detail,
@@ -3055,36 +3155,50 @@ fn solve_spring_order(
                 let there: Vec<bool> = (0..n).map(there).collect();
                 collide = geom.colliding(backend, &there);
             }
-            if let Some(why) = why_never {
-                result.detail.push_str(&format!("; {why}"));
-            }
             if search.tilt_limited {
                 let what = " (the search for ways to tilt screws out reached its work limit)";
                 result.detail.push_str(what);
             }
+            if let Some(no_way) = &mut result.no_way {
+                no_way.notes.push(result.detail.clone());
+            }
+            if let Some(why) = why_never {
+                result.note(why);
+            }
             if covered {
                 let judge = search.judge.get_or_insert_with(|| spring_judge(geom));
                 if let Some(why) = place::why_stuck(geom, judge, backend, &present) {
-                    result.detail.push_str(&format!("; {why}"));
+                    result.note(why);
                 }
             }
-            if let Some(collision) = geom.who_collides(backend, &collide, &stall.remaining) {
-                result.detail = collision.added_to(&result.detail);
-            }
+            let collision = geom.who_collides(backend, &collide, &stall.remaining);
             result.blocked = stall.remaining;
-            // (What this search does not find proves nothing, but for a bolt no order helps.)
+            // (For a bolt that does not go in past its own two parts no order helps.)
             let stuck = hopeless_bolts(&search.geom, backend, &present);
             if !stuck.is_empty() {
-                let why: Vec<&str> = stuck.iter().map(|s| s.why.as_str()).collect();
+                let why: Vec<String> = stuck.iter().map(|s| s.why.clone()).collect();
                 result.detail = format!("no insertion order: {}", why.join("; "));
-                result.outcome = OrderOutcome::Blocked;
-                if let Some(proof) = search.geom.proof(backend) {
-                    result.detail = proof.added_to(&result.detail);
-                }
+                result.no_way = Some(NoWay {
+                    tried: EVERY_WAY.into(),
+                    notes: why,
+                    ..NoWay::default()
+                });
                 result.chain_diagnostics.clear();
                 result.stuck_hardware = stuck;
+                let (proven, hopeless) = search.geom.proof(backend);
+                result.hopeless_hardware = hopeless;
+                if let Some(proof) = proven {
+                    return result.proven(proof);
+                }
             }
-            result
+            match collision {
+                Some(proof::Collision::Always(proof)) => result.proven(proof),
+                Some(proof::Collision::Seen(why)) => {
+                    result.note(why);
+                    result
+                }
+                None => result,
+            }
         }
         Ok(()) => {
             let mut mounted = Mounted {
@@ -12630,6 +12744,16 @@ mod tests {
     use crate::geom::{GeometryBackend, GeometryResult, StubBackend};
     use crate::pipeline::compile;
 
+    /// The reason of the proof that there is no order, or what else came out.
+    fn says(order: &InsertionOrder) -> &'static str {
+        match (&order.outcome, &order.no_way) {
+            (OrderOutcome::Ordered, _) => "ordered",
+            (OrderOutcome::Blocked(proof), _) => proof.reason(),
+            (OrderOutcome::Indeterminate, Some(_)) => "no-way-found",
+            (OrderOutcome::Indeterminate, None) => "not-measured",
+        }
+    }
+
     /// A plate glued on a base and an imported cube glued on the plate; `EXTRA` makes the
     /// design a mechanism design (`""`: none).
     const GLUED_IMPORT: &str = r#"
@@ -13692,8 +13816,8 @@ mod tests {
         let mut b = DepthBackend::new(10.0, 500.0);
         let report = order(PRESSED, &mut b);
         assert_eq!(
-            report.outcome,
-            OrderOutcome::Blocked,
+            says(&report),
+            "no-way-found",
             "a pin too wide to enter its bore must be blocked on the approach, not waved \
              through by the coaxial-seat exclusion: {}",
             report.detail
@@ -13715,8 +13839,7 @@ mod tests {
         // case (no straight-line insertion clears the placed set).
         let mut b = FakeBackend::with_common_volume(500.0);
         let report = order(BOLTED, &mut b);
-        assert_eq!(report.outcome, OrderOutcome::Blocked, "{}", report.detail);
-        assert!(report.has_no_order());
+        assert_eq!(says(&report), "no-way-found", "{}", report.detail);
         // The ground (0) is still placed; member 1 is blocked.
         assert_eq!(report.order, vec![0]);
         assert_eq!(report.blocked, vec![1]);
@@ -13733,7 +13856,7 @@ mod tests {
         // (near-seat) samples collide.
         let mut b = DepthBackend::new(10.0, 500.0);
         let report = order(BOLTED, &mut b);
-        assert_eq!(report.outcome, OrderOutcome::Blocked, "{}", report.detail);
+        assert_eq!(says(&report), "no-way-found", "{}", report.detail);
         assert_eq!(report.blocked, vec![1]);
     }
 
@@ -13945,8 +14068,8 @@ mod tests {
         // The bounded-step sweep lands a sample inside the band => member 1 is
         // confidently blocked (not a false Ordered).
         assert_eq!(
-            report.outcome,
-            OrderOutcome::Blocked,
+            says(&report),
+            "no-way-found",
             "the finer sweep must catch the in-band collision: {}",
             report.detail
         );

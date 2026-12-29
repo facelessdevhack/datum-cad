@@ -3,8 +3,9 @@
 
 mod common;
 
+use common::orders::{says, Says, BOLTS};
 use datum_core::assembly::{build_graph, solve};
-use datum_core::insertion::{solve_order, InsertionOrder, OrderOutcome};
+use datum_core::insertion::{solve_order, InsertionOrder};
 use datum_core::pipeline::{compile, compile_path, CompileResult};
 use datum_occt::OcctBackend;
 
@@ -71,7 +72,7 @@ fn a_chain_is_laid_in_past_all_but_the_place() {
     let roof = reference(move(box(200mm, 200mm, 2mm), -100mm, -100mm, 60mm));";
     let under = chain("b1", raw, "beacon, roof");
     let kept_out = order(compile(&under));
-    assert!(kept_out.has_no_order(), "{}", kept_out.detail);
+    assert_eq!(says(&kept_out), Says::NotFound, "{}", kept_out.detail);
     let word = "if the machine stands in it, write `place(roof);`";
     assert!(kept_out.detail.ends_with(word), "{}", kept_out.detail);
     let emit = "    emit chain;";
@@ -146,7 +147,7 @@ fn a_part_goes_onto_a_link_that_stands_at_any_angle() {
         }
         s.spawn(|| {
             let found = order(compile(&chain("b1", &pill("b1", "8mm", "0deg"), "pill")));
-            assert_eq!(found.outcome, OrderOutcome::Blocked, "{}", found.detail);
+            assert_eq!(says(&found), BOLTS, "{}", found.detail);
             let why =
                 "`pill` (part #10) cannot be put onto its link `b1` (part #3): no way was found";
             assert!(found.detail.contains(why), "{}", found.detail);
@@ -211,12 +212,7 @@ fn a_part_goes_onto_a_link_along_what_is_round_it() {
             let lines = walled(high);
             s.spawn(move || {
                 let found = order(compile(&chain("b1", &lines, "pill")));
-                assert_eq!(
-                    found.outcome,
-                    OrderOutcome::Blocked,
-                    "{high}: {}",
-                    found.detail
-                );
+                assert_eq!(says(&found), BOLTS, "{high}: {}", found.detail);
             });
         }
     });
@@ -260,10 +256,10 @@ fn an_undecided_link_hides_no_impossible_one() {
     let undecided = found("12mm");
     let why =
         "insertion order is indeterminate: `tray` (part #11) is not shown to go onto its link `b7`";
-    assert_eq!(undecided.outcome, OrderOutcome::Indeterminate);
+    assert_eq!(says(&undecided), Says::NotMeasured);
     assert!(undecided.detail.contains(why), "{}", undecided.detail);
     let shut = found("8mm");
-    assert_eq!(shut.outcome, OrderOutcome::Blocked, "{}", shut.detail);
+    assert_eq!(says(&shut), BOLTS, "{}", shut.detail);
     let why = "`pill` (part #10) cannot be put onto its link `b3` (part #5)";
     assert!(shut.detail.contains(why), "{}", shut.detail);
     let _ = std::fs::remove_dir_all(&dir);
@@ -297,9 +293,9 @@ fn a_bolt_of_a_link_has_no_excuse_with_the_plate_it_holds() {
         order(compile(&src))
     };
     let over = laid("0.03mm");
-    assert_eq!(over.outcome, OrderOutcome::Ordered, "{}", over.detail);
+    assert_eq!(says(&over), Says::Ordered, "{}", over.detail);
     let into = laid("(-0.03mm)");
-    assert!(into.has_no_order(), "{}", into.detail);
+    assert_eq!(says(&into), Says::NotFound, "{}", into.detail);
     let why = "lowered along its up it collides with the structure";
     assert!(into.detail.contains(why), "{}", into.detail);
 }

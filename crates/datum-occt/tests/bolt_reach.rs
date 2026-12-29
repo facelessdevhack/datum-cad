@@ -5,10 +5,11 @@
 mod common;
 
 use common::bolts::{as_stl, design, ordered, ordered_in, source, Random, SHAPES};
+use common::orders::{says, Says, BOLTS};
 use datum_core::assembly::{build_graph, solve, Transform};
 use datum_core::assembly_export::plan_assembly_export;
 use datum_core::geom::GeometryBackend;
-use datum_core::insertion::{solve_order, OrderOutcome};
+use datum_core::insertion::solve_order;
 use datum_core::ir::Design;
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
@@ -213,12 +214,7 @@ fn hold(case: &Case, dir: &Path) -> &'static str {
     let expected = case.expected();
     let kind = match expected {
         Expected::Engaged(deep) => {
-            assert_eq!(
-                order.outcome,
-                OrderOutcome::Ordered,
-                "{case:?}: {}",
-                order.detail
-            );
+            assert_eq!(says(&order), Says::Ordered, "{case:?}: {}", order.detail);
             let engaged = order.hardware[0].engaged;
             assert!(
                 (engaged - deep).abs() < 1e-4,
@@ -227,12 +223,7 @@ fn hold(case: &Case, dir: &Path) -> &'static str {
             "engaged"
         }
         Expected::Short(needed) => {
-            assert_eq!(
-                order.outcome,
-                OrderOutcome::Blocked,
-                "{case:?}: {}",
-                order.detail
-            );
+            assert_eq!(says(&order), BOLTS, "{case:?}: {}", order.detail);
             let told = format!(
                 "it is {} mm long, and its head comes to rest on `lid` (part #1) {needed} mm from \
                  where `base` (part #0) begins",
@@ -244,8 +235,8 @@ fn hold(case: &Case, dir: &Path) -> &'static str {
         }
         Expected::Undecided => {
             assert_eq!(
-                order.outcome,
-                OrderOutcome::Indeterminate,
+                says(&order),
+                Says::NotMeasured,
                 "{case:?}: {}",
                 order.detail
             );
@@ -257,12 +248,7 @@ fn hold(case: &Case, dir: &Path) -> &'static str {
             "undecided"
         }
         Expected::TooLong => {
-            assert_eq!(
-                order.outcome,
-                OrderOutcome::Blocked,
-                "{case:?}: {}",
-                order.detail
-            );
+            assert_eq!(says(&order), BOLTS, "{case:?}: {}", order.detail);
             assert!(
                 order.detail.contains("has no hole for its shank there"),
                 "{case:?}: {}",
@@ -338,9 +324,9 @@ fn engaged(body: &str, deep: f64) {
     assert!((found - deep).abs() < 1e-4, "{body}: {found}, not {deep}");
 }
 
-fn refused(body: &str, outcome: OrderOutcome, why: &str) {
+fn refused(body: &str, outcome: Says, why: &str) {
     let order = ordered(body);
-    assert_eq!(order.outcome, outcome, "{body}: {}", order.detail);
+    assert_eq!(says(&order), outcome, "{body}: {}", order.detail);
     assert!(order.detail.contains(why), "{body}: {}", order.detail);
 }
 
@@ -369,11 +355,7 @@ fn the_thread_is_where_the_part_is() {
         )
     };
     engaged(&nut(10), 2.0);
-    refused(
-        &nut(8),
-        OrderOutcome::Blocked,
-        "8 mm from where `nut` (part #1) begins",
-    );
+    refused(&nut(8), BOLTS, "8 mm from where `nut` (part #1) begins");
     // A boss with the thread, up through the lid.
     let boss = |length| {
         format!(
@@ -395,7 +377,7 @@ fn the_thread_is_where_the_part_is() {
     };
     refused(
         &spigot(10),
-        OrderOutcome::Blocked,
+        BOLTS,
         "ends inside `lid` (part #1), before it gets to `base`",
     );
     engaged(&spigot(16), 13.0);
@@ -410,7 +392,7 @@ fn the_thread_is_where_the_part_is() {
     };
     refused(
         &vent(8),
-        OrderOutcome::Indeterminate,
+        Says::NotMeasured,
         "is not shown to reach its thread: it ends in a hole wider than its thread, 3 mm before",
     );
     engaged(&vent(16), 5.0);
@@ -450,7 +432,7 @@ fn a_washer_lies_under_the_roof_that_lets_only_the_head_through() {
     engaged(&tube(8.0, 12), 7.5);
     refused(
         &tube(3.4, 12),
-        OrderOutcome::Blocked,
+        BOLTS,
         "on `lid` (part #1) 24.5 mm from where `base` (part #0) begins",
     );
 }
@@ -504,7 +486,7 @@ fn a_bolt_between_two_references_with_a_step_is_put_in() {
     engaged(&bridge(20), 4.0);
     refused(
         &bridge(12),
-        OrderOutcome::Blocked,
+        BOLTS,
         "on `lid` (part #4) 16 mm from where `base` (part #3) begins",
     );
 }
@@ -532,17 +514,13 @@ fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
     let plate = "bore_hole(cylinder(30mm, 9mm, datum_z()), 3mm, datum_z())";
     engaged(&bolted(drilled, plate, up, 12), 3.0);
     let short = "on `lid` (part #1) 9 mm from where `base` (part #0) begins";
-    refused(&bolted(drilled, plate, up, 8), OrderOutcome::Blocked, short);
+    refused(&bolted(drilled, plate, up, 8), BOLTS, short);
     // Drawn in place; the lid in a tray whose walls are higher.
     let lid = "cut(plate(20mm, 0mm, 9mm), bar(3.4mm, -1mm, 10mm))";
     let tray = "cut(plate(30mm, -10mm, 20mm), fuse(plate(22mm, 0mm, 21mm), bar(2.5mm, -9mm, 1mm)))";
     engaged(&bolted(lid, tray, up, 12), 3.0);
-    refused(&bolted(lid, tray, up, 8), OrderOutcome::Blocked, short);
-    refused(
-        &bolted(lid, tray, ["lid", "base"], 8),
-        OrderOutcome::Blocked,
-        short,
-    );
+    refused(&bolted(lid, tray, up, 8), BOLTS, short);
+    refused(&bolted(lid, tray, ["lid", "base"], 8), BOLTS, short);
     let sunk = "cut(plate(20mm, 0mm, 9mm), fuse(bar(3.4mm, -1mm, 10mm), bar(6mm, 5mm, 10mm)))";
     engaged(&bolted(sunk, tray, up, 8), 3.0);
     // (And there it is drawn: 5 mm up, its tip 3 mm in the tray's floor.)
@@ -555,7 +533,7 @@ fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
     let deep = "cut(plate(20mm, 0mm, 12mm), fuse(bar(3.4mm, -1mm, 13mm), bar(6mm, 8mm, 13mm)))";
     refused(
         &bolted(deep, tray, up, 8),
-        OrderOutcome::Blocked,
+        BOLTS,
         "on `lid` (part #1) 8 mm from where `base` (part #0) begins",
     );
     // A foot 6 mm thick at the bolt beside a wall 40 mm high; a cap of 6 mm, its skirt round the base.
@@ -566,7 +544,7 @@ fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
     for thin in [foot, cap] {
         engaged(&bolted(thin, block, up, 12), 6.0);
         let short = "on `lid` (part #1) 6 mm from where `base` (part #0) begins";
-        refused(&bolted(thin, block, up, 6), OrderOutcome::Blocked, short);
+        refused(&bolted(thin, block, up, 6), BOLTS, short);
     }
     // With the holes off the axis: measured there.
     let aside =
@@ -575,7 +553,7 @@ fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
     let block = aside(full, 2.5);
     let flat = aside("plate(30mm, 0mm, 9mm)", 3.4);
     engaged(&bolted(&flat, &block, up, 12), 3.0);
-    refused(&bolted(&flat, &block, up, 8), OrderOutcome::Blocked, short);
+    refused(&bolted(&flat, &block, up, 8), BOLTS, short);
     let thin = [
         "cut(plate(36mm, -10mm, 4mm), plate(30.4mm, -11mm, 0mm))",
         "fuse(plate(30mm, 0mm, 4mm), plate(8mm, 0mm, 20mm))",
@@ -585,10 +563,10 @@ fn a_bolt_on_the_stack_axis_is_long_enough_for_the_part_on_top() {
     }
     // Without holes there is no way for it, and too short is too short.
     let whole = "plate(30mm, 0mm, 9mm)";
-    refused(&bolted(whole, full, up, 8), OrderOutcome::Blocked, short);
+    refused(&bolted(whole, full, up, 8), BOLTS, short);
     let nowhere = "nowhere does its shank get through `lid`";
     for solid in [whole, thin[0], thin[1]] {
-        refused(&bolted(solid, full, up, 12), OrderOutcome::Blocked, nowhere);
+        refused(&bolted(solid, full, up, 12), BOLTS, nowhere);
     }
 }
 
@@ -635,20 +613,12 @@ fn a_bolt_without_a_place_is_measured_in_the_holes_of_its_width() {
     let short = "on `lid` (part #1) 16 mm from where `base` (part #0) begins";
     for bore in [3.4, 4.0, 5.0, 8.0] {
         engaged(&two(&base(bore), &hub(bore), 12), 8.0);
-        refused(
-            &two(&base(bore), &thick(bore), 12),
-            OrderOutcome::Blocked,
-            short,
-        );
+        refused(&two(&base(bore), &thick(bore), 12), BOLTS, short);
     }
     // (One that is as wide as the thread may be the place of one of them.)
     for lid in [hub(3.0), thick(3.0)] {
         let unknown = "where its hole is is not known: give both its interfaces a locator";
-        refused(
-            &two(&base(3.0), &lid, 12),
-            OrderOutcome::Indeterminate,
-            unknown,
-        );
+        refused(&two(&base(3.0), &lid, 12), Says::NotMeasured, unknown);
     }
     // A recess over the thread, as with a locator: wider than the head it ends before the thread, else in
     // a hole that may hold an insert.
@@ -666,14 +636,10 @@ fn a_bolt_without_a_place_is_measured_in_the_holes_of_its_width() {
         &|base, _, length| located(base, length),
     ] {
         let short = "on `lid` (part #1) 14 mm from where `base` (part #0) begins";
-        refused(&made(&recess(12.0), lid, 8), OrderOutcome::Blocked, short);
+        refused(&made(&recess(12.0), lid, 8), BOLTS, short);
         engaged(&made(&recess(12.0), lid, 16), 2.0);
         let insert = "it ends in a hole wider than its thread, 6 mm before the one of its width";
-        refused(
-            &made(&recess(5.0), lid, 8),
-            OrderOutcome::Indeterminate,
-            insert,
-        );
+        refused(&made(&recess(5.0), lid, 8), Says::NotMeasured, insert);
     }
 }
 
@@ -696,15 +662,15 @@ fn a_bolt_that_meets_nothing_of_its_part_is_not_ordered() {
     let elsewhere = "move(bar(2.5mm, -15mm, 1mm), 5mm, 0mm, 0mm)";
     // (Half a millimetre beside the edge, within the width of its head and of its nut: still beside.)
     let beside = "`ISO 4762 M3x12` passes beside `base` (part #0), and meets no thread";
-    refused(&at(17, elsewhere), OrderOutcome::Blocked, beside);
+    refused(&at(17, elsewhere), BOLTS, beside);
     refused(
         &at(20, elsewhere),
-        OrderOutcome::Blocked,
+        BOLTS,
         "`ISO 4762 M3x12` passes beside `base` (part #0), and meets no thread",
     );
     refused(
         &at(0, "bar(8mm, -21mm, 1mm)"),
-        OrderOutcome::Indeterminate,
+        Says::NotMeasured,
         "no material within the width of its head",
     );
     engaged(&at(5, elsewhere), 6.0);
@@ -726,15 +692,11 @@ fn a_bolt_that_ends_in_a_nut_trap_is_undecided() {
     };
     let why = "no nut or insert is modelled there";
     for below in ["bar(1mm, -1mm, 1mm)", "bar(3.4mm, -12mm, 1mm)"] {
-        refused(&trap(below, 8), OrderOutcome::Indeterminate, why);
+        refused(&trap(below, 8), Says::NotMeasured, why);
     }
     // (With a thread under the pocket it has to get there.)
     let short = "on `lid` (part #1) 8.1 mm from where `base` (part #0) begins";
-    refused(
-        &trap("bar(2.5mm, -12mm, 1mm)", 8),
-        OrderOutcome::Blocked,
-        short,
-    );
+    refused(&trap("bar(2.5mm, -12mm, 1mm)", 8), BOLTS, short);
 }
 
 // Value: protects=what is definitely wrong with a bolt is said, also where its reach is not known: one that
@@ -760,11 +722,11 @@ fn an_unknown_reach_hides_nothing_that_is_wrong() {
     ] {
         let why =
             format!("points away from {into}, which it is screwed into: its head sits on {on}");
-        refused(&body, OrderOutcome::Blocked, &why);
+        refused(&body, BOLTS, &why);
     }
     let narrow = made(8.0, 2.8, ["base", "lid"], 0);
     let why = "its shank is 3 mm thick, and `lid` (part #1) leaves it a hole of only 2.8 mm";
-    refused(&narrow, OrderOutcome::Blocked, why);
+    refused(&narrow, BOLTS, why);
 }
 
 // Value: protects=a head over a part that is a mesh and a solid in one sits on the higher of the two;
@@ -955,19 +917,19 @@ impl Deep {
         let d = self.compiled(dir);
         let g = build_graph(&d);
         let order = solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new());
-        let told = |outcome: OrderOutcome, why: &str| {
-            assert_eq!(order.outcome, outcome, "{self:?}: {}", order.detail);
+        let told = |outcome: Says, why: &str| {
+            assert_eq!(says(&order), outcome, "{self:?}: {}", order.detail);
             assert!(order.detail.contains(why), "{self:?}: {}", order.detail);
         };
         let deep = self.bolt - self.over() - self.recess;
         // (Where it only ends in the recess, that is as wide as its head or not.)
         let narrow = self.wide < HEAD;
         if deep > self.thread && self.located {
-            told(OrderOutcome::Blocked, "has no hole for its shank there");
+            told(BOLTS, "has no hole for its shank there");
             return "too long";
         }
         if deep > 0.0 {
-            told(OrderOutcome::Ordered, "");
+            told(Says::Ordered, "");
             let engaged = order.hardware[0].engaged;
             let due = self.engaged();
             assert!(
@@ -978,16 +940,16 @@ impl Deep {
         }
         if narrow && self.bolt > self.over() {
             if self.located && self.lip > 0.0 && self.off < 0.5 * CORE {
-                told(OrderOutcome::Blocked, "has no hole for its shank there");
+                told(BOLTS, "has no hole for its shank there");
                 return "in its way";
             }
             let before = format!("a hole wider than its thread, {} mm before", 0.0 - deep);
-            told(OrderOutcome::Indeterminate, &before);
+            told(Says::NotMeasured, &before);
             return "undecided";
         }
         let needed = self.over() + if narrow { 0.0 } else { self.recess };
         let short = format!("on `lid` (part #1) {needed} mm from where `base` (part #0) begins");
-        told(OrderOutcome::Blocked, &short);
+        told(BOLTS, &short);
         "short"
     }
 }
@@ -1057,17 +1019,13 @@ fn a_bolt_among_many_holes_is_measured_at_its_own() {
     std::thread::scope(|s| {
         s.spawn(|| {
             let short = "on `lid` (part #1) 12 mm from where `base` (part #0) begins";
-            refused(&made(&base, &own(3.4, 9), 8), OrderOutcome::Blocked, short);
+            refused(&made(&base, &own(3.4, 9), 8), BOLTS, short);
             engaged(&made(&base, &own(3.4, 9), 16), 4.0);
         });
         s.spawn(|| engaged(&made(&many, &lid, 8), 4.0));
         s.spawn(|| {
             let unknown = "give both its interfaces a locator";
-            refused(
-                &made(&one_deep, &lid, 8),
-                OrderOutcome::Indeterminate,
-                unknown,
-            );
+            refused(&made(&one_deep, &lid, 8), Says::NotMeasured, unknown);
         });
     });
 }
@@ -1093,8 +1051,8 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
         )
     };
     let nowhere = "nowhere does its shank get through `lid`";
-    refused(&bare(8), OrderOutcome::Blocked, nowhere);
-    refused(&bare(16), OrderOutcome::Blocked, nowhere);
+    refused(&bare(8), BOLTS, nowhere);
+    refused(&bare(16), BOLTS, nowhere);
     // A bore across the base, 8 mm under its top, is none.
     let bore = "move(rotate(cylinder(8mm, 60mm, datum_z()), 1, 0, 0, 90deg), 0mm, 30mm, -12mm)";
     let across = format!(
@@ -1102,7 +1060,7 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
     let lid = plate(40mm, 0mm, 4mm);\n{}",
         bolt(12)
     );
-    refused(&across, OrderOutcome::Blocked, nowhere);
+    refused(&across, BOLTS, nowhere);
 
     let dir = common::scratch("bolt_two_stls");
     let aside = |bar: &str| format!("move({bar}, 12mm, 0mm, 0mm)");
@@ -1136,22 +1094,23 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
     };
     let deep = format!("fuse({}, {})", aside(thread), aside(recess));
     for (parts, length, outcome) in [
-        (on_the_axis(), 12, OrderOutcome::Ordered),
-        (on_the_axis(), 8, OrderOutcome::Blocked),
-        (both(&aside(thread)), 12, OrderOutcome::Ordered),
-        (both(&deep), 12, OrderOutcome::Indeterminate),
-        (both(&deep), 20, OrderOutcome::Ordered),
-        (both(&deep), 8, OrderOutcome::Blocked),
+        (on_the_axis(), 12, Says::Ordered),
+        (on_the_axis(), 8, BOLTS),
+        (both(&aside(thread)), 12, Says::Ordered),
+        (both(&deep), 12, Says::NotMeasured),
+        (both(&deep), 20, Says::Ordered),
+        (both(&deep), 8, BOLTS),
         // (Their holes are read off both, and it is long enough wherever there might be another one.)
-        ([aside(thread), aside(through)], 12, OrderOutcome::Ordered),
+        ([aside(thread), aside(through)], 12, Says::Ordered),
     ] {
         let order = found(parts.clone(), length);
         assert_eq!(
-            order.outcome, outcome,
+            says(&order),
+            outcome,
             "{parts:?} {length}: {}",
             order.detail
         );
-        if outcome == OrderOutcome::Indeterminate {
+        if outcome == Says::NotMeasured {
             assert!(order.detail.contains(unknown), "{}", order.detail);
         }
     }
@@ -1309,18 +1268,14 @@ fn a_bolt_without_a_place_against_several_holes() {
         );
         let order = ordered_in(&dir, &imports, &body);
         let (outcome, why, kind) = match expected {
-            At::Engaged(_) => (OrderOutcome::Ordered, "", "engaged"),
-            At::Short => (OrderOutcome::Blocked, "does not reach its thread", "short"),
+            At::Engaged(_) => (Says::Ordered, "", "engaged"),
+            At::Short => (BOLTS, "does not reach its thread", "short"),
             // (Its shank gets nowhere into both, or its head falls through where it does.)
-            At::Nowhere => (OrderOutcome::Blocked, "through `lid`", "nowhere"),
-            At::Unknown => (
-                OrderOutcome::Indeterminate,
-                "is not shown to reach",
-                "unknown",
-            ),
+            At::Nowhere => (BOLTS, "through `lid`", "nowhere"),
+            At::Unknown => (Says::NotMeasured, "is not shown to reach", "unknown"),
         };
         let told = format!("{into:?} {through:?} {stl} {body}: {}", order.detail);
-        assert_eq!(order.outcome, outcome, "{told}");
+        assert_eq!(says(&order), outcome, "{told}");
         assert!(order.detail.contains(why), "{told}");
         if let At::Engaged(deep) = expected {
             let found = order.hardware[0].engaged;
@@ -1369,7 +1324,7 @@ fn a_hole_that_only_the_washer_covers_counts() {
     );
     refused(
         &made(&base, &format!("plate(50mm, 0mm, 4mm), {holes}")),
-        OrderOutcome::Indeterminate,
+        Says::NotMeasured,
         "at one of the holes both parts have, and not at another",
     );
     // Nor does a hole with a draft under a slot look like the others.
@@ -1384,7 +1339,7 @@ fn a_hole_that_only_the_washer_covers_counts() {
     );
     refused(
         &made(&base, &format!("plate(50mm, 0mm, 4mm), {holes}")),
-        OrderOutcome::Indeterminate,
+        Says::NotMeasured,
         "at one of the holes both parts have, and not at another",
     );
     // A foot of 4 mm beside a wall: the hole is there, and not 20 mm deep.
@@ -1454,7 +1409,7 @@ fn a_hole_beside_the_other_part_is_no_place() {
     engaged(&made(&base, &small(0, 8, &two(through)), 12), 4.0);
     refused(
         &made(&base, &small(0, 8, &two(through)), 6),
-        OrderOutcome::Blocked,
+        BOLTS,
         "on `lid` (part #1) 8 mm from where `base` (part #0) begins",
     );
     let lid = large(0, 8, &format!("{}, {}", two(through), at(30, 0, through)));
@@ -1503,13 +1458,13 @@ fn an_stl_over_a_wide_bore_leaves_a_bolt_undecided() {
     let drafted = "move(move(cone(14mm, 12mm, 30mm, datum_z()), 0mm, 0mm, -25mm), 8mm, 0mm, 0mm)";
     let wide = |x: i32| format!("move(box(100mm, 170mm, 30mm), {x}mm, -30mm, -25mm)");
     let beside = |bar: &str| format!("fuse({}, {})", at(8, bar), at(-8, bore));
-    let (undecided, ordered) = (OrderOutcome::Indeterminate, OrderOutcome::Ordered);
-    let no = OrderOutcome::Blocked;
+    let (undecided, ordered) = (Says::NotMeasured, Says::Ordered);
+    let no = BOLTS;
     for (hole, length, stl, solid) in [
         (at(8, bore), 12, undecided, undecided),
         (window.clone(), 12, undecided, undecided),
         (drafted.to_string(), 12, undecided, undecided),
-        (window, 6, OrderOutcome::Blocked, OrderOutcome::Blocked),
+        (window, 6, BOLTS, BOLTS),
         // (The lid all over one, or beside the middle of its wall; one that begins beside the lid.)
         ("plate(60mm, -21mm, 1mm)".into(), 12, undecided, undecided),
         (wide(4), 12, undecided, undecided),
@@ -1536,7 +1491,7 @@ fn an_stl_over_a_wide_bore_leaves_a_bolt_undecided() {
     return assembly(base, lid);"
             );
             let order = ordered_in(&dir, &import, &body);
-            assert_eq!(order.outcome, outcome, "{body}: {}", order.detail);
+            assert_eq!(says(&order), outcome, "{body}: {}", order.detail);
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -1565,7 +1520,7 @@ fn a_bolt_has_play_in_the_lid_over_an_stl() {
     let one_deeper = "move(bar(6mm, -8mm, 1mm), 25mm, 15mm, 0mm)";
     let drafted = "move(fuse(bar(8mm, -8mm, 1mm), move(cone(2.4mm, 2.6mm, 12mm, datum_z()), 0mm, 0mm, -19mm)), 0mm, 28mm, 0mm)";
     let slotted = "move(fuse(bar(8mm, -8mm, 1mm), bar(2.5mm, -19mm, 1mm)), 0mm, 28mm, 0mm)";
-    let (blocked, open) = (OrderOutcome::Blocked, OrderOutcome::Indeterminate);
+    let (blocked, open) = (BOLTS, Says::NotMeasured);
     for (name, more, length, found) in [
         ("pocket", pocket.to_string(), 12, Ok(6.0)),
         ("plain", "bar(1mm, -1mm, 1mm)".into(), 12, Ok(6.0)),
@@ -1606,7 +1561,7 @@ fn a_bolt_has_play_in_the_lid_over_an_stl() {
             let order = ordered_in(&dir, &import, &body);
             let told = format!("{name} {off:?}: {}", order.detail);
             match found {
-                Err(outcome) => assert_eq!(order.outcome, outcome, "{told}"),
+                Err(outcome) => assert_eq!(says(&order), outcome, "{told}"),
                 Ok(deep) => {
                     assert!(order.is_ordered(), "{told}");
                     let step = &order.hardware[0];
@@ -1666,7 +1621,7 @@ fn a_slot_in_an_stl_is_no_round_hole() {
                 assert!(order.is_ordered(), "{told}");
                 assert!((order.hardware[0].engaged - 6.0).abs() < 1e-4, "{told}");
             } else {
-                assert_eq!(order.outcome, OrderOutcome::Indeterminate, "{told}");
+                assert_eq!(says(&order), Says::NotMeasured, "{told}");
             }
         }
     }
@@ -1784,7 +1739,7 @@ fn a_lid_with_a_skirt_is_the_upper_part() {
                 let order = ordered_in(&dir, &import, &body);
                 let told = format!("{body}: {}", order.detail);
                 if length == 6 {
-                    assert_eq!(order.outcome, OrderOutcome::Blocked, "{told}");
+                    assert_eq!(says(&order), BOLTS, "{told}");
                     let short = "on `lid` (part #1) 6 mm from where `base` (part #0) begins";
                     assert!(order.detail.contains(short), "{told}");
                     continue;
@@ -1834,7 +1789,7 @@ fn two_ribs_are_no_thread() {
         for wide in [0.2, 0.5] {
             let short = "on `lid` (part #1) 12 mm from where `base` (part #0) begins";
             let made = |length| bolted(&recess(12.0), &ribs(wide), located, length);
-            refused(&made(8), OrderOutcome::Blocked, short);
+            refused(&made(8), BOLTS, short);
             engaged(&made(16), 4.0);
         }
         let tall = |w: f64, l: f64| {
@@ -1885,7 +1840,7 @@ fn a_bolt_that_touches_the_side_of_its_part_is_beside_it() {
     return assembly(base, lid);"
         );
         let beside = "`ISO 4762 M3x8` passes beside `base` (part #0), and meets no thread";
-        refused(&body, OrderOutcome::Blocked, beside);
+        refused(&body, BOLTS, beside);
     }
 }
 
@@ -1920,23 +1875,15 @@ fn a_washer_may_go_in_before_its_bolt() {
     engaged(&bridge(&two, 6.0, 10, washer), 4.5);
     engaged(&bridge(&all, 8.0, 16, washer), 10.5);
     let first = "the washer alone gets to its place from the side, and the bolt alone after it";
-    refused(
-        &bridge(&two, 6.0, 16, washer),
-        OrderOutcome::Indeterminate,
-        first,
-    );
+    refused(&bridge(&two, 6.0, 16, washer), Says::NotMeasured, first);
     refused(
         &bridge(&door(2.0), 6.0, 16, washer),
-        OrderOutcome::Indeterminate,
+        Says::NotMeasured,
         first,
     );
     for closed in [all.clone(), door(0.4)] {
         let shut = "cannot be put in: `lid` (part #1) is in its way";
-        refused(
-            &bridge(&closed, 6.0, 16, washer),
-            OrderOutcome::Blocked,
-            shut,
-        );
+        refused(&bridge(&closed, 6.0, 16, washer), BOLTS, shut);
     }
 }
 

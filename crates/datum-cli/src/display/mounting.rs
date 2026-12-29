@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{gear_train_diagnostics, member_display_names, solve, AssemblyGraph};
-use datum_core::insertion::{InsertionOrder, OrderOutcome};
+use datum_core::insertion::InsertionOrder;
 use datum_core::ir::{Design, ShapeId};
 use datum_core::mounting_pose::{set_back, Deliverable};
 use datum_view_proto::{BBox, Group, Mounting, Mountings, NoOrder, QueryError, Scene};
@@ -289,21 +289,29 @@ fn unplaced(assembled: &Assembled, here: &Deliverable<'_>) -> Option<NoOrder> {
 
 /// What the search says of an order it has not found, with the parts it could not bring in.
 fn no_order(assembled: &Assembled, order: &InsertionOrder) -> NoOrder {
-    let what = match order.outcome {
-        OrderOutcome::Blocked => {
-            "datum found no order in which all parts go in without a collision"
-        }
+    const NONE: &str = "datum found no order in which all parts go in without a collision";
+    let what = match (order.proof(), &order.no_way) {
+        (Some(_), _) => "there is no order in which all parts go in without a collision",
+        (_, Some(_)) => NONE,
         _ => "datum could not find out in which order the parts go in",
     };
     let hardware = &order.stuck_hardware;
-    let why = match (order.chain_diagnostics.first(), hardware.is_empty()) {
+    let mut why = match (order.chain_diagnostics.first(), hardware.is_empty()) {
+        _ if what == NONE => format!(
+            "{what}, and nothing shows that there is none: {}",
+            order.detail
+        ),
         (Some(d), _) => format!("{what}: {}", d.message),
         (None, false) => {
             let why: Vec<&str> = hardware.iter().map(|h| h.why.as_str()).collect();
             format!("{what}: {}", why.join("; "))
         }
+        (None, true) if order.proof().is_some() => what.to_string(),
         (None, true) => format!("{what}. `datum assembly` says more"),
     };
+    if let Some(proof) = order.proof() {
+        why = format!("{why}; proven: {}", proof.said());
+    }
     let members = &assembled.placed.members;
     // All of them, the base too: then none was tried, and none is stuck more than another.
     let tried = order.blocked.len() < members.len();
@@ -385,6 +393,7 @@ pub(super) struct Settled<'a> {
 mod tests {
     use super::super::build::{compile, compile_for_viewer, construct, Outcome};
     use super::*;
+    use datum_core::insertion::{NoWay, OrderOutcome};
     use datum_core::ir::ShapeKind;
     use datum_core::joints::{JointName, JointValue};
 
@@ -445,7 +454,8 @@ hole = { standing = \"0mm\" }
             search(&self.made, &self.known, &self.sources, |_, _| {
                 during(&self.dir.path().join("pair.datum"));
                 Some(InsertionOrder {
-                    outcome: OrderOutcome::Blocked,
+                    outcome: OrderOutcome::Indeterminate,
+                    no_way: Some(NoWay::default()),
                     order: vec![0],
                     blocked: vec![1],
                     ..InsertionOrder::default()

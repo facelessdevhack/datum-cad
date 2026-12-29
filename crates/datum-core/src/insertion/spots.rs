@@ -121,14 +121,9 @@ impl Wrong {
         bolts: &[Loose],
     ) -> InsertionOrder {
         let order = self.order(bolts);
-        let connectors = order.stuck_hardware.iter().map(|s| s.connector);
-        let proof = super::proof::of_the_bolts(design, graph, connectors);
-        match proof.filter(|_| self.status == Status::Fail) {
-            Some(proof) => InsertionOrder {
-                detail: proof.added_to(&order.detail),
-                ..order
-            },
-            None => order,
+        match self.status {
+            Status::Fail => order.measured(design, graph),
+            _ => order,
         }
     }
 
@@ -141,24 +136,18 @@ impl Wrong {
             blocker: None,
             why: self.why.clone(),
         });
-        let (outcome, detail) = match self.status {
-            Status::Fail => (
-                OrderOutcome::Blocked,
-                format!("no insertion order: {}", self.why),
-            ),
-            _ => (
-                OrderOutcome::Indeterminate,
-                format!(
-                    "insertion order is indeterminate: {}; not silently reported as assemblable",
-                    self.why
-                ),
-            ),
-        };
+        let stuck: Vec<StuckHardware> = stuck.collect();
+        if self.status == Status::Fail {
+            return super::reach::stuck_bolts(stuck);
+        }
         InsertionOrder {
-            outcome,
+            outcome: OrderOutcome::Indeterminate,
             order: vec![0],
-            detail,
-            stuck_hardware: stuck.collect(),
+            detail: format!(
+                "insertion order is indeterminate: {}; not silently reported as assemblable",
+                self.why
+            ),
+            stuck_hardware: stuck,
             ..Default::default()
         }
     }
@@ -616,7 +605,7 @@ pub(super) fn wherever(
         each.collect()
     };
     let left_out = solve(&without(None));
-    if left_out.has_no_order() {
+    if left_out.is_stuck() {
         return left_out;
     }
     let first = |i: usize| !bolts[..i].iter().any(|o| o.like == bolts[i].like);
@@ -632,7 +621,7 @@ pub(super) fn wherever(
         let mut last = None;
         for (place, spot) in bolts[i].spots.iter().enumerate() {
             let found = solve(&without(Some((i, place))));
-            if found.has_no_order() {
+            if found.is_stuck() {
                 does_not.push(spot.at);
                 last = Some(found);
             } else {
@@ -694,6 +683,8 @@ pub(super) fn wherever(
         if let Some((b, (_, [goes_in, does_not]))) = of {
             let why = b.at_one_of_several(goes_in, does_not);
             order.detail = order.detail.replace(&stuck.why, &why);
+            let notes = order.no_way.iter_mut().flat_map(|n| &mut n.notes);
+            notes.for_each(|note| *note = note.replace(&stuck.why, &why));
             stuck.why = why;
         }
     }

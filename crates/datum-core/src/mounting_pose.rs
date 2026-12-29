@@ -577,7 +577,7 @@ pub fn mounted_in(order: &InsertionOrder, pose: MountingPose) -> InsertionOrder 
         .map_or_else(String::new, |words| format!("; {words}"));
     match pose.emitted {
         Some(number) => InsertionOrder {
-            outcome: order.outcome,
+            outcome: order.outcome.clone(),
             order: order.order.clone(),
             detail: format!(
                 "put together as emitted pose #{number}, the same machine, whose insertion order \

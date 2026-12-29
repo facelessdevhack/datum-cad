@@ -2187,7 +2187,8 @@ fn uncertified_joints(report: &datum_core::joint::JointReport) -> Vec<usize> {
 }
 
 /// The verdict of a jointed design's insertion order on the proof lattice, with its
-/// diagnostic: no order → `E0737` (FAIL), unmeasured → `W0721` (INDETERMINATE).
+/// diagnostic: proven that there is no order → `E0737` (FAIL), none found or unmeasured → `W0721`
+/// (INDETERMINATE).
 ///
 /// Over every jointed deliverable's order ([`joint_orders`]): the worst verdict, one
 /// diagnostic per deliverable that is not a pass (at its first joint).
@@ -2216,13 +2217,8 @@ fn order_verdict(
     use datum_core::discharge::Status;
     // (W6b) A ride's chain decided it: its own localized codes (E0763–E0767 / W0750), not
     // a generic blocked-joint E0737.
-    if (o.has_no_order() || o.is_indeterminate()) && !o.chain_diagnostics.is_empty() {
-        let status = if o.has_no_order() {
-            Status::Fail
-        } else {
-            Status::Indeterminate
-        };
-        return (status, o.chain_diagnostics.clone());
+    if !o.is_ordered() && !o.chain_diagnostics.is_empty() {
+        return (o.status(), o.chain_diagnostics.clone());
     }
     if o.has_no_order() {
         let d = datum_core::Diagnostic::error(
@@ -4011,18 +4007,7 @@ fn report_checks(
     // certified insertion interference below.
     // (The gate's order of a JOINTED deliverable is reused: `assemble_deliverable`.)
     let joint_orders = gate_orders.to_vec();
-    report::finding(
-        "insertion order",
-        if order.has_no_order() {
-            datum_core::discharge::Status::Fail
-        } else if order.is_indeterminate() {
-            datum_core::discharge::Status::Indeterminate
-        } else {
-            datum_core::discharge::Status::Pass
-        },
-        order.outcome.label(),
-        &order.detail,
-    );
+    report::order("insertion order", &order);
     if order.is_ordered() {
         report::line(format_args!(
             "insertion order: {}",
@@ -4332,7 +4317,13 @@ fn report_checks(
                     access.indeterminate()
                 ));
             }
-            if order.is_indeterminate() {
+            if order.no_way.is_some() {
+                report::warning(
+                    "no order was found in which everything goes in, and nothing shows that there is none \
+                     (indeterminate): free the way that is told above, or make sure by hand that the \
+                     part goes in",
+                );
+            } else if order.is_indeterminate() {
                 report::warning(
                     "the insertion order could not be confidently decided (indeterminate)",
                 );

@@ -25,7 +25,7 @@ use crate::collide::{
 use crate::discharge::Status;
 use crate::geom::{BBox, Handle};
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 /// How exactly (mm) it is measured where a part may turn; a way of no more is only play.
@@ -198,7 +198,18 @@ impl<'a> Asked<'a> {
 
     /// How far (mm) it goes straight on along `axis` past everything. `None`: no way worth the name.
     fn room(&mut self, backend: &mut impl GeometryBackend, axis: [f64; 3]) -> Option<f64> {
+        let (far, _) = self.reach(backend, axis)?;
+        (far > NEAR_MM).then_some(far)
+    }
+
+    /// How far (mm) it goes straight on along `axis`, and what ends that (`None`: nothing does).
+    fn reach(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        axis: [f64; 3],
+    ) -> Option<(f64, Option<usize>)> {
         let mut far = retraction_along(&self.geom.boxes, &self.reach, axis);
+        let mut by = None;
         if !far.is_finite() {
             return None;
         }
@@ -210,6 +221,7 @@ impl<'a> Asked<'a> {
             if apart_all_the_way(&whole) {
                 continue;
             }
+            let before = far;
             far = match Pair::of(backend, &whole, (self.poses, self.work)) {
                 Some(pair) => match pair.first_hit(&whole, far) {
                     Some(ends) => {
@@ -229,12 +241,15 @@ impl<'a> Asked<'a> {
                     }
                 }
             };
+            if far < before {
+                by = Some(pair.1);
+            }
             if far <= NEAR_MM {
                 self.pairs[..=at].rotate_right(1);
-                return None;
+                break;
             }
         }
-        Some(far)
+        Some((far, by))
     }
 
     /// Add to `found` the ways that turn off the straight leg `(axis, room)`. Whether there are `most`.
@@ -345,21 +360,41 @@ type Pose = ((Handle, Handle), [u64; 3]);
 /// The poses judged so far. (Every turn is asked from the same few places, and once more where the search
 /// begins again.)
 #[derive(Clone, Default)]
-pub(super) struct Poses(Arc<Mutex<BTreeMap<Pose, Known>>>);
+pub(super) struct Poses {
+    known: Arc<Mutex<BTreeMap<Pose, Known>>>,
+    /// The parts that came to the end of the work they may spend, the last time nothing was found for them.
+    cut_short: Arc<Mutex<BTreeSet<usize>>>,
+}
 
 impl Poses {
+    /// Those of the `parts` that were asked where they turn aside, and not to the end.
+    pub(super) fn cut_short(&self, parts: &[usize]) -> Vec<usize> {
+        let ended = self.cut_short.lock();
+        let ended = |m: &&usize| ended.as_ref().is_ok_and(|all| all.contains(m));
+        parts.iter().filter(ended).copied().collect()
+    }
+
+    fn note(&self, m: usize, cut_short: bool) {
+        if let Ok(mut all) = self.cut_short.lock() {
+            match cut_short {
+                true => all.insert(m),
+                false => all.remove(&m),
+            };
+        }
+    }
+
     fn at(to: [f64; 3]) -> [u64; 3] {
         // (0 and -0 are one place.)
         to.map(|x| (x + 0.0).to_bits())
     }
 
     fn get(&self, bodies: (Handle, Handle), to: [f64; 3]) -> Option<Known> {
-        let known = self.0.lock().ok()?;
+        let known = self.known.lock().ok()?;
         known.get(&(bodies, Self::at(to))).copied()
     }
 
     fn set(&self, bodies: (Handle, Handle), to: [f64; 3], known: Known) {
-        if let Ok(mut all) = self.0.lock() {
+        if let Ok(mut all) = self.known.lock() {
             all.insert((bodies, Self::at(to)), known);
         }
     }
@@ -515,7 +550,7 @@ impl<'w> Pair<'w> {
 
 /// Where on the way from one end to the other `holds` ends, between two places [`NEAR_MM`] apart: it holds
 /// at the first end, and not at the second one.
-fn nearest([mut yes, mut no]: [f64; 2], mut holds: impl FnMut(f64) -> bool) -> [f64; 2] {
+pub(super) fn nearest([mut yes, mut no]: [f64; 2], mut holds: impl FnMut(f64) -> bool) -> [f64; 2] {
     for _ in 0..HALVINGS {
         let middle = 0.5 * (yes + no);
         // (Two numbers next to each other have no middle.)
@@ -641,7 +676,60 @@ impl Limit {
     }
 }
 
+/// How far (mm) a body comes straight out of its place, and along which unit direction.
+pub(super) type Farthest = Option<(f64, [f64; 3])>;
+
 impl<'a> LocatedGeom<'a> {
+    /// How far `m` comes out of the state `present` on the straight way that leads farthest, once the hardware that
+    /// can go has gone, and what is in its way there: what holds it, what ends that way, or, of a part that does not
+    /// move at all, what is in the way in any direction. A part that a joint guides, or that costs too much to look
+    /// at, is only told what is in its way.
+    pub(super) fn farthest(
+        &self,
+        backend: &mut impl GeometryBackend,
+        m: usize,
+        present: &[bool],
+    ) -> (Farthest, Vec<usize>) {
+        const WORK: usize = 100_000;
+        let mut judge = Judge::new(self, OrderSearch::Pruned);
+        let mut own = |x: usize, state: &[bool]| judge.status(self, backend, x, state);
+        let own = self.unfasten(m, present, &mut own);
+        if own.status != Status::Pass {
+            return (None, self.fittings(m, &own.left));
+        }
+        let there = own.left;
+        let straight = self.cands[m].iter().filter(|c| c.pre.is_none());
+        let straight = each_once(straight.map(|c| c.axis));
+        let work = Purse {
+            may: WORK,
+            spent: Cell::new(0),
+        };
+        let (mut best, mut by): (Farthest, Vec<usize>) = (None, Vec::new());
+        if self.both_ways[m] && !self.slid[m] && advanced::plain(self, m) {
+            let mut asked = Asked::new(self, backend, (m, &there), (&self.poses, &work));
+            for axis in straight {
+                // (What ends nowhere is stopped by something else than a part.)
+                let Some((far, Some(o))) = asked.reach(backend, axis) else {
+                    continue;
+                };
+                if work.empty() {
+                    break;
+                }
+                let before = best.map_or(0.0, |(mm, _)| mm);
+                if far > before.max(NEAR_MM) {
+                    (best, by) = (Some((far, axis)), vec![o]);
+                } else if best.is_none() && !by.contains(&o) {
+                    by.push(o);
+                }
+            }
+            return (best, by);
+        }
+        let others = self.without(m, &there);
+        let hits = (0..others.len()).filter(|&o| others[o]);
+        let hits = hits.filter(|&o| judge.past(self, backend, (m, 0), o) == Status::Fail);
+        (None, hits.collect())
+    }
+
     /// The limit of work of `parts` of the state `present`.
     fn limit(
         &self,
@@ -777,6 +865,7 @@ impl<'a> LocatedGeom<'a> {
             let began = std::time::Instant::now();
             let ways = self.ways_aside(backend, solved, (m, &there), (1, &work));
             let spent = limit.settle(m, &work);
+            self.poses.note(m, ways.is_empty() && work.empty());
             let found = !ways.is_empty();
             let what = format!("  structure: #{m} may turn aside: {found} ({spent} units of work)");
             crate::ride_assembly::note(&what, began);
@@ -824,6 +913,7 @@ impl<'a> SpringSearch<'a> {
                 let began = std::time::Instant::now();
                 let ways = geom.ways_aside(backend, solved, (m, &left), (MOST_WAYS, &work));
                 let spent = limit.settle(m, &work);
+                geom.poses.note(m, ways.is_empty() && work.empty());
                 let found = ways.len();
                 let what = format!(
                     "  mounting search: {found} ways of #{m} turn aside ({spent} units of work)"

@@ -547,16 +547,7 @@ impl RootReport<'_> {
         // what to write where the machine only stands in that.)
         let unordered = |o: &&InsertionOrder| !o.is_ordered() && !o.chain_diagnostics.is_empty();
         if let Some(order) = self.order.filter(unordered) {
-            crate::report::finding(
-                "mounting order",
-                if order.has_no_order() {
-                    Status::Fail
-                } else {
-                    Status::Indeterminate
-                },
-                order.outcome.label(),
-                &order.detail,
-            );
+            crate::report::order("mounting order", order);
         }
         let springs = render(self.scoped, source, self.springs, self.motion, self.order);
         (joint::worst(status, springs), ways)
@@ -731,13 +722,7 @@ pub(crate) fn render(
     }
     if let Some(site) = first_site {
         if let Some(order) = order {
-            let mount = if order.has_no_order() {
-                Status::Fail
-            } else if order.is_indeterminate() {
-                Status::Indeterminate
-            } else {
-                Status::Pass
-            };
+            let mount = order.status();
             status = joint::worst(status, mount);
             if mount != Status::Pass {
                 if order.chain_diagnostics.is_empty() {

@@ -17,7 +17,8 @@ use datum_core::mounting_pose::{self, Deliverable};
 /// deliverable has springs, the order of the pose it is put together in: first another emitted
 /// pose of the same machine (its own order is `of(k)`, asked only of one this pose is reached
 /// from), then the deliverable's own pose set back onto its stops, searched with the same
-/// `uncertified` joints. `own` when there is no such pose.
+/// `uncertified` joints. `own` when there is no such pose: with its proof that there is no order
+/// only where each pose has one.
 pub(crate) fn settle(
     design: &Design,
     roots: &[Option<ShapeId>],
@@ -36,6 +37,7 @@ pub(crate) fn settle(
     if !here.has_springs() {
         return own;
     }
+    let mut may_go_together = false;
     for (k, &other) in roots.iter().enumerate() {
         if other == root {
             continue;
@@ -44,13 +46,19 @@ pub(crate) fn settle(
         let Some(pose) = mounting_pose::reached_from(&here, &there, k + 1) else {
             continue;
         };
-        let ordered = of(k).filter(|o| o.is_ordered() && o.mounting_pose.is_none());
+        let found = of(k);
+        may_go_together |= !found.as_ref().is_some_and(InsertionOrder::has_no_order);
+        let ordered = found.filter(|o| o.is_ordered() && o.mounting_pose.is_none());
         if let Some(order) = ordered {
             return mounting_pose::mounted_in(&order, pose);
         }
     }
+    let own = |may_go_together| match may_go_together {
+        true => own.not_in_every_pose(),
+        false => own,
+    };
     let Some(pose) = mounting_pose::home(&here) else {
-        return own;
+        return own(may_go_together);
     };
     let back = mounting_pose::set_back(&here.design, pose.joint, pose.at);
     let solved = datum_core::assembly::solve(&back, &here.graph);
@@ -59,7 +67,7 @@ pub(crate) fn settle(
     if order.is_ordered() {
         mounting_pose::mounted_in(&order, pose)
     } else {
-        own
+        own(may_go_together || !order.has_no_order())
     }
 }
 
