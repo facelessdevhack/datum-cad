@@ -1,8 +1,11 @@
 //! What cannot be read in a file is an error, or it does not matter. The bodies are known: a block and a drum, written by
 //! this crate, in which one record after the other is made unreadable. Whatever is read then has the volume it had.
 
+use occt_step::destep::Parameters;
 use occt_step::for_datum::{import_step, write_step, StepTree};
 use occt_step::step_control::WorkSession;
+use occt_step::step_data::{StepModel, StepWriter};
+use occt_step::step_file::step_file_read;
 use occt_step::Result;
 use occt_topo::{Builder, Shape};
 
@@ -33,6 +36,82 @@ fn read(text: &str) -> [Option<f64>; 2] {
     [whole, tree.ok().map(|all| all.iter().map(|(s, _)| volume(s)).sum())]
 }
 
+const VOLUME: f64 = 1000. + std::f64::consts::PI * 36. * 7.;
+
+fn check_volume(text: &str, expected: f64) {
+    for v in read(text) {
+        assert!(v.is_some_and(|v| (v - expected).abs() < 1e-6 * expected), "expected {expected}, got {v:?}");
+    }
+}
+
+fn rewritten(text: &str) -> String {
+    let mut model = StepModel::new(Parameters::from_static());
+    step_file_read(text.into(), &mut model).unwrap();
+    let mut writer = StepWriter::new(&model);
+    writer.send_model().unwrap();
+    String::from_utf8(writer.finish().0).unwrap()
+}
+
+#[test]
+fn converted_degrees_can_have_derived_dimensions() {
+    let text = text();
+    let radian = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )";
+    assert!(text.contains(radian));
+    let degrees = text.replace(radian, "(CONVERSION_BASED_UNIT('DEGREE',#9002)NAMED_UNIT(*)PLANE_ANGLE_UNIT())");
+    let degrees = degrees.replacen(
+        "DATA;",
+        &format!(
+            "DATA;\n#9001 = {radian};\n\
+             #9002 = PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(1.745329251994E-2),#9001);"
+        ),
+        1,
+    );
+    check_volume(&degrees, VOLUME);
+    check_volume(&rewritten(&degrees), VOLUME);
+    let explicit = degrees.replace("#9002)NAMED_UNIT(*)", "#9002)NAMED_UNIT(#9003)")
+        .replacen("DATA;", "DATA;\n#9003 = DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);", 1);
+    check_volume(&explicit, VOLUME);
+    assert!(rewritten(&explicit).contains("NAMED_UNIT(#"));
+    assert_eq!(read(&degrees.replace("'DEGREE',#9002", "'DEGREE',$")), [None, None]);
+    assert_eq!(read(&degrees.replace("'DEGREE',#9002", "'DEGREE',#9001")), [None, None]);
+    assert_eq!(read(&degrees.replace("1.745329251994E-2", "0.")), [None, None]);
+    assert_eq!(read(&degrees.replace(".RADIAN.", ".BAD.")), [None, None]);
+    assert_eq!(read(&degrees.replace("#9002)NAMED_UNIT(*)", "#9002)NAMED_UNIT($)")), [None, None]);
+    assert_eq!(read(&degrees.replace("#9002)NAMED_UNIT(*)", "#9002)NAMED_UNIT(#9001)")), [None, None]);
+}
+
+#[test]
+fn the_solid_angle_can_precede_the_si_unit() {
+    let text = text();
+    let unit = "( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() )";
+    assert!(text.contains(unit));
+    let reordered = text.replace(unit, "(NAMED_UNIT(*)SOLID_ANGLE_UNIT()SI_UNIT($,.STERADIAN.))");
+    check_volume(&reordered, VOLUME);
+    assert_eq!(read(&reordered.replace("$,.STERADIAN.", ".STERADIAN.")), [None, None]);
+    assert_eq!(read(&reordered.replace(".STERADIAN.", ".BAD.")), [None, None]);
+}
+
+#[test]
+fn a_bad_length_unit_must_not_change_the_scale() {
+    let text = text();
+    let mm = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )";
+    let inches = text.replace(mm, "(CONVERSION_BASED_UNIT('INCH',#9002)LENGTH_UNIT()NAMED_UNIT(#9003))");
+    let inches = inches.replacen(
+        "DATA;",
+        &format!(
+            "DATA;\n#9001 = {mm};\n\
+             #9002 = LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001);\n\
+             #9003 = DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);"
+        ),
+        1,
+    );
+    check_volume(&inches, VOLUME * 25.4_f64.powi(3));
+    assert_eq!(read(&inches.replace("'INCH',#9002", "'INCH',#9001")), [None, None]);
+    assert_eq!(read(&inches.replace(".MILLI.", ".BAD.")), [None, None]);
+    assert_eq!(read(&text.replace(".MILLI.,.METRE.", ".METRE.")), [None, None]);
+    assert_eq!(read(&text.replace(".MILLI.", ".BAD.")), [None, None]);
+}
+
 #[test]
 fn what_cannot_be_read_is_an_error_or_does_not_matter() {
     damage_one_in(11);
@@ -47,10 +126,7 @@ fn whatever_cannot_be_read_is_an_error_or_does_not_matter() {
 /// Of all ways to damage a record, one in `n`.
 fn damage_one_in(n: usize) {
     let text = text();
-    let right = 1000. + std::f64::consts::PI * 36. * 7.;
-    for v in read(&text) {
-        assert!((v.unwrap() - right).abs() < 1e-6 * right, "{v:?}");
-    }
+    check_volume(&text, VOLUME);
     let (head, data) = text.split_once("DATA;").unwrap();
     let records: Vec<&str> = data.split_inclusive(";\n").collect();
     let mut kinds = std::collections::BTreeMap::new();
@@ -79,7 +155,7 @@ fn damage_one_in(n: usize) {
             for (way, v) in read(&format!("{head}DATA;{body}")).into_iter().enumerate() {
                 match v {
                     None => errors += 1,
-                    Some(v) if (v - right).abs() < 1e-6 * right => {
+                    Some(v) if (v - VOLUME).abs() < 1e-6 * VOLUME => {
                         harmless += 1;
                         *kinds.entry(rest.split('(').next().unwrap().trim()).or_insert(0) += 1;
                     }
