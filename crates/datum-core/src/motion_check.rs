@@ -5452,7 +5452,7 @@ fn main() {
             },
             mbox: unit,
             swept: unit,
-            rel: Vec::new(),
+            rel: Default::default(),
             inv: false,
             slack: 0.0,
         };
@@ -5545,7 +5545,7 @@ fn main() {
                 },
                 mbox: unit,
                 swept: unit,
-                rel: vec![Some(Transform::IDENTITY)],
+                rel: vec![Some(Transform::IDENTITY)].into(),
                 inv: false,
                 slack: 0.0,
             };
@@ -5676,7 +5676,7 @@ fn main() {
                 },
                 mbox: unit,
                 swept: unit,
-                rel,
+                rel: rel.into(),
                 inv: false,
                 slack: 0.0,
             }

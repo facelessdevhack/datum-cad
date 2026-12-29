@@ -962,8 +962,8 @@ fn assembly_blocked_screw_example_reports_obstruction_and_exits_nonzero() {
     // The accessibility-fail case: the top plate covers the inner (a-b) screw heads,
     // so a tool cannot reach them along the screw axis. The fasteners are reported
     // OBSTRUCTED (naming the blocking part) and the command exits nonzero — even
-    // though there are NO loose parts and NO collisions (the obstruction alone fails
-    // the build).
+    // though there are NO loose parts and no two PARTS collide (what collides with the
+    // top plate are the heads of those screws).
     let (ok, stdout) = run(&["assembly", &example("blocked_screw.datum")]);
     assert!(
         !ok,

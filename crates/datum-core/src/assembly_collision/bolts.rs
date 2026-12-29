@@ -5,7 +5,7 @@
 use super::{box_gap, finish_pair, member_box, PairCollision, APART_EPS};
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
-use crate::fitted::room::{Body, Place, Room, Told};
+use crate::fitted::room::{Body, Place, Room};
 use crate::fitted::Piece;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::Design;
@@ -124,10 +124,7 @@ fn judge<B: GeometryBackend>(
     backend: &mut B,
 ) -> Option<BoltCollision> {
     let body = task.body;
-    let part = |b: &Body| {
-        let piece = matches!(b.fitted.piece, Piece::Holder(_)).then_some(Told::Nut);
-        b.told(piece, &names[b.part(piece)])
-    };
+    let part = |b: &Body| b.told(None, &names[b.part(None)]);
     let other = match task.other {
         Ok(m) => format!("`{}` (part #{m})", names[m]),
         Err(other) => part(other),

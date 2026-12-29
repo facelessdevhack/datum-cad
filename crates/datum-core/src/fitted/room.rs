@@ -35,7 +35,8 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    fn exact(solid: Handle, made_of: Vec<(Told, Handle)>) -> Place {
+    /// Where nothing is open.
+    pub(crate) fn exact(solid: Handle, made_of: Vec<(Told, Handle)>) -> Place {
         Place {
             within: solid,
             surely: Some(solid),
@@ -73,7 +74,7 @@ impl Body {
 
     /// The part it is told to be on: the one under the head for that and the washer.
     pub(crate) fn part(&self, told: Option<Told>) -> usize {
-        match told {
+        match self.or_nut(told) {
             Some(Told::Shank | Told::Nut) => self.fitted.joins[0],
             _ => self.fitted.joins[1],
         }
@@ -83,7 +84,7 @@ impl Body {
     pub(crate) fn told(&self, told: Option<Told>, part: &str) -> String {
         let name = &self.fitted.name;
         let whole = matches!(self.fitted.piece, Piece::Screw(_));
-        match told {
+        match self.or_nut(told) {
             Some(Told::Head) => format!("the head of `{name}` on `{part}`"),
             Some(Told::Shank) => format!("the shank of `{name}` in `{part}`"),
             Some(Told::Washer) if whole => format!("the washer of `{name}` on `{part}`"),
@@ -93,11 +94,19 @@ impl Body {
         }
     }
 
+    fn or_nut(&self, told: Option<Told>) -> Option<Told> {
+        let is_nut = matches!(self.fitted.piece, Piece::Holder(_));
+        told.or(is_nut.then_some(Told::Nut))
+    }
+
     /// The member it moves with.
     pub(crate) fn owner(&self) -> usize {
         self.fitted.goes_with.member()
     }
 }
+
+/// A body of a bolt without a locator, and it in each place that it may be in, or why these are not known.
+type Known = (usize, Result<Vec<Rod>, String>);
 
 /// Everything that the bolts of an assembly take up.
 pub(crate) struct Room<'a> {
@@ -106,7 +115,7 @@ pub(crate) struct Room<'a> {
     members: Vec<Option<Handle>>,
     pub bodies: Vec<Body>,
     /// Where each bolt without a locator may be, by its body, or why that is not known. `None`: nobody has looked.
-    known: Option<Vec<(usize, Result<Vec<Rod>, String>)>>,
+    known: Option<Vec<Known>>,
 }
 
 /// `[low, high]` along the `Z` axis of the `frame` of both boxes together.

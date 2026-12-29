@@ -15,6 +15,7 @@ use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::spots::told;
 use crate::ir::Design;
 use crate::mechanism::{place, UntracedTurn};
+use std::collections::BTreeSet;
 
 /// So many ways for two bodies to be beside each other are swept one by one at most.
 const MAX_WAYS: usize = 100;
@@ -39,6 +40,9 @@ pub(super) struct Swept<'s> {
 pub(super) struct Hardware<'a> {
     room: Option<Room<'a>>,
 }
+
+/// The solids of the members, their boxes at the build pose, and those in their own frames.
+pub(super) type OfMembers<'s> = (&'s [Option<Handle>], &'s [Option<BBox>], &'s [Option<BBox>]);
 
 /// The bodies of a sweep: those of the members, then those of the hardware.
 pub(super) struct All {
@@ -65,8 +69,7 @@ struct Verdict {
 
 /// One of the two bodies of a pair.
 struct One<'h> {
-    /// Into the bodies of the sweep, and the member it moves with.
-    index: usize,
+    /// The member it moves with.
     on: usize,
     body: Option<&'h Body>,
     places: Vec<Place>,
@@ -108,10 +111,10 @@ impl<'a> Hardware<'a> {
         self.room.as_ref().map_or(&[], |r| &r.bodies)
     }
 
-    /// The bodies of the members, `(handles, boxes, boxes in their own frames)`, with those of the hardware.
+    /// The bodies of the members with those of the hardware.
     pub(super) fn with(
         &mut self,
-        (handles, boxes, local): (&[Option<Handle>], &[Option<BBox>], &[Option<BBox>]),
+        (handles, boxes, local): OfMembers<'_>,
         base: &[Option<Transform>],
         (names, nuts): (&[String], &Bodies),
         backend: &mut impl GeometryBackend,
@@ -176,34 +179,20 @@ impl<'a> Hardware<'a> {
         backend: &mut B,
     ) {
         let members = s.handles.len();
-        let is_clear = |p: &PairMotion| p.status == Status::Pass;
-        let (kept, own): (Vec<_>, Vec<_>) = std::mem::take(pairs)
-            .into_iter()
-            .partition(|p| p.b < members);
+        let found = std::mem::take(pairs).into_iter();
+        let (kept, own): (Vec<_>, Vec<_>) = found.partition(|p| p.b < members);
         *pairs = kept;
-        let mut asked: Vec<([usize; 2], PairMotion)> = Vec::new();
-        for p in own.into_iter().filter(|p| !is_clear(p)) {
-            let index = |k: usize| match k.checked_sub(members) {
-                Some(k) => members + all.of[k],
-                None => k,
-            };
-            // (Of a piece with several places one pair speaks for all.)
-            let both = [index(p.a), index(p.b)];
-            if !asked.iter().any(|(known, _)| *known == both) {
-                asked.push((both, p));
-            }
-        }
-        // (Before any of them is looked for.)
-        let is_exact =
-            |k: &usize| (k.checked_sub(members)).is_none_or(|k| self.bodies()[k].is_exact());
-        let exact: Vec<bool> = asked
-            .iter()
-            .map(|(both, _)| both.iter().all(is_exact))
-            .collect();
-        let mut told: Vec<Verdict> = Vec::new();
-        for ((both, found), was_exact) in asked.into_iter().zip(exact) {
-            told.extend(self.verdict((both, found, was_exact), s, pose_at, backend));
-        }
+        let index = |k: usize| match k.checked_sub(members) {
+            Some(k) => members + all.of[k],
+            None => k,
+        };
+        let open = own.iter().filter(|p| p.status != Status::Pass);
+        // (Of a piece with several places one pair speaks for all.)
+        let open: BTreeSet<[usize; 2]> = open.map(|p| [index(p.a), index(p.b)]).collect();
+        let verdicts = open
+            .into_iter()
+            .filter_map(|both| self.verdict(both, s, pose_at, backend));
+        let mut told: Vec<Verdict> = verdicts.collect();
         while let Some(first) = told.first() {
             let parts = first.parts;
             let is_same = |v: &Verdict| v.parts == parts;
@@ -239,11 +228,10 @@ impl<'a> Hardware<'a> {
         }
     }
 
-    /// What is so of two bodies (a member, or `members` and more into the bodies of the room), of which the sweep of where they are
-    /// at most `found` something; `was_exact`: that was of the two as they are. `None`: they are clear.
+    /// What is so of two bodies: members, or, counted on after those, bodies of the room. `None`: they are clear.
     fn verdict<B: GeometryBackend>(
         &mut self,
-        (both, found, was_exact): ([usize; 2], PairMotion, bool),
+        both: [usize; 2],
         s: &Swept<'_>,
         pose_at: &mut PoseAt<'_>,
         backend: &mut B,
@@ -256,155 +244,118 @@ impl<'a> Hardware<'a> {
             room.look(backend);
         }
         let room = &*room;
-        let one = |index: usize| match index.checked_sub(members) {
+        let [a, b] = both.map(|index| match index.checked_sub(members) {
             Some(k) => One {
-                index,
                 on: room.bodies[k].owner(),
                 body: Some(&room.bodies[k]),
                 places: room.bodies[k].places.clone(),
             },
             None => One {
-                index,
                 on: index,
                 body: None,
                 places: (s.handles[index].iter())
-                    .map(|&h| Place {
-                        within: h,
-                        surely: Some(h),
-                        made_of: Vec::new(),
-                        at: None,
-                        face: None,
-                    })
+                    .map(|&solid| Place::exact(solid, Vec::new()))
                     .collect(),
             },
-        };
-        let [a, b] = both.map(one);
-        let whole = |status: Status, why: String| {
-            let [(x, _), (y, _)] = [&a, &b].map(|o| o.told(s.names, None));
+        });
+        let [(x, first), (y, second)] = [&a, &b].map(|o| o.told(s.names, None));
+        let undecided = |detail: String| {
             Some(Verdict {
                 parts: [x.min(y), x.max(y)],
-                status,
+                status: Status::Indeterminate,
                 at: None,
-                detail: format!("{why}; left indeterminate, not reported clear"),
+                detail,
             })
         };
-        let names = [&a, &b].map(|o| o.told(s.names, None).1);
-        // Where one of them is is not known.
-        for (own, other) in [(&a, 1), (&b, 0)] {
-            let Some(body) = own.body else { continue };
-            if let Some(why) = &body.open {
-                let hint = match is_loose(body) {
-                    true => ". Give both its interfaces a locator",
-                    false => "",
-                };
-                let (own, other) = (&names[1 - other], &names[other]);
-                let why = format!(
-                    "{other} comes near {own}, and where that is is not known ({why}){hint}"
-                );
-                return whole(Status::Indeterminate, why);
-            }
-        }
-        let is_exact = |o: &One| o.body.is_none_or(Body::is_exact);
-        if was_exact && is_exact(&a) && is_exact(&b) {
-            return Some(match found.status {
-                Status::Fail => collision((&a, &b), (0, 0), &found, "", s, pose_at, backend),
-                _ => {
-                    let own = if a.body.is_some() {
-                        &names[0]
-                    } else {
-                        &names[1]
-                    };
-                    let [x, y] = [&a, &b].map(|o| o.told(s.names, None).0);
-                    Verdict {
-                        parts: [x.min(y), x.max(y)],
-                        status: found.status,
-                        at: found.at,
-                        detail: format!("{own}: {}", found.detail),
-                    }
-                }
-            });
+        let open = |why| undecided(format!("{why}; left indeterminate, not reported clear"));
+        // Which of the two has more to it than one place.
+        let is_first = a.body.is_some_and(|body| !body.is_exact()) || b.body.is_none();
+        let (own, name, other) = match is_first {
+            true => (&a, &first, &second),
+            false => (&b, &second, &first),
+        };
+        let hint = match own.body.is_some_and(is_loose) {
+            true => ". Give both its interfaces a locator",
+            false => "",
+        };
+        let mut bodies = [&a, &b].into_iter().filter_map(|o| o.body);
+        if let Some(why) = bodies.find_map(|body| body.open.as_ref()) {
+            return open(format!(
+                "{other} comes near {name}, and where that is is not known ({why}){hint}"
+            ));
         }
         let ways = a.places.len() * b.places.len();
-        if ways > MAX_WAYS {
-            let why = format!("they may be beside each other in {ways} ways, more than are swept");
-            return whole(
-                Status::Indeterminate,
-                format!("{} / {}: {why}", names[0], names[1]),
-            );
+        if ways == 0 {
+            return open(format!("{name} against {other}: a part has no solid"));
         }
-        let (mut clear, mut hits, mut open) = (Vec::new(), Vec::new(), Vec::new());
-        let mut first: Option<((usize, usize), PairMotion)> = None;
-        for (i, p) in a.places.iter().enumerate() {
-            for (k, q) in b.places.iter().enumerate() {
-                let mut swept = |x: Handle, y: Handle, backend: &mut B| {
-                    sweep([(x, a.on), (y, b.on)], s, pose_at, backend)
-                };
-                let most = swept(p.within, q.within, backend);
-                let Some(most) = most.filter(|m| m.status != Status::Pass) else {
-                    clear.push((i, k));
-                    continue;
-                };
-                let least = match (p.surely, q.surely) {
-                    (Some(x), Some(y)) if (x, y) == (p.within, q.within) => Some(most),
-                    (Some(x), Some(y)) => swept(x, y, backend),
-                    _ => None,
-                };
-                match least.filter(|l| l.status == Status::Fail) {
-                    Some(l) => {
-                        hits.push((i, k));
-                        first.get_or_insert(((i, k), l));
-                    }
-                    None => open.push((i, k)),
+        if ways > MAX_WAYS {
+            return open(format!(
+                "{other} comes near {name}, and there are {ways} ways for them to be beside each other, too many to sweep"
+            ));
+        }
+        let (mut clear, mut hits, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        for (p, q) in a
+            .places
+            .iter()
+            .flat_map(|p| b.places.iter().map(move |q| (p, q)))
+        {
+            let at = if is_first { p.at } else { q.at };
+            let mut swept =
+                |x: Handle, y: Handle| sweep([(x, a.on), (y, b.on)], s, pose_at, backend);
+            let most = swept(p.within, q.within).filter(|m| m.status != Status::Pass);
+            let Some(most) = most else {
+                clear.push(at);
+                continue;
+            };
+            let (least, detail) = match (p.surely, q.surely) {
+                (Some(x), Some(y)) if (x, y) == (p.within, q.within) => {
+                    let detail = most.detail.clone();
+                    (Some(most), detail)
                 }
+                (Some(x), Some(y)) => (swept(x, y), most.detail),
+                _ => (None, most.detail),
+            };
+            match least.filter(|l| l.status == Status::Fail) {
+                Some(least) => hits.push((at, (p, q), least)),
+                None => others.push(detail),
             }
         }
         if clear.len() == ways {
             return None;
         }
-        if let Some((at, least)) = first.as_ref().filter(|_| hits.len() == ways) {
-            let where_ever = if ways > 1 {
-                format!(", in each of the {ways} places it may be in")
-            } else {
-                String::new()
+        if let Some((_, places, found)) = hits.first().filter(|_| hits.len() == ways) {
+            let where_ever = match ways {
+                1 => String::new(),
+                _ => format!(", in each of the {ways} places it may be in"),
             };
             return Some(collision(
                 (&a, &b),
-                *at,
-                least,
+                *places,
+                found,
                 &where_ever,
                 s,
                 pose_at,
                 backend,
             ));
         }
-        // It is so in some of the places, or only as the corners of a nut stand.
-        let (own, other) = match a.places.len() > 1 || b.body.is_none() {
-            true => (&a, &b),
-            false => (&b, &a),
-        };
-        let is_a = own.index == a.index;
-        let at = |ways: &[(usize, usize)]| -> Option<String> {
-            let mut all: Vec<[f64; 2]> = Vec::new();
-            for &(i, k) in ways {
-                let at = own.places[if is_a { i } else { k }].at?;
-                if !all.contains(&at) {
-                    all.push(at);
-                }
-            }
-            (!all.is_empty()).then(|| told(&all))
-        };
-        let (own, other) = (own.told(s.names, None).1, other.told(s.names, None).1);
-        let why = match (at(&hits), at(&clear)) {
-            _ if ways == 1 || hits.is_empty() && clear.is_empty() => format!(
-                "{other} comes as near to {own} as the corners of its nut may be, and how that is turned is not known"
+        if own.body.is_some_and(Body::is_exact) {
+            return undecided(format!("{name}: {}", others.concat()));
+        }
+        let hits: Option<Vec<[f64; 2]>> = hits.iter().map(|h| h.0).collect();
+        let clear: Option<Vec<[f64; 2]>> = clear.into_iter().collect();
+        open(match (hits, clear) {
+            _ if ways == 1 => format!(
+                "{other} comes as near to {name} as the corners of its nut may be, and how that is turned is not known"
             ),
-            (Some(hits), Some(clear)) => format!(
-                "{own} may be in one of several places: at {hits} {other} runs into it, at {clear} it does not. Give both its \
-                 interfaces a locator"
+            (Some(hits), Some(clear)) if !hits.is_empty() && !clear.is_empty() => format!(
+                "{name} may be in one of several places: at {} {other} runs into it, at {} it does not{hint}",
+                told(&hits),
+                told(&clear)
             ),
-            _ => format!("{own} may be in one of several places, and {other} is not shown to miss it in each of them"),
-        };
-        whole(Status::Indeterminate, why)
+            _ => format!(
+                "{name} may be in one of several places, and {other} is not shown to miss it in each of them{hint}"
+            ),
+        })
     }
 
     /// Of the `gaps` between the members and the hardware, `a` and `b` into the bodies of the sweep, those that are worth a word:
@@ -450,11 +401,11 @@ impl<'a> Hardware<'a> {
         out
     }
 
-    /// Whether how near this body of the sweep comes can be told: it is known where it is.
+    /// Whether this body of the sweep is where it is and as it is: a member, or a screw or washer of a bolt with a locator.
     pub(super) fn is_exact(&self, all: &All, k: usize) -> bool {
         let members = all.handles.len() - all.of.len();
         let body = k.checked_sub(members).map(|k| &self.bodies()[all.of[k]]);
-        body.is_none_or(Body::is_exact)
+        body.is_none_or(|b| b.is_exact() && b.fitted.goes_with.fixed().is_some())
     }
 }
 
@@ -466,15 +417,15 @@ fn q_text(shown: Shown, at: Option<f64>) -> String {
 #[allow(clippy::too_many_arguments)]
 fn collision(
     (a, b): (&One, &One),
-    (i, k): (usize, usize),
+    (p, q): (&Place, &Place),
     found: &PairMotion,
     where_ever: &str,
     s: &Swept<'_>,
     pose_at: &mut PoseAt<'_>,
     backend: &mut impl GeometryBackend,
 ) -> Verdict {
-    let q = found.at.map(|at| at - s.shown.value(0.0));
-    let rel = q.and_then(|q| relative(s.base, &pose_at(q)?, a.on, b.on));
+    let driver = found.at.map(|at| at - s.shown.value(0.0));
+    let rel = driver.and_then(|q| relative(s.base, &pose_at(q)?, a.on, b.on));
     let mark = backend.arena_mark();
     let mut piece_of = |one: &Place, other: Handle, rel: Option<Transform>| -> Option<Told> {
         if one.made_of.len() < 2 {
@@ -490,7 +441,6 @@ fn collision(
         }
         most.map(|m| m.1)
     };
-    let (p, q) = (&a.places[i], &b.places[k]);
     let pieces = [
         piece_of(p, q.within, rel),
         piece_of(q, p.within, rel.map(|r| r.inverse())),

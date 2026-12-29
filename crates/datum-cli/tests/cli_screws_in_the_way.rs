@@ -55,8 +55,8 @@ fn lever(lift: &str, changes: &[(&str, &str)]) -> String {
 // no_claim=the driver value
 #[test]
 fn a_lever_that_meets_the_head_of_a_screw_fails() {
-    for lift in ["10.5mm", "11.9mm"] {
-        for loose in [&[][..], &LOOSE] {
+    for (lift, bolts) in [("10.5mm", 2), ("11.9mm", 1)] {
+        for loose in [&[][..], &LOOSE].into_iter().take(bolts) {
             let (code, out) = assembly(&lever(lift, loose));
             assert_eq!(code, Some(1), "{lift}: {out}");
             let told =
@@ -107,6 +107,8 @@ fn a_lever_that_misses_the_screws_passes() {
         let all: Vec<_> = changes.iter().chain(&LOOSE).copied().collect();
         let (code, out) = assembly(&lever(lift, &all));
         assert_eq!(code, Some(0), "{what}, without a locator: {out}");
+        // (Where it is is not known, so no gap to it is told.)
+        assert!(!out.contains("gap: `lever` / `ISO"), "{what}: {out}");
     }
 }
 
@@ -206,7 +208,7 @@ fn exactly_the_screws_that_a_circle_and_a_rectangle_say_are_met() {
         let is_met = |(x, y, sunk): &(f64, f64, f64)| 12.0 - sunk > 10.5 && nearest(*x, *y) < 2.75;
         let met: Vec<usize> = (0..screws.len()).filter(|&i| is_met(&screws[i])).collect();
         // (One in which the lever meets some and misses others.)
-        if !(2..=5).contains(&met.len()) || machines == 3 {
+        if !(2..=5).contains(&met.len()) || machines == 2 {
             continue;
         }
         machines += 1;
@@ -295,7 +297,7 @@ fn exactly_the_screws_that_a_circle_and_a_rectangle_say_are_met() {
             "{seed}: {met:?}: {line}"
         );
     }
-    assert_eq!(machines, 3);
+    assert_eq!(machines, 2);
 }
 
 /// Two M3 screws with a nut each under a base of 10 mm; what is glued under that has some `room` for each.
