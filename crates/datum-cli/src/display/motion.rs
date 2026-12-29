@@ -746,6 +746,17 @@ fn mechanism(
             });
         }
         machine.home = drag.home().coordinates.clone();
+        for (parent, child, origin) in drag.glide_tree() {
+            if let Some(&parent) = mechanism.nodes[parent].first() {
+                machine
+                    .glide
+                    .extend(mechanism.nodes[child].iter().map(|&node| proto::GlideLink {
+                        parent,
+                        node,
+                        origin,
+                    }));
+            }
+        }
         mechanism.shapes = Some(Shapes::new(assembled, &emitted, compiled, drag));
     }
     let does = drag.as_ref().map_or(&fixed[..], |drag| drag.mobility());
@@ -884,7 +895,7 @@ mod tests {
     use super::super::build::{construct, BuildArgs, Outcome};
     use super::super::protocol::Summary;
     use super::*;
-    use datum_view_proto::{BBox, Scene};
+    use datum_view_proto::{Arrangement, BBox, Scene};
 
     /// A yoke on a post, whose range the source narrows once it is lifted; a motor at the end of its
     /// own range, which excludes the drawn pose; an arm on a pivot that no parameter sets.
@@ -969,6 +980,66 @@ fn main() { process fdm; emit machine(4.5mm); }
         };
         let at = machine.rows.iter().position(named).unwrap();
         (at as u32, &machine.rows[at])
+    }
+
+    /// A carriage with a post at X = 260 mm on a path, and a pinion on the post that a rack
+    /// drives, pitch radius 6 mm (#573).
+    const GEAR: &str = r#"
+struct Fit { d: Length }
+
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let path = point_path([(240mm, 0mm, 0mm), (270mm, 0mm, 0mm), (300mm, 0mm, 0mm)], (0, 0, 1));
+    let rack = rack_along(path, 1mm, 20deg, 6mm, (6.5mm, 5mm), (-1, 0), 4.292036732mm, 58mm);
+    let post = move(cylinder(3mm, 8mm, z), 260mm, 0mm, 0mm);
+    let carriage = fuse(move(box(16mm, 16mm, 3mm), 252mm, -12mm, -3mm), post);
+    let bore = move(cylinder(3.6mm, 4mm, z), 260mm, 0mm, 3mm);
+    let wheel = rotate(spur_gear(1mm, 12, 20deg, 4mm), 0, 0, 1, 15deg);
+    let pinion = cut(move(wheel, 260mm, 0mm, 3mm), bore);
+
+    let mark = on_path(cylinder(1mm, 1mm, z), path, 20mm);
+    rail_along(rack, provide(carriage.rail, Fit { d: 4mm }, mark), path, 14mm, 46mm);
+    let axle = move(cylinder(3mm, 5mm, z), 260mm, 0mm, 3mm);
+    pivot(provide(carriage.post, Fit { d: 3mm }, axle), provide(pinion.hub, Fit { d: 3.6mm }, bore));
+    rack_drive(rack, pinion);
+    emit assembly(rack, carriage, pinion);
+}
+"#;
+
+    #[test]
+    fn the_scene_links_a_pinion_to_its_carriage_about_the_post() {
+        let gear = built_of(GEAR, BuildArgs::default());
+        let motion = gear.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        let [rack, carriage, pinion] = ["rack", "carriage", "pinion"].map(|n| gear.node(n));
+        let links: Vec<_> = machine.glide.iter().map(|l| (l.parent, l.node)).collect();
+        assert_eq!(links, [(rack, carriage), (carriage, pinion)]);
+        let [x, y, z] = machine.glide[1].origin;
+        assert!((x - 260.0).abs() < 1e-6 && y.abs() < 1e-6, "{x} {y}");
+        assert!((0.0..=8.0).contains(&z), "{z}");
+
+        let stand = motion.move_row(&MoveRow {
+            drag: 1,
+            assembly: machine.assembly,
+            row: 0,
+            value: 26.0,
+            from: machine.home.clone(),
+        });
+        let goal = Arrangement {
+            moved: stand.unwrap().moved,
+            ..Arrangement::default()
+        };
+        let mid = Arrangement::default().toward_linked(&goal, 0.5, machine.glide.iter());
+        for node in [carriage, pinion] {
+            let axis = mid.pose(node).unwrap().point([260.0, 0.0, 5.0]);
+            for (got, want) in axis.into_iter().zip([263.0, 0.0, 5.0]) {
+                assert!((got - want).abs() < 1e-3, "{node}: {axis:?}");
+            }
+        }
+        // 6 mm on a 6 mm pitch radius: half a radian by the middle.
+        let turn = mid.pose(pinion).unwrap().turn[2].abs();
+        assert!((turn - 0.25f64.sin()).abs() < 1e-3, "{turn}");
     }
 
     // Value: protects=after a release the yoke still moves over its whole lift, a motor whose range
