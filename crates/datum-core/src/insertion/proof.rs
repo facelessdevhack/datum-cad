@@ -22,6 +22,7 @@ use crate::fitted::room::Room;
 use crate::fitted::{self, Fitted, GoesWith, Piece};
 use crate::geom::{BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{Design, ShapeId};
+use crate::mechanism::turning::{Standing, Turns};
 use crate::mounting::{and_list, fmt};
 
 mod apart;
@@ -169,13 +170,13 @@ pub(super) enum Collision {
 }
 
 /// That those of the `pairs` which have one of the `stuck` parts collide: [`colliding_pairs`] tells of the pairs.
-/// `placements`: the members as they were lowered.
+/// `placements`: the members as they were lowered, and how they stand to each other.
 ///
 /// [`colliding_pairs`]: crate::assembly_collision::colliding_pairs
 pub(super) fn who_collides(
     design: &Design,
     graph: &AssemblyGraph,
-    placements: &Placements,
+    placements: (&Placements, &Standing),
     (pairs, stuck): (&[(usize, usize)], &[usize]),
     backend: &mut impl GeometryBackend,
 ) -> Option<Collision> {
@@ -241,8 +242,7 @@ pub(super) fn never_fit(
     graph: &AssemblyGraph,
     connectors: impl IntoIterator<Item = usize>,
 ) -> BTreeSet<usize> {
-    let turned = crate::mechanism::screwed_members(design, graph);
-    let is_turned = |m: usize| turned.iter().any(|t| t.0 == m);
+    let turns = Turns::of(design, graph, &crate::assembly::solve(design, graph));
     let rests = |&c: &usize| {
         let connector = design.connectors.get(c);
         // (Without a place of its own its head may be on either part.)
@@ -251,7 +251,7 @@ pub(super) fn never_fit(
         edges.any(|e| {
             is_stiff(design, graph, e.b)
                 && !has_a_leaf(design, graph, e.a)
-                && ![e.a, e.b].into_iter().any(is_turned)
+                && !turns.are_apart(e.a, e.b)
                 && (located || is_stiff(design, graph, e.a))
         })
     };
@@ -312,7 +312,7 @@ impl LocatedGeom<'_> {
         let mut hopeless = never_fit(design, graph, short.map(|(_, i)| i.connector));
         let mut found = (!hopeless.is_empty()).then(|| Why::Bolts.into());
         let names = member_display_names(design, graph);
-        let finished = Finished::of(design, graph, &self.seated, backend);
+        let finished = Finished::of(design, graph, (&self.seated.0, &self.seated.1), backend);
         for (h, item) in bolts().filter(|(_, i)| is_put_in(design, graph, i.members)) {
             let Some(tool) = item.own_tool() else {
                 continue;
@@ -322,14 +322,15 @@ impl LocatedGeom<'_> {
                 .into_iter()
                 .filter(|&m| !is_bought(design, graph, m))
             {
-                let Some(there) = finished.there(m, backend) else {
+                let there = finished.for_certain.to(m, item.members[0]);
+                let Some(there) = there.or_else(|| finished.there(m, backend)) else {
                     continue;
                 };
                 let room = SweepSpec {
                     stat: there,
                     sbox: member_box(backend, there),
                     shares: Shares::AtMost(PRESS_FIT_ALLOWANCE),
-                    ..self.in_place(tool, h)
+                    ..self.in_place(h, tool, h)
                 };
                 if self.swept(backend, &room) == Status::Fail {
                     hopeless.insert(item.connector);
@@ -418,7 +419,8 @@ pub(super) fn explained(
     let started = std::time::Instant::now();
     let mut proof = None;
     if let Ok(placed) = crate::geom::lower_with_placements_with_warnings(design, backend) {
-        let finished = Finished::of(design, graph, &placed.placements, backend);
+        let stood = (&placed.placements, &placed.standing);
+        let finished = Finished::of(design, graph, stood, backend);
         let stuck: BTreeSet<usize> = (order.stuck_hardware.iter().map(|s| s.connector)).collect();
         let inside = bolts_in_parts(&finished, &stuck, backend);
         let hopeless = inside.iter().flat_map(|i| &i.connectors);
@@ -449,7 +451,13 @@ fn of_the_bodies(
     // (The search along the mates has asked that itself.)
     if !along_the_mates(design, graph) || !design.spring_sites.is_empty() {
         let everyone = vec![true; graph.parts.len()];
-        let pairs = colliding_as_judged(design, graph, &finished.judged, &everyone, backend);
+        let pairs = colliding_as_judged(
+            design,
+            graph,
+            (&finished.judged, &finished.standing),
+            &everyone,
+            backend,
+        );
         let of_these = |(a, b): &(usize, usize)| stuck.contains(a) || stuck.contains(b);
         let pairs: Vec<_> = (pairs.iter().map(|p| (p.a, p.b)).filter(of_these)).collect();
         if let Some(Collision::Always(proof)) = finished.collision(&pairs, backend) {
@@ -469,7 +477,11 @@ fn of_the_bodies(
     let mut bodies = Bodies::default();
     let mut asked = pairs::near(&boxes, stuck, &work);
     asked.find_map(|[a, b]| {
-        let both = [(a, solids[a]?), (b, solids[b]?)];
+        if finished.standing.are_apart(a, b) {
+            return None;
+        }
+        let solid = |m: usize, to: usize| finished.for_certain.to(m, to).or(solids[m]);
+        let both = [(a, solid(a, b)?), (b, solid(b, a)?)];
         let (first, why) = bodies.never_apart(backend, both, coaxial.contains(a, b), &work)?;
         let (one, other) = if first { (a, b) } else { (b, a) };
         let never = Why::Never {
@@ -581,7 +593,7 @@ fn bolts_in_parts(
     if pieces.is_empty() {
         return Vec::new();
     }
-    let solids = finished.solids();
+    let solids = finished.standing.as_drawn(&finished.solids());
     let there: Vec<Option<Solid>> = (0..graph.parts.len())
         .map(|m| {
             let solid = finished.there(m, backend)?;
@@ -650,7 +662,8 @@ fn with_a_place(
         };
         let put_in = is_put_in(design, graph, piece.joins);
         let body = (body, member_box(backend, body));
-        for (m, there) in there.iter().enumerate() {
+        for m in 0..there.len() {
+            let there = finished.there_for(piece.joins, m, there);
             let asked = match piece.joins.contains(&m) {
                 true => put_in && fits_nowhere.contains(&piece.connector),
                 false => put_in || !is_bought(design, graph, m),
@@ -706,8 +719,8 @@ fn nuts(
         let of: Vec<Solid> = (places.into_iter())
             .map(|p| (p, member_box(backend, p)))
             .collect();
-        let mut others = there.iter().enumerate();
-        let within = others.find_map(|(m, part)| {
+        let within = (0..there.len()).find_map(|m| {
+            let part = finished.there_for(nut.fitted.joins, m, there);
             let part = part.filter(|_| !nut.fitted.joins.contains(&m))?;
             let stands = |b: &Solid| shared(backend, *b, part).is_some_and(|v| v > STANDS_IN);
             of.iter().all(stands).then_some(m)
@@ -746,8 +759,8 @@ fn wherever_they_are(
                 Some((body, member_box(backend, body)))
             })
             .collect();
-        let mut others = there.iter().enumerate();
-        others.find_map(|(m, part)| {
+        (0..there.len()).find_map(|m| {
+            let part = finished.there_for(bolt.members, m, there);
             let part = part.filter(|_| !bolt.members.contains(&m))?;
             let near = bodies.iter().filter(|b| !are_apart(b.1, part.1));
             let mut near = near.take_while(|_| {

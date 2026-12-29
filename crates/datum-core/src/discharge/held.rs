@@ -1476,13 +1476,18 @@ fn name_of(design: &Design, shape: ShapeId) -> Option<String> {
     in_assembly.or_else(in_union).or_else(of_part)
 }
 
-/// The members of the deliverable `root` whose angle nothing tells (that turn in a `screw`) and those that a spring
+/// The members of the deliverable `root` whose angle nothing tells (that turn in a `screw`, or with one) and those that a spring
 /// bends, and the two of each printed screw.
 fn turned(design: &Design, root: Option<ShapeId>) -> (BTreeSet<ShapeId>, Vec<[ShapeId; 2]>) {
     let graph = crate::assembly::build_graph(design);
     let part = |member: usize| Some(graph.parts.get(member)?.shape);
-    let screwed = crate::mechanism::screwed_members(design, &graph).into_iter();
-    let mut turned: BTreeSet<ShapeId> = screwed.filter_map(|(member, ..)| part(member)).collect();
+    let mut turned: BTreeSet<ShapeId> = BTreeSet::new();
+    if !design.screws.is_empty() {
+        let solved = crate::assembly::solve(design, &graph);
+        let turns = crate::mechanism::turning::Turns::of(design, &graph, &solved);
+        let is_round = |m: &usize| turns.0.iter().any(|t| t.round[*m]);
+        turned.extend((0..graph.parts.len()).filter(is_round).filter_map(part));
+    }
     if !design.printed_leaves.is_empty() {
         let is_spring = |shape| design.printed_leaves.contains_key(&shape);
         let mut members = root.map_or_else(Vec::new, |root| leaf_members(design, root));

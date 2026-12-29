@@ -52,6 +52,7 @@ use crate::geom::{
     GeometryBackend, GeometryError, GeometryResult, Handle, Placements, SolidOverlap,
 };
 use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate, ShapeId};
+use crate::mechanism::turning::Standing;
 use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
@@ -894,6 +895,8 @@ struct Pose {
     /// The screwed parts that the pose's view could not turn (W0771): they stand at their modeled
     /// angle only.
     untraced: Vec<crate::mechanism::UntracedTurn>,
+    /// How its members stand to each other where printed screws turn them.
+    standing: Standing,
     /// The parts that have no place there ([`crate::stack_height`]): it was built without them.
     left_out: std::collections::BTreeSet<ShapeId>,
     /// The assembly graph and its solution, built on first use (the thread exemptions).
@@ -910,7 +913,7 @@ impl Pose {
         scoped: &Design,
         root: Option<ShapeId>,
         frames: Frames,
-        lowered: Result<(Placements, Vec<crate::mechanism::UntracedTurn>), String>,
+        lowered: Result<(Placements, Vec<crate::mechanism::UntracedTurn>, Standing), String>,
     ) -> Pose {
         let mut screws = Vec::new();
         if !scoped.screws.is_empty() {
@@ -928,7 +931,7 @@ impl Pose {
                 }
             }
         }
-        let ((placements, untraced), error) = match lowered {
+        let ((placements, untraced, standing), error) = match lowered {
             Ok(lowered) => (lowered, None),
             Err(e) => (Default::default(), Some(e)),
         };
@@ -938,6 +941,7 @@ impl Pose {
             frames,
             error,
             untraced,
+            standing,
             left_out: Default::default(),
             solved: None,
             screws,
@@ -1151,7 +1155,8 @@ impl Poses {
                             warnings.push(w);
                         }
                     }
-                    working_placements(view, l.placements, backend).map(|p| (p, l.untraced))
+                    let placed = working_placements(view, l.placements, backend);
+                    placed.map(|p| (p, l.untraced, l.standing))
                 }
                 Err(diags) => {
                     let why = diags.first().map(|d| d.message.clone());
@@ -1455,6 +1460,12 @@ impl Poses {
                 return r;
             }
         }
+        if let Some(measured) = self.turned_together(design, pred, told, backend) {
+            return match decided(measured, |range| evaluate_between(range, pred)) {
+                Ok((range, status)) => decided_obligation(obligation, pred, range, status),
+                Err(e) => unmeasured_result(obligation, pred, e),
+            };
+        }
         let mut mini: Placements = Vec::new();
         for id in [pred.a, pred.b] {
             let pieces = told.of(id);
@@ -1558,6 +1569,47 @@ impl Poses {
             .collect()
     }
 
+    /// `clearance(a, b)` / `interference(a, b)` where a part of the one turns with the same printed screw as a part of the
+    /// other: each two parts as they stand to each other. `None`: there are none.
+    fn turned_together(
+        &mut self,
+        design: &Design,
+        pred: &ObligationPredicate,
+        told: &Told,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<GeometryResult<f64>> {
+        let i = self.pose_of(told.root)?;
+        let is_asked = matches!(pred.metric, Metric::Clearance | Metric::Interference);
+        if !is_asked || self.poses[i].standing.is_trivial() {
+            return None;
+        }
+        let [a, b] = [pred.a, pred.b].map(|id| one_by_one(design, told.of(id)));
+        let own = |x: &Piece, y: &Piece| self.poses[i].standing.both([x.shape, y.shape]);
+        if !a.iter().any(|x| b.iter().any(|y| own(x, y).is_some())) {
+            return None;
+        }
+        let (ha, hb) = (
+            self.handles(design, told.root, &a, backend)?,
+            self.handles(design, told.root, &b, backend)?,
+        );
+        let mut all = Vec::new();
+        for (x, &hx) in a.iter().zip(&ha) {
+            for (y, &hy) in b.iter().zip(&hb) {
+                let own = self.poses[i].standing.both([x.shape, y.shape]);
+                let [ox, oy] = own.unwrap_or_default();
+                let both = (ox.unwrap_or(hx), oy.unwrap_or(hy));
+                match measure(pred.metric, both.0, both.1, backend) {
+                    Ok(v) => all.push(v),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        }
+        Some(Ok(match pred.metric {
+            Metric::Clearance => all.into_iter().fold(f64::INFINITY, f64::min),
+            _ => all.iter().sum(),
+        }))
+    }
+
     /// These pieces in one body: the only one, or the flat compound of all of them (built once).
     fn one_body(
         &mut self,
@@ -1655,6 +1707,22 @@ impl Poses {
                 if let Some(why) = &ex.unbounded {
                     unproven.get_or_insert_with(|| unbounded_screw(ci, why));
                 }
+            }
+            // (Those that turn together share what they do as they are drawn.)
+            for p in pairs.iter_mut() {
+                let both = [&p.a, &p.b].map(|of| leaves.get(*of.first()? as usize).copied());
+                let [Some(a), Some(b)] = both else { continue };
+                let Some([x, y]) = self.poses[i].standing.both([a, b]) else {
+                    continue;
+                };
+                let solid =
+                    |own: Option<Handle>, of: &[u32]| own.unwrap_or(handles[of[0] as usize]);
+                let shared = backend.common_volume(solid(x, &p.a), solid(y, &p.b));
+                let [low, high] = match shared {
+                    Ok(v) => [v; 2],
+                    Err(e) => e.between.ok_or(e)?,
+                };
+                (p.volume, p.error) = (0.5 * (low + high), 0.5 * (high - low));
             }
             pairs.retain(|p| p.volume > 0.0);
             Ok((pairs, unproven))

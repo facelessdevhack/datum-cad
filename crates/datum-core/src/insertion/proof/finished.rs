@@ -12,8 +12,9 @@
 use super::{in_words, Collision, Why};
 use crate::assembly::{member_display_names, AssemblyGraph, SolveResult};
 use crate::assembly_collision::{as_judged, colliding_as_judged};
-use crate::geom::{placement_of, GeometryBackend, Handle, Placements};
+use crate::geom::{placement_of, BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{ConnectorKind, Design};
+use crate::mechanism::turning::Standing;
 use crate::mechanism::{screwed_members, turn_core};
 use crate::spring::printed::leaves_in;
 use crate::spring_pose::general::Body;
@@ -25,6 +26,9 @@ pub(super) struct Finished<'a> {
     pub(super) solved: SolveResult,
     /// The members as the collision check judges them.
     pub(super) judged: Placements,
+    /// How they stand to each other, and those of them that do as they are drawn.
+    pub(super) standing: Standing,
+    pub(super) for_certain: Standing,
     /// Whether nobody knows where one of a member's leaves is.
     adrift: Vec<bool>,
     /// The members that are turned in a printed thread, with its interface (`None`: in more than one).
@@ -55,15 +59,15 @@ pub(super) fn is_put_in(design: &Design, graph: &AssemblyGraph, members: [usize;
 }
 
 impl<'a> Finished<'a> {
-    /// `placements`: the members as they were lowered.
+    /// `placements`: the members as they were lowered, and how they stand to each other.
     pub(super) fn of(
         design: &'a Design,
         graph: &'a AssemblyGraph,
-        placements: &Placements,
+        (placements, standing): (&Placements, &Standing),
         backend: &mut impl GeometryBackend,
     ) -> Self {
         let solved = crate::assembly::solve(design, graph);
-        let judged = as_judged(design, graph, placements, backend);
+        let (judged, standing) = as_judged(design, graph, (placements, standing), backend);
         let n = graph.parts.len();
         let mut adrift = vec![false; n];
         if !design.printed_leaves.is_empty() {
@@ -89,6 +93,8 @@ impl<'a> Finished<'a> {
             graph,
             solved,
             judged,
+            for_certain: standing.for_certain(),
+            standing,
             adrift,
             turned,
         }
@@ -105,6 +111,7 @@ impl<'a> Finished<'a> {
             return None;
         }
         match self.turned.get(&m) {
+            None if self.standing.is_round(m) => None,
             Some(iface) => turn_core(
                 self.design,
                 self.graph,
@@ -114,6 +121,20 @@ impl<'a> Finished<'a> {
             ),
             None => placement_of(&self.judged, self.graph.parts[m].shape),
         }
+    }
+
+    /// What of member `m` is there for a piece of hardware `on` these two, of what is `there` for whatever does not turn.
+    pub(super) fn there_for(
+        &self,
+        on: [usize; 2],
+        m: usize,
+        there: &[Option<(Handle, Option<BBox>)>],
+    ) -> Option<(Handle, Option<BBox>)> {
+        if !self.standing.axes(on, Some(m)).is_empty() {
+            return None;
+        }
+        let own = self.for_certain.to(m, on[0]).map(|solid| (solid, None));
+        own.or(there[m])
     }
 
     /// Of each member, whether it is made for this machine as one rigid body, and stands in the view as it is made.
@@ -159,9 +180,8 @@ impl<'a> Finished<'a> {
             put_together && !self.adrift[a] && !self.adrift[b]
         };
         let known: Vec<(usize, usize)> = pairs.iter().filter(is_known).copied().collect();
-        let is_turned = |&&(a, b): &&(usize, usize)| {
-            self.turned.contains_key(&a) || self.turned.contains_key(&b)
-        };
+        let turns = |m: &usize| self.turned.contains_key(m) || self.standing.is_round(*m);
+        let is_turned = |&&(a, b): &&(usize, usize)| turns(&a) || turns(&b);
         let mut asked = vec![false; self.graph.parts.len()];
         for &(a, b) in known.iter().filter(is_turned) {
             (asked[a], asked[b]) = (true, true);
@@ -170,7 +190,7 @@ impl<'a> Finished<'a> {
             return known;
         }
         let mut cores = self.judged.clone();
-        for &m in self.turned.keys().filter(|&&m| asked[m]) {
+        for m in (0..asked.len()).filter(|m| asked[*m] && turns(m)) {
             let shape = self.graph.parts[m].shape;
             match self.there(m, backend) {
                 Some(core) => {
@@ -179,7 +199,13 @@ impl<'a> Finished<'a> {
                 None => cores.retain(|(s, _)| *s != shape),
             }
         }
-        let still = colliding_as_judged(self.design, self.graph, &cores, &asked, backend);
+        let still = colliding_as_judged(
+            self.design,
+            self.graph,
+            (&cores, &self.for_certain),
+            &asked,
+            backend,
+        );
         let still: Vec<_> = still.iter().map(|p| (p.a, p.b)).collect();
         let stays = |p: &(usize, usize)| !is_turned(&p) || still.contains(p);
         known.into_iter().filter(stays).collect()

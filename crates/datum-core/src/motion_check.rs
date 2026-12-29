@@ -920,8 +920,9 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
     }
     // A screwed part the view could not turn (W0771) stands at its modeled angle: none of
     // its moving pairs passes on it (folded in at the end).
-    let (lowered, untraced) = match lower_with_placements_with_warnings(design, backend) {
-        Ok(l) => (l.placements, l.untraced),
+    let lowered = lower_with_placements_with_warnings(design, backend);
+    let (lowered, standing, untraced) = match lowered {
+        Ok(l) => (l.placements, l.standing, l.untraced),
         Err(d) => {
             report.error = Some(
                 d.first()
@@ -1074,10 +1075,23 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         // nuts too. A nut that cannot be placed leaves its panel unmeasured (its moving pairs
         // INDETERMINATE), never swept without it.
         let names = crate::assembly::member_display_names(design, graph);
+        // (Hardware is where its parts are as they are drawn, also on what a printed screw turns.)
+        let drawn = standing.as_drawn(&handles);
         let mut hardware = match ranged.is_empty() {
             true => hardware::Hardware::none(),
-            false => hardware::Hardware::of(design, (graph, base_solved), &handles, backend),
+            false => {
+                let at = (graph, base_solved);
+                hardware::Hardware::of(design, at, &drawn, Some(&standing), backend)
+            }
         };
+        // Those that turn with the same printed screw move past each other as they are drawn, in a sweep of their own.
+        let mut along = (!standing.is_trivial() && !ranged.is_empty()).then(|| {
+            let on = hardware::Hardware::of(design, (graph, base_solved), &drawn, None, backend);
+            let boxes: Vec<Option<BBox>> = (drawn.iter())
+                .map(|h| backend.measure_bbox((*h)?).ok())
+                .collect();
+            (on, boxes)
+        });
         let mut nuts = Bodies::of_members(n);
         let fitted = crate::fitted::list(design, graph, &[]);
         for nut in fitted.into_iter().filter(|f| f.piece.is_panel_nut()) {
@@ -1085,9 +1099,13 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             let Some(Some(panel)) = handles.get(p).copied() else {
                 continue; // the panel itself is unresolved: its pairs are unmeasured anyway
             };
-            let nut = nut.placed(design, (graph, base_solved), &handles, backend);
-            let with_it =
-                (nut.solid).and_then(|h| backend.compound(&[panel, h]).map_err(|e| e.message));
+            let axes = standing.axes(nut.joins, None);
+            let nut = nut.placed(design, (graph, base_solved), &drawn, backend);
+            let with_it = nut.solid.and_then(|h| {
+                let round = crate::mechanism::turning::swept_about(&axes, h, backend);
+                let with_it = round.and_then(|h| backend.compound(&[panel, h]));
+                with_it.map_err(|e| e.message)
+            });
             match with_it {
                 Ok(c) => {
                     handles[p] = Some(c);
@@ -1167,7 +1185,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         let asked = nearest::held_apart(actual, graph);
         let mut with = vec![""; n];
         if design.check_view {
-            for (m, ..) in crate::mechanism::screwed_members(design, graph) {
+            for m in (0..n).filter(|&m| standing.is_round(m)) {
                 with[m] = " at any angle of the screw";
             }
         }
@@ -1415,7 +1433,10 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     &mut pose_at,
                     &path,
                     Shown::of(design, j),
-                    &|a, b| hardware.asks(&all, a, b),
+                    &|a, b| {
+                        let on = [a, b].map(|k| hardware.on(&all, k));
+                        hardware.asks(&all, a, b) && !standing.go_together(on)
+                    },
                     Some(&mut left),
                 );
             }
@@ -1436,7 +1457,56 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 let is_it = |p: &&PairMotion| (p.a, p.b) == (a, b) && p.status != Status::Pass;
                 is_known(a) && is_known(b) && !sweep.pairs.iter().any(|p| is_it(&p))
             });
+            for p in sweep
+                .pairs
+                .iter_mut()
+                .filter(|p| p.b < n && p.status == Status::Fail)
+            {
+                p.detail += &standing.at_some_angle([p.a, p.b]);
+            }
             hardware.judge(&mut sweep.pairs, &all, &swept, &mut pose_at, backend);
+            if let Some((on, boxes)) = along.as_mut().filter(|_| pls.len() >= 2) {
+                let home = base_pl.iter().zip(&*boxes);
+                let local: Vec<Option<BBox>> = home
+                    .map(|(p, b)| Some(moved_box(&(*b)?, &p.as_ref()?.inverse())))
+                    .collect();
+                let mut nuts = Bodies::of_members(n);
+                for (p, _) in all.bodies.carried.iter().enumerate().filter(|(_, c)| **c) {
+                    let why =
+                        "carries a panel nut that is not measured on what a printed screw turns";
+                    nuts.trouble[p] = Some(why.to_string());
+                }
+                let own = (&drawn[..], &boxes[..], &local[..]);
+                let all = on.with(own, &base_pl, (&names, &nuts), backend);
+                let mut pairs = check_pairs(
+                    backend,
+                    &all.handles,
+                    &all.boxes,
+                    &all.local,
+                    &base_pl,
+                    &pls,
+                    &qv,
+                    &all.names,
+                    &all.bodies,
+                    &[],
+                    &mut pose_at,
+                    &path,
+                    Shown::of(design, j),
+                    &|a, b| {
+                        let both = [a, b].map(|k| on.on(&all, k));
+                        on.asks(&all, a, b) && standing.go_together(both)
+                    },
+                    None,
+                );
+                let swept = hardware::Swept {
+                    handles: &drawn,
+                    untraced: &[],
+                    ..swept
+                };
+                on.judge(&mut pairs, &all, &swept, &mut pose_at, backend);
+                sweep.pairs.extend(pairs);
+                sweep.pairs.sort_by_key(|p| (p.a, p.b));
+            }
             // Samples too far apart along a path to resolve its turns: no pair passes on them,
             // and the joint's own pair is never left out as unmoving.
             if let Some(why) = &undersampled {
@@ -1518,7 +1588,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             if p.status != Status::Pass {
                 continue;
             }
-            if let Some(note) = crate::mechanism::untraced_note(&untraced, &[p.a, p.b]) {
+            if let Some(note) = standing.note(&untraced, [p.a, p.b]) {
                 p.status = Status::Indeterminate;
                 p.certified = false;
                 p.detail = format!(

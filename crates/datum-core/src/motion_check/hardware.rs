@@ -13,6 +13,7 @@ use crate::fitted::room::{Body, Place, Room, Told};
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::spots::told;
 use crate::ir::Design;
+use crate::mechanism::turning::Standing;
 use crate::mechanism::{place, UntracedTurn};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +39,7 @@ pub(super) struct Swept<'s> {
 
 pub(super) struct Hardware<'a> {
     room: Option<Room<'a>>,
+    standing: Option<&'a Standing>,
 }
 
 /// The solids of the members, their boxes at the build pose, and those in their own frames.
@@ -130,20 +132,39 @@ enum Judged<'h> {
 
 impl<'a> Hardware<'a> {
     pub(super) fn none() -> Self {
-        Hardware { room: None }
+        let (room, standing) = (None, None);
+        Hardware { room, standing }
     }
 
-    /// `members`: their solids at the build pose.
+    fn turn(&mut self, backend: &mut impl GeometryBackend) {
+        if let Some((room, standing)) = self.room.as_mut().zip(self.standing) {
+            room.turn(standing, backend);
+        }
+    }
+
+    /// The members that this body of a sweep is fixed to: itself, or the two that a piece of hardware holds together.
+    pub(super) fn on(&self, all: &All, k: usize) -> [usize; 2] {
+        let members = all.handles.len() - all.of.len();
+        let piece = k.checked_sub(members);
+        piece.map_or([k; 2], |k| self.bodies()[all.of[k].0].fitted.joins)
+    }
+
+    /// `members`: their solids at the build pose, as they are drawn. `standing`: what printed screws turn is there at every
+    /// angle.
     pub(super) fn of(
         design: &'a Design,
         at: (&'a AssemblyGraph, &'a SolveResult),
         members: &[Option<Handle>],
+        standing: Option<&'a Standing>,
         backend: &mut impl GeometryBackend,
     ) -> Self {
         let room = Room::of(design, at, members, backend);
-        Hardware {
+        let mut own = Hardware {
             room: Some(room).filter(|r| !r.bodies.is_empty()),
-        }
+            standing,
+        };
+        own.turn(backend);
+        own
     }
 
     fn bodies(&self) -> &[Body] {
@@ -172,6 +193,7 @@ impl<'a> Hardware<'a> {
             room.renew(backend);
             all.is_known = room.is_known();
         }
+        self.turn(backend);
         for (k, body) in self.bodies().iter().enumerate() {
             if body.like != k {
                 continue;
@@ -240,8 +262,9 @@ impl<'a> Hardware<'a> {
         };
         if open.iter().flatten().any(|&k| is_loose(k)) {
             room.look(backend);
+            self.turn(backend);
         }
-        let room = &*room;
+        let Some(room) = &self.room else { return };
         let measured = Measured {
             of: &all.of,
             members,

@@ -64,7 +64,9 @@ use crate::geom::{
 };
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::{Design, ShapeId, ShapeKind};
+use crate::mechanism::turning::{Between, Standing};
 use crate::span::Span;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod body;
 mod bore;
@@ -179,6 +181,10 @@ struct Probe {
     held: Option<String>,
     /// What was measured on the way.
     slid: Slid,
+    /// The parts that were there at their modeled angle only.
+    at_their_angle: Vec<crate::mechanism::UntracedTurn>,
+    /// Of a claim that nothing holds: what a printed screw turns and may hold it all the same.
+    may_be_held: Option<String>,
 }
 
 /// PROVE (or disprove) every [`LooseReason::PendingRetention`] claim in `loose`
@@ -332,7 +338,8 @@ pub fn prove_retention(
     };
     // A screwed part the view could not turn (W0771) is at its modeled angle only: it
     // stops nothing, and nothing is proven to stop it (at another angle it may pass).
-    let untraced_member = |m: usize| untraced.iter().any(|u| u.member == m);
+    let untraced_member =
+        |probe: &Probe, m: usize| probe.at_their_angle.iter().any(|u| u.member == m);
     // A part whose rest contact is not proven is not shown where it stands: it stops
     // nothing, and the fixpoint never admits it. An axial claim is the exception: it asks
     // whether a hub leaves its partner's pin, which holds wherever that partner stands.
@@ -341,8 +348,8 @@ pub fn prove_retention(
         !matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) && unrested_member(b)
     };
     let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
-        !untraced_member(b)
-            && !untraced_member(probe.member)
+        !untraced_member(probe, b)
+            && !untraced_member(probe, probe.member)
             && !unrested_stop(probe, b)
             && qualifies_at_its_angle(probe, b, retained)
     };
@@ -420,7 +427,7 @@ pub fn prove_retention(
                 .hits
                 .iter()
                 .find(|&&b| qualifies_at_its_angle(p, b, &retained))
-                .and_then(|&b| crate::mechanism::untraced_note(&untraced, &[p.member, b]))
+                .and_then(|&b| crate::mechanism::untraced_note(&p.at_their_angle, &[p.member, b]))
             {
                 (
                     Status::Indeterminate,
@@ -466,6 +473,9 @@ pub fn prove_retention(
                          shown to hold this one; not reported retained"
                     ),
                 )
+            } else if let Some(why) = &p.may_be_held {
+                let why = format!("{why}: it is not shown to hold this one; not reported retained");
+                (Status::Indeterminate, why)
             } else {
                 let why = match p.claim.kind {
                     ClaimKind::Lift if p.hits.is_empty() => {
@@ -645,6 +655,15 @@ fn measure_memoized<B: GeometryBackend>(
     Ok(measured)
 }
 
+/// The machine as it stands for one claim.
+struct View {
+    handles: Vec<Option<Handle>>,
+    bboxes: Vec<Option<BBox>>,
+    /// [`Between`].
+    at_their_angle: Vec<crate::mechanism::UntracedTurn>,
+    thinned: Vec<crate::mechanism::UntracedTurn>,
+}
+
 /// Lower the view and measure every rest contact and every claim's probe (`Err`: the
 /// geometry could not be built, the reason).
 fn measure<B: GeometryBackend>(
@@ -665,8 +684,9 @@ fn measure<B: GeometryBackend>(
     };
     // A screwed part the view could not reduce to its turn core (W0771) stands at its
     // modeled angle: never a stop, and no claim of its own passes.
-    let (mut placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
-        Ok(l) => (l.placements, l.untraced),
+    let lowered = lower_with_placements_with_warnings(design, backend);
+    let (mut placements, mut standing, untraced) = match lowered {
+        Ok(l) => (l.placements, l.standing, l.untraced),
         Err(d) => {
             return Err(d
                 .first()
@@ -675,15 +695,18 @@ fn measure<B: GeometryBackend>(
         }
     };
     if !design.printed_leaves.is_empty() {
-        crate::spring_pose::printed::apply_working_members(
-            design,
-            graph,
-            _solved,
-            &mut placements,
-            false,
-            backend,
-        )
-        .map_err(|d| d.message)?;
+        let mut bend = |placements: &mut crate::geom::Placements| {
+            crate::spring_pose::printed::apply_working_members(
+                design, graph, _solved, placements, false, backend,
+            )
+        };
+        let as_lowered = placements.clone();
+        bend(&mut placements).map_err(|d| d.message)?;
+        let mut wrong = None;
+        standing.redraw(graph, &as_lowered, &mut |own| wrong = bend(own).err());
+        if let Some(d) = wrong {
+            return Err(d.message);
+        }
     }
     let handles: Vec<Option<Handle>> = graph
         .parts
@@ -701,8 +724,11 @@ fn measure<B: GeometryBackend>(
                 design,
                 graph,
                 backend,
-                &handles,
-                &untraced,
+                [support, member].map(|m| {
+                    let other = support + member - m;
+                    standing.to(m, other).or(handles.get(m).copied().flatten())
+                }),
+                (&untraced, &standing),
                 connector,
                 support,
                 member,
@@ -713,23 +739,57 @@ fn measure<B: GeometryBackend>(
     confirm_rest_gaps(design, graph, backend, &mut rests);
     let cluster = rigid_clusters(design, graph);
     let mut shared = slide_off::AxialShared::default();
-    let scene = slide_off::Scene {
+    let names = crate::assembly::member_display_names(design, graph);
+    // What turns with a printed screw stands to a claim between two that turn with it as it is drawn. The machine for each
+    // claim, by its two members.
+    let mut views: BTreeMap<[usize; 2], View> = BTreeMap::new();
+    let asked = claims.iter().map(|(m, claim)| [*m, claim.partner]);
+    for of in asked.collect::<BTreeSet<_>>() {
+        let at = (design, graph, _solved);
+        let Between {
+            solids: handles,
+            at_their_angle,
+            thinned,
+        } = standing.between(at, of, (&handles, &untraced, &names), backend);
+        let boxed = |h: &Option<Handle>| h.and_then(|h| backend.measure_bbox(h).ok());
+        let bboxes = match standing.is_trivial() {
+            true => bboxes.clone(),
+            false => handles.iter().map(boxed).collect(),
+        };
+        let view = View {
+            handles,
+            bboxes,
+            at_their_angle,
+            thinned,
+        };
+        views.insert(of, view);
+    }
+    let scene_of = |of: [usize; 2]| slide_off::Scene {
         design,
         graph,
         solved: _solved,
-        handles: &handles,
-        bboxes: &bboxes,
-        untraced: &untraced,
+        handles: &views[&of].handles,
+        bboxes: &views[&of].bboxes,
+        untraced: &views[&of].at_their_angle,
         cluster: &cluster,
-        names: crate::assembly::member_display_names(design, graph),
+        names: names.clone(),
+    };
+    // (What is not there at every angle may be in the way as it is drawn.)
+    let drawn: Vec<Option<BBox>> = match standing.is_trivial() {
+        true => bboxes.clone(),
+        false => (standing.as_drawn(&handles).into_iter())
+            .map(|h| backend.measure_bbox(h?).ok())
+            .collect(),
     };
     let mut travel_shared = travel::TravelShared::default();
     let t_claims = std::time::Instant::now();
     let mut probes: Vec<Probe> = Vec::new();
     for &(member, ref claim) in claims {
         let t_claim = std::time::Instant::now();
-        let probe = match claim.kind {
-            ClaimKind::Lift => probe_lift(backend, &handles, &bboxes, member, claim),
+        let scene = scene_of([member, claim.partner]);
+        let (handles, bboxes, untraced) = (scene.handles, scene.bboxes, scene.untraced);
+        let mut probe = match claim.kind {
+            ClaimKind::Lift => probe_lift(backend, handles, bboxes, member, claim),
             ClaimKind::Axial => slide_off::probe_axial(&scene, backend, &mut shared, member, claim),
             ClaimKind::Spin => {
                 let pose = _solved.placement(member);
@@ -742,7 +802,7 @@ fn measure<B: GeometryBackend>(
                         let line = (home.apply(claim.point), home.apply_dir(claim.axis));
                         round_by_construction(design, graph, part.shape, line)
                     });
-                probe_spin(backend, &handles, member, claim, round)
+                probe_spin(backend, handles, member, claim, round)
             }
             ClaimKind::Travel => {
                 let theirs: Vec<usize> = (0..n)
@@ -756,14 +816,33 @@ fn measure<B: GeometryBackend>(
                     graph,
                     _solved,
                     backend,
-                    (&handles, &bboxes),
+                    (handles, bboxes),
                     (member, claim),
                     (&own, &theirs),
                     &mut travel_shared,
-                    &untraced,
+                    untraced,
                 )
             }
         };
+        // (Of those that are there at their modeled angle only, the ones that may be in its way.)
+        let own = (0..n).filter(|&m| cluster[m] == cluster[member]);
+        let own: Option<Vec<BBox>> = own.map(|m| bboxes[m]).collect();
+        let own =
+            own.map(|own| crate::insertion::box_union(&own, &(0..own.len()).collect::<Vec<_>>()));
+        let near = |u: &crate::mechanism::UntracedTurn| {
+            let (Some(own), Some(other)) = (own, drawn[u.member]) else {
+                return true;
+            };
+            let size = (0..3).map(|k| own.max[k] - own.min[k]).sum::<f64>();
+            let far = probe.slid.off.or(probe.slid.tested).unwrap_or(size);
+            let [x, y, z] = claim.axis.map(|a| a * far);
+            let there = crate::motion_check::moved_box(&own, &Transform::translation(x, y, z));
+            boxes_overlap(&crate::insertion::box_union(&[own, there], &[0, 1]), &other)
+        };
+        let thinned = &views[&[member, claim.partner]].thinned;
+        let turned = untraced.iter().filter(|u| !u.own).chain(thinned);
+        probe.may_be_held = turned.filter(|u| near(u)).map(|u| u.note()).next();
+        probe.at_their_angle = untraced.to_vec();
         if t_claim.elapsed().as_secs_f64() > 1.0 {
             use std::sync::atomic::Ordering::Relaxed;
             crate::ride_assembly::note(
@@ -787,7 +866,7 @@ fn measure<B: GeometryBackend>(
         }
         probes.push(probe);
     }
-    slide_off::held_both_ways(&scene, backend, &mut shared, &mut probes);
+    slide_off::held_both_ways(&scene_of, backend, &mut shared, &mut probes);
     if crate::ride_assembly::profiling() {
         use std::sync::atomic::Ordering::Relaxed;
         eprintln!(
@@ -1049,8 +1128,8 @@ fn rest_contact(
     design: &Design,
     graph: &AssemblyGraph,
     backend: &mut impl GeometryBackend,
-    handles: &[Option<Handle>],
-    untraced: &[crate::mechanism::UntracedTurn],
+    both: [Option<Handle>; 2],
+    (untraced, standing): (&[crate::mechanism::UntracedTurn], &Standing),
     connector: usize,
     support: usize,
     member: usize,
@@ -1065,10 +1144,7 @@ fn rest_contact(
         gap: None,
         detail: String::new(),
     };
-    let (Some(a), Some(b)) = (
-        handles.get(support).copied().flatten(),
-        handles.get(member).copied().flatten(),
-    ) else {
+    let [Some(a), Some(b)] = both else {
         out.detail = "a part could not be built, so the contact was not measured".into();
         return out;
     };
@@ -1085,14 +1161,18 @@ fn rest_contact(
     };
     out.gap = Some(gap);
     let shown = crate::ir::format_value(round4(gap));
-    let at_its_angle = crate::mechanism::untraced_note(untraced, &[support, member]);
+    let at_its_angle = standing.note(untraced, [support, member]);
+    let is_real = |m: usize| {
+        exact_in_view(design, graph, m)
+            && !(standing.is_round(m) && standing.are_apart(support, member))
+    };
     if let (true, Some(note)) = (gap <= REST_CONTACT_MM, &at_its_angle) {
         out.detail =
             format!("a {shown}mm gap, but {note}, so it is not shown to touch at every angle");
     } else if gap <= REST_CONTACT_MM {
         out.status = Status::Pass;
         out.detail = format!("it touches its support (gap {shown}mm)");
-    } else if exact_in_view(design, graph, support) && exact_in_view(design, graph, member) {
+    } else if is_real(support) && is_real(member) {
         out.status = Status::Fail;
         out.detail = format!("it floats {shown}mm away from its support (measured separation)");
     } else {
@@ -1126,19 +1206,22 @@ fn confirm_rest_gaps(
         return;
     };
     let placements = lowered.placements;
-    let handle = |m: usize| {
-        graph
-            .parts
-            .get(m)
-            .and_then(|p| placement_of(&placements, p.shape))
+    let handle = |m: usize, other: usize| {
+        let part = graph.parts.get(m)?;
+        let own = lowered.standing.to(m, other);
+        own.or_else(|| placement_of(&placements, part.shape))
     };
     for r in rests.iter_mut().filter(|r| unsure(r)) {
         // A screwed part the view could not grow to its turn envelope (W0771) is no
         // superset there: its gap proves nothing about the real one.
-        if crate::mechanism::untraced_note(&lowered.untraced, &[r.support, r.member]).is_some() {
+        if (lowered
+            .standing
+            .note(&lowered.untraced, [r.support, r.member]))
+        .is_some()
+        {
             continue;
         }
-        let (Some(a), Some(b)) = (handle(r.support), handle(r.member)) else {
+        let (Some(a), Some(b)) = (handle(r.support, r.member), handle(r.member, r.support)) else {
             continue;
         };
         if let Ok(g) = backend.separation(a, b) {
@@ -1898,6 +1981,8 @@ fn probe_lift(
         unproven: None,
         held: None,
         slid: Slid::default(),
+        at_their_angle: Vec::new(),
+        may_be_held: None,
     };
     let (Some(h), Some(bb)) = (
         handles.get(member).copied().flatten(),
@@ -2546,6 +2631,8 @@ fn probe_spin(
         unproven: None,
         held: None,
         slid: Slid::default(),
+        at_their_angle: Vec::new(),
+        may_be_held: None,
     };
     let Some(h) = handles.get(member).copied().flatten() else {
         probe.tainted = true;
@@ -3003,6 +3090,8 @@ mod tests {
             unproven: None,
             held: None,
             slid: Slid::default(),
+            at_their_angle: Vec::new(),
+            may_be_held: None,
         }];
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -3020,6 +3109,8 @@ mod tests {
             unproven: None,
             held: None,
             slid: Slid::default(),
+            at_their_angle: Vec::new(),
+            may_be_held: None,
         });
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -3084,6 +3175,8 @@ mod tests {
                     unproven: None,
                     held: None,
                     slid: Slid::default(),
+                    at_their_angle: Vec::new(),
+                    may_be_held: None,
                 }
             })
             .collect();

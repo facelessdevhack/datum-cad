@@ -1963,6 +1963,8 @@ retention view it is no stop, and a slide-off / lift claim it would hold is INDE
 Printed by `datum assembly`, by the gate, and with the obligations of `verify` / `build -o` /
 `export`; the command exits `3`. **Fix:** build the screwed part from coaxial primitives
 (cylinders, a regular-profile head, cuts of those).
+What is only fixed to a screwed part turns with it (LANGUAGE.md §9.5) and is read off its mesh, whatever it is built from; one
+that has no mesh gets the same warning.
 
 The same bound decides where a printed screw's thread may engage: the thread zone is forgiven
 without the thread's core and without wherever the screw's other material stands or passes

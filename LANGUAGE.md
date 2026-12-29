@@ -3870,6 +3870,18 @@ operand clipped to the axial span and radius each other operand holds (the resul
 every operand, so a body cut out of a tall helper is bounded where it really is); a
 `printed_thread_hole` cut on the axis keeps its minor bore empty; untraceable: `W0771`).
 
+**What turns with it.** What is FIXED to a screwed part (glued, bolted, attached, nested, snapped or screwed on, also
+through other parts) turns with it, and so do the screws, washers and nuts there. These stand to each other as they are
+drawn, and to everything else at every angle: clear at each one passes, and meeting at one of them is a collision like
+that of the screwed part itself (told `at some angle` of the screw; a slanted body is taken in slices, each as wide as
+at its widest). What hangs on them by a joint that moves (the grip on the pin of a hand wheel) stands to them as it is
+drawn, and to all others at the drawn angle only. A stop on a turned part holds what does not turn with it only by what
+is there at every angle: a round collar does, a tab does not. A tool reaches a bolt on a turned part where that is
+drawn: till the thread is tight it can be turned there. A part that the machine holds at a second place as well (a bolt
+beside the axis from the knob to the base; the ground part on its side of the thread) does not turn: what is fixed to it
+stays as it is drawn, and it is taken at every angle itself, by its turn envelope, against all others. A nut or a bolt
+on the axis of the thread is no second place: it clamps at any angle.
+
 Which part TURNS is the thread's part unless the third argument says otherwise:
 `screw(hole, thread, turning(hole))` turns the hole's part (a NUT turned onto a fixed stud — the
 stud's part then stays at its modeled angle), `turning(hole, thread)` turns both (either may turn,
@@ -4231,7 +4243,7 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
 - **Check geometry.** The assembly checks and a mechanism design's conservative obligations (a
   lower bound on a clearance, an upper bound on a pair's or a layout's interference) run on a
   CHECK VIEW: printed threads as their envelope cylinders, screwed parts (the part of each `screw`
-  that turns) as their turn envelopes
+  that turns) and what is fixed to them as their turn envelopes for all that does not turn with them
   (as members and inside every union that holds them, the emitted root included) — supersets,
   so every collision / clearance verdict is conservative; the retention proofs on the SUBSET
   view (threads thinner, holes wider, screwed parts their turn cores). A `screw`'s two parts

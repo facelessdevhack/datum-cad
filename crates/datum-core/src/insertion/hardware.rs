@@ -1131,7 +1131,7 @@ impl LocatedGeom<'_> {
         let i = self.item(x).filter(|_| judged)?;
         let [wide, own] = i.tool?;
         let near = self.item(o).is_some() || i.members.contains(&o);
-        let room = self.in_place(if near { own } else { wide }, o);
+        let room = self.in_place(x, if near { own } else { wide }, o);
         Some(SweepSpec {
             shares: Shares::AtMost(PRESS_FIT_ALLOWANCE),
             ..room
@@ -1170,7 +1170,7 @@ impl LocatedGeom<'_> {
                 axis: way.0,
                 travel: way.1,
                 samples: super::sample_count(way.1),
-                ..self.in_place((body, mbox), o)
+                ..self.in_place(h, (body, mbox), o)
             }
         };
         // (Up to the first that fails.)
@@ -1226,7 +1226,7 @@ impl LocatedGeom<'_> {
             return false;
         }
         let body = self.threaded(h, m);
-        let spec = self.in_place(body.unwrap_or((self.handles[h], self.sboxes[h])), m);
+        let spec = self.in_place(h, body.unwrap_or(self.body(h, m)), m);
         self.swept(backend, &spec) == Status::Fail
     }
 
@@ -1244,7 +1244,7 @@ impl LocatedGeom<'_> {
         let line = backend.cylinder(LINE_MM, shank.length);
         let gap = line
             .and_then(|l| crate::mechanism::place(backend, l, &shank.foot))
-            .and_then(|l| backend.separation(l, self.handles[m]));
+            .and_then(|l| backend.separation(l, self.body(m, h).0));
         backend.arena_truncate(mark).ok()?;
         // (In solid material it is nothing but the kernel's noise.)
         let gap = gap.ok().filter(|&g| g > LINE_MM)?;
@@ -1254,22 +1254,20 @@ impl LocatedGeom<'_> {
 
     /// The verdict of item `h` where it sits against `o`, which it is not fixed to.
     pub(super) fn seated(&self, backend: &mut impl GeometryBackend, h: usize, o: usize) -> Status {
-        self.swept(
-            backend,
-            &self.in_place((self.handles[h], self.sboxes[h]), o),
-        )
+        self.swept(backend, &self.in_place(h, self.body(h, o), o))
     }
 
-    /// `body` of a piece of hardware where it is against `o`, as a sweep of no length.
-    pub(super) fn in_place(&self, (body, bounds): Boxed, o: usize) -> SweepSpec {
+    /// `body` of a piece of hardware, `x`, where it is against `o`, as a sweep of no length.
+    pub(super) fn in_place(&self, x: usize, (body, bounds): Boxed, o: usize) -> SweepSpec {
+        let (stat, sbox) = self.body(o, x);
         SweepSpec {
             from: SweepFrom::Seat(body),
             mbox: bounds,
             axis: [0.0, 0.0, 1.0],
             travel: 0.0,
             samples: 1,
-            stat: self.handles[o],
-            sbox: self.sboxes[o],
+            stat,
+            sbox,
             shares: Shares::HARDWARE,
         }
     }

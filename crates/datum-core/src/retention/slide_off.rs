@@ -373,6 +373,8 @@ pub(super) fn probe_axial(
         unproven: None,
         held: None,
         slid: Slid::default(),
+        at_their_angle: Vec::new(),
+        may_be_held: None,
     };
     let cluster = scene.cluster;
     let body = |of: usize| (0..cluster.len()).filter(move |&m| cluster[m] == cluster[of]);
@@ -968,8 +970,8 @@ fn on_its_rail(
 
 /// Takes back both claims of a `rail` where each way is held for itself, but no one room of its guide
 /// for both ([`rail::both_ways`]).
-pub(super) fn held_both_ways(
-    scene: &Scene,
+pub(super) fn held_both_ways<'a>(
+    scene: &dyn Fn([usize; 2]) -> Scene<'a>,
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
     probes: &mut [Probe],
@@ -981,7 +983,7 @@ pub(super) fn held_both_ways(
     for (k, on) in rails.iter().enumerate() {
         for back in rails[k + 1..].iter().filter(|back| pair(on, back)) {
             let mut source = Source {
-                scene,
+                scene: &scene([on.member, on.claim.partner]),
                 backend,
                 seen: &mut shared.seen,
             };

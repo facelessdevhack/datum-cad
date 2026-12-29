@@ -2,7 +2,7 @@
 //! its nut against the hardware beside it. (A thread overlaps what it is in, so the two parts that a bolt joins stay with the
 //! mounting order, which also judges a bolt without a locator in each of its places.)
 
-use super::{box_gap, finish_pair, member_box, PairCollision, APART_EPS};
+use super::{box_gap, finish_pair, member_box, PairCollision, Seen, Standing, APART_EPS};
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::fitted::room::{Body, Place, Room};
@@ -41,23 +41,28 @@ struct Task {
     places: Vec<Place>,
 }
 
-/// Those that are not clear. `placed`: the screws and washers. `boxes`: of the `members`; a pair of which one has none is
-/// measured in any case.
+/// Those that are not clear. `placed`: the screws and washers. `members`: as they are drawn, and as they stand to one of them;
+/// `boxes`: of those; a pair of which one has none is measured in any case. `turned`: only what a printed screw turns, washers
+/// too, against all that does not turn with it; else everything as it is drawn against the others.
 pub(super) fn check(
     placed: &[Placed],
     design: &Design,
     at: (&AssemblyGraph, &SolveResult),
-    members: &[Option<Handle>],
-    boxes: &[Option<BBox>],
+    (members, seen, boxes): (&[Option<Handle>], &Seen, &[Option<BBox>]),
+    (standing, turned): (&Standing, bool),
     backend: &mut impl GeometryBackend,
 ) -> Vec<BoltCollision> {
     let mut room = Room::with(placed, design, at, members, backend);
     room.bodies.retain(|b| b.fitted.goes_with.fixed().is_some());
+    if turned {
+        room.turn(standing, backend);
+    }
+    let turns_past = |on: [usize; 2], m: usize| !standing.axes(on, Some(m)).is_empty();
     let names = crate::assembly::member_display_names(design, at.0);
     let mut out = Vec::new();
     let mut tasks: Vec<Task> = Vec::new();
     for (k, body) in room.bodies.iter().enumerate() {
-        if matches!(body.fitted.piece, Piece::Washer(_)) {
+        if turned != body.turned || (!turned && matches!(body.fitted.piece, Piece::Washer(_))) {
             // (They are judged beside this, against everything.)
             continue;
         }
@@ -73,11 +78,12 @@ pub(super) fn check(
             .map(|p| member_box(backend, p.within))
             .collect();
         let is_near = |other: Option<BBox>| own.iter().any(|own| box_gap(own, &other).is_none());
-        let [into, clamped] = body.fitted.joins;
-        for (m, &solid) in members.iter().enumerate() {
+        let on = body.fitted.joins;
+        let [into, clamped] = on;
+        for m in (0..members.len()).filter(|&m| turns_past(on, m) == turned) {
             let is_its_own = m == into || (m == clamped && !is_nut(body));
             let bounds = boxes.get(m).copied().flatten();
-            if let Some(solid) = solid.filter(|_| !is_its_own && is_near(bounds)) {
+            if let Some(solid) = seen(into, m).filter(|_| !is_its_own && is_near(bounds)) {
                 tasks.push(Task {
                     body: k,
                     other: Ok(m),
@@ -86,8 +92,12 @@ pub(super) fn check(
             }
         }
         // (Two nuts are told once.)
-        for (o, other) in room.bodies.iter().enumerate().filter(|_| is_nut(body)) {
-            let is_asked = other.fitted.edge != body.fitted.edge && !(is_nut(other) && o < k);
+        for (o, other) in room.bodies.iter().enumerate() {
+            let is_asked = match turned {
+                true => turns_past(on, other.fitted.joins[0]) && !(other.turned && o < k),
+                false => is_nut(body) && !(is_nut(other) && o < k),
+            };
+            let is_asked = is_asked && other.fitted.edge != body.fitted.edge;
             let mut each = other.places.iter();
             if is_asked
                 && other.open.is_none()
@@ -175,6 +185,7 @@ fn judge<B: GeometryBackend>(
         };
         match least.status {
             Status::Fail => hits.push(least),
+            Status::Pass if body.turned => open.push("it comes near that".to_string()),
             Status::Pass => to_turn.push((i, j)),
             Status::Indeterminate => open.push(least.detail),
         }
