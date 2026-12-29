@@ -23,9 +23,10 @@
 
 use super::body::Body;
 use super::bore::Rod;
-use super::everywhere::{self, Everywhere, Gap, Seen, Slide, Source};
+use super::everywhere::{Everywhere, Gap, Seen, Slide, Source};
 use super::plan_view::{steady, Arc};
 use super::rail::{self, Carriage, Held, Room};
+use super::turns::{self, ANY};
 use super::{
     boxes_overlap, decide_block, mesh_lift_sweep, project, rest_overlap, ClearWindow, Passes,
     Probe, Slid, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
@@ -36,8 +37,11 @@ use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::{ConnectorKind, Design};
 use std::collections::BTreeMap;
+use std::f64::consts::PI;
 use std::rc::Rc;
 
+/// What is said of a `rail` that is taken at its word for its turn.
+const UNSHOWN: &str = "nothing shows that its guide stops its turn";
 /// What is said first of a part that nothing stops.
 pub(super) const FREE: &str = "nothing stops it from sliding off its pin / guide this way";
 
@@ -52,6 +56,9 @@ pub(super) struct Scene<'a> {
     pub untraced: &'a [crate::mechanism::UntracedTurn],
     pub cluster: &'a [usize],
     pub names: Vec<String>,
+    /// How far (rad) the finished guide of a `rail` lets its carriage turn, over all its travel; `None`
+    /// where it is not shown to stop it. By connector, for those [`super::turns::rails_beside`] names.
+    pub guided: &'a BTreeMap<usize, Option<f64>>,
 }
 
 impl Scene<'_> {
@@ -92,6 +99,8 @@ pub(super) struct AxialShared {
     judged: Vec<Judged>,
     /// The angles each mechanism connector can take, once they were asked for.
     turns: BTreeMap<usize, Vec<Arc>>,
+    /// [`Scene::guided`].
+    guided: BTreeMap<usize, Option<f64>>,
     /// The parts read round the last pin / guide.
     seen: Seen,
     /// The claims of a `rail` that the room its guide leaves holds.
@@ -421,11 +430,14 @@ pub(super) fn probe_axial(
                 probe.slid = Slid::into(stop, at, None);
             }
             match on_its_rail(scene, backend, shared, &asked, (d, to)) {
-                Ok(by) => {
+                Ok((by, turn)) => {
                     probe.hits = vec![by.0];
                     probe.tainted = sampled.tainted;
                     probe.slid.held = Some(by.1);
                     probe.slid = probe.slid.and(by);
+                    if turn >= PI {
+                        probe.held = by_its_word(scene, backend, shared, claim, by.0);
+                    }
                     return probe;
                 }
                 Err(Off::Passes(why, passes, over)) if met.is_some() => {
@@ -469,6 +481,7 @@ pub(super) fn probe_axial(
             };
             if let Ok(by) = held(scene, backend, shared, limit, &asked, false) {
                 probe.hits = vec![by.0];
+                probe.held = by_its_word(scene, backend, shared, claim, by.0);
                 probe.tainted = met.tainted;
                 probe.slid = Slid::into(stop, at, Some(*length)).and(by);
                 return probe;
@@ -515,6 +528,7 @@ pub(super) fn probe_axial(
             match held(scene, backend, shared, &limit, &asked, true) {
                 Ok(by) => {
                     probe.hits = vec![by.0];
+                    probe.held = by_its_word(scene, backend, shared, claim, by.0);
                     probe.slid = probe.slid.and(by);
                 }
                 Err(Past::Loose(free)) => probe.comes_off(free),
@@ -594,6 +608,7 @@ pub(super) fn probe_axial(
         match held(scene, backend, shared, &limit, &asked, true) {
             Ok(by) => {
                 probe.hits = vec![by.0];
+                probe.held = by_its_word(scene, backend, shared, claim, by.0);
                 probe.slid = probe.slid.and(by);
             }
             Err(Past::Loose(free)) => probe.comes_off(free),
@@ -742,9 +757,7 @@ fn held(
         d: claim.axis,
     };
     let t0 = std::time::Instant::now();
-    let turns = shared.turns.entry(claim.connector);
-    let turns = turns.or_insert_with(|| super::turns::of(scene, claim.connector));
-    let turns = turns.clone();
+    let turns = turns_of(scene, backend, shared, claim.connector);
     let key = slide_key((asked.moving, &stops), claim.axis, *length);
     let same = |k: &&Judged| k.slide == key && k.from == from && k.rod == *rod && k.turns == turns;
     let known = shared.judged.iter().find(same).map(|k| k.found.clone());
@@ -778,31 +791,12 @@ fn held(
     let gap = match found {
         Ok((by, at)) => {
             let stop = asked.named(&by).ok_or_else(nothing)?;
-            // (That a `rail` does not turn is its word alone. It counts where its guide says nothing of
-            // it: one that stops the turn anywhere lets the claimant turn until there.)
-            let whole = Slide {
-                moving: asked.own,
-                stops: asked.theirs,
-                ..slide
-            };
-            let mut source = Source {
-                scene,
-                backend,
-                seen: &mut shared.seen,
-            };
-            if matches!(joint, Some(ConnectorKind::Rail { .. }))
-                && !everywhere::turns_round(&mut source, whole, from)
-            {
-                return open(
-                    "its guide is neither shown to hold its turn nor to leave it free all the way \
-                     round, and turned it may pass that stop",
-                    None,
-                );
-            }
             return Ok((stop, at));
         }
         Err(gap) => gap,
     };
+    // (That something not drawn stops the turn of a `rail` may be so: it is not loose.)
+    let by_its_word = matches!(joint, Some(ConnectorKind::Rail { .. })) && turns == [ANY];
     let joint = joint.map_or("joint", |kind| kind.name());
     let mut kept = None;
     if wide {
@@ -816,6 +810,11 @@ fn held(
             let to = all.written(turn);
             let way = way.map_or_else(|| all.turns_to(turn), |stop| Err(Some(stop)));
             let by = format!("with its `{joint}` turned by {:.1}deg", to.to_degrees());
+            if by_its_word {
+                let why = format!("{runs}, but {by} nothing is seen in its way, and {UNSHOWN}");
+                kept = Some((why, Passes::Turned(to)));
+                break;
+            }
             if let Err(way) = way {
                 let way = match way {
                     Some(way) => format!(
@@ -848,8 +847,91 @@ fn held(
     if let Some((why, passes)) = kept {
         return Err(Past::Open(why, Some(passes)));
     }
-    let (why, passes) = past(&gap, joint);
+    let (mut why, passes) = past(&gap, joint);
+    if by_its_word && matches!(gap, Gap::Turned(_)) {
+        why = format!("{why}, and {UNSHOWN}");
+    }
     open(&why, passes)
+}
+
+/// The line of a `rail` that part `stop` holds at every angle, where nothing shows that its turn is held.
+fn by_its_word(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    claim: &RetentionClaim,
+    stop: usize,
+) -> Option<String> {
+    let kind = scene.design.connectors.get(claim.connector)?.kind;
+    let word = matches!(kind, ConnectorKind::Rail { .. })
+        && turns_of(scene, backend, shared, claim.connector) == [ANY];
+    word.then(|| format!("stopped by part #{stop}, at every angle: {UNSHOWN}"))
+}
+
+/// The angles connector `ci` can take ([`super::turns`]), read once.
+fn turns_of(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    ci: usize,
+) -> Vec<Arc> {
+    if let Some(known) = shared.turns.get(&ci) {
+        return known.clone();
+    }
+    for rail in turns::rails_beside(scene, ci) {
+        if !shared.guided.contains_key(&rail) {
+            let by = guided_turn(scene, backend, &mut shared.seen, rail);
+            shared.guided.insert(rail, by);
+        }
+    }
+    let scene = Scene {
+        guided: &shared.guided,
+        names: Vec::new(),
+        ..*scene
+    };
+    let turns = turns::of(&scene, ci);
+    shared.turns.insert(ci, turns.clone());
+    turns
+}
+
+/// [`Scene::guided`] of the `rail` that is connector `ci`.
+fn guided_turn(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    seen: &mut Seen,
+    ci: usize,
+) -> Option<f64> {
+    let e = scene.graph.edges.iter().find(|e| e.connector == ci)?;
+    let conn = scene.design.connectors.get(ci)?;
+    let way = world_interface_frame(scene.design, scene.graph, scene.solved, conn.a, e.a)?.z_axis();
+    let ranges = turns::travel(scene, conn.kind.mech_joint()?)?;
+    let body = |of: usize| -> Vec<usize> {
+        let all = 0..scene.cluster.len();
+        all.filter(|&m| scene.cluster[m] == scene.cluster[of] && !scene.is_untraced(m))
+            .collect()
+    };
+    let bodies = (body(e.b), body(e.a));
+    let mut most = 0.0_f64;
+    for (sign, far) in [(1.0, ranges.1), (-1.0, -ranges.0)] {
+        let carriage = Carriage {
+            parts: (e.b, e.a),
+            bodies: (&bodies.0, &bodies.1),
+            stops: &[],
+            d: rail::direction(way.map(|v| v * sign)),
+            from: far,
+            to: far,
+        };
+        let mut source = Source {
+            scene,
+            backend,
+            seen,
+        };
+        let by = [false, true]
+            .into_iter()
+            .find_map(|wide| rail::turn(&mut source, &carriage, wide))?;
+        most = most.max(by);
+    }
+    Some(most)
 }
 
 /// How a claimant on a `joint` may pass its stop, in words.
@@ -889,14 +971,14 @@ enum Off {
 
 /// The part that holds a `rail`'s claimant, and after how much (mm) of at most `to` along `d`, read on its
 /// finished guide ([`super::rail`]): the connector's own two parts first, then all that is fixed to
-/// them.
+/// them. And how far (rad) it can turn in the room that it is held in.
 fn on_its_rail(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
     asked: &Asked,
     (d, to): ([f64; 3], f64),
-) -> Result<(usize, f64), Off> {
+) -> Result<((usize, f64), f64), Off> {
     let t0 = std::time::Instant::now();
     let (member, claim) = asked.claim;
     let mut theirs = asked.theirs.to_vec();
@@ -948,7 +1030,7 @@ fn on_its_rail(
                     to,
                     room,
                 });
-                return Ok((stop, at));
+                return Ok(((stop, at), room.size.1));
             }
             Held::Unknown => {}
             new => found = new,

@@ -4010,10 +4010,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
   The play of a `rail`'s guide lets its carriage move sideways and turn a little about the way: a stop
-  that catches it by less than that is INDETERMINATE. A guide that leaves the turn free all the way round
-  up to the stop (one round rod, with the locators on its axis and nothing of the frame in the way at any
-  angle) is taken at the `rail`'s word that something else holds it. One that stops the turn anywhere is
-  not: how far it lets the carriage turn has to be shown, else a stop is INDETERMINATE.
+  that catches it by less than that is INDETERMINATE. That a `rail` does not turn is what
+  its author says; a stop has to hold at every angle that the finished guide leaves the carriage: at any on
+  one round rod, unless a feather, a flat or a second rod stops the turn. Where it holds at every angle and
+  nothing stops the turn, the line adds "nothing shows that its guide stops its turn". Beside other joints,
+  too, a `rail` ties a turn only as far as its finished guide stops it.
   Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
   beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only

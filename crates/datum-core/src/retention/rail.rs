@@ -79,7 +79,20 @@ pub(super) fn held(
     }
 }
 
-/// [`held`], with the box that is `sought`.
+/// How far (rad) the guide of the `carriage` lets it turn over the first `from` mm of its way, if that
+/// bounds it at all.
+pub(super) fn turn(
+    source: &mut Source<impl GeometryBackend>,
+    carriage: &Carriage,
+    wide: bool,
+) -> Option<f64> {
+    match in_room(source, carriage, (wide, None), Sought::Bounded) {
+        Held::By(_, _, room) => Some(room.size.1),
+        _ => None,
+    }
+}
+
+/// [`held`], with the box that is `sought`; without any `stops` the box alone.
 fn in_room(
     source: &mut Source<impl GeometryBackend>,
     carriage: &Carriage,
@@ -110,7 +123,11 @@ fn in_room(
         return Held::Unknown;
     };
     let turn = size.1;
-    match all.wall(source, carriage.from) {
+    let wall = match carriage.stops {
+        [] if over >= carriage.from => Ok((Vec::new(), carriage.from)),
+        _ => all.wall(source, carriage.from),
+    };
+    match wall {
         Ok((by, at)) => {
             let bodies = (own, [guided.1, carriage.stops].concat());
             match exact(

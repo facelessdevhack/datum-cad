@@ -48,16 +48,10 @@ const UNSEEN: &[(&str, &str)] = &[
     ("disc_beside_lid_1", "#653"),
     ("disc_on_a_face", "#655"),
     ("disc_open_wall_3", "#655"),
-    ("keys_565", "#565"),
-    ("one_rod_twice", "#546"),
-    ("one_rod_twice_named", "#546"),
     ("path_545", "#545"),
     ("prongs_479", "#479"),
     ("prongs_508", "#508"),
     ("prongs_509", "#509"),
-    ("ribs_564", "#564"),
-    ("rod_tab", "#546"),
-    ("rod_tab_named", "#546"),
     ("tilt_409", "#409"),
     ("wheel_36", "a wheel with 36 teeth in a round pocket"),
 ];
@@ -334,6 +328,21 @@ fn rings() -> Vec<Known> {
         k.right = vec![Out, Held, Out, Held];
         all.push(k.by("base", TURNED));
     }
+    // A `rail` beside a `pivot` on one pin ties the lever's turn only where there is a key.
+    let key = "slab(0mm, 5mm, -1mm, 1mm, -1mm, 20mm)";
+    let lever = |name: &str, right: Right, key: &str| {
+        let body = frame(&format!(
+            "up(8mm, -1mm, 20mm), {key}, slab(15mm, 31mm, -3mm, 3mm, 12mm, 15mm)"
+        ));
+        let body = format!("{body}
+    let hub = cut(fuse(up(16mm, 2mm, 8mm), slab(0mm, 25mm, -3mm, 3mm, 2mm, 8mm)), fuse(up(8.4mm, 1mm, 9mm), slab(0mm, 5.3mm, -1.2mm, 1.2mm, 1mm, 9mm)));
+{}
+    rail(provide(base.key, Fit {{ d: 8mm }}, up(8mm, 2mm, 8mm)), provide(hub.way, Fit {{ d: 8.4mm }}, up(8.4mm, 2mm, 8mm)), 0mm, 1mm);", pivot(8.0));
+        known(name, &[right, Held, right, Held], &body, "base, hub")
+    };
+    all.push(lever("key_beside_a_pivot", Held, key));
+    let turned = "cut(fuse(up(50.4mm, 2mm, 8mm), up(16mm, 2mm, 40mm), slab(-25mm, 0mm, -3mm, 3mm, 2mm, 40mm)), fuse(up(8.4mm, 1mm, 41mm), slab(-5.3mm, 0mm, -1.2mm, 1.2mm, 1mm, 41mm)))";
+    all.push(lever("rail_beside_a_pivot", Out, "up(7mm, -1mm, 20mm)").by("base", turned));
     all
 }
 

@@ -76,7 +76,6 @@ mod groove;
 mod kept;
 mod plan_view;
 mod rail;
-mod round;
 mod slid;
 mod slide_off;
 mod travel;
@@ -749,6 +748,7 @@ fn measure<B: GeometryBackend>(
         };
         views.insert(of, (view, bboxes));
     }
+    let guided = BTreeMap::new();
     let scene_of = |of: [usize; 2]| slide_off::Scene {
         design,
         graph,
@@ -758,6 +758,7 @@ fn measure<B: GeometryBackend>(
         untraced: &views[&of].0.at_their_angle,
         cluster: &cluster,
         names: names.clone(),
+        guided: &guided,
     };
     // (What is not there at every angle may be in the way as it is drawn.)
     let drawn: Vec<Option<BBox>> = match standing.is_trivial() {
