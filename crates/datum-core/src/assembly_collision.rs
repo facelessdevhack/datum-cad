@@ -1842,6 +1842,64 @@ fn check_washers(
     (members, pairs)
 }
 
+/// Two members that [`check_collisions`] says collide, one of them of `among`. (Of a printed screw and the part it
+/// is in, and of a printed leaf where it is bent, nothing is said here.)
+pub(crate) fn colliding_pair(
+    design: &Design,
+    graph: &AssemblyGraph,
+    among: &[usize],
+    backend: &mut impl GeometryBackend,
+) -> Option<[usize; 2]> {
+    if !design.printed_leaves.is_empty() {
+        return None;
+    }
+    let placements = lower_with_placements_with_warnings(design, backend).ok()?;
+    let placements = placements.placements;
+    let placed = |m: usize| placement_of(&placements, graph.parts[m].shape);
+    let n = graph.parts.len();
+    let boxes: Vec<Option<BBox>> = (0..n).map(|m| member_box(backend, placed(m)?)).collect();
+    let coax = CoaxialPairs::new(design, graph);
+    let zones = screw_zones(design, graph, backend);
+    for i in 0..n {
+        for j in i + 1..n {
+            let screwed = zones
+                .iter()
+                .any(|(h, s, _)| [*h, *s] == [i, j] || [*h, *s] == [j, i]);
+            let asked = among.contains(&i) || among.contains(&j);
+            let apart = box_gap(&boxes[i], &boxes[j]).is_some();
+            if !asked || screwed || apart || coax.contains(i, j) {
+                continue;
+            }
+            // (What the meshes prove needs no boolean.)
+            let meshes = placed(i)
+                .zip(placed(j))
+                .filter(|_| crate::collide::enabled());
+            let meshes =
+                meshes.and_then(|(a, b)| backend.collision_mesh(a).zip(backend.collision_mesh(b)));
+            if meshes
+                .is_some_and(|(a, b)| crate::collide::proves_overlap(&a, &b, PRESS_FIT_ALLOWANCE))
+            {
+                return Some([i, j]);
+            }
+            let row = match plan_pair(graph, &placements, i, j, false, true, None, backend) {
+                PairPlan::Done(row) => row,
+                PairPlan::Exact {
+                    hi,
+                    hj,
+                    apart_first,
+                } => {
+                    let measured = backend.exact_pairs(&[(hi, hj, apart_first)], APART_EPS);
+                    finish_pair(i, j, false, measured.into_iter().next())
+                }
+            };
+            if row.status == Status::Fail {
+                return Some([i, j]);
+            }
+        }
+    }
+    None
+}
+
 /// Compare seated hardware to a member using the same volume tolerance and prefilter.
 fn hardware_overlap(
     name: &str,

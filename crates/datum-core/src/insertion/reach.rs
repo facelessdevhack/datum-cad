@@ -293,7 +293,8 @@ pub(super) fn no_order(stuck: Vec<StuckHardware>) -> InsertionOrder {
     InsertionOrder {
         outcome: OrderOutcome::Blocked,
         order: vec![0],
-        detail: format!("no insertion order: {}", why.join("; ")),
+        detail: super::proof::Proof::Bolts
+            .added_to(&format!("no insertion order: {}", why.join("; "))),
         stuck_hardware: stuck,
         ..Default::default()
     }

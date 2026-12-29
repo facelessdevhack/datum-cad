@@ -497,6 +497,36 @@ fn a_channel_too_low_to_thread_through_is_e0765() {
             && stderr.contains("runs into cover"),
         "{stderr}"
     );
+    // (The cover may be put on after the chain.)
+    assert!(!stdout.contains("proven: "), "{stdout}");
+}
+
+// Value: protects=a chain is proven to have no way in only where its own track is in the way (a cover of its own may
+// go on later: the test above); fails_when=nothing is proven of a track that is its own roof.
+#[test]
+fn a_track_with_a_roof_of_its_own_too_low_is_proven() {
+    let mut src = source();
+    for (from, to) in [
+        ("floor: Length) -> Solid {\n    let plate", "floor: Length, top: Length) -> Solid {\n    let plate"),
+        (
+            "let body = fuse(plate, post);",
+            "let roof = fuse(move(box(16mm, 32mm, 3mm), -8mm, r - 12mm, top), move(box(16mm, 4mm, top - floor), -8mm, r + 16mm, floor));
+    let body = fuse(plate, post, roof);",
+        ),
+        (
+            "base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);",
+            "base(l, r, -(4mm + j.receiver_bottom) - 4.5mm, j.mover_top + 3.5mm);",
+        ),
+        ("0mm, slide);", "0mm, slide, thread_from(200mm));"),
+    ] {
+        assert_eq!(src.matches(from).count(), 1, "the stand-in has changed: {from}");
+        src = src.replace(from, to);
+    }
+    let (code, stdout, stderr) = run(&["assembly", &write("roof_of_its_own", &src)]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("[E0765]"), "{stderr}");
+    let proven = "proven: the chain goes into its track in the prescribed way only";
+    assert!(stdout.contains(proven), "{stdout}");
 }
 
 /// An entry under the roof: the links cannot go in there.

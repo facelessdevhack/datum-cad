@@ -231,6 +231,7 @@ mod leads;
 mod links;
 mod pieces;
 mod place;
+mod proof;
 mod reach;
 mod rigid_path;
 mod shares;
@@ -720,7 +721,7 @@ pub fn solve_order_with_unseeded_trials(
             OrderSearch::Pruned,
         );
     }
-    solve_order_located(
+    let order = solve_order_located(
         design,
         graph,
         solved,
@@ -728,7 +729,8 @@ pub fn solve_order_with_unseeded_trials(
         uncertified,
         OrderSearch::Pruned,
         false,
-    )
+    );
+    proof::explained(design, graph, solved, order, backend)
 }
 
 /// [`solve_order_with`] with an explicit [`OrderSearch`] (no environment lookup): the
@@ -760,7 +762,9 @@ pub fn solve_order_with_search(
         let solve = |design: &Design| solve(design, backend);
         order = aboard::in_a_place(design, graph, (order, &BTreeSet::new()), solve);
     }
-    fold_untraced(design, graph.parts.len(), order, &untraced).outside_the_place(design, graph)
+    let order = fold_untraced(design, graph.parts.len(), order, &untraced);
+    let order = order.outside_the_place(design, graph);
+    proof::explained(design, graph, solved, order, backend)
 }
 
 /// A search outcome on a view with screwed parts it could not turn (`untraced`, `W0771`):
@@ -1323,7 +1327,7 @@ fn solve_order_located_on(
     if loose.is_none() {
         let joins = |i: &usize| !aboard.joins(settled.bolts[*i].members).is_empty();
         if let Some(wrong) = (settled.wrong.as_ref()).filter(|w| w.bolts.iter().any(joins)) {
-            return wrong.order(&settled.bolts);
+            return wrong.measured(&settled.bolts);
         }
         if settled.bolts.iter().any(spots::Loose::is_in_several) {
             // (A sweep names its bodies by their handles, and a bolt is another body at each of its places: every
@@ -1898,6 +1902,7 @@ fn solve_order_located_on(
             let mut outcome = OrderOutcome::Ordered;
             let mut chain_diagnostics = Vec::new();
             let mut chain_ways = Vec::new();
+            let mut chain_proof = None;
             crate::ride_assembly::note("insertion order: the structure", t_order);
             if crate::ride_assembly::profiling() {
                 eprintln!("[assembly-profile] {}", crate::collide::stats::summary());
@@ -1960,6 +1965,8 @@ fn solve_order_located_on(
                         hardware_steps.insert(done - 1, step);
                     }
                 }
+                let alone = geom.hardware().next().is_none();
+                chain_proof = proof::of_a_chain(design, graph, &checked, alone);
                 for ca in checked {
                     lines.push(ca.summary(&names));
                     chain_diagnostics.extend(ca.diagnostics(design, &names));
@@ -2010,6 +2017,9 @@ fn solve_order_located_on(
                 }
             }
             let ordered = outcome == OrderOutcome::Ordered;
+            if let Some(proof) = chain_proof.filter(|_| outcome == OrderOutcome::Blocked) {
+                detail = proof.added_to(&detail);
+            }
             return InsertionOrder {
                 blocked: if ordered { Vec::new() } else { chain.clone() },
                 outcome,
@@ -2473,6 +2483,12 @@ fn solve_order_located_on(
                 geom.left_out[m]
             ));
         }
+        // (A maneuver has moved what the proof is about.)
+        if outcome == OrderOutcome::Blocked && maneuvers.is_empty() {
+            if let Some(proof) = geom.proof(backend) {
+                detail = proof.added_to(&detail);
+            }
+        }
         return InsertionOrder {
             outcome,
             order,
@@ -2699,8 +2715,20 @@ fn solve_spring_order(
         chain_diagnostics: vec![diagnostic],
         ..Default::default()
     };
+    // (What is wrong with a spring where it stands is wrong in every order.)
+    let of_the_spring = |d: crate::diag::Diagnostic| {
+        let proof = proof::of_a_fault(&d);
+        let order = failure(d);
+        match proof {
+            Some(proof) => InsertionOrder {
+                detail: proof.added_to(&order.detail),
+                ..order
+            },
+            None => order,
+        }
+    };
     if let Some(d) = poses.diagnostics.first() {
-        return failure(d.clone());
+        return of_the_spring(d.clone());
     }
     let first_site = poses
         .elements
@@ -2738,7 +2766,7 @@ fn solve_spring_order(
         backend,
     ) {
         Ok(scene) => scene,
-        Err(d) => return failure(d),
+        Err(d) => return of_the_spring(d),
     };
     if !geom.design.printed_leaves.is_empty() {
         for (i, solid) in scene.rigid_members().enumerate() {
@@ -3007,6 +3035,9 @@ fn solve_spring_order(
                 let why: Vec<&str> = stuck.iter().map(|s| s.why.as_str()).collect();
                 result.detail = format!("no insertion order: {}", why.join("; "));
                 result.outcome = OrderOutcome::Blocked;
+                if let Some(proof) = search.geom.proof(backend) {
+                    result.detail = proof.added_to(&result.detail);
+                }
                 result.chain_diagnostics.clear();
                 result.stuck_hardware = stuck;
             }

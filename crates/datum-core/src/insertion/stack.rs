@@ -268,7 +268,7 @@ impl Stack<'_> {
         }
         let of_the_machine = |i: &usize| !is_there(&settled.bolts[*i]);
         let wrong = (settled.wrong.as_ref()).filter(|w| w.bolts.iter().any(of_the_machine));
-        let wrong = wrong.map(|w| (w.status, w.order(&settled.bolts)));
+        let wrong = wrong.map(|w| (w.status, w.measured(&settled.bolts)));
         if let Some((Status::Fail, order)) = wrong {
             return Fitted::Short(Box::new(order));
         }

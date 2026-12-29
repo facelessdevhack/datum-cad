@@ -112,6 +112,18 @@ pub(crate) fn too_few(names: &[String], places: &[[f64; 2]], beside: bool) -> St
 }
 
 impl Wrong {
+    /// [`Self::order`], where the places are all there are and none of them was only tried.
+    pub(super) fn measured(&self, bolts: &[Loose]) -> InsertionOrder {
+        let order = self.order(bolts);
+        match self.status {
+            Status::Fail => InsertionOrder {
+                detail: super::proof::Proof::Bolts.added_to(&order.detail),
+                ..order
+            },
+            _ => order,
+        }
+    }
+
     /// The verdict on the assembly.
     pub(crate) fn order(&self, bolts: &[Loose]) -> InsertionOrder {
         let stuck = self.bolts.iter().filter_map(|&i| bolts.get(i));

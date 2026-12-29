@@ -48,6 +48,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
     insertion/hardware.rs    bolts (with washer) and panel nuts as items of the order: their places (`Hardware`, shared with the spring search), ways, tool room, threads; `HardwareStep`, `StuckHardware`
     insertion/dismantle.rs   the state of a located assembly taken apart: verdicts (`Judge`), what has left in which order (`Dismantling`), hardware moved to its earliest place
+    insertion/proof.rs       why no order can exist, whatever is tried (`Proof`): what is measured on a bolt, a spring or a joint alone, two bodies in the same place; it adds its sentence to a NO-ORDER, and changes no verdict
     insertion/reach.rs       whether a bolt gets as far as the part it is screwed into, from where its head sits (`Reach`): the one rule of all three searches, asked before any of them
     insertion/spots.rs       bolts without a locator, all together: where each may be when every other one has a place, too (`settle`), and the search along the mates with bolts at several places (`wherever`); spots/seats.rs: whether each finds a place of its own beside the others (`seats`, a bounded search)
     insertion/stack.rs       those bolts brought into the order of an un-located assembly; stack/judged.rs: the verdicts of each at each of its places, and whether an order is asked for that holds at all of them or at one
@@ -692,6 +693,11 @@ A group that is moved as a whole says where its parts stand, not what they are.
 (`tests/groups/`; `DATUM_GROUPS_RANDOM=<n>` makes `n` of each kind), against the same parts listed
 by themselves. What a check still says otherwise of a group is in its table `OPEN`; a repair takes
 the lines out, and the test fails while a line is there that no longer holds.
+
+What the search for an order says is measured on machines whose right answer is known from how they are made:
+`datum-cli/tests/cli_ways_known.rs` (`DATUM_WAYS_KNOWN=<n>` draws `n` of each kind). An order where there is none and
+a proof where there is a way fail it; the ways that are not found are lists of names there, which a repair makes
+shorter.
 
 ```sh
 cargo build --workspace
