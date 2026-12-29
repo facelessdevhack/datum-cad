@@ -324,10 +324,15 @@ pub(super) fn come_round(
     present.resize(machine.handles.len(), false);
     there.iter().for_each(|&p| present[p] = true);
     let mut judge = Judge::new(&machine, OrderSearch::Pruned);
+    let note = |x: usize, how: &str, began| {
+        crate::ride_assembly::note(&format!("  the far side: #{x} {how}"), began);
+    };
     loop {
+        let began = std::time::Instant::now();
         while let Some(m) = left_behind_and_free(&machine, &mut judge, backend, &present) {
             let left = judge.leave(&machine, backend, m, &present).left;
             present = machine.without(m, &left);
+            note(m, "comes out", began);
         }
         let still = machine.left_behind.iter().copied();
         let still = still
@@ -343,6 +348,7 @@ pub(super) fn come_round(
         let mut still = still.into_iter();
         let first = still.find(|&x| machine.may_lie_there_first(solved, (x, &there), backend));
         let Some(x) = first else { break };
+        note(x, "lies there first", began);
         machine.left_behind.retain(|&m| m != x);
         machine.there_first.push(x);
         judge = Judge::new(&machine, OrderSearch::Pruned);

@@ -560,6 +560,30 @@ fn main() {{
     );
 }
 
+// Value: protects=what goes into the place may scrape along it by as much as two parts beside each other may share
+// (1 mm³): a plate 40 mm wide goes up between two blocks under the table that are 39.9 mm apart and 3 mm high (0.28 mm³
+// at each), and not between two that are 39 mm apart (9 mm³ at each); fails_when=the 0.01 mm³ of every other way
+// holds there, too (no way found for a nut that is 0.06 mm too wide, which anybody puts on), or nothing does;
+// why_new=no part went in past a place; seam=none
+#[test]
+fn it_may_scrape_along_the_place() {
+    let between = |x: [&str; 2]| {
+        let block = |x: &str| format!("move(box(5mm, 40mm, 3mm), {x}, -5mm, -20mm)");
+        let post = |x: &str| format!("move(box(5mm, 5mm, 14mm), {x}, 30mm, -20mm)");
+        plate_below(&format!(
+            "fuse({SLAB}, {}, {}, {}, {})",
+            block(x[0]),
+            block(x[1]),
+            post(x[0]),
+            post(x[1])
+        ))
+    };
+    let wide = between(["-9.95mm", "34.95mm"]);
+    assert_goes("39.9 mm apart", &wide, &Then(&["plate"]));
+    let narrow = between(["-9.5mm", "34.5mm"]);
+    assert_goes("39 mm apart", &narrow, &NotWith("plate"));
+}
+
 /// A foot with a stud through the table, and a washer round that under it. A shelf 9 mm under the table leaves 1 mm
 /// under the stud, so the washer, 3 mm thick, does not get off it there; it is open at one side, or `shut`.
 fn washer_over_a_shelf(shut: bool, beside: &str) -> String {

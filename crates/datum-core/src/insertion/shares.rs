@@ -36,6 +36,9 @@ pub(crate) enum Shares {
     Contact,
     /// Whatever they share where it starts, a press fit too: a coaxial seat.
     Seat,
+    /// Everywhere as much as two parts that stand beside each other, and what they share where it starts: a part
+    /// that goes into the place, and the place, a bought body as it was drawn.
+    Beside,
 }
 
 impl Shares {
@@ -55,6 +58,7 @@ impl Shares {
         match self {
             Shares::AtMost(allowance) => allowance,
             Shares::Contact | Shares::Seat => NOTHING,
+            Shares::Beside => PRESS_FIT_ALLOWANCE,
         }
     }
 
@@ -75,13 +79,14 @@ impl Shares {
             Shares::AtMost(allowance) => allowance,
             Shares::Contact => (FILM_MM * across()).clamp(NOTHING, PRESS_FIT_ALLOWANCE),
             Shares::Seat => f64::INFINITY,
+            Shares::Beside => PRESS_FIT_ALLOWANCE,
         }
     }
 
     /// The most (mm³) they may share at a sample after it, however much it was before; `start`: at that.
     pub(super) fn at_a_sample(self, start: f64) -> f64 {
         match self {
-            Shares::Seat => PRESS_FIT_ALLOWANCE,
+            Shares::Seat | Shares::Beside => PRESS_FIT_ALLOWANCE,
             Shares::AtMost(_) | Shares::Contact => start + NOTHING,
         }
     }
@@ -92,6 +97,7 @@ impl Shares {
             Shares::AtMost(allowance) => (0, allowance.to_bits()),
             Shares::Contact => (1, 0),
             Shares::Seat => (2, 0),
+            Shares::Beside => (3, 0),
         }
     }
 }
@@ -102,14 +108,13 @@ impl LocatedGeom<'_> {
     pub(super) fn shares(&self, m: usize, o: usize) -> Shares {
         match self.is_hardware(m, o) {
             true => Shares::HARDWARE,
-            false if self.brushes(m, o) => Shares::AtMost(PRESS_FIT_ALLOWANCE),
+            false if self.goes_beside(m, o) => Shares::Beside,
             false => Shares::of_parts(self.coax.contains(m, o)),
         }
     }
 
-    /// Whether `m` goes into the place from its far side, and `o` is of that: a bought body, as it was drawn. The
-    /// two may share as much on the way as two parts that stand beside each other.
-    fn brushes(&self, m: usize, o: usize) -> bool {
+    /// Whether `m` goes into the place from its far side, and `o` is of that.
+    fn goes_beside(&self, m: usize, o: usize) -> bool {
         let part = self.aboard.part(m).unwrap_or(m);
         self.left_behind.contains(&part) && self.is_of_the_place(o)
     }
@@ -131,7 +136,7 @@ impl LocatedGeom<'_> {
     pub(super) fn round_the_corner(&self, m: usize, o: usize) -> Shares {
         match self.is_hardware(m, o) {
             true => Shares::HARDWARE,
-            false if self.brushes(m, o) => Shares::AtMost(PRESS_FIT_ALLOWANCE),
+            false if self.goes_beside(m, o) => Shares::Beside,
             false => Shares::Contact,
         }
     }
