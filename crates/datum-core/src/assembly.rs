@@ -1112,40 +1112,7 @@ pub fn layout_warnings(
         let connector = design.connectors.get(e.connector);
         connector.is_some_and(|c| c.kind == ConnectorKind::GearMesh)
     };
-    let meshes: Vec<&AssemblyEdge> = graph.edges.iter().filter(is_mesh).collect();
-    // By gear the first one of its train: the axis starts there, wherever that one stands.
-    let gears = meshes.iter().flat_map(|e| [e.a, e.b]);
-    let mut first: BTreeMap<usize, usize> = gears.map(|gear| (gear, gear)).collect();
-    loop {
-        let before = first.clone();
-        for e in &meshes {
-            let least = first[&e.a].min(first[&e.b]);
-/// By gear the first one of all that `meshes` join it to, in one walk through each train.
-fn first_of_each_train(meshes: impl Iterator<Item = [usize; 2]>) -> BTreeMap<usize, usize> {
-    let mut meshes_with: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for [a, b] in meshes {
-        meshes_with.entry(a).or_default().push(b);
-        meshes_with.entry(b).or_default().push(a);
-    }
-    let mut first = BTreeMap::new();
-    for &start in meshes_with.keys() {
-        let mut open = vec![start];
-        while let Some(gear) = open.pop() {
-            if !first.contains_key(&gear) {
-                first.insert(gear, start);
-                open.extend(&meshes_with[&gear]);
-            }
-        }
-    }
-    first
-}
-
-            first.extend([(e.a, least), (e.b, least)]);
-        }
-        if first == before {
-            break;
-        }
-    }
+    let meshes = graph.edges.iter().filter(is_mesh).map(|e| [e.a, e.b]);
     let mut diags = Vec::new();
     // (The axis starts at the first gear of a train, wherever that one stands.)
     for (member, first) in first_of_each_train(meshes) {
