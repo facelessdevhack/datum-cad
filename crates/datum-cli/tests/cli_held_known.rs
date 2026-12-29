@@ -1,0 +1,752 @@
+//! The yardstick of what holds a part: machines whose right answer is known from how they are made.
+//! Where a part gets out, its way is given as the volume it sweeps, and `datum verify` measures that
+//! nothing is in it.
+//!
+//! What is wrong today is two lists of names, which may only get shorter: right machines that are not
+//! decided ([`UNDECIDED`]), and ways out that are not seen ([`UNSEEN`]). Judged is the line `datum assembly`
+//! prints for each claim.
+//!
+//! By hand, over many more machines and with any program:
+//! `DATUM_HELD_KNOWN=200 DATUM_HELD_PROGRAM=target/release/datum cargo test --test cli_held_known -- --nocapture`
+//! draws so many of every family that is drawn, and prints the lists.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
+
+mod designs;
+
+/// Held, but not shown to be; ` refused`: said to come off.
+const UNDECIDED: &[&str] = &[
+    "block_under_lid_4_listed refused",
+    "cone_628 refused",
+    "disc_below_lid_2_listed refused",
+    "disc_beside_lid_1_listed refused",
+    "disc_on_a_face_listed refused",
+    "disc_open_wall_3_listed refused",
+    "disc_under_lid_0_listed refused",
+    "flat_in_a_flat_listed refused",
+    "prongs_511",
+    "sleeve_469 refused",
+    "slot_510",
+    "tunnel_566",
+    "wheel_24_listed refused",
+    "wheel_36_listed refused",
+    "wheel_6_listed refused",
+];
+/// A part gets out, and it is called held: with the issue it waits for.
+const UNSEEN: &[(&str, &str)] = &[
+    ("arm_0", "#409"),
+    ("arm_2", "#409"),
+    ("arm_4", "#409"),
+    ("arm_6", "#409"),
+    ("block_below_lid_6", "#654"),
+    ("block_beside_lid_5", "#653"),
+    ("block_open_wall_7", "#655"),
+    ("disc_below_lid_2", "#654"),
+    ("disc_beside_lid_1", "#653"),
+    ("disc_on_a_face", "#655"),
+    ("disc_open_wall_3", "#655"),
+    ("keys_565", "#565"),
+    ("one_rod_twice", "#546"),
+    ("one_rod_twice_named", "#546"),
+    ("path_545", "#545"),
+    ("prongs_479", "#479"),
+    ("prongs_508", "#508"),
+    ("prongs_509", "#509"),
+    ("ribs_564", "#564"),
+    ("rod_tab", "#546"),
+    ("rod_tab_named", "#546"),
+    ("tilt_409", "#409"),
+    ("wheel_36", "a wheel with 36 teeth in a round pocket"),
+];
+/// Asked by hand only: half a minute for its mounting order.
+const SLOW: &[&str] = &["prongs_509"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Right {
+    Held,
+    /// There is a way out.
+    Out,
+}
+use Right::{Held, Out};
+
+struct Known {
+    name: String,
+    /// Of each claim, in the order they are printed.
+    right: Vec<Right>,
+    source: String,
+    /// The part that stays, and what the one that leaves it passes through.
+    way: Option<(&'static str, String)>,
+}
+
+const HEAD: &str = "struct Fit { d: Length }
+fn slab(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid { return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0); }
+fn up(d: Length, z0: Length, z1: Length) -> Solid { return move(cylinder(d, z1 - z0, datum_z()), 0mm, 0mm, z0); }
+fn along(d: Length, x0: Length, x1: Length, y: Length) -> Solid { return move(rotate(cylinder(d, x1 - x0, datum_z()), 0, 1, 0, 90deg), x0, y, 0mm); }
+";
+
+fn known(name: impl Into<String>, right: &[Right], body: &str, members: &str) -> Known {
+    let source = format!(
+        "{HEAD}fn main() {{\n    process cnc_mill;\n{body}\n    emit assembly({members});\n}}\n"
+    );
+    Known {
+        name: name.into(),
+        right: right.to_vec(),
+        source,
+        way: None,
+    }
+}
+
+impl Known {
+    /// Out past the body `stays` (one name, or some of them in a `fuse`).
+    fn by(mut self, stays: &'static str, swept: impl Into<String>) -> Known {
+        self.way = Some((stays, swept.into()));
+        self
+    }
+
+    /// The same machine with that part listed first.
+    fn listed(&self, members: &str) -> Known {
+        let (head, _) = self.source.split_once("emit assembly(").expect("a machine");
+        Known {
+            name: format!("{}_listed", self.name),
+            right: self.right.clone(),
+            source: format!("{head}emit assembly({members});\n}}\n"),
+            way: self.way.clone(),
+        }
+    }
+}
+
+/// All that `datum` says to a command about `source`.
+fn run(command: &str, source: &str) -> String {
+    let dir = designs::scratch("held_known");
+    let file = dir.join("k.datum");
+    std::fs::write(&file, source).expect("write the design");
+    let program = std::env::var_os("DATUM_HELD_PROGRAM").map(PathBuf::from);
+    let program = program.unwrap_or_else(|| env!("CARGO_BIN_EXE_datum").into());
+    let out = Command::new(program)
+        .args([command, file.to_str().expect("a path in UTF-8")])
+        .env("DATUM_GATE_CACHE", "off")
+        .output()
+        .expect("run datum");
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = [out.stdout, out.stderr].map(|s| String::from_utf8_lossy(&s).into_owned());
+    text.concat()
+}
+
+/// Checks that nothing of the machine is in the way that is given.
+fn assert_way(k: &Known) {
+    let Some((stays, swept)) = &k.way else {
+        return;
+    };
+    let (body, _) = k.source.split_once("    emit ").expect("a machine");
+    let base = body.lines().filter(|l| {
+        let joins = ["rail(", "slide(", "pivot(", "nest(", "glue(", "rail_along("];
+        !joins.iter().any(|j| l.trim_start().starts_with(j))
+    });
+    let base = base.collect::<Vec<_>>().join("\n");
+    let asked = format!(
+        "{base}\n    let swept = {swept};\n    let stays = {stays};\n    obligation(interference(stays, swept) <= 0, cnc_mill);\n    emit stays;\n}}\n"
+    );
+    let said = run("verify", &asked);
+    let free = said.contains("PASS: interference(stays, swept)");
+    assert!(free, "{}: its way out is not free\n{asked}\n{said}", k.name);
+}
+
+/// The claims as they are printed: held, not held, or `None` where that is open.
+fn claims(k: &Known) -> Vec<Option<Right>> {
+    let text = run("assembly", &k.source);
+    let claim = |l: &str| {
+        let rest = |tag: &str| {
+            l.strip_prefix(tag)
+                .is_some_and(|r| r.starts_with(": part #"))
+        };
+        if rest("RETAINED") {
+            Some(Some(Held))
+        } else if rest("NOT RETAINED") {
+            Some(Some(Out))
+        } else {
+            rest("INDETERMINATE").then_some(None)
+        }
+    };
+    let said: Vec<_> = text.lines().filter_map(claim).collect();
+    assert_eq!(
+        said.len(),
+        k.right.len(),
+        "{}\n{}\n{text}",
+        k.name,
+        k.source
+    );
+    said
+}
+
+/// How many of each family that is drawn, where that is asked for by hand.
+fn by_hand() -> Option<u64> {
+    std::env::var("DATUM_HELD_KNOWN").ok()?.parse().ok()
+}
+
+fn seeds(few: u64) -> std::ops::Range<u64> {
+    0..by_hand().unwrap_or(few)
+}
+
+/// Of a name on a list.
+fn machine(name: &str) -> &str {
+    name.trim_end_matches(" refused")
+}
+
+fn check(all: Vec<Known>) {
+    let next = Mutex::new((0..all.len()).collect::<Vec<_>>().into_iter());
+    let said = Mutex::new(BTreeMap::new());
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let i = next.lock().expect("the queue").next();
+                let Some(i) = i else { break };
+                assert_way(&all[i]);
+                let answer = claims(&all[i]);
+                said.lock().expect("the answers").insert(i, answer);
+            });
+        }
+    });
+    let said = said.into_inner().expect("the answers");
+    let (mut undecided, mut unseen) = (Vec::new(), Vec::new());
+    for (k, said) in all.iter().zip(said.values()) {
+        let of = |right, answer: &[Option<Right>]| {
+            let both = k.right.iter().zip(said);
+            both.into_iter()
+                .any(|(r, s)| *r == right && answer.contains(s))
+        };
+        if of(Held, &[Some(Out)]) {
+            undecided.push(format!("{} refused", k.name));
+        } else if of(Held, &[None]) {
+            undecided.push(k.name.clone());
+        }
+        if of(Out, &[Some(Held)]) {
+            unseen.push(k.name.as_str());
+        }
+    }
+    println!(
+        "{} machines, held but not decided: {undecided:?}, ways out not seen: {unseen:?}",
+        all.len()
+    );
+    if by_hand().is_none() {
+        let listed = |name: &&str| all.iter().any(|k| k.name == machine(name));
+        let of = |names: Vec<&'static str>| names.into_iter().filter(listed).collect::<Vec<_>>();
+        undecided.sort_unstable();
+        unseen.sort_unstable();
+        assert_eq!(undecided, of(UNDECIDED.to_vec()), "held, but not decided");
+        let known = UNSEEN.iter().map(|u| u.0).collect();
+        assert_eq!(unseen, of(known), "ways out that are not seen");
+    }
+}
+
+/// Numbers drawn with a fixed seed (splitmix64).
+struct Draw(u64);
+
+impl Draw {
+    fn within(&mut self, lo: f64, hi: f64) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let part = ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64;
+        ((lo + part * (hi - lo)) * 100.0).round() / 100.0
+    }
+}
+
+type Span = (f64, f64);
+
+fn slab(x: Span, y: Span, z: Span) -> String {
+    let [x, y, z] = [x, y, z].map(|(a, b)| format!("{a:.4}mm, {b:.4}mm"));
+    format!("slab({x}, {y}, {z})")
+}
+
+fn up(d: f64, z: Span) -> String {
+    format!("up({d:.4}mm, {:.4}mm, {:.4}mm)", z.0, z.1)
+}
+
+// ---- A ring with a finger on a rod ----
+
+/// The rod lies along x with a wall behind it and a roof over it. `rod`: what else is on the rod, `bore`: what is
+/// cut from the ring for it, `tab`: what hangs from the roof before the finger, `more`: what else is on the ring.
+fn ring(name: &str, right: Right, (rod, bore, tab, more): (&str, &str, &str, &str)) -> [Known; 2] {
+    let body = |joint: &str| {
+        format!(
+            "    let base = fuse(along(8mm, -20mm, 90mm, 0mm), slab(-20mm, -18mm, -12mm, 12mm, -12mm, 27mm), slab(-20mm, 75mm, -10mm, 10mm, 25mm, 27mm), {tab}{rod});
+    let ring = cut(fuse(along(16mm, 0mm, 15mm, 0mm), slab(0mm, 15mm, -3mm, 3mm, 6mm, 20mm){more}), fuse(along(8.8mm, -10mm, 9mm, 0mm), along(8.8mm, 8mm, 30mm, 0mm){bore}));
+    {joint}"
+        )
+    };
+    let rod_side = "provide(base.way, Fit { d: 8mm }, along(8mm, 0mm, 15mm, 0mm))";
+    let ring_side = "provide(ring.bore, Fit { d: 8.8mm }, along(8.8mm, 0mm, 15mm, 0mm))";
+    let one = format!("rail({rod_side}, {ring_side}, 0mm, 1mm);");
+    let other = format!("rail({ring_side}, {rod_side}, 0mm, 1mm);");
+    let first = known(name, &[right, Held], &body(&one), "base, ring");
+    let second = known(
+        format!("{name}_named"),
+        &[right, Held],
+        &body(&other),
+        "base, ring",
+    );
+    [first, second]
+}
+
+/// The way of the ring once its finger is turned to the side; the first one is all the turn needs.
+const TURNED: &str = "union(cut(along(40.8mm, 0mm, 15mm, 0mm), along(8.8mm, -1mm, 16mm, 0mm)), cut(fuse(along(16mm, 0mm, 120mm, 0mm), slab(0mm, 120mm, 6mm, 20mm, -3mm, 3mm)), along(8.8mm, -1mm, 121mm, 0mm)))";
+
+const TAB: &str = "slab(50mm, 55mm, -7mm, 7mm, 12mm, 26mm)";
+
+/// The rod with a feather on it, and the groove for that in the ring.
+const FEATHER: &str = ", slab(-20mm, 90mm, -1.5mm, 1.5mm, 3mm, 6mm)";
+const GROOVE: &str = ", slab(-10mm, 30mm, -1.7mm, 1.7mm, 0mm, 6.5mm)";
+
+fn rings() -> Vec<Known> {
+    let mut all = Vec::new();
+    let turned = ring("rod_tab", Out, ("", "", TAB, ""));
+    all.extend(turned.map(|k| k.by("base", TURNED)));
+    // (It reaches into the ring itself, which is there at every angle.)
+    let low = "slab(50mm, 55mm, -7mm, 7mm, 6mm, 26mm)";
+    all.extend(ring("rod_low_tab", Held, ("", "", low, "")));
+    all.extend(ring("feather_tab", Held, (FEATHER, GROOVE, TAB, "")));
+    let short = "slab(50mm, 55mm, -7mm, 7mm, 19.8mm, 26mm)";
+    let dropped = "cut(fuse(move(along(16mm, 0mm, 120mm, 0mm), 0mm, 0mm, -0.3mm), slab(0mm, 120mm, -3mm, 3mm, 5.7mm, 19.7mm)), fuse(move(along(8.8mm, -1mm, 121mm, 0mm), 0mm, 0mm, -0.3mm), slab(-1mm, 121mm, -1.7mm, 1.7mm, -0.3mm, 6.2mm)))";
+    let passes = ring("feather_short_tab", Out, (FEATHER, GROOVE, short, ""));
+    all.extend(passes.map(|k| k.by("base", dropped)));
+    // (A second rod keeps the ring from turning.)
+    let rod = ", along(6mm, -20mm, 90mm, 30mm)";
+    let sleeve = ", along(12mm, 0mm, 15mm, 30mm), slab(0mm, 15mm, 6mm, 26mm, -2mm, 2mm)";
+    let bore = ", along(6.8mm, -10mm, 30mm, 30mm)";
+    let wall = format!("{TAB}, slab(-20mm, -18mm, 0mm, 40mm, -12mm, 12mm)");
+    for (kind, name) in [("rail", "two_rails"), ("slide", "rail_and_slide")] {
+        for mut k in ring(name, Held, (rod, bore, &wall, sleeve)) {
+            let second = format!("    {kind}(provide(base.way2, Fit {{ d: 6mm }}, along(6mm, 0mm, 15mm, 30mm)), provide(ring.bore2, Fit {{ d: 6.8mm }}, along(6.8mm, 0mm, 15mm, 30mm)), 0mm, 1mm);\n    emit ");
+            k.source = k.source.replace("    emit ", &second);
+            k.right = vec![Held; 4];
+            all.push(k);
+        }
+    }
+    // Two rails on one rod do not.
+    for mut k in ring("one_rod_twice", Out, ("", "", TAB, "")) {
+        let second = "    rail(provide(base.way2, Fit { d: 8mm }, along(8mm, 2mm, 12mm, 0mm)), provide(ring.bore2, Fit { d: 8.8mm }, along(8.8mm, 2mm, 12mm, 0mm)), 0mm, 1mm);\n    emit ";
+        k.source = k.source.replace("    emit ", second);
+        k.right = vec![Out, Held, Out, Held];
+        all.push(k.by("base", TURNED));
+    }
+    all
+}
+
+// Value: protects=a stop holds a `rail`'s carriage only at every angle that its guide leaves it, whichever is
+// named first; fails_when=the word `rail` stands for a turn that nothing stops (#546), or a feather or a second
+// rod that does stop it is no longer seen
+#[test]
+fn a_ring_on_a_rod() {
+    check(rings());
+}
+
+// ---- A sleeve with a nose on a long arm ----
+
+/// Tilted by the play of its guide the nose of `Out` passes below the stop: worked out box by box.
+fn arm(seed: u64) -> Known {
+    let r = &mut Draw(seed.wrapping_mul(6151) + 3);
+    let right = [Out, Held][(seed % 2) as usize];
+    let (p, len) = (r.within(0.15, 0.4), r.within(8.0, 30.0));
+    let (far, gap) = (r.within(20.0, 90.0), r.within(3.0, 20.0));
+    let q = 5.0 + p;
+    let piece = |x: Span, y: Span, z: Span| [x, y, z];
+    let sleeve = [
+        piece((-len, 0.0), (q, 9.0), (-9.0, 9.0)),
+        piece((-len, 0.0), (-9.0, -q), (-9.0, 9.0)),
+        piece((-len, 0.0), (-q - 0.5, q + 0.5), (q, 9.0)),
+        piece((-len, 0.0), (-q - 0.5, q + 0.5), (-9.0, -q)),
+        piece((-len, 0.0), (-3.0, 3.0), (8.5, 16.0)),
+        piece((-len, far), (-3.0, 3.0), (12.0, 16.0)),
+        piece((far - 4.0, far), (-3.0, 3.0), (15.0, 20.0)),
+    ];
+    // Tilted by `a` about the middle of the sleeve, and from there straight on by `to`.
+    let tilted = |a: f64, to: f64| {
+        sleeve.map(|[x, y, z]| {
+            let corners = [(x.0, z.0), (x.0, z.1), (x.1, z.0), (x.1, z.1)];
+            let at = corners.map(|(x, z)| {
+                let x = x + 0.5 * len;
+                (
+                    x * a.cos() + z * a.sin() - 0.5 * len,
+                    z * a.cos() - x * a.sin(),
+                )
+            });
+            let ends = |of: [f64; 4]| {
+                let ends = (f64::INFINITY, f64::NEG_INFINITY);
+                of.iter().fold(ends, |e, v| (e.0.min(*v), e.1.max(*v)))
+            };
+            let (x, z) = (ends(at.map(|c| c.0)), ends(at.map(|c| c.1)));
+            [(x.0, x.1 + to), y, z]
+        })
+    };
+    let fits = |a: f64| {
+        let at = tilted(a, 0.0);
+        at[2][2].0 >= 5.0 && at[3][2].1 <= -5.0 && at[5][2].0 >= 5.0
+    };
+    let most = (1..=1000)
+        .map(|k| 4e-4 * f64::from(k))
+        .take_while(|a| fits(*a));
+    let most = most.last().expect("some tilt");
+    let sinks = 20.0 - tilted(most, 0.0)[6][2].1;
+    let caught = match right {
+        Out => r.within(0.3, 0.9) * sinks,
+        Held => 1.6 * (2.0 * p * far / len + p) + 0.3,
+    };
+    let stop = (far + gap, far + gap + 4.0);
+    let end = stop.1 + 30.0;
+    let back = (-len - 30.0, -len - 26.0);
+    let roof = 24.0 + caught;
+    let base = [
+        slab((back.0, end), (-5.0, 5.0), (-5.0, 5.0)),
+        slab((back.0, stop.1), (-4.0, 4.0), (roof, roof + 3.0)),
+        slab(back, (-4.0, 4.0), (4.0, roof + 1.0)),
+        slab(stop, (-4.0, 4.0), (20.0 - caught, roof + 1.0)),
+    ];
+    let car = sleeve.map(|[x, y, z]| slab(x, y, z));
+    let body = format!(
+        "    let base = fuse({});\n    let car = fuse({});
+    rail(provide(base.way, Fit {{ d: 1mm }}, along(1mm, -5mm, 0mm, 0mm)), provide(car.way, Fit {{ d: 1mm }}, along(1mm, -5mm, 0mm, 0mm)), 0mm, 1mm);",
+        base.join(", "),
+        car.join(", ")
+    );
+    let k = known(format!("arm_{seed}"), &[right, Held], &body, "base, car");
+    if right == Held {
+        return k;
+    }
+    // (Each step of the tilt, and then all the way until the sleeve is off the bar.)
+    let mut swept: Vec<[Span; 3]> = tilted(most, end + len + 1.0).to_vec();
+    swept.extend((0..=8).flat_map(|k| tilted(most * f64::from(k) / 8.0, 0.0)));
+    let swept: Vec<String> = swept.iter().map(|[x, y, z]| slab(*x, *y, *z)).collect();
+    k.by("base", format!("union({})", swept.join(", ")))
+}
+
+// Value: protects=a sleeve whose nose the stop catches by more than any tilt gives stays held; fails_when=it does
+// not; no_claim=the tilt itself, which nothing asks yet: those that get out stand in UNSEEN
+#[test]
+fn a_sleeve_that_tilts() {
+    check(seeds(8).map(arm).collect());
+}
+
+// ---- A part in a pocket below a lid ----
+
+const NESTED: &str = "    nest(provide(base.pocket, Fit { d: 1mm }, up(1mm, 5mm, 6mm)), provide(part.foot, Fit { d: 1mm }, up(1mm, 5mm, 6mm)));
+    glue(provide(base.top, Fit { d: 1mm }, move(up(1mm, 30mm, 31mm), 35mm, 0mm, 0mm)), provide(lid.under, Fit { d: 1mm }, move(up(1mm, 30mm, 31mm), 35mm, 0mm, 0mm)));";
+
+/// `part` stands at z = 5 in `pocket` (cut from a block whose top is at z = 5 + `deep`); the lid is on a post beside it
+/// (x = 30 to 40).
+fn nested(name: &str, right: [Right; 2], deep: f64, [pocket, part, lid]: [&str; 3]) -> [Known; 2] {
+    let block = slab((-30.0, 40.0), (-30.0, 30.0), (0.0, 5.0 + deep));
+    let post = slab((30.0, 40.0), (-30.0, 30.0), (4.0, 30.0));
+    let body = format!(
+        "    let base = fuse(cut({block}, {pocket}), {post});\n    let part = {part};
+    let lid = fuse(slab(30mm, 40mm, -30mm, 30mm, 30mm, 35mm), {lid});\n{NESTED}"
+    );
+    let first = known(name, &right, &body, "base, part, lid");
+    let second = first.listed("part, base, lid");
+    [first, second]
+}
+
+/// A lid from `x` on, `z` above 0, up to its post's top.
+fn lid(x: f64, z: f64) -> String {
+    let (over, hangs) = (slab((x, 31.0), (-30.0, 30.0), (z, 33.0)), z < 30.0);
+    // (Clear of the post.)
+    let cut = slab((29.9, 32.0), (-31.0, 31.0), (z - 1.0, 30.0));
+    if hangs {
+        format!("cut({over}, {cut})")
+    } else {
+        over
+    }
+}
+
+/// One with sides or a round one, `half` from its middle to its side.
+fn standing(round: bool, half: f64, z: Span) -> String {
+    match round {
+        true => up(2.0 * half, z),
+        false => slab((-half, half), (-half, half), z),
+    }
+}
+
+fn drawn_nest(seed: u64) -> Vec<Known> {
+    let r = &mut Draw(seed.wrapping_mul(3571) + 11);
+    let (kind, round) = (seed % 4, (seed / 4).is_multiple_of(2));
+    let (half, play) = (r.within(8.0, 14.0), r.within(0.4, 1.2));
+    let (deep, tall) = (r.within(3.0, 8.0), r.within(4.0, 12.0));
+    let top = 5.0 + tall;
+    let shape = if round { "disc" } else { "block" };
+    let mut pocket = standing(round, half + play, (5.0, 40.0));
+    let part = standing(round, half, (5.0, top));
+    // A square one does not turn in its pocket, and a round one may.
+    let (name, caught, gap, way) = match kind {
+        0 => (
+            "under_lid",
+            r.within(1.0, 2.0) * half,
+            r.within(0.1, 0.3) * deep,
+            None,
+        ),
+        1 => {
+            // The lid catches it by less than its play.
+            let (caught, gap) = (r.within(0.2, 0.8) * play, r.within(0.1, 0.5) * deep);
+            let aside = standing(round, half, (5.0, 60.0));
+            let by = 0.5 * (caught + play);
+            let way = format!("union({part}, move({aside}, -{by:.4}mm, 0mm, 0mm))");
+            ("beside_lid", caught, gap, Some(way))
+        }
+        2 => {
+            // It is out of its pocket before it comes to the lid.
+            let (over, gap) = (0.5 * deep + 0.5, deep + r.within(1.0, 6.0));
+            let lifts = standing(round, half, (5.0, top + deep + 0.5));
+            let low = 5.0 + deep + 0.25;
+            let goes = slab((-90.0, 0.0), (-half, half), (low, low + tall));
+            (
+                "below_lid",
+                half + over,
+                gap,
+                Some(format!("union({lifts}, {goes})")),
+            )
+        }
+        _ => {
+            // Its pocket is open to -Y.
+            let open = slab((-half - play, half + play), (-31.0, 0.0), (5.0, 40.0));
+            pocket = format!("fuse({pocket}, {open})");
+            let goes = slab((-half, half), (-90.0, 0.0), (5.0, top));
+            let way = format!("union({part}, {goes})");
+            (
+                "open_wall",
+                r.within(1.0, 2.0) * half,
+                0.3 * deep,
+                Some(way),
+            )
+        }
+    };
+    let lid = lid(half - caught, top + gap);
+    let right = [if kind == 0 { Held } else { Out }, Held];
+    let name = format!("{shape}_{name}_{seed}");
+    let both = nested(&name, right, deep, [&pocket, &part, &lid]);
+    both.into_iter()
+        .map(|k| match &way {
+            Some(way) => k.by("fuse(base, lid)", way.clone()),
+            None => k,
+        })
+        .collect()
+}
+
+fn nests() -> Vec<Known> {
+    let mut all: Vec<Known> = seeds(8).flat_map(drawn_nest).collect();
+    let full = lid(-12.0, 12.5);
+    // On a plain face.
+    let plain = slab((-31.0, 29.9), (-31.0, 31.0), (5.0, 40.0));
+    let goes = slab((-10.0, 10.0), (-90.0, 0.0), (5.0, 12.0));
+    let disc = up(20.0, (5.0, 12.0));
+    let way = format!("union({disc}, {goes})");
+    let flat = nested("disc_on_a_face", [Out, Held], 5.0, [&plain, &disc, &full]);
+    all.extend(flat.map(|k| k.by("fuse(base, lid)", way.clone())));
+    // Wheels with flats: nothing stops their turn in a round pocket.
+    let round = up(20.4, (5.0, 40.0));
+    for n in [6, 24, 36] {
+        let wheel =
+            format!("move(extrude(regular_profile({n}, 20mm), 7mm, datum_z()), 0mm, 0mm, 5mm)");
+        let turning = nested(
+            &format!("wheel_{n}"),
+            [Held, Out],
+            5.0,
+            [&round, &wheel, &full],
+        );
+        all.extend(turning.map(|k| k.by("fuse(base, lid)", disc.clone())));
+    }
+    // A disc with a flat, in a pocket with one.
+    let flat = |r: f64| {
+        format!(
+            "cut({}, slab(-20mm, 20mm, {r}mm, 20mm, 4mm, 41mm))",
+            up(2.0 * (r + 3.0), (5.0, 40.0))
+        )
+    };
+    let part = format!("cut({}, slab(-20mm, 20mm, 7mm, 20mm, 4mm, 41mm))", disc);
+    all.extend(nested(
+        "flat_in_a_flat",
+        [Held, Held],
+        5.0,
+        [&flat(7.2), &part, &full],
+    ));
+    all
+}
+
+// Value: protects=a nested part is held only where its finished pocket holds it to the side until the lid is in
+// the way, wherever its play lets it be, and its turn only where the pocket stops it, whichever is listed first;
+// fails_when=the word `nest` stands for any of that (#653 #654 #655), or a part under a lid is not decided any more
+#[test]
+fn a_part_in_a_pocket() {
+    check(nests());
+}
+
+// ---- The designs of the issues ----
+
+fn frame(more: &str) -> String {
+    format!("    let base = fuse(slab(-20mm, 40mm, -20mm, 20mm, -5mm, 0mm), slab(30mm, 40mm, -20mm, 20mm, -1mm, 40mm), {more});")
+}
+
+fn pivot(d: f64) -> String {
+    let bore = if d > 50.0 { 83.4 } else { 8.4 };
+    format!("    pivot(provide(base.pin, Fit {{ d: {d}mm }}, up({d}mm, 2mm, 8mm)), provide(hub.bore, Fit {{ d: {bore}mm }}, up({bore}mm, 2mm, 8mm)));")
+}
+
+/// Pins (Ø 0.4) at `at` that hold a large hub on a low foot, and slots for them in the hub, if any.
+fn prongs(at: &[(f64, f64)], slotted: bool) -> String {
+    let pins = at.iter().map(|(x, y)| {
+        format!("move(cylinder(0.4mm, 7.1mm, datum_z()), {x:.4}mm, {y:.4}mm, 2.9mm)")
+    });
+    let pins = pins.collect::<Vec<_>>().join(", ");
+    let mut rows: Vec<f64> = at.iter().map(|p| (p.1 * 1e4).round() / 1e4).collect();
+    rows.sort_by(f64::total_cmp);
+    rows.dedup();
+    let slots = rows.iter().filter(|_| slotted);
+    let slots: Vec<String> = slots
+        .map(|y| format!(", {}", slab((0.0, 90.0), (y - 0.3, y + 0.3), (1.0, 6.0))))
+        .collect();
+    format!(
+        "    let frame = fuse(slab(-110mm, 110mm, -40mm, 40mm, -5mm, 0mm), slab(100mm, 110mm, -29mm, 29mm, -1mm, 15mm), slab(45mm, 110mm, -29mm, 29mm, 13mm, 15mm));
+    let base = fuse(frame, up(80mm, -1mm, 3mm), {pins});
+    let hub = cut(up(160mm, 2mm, 8mm), fuse(up(83.4mm, 1mm, 5mm), up(83.4mm, 4mm, 9mm){}));\n{}",
+        slots.concat(),
+        pivot(80.0)
+    )
+}
+
+fn around(n: u32, r: f64) -> Vec<(f64, f64)> {
+    let at = |k| f64::from(k) * std::f64::consts::TAU / f64::from(n);
+    (0..n).map(|k| (r * at(k).cos(), r * at(k).sin())).collect()
+}
+
+/// The hub up by 1.5 mm, then to -X, its slots along the pins.
+const OFF_PRONGS: &str = "union(cut(up(160mm, 2mm, 9.5mm), fuse(up(83.4mm, 1mm, 10mm), SLOTS)), cut(fuse(up(160mm, 3.5mm, 9.5mm), slab(-300mm, 0mm, -80mm, 80mm, 3.5mm, 9.5mm)), fuse(up(83.4mm, 1mm, 10mm), slab(-300mm, 0mm, -41.7mm, 41.7mm, 1mm, 10mm), SLOTS)))";
+
+fn issues() -> Vec<Known> {
+    let slots = |at: &[(f64, f64)]| {
+        let rows = at
+            .iter()
+            .map(|p| slab((0.0, 90.0), (p.1 - 0.3, p.1 + 0.3), (1.0, 7.5)));
+        OFF_PRONGS.replace("SLOTS", &rows.collect::<Vec<_>>().join(", "))
+    };
+    let four = [
+        (33.26, 13.777),
+        (-13.777, 33.26),
+        (-33.26, -13.777),
+        (13.777, -33.26),
+    ];
+    let two = [(33.2597, 13.7766), (-33.2597, -13.7766)];
+    let rings = [around(16, 36.0), around(16, 30.0)].concat();
+    let cap = "cut(slab(-12mm, 31mm, -12mm, 12mm, 23mm, 26mm), cylinder(12mm, 90mm, datum_z()))";
+    let hub = |cuts: &str| {
+        format!("    let hub = cut(up(20mm, 2mm, 8mm), fuse(up(8.4mm, 1mm, 5mm), up(8.4mm, 4mm, 9mm){cuts}));\n{}", pivot(8.0))
+    };
+    let car = |parts: &str| {
+        format!("    let car = {parts};\n    rail(provide(base.way, Fit {{ d: 8mm }}, along(8mm, 0mm, 15mm, 0mm)), provide(car.body, Fit {{ d: 8.8mm }}, along(8.8mm, 0mm, 15mm, 0mm)), 0mm, 0.05mm);")
+    };
+    let finger = |y: f64| {
+        car(&format!("cut(fuse(along(16mm, 0mm, 15mm, 0mm), slab(0mm, 15mm, -{y}mm, {y}mm, 6mm, 20mm)), along(8.8mm, -10mm, 30mm, 0mm))"))
+    };
+    // (Turned by a quarter before the ribs, 0.1 mm on past the keys.)
+    let quarter = |y: f64| {
+        format!("cut(fuse(along(16mm, 0mm, 120mm, 0mm), slab(0mm, 120mm, 6mm, 20mm, -{y}mm, {y}mm)), along(8.8mm, -1mm, 121mm, 0mm))")
+    };
+    let turn = |x: f64, d: f64| {
+        format!(
+            "cut(along({d}mm, {x}mm, {:.2}mm, 0mm), along(8.8mm, -1mm, 40mm, 0mm))",
+            x + 15.0
+        )
+    };
+    let rails = "along(8mm, -20mm, 90mm, 0mm), slab(-20mm, 75mm, -10mm, 10mm, 25mm, 27mm)";
+    let ribs = "slab(-20mm, -18mm, -12mm, 12mm, -12mm, 27mm), slab(16mm, 19mm, -7mm, 7mm, 19.75mm, 27mm), slab(16.4mm, 75mm, 8mm, 10mm, 14mm, 27mm), slab(16.4mm, 75mm, -10mm, -8mm, 14mm, 27mm), slab(50mm, 55mm, -7mm, 7mm, 12mm, 27mm)";
+    let keys = "slab(-20mm, -5mm, -12mm, 12mm, -12mm, 27mm), slab(50mm, 55mm, -7mm, 7mm, 12mm, 27mm), slab(-6mm, 0.06mm, 4mm, 6mm, 16mm, 22mm), slab(-6mm, 0.06mm, -6mm, -4mm, 16mm, 22mm)";
+    let base = |parts: String| format!("    let base = fuse({parts});");
+    let both = |a: String, b: String| format!("{a}\n{b}");
+    let trough = "    let trough = cut(slab(-70mm, 70mm, -20mm, 20mm, -8mm, 4.2mm), slab(-50mm, 50mm, -10.2mm, 10.2mm, -3mm, 5mm));
+    let base = fuse(trough, slab(-70mm, 18mm, 6.2mm, 20mm, 4.2mm, 12mm), slab(-70mm, 70mm, -20mm, -6.2mm, 4.2mm, 12mm));";
+    let tunnel = "    let base = cut(slab(-60mm, 60mm, -12mm, 12mm, -20mm, 20mm), slab(-55mm, 55mm, -7mm, 7mm, -15mm, 15mm));";
+    let housing = "up(8mm, -1mm, 10mm), cut(up(26mm, -1mm, 26mm), fuse(up(20.8mm, -1mm, 23mm), up(12mm, 20mm, 27mm)))";
+    let slot = ", slab(0mm, 9.5mm, 0.25mm, 1.15mm, 1mm, 9mm), slab(0mm, 9.5mm, -1.15mm, -0.25mm, 1mm, 9mm)";
+    let of = |name: &str, right: [Right; 2], body: String| known(name, &right, &body, "base, hub");
+    let on = |name: &str, right: [Right; 2], body: String| known(name, &right, &body, "base, car");
+    let mut cone = known("cone_628", &[Held, Held], CONE, "base, screwed, lever");
+    cone.source = cone.source.replace("cnc_mill", "fdm");
+    vec![
+        on("groove_408", [Held, Held], both(trough.into(), car("fuse(slab(-15mm, 15mm, -10mm, 10mm, -2.8mm, 4mm), slab(-15mm, 15mm, -6mm, 6mm, -2mm, 22mm))"))),
+        // (Off its pin, but not out of the machine: a pivot keeps its hub on the pin.)
+        of("sleeve_469", [Held, Held], both(frame(housing), hub(""))),
+        of("prongs_479", [Out, Held], prongs(&rings, true)).by("base", slots(&rings)),
+        of("prongs_508", [Out, Held], prongs(&four, true)).by("base", slots(&four)),
+        of("prongs_511", [Held, Held], prongs(&two, false)),
+        of("slot_510", [Held, Held], both(frame(&format!("up(8mm, -1mm, 18mm), {cap}")), hub(slot))),
+        on("ribs_564", [Out, Held], both(base(format!("{rails}, {ribs}")), finger(6.0)))
+            .by("base", format!("union({}, {})", turn(0.0, 42.0), quarter(6.0))),
+        on("keys_565", [Out, Held], both(base(format!("{rails}, {keys}")), finger(2.0)))
+            .by("base", format!("union({}, {})", turn(0.1, 40.4), quarter(2.0))),
+        // (Its prongs leave it one after the other through the one slot, turned between: no one volume.)
+        of("prongs_509", [Out, Held], prongs_one_slot()),
+        on("tunnel_566", [Held, Held], both(tunnel.into(), car("slab(-15mm, 15mm, -5mm, 5mm, -5mm, 5mm)"))),
+        // (Open to -X. To +X it tilts past the stop: poses on its way.)
+        on("tilt_409", [Out, Out], TILTS.into()).by("base", TILTED),
+        known("path_545", &[Out, Held], PATH, "track, car").by("track", "fuse(slab(14mm, 116mm, -5.15mm, 4.85mm, 5mm, 8mm), along(4mm, 17mm, 113mm, -0.15mm), slab(17mm, 113mm, -1.35mm, 1.05mm, 0mm, 6mm))"),
+        cone,
+    ]
+}
+
+fn prongs_one_slot() -> String {
+    let at = around(16, 3.37).into_iter().step_by(3).take(4);
+    let pins = at.map(|(x, y)| {
+        format!("move(cylinder(0.66mm, 15.1mm, datum_z()), {x:.4}mm, {y:.4}mm, 2.9mm)")
+    });
+    let pins = pins.collect::<Vec<_>>().join(", ");
+    let cap = "cut(slab(-12mm, 31mm, -12mm, 12mm, 23mm, 26mm), cylinder(9mm, 90mm, datum_z()))";
+    let pin = frame(&format!("up(8mm, -1mm, 3mm), {pins}, {cap}"));
+    let hub = "cut(up(10.76mm, 2mm, 8mm), fuse(up(8.4mm, 1mm, 9mm), rotate(slab(0mm, 20mm, -0.61mm, 0.61mm, 1mm, 9mm), 0, 0, 1, 261deg)))";
+    format!("{pin}\n    let hub = {hub};\n{}", pivot(8.0))
+}
+
+const TILTS: &str = "    let groove = fuse(along(4.5mm, -1mm, 50mm, 0mm), slab(-1mm, 50mm, -1.7mm, 1.7mm, 0mm, 7mm));
+    let base = fuse(cut(slab(0mm, 40mm, -10mm, 10mm, -6mm, 6mm), groove), slab(0mm, 54.5mm, -10mm, 10mm, -6mm, -4mm), slab(49.3mm, 54.3mm, -10mm, 10mm, -6mm, -0.3mm));
+    let car = fuse(along(4mm, 20mm, 30mm, 0mm), slab(20mm, 30mm, -1.4mm, 1.4mm, 0mm, 6.6mm), slab(20mm, 30mm, -10mm, 10mm, 6.5mm, 11mm));
+    rail(provide(base.way, Fit { d: 1mm }, move(along(1mm, 20mm, 30mm, 0mm), 0mm, 0mm, 9mm)), provide(car.way, Fit { d: 1mm }, move(along(1mm, 20mm, 30mm, 0mm), 0mm, 0mm, 9mm)), 0mm, 5mm);";
+const TILTED: &str = "union(move(rotate(move(car, -21mm, 0mm, 0.1mm), 0, 1, 0, -6deg), 40mm, 0mm, 0.1mm), move(rotate(move(car, -21mm, 0mm, 0.1mm), 0, 1, 0, -12deg), 42.934mm, 0mm, 0.724mm), move(rotate(move(car, -21mm, 0mm, 0.1mm), 0, 1, 0, -12deg), 48.803mm, 0mm, 1.971mm), move(rotate(move(car, -21mm, 0mm, 0.1mm), 0, 1, 0, -12deg), 52.716mm, 0mm, 2.803mm))";
+const PATH: &str = "    let path = point_path([(0mm,0mm,0mm),(100mm,0mm,0mm)],(0,0,1));
+    let body = cut(slab(0mm, 100mm, -15mm, 15mm, -4mm, 4mm), fuse(along(4.5mm, -1mm, 101mm, 0mm), slab(-1mm, 101mm, -1.7mm, 1.7mm, 0mm, 5mm)));
+    let track = fuse(body, slab(0mm, 2mm, -7mm, 7mm, 4mm, 12mm), slab(92mm, 100mm, 4.9mm, 13.9mm, 4mm, 12mm));
+    let car = fuse(slab(14mm, 26mm, -5mm, 5mm, 5mm, 8mm), along(4mm, 17mm, 23mm, 0mm), slab(17mm, 23mm, -1.2mm, 1.2mm, 0mm, 6mm));
+    let frame = on_path(cylinder(1mm, 1mm, datum_z()), path, 20mm);
+    rail_along(track, provide(car.rail, Fit { d: 4mm }, frame), path, 20mm, 80mm);";
+const CONE: &str = "    let hole = rotate(printed_thread_hole(10mm, 2mm, 9mm), 1, 0, 0, 180deg);
+    let base = cut(fuse(slab(-45mm, 45mm, -45mm, 45mm, -12mm, 0mm), move(up(8mm, -1mm, 8.2mm), 20mm, 0mm, 0mm)), hole);
+    let thread = rotate(printed_thread(10mm, 2mm, 8mm), 1, 0, 0, 180deg);
+    let screwed = fuse(up(12mm, 0mm, 8.4mm), move(cone(60mm, 56mm, 5mm, datum_z()), 0mm, 0mm, 8.4mm), thread);
+    screw(hole, thread);
+    let lever = cut(slab(12mm, 32mm, -8mm, 8mm, 0.2mm, 8mm), move(up(8.6mm, -1mm, 19mm), 20mm, 0mm, 0mm));
+    pivot(provide(base.pin, Fit { d: 8mm }, move(up(8mm, 0.2mm, 8mm), 20mm, 0mm, 0mm)), provide(lever.bore, Fit { d: 8.6mm }, move(up(8.6mm, 0.2mm, 8mm), 20mm, 0mm, 0mm)), -10deg, 10deg, 0deg);";
+
+// Value: protects=the designs in which datum was found wrong about what holds a part; fails_when=one that was
+// repaired is wrong again
+#[test]
+fn designs_of_the_issues() {
+    let mut all = issues();
+    all.retain(|k| by_hand().is_some() || !SLOW.contains(&k.name.as_str()));
+    check(all);
+}
+
+/// Every name on a list is one of a machine that is asked.
+#[test]
+fn the_lists_name_machines_that_there_are() {
+    let mut all = rings();
+    all.extend((0..8).map(arm));
+    all.extend((0..8).flat_map(drawn_nest));
+    all.extend(nests());
+    all.extend(issues());
+    let listed = UNDECIDED.iter().copied().chain(UNSEEN.iter().map(|u| u.0));
+    for name in listed {
+        assert!(
+            all.iter().any(|k| k.name == machine(name)),
+            "{name} is no machine"
+        );
+    }
+}
