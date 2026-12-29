@@ -13,8 +13,10 @@ from typing import Any, Callable
 
 from . import _native
 from ._native import (
+    AccessibilityCheckReport,
     ArrayBuffer,
     AssemblyReport,
+    Body,
     BomItem,
     Brep,
     BrepCoedgeInfo,
@@ -29,30 +31,55 @@ from ._native import (
     BrepSurfaceInfo,
     BrepVertexInfo,
     CheckReport,
+    CollisionCheckReport,
+    CollisionPairInfo,
     Condition,
     DatumFunction,
     DatumModule,
     DatumStruct,
     Design,
+    DesignHistory,
     DiagnosticInfo,
     DisplayEdgeInfo,
     DisplayFaceInfo,
+    DistanceResult,
     FaceOriginInfo,
+    FaceRef,
+    FastenerAccessInfo,
     FusionExportResult,
     GuardInfo,
+    HardwareCollisionInfo,
+    HistoryNode,
+    InsertionCheckReport,
+    InsertionStepInfo,
     Interface,
     LookupHit,
+    LoosePartInfo,
     Measurements,
     Mesh,
     MetricExpr,
+    MotionCheckReport,
+    MotionGapInfo,
+    MotionPairInfo,
+    MotionSweepInfo,
     ObligationOutcome,
     ObligationSpec,
     OriginStepInfo,
+    OverhangRegion,
+    OverlapResult,
     ParamInfo,
     Path,
     PlacedMesh,
+    PrintabilityReport,
     Profile,
     Quantity,
+    RayHit,
+    RestContactInfo,
+    RetentionCheckReport,
+    RetentionClaimInfo,
+    SectionCurveInfo,
+    SectionLoopInfo,
+    SectionResult,
     SlotBinding,
     Solid,
     StandardPart,
@@ -1422,6 +1449,108 @@ def load(
 
 
 # ---------------------------------------------------------------------------
+# Direct exact geometry queries
+# ---------------------------------------------------------------------------
+
+
+def distance(a: Any, b: Any) -> DistanceResult:
+    """Compute exact minimum 3D distance between two live geometry targets with face provenance.
+
+    Accepts any combination of :class:`Body`, :class:`Design`, :class:`HistoryNode`,
+    :class:`FaceRef`, sequence of :class:`FaceRef`, or 3D point `(x, y, z)` (mm or `Length`
+    `Quantity`), including across different designs (e.g. a probe solid).
+
+    Returns a :class:`DistanceResult` with `distance_mm`, `point_a`, `point_b`, `body_a`,
+    `body_b`, `face_a`, and `face_b` (each carrying source `file:line`).
+
+    Example: `res = datum.distance(design.body("arm"), design.body("base"))`
+    """
+    return _native.distance(a, b)
+
+
+def overlap_volume(a: Any, b: Any) -> OverlapResult:
+    """Compute exact boolean overlap volume between two solid targets with face provenance.
+
+    Accepts :class:`Body`, :class:`Design`, or :class:`HistoryNode` (including across
+    different designs, e.g. probing a part against a clearance cylinder).
+
+    Returns an :class:`OverlapResult` with `volume_mm3`, `overlaps`, `centroid_mm`,
+    `bbox_min`, `bbox_max`, `body_a`, `body_b`, `face_a`, and `face_b`.
+
+    Example: `ov = datum.overlap_volume(body_a, probe_cyl)`
+    """
+    return _native.overlap_volume(a, b)
+
+
+def section(
+    target: Any,
+    plane: str | None = None,
+    offset: Quantity | float | None = None,
+    x: Quantity | float | None = None,
+    y: Quantity | float | None = None,
+    z: Quantity | float | None = None,
+    origin: Any = None,
+    normal: Any = None,
+    include_hardware: bool = False,
+) -> SectionResult:
+    """Slice a :class:`Body`, :class:`Design`, or :class:`HistoryNode` with an exact plane.
+
+    Specify the plane using exactly one of:
+    - Axis shortcut: `x=...`, `y=...`, or `z=...` (in mm or `Length` `Quantity`).
+    - Named plane: `plane="xy" | "xz" | "yz"` with optional `offset=...`.
+    - Arbitrary plane: `normal=(nx, ny, nz)` with optional `origin=(ox, oy, oz)`.
+
+    Returns a :class:`SectionResult` with exact classified `curves` (carrying `face_origin`),
+    stitched 2D/3D `loops` (`ArrayBuffer`), and net `total_area_mm2` (holes subtracted).
+
+    Example: `sec = datum.section(design, z=5 * mm)`
+    """
+    return _native.section(
+        target,
+        plane=plane,
+        offset=offset,
+        x=x,
+        y=y,
+        z=z,
+        origin=origin,
+        normal=normal,
+        include_hardware=include_hardware,
+    )
+
+
+def raycast(
+    target: Any,
+    origins: Any,
+    dirs: Any,
+    include_hardware: bool = False,
+    max_distance: Quantity | float | None = None,
+    all_hits: bool = False,
+) -> Any:
+    """Cast one or many rays against a :class:`Body`, :class:`Design`, or :class:`HistoryNode`.
+
+    Args:
+        target: Solid target (`Body`, `Design`, or `HistoryNode`).
+        origins: Single 3D point `(x, y, z)` or batch `(N, 3)` list/NumPy/`ArrayBuffer` (mm).
+        dirs: Single direction `(dx, dy, dz)` or batch `(N, 3)` directions (normalized automatically).
+        include_hardware: Include placed fasteners, nuts, and springs when `target` is a `Design`.
+        max_distance: Optional maximum hit distance in mm (or `Length` `Quantity`).
+        all_hits: When `False` (default), return nearest hit (`RayHit | None` for single ray,
+            `list[RayHit | None]` for batch). When `True`, return all sorted hits (`list[RayHit]`
+            or `list[list[RayHit]]`).
+
+    Example: `hit = datum.raycast(design, (10, 5, 50), (0, 0, -1))`
+    """
+    return _native.raycast(
+        target,
+        origins,
+        dirs,
+        include_hardware=include_hardware,
+        max_distance=max_distance,
+        all_hits=all_hits,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Interactive / LLM-friendly help()
 # ---------------------------------------------------------------------------
 
@@ -1480,9 +1609,56 @@ _HELP_CATEGORIES: list[tuple[str, str]] = [
         "  process, require, ensure, obligation\n"
         "  clearance, interference, volume, mass, weight\n"
         "  @part, @assembly, DesignContext\n"
-        "  Design: .check(), .verify(), .check_assembly(), .measure(),\n"
+        "  Design: .check(), .verify(), .check_assembly(), .measure(include_hardware=False),\n"
         "          .face_origins(), .lookup(x, y, z), .bom(),\n"
         "          .parameters, .bindings, .guards, .evaluate_expressions(overrides)",
+    ),
+    (
+        "measurement",
+        "Measurement Workbench (per-body & exact B-rep queries with face provenance):\n"
+        "  Design.bodies(include_hardware=False, include_environment=False) -> list[Body]\n"
+        "  Design.body(name) -> Body\n"
+        "  Body: .measure(), .world_mesh(), .local_mesh(), .moved(...), .rotated(...),\n"
+        "        .faces(), .faces_from(line=..., file=..., kind=..., node_id=...),\n"
+        "        .distance(other), .overlap_volume(other), .section(...), .raycast(...)\n"
+        "  distance(a, b) -> DistanceResult          (Body/Design/HistoryNode/FaceRef/point)\n"
+        "  overlap_volume(a, b) -> OverlapResult     (exact boolean intersection volume)\n"
+        "  section(target, x=|y=|z=|plane=|normal=) -> SectionResult\n"
+        "  raycast(target, origins, dirs, all_hits=False) -> RayHit | list[...]\n"
+        "  Types: Body, FaceRef, DistanceResult, OverlapResult, SectionCurveInfo,\n"
+        "         SectionLoopInfo, SectionResult, RayHit",
+    ),
+    (
+        "history",
+        "Design Construction History DAG & Line-Number Attribution:\n"
+        "  Design.history / Body.history -> DesignHistory\n"
+        "  DesignHistory: .nodes, .roots, .leaves, .by_id(id), .filter(kind=, line=, file=, body=),\n"
+        "                 .at_line(line, file=None), .by_kind(kind), .booleans(), .cuts(), .summary()\n"
+        "  HistoryNode: .id, .kind, .detail, .params, .inputs, .file, .line, .source_line, .body,\n"
+        "               .measure(), .mesh(), .faces(), .volume_delta(), .is_noop(),\n"
+        "               .distance(other), .overlap_volume(other)",
+    ),
+    (
+        "printability",
+        "Printability, Watertightness, Bed Contact & Overhang Analysis:\n"
+        "  Design.printability(max_overhang_deg=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05, include_hardware=False)\n"
+        "  Design.overhangs(max_angle=45.0, build_dir=None, ...) -> list[OverhangRegion]\n"
+        "  Body.printability(...) / Body.overhangs(...)\n"
+        "  Types: PrintabilityReport, OverhangRegion (grouped by body & file:line)",
+    ),
+    (
+        "assembly_checks",
+        "Composable Structured Assembly Checks (share cached kernel session, GIL-free):\n"
+        "  Design.check_collisions(exhaustive=False) -> CollisionCheckReport\n"
+        "  Design.check_retention()                  -> RetentionCheckReport\n"
+        "  Design.check_insertion()                  -> InsertionCheckReport\n"
+        "  Design.check_accessibility(in_order=True) -> AccessibilityCheckReport\n"
+        "  Design.check_motion(steps=0)              -> MotionCheckReport\n"
+        "  AssemblyReport sub-reports: .collisions_report, .retention_report,\n"
+        "    .insertion_report, .accessibility_report, .motion_report\n"
+        "  Types: CollisionPairInfo, HardwareCollisionInfo, LoosePartInfo, RetentionClaimInfo,\n"
+        "         RestContactInfo, InsertionStepInfo, FastenerAccessInfo,\n"
+        "         MotionPairInfo, MotionGapInfo, MotionSweepInfo",
     ),
     (
         "interop",
@@ -1490,13 +1666,25 @@ _HELP_CATEGORIES: list[tuple[str, str]] = [
         "  import_datum(path)         — load a .datum file and call any fn directly\n"
         "  module_from_source(src)    — compile .datum source into a callable DatumModule\n"
         "  compile(src, ...) / load(path, ...) — compile main()/emit into a Design\n"
-        "  Design.mesh(deflection=0.05) -> Mesh (zero-copy ArrayBuffer for NumPy/Trimesh)\n"
-        "  Design.meshes(deflection=0.05) -> list[PlacedMesh]\n"
+        "  Design.mesh(deflection=0.05, include_hardware=False) -> Mesh (zero-copy ArrayBuffer)\n"
+        "  Design.meshes(deflection=0.05, include_hardware=False) -> list[PlacedMesh] (.world_mesh())\n"
         "  Design.brep() -> Brep (exact analytic + NURBS B-rep topology)\n"
         "  Design.to_step_bytes() / .to_step_str() / .to_stl_bytes()\n"
         "  Design.export_step() / .export_stl() / .export_parts() / .export_fusion()",
     ),
 ]
+
+_METHOD_HELP_ALIASES: dict[str, str] = {
+    "check_collisions": "Design.check_collisions",
+    "check_retention": "Design.check_retention",
+    "check_insertion": "Design.check_insertion",
+    "check_accessibility": "Design.check_accessibility",
+    "check_motion": "Design.check_motion",
+    "printability": "Design.printability",
+    "overhangs": "Design.overhangs",
+    "bodies": "Design.bodies",
+    "body": "Design.body",
+}
 
 _FALLBACK_DOCS: dict[str, str] = {
     "import_datum": (
@@ -1600,7 +1788,8 @@ def help(topic: str | Any | None = None) -> str:
             - A callable/class or symbol name (e.g. `"rail"`, `datum.move`, `"Design.mesh"`):
               formatted signature and docstring.
             - A category name (`"units"`, `"primitives"`, `"transforms"`, `"mechanisms"`,
-              `"verification"`, `"interop"`).
+              `"verification"`, `"measurement"`, `"history"`, `"printability"`,
+              `"assembly_checks"`, `"interop"`).
             - A datum diagnostic code (e.g. `"E0368"`, `"W0369"`): section from `docs/ERRORS.md`.
 
     Example: `print(datum.help("rotate"))` or `print(datum.help("E0368"))`
@@ -1632,6 +1821,10 @@ def help(topic: str | Any | None = None) -> str:
         if lower == cat_name:
             return cat_text
 
+    # Unqualified Design method alias (e.g. "check_collisions" -> "Design.check_collisions")
+    if key in _METHOD_HELP_ALIASES:
+        key = _METHOD_HELP_ALIASES.get(key, key)
+
     # Dotted lookup (e.g. "Design.mesh", "Quantity.in_mm")
     ns = globals()
     if "." in key:
@@ -1652,7 +1845,11 @@ def help(topic: str | Any | None = None) -> str:
         return _format_object_help(key, ns[key])
 
     # Close matches
-    choices = sorted(set(__all__) | {c for c, _ in _HELP_CATEGORIES})
+    choices = sorted(
+        set(__all__)
+        | {c for c, _ in _HELP_CATEGORIES}
+        | set(_METHOD_HELP_ALIASES.keys())
+    )
     close = difflib.get_close_matches(key, choices, n=5, cutoff=0.5)
     hint = f" Did you mean: {', '.join(close)}?" if close else ""
     return f"Unknown datum help topic '{key}'.{hint} Call datum.help() for an API overview."
@@ -1685,6 +1882,41 @@ __all__ = [
     "LookupHit",
     "FusionExportResult",
     "BomItem",
+    # Live geometry session & construction history types
+    "Body",
+    "FaceRef",
+    "HistoryNode",
+    "DesignHistory",
+    # Direct exact geometry query types & functions
+    "DistanceResult",
+    "OverlapResult",
+    "SectionCurveInfo",
+    "SectionLoopInfo",
+    "SectionResult",
+    "RayHit",
+    "distance",
+    "overlap_volume",
+    "section",
+    "raycast",
+    # Printability & overhang analysis types
+    "OverhangRegion",
+    "PrintabilityReport",
+    # Composable structured assembly check report types
+    "CollisionPairInfo",
+    "HardwareCollisionInfo",
+    "CollisionCheckReport",
+    "LoosePartInfo",
+    "RetentionClaimInfo",
+    "RestContactInfo",
+    "RetentionCheckReport",
+    "InsertionStepInfo",
+    "InsertionCheckReport",
+    "FastenerAccessInfo",
+    "AccessibilityCheckReport",
+    "MotionPairInfo",
+    "MotionGapInfo",
+    "MotionSweepInfo",
+    "MotionCheckReport",
     # .datum module interop types & loaders
     "DatumModule",
     "DatumFunction",

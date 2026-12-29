@@ -23,13 +23,17 @@ use std::sync::Arc;
 
 use datum_core::assembly::{self, Transform};
 use datum_core::assembly_export;
-use datum_core::diag::Diagnostic;
+use datum_core::diag::{render_all_mapped, Diagnostic, Style};
 use datum_core::geom::brep::{
     BrepCoedge, BrepCurve, BrepCurve2d, BrepDesc, BrepEdge, BrepFace, BrepFrame, BrepLoop,
     BrepShell, BrepSolid, BrepSurface, BrepVertex,
 };
-use datum_core::geom::display::{DisplayEdge, DisplayFace, DisplayMesh, EdgeCurve, FaceSurface};
-use datum_core::geom::{lower_shape_to, BBox, GeometryBackend, GeometryError, Handle, TriMesh};
+use datum_core::geom::display::{
+    DisplayEdge, DisplayFace, DisplayMesh, EdgeCurve, FaceSurface, PlacedMesh,
+};
+use datum_core::geom::{
+    lower_shape_to, lower_shape_to_memoized, BBox, GeometryBackend, GeometryError, Handle, TriMesh,
+};
 use datum_core::ir::{Design, ShapeId};
 use datum_core::step_names;
 use datum_occt::OcctBackend;
@@ -37,6 +41,8 @@ use pyo3::exceptions::{PyBufferError, PyRuntimeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+
+use crate::session::{DesignShared, LoweredSession};
 
 // ---------------------------------------------------------------------------
 // Zero-copy Buffer / NumPy array wrapper (`ArrayBuffer`)
@@ -342,7 +348,7 @@ impl PyArrayBuffer {
     }
 
     pub fn tobytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        let bytes = self.inner.data.to_native_bytes();
+        let bytes = py.detach(|| self.inner.data.to_native_bytes());
         PyBytes::new(py, &bytes)
     }
 
@@ -679,7 +685,7 @@ pub struct PyMesh {
 }
 
 impl PyMesh {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             vertices: PyArrayBuffer::from_f32(Vec::new(), &[0, 3]),
             normals: PyArrayBuffer::from_f32(Vec::new(), &[0, 3]),
@@ -768,10 +774,34 @@ pub struct PyPlacedMesh {
     pub bbox_min: [f64; 3],
     #[pyo3(get)]
     pub bbox_max: [f64; 3],
+    placed: Arc<PlacedMesh>,
+}
+
+impl PyPlacedMesh {
+    pub(crate) fn from_placed(name: String, placed: Arc<PlacedMesh>) -> Self {
+        let mesh = PyMesh::from_display_mesh(&placed.mesh);
+        let (bbox_min, bbox_max) = union_bbox(&placed.boxes)
+            .unwrap_or_else(|| transform_bbox_corners(mesh.bbox_min, mesh.bbox_max, &placed.at));
+        let transform = PyArrayBuffer::from_transform(&placed.at);
+        Self {
+            name,
+            mesh,
+            transform,
+            bbox_min,
+            bbox_max,
+            placed,
+        }
+    }
 }
 
 #[pymethods]
 impl PyPlacedMesh {
+    /// Return this body's tessellated [`Mesh`] transformed into world coordinates
+    /// (applying `self.transform` to positions, normals, winding, faces, and edges).
+    pub fn world_mesh(&self) -> PyResult<PyMesh> {
+        placed_to_world_mesh(&self.placed).map_err(PyRuntimeError::new_err)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "PlacedMesh(name={:?}, vertices={}, triangles={})",
@@ -1620,7 +1650,7 @@ fn geom_err(e: GeometryError) -> PyErr {
     PyRuntimeError::new_err(msg)
 }
 
-fn check_deflection(deflection: f64) -> PyResult<()> {
+pub(crate) fn check_deflection(deflection: f64) -> PyResult<()> {
     if !deflection.is_finite() || deflection <= 0.0 {
         return Err(PyValueError::new_err(format!(
             "deflection must be finite and positive, got {deflection}"
@@ -1703,7 +1733,11 @@ fn display_mesh_bbox(mesh: &DisplayMesh) -> ([f64; 3], [f64; 3]) {
     ([0.0; 3], [0.0; 3])
 }
 
-fn transform_bbox_corners(min: [f64; 3], max: [f64; 3], at: &Transform) -> ([f64; 3], [f64; 3]) {
+pub(crate) fn transform_bbox_corners(
+    min: [f64; 3],
+    max: [f64; 3],
+    at: &Transform,
+) -> ([f64; 3], [f64; 3]) {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for ix in 0..2 {
@@ -1731,7 +1765,7 @@ fn transform_det(rot: &[[f64; 3]; 3]) -> f64 {
         + rot[0][2] * (rot[1][0] * rot[2][1] - rot[1][1] * rot[2][0])
 }
 
-fn transform_face_surface(s: &FaceSurface, at: &Transform) -> FaceSurface {
+pub(crate) fn transform_face_surface(s: &FaceSurface, at: &Transform) -> FaceSurface {
     match s {
         FaceSurface::Plane { origin, normal } => FaceSurface::Plane {
             origin: at.apply(*origin),
@@ -1805,41 +1839,41 @@ fn transform_edge_curve(c: &EdgeCurve, at: &Transform) -> EdgeCurve {
     }
 }
 
-/// Returns a merged, world-space tessellated [`PyMesh`] of all fabricated bodies in `design`,
-/// applying each body's rigid placement transform so single moved parts and multi-part
-/// assemblies are in their true assembled world coordinates.
-pub fn design_mesh(design: &Design, root: ShapeId, deflection: f64) -> PyResult<PyMesh> {
-    check_deflection(deflection)?;
-    let mut backend = OcctBackend::new();
-    let bodies = lower_fabricated_bodies(design, root, &mut backend)?;
-    if bodies.is_empty() {
-        return Ok(PyMesh::empty());
+struct WorldMeshBuilder {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    tris: Vec<[u32; 3]>,
+    tri_face: Vec<u32>,
+    faces: Vec<DisplayFace>,
+    edges: Vec<DisplayEdge>,
+}
+
+impl WorldMeshBuilder {
+    fn new() -> Self {
+        Self {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            tris: Vec::new(),
+            tri_face: Vec::new(),
+            faces: Vec::new(),
+            edges: Vec::new(),
+        }
     }
-    let handles: Vec<Handle> = bodies.iter().map(|(_, h)| *h).collect();
-    let placed_list = backend.display_meshes(&handles, &|_| deflection);
 
-    let mut positions: Vec<[f32; 3]> = Vec::new();
-    let mut normals: Vec<[f32; 3]> = Vec::new();
-    let mut tris: Vec<[u32; 3]> = Vec::new();
-    let mut tri_face: Vec<u32> = Vec::new();
-    let mut faces: Vec<DisplayFace> = Vec::new();
-    let mut edges: Vec<DisplayEdge> = Vec::new();
-
-    for res in placed_list {
-        let placed = res.map_err(geom_err)?;
+    fn append(&mut self, placed: &PlacedMesh) -> Result<(), String> {
         let at = &placed.at;
         let flipped = transform_det(&at.rot) < 0.0;
-        let vert_offset = u32::try_from(positions.len())
-            .map_err(|_| PyRuntimeError::new_err("merged mesh exceeds u32::MAX vertices"))?;
-        let face_offset = u32::try_from(faces.len())
-            .map_err(|_| PyRuntimeError::new_err("merged mesh exceeds u32::MAX faces"))?;
+        let vert_offset = u32::try_from(self.positions.len())
+            .map_err(|_| "merged mesh exceeds u32::MAX vertices".to_string())?;
+        let face_offset = u32::try_from(self.faces.len())
+            .map_err(|_| "merged mesh exceeds u32::MAX faces".to_string())?;
 
-        positions.reserve(placed.mesh.positions.len());
+        self.positions.reserve(placed.mesh.positions.len());
         for &p in &placed.mesh.positions {
             let q = at.apply(p.map(f64::from));
-            positions.push(q.map(|v| v as f32));
+            self.positions.push(q.map(|v| v as f32));
         }
-        normals.reserve(placed.mesh.normals.len());
+        self.normals.reserve(placed.mesh.normals.len());
         for &n in &placed.mesh.normals {
             let d = at.apply_dir(n.map(f64::from));
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
@@ -1848,35 +1882,35 @@ pub fn design_mesh(design: &Design, root: ShapeId, deflection: f64) -> PyResult<
             } else {
                 d.map(|v| v as f32)
             };
-            normals.push(unit);
+            self.normals.push(unit);
         }
-        tris.reserve(placed.mesh.tris.len());
+        self.tris.reserve(placed.mesh.tris.len());
         for &[i0, i1, i2] in &placed.mesh.tris {
-            let a = i0.checked_add(vert_offset).ok_or_else(|| {
-                PyRuntimeError::new_err("merged mesh vertex index overflow")
-            })?;
-            let b = i1.checked_add(vert_offset).ok_or_else(|| {
-                PyRuntimeError::new_err("merged mesh vertex index overflow")
-            })?;
-            let c = i2.checked_add(vert_offset).ok_or_else(|| {
-                PyRuntimeError::new_err("merged mesh vertex index overflow")
-            })?;
-            tris.push(if flipped { [a, c, b] } else { [a, b, c] });
+            let a = i0
+                .checked_add(vert_offset)
+                .ok_or_else(|| "merged mesh vertex index overflow".to_string())?;
+            let b = i1
+                .checked_add(vert_offset)
+                .ok_or_else(|| "merged mesh vertex index overflow".to_string())?;
+            let c = i2
+                .checked_add(vert_offset)
+                .ok_or_else(|| "merged mesh vertex index overflow".to_string())?;
+            self.tris.push(if flipped { [a, c, b] } else { [a, b, c] });
         }
-        tri_face.reserve(placed.mesh.tri_face.len());
+        self.tri_face.reserve(placed.mesh.tri_face.len());
         for &f in &placed.mesh.tri_face {
             let fid = f
                 .checked_add(face_offset)
-                .ok_or_else(|| PyRuntimeError::new_err("merged mesh face index overflow"))?;
-            tri_face.push(fid);
+                .ok_or_else(|| "merged mesh face index overflow".to_string())?;
+            self.tri_face.push(fid);
         }
-        faces.reserve(placed.mesh.faces.len());
+        self.faces.reserve(placed.mesh.faces.len());
         for (idx, f) in placed.mesh.faces.iter().enumerate() {
             let (bbox_min, bbox_max) = match placed.boxes.get(idx) {
                 Some(b) => (b.min, b.max),
                 None => transform_bbox_corners(f.bbox_min, f.bbox_max, at),
             };
-            faces.push(DisplayFace {
+            self.faces.push(DisplayFace {
                 surface: transform_face_surface(&f.surface, at),
                 area: f.area,
                 centroid: at.apply(f.centroid),
@@ -1884,7 +1918,7 @@ pub fn design_mesh(design: &Design, root: ShapeId, deflection: f64) -> PyResult<
                 bbox_max,
             });
         }
-        edges.reserve(placed.mesh.edges.len());
+        self.edges.reserve(placed.mesh.edges.len());
         for e in &placed.mesh.edges {
             let pts: Vec<[f32; 3]> = e
                 .points
@@ -1896,10 +1930,10 @@ pub fn design_mesh(design: &Design, root: ShapeId, deflection: f64) -> PyResult<
                 .iter()
                 .map(|&f| {
                     f.checked_add(face_offset)
-                        .ok_or_else(|| PyRuntimeError::new_err("merged mesh face index overflow"))
+                        .ok_or_else(|| "merged mesh face index overflow".to_string())
                 })
-                .collect::<PyResult<_>>()?;
-            edges.push(DisplayEdge {
+                .collect::<Result<_, _>>()?;
+            self.edges.push(DisplayEdge {
                 curve: transform_edge_curve(&e.curve, at),
                 length: e.length,
                 ends: [at.apply(e.ends[0]), at.apply(e.ends[1])],
@@ -1908,21 +1942,66 @@ pub fn design_mesh(design: &Design, root: ShapeId, deflection: f64) -> PyResult<
                 smooth: e.smooth,
             });
         }
+        Ok(())
     }
 
-    let merged = DisplayMesh {
-        positions,
-        normals,
-        tris,
-        tri_face,
-        faces,
-        edges,
-    };
-    Ok(PyMesh::from_display_mesh(&merged))
+    fn finish(self) -> PyMesh {
+        let merged = DisplayMesh {
+            positions: self.positions,
+            normals: self.normals,
+            tris: self.tris,
+            tri_face: self.tri_face,
+            faces: self.faces,
+            edges: self.edges,
+        };
+        PyMesh::from_display_mesh(&merged)
+    }
+}
+
+/// Transform a single [`PlacedMesh`] into world coordinates as a [`PyMesh`].
+pub(crate) fn placed_to_world_mesh(placed: &PlacedMesh) -> Result<PyMesh, String> {
+    let mut builder = WorldMeshBuilder::new();
+    builder.append(placed)?;
+    Ok(builder.finish())
+}
+
+/// Merge and transform a slice of [`PlacedMesh`]es into a single world-space [`PyMesh`].
+pub(crate) fn placed_meshes_to_world_mesh(placed_list: &[Arc<PlacedMesh>]) -> Result<PyMesh, String> {
+    if placed_list.is_empty() {
+        return Ok(PyMesh::empty());
+    }
+    let mut builder = WorldMeshBuilder::new();
+    for placed in placed_list {
+        builder.append(placed)?;
+    }
+    Ok(builder.finish())
+}
+
+/// Returns a merged, world-space tessellated [`PyMesh`] of all fabricated bodies in `design`,
+/// applying each body's rigid placement transform so single moved parts and multi-part
+/// assemblies are in their true assembled world coordinates.
+#[allow(dead_code)]
+pub fn design_mesh(design: &Design, root: ShapeId, deflection: f64) -> PyResult<PyMesh> {
+    check_deflection(deflection)?;
+    let mut backend = OcctBackend::new();
+    let bodies = lower_fabricated_bodies(design, root, &mut backend)?;
+    if bodies.is_empty() {
+        return Ok(PyMesh::empty());
+    }
+    let handles: Vec<Handle> = bodies.iter().map(|(_, h)| *h).collect();
+    let placed_list = backend.display_meshes(&handles, &|_| deflection);
+
+    let mut builder = WorldMeshBuilder::new();
+    for res in placed_list {
+        let placed = res.map_err(geom_err)?;
+        builder.append(&placed).map_err(PyRuntimeError::new_err)?;
+    }
+    Ok(builder.finish())
 }
 
 /// Returns per-body instanced [`PyPlacedMesh`]es with part names, body-local meshes, 4×4
 /// row-major rigid placement transforms, and world-space bounding boxes.
+#[allow(dead_code)]
 pub fn design_meshes(design: &Design, root: ShapeId, deflection: f64) -> PyResult<Vec<PyPlacedMesh>> {
     check_deflection(deflection)?;
     let mut backend = OcctBackend::new();
@@ -1936,22 +2015,94 @@ pub fn design_meshes(design: &Design, root: ShapeId, deflection: f64) -> PyResul
     let mut out = Vec::with_capacity(bodies.len());
     for ((name, _), res) in bodies.into_iter().zip(placed_list) {
         let placed = res.map_err(geom_err)?;
-        let mesh = PyMesh::from_display_mesh(&placed.mesh);
-        let (bbox_min, bbox_max) = union_bbox(&placed.boxes)
-            .unwrap_or_else(|| transform_bbox_corners(mesh.bbox_min, mesh.bbox_max, &placed.at));
-        out.push(PyPlacedMesh {
-            name,
-            mesh,
-            transform: PyArrayBuffer::from_transform(&placed.at),
-            bbox_min,
-            bbox_max,
-        });
+        out.push(PyPlacedMesh::from_placed(name, Arc::new(placed)));
     }
     Ok(out)
 }
 
+/// Extract the exact B-rep ([`PyBrep`]) of all fabricated bodies from an already-lowered
+/// [`LoweredSession`] without re-lowering.
+pub(crate) fn session_brep(sess: &mut LoweredSession) -> Result<PyBrep, String> {
+    let handle = sess.compound_handle(false, false)?;
+    let desc = sess
+        .backend
+        .describe_brep(handle)
+        .map_err(|e| match e.code {
+            Some(c) => format!("[{c}] {}", e.message),
+            None => e.message,
+        })?;
+    Ok(PyBrep::from(&desc))
+}
+
+/// Encode a design to STEP bytes in memory using the cached [`LoweredSession`]'s backend.
+pub(crate) fn session_to_step_bytes(
+    shared: &DesignShared,
+    sess: &mut LoweredSession,
+    name: &str,
+) -> Result<Vec<u8>, String> {
+    let label = if name.is_empty() {
+        shared.effective_name()
+    } else {
+        name.to_string()
+    };
+    let map_geom = |e: GeometryError| match e.code {
+        Some(c) => format!("[{c}] {}", e.message),
+        None => e.message,
+    };
+    if shared.is_assembly() {
+        let scoped = shared.design.scoped_to(shared.root);
+        let graph = assembly::build_graph_for(&scoped, shared.root);
+        let solved = assembly::solve(&scoped, &graph);
+        let plan =
+            assembly_export::plan_assembly_export(&scoped, &graph, &solved, &mut *sess.backend)
+                .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?;
+        sess.backend
+            .step_assembly_bytes(&plan.items, &label)
+            .map_err(map_geom)
+    } else {
+        let h = match sess.bodies.first() {
+            Some(b) if b.shape_id == Some(shared.root) => b.handle,
+            _ => lower_shape_to_memoized(&shared.design, &mut *sess.backend, shared.root)
+                .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?
+                .handle,
+        };
+        match step_names::named_tree(&shared.design, shared.root, &label) {
+            Some(tree) => sess
+                .backend
+                .step_named_bytes(h, &tree, &label)
+                .map_err(map_geom),
+            None => sess.backend.step_bytes(h, &label).map_err(map_geom),
+        }
+    }
+}
+
+/// Encode the fabricated bodies of an already-lowered [`LoweredSession`] to STL bytes in
+/// memory (binary by default, or ASCII when `ascii == true`).
+pub(crate) fn session_to_stl_bytes(
+    sess: &mut LoweredSession,
+    deflection: f64,
+    ascii: bool,
+) -> Result<Vec<u8>, String> {
+    let handle = sess.compound_handle(false, false)?;
+    let map_geom = |e: GeometryError| match e.code {
+        Some(c) => format!("[{c}] {}", e.message),
+        None => e.message,
+    };
+    let mesh = sess
+        .backend
+        .triangulate(handle, deflection)
+        .map_err(map_geom)?;
+    if ascii {
+        encode_ascii_stl_raw(&mesh)
+    } else {
+        let (bytes, _) = datum_occt::stl_bytes(&mesh, deflection).map_err(map_geom)?;
+        Ok(bytes)
+    }
+}
+
 /// Lowers the single part or assembly fabricated bodies and returns the exact B-rep
 /// description ([`PyBrep`]) via [`GeometryBackend::describe_brep`].
+#[allow(dead_code)]
 pub fn design_brep(design: &Design, root: ShapeId) -> PyResult<PyBrep> {
     let mut backend = OcctBackend::new();
     let bodies = lower_fabricated_bodies(design, root, &mut backend)?;
@@ -1969,6 +2120,7 @@ pub fn design_brep(design: &Design, root: ShapeId) -> PyResult<PyBrep> {
 
 /// Encodes the design (single part, named union, or multi-part assembly) to STEP bytes in
 /// memory with zero disk I/O (on the default Rust kernel) and full `step_count` verification.
+#[allow(dead_code)]
 pub fn design_to_step_bytes(design: &Design, root: ShapeId, name: &str) -> PyResult<Vec<u8>> {
     let mut backend = OcctBackend::new();
     let label = if name.is_empty() {
@@ -1996,12 +2148,12 @@ pub fn design_to_step_bytes(design: &Design, root: ShapeId, name: &str) -> PyRes
     }
 }
 
-fn encode_ascii_stl(mesh: &TriMesh) -> PyResult<Vec<u8>> {
+fn encode_ascii_stl_raw(mesh: &TriMesh) -> Result<Vec<u8>, String> {
     if mesh.tris.is_empty() {
-        return Err(PyRuntimeError::new_err("STL mesh has no triangles"));
+        return Err("STL mesh has no triangles".to_string());
     }
     if !mesh.positions.iter().flatten().all(|x| x.is_finite()) {
-        return Err(PyRuntimeError::new_err("STL mesh has a non-finite vertex"));
+        return Err("STL mesh has a non-finite vertex".to_string());
     }
     if mesh
         .tris
@@ -2009,9 +2161,7 @@ fn encode_ascii_stl(mesh: &TriMesh) -> PyResult<Vec<u8>> {
         .flatten()
         .any(|&i| i as usize >= mesh.positions.len())
     {
-        return Err(PyRuntimeError::new_err(
-            "STL mesh has an invalid triangle index",
-        ));
+        return Err("STL mesh has an invalid triangle index".to_string());
     }
     let mut text = String::with_capacity(mesh.tris.len() * 192 + 32);
     text.push_str("solid datum\n");
@@ -2046,8 +2196,14 @@ fn encode_ascii_stl(mesh: &TriMesh) -> PyResult<Vec<u8>> {
     Ok(text.into_bytes())
 }
 
+#[allow(dead_code)]
+fn encode_ascii_stl(mesh: &TriMesh) -> PyResult<Vec<u8>> {
+    encode_ascii_stl_raw(mesh).map_err(PyRuntimeError::new_err)
+}
+
 /// Encodes the design's fabricated bodies to STL bytes in memory with zero disk I/O
 /// (binary STL by default via [`datum_occt::stl_bytes`], or ASCII STL when `ascii == true`).
+#[allow(dead_code)]
 pub fn design_to_stl_bytes(
     design: &Design,
     root: ShapeId,

@@ -21,8 +21,9 @@ from datum import mm, deg
 mod = datum.import_datum("examples/gripper.datum")
 
 # Introspect exported functions and signatures
+import inspect
 print(mod.functions)                  # ['mark', 'finger', 'gripper', ...]
-print(mod.get_function("gripper").signature)
+print(inspect.signature(mod.gripper))
 
 # Call part / assembly functions -> returns a Design
 d = mod.gripper(opening=25 * mm)
@@ -232,15 +233,154 @@ d.export_fusion("out_fusion/")                          # parametric Fusion 360 
 
 ---
 
-## 5. Quick API reference & `datum.help()`
+## 5. Measurement Workbench: exact queries, history, checks & printability
+
+Every `Design` caches its lowered B-rep session once on first geometric use, so per-body queries, cross-sections, raycasts, history inspections, printability checks, and assembly checks all reuse the same live kernel state without re-lowering. Every Rust/B-rep call releases the Python GIL.
+
+### Per-body inspection, hardware & rigid pose probes
+
+```python
+# Fabricated bodies by default; pass include_hardware=True for fasteners, nuts & springs
+parts = d.bodies()
+all_bodies = d.bodies(include_hardware=True)
+arm = d.body("arm")
+
+m = arm.measure()                        # exact volume_mm3, surface_area_mm2, mass_g, bbox
+world_m = arm.world_mesh(deflection=0.05) # world-space Mesh (or pm.world_mesh() on PlacedMesh)
+
+# Include standard hardware in total assembly mass
+total_with_bolts = d.measure(include_hardware=True)
+
+# Rigidly displace or rotate a body without re-lowering (e.g. axial play / pull-out check)
+pulled = arm.moved(dz=2 * mm)
+tilted = arm.rotated(axis=(0, 0, 1), angle=15 * deg, origin=(0, 0, 0))
+```
+
+### Exact geometry queries with `file:line` provenance
+
+`datum.distance`, `datum.overlap_volume`, `datum.section`, and `datum.raycast` operate directly on live B-rep geometry (`Body`, `Design`, `HistoryNode`, `FaceRef`, `list[FaceRef]`, or 3D points) — including **across different designs** (e.g. probing a design against a clearance cylinder):
+
+```python
+import numpy as np
+import datum
+from datum import part, cylinder, move, mm
+
+# 1. Exact minimum distance (returns closest points + file:line on both sides)
+gap = datum.distance(d.body("jaw_l"), d.body("jaw_r"))
+# Or by body name on a Design: gap = d.distance("jaw_l", "jaw_r")
+print(gap.distance_mm, gap.point_a, gap.point_b)
+print(f"{gap.face_a.file}:{gap.face_a.line} -> {gap.face_b.file}:{gap.face_b.line}")
+
+# 2. Exact boolean overlap volume (including cross-design probes)
+@part
+def probe():
+    return move(cylinder(6 * mm, 20 * mm), 15 * mm, 0 * mm, -2 * mm)
+
+ov = datum.overlap_volume(d.body("housing"), probe())
+if ov.overlaps:
+    print(f"protrusion {ov.volume_mm3:.2f} mm³ at {ov.centroid_mm} ({ov.face_a.file}:{ov.face_a.line})")
+
+# 3. Planar cross-section (x=, y=, z=, plane="xy"|"xz"|"yz", or oblique origin= + normal=)
+sec = datum.section(d, z=5 * mm)
+print(f"net section area = {sec.total_area_mm2:.2f} mm² across {len(sec.loops)} loop(s)")
+for loop in sec.loops:
+    pts_2d = np.asarray(loop.points_2d)  # zero-copy float64 (K, 2)
+for curve in sec.curves:
+    print(curve.kind, curve.length_mm, curve.face_origin.file, curve.face_origin.line)
+
+# 4. Single or batched raycast (lists or NumPy (N, 3) arrays; all_hits=True for every pierce)
+hit = datum.raycast(d, (10, 5, 50), (0, 0, -1))
+if hit is not None:
+    print(hit.body, hit.distance_mm, hit.normal, f"{hit.face_origin.file}:{hit.face_origin.line}")
+```
+
+### Construction history DAG & wall-thickness / no-op checks
+
+`design.history` and `body.history` expose the IR construction DAG without eagerly lowering intermediate shapes. Every `HistoryNode` carries its `kind`, extracted `params`, `inputs`, and source `file:line`, and lazily lowers on `.measure()`, `.mesh()`, `.faces()`, `.volume_delta()`, or `.is_noop()`:
+
+```python
+hist = d.history
+print(hist.summary())
+
+# Detect silent no-op booleans (e.g. a cut whose tool missed the stock)
+for node in hist.booleans():
+    if node.is_noop():
+        print(f"no-op {node.kind} at {node.file}:{node.line} (delta={node.volume_delta()})")
+
+# Exact radial wall thickness between a bore cut and the outer side walls, with line attribution
+body = d.body("housing")
+cut_node = body.history.cuts()[0]
+blank_node = cut_node.inputs[0]
+tool_node = cut_node.inputs[1]
+side_walls = [f for f in blank_node.faces() if (f.bbox_max[2] - f.bbox_min[2]) > 1e-3]
+wall = datum.distance(tool_node.faces(), side_walls)
+print(f"min wall = {wall.distance_mm:.2f} mm ({wall.face_a.line} vs {wall.face_b.line})")
+
+# Filter surviving faces directly by source line or feature kind
+bore_faces = body.faces_from(line=cut_node.line)
+```
+
+### Composable structured assembly checks
+
+Run individual assembly checks independently without parsing rendered text — or inspect the same structured sub-reports on `d.check_assembly()`:
+
+```python
+col = d.check_collisions()                    # .passed, .pairs, .failed_pairs, .nuts, .washers, .bolt_hardware, .springs
+ret = d.check_retention()                     # .passed, .disconnected, .loose, .claims, .rests
+ins = d.check_insertion()                     # .passed, .outcome, .order, .blocked, .steps, .stuck_hardware
+acc = d.check_accessibility(in_order=True)    # .passed, .has_obstruction, .fasteners (with .blocker)
+mot = d.check_motion(steps=0)                 # .passed, .status, .independent_dofs, .sweeps (with .colliding_pairs, .gaps)
+
+# Full report also exposes every structured sub-report:
+full = d.check_assembly()
+assert full.collisions_report.failed_pairs == []
+assert full.insertion_report.order == ins.order
+```
+
+### Printability & overhang attribution
+
+```python
+pr = d.printability(max_overhang_deg=45.0, build_dir=(0, 0, 1))
+assert pr.watertight and pr.manifold and pr.components == 1
+print(f"bed contact: {pr.bed_contact_mm2:.1f} mm², overhangs: {pr.overhang_area_mm2:.1f} mm²")
+
+for ov in d.overhangs(max_angle=45.0):
+    origin = ov.face_origin
+    print(f"{ov.body}: {ov.area_mm2:.1f} mm² (max {ov.max_angle_deg:.1f}°) at {origin.file}:{origin.line}")
+```
+
+### Parallel parameter sweeps with `ThreadPoolExecutor`
+
+Because lowering, measuring, querying, and checking all release the Python GIL, you can fan out parameter sweeps and geometry queries across threads:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+mod = datum.import_datum("examples/gripper.datum")
+
+def check_opening(opening_mm: float):
+    g = mod.gripper(mod.adapter(), opening=opening_mm * mm)
+    return opening_mm, g.check_collisions().passed, g.measure().volume_mm3
+
+with ThreadPoolExecutor(max_workers=4) as pool:
+    results = list(pool.map(check_opening, [10, 20, 30, 40]))
+```
+
+---
+
+## 6. Quick API reference & `datum.help()`
 
 Call `datum.help()` anytime in a REPL, script, or agent loop (returns a `str`, never prints to stdout):
 
 ```python
-print(datum.help())            # categorized API overview
-print(datum.help("rotate"))    # exact signature + docstring
-print(datum.help("Design"))    # class methods & properties
-print(datum.help("E0368"))     # diagnostic explanation from docs/ERRORS.md
+print(datum.help())                   # categorized API overview
+print(datum.help("measurement"))      # per-body & exact geometry queries
+print(datum.help("history"))          # DesignHistory / HistoryNode API
+print(datum.help("printability"))     # printability & overhangs
+print(datum.help("assembly_checks"))  # composable structured assembly checks
+print(datum.help("rotate"))           # exact signature + docstring
+print(datum.help("Design"))           # class methods & properties
+print(datum.help("E0368"))            # diagnostic explanation from docs/ERRORS.md
 ```
 
 | Category | Functions / Classes |
@@ -253,5 +393,8 @@ print(datum.help("E0368"))     # diagnostic explanation from docs/ERRORS.md
 | **Transforms** | `move(s, dx, dy, dz \| (x,y,z) \| offset= \| dz=)`, `rotate(s, ax, ay, az, angle \| (x,y,z), angle \| axis=, angle=)`, `mirror(s, nx, ny, nz \| (x,y,z) \| normal=)` |
 | **Assemblies** | `Signature`, `Bore`, `Shaft`, `GearMesh`, `provide`, `connect`, `bolt`, `glue`, `nest`, `bayonet`, `pivot`, `slide`, `rail`, `rest`, `assembly`, `cap_screw`, `hex_nut`, `ball_bearing`, `plain_washer` |
 | **Checks & Obligations** | `process`, `require`, `ensure`, `clearance`, `interference`, `volume`, `mass`, `weight`, `obligation`, `@part`, `@assembly`, `DesignContext` |
+| **Measurement & Queries** | `Design.bodies`, `Design.body`, `Body`, `FaceRef`, `distance`, `overlap_volume`, `section`, `raycast`, `DistanceResult`, `OverlapResult`, `SectionResult`, `RayHit` |
+| **History & Printability** | `Design.history`, `Body.history`, `DesignHistory`, `HistoryNode`, `Design.printability`, `Design.overhangs`, `PrintabilityReport`, `OverhangRegion` |
+| **Assembly Checks** | `Design.check_collisions`, `Design.check_retention`, `Design.check_insertion`, `Design.check_accessibility`, `Design.check_motion`, `CollisionCheckReport`, `RetentionCheckReport`, `InsertionCheckReport`, `AccessibilityCheckReport`, `MotionCheckReport` |
 | **`.datum` Interop** | `import_datum(path)`, `module_from_source(src)`, `compile(src, ...)`, `load(path, ...)` |
 | **Help** | `datum.help(topic=None)` |

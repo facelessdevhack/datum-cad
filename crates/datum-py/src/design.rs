@@ -12,23 +12,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use datum_core::accessibility;
 use datum_core::assembly::{self, member_display_names};
-use datum_core::assembly_collision;
 use datum_core::assembly_export;
 use datum_core::ast::Program;
 use datum_core::diag::{render_all_mapped, Diagnostic, Severity, SourceMap, Style};
 use datum_core::discharge::{self, Status};
 use datum_core::eval::EmittedDeliverable;
-use datum_core::geom::display::{FaceSurface, SubShape};
-use datum_core::geom::{
-    face_origins as core_face_origins, lower_shape_to, GeometryBackend, Handle,
-};
-use datum_core::insertion;
+use datum_core::geom::display::FaceSurface;
+use datum_core::geom::{lower_shape_to_memoized, GeometryBackend, Handle};
 use datum_core::ir::{format_quantity, Design, ShapeId, ShapeKind};
 use datum_core::material::Material;
-use datum_core::motion_check::{self, Nearest, Shown};
+use datum_core::motion_check::{Nearest, Shown};
 use datum_core::param::check::{
     CountSlot, DependencyReport, Frozen, Mismatch, ParamCheck, StructuralParam, StructuralReason,
     ABS_FLOOR, REL_TOL,
@@ -49,13 +45,22 @@ use datum_param::lower::assembly::{lower_deliverable, plan_deliverable, Delivera
 use datum_param::lower::cx::LowerCx;
 use datum_param::target::{EmitOptions, ParamTarget, Scope};
 use datum_param::targets::fusion::FusionTarget;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::builder::{pop_builder, push_builder};
+use crate::checks::{
+    check_accessibility_on, check_collisions_on, check_insertion_on, check_motion_on,
+    check_retention_on, run_accessibility, run_collisions, run_insertion, run_motion,
+    run_retention, PyAccessibilityCheckReport, PyCollisionCheckReport, PyInsertionCheckReport,
+    PyMotionCheckReport, PyRetentionCheckReport,
+};
 use crate::quantity::PyQuantity;
+use crate::session::{
+    extract_length_mm, lock_session, DesignShared, LoweredSession, PyBody, SharedSession,
+};
 use crate::solid::PySolid;
-use crate::source::resolve_span;
+pub(crate) use crate::source::resolve_span;
 
 // ---------------------------------------------------------------------------
 // Python-facing report & introspection classes
@@ -81,7 +86,7 @@ pub struct PyDiagnostic {
 }
 
 impl PyDiagnostic {
-    fn from_core(d: &Diagnostic, map: &SourceMap) -> Self {
+    pub(crate) fn from_core(d: &Diagnostic, map: &SourceMap) -> Self {
         let (file, line, column, source_line) = resolve_span(map, d.span);
         PyDiagnostic {
             severity: d.severity.name().to_lowercase(),
@@ -329,6 +334,16 @@ pub struct PyAssemblyReport {
     pub diagnostics: Vec<PyDiagnostic>,
     #[pyo3(get)]
     pub rendered: String,
+    #[pyo3(get)]
+    pub collisions_report: Option<PyCollisionCheckReport>,
+    #[pyo3(get)]
+    pub retention_report: Option<PyRetentionCheckReport>,
+    #[pyo3(get)]
+    pub insertion_report: Option<PyInsertionCheckReport>,
+    #[pyo3(get)]
+    pub accessibility_report: Option<PyAccessibilityCheckReport>,
+    #[pyo3(get)]
+    pub motion_report: Option<PyMotionCheckReport>,
 }
 
 #[pymethods]
@@ -642,14 +657,11 @@ impl PyBomItem {
 /// Python re-evaluator callback for perturbation checking and parameter sweeps.
 #[pyclass(name = "Design", module = "datum._native")]
 pub struct PyDesign {
-    pub name: String,
-    pub design: Design,
-    pub root: ShapeId,
+    pub(crate) shared: Arc<DesignShared>,
     /// All emitted deliverable roots from the evaluation that built `design`
     /// (for multi-emit `.datum` files, `check()` must see every emitted root
     /// so connectors belonging to sibling deliverables do not trigger E0368).
     pub emitted_roots: Vec<ShapeId>,
-    pub source_map: SourceMap,
     pub compile_diagnostics: Vec<Diagnostic>,
     /// Optional Python callback `re_eval(overrides: dict[str, Quantity]) -> Design`
     /// set by `@part` / `@assembly` so perturbation checks can re-run the Python model!
@@ -658,12 +670,35 @@ pub struct PyDesign {
     /// remembers its module & replayable call so it can be passed directly into
     /// another function on the same module (e.g. `mod.gripper(mod.adapter(), ...)`).
     pub datum_origin: Option<crate::datum_mod::DatumCallOrigin>,
+    /// Lazily initialized cached lowered geometry session (`OcctBackend` + placed bodies
+    /// + display mesh / face-origin / intermediate caches).
+    session: Mutex<Option<SharedSession>>,
 }
 
-type LoweredPart = (String, ShapeId, Handle);
-type PartFaces = (String, ShapeId, Handle, Vec<PyFaceOrigin>);
 
 impl PyDesign {
+    fn new_internal(
+        shared: DesignShared,
+        emitted_roots: Vec<ShapeId>,
+        compile_diagnostics: Vec<Diagnostic>,
+        re_eval: Option<Py<PyAny>>,
+        datum_origin: Option<crate::datum_mod::DatumCallOrigin>,
+    ) -> Self {
+        let emitted_roots = if emitted_roots.is_empty() {
+            vec![shared.root]
+        } else {
+            emitted_roots
+        };
+        PyDesign {
+            shared: Arc::new(shared),
+            emitted_roots,
+            compile_diagnostics,
+            re_eval,
+            datum_origin,
+            session: Mutex::new(None),
+        }
+    }
+
     pub fn from_datum_call(
         name: String,
         design: Design,
@@ -672,16 +707,18 @@ impl PyDesign {
         compile_diagnostics: Vec<Diagnostic>,
         datum_origin: Option<crate::datum_mod::DatumCallOrigin>,
     ) -> Self {
-        PyDesign {
-            name,
-            design,
-            root,
-            emitted_roots: vec![root],
-            source_map,
+        Self::new_internal(
+            DesignShared {
+                name,
+                design,
+                root,
+                source_map,
+            },
+            vec![root],
             compile_diagnostics,
-            re_eval: None,
+            None,
             datum_origin,
-        }
+        )
     }
 
     pub fn with_emitted_roots(mut self, roots: Vec<ShapeId>) -> Self {
@@ -691,9 +728,29 @@ impl PyDesign {
         self
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn shared_data(&self) -> Arc<DesignShared> {
+        Arc::clone(&self.shared)
+    }
+
+    /// Return this design's cached [`SharedSession`], lowering the geometry once on first use.
+    pub(crate) fn get_or_init_session(&self) -> Result<(Arc<DesignShared>, SharedSession), String> {
+        let mut slot = self
+            .session
+            .lock()
+            .map_err(|_| "design geometry session lock poisoned".to_string())?;
+        if let Some(ref existing) = *slot {
+            return Ok((Arc::clone(&self.shared), Arc::clone(existing)));
+        }
+        let built = LoweredSession::build(&self.shared)?;
+        let shared_session = Arc::new(Mutex::new(built));
+        *slot = Some(Arc::clone(&shared_session));
+        Ok((Arc::clone(&self.shared), shared_session))
+    }
+
     fn emitted_deliverables(&self) -> Vec<EmittedDeliverable> {
         let roots: &[ShapeId] = if self.emitted_roots.is_empty() {
-            std::slice::from_ref(&self.root)
+            std::slice::from_ref(&self.shared.root)
         } else {
             &self.emitted_roots
         };
@@ -701,6 +758,7 @@ impl PyDesign {
             .iter()
             .map(|&sid| {
                 let name = self
+                    .shared
                     .design
                     .part_name(sid)
                     .map(str::to_string)
@@ -710,619 +768,67 @@ impl PyDesign {
                     shape: Some(sid),
                     part: None,
                     standard_part: None,
-                    process: self.design.manufacturing.default_process.clone(),
+                    process: self.shared.design.manufacturing.default_process.clone(),
                     span: datum_core::span::Span::new(0, 0),
                 }
             })
             .collect()
     }
+
     pub fn is_assembly(&self) -> bool {
-        self.design.manufacturing.assemblies.contains(&self.root)
-            || !self.design.connectors.is_empty()
+        self.shared.is_assembly()
+    }
+
+    fn as_query_target(&self, py: Python<'_>) -> PyResult<crate::queries::QueryTarget> {
+        let (shared, session) = py
+            .detach(|| self.get_or_init_session())
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(crate::queries::QueryTarget::Design { shared, session })
+    }
+
+    fn resolve_query_target(
+        &self,
+        py: Python<'_>,
+        obj: &Bound<'_, PyAny>,
+        what: &str,
+    ) -> PyResult<crate::queries::QueryTarget> {
+        if let Ok(name) = obj.extract::<String>() {
+            let body = self.body(py, &name, true, true)?;
+            return Ok(crate::queries::QueryTarget::Body(body));
+        }
+        crate::queries::extract_target(obj, what)
     }
 
     fn effective_name(&self) -> String {
-        self.design
-            .part_name(self.root)
-            .map(str::to_string)
-            .unwrap_or_else(|| self.name.clone())
+        self.shared.effective_name()
     }
 
-    fn lower_single_or_assembly(
+    /// Run `f` against this design's cached [`OcctBackend`] (initializing the session on
+    /// first use). If the deliverable session itself cannot be lowered (for example, a
+    /// broken or disconnected assembly), falls back to a fresh backend so diagnostic checks
+    /// can still report structured failures.
+    pub(crate) fn with_design_backend<R>(
         &self,
-        backend: &mut OcctBackend,
-    ) -> Result<(Handle, Vec<LoweredPart>), Vec<Diagnostic>> {
-        if self.is_assembly() {
-            let scoped = self.design.scoped_to(self.root);
-            let graph = assembly::build_graph_for(&scoped, self.root);
-            let solved = assembly::solve(&scoped, &graph);
-            let plan = assembly_export::plan_assembly_export(&scoped, &graph, &solved, backend)?;
-            // Only compound the assembly's actual fabricated members — exclude purchased
-            // fasteners, panel nuts, and environment references so measure() and export_stl()
-            // match `datum build -o x.stl`.
-            let mut items = Vec::new();
-            let mut member_handles = Vec::new();
-            for (idx, item) in plan.items.iter().take(plan.members).enumerate() {
-                let sid = graph
-                    .parts
-                    .get(idx)
-                    .map(|p| p.shape)
-                    .unwrap_or(self.root);
-                if scoped.is_environment(sid) {
-                    continue;
-                }
-                member_handles.push(item.handle);
-                items.push((item.name.clone(), sid, item.handle));
+        f: impl FnOnce(&DesignShared, &mut OcctBackend) -> R,
+    ) -> Result<R, String> {
+        match self.get_or_init_session() {
+            Ok((shared, session)) => {
+                let mut sess = lock_session(&session)?;
+                Ok(f(&shared, &mut sess.backend))
             }
-            let compound = backend.compound(&member_handles).map_err(|e| {
-                vec![Diagnostic::error(
-                    e.message,
-                    datum_core::span::Span::new(0, 0),
-                )]
-            })?;
-            Ok((compound, items))
-        } else {
-            let (h, _) = lower_shape_to(&self.design, backend, self.root)?;
-            let name = self.effective_name();
-            Ok((h, vec![(name, self.root, h)]))
-        }
-    }
-
-    fn compute_measurements(
-        &self,
-        backend: &mut OcctBackend,
-        h: Handle,
-    ) -> Result<PyMeasurements, String> {
-        let volume_mm3 = backend.volume(h).map_err(|e| e.message)?;
-        let surface_area_mm2 = backend.surface_area(h).unwrap_or(0.0);
-        let centroid_mm = backend.centroid(h).unwrap_or([0.0, 0.0, 0.0]);
-        let bbox = backend
-            .measure_bbox_tight(h)
-            .map_err(|e| e.message)?;
-
-        // Compute mass if material is resolved on the root part.
-        let resolver = self.design.manufacturing_resolver();
-        let mass_g = resolver
-            .part(self.root)
-            .material
-            .map(|mat: &Material| volume_mm3 * mat.density_g_per_mm3());
-
-        Ok(PyMeasurements {
-            volume_mm3,
-            surface_area_mm2,
-            mass_g,
-            centroid_mm,
-            bbox_min_mm: bbox.min,
-            bbox_max_mm: bbox.max,
-        })
-    }
-
-    /// Build a [`DependencyReport`] by running perturbation checks when `re_eval` is
-    /// present, or coverage-only checks otherwise.
-    fn build_dependency_report(&self, py: Python<'_>) -> PyResult<DependencyReport> {
-        let Some(rec) = self.design.param.as_ref() else {
-            return Err(PyRuntimeError::new_err(
-                "design has no parametric record (was not built with parameter tracking)",
-            ));
-        };
-
-        let cov = coverage(&self.design);
-        let base_nums = ir_numbers(&self.design);
-        let base_skel = skeleton(&self.design);
-        let binding_map = rec.binding_map();
-
-        let mut tracked_count = 0usize;
-        let mut const_count = 0usize;
-        let mut untracked_count = 0usize;
-        let mut counts = Vec::new();
-
-        for (slot, _) in &base_nums {
-            match binding_map.get(slot).map(|b| b.sym) {
-                Some(Sym::Tracked(id)) => {
-                    tracked_count += 1;
-                    if slot.is_count() {
-                        counts.push(CountSlot {
-                            slot: slot.clone(),
-                            expr: rec.arena.display(id),
-                            reads: rec.arena.reads(id).into_iter().collect(),
-                        });
-                    }
-                }
-                Some(Sym::Const | Sym::Written(_)) => const_count += 1,
-                _ => untracked_count += 1,
+            Err(_) => {
+                let mut backend = OcctBackend::new();
+                Ok(f(&self.shared, &mut backend))
             }
         }
-
-        let mut params_report = Vec::new();
-        let mut structural: BTreeMap<String, BTreeSet<StructuralReason>> = BTreeMap::new();
-        let mut frozen_map: BTreeMap<Slot, (Quantity, bool, Vec<String>, datum_core::span::Span)> =
-            BTreeMap::new();
-        let mut mismatches = Vec::new();
-
-        for decl in &rec.params {
-            if decl.structural {
-                structural
-                    .entry(decl.name.clone())
-                    .or_default()
-                    .insert(StructuralReason::Recorded);
-            }
-        }
-
-        // If we have a Python re-evaluator callback, run real perturbation checks!
-        if let Some(re_eval) = &self.re_eval {
-            let base_point = rec.point();
-            for decl in &rec.params {
-                if !matches!(decl.kind, ParamKind::Free { .. }) {
-                    continue;
-                }
-                let steps: Vec<f64> = if decl.dim == datum_core::units::Dimension::Count
-                    && decl.value.value.fract() == 0.0
-                {
-                    vec![1.0, -1.0]
-                } else {
-                    let s = 1e-3 * decl.value.value.abs().max(1.0);
-                    vec![s, -s, s / 32.0, -s / 32.0, s / 1024.0, -s / 1024.0]
-                };
-
-                let mut chosen_step: Option<f64> = None;
-                let mut rejected = 0usize;
-                let mut fail_reasons = BTreeSet::new();
-
-                for step in steps {
-                    let moved_val = Quantity::new(decl.value.value + step, decl.value.dim);
-                    let mut moved_point = base_point.clone();
-                    moved_point.insert(decl.name.clone(), moved_val);
-
-                    // 1. Check recorded guards symbolically first.
-                    let mut guard_eval = ExprEval::new(&rec.arena, &moved_point);
-                    let guard_flipped = rec.guards.iter().any(|g| {
-                        g.cond
-                            .is_some_and(|c| c.evaluate(&mut guard_eval).ok() != Some(g.outcome))
-                    });
-                    if guard_flipped {
-                        rejected += 1;
-                        fail_reasons.insert(StructuralReason::GuardFlip);
-                        continue;
-                    }
-
-                    // 2. Re-invoke the Python function with moved parameter.
-                    let overrides = pyo3::types::PyDict::new(py);
-                    for (k, v) in &moved_point {
-                        overrides.set_item(k, PyQuantity::constant(*v))?;
-                    }
-                    let moved_obj = match re_eval.bind(py).call1((overrides,)) {
-                        Ok(o) => o,
-                        Err(_) => {
-                            rejected += 1;
-                            fail_reasons.insert(StructuralReason::EvaluationFailed);
-                            continue;
-                        }
-                    };
-                    let moved_design_ref: PyRef<'_, PyDesign> = match moved_obj.extract() {
-                        Ok(r) => r,
-                        Err(_) => {
-                            rejected += 1;
-                            fail_reasons.insert(StructuralReason::EvaluationFailed);
-                            continue;
-                        }
-                    };
-
-                    // 3. Check IR skeleton matches.
-                    if skeleton(&moved_design_ref.design) != base_skel {
-                        rejected += 1;
-                        fail_reasons.insert(StructuralReason::StructureChanged);
-                        continue;
-                    }
-
-                    // 4. Compare every IR slot against its symbolic prediction!
-                    let moved_nums: BTreeMap<Slot, Quantity> =
-                        ir_numbers(&moved_design_ref.design).into_iter().collect();
-                    let mut eval = ExprEval::new(&rec.arena, &moved_point);
-
-                    for (slot, base_q) in &base_nums {
-                        let Some(&actual) = moved_nums.get(slot) else {
-                            continue;
-                        };
-                        let binding = binding_map.get(slot);
-                        let span = binding
-                            .map(|b| b.span)
-                            .unwrap_or_else(|| datum_core::span::Span::new(0, 0));
-                        match binding.map(|b| b.sym) {
-                            Some(Sym::Tracked(id)) => {
-                                let pred = eval.value(id);
-                                let ok = pred.as_ref().is_ok_and(|p| approx_eq_slot(*p, actual));
-                                if !ok {
-                                    mismatches.push(Mismatch {
-                                        slot: slot.clone(),
-                                        param: decl.name.clone(),
-                                        expr: rec.arena.display(id),
-                                        predicted: pred.map_err(|e| e.to_string()),
-                                        actual,
-                                        span,
-                                    });
-                                }
-                            }
-                            Some(Sym::Const | Sym::Written(_)) => {
-                                if !approx_eq_slot(*base_q, actual) {
-                                    let entry = frozen_map.entry(slot.clone()).or_insert((
-                                        *base_q,
-                                        true,
-                                        Vec::new(),
-                                        span,
-                                    ));
-                                    if !entry.2.contains(&decl.name) {
-                                        entry.2.push(decl.name.clone());
-                                    }
-                                }
-                            }
-                            _ => {
-                                if !approx_eq_slot(*base_q, actual) {
-                                    let entry = frozen_map.entry(slot.clone()).or_insert((
-                                        *base_q,
-                                        false,
-                                        Vec::new(),
-                                        span,
-                                    ));
-                                    if !entry.2.contains(&decl.name) {
-                                        entry.2.push(decl.name.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    chosen_step = Some(step);
-                    break;
-                }
-
-                if chosen_step.is_none() && !fail_reasons.is_empty() {
-                    structural
-                        .entry(decl.name.clone())
-                        .or_default()
-                        .extend(fail_reasons);
-                }
-
-                params_report.push(ParamCheck {
-                    name: decl.name.clone(),
-                    step: chosen_step,
-                    rejected_steps: rejected,
-                });
-            }
-        }
-
-        let structural_vec: Vec<StructuralParam> = structural
-            .into_iter()
-            .map(|(name, reasons)| StructuralParam {
-                name,
-                reasons: reasons.into_iter().collect(),
-            })
-            .collect();
-
-        let frozen: Vec<Frozen> = frozen_map
-            .into_iter()
-            .map(|(slot, (value, constant, depends_on, span))| Frozen {
-                slot,
-                value,
-                constant,
-                text_width: false,
-                depends_on,
-                span,
-            })
-            .collect();
-
-        let mut diagnostics = Vec::new();
-        for m in &mismatches {
-            diagnostics.push(
-                Diagnostic::error(
-                    format!(
-                        "symbolic expression `{}` for {} predicted {:?}, got {}",
-                        m.expr,
-                        m.slot.describe(&self.design),
-                        m.predicted,
-                        format_quantity(&m.actual)
-                    ),
-                    m.span,
-                )
-                .with_code("E0902"),
-            );
-        }
-        if !cov.is_complete() {
-            diagnostics.push(
-                Diagnostic::error(
-                    format!(
-                        "incomplete slot coverage: {} unbound, {} duplicate, {} stray",
-                        cov.unbound.len(),
-                        cov.duplicate.len(),
-                        cov.stray.len()
-                    ),
-                    datum_core::span::Span::new(0, 0),
-                )
-                .with_code("E0903"),
-            );
-        }
-
-        Ok(DependencyReport {
-            function: Some(rec.function.clone()),
-            slots: base_nums.len(),
-            tracked: tracked_count,
-            constant: const_count,
-            untracked: untracked_count,
-            params: params_report,
-            structural: structural_vec,
-            frozen,
-            mismatches,
-            counts,
-            texts: Vec::new(),
-            measured: Vec::new(),
-            coverage: cov,
-            diagnostics,
-        })
     }
 
-    fn collect_face_origins_with_meshes(
-        &self,
-        backend: &mut OcctBackend,
-    ) -> PyResult<Vec<PartFaces>> {
-        let (_, items) = self
-            .lower_single_or_assembly(backend)
-            .map_err(|ds| PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain)))?;
-
-        let handles: Vec<Handle> = items.iter().map(|(_, _, h)| *h).collect();
-        let meshes = backend.display_meshes(&handles, &|diag| (diag * 0.002).clamp(0.01, 0.5));
-
-        let mut out = Vec::with_capacity(items.len());
-        for ((part_name, root_sid, handle), mesh_res) in items.into_iter().zip(meshes) {
-            let origins = core_face_origins(&self.design, backend, root_sid, handle)
-                .map_err(|e| PyRuntimeError::new_err(e.message))?;
-            let placed = mesh_res.map_err(|e| PyRuntimeError::new_err(e.message))?;
-
-            let mut py_faces = Vec::with_capacity(origins.len());
-            for (face_idx, origin) in origins.iter().enumerate() {
-                let leaf_sid = origin.node().unwrap_or(root_sid);
-                let leaf_shape = self.design.shapes.get(leaf_sid.0);
-                let leaf_span = leaf_shape
-                    .map(|s| s.span)
-                    .unwrap_or_else(|| datum_core::span::Span::new(0, 0));
-                let leaf_kind = leaf_shape
-                    .map(|s| shape_kind_label(&s.kind))
-                    .unwrap_or_else(|| "unknown".to_string());
-                let (file, line, column, source_line) = resolve_span(&self.source_map, leaf_span);
-
-                let (surface_kind, surface_detail, area_mm2, centroid_mm) =
-                    match placed.mesh.faces.get(face_idx) {
-                        Some(f) => {
-                            let (sk, sd) = describe_surface(&f.surface);
-                            (sk, sd, f.area, placed.at.apply(f.centroid))
-                        }
-                        None => (
-                            "unknown".to_string(),
-                            "unknown".to_string(),
-                            0.0,
-                            [0.0, 0.0, 0.0],
-                        ),
-                    };
-
-                let path = origin
-                    .path
-                    .iter()
-                    .map(|step| {
-                        let s = self.design.shapes.get(step.shape.0);
-                        let span = s
-                            .map(|sh| sh.span)
-                            .unwrap_or_else(|| datum_core::span::Span::new(0, 0));
-                        let kind = s
-                            .map(|sh| shape_kind_label(&sh.kind))
-                            .unwrap_or_else(|| "unknown".to_string());
-                        let (pf, pl, _, ps) = resolve_span(&self.source_map, span);
-                        PyOriginStep {
-                            shape_id: step.shape.0,
-                            kind,
-                            copy: step.copy,
-                            file: pf,
-                            line: pl,
-                            source_line: ps,
-                        }
-                    })
-                    .collect();
-
-                py_faces.push(PyFaceOrigin {
-                    part: part_name.clone(),
-                    face_index: face_idx,
-                    exact: origin.exact,
-                    surface_kind,
-                    surface_detail,
-                    area_mm2,
-                    centroid_mm,
-                    shape_id: leaf_sid.0,
-                    shape_kind: leaf_kind,
-                    file,
-                    line,
-                    column,
-                    source_line,
-                    path,
-                });
-            }
-            out.push((part_name, root_sid, handle, py_faces));
-        }
-        Ok(out)
-    }
-}
-
-#[pymethods]
-impl PyDesign {
-    #[getter]
-    pub fn name(&self) -> String {
-        self.effective_name()
-    }
-
-    #[getter]
-    pub fn shape_count(&self) -> usize {
-        self.design.shapes.len()
-    }
-
-    /// Whether the parametric slot record covers 100% of IR numbers.
-    #[getter]
-    pub fn slot_coverage_complete(&self) -> bool {
-        coverage(&self.design).is_complete()
-    }
-
-    /// Every tracked parameter of this design.
-    #[getter]
-    pub fn parameters(&self) -> Vec<PyParamInfo> {
-        let Some(rec) = self.design.param.as_ref() else {
-            return Vec::new();
-        };
-        rec.params
-            .iter()
-            .map(|p| {
-                let (is_free, expr) = match p.kind {
-                    ParamKind::Free { leaf } => (true, Some(rec.arena.display(leaf))),
-                    ParamKind::Derived {
-                        expr: Sym::Tracked(id),
-                    } => (false, Some(rec.arena.display(id))),
-                    ParamKind::Derived { .. } => (false, None),
-                };
-                let origin = match &p.origin {
-                    ParamOrigin::Default => "default",
-                    ParamOrigin::Pinned => "pinned",
-                    ParamOrigin::Emitted { .. } => "emitted",
-                    ParamOrigin::Derived => "derived",
-                }
-                .to_string();
-                let (file, line) = match p.declared_at {
-                    Some(sp) => {
-                        let (f, l, _, _) = resolve_span(&self.source_map, sp);
-                        (Some(f), Some(l))
-                    }
-                    None => (None, None),
-                };
-                PyParamInfo {
-                    name: p.name.clone(),
-                    dimension: p.dim.type_name().into_owned(),
-                    value: PyQuantity::constant(p.value),
-                    default: p.default.map(PyQuantity::constant),
-                    is_free,
-                    expr,
-                    structural: p.structural,
-                    origin,
-                    description: p.description.clone(),
-                    file,
-                    line,
-                }
-            })
-            .collect()
-    }
-
-    /// Every IR numeric slot with its symbolic expression and source location.
-    #[getter]
-    pub fn bindings(&self) -> Vec<PySlotBinding> {
-        let Some(rec) = self.design.param.as_ref() else {
-            return Vec::new();
-        };
-        let values: BTreeMap<Slot, Quantity> = ir_numbers(&self.design).into_iter().collect();
-        rec.bindings
-            .iter()
-            .map(|b| {
-                let (tracking, expr, reads) = match b.sym {
-                    Sym::Tracked(id) => (
-                        "tracked".to_string(),
-                        Some(rec.arena.display(id)),
-                        rec.arena.reads(id).into_iter().collect(),
-                    ),
-                    Sym::WithLetters(id) => (
-                        "with_letters".to_string(),
-                        Some(rec.arena.display(id)),
-                        rec.arena.reads(id).into_iter().collect(),
-                    ),
-                    Sym::Const | Sym::Written(_) => ("const".to_string(), None, Vec::new()),
-                    Sym::Untracked => ("untracked".to_string(), None, Vec::new()),
-                };
-                let (file, line, _, source_line) = resolve_span(&self.source_map, b.span);
-                PySlotBinding {
-                    slot: b.slot.describe(&self.design),
-                    value: values.get(&b.slot).copied().map(PyQuantity::constant),
-                    tracking,
-                    expr,
-                    reads,
-                    file,
-                    line,
-                    source_line,
-                }
-            })
-            .collect()
-    }
-
-    /// Every parameter-dependent control-flow / constraint guard recorded during evaluation.
-    #[getter]
-    pub fn guards(&self) -> Vec<PyGuardInfo> {
-        let Some(rec) = self.design.param.as_ref() else {
-            return Vec::new();
-        };
-        rec.guards
-            .iter()
-            .map(|g| {
-                let (file, line, _, source_line) = resolve_span(&self.source_map, g.span);
-                PyGuardInfo {
-                    kind: guard_kind_label(g.kind).to_string(),
-                    condition: g.cond.map(|c| c.display(&rec.arena)),
-                    outcome: g.outcome,
-                    structural: g.kind.is_structural(),
-                    file,
-                    line,
-                    source_line,
-                }
-            })
-            .collect()
-    }
-
-    /// Evaluate every tracked IR slot's symbolic expression at a new parameter point
-    /// without re-running Python, and report whether all recorded guards still hold.
-    pub fn evaluate_expressions(
-        &self,
-        overrides: BTreeMap<String, Py<PyAny>>,
-        py: Python<'_>,
-    ) -> PyResult<(BTreeMap<String, PyQuantity>, bool)> {
-        let Some(rec) = self.design.param.as_ref() else {
-            return Err(PyRuntimeError::new_err(
-                "design has no parametric expression record",
-            ));
-        };
-        let mut point = rec.point();
-        for (k, v) in overrides {
-            let q = PyQuantity::from_py(v.bind(py))?;
-            point.insert(k, q.inner);
-        }
-        let mut eval = ExprEval::new(&rec.arena, &point);
-        let mut evaluated = BTreeMap::new();
-        for b in &rec.bindings {
-            if let Sym::Tracked(id) = b.sym {
-                let val = eval
-                    .value(id)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                evaluated.insert(b.slot.describe(&self.design), PyQuantity::constant(val));
-            }
-        }
-        let mut guards_hold = true;
-        for g in &rec.guards {
-            if let Some(c) = g.cond {
-                if c.evaluate(&mut eval).ok() != Some(g.outcome) {
-                    guards_hold = false;
-                }
-            }
-        }
-        Ok((evaluated, guards_hold))
-    }
-
-    /// Run every kernel-free `Phase::Check` pass (shared with `.datum` via
-    /// `datum_core::pipeline::check_evaluated_design`): static composition, requirements,
-    /// ensures, located frames, seating, unjoined connectors, mechanism fits, part names,
-    /// manufacturing validity (E0702/E0707/E0708), and DFM.
-    pub fn check(&self) -> PyCheckReport {
+    fn check_inner(&self) -> PyCheckReport {
         let mut all_diags = self.compile_diagnostics.clone();
         let emits = self.emitted_deliverables();
         let mut phase_diags = Vec::new();
         let deferred_obligations = check_evaluated_design(
-            &self.design,
+            &self.shared.design,
             &emits,
             &Program::default(),
             None,
@@ -1335,10 +841,10 @@ impl PyDesign {
         }
 
         let accepted = !all_diags.iter().any(|d| d.severity == Severity::Error);
-        let rendered = render_all_mapped(&all_diags, &self.source_map, Style::Plain);
+        let rendered = render_all_mapped(&all_diags, &self.shared.source_map, Style::Plain);
         let diagnostics = all_diags
             .iter()
-            .map(|d| PyDiagnostic::from_core(d, &self.source_map))
+            .map(|d| PyDiagnostic::from_core(d, &self.shared.source_map))
             .collect();
 
         PyCheckReport {
@@ -1349,173 +855,53 @@ impl PyDesign {
         }
     }
 
-    /// Build the geometry with the Rust B-rep kernel and measure volume, area, mass,
-    /// centroid, and tight bounding box.
-    pub fn measure(&self) -> PyResult<PyMeasurements> {
-        let mut backend = OcctBackend::new();
-        let (h, _) = self.lower_single_or_assembly(&mut backend).map_err(|ds| {
-            PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-        })?;
-        self.compute_measurements(&mut backend, h)
-            .map_err(PyRuntimeError::new_err)
-    }
-
-    /// Run static checks, build geometry, discharge all obligations, compute physical
-    /// measurements, and — for assemblies — run full assembly verification (collisions,
-    /// retention, insertion order, tool accessibility, and motion sweeps) so a colliding
-    /// or broken machine never reports `passed = True`.
-    pub fn verify(&self) -> PyVerifyReport {
-        let check = self.check();
-        if !check.accepted {
-            let failures = check
-                .errors()
-                .into_iter()
-                .map(|e| format!("{}:{}: {}", e.file, e.line, e.message))
-                .collect();
-            return PyVerifyReport {
-                passed: false,
-                obligations: Vec::new(),
-                measurements: None,
-                assembly: None,
-                failures,
-                diagnostics: check.diagnostics,
-                rendered: check.rendered,
-            };
-        }
-
-        let mut backend = OcctBackend::new();
-        let lowered = self.lower_single_or_assembly(&mut backend);
-        let measurements = match &lowered {
-            Ok((h, _)) => self.compute_measurements(&mut backend, *h).ok(),
-            Err(_) => None,
-        };
-        if let Err(ds) = lowered {
-            let rendered = render_all_mapped(&ds, &self.source_map, Style::Plain);
-            let diagnostics: Vec<PyDiagnostic> = ds
-                .iter()
-                .map(|d| PyDiagnostic::from_core(d, &self.source_map))
-                .collect();
-            let failures = diagnostics
-                .iter()
-                .map(|e| format!("{}:{}: {}", e.file, e.line, e.message))
-                .collect();
-            return PyVerifyReport {
-                passed: false,
-                obligations: Vec::new(),
-                measurements: None,
-                assembly: None,
-                failures,
-                diagnostics,
-                rendered,
-            };
-        }
-
-        let report = discharge::discharge_with(
-            &self.design,
-            &mut backend,
-            &discharge::DischargeOptions::on_emitted(vec![self.root]),
-        );
-
-        let mut all_diags = self.compile_diagnostics.clone();
-        all_diags.extend(report.warnings.clone());
-
-        let mut failures = Vec::new();
-        let mut obligations = Vec::with_capacity(report.results.len());
-        for r in &report.results {
-            let (file, line, _, source_line) = resolve_span(&self.source_map, r.span);
-            if r.status != Status::Pass {
-                failures.push(format!(
-                    "obligation {}: {} — {} ({}:{})",
-                    r.status.tag(),
-                    r.description,
-                    r.detail,
-                    file,
-                    line
-                ));
-                let msg = format!("{}: {} — {}", r.status.tag(), r.description, r.detail);
-                let diag = if r.status == Status::Fail {
-                    Diagnostic::error(msg, r.span)
-                } else {
-                    Diagnostic::warning(msg, r.span)
-                };
-                all_diags.push(diag);
-            }
-            obligations.push(PyObligationOutcome {
-                status: r.status.tag().to_string(),
-                description: r.description.clone(),
-                target: r.target.clone(),
-                measured: r.measured,
-                threshold: r.threshold,
-                detail: r.detail.clone(),
-                file,
-                line,
-                source_line,
-            });
-        }
-
-        // For an assembly, also verify collisions, loose parts, mounting order, tool access,
-        // and motion sweeps so `verify()` never silently passes a broken machine.
-        let assembly_report = if self.is_assembly() {
-            let asm = self.check_assembly();
-            if !asm.passed {
-                for f in &asm.failures {
-                    if !failures.contains(f) {
-                        failures.push(f.clone());
-                    }
-                }
-            }
-            Some(asm)
-        } else {
-            None
-        };
-
-        let passed = report.is_all_pass()
-            && assembly_report.as_ref().is_none_or(|a| a.passed);
-
-        let mut diagnostics: Vec<PyDiagnostic> = all_diags
-            .iter()
-            .map(|d| PyDiagnostic::from_core(d, &self.source_map))
+    fn measure_session(
+        shared: &DesignShared,
+        sess: &mut LoweredSession,
+        include_hardware: bool,
+    ) -> Result<PyMeasurements, String> {
+        let selected: Vec<(Handle, Option<f64>)> = sess
+            .selected_bodies(include_hardware, false)
+            .into_iter()
+            .map(|b| (b.handle, b.density_kg_m3))
             .collect();
-        if let Some(ref asm) = assembly_report {
-            for d in &asm.diagnostics {
-                if !diagnostics
-                    .iter()
-                    .any(|x| x.message == d.message && x.line == d.line && x.file == d.file)
-                {
-                    diagnostics.push(d.clone());
+        if selected.is_empty() {
+            return Err("design has no bodies to measure".to_string());
+        }
+        if selected.len() == 1 {
+            return sess.measure_handle(selected[0].0, selected[0].1);
+        }
+        let compound = sess.compound_handle(include_hardware, false)?;
+        let mut meas = sess.measure_handle(compound, None)?;
+        if selected.iter().all(|(_, d)| d.is_some()) {
+            let mut total_mass_g = 0.0;
+            let mut all_ok = true;
+            for &(h, dens) in &selected {
+                if let (Ok(vol), Some(d)) = (sess.backend.volume(h), dens) {
+                    total_mass_g += vol * d * 1e-6;
+                } else {
+                    all_ok = false;
+                    break;
                 }
             }
-        }
-
-        let mut rendered = render_all_mapped(&all_diags, &self.source_map, Style::Plain);
-        if let Some(ref asm) = assembly_report {
-            if !asm.rendered.is_empty() {
-                if !rendered.is_empty() && !rendered.ends_with('\n') {
-                    rendered.push('\n');
-                }
-                rendered.push_str(&asm.rendered);
+            if all_ok {
+                meas.mass_g = Some(total_mass_g);
             }
         }
-
-        PyVerifyReport {
-            passed,
-            obligations,
-            measurements,
-            assembly: assembly_report,
-            failures,
-            diagnostics,
-            rendered,
+        if meas.mass_g.is_none() {
+            let resolver = shared.design.manufacturing_resolver();
+            meas.mass_g = resolver
+                .part(shared.root)
+                .material
+                .map(|mat: &Material| meas.volume_mm3 * mat.density_g_per_mm3());
         }
+        Ok(meas)
     }
 
-    /// Run full assembly verification matching `datum assembly`: static checks, connector
-    /// solve, no-loose-parts & retention proofs, pairwise collision detection, collision-free
-    /// mounting order, tool access judged IN MOUNTING ORDER (`judge_in_order`), grip warnings
-    /// (`W0560`), full-range mechanism motion sweep, and obligation discharge.
-    pub fn check_assembly(&self) -> PyAssemblyReport {
-        let check = self.check();
-        let scoped = self.design.scoped_to(self.root);
-        let graph = assembly::build_graph_for(&scoped, self.root);
+    fn check_assembly_with_backend(&self, backend: &mut OcctBackend) -> PyAssemblyReport {
+        let check = self.check_inner();
+        let scoped = self.shared.design.scoped_to(self.shared.root);
+        let graph = assembly::build_graph_for(&scoped, self.shared.root);
         let names = member_display_names(&scoped, &graph);
         let nm = |idx: usize| -> String {
             names
@@ -1555,6 +941,11 @@ impl PyDesign {
                 failures,
                 diagnostics: check.diagnostics,
                 rendered: check.rendered,
+                collisions_report: None,
+                retention_report: None,
+                insertion_report: None,
+                accessibility_report: None,
+                motion_report: None,
             };
         }
 
@@ -1566,7 +957,7 @@ impl PyDesign {
         // Keep non-error check diagnostics (warnings like W0770, W0370).
         let emits = self.emitted_deliverables();
         let _ = check_evaluated_design(
-            &self.design,
+            &self.shared.design,
             &emits,
             &Program::default(),
             None,
@@ -1587,10 +978,9 @@ impl PyDesign {
             all_diags.push(Diagnostic::error(msg, span));
         }
 
-        let mut backend = OcctBackend::new();
-        let mut loose = assembly::loose_parts(&scoped, &graph, &solved);
-        let ret = retention::prove_retention(&scoped, &graph, &solved, &loose, &mut backend);
-        retention::apply_retention(&mut loose, &ret);
+        // 1. Retention & loose parts
+        let (retention_report, loose, ret) =
+            run_retention(&self.shared, &scoped, &graph, &solved, &names, backend);
         all_diags.extend(retention::retention_diagnostics(&scoped, &ret));
 
         let mut held_by = Vec::new();
@@ -1621,9 +1011,11 @@ impl PyDesign {
             all_diags.push(Diagnostic::error(msg, span));
         }
 
-        // Pairwise collision detection (members + hardware + springs).
-        let collisions = assembly_collision::check_collisions(&scoped, &graph, &mut backend);
+        // 2. Pairwise collision detection (members + hardware + springs)
+        let (collisions_report, collisions) =
+            run_collisions(&self.shared, &scoped, &graph, &names, backend, false);
         all_diags.extend(collisions.warnings.clone());
+        all_diags.extend(collisions.springs.diagnostics.clone());
         let mut collision_details = Vec::new();
         for p in &collisions.pairs {
             if p.status != Status::Pass {
@@ -1691,10 +1083,19 @@ impl PyDesign {
             }
         }
 
-        // Insertion order & fastener accessibility judged IN MOUNTING ORDER (matching `datum assembly`).
-        let order = insertion::solve_order(&scoped, &graph, &solved, &mut backend);
-        let mut access = accessibility::check_accessibility(&scoped, &graph, &solved, &mut backend);
-        let covered = access.judge_in_order(&scoped, &graph, &order);
+        // 3. Insertion order & 4. Fastener accessibility judged IN MOUNTING ORDER
+        let (insertion_report, order) =
+            run_insertion(&self.shared, &scoped, &graph, &solved, &names, backend);
+        let (accessibility_report, access, covered) = run_accessibility(
+            &self.shared,
+            &scoped,
+            &graph,
+            &solved,
+            &names,
+            backend,
+            Some(&order),
+            true,
+        );
         all_diags.extend(covered);
         all_diags.extend(order.grip_warnings(&scoped, &graph));
         all_diags.extend(order.chain_diagnostics.clone());
@@ -1746,8 +1147,9 @@ impl PyDesign {
             }
         }
 
-        // Full-range mechanism motion sweep with detailed collisions, certified counts, and gaps.
-        let motion = motion_check::check_motion(&scoped, &graph, &mut backend);
+        // 5. Full-range mechanism motion sweep
+        let (motion_report, motion) =
+            run_motion(&self.shared, &scoped, &graph, &names, backend, 0);
         let motion_status = motion.status().tag().to_string();
         let motion_ok = motion.status() == Status::Pass;
         let mut motion_details = Vec::new();
@@ -1876,17 +1278,16 @@ impl PyDesign {
         }
         all_diags.extend(motion.spring_diagnostics.clone());
 
-        // Discharge all obligations (just like `datum assembly` — never ignore failed or
-        // indeterminate obligations!).
+        // 6. Discharge all obligations (just like `datum assembly`).
         let oblig_report = discharge::discharge_with(
-            &self.design,
-            &mut backend,
-            &discharge::DischargeOptions::on_emitted(vec![self.root]),
+            &self.shared.design,
+            backend,
+            &discharge::DischargeOptions::on_emitted(vec![self.shared.root]),
         );
         all_diags.extend(oblig_report.warnings.clone());
         let mut obligations = Vec::with_capacity(oblig_report.results.len());
         for r in &oblig_report.results {
-            let (file, line, _, source_line) = resolve_span(&self.source_map, r.span);
+            let (file, line, _, source_line) = resolve_span(&self.shared.source_map, r.span);
             let line_msg = format!(
                 "obligation {}: {} — {} ({}:{})",
                 r.status.tag(),
@@ -1899,9 +1300,15 @@ impl PyDesign {
             if r.status != Status::Pass {
                 failures.push(line_msg.clone());
                 let diag = if r.status == Status::Fail {
-                    Diagnostic::error(format!("{}: {} — {}", r.status.tag(), r.description, r.detail), r.span)
+                    Diagnostic::error(
+                        format!("{}: {} — {}", r.status.tag(), r.description, r.detail),
+                        r.span,
+                    )
                 } else {
-                    Diagnostic::warning(format!("{}: {} — {}", r.status.tag(), r.description, r.detail), r.span)
+                    Diagnostic::warning(
+                        format!("{}: {} — {}", r.status.tag(), r.description, r.detail),
+                        r.span,
+                    )
                 };
                 all_diags.push(diag);
             }
@@ -1929,7 +1336,7 @@ impl PyDesign {
             && oblig_report.is_all_pass()
             && !all_diags.iter().any(|d| d.severity == Severity::Error);
 
-        let mut rendered = render_all_mapped(&all_diags, &self.source_map, Style::Plain);
+        let mut rendered = render_all_mapped(&all_diags, &self.shared.source_map, Style::Plain);
         if !report_lines.is_empty() {
             if !rendered.is_empty() && !rendered.ends_with('\n') {
                 rendered.push('\n');
@@ -1938,7 +1345,7 @@ impl PyDesign {
         }
         let diagnostics = all_diags
             .iter()
-            .map(|d| PyDiagnostic::from_core(d, &self.source_map))
+            .map(|d| PyDiagnostic::from_core(d, &self.shared.source_map))
             .collect();
 
         PyAssemblyReport {
@@ -1966,74 +1373,1084 @@ impl PyDesign {
             failures,
             diagnostics,
             rendered,
+            collisions_report: Some(collisions_report),
+            retention_report: Some(retention_report),
+            insertion_report: Some(insertion_report),
+            accessibility_report: Some(accessibility_report),
+            motion_report: Some(motion_report),
         }
     }
 
-    /// Export this design (single part or multi-part assembly) to a STEP file.
-    pub fn export_step(&self, path: &str) -> PyResult<String> {
-        let out_path = Path::new(path);
-        let mut backend = OcctBackend::new();
-        if self.is_assembly() {
-            let scoped = self.design.scoped_to(self.root);
-            let graph = assembly::build_graph_for(&scoped, self.root);
-            let solved = assembly::solve(&scoped, &graph);
-            let top = self.effective_name();
-            assembly_export::write_assembly_step(
-                &scoped,
-                &graph,
-                &solved,
-                &top,
-                out_path,
-                &mut backend,
-            )
-            .map_err(|ds| {
-                PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-            })?;
-        } else {
-            let (h, _) = lower_shape_to(&self.design, &mut backend, self.root).map_err(|ds| {
-                PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-            })?;
-            backend
-                .write_step(h, out_path)
-                .map_err(|e| PyRuntimeError::new_err(e.message))?;
+    fn verify_inner(&self) -> PyVerifyReport {
+        let check = self.check_inner();
+        if !check.accepted {
+            let failures = check
+                .errors()
+                .into_iter()
+                .map(|e| format!("{}:{}: {}", e.file, e.line, e.message))
+                .collect();
+            return PyVerifyReport {
+                passed: false,
+                obligations: Vec::new(),
+                measurements: None,
+                assembly: None,
+                failures,
+                diagnostics: check.diagnostics,
+                rendered: check.rendered,
+            };
         }
-        Ok(out_path.display().to_string())
+
+        let (shared, session) = match self.get_or_init_session() {
+            Ok(pair) => pair,
+            Err(err_msg) => {
+                let diag = PyDiagnostic {
+                    severity: "error".to_string(),
+                    code: None,
+                    message: err_msg.clone(),
+                    file: String::new(),
+                    line: 0,
+                    column: 0,
+                    source_line: String::new(),
+                };
+                return PyVerifyReport {
+                    passed: false,
+                    obligations: Vec::new(),
+                    measurements: None,
+                    assembly: None,
+                    failures: vec![err_msg.clone()],
+                    diagnostics: vec![diag],
+                    rendered: err_msg,
+                };
+            }
+        };
+
+        let mut sess = match lock_session(&session) {
+            Ok(guard) => guard,
+            Err(err_msg) => {
+                return PyVerifyReport {
+                    passed: false,
+                    obligations: Vec::new(),
+                    measurements: None,
+                    assembly: None,
+                    failures: vec![err_msg.clone()],
+                    diagnostics: Vec::new(),
+                    rendered: err_msg,
+                };
+            }
+        };
+
+        let measurements = Self::measure_session(&shared, &mut sess, false).ok();
+
+        let report = discharge::discharge_with(
+            &shared.design,
+            &mut *sess.backend,
+            &discharge::DischargeOptions::on_emitted(vec![shared.root]),
+        );
+
+        let mut all_diags = self.compile_diagnostics.clone();
+        all_diags.extend(report.warnings.clone());
+
+        let mut failures = Vec::new();
+        let mut obligations = Vec::with_capacity(report.results.len());
+        for r in &report.results {
+            let (file, line, _, source_line) = resolve_span(&shared.source_map, r.span);
+            if r.status != Status::Pass {
+                failures.push(format!(
+                    "obligation {}: {} — {} ({}:{})",
+                    r.status.tag(),
+                    r.description,
+                    r.detail,
+                    file,
+                    line
+                ));
+                let msg = format!("{}: {} — {}", r.status.tag(), r.description, r.detail);
+                let diag = if r.status == Status::Fail {
+                    Diagnostic::error(msg, r.span)
+                } else {
+                    Diagnostic::warning(msg, r.span)
+                };
+                all_diags.push(diag);
+            }
+            obligations.push(PyObligationOutcome {
+                status: r.status.tag().to_string(),
+                description: r.description.clone(),
+                target: r.target.clone(),
+                measured: r.measured,
+                threshold: r.threshold,
+                detail: r.detail.clone(),
+                file,
+                line,
+                source_line,
+            });
+        }
+
+        // For an assembly, also verify collisions, loose parts, mounting order, tool access,
+        // and motion sweeps on the same cached backend.
+        let assembly_report = if self.is_assembly() {
+            let asm = self.check_assembly_with_backend(&mut sess.backend);
+            if !asm.passed {
+                for f in &asm.failures {
+                    if !failures.contains(f) {
+                        failures.push(f.clone());
+                    }
+                }
+            }
+            Some(asm)
+        } else {
+            None
+        };
+
+        let passed =
+            report.is_all_pass() && assembly_report.as_ref().is_none_or(|a| a.passed);
+
+        let mut diagnostics: Vec<PyDiagnostic> = all_diags
+            .iter()
+            .map(|d| PyDiagnostic::from_core(d, &shared.source_map))
+            .collect();
+        if let Some(ref asm) = assembly_report {
+            for d in &asm.diagnostics {
+                if !diagnostics
+                    .iter()
+                    .any(|x| x.message == d.message && x.line == d.line && x.file == d.file)
+                {
+                    diagnostics.push(d.clone());
+                }
+            }
+        }
+
+        let mut rendered = render_all_mapped(&all_diags, &shared.source_map, Style::Plain);
+        if let Some(ref asm) = assembly_report {
+            if !asm.rendered.is_empty() {
+                if !rendered.is_empty() && !rendered.ends_with('\n') {
+                    rendered.push('\n');
+                }
+                rendered.push_str(&asm.rendered);
+            }
+        }
+
+        PyVerifyReport {
+            passed,
+            obligations,
+            measurements,
+            assembly: assembly_report,
+            failures,
+            diagnostics,
+            rendered,
+        }
+    }
+
+    /// Build a [`DependencyReport`] by running perturbation checks when `re_eval` is
+    /// present, or coverage-only checks otherwise.
+    fn build_dependency_report(&self, py: Python<'_>) -> PyResult<DependencyReport> {
+        let Some(rec) = self.shared.design.param.as_ref() else {
+            return Err(PyRuntimeError::new_err(
+                "design has no parametric record (was not built with parameter tracking)",
+            ));
+        };
+
+        let cov = coverage(&self.shared.design);
+        let base_nums = ir_numbers(&self.shared.design);
+        let base_skel = skeleton(&self.shared.design);
+        let binding_map = rec.binding_map();
+
+        let mut tracked_count = 0usize;
+        let mut const_count = 0usize;
+        let mut untracked_count = 0usize;
+        let mut counts = Vec::new();
+
+        for (slot, _) in &base_nums {
+            match binding_map.get(slot).map(|b| b.sym) {
+                Some(Sym::Tracked(id)) => {
+                    tracked_count += 1;
+                    if slot.is_count() {
+                        counts.push(CountSlot {
+                            slot: slot.clone(),
+                            expr: rec.arena.display(id),
+                            reads: rec.arena.reads(id).into_iter().collect(),
+                        });
+                    }
+                }
+                Some(Sym::Const | Sym::Written(_)) => const_count += 1,
+                _ => untracked_count += 1,
+            }
+        }
+
+        let mut params_report = Vec::new();
+        let mut structural: BTreeMap<String, BTreeSet<StructuralReason>> = BTreeMap::new();
+        let mut frozen_map: BTreeMap<Slot, (Quantity, bool, Vec<String>, datum_core::span::Span)> =
+            BTreeMap::new();
+        let mut mismatches = Vec::new();
+
+        for decl in &rec.params {
+            if decl.structural {
+                structural
+                    .entry(decl.name.clone())
+                    .or_default()
+                    .insert(StructuralReason::Recorded);
+            }
+        }
+
+        // If we have a Python re-evaluator callback, run real perturbation checks!
+        if let Some(re_eval) = &self.re_eval {
+            let base_point = rec.point();
+            for decl in &rec.params {
+                if !matches!(decl.kind, ParamKind::Free { .. }) {
+                    continue;
+                }
+                let steps: Vec<f64> = if decl.dim == datum_core::units::Dimension::Count
+                    && decl.value.value.fract() == 0.0
+                {
+                    vec![1.0, -1.0]
+                } else {
+                    let s = 1e-3 * decl.value.value.abs().max(1.0);
+                    vec![s, -s, s / 32.0, -s / 32.0, s / 1024.0, -s / 1024.0]
+                };
+
+                let mut chosen_step: Option<f64> = None;
+                let mut rejected = 0usize;
+                let mut fail_reasons = BTreeSet::new();
+
+                for step in steps {
+                    let moved_val = Quantity::new(decl.value.value + step, decl.value.dim);
+                    let mut moved_point = base_point.clone();
+                    moved_point.insert(decl.name.clone(), moved_val);
+
+                    // 1. Check recorded guards symbolically first.
+                    let mut guard_eval = ExprEval::new(&rec.arena, &moved_point);
+                    let guard_flipped = rec.guards.iter().any(|g| {
+                        g.cond
+                            .is_some_and(|c| c.evaluate(&mut guard_eval).ok() != Some(g.outcome))
+                    });
+                    if guard_flipped {
+                        rejected += 1;
+                        fail_reasons.insert(StructuralReason::GuardFlip);
+                        continue;
+                    }
+
+                    // 2. Re-invoke the Python function with moved parameter.
+                    let overrides = pyo3::types::PyDict::new(py);
+                    for (k, v) in &moved_point {
+                        overrides.set_item(k, PyQuantity::constant(*v))?;
+                    }
+                    let moved_obj = match re_eval.bind(py).call1((overrides,)) {
+                        Ok(o) => o,
+                        Err(_) => {
+                            rejected += 1;
+                            fail_reasons.insert(StructuralReason::EvaluationFailed);
+                            continue;
+                        }
+                    };
+                    let moved_design_ref: PyRef<'_, PyDesign> = match moved_obj.extract() {
+                        Ok(r) => r,
+                        Err(_) => {
+                            rejected += 1;
+                            fail_reasons.insert(StructuralReason::EvaluationFailed);
+                            continue;
+                        }
+                    };
+
+                    // 3. Check IR skeleton matches.
+                    if skeleton(&moved_design_ref.shared.design) != base_skel {
+                        rejected += 1;
+                        fail_reasons.insert(StructuralReason::StructureChanged);
+                        continue;
+                    }
+
+                    // 4. Compare every IR slot against its symbolic prediction!
+                    let moved_nums: BTreeMap<Slot, Quantity> =
+                        ir_numbers(&moved_design_ref.shared.design).into_iter().collect();
+                    let mut eval = ExprEval::new(&rec.arena, &moved_point);
+
+                    for (slot, base_q) in &base_nums {
+                        let Some(&actual) = moved_nums.get(slot) else {
+                            continue;
+                        };
+                        let binding = binding_map.get(slot);
+                        let span = binding
+                            .map(|b| b.span)
+                            .unwrap_or_else(|| datum_core::span::Span::new(0, 0));
+                        match binding.map(|b| b.sym) {
+                            Some(Sym::Tracked(id)) => {
+                                let pred = eval.value(id);
+                                let ok = pred.as_ref().is_ok_and(|p| approx_eq_slot(*p, actual));
+                                if !ok {
+                                    mismatches.push(Mismatch {
+                                        slot: slot.clone(),
+                                        param: decl.name.clone(),
+                                        expr: rec.arena.display(id),
+                                        predicted: pred.map_err(|e| e.to_string()),
+                                        actual,
+                                        span,
+                                    });
+                                }
+                            }
+                            Some(Sym::Const | Sym::Written(_)) => {
+                                if !approx_eq_slot(*base_q, actual) {
+                                    let entry = frozen_map.entry(slot.clone()).or_insert((
+                                        *base_q,
+                                        true,
+                                        Vec::new(),
+                                        span,
+                                    ));
+                                    if !entry.2.contains(&decl.name) {
+                                        entry.2.push(decl.name.clone());
+                                    }
+                                }
+                            }
+                            _ => {
+                                if !approx_eq_slot(*base_q, actual) {
+                                    let entry = frozen_map.entry(slot.clone()).or_insert((
+                                        *base_q,
+                                        false,
+                                        Vec::new(),
+                                        span,
+                                    ));
+                                    if !entry.2.contains(&decl.name) {
+                                        entry.2.push(decl.name.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    chosen_step = Some(step);
+                    break;
+                }
+
+                if chosen_step.is_none() && !fail_reasons.is_empty() {
+                    structural
+                        .entry(decl.name.clone())
+                        .or_default()
+                        .extend(fail_reasons);
+                }
+
+                params_report.push(ParamCheck {
+                    name: decl.name.clone(),
+                    step: chosen_step,
+                    rejected_steps: rejected,
+                });
+            }
+        }
+
+        let structural_vec: Vec<StructuralParam> = structural
+            .into_iter()
+            .map(|(name, reasons)| StructuralParam {
+                name,
+                reasons: reasons.into_iter().collect(),
+            })
+            .collect();
+
+        let frozen: Vec<Frozen> = frozen_map
+            .into_iter()
+            .map(|(slot, (value, constant, depends_on, span))| Frozen {
+                slot,
+                value,
+                constant,
+                text_width: false,
+                depends_on,
+                span,
+            })
+            .collect();
+
+        let mut diagnostics = Vec::new();
+        for m in &mismatches {
+            diagnostics.push(
+                Diagnostic::error(
+                    format!(
+                        "symbolic expression `{}` for {} predicted {:?}, got {}",
+                        m.expr,
+                        m.slot.describe(&self.shared.design),
+                        m.predicted,
+                        format_quantity(&m.actual)
+                    ),
+                    m.span,
+                )
+                .with_code("E0902"),
+            );
+        }
+        if !cov.is_complete() {
+            diagnostics.push(
+                Diagnostic::error(
+                    format!(
+                        "incomplete slot coverage: {} unbound, {} duplicate, {} stray",
+                        cov.unbound.len(),
+                        cov.duplicate.len(),
+                        cov.stray.len()
+                    ),
+                    datum_core::span::Span::new(0, 0),
+                )
+                .with_code("E0903"),
+            );
+        }
+
+        Ok(DependencyReport {
+            function: Some(rec.function.clone()),
+            slots: base_nums.len(),
+            tracked: tracked_count,
+            constant: const_count,
+            untracked: untracked_count,
+            params: params_report,
+            structural: structural_vec,
+            frozen,
+            mismatches,
+            counts,
+            texts: Vec::new(),
+            measured: Vec::new(),
+            coverage: cov,
+            diagnostics,
+        })
+    }
+}
+
+#[pymethods]
+impl PyDesign {
+    #[getter]
+    pub fn name(&self) -> String {
+        self.effective_name()
+    }
+
+    #[getter]
+    pub fn shape_count(&self) -> usize {
+        self.shared.design.shapes.len()
+    }
+
+    /// Whether the parametric slot record covers 100% of IR numbers.
+    #[getter]
+    pub fn slot_coverage_complete(&self) -> bool {
+        coverage(&self.shared.design).is_complete()
+    }
+
+    /// Every tracked parameter of this design.
+    #[getter]
+    pub fn parameters(&self) -> Vec<PyParamInfo> {
+        let Some(rec) = self.shared.design.param.as_ref() else {
+            return Vec::new();
+        };
+        rec.params
+            .iter()
+            .map(|p| {
+                let (is_free, expr) = match p.kind {
+                    ParamKind::Free { leaf } => (true, Some(rec.arena.display(leaf))),
+                    ParamKind::Derived {
+                        expr: Sym::Tracked(id),
+                    } => (false, Some(rec.arena.display(id))),
+                    ParamKind::Derived { .. } => (false, None),
+                };
+                let origin = match &p.origin {
+                    ParamOrigin::Default => "default",
+                    ParamOrigin::Pinned => "pinned",
+                    ParamOrigin::Emitted { .. } => "emitted",
+                    ParamOrigin::Derived => "derived",
+                }
+                .to_string();
+                let (file, line) = match p.declared_at {
+                    Some(sp) => {
+                        let (f, l, _, _) = resolve_span(&self.shared.source_map, sp);
+                        (Some(f), Some(l))
+                    }
+                    None => (None, None),
+                };
+                PyParamInfo {
+                    name: p.name.clone(),
+                    dimension: p.dim.type_name().into_owned(),
+                    value: PyQuantity::constant(p.value),
+                    default: p.default.map(PyQuantity::constant),
+                    is_free,
+                    expr,
+                    structural: p.structural,
+                    origin,
+                    description: p.description.clone(),
+                    file,
+                    line,
+                }
+            })
+            .collect()
+    }
+
+    /// Every IR numeric slot with its symbolic expression and source location.
+    #[getter]
+    pub fn bindings(&self) -> Vec<PySlotBinding> {
+        let Some(rec) = self.shared.design.param.as_ref() else {
+            return Vec::new();
+        };
+        let values: BTreeMap<Slot, Quantity> = ir_numbers(&self.shared.design).into_iter().collect();
+        rec.bindings
+            .iter()
+            .map(|b| {
+                let (tracking, expr, reads) = match b.sym {
+                    Sym::Tracked(id) => (
+                        "tracked".to_string(),
+                        Some(rec.arena.display(id)),
+                        rec.arena.reads(id).into_iter().collect(),
+                    ),
+                    Sym::WithLetters(id) => (
+                        "with_letters".to_string(),
+                        Some(rec.arena.display(id)),
+                        rec.arena.reads(id).into_iter().collect(),
+                    ),
+                    Sym::Const | Sym::Written(_) => ("const".to_string(), None, Vec::new()),
+                    Sym::Untracked => ("untracked".to_string(), None, Vec::new()),
+                };
+                let (file, line, _, source_line) = resolve_span(&self.shared.source_map, b.span);
+                PySlotBinding {
+                    slot: b.slot.describe(&self.shared.design),
+                    value: values.get(&b.slot).copied().map(PyQuantity::constant),
+                    tracking,
+                    expr,
+                    reads,
+                    file,
+                    line,
+                    source_line,
+                }
+            })
+            .collect()
+    }
+
+    /// Every parameter-dependent control-flow / constraint guard recorded during evaluation.
+    #[getter]
+    pub fn guards(&self) -> Vec<PyGuardInfo> {
+        let Some(rec) = self.shared.design.param.as_ref() else {
+            return Vec::new();
+        };
+        rec.guards
+            .iter()
+            .map(|g| {
+                let (file, line, _, source_line) = resolve_span(&self.shared.source_map, g.span);
+                PyGuardInfo {
+                    kind: guard_kind_label(g.kind).to_string(),
+                    condition: g.cond.map(|c| c.display(&rec.arena)),
+                    outcome: g.outcome,
+                    structural: g.kind.is_structural(),
+                    file,
+                    line,
+                    source_line,
+                }
+            })
+            .collect()
+    }
+
+    /// Evaluate every tracked IR slot's symbolic expression at a new parameter point
+    /// without re-running Python, and report whether all recorded guards still hold.
+    pub fn evaluate_expressions(
+        &self,
+        overrides: BTreeMap<String, Py<PyAny>>,
+        py: Python<'_>,
+    ) -> PyResult<(BTreeMap<String, PyQuantity>, bool)> {
+        let Some(rec) = self.shared.design.param.as_ref() else {
+            return Err(PyRuntimeError::new_err(
+                "design has no parametric expression record",
+            ));
+        };
+        let mut point = rec.point();
+        for (k, v) in overrides {
+            let q = PyQuantity::from_py(v.bind(py))?;
+            point.insert(k, q.inner);
+        }
+        py.detach(|| {
+            let mut eval = ExprEval::new(&rec.arena, &point);
+            let mut evaluated = BTreeMap::new();
+            for b in &rec.bindings {
+                if let Sym::Tracked(id) = b.sym {
+                    let val = eval.value(id).map_err(|e| e.to_string())?;
+                    evaluated.insert(
+                        b.slot.describe(&self.shared.design),
+                        PyQuantity::constant(val),
+                    );
+                }
+            }
+            let mut guards_hold = true;
+            for g in &rec.guards {
+                if let Some(c) = g.cond {
+                    if c.evaluate(&mut eval).ok() != Some(g.outcome) {
+                        guards_hold = false;
+                    }
+                }
+            }
+            Ok::<(BTreeMap<String, PyQuantity>, bool), String>((evaluated, guards_hold))
+        })
+        .map_err(PyValueError::new_err)
+    }
+
+    /// Run every kernel-free `Phase::Check` pass (shared with `.datum` via
+    /// `datum_core::pipeline::check_evaluated_design`): static composition, requirements,
+    /// ensures, located frames, seating, unjoined connectors, mechanism fits, part names,
+    /// manufacturing validity (E0702/E0707/E0708), and DFM.
+    pub fn check(&self, py: Python<'_>) -> PyCheckReport {
+        py.detach(|| self.check_inner())
+    }
+
+    /// Return the live lowered [`Body`] handles of this design from its cached geometry session.
+    /// By default returns fabricated parts; set `include_hardware=True` to include fasteners,
+    /// panel nuts, and springs, and `include_environment=True` to include environment/reference
+    /// bodies.
+    #[pyo3(signature = (include_hardware=false, include_environment=false))]
+    pub fn bodies(
+        &self,
+        py: Python<'_>,
+        include_hardware: bool,
+        include_environment: bool,
+    ) -> PyResult<Vec<PyBody>> {
+        py.detach(|| {
+            let (shared, session) = self.get_or_init_session()?;
+            let sess = lock_session(&session)?;
+            Ok::<Vec<PyBody>, String>(
+                sess.selected_bodies(include_hardware, include_environment)
+                    .into_iter()
+                    .map(|entry| PyBody::from_entry(&shared, &session, entry))
+                    .collect(),
+            )
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Look up one lowered [`Body`] by name (raises `KeyError` if not found, listing available names).
+    #[pyo3(signature = (name, include_hardware=true, include_environment=true))]
+    pub fn body(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        include_hardware: bool,
+        include_environment: bool,
+    ) -> PyResult<PyBody> {
+        let wanted = name.to_string();
+        let res = py.detach(|| {
+            let (shared, session) = self.get_or_init_session().map_err(Err)?;
+            let sess = lock_session(&session).map_err(Err)?;
+            let selected = sess.selected_bodies(include_hardware, include_environment);
+            if let Some(entry) = selected.iter().find(|b| b.name == wanted) {
+                return Ok(PyBody::from_entry(&shared, &session, entry));
+            }
+            let avail: Vec<String> = selected.iter().map(|b| format!("{:?}", b.name)).collect();
+            Err(Ok(format!(
+                "no body named {wanted:?}; available: [{}]",
+                avail.join(", ")
+            )))
+        });
+        match res {
+            Ok(body) => Ok(body),
+            Err(Ok(key_msg)) => Err(PyKeyError::new_err(key_msg)),
+            Err(Err(runtime_msg)) => Err(PyRuntimeError::new_err(runtime_msg)),
+        }
+    }
+
+    /// Construction history DAG for this design (lazy geometry lowering per node).
+    #[getter]
+    pub fn history(&self, py: Python<'_>) -> PyResult<crate::history::PyDesignHistory> {
+        py.detach(|| {
+            let (shared, session) = self.get_or_init_session()?;
+            Ok::<crate::history::PyDesignHistory, String>(
+                crate::history::PyDesignHistory::for_design(shared, session),
+            )
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Exact minimum distance.
+    ///
+    /// - `d.distance(other)`: distance between this design and `other` (`Body`, `Design`,
+    ///   `HistoryNode`, `FaceRef`, sequence of `FaceRef`, 3D point, or named body `str` on `d`).
+    /// - `d.distance(a, b)`: distance between `a` and `b` (any `str` resolves to `d.body(name)`).
+    #[pyo3(signature = (a, b=None))]
+    pub fn distance(
+        &self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<crate::queries::PyDistanceResult> {
+        let (ta, tb) = match b {
+            Some(b_obj) => (
+                self.resolve_query_target(py, a, "distance target a")?,
+                self.resolve_query_target(py, b_obj, "distance target b")?,
+            ),
+            None => (
+                self.as_query_target(py)?,
+                self.resolve_query_target(py, a, "distance target")?,
+            ),
+        };
+        crate::queries::distance_targets(py, ta, tb)
+    }
+
+    /// Exact boolean overlap volume.
+    ///
+    /// - `d.overlap_volume(other)`: overlap between this design and `other` (`Body`, `Design`,
+    ///   `HistoryNode`, or named body `str` on `d`).
+    /// - `d.overlap_volume(a, b)`: overlap between `a` and `b` (any `str` resolves to `d.body(name)`).
+    #[pyo3(signature = (a, b=None))]
+    pub fn overlap_volume(
+        &self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<crate::queries::PyOverlapResult> {
+        let (ta, tb) = match b {
+            Some(b_obj) => (
+                self.resolve_query_target(py, a, "overlap_volume target a")?,
+                self.resolve_query_target(py, b_obj, "overlap_volume target b")?,
+            ),
+            None => (
+                self.as_query_target(py)?,
+                self.resolve_query_target(py, a, "overlap_volume target")?,
+            ),
+        };
+        crate::queries::overlap_volume_targets(py, ta, tb)
+    }
+
+    /// Exact planar cross-section of this design.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (plane=None, offset=None, x=None, y=None, z=None, origin=None, normal=None, include_hardware=false))]
+    pub fn section(
+        &self,
+        py: Python<'_>,
+        plane: Option<&str>,
+        offset: Option<&Bound<'_, PyAny>>,
+        x: Option<&Bound<'_, PyAny>>,
+        y: Option<&Bound<'_, PyAny>>,
+        z: Option<&Bound<'_, PyAny>>,
+        origin: Option<&Bound<'_, PyAny>>,
+        normal: Option<&Bound<'_, PyAny>>,
+        include_hardware: bool,
+    ) -> PyResult<crate::queries::PySectionResult> {
+        let target = self.as_query_target(py)?;
+        crate::queries::section_target(
+            py,
+            target,
+            plane,
+            offset,
+            x,
+            y,
+            z,
+            origin,
+            normal,
+            include_hardware,
+        )
+    }
+
+    /// Cast one or many rays against this design.
+    #[pyo3(signature = (origins, dirs, include_hardware=false, max_distance=None, all_hits=false))]
+    pub fn raycast(
+        &self,
+        py: Python<'_>,
+        origins: &Bound<'_, PyAny>,
+        dirs: &Bound<'_, PyAny>,
+        include_hardware: bool,
+        max_distance: Option<&Bound<'_, PyAny>>,
+        all_hits: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let target = self.as_query_target(py)?;
+        crate::queries::raycast_target(
+            py,
+            target,
+            origins,
+            dirs,
+            include_hardware,
+            max_distance,
+            all_hits,
+        )
+    }
+
+    /// Analyze watertightness, manifoldness, bed-contact area, and unsupported overhangs
+    /// across this design's bodies.
+    #[pyo3(signature = (max_overhang_deg=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05, include_hardware=false))]
+    pub fn printability(
+        &self,
+        py: Python<'_>,
+        max_overhang_deg: f64,
+        build_dir: Option<&Bound<'_, PyAny>>,
+        deflection: f64,
+        bed_tol_mm: f64,
+        include_hardware: bool,
+    ) -> PyResult<crate::printability::PyPrintabilityReport> {
+        let dir = crate::printability::extract_build_dir(build_dir)?;
+        crate::printability::printability_for_design(
+            py,
+            self,
+            max_overhang_deg,
+            dir,
+            deflection,
+            bed_tol_mm,
+            include_hardware,
+        )
+    }
+
+    /// Return grouped unsupported overhang regions exceeding `max_angle` degrees from
+    /// vertical across this design's bodies.
+    #[pyo3(signature = (max_angle=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05, include_hardware=false))]
+    pub fn overhangs(
+        &self,
+        py: Python<'_>,
+        max_angle: f64,
+        build_dir: Option<&Bound<'_, PyAny>>,
+        deflection: f64,
+        bed_tol_mm: f64,
+        include_hardware: bool,
+    ) -> PyResult<Vec<crate::printability::PyOverhangRegion>> {
+        let dir = crate::printability::extract_build_dir(build_dir)?;
+        crate::printability::overhangs_for_design(
+            py,
+            self,
+            max_angle,
+            dir,
+            deflection,
+            bed_tol_mm,
+            include_hardware,
+        )
+    }
+
+    /// Build/reuse the cached B-rep geometry and measure volume, area, mass, centroid,
+    /// and tight bounding box. Pass `include_hardware=True` to include fasteners, nuts,
+    /// and springs in the measurement.
+    #[pyo3(signature = (include_hardware=false))]
+    pub fn measure(&self, py: Python<'_>, include_hardware: bool) -> PyResult<PyMeasurements> {
+        py.detach(|| {
+            let (shared, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            Self::measure_session(&shared, &mut sess, include_hardware)
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Run static checks, build/reuse cached geometry, discharge all obligations, compute
+    /// physical measurements, and — for assemblies — run full assembly verification
+    /// (collisions, retention, insertion order, tool accessibility, and motion sweeps) so a
+    /// colliding or broken machine never reports `passed = True`.
+    pub fn verify(&self, py: Python<'_>) -> PyVerifyReport {
+        py.detach(|| self.verify_inner())
+    }
+
+    /// Run full assembly verification matching `datum assembly`: static checks, connector
+    /// solve, no-loose-parts & retention proofs, pairwise collision detection, collision-free
+    /// mounting order, tool access judged IN MOUNTING ORDER (`judge_in_order`), grip warnings
+    /// (`W0560`), full-range mechanism motion sweep, and obligation discharge.
+    pub fn check_assembly(&self, py: Python<'_>) -> PyAssemblyReport {
+        py.detach(|| {
+            self.with_design_backend(|_, backend| self.check_assembly_with_backend(backend))
+                .unwrap_or_else(|err_msg| PyAssemblyReport {
+                    passed: false,
+                    member_names: Vec::new(),
+                    disconnected: Vec::new(),
+                    loose_parts: Vec::new(),
+                    held_by: Vec::new(),
+                    collisions_passed: 0,
+                    collisions_failed: 0,
+                    collisions_indeterminate: 0,
+                    collision_details: Vec::new(),
+                    insertion_ordered: false,
+                    insertion_order: Vec::new(),
+                    insertion_detail: err_msg.clone(),
+                    accessibility_reachable: 0,
+                    accessibility_obstructed: 0,
+                    accessibility_indeterminate: 0,
+                    accessibility_details: Vec::new(),
+                    motion_status: "INDETERMINATE".to_string(),
+                    motion_sweeps: 0,
+                    motion_details: Vec::new(),
+                    gaps: Vec::new(),
+                    obligations: Vec::new(),
+                    failures: vec![err_msg.clone()],
+                    diagnostics: Vec::new(),
+                    rendered: err_msg,
+                    collisions_report: None,
+                    retention_report: None,
+                    insertion_report: None,
+                    accessibility_report: None,
+                    motion_report: None,
+                })
+        })
+    }
+
+    /// Run pairwise assembly collision detection (members, panel nuts, washers, bolt hardware,
+    /// and springs) reusing this design's cached kernel session. Set `exhaustive=True` to
+    /// disable bounding-box prefiltering and test every pair with exact booleans.
+    #[pyo3(signature = (exhaustive=false))]
+    pub fn check_collisions(
+        &self,
+        py: Python<'_>,
+        exhaustive: bool,
+    ) -> PyResult<PyCollisionCheckReport> {
+        py.detach(|| {
+            self.with_design_backend(|shared, backend| {
+                check_collisions_on(shared, backend, exhaustive)
+            })
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Run connectivity, no-loose-parts (including multi-body groups), nest/joint retention,
+    /// and `rest` contact proofs reusing this design's cached kernel session.
+    pub fn check_retention(&self, py: Python<'_>) -> PyResult<PyRetentionCheckReport> {
+        py.detach(|| self.with_design_backend(check_retention_on))
+            .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Solve a collision-free mounting / disassembly order reusing this design's cached
+    /// kernel session.
+    pub fn check_insertion(&self, py: Python<'_>) -> PyResult<PyInsertionCheckReport> {
+        py.detach(|| self.with_design_backend(check_insertion_on))
+            .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Check tool accessibility for every bolted fastener reusing this design's cached kernel
+    /// session. When `in_order=True` (default), solves mounting order on the same backend and
+    /// judges access at the moment each bolt goes in (`judge_in_order`).
+    #[pyo3(signature = (in_order=true))]
+    pub fn check_accessibility(
+        &self,
+        py: Python<'_>,
+        in_order: bool,
+    ) -> PyResult<PyAccessibilityCheckReport> {
+        py.detach(|| {
+            self.with_design_backend(|shared, backend| {
+                check_accessibility_on(shared, backend, in_order)
+            })
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Sweep every declared mechanism motion range reusing this design's cached kernel
+    /// session, returning structured pair collisions, gaps, and range diagnostics.
+    #[pyo3(signature = (steps=0))]
+    pub fn check_motion(
+        &self,
+        py: Python<'_>,
+        steps: usize,
+    ) -> PyResult<PyMotionCheckReport> {
+        py.detach(|| {
+            self.with_design_backend(|shared, backend| check_motion_on(shared, backend, steps))
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Export this design (single part or multi-part assembly) to a STEP file.
+    pub fn export_step(&self, py: Python<'_>, path: &str) -> PyResult<String> {
+        let out_path = Path::new(path).to_path_buf();
+        py.detach(|| {
+            let (shared, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            if shared.is_assembly() {
+                let scoped = shared.design.scoped_to(shared.root);
+                let graph = assembly::build_graph_for(&scoped, shared.root);
+                let solved = assembly::solve(&scoped, &graph);
+                let top = shared.effective_name();
+                assembly_export::write_assembly_step(
+                    &scoped,
+                    &graph,
+                    &solved,
+                    &top,
+                    &out_path,
+                    &mut *sess.backend,
+                )
+                .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?;
+            } else {
+                let h = match sess.bodies.first() {
+                    Some(b) if b.shape_id == Some(shared.root) => b.handle,
+                    _ => lower_shape_to_memoized(&shared.design, &mut *sess.backend, shared.root)
+                        .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?
+                        .handle,
+                };
+                sess.backend
+                    .write_step(h, &out_path)
+                    .map_err(|e| e.message)?;
+            }
+            Ok::<String, String>(out_path.display().to_string())
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Export this design to an STL mesh file (binary STL by default, matching `datum build`;
     /// pass `ascii=True` for ASCII STL). For assemblies, exports only fabricated parts
     /// (excluding purchased fasteners).
     #[pyo3(signature = (path, deflection=0.05, ascii=false))]
-    pub fn export_stl(&self, path: &str, deflection: f64, ascii: bool) -> PyResult<usize> {
-        let out_path = Path::new(path);
-        let mut backend = OcctBackend::new();
-        let (h, _) = self.lower_single_or_assembly(&mut backend).map_err(|ds| {
-            PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-        })?;
-        let written = datum_occt::write_print_stl(&mut backend, h, out_path, deflection, ascii)
-            .map_err(|e| PyRuntimeError::new_err(e.message))?;
-        Ok(written.mesh.tris.len())
+    pub fn export_stl(
+        &self,
+        py: Python<'_>,
+        path: &str,
+        deflection: f64,
+        ascii: bool,
+    ) -> PyResult<usize> {
+        crate::interop::check_deflection(deflection)?;
+        let out_path = Path::new(path).to_path_buf();
+        py.detach(|| {
+            let (_, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            let h = sess.compound_handle(false, false)?;
+            let written =
+                datum_occt::write_print_stl(&mut *sess.backend, h, &out_path, deflection, ascii)
+                    .map_err(|e| e.message)?;
+            Ok::<usize, String>(written.mesh.tris.len())
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Tessellate this design into an in-memory world-space `Mesh` with zero-copy
     /// PEP 3118 / NumPy buffers (`vertices`, `normals`, `triangles`, `triangle_face_ids`)
-    /// plus exact per-face and per-edge metadata.
-    #[pyo3(signature = (deflection=0.05))]
-    pub fn mesh(&self, deflection: f64) -> PyResult<crate::interop::PyMesh> {
-        crate::interop::design_mesh(&self.design, self.root, deflection)
+    /// plus exact per-face and per-edge metadata. Pass `include_hardware=True` to include
+    /// fasteners, nuts, and springs.
+    #[pyo3(signature = (deflection=0.05, include_hardware=false))]
+    pub fn mesh(
+        &self,
+        py: Python<'_>,
+        deflection: f64,
+        include_hardware: bool,
+    ) -> PyResult<crate::interop::PyMesh> {
+        crate::interop::check_deflection(deflection)?;
+        py.detach(|| {
+            let (_, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            let handles: Vec<Handle> = sess
+                .selected_bodies(include_hardware, false)
+                .into_iter()
+                .map(|b| b.handle)
+                .collect();
+            if handles.is_empty() {
+                return Ok(crate::interop::PyMesh::empty());
+            }
+            let mut placed_list = Vec::with_capacity(handles.len());
+            for h in handles {
+                placed_list.push(sess.display_mesh_for(h, deflection)?);
+            }
+            crate::interop::placed_meshes_to_world_mesh(&placed_list)
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
-    /// Tessellate each fabricated body of this design into an in-memory `PlacedMesh`
-    /// carrying its part name, own-frame `Mesh`, and 4x4 row-major placement transform.
-    #[pyo3(signature = (deflection=0.05))]
-    pub fn meshes(&self, deflection: f64) -> PyResult<Vec<crate::interop::PyPlacedMesh>> {
-        crate::interop::design_meshes(&self.design, self.root, deflection)
+    /// Tessellate each body of this design into an in-memory `PlacedMesh` carrying its part
+    /// name, own-frame `Mesh`, and 4x4 row-major placement transform. Pass
+    /// `include_hardware=True` to include fasteners, nuts, and springs.
+    #[pyo3(signature = (deflection=0.05, include_hardware=false))]
+    pub fn meshes(
+        &self,
+        py: Python<'_>,
+        deflection: f64,
+        include_hardware: bool,
+    ) -> PyResult<Vec<crate::interop::PyPlacedMesh>> {
+        crate::interop::check_deflection(deflection)?;
+        py.detach(|| {
+            let (_, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            let items: Vec<(String, Handle)> = sess
+                .selected_bodies(include_hardware, false)
+                .into_iter()
+                .map(|b| (b.name.clone(), b.handle))
+                .collect();
+            let mut out = Vec::with_capacity(items.len());
+            for (name, h) in items {
+                let placed = sess.display_mesh_for(h, deflection)?;
+                out.push(crate::interop::PyPlacedMesh::from_placed(name, placed));
+            }
+            Ok::<Vec<crate::interop::PyPlacedMesh>, String>(out)
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Extract the exact, kernel-neutral boundary representation (`Brep`) of this design
     /// in memory: analytic & NURBS surfaces, 3D curves, 2D pcurves, and full topology.
-    pub fn brep(&self) -> PyResult<crate::interop::PyBrep> {
-        crate::interop::design_brep(&self.design, self.root)
+    pub fn brep(&self, py: Python<'_>) -> PyResult<crate::interop::PyBrep> {
+        py.detach(|| {
+            let (_, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            crate::interop::session_brep(&mut sess)
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Serialize this design to STEP (ISO 10303-21) bytes in memory without touching disk.
@@ -2042,16 +2459,27 @@ impl PyDesign {
         py: Python<'py>,
     ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
         let top = self.effective_name();
-        let bytes = crate::interop::design_to_step_bytes(&self.design, self.root, &top)?;
+        let bytes = py
+            .detach(|| {
+                let (shared, session) = self.get_or_init_session()?;
+                let mut sess = lock_session(&session)?;
+                crate::interop::session_to_step_bytes(&shared, &mut sess, &top)
+            })
+            .map_err(PyRuntimeError::new_err)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
     }
 
     /// Serialize this design to a UTF-8 STEP string in memory without touching disk.
-    pub fn to_step_str(&self) -> PyResult<String> {
+    pub fn to_step_str(&self, py: Python<'_>) -> PyResult<String> {
         let top = self.effective_name();
-        let bytes = crate::interop::design_to_step_bytes(&self.design, self.root, &top)?;
-        String::from_utf8(bytes)
-            .map_err(|e| PyRuntimeError::new_err(format!("STEP output is not valid UTF-8: {e}")))
+        py.detach(|| {
+            let (shared, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            let bytes = crate::interop::session_to_step_bytes(&shared, &mut sess, &top)?;
+            String::from_utf8(bytes)
+                .map_err(|e| format!("STEP output is not valid UTF-8: {e}"))
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Serialize this design to STL bytes in memory (binary STL by default; `ascii=True`
@@ -2063,7 +2491,14 @@ impl PyDesign {
         deflection: f64,
         ascii: bool,
     ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
-        let bytes = crate::interop::design_to_stl_bytes(&self.design, self.root, deflection, ascii)?;
+        crate::interop::check_deflection(deflection)?;
+        let bytes = py
+            .detach(|| {
+                let (_, session) = self.get_or_init_session()?;
+                let mut sess = lock_session(&session)?;
+                crate::interop::session_to_stl_bytes(&mut sess, deflection, ascii)
+            })
+            .map_err(PyRuntimeError::new_err)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
     }
 
@@ -2073,6 +2508,7 @@ impl PyDesign {
     #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false))]
     pub fn export_parts(
         &self,
+        py: Python<'_>,
         out_dir: &str,
         format: &str,
         deflection: f64,
@@ -2083,66 +2519,81 @@ impl PyDesign {
                 "unknown format `{format}`; expected \"stl\", \"step\", or \"both\""
             )));
         }
-        let dir = Path::new(out_dir);
-        fs::create_dir_all(dir)
-            .map_err(|e| PyRuntimeError::new_err(format!("cannot create {out_dir}: {e}")))?;
-
-        let mut backend = OcctBackend::new();
-        let (_, items) = self.lower_single_or_assembly(&mut backend).map_err(|ds| {
-            PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-        })?;
-
-        let mut written = BTreeMap::new();
-        let mut seen_names: BTreeMap<String, usize> = BTreeMap::new();
-        for (raw_name, _, handle) in items {
-            let safe: String = raw_name
-                .chars()
-                .map(|c| {
-                    if c.is_alphanumeric() || c == '-' || c == '_' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            let base = if safe.is_empty() {
-                "part".to_string()
-            } else {
-                safe
-            };
-            let count = seen_names.entry(base.clone()).or_insert(0);
-            *count += 1;
-            let stem = if *count == 1 {
-                base
-            } else {
-                format!("{base}-{count}")
-            };
-
-            if matches!(format, "stl" | "both") {
-                let p = dir.join(format!("{stem}.stl"));
-                datum_occt::write_print_stl(&mut backend, handle, &p, deflection, ascii)
-                    .map_err(|e| PyRuntimeError::new_err(e.message))?;
-                let key = if format == "both" {
-                    format!("{stem}.stl")
-                } else {
-                    stem.clone()
-                };
-                written.insert(key, p.display().to_string());
-            }
-            if matches!(format, "step" | "both") {
-                let p = dir.join(format!("{stem}.step"));
-                backend
-                    .write_step(handle, &p)
-                    .map_err(|e| PyRuntimeError::new_err(e.message))?;
-                let key = if format == "both" {
-                    format!("{stem}.step")
-                } else {
-                    stem.clone()
-                };
-                written.insert(key, p.display().to_string());
-            }
+        if matches!(format, "stl" | "both") {
+            crate::interop::check_deflection(deflection)?;
         }
-        Ok(written)
+        let dir = Path::new(out_dir).to_path_buf();
+        let fmt = format.to_string();
+
+        py.detach(|| {
+            fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+
+            let (_, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            let items: Vec<(String, Handle)> = sess
+                .selected_bodies(false, false)
+                .into_iter()
+                .map(|b| (b.name.clone(), b.handle))
+                .collect();
+
+            let mut written = BTreeMap::new();
+            let mut seen_names: BTreeMap<String, usize> = BTreeMap::new();
+            for (raw_name, handle) in items {
+                let safe: String = raw_name
+                    .chars()
+                    .map(|c| {
+                        if c.is_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let base = if safe.is_empty() {
+                    "part".to_string()
+                } else {
+                    safe
+                };
+                let count = seen_names.entry(base.clone()).or_insert(0);
+                *count += 1;
+                let stem = if *count == 1 {
+                    base
+                } else {
+                    format!("{base}-{count}")
+                };
+
+                if matches!(fmt.as_str(), "stl" | "both") {
+                    let p = dir.join(format!("{stem}.stl"));
+                    datum_occt::write_print_stl(
+                        &mut *sess.backend,
+                        handle,
+                        &p,
+                        deflection,
+                        ascii,
+                    )
+                    .map_err(|e| e.message)?;
+                    let key = if fmt == "both" {
+                        format!("{stem}.stl")
+                    } else {
+                        stem.clone()
+                    };
+                    written.insert(key, p.display().to_string());
+                }
+                if matches!(fmt.as_str(), "step" | "both") {
+                    let p = dir.join(format!("{stem}.step"));
+                    sess.backend.write_step(handle, &p).map_err(|e| e.message)?;
+                    let key = if fmt == "both" {
+                        format!("{stem}.step")
+                    } else {
+                        stem.clone()
+                    };
+                    written.insert(key, p.display().to_string());
+                }
+            }
+            Ok::<BTreeMap<String, String>, String>(written)
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Export this design as a parametric Fusion 360 TypeScript script via `datum-param`,
@@ -2154,96 +2605,107 @@ impl PyDesign {
         out_dir: &str,
         stem: Option<String>,
     ) -> PyResult<PyFusionExportResult> {
+        // Perturbation checks may invoke the Python `re_eval` callback, so run while holding GIL.
         let report = self.build_dependency_report(py)?;
-        if report.has_internal_errors() {
-            let rendered = render_all_mapped(&report.diagnostics, &self.source_map, Style::Plain);
-            return Err(PyRuntimeError::new_err(format!(
-                "parametric verification failed:\n{rendered}"
-            )));
-        }
+        let dir = Path::new(out_dir).to_path_buf();
 
-        let model_name = self.effective_name();
-        let mut compile = ParametricCompile::default();
-        compile.design = Some(self.design.clone());
-        compile.diagnostics = self.compile_diagnostics.clone();
-        compile.root = Some(self.root);
-        compile.deliverables = vec![self.root];
-        compile.source = self.source_map.text.clone();
-        compile.files = self.source_map.files.clone();
-
-        let mut backend = OcctBackend::new();
-        let plan = plan_deliverable(
-            &self.design,
-            Some(&report),
-            self.root,
-            &model_name,
-            &mut backend,
-        )
-        .map_err(|ds| {
-            PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-        })?;
-
-        let mut cx = LowerCx::new(&compile, &report, &mut backend, &model_name).map_err(|ds| {
-            PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-        })?;
-        lower_deliverable(&mut cx, &plan, &DeliverableOptions::default()).map_err(|ds| {
-            PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-        })?;
-        let (model, lower_diags) = cx.finish().map_err(|ds| {
-            PyRuntimeError::new_err(render_all_mapped(&ds, &self.source_map, Style::Plain))
-        })?;
-
-        let target = FusionTarget;
-        let opts = EmitOptions {
-            stem: stem.unwrap_or_else(|| model_name.clone()),
-            scope: Scope::Assembly,
-            report: true,
-            parameters: None,
-        };
-        let output_files = target
-            .emit(&model, &opts)
-            .map_err(|e| PyRuntimeError::new_err(format!("Fusion emit failed: {e:?}")))?;
-
-        let dir = Path::new(out_dir);
-        fs::create_dir_all(dir)
-            .map_err(|e| PyRuntimeError::new_err(format!("cannot create {out_dir}: {e}")))?;
-
-        let mut written_paths = Vec::with_capacity(output_files.len());
-        for f in output_files {
-            let full = dir.join(&f.path);
-            if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    PyRuntimeError::new_err(format!("cannot create {}: {e}", parent.display()))
-                })?;
+        py.detach(|| {
+            if report.has_internal_errors() {
+                let rendered =
+                    render_all_mapped(&report.diagnostics, &self.shared.source_map, Style::Plain);
+                return Err(format!("parametric verification failed:\n{rendered}"));
             }
-            fs::write(&full, f.contents.as_bytes()).map_err(|e| {
-                PyRuntimeError::new_err(format!("cannot write {}: {e}", full.display()))
-            })?;
-            written_paths.push(full.display().to_string());
-        }
 
-        let parameters = model.params.iter().map(|p| p.name.clone()).collect();
-        let structural_parameters = report.structural.iter().map(|s| s.name.clone()).collect();
-        let diagnostics = lower_diags
-            .iter()
-            .map(|d| PyDiagnostic::from_core(d, &self.source_map))
-            .collect();
+            let model_name = self.effective_name();
+            let mut compile = ParametricCompile::default();
+            compile.design = Some(self.shared.design.clone());
+            compile.diagnostics = self.compile_diagnostics.clone();
+            compile.root = Some(self.shared.root);
+            compile.deliverables = vec![self.shared.root];
+            compile.source = self.shared.source_map.text.clone();
+            compile.files = self.shared.source_map.files.clone();
 
-        Ok(PyFusionExportResult {
-            files: written_paths,
-            parameters,
-            structural_parameters,
-            frozen_slots: report.frozen.len(),
-            diagnostics,
+            let (model, lower_diags) = self.with_design_backend(|shared, backend| {
+                let plan = plan_deliverable(
+                    &shared.design,
+                    Some(&report),
+                    shared.root,
+                    &model_name,
+                    backend,
+                )
+                .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?;
+
+                let mut cx = LowerCx::new(&compile, &report, backend, &model_name)
+                    .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?;
+                lower_deliverable(&mut cx, &plan, &DeliverableOptions::default())
+                    .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?;
+                cx.finish()
+                    .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))
+            })??;
+
+            let target = FusionTarget;
+            let opts = EmitOptions {
+                stem: stem.unwrap_or_else(|| model_name.clone()),
+                scope: Scope::Assembly,
+                report: true,
+                parameters: None,
+            };
+            let output_files = target
+                .emit(&model, &opts)
+                .map_err(|e| format!("Fusion emit failed: {e:?}"))?;
+
+            fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+
+            let mut written_paths = Vec::with_capacity(output_files.len());
+            for f in output_files {
+                let full = dir.join(&f.path);
+                if let Some(parent) = full.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                }
+                fs::write(&full, f.contents.as_bytes())
+                    .map_err(|e| format!("cannot write {}: {e}", full.display()))?;
+                written_paths.push(full.display().to_string());
+            }
+
+            let parameters = model.params.iter().map(|p| p.name.clone()).collect();
+            let structural_parameters =
+                report.structural.iter().map(|s| s.name.clone()).collect();
+            let diagnostics = lower_diags
+                .iter()
+                .map(|d| PyDiagnostic::from_core(d, &self.shared.source_map))
+                .collect();
+
+            Ok::<PyFusionExportResult, String>(PyFusionExportResult {
+                files: written_paths,
+                parameters,
+                structural_parameters,
+                frozen_slots: report.frozen.len(),
+                diagnostics,
+            })
         })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Map every face of the built B-rep back through construction history to the exact
     /// Python source file and line that created it.
-    pub fn face_origins(&self) -> PyResult<Vec<PyFaceOrigin>> {
-        let mut backend = OcctBackend::new();
-        let per_body = self.collect_face_origins_with_meshes(&mut backend)?;
-        Ok(per_body.into_iter().flat_map(|(_, _, _, f)| f).collect())
+    pub fn face_origins(&self, py: Python<'_>) -> PyResult<Vec<PyFaceOrigin>> {
+        py.detach(|| {
+            let (shared, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            let bodies: Vec<(String, Option<ShapeId>, Handle)> = sess
+                .selected_bodies(false, false)
+                .into_iter()
+                .map(|b| (b.name.clone(), b.shape_id, b.handle))
+                .collect();
+            let mut all = Vec::new();
+            for (name, sid, handle) in bodies {
+                all.extend(sess.face_origins_for(&shared, &name, sid, handle)?);
+            }
+            Ok::<Vec<PyFaceOrigin>, String>(all)
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Find the face(s) at or nearest to `(x, y, z)` (in mm, or `Quantity` Lengths) on the
@@ -2251,67 +2713,49 @@ impl PyDesign {
     #[pyo3(signature = (x, y, z, tol_mm=1e-3))]
     pub fn lookup(
         &self,
+        py: Python<'_>,
         x: &Bound<'_, PyAny>,
         y: &Bound<'_, PyAny>,
         z: &Bound<'_, PyAny>,
         tol_mm: f64,
     ) -> PyResult<Vec<PyLookupHit>> {
-        let to_mm = |v: &Bound<'_, PyAny>| -> PyResult<f64> {
-            let q = PyQuantity::from_py(v)?;
-            if q.inner.dim == datum_core::units::Dimension::Length || q.inner.dim.is_scalar_like() {
-                Ok(q.inner.value)
-            } else {
-                Err(PyValueError::new_err(
-                    "lookup coordinates must be Length quantities or floats (mm)",
-                ))
+        let pt = [
+            extract_length_mm(x, "lookup x")?,
+            extract_length_mm(y, "lookup y")?,
+            extract_length_mm(z, "lookup z")?,
+        ];
+        py.detach(|| {
+            let (shared, session) = self.get_or_init_session()?;
+            let mut sess = lock_session(&session)?;
+            let bodies: Vec<(String, Option<ShapeId>, Handle)> = sess
+                .selected_bodies(false, false)
+                .into_iter()
+                .map(|b| (b.name.clone(), b.shape_id, b.handle))
+                .collect();
+            let mut best_dist = f64::INFINITY;
+            let mut hits: Vec<PyLookupHit> = Vec::new();
+            for (name, sid, handle) in bodies {
+                sess.lookup_faces_near_point(
+                    &shared,
+                    &name,
+                    sid,
+                    handle,
+                    pt,
+                    tol_mm,
+                    &mut best_dist,
+                    &mut hits,
+                )?;
             }
-        };
-        let pt = [to_mm(x)?, to_mm(y)?, to_mm(z)?];
-
-        let mut backend = OcctBackend::new();
-        let per_body = self.collect_face_origins_with_meshes(&mut backend)?;
-
-        let mut best_dist = f64::INFINITY;
-        let mut hits: Vec<PyLookupHit> = Vec::new();
-
-        for (_, _, handle, faces) in per_body {
-            for face in faces {
-                let cp = match backend.closest_points(
-                    SubShape::Face(handle, face.face_index as u32),
-                    SubShape::Point(pt),
-                ) {
-                    Ok(c) => c,
-                    Err(_) => continue,
-                };
-                if cp.distance < best_dist - tol_mm {
-                    best_dist = cp.distance;
-                    hits.clear();
-                    hits.push(PyLookupHit {
-                        distance_mm: cp.distance,
-                        closest_point_mm: cp.a,
-                        face,
-                    });
-                } else if (cp.distance - best_dist).abs() <= tol_mm {
-                    if cp.distance < best_dist {
-                        best_dist = cp.distance;
-                    }
-                    hits.push(PyLookupHit {
-                        distance_mm: cp.distance,
-                        closest_point_mm: cp.a,
-                        face,
-                    });
-                }
-            }
-        }
-
-        hits.sort_by(|a, b| a.distance_mm.total_cmp(&b.distance_mm));
-        Ok(hits)
+            hits.sort_by(|a, b| a.distance_mm.total_cmp(&b.distance_mm));
+            Ok::<Vec<PyLookupHit>, String>(hits)
+        })
+        .map_err(PyRuntimeError::new_err)
     }
 
     /// Bill of Materials of all purchased standard parts in this design.
     pub fn bom(&self) -> Vec<PyBomItem> {
         let mut counts: BTreeMap<(String, String, String), usize> = BTreeMap::new();
-        for sp in &self.design.standard_parts {
+        for sp in &self.shared.design.standard_parts {
             let norm = match &sp.process {
                 datum_core::ir::Process::Purchased { norm } => norm.clone(),
                 datum_core::ir::Process::Fabricated { target } => target.clone(),
@@ -2334,12 +2778,13 @@ impl PyDesign {
         format!(
             "Design(name={:?}, shapes={}, params={}, obligations={})",
             self.effective_name(),
-            self.design.shapes.len(),
-            self.design
+            self.shared.design.shapes.len(),
+            self.shared
+                .design
                 .param
                 .as_ref()
                 .map_or(0, |r| r.params.len()),
-            self.design.obligations.len(),
+            self.shared.design.obligations.len(),
         )
     }
 }
@@ -2366,16 +2811,18 @@ pub fn finish_design(root: &PySolid, re_eval: Option<Py<PyAny>>) -> PyResult<PyD
     }
     let name = bldr.tracker.function.clone();
     let (design, root_id, source_map, compile_diagnostics) = bldr.finish(root.id);
-    Ok(PyDesign {
-        name,
-        design,
-        root: root_id,
-        emitted_roots: vec![root_id],
-        source_map,
+    Ok(PyDesign::new_internal(
+        DesignShared {
+            name,
+            design,
+            root: root_id,
+            source_map,
+        },
+        vec![root_id],
         compile_diagnostics,
         re_eval,
-        datum_origin: None,
-    })
+        None,
+    ))
 }
 
 #[pyfunction]
@@ -2399,53 +2846,49 @@ pub fn compile_datum(
             ov.insert(k, PyQuantity::from_py(v.bind(py))?.inner);
         }
     }
-    if parametric {
-        let pc = compile_parametric(CompileInput::Source(source), target_fn, &ov);
-        if let (Some(design), Some(root)) = (pc.design, pc.root) {
-            let name = design
-                .part_name(root)
-                .map(str::to_string)
-                .or_else(|| pc.model.as_ref().map(|m| m.fn_name.clone()))
-                .unwrap_or_else(|| "design".to_string());
-            let source_map = SourceMap::new("<datum>", pc.source, pc.files);
-            let emitted_roots = if pc.deliverables.is_empty() {
-                vec![root]
-            } else {
-                pc.deliverables
-            };
-            return Ok(PyDesign {
+    Ok(py.detach(|| {
+        if parametric {
+            let pc = compile_parametric(CompileInput::Source(source), target_fn, &ov);
+            if let (Some(design), Some(root)) = (pc.design, pc.root) {
+                let name = design
+                    .part_name(root)
+                    .map(str::to_string)
+                    .or_else(|| pc.model.as_ref().map(|m| m.fn_name.clone()))
+                    .unwrap_or_else(|| "design".to_string());
+                let source_map = SourceMap::new("<datum>", pc.source, pc.files);
+                return PyDesign::new_internal(
+                    DesignShared {
+                        name,
+                        design,
+                        root,
+                        source_map,
+                    },
+                    pc.deliverables,
+                    pc.diagnostics,
+                    None,
+                    None,
+                );
+            }
+        }
+        let res = compile_up_to_with_overrides(source, Phase::Check, &ov);
+        let source_map = res.source_map("<datum>");
+        let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
+        let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
+        let name = res.part_name().unwrap_or("design").to_string();
+        let design = res.design.unwrap_or_default();
+        PyDesign::new_internal(
+            DesignShared {
                 name,
                 design,
                 root,
-                emitted_roots,
                 source_map,
-                compile_diagnostics: pc.diagnostics,
-                re_eval: None,
-                datum_origin: None,
-            });
-        }
-    }
-    let res = compile_up_to_with_overrides(source, Phase::Check, &ov);
-    let source_map = res.source_map("<datum>");
-    let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
-    let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
-    let emitted_roots = if emitted_roots.is_empty() {
-        vec![root]
-    } else {
-        emitted_roots
-    };
-    let name = res.part_name().unwrap_or("design").to_string();
-    let design = res.design.unwrap_or_default();
-    Ok(PyDesign {
-        name,
-        design,
-        root,
-        emitted_roots,
-        source_map,
-        compile_diagnostics: res.diagnostics,
-        re_eval: None,
-        datum_origin: None,
-    })
+            },
+            emitted_roots,
+            res.diagnostics,
+            None,
+            None,
+        )
+    }))
 }
 
 /// Load and compile a native `.datum` file or module directory directly in-process.
@@ -2458,60 +2901,56 @@ pub fn load_datum(
     parametric: bool,
     target_fn: Option<&str>,
 ) -> PyResult<PyDesign> {
-    let p = Path::new(path);
     let mut ov = BTreeMap::new();
     if let Some(map) = overrides {
         for (k, v) in map {
             ov.insert(k, PyQuantity::from_py(v.bind(py))?.inner);
         }
     }
-    if parametric {
-        let pc = compile_parametric(CompileInput::Path(p), target_fn, &ov);
-        if let (Some(design), Some(root)) = (pc.design, pc.root) {
-            let name = design
-                .part_name(root)
-                .map(str::to_string)
-                .or_else(|| pc.model.as_ref().map(|m| m.fn_name.clone()))
-                .unwrap_or_else(|| path.to_string());
-            let source_map = SourceMap::new(path, pc.source, pc.files);
-            let emitted_roots = if pc.deliverables.is_empty() {
-                vec![root]
-            } else {
-                pc.deliverables
-            };
-            return Ok(PyDesign {
+    Ok(py.detach(|| {
+        let p = Path::new(path);
+        if parametric {
+            let pc = compile_parametric(CompileInput::Path(p), target_fn, &ov);
+            if let (Some(design), Some(root)) = (pc.design, pc.root) {
+                let name = design
+                    .part_name(root)
+                    .map(str::to_string)
+                    .or_else(|| pc.model.as_ref().map(|m| m.fn_name.clone()))
+                    .unwrap_or_else(|| path.to_string());
+                let source_map = SourceMap::new(path, pc.source, pc.files);
+                return PyDesign::new_internal(
+                    DesignShared {
+                        name,
+                        design,
+                        root,
+                        source_map,
+                    },
+                    pc.deliverables,
+                    pc.diagnostics,
+                    None,
+                    None,
+                );
+            }
+        }
+        let res = compile_path_up_to_with_overrides(p, Phase::Check, &ov);
+        let source_map = res.source_map(path);
+        let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
+        let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
+        let name = res.part_name().unwrap_or(path).to_string();
+        let design = res.design.unwrap_or_default();
+        PyDesign::new_internal(
+            DesignShared {
                 name,
                 design,
                 root,
-                emitted_roots,
                 source_map,
-                compile_diagnostics: pc.diagnostics,
-                re_eval: None,
-                datum_origin: None,
-            });
-        }
-    }
-    let res = compile_path_up_to_with_overrides(p, Phase::Check, &ov);
-    let source_map = res.source_map(path);
-    let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
-    let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
-    let emitted_roots = if emitted_roots.is_empty() {
-        vec![root]
-    } else {
-        emitted_roots
-    };
-    let name = res.part_name().unwrap_or(path).to_string();
-    let design = res.design.unwrap_or_default();
-    Ok(PyDesign {
-        name,
-        design,
-        root,
-        emitted_roots,
-        source_map,
-        compile_diagnostics: res.diagnostics,
-        re_eval: None,
-        datum_origin: None,
-    })
+            },
+            emitted_roots,
+            res.diagnostics,
+            None,
+            None,
+        )
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -2540,7 +2979,7 @@ fn guard_kind_label(k: GuardKind) -> &'static str {
     }
 }
 
-fn shape_kind_label(kind: &ShapeKind) -> String {
+pub(crate) fn shape_kind_label(kind: &ShapeKind) -> String {
     match kind {
         ShapeKind::Box { .. } => "box",
         ShapeKind::Cylinder { .. } => "cylinder",
@@ -2575,7 +3014,7 @@ fn shape_kind_label(kind: &ShapeKind) -> String {
     .to_string()
 }
 
-fn describe_surface(s: &FaceSurface) -> (String, String) {
+pub(crate) fn describe_surface(s: &FaceSurface) -> (String, String) {
     match s {
         FaceSurface::Plane { normal, .. } => (
             "plane".to_string(),

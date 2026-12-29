@@ -47,7 +47,7 @@
 //!      - `m.add_function(wrap_pyfunction!(datum_mod::module_from_source, m)?)?;`
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use datum_core::diag::{render_all_mapped, Diagnostic, SourceMap, Style};
@@ -449,13 +449,17 @@ impl PyDatumFunction {
             kw_args,
             context,
         };
-        let res = self.module.call(&replay);
-
-        if res.has_errors() {
-            let rendered =
-                render_all_mapped(&res.diagnostics, &self.module.source_map, Style::Plain);
-            return Err(PyValueError::new_err(rendered));
-        }
+        let call_outcome = py.detach(|| {
+            let res = self.module.call(&replay);
+            if res.has_errors() {
+                let rendered =
+                    render_all_mapped(&res.diagnostics, &self.module.source_map, Style::Plain);
+                Err(rendered)
+            } else {
+                Ok(res)
+            }
+        });
+        let res = call_outcome.map_err(PyValueError::new_err)?;
 
         let Some(val) = res.value else {
             return Ok(py.None());
@@ -640,25 +644,27 @@ impl PyDatumModule {
     }
 
     /// Return the static load/parse/context/typecheck report for this module.
-    pub fn check(&self) -> PyCheckReport {
-        let accepted = !self.inner.has_errors();
-        let rendered = render_all_mapped(
-            &self.inner.diagnostics,
-            &self.inner.source_map,
-            Style::Plain,
-        );
-        let diagnostics = self
-            .inner
-            .diagnostics
-            .iter()
-            .map(|d| diagnostic_to_py(d, &self.inner.source_map))
-            .collect();
-        PyCheckReport {
-            accepted,
-            deferred_obligations: 0,
-            diagnostics,
-            rendered,
-        }
+    pub fn check(&self, py: Python<'_>) -> PyCheckReport {
+        py.detach(|| {
+            let accepted = !self.inner.has_errors();
+            let rendered = render_all_mapped(
+                &self.inner.diagnostics,
+                &self.inner.source_map,
+                Style::Plain,
+            );
+            let diagnostics = self
+                .inner
+                .diagnostics
+                .iter()
+                .map(|d| diagnostic_to_py(d, &self.inner.source_map))
+                .collect();
+            PyCheckReport {
+                accepted,
+                deferred_obligations: 0,
+                diagnostics,
+                rendered,
+            }
+        })
     }
 
     /// Evaluate `fn main` (if declared) with optional parameter overrides and return
@@ -675,29 +681,32 @@ impl PyDatumModule {
                 ov.insert(k, PyQuantity::from_py(v.bind(py))?.inner);
             }
         }
-        let res = self.inner.eval_main(&ov);
-        let source_map = res.source_map(&self.inner.name);
-        if res.has_errors() {
-            let rendered = render_all_mapped(&res.diagnostics, &source_map, Style::Plain);
-            return Err(PyValueError::new_err(rendered));
-        }
-        let emitted_roots: Vec<ShapeId> = res
-            .emits
-            .iter()
-            .filter_map(|e| e.shape)
-            .collect();
-        let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
-        let name = res.part_name().unwrap_or(&self.inner.name).to_string();
-        let design = res.design.unwrap_or_default();
-        Ok(PyDesign::from_datum_call(
-            name,
-            design,
-            root,
-            source_map,
-            res.diagnostics,
-            None,
-        )
-        .with_emitted_roots(emitted_roots))
+        py.detach(|| {
+            let res = self.inner.eval_main(&ov);
+            let source_map = res.source_map(&self.inner.name);
+            if res.has_errors() {
+                let rendered = render_all_mapped(&res.diagnostics, &source_map, Style::Plain);
+                return Err(rendered);
+            }
+            let emitted_roots: Vec<ShapeId> = res
+                .emits
+                .iter()
+                .filter_map(|e| e.shape)
+                .collect();
+            let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
+            let name = res.part_name().unwrap_or(&self.inner.name).to_string();
+            let design = res.design.unwrap_or_default();
+            Ok(PyDesign::from_datum_call(
+                name,
+                design,
+                root,
+                source_map,
+                res.diagnostics,
+                None,
+            )
+            .with_emitted_roots(emitted_roots))
+        })
+        .map_err(PyValueError::new_err)
     }
 
     fn __repr__(&self) -> String {
@@ -717,23 +726,28 @@ impl PyDatumModule {
 
 /// Load and typecheck a `.datum` file or module directory as a callable [`PyDatumModule`].
 #[pyfunction]
-pub fn import_datum(path: &str) -> PyResult<PyDatumModule> {
-    let p = Path::new(path);
-    if !p.exists() {
-        return Err(PyFileNotFoundError::new_err(format!(
-            "no such .datum file or module directory: `{path}`"
-        )));
-    }
-    Ok(PyDatumModule::from_loaded(LoadedModule::from_path(p)))
+pub fn import_datum(py: Python<'_>, path: PathBuf) -> PyResult<PyDatumModule> {
+    let loaded = py.detach(|| {
+        if !path.exists() {
+            return Err(format!(
+                "no such .datum file or module directory: `{}`",
+                path.display()
+            ));
+        }
+        Ok(PyDatumModule::from_loaded(LoadedModule::from_path(&path)))
+    });
+    loaded.map_err(PyFileNotFoundError::new_err)
 }
 
 /// Load and typecheck in-memory `.datum` source text as a callable [`PyDatumModule`].
 #[pyfunction]
 #[pyo3(signature = (source, name="<datum>"))]
-pub fn module_from_source(source: &str, name: &str) -> PyResult<PyDatumModule> {
-    Ok(PyDatumModule::from_loaded(LoadedModule::from_source(
-        source, name,
-    )))
+pub fn module_from_source(
+    py: Python<'_>,
+    source: &str,
+    name: &str,
+) -> PyResult<PyDatumModule> {
+    Ok(py.detach(|| PyDatumModule::from_loaded(LoadedModule::from_source(source, name))))
 }
 
 // ---------------------------------------------------------------------------
