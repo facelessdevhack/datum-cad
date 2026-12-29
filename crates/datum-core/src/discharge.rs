@@ -2053,7 +2053,44 @@ fn reads_a_screw_pair(
 /// report: the results in the obligations' IR order, the build warnings of both lowerings
 /// (each once) and the FEM notes. Any other design, or one whose check view is the design
 /// itself (no printed thread), is exactly [`discharge_with`].
+///
+/// Of a listed design ([`crate::taken_apart`]) what is inside of a part of a moved group is measured on the source.
 pub fn discharge_with_check_view(
+    design: &Design,
+    backend: &mut impl GeometryBackend,
+    opts: &DischargeOptions,
+) -> DischargeReport {
+    let Some(written) = design.written.as_deref() else {
+        return discharge_on_view(design, backend, opts);
+    };
+    let on_source = written.measures(design, &opts.roots);
+    if !on_source.contains(&true) {
+        return discharge_on_view(design, backend, opts);
+    }
+    let pick = |source: bool| -> Vec<Obligation> {
+        let all = design.obligations.iter().zip(&on_source);
+        let picked = all.filter(|(_, is)| **is == source);
+        picked.map(|(o, _)| o.clone()).collect()
+    };
+    let mut listed = design.clone();
+    listed.obligations = pick(false);
+    let mut report = discharge_on_view(&listed, backend, opts);
+    let source_opts = DischargeOptions {
+        roots: opts.roots.iter().map(|&root| written.shape(root)).collect(),
+        asked_only: true,
+        ..opts.clone()
+    };
+    let told = discharge_on_view(&written.with(pick(true)), backend, &source_opts);
+    let (mut listed, mut source) = (report.results.into_iter(), told.results.into_iter());
+    let next = |is: &bool| if *is { source.next() } else { listed.next() };
+    report.results = on_source.iter().filter_map(next).collect();
+    let is_new = |w: &Diagnostic| !report.warnings.contains(w);
+    let warnings: Vec<Diagnostic> = told.warnings.into_iter().filter(is_new).collect();
+    report.warnings.extend(warnings);
+    report
+}
+
+fn discharge_on_view(
     design: &Design,
     backend: &mut impl GeometryBackend,
     opts: &DischargeOptions,

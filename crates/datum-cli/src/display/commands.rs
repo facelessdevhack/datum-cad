@@ -142,6 +142,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
         sets: a.set.clone(),
         wrapper: a.wrapper.clone(),
         joints: a.joints.as_deref().map(joints).transpose()?,
+        listed: false,
     };
     let compiled = compile_for_viewer(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
@@ -386,7 +387,10 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     let format = SheetFormat::of(&a.output).map_err(usage)?;
     let mut out = own_stdout()?;
     exists(&a.file)?;
-    let args = BuildArgs::default();
+    let args = BuildArgs {
+        listed: true,
+        ..BuildArgs::default()
+    };
     let compiled = compile(&a.file, &args);
     let inputs = compiled.inputs(&a.file);
     keep(&inputs, std::slice::from_ref(&a.output))?;
@@ -502,7 +506,10 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
     };
     let mut out = own_stdout()?;
     exists(&a.file)?;
-    let args = BuildArgs::default();
+    let args = BuildArgs {
+        listed: true,
+        ..BuildArgs::default()
+    };
     let compiled = compile(&a.file, &args);
     let inputs = compiled.inputs(&a.file);
     let targets: Vec<_> = std::iter::once(&a.output)

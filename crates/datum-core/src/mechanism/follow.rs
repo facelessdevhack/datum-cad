@@ -469,6 +469,7 @@ impl<'a> Leg<'a> {
         tree.reverse();
         let walk = FastWalk {
             n: self.walk.n,
+            ground: self.walk.ground,
             tree,
             cuts: cuts.iter().map(|&c| self.walk.cuts[c].clone()).collect(),
             couplings: self.walk.couplings.clone(),

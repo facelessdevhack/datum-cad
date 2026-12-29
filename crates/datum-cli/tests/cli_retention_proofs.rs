@@ -600,8 +600,8 @@ fn a_slide_never_takes_its_guide_engagement_from_a_groove_capture() {
 }
 
 // Value: protects=in a group that is moved as a whole each body is asked for: an interface on the group is on the body
-// that it touches, the one beside it is `LOOSE` (exit 1) without a connector, held (exit 0) with a glue, and not decided
-// (exit 3) in a nest; fails_when=the report names the member only, or the body is guessed; why_new=#433; seam=-;
+// that it touches, the one beside it is `LOOSE` (exit 1) without a connector, held (exit 0) with a glue, and proven to
+// lift out of a nest that nothing closes (exit 1); fails_when=the report names the member only, or the body is guessed; why_new=#433; seam=-;
 // no_claim=-
 #[test]
 fn each_body_of_a_moved_group_is_asked_what_holds_it() {
@@ -638,18 +638,16 @@ fn main() {{
     let (code, out) = report("");
     let loose: Vec<&str> = out.lines().filter(|l| l.starts_with("LOOSE")).collect();
     assert_eq!((code, loose.len()), (Some(1), 1), "{out}");
-    assert!(loose[0].contains("part #1"), "{out}");
-    assert!(
-        loose[0].contains("no connector holds `lever` in the group `unit`"),
-        "{out}"
-    );
+    assert!(loose[0].contains("part #2 (no path to ground)"), "{out}");
+    let lever = "part #2 `unit/pair/lever`";
+    assert!(out.contains(lever), "{out}");
     let (code, out) = report(&between("glue"));
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("no loose parts"), "{out}");
     let (code, out) = report(&between("nest"));
-    assert_eq!(code, Some(3), "{out}");
+    assert_eq!(code, Some(1), "{out}");
     assert!(
-        out.contains("UNPROVEN: part #1 (not proven to be held): `lever` in the group `unit`"),
+        out.contains("LOOSE: part #2 (not retained in its nest)") && out.contains("[E0366]"),
         "{out}"
     );
     let _ = std::fs::remove_dir_all(&dir);

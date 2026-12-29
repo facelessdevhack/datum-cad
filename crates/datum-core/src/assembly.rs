@@ -43,6 +43,9 @@
 //! constrained). The conservative direction — over-reporting looseness — is the
 //! safe one, and a part with no ground path is ALWAYS loose.
 
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::diag::Diagnostic;
 use crate::ir::{Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, Signature, StandardPart};
 use crate::span::Span;
@@ -360,9 +363,56 @@ pub struct AssemblyGraph {
     /// (e.g. a self-loop, or an interface whose shape is not under any member).
     /// Kept for diagnostics; they constrain nothing.
     pub dangling: Vec<usize>,
+    /// By member, for those that the source has in a group which is moved as a whole.
+    pub stands: BTreeMap<usize, Stand>,
+    /// By interface the shape that it is on here, where that is not the one of [`Design::interfaces`]
+    /// ([`OnPart`]).
+    pub on: BTreeMap<usize, ShapeId>,
 }
 
+/// Where a member stands before any connector places it, because the source moves a group that it is in
+/// ([`crate::taken_apart::listed`]). The first member of an assembly stays there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stand {
+    /// From the member's coordinates to those of the deliverable.
+    pub at: Transform,
+    /// What the member is called there.
+    pub name: String,
+    /// The numbers of the groups round it, the innermost first: what no connector places goes where the
+    /// others of its group went.
+    pub groups: Vec<usize>,
+}
+
+/// An interface that the listed design has on a part of a moved group, and only in the deliverables that have the
+/// parts of that group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnPart {
+    /// These deliverables.
+    pub roots: BTreeSet<ShapeId>,
+    /// Where it is in every other one, as the source has it: `None` for one that the source has not.
+    pub else_on: Option<(ShapeId, crate::ir::MateFrame)>,
+}
+
+/// No shape has this id: an interface on it is on no member.
+pub(crate) const NO_SHAPE: ShapeId = ShapeId(usize::MAX);
+
 impl AssemblyGraph {
+    /// The shape that `interface` is on in this deliverable.
+    pub(crate) fn shape_of(&self, design: &Design, interface: usize) -> ShapeId {
+        let own = design.interfaces.get(interface).map(|i| i.face.shape);
+        let here = self.on.get(&interface).copied();
+        here.or(own).unwrap_or(NO_SHAPE)
+    }
+
+    /// The frame of `interface` in the coordinates of [`Self::shape_of`].
+    pub(crate) fn frame_of(&self, design: &Design, interface: usize) -> Option<Transform> {
+        let frame = match self.on.contains_key(&interface) {
+            true => design.on_parts.get(&interface)?.else_on?.1,
+            false => design.interfaces.get(interface)?.frame?,
+        };
+        Some(Transform::from_frame(&frame))
+    }
+
     /// The number of sub-parts.
     pub fn len(&self) -> usize {
         self.parts.len()
@@ -377,6 +427,32 @@ impl AssemblyGraph {
     /// The ground sub-part (member `0`), if any.
     pub fn ground(&self) -> Option<SubPart> {
         self.parts.first().copied()
+    }
+
+    /// Where the ground stands: every other member is placed from there.
+    pub(crate) fn ground_stands(&self) -> Transform {
+        self.stands.get(&0).map_or(Transform::IDENTITY, |s| s.at)
+    }
+
+    /// Give the members that `placements` has no place for, and that the source has in a moved group, the one
+    /// that this group has now: the innermost one that has a placed member, else where the source puts it.
+    fn place_with_their_groups(&self, placements: &mut [Option<Transform>]) {
+        let mut moved: BTreeMap<usize, Transform> = BTreeMap::new();
+        for (&member, stand) in &self.stands {
+            let Some(now) = placements.get(member).copied().flatten() else {
+                continue;
+            };
+            for &group in &stand.groups {
+                let by = || now.compose(&stand.at.inverse());
+                moved.entry(group).or_insert_with(by);
+            }
+        }
+        for (&member, stand) in &self.stands {
+            if let Some(place @ None) = placements.get_mut(member) {
+                let by = stand.groups.iter().find_map(|group| moved.get(group));
+                *place = Some(by.map_or(stand.at, |by| by.compose(&stand.at)));
+            }
+        }
     }
 }
 
@@ -415,11 +491,26 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
     let (members, groups) = taken_apart(design, roots);
     let as_built = |m: ShapeId| design.seated.get(&m).copied().unwrap_or(m);
     let parts = members.into_iter().map(as_built).enumerate();
+    let parts: Vec<SubPart> = parts
+        .map(|(index, shape)| SubPart { shape, index })
+        .collect();
+    let stands = match (design.stands.is_empty(), roots) {
+        (false, &[root]) => {
+            let stand = |p: &SubPart| Some((p.index, design.stands.get(&(root, p.shape))?.clone()));
+            parts.iter().filter_map(stand).collect()
+        }
+        _ => BTreeMap::new(),
+    };
+    let elsewhere = design.on_parts.iter().filter(|(_, on)| {
+        let has = |root: &ShapeId| on.roots.contains(root);
+        !roots.iter().any(has)
+    });
+    let on = elsewhere.map(|(&i, on)| (i, on.else_on.map_or(NO_SHAPE, |(shape, _)| shape)));
     let members = AssemblyGraph {
-        parts: parts
-            .map(|(index, shape)| SubPart { shape, index })
-            .collect(),
+        parts,
         groups,
+        stands,
+        on: on.collect(),
         ..Default::default()
     };
     crate::seating::connect(design, roots, members)
@@ -534,11 +625,11 @@ fn flatten_union_members(
 #[derive(Clone, Default, PartialEq)]
 pub struct SolveResult {
     /// `placements[i]` is `Some(transform)` for member `i` if it has a derived
-    /// position (a connector path to ground), else `None` (disconnected — feeds the
-    /// loose-part check). The ground (member `0`) is always `Some(IDENTITY)`.
+    /// position (a connector path to ground), else `None`, but for one of a group that the source
+    /// moves ([`Stand`]). The ground (member `0`) always has one, mostly the identity.
     pub placements: Vec<Option<Transform>>,
-    /// Members with NO connector path to ground (disconnected from the assembly).
-    /// Their `placements` entry is `None`.
+    /// Members with NO connector path to ground (disconnected from the assembly): what the
+    /// loose-part check asks.
     pub disconnected: Vec<usize>,
     /// Whether the connector graph is OVER-CONSTRAINED / CYCLIC: a member reachable
     /// by two different connector paths (a loop in the spanning structure). Closed
@@ -659,8 +750,7 @@ pub(crate) fn walk_with(
     if n == 0 {
         return (SolveResult::default(), parent);
     }
-    // Ground is the identity frame.
-    placements[0] = Some(Transform::IDENTITY);
+    placements[0] = Some(graph.ground_stands());
 
     // Rides: every chain solved at its build phase, and which member is whose link.
     let rides = if design.rides.is_empty() {
@@ -767,6 +857,7 @@ pub(crate) fn walk_with(
     }
 
     let disconnected: Vec<usize> = (0..n).filter(|&i| placements[i].is_none()).collect();
+    graph.place_with_their_groups(&mut placements);
     redundant.sort_unstable();
     redundant.dedup();
     (
@@ -1030,6 +1121,26 @@ pub fn gear_train_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Dia
     diags
 }
 
+/// By gear the first one of all that `meshes` join it to, in one walk through each train.
+fn first_of_each_train(meshes: impl Iterator<Item = [usize; 2]>) -> BTreeMap<usize, usize> {
+    let mut meshes_with: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for [a, b] in meshes {
+        meshes_with.entry(a).or_default().push(b);
+        meshes_with.entry(b).or_default().push(a);
+    }
+    let mut first = BTreeMap::new();
+    for &start in meshes_with.keys() {
+        let mut open = vec![start];
+        while let Some(gear) = open.pop() {
+            if let Entry::Vacant(new) = first.entry(gear) {
+                new.insert(start);
+                open.extend(&meshes_with[&gear]);
+            }
+        }
+    }
+    first
+}
+
 /// WARN about a SOLVED gear-mesh layout that drifted OFF the mesh axis (one warning
 /// per off-axis gear member, deterministic in member order).
 ///
@@ -1058,32 +1169,18 @@ pub fn layout_warnings(
     // extends a chain by `+X`, so `dy = dz = 0`). Any lateral offset beyond float
     // noise is the downstream tilt of an even-tooth driven gear.
     const OFF_AXIS_TOL: f64 = 1e-6;
-    let n = graph.parts.len();
-    let mut is_mesh_member = vec![false; n];
-    for e in &graph.edges {
-        let is_mesh = design
-            .connectors
-            .get(e.connector)
-            .map(|c| c.kind == ConnectorKind::GearMesh)
-            .unwrap_or(false);
-        if is_mesh {
-            if e.a < n {
-                is_mesh_member[e.a] = true;
-            }
-            if e.b < n {
-                is_mesh_member[e.b] = true;
-            }
-        }
-    }
+    let is_mesh = |e: &&AssemblyEdge| {
+        let connector = design.connectors.get(e.connector);
+        connector.is_some_and(|c| c.kind == ConnectorKind::GearMesh)
+    };
+    let meshes = graph.edges.iter().filter(is_mesh).map(|e| [e.a, e.b]);
     let mut diags = Vec::new();
-    for (member, &is_mesh) in is_mesh_member.iter().enumerate() {
-        if !is_mesh {
-            continue;
-        }
-        let Some(tf) = solved.placement(member) else {
+    // (The axis starts at the first gear of a train, wherever that one stands.)
+    for (member, first) in first_of_each_train(meshes) {
+        let (Some(tf), Some(from)) = (solved.placement(member), solved.placement(first)) else {
             continue;
         };
-        let [_dx, dy, dz] = tf.trans;
+        let [_dx, dy, dz] = from.inverse().compose(&tf).trans;
         if dy.abs() > OFF_AXIS_TOL || dz.abs() > OFF_AXIS_TOL {
             let shape = graph.parts[member].shape;
             let span = design
@@ -1283,16 +1380,22 @@ pub fn interface_member_frame(
     let Some(frame) = i.frame else {
         return Ok(None);
     };
-    // A group that is marked as a whole and taken apart has each of its parts where that is.
-    let on = i.face.shape;
-    let taken_apart = design.references.contains(&on)
-        && unions_of(design, on).contains(&on)
-        && leaf_members(design, on).contains(&member_shape);
-    let path = match taken_apart {
-        true => Transform::IDENTITY,
-        false => path_transform(design, member_shape, on)?,
+    let there = |on: ShapeId, frame: &crate::ir::MateFrame| {
+        // A group that is marked as a whole and taken apart has each of its parts where that is.
+        let taken_apart = design.references.contains(&on)
+            && unions_of(design, on).contains(&on)
+            && leaf_members(design, on).contains(&member_shape);
+        let path = match taken_apart {
+            true => Transform::IDENTITY,
+            false => path_transform(design, member_shape, on)?,
+        };
+        Ok(Some(path.compose(&Transform::from_frame(frame))))
     };
-    Ok(Some(path.compose(&Transform::from_frame(&frame))))
+    let elsewhere = design.on_parts.get(&iface).and_then(|on| on.else_on);
+    there(i.face.shape, &frame).or_else(|why| match elsewhere {
+        Some((on, frame)) => there(on, &frame),
+        None => Err(why),
+    })
 }
 
 /// Whether a connector joins two LOCATED interfaces (both carry a mate frame) and
@@ -1914,6 +2017,9 @@ pub enum LooseReason {
     /// A `pivot`'s / `slide`'s / `rail`'s slide-off claim was DISPROVEN: nothing
     /// constrained stops the part sliding off its pin / guide along the axis — `E0366`.
     SlidesOff,
+    /// It is several parts that are moved as one, and what joins them is not looked into
+    /// ([`Design::unseen`]).
+    NotLookedInto,
 }
 
 impl LooseReason {
@@ -1925,13 +2031,16 @@ impl LooseReason {
             LooseReason::PendingRetention => "not proven to be held",
             LooseReason::Unretained => "not retained in its nest",
             LooseReason::SlidesOff => "free to slide off its pin / guide",
+            LooseReason::NotLookedInto => "not looked into",
         }
     }
 
     /// Whether such a part IS loose, or only not proven to be held.
     pub fn status(self) -> crate::discharge::Status {
         match self {
-            LooseReason::PendingRetention => crate::discharge::Status::Indeterminate,
+            LooseReason::PendingRetention | LooseReason::NotLookedInto => {
+                crate::discharge::Status::Indeterminate
+            }
             _ => crate::discharge::Status::Fail,
         }
     }
@@ -2013,16 +2122,14 @@ impl LooseReport {
     /// Whether any sub-part is DEFINITELY loose (anything but a pending nest
     /// retention proof). Pending parts only are an INDETERMINATE result (exit 3).
     pub fn has_definite_loose(&self) -> bool {
-        self.loose
-            .iter()
-            .any(|l| l.reason != LooseReason::PendingRetention)
+        let fails = |l: &LoosePart| l.reason.status() == crate::discharge::Status::Fail;
+        self.loose.iter().any(fails)
     }
 
-    /// Whether any part still waits for a retention proof.
+    /// Whether of any part it is not known whether it is held.
     pub fn has_pending(&self) -> bool {
-        self.loose
-            .iter()
-            .any(|l| l.reason == LooseReason::PendingRetention)
+        let is_open = |l: &LoosePart| l.reason.status() == crate::discharge::Status::Indeterminate;
+        self.loose.iter().any(is_open)
     }
 }
 
@@ -2119,7 +2226,7 @@ pub fn loose_parts_with_preload(
     for member in 1..n {
         let shape = graph.parts[member].shape;
         // No path to ground => loose, regardless of any local connectors.
-        if solved.placement(member).is_none() {
+        if solved.placement(member).is_none() || solved.disconnected.contains(&member) {
             loose.push(LoosePart {
                 member,
                 shape,
@@ -3001,6 +3108,13 @@ fn fastener_designation(part: &StandardPart) -> String {
     )
 }
 
+/// What the source calls the member `part` of this deliverable, with the groups round it.
+fn name_here<'a>(design: &'a Design, graph: &'a AssemblyGraph, part: &SubPart) -> Option<&'a str> {
+    let in_group = graph.stands.get(&part.index);
+    let in_group = in_group.map(|stand| &stand.name[..]);
+    in_group.or_else(|| source_member_name(design, part.shape))
+}
+
 /// A stable, human name for member `i` (e.g. `part #0 \`coil\` (shape 7)`): the
 /// member index (unambiguous, deterministic), plus its source binding name when the
 /// `assembly(...)` call recorded one ([`member_display_name`]).
@@ -3012,7 +3126,7 @@ pub(crate) fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> S
                 .part_name(p.shape)
                 .map(|n| format!(" «{n}»"))
                 .unwrap_or_default();
-            match source_member_name(design, p.shape) {
+            match name_here(design, graph, p) {
                 Some(name) => format!("part #{} `{}`{named} (shape {})", p.index, name, p.shape.0),
                 None => format!("part #{}{named} (shape {})", p.index, p.shape.0),
             }
@@ -3091,7 +3205,7 @@ pub(crate) fn member_in_words(names: &[String], m: usize) -> String {
 /// `-2`, `-3`, … in member order. Used as the product name of the assembled STEP.
 pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
     numbered(graph.parts.iter().map(|p| {
-        source_member_name(design, p.shape)
+        name_here(design, graph, p)
             .map(str::to_string)
             .or_else(|| union_member_name(design, p.shape))
             .or_else(|| {
@@ -3464,6 +3578,23 @@ mod tests {
             "an even-driven chain tilts the layout off-axis -> W0420, got: {:?}",
             warns.iter().map(|w| &w.code).collect::<Vec<_>>()
         );
+    }
+
+    // Value: protects=each gear is told from the first one of its own train, however long that is and in whatever order
+    // its meshes are written; fails_when=the first number wanders along the train one mesh at a time, or two trains are
+    // one; why_new=a train written from its end took a walk through all meshes for each gear; seam=first_of_each_train;
+    // no_claim=the time
+    #[test]
+    fn a_gear_train_starts_at_its_first_gear() {
+        let n = 200_000;
+        let of = |from: usize| (from..from + n - 1).rev().map(|i| [i, i + 1]);
+        let first = first_of_each_train(of(0).chain(of(n)));
+        assert_eq!(first.len(), 2 * n);
+        assert!(first.into_iter().all(|(gear, first)| first == gear / n * n));
+        let ring = [[7, 5], [5, 6], [6, 7], [2, 9]];
+        let first = first_of_each_train(ring.into_iter());
+        let want = [(2, 2), (5, 5), (6, 5), (7, 5), (9, 2)];
+        assert_eq!(first, BTreeMap::from(want));
     }
 
     #[test]

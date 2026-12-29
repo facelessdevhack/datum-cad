@@ -447,7 +447,7 @@ fn of_the_bodies(
     let names = member_display_names(design, graph);
     let called = |m: usize| member_in_words(&names, m);
     // (The search along the mates has asked that itself.)
-    if !along_the_mates(design) || !design.spring_sites.is_empty() {
+    if !along_the_mates(design, graph) || !design.spring_sites.is_empty() {
         let everyone = vec![true; graph.parts.len()];
         let pairs = colliding_as_judged(design, graph, &finished.judged, &everyone, backend);
         let of_these = |(a, b): &(usize, usize)| stuck.contains(a) || stuck.contains(b);

@@ -159,7 +159,8 @@ fn a_leaf_host_of_two_solids_is_told_to_be_no_one_solid() {
     let base = "let base = fuse(foot, floor, pin, shoulder, key, leaf);";
     let ribbed = "let welded = fuse(foot, floor, pin, shoulder, key, leaf);
     let rib = move(box(6mm, 6mm, 6mm), -3mm, -3mm, 2mm);
-    let base = move(union(welded, rib), 0mm, 0mm, 0mm);";
+    let corner = move(box(1mm, 1mm, 1mm), -3mm, -3mm, 7mm);
+    let base = cut(union(welded, rib), corner);";
     assert!(STEM.contains(base));
     fs::write(&source, STEM.replace(base, ribbed)).unwrap();
     let (_, diagnostics) = run(&source, "assembly", &[], 1);

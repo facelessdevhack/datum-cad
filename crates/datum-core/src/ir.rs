@@ -2901,6 +2901,10 @@ pub struct Design {
     pub manufacturing: Manufacturing,
     /// Emitted members whose manufacturing changed later in `main`.
     pub emitted_manufacturing: BTreeMap<ShapeId, ObservedManufacturing>,
+    /// By deliverable with a moved group, what [`Self::manufacturing`] said of it at its `emit`, where `main` went on to
+    /// change that: the parts of the group are made so in the listed design ([`crate::taken_apart::listed`]).
+    /// Not rendered.
+    pub emitted_with: BTreeMap<ShapeId, std::sync::Arc<Manufacturing>>,
     /// RETAINED JOINTS (W5): every `ball_joint(...)` / `hinge_joint(...)` spec, in
     /// evaluation order. A [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`]
     /// connector indexes into it. See [`crate::joint`].
@@ -3020,6 +3024,17 @@ pub struct Design {
     /// The heights of the parts that mates without locators stack, where they had to be measured
     /// ([`crate::stack_height`]). Rendered only when there are any.
     pub stacks: crate::stack_height::Stacks,
+    /// By deliverable and member, for the members that the source has in a group which is moved as a whole.
+    /// Only the listed design has any ([`crate::pipeline::CompileResult::machine`]). Rendered only then.
+    pub stands: BTreeMap<(ShapeId, ShapeId), crate::assembly::Stand>,
+    /// By interface, for those that only some deliverables have on a part of a moved group. Only the listed design
+    /// has any. Rendered only then.
+    pub on_parts: BTreeMap<usize, crate::assembly::OnPart>,
+    /// By deliverable the members that are several parts of which something is not looked into, and what and
+    /// why in words. Rendered only when non-empty.
+    pub unseen: BTreeMap<ShapeId, Vec<(ShapeId, String)>>,
+    /// Of a listed design the one of the source. Not rendered.
+    pub written: Option<std::sync::Arc<crate::taken_apart::Written>>,
 }
 
 /// One `place(x);`: the machine stands in `x`. It is put together outside and set into it as a whole, so
@@ -3184,6 +3199,12 @@ impl Design {
         self.is_place(id) || self.is_nothing_but_references(id, crate::mounting::applies(self))
     }
 
+    /// Whether the source does not have `connector`: it holds what is bought in a moved group to a part of it.
+    pub(crate) fn is_made_for_a_group(&self, connector: &Connector) -> bool {
+        let on = self.on_parts.get(&connector.a);
+        on.is_some_and(|on| on.else_on.is_none())
+    }
+
     /// Whether the machine stands in member shape `id`: the design says so (`place(…)`).
     pub fn is_place(&self, id: ShapeId) -> bool {
         self.places.iter().any(|p| p.members.contains(&id))
@@ -3223,6 +3244,8 @@ impl std::fmt::Debug for Design {
             member_names,
             manufacturing,
             emitted_manufacturing,
+            // What is made otherwise than the end of `main` says is rendered.
+            emitted_with: _,
             joints,
             fem_cases,
             rides,
@@ -3263,6 +3286,11 @@ impl std::fmt::Debug for Design {
             seats: _,
             named_shapes: _,
             stacks,
+            stands,
+            on_parts,
+            unseen,
+            // The source text is what it is made from.
+            written: _,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -3386,6 +3414,15 @@ impl std::fmt::Debug for Design {
         // Only a design whose stacks were measured renders them.
         if !stacks.is_empty() {
             d.field("stacks", stacks);
+        }
+        if !stands.is_empty() {
+            d.field("stands", stands);
+        }
+        if !on_parts.is_empty() {
+            d.field("on_parts", on_parts);
+        }
+        if !unseen.is_empty() {
+            d.field("unseen", unseen);
         }
         d.finish()
     }
@@ -3954,9 +3991,12 @@ impl<'d> ManufacturingResolver<'d> {
     }
 
     pub(crate) fn observation(&self, part: ShapeId) -> ObservedManufacturing {
-        if let Some(&captured) = self.design.emitted_manufacturing.get(&part) {
-            return captured;
-        }
+        let captured = self.design.emitted_manufacturing.get(&part).copied();
+        captured.unwrap_or_else(|| self.in_force(part))
+    }
+
+    /// [`Self::observation`] by the assignments alone, whatever an `emit` found.
+    pub(crate) fn in_force(&self, part: ShapeId) -> ObservedManufacturing {
         let m = &self.design.manufacturing;
         match self.ctx.get(part.0).and_then(|cs| cs.first()) {
             Some(c) => ObservedManufacturing::from_context(m, c),
@@ -4012,6 +4052,16 @@ impl Design {
     /// [`ManufacturingResolver`]).
     pub fn manufacturing_resolver(&self) -> ManufacturingResolver<'_> {
         ManufacturingResolver::new(self, None)
+    }
+
+    /// [`Self::manufacturing_resolver`] as if nothing were a member of one of these.
+    pub(crate) fn resolver_without(
+        &self,
+        these: &std::collections::BTreeSet<ShapeId>,
+    ) -> ManufacturingResolver<'_> {
+        let included = self.shapes.iter().map(|s| !these.contains(&s.id));
+        let included: Vec<bool> = included.collect();
+        ManufacturingResolver::new(self, Some(&included))
     }
 
     /// Manufacturing inherited along the member paths inside this emitted compound.

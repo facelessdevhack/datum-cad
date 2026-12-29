@@ -423,8 +423,13 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
     let mut provides: BTreeMap<ShapeId, Vec<(usize, usize)>> = BTreeMap::new();
     for (c, statement) in statements.iter().enumerate() {
         for (s, side) in statement.sides.iter().enumerate() {
-            if let Some(i) = design.interfaces.get(side.interface) {
-                provides.entry(i.face.shape).or_default().push((c, s));
+            let own = design.interfaces.get(side.interface);
+            let own = own.map(|i| i.face.shape);
+            // (Not every deliverable has it there.)
+            let elsewhere = design.on_parts.get(&side.interface);
+            let elsewhere = elsewhere.and_then(|on| Some(on.else_on?.0));
+            for shape in own.into_iter().chain(elsewhere) {
+                provides.entry(shape).or_default().push((c, s));
             }
         }
     }
@@ -472,8 +477,14 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
                 if records > MAX_RECORDS {
                     break;
                 }
+                let interface = statements[c].sides[s].interface;
+                let is_here = graph.shape_of(design, interface) == id;
+                let frame = graph.frame_of(design, interface).filter(|_| is_here);
+                let Some(frame) = frame else {
+                    continue;
+                };
                 let before = found[c][s].len;
-                found[c][s].add(at.compose(&statements[c].sides[s].frame));
+                found[c][s].add(at.compose(&frame));
                 records += found[c][s].len - before;
             }
             records <= MAX_RECORDS
@@ -481,9 +492,9 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
         let mut budget = MAX_STEPS;
         let mut whole = true;
         let machine = Machine::new(design, &graph);
-        // What the list has is walked, and what is bought beside its own parts. A shape that a member
-        // has at one place many times is walked there once.
-        let mut seen = vec![BTreeSet::new(); graph.parts.len()];
+        // What the list has is walked, and what is bought beside its own parts. A shape that is at one
+        // place many times is walked there once.
+        let mut seen = BTreeSet::new();
         let listed = machine.bodies.iter().map(|b| (b.member, b.shape, b.at));
         let beside = machine.groups.iter().flat_map(|group| {
             let layout = &machine.layouts[group.layout];
@@ -495,8 +506,7 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
                 design,
                 at: Some(poses[member].compose(&at)),
             };
-            let seen = &mut seen[member];
-            whole &= walk_more(design, shape, start, &mut budget, seen, |id, m| {
+            whole &= walk_more(design, shape, start, &mut budget, &mut seen, |id, m| {
                 let Some(at) = m.at else {
                     return false;
                 };

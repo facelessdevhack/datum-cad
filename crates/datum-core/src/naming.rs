@@ -2250,23 +2250,20 @@ pub struct PartsLine {
 pub fn parts_list(design: &Design, roots: &[ShapeId]) -> Vec<PartsLine> {
     let mut out: BTreeMap<String, PartsLine> = BTreeMap::new();
     let mut seen: std::collections::BTreeSet<ShapeId> = std::collections::BTreeSet::new();
-    let member_of = |s: ShapeId| -> Option<String> {
-        design
-            .member_names
-            .iter()
-            .chain(&design.spread_names)
-            .rev()
-            .find(|(x, _)| *x == s)
-            .map(|(_, n)| crate::part_plan::base_name(n))
+    let member_of = |root: ShapeId, s: ShapeId| -> Option<String> {
+        let names = design.member_names.iter().chain(&design.spread_names);
+        let named = names.rev().find(|(x, _)| *x == s).map(|(_, n)| n);
+        let in_group = design.stands.get(&(root, s)).map(|stand| &stand.name);
+        in_group.or(named).map(|n| crate::part_plan::base_name(n))
     };
-    let add = |s: ShapeId, assembly: bool, out: &mut BTreeMap<String, PartsLine>| {
+    let add = |root, s: ShapeId, assembly: bool, out: &mut BTreeMap<String, PartsLine>| {
         if let Some(n) = design.part_name(s) {
             out.entry(n.to_string())
                 .or_insert_with(|| PartsLine {
                     qty: 0,
                     name: n.to_string(),
                     assembly,
-                    member: member_of(s),
+                    member: member_of(root, s),
                 })
                 .qty += 1;
         }
@@ -2292,6 +2289,7 @@ pub fn parts_list(design: &Design, roots: &[ShapeId]) -> Vec<PartsLine> {
         if members != [root] && pose.is_none() {
             add(
                 root,
+                root,
                 design.manufacturing.assemblies.contains(&root),
                 &mut out,
             );
@@ -2299,7 +2297,7 @@ pub fn parts_list(design: &Design, roots: &[ShapeId]) -> Vec<PartsLine> {
         for m in members {
             if (seen.insert(m) || m == root) && pose.is_none_or(|pose| pose.recounted.contains(&m))
             {
-                add(m, false, &mut out);
+                add(root, m, false, &mut out);
             }
         }
     }
