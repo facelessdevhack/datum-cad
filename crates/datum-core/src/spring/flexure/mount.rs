@@ -110,10 +110,8 @@ fn plan(
         .map(|p| placement_of(&lowered.placements, p.shape))
         .collect::<Option<_>>()
         .ok_or_else(|| unsupported("a finished mounting body is missing"))?;
-    let bodies: Vec<_> = handles.iter().copied().map(Some).collect();
-    let outside: Vec<usize> = (1..n).filter(|&m| !is_place(m)).collect();
-    let behind =
-        crate::insertion::far_side::behind_straight(design, graph, (&bodies, &outside), backend);
+    let bodies = handles.clone();
+    let behind = crate::insertion::far_side::left_behind(design, graph, solved, bodies, backend);
     if !behind.is_empty() {
         return Err(unsupported(
             "pre-joined insertion does not prove what goes in when the machine stands in its place, from the far side of that",

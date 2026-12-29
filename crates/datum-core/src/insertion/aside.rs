@@ -41,9 +41,6 @@ const PAST_MM: f64 = 2.0;
 /// How far apart (mm) the poses of a body that slides along another one are looked at.
 const STEP_MM: f64 = 1.0;
 
-/// So far (mm) from its place it is asked whether a body is held there by one without a mesh.
-const SOON_MM: f64 = 10.0;
-
 /// Two bodies that reach deeper (mm) into each other than this run into each other: more than their
 /// meshes are off.
 const DEEP_MM: f64 = 2.0 * CONTACT_TOLERANCE_MM;
@@ -132,13 +129,11 @@ impl<'a> Asked<'a> {
         let mut geom = geom.clone();
         geom.both_ways[0] = true;
         // (Hardware that is carried along needs no tool.)
-        for i in bodies
-            .iter()
-            .filter_map(|x| x.checked_sub(geom.graph.parts.len()))
-        {
+        let members = geom.graph.parts.len();
+        for i in bodies.iter().filter_map(|x| x.checked_sub(members)) {
             geom.items[i] = None;
         }
-        // (What snaps into one of them does so when all of it goes in.)
+        // (What snaps into the place does so when all of it goes in.)
         let snaps = |x: usize| match geom.motions.get(x) {
             Some(JointMotion::Snap { partner, .. }) => there.contains(partner),
             _ => false,
@@ -148,9 +143,8 @@ impl<'a> Asked<'a> {
             false => (x, geom.mover_along(backend, x, 0)),
         });
         let unit: Vec<(usize, Mover)> = unit.collect();
-        let pairs = there
-            .iter()
-            .flat_map(|&o| (0..bodies.len()).map(move |i| (i, o)));
+        let pairs = there.iter();
+        let pairs = pairs.flat_map(|&o| (0..bodies.len()).map(move |i| (i, o)));
         Asked {
             m: 0,
             pairs: pairs.collect(),
@@ -162,121 +156,50 @@ impl<'a> Asked<'a> {
         }
     }
 
-    /// The way out along `axis`, after that `first` leg if there is one.
-    fn along(&self, (first, axis): Legs) -> Candidate {
-        match first {
-            Some(first) => self.way(first, axis),
-            None => Candidate {
-                axis,
-                retraction: retraction_along(&self.geom.boxes, &self.reach, axis),
-                pre: None,
-            },
-        }
-    }
-
-    /// Whether it gets out on that way.
-    pub(super) fn gets_out(&mut self, backend: &mut impl GeometryBackend, way: Legs) -> bool {
-        self.free(backend, self.along(way))
-    }
-
-    /// Whether it runs into something on that way, as far as that is soon known: by the meshes, or, where there is
-    /// none, at the start.
-    pub(super) fn runs_into_it(&mut self, backend: &mut impl GeometryBackend, way: Legs) -> bool {
-        self.geom.cands[self.m] = vec![self.along(way)];
-        self.pairs.iter().any(|&pair| {
-            let legs = [Leg::First, Leg::Second].into_iter();
-            let mut sweeps = legs.flat_map(|leg| self.sweeps(pair, leg));
-            sweeps.any(|sweep| self.hits(backend, &sweep, SOON_MM))
-        })
-    }
-
-    /// Whether it runs into something so soon (mm) along `axis`, by the same.
-    pub(super) fn is_held(
+    /// Whether it gets out along `axis`, after that `first` leg if there is one.
+    pub(super) fn gets_out(
         &mut self,
         backend: &mut impl GeometryBackend,
-        axis: [f64; 3],
-        soon: f64,
+        (first, axis): Legs,
     ) -> bool {
-        (0..self.pairs.len()).any(|at| {
-            let sweep = self.straight(self.pairs[at], (axis, soon));
-            sweep.is_some_and(|sweep| self.hits(backend, &sweep, soon))
-        })
+        let straight = Candidate {
+            axis,
+            retraction: retraction_along(&self.geom.boxes, &self.reach, axis),
+            pre: None,
+        };
+        let way = first.map_or(straight, |first| self.way(first, axis));
+        self.free(backend, way)
     }
 
-    /// Whether two bodies run into each other on that sweep: by their meshes, or, where the one that stands has
-    /// none, so `soon` (mm) after its start by its pieces ([`super::pieces`]).
-    fn hits(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec, soon: f64) -> bool {
-        if apart_all_the_way(sweep) {
-            return false;
-        }
-        let meet = |backend: &mut _, sweep: &SweepSpec| {
-            let pair = Pair::of(backend, sweep, (self.poses, self.work))?;
-            Some(pair.first_hit(sweep, sweep.travel).is_some())
-        };
-        if let Some(known) = meet(backend, sweep) {
-            return known;
-        }
-        if !matches!(sweep.from, SweepFrom::Seat(_)) {
-            return false;
-        }
-        let so_far = |travel: f64| SweepSpec {
-            travel,
-            samples: super::sample_count(travel),
-            ..*sweep
-        };
-        let near = so_far(sweep.travel.min(soon));
-        // (Where it meets too much of it for one piece: by those that are there, and then the whole.)
-        let (pieces, places, whole) = match self.geom.piece_of(backend, &near) {
-            Some(None) => return false,
-            Some(Some(piece)) => (vec![piece], 4, None),
-            None => (
-                self.geom.pieces.known(backend, sweep.stat),
-                1,
-                Some(sweep.stat),
-            ),
-        };
-        if (pieces.iter()).any(|&stat| meet(backend, &SweepSpec { stat, ..near }) == Some(true)) {
-            return true;
-        }
-        let places = (0..places).map(|k| STEP_MM * f64::from(1 << k));
-        let places: Vec<f64> = places.take_while(|at| *at <= near.travel).collect();
-        pieces.into_iter().chain(whole).any(|stat| {
-            let at = |&at: &f64| self.shares_too_much(backend, &SweepSpec { stat, ..so_far(at) });
-            places.iter().any(at)
-        })
-    }
-
-    /// Whether two bodies share more at the end of that sweep than they may ([`super::Shares`]).
-    fn shares_too_much(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> bool {
-        let (SweepFrom::Seat(body) | SweepFrom::Corner(body, ..)) = sweep.from;
-        let bodies = (body, sweep.stat);
-        let to = sweep.axis.map(|a| a * sweep.travel);
-        if let Some(clear) = self.poses.get(bodies, to).and_then(|known| known.clear) {
-            return !clear;
-        }
-        let mut shared = |at: f64| super::between::shared(backend, bodies, sweep.axis, at);
-        let clear = shared(sweep.travel).is_none_or(|there| {
-            there <= sweep.shares.nothing()
-                || sweep.shares.excuses()
-                    && shared(0.0).is_none_or(|start| there <= sweep.shares.at_a_sample(start))
-        });
-        let known = Known {
-            there: There::Unsure,
-            cap: 0.0,
-            clear: Some(clear),
-        };
-        self.poses.set(bodies, to, known);
-        !clear
-    }
-
-    /// Whether it gets `far` (mm) straight along `axis`.
-    pub(super) fn goes(
+    /// Whether something keeps it from going so `far` (mm) along `axis`.
+    pub(super) fn is_held(
         &mut self,
         backend: &mut impl GeometryBackend,
         axis: [f64; 3],
         far: f64,
     ) -> bool {
-        self.room(backend, axis).is_some_and(|room| room >= far)
+        self.runs_into_it(backend, axis, far)
+            || !self.pairs.clone().into_iter().all(|pair| {
+                let sweep = self.straight(pair, (axis, far));
+                sweep.is_none_or(|sweep| self.proven(backend, &sweep, true))
+            })
+    }
+
+    /// The same, as far as the meshes say: that is soon known.
+    fn runs_into_it(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        axis: [f64; 3],
+        far: f64,
+    ) -> bool {
+        self.pairs.clone().into_iter().any(|pair| {
+            let sweep = self.straight(pair, (axis, far));
+            let sweep = sweep.filter(|sweep| !apart_all_the_way(sweep));
+            sweep.is_some_and(|sweep| {
+                let pair = Pair::of(backend, &sweep, (self.poses, self.work));
+                pair.is_some_and(|pair| pair.first_hit(&sweep, far).is_some())
+            })
+        })
     }
 
     /// So far along `first`, then along `axis` out of the machine.
@@ -458,16 +381,6 @@ impl<'a> Asked<'a> {
         (by.is_some() || !open).then_some((far, by))
     }
 
-    /// Whether all that moves and all that it may meet has a mesh: without, looking for a place to turn takes far
-    /// too long.
-    pub(super) fn has_meshes(&self, backend: &mut impl GeometryBackend) -> bool {
-        let mut all = self.pairs.iter().map(|&(i, o)| (self.unit[i].1.moving, o));
-        all.all(|(own, o)| {
-            let handles = [own, self.geom.handles[o]];
-            handles.iter().all(|&h| backend.collision_mesh(h).is_some())
-        })
-    }
-
     /// Its ways out that turn aside where nothing is in the way, along each pair of a direction `straight`
     /// on, `least` (mm) at least, and one of the `asides`: at most `most`, and those that are found for its work.
     pub(super) fn ways_aside(
@@ -480,7 +393,7 @@ impl<'a> Asked<'a> {
         // Every straight leg that leads somewhere: the long ones first.
         let mut short = Vec::new();
         for &axis in straight {
-            if least > NEAR_MM && self.is_held(backend, axis, least) {
+            if least > NEAR_MM && self.runs_into_it(backend, axis, least) {
                 continue;
             }
             let Some(room) = self.room(backend, axis).filter(|room| *room >= least) else {

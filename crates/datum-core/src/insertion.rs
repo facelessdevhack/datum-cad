@@ -253,7 +253,6 @@ pub(crate) use grip::short_insert;
 pub use grip::{Hold, HoldBy};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
 pub use no_way::{Body, NoWay, Stuck};
-pub(crate) use place::that_come_last;
 pub use proof::Proof;
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 pub(crate) use shares::Shares;
@@ -514,6 +513,8 @@ pub struct InsertionOrder {
     pub in_place: Option<InPlace>,
     /// The members that lie in that place before the machine is set into it.
     pub there_first: Vec<usize>,
+    /// The members of the places that the machine is set into last, with all that it stands in by then.
+    pub there_last: Vec<usize>,
 }
 
 /// A place in the mounting order ([`InsertionOrder::in_place`]).
@@ -523,9 +524,6 @@ pub struct InPlace {
     pub members: usize,
     /// How many steps of [`InsertionOrder::hardware`] are done.
     pub hardware: usize,
-    /// Whether that is without the places that come last ([`place::that_come_last`]): the machine is set
-    /// into those when all of this is done.
-    pub some_last: bool,
 }
 
 /// See [`InsertionOrder::joint_ways`].
@@ -1012,10 +1010,11 @@ fn solve_order_legacy(
                 None => insertion_status(design, graph, &placements, backend, c, placed, sweep),
                 Some(t) => t.status(backend, c, placed, sweep),
             });
-            if let stack::Fitted::Order(order, _, in_place) = &fitted {
-                let outside = &order[..in_place.map_or(order.len(), |p| p.members)];
-                let bodies = (&stack.handles[..], outside);
-                let behind = far_side::behind_straight(design, graph, bodies, backend);
+            let bodies: Option<Vec<Handle>> = stack.handles.iter().copied().collect();
+            if let (stack::Fitted::Order(order, _, in_place), Some(bodies)) = (&fitted, bodies) {
+                let there = in_place.map_or(&[][..], |p| &order[p.members..]);
+                let mut behind = far_side::left_behind(design, graph, solved, bodies, backend);
+                behind.retain(|m| !there.contains(m));
                 if !behind.is_empty() {
                     return far_side::not_lowered(design, graph, behind);
                 }
@@ -1215,33 +1214,29 @@ fn solve_order_located(
     let as_written = design;
     let mut solve = |design: &Design, backend: &mut _| {
         let mut solve = |count: Count, wanted: Wanted| {
-            judged.some_last.set(false);
-            judged.there_first.take();
-            let mut order = solve_order_located_on(
-                (design, as_written),
-                graph,
-                solved,
-                backend,
-                uncertified,
-                (search, seed_trials),
-                (count, false, None, false, wanted),
-                (&mut untraced, &judged),
-            );
-            let (some_last, first) = (judged.some_last.get(), judged.there_first.take());
-            if order.is_ordered() && (some_last || !first.is_empty()) {
-                // (Something may lie there first, and nothing go in after that.)
-                let all = InPlace {
-                    members: order.order.len(),
-                    hardware: order.hardware.len(),
-                    some_last,
-                };
-                order.in_place.get_or_insert(all).some_last = some_last;
-                order.there_first = first;
-            }
-            order
+            let mut on = |way: usize, wanted: Wanted| {
+                judged.way_out.set(way);
+                let order = solve_order_located_on(
+                    (design, as_written),
+                    graph,
+                    solved,
+                    backend,
+                    uncertified,
+                    (search, seed_trials),
+                    (count, false, None, false, wanted),
+                    (&mut untraced, &judged),
+                );
+                let out = judged.out.take();
+                (out.ways, out.told(order))
+            };
+            // (Where the way out of the place that leaves the least behind finds no order, another one may.)
+            let (ways, first) = on(0, wanted);
+            let mut others = (1..ways).filter(|_| !first.is_ordered());
+            let ordered = |way| Some(on(way, Wanted::Order).1).filter(InsertionOrder::is_ordered);
+            others.find_map(ordered).unwrap_or(first)
         };
         judged.whatever_is_bought.set(false);
-        let mut order = along_a_way_out(&judged, || solve(Count::Aboard, Wanted::Verdict));
+        let mut order = solve(Count::Aboard, Wanted::Verdict);
         // The search with springs has no way back to a bought part that has to go on later than its
         // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
         let springs = !design.spring_sites.is_empty();
@@ -1274,39 +1269,6 @@ fn solve_order_located(
 /// (`None`: that is asked here). `aside`: what is stuck is asked where it can turn aside ([`aside`]).
 /// `as_written`: the design without the places that a search tries; `judged`: what the searches before this
 /// one have judged.
-/// The order that `solve` finds, taking the machine out of its place on one way after the other
-/// ([`Judged::way_out`]) until there is one, or else what it says of the first way.
-fn along_a_way_out(judged: &Judged, mut solve: impl FnMut() -> InsertionOrder) -> InsertionOrder {
-    let mut along = |way: usize, to_the_end: bool| {
-        judged.way_out.set(way);
-        judged.to_the_end.set(to_the_end);
-        judged.ways_out.set(0);
-        judged.gave_up.set(false);
-        solve()
-    };
-    let first = along(0, false);
-    let gave_up = judged.gave_up.get();
-    if first.is_ordered() || judged.ways_out.get() < 2 {
-        return first;
-    }
-    // (How many there are is only known from the second one on.)
-    let mut way = 1;
-    while way < judged.ways_out.get() {
-        let other = along(way, false);
-        if other.is_ordered() {
-            return other;
-        }
-        way += 1;
-    }
-    let first = match gave_up {
-        true => along(0, true),
-        false => first,
-    };
-    judged.way_out.set(0);
-    judged.to_the_end.set(false);
-    first
-}
-
 #[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
     (design, as_written): (&Design, &Design),
@@ -1439,7 +1401,6 @@ fn solve_order_located_on(
             let order = spots::wherever(&settled.bolts, |bolts| {
                 let own = Judged::default();
                 own.way_out.set(judged.way_out.get());
-                own.to_the_end.set(judged.to_the_end.get());
                 let order = solve_order_located_on(
                     (design, as_written),
                     graph,
@@ -1450,10 +1411,7 @@ fn solve_order_located_on(
                     (count, each, Some(bolts), aside, wanted),
                     (untraced, &own),
                 );
-                judged.ways_out.set(own.ways_out.get());
-                judged.gave_up.set(own.gave_up.get());
-                judged.some_last.set(own.some_last.get());
-                judged.there_first.replace(own.there_first.take());
+                judged.out.replace(own.out.take());
                 in_the_ways.push((order.detail.clone(), own.in_the_way.take()));
                 order
             });
@@ -1796,9 +1754,7 @@ fn solve_order_located_on(
         graph,
         items,
         aboard,
-        left_behind: Vec::new(),
-        there_first: Vec::new(),
-        last: Vec::new(),
+        out: far_side::Out::default(),
         sboxes: boxes.iter().map(trusted_box).collect(),
         handles,
         boxes,
@@ -1825,30 +1781,13 @@ fn solve_order_located_on(
         // A bolt between two bought bodies on one part goes along like them ([`aboard`]).
         geom.reload_hardware();
     }
-    // Along the way that this search is to take out of the place the machine stands in.
     let began = std::time::Instant::now();
     let springs = spring_poses.elements.iter().map(|s| s.members);
     let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
-    let last = place::that_come_last(design, graph);
-    if !springs.flat_map(|m| [m.a, m.b]).any(|m| last.contains(&m)) {
-        geom.last = last;
-    }
-    // (All the other ways take long to ask: only where the first one finds no order.)
-    let way = judged.way_out.get();
-    let left = geom.left_behind((solved, &parents), way == 0, backend);
+    let seats: Vec<usize> = springs.flat_map(|m| [m.a, m.b]).collect();
+    geom.leave_the_place(judged.way_out.get(), (solved, &parents), &seats, backend);
     crate::ride_assembly::note("insertion order: out of the place as one", began);
-    (judged.ways_out).set(left.by_way.len() + usize::from(left.others && way == 0));
-    match left.by_way.get(way) {
-        Some(left) => {
-            geom.leave_behind(left);
-            place::come_round(&mut geom, solved, backend);
-        }
-        None if way > 0 => return indeterminate("there is no other way out of the place".into()),
-        // (Without that all of the place is there at once.)
-        None => geom.last.clear(),
-    }
-    judged.some_last.set(!geom.last.is_empty());
-    (judged.there_first.borrow_mut()).clone_from(&geom.there_first);
+    judged.out.replace(geom.out.clone());
     if with_springs {
         let scene = (spring_poses, hardware);
         return solve_spring_order(&mut geom, solved, scene, (wanted, judged), backend);
@@ -2021,22 +1960,9 @@ fn solve_order_located_on(
                 stands_there = still;
                 continue;
             }
-            // (Another way out of the place may do without a search for paths with turns.)
-            let others = judged.way_out.get() + 1 < judged.ways_out.get();
-            if others && !judged.to_the_end.get() {
-                judged.gave_up.set(true);
-                return indeterminate("another way out of the place comes first".to_string());
-            }
             if chain.is_empty() && !all_may_leave {
                 let near = place::over(&geom, &mut judge, backend, &state.present);
                 let steps = geom.steps(&state.present);
-                // (What goes in from the far side may have to come round something of the place.)
-                let there = (near.clone(), &state.present[..]);
-                if !geom.left_behind.is_empty()
-                    && geom.turn_aside(solved, &mut judge, backend, there)
-                {
-                    continue;
-                }
                 if !steps.iter().all(|m| near.contains(m)) {
                     let there = (&state.present[..], &maneuvers[..], Some(&near[..]));
                     let found = along_a_path(&geom, solved, &mut judge, backend, there);
@@ -2232,7 +2158,7 @@ fn solve_order_located_on(
         let mut stranding: Vec<usize> = Vec::new();
         let mut tried = 0usize;
         let mut in_order = remaining.clone();
-        in_order.sort_by_key(|m| (!geom.there_first.contains(m), !geom.bought(*m)));
+        in_order.sort_by_key(|&m| (!geom.out.first.contains(&m), !geom.bought(m)));
         if removal.is_some() {
             in_order.clear();
         }
@@ -3450,7 +3376,6 @@ impl Mounted {
     /// The machine, as far as it is put together by now, stands in its place from here on.
     fn set_into_the_place(&mut self) {
         self.in_place = Some(InPlace {
-            some_last: false,
             members: self.order.len(),
             hardware: self.hardware.len(),
         });
@@ -6734,19 +6659,14 @@ impl SpringSearch<'_> {
         let geom = &*self.geom.clone();
         let there = geom.the_place().any(|p| present[p]);
         if !there && self.sub_base.is_none() {
-            let first = geom.there_first.iter().copied();
+            let first = geom.out.first.iter().copied();
             return first.filter(|&x| present[x]).collect();
         }
         if !there || self.stays_there || self.sub_base.is_some() {
             return Vec::new();
         }
         let judge = self.judge.get_or_insert_with(|| spring_judge(geom));
-        // (What covers the others is a long question.)
-        let free = place::left_behind_and_free(geom, judge, backend, present);
-        match free {
-            Some(m) => vec![m],
-            None => place::over(geom, judge, backend, present),
-        }
+        place::over(geom, judge, backend, present)
     }
 
     /// Every part that comes out is out: so must the hardware be that is left
@@ -8630,13 +8550,8 @@ struct LocatedGeom<'a> {
     items: Vec<Option<hardware::Item>>,
     /// The environment geometry that goes along with a part ([`aboard`]).
     aboard: Aboard,
-    /// What goes into the place the machine stands in from the far side of it, the last one first
-    /// ([`far_side`]).
-    left_behind: Vec<usize>,
-    /// What lies in the place before the machine is set into it ([`place::come_round`]).
-    there_first: Vec<usize>,
-    /// The members of the places that come last ([`place::that_come_last`]).
-    last: Vec<usize>,
+    /// How the machine leaves the place it stands in.
+    out: far_side::Out,
     /// Each member's seated handle.
     handles: Vec<Handle>,
     /// Each member's measured box (the retraction is derived from it).
@@ -8707,17 +8622,9 @@ struct Judged {
     tilts_blocked: std::cell::RefCell<BTreeMap<usize, Vec<stuck::Blocked>>>,
     /// Whether some part goes in in no order wherever the bought parts go in.
     whatever_is_bought: std::cell::Cell<bool>,
-    /// Which way out of the place is taken, where that leaves something behind ([`far_side`]), and how many
-    /// the last search had.
+    /// The way on which the machine leaves its place ([`far_side`]), and how it did in the last search.
     way_out: std::cell::Cell<usize>,
-    ways_out: std::cell::Cell<usize>,
-    /// Whether a search is made to its end though there is another way, and whether the last one was not.
-    to_the_end: std::cell::Cell<bool>,
-    gave_up: std::cell::Cell<bool>,
-    /// Whether the last one had places that come last ([`place::that_come_last`]).
-    some_last: std::cell::Cell<bool>,
-    /// [`InsertionOrder::there_first`] of the last one.
-    there_first: std::cell::RefCell<Vec<usize>>,
+    out: std::cell::RefCell<far_side::Out>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,
 }
@@ -10575,27 +10482,11 @@ impl LocatedGeom<'_> {
             return st;
         }
         let st = match spec.from.build(backend) {
-            _ if self.ends_at_once(backend, spec) => Status::Fail,
             Ok(h) => self.swept_at(backend, spec, &key, h),
             Err(()) => Status::Indeterminate,
         };
         self.sweeps.set(key, st);
         st
-    }
-
-    /// Whether a long sweep fails on its first few millimetres already, past a body without a mesh: that is
-    /// soon known, by the piece of it there ([`pieces`]).
-    fn ends_at_once(&self, backend: &mut impl GeometryBackend, spec: &SweepSpec) -> bool {
-        const FIRST_MM: f64 = 10.0;
-        let near = SweepSpec {
-            travel: FIRST_MM,
-            samples: sample_count(FIRST_MM),
-            ..*spec
-        };
-        spec.travel > 2.0 * FIRST_MM
-            && crate::collide::enabled()
-            && backend.collision_mesh(spec.stat).is_none()
-            && self.swept(backend, &near) == Status::Fail
     }
 
     /// [`Self::swept`] with the moving body built (`moving`), not memoized here.
@@ -12922,6 +12813,52 @@ fn member_list(members: &[usize]) -> String {
         .map(|m| format!("#{m}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// A [`LocatedGeom`] over `design` with the given handles and boxes: one straight `+Z`
+/// candidate per member, no joint motions, no screws.
+fn bare_geom<'a>(
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+    handles: Vec<Handle>,
+    boxes: Vec<BBox>,
+) -> LocatedGeom<'a> {
+    let n = handles.len();
+    LocatedGeom {
+        design,
+        graph,
+        items: Vec::new(),
+        aboard: Aboard::default(),
+        out: far_side::Out::default(),
+        sboxes: boxes.iter().map(trusted_box).collect(),
+        handles,
+        boxes,
+        cands: vec![
+            vec![Candidate {
+                axis: [0.0, 0.0, 1.0],
+                retraction: 30.0,
+                pre: None,
+            }];
+            n
+        ],
+        minor: vec![0..0; n],
+        left_out: vec![0; n],
+        slid: vec![false; n],
+        diag_from: vec![1; n],
+        both_ways: vec![false; n],
+        motions: vec![JointMotion::Straight; n],
+        extra: vec![ExtraSnaps::default(); n],
+        coax: CoaxialPairs::new(design, graph),
+        screw_cuts: Vec::new(),
+        sweeps: SweepMemo::default(),
+        plans: PlanMemo::default(),
+        resolves: ResolveMemo::default(),
+        corner_meshes: CornerMeshes::default(),
+        pieces: Default::default(),
+        seated: Default::default(),
+        overlaps: Default::default(),
+        poses: Default::default(),
+    }
 }
 
 #[cfg(test)]
@@ -15309,54 +15246,6 @@ mod tests {
             _trans: [f64; 3],
         ) -> GeometryResult<Handle> {
             Err(GeometryError::new("scripted: the solid cannot be located"))
-        }
-    }
-
-    /// A [`LocatedGeom`] over `design` with the given handles and boxes: one straight `+Z`
-    /// candidate per member, no joint motions, no screws.
-    pub(super) fn bare_geom<'a>(
-        design: &'a Design,
-        graph: &'a AssemblyGraph,
-        handles: Vec<Handle>,
-        boxes: Vec<BBox>,
-    ) -> LocatedGeom<'a> {
-        let n = handles.len();
-        LocatedGeom {
-            design,
-            graph,
-            items: Vec::new(),
-            aboard: Aboard::default(),
-            left_behind: Vec::new(),
-            there_first: Vec::new(),
-            last: Vec::new(),
-            sboxes: boxes.iter().map(trusted_box).collect(),
-            handles,
-            boxes,
-            cands: vec![
-                vec![Candidate {
-                    axis: [0.0, 0.0, 1.0],
-                    retraction: 30.0,
-                    pre: None,
-                }];
-                n
-            ],
-            minor: vec![0..0; n],
-            left_out: vec![0; n],
-            slid: vec![false; n],
-            diag_from: vec![1; n],
-            both_ways: vec![false; n],
-            motions: vec![JointMotion::Straight; n],
-            extra: vec![ExtraSnaps::default(); n],
-            coax: CoaxialPairs::new(design, graph),
-            screw_cuts: Vec::new(),
-            sweeps: SweepMemo::default(),
-            plans: PlanMemo::default(),
-            resolves: ResolveMemo::default(),
-            corner_meshes: CornerMeshes::default(),
-            pieces: Default::default(),
-            seated: Default::default(),
-            overlaps: Default::default(),
-            poses: Default::default(),
         }
     }
 

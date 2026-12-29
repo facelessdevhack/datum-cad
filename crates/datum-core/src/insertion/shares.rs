@@ -36,8 +36,8 @@ pub(crate) enum Shares {
     Contact,
     /// Whatever they share where it starts, a press fit too: a coaxial seat.
     Seat,
-    /// Everywhere as much as two parts that stand beside each other, and what they share where it starts: a part
-    /// that goes into the place, and the place, a bought body as it was drawn.
+    /// Everywhere as much as two parts that stand beside each other in the finished machine, which is judged for
+    /// itself: a part, and the place the machine stands in, a bought body as it was drawn.
     Beside,
 }
 
@@ -64,7 +64,7 @@ impl Shares {
 
     /// The pose from which on a sweep is judged that finds nothing shared at the start ([`Swept::from`]).
     pub(super) fn from(self) -> Option<f64> {
-        (self == Shares::Seat).then_some(0.0)
+        matches!(self, Shares::Seat | Shares::Beside).then_some(0.0)
     }
 
     /// Whether more may be shared on the way because it is shared at its start.
@@ -108,15 +108,9 @@ impl LocatedGeom<'_> {
     pub(super) fn shares(&self, m: usize, o: usize) -> Shares {
         match self.is_hardware(m, o) {
             true => Shares::HARDWARE,
-            false if self.goes_beside(m, o) => Shares::Beside,
+            false if self.is_of_the_place(o) => Shares::Beside,
             false => Shares::of_parts(self.coax.contains(m, o)),
         }
-    }
-
-    /// Whether `m` goes into the place from its far side, and `o` is of that.
-    fn goes_beside(&self, m: usize, o: usize) -> bool {
-        let part = self.aboard.part(m).unwrap_or(m);
-        self.left_behind.contains(&part) && self.is_of_the_place(o)
     }
 
     /// [`Self::shares`] of the bodies themselves.
@@ -136,7 +130,7 @@ impl LocatedGeom<'_> {
     pub(super) fn round_the_corner(&self, m: usize, o: usize) -> Shares {
         match self.is_hardware(m, o) {
             true => Shares::HARDWARE,
-            false if self.goes_beside(m, o) => Shares::Beside,
+            false if self.is_of_the_place(o) => Shares::Beside,
             false => Shares::Contact,
         }
     }

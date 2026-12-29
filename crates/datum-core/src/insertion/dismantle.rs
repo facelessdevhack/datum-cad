@@ -478,7 +478,6 @@ impl Dismantling {
         for (at, piece) in self.taken.iter().enumerate().rev() {
             if at + 1 == self.in_the_place {
                 in_place = Some(InPlace {
-                    some_last: false,
                     members: order.len(),
                     hardware: hardware.len(),
                 });

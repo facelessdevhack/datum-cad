@@ -21,50 +21,11 @@ const MORE_MM: f64 = 30.0;
 /// A body in the space of a box: `None` where nothing of it is there.
 type Piece = (BBox, Option<Handle>);
 
-/// The pieces cut so far, by the body they are of (`None`: it is not all solid), and the solids of the bodies that
-/// were asked for those.
+/// The pieces cut so far, by the body they are of. (`None`: it is not all solid.)
 #[derive(Clone, Default)]
-pub(super) struct Pieces(
-    Arc<Mutex<BTreeMap<Handle, Option<Vec<Piece>>>>>,
-    Arc<Mutex<BTreeMap<Handle, Solids>>>,
-);
-
-/// Solids, each with its box.
-type Solids = Vec<(Handle, BBox)>;
+pub(super) struct Pieces(Arc<Mutex<BTreeMap<Handle, Option<Vec<Piece>>>>>);
 
 impl Pieces {
-    /// The solids of a `body` without a mesh, which mostly have one, and whose boxes say what is nowhere near.
-    /// None: it is one solid, or not all of it is, or it has a mesh as a whole.
-    pub(super) fn solids(&self, backend: &mut impl GeometryBackend, body: Handle) -> Solids {
-        if let Some(known) = self.1.lock().ok().and_then(|all| all.get(&body).cloned()) {
-            return known;
-        }
-        let whole = backend.collision_mesh(body).is_some() || !backend.all_solid(body);
-        let solids = match whole {
-            true => Vec::new(),
-            false => backend.solids_of(body).unwrap_or_default(),
-        };
-        let boxed = solids
-            .iter()
-            .map(|&h| Some((h, crate::assembly_collision::member_box(backend, h)?)));
-        let boxed: Option<Solids> = boxed.collect();
-        let solids = boxed.filter(|all| all.len() > 1).unwrap_or_default();
-        if let Ok(mut all) = self.1.lock() {
-            all.insert(body, solids.clone());
-        }
-        solids
-    }
-
-    /// The pieces of `body` that were cut out so far.
-    pub(super) fn known(&self, backend: &mut impl GeometryBackend, body: Handle) -> Vec<Handle> {
-        let all = self.0.lock();
-        let of = all.ok().and_then(|all| all.get(&body).cloned().flatten());
-        let of = of.unwrap_or_default().into_iter();
-        // (One made between two marks of the arena may be gone.)
-        let of = of.filter_map(|(_, piece)| piece);
-        of.filter(|&h| backend.measure_bbox(h).is_ok()).collect()
-    }
-
     /// What of `body` (within `bounds`) is in the box `space`, and maybe some more of it: a body
     /// that stays all inside `space` has the same volume in common with it as with the whole.
     /// `None`: that is not much less than the whole, or it could not be cut.

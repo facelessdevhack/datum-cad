@@ -309,12 +309,6 @@ impl Aboard {
         self.stands.get(m).copied().unwrap_or(false)
     }
 
-    /// The body `x` is of the place too: a solid of one of its members.
-    pub(super) fn stands_too(&mut self, x: usize) {
-        self.stands.resize(self.stands.len().max(x), false);
-        self.stands.push(true);
-    }
-
     /// Whether `x` goes along with a part, and has no step of its own.
     pub(super) fn goes_along(&self, x: usize) -> bool {
         self.of.get(x).is_some_and(Option::is_some)
@@ -586,10 +580,6 @@ impl InsertionOrder {
             .collect();
         if self.is_ordered() && !place.is_empty() {
             let names = crate::assembly::member_display_names(design, graph);
-            let last = match self.in_place.is_some_and(|p| p.some_last) {
-                true => super::place::that_come_last(design, graph),
-                false => Vec::new(),
-            };
             let named = |all: &[usize]| {
                 let all: Vec<String> = all.iter().map(|&m| format!("`{}`", names[m])).collect();
                 crate::mounting::and_list(&all)
@@ -600,10 +590,12 @@ impl InsertionOrder {
                 named(&place)
             ));
             let there = self.in_place.map_or(&[][..], |p| &self.order[p.members..]);
-            let there: Vec<String> = there
-                .iter()
-                .map(|&m| crate::assembly::member_in_words(&names, m))
-                .collect();
+            let in_words = |all: &[usize]| -> Vec<String> {
+                let all = all.iter();
+                all.map(|&m| crate::assembly::member_in_words(&names, m))
+                    .collect()
+            };
+            let there = in_words(there);
             if !there.is_empty() {
                 self.detail.push_str(&format!(
                     "; it stands there when {} {} in, past all of that",
@@ -611,21 +603,18 @@ impl InsertionOrder {
                     if there.len() == 1 { "goes" } else { "go" }
                 ));
             }
-            if !self.there_first.is_empty() {
-                let first = self.there_first.iter();
-                let first: Vec<String> = first
-                    .map(|&m| crate::assembly::member_in_words(&names, m))
-                    .collect();
+            let first = in_words(&self.there_first);
+            if !first.is_empty() {
                 self.detail.push_str(&format!(
                     "; before that {} {} there: the machine is set into its place over it",
                     crate::mounting::and_list(&first),
                     if first.len() == 1 { "lies" } else { "lie" }
                 ));
             }
-            if !last.is_empty() {
+            if !self.there_last.is_empty() {
                 self.detail.push_str(&format!(
                     "; the machine is set into {} last, with all the rest",
-                    named(&last)
+                    named(&self.there_last)
                 ));
             }
         }

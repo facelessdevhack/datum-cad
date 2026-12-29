@@ -621,7 +621,6 @@ impl Stack<'_> {
         for (at, t) in taken.into_iter().enumerate().rev() {
             if into == Some(at) {
                 in_place = Some(InPlace {
-                    some_last: false,
                     members: mounted.len(),
                     hardware: steps.len(),
                 });

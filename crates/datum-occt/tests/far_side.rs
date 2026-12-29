@@ -361,6 +361,65 @@ fn what_is_on_the_far_side_goes_in_when_the_machine_stands_there() {
     }
 }
 
+/// A foot on a table, held by two printed screws from below through discs under that. A ledge is under the rim of the
+/// second disc: that one goes 4 mm down, and then aside, once its screw is out.
+fn on_two_screws() -> String {
+    machine(&format!(
+        "    let tap_a = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
+    let tap_b = move(printed_thread_hole(6mm, 1mm, 9mm), 55mm, 15mm, 0mm);
+    let foot = cut(box(70mm, 30mm, 14mm), fuse(tap_a, tap_b));
+    let slot = move(cylinder(12.4mm, 6mm, z), 15mm, 15mm, -5mm);
+    let slab = move(box(140mm, 100mm, 4mm), -35mm, -35mm, -4mm);
+    let ledge = fuse(move(box(4mm, 30mm, 16mm), 68mm, 0mm, -20mm), move(box(10mm, 30mm, 8.5mm), 62mm, 0mm, -20mm));
+    let table = reference(fuse(cut(slab, fuse(slot, move(slot, 40mm, 0mm, 0mm))), ledge));
+    let round = fuse(move(cylinder(12mm, 3.6mm, z), 0mm, 0mm, -4mm), move(cylinder(24mm, 3mm, z), 0mm, 0mm, -7mm));
+    let disc = cut(round, move(cylinder(6.6mm, 9mm, z), 0mm, 0mm, -8mm));
+    let disc_a = move(disc, 15mm, 15mm, 0mm);
+    let disc_b = move(disc, 55mm, 15mm, 0mm);
+    let head = fuse(move(cylinder(5.2mm, 7.1mm, z), 0mm, 0mm, -7mm), move(cylinder(11mm, 6mm, z), 0mm, 0mm, -13mm));
+    let thread_a = printed_thread(6mm, 1mm, 8mm);
+    let thread_b = printed_thread(6mm, 1mm, 8mm);
+    let screw_a = fuse(thread_a, head);
+    let screw_b = fuse(thread_b, head);
+    screw(tap_a, thread_a);
+    screw(tap_b, thread_b);
+    let neck = Panel {{ d: 12mm, t: 4mm }};
+    let at_a = move(rotate(m, 1, 0, 0, 180deg), 15mm, 15mm, -4mm);
+    let at_b = move(rotate(m, 1, 0, 0, 180deg), 55mm, 15mm, -4mm);
+    panel_mount(provide(table.a, neck, at_a), provide(disc_a.neck, neck, at_a));
+    panel_mount(provide(table.b, neck, at_b), provide(disc_b.neck, neck, at_b));
+{}    place(table);
+    emit assembly(foot, disc_a, disc_b, screw_a, screw_b, table);
+",
+        joined("attach", ["table", "foot"], "35mm, 25mm, 0mm", ""),
+    ))
+}
+
+// Value: protects=a printed screw from below goes in when the machine stands there, also where it holds nothing but the
+// foot on the table, and each one after its own disc, which it goes through; fails_when=only what a connector joins to
+// the place is asked: a screw is joined to the foot alone, and is put in outside, its head under a table that is not
+// there yet; why_new=an owner's machine got steps with a screw held in the air, and no test saw it; seam=none
+#[test]
+fn a_screw_from_below_goes_in_after_the_disc_it_holds() {
+    let there = ["disc_b", "screw_b", "disc_a", "screw_a"];
+    assert_goes("two discs", &on_two_screws(), &Then(&there));
+    let alone = machine(&format!(
+        "    let tap = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
+    let foot = cut(box(30mm, 30mm, 14mm), tap);
+    let hole = move(cylinder(6.6mm, 6mm, z), 15mm, 15mm, -5mm);
+    let table = reference(cut(move(box(100mm, 100mm, 4mm), -35mm, -35mm, -4mm), hole));
+    let thread = printed_thread(6mm, 1mm, 8mm);
+    let shank = move(cylinder(5.2mm, 7.1mm, z), 0mm, 0mm, -7mm);
+    let s = fuse(thread, shank, move(cylinder(11mm, 6mm, z), 0mm, 0mm, -10mm));
+    screw(tap, thread);
+{}    place(table);
+    emit assembly(foot, s, table);
+",
+        joined("attach", ["table", "foot"], "25mm, 25mm, 0mm", ""),
+    ));
+    assert_goes("a screw alone", &alone, &Then(&["s"]));
+}
+
 /// `src` with a second place, a floor `gap` under the table's plane that is joined to the foot alone.
 fn over_a_loose_floor(src: &str, gap: &str) -> String {
     let joint = joined(
@@ -403,7 +462,7 @@ fn a_place_that_nothing_goes_into_comes_last() {
     let steps = [
         "Place `foot`",
         "Set the machine, as it is now, into its place in `table`, where",
-        "Mount `disc`",
+        "Put `disc` in place in `table`, moving up (+Z), and hold it there until something else holds it.",
         "Screw `s`",
         "Set the machine, with all that it stands in, into its place in `floor`",
     ];
@@ -412,6 +471,40 @@ fn a_place_that_nothing_goes_into_comes_last() {
     let leg = over_a_loose_floor(&leg_on(SLAB), "-16mm");
     assert_goes("a leg over a loose floor", &leg, &AsOne);
     assert!(!order_of(&leg).detail.contains("last"));
+}
+
+// Value: protects=a place that bolts go through does not come last, though only the ground part is joined to it: the
+// plate that they hold goes in behind the wall when the machine stands before that; fails_when=the machine gets that
+// plate outside and is set into the wall with it (a false pass); why_new=what a bolt goes through was no joint of the
+// place; seam=none
+#[test]
+fn a_place_that_bolts_go_through_does_not_come_last() {
+    let src = plate_below(SLAB)
+        .replace(
+            "    let foot = box(30mm, 30mm, 14mm);",
+            "    let bore = rotate(cylinder(3.4mm, 40mm, z), 1, 0, 0, -90deg);
+    let tap = rotate(cylinder(2.5mm, 9mm, z), 1, 0, 0, -90deg);
+    let holes = fuse(move(bore, 8mm, 25mm, 7mm), move(bore, 22mm, 25mm, 7mm));
+    let taps = fuse(move(tap, 8mm, 21.5mm, 7mm), move(tap, 22mm, 21.5mm, 7mm));
+    let foot = cut(box(30mm, 30mm, 14mm), taps);
+    let wall = reference(cut(move(box(100mm, 10mm, 80mm), -35mm, 30mm, 0mm), holes));
+    let back = cut(move(box(30mm, 4mm, 14mm), 0mm, 40mm, 0mm), holes);
+    let a = move(rotate(m, 1, 0, 0, -90deg), 8mm, 30mm, 7mm);
+    let b = move(rotate(m, 1, 0, 0, -90deg), 22mm, 30mm, 7mm);
+    bolt(provide(foot.a, Seat { d: 1mm }, a), provide(back.a, Seat { d: 1mm }, a), cap_screw(M3, 20));
+    bolt(provide(foot.b, Seat { d: 1mm }, b), provide(back.b, Seat { d: 1mm }, b), cap_screw(M3, 20));",
+        )
+        .replace(
+            "    place(table);",
+            &(joined("attach", ["foot", "wall"], "15mm, 30mm, 11mm", Y)
+                + "    place(wall);\n    place(table);"),
+        )
+        .replace("plate, table);\n}", "plate, back, table, wall);\n}");
+    assert_goes(
+        "a wall with bolts through it",
+        &src,
+        &Then(&["plate", "back"]),
+    );
 }
 
 // Value: protects=several places are there at once: a floor with room under the table changes nothing, one so near that
@@ -479,7 +572,8 @@ fn on_two_pins(ahead: bool, lip: bool) -> String {
 // Value: protects=which way the machine goes into its place is found where only one of them works: lowered, it would
 // leave behind the part on the wall's pin, which does not go in past the foot, nor lies there first, for it reaches over
 // that; pushed onto that pin, it leaves the other one, which is lowered then; where the first pin is in the way of
-// that, nothing goes in; without the lip the part on the wall lies there first, and the machine is lowered beside it;
+// that, it is slid along the wall, under the part on the pin there, which lies there first, and between two rails
+// nothing goes in; without the lip the part on the wall lies there first, and the machine is lowered beside it;
 // fails_when=only the first of the ways that leave one part behind is tried (no way found for `side`), or one that gets
 // off its pin and then up is not seen to get there; why_new=#460; seam=none
 #[test]
@@ -487,7 +581,12 @@ fn another_way_into_the_place_is_tried() {
     let beside = on_two_pins(false, true);
     assert_goes("a pin beside the way", &beside, &Then(&["up"]));
     let ahead = on_two_pins(true, true);
-    assert_goes("a pin in the way", &ahead, &NotWith("side"));
+    assert_goes("a pin in the way", &ahead, &Then(&["up"]));
+    assert_eq!(order_of(&ahead).first, ["side"]);
+    let rail = "move(box(30mm, 5mm, 10mm), 0mm, 30.2mm, 0mm)";
+    let rails = format!("reference(fuse({rail}, move({rail}, 0mm, -35.4mm, 0mm), ");
+    let shut = ahead.replace("reference(fuse(", &rails);
+    assert_goes("and rails beside it", &shut, &NotWith("side"));
     for ahead in [false, true] {
         let found = order_of(&on_two_pins(ahead, false));
         assert_eq!(found.says, Says::Ordered, "{}", found.detail);
