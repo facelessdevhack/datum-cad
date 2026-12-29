@@ -928,8 +928,8 @@ fn beside_a_spring(k: &Known, first: &str) -> Known {
     known(format!("{}_beside_a_spring", k.name), k.right, source)
 }
 
-// Value: protects=a spring that stands apart changes nothing about whether the rest goes together (#503);
-// fails_when=the search with springs lacks a way that the other one has.
+// Value: protects=a spring that stands apart changes neither whether the rest goes together (#503) nor whether that is
+// proven, but where that is listed; fails_when=the search with springs lacks a way or a proof that the other one has.
 #[test]
 fn a_spring_that_stands_apart_changes_no_answer() {
     let seeds = |few: &[u64]| match by_hand() {
@@ -941,16 +941,37 @@ fn a_spring_that_stands_apart_changes_no_answer() {
     let lids = seeds(&[26]).into_iter().filter_map(lid);
     let all = channels.map(|k| (k, "body"));
     let all = all.chain(grooves.chain(lids).map(|k| (k, "base")));
-    let mut changed = Vec::new();
+    let (mut changed, mut ordered) = (Vec::new(), Vec::new());
     for (k, first) in all {
         let with = beside_a_spring(&k, first);
-        let [alone, beside] = [&k, &with].map(|k| assembly(k).order == "ORDERED");
-        println!("{}: ordered {alone}, beside a spring {beside}", k.name);
-        if alone != beside {
-            changed.push(with.source);
+        assert_whole(&with);
+        let [alone, beside] = [&k, &with].map(assembly);
+        let told = |s: &Said| match s.proven {
+            Some(_) => format!("{}, proven", s.order),
+            None => s.order.to_string(),
+        };
+        if told(&alone) != told(&beside) {
+            changed.push(format!(
+                "{}: {}; beside a spring {}",
+                k.name,
+                told(&alone),
+                told(&beside)
+            ));
+        }
+        if (alone.order == "ORDERED") != (beside.order == "ORDERED") {
+            ordered.push(with.source);
         }
     }
-    assert!(changed.is_empty(), "{}", changed.join("\n"));
+    println!("{}", changed.join("\n"));
+    assert!(ordered.is_empty(), "{}", ordered.join("\n"));
+    if by_hand().is_none() {
+        // (The search with springs says that it found none, and proves nothing about two parts.)
+        let known = [
+            "channel_1_5_shut: NO-ORDER, proven; beside a spring INDETERMINATE",
+            "channel_1_6_open: NO-ORDER; beside a spring INDETERMINATE",
+        ];
+        assert_eq!(changed, known);
+    }
 }
 
 const SLIDE: &str = r#"struct Seat { d: Length }
