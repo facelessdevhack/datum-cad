@@ -398,7 +398,7 @@ fn on_two_screws() -> String {
 // Value: protects=a printed screw from below goes in when the machine stands there, also where it holds nothing but the
 // foot on the table, and each one after its own disc, which it goes through; fails_when=only what a connector joins to
 // the place is asked: a screw is joined to the foot alone, and is put in outside, its head under a table that is not
-// there yet; why_new=an owner's machine got steps with a screw held in the air, and no test saw it; seam=none
+// there yet; why_new=a machine got steps with a screw held in the air, and no test saw it; seam=none
 #[test]
 fn a_screw_from_below_goes_in_after_the_disc_it_holds() {
     let there = Then(&["disc_b", "screw_b", "disc_a", "screw_a"]);
@@ -729,23 +729,23 @@ fn a_washer_lies_there_before_the_machine() {
 // Value: protects=a washer cut out round the sheet of a handle under the table, whose lower plate it reaches over, is
 // pushed there from the side, so before the stud comes down through it, and the nut goes on when the machine stands
 // there; fails_when=the washer is put on the stud outside of the table (all of it ORDERED before #460), or no way is
-// found for it: a leg of an owner's machine stands like that; why_new=the washer over a shelf has no nut, and may lie
+// found for it; why_new=the washer over a shelf has no nut, and may lie
 // down on that; seam=none
 #[test]
 fn a_washer_that_no_longer_passes_once_the_leg_stands_lies_there_first() {
     let src = machine(&format!(
-        "    let thread = move(rotate(printed_thread(6mm, 1mm, 6mm), 1, 0, 0, 180deg), 15mm, 15mm, -12.5mm);
-    let foot = fuse(box(30mm, 30mm, 14mm), move(cylinder(5mm, 12.7mm, z), 15mm, 15mm, -12.6mm), thread);
-    let slab = cut({SLAB}, move(cylinder(7.7mm, 20mm, z), 15mm, 15mm, -15mm));
-    let handle = fuse(move(box(20mm, 2mm, 5mm), 23mm, 14mm, -14.5mm), move(box(20mm, 10mm, 2mm), 23mm, 10mm, -16mm));
+        "    let thread = move(rotate(printed_thread(6mm, 1mm, 6mm), 1, 0, 0, 180deg), 15mm, 15mm, -13mm);
+    let foot = fuse(box(30mm, 30mm, 14mm), move(cylinder(5mm, 13.2mm, z), 15mm, 15mm, -13.1mm), thread);
+    let slab = cut({SLAB}, move(cylinder(9mm, 20mm, z), 15mm, 15mm, -15mm));
+    let handle = fuse(move(box(20mm, 2mm, 6mm), 23mm, 14mm, -15.5mm), move(box(20mm, 10mm, 2mm), 23mm, 10mm, -17mm));
     let table = reference(fuse(slab, handle));
-    let round = cut(move(cylinder(26mm, 2.5mm, z), 15mm, 15mm, -12.5mm), move(cylinder(6.6mm, 5mm, z), 15mm, 15mm, -14mm));
+    let round = cut(move(cylinder(28mm, 3mm, z), 15mm, 15mm, -13mm), move(cylinder(7mm, 5mm, z), 15mm, 15mm, -14mm));
     let washer = cut(round, move(box(20mm, 3mm, 5mm), 22mm, 13.5mm, -14mm));
-    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 5mm), 1, 0, 0, 180deg), 15mm, 15mm, -12.7mm);
-    let nut = cut(move(cylinder(12mm, 5mm, z), 15mm, 15mm, -17.7mm), hole);
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 5mm), 1, 0, 0, 180deg), 15mm, 15mm, -13.2mm);
+    let nut = cut(move(cylinder(12mm, 5mm, z), 15mm, 15mm, -18.2mm), hole);
     screw(hole, thread, turning(hole));
     let at = move(rotate(m, 1, 0, 0, 180deg), 15mm, 15mm, -10mm);
-    let bore = Panel {{ d: 6.6mm, t: 2.5mm }};
+    let bore = Panel {{ d: 7mm, t: 3mm }};
     panel_mount(provide(table.w, bore, at), provide(washer.w, bore, at));
 {}    place(table);
     emit assembly(foot, washer, nut, table);
