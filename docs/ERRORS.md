@@ -1143,11 +1143,11 @@ put them in, but to loosen them you have to take `cover` (part #2) off first
 **Fix:** nothing, when that is meant. To reach the bolts at any time, give the cover holes over
 their heads (at least as wide as the head + 2 mm for the tool), or move them out from under it.
 
-A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is `NO-ORDER`, and the
-command exits `1`. The report names the part in the way of the bolt or of its tool. That can be one
-of the two parts it holds: a roof over its head, a hole that is missing or too short for the shank,
-or one in the part under the head that is narrower than the bolt (only the part it is screwed into
-may have a core hole).
+A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is [`NO-ORDER`](#no-order), and the
+command exits `1`. That is said where it is proven of the bolt itself: one of the two parts it holds is a roof over its
+head or has no hole for it (only the part it is screwed into may have a core hole), it stands in a third part, or it does
+not reach its thread. Where only no way in was found for it, past a part that might go in later, it is INDETERMINATE and
+the command exits `3`. The report names the part in the way of the bolt or of its tool.
 
 So is a bolt that is too short: one that ends before the part it is screwed into begins, from where its
 head really comes to rest (on a wall beside its seat, say, or on a washer). No tool and no order helps
@@ -1818,7 +1818,8 @@ turn to its assembly pose and push — is blocked by other geometry (a bridge ov
 a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
 carries the insertion-order detail (the trapped parts). The verdict is part of each affected
 joint's own verdict: its line in the gate (`joint #0 … : FAIL`) and the `assembly` line of the
-proof table never read PASS while the write is refused. A ride's chain that cannot be put
+proof table never read PASS while the write is refused. It is proven (the message ends with `proven: …`): where a way was
+only not found, for example past a third part, that is `W0721`, exit `3`. A ride's chain that cannot be put
 together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the gate and on the
 joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
 parts.
@@ -2048,7 +2049,8 @@ metal), the Lipschitz certifier's budget, a locked socket / collar printed in an
 its lock's printability claim does not cover (`E0744`'s note), or (kernel) no kernel /
 `DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
 within its pose budget, or a part whose rest cannot be told from its joint feature: solids that a
-`union` put together (weld them with `fuse`), or a mesh that faces inwards.
+`union` put together (weld them with `fuse`), or a mesh that faces inwards; or no way in was found for a part of the
+machine, and nothing shows that there is none ([INDETERMINATE](#indeterminate)).
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
 `--allow-indeterminate`. A pull of the cross-check that the kernel cannot measure is still decided
 where the parts' collision meshes prove it blocked.
@@ -2710,7 +2712,8 @@ moments report them:
 - **`datum assembly`** (and every write): the chain's open assembly — `E0763` a snap onto the
   open chain blocked, `E0764` a link that cannot get into the track, `E0767` no room for the
   closing snap's stroke, `E0765` / `E0766` a threaded
-  chain colliding / over-bending along the path.
+  chain colliding / over-bending along the path. These are proven where the chain or its track is itself in the way, or
+  parts stand in each other; past anything else that is `W0750` (exit 3), for that might go in after the chain.
 
 #### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
 Wrong arity or type, a path that is not a `closed_point_path` (`` a ride's chain is a closed loop,
@@ -2900,7 +2903,8 @@ between samples (the loop might not close there — the verdict is INDETERMINATE
 past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
 resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
-entry, a threaded clearance or joint range) could not be shown. A threaded ride also needs
+entry, a threaded clearance or joint range) could not be shown, or ran into something other than the chain and its
+track, which might go on after the chain (what `E0763`–`E0767` say where that is proven). A threaded ride also needs
 the circulation to certify at least 0.0002 mm of clearance between each link body and static
 structure. A smaller or unmeasured margin blocks `assembly` and geometry writes with exit 3.
 The diagnostic reports the margin. A pair may also be undecided for a bolt on one of its parts alone: its nut
@@ -3598,10 +3602,12 @@ active-turn bow envelope.
 
 #### E0840 — spring mounting is obstructed
 
-Every supported installation order has a witnessed obstruction or impossible
-stroke. The diagnostic identifies the spring and the blocked action.
+A machine with this spring goes together in no order, and that is proven ([`NO-ORDER`](#no-order)): the
+message ends with the proof (`proven: …`): one of the two seats of a coil is itself in the way of its closing
+stroke, or two parts stand in each other. An action that is
+blocked in every order datum has tried, on the ways it knows, is no proof: that is `W0832`, INDETERMINATE.
 
-It is also the verdict of a proven GUIDE CONFLICT ("no mounting order among datum's
+So is a GUIDE CONFLICT ("no mounting order among datum's
 moves: … may compress printed coil spring #n only with its guide … already fastened to
 the first seat …, but with … in, … cannot go in"): a printed coil whose guide is a third
 part, where the closing member must compress the coil with the guide already fastened to
@@ -3619,11 +3625,9 @@ each guide can bring their own pre-assembled group. The search verifies the benc
 and sweeps the groups and their hardware. For a full coaxial lead-in up to 45° from the
 guide axis, datum can verify a centered carry. The instructions require keeping the coils
 within 0.1 mm radially of their axes and the sweep checks the widened coil envelopes.
-The carry is refused, with a witness and
-so NO-ORDER, only when a guide is too short to reach into the coil's turns at the start of the
+The carry is refused, with a witness, when a guide is too short to reach into the coil's turns at the start of the
 stroke ("… short of spring #N's active turns …: the loaded turns there would ride on no
-guide"). Everything else it cannot prove leaves it unproven (`W0832`, INDETERMINATE), with the
-reason: a guide that does not touch the closing member in the finished assembly ("does not
+guide"). Everything else it cannot prove leaves it unproven, with the reason: a guide that does not touch the closing member in the finished assembly ("does not
 touch … (X mm apart)": it is no stop, though it might still go in on its own through the held
 member, a carry datum does not plan); a guide the closing member is not measured bearing on
 along the push ("is not measured bearing on …": pushing it is not proven to carry the member
@@ -3818,8 +3822,10 @@ how the nut is turned is not known.
 
 #### W0832 — spring mounting path could not be certified
 
-The bounded mounting search could not establish clearance or a supported
-transition, prove that the closure can hold preload, or finish within its cap.
+The bounded mounting search found no order, and nothing shows that there is none: it could not establish
+clearance or a supported transition, met something on every way it tried, could not prove that the closure can hold
+preload, or did not finish within its cap. The line on the order begins with `no way found for …`
+([INDETERMINATE](#indeterminate)).
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification.
@@ -3864,8 +3870,8 @@ part that fastens the stand; a printed leaf whose pad is stopped only by its fin
 stop waits for the last part of the order). The coil's guide
 must be fastened to the first seat before the closing member compresses the coil, held or
 not ("printed coil guide must be fixed to the first seat during installation"); when the
-closing member provably cannot go in once that guide is in, the verdict is the determinate
-`E0840` guide conflict instead of a search stall, unless its guides can CARRY it in (see
+closing member is blocked on every straight path once that guide is in, the verdict is a
+guide conflict instead of a search stall, unless its guides can CARRY it in (see
 `E0840`); the carry is planned in the instructions ("Bring `lid` in … to 2 mm short of its
 place … Push `rod1` in … until its stop meets `lid`. Then push … together 2 mm further").
 W0832 names a carry that is not proven (the full list is under `E0840`): a guide that touches
@@ -5263,7 +5269,41 @@ measured failure — not a false alarm.
 | **0** | `ExitCode::SUCCESS` | Accepted / verified: compiled, and (for verify/build/assembly) every obligation/check was **measured and PASSED**. |
 | **1** | `ExitCode::FAILURE` | Rejected (**any** compile diagnostic of severity Error), OR a measured **hard FAIL**: a failed obligation discharge (D0001), a loose part / collision / obstructed fastener / no insertion order, OR a geometry build failure (including an unsupported `-o` extension). |
 | **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`export`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write — `datum export -o <dir>` writes them all; for `datum assembly -o`: several emitted assemblies); `export -o` not a directory (`E0508`) or nothing to fabricate (`E0509`); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
-| **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result). Distinct from 1 so CI never green-lights an unmeasured design. |
+| **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result), or no way in was found for a part and nothing shows that there is none. Distinct from 1 so CI never green-lights an unmeasured design. |
+
+### NO-ORDER
+
+`datum assembly`: there is no order in which the parts go in, whatever is tried. The line ends with the proof
+(`proven: …`), in `--json` its `reason`:
+
+- `bolt-does-not-fit`: the bolt is too short, or has no place in the two parts it holds. Take another length, or cut the hole.
+- `tool-blocked`: a part that the bolt holds is over its head. Open that part above the bolt.
+- `joint-blocked`, `chain-blocked`: a snap or keyed joint, or a ride's chain, goes together in one way, and its own parts are in
+  that. Free the way of the push.
+- `parts-collide`: two parts, or a bolt with its washer and nut and a part, stand in each other in the finished machine; or
+  bolts need more holes than there are with nothing in their way. Move one, or cut room for it.
+- `spring-refused`: the spring itself is refused where it stands, with the code that is named.
+- `stroke-blocked`: a coil is pressed together between its two seats along its axis, and one of them is in the way of the
+  coil on that stroke. Clear the room of the coil up to its free length.
+- `never-apart`: no motion takes the two parts apart. Make the opening larger than what goes through, or cut one of the parts in two.
+
+Exit `1`. `build`, `export` and `verify` refuse a machine with retained joints then (`E0737`).
+
+### INDETERMINATE
+
+Not a pass, and no proven fault: exit `3`. The line says what is not known. Of the order in which the parts go in it says
+one of two things:
+
+- `INDETERMINATE: no way found for …`: datum has looked for a way in and has found none, which is no proof that there is
+  none. The line names the part, how far it comes when it is taken out of its place, in which direction, what is in its way
+  there, and what was tried. If a search ended at its limit of work, it says so. Free that way (a larger opening, a
+  part in two pieces, another place for the bolt), or try the way by hand, with a print or in the viewer: datum does not say
+  that the machine is wrong. In `--json`: `reason` (`no-way-found`, or `work-limit`), `part`, `farthest_mm`,
+  `direction`, `in_the_way`, and the same of the next parts in `others`.
+- `INDETERMINATE: insertion order is indeterminate: …`: something on the way could not be measured. It is named.
+
+`build`, `export` and `verify` of a machine with retained joints write nothing then (`W0721`), or with
+`--allow-indeterminate` the file, and exit `3` all the same.
 
 ### Per-command behavior (verified)
 

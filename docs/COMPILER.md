@@ -48,7 +48,8 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     insertion.rs             insertion-order solver (keyed-joint turn + snap certified interference); its pairs judged on meshes in parallel
     insertion/hardware.rs    bolts (with washer) and panel nuts as items of the order: their places (`Hardware`, shared with the spring search), ways, tool room, threads; `HardwareStep`, `StuckHardware`
     insertion/dismantle.rs   the state of a located assembly taken apart: verdicts (`Judge`), what has left in which order (`Dismantling`), hardware moved to its earliest place
-    insertion/proof.rs       why no order can exist, whatever is tried (`Proof`): what is measured on a bolt, a spring or a joint alone, two bodies in the same place, two parts that no motion takes apart (proof/apart.rs; the pairs that are asked: proof/pairs.rs); all that a proof may read is in proof/finished.rs: what holds of the finished machine in every order, never a state of the search or a body as it is drawn before it is installed; it adds its sentence to a NO-ORDER, and changes no verdict
+    insertion/proof.rs       why no order can exist, whatever is tried (`Proof`): what is measured on a bolt, a spring or a joint alone, two bodies in the same place, two parts that no motion takes apart (proof/apart.rs; the pairs that are asked: proof/pairs.rs); all that a proof may read is in proof/finished.rs: what holds of the finished machine in every order, never a state of the search or a body as it is drawn before it is installed. `OrderOutcome::Blocked` holds one, and only this file makes one; `explained` has the last word on every order that was not found
+    insertion/no_way.rs      what is told where no way was found and nothing is proven (`NoWay`: INDETERMINATE, exit 3): the parts, how far each comes (`LocatedGeom::farthest` in aside.rs) and what it meets there, what was tried, whether a limit of work ended that
     insertion/reach.rs       whether a bolt gets as far as the part it is screwed into, from where its head sits (`Reach`): the one rule of all three searches, asked before any of them
     insertion/spots.rs       bolts without a locator, all together: where each may be when every other one has a place, too (`settle`), and the search along the mates with bolts at several places (`wherever`); spots/seats.rs: whether each finds a place of its own beside the others (`seats`, a bounded search)
     insertion/stack.rs       those bolts brought into the order of an un-located assembly; stack/judged.rs: the verdicts of each at each of its places, and whether an order is asked for that holds at all of them or at one
@@ -674,7 +675,7 @@ straight way is blocked"; `datum-cli/tests/cli_rigid_paths.rs`): its limit count
 time, and finding none leaves the verdict as it was, or INDETERMINATE where a measurement failed on a leg
 nothing else blocks. Last of all the parts get the ways the faces round them lead
 (`insertion/leads.rs`), so an order found without those stays as it is; which ones (the largest twelve,
-with equal ones up to 24) does not depend on the member order, and a NO-ORDER counts those left out.
+with equal ones up to 24) does not depend on the member order, and where no way is found those left out are counted.
 And what is stuck even then is asked where it can turn aside (`insertion/aside.rs`): where that frees
 something, the search runs once more with those ways, tried before a maneuver or a path with turns.
 A part that collides with another one where both stand is asked neither (`insertion/overlap.rs`): no way

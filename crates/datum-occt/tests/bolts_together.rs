@@ -4,13 +4,14 @@
 mod common;
 
 use common::bolts::{design, ordered, Random};
+use common::orders::{says, Says, BOLTS, COLLIDE};
 use datum_core::accessibility::check_accessibility;
 use datum_core::assembly::{build_graph, solve};
 use datum_core::assembly_export::plan_assembly_export;
 use datum_core::geom::{AssemblyStepItem, GeometryBackend};
-use datum_core::insertion::{InsertionOrder, OrderOutcome};
+use datum_core::insertion::InsertionOrder;
 use datum_occt::OcctBackend;
-use OrderOutcome::{Blocked, Indeterminate, Ordered};
+use Says::{NotFound, NotMeasured, Ordered};
 
 type Point = [f64; 2];
 
@@ -112,10 +113,10 @@ impl Machine {
 }
 
 /// The outcome of the order, and that it is told with all of these words.
-fn is(machine: &Machine, outcome: OrderOutcome, words: &[&str]) -> InsertionOrder {
+fn is(machine: &Machine, outcome: Says, words: &[&str]) -> InsertionOrder {
     let body = machine.body();
     let order = ordered(&body);
-    assert_eq!(order.outcome, outcome, "{body}\n{}", order.detail);
+    assert_eq!(says(&order), outcome, "{body}\n{}", order.detail);
     for word in words {
         assert!(order.detail.contains(word), "{word:?}: {}", order.detail);
     }
@@ -147,18 +148,18 @@ fn a_cover_is_looked_for_at_every_hole() {
         };
         let order = is(
             &one(cover(&[axis])),
-            Blocked,
+            COLLIDE,
             &["`cover` (part #2) is in the way"],
         );
         assert_eq!(order.stuck_hardware[0].blocker, Some(2));
         let some = one(cover(&[axis, (A, 9.0)]));
         let words = ["(12, 0)", "(-12, 0)", "give both its interfaces a locator"];
-        is(&some, Indeterminate, &words);
+        is(&some, NotMeasured, &words);
         is(&one(cover(&[(A, 9.0), (B, 9.0)])), Ordered, &[]);
         // (A part between them, which is in the way of no hole.)
         is(&one(square([0.0; 2], [6.0, 5.0, 40.0])), Ordered, &[]);
     }
-    for (at, outcome) in [(A, Ordered), (B, Blocked)] {
+    for (at, outcome) in [(A, Ordered), (B, COLLIDE)] {
         let made = machine(&[A, B], 1).with("cover", cover(&[axis, (A, 9.0)]));
         is(&made.at(&[Some(at)]), outcome, &[]);
     }
@@ -167,7 +168,9 @@ fn a_cover_is_looked_for_at_every_hole() {
     let both = machine(&[A, B], 1)
         .with("right", half(2.0))
         .with("left", half(-22.0));
-    is(&both, Blocked, &["`right` (part #2)", "`left` (part #3)"]);
+    let of_each = "proven: wherever `ISO 4762 M3x12` is in the finished assembly, it collides \
+                   with `left` (part #3) at (-12, 0) mm (x, y) and with `right` (part #2) at (12, 0) mm (x, y)";
+    is(&both, COLLIDE, &[of_each]);
 }
 
 // Value: protects=each bolt needs a hole of its own, and one that takes it for good: more bolts than holes are refused with
@@ -190,7 +193,7 @@ fn each_bolt_needs_a_hole_of_its_own() {
         }
         let order = is(
             &made(&[A, B], 3),
-            Blocked,
+            BOLTS,
             &[
                 "`ISO 4762 M3x12`, `ISO 4762 M3x12-2` and `ISO 4762 M3x12-3` cannot all",
                 "only 2 places",
@@ -200,16 +203,24 @@ fn each_bolt_needs_a_hole_of_its_own() {
         assert_eq!(order.stuck_hardware.len(), 3);
         is(
             &made(&[A], 2),
-            Blocked,
+            BOLTS,
             &["cannot both be put in: there is only one place for them, at (12, 0) mm"],
         );
-        // (Where a cover is over one hole of two.)
+        // (Where a cover is over one hole of two, one of the bolts stands in it, whichever that is.)
         let one_open = || cover(&[(A, 9.0)]);
-        is(
+        let proven = "proven: `ISO 4762 M3x12` and `ISO 4762 M3x12-2` cannot both be put in: there is only one \
+                      place for them, at (12, 0) mm (x, y), for in the finished assembly they collide with `cover` \
+                      (part #2) at (-12, 0) mm (x, y)";
+        let order = is(
             &made(&[A, B], 2).with("cover", one_open()),
-            Blocked,
-            &["only one place for them, at (12, 0) mm"],
+            COLLIDE,
+            &[proven],
         );
+        assert_eq!(order.hopeless_hardware.len(), 2);
+        // (And over one of three, both may be in the others.)
+        let three = made(&[A, B, [0.0, 12.0]], 2);
+        let two_open = cover(&[(A, 9.0), ([0.0, 12.0], 9.0)]);
+        is(&three.with("cover", two_open), NotMeasured, &[]);
     }
     // (A strip on the lid is bolted through one of the holes, with locators: the bolt of the lid is in the other one.)
     let strip = |holes: &[Point]| {
@@ -231,7 +242,7 @@ fn each_bolt_needs_a_hole_of_its_own() {
     let order = ordered(&strip(&[A, B]));
     assert!(order.is_ordered(), "{}", order.detail);
     let order = ordered(&strip(&[A]));
-    assert_eq!(order.outcome, Blocked, "{}", order.detail);
+    assert_eq!(says(&order), BOLTS, "{}", order.detail);
     let both = "`ISO 4762 M3x12` and `ISO 4762 M3x16` cannot both be put in";
     assert!(order.detail.contains(both), "{}", order.detail);
 }
@@ -263,11 +274,13 @@ fn beside_a_spring_it_is_the_same() {
     return assembly({names}, stand, cap);"
         )
     };
-    let outcome = |made: Machine| ordered(&beside(made)).outcome;
+    let outcome = |made: Machine| says(&ordered(&beside(made)));
     assert_eq!(outcome(machine(&[A, B], 2)), Ordered);
-    assert_eq!(outcome(machine(&[A, B], 3)), Blocked);
+    assert_eq!(outcome(machine(&[A, B], 3)), BOLTS);
     let covered = machine(&[A, B], 1).with("cover", cover(&[([0.0; 2], 9.0)]));
     assert_ne!(outcome(covered), Ordered);
+    let one_open = machine(&[A, B], 2).with("cover", cover(&[(A, 9.0)]));
+    assert_eq!(outcome(one_open), COLLIDE);
 }
 
 // Value: protects=heads that are nearer to each other than they are wide do not both fit, in two holes or along a slot;
@@ -275,7 +288,7 @@ fn beside_a_spring_it_is_the_same() {
 // geometry; no_claim=nuts under the base
 #[test]
 fn heads_need_room_beside_each_other() {
-    for (apart, outcome) in [(5.4, Blocked), (5.6, Ordered)] {
+    for (apart, outcome) in [(5.4, BOLTS), (5.6, Ordered)] {
         let near = [A, [A[0] - apart, 0.0]];
         is(&machine(&near, 2), outcome, &[]);
     }
@@ -293,7 +306,7 @@ fn heads_need_room_beside_each_other() {
     };
     is(&along(12.0, 2), Ordered, &[]);
     is(&along(12.0, 3), Ordered, &[]);
-    is(&along(12.0, 5), Blocked, &["cannot all be put in"]);
+    is(&along(12.0, 5), BOLTS, &["cannot all be put in"]);
 }
 
 // Value: protects=the shank of a bolt without a locator is in the way of a part it is not screwed into; fails_when=only its
@@ -311,10 +324,13 @@ fn a_tip_meets_the_part_below() {
     // (It ends 7 mm below the lid: 2 mm in the floor.)
     let order = ordered(&made(2.5));
     assert!(order.is_ordered(), "{}", order.detail);
-    let order = ordered(&made(1.5));
-    assert_eq!(order.outcome, Blocked, "{}", order.detail);
-    let shank = "`floor` (part #0) is in the way of its shank";
-    assert!(order.detail.contains(shank), "{}", order.detail);
+    // (2 mm³ of its core for each half millimetre: more than that is a proof.)
+    for (deep, outcome) in [(1.5, NotFound), (0.5, COLLIDE)] {
+        let order = ordered(&made(deep));
+        assert_eq!(says(&order), outcome, "{}", order.detail);
+        let shank = "`floor` (part #0) is in the way of its shank";
+        assert!(order.detail.contains(shank), "{}", order.detail);
+    }
 }
 
 // Value: protects=a bolt without a locator into the place the machine stands in comes down past all of that, at every hole
@@ -343,12 +359,12 @@ fn it_comes_down_past_the_place_at_every_hole() {
     };
     for along in [false, true] {
         for (over, outcome) in [
-            ([-30.0, 30.0], Blocked),
-            ([2.0, 30.0], Indeterminate),
+            ([-30.0, 30.0], NotFound),
+            ([2.0, 30.0], NotMeasured),
             ([-5.0, 5.0], Ordered),
         ] {
             let order = hood(over, along);
-            assert_eq!(order.outcome, outcome, "{over:?} {along}: {}", order.detail);
+            assert_eq!(says(&order), outcome, "{over:?} {along}: {}", order.detail);
         }
     }
 }
@@ -439,7 +455,7 @@ fn ways(open: &[bool], left: usize, taken: &mut Vec<usize>, found: &mut Vec<bool
 }
 
 // Value: protects=what is said of several bolts in several holes under a cover with openings is what trying all ways to put
-// them in says: an order when each way has one, none when no way has, else undecided; fails_when=bolts are judged one by one,
+// them in says: an order when each way has one, proven to be none when no way has, else undecided; fails_when=bolts are judged one by one,
 // or a hole is forgotten; why_new=#327 and #333 were found one design at a time; seam=the right answer is worked out here;
 // no_claim=heads that touch, slots
 #[test]
@@ -447,7 +463,7 @@ fn many_bolts_in_many_holes_are_as_all_ways_to_put_them_in() {
     let corners = [[15.0, 15.0], [-15.0, 15.0], [15.0, -15.0], [-15.0, -15.0]];
     let mut random = Random(0x327_0333);
     let mut met = std::collections::BTreeMap::new();
-    let cases: Vec<(Machine, OrderOutcome)> = (0..40)
+    let cases: Vec<(Machine, Says)> = (0..40)
         .map(|_| {
             let first = random.below(4) as usize;
             let count = 1 + random.below(4) as usize;
@@ -469,15 +485,16 @@ fn many_bolts_in_many_holes_are_as_all_ways_to_put_them_in() {
             ways(&open, bolts, &mut Vec::new(), &mut found);
             let right = match (found.contains(&true), found.contains(&false)) {
                 (true, false) => Ordered,
-                (true, true) => Indeterminate,
-                (false, _) => Blocked,
+                (true, true) => NotMeasured,
+                (false, _) if bolts > holes.len() => BOLTS,
+                (false, _) => COLLIDE,
             };
             *met.entry(format!("{right:?}")).or_insert(0) += 1;
             let along = random.below(3) == 0;
             (if along { made.along_the_mates() } else { made }, right)
         })
         .collect();
-    assert_eq!(met.len(), 3, "{met:?}");
+    assert_eq!(met.len(), 4, "{met:?}");
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..4 {
@@ -486,7 +503,8 @@ fn many_bolts_in_many_holes_are_as_all_ways_to_put_them_in() {
                 let Some((made, right)) = cases.get(i) else {
                     return;
                 };
-                is(made, *right, &[]);
+                let order = ordered(&made.body());
+                assert_eq!(says(&order), *right, "{}\n{}", made.body(), order.detail);
             });
         }
     });
@@ -517,9 +535,9 @@ fn bolt_k(k: usize, [into, under]: [&str; 2], screw: &str) -> String {
     )
 }
 
-fn says(body: &str, outcome: OrderOutcome, words: &[&str]) {
+fn is_told(body: &str, outcome: Says, words: &[&str]) {
     let order = ordered(body);
-    assert_eq!(order.outcome, outcome, "{body}\n{}", order.detail);
+    assert_eq!(says(&order), outcome, "{body}\n{}", order.detail);
     for word in words {
         assert!(order.detail.contains(word), "{word:?}: {}", order.detail);
     }
@@ -560,7 +578,7 @@ fn a_list_of_places_that_is_not_complete_is_no_crash() {
         ("cover", flat(5.5, 9.0)),
     ];
     let body = built(&parts, &bolt_k(0, ["base", "lid"], "cap_screw(M3, 12)"));
-    says(&body, Indeterminate, &["there are more than 400 of them"]);
+    is_told(&body, NotMeasured, &["there are more than 400 of them"]);
 }
 
 // Value: protects=a part that goes on over the head of a bolt has to go past its washer, too; fails_when=only the head is
@@ -572,7 +590,7 @@ fn a_part_goes_past_the_washer_too() {
     let parts = [base, lid, ("ring", ring)];
     let screw = "cap_screw(M3, 12), plain_washer(M3)";
     let body = built(&parts, &bolt_k(0, ["base", "lid"], screw));
-    says(&body, Indeterminate, &["(12, 0)", "(-12, 0)"]);
+    is_told(&body, NotMeasured, &["(12, 0)", "(-12, 0)"]);
 }
 
 // Value: protects=the nut of a bolt needs room under the part it is screwed into; fails_when=a plate that stands where the
@@ -594,12 +612,57 @@ fn the_nut_of_a_bolt_needs_room() {
         let screw = "cap_screw(M3, 12), hex_nut(M3)";
         built(&parts, &bolt_k(0, ["base", "lid"], screw))
     };
-    says(
+    // (Not proven: in two holes that are wider than its thread its line may be 1.5 mm off.)
+    is_told(
         &through(4.0),
-        Blocked,
+        NotFound,
         &["`back` (part #0) is in the way of its nut"],
     );
-    says(&through(12.0), Ordered, &[]);
+    is_told(&through(12.0), Ordered, &[]);
+}
+
+// Value: protects=the nut of a bolt with a locator that stands in a third part is a proof, too, where no order is found;
+// fails_when=only screws and washers are read; why_new=#600; seam=hand geometry, and a ring under a head that is stuck
+// without a proof; no_claim=a bolt without a locator (`the_nut_of_a_bolt_needs_room`), slots, an order that is found past
+// the nut (the collision check tells of that one).
+#[test]
+fn the_nut_of_a_bolt_with_a_locator_in_a_third_part_is_proven() {
+    let under = |wide: f64| {
+        const POST: Point = [45.0, 0.0];
+        let back = less(
+            "plate(120mm, -10mm, -4mm)".to_string(),
+            &[round(A, [wide, -11.0, -3.0])],
+        );
+        let [post, head] = [[10.0, -5.0, 26.0], [13.0, 26.0, 32.0]].map(|bar| round(POST, bar));
+        let clear = |from: f64| [round(A, [3.4, from - 1.0, from + 6.0])];
+        let hole = square(POST, [10.6, -5.0, 2.0]);
+        let parts = [
+            ("back", format!("fuse({back}, {post}, {head})")),
+            ("base", plate([-4.0, 0.0], &clear(-4.0))),
+            ("lid", plate([0.0, 5.0], &clear(0.0))),
+            ("ring", less(round(POST, [24.0, -4.0, 1.0]), &[hole])),
+        ];
+        let at = |[x, y]: Point, z: f64| round([x, y], [3.0, z, z + 1.0]);
+        let glued = |k: usize, by: &str, spot: Point, z: f64| {
+            let spot = at(spot, z);
+            format!("glue(provide(back.g{k}, Hole {{ d: 3mm }}, {spot}), provide({by}.f{k}, Hole {{ d: 3mm }}, {spot}));\n")
+        };
+        let bolt = format!(
+            "bolt(provide(base.h, Hole {{ d: 3mm }}, {0}), provide(lid.h, Hole {{ d: 3mm }}, {0}), cap_screw(M3, 12), hex_nut(M3));\n",
+            at(A, 0.0)
+        );
+        let glue = [
+            glued(0, "base", [25.0, 25.0], -4.0),
+            glued(1, "lid", [25.0, 25.0], 0.0),
+            glued(2, "ring", [55.0, 0.0], -4.0),
+        ];
+        built(&parts, &(glue.concat() + &bolt))
+    };
+    let proven =
+        "proven: the nut `ISO 4032 M3` on `base` and `back` (part #0) collide where they stand";
+    is_told(&under(4.0), COLLIDE, &[proven]);
+    let order = ordered(&under(12.0));
+    assert_eq!(says(&order), NotFound, "{}", order.detail);
 }
 
 // Value: protects=too few places are told also where nobody knows about other bolts, in either order of the source;
@@ -632,9 +695,9 @@ fn too_few_places_count_before_an_undecided_pair() {
     let tapped = [0, 1].map(|k| bolt_k(k, ["other", "top"], "cap_screw(M3, 12)"));
     for bolts in [[&nutted, &tapped], [&tapped, &nutted]] {
         let bolts: String = bolts.iter().flat_map(|b| b.iter().cloned()).collect();
-        says(
+        is_told(
             &built(&parts, &bolts),
-            Blocked,
+            BOLTS,
             &["there is only one place for them, at (60, 0)"],
         );
     }
@@ -655,7 +718,7 @@ fn a_taken_hole_says_nothing_of_the_reach() {
         "bolt(provide(base.t, Hole {{ d: 3mm }}, {spot}), provide(tab.t, Hole {{ d: 3mm }}, {spot}), cap_screw(M3, 10));\n"
     );
     let bolts = bolt_k(0, ["base", "lid"], "cap_screw(M3, 12)") + &located;
-    says(&built(&[base, lid, ("tab", tab)], &bolts), Ordered, &[]);
+    is_told(&built(&[base, lid, ("tab", tab)], &bolts), Ordered, &[]);
 }
 
 // Value: protects=the assembled STEP draws bolts where they fit beside each other; fails_when=the first one takes a hole
@@ -704,5 +767,5 @@ fn a_bolt_is_not_judged_where_it_has_no_hole() {
         "bolt(provide(base.t, Hole {{ d: 3mm }}, {spot}), provide(tab.t, Hole {{ d: 3mm }}, {spot}), cap_screw(M3, 12));\n"
     );
     let bolts = located + &bolt_k(0, ["other", "top"], "cap_screw(M3, 12)");
-    says(&built(&parts, &bolts), Ordered, &[]);
+    is_told(&built(&parts, &bolts), Ordered, &[]);
 }

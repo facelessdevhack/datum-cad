@@ -36,7 +36,7 @@ use super::hardware::Hardware;
 use super::threading::{fixes, joined};
 use super::{
     box_union, retraction_along, shifted_box, worst, Handle, InsertionOrder, Judge, LocatedGeom,
-    Maneuver, OrderOutcome, PairMemo, SweepSpec,
+    Maneuver, PairMemo, SweepSpec,
 };
 use crate::assembly::{AssemblyEdge, AssemblyGraph};
 use crate::discharge::Status;
@@ -515,11 +515,11 @@ pub(super) fn in_a_place(
             }
         }
     }
-    let there_is = match without.map(|w| w.outcome) {
+    let there_is = match without {
         // (The search that lowers the parts one by one does not try every order.)
-        Some(OrderOutcome::Ordered) if !super::along_the_mates(design) => "there is an order",
-        Some(OrderOutcome::Ordered) => "there is an order only",
-        Some(OrderOutcome::Indeterminate) if order.has_no_order() => "that is not proven",
+        Some(w) if w.is_ordered() && !super::along_the_mates(design) => "there is an order",
+        Some(w) if w.is_ordered() => "there is an order only",
+        Some(w) if !w.is_stuck() && order.is_stuck() => "that is not proven",
         // It does not go together for another reason. What gets in in no order for the sake of a bought
         // part is said all the same.
         _ => {
@@ -528,9 +528,7 @@ pub(super) fn in_a_place(
             let bought: Vec<usize> = bought.collect();
             if !bought.is_empty() {
                 let (all, calls) = named_places(design, graph, &bought);
-                order
-                    .detail
-                    .push_str(&format!("; if the machine stands in {all}, write {calls}"));
+                order.note(format!("if the machine stands in {all}, write {calls}"));
             }
             return order;
         }
@@ -547,8 +545,8 @@ pub(super) fn in_a_place(
         true => "for which no way in was found and ",
         false => "",
     };
-    order.detail.push_str(&format!(
-        "; {there_is} without {all}, {alone}which {counts} of the machine: if the machine stands in {one}, write {calls}"
+    order.note(format!(
+        "{there_is} without {all}, {alone}which {counts} of the machine: if the machine stands in {one}, write {calls}"
     ));
     order
 }

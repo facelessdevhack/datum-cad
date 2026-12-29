@@ -5,10 +5,11 @@
 
 mod common;
 
+use common::orders::{says, Says, JOINT};
 use common::{quads_of_boxes, scratch, stl_of_quads};
 use datum_core::assembly::{build_graph, loose_parts, solve};
 use datum_core::discharge::Status;
-use datum_core::insertion::{solve_order, OrderOutcome};
+use datum_core::insertion::solve_order;
 use datum_core::pipeline::{compile, compile_path};
 use datum_occt::OcctBackend;
 
@@ -103,7 +104,7 @@ fn the_hanging_ball_chain_link_is_proven_retained_and_assembles_by_snapping() {
     );
     // OV3: the snap pair inserts — through the certified hook interference only.
     let o = order(&d);
-    assert_eq!(o.outcome, OrderOutcome::Ordered, "{}", o.detail);
+    assert_eq!(says(&o), Says::Ordered, "{}", o.detail);
 }
 
 #[test]
@@ -152,7 +153,7 @@ fn a_keyed_ball_assembles_by_turning_to_its_assembly_pose() {
         r.render_table()
     );
     let o = order(&d);
-    assert_eq!(o.outcome, OrderOutcome::Ordered, "{}", o.detail);
+    assert_eq!(says(&o), Says::Ordered, "{}", o.detail);
 }
 
 #[test]
@@ -166,7 +167,7 @@ fn an_obstacle_on_the_snap_path_still_blocks_the_insertion() {
                    move(cylinder(8mm, 4mm, datum_z()), 10mm, 0mm, 4mm + j.receiver_bottom + j.mover_top - 3mm)))";
     let d = design(&pair("process fdm;", SNAP, cup, ""));
     let o = order(&d);
-    assert_eq!(o.outcome, OrderOutcome::Blocked, "{}", o.detail);
+    assert_eq!(says(&o), JOINT, "{}", o.detail);
 }
 
 #[test]
@@ -184,7 +185,7 @@ fn an_over_depth_interference_still_collides() {
         hanger,
     ));
     let o = order(&d);
-    assert_eq!(o.outcome, OrderOutcome::Blocked, "{}", o.detail);
+    assert_eq!(says(&o), JOINT, "{}", o.detail);
     // Without the oversize ball the same joint inserts.
     let d = design(&pair(
         "process fdm { running_clearance: 0.6mm };",
@@ -192,7 +193,7 @@ fn an_over_depth_interference_still_collides() {
         "",
         "",
     ));
-    assert_eq!(order(&d).outcome, OrderOutcome::Ordered);
+    assert_eq!(says(&order(&d)), Says::Ordered);
 }
 
 #[test]
@@ -430,7 +431,7 @@ fn a_collar_fused_around_the_fingers_is_added_material_e0739() {
         &mut OcctBackend::new(),
         &[row.site.connector],
     );
-    assert!(o.has_no_order(), "{o:#?}");
+    assert_eq!(says(&o), Says::NotFound, "{o:#?}");
     // The intact original (no collar) passes the keep-out check on both sides.
     let d = design(&pair("process fdm;", SNAP, "", ""));
     let r = report(&d);

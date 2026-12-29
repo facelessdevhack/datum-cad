@@ -17,6 +17,7 @@ use std::sync::{Mutex, OnceLock};
 
 use datum_core::diag::{in_source_order, render_all_mapped, Diagnostic, Severity, SourceMap};
 use datum_core::discharge::Status;
+use datum_core::insertion::InsertionOrder;
 use datum_core::pipeline::CompileResult;
 use datum_core::Span;
 use is_ai_agent::{Detector, EnvSource};
@@ -362,6 +363,43 @@ fn found(what: &str, status: Status, text: impl Display) -> Value {
         "status": status.tag().to_lowercase(),
         "text": text.to_string(),
     })
+}
+
+/// The verdict on the order in which the parts go in. For `--json` with the `reason` of one that is none, and what no
+/// way was found for: the `part`, how far it comes out of its place (`farthest_mm`, `direction`), and what is
+/// `in_the_way` there.
+pub(crate) fn order(what: &str, order: &InsertionOrder) {
+    if !flags().json || order.is_ordered() {
+        return finding(what, order.status(), order.outcome.label(), &order.detail);
+    }
+    let mut all = found(what, order.status(), &order.detail);
+    let reason = match (order.proof(), &order.no_way) {
+        (Some(proof), _) => proof.reason(),
+        (_, Some(no_way)) if no_way.limited => "work-limit",
+        (_, Some(_)) => "no-way-found",
+        _ => "not-measured",
+    };
+    all["reason"] = reason.into();
+    let stuck = order.no_way.iter().flat_map(|n| &n.stuck);
+    let stuck = stuck.map(|s| {
+        let far = s.farthest;
+        json!({
+            "part": s.part.name,
+            "farthest_mm": far.map(|(mm, _)| mm),
+            "direction": far.map(|(_, axis)| axis),
+            "in_the_way": s.in_the_way.iter().map(|b| &b.name).collect::<Vec<_>>(),
+        })
+    });
+    let mut stuck = stuck.collect::<Vec<_>>().into_iter();
+    // (The first one in the record itself, the others beside it.)
+    if let Some(Value::Object(first)) = stuck.next() {
+        first.into_iter().for_each(|(name, v)| all[name] = v);
+    }
+    let others: Vec<Value> = stuck.collect();
+    if !others.is_empty() {
+        all["others"] = others.into();
+    }
+    object(all);
 }
 
 /// The verdict on a requirement of the design. `on_the_way`: for `--json`, how near its parts come in

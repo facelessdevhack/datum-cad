@@ -327,13 +327,7 @@ impl Stack<'_> {
             blocker,
             why: why.clone(),
         });
-        Some(Fitted::Short(Box::new(InsertionOrder {
-            outcome: OrderOutcome::Blocked,
-            order: vec![0],
-            detail: format!("no insertion order: {why}"),
-            stuck_hardware: stuck.collect(),
-            ..Default::default()
-        })))
+        Some(Fitted::Short(Box::new(reach::stuck_bolts(stuck.collect()))))
     }
 
     /// The members in the way of these bolts at the places that are not `usable`, and at which.
