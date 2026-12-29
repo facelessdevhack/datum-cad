@@ -179,7 +179,7 @@ impl<'a> Scene<'a> {
             .iter()
             .map(|h| h.and_then(|h| member_box(backend, h)))
             .collect();
-        let hardware = beside(design, (graph, base), members, &base_poses, backend);
+        let hardware = beside(design, (graph, base), members, (&base_poses, true), backend);
         let hardware_boxes = hardware
             .iter()
             .map(|h| h.solid.as_ref().ok().and_then(|&h| member_box(backend, h)))

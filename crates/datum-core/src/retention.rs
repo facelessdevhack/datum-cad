@@ -655,15 +655,6 @@ fn measure_memoized<B: GeometryBackend>(
     Ok(measured)
 }
 
-/// The machine as it stands for one claim.
-struct View {
-    handles: Vec<Option<Handle>>,
-    bboxes: Vec<Option<BBox>>,
-    /// [`Between`].
-    at_their_angle: Vec<crate::mechanism::UntracedTurn>,
-    thinned: Vec<crate::mechanism::UntracedTurn>,
-}
-
 /// Lower the view and measure every rest contact and every claim's probe (`Err`: the
 /// geometry could not be built, the reason).
 fn measure<B: GeometryBackend>(
@@ -742,39 +733,28 @@ fn measure<B: GeometryBackend>(
     let names = crate::assembly::member_display_names(design, graph);
     // What turns with a printed screw stands to a claim between two that turn with it as it is drawn. The machine for each
     // claim, by its two members.
-    let mut views: BTreeMap<[usize; 2], View> = BTreeMap::new();
+    let mut views: BTreeMap<[usize; 2], (Between, Vec<Option<BBox>>)> = BTreeMap::new();
     let asked = claims.iter().map(|(m, claim)| [*m, claim.partner]);
     for of in asked.collect::<BTreeSet<_>>() {
-        let Between {
-            solids: handles,
-            at_their_angle,
-            thinned,
-        } = standing.between(
+        let (at, on_the_view) = (
             (design, graph, _solved),
-            of,
-            (&handles, &untraced, &names),
-            backend,
+            (&handles[..], &untraced[..], &names[..]),
         );
+        let view = standing.between(at, of, on_the_view, backend);
         let boxed = |h: &Option<Handle>| h.and_then(|h| backend.measure_bbox(h).ok());
         let bboxes = match standing.is_trivial() {
             true => bboxes.clone(),
-            false => handles.iter().map(boxed).collect(),
+            false => view.solids.iter().map(boxed).collect(),
         };
-        let view = View {
-            handles,
-            bboxes,
-            at_their_angle,
-            thinned,
-        };
-        views.insert(of, view);
+        views.insert(of, (view, bboxes));
     }
     let scene_of = |of: [usize; 2]| slide_off::Scene {
         design,
         graph,
         solved: _solved,
-        handles: &views[&of].handles,
-        bboxes: &views[&of].bboxes,
-        untraced: &views[&of].at_their_angle,
+        handles: &views[&of].0.solids,
+        bboxes: &views[&of].1,
+        untraced: &views[&of].0.at_their_angle,
         cluster: &cluster,
         names: names.clone(),
     };
@@ -843,7 +823,7 @@ fn measure<B: GeometryBackend>(
             let there = crate::motion_check::moved_box(&own, &Transform::translation(x, y, z));
             boxes_overlap(&crate::insertion::box_union(&[own, there], &[0, 1]), &other)
         };
-        let thinned = &views[&[member, claim.partner]].thinned;
+        let thinned = &views[&[member, claim.partner]].0.thinned;
         let turned = untraced.iter().filter(|u| !u.own).chain(thinned);
         probe.may_be_held = turned.filter(|u| near(u)).map(|u| u.note()).next();
         probe.at_their_angle = untraced.to_vec();

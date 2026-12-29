@@ -793,3 +793,55 @@ fn a_ball_on_a_knob_never_gets_out_of_a_closed_shell() {
     );
     passes(&in_a_shell(17));
 }
+
+// Value: protects=what is on a screw in a knob stands to the parts on the knob at every angle of that small screw, and of no other: a
+// bolt on it beside a post, a lever on the knob that swings past its wing; fails_when=it is taken round the axis of the knob, too, for
+// what goes round with the knob, or as it is drawn; why_new=the head of the bolt and the wing were taken round both axes against all;
+// seam=none; no_claim=two such screws side by side
+#[test]
+fn a_screw_in_a_knob_turns_about_its_own_axis_for_what_is_on_the_knob() {
+    // (The head of the bolt goes out to 7 mm from the axis of the small screw at x = 49 mm, the wing to 7.1 mm.)
+    let own = "    let small = move(down(printed_thread_hole(6mm, 1.5mm, 6mm)), 49mm, 0mm, 8mm);
+    let knob = cut(fuse(bar(30mm, 40mm, 0mm, 0mm, 8mm), thread, bar(6mm, 31mm, 0mm, 7mm, 24mm)), small);
+    screw(hole, thread);
+    let own = move(down(printed_thread(6mm, 1.5mm, 5mm)), 49mm, 0mm, 8mm);\n";
+    let bolt_beside = |x: f64| {
+        let more = format!(
+            "    let grub = cut(fuse(bar(14mm, 49mm, 0mm, 8mm, 14mm), own), bar(2.5mm, 53mm, 0mm, 8mm, 15mm));
+    screw(small, own);
+    let cap = cut(bar(14mm, 49mm, 0mm, 14mm, 16mm), bar(3.4mm, 53mm, 0mm, 13mm, 17mm));
+    let post = bar(3mm, {x:?}mm, 0mm, 16.5mm, 27mm);
+    let arm = fuse(post, move(box({x:?}mm - 31mm, 2mm, 3mm), 31mm, -1mm, 24mm));\n"
+        );
+        let on = bolted("grub", "cap", &[[53.0, 0.0]], 14.0, 6)
+            + &glued("knob", "arm", [32.0, 0.0, 24.0]);
+        machine(
+            &[plate(&[]), own.into(), more, on],
+            "base, knob, grub, cap, arm",
+        )
+    };
+    meets(
+        &Machine::of(&bolt_beside(42.0)).collisions(),
+        &["ISO 4762", "`arm`"],
+    );
+    passes(&bolt_beside(39.0));
+    let past_the_wing = |reach: u32| {
+        let more = format!(
+            "    let grub = fuse(bar(7mm, 49mm, 0mm, 8mm, 11mm), own);
+    screw(small, own);
+    let wing = move(box(2mm, 7mm, 3mm), 48mm, 0mm, 11mm);
+    let lever = cut(move(box({reach}mm + 4mm, 6mm, 5mm), 27mm, -3mm, 11.5mm), bar(6.6mm, 31mm, 0mm, 5mm, 20mm));
+    pivot(provide(knob.pin, Pin {{ d: 6mm }}, bar(6mm, 31mm, 0mm, 11.5mm, 16.5mm)), provide(lever.bore, Pin {{ d: 6.6mm }}, bar(6.6mm, 31mm, 0mm, 11.5mm, 16.5mm)), 5deg, 90deg, 90deg);\n"
+        );
+        let on = glued("grub", "wing", [49.0, 1.0, 11.0]);
+        machine(
+            &[plate(&[]), own.into(), more, on],
+            "base, knob, grub, wing, lever",
+        )
+    };
+    meets(
+        &Machine::of(&past_the_wing(14)).hits(),
+        &["`wing`", "`lever`"],
+    );
+    assert_eq!(Machine::of(&past_the_wing(8)).hits(), []);
+}

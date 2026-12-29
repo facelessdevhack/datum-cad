@@ -171,7 +171,13 @@ impl Turns {
         self.all.iter().any(|t| t.round[m])
     }
 
-    /// All that two bodies can share, nothing first.
+    /// Whether what is fixed to both `on` goes along with all of the `shared` turns.
+    pub(crate) fn goes_along(&self, on: On, shared: &[usize]) -> bool {
+        on.iter()
+            .all(|&m| shared.iter().all(|&k| self.all[k].along[m]))
+    }
+
+    /// All that two of the bodies can share, nothing first.
     pub(crate) fn scopes(&self) -> Vec<Vec<usize>> {
         let each: BTreeSet<&Vec<usize>> = self.with.iter().collect();
         let mut scopes = BTreeSet::from([Vec::new()]);
@@ -180,7 +186,13 @@ impl Turns {
                 scopes.insert(a.iter().copied().filter(|k| b.contains(k)).collect());
             }
         }
-        scopes.into_iter().collect()
+        let mut scopes: Vec<Vec<usize>> = scopes.into_iter().collect();
+        // (A part that nothing turns with shares its turn with nobody.)
+        scopes.retain(|s| {
+            let mut sharing = (0..self.with.len()).filter(|&m| self.goes_along([m; 2], s));
+            s.is_empty() || sharing.nth(1).is_some()
+        });
+        scopes
     }
 }
 

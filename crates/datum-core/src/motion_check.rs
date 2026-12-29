@@ -1155,13 +1155,12 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         // Those that go along with the same turns of printed screws move past each other in sweeps of their own.
         let mut scopes = standing.turns.scopes();
         scopes.retain(|shared| {
-            let on = |e: &AssemblyEdge| standing.turns.shared([e.a; 2], [e.b; 2]);
             let moves = |e: &&AssemblyEdge| {
                 let c = design.connectors.get(e.connector);
                 c.is_some_and(|c| c.kind.mech_joint().is_some())
             };
-            let mut edges = graph.edges.iter().filter(moves).map(on);
-            shared.is_empty() || edges.any(|on| shared.iter().all(|k| on.contains(k)))
+            let mut joints = graph.edges.iter().filter(moves);
+            shared.is_empty() || joints.any(|e| standing.turns.goes_along([e.a, e.b], shared))
         });
         scopes.truncate(if ranged.is_empty() { 1 } else { usize::MAX });
         let at = (graph, base_solved);

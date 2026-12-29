@@ -100,7 +100,7 @@ impl<'a> Finished<'a> {
     /// known.
     pub(super) fn there(&self, m: usize, to: On) -> Option<Handle> {
         let placed = placement_of(&self.judged, self.graph.parts[m].shape);
-        self.least.solid(m, to, placed.filter(|_| !self.adrift[m]))
+        (self.least.solid(m, to, placed)).filter(|_| !self.adrift[m])
     }
 
     /// The `solids` of a piece of hardware `on` these two as far as they are there in every finished machine for member `m`, each

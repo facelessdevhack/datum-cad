@@ -39,12 +39,13 @@ impl Beside {
     }
 }
 
-/// Beside these springs, where the finished `members` stand.
+/// Beside these springs, where the finished `members` stand. `in_motion`: each piece moves with its member, so a spring that a
+/// printed screw turns past it is there as it is drawn.
 pub(crate) fn beside(
     design: &Design,
     (graph, solved): (&AssemblyGraph, &SolveResult),
     members: &[Option<Handle>],
-    poses: &PoseSet,
+    (poses, in_motion): (&PoseSet, bool),
     backend: &mut impl GeometryBackend,
 ) -> Vec<Beside> {
     let hardware = placed_with_nuts(design, (graph, solved), members, backend);
@@ -77,7 +78,11 @@ pub(crate) fn beside(
         let hardware = hardware.iter().map(|h| h.fitted.joins);
         let hardware = hardware.enumerate().map(|(k, on)| (members.len() + k, on));
         for (body, fixed_to) in own.chain(hardware) {
-            let rounds = standing.turns.onto(fixed_to, on);
+            let turns = &standing.turns;
+            let rounds = match in_motion {
+                true => turns.rounds(fixed_to, &turns.shared(fixed_to, on)),
+                false => turns.onto(fixed_to, on),
+            };
             if !rounds.is_empty() {
                 turned.entry((body, rounds)).or_default().push(site);
             }

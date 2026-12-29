@@ -357,7 +357,11 @@ pub fn check_collisions_in_view(
     let (mut washers, mut bolt_hardware) =
         check_washers(design, graph, Ok(&placed), &seen, &boxes, backend);
     let (on, at) = ((&members[..], &solids[..], &boxes[..]), (graph, &solved));
-    let each = standing.turns.scopes().into_iter();
+    let is_asked = |shared: &Vec<usize>| {
+        let mut all = placed.iter().map(|p| p.fitted.joins);
+        shared.is_empty() || all.any(|on| standing.turns.goes_along(on, shared))
+    };
+    let each = standing.turns.scopes().into_iter().filter(is_asked);
     let bolts = each.flat_map(|s| bolts::check(&placed, design, at, on, (standing, &s), backend));
     let bolts = bolts.collect();
     crate::ride_assembly::note("  collision: nuts + washers", t_step);
@@ -793,7 +797,7 @@ fn check_spring_collisions(
         };
     }
     let mark = backend.arena_mark();
-    let hardware = beside(design, (graph, &solved), &members, &poses, backend);
+    let hardware = beside(design, (graph, &solved), &members, (&poses, false), backend);
     let mut out = spring_pairs_at(
         design,
         graph,
