@@ -1159,7 +1159,7 @@ fn distance(
 
 /// How far two poses of a body are from each other at its point `at`, in words; `None` where they
 /// are the same within the tolerances of `E0365`.
-fn apart(seat: &Transform, built: &Transform, at: [f64; 3]) -> Option<String> {
+pub(crate) fn apart(seat: &Transform, built: &Transform, at: [f64; 3]) -> Option<String> {
     let (p, q) = (seat.apply(at), built.apply(at));
     let off = (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt();
     let turn = built
@@ -1544,8 +1544,13 @@ impl Joined {
         };
         let elsewhere = self.followed_elsewhere(design, id, group);
         let meets = |c: &Connector| {
-            let is_ride = matches!(c.kind, crate::ir::ConnectorKind::Ride { .. });
-            let moves = is_ride || c.kind.mech_joint().is_some();
+            let turns = matches!(
+                c.kind,
+                ConnectorKind::Ride { .. }
+                    | ConnectorKind::Ball { .. }
+                    | ConnectorKind::Hinge { .. }
+            );
+            let moves = turns || c.kind.mech_joint().is_some();
             let is_located = crate::assembly::connector_is_located(design, c);
             moves || !is_located || meet_as_built(design, id, c)
         };

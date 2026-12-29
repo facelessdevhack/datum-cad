@@ -3020,6 +3020,12 @@ pub struct Design {
     /// The heights of the parts that mates without locators stack, where they had to be measured
     /// ([`crate::stack_height`]). Rendered only when there are any.
     pub stacks: crate::stack_height::Stacks,
+    /// By deliverable and member, for the members that the source has in a group which is moved as a whole.
+    /// Only the listed design has any ([`crate::pipeline::CompileResult::machine`]). Rendered only then.
+    pub stands: BTreeMap<(ShapeId, ShapeId), crate::assembly::Stand>,
+    /// By deliverable the members that are several parts of which something is not looked into, and what and
+    /// why in words. Rendered only when non-empty.
+    pub unseen: BTreeMap<ShapeId, Vec<(ShapeId, String)>>,
 }
 
 /// One `place(x);`: the machine stands in `x`. It is put together outside and set into it as a whole, so
@@ -3263,6 +3269,8 @@ impl std::fmt::Debug for Design {
             seats: _,
             named_shapes: _,
             stacks,
+            stands,
+            unseen,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)
@@ -3386,6 +3394,12 @@ impl std::fmt::Debug for Design {
         // Only a design whose stacks were measured renders them.
         if !stacks.is_empty() {
             d.field("stacks", stacks);
+        }
+        if !stands.is_empty() {
+            d.field("stands", stands);
+        }
+        if !unseen.is_empty() {
+            d.field("unseen", unseen);
         }
         d.finish()
     }

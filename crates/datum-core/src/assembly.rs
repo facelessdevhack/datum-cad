@@ -43,6 +43,8 @@
 //! constrained). The conservative direction — over-reporting looseness — is the
 //! safe one, and a part with no ground path is ALWAYS loose.
 
+use std::collections::BTreeMap;
+
 use crate::diag::Diagnostic;
 use crate::ir::{Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, Signature, StandardPart};
 use crate::span::Span;
@@ -360,6 +362,19 @@ pub struct AssemblyGraph {
     /// (e.g. a self-loop, or an interface whose shape is not under any member).
     /// Kept for diagnostics; they constrain nothing.
     pub dangling: Vec<usize>,
+    /// By member, for those that the source has in a group which is moved as a whole.
+    pub stands: BTreeMap<usize, Stand>,
+}
+
+/// Where a member stands before any connector places it, because the source moves a group that it is in
+/// ([`crate::taken_apart::listed`]). The first member of an assembly stays there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stand {
+    /// From the member's coordinates to those of the deliverable.
+    pub at: Transform,
+    /// The numbers of the groups round it, the innermost first: what no connector places goes where the
+    /// others of its group went.
+    pub groups: Vec<usize>,
 }
 
 impl AssemblyGraph {
@@ -377,6 +392,32 @@ impl AssemblyGraph {
     /// The ground sub-part (member `0`), if any.
     pub fn ground(&self) -> Option<SubPart> {
         self.parts.first().copied()
+    }
+
+    /// Where the ground stands: every other member is placed from there.
+    pub(crate) fn ground_stands(&self) -> Transform {
+        self.stands.get(&0).map_or(Transform::IDENTITY, |s| s.at)
+    }
+
+    /// Give the members that `placements` has no place for, and that the source has in a moved group, the one
+    /// that this group has now: the innermost one that has a placed member, else where the source puts it.
+    fn place_with_their_groups(&self, placements: &mut [Option<Transform>]) {
+        let mut moved: BTreeMap<usize, Transform> = BTreeMap::new();
+        for (&member, stand) in &self.stands {
+            let Some(now) = placements.get(member).copied().flatten() else {
+                continue;
+            };
+            for &group in &stand.groups {
+                let by = || now.compose(&stand.at.inverse());
+                moved.entry(group).or_insert_with(by);
+            }
+        }
+        for (&member, stand) in &self.stands {
+            if let Some(place @ None) = placements.get_mut(member) {
+                let by = stand.groups.iter().find_map(|group| moved.get(group));
+                *place = Some(by.map_or(stand.at, |by| by.compose(&stand.at)));
+            }
+        }
     }
 }
 
@@ -415,11 +456,20 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
     let (members, groups) = taken_apart(design, roots);
     let as_built = |m: ShapeId| design.seated.get(&m).copied().unwrap_or(m);
     let parts = members.into_iter().map(as_built).enumerate();
+    let parts: Vec<SubPart> = parts
+        .map(|(index, shape)| SubPart { shape, index })
+        .collect();
+    let stands = match (design.stands.is_empty(), roots) {
+        (false, &[root]) => {
+            let stand = |p: &SubPart| Some((p.index, design.stands.get(&(root, p.shape))?.clone()));
+            parts.iter().filter_map(stand).collect()
+        }
+        _ => BTreeMap::new(),
+    };
     let members = AssemblyGraph {
-        parts: parts
-            .map(|(index, shape)| SubPart { shape, index })
-            .collect(),
+        parts,
         groups,
+        stands,
         ..Default::default()
     };
     crate::seating::connect(design, roots, members)
@@ -534,11 +584,11 @@ fn flatten_union_members(
 #[derive(Clone, Default, PartialEq)]
 pub struct SolveResult {
     /// `placements[i]` is `Some(transform)` for member `i` if it has a derived
-    /// position (a connector path to ground), else `None` (disconnected — feeds the
-    /// loose-part check). The ground (member `0`) is always `Some(IDENTITY)`.
+    /// position (a connector path to ground), else `None`, but for one of a group that the source
+    /// moves ([`Stand`]). The ground (member `0`) always has one, mostly the identity.
     pub placements: Vec<Option<Transform>>,
-    /// Members with NO connector path to ground (disconnected from the assembly).
-    /// Their `placements` entry is `None`.
+    /// Members with NO connector path to ground (disconnected from the assembly): what the
+    /// loose-part check asks.
     pub disconnected: Vec<usize>,
     /// Whether the connector graph is OVER-CONSTRAINED / CYCLIC: a member reachable
     /// by two different connector paths (a loop in the spanning structure). Closed
@@ -659,8 +709,7 @@ pub(crate) fn walk_with(
     if n == 0 {
         return (SolveResult::default(), parent);
     }
-    // Ground is the identity frame.
-    placements[0] = Some(Transform::IDENTITY);
+    placements[0] = Some(graph.ground_stands());
 
     // Rides: every chain solved at its build phase, and which member is whose link.
     let rides = if design.rides.is_empty() {
@@ -767,6 +816,7 @@ pub(crate) fn walk_with(
     }
 
     let disconnected: Vec<usize> = (0..n).filter(|&i| placements[i].is_none()).collect();
+    graph.place_with_their_groups(&mut placements);
     redundant.sort_unstable();
     redundant.dedup();
     (
@@ -1558,7 +1608,9 @@ pub(crate) fn connector_frame_diagnostics(
                 }
             }
         }
-        if let (true, Some(c)) = (located, legacy) {
+        // (A glued group of plates that are bolted without locators is right, and each of its connectors places
+        // by itself. The source is asked this of the group.)
+        if let (true, Some(c), false) = (located, legacy, graph.stands.contains_key(&member)) {
             diags.push(
                 Diagnostic::error(
                     format!(
@@ -1914,6 +1966,9 @@ pub enum LooseReason {
     /// A `pivot`'s / `slide`'s / `rail`'s slide-off claim was DISPROVEN: nothing
     /// constrained stops the part sliding off its pin / guide along the axis — `E0366`.
     SlidesOff,
+    /// It is several parts that are moved as one, and what joins them is not looked into
+    /// ([`Design::unseen`]).
+    NotLookedInto,
 }
 
 impl LooseReason {
@@ -1925,13 +1980,16 @@ impl LooseReason {
             LooseReason::PendingRetention => "not proven to be held",
             LooseReason::Unretained => "not retained in its nest",
             LooseReason::SlidesOff => "free to slide off its pin / guide",
+            LooseReason::NotLookedInto => "not looked into",
         }
     }
 
     /// Whether such a part IS loose, or only not proven to be held.
     pub fn status(self) -> crate::discharge::Status {
         match self {
-            LooseReason::PendingRetention => crate::discharge::Status::Indeterminate,
+            LooseReason::PendingRetention | LooseReason::NotLookedInto => {
+                crate::discharge::Status::Indeterminate
+            }
             _ => crate::discharge::Status::Fail,
         }
     }
@@ -2013,16 +2071,14 @@ impl LooseReport {
     /// Whether any sub-part is DEFINITELY loose (anything but a pending nest
     /// retention proof). Pending parts only are an INDETERMINATE result (exit 3).
     pub fn has_definite_loose(&self) -> bool {
-        self.loose
-            .iter()
-            .any(|l| l.reason != LooseReason::PendingRetention)
+        let fails = |l: &LoosePart| l.reason.status() == crate::discharge::Status::Fail;
+        self.loose.iter().any(fails)
     }
 
-    /// Whether any part still waits for a retention proof.
+    /// Whether of any part it is not known whether it is held.
     pub fn has_pending(&self) -> bool {
-        self.loose
-            .iter()
-            .any(|l| l.reason == LooseReason::PendingRetention)
+        let is_open = |l: &LoosePart| l.reason.status() == crate::discharge::Status::Indeterminate;
+        self.loose.iter().any(is_open)
     }
 }
 
@@ -2119,7 +2175,7 @@ pub fn loose_parts_with_preload(
     for member in 1..n {
         let shape = graph.parts[member].shape;
         // No path to ground => loose, regardless of any local connectors.
-        if solved.placement(member).is_none() {
+        if solved.placement(member).is_none() || solved.disconnected.contains(&member) {
             loose.push(LoosePart {
                 member,
                 shape,

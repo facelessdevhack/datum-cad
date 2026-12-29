@@ -906,6 +906,14 @@ export says `E0369` also for a height that only a measurement tells: it has no e
 `E0369`, told by every command that compiles the design. `datum check` accepts it, since nothing it judges
 needs the place. **Fix:** as for `E0369`.
 
+#### W0418 — a group is one part for this command (warning)
+A group that is moved as a whole (`assembly(wall, move(union(base, lid), …))`) is its parts for `datum check`,
+`assembly`, `verify`, `optimize`, `build`, `export`, `bom` and `draw`
+([LANGUAGE.md §9.1](../LANGUAGE.md#91-located-interfaces-and-frame-mated-connectors)). The viewer, `datum simulate` and
+`datum robot-plan` take it for one part: they show, move and plan it as one and say nothing of what joins its
+parts. The two commands end with exit `3`, since what is not looked into is no pass.
+**Fix:** list the parts in `assembly(…)` by themselves, or read what `datum assembly` says of them.
+
 #### E0335 — too many groups inside one another (genuinely fires, `check`)
 Connectors place the parts of a group inside a part (`E0338`), and the groups in it come first. Each group
 that is inside another one costs one more evaluation of the design, and after 128 of them this is the error,
@@ -956,8 +964,8 @@ glue(base.bottom, feet.top);      // the feet were built somewhere else
 emit assembly(base, feet);        // [E0337] `feet` is two parts
 ```
 **Fix:** provide the interface on one of the parts and connect the others to that one, or make one
-body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
-seated as one, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
+body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is
+seated as one, by the part that its interface is on, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
 
 #### E0359 — too many copies to count (`bom`)
 `datum bom` counts a connector's hardware at every place of the machine where its two parts are
@@ -3161,8 +3169,10 @@ export without `--strict`.
 #### E0921 — an assembly pose cannot be derived
 A member has no connector path to ground (no solved pose), or a fastener / panel nut cannot be
 placed (its mate frame or the clamped part's extent cannot be derived) — the cases `datum assembly
--o` refuses with `E0503` / `E0504` / `E0507`. Nothing is written, exit 1. **Fix:** connect the
-member (`datum assembly` names the loose part); see `E0503` – `E0507`.
+-o` refuses with `E0503` / `E0504` / `E0507`. Also a group that is moved as a whole with a joint that moves, or
+a spring, between two of its parts: the export would make one part of it and lose that. Nothing is written,
+exit 1. **Fix:** connect the member (`datum assembly` names the loose part), or list the parts of the group in
+`assembly(…)`; see `E0503` – `E0507`.
 
 #### E0922 — the target cannot build the exported model
 The target refused the model even after freezing every component it reported (a construct outside

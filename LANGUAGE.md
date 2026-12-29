@@ -2676,16 +2676,27 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   fixed iff they have rank 6) — so two bolts at different holes fix the spin and two through one hole
   do not. A connector only counts if its partner reaches ground WITHOUT the part (a cover glued only
   to a nested disc rides out with it).
+- **A group that is moved as a whole.** `move` and `rotate` say where a thing stands, not what it is:
+  `assembly(wall, move(union(base, lid), …))` is the machine `assembly(wall, base, lid)` that stands somewhere
+  else. `datum check`, `assembly`, `verify`, `optimize`, `build`, `export`, `bom` and `draw` take its parts one by one, as
+  `group/lid`: what joins them, whether they collide, move, go in and are held, and one print file for each. A
+  part that no connector places goes where its group goes, and so does a bought one that no connector is on. A
+  connector on the group as a whole is on the part that is nearest to its locator. Some groups stay one part:
+  one whose parts are in the machine more than once (moved twice, a pattern), one that is mirrored, one with a
+  connector without a locator that is turned, or that such a connector joins to something outside of it, and one
+  where it cannot be told which part a connector on the whole is on. Where anything but glue joins the parts of
+  such a one, `datum assembly` says so (`UNPROVEN … (not looked into)`, exit 3). `emit move(union(a, b), …)` is one
+  print as long as no connector joins the two. The viewer, `datum simulate` (but a load case on one part) and
+  `datum robot-plan` still take every group for one part and say so (`W0418`; the two commands end with exit 3); a push
+  to Fusion refuses one with something in it that moves or springs (`E0921`).
 - **Loose parts in a group.** A connector holds the body that its interface is on, not all of the member that
-  this body is in. In a `union` that is moved as a whole, and in a pattern (each copy is a body), each part that
+  this body is in. In a group that stays one part (each copy of a pattern is a body, too), each part that
   is made needs connectors that hold it, as if `assembly(…)` listed it by itself; else `datum assembly` names it
   as LOOSE. `attach` holds only from a made body to a bought one, other connectors both ways; the assembly is held where
   all bodies are reached from one of them, whichever is listed first. Where there is none, the ground is the body
   listed first (a bought one that only an `attach` is on is passed over, and so is one of a group that no
   connector is on), and what it does not reach is named. A `fuse` is one body, and
-  so is a group that is bought as a whole. What only sits in a `nest` or a dovetail in such a group is
-  `UNPROVEN` (exit 3), and whether a hub or a carriage slides off its pin or guide there is not measured: list
-  the parts one by one.
+  so is a group that is bought as a whole.
 - **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
   direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
   part swept out along the nest axis must hit a member anchored to ground without it (never the

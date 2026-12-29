@@ -1,0 +1,297 @@
+//! What `CompileResult::into_machine` makes of a group that is moved as a whole: the design of the same parts in a
+//! list, standing somewhere else. Without a kernel: a point is on the box that it is nearest to.
+
+use datum_core::assembly::{build_graph_for, leaf_members, member_display_names, solve, Transform};
+use datum_core::ir::{Design, ShapeId, ShapeKind};
+use datum_core::pipeline::{compile, CompileResult};
+
+/// How far (mm) a point is from a box that is only moved.
+fn away(design: &Design, shape: ShapeId, p: [f64; 3]) -> Option<f64> {
+    let shape = &design.shapes[shape.0];
+    match &shape.kind {
+        ShapeKind::Translate { dx, dy, dz } => {
+            let p = [p[0] - dx.value, p[1] - dy.value, p[2] - dz.value];
+            away(design, shape.inputs[0], p)
+        }
+        ShapeKind::Box { dx, dy, dz } => {
+            let size = [dx.value, dy.value, dz.value];
+            let off = (0..3).map(|i| (-p[i]).max(p[i] - size[i]).max(0.0).powi(2));
+            Some(off.sum::<f64>().sqrt())
+        }
+        _ => None,
+    }
+}
+
+fn machine(body: &str) -> CompileResult {
+    datum_core::bodies::measure_with(|design, bodies| {
+        let all = bodies.iter().map(|&(shape, p)| away(design, shape, p));
+        all.collect()
+    });
+    let source = format!(
+        "struct S {{ d: Length }}\nfn at(x: Length, y: Length, z: Length) -> Solid {{ \
+         return move(cylinder(1mm, 1mm, datum_z()), x, y, z); }}\nfn main() {{\n    process fdm;\n{body}}}\n"
+    );
+    let result = compile(&source);
+    assert!(result.accepted(), "{:?}\n{source}", result.diagnostics);
+    result.into_machine()
+}
+
+/// The members of the last deliverable by name, and where each stands.
+fn stand(result: &CompileResult) -> Vec<(String, Option<Transform>)> {
+    let design = result.design.as_ref().expect("a design");
+    let root = result.emits.last().and_then(|e| e.shape).expect("a shape");
+    let graph = build_graph_for(design, root);
+    let solved = solve(design, &graph);
+    let names = member_display_names(design, &graph).into_iter();
+    let placed = (0..graph.parts.len()).map(|i| solved.placement(i));
+    names.zip(placed).collect()
+}
+
+fn names(result: &CompileResult) -> Vec<String> {
+    stand(result).into_iter().map(|(name, _)| name).collect()
+}
+
+/// What is not looked into in the last deliverable.
+fn unseen(result: &CompileResult) -> String {
+    let design = result.design.as_ref().expect("a design");
+    let all = design.unseen.values().flatten();
+    all.map(|(_, why)| why.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const TWO: &str = "    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm);
+";
+const GLUED: &str =
+    "    glue(provide(a.top, S { d: 1mm }, at(5mm, 5mm, 10mm)), provide(b.low, S { d: 1mm }, at(5mm, 5mm, 10mm)));
+";
+
+// Value: protects=the parts of a moved group are members by their own names, each where the moves round it put it;
+// fails_when=a move is left out or done twice; why_new=nothing listed a group; seam=none; no_claim=turns (the
+// machines of cubes in `cli_groups.rs`)
+#[test]
+fn a_group_in_a_group_stands_where_its_moves_put_it() {
+    let result = machine(&format!(
+        "{TWO}{GLUED}    let wall = move(box(5mm, 5mm, 5mm), 0mm, 0mm, 20mm);
+    glue(provide(b.top, S {{ d: 1mm }}, at(2mm, 2mm, 20mm)), provide(wall.low, S {{ d: 1mm }}, at(2mm, 2mm, 20mm)));
+    let pair = move(union(a, b), 1mm, 0mm, 0mm);
+    emit assembly(move(union(pair, move(wall, 1mm, 0mm, 0mm)), 0mm, 50mm, 0mm));
+"
+    ));
+    let is: Vec<(String, [f64; 3])> = stand(&result)
+        .into_iter()
+        .map(|(name, at)| (name, at.expect("a place").trans))
+        .collect();
+    let want = [
+        ("move/pair/a", [1.0, 50.0, 0.0]),
+        ("move/pair/b", [1.0, 50.0, 0.0]),
+        // (Its own move is a part of the shape, and the connector puts it there.)
+        ("move/wall", [0.0, 50.0, 0.0]),
+    ];
+    assert_eq!(is.len(), want.len(), "{is:?}");
+    for ((name, at), (want_name, want_at)) in is.iter().zip(want) {
+        assert_eq!(name, want_name, "{is:?}");
+        let near = at.iter().zip(want_at).all(|(a, b)| (a - b).abs() < 1e-9);
+        assert!(near, "{is:?}");
+    }
+}
+
+// Value: protects=a group inside of a group that a connector puts somewhere else is taken apart as well; fails_when=
+// the source has it in its seat, and it is taken for another shape there; why_new=found by random machines; seam=
+// none; no_claim=joints that move
+#[test]
+fn a_group_that_a_connector_seats_is_taken_apart() {
+    let result = machine(&format!(
+        "{TWO}{GLUED}    let c = move(box(5mm, 5mm, 5mm), 0mm, 0mm, 20mm);
+    glue(provide(b.top, S {{ d: 1mm }}, at(2mm, 2mm, 20mm)), provide(c.low, S {{ d: 1mm }}, at(2mm, 2mm, 20mm)));
+    let far = move(union(b, c), 40mm, 7mm, 0mm);
+    emit assembly(move(union(a, far), 0mm, 50mm, 0mm));
+"
+    ));
+    assert_eq!(names(&result), ["move/a", "move/far/b", "move/far/c"]);
+    for (name, at) in stand(&result) {
+        let at = at.expect("a place").trans;
+        let near = at
+            .iter()
+            .zip([0.0, 50.0, 0.0])
+            .all(|(a, b)| (a - b).abs() < 1e-9);
+        assert!(near, "{name}: {at:?}");
+    }
+}
+
+// Value: protects=what a group, the assembly round it and a part of it are assigned reaches the part as in a list, the
+// nearest one first; fails_when=an assignment is lost with the id of the moved shape; why_new=the material is kept by
+// that id; seam=none; no_claim=several deliverables
+#[test]
+fn a_part_of_a_group_is_made_as_its_group_is() {
+    let result = machine(&format!(
+        "{TWO}{GLUED}    let c = move(box(5mm, 5mm, 5mm), 50mm, 0mm, 0mm);
+    let pair = union(a, b);
+    let one = move(rotate(pair, 1, 0, 0, 90deg), 0mm, 0mm, 0mm);
+    b.material = abs;
+    one.material = petg;
+    one.print_up = (0, 0, 1);
+    let rig = assembly(one, c);
+    rig.material = pla;
+    emit rig;
+"
+    ));
+    let design = result.design.as_ref().expect("a design");
+    let root = result.emits[0].shape.expect("a shape");
+    let made: Vec<_> = leaf_members(design, root)
+        .into_iter()
+        .map(|part| design.part_manufacturing(part))
+        .collect();
+    let materials: Vec<_> = made.iter().map(|m| m.material.map(|m| m.ident)).collect();
+    assert_eq!(materials, [Some("petg"), Some("abs"), Some("pla")]);
+    // Turned by 90° about X, the group's +Z is the part's +Y.
+    let up = made[0].print_up;
+    let near = up
+        .iter()
+        .zip([0.0, 1.0, 0.0])
+        .all(|(a, b)| (a - b).abs() < 1e-9);
+    assert!(near, "{up:?}");
+}
+
+// Value: protects=a connector on a group as a whole holds the part that its locator is on; fails_when=the first
+// part is taken, or the connector is lost; why_new=the group is no member any more; seam=none; no_claim=what a
+// kernel measures
+#[test]
+fn a_connector_on_the_whole_group_is_on_the_part_beside_it() {
+    let on = |z: i32| {
+        let result = machine(&format!(
+            "{TWO}{GLUED}    let one = move(union(a, b), 0mm, 0mm, 0mm);
+    let wall = move(box(5mm, 10mm, 20mm), -5mm, 0mm, 0mm);
+    let side = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 0mm, 5mm, {z}mm);
+    glue(provide(wall.face, S {{ d: 1mm }}, side), provide(one.side, S {{ d: 1mm }}, side));
+    emit assembly(wall, one);
+"
+        ));
+        let design = result.design.as_ref().expect("a design");
+        let root = result.emits[0].shape.expect("a shape");
+        let graph = build_graph_for(design, root);
+        let edge = graph.edges.iter().find(|e| e.connector == 1);
+        let edge = edge.expect("the connector joins two members");
+        assert_eq!(edge.a, 0);
+        (names(&result)[edge.b].clone(), unseen(&result))
+    };
+    assert_eq!(on(4), ("one/a".to_string(), String::new()));
+    assert_eq!(on(16), ("one/b".to_string(), String::new()));
+    // On the seam it is on both, and these are one to each other.
+    assert_eq!(on(10), ("one/a".to_string(), String::new()));
+}
+
+/// Two parts with a nest between them, so that there is something to look into.
+const NESTED: &str =
+    "    nest(provide(a.top, S { d: 1mm }, at(5mm, 5mm, 10mm)), provide(b.low, S { d: 1mm }, at(5mm, 5mm, 10mm)));
+";
+
+// Value: protects=a group that is not taken apart is named with the reason, and one that is only glued is not;
+// fails_when=it is left out without a word, or a right glued copy is undecided; why_new=the stage before copies are
+// listed; seam=none; no_claim=what `datum assembly` makes of it
+#[test]
+fn a_group_that_stays_one_part_says_why() {
+    let bolt =
+        "    bolt(provide(a.t, S { d: 3mm }), provide(b.h, S { d: 3mm }), cap_screw(M3, 10));\n";
+    let cases = [
+        (
+            NESTED,
+            "emit assembly(move(union(a, b), 0mm, 0mm, 0mm));",
+            "",
+            2,
+        ),
+        (
+            NESTED,
+            "let p = union(a, b); emit assembly(move(p, 0mm, 0mm, 0mm), move(p, 30mm, 0mm, 0mm));",
+            "more than once",
+            2,
+        ),
+        (
+            NESTED,
+            "emit assembly(a, move(union(a, b), 30mm, 0mm, 0mm));",
+            "more than once",
+            2,
+        ),
+        (
+            NESTED,
+            "emit assembly(linear_pattern(union(a, b), 2, 40mm, datum_z()));",
+            "more than once",
+            1,
+        ),
+        (
+            NESTED,
+            "emit assembly(mirror(union(a, b), 1, 0, 0));",
+            "it is mirrored",
+            1,
+        ),
+        (
+            bolt,
+            "emit assembly(rotate(union(a, b), 1, 0, 0, 90deg));",
+            "it is turned",
+            1,
+        ),
+        (
+            bolt,
+            "emit assembly(move(union(a, b), 1mm, 0mm, 0mm));",
+            "",
+            2,
+        ),
+        (
+            GLUED,
+            "let p = union(a, b); emit assembly(move(p, 0mm, 0mm, 0mm), move(p, 30mm, 0mm, 0mm));",
+            "",
+            2,
+        ),
+        (GLUED, "emit move(union(a, b), 1mm, 0mm, 0mm);", "", 2),
+        ("", "emit move(union(a, b), 1mm, 0mm, 0mm);", "", 1),
+    ];
+    for (joint, emit, why, members) in cases {
+        let result = machine(&format!("{TWO}{joint}    {emit}\n"));
+        let said = unseen(&result);
+        assert_eq!(said.is_empty(), why.is_empty(), "{emit}: {said}");
+        assert!(said.contains(why), "{emit}: {said}");
+        assert_eq!(names(&result).len(), members, "{emit}");
+    }
+}
+
+// Value: protects=the source is still there for a command that reads it, which has to say that it did not look into
+// the group; fails_when=the listed form is what every command gets; why_new=the viewer and `simulate` are not moved
+// yet; seam=none; no_claim=which commands say so (`cli_groups.rs`)
+#[test]
+fn the_source_keeps_the_group_and_says_so() {
+    let source = format!(
+        "struct S {{ d: Length }}\nfn main() {{\n    process fdm;\n{TWO}    emit assembly(move(union(a, b), 1mm, 0mm, 0mm));\n}}\n"
+    );
+    let result = compile(&source);
+    let told = result.groups_not_looked_into().expect("a warning");
+    assert_eq!(told.code.as_deref(), Some("W0418"));
+    assert_eq!(names(&result), ["move"]);
+    let result = result.into_machine();
+    assert_eq!(names(&result), ["move/a", "move/b"]);
+    assert!(result.groups_not_looked_into().is_none());
+}
+
+// Value: protects=a bought part that no connector is on goes with its group, wherever that goes, and is told as
+// attached to a made one; fails_when=it is loose, or stays where it was drawn; why_new=in a list it would be loose;
+// seam=none; no_claim=imports
+#[test]
+fn a_bought_part_goes_with_its_group() {
+    let result = machine(&format!(
+        "{TWO}{GLUED}    let field = reference(move(box(50mm, 50mm, 5mm), 0mm, 0mm, -5mm));
+    let one = move(union(field, a, b), 0mm, 0mm, 0mm);
+    let wall = box(5mm, 5mm, 5mm);
+    glue(provide(wall.top, S {{ d: 1mm }}, at(2mm, 2mm, 5mm)), provide(a.low, S {{ d: 1mm }}, at(2mm, 2mm, 0mm)));
+    emit assembly(wall, one);
+"
+    ));
+    let is = stand(&result);
+    let field = is.iter().find(|(name, _)| name == "one/field");
+    let at = field.and_then(|(_, at)| *at).expect("a place");
+    // The wall is 5 mm high, and what stands on it is raised by that.
+    assert_eq!(at.trans.map(|v| v.round()), [0.0, 0.0, 5.0], "{is:?}");
+    let design = result.design.as_ref().expect("a design");
+    let root = result.emits[0].shape.expect("a shape");
+    let graph = build_graph_for(design, root);
+    assert!(solve(design, &graph).disconnected.is_empty(), "{is:?}");
+}

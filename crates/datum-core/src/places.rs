@@ -481,9 +481,9 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
         let mut budget = MAX_STEPS;
         let mut whole = true;
         let machine = Machine::new(design, &graph);
-        // What the list has is walked, and what is bought beside its own parts. A shape that a member
-        // has at one place many times is walked there once.
-        let mut seen = vec![BTreeSet::new(); graph.parts.len()];
+        // What the list has is walked, and what is bought beside its own parts. A shape that is at one
+        // place many times is walked there once.
+        let mut seen = BTreeSet::new();
         let listed = machine.bodies.iter().map(|b| (b.member, b.shape, b.at));
         let beside = machine.groups.iter().flat_map(|group| {
             let layout = &machine.layouts[group.layout];
@@ -495,8 +495,7 @@ pub(crate) fn places_made(design: &Design, roots: &[(usize, ShapeId)]) -> Result
                 design,
                 at: Some(poses[member].compose(&at)),
             };
-            let seen = &mut seen[member];
-            whole &= walk_more(design, shape, start, &mut budget, seen, |id, m| {
+            whole &= walk_more(design, shape, start, &mut budget, &mut seen, |id, m| {
                 let Some(at) = m.at else {
                     return false;
                 };

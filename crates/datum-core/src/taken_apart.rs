@@ -20,6 +20,10 @@ use crate::ir::{ConnectorKind, Design, ShapeId, ShapeKind};
 use crate::seating::{connector_shapes, owners, Joined, Owner};
 use crate::tree_walk::step;
 
+mod listed;
+pub use listed::Listed;
+pub(crate) use listed::{listed, moving_inside};
+
 /// The most bodies of one assembly that are told apart.
 pub(crate) const MAX_BODIES: usize = 2_000;
 /// The most bodies, groups and parts of groups together that are listed for one assembly: groups in groups

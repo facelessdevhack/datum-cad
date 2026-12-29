@@ -1414,10 +1414,15 @@ pub struct OcctBackend {
 }
 
 /// Let this kernel measure where stacked parts stand, for every design that is evaluated from now on
-/// ([`datum_core::stack_height`]). Without it a stack whose construction says no height stays open.
+/// ([`datum_core::stack_height`]), and which part of a moved group a connector on the group as a whole is on
+/// ([`datum_core::bodies`]). Without it a stack whose construction says no height stays open, and such a group
+/// is not taken apart.
 pub fn measure_stacks() {
     datum_core::stack_height::measure_with(|design, graphs| {
         datum_core::stack_height::measure(design, graphs, &mut OcctBackend::new());
+    });
+    datum_core::bodies::measure_with(|design, bodies| {
+        datum_core::bodies::away(design, bodies, &mut OcctBackend::new())
     });
 }
 

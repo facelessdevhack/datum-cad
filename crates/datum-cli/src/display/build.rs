@@ -55,6 +55,9 @@ pub(crate) struct BuildArgs {
     /// Positions of joints of the whole design in place of the source's. `Some`, also empty,
     /// asks what its joints are ([`Compiled::joints`]).
     pub joints: Option<JointValues>,
+    /// Take the parts of the groups that are moved as a whole one by one, as the checks do
+    /// ([`datum_core::pipeline::CompileResult::into_machine`]). Else they are shown as the source has them.
+    pub listed: bool,
 }
 
 pub(crate) enum Outcome {
@@ -142,6 +145,8 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                 |loaded| try_values(loaded, &args.sets),
                 args.joints.as_ref(),
             );
+            let r = if args.listed { r.into_machine() } else { r };
+            let not_looked_into = r.groups_not_looked_into();
             let project = r.project.as_ref();
             Compiled {
                 source: r.source_map(&name),
@@ -163,7 +168,7 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                     .collect(),
                 program: r.program,
                 asset_paths: r.asset_paths,
-                diagnostics: r.diagnostics,
+                diagnostics: r.diagnostics.into_iter().chain(not_looked_into).collect(),
                 design: r.design,
                 joints: r.joints,
                 sought: Vec::new(),
