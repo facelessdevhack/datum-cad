@@ -801,10 +801,12 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 #271, #295, #318, #319, #324, #328, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377, #379,
 #382 to #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437, #441,
 #447 to #450, #454 to #458, #460, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #505, #506, #508 to #511,
-#513 to #517, #520 to #523, #525 to #532, #534 to #536, #538 to #540, #544 to #548, #550 to #559, #562, #564 to #567, #569 to #571, #573, #574, #578
-to #582, #585 to #589, #591 to #593, #595, #597 to #601. Worst first (label `P1`): #447, #460, #529, #550, #551.
+#513 to #516, #520 to #523, #525 to #532, #534 to #536, #538 to #540, #544 to #548, #550 to #559, #562, #564 to #567, #569 to #571, #573, #578 to
+#582, #585 to #589, #591 to #593, #595, #597 to #603, #605. Worst first (label `P1`): #447, #460, #529, #550, #551.
 
 ## Completed
+
+- **[P3] NO-ORDER does not say what a trapped part runs into (#517), nor that a limit ended the search (#574)** — **Completed:** v0.46.49.0 (2026-12-29). `OrderOutcome::Blocked(Proof)`: without a proof there is no NO-ORDER; `insertion/no_way.rs` says how far a part comes and what it meets there.
 
 - **[P1] The motion check goes through the heads of bolts (#512), nuts in other parts (#543), coils in nuts (#596)** — **Completed:** v0.46.48.0 (2026-12-29). `motion_check/hardware.rs`, `assembly_collision/bolts.rs`, `fitted/room.rs`: each piece of a bolt is a body that moves with its part; a nut is within its corners and has all of its flats.
 
