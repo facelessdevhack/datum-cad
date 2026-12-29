@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.50.0] - 2026-12-29
+
+### Fixed
+
+- **Every check looks inside of a moved group.** A member of an assembly like `move(union(a, b), …)` was one part for most checks. That `b` slides off its pin
+  (#447), goes through `a` (#529), hits something when its joint moves (#550) or cannot be put in at all (#551) was not seen, exit 0. Now the parts of a group
+  that occurs once are members of the machine, with everything that joins them, for `check`, `assembly`, `verify`, `optimize`, `export`, `bom` and `draw`, and
+  the answer is the one for the same parts written as a list. Rests, nests and bolts in a group are proven and get their steps (#448, #449, #436); load cases on
+  a group work (#556).
+
+### Changed
+
+- **A group that datum does not look into says so**, exit 3, if anything but glue joins its parts: copies by a pattern or the same group twice, mirrored groups,
+  and turned groups with a connector without a locator. `simulate`, `robot-plan`, the viewer and the Fusion export say that they do not look into groups yet.
+- **Each part of a moved group has a print file of its own**, as in a list; a group that is emitted by itself stays one print.
+- Errors about the connectors and names of a part (E0336, E0338, E0339, E0358, E0368, E0499, E0500, E0707, E0782, E0783) are asked of the parts of a group, too.
+
 ## [0.46.49.0] - 2026-12-29
 
 ### Changed
