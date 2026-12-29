@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.54.0] - 2026-12-29
+
+### Fixed
+
+- **A gear stays on its shaft while its carriage is dragged in the viewer** (#573). Between two answers of the server every body was interpolated on
+  its own, and a pinion on a moving carriage jumped off its shaft: 31.8 mm in the middle of a 6 mm drag. A body now glides in the frame of the part it
+  is jointed to, and a coil spring goes with the part its first seat is on.
+
 ## [0.46.51.0] - 2026-12-29
 
 ### Fixed
