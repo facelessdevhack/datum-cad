@@ -168,6 +168,100 @@ fn a_nut_needs_its_room_in_the_part_beside_it() {
     }
 }
 
+/// Two M8 screws `apart`, each with a nut under a base of 10 mm. The nuts reach from there to 16.8 mm under its top: through a
+/// block of the base down to 13.4 mm that has some `slot`, then through two plates that are glued under it, which part at 15 mm,
+/// each with some room (`upper`, `lower`).
+fn two_nuts(apart: f64, [slot, upper, lower]: [&str; 3]) -> String {
+    let x = 0.5 * apart;
+    format!(
+        "struct Hole {{ d: Length }}
+fn main() {{ process fdm; emit it(); }}
+fn bar(d: Length, x: Length, from: Length, to: Length) -> Solid {{ return move(cylinder(d, to - from, datum_z()), x, 0mm, from); }}
+fn slab(from: Length, to: Length) -> Solid {{ return move(box(80mm, 40mm, to - from), -40mm, -20mm, from); }}
+fn both(d: Length, from: Length, to: Length) -> Solid {{ return fuse(bar(d, -{x}mm, from, to), bar(d, {x}mm, from, to)); }}
+fn around(wide: Length, long: Length, from: Length, to: Length) -> Solid {{ return move(box(wide, long, to - from), -0.5 * wide, -0.5 * long, from); }}
+fn it() -> Part {{
+    let base = cut(fuse(slab(-10mm, 0mm), move(box(70mm, 40mm, 3.4mm), -35mm, -20mm, -13.4mm)), fuse(both(9mm, -14mm, 1mm), {slot}));
+    let lid = cut(slab(0mm, 4mm), both(9mm, -1mm, 5mm));
+    let back = cut(slab(-15mm, -10mm), fuse(around(71mm, 41mm, -13.4mm, -9mm), {upper}));
+    let low = cut(slab(-20mm, -15mm), {lower});
+    glue(provide(base.low, Hole {{ d: 1mm }}, bar(1mm, 38mm, -10mm, -9mm)), provide(back.top, Hole {{ d: 1mm }}, bar(1mm, 38mm, -10mm, -9mm)));
+    glue(provide(back.low, Hole {{ d: 1mm }}, bar(1mm, 38mm, -15mm, -14mm)), provide(low.top, Hole {{ d: 1mm }}, bar(1mm, 38mm, -15mm, -14mm)));
+    let one = bar(8mm, -{x}mm, 0mm, 1mm);
+    let two = bar(8mm, {x}mm, 0mm, 1mm);
+    bolt(provide(base.a, Hole {{ d: 8mm }}, one), provide(lid.a, Hole {{ d: 8mm }}, one), cap_screw(M8, 20), hex_nut(M8));
+    bolt(provide(base.b, Hole {{ d: 8mm }}, two), provide(lid.b, Hole {{ d: 8mm }}, two), cap_screw(M8, 20), hex_nut(M8));
+    return assembly(base, lid, back, low);
+}}
+"
+    )
+}
+
+// Value: protects=a nut has one turn for everything that stands round it: two crossed slots as wide as its flats (one of them in its
+// own part, too), and two nuts in one slot that turns their corners to each other, are not shown to have room for it, though each
+// alone has; the same slots along each other, and two nuts that may turn their flats to each other, are clear; fails_when=a turn
+// is looked for beside each neighbour by itself; why_new=it was; seam=none; no_claim=that no turn exists
+#[test]
+fn a_nut_has_one_turn_for_everything_round_it() {
+    let (own, below, deep) = ("-14mm, -10mm", "-16mm, -13mm", "-21mm, -14mm");
+    let along = |z: &str| format!("around(60mm, 13.1mm, {z})");
+    let across = |z: &str| {
+        let one = |x: &str| format!("move(around(13.1mm, 30mm, {z}), {x}, 0mm, 0mm)");
+        format!("fuse({}, {})", one("-13mm"), one("13mm"))
+    };
+    let wide = |z: &str| format!("around(68mm, 32mm, {z})");
+    let nut = "the nut `ISO 4032 M8` on `base`";
+    let to_part = format!("{nut} / `low` (part #3)");
+    let to_both = format!("{nut} / `back` (part #2) and `low` (part #3)");
+    let to_nut = format!("{nut} / the nut `ISO 4032 M8-2` on `base` and `low` (part #3)");
+    for (what, apart, rooms, expected) in [
+        (
+            "crossed below",
+            26.0,
+            [wide(own), along(below), across(deep)],
+            Some(to_both),
+        ),
+        (
+            "crossed with its part",
+            26.0,
+            [along(own), wide(below), across(deep)],
+            Some(to_part),
+        ),
+        (
+            "along each other",
+            26.0,
+            [along(own), along(below), along(deep)],
+            None,
+        ),
+        (
+            "corner to corner",
+            13.5,
+            [wide(own), wide(below), along(deep)],
+            Some(to_nut),
+        ),
+        (
+            "flat to flat",
+            13.5,
+            [wide(own), wide(below), wide(deep)],
+            None,
+        ),
+    ] {
+        let (code, out) = assembly(&two_nuts(apart, rooms.each_ref().map(String::as_str)));
+        match expected {
+            None => {
+                let clear = "collision: 6 pair(s) clear, 0 colliding, 0 indeterminate";
+                assert!(out.contains(clear), "{what}: {out}");
+            }
+            Some(told) => {
+                assert_eq!(code, Some(3), "{what}: {out}");
+                let told = format!("INDETERMINATE: {told}");
+                assert!(out.contains(&told), "{what}: {out}");
+                assert!(out.contains("no way to turn"), "{what}: {out}");
+            }
+        }
+    }
+}
+
 // Value: protects=a nut on a part that a chain carries is swept with that part: 9.4 mm high it runs into a roof at 9.2 mm and passes
 // one at 9.6 mm; fails_when=the nut has no body in a ride; why_new=rides saw screws and panel nuts only; seam=none; no_claim=the
 // other collision of this design (the head under the arm)
