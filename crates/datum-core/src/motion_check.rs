@@ -2212,16 +2212,24 @@ fn check_pairs(
         overlap: None,
         detail,
     };
-    let mut of_members: std::collections::BTreeMap<(usize, usize), Relative> =
-        std::collections::BTreeMap::new();
-    for i in 0..n {
-        for j in (i + 1)..n {
+    let of_each = bodies.of_each(n);
+    let owners = 0..of_each.len();
+    let both = owners.flat_map(|a| (a + 1..of_each.len()).map(move |b| [a, b]));
+    for both in both {
+        // (Of the bodies of these two alone, in either order: thousands of poses for each two of hundreds of members are
+        // gigabytes.)
+        let mut known: [Option<Option<Relative>>; 2] = [None, None];
+        let [first, second] = both.map(|m| &of_each[m]);
+        let pairs = first
+            .iter()
+            .flat_map(|&a| second.iter().map(move |&b| (a.min(b), a.max(b))));
+        for (i, j) in pairs {
             let on = [bodies.owner(i), bodies.owner(j)];
-            if on[0] == on[1] || !include(i, j) {
+            if !include(i, j) {
                 continue;
             }
             let of_these =
-                of_members.entry((on[0], on[1])).or_insert_with(|| {
+                known[usize::from(on != both)].get_or_insert_with(|| {
                     let of = |p: &Vec<Option<Transform>>| relative(base, p, on[0], on[1]);
                     let rel: Vec<_> = poses.iter().map(|p| of(p)).collect();
                     // The relative motion over the samples; skip a pair that never moves. Without
@@ -2242,20 +2250,14 @@ fn check_pairs(
                                 path.between(on[1], on[0], w.as_ref())
                                     .is_some_and(|t| t.travel > 1e-6)
                             });
-                    Relative {
-                        moves,
+                    moves.then(|| Relative {
                         at: std::sync::Arc::new(rel),
                         mids: mids.iter().map(|p| of(p.as_ref()?)).collect(),
-                    }
+                    })
                 });
-            let Relative {
-                moves,
-                at: rel,
-                mids: mid,
-            } = of_these;
-            if !*moves {
+            let Some(Relative { at: rel, mids: mid }) = of_these else {
                 continue;
-            }
+            };
             if let Some(why) = unmeasured(i)
                 .map(|w| (i, w))
                 .or_else(|| unmeasured(j).map(|w| (j, w)))
@@ -2956,11 +2958,23 @@ impl Bodies {
         let other = body.checked_sub(self.carried.len());
         other.map_or(body, |k| self.moved_with[k])
     }
+
+    /// The first `n` bodies by the member that has their pose, that one first.
+    fn of_each(&self, n: usize) -> Vec<Vec<usize>> {
+        let mut out = vec![Vec::new(); self.carried.len()];
+        for body in 0..n {
+            let on = self.owner(body);
+            if on >= out.len() {
+                out.resize(on + 1, Vec::new());
+            }
+            out[on].push(body);
+        }
+        out
+    }
 }
 
-/// The relative poses of two members over a sweep, at its samples and halfway between them.
+/// The relative poses of two members that move past each other over a sweep, at its samples and halfway between them.
 struct Relative {
-    moves: bool,
     at: std::sync::Arc<Vec<Option<Transform>>>,
     mids: Vec<Option<Transform>>,
 }
