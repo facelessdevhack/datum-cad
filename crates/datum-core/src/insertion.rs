@@ -10840,7 +10840,8 @@ impl LocatedGeom<'_> {
         o: usize,
     ) -> Status {
         match pending.map.remove(&(k, m, o)) {
-            Some(p) => resolve_pending(backend, &p),
+            // (Another judge may have asked the kernel for the same poses.)
+            Some(p) => resolve_pending(backend, &p, Some(&self.resolves)),
             None => self.pair_pruned(backend, mv, m, k, o),
         }
     }
@@ -12507,14 +12508,19 @@ enum PairEval {
 
 /// The kernel half of a [`PairEval::Pending`] pair: its sweeps' undecided samples measured
 /// in sweep order (the worst verdict; a failing sample stops).
-fn resolve_pending(backend: &mut impl GeometryBackend, sweeps: &[PendingSweep]) -> Status {
+fn resolve_pending(
+    backend: &mut impl GeometryBackend,
+    sweeps: &[PendingSweep],
+    resolves: Option<&ResolveMemo>,
+) -> Status {
     let mut acc = Status::Pass;
     for PendingSweep { spec, plan } in sweeps {
         let mark = backend.arena_mark();
         let st = match spec.from.build(backend) {
             Ok(moving) => {
                 let came = spec.from.came();
-                settle(backend, plan.clone(), &spec.swept(moving, &came), None)
+                let resolves = resolves.map(|memo| (spec.from, memo));
+                settle(backend, plan.clone(), &spec.swept(moving, &came), resolves)
             }
             Err(()) => Status::Indeterminate,
         };
@@ -15968,7 +15974,7 @@ fn main() {
                     let PairEval::Pending(left) = left else {
                         panic!("the kernel has to look: {left:?}");
                     };
-                    assert_eq!(resolve_pending(&mut w, &left), expected);
+                    assert_eq!(resolve_pending(&mut w, &left, None), expected);
                     let corner = w.translate(h[1], 0.0, 0.0, 6.0).expect("the corner");
                     let (own, its) = (shifted_box(&boxes[1], up, 6.0), &boxes[0]);
                     let legs = (&[(up, 6.0)][..], (on, 45.0));
@@ -16050,7 +16056,7 @@ fn main() {
             let PairEval::Pending(left) = left else {
                 panic!("the kernel has to look: {left:?}");
             };
-            assert_eq!(resolve_pending(&mut w, &left), expected);
+            assert_eq!(resolve_pending(&mut w, &left, None), expected);
             assert_eq!(geom.pair_pruned(&mut w, &mover, 1, 0, 0), expected);
         }
     }
