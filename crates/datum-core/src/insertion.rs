@@ -224,7 +224,7 @@ mod aside;
 mod bench;
 mod between;
 mod dismantle;
-mod far_side;
+pub(crate) mod far_side;
 mod fastener_path;
 mod grip;
 pub(crate) mod hardware;
@@ -1006,7 +1006,7 @@ fn solve_order_legacy(
             if let stack::Fitted::Order(order, _, in_place) = &fitted {
                 let outside = &order[..in_place.map_or(order.len(), |p| p.members)];
                 let bodies = (&stack.handles[..], outside);
-                let behind = far_side::behind_the_lowered(design, graph, bodies, backend);
+                let behind = far_side::behind_straight(design, graph, bodies, backend);
                 if !behind.is_empty() {
                     return far_side::not_lowered(design, graph, behind);
                 }
@@ -1778,7 +1778,9 @@ fn solve_order_located_on(
         geom.reload_hardware();
     }
     // Along the way that this search is to take out of the place the machine stands in.
+    let began = std::time::Instant::now();
     let ways_out = geom.left_behind(solved, &parents, backend);
+    crate::ride_assembly::note("insertion order: out of the place as one", began);
     judged.ways_out.set(ways_out.len());
     if let Some(left) = ways_out.get(judged.way_out.get()) {
         geom.leave_behind(left);

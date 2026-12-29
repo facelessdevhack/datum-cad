@@ -483,6 +483,132 @@ fn main() {{
     );
 }
 
+/// `src` with a cap on a spring beside it, on a stand that is glued to its part `first`: the other search.
+fn beside_a_spring(src: &str, first: &str) -> String {
+    let at = |s: &str| format!("move({s}, -300mm, 0mm, 0mm)");
+    let (stand, wall) = (
+        at("box(48mm, 24mm, 4mm)"),
+        at("move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm)"),
+    );
+    let cap = at("move(box(48mm, 24mm, 4mm), 0mm, 0mm, 36mm)");
+    let more = format!(
+        "    let coil_pin = {};
+    let coil_bore = {};
+    let coil_stand = fuse({stand}, {wall}, coil_pin);
+    let coil_cap = cut({cap}, coil_bore);
+{}{}    let seat = provide(coil_stand.seat, Seat {{ d: 18mm }}, coil_pin);
+    let rod = provide(coil_stand.rod, Seat {{ d: 13mm }}, coil_pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(seat, provide(coil_cap.seat, Seat {{ d: 18mm }}, coil_bore), coil, spring_rod(rod, 0.7mm));
+    emit assembly(coil_stand, coil_cap, ",
+        at("move(cylinder(13mm, 34mm, z), 12mm, 12mm, 4mm)"),
+        at("move(cylinder(13.6mm, 5mm, z), 12mm, 12mm, 36mm)"),
+        joined("glue", [first, "coil_stand"], "-256mm, 12mm, 0mm", ""),
+        joined("glue", ["coil_stand", "coil_cap"], "-256mm, 12mm, 36mm", ""),
+    );
+    let first_of_all = format!("    emit assembly({first}, ");
+    assert_eq!(src.matches(&first_of_all).count(), 1, "{src}");
+    let more = more.replace(
+        "(coil_stand, coil_cap, ",
+        &format!("({first}, coil_stand, coil_cap, "),
+    );
+    src.replace(&first_of_all, &more)
+}
+
+// Value: protects=the search with springs says the same of what comes along and what does not, though the spring stands
+// apart from all of that; fails_when=only the rigid search asks (ORDERED for the closed box); why_new=it takes the
+// machine apart by itself; seam=none
+#[test]
+fn a_spring_beside_it_changes_nothing() {
+    let thin = "move(box(100mm, 100mm, 4mm), -35mm, -35mm, -4mm)";
+    for (what, src, first, goes) in [
+        (
+            "a disc",
+            screwed_from_below(thin, ""),
+            "foot",
+            Then(&["disc", "s"]),
+        ),
+        (
+            "a closed box",
+            plate_below(CLOSED),
+            "foot",
+            NotWith("plate"),
+        ),
+        ("a bracket on hooks", on_hooks("case, hung"), "case", AsOne),
+        ("another way", on_two_pins(false), "foot", Then(&["up"])),
+    ] {
+        assert_goes(what, &beside_a_spring(&src, first), &goes);
+    }
+}
+
+// Value: protects=a chain is laid into its track outside, and the plate that holds the track from under the table goes
+// in after it, when the machine stands there; fails_when=the plate is put on before the chain, outside (no step for
+// the place), or keeps the chain out; why_new=the chain has a proof of its own that knows no place; seam=none
+#[test]
+fn a_plate_under_the_table_goes_in_after_the_chain() {
+    let edits = [
+        (
+            "    let chain = assembly(",
+            "    let under = -(4mm + j.receiver_bottom) - 7.5mm;
+    let at = move(cylinder(1mm, 1mm, datum_z()), -58mm, -42mm, under);
+    let bore = move(cylinder(8.6mm, 14mm, datum_z()), -58mm, -42mm, under - 13mm);
+    let table = reference(cut(move(box(200mm, 200mm, 12mm), -100mm, -100mm, under - 12mm), bore));
+    let neck = move(cylinder(8mm, 12mm, datum_z()), -58mm, -42mm, under - 12mm);
+    let plate = fuse(neck, move(cylinder(20mm, 3mm, datum_z()), -58mm, -42mm, under - 15mm));
+    glue(provide(track.neck, Seat { d: 1mm }, at), provide(plate.neck, Seat { d: 1mm }, at));
+    let rim = move(at, 7mm, 0mm, -12mm);
+    attach(provide(plate.rim, Seat { d: 1mm }, rim), provide(table.rim, Seat { d: 1mm }, rim));
+    place(table);
+    let chain = assembly(",
+        ),
+        (
+            "b5, a6, b7);\n    chain.material",
+            "b5, a6, b7, plate, table);\n    chain.material",
+        ),
+    ];
+    let example = include_str!("../../../examples/stand_in_chain.datum").to_string();
+    let src = edits.into_iter().fold(example, |src, (from, to)| {
+        assert_eq!(src.matches(from).count(), 1, "the example changed: {from}");
+        src.replace(from, to)
+    });
+    assert_goes("a plate under the table", &src, &Then(&["plate"]));
+}
+
+// Value: protects=a machine with a living hinge says that what is glued on from under the table is not proven to go in,
+// and one with a leg on the table is ordered; fails_when=the first is ORDERED; why_new=a hinge has an order of its own,
+// which left the place out; seam=none
+#[test]
+fn beside_a_living_hinge_it_is_left_open() {
+    let clip = include_str!("../../../examples/printed_living_hinge.datum");
+    let end = "    return assembly(base, lid);";
+    assert_eq!(clip.matches(end).count(), 1, "the example changed");
+    let with = |part: &str| {
+        let more = format!(
+            "    let slab = move(box(30mm, 60mm, 4mm), -64mm, -30mm, -4mm);
+    let table = reference(cut(slab, move(cylinder(8.6mm, 8mm, datum_z()), -44mm, 0mm, -6mm)));
+    let leg = {part};
+    let link = fuse(leg, move(box(20mm, 6mm, 4mm), -44mm, -3mm, 0mm));
+    let side = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, -90deg), -24mm, 0mm, 2mm);
+    let foot = move(cylinder(1mm, 1mm, datum_z()), -50mm, 0mm, 0mm);
+    glue(provide(base.side, WebEnd {{ w: 8mm }}, side), provide(link.side, WebEnd {{ w: 8mm }}, side));
+    attach(provide(link.foot, WebEnd {{ w: 8mm }}, foot), provide(table.foot, WebEnd {{ w: 8mm }}, foot));
+    place(table);
+    return assembly(base, lid, link, table);"
+        );
+        clip.replace(end, &more)
+    };
+    let peg = "move(cylinder(8mm, 6mm, datum_z()), -44mm, 0mm, -3mm)";
+    assert_eq!(order_of(&with(peg)).says, Says::Ordered);
+    let flange = "fuse(move(cylinder(8mm, 10mm, datum_z()), -44mm, 0mm, -7mm), move(cylinder(20mm, 3mm, datum_z()), -44mm, 0mm, -7mm))";
+    let found = order_of(&with(flange));
+    assert_eq!(found.says, Says::NotMeasured, "{}", found.detail);
+    assert!(
+        found.detail.contains("from the far side"),
+        "{}",
+        found.detail
+    );
+}
+
 /// What is beside the foot of a machine that is drawn, at one of its four sides.
 #[derive(Clone, Copy, PartialEq)]
 enum Beside {

@@ -124,7 +124,8 @@ impl<'a> LocatedGeom<'a> {
             while let Some((x, work)) = limit.next() {
                 let load = riders.iter().filter(|r| r.x == x);
                 let load = load.flat_map(|r| r.bodies.iter().copied());
-                let bodies: Vec<usize> = std::iter::once(0).chain(load).collect();
+                // (The ground part last: it lies on the place all the way, which takes long to judge.)
+                let bodies: Vec<usize> = load.chain([0]).collect();
                 let known = (&self.poses, &work);
                 let mut both = Asked::with_the_ground(self, backend, (&bodies, &there), known);
                 let ways = both.ways_aside(backend, (&along, &along), (1, LONG_MM));
@@ -265,8 +266,11 @@ impl<'a> LocatedGeom<'a> {
 
     /// The members that connectors hold to one of `roots` without what is `left` behind.
     fn held_to(&self, roots: &[usize], left: &[usize]) -> BTreeSet<usize> {
-        let stays =
-            |m: usize| left.contains(&m) || left.contains(&self.aboard.part(m).unwrap_or(m));
+        let part = |m: usize| self.aboard.part(m).unwrap_or(m);
+        let is_out = |m: usize| {
+            [m, part(m)].iter().any(|x| left.contains(x))
+                || self.aboard.stands(m) && !roots.contains(&m)
+        };
         let bolts = left.iter().filter_map(|&x| self.item(x));
         let out: Vec<usize> = bolts.map(|i| i.connector).collect();
         let edges = self.graph.edges.iter();
@@ -274,7 +278,7 @@ impl<'a> LocatedGeom<'a> {
         let mut found = BTreeSet::new();
         let mut next = roots.to_vec();
         while let Some(m) = next.pop() {
-            if stays(m) || !found.insert(m) {
+            if is_out(m) || !found.insert(m) {
                 continue;
             }
             let own = edges.iter().filter(|e| e.a == m || e.b == m);
@@ -300,11 +304,11 @@ impl<'a> LocatedGeom<'a> {
     }
 }
 
-/// Of the parts `outside`, which a machine without locators has before it is set into its place: those that a
-/// connector joins to the place, and what is mounted on them, that do not get out of it as one with the ground
-/// part, straight along the axis of the world that leaves the fewest behind. (Nothing where the ground part has
-/// no such way out itself.)
-pub(super) fn behind_the_lowered(
+/// The same for the searches that take a machine apart in straight lines, without locators or with a living hinge:
+/// of the parts `outside`, which it has before it is set into its place, those that a connector joins to that, and
+/// what is mounted on them, that do not come out along the axis of the world that leaves the fewest behind.
+/// (Nothing where the ground part has no such way out itself.)
+pub(crate) fn behind_straight(
     design: &Design,
     graph: &AssemblyGraph,
     (handles, outside): (&[Option<Handle>], &[usize]),

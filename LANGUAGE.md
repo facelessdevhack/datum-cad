@@ -4201,14 +4201,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   screw) goes in when the machine stands there, past all of the place (and until then nothing moves a
   body of the place, on a rail or otherwise): last, if a tool reaches it with
   everything on. A part that covers it goes in after it, so that part has to pass the place as well: a lid over
-  the bolt does not go through the roof of the case, and then no order is found. A part that a connector
-  joins to the place from its far side (a disc under the table that the foot stands on) does not come out
-  of it as one with the ground part: it goes in when the machine stands there, too, with what goes in after
-  it. So does what such a part carries. Several places are there at once. What is on the far side and has no
-  connector to the place is not looked for. The mounting instructions say when the machine is set into its
-  place. A bolt that the chain of a `ride` covers is
-  INDETERMINATE (chains are laid in outside); a machine with a spring that bears on the place is put
-  together there from the start.
+  the bolt does not go through the roof of the case, and then no order is found. What a
+  connector joins to the place, or a bolt through a hole of it, may be on its far side, like a disc under the
+  table: it does not come out of the place as one with the ground part. It goes in when the machine stands
+  there, too, with what goes in after it, and with what only it holds. (Without locators, and beside a living
+  hinge, that is INDETERMINATE.) Several places are there at once. A part that nothing joins to the place is
+  not asked, like the second half of a ring round a tower. The mounting instructions say when the machine is
+  set into its place. A bolt that the chain of a `ride` covers is INDETERMINATE (chains are laid in outside);
+  a machine with a spring that bears on the place is put together there from the start.
   Every check of the finished machine (collision, clearance, motion) counts the place. `x` is a
   bought member of the assembly or a group of them; name each if there are several. A part that the design
   makes (also in a group, where the assembly has it by itself: `place(reference(union(part, field)))`), a
