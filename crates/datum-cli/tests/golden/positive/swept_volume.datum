@@ -1,0 +1,12 @@
+// swept_volume: the direction as plain numbers of any length, the travel and the play as
+// lengths, the play left out or given, and the result as the tool of a cut.
+fn knob() -> Solid {
+    return fuse(cylinder(10.0mm, 20.0mm, datum_z()), move(sphere(16.0mm), 0.0mm, 0.0mm, 20.0mm));
+}
+
+fn main() {
+    process fdm;
+    let block = move(box(40.0mm, 40.0mm, 24.0mm), -20.0mm, -20.0mm, 0.0mm);
+    emit cut(block, swept_volume(knob(), 0, 0, 1, 40.0mm, 0.3mm));
+    emit swept_volume(knob(), 1, 2, 0.5, 2 * 15.0mm);
+}

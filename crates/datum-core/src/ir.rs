@@ -880,6 +880,15 @@ pub enum ShapeKind {
         /// from `insertion_channel_through`). When `false`, a breach is E0462.
         through: bool,
     },
+    /// The volume `inputs[0]` passes through on a straight move, grown by the clearance on every
+    /// side.
+    SweptVolume {
+        /// Any length.
+        direction: [f64; 3],
+        travel: Quantity,
+        /// How much larger the solid is taken on every side; `None` where none was asked for.
+        clearance: Option<Quantity>,
+    },
     /// A generic / opaque stub (fallback for builders added later).
     Opaque,
 }

@@ -353,6 +353,7 @@ struct JobOut {
     cache: Vec<(ShapeId, Handle)>,
     placements: Placements,
     warnings: Vec<Diagnostic>,
+    mended: Vec<(ShapeId, Vec<super::SweptMend>)>,
     unpinned: Vec<ShapeId>,
 }
 
@@ -408,6 +409,7 @@ fn lower_job<B: GeometryBackend>(
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
         warnings: Vec::new(),
+        mended: Vec::new(),
         memo: memo_plan,
         digests: ctx.digests.clone(),
         boolean_digests: ctx.boolean_digests.clone(),
@@ -431,6 +433,7 @@ fn lower_job<B: GeometryBackend>(
         cache,
         placements: walker.placements,
         warnings: walker.warnings,
+        mended: walker.mended,
         unpinned: walker.unpinned.into_iter().collect(),
     })
 }
@@ -597,6 +600,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
         self.placements.extend(placements);
         self.warnings.extend(out.warnings);
+        self.mended.extend(out.mended);
         self.unpinned.extend(out.unpinned);
         JOBS_ADOPTED.with(|n| n.set(n.get() + 1));
         Some(handle)

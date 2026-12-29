@@ -1552,6 +1552,7 @@ All take **positional arguments only**.
 | `insertion_channel(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `insertion_channel_fit(base, insert, entry_face, depth, fit)` | `(Solid, Solid, FaceSet, Length, FitClass)` | `Solid` |
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
+| `swept_volume(solid, dx, dy, dz, travel[, clearance])` | `(Solid, n, n, n, Length[, Length])` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2171,6 +2172,54 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       emit assembly(carved);   // datum assembly sweeps + verifies the channel clears the spool
   }
   ```
+- `swept_volume(solid, dx, dy, dz, travel[, clearance])` is the **volume `solid` passes through** on a straight
+  move of `travel` along the direction `(dx, dy, dz)` (plain numbers of any length). Cut it from a block
+  and the part slides in along that line and fits, undercuts and all.
+  ```datum
+  import_geometry camera "camera.step";
+  fn main() {
+      process fdm;
+      let block = box(160.0mm, 180.0mm, 80.0mm);
+      emit cut(block, swept_volume(camera, 0, 0, 1, 120.0mm, 0.3mm));   // from above, 0.3 mm of play
+  }
+  ```
+  - **It keeps the part's own surfaces.** What is seen of the part against the move stays where it is, what
+    is seen along the move is moved by `travel`, and upright walls join the two. A spline face stays that spline
+    face with a new border, a sphere a sphere; nothing becomes a mesh (an STL import stays the one it is).
+  - **`clearance` is play on every side** (`0.3mm` for a printed cavity): the part is grown by it before it
+    moves. A flat face moves out, a spline face becomes the spline face beside it, and a sharp outer edge gets a
+    rounding of that radius. Where faces meet at a flat angle they end in one common edge instead: between two spline
+    faces (at `0.3mm` up to 13 degrees), beside a flat or round face up to 2.5 degrees. Without a clearance the part
+    fits without play. In a crease of the part tighter than the clearance the block does not reach in as far.
+  - **What the clearance is exact to.** On the faces to 1 % of it and at most 0.002 mm, and next to a flat or
+    round face never more than 0.1 % too little. The upright walls stand on the outline, which is a new curve: none is
+    nearer to the part than the clearance less 0.003 mm (less a quarter of a clearance below 0.012 mm). Measured on a
+    scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to 0.3016 mm on the faces, at least 0.2997 mm
+    beside the walls.
+  - **Every result is checked before it is returned.** It is held against the part at tens of thousands of places:
+    it must begin where the part begins, end where the part ends plus the travel, and be solid in between. That sees
+    what is wider than about 0.003 mm. Then a block is cut with it once: a valid solid has to be left, with all faces
+    of the cavity. What does not pass is refused.
+  - **`W0967`: single places are mended.** Where several faces that stand nearly upright to the move meet, their
+    borders can fail to come together, mostly in scans of thousands of faces. One face is carried on over the others
+    there, over some hundredths of a mm and at most 0.002 mm outside of the exact volume. The warning says at how many
+    places, how far and where.
+  - **What is refused.** A direction `(0, 0, 0)`, a travel that is not greater than 0 and a negative clearance are
+    `E0966`. `E0967` is a part with a gap along the move that the travel does not close (the message names the travel
+    it needs), one that is open or touches itself along an edge, one that cannot be grown by the clearance, and one of
+    which no valid solid comes, with the places.
+  - **Limits.**
+    - A part whose faces miss each other by more than about 0.00001 mm along an edge, as in some files of other
+      programs, often does not come out.
+    - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
+    - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
+    - A scan does not come out in every direction: the one above did in 15 of 19 with `0.3mm`. Try one a few
+      degrees off.
+    - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
+      lies on a face of the volume. Make the block a little larger or smaller.
+    - `datum assembly` does not check the fit of such a cavity.
+  - **Time.** Most parts take seconds. The scan took 5 to 18 minutes of processor time and more than 5 GB of memory
+    along those four directions. The geometry cache keeps the result, with its warning.
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
@@ -5521,6 +5570,8 @@ face tag naming no base face / a non-box base, `E0462` an `insertion_channel` fa
 without `insertion_channel_through`, `E0463` an `insertion_channel` STL insert / an
 `insertion_channel_fit` interference fit with no positive clearance, `E0464` a `rotate` whose axis
 direction `(ax, ay, az)` is zero (no rotation axis).
+A `swept_volume` whose direction is zero, whose travel is not positive or whose clearance is negative is `E0966`; one that cannot be
+built, or whose travel leaves a gap of the part open, is `E0967`. `W0967` is one that is up to 0.002 mm too large at single places.
 
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.

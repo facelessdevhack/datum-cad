@@ -68,6 +68,7 @@ pub mod display;
 pub mod fem;
 mod mate_seat;
 pub mod memo;
+mod mends;
 pub mod origin;
 pub mod parallel;
 
@@ -90,6 +91,7 @@ pub use fem::{
     FEM_DEFLECTION_TOLERANCE, FEM_ELEMENTS_ENV,
 };
 pub use memo::{GeomMemo, MemoSlot, MemoStats, StructId, GEOM_MEMO_ENV};
+pub use mends::{MendTable, SweptMend};
 
 /// An opaque handle to a shape owned by a [`GeometryBackend`]. It is an index
 /// into a backend-private arena; it is only meaningful to the backend that
@@ -1738,6 +1740,31 @@ pub trait GeometryBackend {
         ))
     }
 
+    /// The volume solid `h` passes through on a straight move of `travel` (mm) along `direction`
+    /// (any length). The OCCT backend keeps the part's own surfaces, and nothing is triangulated.
+    /// With a `clearance` (mm, 0 for none) `h` is grown by it on every side first. It fails when
+    /// `travel` does not close a gap that `h` has along the move (the message names the travel that
+    /// does).
+    ///
+    /// The default errors so a focused test mock need not provide it.
+    fn swept_volume(
+        &mut self,
+        _h: Handle,
+        _direction: [f64; 3],
+        _travel: f64,
+        _clearance: f64,
+    ) -> GeometryResult<Handle> {
+        Err(GeometryError::new(
+            "this backend does not build swept volumes (swept_volume unimplemented)",
+        ))
+    }
+
+    /// The places where `h`, just made by [`Self::swept_volume`], is not the exact volume
+    /// (`W0967`).
+    fn swept_mends(&self, _h: Handle) -> Vec<SweptMend> {
+        Vec::new()
+    }
+
     /// The EXACT swept SILHOUETTE of solid `h` along the unit direction `(dx, dy, dz)`,
     /// grown by `clearance` (mm) and extruded by `length` (mm) — the insertion-channel
     /// cutter. The swept volume of a solid along an axis equals the SHADOW of the solid
@@ -3138,8 +3165,9 @@ pub trait GeometryBackend {
     /// P4 — the shape cached under `key`, read back as a fresh handle, or `None` (a miss,
     /// a corrupt or foreign entry, a cache that cannot be read: the shape is built). Never
     /// an error — the cache only ever saves work. The origins stored with the shape are given
-    /// to [`origin_store`](Self::origin_store) for the new handle.
-    fn geom_cache_load(&mut self, _key: &memo::GeomDigest) -> Option<Handle> {
+    /// to [`origin_store`](Self::origin_store) for the new handle, and the table of mended
+    /// swept volumes comes back as it was stored: the lowering tells the user of them.
+    fn geom_cache_load(&mut self, _key: &memo::GeomDigest) -> Option<(Handle, MendTable)> {
         None
     }
 
@@ -3150,9 +3178,9 @@ pub trait GeometryBackend {
     }
 
     /// P4 — store shape `h` (just built, before any consumer saw it) under `key`, with the
-    /// origins of its faces ([`origin::OriginStore::current`]). Best effort: a failed store is
-    /// ignored.
-    fn geom_cache_store(&mut self, _key: &memo::GeomDigest, _h: Handle) {}
+    /// origins of its faces ([`origin::OriginStore::current`]) and the swept volumes in it that
+    /// are not the exact ones. Best effort: a failed store is ignored.
+    fn geom_cache_store(&mut self, _key: &memo::GeomDigest, _h: Handle, _mends: &MendTable) {}
 
     /// The direct children of compound `h`, in order, each as a fresh handle — how a union
     /// read back from the geometry cache hands out its members' placements (the compound a
@@ -3458,6 +3486,12 @@ pub enum StubNode {
         dy: f64,
         dz: f64,
         length: f64,
+        clearance: f64,
+    },
+    SweptVolume {
+        inner: Handle,
+        direction: [f64; 3],
+        travel: f64,
         clearance: f64,
     },
     /// `offset_shape(h, dist)` — the solid `inner` grown OUTWARD by a uniform 3D skin
@@ -3937,6 +3971,22 @@ impl GeometryBackend for StubBackend {
             dy,
             dz,
             length,
+            clearance,
+        }))
+    }
+
+    fn swept_volume(
+        &mut self,
+        h: Handle,
+        direction: [f64; 3],
+        travel: f64,
+        clearance: f64,
+    ) -> GeometryResult<Handle> {
+        self.require(h)?;
+        Ok(self.push(StubNode::SweptVolume {
+            inner: h,
+            direction,
+            travel,
             clearance,
         }))
     }
@@ -6518,8 +6568,9 @@ mod lowering_memo_tests {
         inner: StubBackend,
         memo: LoweringMemo,
         boxes: usize,
-        /// `Some`: a geometry cache that lists the keys it is given and serves none.
-        stored: Option<Vec<memo::GeomDigest>>,
+        /// `Some`: a geometry cache that lists what it is given and serves what is in `kept`.
+        stored: Option<Vec<(memo::GeomDigest, MendTable)>>,
+        kept: Vec<(memo::GeomDigest, MendTable)>,
         /// What `import_step` says the bytes it read hash to (`None`: the stub's own hash).
         read: Option<String>,
     }
@@ -6531,6 +6582,7 @@ mod lowering_memo_tests {
                 memo,
                 boxes: 0,
                 stored: None,
+                kept: Vec::new(),
                 read: None,
             }
         }
@@ -6557,8 +6609,34 @@ mod lowering_memo_tests {
         fn geom_cache_min_build(&self) -> std::time::Duration {
             std::time::Duration::ZERO
         }
-        fn geom_cache_store(&mut self, key: &memo::GeomDigest, _h: Handle) {
-            self.stored.iter_mut().for_each(|keys| keys.push(*key));
+        fn geom_cache_load(&mut self, key: &memo::GeomDigest) -> Option<(Handle, MendTable)> {
+            let (_, table) = self.kept.iter().find(|(kept, _)| kept == key)?;
+            let h = self.inner.sphere(1.0).ok()?;
+            Some((h, table.clone()))
+        }
+        fn geom_cache_store(&mut self, key: &memo::GeomDigest, _h: Handle, mends: &MendTable) {
+            (self.stored.iter_mut()).for_each(|all| all.push((*key, mends.clone())));
+        }
+        fn swept_volume(
+            &mut self,
+            h: Handle,
+            direction: [f64; 3],
+            travel: f64,
+            clearance: f64,
+        ) -> GeometryResult<Handle> {
+            self.inner.swept_volume(h, direction, travel, clearance)
+        }
+        /// Every swept volume is mended at one place, whose height says how far it goes.
+        fn swept_mends(&self, h: Handle) -> Vec<SweptMend> {
+            let Some(StubNode::SweptVolume { travel, .. }) = self.inner.nodes.get(h.0) else {
+                return Vec::new();
+            };
+            vec![SweptMend {
+                at: [1.0, 2.0, *travel],
+                width: 0.01,
+                outside: 0.001,
+                is_flat: false,
+            }]
         }
         fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
             self.inner.cut(a, b)
@@ -6719,13 +6797,76 @@ mod lowering_memo_tests {
             b.stored = Some(Vec::new());
             b.read = Some(fnv1a_hex(read));
             lower_shape_to(&design, &mut b, root).unwrap();
-            b.stored.unwrap()
+            let stored = b.stored.unwrap().into_iter();
+            stored.map(|(key, _)| key).collect::<Vec<_>>()
         };
         let whole = stored(b"the old file");
         assert_eq!(whole.len(), 3, "the import, the tool and the cut");
         assert_eq!(stored(b"the new file"), whole[1..2], "the tool alone");
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    // Value: protects=a swept volume that is a hair too large is told on every build, at its own place in the source, also where a cached shape spares the build of it: the shapes with it are stored, and what is read back says the same as what is built; fails_when=a shape with a mended sweep is not stored (minutes on every build), or is served without a word, twice, or with the place of another design; why_new=a shape whose build raised a warning used not to be stored at all; seam=Lowerer::mends_below, mended_in, tell_mends; no_claim=the bytes on disk (datum-occt), that a sweep is mended (datum-kernel)
+    #[test]
+    fn a_cached_shape_tells_of_the_mended_sweeps_in_it() {
+        // Two sweeps: `s` is in two members, and `t` is one that is built twice.
+        let source = |before: &str| {
+            format!(
+                "fn t() -> Solid {{ return swept_volume(box(3mm, 3mm, 3mm), 1, 0, 0, 7mm); }}\n\
+                 fn main() {{ {before} let s = swept_volume(box(2mm, 2mm, 2mm), 0, 0, 1, 9mm); \
+                 emit union(cut(box(20mm, 20mm, 5mm), s), t(), \
+                 cut(cut(box(30mm, 20mm, 5mm), s), t())); }}"
+            )
+        };
+        let design = |text: &str| {
+            let r = crate::pipeline::compile(text);
+            assert!(r.accepted(), "{:?}", r.diagnostics);
+            r.design.expect("an IR")
+        };
+        // What the user is told, with the words of the source that it is told at; the boxes that
+        // were built; what was stored.
+        let build = |text: &str, kept: &[(memo::GeomDigest, MendTable)]| {
+            let mut b = MemoStub::new(LoweringMemo::new(false));
+            (b.stored, b.kept) = (Some(Vec::new()), kept.to_vec());
+            let done = lower_with_placements_with_warnings(&design(text), &mut b).expect("lowers");
+            let told: Vec<(String, String)> = (done.warnings.iter())
+                .map(|w| {
+                    assert_eq!(w.code.as_deref(), Some("W0967"));
+                    (
+                        w.message.clone(),
+                        text[w.span.start..w.span.end].to_string(),
+                    )
+                })
+                .collect();
+            (told, b.boxes, b.stored.unwrap())
+        };
+        let text = source("");
+        let (cold, boxes, stored) = build(&text, &[]);
+        assert_eq!((cold.len(), boxes), (3, 5), "{cold:?}");
+        assert!(cold[0].0.contains("2.000, 9.000") && cold[0].1.contains("box(2mm"));
+        assert!(cold[1..]
+            .iter()
+            .all(|w| w.0.contains("2.000, 7.000") && w.1.contains("box(3mm")));
+        // Of all that was stored down to one sweep: whatever is still there, the same is told. The
+        // stub cannot list the members of a union, so that one is put together again.
+        for from in 0..stored.len() {
+            let (warm, boxes, _) = build(&text, &stored[from..]);
+            assert_eq!(warm, cold, "from {from} on");
+            assert!(from > 0 || boxes == 0, "{boxes} boxes were built");
+        }
+        for one in &stored {
+            assert_eq!(build(&text, std::slice::from_ref(one)).0, cold);
+        }
+        // Another design with the same content, and its own places in the source.
+        let moved = source("let other = box(1mm, 1mm, 1mm);");
+        let (warm, boxes, _) = build(&moved, &stored);
+        assert_eq!((warm, boxes), (cold.clone(), 0));
+        let mut sweeps = stored.iter().filter(|(_, table)| !table.is_empty());
+        let (key, own) = sweeps.next().expect("the first sweep");
+        let (_, other) = sweeps.find(|(_, table)| table != own).expect("another");
+        let (told, boxes, _) = build(&text, &[(*key, other.clone())]);
+        assert_eq!((told, boxes), (cold, 5));
     }
 
     // Value: protects=an identical design lowered again on one backend is served from the
@@ -7515,6 +7656,9 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// NON-FATAL diagnostics raised while lowering (e.g. a `cut_opt` whose tool removed
     /// nothing, W0491), in lowering order. Surfaced by the `*_with_warnings` entry points.
     warnings: Vec<Diagnostic>,
+    /// The swept volumes that are not the exact ones, in the order in which the user was told of
+    /// them ([`mends`]): each has one of the `warnings`.
+    mended: Vec<(ShapeId, Vec<SweptMend>)>,
     /// P2: this lowering's structural memo plan ([`memo`]) — `None` when the backend
     /// does not memoize (or its memo is switched off), and then every shape is built.
     memo: Option<std::sync::Arc<memo::MemoPlan>>,
@@ -7575,6 +7719,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             cache: vec![None; design.shapes.len()],
             placements: Vec::new(),
             warnings: Vec::new(),
+            mended: Vec::new(),
             memo,
             digests: digests.map(std::sync::Arc::new),
             boolean_digests,
@@ -7657,22 +7802,29 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             .as_ref()
             .and_then(|d| d.get(id.0).copied().flatten());
         if let Some(key) = digest {
-            if let Some(h) = self.backend.geom_cache_load(&key) {
+            if let Some((h, table)) = self.backend.geom_cache_load(&key) {
                 // A union records its members' placements (the assembly analyses read
                 // them); one read back records the same ones from its compound's children.
-                // A compound that does not match is built instead.
-                if self.record_cached_union(id, h) {
+                // A compound that does not match is built instead, and so is a shape whose
+                // table names a swept volume that is not in it.
+                let mended = self.mended_in(id, &table);
+                if let Some(mended) = mended.filter(|_| self.record_cached_union(id, h)) {
                     if let Some(slot) = self.cache.get_mut(id.0) {
                         *slot = Some(h);
                     }
-                    if let Some(sid) = sid {
+                    // A copy could not tell what the memo's first instance told.
+                    if let Some(sid) = sid.filter(|_| mended.is_empty()) {
                         self.memo_keep(sid, id, h);
+                    }
+                    for (sweep, mends) in mended {
+                        self.tell_mends(sweep, mends);
                     }
                     return Ok(Some(h));
                 }
             }
         }
         let side_effects = (self.warnings.len(), self.placements.len());
+        let mended = self.mended.len();
         let started = digest.map(|_| std::time::Instant::now());
         let built = self.build_shape(id)?;
         if let Some(shape) = self.design.shapes.get(id.0) {
@@ -7689,17 +7841,19 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
         }
         if let (Some(key), Some(h), Some(t0)) = (digest, built, started) {
-            // Only a build worth reading back is stored, and only one that raised no
-            // warning (a hit could not replay it) and whose imported files were the ones its
-            // digest names. The placements a cacheable subtree records belong to its `fuse` /
-            // `union` members, which nothing reads ([`cacheable_compound`]).
-            if self.warnings.len() == side_effects.0
+            // Only a build worth reading back is stored, and only one whose warnings a hit can
+            // say again (those of mended swept volumes, [`mends`]) and whose imported files
+            // were the ones its digest names. The placements a cacheable subtree records belong
+            // to its `fuse` / `union` members, which nothing reads ([`cacheable_compound`]).
+            if self.warnings.len() - side_effects.0 == self.mended.len() - mended
                 && !self.unpinned.contains(&id)
                 && !self.kept_by_its_import(id)
                 && t0.elapsed() >= self.backend.geom_cache_min_build()
             {
-                origin::settle(self.design, self.backend, id, h);
-                self.backend.geom_cache_store(&key, h);
+                if let Some(table) = self.mends_below(id, mended) {
+                    origin::settle(self.design, self.backend, id, h);
+                    self.backend.geom_cache_store(&key, h, &table);
+                }
             }
         }
         Ok(built)
@@ -7765,7 +7919,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .is_none()
             });
         if let Some(key) = digest {
-            if let Some(h) = self.backend.geom_cache_load(&key) {
+            // Its operands were lowered before, and told what there was to tell of them.
+            if let Some((h, _)) = self.backend.geom_cache_load(&key) {
                 if let Some(sid) = sid {
                     self.memo_keep(sid, shape.id, h);
                 }
@@ -7780,7 +7935,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         if let (Some(key), Some(started)) = (digest, started) {
             if started.elapsed() >= self.backend.geom_cache_min_build() {
                 origin::settle(self.design, self.backend, shape.id, h);
-                self.backend.geom_cache_store(&key, h);
+                (self.backend).geom_cache_store(&key, h, &MendTable::default());
             }
         }
         Ok(h)
@@ -7993,6 +8148,14 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             }
             ShapeKind::Mirror { nx, ny, nz } => {
                 self.lower_mirror(shape, nx.value, ny.value, nz.value, span)?
+            }
+            ShapeKind::SweptVolume {
+                direction,
+                travel,
+                clearance,
+            } => {
+                let clearance = clearance.map_or(0.0, |c| c.value);
+                self.lower_swept_volume(shape, *direction, travel.value, clearance, span)?
             }
             ShapeKind::Extrude { profile, height } => {
                 self.lower_extrude(shape, *profile, height.value, span)?
@@ -8802,6 +8965,61 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         self.backend
             .rotate(base, ax, ay, az, angle)
             .map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// A direction of no length, a travel that is not positive or a negative clearance is E0966,
+    /// checked here so that it is the same for every backend; a sweep the kernel cannot build is
+    /// E0967.
+    fn lower_swept_volume(
+        &mut self,
+        shape: &crate::ir::Shape,
+        direction: [f64; 3],
+        travel: f64,
+        clearance: f64,
+        span: Span,
+    ) -> Result<Handle, Diagnostic> {
+        for (x, name) in direction.into_iter().zip(["x", "y", "z"]) {
+            finite_param(x, &format!("swept_volume direction {name}"), span)?;
+        }
+        finite_param(travel, "swept_volume travel", span)?;
+        finite_param(clearance, "swept_volume clearance", span)?;
+        let length2: f64 = direction.iter().map(|x| x * x).sum();
+        if length2 <= f64::EPSILON || !length2.is_finite() || travel <= 0.0 {
+            return Err(Diagnostic::error(
+                "a swept_volume needs a direction (dx, dy, dz) other than (0, 0, 0) and a \
+                 travel greater than 0mm",
+                span,
+            )
+            .with_code("E0966"));
+        }
+        if clearance < 0.0 {
+            return Err(Diagnostic::error(
+                "a swept_volume's clearance must not be negative (leave it out for none)",
+                span,
+            )
+            .with_code("E0966"));
+        }
+        let base_id = *shape.inputs.first().ok_or_else(|| {
+            Diagnostic::error("swept_volume has no solid to move", span).with_code("E0408")
+        })?;
+        let base = self.lower_shape(base_id)?.ok_or_else(|| {
+            Diagnostic::error(
+                "swept_volume's part is a construction datum, not a solid",
+                span,
+            )
+            .with_code("E0407")
+        })?;
+        let swept = self
+            .backend
+            .swept_volume(base, direction, travel, clearance)
+            .map_err(|e| {
+                // A kernel that was stopped says so itself: E0519.
+                let code = e.code.unwrap_or_else(|| "E0967".to_string());
+                Diagnostic::error(e.message, span).with_code(code)
+            })?;
+        let mends = self.backend.swept_mends(swept);
+        self.tell_mends(shape.id, mends);
+        Ok(swept)
     }
 
     /// Lower a `mirror(solid, nx, ny, nz)` ([`ShapeKind::Mirror`]) to a
@@ -13468,6 +13686,7 @@ mod tests {
                 StubNode::Extrude { .. } => "extrude",
                 StubNode::PrismSolid { .. } => "prism_solid",
                 StubNode::SweptOutline { .. } => "swept_outline",
+                StubNode::SweptVolume { .. } => "swept_volume",
                 StubNode::OffsetSolid { .. } => "offset_shape",
                 StubNode::Shell { .. } => "shell",
                 StubNode::FilletEdges { .. } => "fillet_edges",

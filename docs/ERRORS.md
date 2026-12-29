@@ -3454,6 +3454,42 @@ have (`` the active hub has no project `X` — --into names a folder of an exist
 never makes one) ``) — a lookup never makes the project. Nothing changed, exit 1. **Fix:** the
 project's exact name, or make it in Fusion first.
 
+### Swept volumes — `E0966`, `E0967`, `W0967` (`swept_volume`, LANGUAGE.md §8.1)
+
+#### E0966 — a swept volume without a direction or a travel (geom)
+`swept_volume(solid, dx, dy, dz, travel[, clearance])` got the direction `(0, 0, 0)`, a travel that is not
+greater than 0 mm, or a negative clearance. **Fix:** name the way the part moves (`0, 0, 1` for up; any
+length will do) and how far, and leave the clearance out if there is to be none.
+
+#### E0967 — the swept volume cannot be built (geom)
+The message says which of these it is:
+- `the part has a gap of 10 mm along the move; it must travel at least that far`: with a shorter travel the space it passes
+  through has a hollow inside, which `swept_volume` does not build. **Fix:** let it travel at least as far as the message
+  says. For a cavity that a part goes into from outside, the depth of the cavity is more than enough.
+- `the part is not a closed manifold solid`: it has an open side, or it touches itself along an edge, as two boxes that share
+  only an edge do. **Fix:** close it, or let the bodies overlap or stay apart.
+- `the clearance cannot be added to this part`: the part could not be grown. It has an inner tip (a blind hole that ends in a
+  point), or a face turns so tightly that the one beside it cannot be made, as in narrow tubes and at sharp kinks, or the grown
+  faces could not be cut where they run through each other. The message says why, and near which place. **Fix:** round it,
+  make the clearance a little larger or smaller, or leave it out.
+- `the swept volume could not be built exactly: …`: no attempt gave a valid solid that is the volume of the part and that a
+  block can be cut with (`a block cannot be cut with it: …`). The message says what was wrong and near which place, and for
+  places that could not be mended (`W0967`) how wide a flat post would have to be that covers them; no program can ask for
+  such a post yet. **Fix:** a direction a few degrees off. If the part comes out of a file, look at how well its faces meet:
+  where they are more than about 0.00001 mm apart along an edge, the volume often does not come out.
+- The same with `the steps of work for a part of this size ran out after 1 attempt(s), while it was mended`: the work for one
+  part has a limit, which grows with its faces. It counts steps, not time. **Fix:** as above. A part that is stopped before
+  anything was found wrong with it is `E0519`.
+
+With the C++ kernel there is no `swept_volume`, and every one is this error.
+
+#### W0967 — a swept volume is a hair larger than the exact one (warning)
+At single places, where several faces that stand nearly upright to the move meet, their borders did not come together, and one
+face was carried on over the others, over some hundredths of a millimetre. A mended place lies at most 0.002 mm outside of the
+exact volume. The warning says at how many places, how far and where the widest is. A result out of the geometry cache gives
+the warning again. What the rest is exact to: LANGUAGE.md §8.1. **Fix:** none is needed. A direction a few degrees off may
+have no such places.
+
 ### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
 
 #### E0960 — a parameter, field or context is described twice (parse)
