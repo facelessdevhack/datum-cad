@@ -62,10 +62,21 @@ fn hit(sweep: &Sweep) -> Vec<&PairMotion> {
 // told as a collision with the bolt; why_new=the first sweep is of that room; seam=none; no_claim=bolts whose holes are not found
 #[test]
 fn bolts_without_a_locator_are_missed_where_the_lever_does_not_reach_them() {
-    let stops = [("-90deg, 0deg, -90deg", "-90deg, -60deg, -90deg")];
-    for (lift, changes) in [("12mm", &[][..]), ("10.5mm", &stops)] {
-        let all: Vec<_> = changes.iter().chain(&LOOSE).copied().collect();
-        let sweep = swept(&lever(lift, &all));
+    // One bolt in one hole: then the place that it has is known for certain once it is looked for.
+    let alone = [
+        ("return fuse(drill(d, 28mm, -8mm, from, to), drill(d, 28mm, 8mm, from, to));", "return drill(d, 28mm, -8mm, from, to);"),
+        ("    bolt(provide(base.two, Hole { d: 3mm }, two), provide(lid.two, Hole { d: 3mm }, two), cap_screw(M3, 10));\n", ""),
+    ];
+    let stops = [("-90deg, 0deg, -90deg", "-90deg, -42deg, -90deg")];
+    let alone: Vec<_> = stops
+        .iter()
+        .chain(&alone)
+        .chain(&LOOSE[..1])
+        .copied()
+        .collect();
+    let both: Vec<_> = stops.iter().chain(&LOOSE).copied().collect();
+    for (lift, changes) in [("12mm", &LOOSE[..]), ("10.5mm", &both), ("10.5mm", &alone)] {
+        let sweep = swept(&lever(lift, changes));
         assert_eq!(sweep.status(), Status::Pass, "{lift}: {:?}", sweep.pairs);
         // (Where they are is not known, so no gap to them is told.)
         assert_eq!(sweep.fitted_gaps, [], "{lift}");
