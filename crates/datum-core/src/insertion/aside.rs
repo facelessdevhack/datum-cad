@@ -11,7 +11,7 @@
 
 use super::aboard::Aboard;
 use super::fastener_path::dot;
-use super::rigid_path::{Budget, KERNEL_WORK, SLIDE_WORK};
+use super::rigid_path::{price, KERNEL_WORK, SLIDE_WORK};
 use super::{
     advanced, box_union, retraction_along, shifted_box, sweep_window, Candidate, GeometryBackend,
     Judge, LocatedGeom, Mover, OrderSearch, PairMemo, SpringSearch, SweepFrom, SweepSpec, Table,
@@ -19,9 +19,12 @@ use super::{
 };
 use crate::assembly::{SolveResult, Transform};
 use crate::assembly_collision::box_separation;
-use crate::collide::{judge_quick, MeshInstance, Quick, Verdict, CONTACT_TOLERANCE_MM};
+use crate::collide::{
+    judge_quick, triangles_between, MeshInstance, Quick, Verdict, CONTACT_TOLERANCE_MM,
+};
 use crate::discharge::Status;
 use crate::geom::{BBox, Handle};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -60,6 +63,9 @@ const MOST_WAYS: usize = 4;
 /// apart. (Where they touch, or the meshes do not say, it is about that of the kernel.)
 const DEEP_WORK: usize = 3;
 
+/// So many triangles of the two near a pose take as long as all else about judging it.
+const NEAR_A_JUDGEMENT: usize = 60;
+
 /// The two legs of a way round a corner.
 #[derive(Clone, Copy, PartialEq)]
 enum Leg {
@@ -79,8 +85,8 @@ struct Asked<'a> {
     /// The box of all that moves.
     reach: BBox,
     poses: &'a Poses,
-    /// What may still be spent on it. (What is not looked at any more counts as in the way.)
-    work: &'a Budget,
+    /// What may be spent on it. (What is not looked at any more counts as in the way.)
+    work: &'a Purse,
 }
 
 impl<'a> Asked<'a> {
@@ -89,7 +95,7 @@ impl<'a> Asked<'a> {
         geom: &LocatedGeom<'a>,
         backend: &mut impl GeometryBackend,
         (m, present): (usize, &[bool]),
-        (poses, work): (&'a Poses, &'a Budget),
+        (poses, work): (&'a Poses, &'a Purse),
     ) -> Asked<'a> {
         let load = geom.along(m, present);
         let mut unit = vec![(m, geom.mover(backend, m))];
@@ -142,7 +148,7 @@ impl<'a> Asked<'a> {
                 return None;
             }
             let Some(pair) = Pair::of(backend, &sweep, (self.poses, self.work)) else {
-                return (!self.proven(backend, &sweep)).then_some((at, None));
+                return (!self.proven(backend, &sweep, false)).then_some((at, None));
             };
             let [_, out] = pair.first_hit(&sweep, sweep.travel)?;
             Some((at, Some((pair, out))))
@@ -151,30 +157,34 @@ impl<'a> Asked<'a> {
         Some(hit)
     }
 
-    /// Whether that way is free: judged as the searches do.
+    /// Whether that way is free: judged as the searches do, and to the end once that has begun.
     fn free(&mut self, backend: &mut impl GeometryBackend, way: Candidate) -> bool {
+        if self.work.empty() {
+            return false;
+        }
         self.geom.cands[self.m] = vec![way];
         self.pairs.iter().all(|&pair| {
             let legs = [Leg::First, Leg::Second].into_iter();
             let mut sweeps = legs.flat_map(|leg| self.sweeps(pair, leg));
-            sweeps.all(|s| self.proven(backend, &s))
+            sweeps.all(|s| self.proven(backend, &s, true))
         })
     }
 
-    /// Whether that sweep is clear, as the searches judge it.
-    fn proven(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> bool {
+    /// Whether that sweep is clear, as the searches judge it. `begun`: also when nothing is left for it.
+    fn proven(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec, begun: bool) -> bool {
         if apart_all_the_way(sweep) {
             return true;
         }
         if let Some(known) = self.geom.sweeps.get(&sweep.key()) {
             return known == Status::Pass;
         }
+        if !begun && self.work.empty() {
+            return false;
+        }
         let (SweepFrom::Seat(body) | SweepFrom::Corner(body, ..)) = sweep.from;
         let bodies = [body, sweep.stat].map(|h| backend.collision_mesh(h));
         let triangles = bodies.iter().flatten().map(|b| b.mesh.triangle_count());
-        if !self.work.judge(SLIDE_WORK, triangles.sum()) {
-            return false;
-        }
+        self.work.pay(price(SLIDE_WORK, triangles.sum()));
         let mark = backend.arena_mark();
         let clear = self.geom.swept(backend, sweep) == Status::Pass;
         backend.arena_truncate(mark).is_ok() && clear
@@ -211,7 +221,7 @@ impl<'a> Asked<'a> {
                 None => {
                     let mut clear = |length: f64| {
                         let sweep = self.straight(pair, (axis, length));
-                        sweep.is_none_or(|s| self.proven(backend, &s))
+                        sweep.is_none_or(|s| self.proven(backend, &s, false))
                     };
                     match clear(far) {
                         true => far,
@@ -236,7 +246,7 @@ impl<'a> Asked<'a> {
         (found, most): (&mut Vec<Candidate>, usize),
     ) -> bool {
         for &aside in asides.iter().filter(|w| dot(**w, axis).abs() <= 0.99) {
-            if found.len() == most || self.work.spent() {
+            if found.len() == most || self.work.empty() {
                 break;
             }
             found.extend(self.turn(backend, (axis, room), aside));
@@ -300,7 +310,7 @@ struct Pair<'w> {
     /// How the moving one came to where the sweep starts.
     came: [f64; 3],
     poses: &'w Poses,
-    work: &'w Budget,
+    work: &'w Purse,
 }
 
 /// What two bodies do at one pose, as far as their meshes say.
@@ -360,7 +370,7 @@ impl<'w> Pair<'w> {
     fn of(
         backend: &mut impl GeometryBackend,
         sweep: &SweepSpec,
-        (poses, work): (&'w Poses, &'w Budget),
+        (poses, work): (&'w Poses, &'w Purse),
     ) -> Option<Pair<'w>> {
         let (SweepFrom::Seat(body) | SweepFrom::Corner(body, ..)) = sweep.from;
         let came = sweep.from.came();
@@ -394,7 +404,7 @@ impl<'w> Pair<'w> {
         if let Some(known) = known.filter(|known| known.holds_up_to(cap)) {
             return known.there;
         }
-        if self.work.spent() {
+        if self.work.empty() {
             return There::Collide(0.0);
         }
         let moved = self
@@ -408,7 +418,8 @@ impl<'w> Pair<'w> {
             Quick::Deep(depth) if depth > DEEP_MM => (There::Collide(depth), DEEP_WORK),
             Quick::Done(Verdict::Unsure) | Quick::Deep(_) => (There::Unsure, KERNEL_WORK),
         };
-        self.work.judge(work, self.triangles());
+        let near = triangles_between(&moved, &self.still);
+        self.work.pay(work + work * near / NEAR_A_JUDGEMENT);
         let known = Known {
             there,
             cap,
@@ -428,9 +439,10 @@ impl<'w> Pair<'w> {
                 if let Some(clear) = known.and_then(|known| known.clear) {
                     return clear;
                 }
-                if !self.work.judge(KERNEL_WORK, self.triangles()) {
+                if self.work.empty() {
                     return false;
                 }
+                self.work.pay(price(KERNEL_WORK, self.triangles()));
                 let shared = super::between::shared(backend, self.bodies, to, 1.0);
                 let clear = shared.is_some_and(|v| v <= MOTION_CLEARANCE_ALLOWANCE);
                 let known = known.map(|known| Known {
@@ -530,62 +542,121 @@ fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
     out
 }
 
-/// What the parts of one state may spend together, in work limits of one search for a path with turns: as
-/// many as that search has for all its groups, and one more for every so many parts of the machine. (The rest
-/// of the search grows with those, too.)
-const LIMITS: usize = 2;
-const PARTS_A_LIMIT: usize = 20;
+/// What one part has spent, and up to where it may begin something new. What has begun is finished and
+/// counts, whatever it costs.
+struct Purse {
+    may: usize,
+    spent: Cell<usize>,
+}
 
-/// The limit of work of the parts that are asked in one state. Each may spend the same small share, then
-/// those that came to its end the same larger one: so the order of the parts does not decide which of them
-/// finds its way, and many stuck parts take no longer than a few. (What was judged is known the second
-/// time: [`Poses`].)
+impl Purse {
+    fn empty(&self) -> bool {
+        self.spent.get() >= self.may
+    }
+
+    fn pay(&self, work: usize) {
+        self.spent.set(self.spent.get() + work);
+    }
+}
+
+/// What the parts of one state may spend together, and so much more for every part of the machine. (One is
+/// about 10 µs, measured on bodies of 150 to 70 000 triangles.)
+const STATE_WORK: usize = 500_000;
+const PART_WORK: usize = 10_000;
+
+/// The limit of work of the parts that are asked in one state, in rounds. In the first one each may spend the
+/// same small share of it. What is left then, also by those that need less, goes to those that came to
+/// their end, up to the same for each, and so on until it is spent: so the order of the parts does not
+/// decide which of them finds its way, and many stuck parts take no longer than a few. (What was judged is
+/// known the next time: [`Poses`].) There is at least as much as one sweep takes for each part.
 struct Limit {
-    left: Budget,
-    /// The parts still to ask, the next one last, and what each may spend.
-    round: (Vec<usize>, usize),
+    all: usize,
+    /// What each may have spent in this round, and what each has.
+    may: usize,
+    spent: BTreeMap<usize, usize>,
+    /// The parts still to ask in it, the next one last.
+    round: Vec<usize>,
     /// Those that came to the end of their share.
     open: Vec<usize>,
-    again: bool,
 }
 
 impl Limit {
-    /// `parts` of a machine of so many `members`.
-    fn of(parts: Vec<usize>, members: usize) -> Limit {
-        let left = Budget::full_ones(LIMITS + members / PARTS_A_LIMIT);
-        let share = left.left() / (2 * parts.len().max(1));
+    /// `parts` of a machine of so many `members`, in which one sweep takes at most `sweep`.
+    fn of(mut parts: Vec<usize>, members: usize, sweep: usize) -> Limit {
+        let all = (STATE_WORK + PART_WORK * members).max(sweep * parts.len());
+        parts.reverse();
         Limit {
-            left,
-            round: (parts.into_iter().rev().collect(), share),
+            all,
+            may: all / (2 * parts.len().max(1)),
+            spent: parts.iter().map(|&m| (m, 0)).collect(),
+            round: parts,
             open: Vec::new(),
-            again: true,
         }
     }
 
     /// The next part to ask, and what it may spend.
-    fn next(&mut self) -> Option<(usize, Budget)> {
-        if self.round.0.is_empty() && std::mem::take(&mut self.again) {
-            let mut open = std::mem::take(&mut self.open);
-            open.reverse();
-            let share = self.left.left() / open.len().max(1);
-            self.round = (open, share);
+    fn next(&mut self) -> Option<(usize, Purse)> {
+        loop {
+            while let Some(m) = self.round.pop() {
+                let spent = self.spent[&m];
+                if spent < self.may {
+                    let (may, spent) = (self.may, Cell::new(spent));
+                    return Some((m, Purse { may, spent }));
+                }
+                self.open.push(m);
+            }
+            let may = self.level();
+            if may <= self.may {
+                return None;
+            }
+            self.may = may;
+            self.round = std::mem::take(&mut self.open);
+            self.round.reverse();
         }
-        let (parts, share) = &mut self.round;
-        parts.pop().map(|m| (m, Budget::of(*share)))
     }
 
-    /// Take off what `m` has spent of its `share`: how much that is.
-    fn settle(&mut self, m: usize, share: &Budget) -> usize {
-        if share.spent() {
+    /// Up to where what is left brings the open parts, those that have spent the least first.
+    fn level(&self) -> usize {
+        let left = self.all.saturating_sub(self.spent.values().sum());
+        let mut open: Vec<usize> = self.open.iter().map(|m| self.spent[m]).collect();
+        open.sort_unstable();
+        let (mut level, mut below) = (0, 0);
+        for (k, &spent) in open.iter().enumerate() {
+            if k > 0 && level <= spent {
+                break;
+            }
+            below += spent;
+            level = (left + below) / (k + 1);
+        }
+        level
+    }
+
+    /// Note what `m` has spent now: how much that was this time.
+    fn settle(&mut self, m: usize, purse: &Purse) -> usize {
+        if purse.empty() {
             self.open.push(m);
         }
-        let spent = self.round.1 - share.left();
-        self.left.spend(spent);
-        spent
+        let now = purse.spent.get();
+        now - self.spent.insert(m, now).unwrap_or(0)
     }
 }
 
 impl<'a> LocatedGeom<'a> {
+    /// The limit of work of `parts` of the state `present`.
+    fn limit(
+        &self,
+        backend: &mut impl GeometryBackend,
+        parts: Vec<usize>,
+        present: &[bool],
+    ) -> Limit {
+        let there = (0..self.graph.parts.len()).filter(|&m| present[m]);
+        let meshes = there.filter_map(|m| backend.collision_mesh(self.handles[m]));
+        let mut triangles: Vec<usize> = meshes.map(|b| b.mesh.triangle_count()).collect();
+        triangles.sort_unstable_by(|a, b| b.cmp(a));
+        let sweep = price(SLIDE_WORK, triangles.iter().take(2).sum());
+        Limit::of(parts, self.graph.parts.len(), sweep)
+    }
+
     /// The directions `m` may turn aside to: along the world, along the frames of what joins it to
     /// others, and along the diagonals.
     fn asides(&self, solved: &SolveResult, m: usize) -> Vec<[f64; 3]> {
@@ -604,12 +675,12 @@ impl<'a> LocatedGeom<'a> {
 
     /// The ways of `m` out of the state `present` that turn aside where nothing is in the way, along each
     /// pair of directions: at most `most`, and those that are found for that `work`.
-    pub(super) fn ways_aside(
+    fn ways_aside(
         &self,
         backend: &mut impl GeometryBackend,
         solved: &SolveResult,
         (m, present): (usize, &[bool]),
-        (most, work): (usize, &Budget),
+        (most, work): (usize, &Purse),
     ) -> Vec<Candidate> {
         let asks = self.both_ways[m] && !self.slid[m] && advanced::plain(self, m);
         let mut found = Vec::new();
@@ -693,7 +764,7 @@ impl<'a> LocatedGeom<'a> {
         let hardware = self.hardware().filter(|&h| present[h]);
         let idle = hardware.filter(|&h| judge.status(self, backend, h, present) == Status::Pass);
         let idle: Vec<usize> = idle.collect();
-        let mut limit = Limit::of(parts, self.graph.parts.len());
+        let mut limit = self.limit(backend, parts, present);
         while let Some((m, work)) = limit.next() {
             let own = self.unfasten(m, present, &mut |x, state| {
                 judge.status(self, backend, x, state)
@@ -748,7 +819,7 @@ impl<'a> SpringSearch<'a> {
                 let stays = self.fixed[m] || self.scene.is_spring_seat(m);
                 left[m] && !stays && self.may_leave_alone(m, &left)
             });
-            let mut limit = Limit::of(asked.collect(), geom.graph.parts.len());
+            let mut limit = geom.limit(backend, asked.collect(), &left);
             while let Some((m, work)) = limit.next() {
                 let began = std::time::Instant::now();
                 let ways = geom.ways_aside(backend, solved, (m, &left), (MOST_WAYS, &work));
@@ -807,38 +878,54 @@ mod tests {
         assert_eq!(nearest([next, far], |x| x > far), [next, far]);
     }
 
-    // Value: protects=the parts of one state that are asked where they can turn share one limit: each gets the
-    // same in the first round, only those that needed more are asked again, each with the same again, and in
-    // a machine of 19 parts all together never spend more than two searches for a path; fails_when=each part
-    // has a limit of its own, or the first one uses up what the last one needs; why_new=#572; seam=none.
+    /// Which of `parts`, asked in that order, come to their end under one limit, and what all of them spend:
+    /// a part is the steps its search takes, one after the other. Nobody has taken a step twice.
+    fn asked(parts: &[Vec<usize>], order: &[usize], sweep: usize) -> (Vec<bool>, usize) {
+        let mut limit = Limit::of(order.to_vec(), parts.len() + 1, sweep);
+        let mut done = vec![0; parts.len()];
+        let mut spent = 0;
+        while let Some((m, purse)) = limit.next() {
+            while done[m] < parts[m].len() && !purse.empty() {
+                purse.pay(parts[m][done[m]]);
+                done[m] += 1;
+            }
+            spent += limit.settle(m, &purse);
+        }
+        let ends = done.iter().zip(parts).map(|(&d, p)| d == p.len());
+        (ends.collect(), spent)
+    }
+
+    // Value: protects=the parts of one state that are asked where they can turn share one limit of work: many
+    // that need as much as it come to spend that much together and one step each at most; what cheap ones leave
+    // goes to a dear one; a part whose one step costs more than its share takes it all the same, and what a
+    // sweep takes in a heavy machine each part may spend; and nothing of that hangs on their order;
+    // fails_when=a step that the share is too small for loses the share (18 cubes in channels: NO-ORDER), or
+    // each part has a limit of its own, or the first ones use up what the last one needs; why_new=#572;
+    // seam=none.
     #[test]
     fn the_parts_of_a_state_share_one_limit_of_work() {
-        for needs in [
-            vec![usize::MAX; 10],
-            vec![10, usize::MAX, 10, 700_000],
-            vec![1],
+        let endless = vec![100; 100_000];
+        let cube = [vec![3_000; 10], vec![27_000; 2]].concat();
+        let heavy = [vec![1_000; 60], vec![90_000]].concat();
+        for (parts, sweep, ends) in [
+            (vec![endless.clone(); 10], 500, 0),
+            (vec![cube.clone(); 10], 27_000, 10),
+            (
+                [vec![vec![10; 5]; 9], vec![vec![100; 6_090]]].concat(),
+                500,
+                10,
+            ),
+            ([vec![endless; 3], vec![cube; 4]].concat(), 27_000, 4),
+            (vec![heavy; 15], 90_000, 15),
         ] {
-            let mut limit = Limit::of((0..needs.len()).collect(), 19);
-            let mut given: Vec<Vec<usize>> = vec![Vec::new(); needs.len()];
-            let (mut order, mut spent) = (Vec::new(), 0);
-            while let Some((m, work)) = limit.next() {
-                order.push(m);
-                given[m].push(work.left());
-                work.spend(needs[m]);
-                spent += limit.settle(m, &work);
-            }
-            assert!(spent <= 800_000, "{needs:?}: {spent}");
-            let more: Vec<usize> = (0..needs.len()).filter(|&m| needs[m] > 200_000).collect();
-            let expected: Vec<usize> = (0..needs.len()).chain(more).collect();
-            assert_eq!(order, expected, "{needs:?}");
-            for round in 0..2 {
-                let shares: Vec<usize> =
-                    given.iter().filter_map(|g| g.get(round).copied()).collect();
-                assert!(
-                    shares.windows(2).all(|s| s[0] == s[1]),
-                    "{needs:?}: {shares:?}"
-                );
-            }
+            let step = parts.iter().flatten().max().unwrap();
+            let forth: Vec<usize> = (0..parts.len()).collect();
+            let back: Vec<usize> = forth.iter().rev().copied().collect();
+            let (which, spent) = asked(&parts, &forth, sweep);
+            assert_eq!(which.iter().filter(|&&d| d).count(), ends, "{which:?}");
+            let all = (510_000 + 10_000 * parts.len()).max(sweep * parts.len());
+            assert!(spent <= all + step * parts.len(), "{spent}");
+            assert_eq!(asked(&parts, &back, sweep), (which, spent));
         }
     }
 }
