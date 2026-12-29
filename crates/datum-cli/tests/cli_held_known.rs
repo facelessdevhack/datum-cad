@@ -20,7 +20,6 @@ mod designs;
 /// Held, but not shown to be; ` refused`: said to come off.
 const UNDECIDED: &[&str] = &[
     "block_under_lid_4_listed refused",
-    "cone_628 refused",
     "disc_below_lid_2_listed refused",
     "disc_beside_lid_1_listed refused",
     "disc_on_a_face_listed refused",

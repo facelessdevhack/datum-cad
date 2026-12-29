@@ -12,6 +12,7 @@ use crate::ir::{ConnectorKind, Design, ShapeId};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod envelope;
+pub(super) use envelope::kept_bands;
 use envelope::{kept, swept};
 
 /// How far (mm) from the axis of a thread a joint may lie and still turn about it.
@@ -430,7 +431,9 @@ impl Standing {
             let frame = frame.ok_or("its thread frame cannot be derived")?;
             let world = world?;
             if self.least {
-                build_turn_core(design, shape, (&frame, &world), backend).map_err(failed)?
+                let solid = self.drawn.get(&m).copied().unwrap_or(placed);
+                build_turn_core(design, (shape, solid), (&frame, &world), backend)
+                    .map_err(failed)?
             } else {
                 let bands = turn_envelope_bands(design, shape, &frame)?;
                 Some(build_bands(backend, &bands, &world).map_err(failed)?)
