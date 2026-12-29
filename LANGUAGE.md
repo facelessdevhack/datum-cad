@@ -4233,7 +4233,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   connector joins to the place, or a bolt or a printed screw through a hole of it holds, may be on its far
   side, like a disc under the table: it does not come out of the place as one with the ground part. It goes in
   when the machine stands there, too, with what goes in after it, and with what only it holds; what does not
-  get there any more by then, like a washer over a low shelf, lies there first. (Without locators, and beside a
+  get there any more by then, like a washer over a low shelf or a nut in a slot under the foot, lies there first,
+  and the bolts into that go in when the machine stands. (Without locators, and beside a
   living hinge, that is INDETERMINATE.) A part that nothing joins to the place is not asked, like the second half of
   a ring round a tower. Several places (those that no connector joins to each other) are there at once. But
   where such a part goes in, a place that nothing but the ground part is joined to, and that nothing goes

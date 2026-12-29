@@ -31,21 +31,22 @@ const MOST_WORK: usize = 100_000;
 /// So many ways out of the place are taken at most, one after the other.
 const MOST_WAYS: usize = 4;
 
-/// How the machine leaves its place where something does not come along.
 /// A level of a place: an axis, and from where to where along that (mm).
 type Level = ([f64; 3], (f64, f64));
 
 /// [`Out::stays`].
 pub(super) type Stays = (Vec<usize>, Vec<usize>);
 
+/// How the machine leaves its place where something does not come along.
 #[derive(Clone, Default)]
 pub(super) struct Out {
     /// How many ways there are. (0: nothing is asked, or all of it comes along on one.)
     pub(super) ways: usize,
     /// What does not come along on the one that is taken, the last one that goes in first.
     pub(super) left: Vec<usize>,
-    /// What lies in the place before the machine is set into it, over that.
-    pub(super) first: Vec<usize>,
+    /// What lies in the place before the machine is set into it, over that, each with its way out of the place: the
+    /// last one that goes in first.
+    pub(super) first: Vec<(usize, Legs)>,
     /// The members of the places that come last ([`super::place::that_come_last`]).
     pub(super) last: Vec<usize>,
 }
@@ -59,7 +60,7 @@ impl Out {
                 members: order.order.len(),
                 hardware: order.hardware.len(),
             });
-            order.there_first = self.first;
+            order.there_first = self.first.iter().rev().map(|(x, _)| *x).collect();
             order.there_last = self.last;
         }
         order
@@ -213,6 +214,10 @@ impl<'a> LocatedGeom<'a> {
     /// The parts that a bolt or a printed screw holds to each other through a hole of these bodies of the place: one
     /// that is closed round it, however wide, and that the machine does not get out of along it.
     fn through(&self, there: &[usize], backend: &mut impl GeometryBackend) -> Vec<usize> {
+        let mut all = Vec::new();
+        if there.is_empty() {
+            return all;
+        }
         let bolts = self.hardware().filter_map(|h| {
             let own = self.item(h)?;
             Some((h, own.off, own.mounted.clone()))
@@ -315,6 +320,14 @@ impl<'a> LocatedGeom<'a> {
         })
     }
 
+    /// The machine without its place and what goes in there.
+    fn what_comes_along(&self) -> Vec<usize> {
+        let everything = self.everything();
+        let later = self.with_load(&self.for_the_place(&everything));
+        let own = |m: &usize| everything[*m] && !self.is_of_the_place(*m) && !later.contains(m);
+        (0..everything.len()).filter(own).collect()
+    }
+
     /// What is `joined` to the place, what those parts carry, and the hardware on them, each with what moves with
     /// it. (Not what is bolted or screwed into the place, which goes in there anyway.)
     fn riders(
@@ -400,58 +413,87 @@ impl<'a> LocatedGeom<'a> {
             if !still.is_empty() && self.turn_aside(solved, &mut judge, backend, asked) {
                 continue;
             }
-            let first = still.into_iter();
-            let first = first.filter(|&x| self.may_lie_there_first(x, way, solved, backend));
-            self.out.first = first.collect();
-            let lies = |x: &usize| self.out.first.contains(x);
-            self.out.left.retain(|x| !lies(x));
+            // (What fastens it to the machine goes in after that.)
+            let on = |h: usize, parts: &[usize]| self.is_on(h).iter().any(|m| parts.contains(m));
+            let single = |h: &usize| {
+                let item = self.item(*h).filter(|_| !self.aboard.goes_along(*h));
+                item.is_some_and(|i| !i.into_the_place)
+            };
+            let fastens = self.hardware().filter(|&h| on(h, &still));
+            let fastens: Vec<usize> = fastens.filter(single).collect();
+            let mut rest = self.what_comes_along();
+            rest.retain(|x| !fastens.contains(x));
+            let lying = still.into_iter();
+            let lying = lying.filter(|&x| self.passes((&rest, x), way, backend));
+            let mut lying: Vec<usize> = lying.collect();
+            lying.sort_unstable();
+            let first = self.first_of_all(lying, solved, backend);
+            let lies: Vec<usize> = first.iter().map(|(x, _)| *x).collect();
+            let fastens = fastens.into_iter().filter(|&h| on(h, &lies));
+            let late: Vec<usize> = fastens.filter(|h| !self.out.left.contains(h)).collect();
+            self.out.first = first;
+            self.out.left.extend(late);
+            self.out.left.retain(|x| !lies.contains(x));
             break;
-        let mut all = Vec::new();
-        if there.is_empty() {
-            return all;
-        }
         }
     }
 
-    /// Whether `x`, which is left behind, may lie in the place before the machine does: it gets out of the bare place,
-    /// and all that comes along gets out past it along `way`.
-    fn may_lie_there_first(
+    /// Whether the `rest` of the machine gets out of the place along `way` past `x`, which stays there.
+    fn passes(
         &self,
-        x: usize,
+        (rest, x): (&[usize], usize),
         way: Legs,
-        solved: &SolveResult,
         backend: &mut impl GeometryBackend,
     ) -> bool {
+        let (own, work) = (self.with_load(&[x]), Purse::of(usize::MAX));
+        let bodies = (rest, &own[..]);
+        Asked::with_the_ground(self, backend, bodies, (&self.poses, &work)).gets_out(backend, way)
+    }
+
+    /// Those that are `lying` in the place without the machine, as far as they get out of that one after the other,
+    /// in this order, each with its way.
+    fn first_of_all(
+        &self,
+        mut lying: Vec<usize>,
+        solved: &SolveResult,
+        backend: &mut impl GeometryBackend,
+    ) -> Vec<(usize, Legs)> {
+        let mut out = Vec::new();
+        loop {
+            let free = (0..lying.len()).find_map(|at| {
+                let others: Vec<usize> =
+                    lying.iter().copied().filter(|&x| x != lying[at]).collect();
+                let there: Vec<usize> = self.the_place().chain(self.with_load(&others)).collect();
+                Some((at, self.way_past(lying[at], &there, solved, backend)?))
+            });
+            let Some((at, way)) = free else { break out };
+            out.push((lying.remove(at), way));
+        }
+    }
+
+    /// A way of `x` out of a place where nothing but that is `there`.
+    fn way_past(
+        &self,
+        x: usize,
+        there: &[usize],
+        solved: &SolveResult,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<Legs> {
         let own = self.with_load(&[x]);
-        let everything = self.everything();
-        let later = self.with_load(&self.for_the_place(&everything));
-        let rest = (0..everything.len()).filter(|&m| everything[m] && !self.is_of_the_place(m));
-        let rest: Vec<usize> = rest.filter(|m| !later.contains(m)).collect();
-        let there: Vec<usize> = self.the_place().collect();
         let along = self.asides(solved, x);
         let (enough, work) = (Purse::of(usize::MAX), Purse::of(MOST_WORK));
-        let past = |bodies: &[usize], there: &[usize], work, backend: &mut _| {
-            Asked::with_the_ground(self, backend, (bodies, there), (&self.poses, work))
-        };
-        if !past(&rest, &own, &enough, backend).gets_out(backend, way) {
-            return false;
-        }
-        let mut alone = past(&own, &there, &enough, backend);
-        let mut straight = along.iter();
-        straight.any(|&axis| alone.gets_out(backend, (None, axis))) || {
-            let mut alone = past(&own, &there, &work, backend);
-            !(alone.ways_aside(backend, (&along, &along), (1, LONG_MM))).is_empty()
-        }
+        let bodies = (&own[..], there);
+        let mut alone = Asked::with_the_ground(self, backend, bodies, (&self.poses, &enough));
+        let mut straight = along.iter().map(|&axis| (None, axis));
+        straight
+            .find(|&way| alone.gets_out(backend, way))
+            .or_else(|| {
+                let mut alone = Asked::with_the_ground(self, backend, bodies, (&self.poses, &work));
+                let ways = alone.ways_aside(backend, (&along, &along), (1, LONG_MM));
+                ways.first().map(|way| (way.pre, way.axis))
+            })
     }
 }
-
-    /// The machine without its place and what goes in there.
-    fn what_comes_along(&self) -> Vec<usize> {
-        let everything = self.everything();
-        let later = self.with_load(&self.for_the_place(&everything));
-        let own = |m: &usize| everything[*m] && !self.is_of_the_place(*m) && !later.contains(m);
-        (0..everything.len()).filter(own).collect()
-    }
 
 /// What does not come along out of the place of a machine whose parts have no locators, or a living hinge: these
 /// searches do not look for a way in from there.

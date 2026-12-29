@@ -27,7 +27,7 @@ struct Found {
     detail: String,
     /// What goes in when the machine stands in its place, in that order; `None`: it is set in as one.
     there: Option<Vec<String>>,
-    /// What lies in that before.
+    /// What lies in that before, in the order in which it is laid there.
     first: Vec<String>,
     /// The mounting instructions.
     steps: String,
@@ -169,34 +169,6 @@ fn screwed_from_below(table: &str, disc: &str) -> String {
     ))
 }
 
-/// A foot on the `table` and a plate under it, held to each other by two bolts, and by nothing to the table.
-fn clamped(table: &str) -> String {
-    machine(&format!(
-        "    let holes = fuse(move(cylinder(3.4mm, 30mm, z), 8mm, 15mm, -20mm), move(cylinder(3.4mm, 30mm, z), 22mm, 15mm, -20mm));
-    let taps = fuse(move(cylinder(2.5mm, 9mm, z), 8mm, 15mm, -0.5mm), move(cylinder(2.5mm, 9mm, z), 22mm, 15mm, -0.5mm));
-    let foot = cut(box(30mm, 30mm, 14mm), taps);
-    let table = reference({table});
-    let plate = cut(move(box(30mm, 30mm, 4mm), 0mm, 0mm, -8mm), holes);
-    let a = move(rotate(m, 1, 0, 0, 180deg), 8mm, 15mm, 0mm);
-    let b = move(rotate(m, 1, 0, 0, 180deg), 22mm, 15mm, 0mm);
-    bolt(provide(foot.a, Seat {{ d: 1mm }}, a), provide(plate.a, Seat {{ d: 1mm }}, a), cap_screw(M3, 16));
-    bolt(provide(foot.b, Seat {{ d: 1mm }}, b), provide(plate.b, Seat {{ d: 1mm }}, b), cap_screw(M3, 16));
-{}    place(table);
-    emit assembly(foot, plate, table);
-",
-        joined("attach", ["foot", "table"], "28mm, 28mm, 0mm", ""),
-    ))
-}
-
-/// Two halves of a clamp, bolted to each other round a `post`. `rear` is joined to that, too, if it `holds`.
-fn clamp(head: &str, holds: bool) -> String {
-    let rear = joined("attach", ["rear", "post"], "0mm, 10mm, 50mm", Y);
-    machine(&format!(
-        "    let along = rotate(cylinder(1mm, 1mm, z), 1, 0, 0, -90deg);
-    let bore = move(cylinder(20.4mm, 30mm, z), 0mm, 0mm, 35mm);
-    let ears = move(box(80mm, 12mm, 20mm), -40mm, -6mm, 40mm);
-    let whole = cut(fuse(move(cylinder(50mm, 20mm, z), 0mm, 0mm, 40mm), ears), bore);
-    let hole = rotate(cylinder(3.4mm, 40mm, z), 1, 0, 0, 90deg);
 /// `src`, and the same with `from` in the list of its parts written as `to`; each beside a spring, too.
 fn four_of(src: &str, [from, to]: [&str; 2]) -> [String; 4] {
     assert_eq!(src.matches(from).count(), 1, "{src}");
@@ -230,6 +202,34 @@ fn held_by_one_bolt(table: &str, wide: u32, on: Option<String>) -> String {
     ))
 }
 
+/// A foot on the `table` and a plate under it, held to each other by two bolts, and by nothing to the table.
+fn clamped(table: &str) -> String {
+    machine(&format!(
+        "    let holes = fuse(move(cylinder(3.4mm, 30mm, z), 8mm, 15mm, -20mm), move(cylinder(3.4mm, 30mm, z), 22mm, 15mm, -20mm));
+    let taps = fuse(move(cylinder(2.5mm, 9mm, z), 8mm, 15mm, -0.5mm), move(cylinder(2.5mm, 9mm, z), 22mm, 15mm, -0.5mm));
+    let foot = cut(box(30mm, 30mm, 14mm), taps);
+    let table = reference({table});
+    let plate = cut(move(box(30mm, 30mm, 4mm), 0mm, 0mm, -8mm), holes);
+    let a = move(rotate(m, 1, 0, 0, 180deg), 8mm, 15mm, 0mm);
+    let b = move(rotate(m, 1, 0, 0, 180deg), 22mm, 15mm, 0mm);
+    bolt(provide(foot.a, Seat {{ d: 1mm }}, a), provide(plate.a, Seat {{ d: 1mm }}, a), cap_screw(M3, 16));
+    bolt(provide(foot.b, Seat {{ d: 1mm }}, b), provide(plate.b, Seat {{ d: 1mm }}, b), cap_screw(M3, 16));
+{}    place(table);
+    emit assembly(foot, plate, table);
+",
+        joined("attach", ["foot", "table"], "28mm, 28mm, 0mm", ""),
+    ))
+}
+
+/// Two halves of a clamp, bolted to each other round a `post`. `rear` is joined to that, too, if it `holds`.
+fn clamp(head: &str, holds: bool) -> String {
+    let rear = joined("attach", ["rear", "post"], "0mm, 10mm, 50mm", Y);
+    machine(&format!(
+        "    let along = rotate(cylinder(1mm, 1mm, z), 1, 0, 0, -90deg);
+    let bore = move(cylinder(20.4mm, 30mm, z), 0mm, 0mm, 35mm);
+    let ears = move(box(80mm, 12mm, 20mm), -40mm, -6mm, 40mm);
+    let whole = cut(fuse(move(cylinder(50mm, 20mm, z), 0mm, 0mm, 40mm), ears), bore);
+    let hole = rotate(cylinder(3.4mm, 40mm, z), 1, 0, 0, 90deg);
     let tap = rotate(cylinder(2.5mm, 5.8mm, z), 1, 0, 0, 90deg);
     let taps = fuse(move(tap, 33mm, 0.2mm, 50mm), move(tap, -33mm, 0.2mm, 50mm));
     let holes = fuse(move(hole, 33mm, 20mm, 50mm), move(hole, -33mm, 20mm, 50mm));
@@ -394,47 +394,6 @@ fn what_is_on_the_far_side_goes_in_when_the_machine_stands_there() {
     }
 }
 
-/// A foot on a table, held by two printed screws from below through discs under that. A ledge is under the rim of the
-/// second disc: that one goes 4 mm down, and then aside, once its screw is out.
-fn on_two_screws() -> String {
-    machine(&format!(
-        "    let tap_a = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
-    let tap_b = move(printed_thread_hole(6mm, 1mm, 9mm), 55mm, 15mm, 0mm);
-    let foot = cut(box(70mm, 30mm, 14mm), fuse(tap_a, tap_b));
-    let slot = move(cylinder(12.4mm, 6mm, z), 15mm, 15mm, -5mm);
-    let slab = move(box(140mm, 100mm, 4mm), -35mm, -35mm, -4mm);
-    let ledge = fuse(move(box(4mm, 30mm, 16mm), 68mm, 0mm, -20mm), move(box(10mm, 30mm, 8.5mm), 62mm, 0mm, -20mm));
-    let table = reference(fuse(cut(slab, fuse(slot, move(slot, 40mm, 0mm, 0mm))), ledge));
-    let round = fuse(move(cylinder(12mm, 3.6mm, z), 0mm, 0mm, -4mm), move(cylinder(24mm, 3mm, z), 0mm, 0mm, -7mm));
-    let disc = cut(round, move(cylinder(6.6mm, 9mm, z), 0mm, 0mm, -8mm));
-    let disc_a = move(disc, 15mm, 15mm, 0mm);
-    let disc_b = move(disc, 55mm, 15mm, 0mm);
-    let head = fuse(move(cylinder(5.2mm, 7.1mm, z), 0mm, 0mm, -7mm), move(cylinder(11mm, 6mm, z), 0mm, 0mm, -13mm));
-    let thread_a = printed_thread(6mm, 1mm, 8mm);
-    let thread_b = printed_thread(6mm, 1mm, 8mm);
-    let screw_a = fuse(thread_a, head);
-    let screw_b = fuse(thread_b, head);
-    screw(tap_a, thread_a);
-    screw(tap_b, thread_b);
-    let neck = Panel {{ d: 12mm, t: 4mm }};
-    let at_a = move(rotate(m, 1, 0, 0, 180deg), 15mm, 15mm, -4mm);
-    let at_b = move(rotate(m, 1, 0, 0, 180deg), 55mm, 15mm, -4mm);
-    panel_mount(provide(table.a, neck, at_a), provide(disc_a.neck, neck, at_a));
-    panel_mount(provide(table.b, neck, at_b), provide(disc_b.neck, neck, at_b));
-{}    place(table);
-    emit assembly(foot, disc_a, disc_b, screw_a, screw_b, table);
-",
-        joined("attach", ["foot", "table"], "35mm, 25mm, 0mm", ""),
-    ))
-}
-
-// Value: protects=a printed screw from below goes in when the machine stands there, also where it holds nothing but the
-// foot on the table, and each one after its own disc, which it goes through; fails_when=only what a connector joins to
-// the place is asked: a screw is joined to the foot alone, and is put in outside, its head under a table that is not
-// there yet; why_new=a machine got steps with a screw held in the air, and no test saw it; seam=none
-#[test]
-fn a_screw_from_below_goes_in_after_the_disc_it_holds() {
-    let there = Then(&["disc_b", "screw_b", "disc_a", "screw_a"]);
 // Value: protects=a bolt goes through the place where that is closed round it at any distance: through a hole 24 mm
 // wide, round or square, under a foot and over a plate of 30 mm, the plate goes in when the machine stands there, and
 // not at all in a closed box; whichever of the two is the ground part; a hole that is open at the table's edge, a plate
@@ -482,6 +441,47 @@ fn a_bolt_in_a_wide_hole_goes_through_the_place() {
     }
 }
 
+/// A foot on a table, held by two printed screws from below through discs under that. A ledge is under the rim of the
+/// second disc: that one goes 4 mm down, and then aside, once its screw is out.
+fn on_two_screws() -> String {
+    machine(&format!(
+        "    let tap_a = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
+    let tap_b = move(printed_thread_hole(6mm, 1mm, 9mm), 55mm, 15mm, 0mm);
+    let foot = cut(box(70mm, 30mm, 14mm), fuse(tap_a, tap_b));
+    let slot = move(cylinder(12.4mm, 6mm, z), 15mm, 15mm, -5mm);
+    let slab = move(box(140mm, 100mm, 4mm), -35mm, -35mm, -4mm);
+    let ledge = fuse(move(box(4mm, 30mm, 16mm), 68mm, 0mm, -20mm), move(box(10mm, 30mm, 8.5mm), 62mm, 0mm, -20mm));
+    let table = reference(fuse(cut(slab, fuse(slot, move(slot, 40mm, 0mm, 0mm))), ledge));
+    let round = fuse(move(cylinder(12mm, 3.6mm, z), 0mm, 0mm, -4mm), move(cylinder(24mm, 3mm, z), 0mm, 0mm, -7mm));
+    let disc = cut(round, move(cylinder(6.6mm, 9mm, z), 0mm, 0mm, -8mm));
+    let disc_a = move(disc, 15mm, 15mm, 0mm);
+    let disc_b = move(disc, 55mm, 15mm, 0mm);
+    let head = fuse(move(cylinder(5.2mm, 7.1mm, z), 0mm, 0mm, -7mm), move(cylinder(11mm, 6mm, z), 0mm, 0mm, -13mm));
+    let thread_a = printed_thread(6mm, 1mm, 8mm);
+    let thread_b = printed_thread(6mm, 1mm, 8mm);
+    let screw_a = fuse(thread_a, head);
+    let screw_b = fuse(thread_b, head);
+    screw(tap_a, thread_a);
+    screw(tap_b, thread_b);
+    let neck = Panel {{ d: 12mm, t: 4mm }};
+    let at_a = move(rotate(m, 1, 0, 0, 180deg), 15mm, 15mm, -4mm);
+    let at_b = move(rotate(m, 1, 0, 0, 180deg), 55mm, 15mm, -4mm);
+    panel_mount(provide(table.a, neck, at_a), provide(disc_a.neck, neck, at_a));
+    panel_mount(provide(table.b, neck, at_b), provide(disc_b.neck, neck, at_b));
+{}    place(table);
+    emit assembly(foot, disc_a, disc_b, screw_a, screw_b, table);
+",
+        joined("attach", ["foot", "table"], "35mm, 25mm, 0mm", ""),
+    ))
+}
+
+// Value: protects=a printed screw from below goes in when the machine stands there, also where it holds nothing but the
+// foot on the table, and each one after its own disc, which it goes through; fails_when=only what a connector joins to
+// the place is asked: a screw is joined to the foot alone, and is put in outside, its head under a table that is not
+// there yet; why_new=a machine got steps with a screw held in the air, and no test saw it; seam=none
+#[test]
+fn a_screw_from_below_goes_in_after_the_disc_it_holds() {
+    let there = Then(&["disc_b", "screw_b", "disc_a", "screw_a"]);
     assert_goes("two discs", &on_two_screws(), &there);
     let alone = machine(&format!(
         "    let tap = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
@@ -806,6 +806,159 @@ fn a_washer_lies_there_before_the_machine() {
     assert_goes("shut in under the table", &shut, &NotWith("washer"));
 }
 
+/// A foot with two studs over a channel in the table, 0.2 mm wider and higher than the washers `far` and `near` in it.
+/// It is open at the end where `near` is, or `shut`, and the studs end 1 mm over its floor.
+fn washers_in_a_channel(shut: bool) -> String {
+    let end = match shut {
+        true => "fuse(cut(slab, holes), move(box(3mm, 40mm, 16.2mm), 62mm, -5mm, -16.2mm))",
+        false => "cut(slab, holes)",
+    };
+    machine(&format!(
+        "    let studs = fuse(move(cylinder(8mm, 13.2mm, z), 0mm, 15mm, -12.2mm), move(cylinder(8mm, 13.2mm, z), 40mm, 15mm, -12.2mm));
+    let foot = fuse(move(box(60mm, 30mm, 14mm), -10mm, 0mm, 0mm), studs);
+    let holes = fuse(move(cylinder(12.4mm, 20mm, z), 0mm, 15mm, -10.5mm), move(cylinder(12.4mm, 20mm, z), 40mm, 15mm, -10.5mm));
+    let slab = cut(move(box(100mm, 100mm, 16.2mm), -35mm, -35mm, -16.2mm), move(box(100mm, 30.2mm, 3.2mm), -20mm, -0.1mm, -13.2mm));
+    let table = reference({end});
+    let ring = cut(move(cylinder(30mm, 3mm, z), 0mm, 0mm, -13.2mm), move(cylinder(8.6mm, 5mm, z), 0mm, 0mm, -14mm));
+    let far = move(ring, 0mm, 15mm, 0mm);
+    let near = move(ring, 40mm, 15mm, 0mm);
+{}{}{}    place(table);
+    emit assembly(foot, far, near, table);
+",
+        joined("attach", ["foot", "table"], "-8mm, 2mm, 0mm", ""),
+        joined("glue", ["table", "far"], "8mm, 15mm, -13.2mm", ""),
+        joined("glue", ["table", "near"], "48mm, 15mm, -13.2mm", ""),
+    ))
+}
+
+/// `src` with a spring that bears on a stand of the table itself: what is in its place stays there.
+fn a_spring_on_the_table(src: &str) -> String {
+    let (body, rest) = src
+        .split_once("    let table = reference(")
+        .expect("a table");
+    let (table, rest) = rest.split_once(");\n").expect("its end");
+    let [pin, stand, wall, cap, bore] = coil();
+    let glue = joined("glue", ["table", "coil_cap"], "-256mm, 12mm, 36mm", "");
+    let src = format!(
+        "{body}    let coil_pin = {pin};
+    let table = reference(fuse({table}, {stand}, {wall}, coil_pin));
+{rest}"
+    );
+    let more = format!(
+        "    let coil_bore = {bore};
+    let coil_cap = cut({cap}, coil_bore);
+{glue}{}    emit assembly(foot, coil_cap, ",
+        spring_on("table")
+    );
+    assert_eq!(src.matches("    emit assembly(foot, ").count(), 1, "{src}");
+    src.replace("    emit assembly(foot, ", &more)
+}
+
+// Value: protects=what lies in the place first goes in there in an order of its own: the washer at the far end of a
+// channel under the table before the one at its open end, whichever is listed first, and each toward -X out of the bare
+// table, not off the stud; in a channel that is shut no way is found; fails_when=each is only asked past the empty
+// table (`near` is put in first and blocks `far`); why_new=one washer lay there; seam=none
+#[test]
+fn what_lies_there_first_goes_in_in_an_order_of_its_own() {
+    let listed = ["far, near, table)", "near, far, table)"];
+    for src in four_of(&washers_in_a_channel(false), listed) {
+        let found = order_of(&src);
+        assert_eq!(found.says, Says::Ordered, "{}", found.detail);
+        assert_eq!(found.first, ["far", "near"], "{}", found.detail);
+        let at = |what: &str| {
+            let at = found.steps.find(what);
+            at.unwrap_or_else(|| panic!("no {what:?}: {}", found.steps))
+        };
+        assert!(at("Put `far` where") < at("Put `near` where"));
+        assert!(at("Put `near` where") < at("Set the machine, as it is now"));
+    }
+    for src in four_of(&washers_in_a_channel(true), listed) {
+        assert_eq!(order_of(&src).says, Says::NotFound, "{src}");
+    }
+}
+
+// Value: protects=where a spring bears on the table, so that the machine is put together in its place, the washers still
+// lie there before the foot is set over them, in their order, and one that is shut in is not found a way;
+// fails_when=the search with springs keeps table and foot where they are and does not get the washer from between them
+// (no way found, for a machine that anybody can build); why_new=the spring stood on the machine; seam=none
+#[test]
+fn a_washer_lies_there_first_where_a_spring_bears_on_the_table() {
+    for (src, first) in [
+        (washer_over_a_shelf(false, ""), &["washer"][..]),
+        (washers_in_a_channel(false), &["far", "near"]),
+    ] {
+        let src = a_spring_on_the_table(&src);
+        let turned = src.replace("(foot, coil_cap, ", "(foot, ");
+        let turned = turned.replace("table);\n}", "table, coil_cap);\n}");
+        assert_ne!(src, turned);
+        for src in [src, turned] {
+            let found = order_of(&src);
+            assert_eq!(found.says, Says::Ordered, "{}\n{src}", found.detail);
+            assert_eq!(found.first, first, "{}", found.detail);
+            let set = found
+                .steps
+                .find("Set the machine, as it is now, into its place");
+            let lies = found.steps.find("the machine is set into that over it.");
+            let cap = found.steps.find("Bring `coil_cap` in");
+            assert!(lies < set && set < cap, "{}", found.steps);
+        }
+    }
+    let shut = a_spring_on_the_table(&washer_over_a_shelf(true, ""));
+    assert_goes("shut in under the table", &shut, &NotWith("washer"));
+}
+
+/// A nut in a slot of the table, which it gets into only from above at one end, and a foot over it with a peg in the
+/// table, which reaches over that end, too, if it is `covered`. Two bolts from above hold them together.
+fn nut_in_a_slot(covered: bool, on: &str) -> String {
+    let (x, wide) = if covered { (-32, 62) } else { (0, 30) };
+    let two = |d: &str, z: i32| {
+        format!("fuse(move(cylinder({d}, 20mm, z), 9mm, 15mm, {z}mm), move(cylinder({d}, 20mm, z), 21mm, 15mm, {z}mm))")
+    };
+    machine(&format!(
+        "    let slot = fuse(move(box(64mm, 6mm, 12mm), -30mm, 12mm, -11mm), move(box(64mm, 12mm, 5mm), -30mm, 9mm, -10mm), move(box(28mm, 12mm, 12mm), -30mm, 9mm, -10mm));
+    let slab = move(box(100mm, 100mm, 20mm), -35mm, -35mm, -20mm);
+    let table = reference(cut(slab, fuse(slot, move(cylinder(4.4mm, 6mm, z), 15mm, 4mm, -5mm))));
+    let peg = move(cylinder(4mm, 5mm, z), 15mm, 4mm, -4mm);
+    let foot = cut(fuse(move(box({wide}mm, 30mm, 8mm), {x}mm, 0mm, 0mm), peg), {});
+    let nut = cut(move(box(26mm, 11mm, 4mm), 2mm, 9.5mm, -9mm), {});
+    let a = move(m, 9mm, 15mm, 0mm);
+    let b = move(m, 21mm, 15mm, 0mm);
+    bolt(provide(nut.a, Seat {{ d: 1mm }}, a), provide(foot.a, Seat {{ d: 1mm }}, a), cap_screw(M3, 16));
+    bolt(provide(nut.b, Seat {{ d: 1mm }}, b), provide(foot.b, Seat {{ d: 1mm }}, b), cap_screw(M3, 16));
+{}{on}    place(table);
+    emit assembly(foot, nut, table);
+",
+        two("3.4mm", -5),
+        two("2.5mm", -15),
+        joined("attach", ["foot", "table"], "28mm, 28mm, 0mm", ""),
+    ))
+}
+
+// Value: protects=the bolts into a nut that lies in a slot of the table go in when the machine stands over it: the nut is
+// laid there first where the foot covers its way in, and pushed there later where it does not; fails_when=the bolts are
+// put in before, into a nut that is not there (or keep the machine from being set over that: no way found);
+// why_new=nothing was fastened to what lay there first; seam=none
+#[test]
+fn the_bolts_into_what_lies_there_go_in_when_the_machine_stands() {
+    let listed = ["(foot, nut, table)", "(foot, table, nut)"];
+    let on = joined("attach", ["nut", "table"], "2mm, 11mm, -9mm", "");
+    for on in ["", &on] {
+        for src in four_of(&nut_in_a_slot(true, on), listed) {
+            let found = order_of(&src);
+            assert_eq!(found.says, Says::Ordered, "{}\n{src}", found.detail);
+            assert_eq!(found.first, ["nut"], "{}", found.detail);
+            let set = found
+                .steps
+                .find("Set the machine, as it is now, into its place");
+            let bolts = found.steps.find("Put in 2 x ISO 4762 M3x16");
+            assert!(set.is_some() && set < bolts, "{}", found.steps);
+        }
+        for src in four_of(&nut_in_a_slot(false, on), listed) {
+            assert_goes("a nut that gets there later", &src, &Then(&["nut"]));
+        }
+    }
+}
+
 // Value: protects=a washer cut out round the sheet of a handle under the table, whose lower plate it reaches over, is
 // pushed there from the side, so before the stud comes down through it, and the nut goes on when the machine stands
 // there; fails_when=the washer is put on the stud outside of the table (all of it ORDERED before #460), or no way is
@@ -867,35 +1020,43 @@ fn it_comes_in_round_what_is_under_the_table() {
     assert!(way.contains(" mm up (+Z) into place"), "{way}");
 }
 
+/// Beside the machine: the pin in a spring, the stand and the wall round that, and the cap on it with its bore.
+fn coil() -> [String; 5] {
+    [
+        "move(cylinder(13mm, 34mm, z), 12mm, 12mm, 4mm)",
+        "box(48mm, 24mm, 4mm)",
+        "move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm)",
+        "move(box(48mm, 24mm, 4mm), 0mm, 0mm, 36mm)",
+        "move(cylinder(13.6mm, 5mm, z), 12mm, 12mm, 36mm)",
+    ]
+    .map(|s| format!("move({s}, -300mm, 0mm, 0mm)"))
+}
+
+/// The spring between the part `stand` and its cap.
+fn spring_on(stand: &str) -> String {
+    format!(
+        "    let seat = provide({stand}.seat, Seat {{ d: 18mm }}, coil_pin);
+    let rod = provide({stand}.rod, Seat {{ d: 13mm }}, coil_pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(seat, provide(coil_cap.seat, Seat {{ d: 18mm }}, coil_bore), coil, spring_rod(rod, 0.7mm));\n"
+    )
+}
+
 /// `src` with a cap on a spring beside it, on a stand that is glued to its part `first`: the other search.
 fn beside_a_spring(src: &str, first: &str) -> String {
-    let at = |s: &str| format!("move({s}, -300mm, 0mm, 0mm)");
-    let (stand, wall) = (
-        at("box(48mm, 24mm, 4mm)"),
-        at("move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm)"),
-    );
-    let cap = at("move(box(48mm, 24mm, 4mm), 0mm, 0mm, 36mm)");
+    let [pin, stand, wall, cap, bore] = coil();
     let more = format!(
-        "    let coil_pin = {};
-    let coil_bore = {};
+        "    let coil_pin = {pin};
+    let coil_bore = {bore};
     let coil_stand = fuse({stand}, {wall}, coil_pin);
     let coil_cap = cut({cap}, coil_bore);
-{}{}    let seat = provide(coil_stand.seat, Seat {{ d: 18mm }}, coil_pin);
-    let rod = provide(coil_stand.rod, Seat {{ d: 13mm }}, coil_pin);
-    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
-    spring(seat, provide(coil_cap.seat, Seat {{ d: 18mm }}, coil_bore), coil, spring_rod(rod, 0.7mm));
-    emit assembly(coil_stand, coil_cap, ",
-        at("move(cylinder(13mm, 34mm, z), 12mm, 12mm, 4mm)"),
-        at("move(cylinder(13.6mm, 5mm, z), 12mm, 12mm, 36mm)"),
+{}{}{}    emit assembly({first}, coil_stand, coil_cap, ",
         joined("glue", [first, "coil_stand"], "-256mm, 12mm, 0mm", ""),
         joined("glue", ["coil_stand", "coil_cap"], "-256mm, 12mm, 36mm", ""),
+        spring_on("coil_stand"),
     );
     let first_of_all = format!("    emit assembly({first}, ");
     assert_eq!(src.matches(&first_of_all).count(), 1, "{src}");
-    let more = more.replace(
-        "(coil_stand, coil_cap, ",
-        &format!("({first}, coil_stand, coil_cap, "),
-    );
     src.replace(&first_of_all, &more)
 }
 

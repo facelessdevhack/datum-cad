@@ -1835,14 +1835,17 @@ fn solve_order_located_on(
     // stands in is there as long as something goes into that ([`place`]).
     let everything = geom.everything();
     let mut stands_there = !geom.for_the_place(&everything).is_empty();
-    let mut state = Dismantling::new(match stands_there {
-        true => everything,
-        false => geom.outside(&everything),
-    });
+    let mut state = Dismantling::new(everything);
+    if !stands_there {
+        state.leave_the_place(&geom);
+    }
     // The certified withdrawal direction of every member taken out (for the mounting
     // instructions: it goes in along the opposite direction).
     let mut chosen: Vec<Option<[f64; 3]>> = vec![None; n];
     let mut chosen_pre: Vec<Option<([f64; 3], f64)>> = vec![None; n];
+    for &(x, (pre, axis)) in &geom.out.first {
+        (chosen[x], chosen_pre[x]) = (Some(axis), pre);
+    }
     let mut maneuvers: Vec<Maneuver> = Vec::new();
     let mut rigid_paths = BTreeMap::new();
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
@@ -2193,7 +2196,7 @@ fn solve_order_located_on(
         let mut stranding: Vec<usize> = Vec::new();
         let mut tried = 0usize;
         let mut in_order = remaining.clone();
-        in_order.sort_by_key(|&m| (!geom.out.first.contains(&m), !geom.bought(m)));
+        in_order.sort_by_key(|&m| !geom.bought(m));
         if removal.is_some() {
             in_order.clear();
         }
@@ -3003,6 +3006,7 @@ fn solve_spring_order(
         return failure(d);
     }
     fixed.resize(bodies, false);
+    geom.out.first.iter().for_each(|(x, _)| fixed[*x] = true);
     let attached: Vec<Vec<usize>> = (0..bodies).map(|x| geom.aboard.on(x).to_vec()).collect();
     let mut joint_neighbors = vec![vec![]; n];
     for e in &geom.graph.edges {
@@ -3309,6 +3313,7 @@ fn solve_spring_order(
                 withdrawals: vec![None; n],
                 withdrawal_pre: vec![None; n],
                 order: vec![0],
+                first: geom.out.first.clone(),
                 ..Default::default()
             };
             let withdrawn = Withdrawn {
@@ -3320,11 +3325,12 @@ fn solve_spring_order(
                 mounted.set_into_the_place();
             }
             mounted.extend(geom, withdrawn, false);
-            if outside && !first_hardware.is_empty() {
+            if outside && !first_hardware.is_empty() || !mounted.first.is_empty() {
                 mounted.set_into_the_place();
             }
             mounted.fit(geom, first_hardware, false);
             let Mounted {
+                first: _,
                 withdrawals,
                 withdrawal_pre,
                 order,
@@ -3403,13 +3409,19 @@ struct Mounted {
     /// Spring site → the member whose insertion releases its held closing member.
     releases: BTreeMap<usize, usize>,
     hardware: Vec<HardwareStep>,
+    /// What lies in the place before the machine is set into it ([`far_side`]).
+    first: Vec<(usize, aside::Legs)>,
     /// [`InsertionOrder::in_place`].
     in_place: Option<InPlace>,
 }
 
 impl Mounted {
-    /// The machine, as far as it is put together by now, stands in its place from here on.
+    /// The machine, as far as it is put together by now, stands in its place from here on, over what lies there.
     fn set_into_the_place(&mut self) {
+        for (x, (pre, axis)) in std::mem::take(&mut self.first).into_iter().rev() {
+            (self.withdrawals[x], self.withdrawal_pre[x]) = (Some(axis), pre);
+            self.order.push(x);
+        }
         self.in_place = Some(InPlace {
             members: self.order.len(),
             hardware: self.hardware.len(),
@@ -6672,7 +6684,7 @@ impl SpringSearch<'_> {
         };
         let gone = left.is_empty();
         if gone {
-            geom.the_place().for_each(|p| present[p] = false);
+            present.copy_from_slice(&geom.outside(present));
         }
         match self.steps.last_mut() {
             Some(step) => {
@@ -6693,10 +6705,6 @@ impl SpringSearch<'_> {
     ) -> Vec<usize> {
         let geom = &*self.geom.clone();
         let there = geom.the_place().any(|p| present[p]);
-        if !there && self.sub_base.is_none() {
-            let first = geom.out.first.iter().copied();
-            return first.filter(|&x| present[x]).collect();
-        }
         if !there || self.stays_there || self.sub_base.is_some() {
             return Vec::new();
         }

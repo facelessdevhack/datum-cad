@@ -74,11 +74,18 @@ impl LocatedGeom<'_> {
         all
     }
 
-    /// The state `present` without the place.
+    /// The state `present` without the place, and what lies in that before the machine does.
     pub(super) fn outside(&self, present: &[bool]) -> Vec<bool> {
         let mut out = present.to_vec();
-        self.the_place().for_each(|p| out[p] = false);
+        let first: Vec<usize> = self.out.first.iter().map(|(x, _)| *x).collect();
+        let gone = self.the_place().chain(self.with_load(&first));
+        gone.for_each(|p| out[p] = false);
         out
+    }
+
+    /// Whether `m` lies in the place as long as that is there: the machine is set into it over that.
+    pub(super) fn lies_there_first(&self, m: usize) -> bool {
+        self.out.first.iter().any(|(x, _)| *x == m)
     }
 }
 
@@ -132,7 +139,8 @@ impl<B: GeometryBackend> Ask<'_, '_, B> {
         let geom = self.geom;
         let part = geom.aboard.part(o).unwrap_or(o);
         let joins = |i: &super::hardware::Item| i.mounted.contains(&part);
-        part == 0 || geom.is_of_the_place(o) || geom.item(x).is_some_and(joins)
+        let there = geom.is_of_the_place(o) || geom.lies_there_first(part);
+        part == 0 || there || geom.item(x).is_some_and(joins)
     }
 
     fn blocks(&mut self, way: (usize, usize), o: usize) -> bool {

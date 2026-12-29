@@ -701,11 +701,11 @@ impl LocatedGeom<'_> {
     }
 
     /// The members in the state `present` that have a step of their own: not the ground, nor the place
-    /// the machine stands in.
+    /// the machine stands in, and what lies there before it.
     pub(super) fn steps(&self, present: &[bool]) -> Vec<usize> {
         let members = 1..self.graph.parts.len();
         let steps = members.filter(|&m| present[m] && self.aboard.has_a_step(m));
-        steps.collect()
+        steps.filter(|&m| !self.lies_there_first(m)).collect()
     }
 
     /// Whether `m` is a bought part with a step of its own. Those are tried first, so that they go
