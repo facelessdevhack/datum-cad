@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.53.0] - 2026-12-29
+
+### Fixed
+
+- **What is fastened to the machine's place from its far side goes in when the machine stands there.** With `place(table)` the whole machine was taken as put
+  together outside of the table and then set into it. A disc under a closed table, held by a screw from below, was ORDERED although nobody gets it there
+  (#460), and so was a plate that only bolts through the table hold (#618). Now `datum assembly` asks what comes out of the place as one with the machine. The
+  rest has steps of its own: the machine is set into its place, then the disc and its screw go in from below; a washer that no longer gets there by then lies
+  there first. Where there is no way, the answer is `INDETERMINATE: no way found`. A place that nothing goes into (a field, a tower) comes last.
+
 ## [0.46.52.0] - 2026-12-29
 
 ### Fixed
