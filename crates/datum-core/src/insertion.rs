@@ -2435,17 +2435,25 @@ fn solve_order_located_on(
                         .map(|d| format!("#{m} {d}"))
                 })
                 .collect();
+            let pressed = match pressed.is_empty() {
+                true => String::new(),
+                false => format!(
+                    " (pressing several snap joints at once needs more than the joints allow: {}; \
+                     raise `max_insert` or let the parts snap one joint at a time)",
+                    pressed.join(", ")
+                ),
+            };
             let trapped = if remaining.is_empty() {
                 "no insertion order".to_string()
             } else if let Some(why) = who_collides.take_if(|_| none_ends) {
                 format!(
-                    "no insertion order: parts {} are trapped — {why}",
+                    "no insertion order: parts {} are trapped — {why}{pressed}",
                     member_list(&remaining)
                 )
             } else {
                 format!(
                     "no insertion order: parts {} are trapped — none can be withdrawn along a \
-                     mate axis without colliding with the others{}{}",
+                     mate axis without colliding with the others{}{pressed}",
                     member_list(&remaining),
                     match no_path {
                         advanced::NoPath::NotSearched | advanced::NoPath::NotMeasured(_) => "",
@@ -2459,16 +2467,6 @@ fn solve_order_located_on(
                             ", and the search for a path with turns reached its work limit without \
                              finding a way out"
                         }
-                    },
-                    if pressed.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            " (pressing several snap joints at once needs more than the joints \
-                             allow: {}; raise `max_insert` or let the parts snap one joint at a \
-                             time)",
-                            pressed.join(", ")
-                        )
                     }
                 )
             };
