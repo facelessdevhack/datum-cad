@@ -114,13 +114,8 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
         tol = tol.max(1.1 * length(sub(g.p, g.q)));
         speed = g.d.iter().map(|d| length(*d)).fold(speed, f64::max);
     }
-    let farthest = |curve: &Curve3d| {
-        let far = samples(curve).into_iter().map(|t| far_at(curve, [s1, s2], t).map(|[a, b]| a.max(b)));
-        far.collect::<Result<Vec<f64>>>().map(|far| far.into_iter().fold(0.0, f64::max))
-    };
     if let Some(mut curve) = line_on_plane([s1, s2], at)? {
-        let worst = farthest(&curve)?;
-        if worst <= tol {
+        if let Some(worst) = off(&curve, [s1, s2])?.filter(|worst| *worst <= tol) {
             curve.set_tolerance(worst);
             return Ok(Some(curve));
         }

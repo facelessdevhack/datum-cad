@@ -255,7 +255,7 @@ impl FaceFace {
 
         // Not in OCCT: a wall and a plane, whose crossing has a closed form.
         if !self.as_occt {
-            if let Some(line) = crossings::wall_and_plane(&hs1, &hs2)? {
+            if let Some(line) = crossings::wall_and_plane(&hs1, &hs2, self.my_tol)? {
                 self.my_seq_of_curve.extend(line);
                 self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
                 for c in &mut self.my_seq_of_curve {
