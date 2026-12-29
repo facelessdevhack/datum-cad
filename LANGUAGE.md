@@ -4029,7 +4029,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   Every bolt moves with its part, with its washer and its nut, and is swept like one: a lever that meets the head
   of a screw fails, and the line names it (`` the head of `ISO 4762 M3x10` on `lid` ``). It is not measured against
   the two parts that it holds together. A bolt without a locator collides where it is hit in every place it may
-  be in, and is INDETERMINATE where it is hit in some of them, or where nobody knows them all. A nut is turned
+  be in; and one of several does where they cannot all be in the other places (two screws in two holes). It is
+  INDETERMINATE where it is hit in some places only, or where nobody knows them all. A nut is turned
   nobody knows how: what comes nearer than its corners but not nearer than its flats is INDETERMINATE.
   Independent motions are each swept with the
   others at their pose. Only the joints of the assembly that is reported are swept. A `rail_along` is swept over its arc lengths (the carriage at the path
@@ -4711,7 +4712,8 @@ report W0833. Assembly verifies each complete root section and host backing
 on both broad faces of its overlap (E0740, E0741), plus operating clearance
 (E0839, W0830). A direct hinge
 can certify the continuous range when its two sides are rigid and its halves
-stay behind their respective root planes.
+stay behind their respective root planes. Parts may be glued to the sides; a bolt
+on one of them leaves the range undecided (W0830).
 
 `datum export` writes one relaxed fused STEP/STL pair per distinct hinge print.
 `datum bom` counts the same copies by file stem. Poses of one machine share
@@ -5014,8 +5016,9 @@ Only the modeled subsets exist; outside them is `E0343` at eval/check.
 - **What a bolt runs into.** `datum assembly` measures each bolt that has a locator, and its nut, against every
   part but the two that it joins (the nut also against the one under the head), with the usual collision
   allowance. Only one that is not clear is told: `` the nut `ISO 4032 M3` on `base` / `back` (part #2) ``. A nut
-  may be turned as it fits (a hexagonal room, a wall beside its flats); where no way to turn it fits, but a round
-  one as wide as its flats would, it is INDETERMINATE. A bolt without a locator is judged with the insertion order.
+  may be turned as it fits (a hexagonal room, a wall beside its flats), one way for all that is round it, its own
+  part and other nuts too; where no way to turn it fits, but a round one as wide as its flats would, it is
+  INDETERMINATE. A bolt without a locator is judged with the insertion order.
   [Westfield Fasteners ISO 7089 dimension table](https://www.nutbolt.org/Datasheets/Washer_ISO7089_M.pdf)
 
 - **`hex_nut`** (ISO 4032, M2–M12). A nut must **not** carry a length.

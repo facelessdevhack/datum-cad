@@ -720,6 +720,34 @@ impl SpringCollisionReport {
                 crate::joint::worst(st, p.status)
             })
     }
+
+    /// Tells `what` a spring meets, and what that says: of a piece of which only the room is known ([`Placed::is_room`]) nothing
+    /// for certain.
+    fn meets(
+        &mut self,
+        (what, is_room): (String, bool),
+        span: Option<Span>,
+        diagnostic: &dyn Fn(String, &'static str) -> Diagnostic,
+    ) -> Status {
+        let (status, d) = match is_room {
+            true => {
+                let what = format!("{what} if that is turned so (nobody knows how it lies)");
+                (Status::Indeterminate, diagnostic(what, "W0831"))
+            }
+            false => (Status::Fail, diagnostic(what, "E0839")),
+        };
+        self.diagnostics.push(match span {
+            Some(span) => d.with_label(Label::new(span, "obstacle")),
+            None => d,
+        });
+        status
+    }
+
+    /// Whether the last pair is a collision with the same one.
+    fn has_hit(&self, obstacle: &SpringObstacle) -> bool {
+        let last = self.pairs.last();
+        last.is_some_and(|p| p.status == Status::Fail && p.obstacle == *obstacle)
+    }
 }
 
 fn check_spring_collisions(
@@ -741,7 +769,7 @@ fn check_spring_collisions(
         };
     }
     let mark = backend.arena_mark();
-    let hardware = fitted::placed(design, (graph, &solved), &members, backend);
+    let hardware = fitted::room::placed_with_nuts(design, (graph, &solved), &members, backend);
     let mut out = spring_pairs_at(
         design,
         graph,
@@ -938,7 +966,7 @@ pub(crate) fn spring_pairs_traced(
         let bounds = member_box(backend, body);
         let band = active_bands.get(i).and_then(Option::as_ref);
         let mut probe = |obstacle,
-                         name: &str,
+                         (name, is_room): (&str, bool),
                          span,
                          other,
                          other_box,
@@ -1002,7 +1030,8 @@ pub(crate) fn spring_pairs_traced(
             } else {
                 Ok(None)
             };
-            record_spring_pair(&mut out, design, pose, obstacle, name, span, (overlap, bow));
+            let other = (obstacle, name, is_room);
+            record_spring_pair(&mut out, design, pose, other, span, (overlap, bow));
         };
         for (j, (member, bound)) in members.iter().zip(&boxes).enumerate() {
             let seat = m
@@ -1020,7 +1049,7 @@ pub(crate) fn spring_pairs_traced(
                 .map(|s| s.span);
             probe(
                 SpringObstacle::Member(j),
-                name,
+                (name, false),
                 span,
                 *member,
                 *bound,
@@ -1031,7 +1060,7 @@ pub(crate) fn spring_pairs_traced(
         for h in hardware {
             probe(
                 SpringObstacle::Hardware(h.fitted.name.clone()),
-                &h.fitted.name,
+                (&h.fitted.name, h.is_room),
                 Some(h.fitted.span),
                 h.solid.as_ref().ok().copied(),
                 None,
@@ -1047,7 +1076,7 @@ pub(crate) fn spring_pairs_traced(
                     .map_or((None, None), |&(h, b)| (Some(h), Some(b)));
                 probe(
                     SpringObstacle::Spring(other.site),
-                    &format!("spring #{}", other.site.0),
+                    (&format!("spring #{}", other.site.0), false),
                     span,
                     handle,
                     bbox,
@@ -1209,7 +1238,7 @@ pub(crate) fn spring_pairs_traced(
                     }
                 }
                 let mut measure = |obstacle,
-                                   name: &str,
+                                   (name, is_room): (&str, bool),
                                    span,
                                    other,
                                    other_box,
@@ -1220,17 +1249,13 @@ pub(crate) fn spring_pairs_traced(
                         Some(plan) => plan.answer(&answers),
                         None => spring_overlap(backend, body, body_box, other, other_box, None),
                     };
+                    if is_room && out.has_hit(&obstacle) {
+                        return;
+                    }
                     let status = match &exact {
                         Ok(v) if *v > SPRING_OVERLAP_EPS => {
-                            let mut d = diagnostic(
-                                format!("working spring overlaps `{name}` by {v:.6} mm³"),
-                                "E0839",
-                            );
-                            if let Some(span) = span {
-                                d = d.with_label(Label::new(span, "obstacle"));
-                            }
-                            out.diagnostics.push(d);
-                            Status::Fail
+                            let what = format!("working spring overlaps `{name}` by {v:.6} mm³");
+                            out.meets((what, is_room), span, &diagnostic)
                         }
                         Ok(_) => {
                             // A finished gland has already bounded service
@@ -1286,15 +1311,8 @@ pub(crate) fn spring_pairs_traced(
                                     match result {
                                         Ok(v) if v <= SPRING_OVERLAP_EPS => Status::Pass,
                                         Ok(v) => {
-                                            let mut d = diagnostic(
-                                                    format!("largest-stock wire overlaps `{name}` by {v:.6} mm³ outside its pin bearing"),
-                                                    "E0839",
-                                                );
-                                            if let Some(span) = span {
-                                                d = d.with_label(Label::new(span, "obstacle"));
-                                            }
-                                            out.diagnostics.push(d);
-                                            Status::Fail
+                                            let what = format!("largest-stock wire overlaps `{name}` by {v:.6} mm³ outside its pin bearing");
+                                            out.meets((what, is_room), span, &diagnostic)
                                         }
                                         Err(e) => {
                                             out.diagnostics.push(diagnostic(
@@ -1350,7 +1368,7 @@ pub(crate) fn spring_pairs_traced(
                         .map(|s| s.span);
                     measure(
                         SpringObstacle::Member(i),
-                        name,
+                        (name, false),
                         span,
                         other,
                         other_box,
@@ -1362,7 +1380,7 @@ pub(crate) fn spring_pairs_traced(
                 for hw in hardware {
                     measure(
                         SpringObstacle::Hardware(hw.fitted.name.clone()),
-                        &hw.fitted.name,
+                        (&hw.fitted.name, hw.is_room),
                         Some(hw.fitted.span),
                         hw.solid.as_ref().ok().copied(),
                         None,
@@ -1374,7 +1392,7 @@ pub(crate) fn spring_pairs_traced(
                 for (id, other, band, other_stock) in &additional {
                     measure(
                         SpringObstacle::Spring(*id),
-                        &format!("spring #{}", id.0),
+                        (&format!("spring #{}", id.0), false),
                         None,
                         Some(*other),
                         None,
@@ -1608,11 +1626,14 @@ fn record_spring_pair(
     out: &mut SpringCollisionReport,
     design: &Design,
     pose: &ElementPose,
-    obstacle: SpringObstacle,
-    name: &str,
+    (obstacle, name, is_room): (SpringObstacle, &str, bool),
     span: Option<Span>,
     (overlap, bow): (GeometryResult<f64>, GeometryResult<Option<f64>>),
 ) {
+    if is_room && out.has_hit(&obstacle) {
+        return;
+    }
+    let diagnostic = |message: String, code| pose.diagnostic(design, message, code);
     let overlap = match overlap {
         Ok(v) => Some(v),
         Err(e) => {
@@ -1626,32 +1647,16 @@ fn record_spring_pair(
     };
     let mut status = match overlap {
         Some(v) if v > SPRING_OVERLAP_EPS => {
-            let mut d = pose.diagnostic(
-                design,
-                format!("overlaps `{name}` by {v:.6} mm³ outside its bearing allowance"),
-                "E0839",
-            );
-            if let Some(span) = span {
-                d = d.with_label(Label::new(span, "obstacle"));
-            }
-            out.diagnostics.push(d);
-            Status::Fail
+            let what = format!("overlaps `{name}` by {v:.6} mm³ outside its bearing allowance");
+            out.meets((what, is_room), span, &diagnostic)
         }
         Some(_) => Status::Pass,
         None => Status::Indeterminate,
     };
     let bow_overlap = match bow {
         Ok(Some(v)) if v > SPRING_OVERLAP_EPS => {
-            status = Status::Fail;
-            let mut d = pose.diagnostic(
-                design,
-                format!("allowed guide bow overlaps `{name}` by {v:.6} mm³"),
-                "E0839",
-            );
-            if let Some(span) = span {
-                d = d.with_label(Label::new(span, "obstacle"));
-            }
-            out.diagnostics.push(d);
+            let what = format!("allowed guide bow overlaps `{name}` by {v:.6} mm³");
+            status = out.meets((what, is_room), span, &diagnostic);
             Some(v)
         }
         Ok(v) => v,
@@ -1803,6 +1808,7 @@ fn check_washers(
                 fitted,
                 pose: None,
                 solid: Err(why.to_string()),
+                is_room: false,
             };
             all.into_iter().map(unplaced).collect()
         }

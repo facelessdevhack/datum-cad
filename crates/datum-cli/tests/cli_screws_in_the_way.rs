@@ -287,3 +287,93 @@ fn a_nut_in_a_ride_runs_into_the_roof() {
         assert!(!out.contains("UNDECIDED"), "{out}");
     }
 }
+
+// Value: protects=a coil that stands in the nut of a bolt however that is turned is a collision (#596), one that reaches farther
+// than its corners (3.18 mm) and not to its flats (2.75 mm) is not decided, and beside the corners it is clear, where the machine
+// stands and over its whole travel; fails_when=the nuts of bolts are left out for springs, or are as wide as their corners for
+// certain; why_new=springs saw screws and washers; seam=none; no_claim=whether the nut gets there
+#[test]
+fn a_coil_needs_its_room_beside_a_nut() {
+    // (The first coil reaches 9 mm from x = 12, and its bow 0.8 mm farther.)
+    let still = include_str!("fixtures/hardware/coil_beside_a_nut.datum");
+    let moving = include_str!("fixtures/hardware/coil_beside_a_moving_nut.datum");
+    for (source, line, x, verdict) in [
+        (still, "23.5mm", "23.5mm", "FAIL"),
+        (still, "23.5mm", "24.75mm", "INDETERMINATE"),
+        (still, "23.5mm", "25.2mm", "PASS"),
+        (moving, "28.6mm", "28.6mm", "FAIL"),
+        (moving, "28.6mm", "29.45mm", "INDETERMINATE"),
+        (moving, "28.6mm", "29.8mm", "PASS"),
+    ] {
+        let (_, out) = assembly(&with(source, &[(line, x)]));
+        let told = out.lines().find(|l| l.starts_with("spring #0"));
+        let told = told.unwrap_or_else(|| panic!("{x}: {out}"));
+        let clearance = format!("clearance {verdict}");
+        assert!(told.contains(&clearance), "{x}: {told}");
+        let nut: Vec<&str> = (out.lines())
+            .filter(|l| l.contains("overlaps `ISO 4032 M3`"))
+            .collect();
+        assert_eq!(nut.is_empty(), verdict == "PASS", "{x}: {out}");
+        let code = match verdict {
+            "FAIL" => "[E0839]",
+            _ => "[W0831]",
+        };
+        assert!(nut.iter().all(|l| l.starts_with(code)), "{x}: {nut:?}");
+        if source == moving {
+            let swept = format!("{verdict}: motion of slide #0");
+            assert!(out.contains(&swept), "{x}: {out}");
+        }
+    }
+}
+
+/// The clip of `examples/printed_living_hinge.datum` with a bracket over the jaw, on the fixed side; its toe comes to 14 mm at
+/// the end of the range. The bracket is of two plates; `more` is added to these.
+fn clip_under_a_bracket(more: &str) -> String {
+    let source = include_str!("../../../examples/printed_living_hinge.datum");
+    let along = "fn along(d: Length, x: Length, from: Length, to: Length) -> Solid {
+    return move(rotate(cylinder(d, to - from, datum_z()), 1, 0, 0, -90deg), x, from, 4mm);
+}
+struct WebEnd { w: Length }";
+    let bracket = "    let low = cut(move(box(60mm, 4mm, 8mm), -24mm, 15.4mm, 0mm), along(3.4mm, 28mm, 15mm, 20mm));
+    let high = cut(move(box(20mm, 5mm, 8mm), 10mm, 19.4mm, 0mm), along(3.4mm, 28mm, 19mm, 25mm));
+    let foot = along(1mm, -21mm, 15.4mm, 16.4mm);
+    glue(provide(base.top, WebEnd { w: 1mm }, foot), provide(low.end, WebEnd { w: 1mm }, foot));
+    let mark = along(1mm, 15mm, 19.4mm, 20.4mm);
+    glue(provide(low.mark, WebEnd { w: 1mm }, mark), provide(high.mark, WebEnd { w: 1mm }, mark));
+";
+    with(
+        source,
+        &[
+            ("struct WebEnd { w: Length }", along),
+            (
+                "let base = move(box(24mm, 7mm, 8mm), -24mm, -3.5mm, 0mm);",
+                "let base = fuse(move(box(24mm, 7mm, 8mm), -24mm, -3.5mm, 0mm), move(box(6mm, 11.9mm, 8mm), -24mm, 3.5mm, 0mm));",
+            ),
+            ("    return assembly(base, lid);", &format!("{bracket}{more}")),
+        ],
+    )
+}
+
+// Value: protects=the sweep of a living hinge does not pass a bracket whose nut the toe runs into at the end of the range: a plug
+// of that size, glued on, is a collision, and one with a bolt is not decided; fails_when=the certificate of the hinge is given for
+// a machine with bolts and does not see their nuts; why_new=nothing said that bolts end it; seam=none; no_claim=that the nut is hit
+#[test]
+fn a_hinge_with_a_bolt_beside_it_is_not_certified() {
+    let bolt = "    let at = along(3mm, 28mm, 19.4mm, 20.4mm);
+    bolt(provide(low.a, WebEnd { w: 3mm }, at), provide(high.a, WebEnd { w: 3mm }, at), cap_screw(M3, 10), hex_nut(M3));
+    return assembly(base, lid, low, high);";
+    let plug = "    let nut = along(5.5mm, 28mm, 13mm, 15.4mm);
+    let dot = along(1mm, 28mm, 15.3mm, 15.4mm);
+    glue(provide(low.nut, WebEnd { w: 1mm }, dot), provide(nut.top, WebEnd { w: 1mm }, dot));
+    return assembly(base, lid, low, high, nut);";
+    let none = "    return assembly(base, lid, low, high);";
+    for (what, more, verdict) in [
+        ("nothing", none, "PASS"),
+        ("a plug", plug, "FAIL"),
+        ("a bolt", bolt, "INDETERMINATE"),
+    ] {
+        let (_, out) = assembly(&clip_under_a_bracket(more));
+        let told = format!("{verdict}: motion of flexure_joint #0");
+        assert!(out.contains(&told), "{what}: {out}");
+    }
+}

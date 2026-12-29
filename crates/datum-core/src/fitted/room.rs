@@ -538,6 +538,40 @@ impl<'a> Room<'a> {
     }
 }
 
+/// [`super::placed`], and the nuts of the bolts that have a locator: each as what it has for certain, then as what it is within
+/// ([`Placed::is_room`]).
+pub(crate) fn placed_with_nuts(
+    design: &Design,
+    at: (&AssemblyGraph, &SolveResult),
+    members: &[Option<Handle>],
+    backend: &mut impl GeometryBackend,
+) -> Vec<Placed> {
+    let mut all = super::placed(design, at, members, backend);
+    if !super::pieces(design, at.0).any(|(.., p)| matches!(p, Piece::Holder(_))) {
+        return all;
+    }
+    let bodies = Room::with(&all, design, at, members, backend).bodies;
+    for body in bodies {
+        if !matches!(body.fitted.piece, Piece::Holder(_)) {
+            continue;
+        }
+        let as_solid = |solid: Result<Handle, String>, is_room: bool| Placed {
+            fitted: body.fitted.clone(),
+            pose: None,
+            solid,
+            is_room,
+        };
+        if let ([one], None) = (&body.places[..], &body.open) {
+            all.extend(one.surely.map(|solid| as_solid(Ok(solid), false)));
+        }
+        all.extend(body.places.iter().map(|p| as_solid(Ok(p.within), true)));
+        if let (true, Some(why)) = (body.places.is_empty(), &body.open) {
+            all.push(as_solid(Err(why.clone()), true));
+        }
+    }
+    all
+}
+
 /// The cylinder of this radius from there to there (mm) along the `Z` axis of a `frame`.
 fn cylinder(
     [r, from, to]: [f64; 3],

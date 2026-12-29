@@ -3801,8 +3801,10 @@ A measured gap that shifts the settled placement beyond the pose tolerance also 
 indeterminate. Align the bearing locators to the finished planes in that case.
 A printed leaf stays unmeasured, too, where solids of its host overlap and their volume is known only
 between two bounds (LANGUAGE.md §8.2) that leave open whether the leaf and the rest make up the host.
+A spring that is nearer to the nut of a bolt than its corners, but not nearer than its flats, is undecided too:
+how the nut is turned is not known.
 
-**Fix:** provide measurable finished solids and run with a geometry backend.
+**Fix:** provide measurable finished solids and run with a geometry backend; keep a spring clear of a nut's corners.
 
 #### W0832 — spring mounting path could not be certified
 
