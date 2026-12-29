@@ -4205,10 +4205,13 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   connector joins to the place, or a bolt through a hole of it, may be on its far side, like a disc under the
   table: it does not come out of the place as one with the ground part. It goes in when the machine stands
   there, too, with what goes in after it, and with what only it holds. (Without locators, and beside a living
-  hinge, that is INDETERMINATE.) Several places are there at once. A part that nothing joins to the place is
-  not asked, like the second half of a ring round a tower. The mounting instructions say when the machine is
-  set into its place. A bolt that the chain of a `ride` covers is INDETERMINATE (chains are laid in outside);
-  a machine with a spring that bears on the place is put together there from the start.
+  hinge, that is INDETERMINATE.) A part that nothing joins to the place is not asked, like the second half of
+  a ring round a tower. Several places (those that no connector joins to each other) are there at once. Only
+  where that keeps such a part out, one that nothing but the ground part is joined to, and that nothing goes
+  into, comes last: the machine is screwed to its plate, and set with that onto the field. The mounting
+  instructions say when the machine is set into its place. A bolt that the chain of a `ride` covers is
+  INDETERMINATE (chains are laid in outside); a machine with a spring that bears on the place is put
+  together there from the start.
   Every check of the finished machine (collision, clearance, motion) counts the place. `x` is a
   bought member of the assembly or a group of them; name each if there are several. A part that the design
   makes (also in a group, where the assembly has it by itself: `place(reference(union(part, field)))`), a

@@ -176,17 +176,18 @@ impl<'a> Asked<'a> {
         self.free(backend, self.along(way))
     }
 
-    /// Whether it runs into something on that way, as far as the meshes say: soon known, and only that it does.
+    /// Whether it runs into something on that way, as far as that is soon known: by the meshes, or, where there is
+    /// none, at the start.
     pub(super) fn runs_into_it(&mut self, backend: &mut impl GeometryBackend, way: Legs) -> bool {
         self.geom.cands[self.m] = vec![self.along(way)];
         self.pairs.iter().any(|&pair| {
             let legs = [Leg::First, Leg::Second].into_iter();
             let mut sweeps = legs.flat_map(|leg| self.sweeps(pair, leg));
-            sweeps.any(|sweep| self.hits(backend, &sweep))
+            sweeps.any(|sweep| self.hits(backend, &sweep, STEP_MM))
         })
     }
 
-    /// Whether it runs into something so soon (mm) along `axis`, as far as the meshes say.
+    /// Whether it runs into something so soon (mm) along `axis`, by the same.
     pub(super) fn is_held(
         &mut self,
         backend: &mut impl GeometryBackend,
@@ -195,16 +196,27 @@ impl<'a> Asked<'a> {
     ) -> bool {
         (0..self.pairs.len()).any(|at| {
             let sweep = self.straight(self.pairs[at], (axis, soon));
-            sweep.is_some_and(|sweep| self.hits(backend, &sweep))
+            sweep.is_some_and(|sweep| self.hits(backend, &sweep, soon))
         })
     }
 
-    fn hits(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> bool {
+    /// Whether two bodies run into each other on that sweep: by their meshes, or, without, so `soon` (mm) after
+    /// its start.
+    fn hits(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec, soon: f64) -> bool {
         if apart_all_the_way(sweep) {
             return false;
         }
-        let pair = Pair::of(backend, sweep, (self.poses, self.work));
-        pair.is_some_and(|pair| pair.first_hit(sweep, sweep.travel).is_some())
+        if let Some(pair) = Pair::of(backend, sweep, (self.poses, self.work)) {
+            return pair.first_hit(sweep, sweep.travel).is_some();
+        }
+        let travel = sweep.travel.min(soon);
+        let near = SweepSpec {
+            travel,
+            samples: super::sample_count(travel),
+            ..*sweep
+        };
+        matches!(sweep.from, SweepFrom::Seat(_))
+            && self.judged(backend, &near, true) == Some(Status::Fail)
     }
 
     /// Whether it gets `far` (mm) straight along `axis`.

@@ -207,6 +207,7 @@ impl<'a> Writer<'a> {
         self.undo_lines();
         let mut steps = vec![base];
         steps.extend(self.numbered());
+        steps.extend(self.set_in_last());
         references::go_along(&mut steps);
         steps
     }
@@ -215,7 +216,9 @@ impl<'a> Writer<'a> {
     /// the order goes in.
     fn is_there(&self, m: usize, at: usize) -> bool {
         let stands = self.order.in_place.is_some_and(|p| p.members <= at);
-        stands && self.design.is_place(self.graph.parts[m].shape)
+        stands
+            && self.design.is_place(self.graph.parts[m].shape)
+            && !self.last_places().contains(&m)
     }
 
     /// The line of the machine set into its place, right before the hardware `next`, or, `None`, before
@@ -229,29 +232,55 @@ impl<'a> Writer<'a> {
         {
             return None;
         }
+        let last = self.last_places();
         let members = 0..self.graph.parts.len();
         let place = members.filter(|&m| self.design.is_place(self.graph.parts[m].shape));
-        let place: Vec<usize> = place.collect();
-        let names: Vec<String> = place
-            .iter()
-            .map(|&m| format!("`{}`", self.name(m)))
-            .collect();
+        let place: Vec<usize> = place.filter(|m| !last.contains(m)).collect();
         let text = format!(
             "Set the machine, as it is now, into its place in {}, where it stands from here on (how it \
              gets in there is not searched).",
-            super::and_list(&names)
+            self.named(&place)
         );
-        let ground = self.order.order.first().copied().map(Item::Member);
         Some(Line {
             at: at.members.saturating_sub(1),
             kind: LineKind::IntoPlace {
                 displaced: hardware.map(|h| h.displaced),
             },
-            step: Step {
-                references: self.not_mounted(&place),
-                ..Step::about(text, ground.into_iter().collect())
-            },
+            step: self.into(text, &place),
         })
+    }
+
+    /// The members of the places that the machine is set into last.
+    fn last_places(&self) -> Vec<usize> {
+        match self.order.in_place.is_some_and(|p| p.some_last) {
+            true => crate::insertion::that_may_come_last(self.design, self.graph),
+            false => Vec::new(),
+        }
+    }
+
+    /// The step of the machine set into the places that come last, with all that it stands in by then.
+    fn set_in_last(&self) -> Option<Step> {
+        let last = self.last_places();
+        let text = format!(
+            "Set the machine, with all that it stands in, into its place in {} (how it gets in there is not \
+             searched).",
+            self.named(&last)
+        );
+        (!last.is_empty()).then(|| self.into(text, &last))
+    }
+
+    /// The step `text` in which the machine gets to these bodies of its place.
+    fn into(&self, text: String, place: &[usize]) -> Step {
+        let ground = self.order.order.first().copied().map(Item::Member);
+        Step {
+            references: self.not_mounted(place),
+            ..Step::about(text, ground.into_iter().collect())
+        }
+    }
+
+    fn named(&self, members: &[usize]) -> String {
+        let names = members.iter().map(|&m| format!("`{}`", self.name(m)));
+        super::and_list(&names.collect::<Vec<String>>())
     }
 
     fn name(&self, m: usize) -> String {

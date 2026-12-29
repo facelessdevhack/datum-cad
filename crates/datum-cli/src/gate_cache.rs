@@ -300,7 +300,7 @@ struct OrderRec {
     /// From where on the machine stands in its place ([`datum_core::insertion::InPlace`]): the members
     /// in by then, and the steps of the hardware.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    in_place: Option<[usize; 2]>,
+    in_place: Option<([usize; 2], bool)>,
 }
 
 /// Straight legs: axis and length, `f64::to_bits`.
@@ -980,7 +980,7 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     .iter()
                     .map(|(&m, way)| (m, joint_way_rec(way)))
                     .collect(),
-                in_place: o.in_place.map(|p| [p.members, p.hardware]),
+                in_place: (o.in_place).map(|p| ([p.members, p.hardware], p.some_last)),
             })
             .collect(),
         motion: None,
@@ -1227,9 +1227,12 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                     .into_iter()
                     .map(|(m, way)| (m, joint_way_of(way)))
                     .collect(),
-                in_place: (o.in_place).map(|[members, hardware]| datum_core::insertion::InPlace {
-                    members,
-                    hardware,
+                in_place: (o.in_place).map(|([members, hardware], some_last)| {
+                    datum_core::insertion::InPlace {
+                        members,
+                        hardware,
+                        some_last,
+                    }
                 }),
             },
         ));
@@ -1811,6 +1814,7 @@ mod tests {
                     in_place: Some(datum_core::insertion::InPlace {
                         members: 2,
                         hardware: 1,
+                        some_last: true,
                     }),
                     chain_ways: vec![
                         datum_core::ride_assembly::ChainWay {

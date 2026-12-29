@@ -27,6 +27,8 @@ struct Found {
     detail: String,
     /// What goes in when the machine stands in its place, in that order; `None`: it is set in as one.
     there: Option<Vec<String>>,
+    /// The mounting instructions.
+    steps: String,
 }
 
 fn order_of(src: &str) -> Found {
@@ -41,6 +43,7 @@ fn order_of(src: &str) -> Found {
     let names = member_display_names(&d, &graph);
     let there = order.in_place.map(|p| &order.order[p.members..]);
     Found {
+        steps: datum_core::mounting::instructions(&d, &graph, &solved, &order).render(),
         says: says(&order),
         there: there.map(|all| all.iter().map(|&m| names[m].clone()).collect()),
         detail: order.detail,
@@ -349,6 +352,60 @@ fn what_is_on_the_far_side_goes_in_when_the_machine_stands_there() {
             assert_goes(&format!("{what}, closed"), &closed, &NotWith(stays));
         }
     }
+}
+
+/// `src` with a second place, a floor `gap` under the table's plane that is joined to the foot alone.
+fn over_a_loose_floor(src: &str, gap: &str) -> String {
+    let joint = joined(
+        "attach",
+        ["foot", "floor"],
+        &format!("-52mm, -52mm, {gap}"),
+        "",
+    );
+    let floor = format!(
+        "    let floor = reference(move(box(140mm, 140mm, 10mm), -55mm, -55mm, {gap} - 10mm));
+{joint}    place(floor);
+    place(table);"
+    );
+    src.replace("    place(table);", &floor)
+        .replace("table);\n}", "table, floor);\n}")
+}
+
+// Value: protects=a place that only the ground part is joined to, and that nothing goes into, comes last where the
+// machine cannot be put together over it: the plate and the screw from under the table go in while the floor, too
+// near for them, is not there yet, and then all of it is set onto that, in this order; with room over the floor all
+// of the place is there at once, and in a closed table no order of the places helps; fails_when=the floor keeps the
+// plate out (no way found: a machine on a plate on a field, which somebody has built), or nothing says that it comes
+// last; why_new=all places were there at once; seam=none
+#[test]
+fn a_place_that_nothing_goes_into_comes_last() {
+    let last = "the machine is set into `floor` last, with all the rest";
+    let near = over_a_loose_floor(&plate_below(SLAB), "-16mm");
+    assert_goes("a loose floor 16 mm down", &near, &Then(&["plate"]));
+    assert!(order_of(&near).detail.ends_with(last));
+    let closed = over_a_loose_floor(&plate_below(CLOSED), "-80mm");
+    assert_goes("a closed table", &closed, &NotWith("plate"));
+
+    let src = include_str!("../../datum-cli/tests/fixtures/mounting/from_under_the_table.datum");
+    let found = order_of(src);
+    assert!(found.detail.ends_with(last), "{}", found.detail);
+    let at = |what: &str| {
+        let at = found.steps.find(what);
+        at.unwrap_or_else(|| panic!("no {what:?}: {}", found.steps))
+    };
+    let steps = [
+        "Place `foot`",
+        "Set the machine, as it is now, into its place in `table`, where",
+        "Mount `disc`",
+        "Screw `s`",
+        "Set the machine, with all that it stands in, into its place in `floor`",
+    ];
+    assert!(steps.map(at).is_sorted(), "{}", found.steps);
+    let far = src.replace("-33mm", "-93mm").replace("-28mm", "-88mm");
+    let found = order_of(&far);
+    let in_both = "into its place in `table` and `floor`, where";
+    assert!(found.steps.contains(in_both), "{}", found.detail);
+    assert!(!found.detail.contains("last"), "{}", found.detail);
 }
 
 // Value: protects=several places are there at once: a floor with room under the table changes nothing, one so near that

@@ -575,11 +575,18 @@ impl InsertionOrder {
             .collect();
         if self.is_ordered() && !place.is_empty() {
             let names = crate::assembly::member_display_names(design, graph);
-            let place: Vec<String> = place.iter().map(|&m| format!("`{}`", names[m])).collect();
+            let last = match self.in_place.is_some_and(|p| p.some_last) {
+                true => super::place::that_may_come_last(design, graph),
+                false => Vec::new(),
+            };
+            let named = |all: &[usize]| {
+                let all: Vec<String> = all.iter().map(|&m| format!("`{}`", names[m])).collect();
+                crate::mounting::and_list(&all)
+            };
             self.detail.push_str(&format!(
                 "; the machine is put together outside {}, where it stands in the end (`place`), and how \
                  it gets in there is not searched",
-                crate::mounting::and_list(&place)
+                named(&place)
             ));
             let there = self.in_place.map_or(&[][..], |p| &self.order[p.members..]);
             let there: Vec<String> = there
@@ -591,6 +598,12 @@ impl InsertionOrder {
                     "; it stands there when {} {} in, past all of that",
                     crate::mounting::and_list(&there),
                     if there.len() == 1 { "goes" } else { "go" }
+                ));
+            }
+            if !last.is_empty() {
+                self.detail.push_str(&format!(
+                    "; the machine is set into {} last, with all the rest",
+                    named(&last)
                 ));
             }
         }

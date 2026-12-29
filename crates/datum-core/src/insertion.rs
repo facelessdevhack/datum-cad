@@ -253,6 +253,7 @@ pub(crate) use grip::short_insert;
 pub use grip::{Hold, HoldBy};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
 pub use no_way::{Body, NoWay, Stuck};
+pub(crate) use place::that_may_come_last;
 pub use proof::Proof;
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 pub(crate) use shares::Shares;
@@ -520,6 +521,9 @@ pub struct InPlace {
     pub members: usize,
     /// How many steps of [`InsertionOrder::hardware`] are done.
     pub hardware: usize,
+    /// Whether that is without the places that may come last ([`place::that_may_come_last`]): the machine is set
+    /// into those when all of this is done.
+    pub some_last: bool,
 }
 
 /// See [`InsertionOrder::joint_ways`].
@@ -1218,21 +1222,7 @@ fn solve_order_located(
             )
         };
         judged.whatever_is_bought.set(false);
-        judged.way_out.set(0);
-        let mut order = solve(Count::Aboard, Wanted::Verdict);
-        // (What the machine leaves behind on one way out of its place may not go in there, and on the next
-        // one it does.)
-        for way in 1..judged.ways_out.get() {
-            if order.is_ordered() {
-                break;
-            }
-            judged.way_out.set(way);
-            let other = solve(Count::Aboard, Wanted::Verdict);
-            match other.is_ordered() {
-                true => order = other,
-                false => judged.way_out.set(0),
-            }
-        }
+        let mut order = along_a_way_out(&judged, || solve(Count::Aboard, Wanted::Verdict));
         // The search with springs has no way back to a bought part that has to go on later than its
         // part ([`aboard`]): it is asked again, with a step for each of them, and for each of its bodies.
         let springs = !design.spring_sites.is_empty();
@@ -1265,6 +1255,49 @@ fn solve_order_located(
 /// (`None`: that is asked here). `aside`: what is stuck is asked where it can turn aside ([`aside`]).
 /// `as_written`: the design without the places that a search tries; `judged`: what the searches before this
 /// one have judged.
+/// The order that `solve` finds, taking the machine out of its place on one way after the other
+/// ([`Judged::way_out`]) until there is one, or else what it says of the first way.
+fn along_a_way_out(judged: &Judged, mut solve: impl FnMut() -> InsertionOrder) -> InsertionOrder {
+    let mut along = |way: WayOut| {
+        judged.way_out.set(way);
+        judged.next_way.set(None);
+        judged.gave_up.set(false);
+        let mut order = solve();
+        if way.some_last && order.is_ordered() {
+            let all = InPlace {
+                members: order.order.len(),
+                hardware: order.hardware.len(),
+                some_last: true,
+            };
+            order.in_place = Some(InPlace {
+                some_last: true,
+                ..order.in_place.unwrap_or(all)
+            });
+        }
+        order
+    };
+    judged.to_the_end.set(false);
+    let order = along(WayOut::default());
+    if order.is_ordered() || judged.next_way.get().is_none() {
+        return order;
+    }
+    let gave_up = judged.gave_up.get();
+    while let Some(way) = judged.next_way.get() {
+        let other = along(way);
+        if other.is_ordered() {
+            return other;
+        }
+    }
+    judged.to_the_end.set(true);
+    let order = match gave_up {
+        true => along(WayOut::default()),
+        false => order,
+    };
+    judged.to_the_end.set(false);
+    judged.way_out.set(WayOut::default());
+    order
+}
+
 #[allow(clippy::too_many_arguments)]
 fn solve_order_located_on(
     (design, as_written): (&Design, &Design),
@@ -1397,6 +1430,7 @@ fn solve_order_located_on(
             let order = spots::wherever(&settled.bolts, |bolts| {
                 let own = Judged::default();
                 own.way_out.set(judged.way_out.get());
+                own.to_the_end.set(judged.to_the_end.get());
                 let order = solve_order_located_on(
                     (design, as_written),
                     graph,
@@ -1407,7 +1441,8 @@ fn solve_order_located_on(
                     (count, each, Some(bolts), aside, wanted),
                     (untraced, &own),
                 );
-                judged.ways_out.set(own.ways_out.get());
+                judged.next_way.set(own.next_way.get());
+                judged.gave_up.set(own.gave_up.get());
                 in_the_ways.push((order.detail.clone(), own.in_the_way.take()));
                 order
             });
@@ -1751,6 +1786,7 @@ fn solve_order_located_on(
         items,
         aboard,
         left_behind: Vec::new(),
+        last: Vec::new(),
         sboxes: boxes.iter().map(trusted_box).collect(),
         handles,
         boxes,
@@ -1779,10 +1815,22 @@ fn solve_order_located_on(
     }
     // Along the way that this search is to take out of the place the machine stands in.
     let began = std::time::Instant::now();
+    let way = judged.way_out.get();
+    let springs = spring_poses.elements.iter().map(|s| s.members);
+    let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
+    let mut last = place::that_may_come_last(design, graph);
+    if springs.flat_map(|m| [m.a, m.b]).any(|m| last.contains(&m)) {
+        last.clear();
+    }
+    if way.some_last {
+        geom.last = last.clone();
+    }
     let ways_out = geom.left_behind(solved, &parents, backend);
     crate::ride_assembly::note("insertion order: out of the place as one", began);
-    judged.ways_out.set(ways_out.len());
-    if let Some(left) = ways_out.get(judged.way_out.get()) {
+    judged
+        .next_way
+        .set(way.next(ways_out.len(), !last.is_empty()));
+    if let Some(left) = ways_out.get(way.at) {
         geom.leave_behind(left);
     }
     if with_springs {
@@ -1799,7 +1847,7 @@ fn solve_order_located_on(
     // What is in: every member, and the hardware that joins a mounted one. The place the machine
     // stands in is there as long as something goes into that ([`place`]).
     let everything: Vec<bool> = (0..geom.handles.len())
-        .map(|x| x < n || geom.is_in(x) || geom.is_of_the_place(x))
+        .map(|x| !geom.comes_last(x) && (x < n || geom.is_in(x) || geom.is_of_the_place(x)))
         .collect();
     let mut stands_there = !geom.for_the_place(&everything).is_empty();
     let mut state = Dismantling::new(match stands_there {
@@ -1958,6 +2006,11 @@ fn solve_order_located_on(
             if let Some(still) = still {
                 stands_there = still;
                 continue;
+            }
+            // (Another way out of the place may do without a search for paths with turns.)
+            if judged.next_way.get().is_some() && !judged.to_the_end.get() {
+                judged.gave_up.set(true);
+                return indeterminate("another way out of the place comes first".to_string());
             }
             if chain.is_empty() && !all_may_leave {
                 let near = place::over(&geom, &mut judge, backend, &state.present);
@@ -3084,7 +3137,7 @@ fn solve_spring_order(
     // ([`place`]), and all the time where a spring bears on it, whose seat must stay where the spring is
     // installed. What is aboard a part is there with it ([`aboard`]).
     let mut present: Vec<bool> = (0..bodies)
-        .map(|x| x < n || geom.is_in(x) || geom.is_of_the_place(x))
+        .map(|x| !geom.comes_last(x) && (x < n || geom.is_in(x) || geom.is_of_the_place(x)))
         .collect();
     search.stays_there = search.scene.bears_on_the_place();
     let covered = search.leave_the_place(backend, &mut present);
@@ -3379,6 +3432,7 @@ impl Mounted {
     /// The machine, as far as it is put together by now, stands in its place from here on.
     fn set_into_the_place(&mut self) {
         self.in_place = Some(InPlace {
+            some_last: false,
             members: self.order.len(),
             hardware: self.hardware.len(),
         });
@@ -8552,6 +8606,8 @@ struct LocatedGeom<'a> {
     /// What goes into the place the machine stands in from the far side of it, the last one first
     /// ([`far_side`]).
     left_behind: Vec<usize>,
+    /// The members of the places that come last ([`place::that_may_come_last`]).
+    last: Vec<usize>,
     /// Each member's seated handle.
     handles: Vec<Handle>,
     /// Each member's measured box (the retraction is derived from it).
@@ -8622,12 +8678,35 @@ struct Judged {
     tilts_blocked: std::cell::RefCell<BTreeMap<usize, Vec<stuck::Blocked>>>,
     /// Whether some part goes in in no order wherever the bought parts go in.
     whatever_is_bought: std::cell::Cell<bool>,
-    /// Which of the ways out of the place the machine stands in is taken ([`far_side`]), and how many
-    /// the last search had.
-    way_out: std::cell::Cell<usize>,
-    ways_out: std::cell::Cell<usize>,
+    /// The way out of the place that is taken, and the one to take where that finds no order.
+    way_out: std::cell::Cell<WayOut>,
+    next_way: std::cell::Cell<Option<WayOut>>,
+    /// Whether a search is made to its end though there is a next way, and whether the last one was not.
+    to_the_end: std::cell::Cell<bool>,
+    gave_up: std::cell::Cell<bool>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,
+}
+
+/// How the machine is taken out of the place it stands in, where it leaves something behind ([`far_side`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct WayOut {
+    /// Which of the ways it is.
+    at: usize,
+    /// Whether the places that may come last ([`place::that_may_come_last`]) are not there yet.
+    some_last: bool,
+}
+
+impl WayOut {
+    /// The next one, where there are so `many`, and places that `may` come last.
+    fn next(self, many: usize, may: bool) -> Option<WayOut> {
+        let at = self.at + 1;
+        let last = (may && many > 0 && !self.some_last).then_some(WayOut {
+            at: 0,
+            some_last: true,
+        });
+        (at < many).then_some(WayOut { at, ..self }).or(last)
+    }
 }
 
 /// What an answer of the search is wanted for.
@@ -15219,6 +15298,7 @@ mod tests {
             items: Vec::new(),
             aboard: Aboard::default(),
             left_behind: Vec::new(),
+            last: Vec::new(),
             sboxes: boxes.iter().map(trusted_box).collect(),
             handles,
             boxes,

@@ -49,22 +49,23 @@ struct Unit<'a> {
 }
 
 impl Unit<'_> {
-    /// Ask a way: which of them it `leads` out, and first, by the meshes, which it does not. Whether it does all
-    /// of them. (A way that leaves behind what another one does, and more, is no better: what is in the way of
-    /// that comes out before it.)
+    /// Ask a way that the ground part is not held on: which of the others it `leads` out, all the way. (How the
+    /// machine as a whole gets out is not proven; its answer says that.) Whether that is all of them. A way
+    /// that leaves behind what another one does, and more, is no better: what is in the way of that comes out
+    /// before it.
     fn goes<B>(
         &mut self,
         backend: &mut B,
         mut is_held: impl FnMut(&mut Asked<'_>, &mut B) -> bool,
         mut leads: impl FnMut(&mut Asked<'_>, &mut B) -> bool,
     ) -> bool {
-        if is_held(&mut self.ground, backend) {
-            return false;
-        }
         let known = |x: usize| self.left.iter().any(|left| left.contains(&x));
         self.riders.sort_by_key(|(x, _)| (!known(*x), *x));
         let mut stays: Vec<usize> = Vec::new();
         for proven in [false, true] {
+            if proven && is_held(&mut self.ground, backend) {
+                return false;
+            }
             for (x, own) in &mut self.riders {
                 let out = match proven {
                     false => !is_held(own, backend),
@@ -79,9 +80,6 @@ impl Unit<'_> {
                     return false;
                 }
             }
-        }
-        if !leads(&mut self.ground, backend) {
-            return false;
         }
         let all = stays.is_empty();
         self.left.push(stays);
