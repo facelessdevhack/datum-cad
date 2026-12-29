@@ -414,7 +414,6 @@ fn q_text(shown: Shown, at: Option<f64>) -> String {
 }
 
 /// The collision that a sweep found: what of the two bodies, in these of their places, runs into each other.
-#[allow(clippy::too_many_arguments)]
 fn collision(
     (a, b): (&One, &One),
     (p, q): (&Place, &Place),

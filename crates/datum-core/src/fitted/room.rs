@@ -1,7 +1,7 @@
 //! What the bolts take up, for a check that asks what runs into them: solids for each screw, washer and nut, as far as it is
 //! known where it is and how it is turned.
 
-use super::{along, Bolt, Fitted, Piece};
+use super::{along, Bolt, Fitted, Piece, Placed};
 use crate::assembly::{world_interface_frame, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::member_box;
 use crate::bearing::{along as stretches, Footprint};
@@ -134,6 +134,20 @@ impl<'a> Room<'a> {
         members: &[Option<Handle>],
         backend: &mut impl GeometryBackend,
     ) -> Room<'a> {
+        let mut own = super::list(design, at.0, &[]);
+        own.retain(|f| f.piece.is_on_a_line() && f.goes_with.fixed().is_some());
+        let placed = super::in_place(own, design, at, members, backend);
+        Self::with(&placed, design, at, members, backend)
+    }
+
+    /// [`Self::of`]; `placed`: the screws and washers of all bolts with a locator, and maybe others.
+    pub(crate) fn with(
+        placed: &[Placed],
+        design: &'a Design,
+        at: (&'a AssemblyGraph, &'a SolveResult),
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Room<'a> {
         let names = crate::assembly::member_display_names(design, at.0);
         let mut room = Room {
             design,
@@ -152,8 +166,28 @@ impl<'a> Room<'a> {
                 // (An insert is in its part.)
                 Piece::Holder(_) if bolt.is_some_and(|b| b.nut.is_none()) => continue,
                 _ if is_loose => room.somewhere(fitted, bolt, backend),
-                Piece::Holder(_) => room.nut(fitted, bolt, backend),
-                _ => room.located(fitted, bolt, backend),
+                Piece::Holder(_) => {
+                    let is_its_screw = |p: &&Placed| {
+                        p.fitted.edge == fitted.edge && matches!(p.fitted.piece, Piece::Screw(_))
+                    };
+                    let pose = placed.iter().find(is_its_screw).and_then(|p| p.pose);
+                    room.nut((fitted, pose), bolt, backend)
+                }
+                _ => {
+                    let is_it = |p: &&Placed| {
+                        (p.fitted.edge, p.fitted.piece) == (fitted.edge, fitted.piece)
+                    };
+                    match placed.iter().find(is_it) {
+                        Some(p) => {
+                            let placed = Placed {
+                                fitted,
+                                ..p.clone()
+                            };
+                            room.located(placed, bolt, backend)
+                        }
+                        None => continue,
+                    }
+                }
             };
             room.bodies.push(body);
         }
@@ -162,11 +196,10 @@ impl<'a> Room<'a> {
 
     fn located(
         &self,
-        fitted: Fitted,
+        placed: Placed,
         bolt: Option<Bolt>,
         backend: &mut impl GeometryBackend,
     ) -> Body {
-        let placed = fitted.placed(self.design, self.at, &self.members, backend);
         let (fitted, pose) = (placed.fitted, placed.pose);
         let solid = match placed.solid {
             Ok(solid) => solid,
@@ -196,9 +229,14 @@ impl<'a> Room<'a> {
     }
 
     /// The nut of a bolt with a locator: round, with the hexagon turned any way. It bears on the lowest face of its part, or on
-    /// one in a slot over that where the bolt gets into it, too.
-    fn nut(&self, fitted: Fitted, bolt: Option<Bolt>, backend: &mut impl GeometryBackend) -> Body {
-        let found = self.nut_places(&fitted, bolt, backend);
+    /// one in a slot over that where the bolt gets into it, too. `screw`: where that is.
+    fn nut(
+        &self,
+        (fitted, screw): (Fitted, Option<Transform>),
+        bolt: Option<Bolt>,
+        backend: &mut impl GeometryBackend,
+    ) -> Body {
+        let found = self.nut_places((&fitted, screw), bolt, backend);
         match found {
             Ok(places) => Body {
                 fitted,
@@ -211,7 +249,7 @@ impl<'a> Room<'a> {
 
     fn nut_places(
         &self,
-        fitted: &Fitted,
+        (fitted, screw): (&Fitted, Option<Transform>),
         bolt: Option<Bolt>,
         backend: &mut impl GeometryBackend,
     ) -> Result<Vec<Place>, String> {
@@ -222,18 +260,7 @@ impl<'a> Room<'a> {
         let line = self
             .line(fitted)
             .ok_or("its mate frame could not be derived")?;
-        let screw = super::pieces(self.design, self.at.0);
-        let screw = screw
-            .filter(|p| p.0 == fitted.edge)
-            .find_map(|p| match p.3 {
-                Piece::Screw(_) => Some(p.3),
-                _ => None,
-            });
-        let screw = Fitted {
-            piece: screw.ok_or("its screw is missing")?,
-            ..fitted.clone()
-        };
-        let pose = screw.pose(self.design, self.at, &self.members, backend)?;
+        let pose = screw.ok_or("its screw could not be placed")?;
         let tip = line.inverse().compose(&pose).trans[2];
         let conn = self.design.connectors.get(fitted.connector);
         let shank = conn.and_then(|c| Shank::of(self.design, c));

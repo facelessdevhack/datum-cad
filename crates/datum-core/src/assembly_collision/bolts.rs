@@ -6,7 +6,7 @@ use super::{box_gap, finish_pair, member_box, PairCollision, APART_EPS};
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::fitted::room::{Body, Place, Room};
-use crate::fitted::Piece;
+use crate::fitted::{Piece, Placed};
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::Design;
 
@@ -42,15 +42,16 @@ impl Task<'_> {
     }
 }
 
-/// Those that are not clear. `boxes`: of the `members`; a pair of which one has none is measured in any case.
+/// Those that are not clear. `placed`: the screws and washers. `boxes`: of the `members`; a pair of which one has none is measured in any case.
 pub(super) fn check(
+    placed: &[Placed],
     design: &Design,
     at: (&AssemblyGraph, &SolveResult),
     members: &[Option<Handle>],
     boxes: &[Option<BBox>],
     backend: &mut impl GeometryBackend,
 ) -> Vec<BoltCollision> {
-    let mut room = Room::of(design, at, members, backend);
+    let mut room = Room::with(placed, design, at, members, backend);
     room.bodies.retain(|b| b.fitted.goes_with.fixed().is_some());
     let is_nut = |b: &Body| matches!(b.fitted.piece, Piece::Holder(_));
     let mut tasks: Vec<Task> = Vec::new();

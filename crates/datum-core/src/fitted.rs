@@ -45,6 +45,11 @@ impl Piece {
         }
     }
 
+    /// It is on the line of a bolt, on or under the face that this bears on.
+    pub(crate) fn is_on_a_line(self) -> bool {
+        matches!(self, Piece::Screw(_) | Piece::Washer(_))
+    }
+
     pub fn is_panel_nut(self) -> bool {
         matches!(self, Piece::PanelNut(_))
     }
@@ -268,6 +273,7 @@ pub fn solids(graph: &AssemblyGraph, placements: &Placements) -> Vec<Option<Hand
 }
 
 /// A piece in its place.
+#[derive(Clone)]
 pub(crate) struct Placed {
     pub fitted: Fitted,
     /// From its own coordinates to those of the assembly.
@@ -283,16 +289,40 @@ impl Placed {
     }
 }
 
-/// All [`bodies`] in their places on the `members`. One that has none keeps no other from having one.
+/// All [`bodies`] in their places on the `members` ([`in_place`]).
 pub(crate) fn placed(
     design: &Design,
     at: (&AssemblyGraph, &SolveResult),
     members: &[Option<Handle>],
     backend: &mut impl GeometryBackend,
 ) -> Vec<Placed> {
-    let all = bodies(design, at.0, &[]).into_iter();
-    all.map(|f| f.placed(design, at, members, backend))
-        .collect()
+    in_place(bodies(design, at.0, &[]), design, at, members, backend)
+}
+
+/// These in their places on the `members`. One that has none keeps no other from having one.
+pub(crate) fn in_place(
+    all: Vec<Fitted>,
+    design: &Design,
+    at: (&AssemblyGraph, &SolveResult),
+    members: &[Option<Handle>],
+    backend: &mut impl GeometryBackend,
+) -> Vec<Placed> {
+    let mut seats: BTreeMap<usize, Result<f64, String>> = BTreeMap::new();
+    let mut out = Vec::with_capacity(all.len());
+    for f in all {
+        // (The screw and the washer of a bolt are on one face, which takes long to find.)
+        let seat = f
+            .goes_with
+            .fixed()
+            .filter(|_| f.piece.is_on_a_line())
+            .map(|_| {
+                let found = seats.entry(f.edge);
+                let found = found.or_insert_with(|| f.seat(design, at, members, backend));
+                found.clone()
+            });
+        out.push(f.placed_on(seat, design, at, members, backend));
+    }
+    out
 }
 
 impl Fitted {
@@ -310,10 +340,22 @@ impl Fitted {
         members: &[Option<Handle>],
         backend: &mut impl GeometryBackend,
     ) -> Result<Transform, String> {
+        self.pose_on(None, design, at, members, backend)
+    }
+
+    /// [`Self::pose`]; `seat`: [`Self::seat`], where that is known.
+    fn pose_on(
+        &self,
+        seat: Option<Result<f64, String>>,
+        design: &Design,
+        at: (&AssemblyGraph, &SolveResult),
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Result<Transform, String> {
         match self.piece {
             Piece::Screw(i) | Piece::Washer(i) => {
                 let part = self.standard(design, i)?;
-                self.on_its_bolt(design, at, part, members, backend)
+                self.on_its_bolt(seat, design, at, part, members, backend)
             }
             Piece::PanelNut(nut) => Ok(self.behind_its_panel(design, at, nut, backend)?.1),
             Piece::Holder(_) => Err("where it bears is not measured".into()),
@@ -328,10 +370,21 @@ impl Fitted {
         members: &[Option<Handle>],
         backend: &mut impl GeometryBackend,
     ) -> Result<(Handle, Transform), String> {
+        self.built_on(None, design, at, members, backend)
+    }
+
+    fn built_on(
+        &self,
+        seat: Option<Result<f64, String>>,
+        design: &Design,
+        at: (&AssemblyGraph, &SolveResult),
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Result<(Handle, Transform), String> {
         if let Piece::PanelNut(nut) = self.piece {
             return self.behind_its_panel(design, at, nut, backend);
         }
-        let pose = self.pose(design, at, members, backend)?;
+        let pose = self.pose_on(seat, design, at, members, backend)?;
         let part = self.piece.bought().ok_or("it is not bought")?;
         let part = self.standard(design, part)?;
         let local = lower_standard_part(part, backend).map_err(|e| e.message)?;
@@ -346,7 +399,18 @@ impl Fitted {
         members: &[Option<Handle>],
         backend: &mut impl GeometryBackend,
     ) -> Placed {
-        let built = self.built(design, at, members, backend);
+        self.placed_on(None, design, at, members, backend)
+    }
+
+    fn placed_on(
+        self,
+        seat: Option<Result<f64, String>>,
+        design: &Design,
+        at: (&AssemblyGraph, &SolveResult),
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Placed {
+        let built = self.built_on(seat, design, at, members, backend);
         Placed {
             fitted: self,
             pose: built.as_ref().ok().map(|(_, pose)| *pose),
@@ -363,6 +427,7 @@ impl Fitted {
     /// or on the stack's axis where that is not known ([`crate::stacked_bolt::stands`]).
     fn on_its_bolt(
         &self,
+        seat: Option<Result<f64, String>>,
         design: &Design,
         (graph, solved): (&AssemblyGraph, &SolveResult),
         part: &StandardPart,
@@ -388,11 +453,29 @@ impl Fitted {
         }
         let w = world_interface_frame(design, graph, solved, conn.a, self.joins[0])
             .ok_or("its mate frame could not be derived")?;
-        let [into, Some(clamped)] = solids else {
+        let seat = match seat {
+            Some(known) => known?,
+            None => self.seat(design, (graph, solved), members, backend)?,
+        };
+        Ok(along(&w, seat - under_the_head))
+    }
+
+    /// Where on its line (mm, from the mate frame toward its head) a bolt with a locator bears on the part under its head.
+    fn seat(
+        &self,
+        design: &Design,
+        (graph, solved): (&AssemblyGraph, &SolveResult),
+        members: &[Option<Handle>],
+        backend: &mut impl GeometryBackend,
+    ) -> Result<f64, String> {
+        let conn = design.connectors.get(self.connector);
+        let conn = conn.ok_or("its connector is missing")?;
+        let w = world_interface_frame(design, graph, solved, conn.a, self.joins[0])
+            .ok_or("its mate frame could not be derived")?;
+        let [into, Some(clamped)] = self.joins.map(|m| members.get(m).copied().flatten()) else {
             return Err("the clamped part did not build".into());
         };
-        let seat = crate::bearing::bearing_face(design, conn, &w, (into, clamped), backend)?;
-        Ok(along(&w, seat - under_the_head))
+        crate::bearing::bearing_face(design, conn, &w, (into, clamped), backend)
     }
 
     /// The `nut` of a panel mount built in its own coordinates, and its pose: on the axis of the hole, whose mate frame has

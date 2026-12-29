@@ -281,8 +281,14 @@ pub fn check_collisions_in_view(
                 }
             }
             let nuts = unmeasured_nuts(design, graph, &detail);
-            let (washers, bolt_hardware) =
-                check_washers(design, graph, Err(&detail), &vec![None; n], backend);
+            let (washers, bolt_hardware) = check_washers(
+                design,
+                graph,
+                Err(&detail),
+                &vec![None; n],
+                &vec![None; n],
+                backend,
+            );
             return CollisionReport {
                 pairs,
                 nuts,
@@ -325,13 +331,17 @@ pub fn check_collisions_in_view(
     let mut pairs = judge_pairs(design, graph, found, filter, &everyone, backend);
     let t_step = crate::profile::Stamp::now();
     let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
+    let solved = crate::assembly::solve(design, graph);
+    let members = fitted::solids(graph, &placements);
+    let mut on_lines = fitted::list(design, graph, &[]);
+    // (Where a bolt without a locator is drawn takes long to find, and only washers are asked about it.)
+    let washers = (on_lines.iter()).any(|f| matches!(f.piece, Piece::Washer(_)));
+    let is_asked = |f: &Fitted| washers || f.goes_with.fixed().is_some();
+    on_lines.retain(|f| f.piece.is_on_a_line() && is_asked(f));
+    let placed = fitted::in_place(on_lines, design, (graph, &solved), &members, backend);
     let (mut washers, mut bolt_hardware) =
-        check_washers(design, graph, Ok(&placements), &boxes, backend);
-    let bolts = {
-        let solved = crate::assembly::solve(design, graph);
-        let members = fitted::solids(graph, &placements);
-        bolts::check(design, (graph, &solved), &members, &boxes, backend)
-    };
+        check_washers(design, graph, Ok(&placed), &members, &boxes, backend);
+    let bolts = bolts::check(&placed, design, (graph, &solved), &members, &boxes, backend);
     crate::ride_assembly::note("  collision: nuts + washers", t_step);
     // A screwed part the view could not turn stands at its modeled angle: clear there is
     // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
@@ -1747,35 +1757,35 @@ fn panel_nuts(design: &Design, graph: &AssemblyGraph) -> Vec<Fitted> {
     all
 }
 
+/// `placed`: the screws and washers, or why there are none.
 fn check_washers(
     design: &Design,
     graph: &AssemblyGraph,
-    placements: Result<&crate::geom::Placements, &str>,
+    placed: Result<&[Placed], &str>,
+    solids: &[Option<Handle>],
     boxes: &[Option<BBox>],
     backend: &mut impl GeometryBackend,
 ) -> (Vec<HardwareCollision>, Vec<BoltHardwareCollision>) {
-    let mut bolts = fitted::list(design, graph, &[]);
-    bolts.retain(|f| matches!(f.piece, Piece::Screw(_) | Piece::Washer(_)));
-    let is_washer = |f: &Fitted| matches!(f.piece, Piece::Washer(_));
-    if !bolts.iter().any(is_washer) {
-        return (Vec::new(), Vec::new());
-    }
-    let solids = match placements {
-        Ok(p) => fitted::solids(graph, p),
-        Err(_) => vec![None; graph.parts.len()],
-    };
-    let solved = placements.map(|_| crate::assembly::solve(design, graph));
-    let use_boxes = boxes.iter().any(Option::is_some);
-    let mut hardware = Vec::with_capacity(bolts.len());
-    for piece in bolts {
-        let placed = match &solved {
-            Ok(solved) => piece.placed(design, (graph, solved), &solids, backend),
-            Err(why) => Placed {
-                fitted: piece,
+    let bolts: Vec<Placed> = match placed {
+        Ok(placed) => placed.to_vec(),
+        Err(why) => {
+            let mut all = fitted::list(design, graph, &[]);
+            all.retain(|f| f.piece.is_on_a_line());
+            let unplaced = |fitted| Placed {
+                fitted,
                 pose: None,
                 solid: Err(why.to_string()),
-            },
-        };
+            };
+            all.into_iter().map(unplaced).collect()
+        }
+    };
+    let is_washer = |f: &Fitted| matches!(f.piece, Piece::Washer(_));
+    if !bolts.iter().any(|p| is_washer(&p.fitted)) {
+        return (Vec::new(), Vec::new());
+    }
+    let use_boxes = boxes.iter().any(Option::is_some);
+    let mut hardware = Vec::with_capacity(bolts.len());
+    for placed in bolts {
         let bbox = match placed.solid {
             Ok(h) if use_boxes => member_box(backend, h),
             _ => None,
