@@ -16,10 +16,10 @@
 // its 8 mm holes do not pass their 13 mm heads (the two collide with it, the report
 // says). `datum assembly` puts the screws
 // into the mounting order like the parts and finds none: the a–b screws are
-// OBSTRUCTED by part `c` (#2). (Those of the b–c screws are on top: reachable.)
+// OBSTRUCTED by part `c` (#2). (Those of the b–c screws are on top, so reachable.)
 //
 // This is the real engineering lesson the check encodes: an assembly can be fully
-// constrained, its parts clear of each other, yet IMPOSSIBLE to build. With counterbores
+// constrained, its parts clear of each other, but still IMPOSSIBLE to build. With counterbores
 // for the heads in `b` it could be: the screws go in before `c`, and `datum assembly`
 // only warns that `c` covers them (`W0369`), so they stay out of reach now.
 //
