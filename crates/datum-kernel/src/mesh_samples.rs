@@ -120,7 +120,7 @@ fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
 }
 
 /// How far `p` is from a triangle.
-fn to_triangle(p: XYZ, c: &[XYZ; 3]) -> f64 {
+pub(crate) fn to_triangle(p: XYZ, c: &[XYZ; 3]) -> f64 {
     let normal = (c[1] - c[0]).crossed(c[2] - c[0]);
     let inside = (0..3).all(|k| (c[(k + 1) % 3] - c[k]).crossed(p - c[k]).dot(normal) >= 0.0);
     if inside && normal.modulus() > 1e-300 {
