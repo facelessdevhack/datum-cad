@@ -37,6 +37,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     geom/display.rs          what a backend gives the viewer: PlacedMesh (a body's DisplayMesh — triangles by face, exact face / edge facts — in its own frame with a key, and where it stands), closest points, single closest points, single exact points (GeometryBackend::display_meshes, closest_points, point_on, …)
     geom/origin.rs           face origins: which construction node made each face of a lowered shape (GeometryBackend::face_history per kernel operation → OriginTable, relative, kept with memo slots / cache entries / worker bundles → face_origins)
     geom/mate_seat.rs        where a bought part stands in the pocket or channel made for it: by its mate face, wherever its file has it
+    geom/mends.rs            what a lowering tells the user, each call once, and what a cached shape has to tell of itself (`W0967`)
     geom/parallel.rs         parallel lowering: closed member sub-trees lowered on worker backends, adopted in walk order
     geom/brep.rs             BrepDesc: a built shape's exact B-rep as kernel-neutral data (GeometryBackend::describe_brep) — the frozen bodies of a parametric export
     tree_walk.rs             the walk down the tree of a part that knows where each shape stands, through `move`, `rotate`, `mirror` and patterns (printed threads, texts)
@@ -604,8 +605,9 @@ Parallel lowering (`crates/datum-core/src/geom/parallel.rs`): at an assembly's t
 inputs, worth a kernel call) is a JOB; worker threads, each with its own backend
 (`GeometryBackend::lowering_fork`), lower the jobs while the walk goes on, and the walk ADOPTS
 each job where it reaches it — the worker's shapes move into its arena (`arena_export` /
-`arena_import`) and its placements, warnings and marks land where the walk would have recorded
-them. Jobs with the same content go to one worker in walk order (its memo serves the repeats).
+`arena_import`) and its placements and marks land where the walk would have recorded them. What
+there is to tell the user is noted by shape and put in order once, at the end (`geom/mends.rs`), so
+neither a worker nor a cache changes it. Jobs with the same content go to one worker in walk order (its memo serves the repeats).
 Workers of all lowerings together stay within rayon's thread count. Results are identical to
 the serial walk (`datum-occt/tests/build_ways.rs`: every example; `parallel_lowering.rs`:
 worker counts, cache cold / warm); `DATUM_PARALLEL_LOWERING=off` (or `0` / `false` / `no`) lowers serially. With

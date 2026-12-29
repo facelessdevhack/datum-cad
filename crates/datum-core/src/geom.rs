@@ -6379,8 +6379,8 @@ pub fn explode_imported_assembly(
         .with_code("E0402"));
     };
     let mut lowerer = Lowerer::new(design, backend);
-    let (members, _) = lowerer.explode_assembly_members(asset, shape.span)?;
-    Ok((members, lowerer.warnings))
+    let (members, _) = lowerer.explode_assembly_members(root, asset, shape.span)?;
+    Ok((members, lowerer.told(root)))
 }
 
 /// The warning (`W0448`) that the surfaces of `products`, the names of those that have one beside the
@@ -6573,6 +6573,12 @@ mod lowering_memo_tests {
         kept: Vec<(memo::GeomDigest, MendTable)>,
         /// What `import_step` says the bytes it read hash to (`None`: the stub's own hash).
         read: Option<String>,
+        /// Whether a lowering may have workers, which are stubs like this one.
+        forks: bool,
+        /// Whether every tool lies beside its base, so that a `cut_opt` removes nothing (`W0491`).
+        is_apart: bool,
+        /// The products of every imported assembly that have a surface beside the solids (`W0448`).
+        left_out: Vec<String>,
     }
 
     impl MemoStub {
@@ -6584,6 +6590,9 @@ mod lowering_memo_tests {
                 stored: None,
                 kept: Vec::new(),
                 read: None,
+                forks: false,
+                is_apart: false,
+                left_out: Vec::new(),
             }
         }
     }
@@ -6602,6 +6611,53 @@ mod lowering_memo_tests {
         fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
             let (h, hash) = self.inner.import_step(path)?;
             Ok((h, self.read.clone().unwrap_or(hash)))
+        }
+        fn import_members(
+            &mut self,
+            path: &std::path::Path,
+            left_out: &mut Vec<String>,
+        ) -> GeometryResult<(Vec<Handle>, String)> {
+            left_out.extend(self.left_out.iter().cloned());
+            let (h, hash) = self.import_step(path)?;
+            Ok((vec![h], hash))
+        }
+        fn geom_memo(&mut self) -> Option<&mut GeomMemo> {
+            self.inner.geom_memo()
+        }
+        fn memo_keep(&mut self, h: Handle) -> GeometryResult<MemoSlot> {
+            self.inner.memo_keep(h)
+        }
+        fn memo_instance(&mut self, slot: MemoSlot) -> GeometryResult<Handle> {
+            self.inner.memo_instance(slot)
+        }
+        fn lowering_fork(&self) -> Option<LoweringFork<Self>> {
+            let (is_cached, kept, is_apart) =
+                (self.stored.is_some(), self.kept.clone(), self.is_apart);
+            let has_memo = self.inner.memo.enabled();
+            self.forks.then(|| {
+                Box::new(move || {
+                    let mut b = MemoStub::new(LoweringMemo::new(false));
+                    b.inner.memo.set_enabled(has_memo);
+                    b.stored = is_cached.then(Vec::new);
+                    (b.kept, b.is_apart) = (kept.clone(), is_apart);
+                    b
+                }) as LoweringFork<Self>
+            })
+        }
+        /// (The moved nodes still name their inputs as the worker did. Nobody asks for those.)
+        fn arena_export(&mut self, mark: ArenaMark) -> GeometryResult<(ArenaBundle, Vec<Handle>)> {
+            let nodes = self.inner.nodes[mark.len..].to_vec();
+            let made = self.inner.gens.iter().enumerate().skip(mark.len);
+            let handles = made
+                .map(|(slot, gen)| Handle(((*gen as usize) << STUB_SLOT_BITS) | slot))
+                .collect();
+            self.inner.arena_truncate(mark)?;
+            Ok((ArenaBundle(Box::new(nodes)), handles))
+        }
+        fn arena_import(&mut self, bundle: ArenaBundle) -> GeometryResult<Vec<Handle>> {
+            let nodes = bundle.0.downcast::<Vec<StubNode>>();
+            let nodes = nodes.map_err(|_| GeometryError::new("nodes of another backend"))?;
+            Ok(nodes.into_iter().map(|n| self.inner.push(n)).collect())
         }
         fn geom_cache_enabled(&self) -> bool {
             self.stored.is_some()
@@ -6628,7 +6684,7 @@ mod lowering_memo_tests {
         }
         /// Every swept volume is mended at one place, whose height says how far it goes.
         fn swept_mends(&self, h: Handle) -> Vec<SweptMend> {
-            let Some(StubNode::SweptVolume { travel, .. }) = self.inner.nodes.get(h.0) else {
+            let Some(StubNode::SweptVolume { travel, .. }) = self.inner.node(h) else {
                 return Vec::new();
             };
             vec![SweptMend {
@@ -6654,9 +6710,15 @@ mod lowering_memo_tests {
             self.inner.distance(a, b)
         }
         fn common_volume(&mut self, a: Handle, b: Handle) -> GeometryResult<f64> {
+            if self.is_apart {
+                return Ok(0.0);
+            }
             self.inner.common_volume(a, b)
         }
         fn volume(&mut self, h: Handle) -> GeometryResult<f64> {
+            if self.is_apart {
+                return Ok(1.0);
+            }
             self.inner.volume(h)
         }
         fn bounding_extent(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<f64> {
@@ -6807,7 +6869,7 @@ mod lowering_memo_tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
-    // Value: protects=a swept volume that is a hair too large is told on every build, at its own place in the source, also where a cached shape spares the build of it: the shapes with it are stored, and what is read back says the same as what is built; fails_when=a shape with a mended sweep is not stored (minutes on every build), or is served without a word, twice, or with the place of another design; why_new=a shape whose build raised a warning used not to be stored at all; seam=Lowerer::mends_below, mended_in, tell_mends; no_claim=the bytes on disk (datum-occt), that a sweep is mended (datum-kernel)
+    // Value: protects=a swept volume that is a hair too large is told on every build, at its own place in the source, also where a cached shape spares the build of it: the shapes with it are stored, and what is read back says the same as what is built; fails_when=a shape with a mended sweep is not stored (minutes on every build), or is served without a word, twice, or with the place of another design; why_new=a shape whose build raised a warning used not to be stored at all; seam=Lowerer::table_of, mended_in, note_mends; no_claim=the bytes on disk (datum-occt), that a sweep is mended (datum-kernel)
     #[test]
     fn a_cached_shape_tells_of_the_mended_sweeps_in_it() {
         // Two sweeps: `s` is in two members, and `t` is one that is built twice.
@@ -6867,6 +6929,118 @@ mod lowering_memo_tests {
         let (_, other) = sweeps.find(|(_, table)| table != own).expect("another");
         let (told, boxes, _) = build(&text, &[(*key, other.clone())]);
         assert_eq!((told, boxes), (cold, 5));
+    }
+
+    /// Members with mended sweeps, one of them for two members and one that is made twice, and
+    /// between them one that has another warning.
+    const TOLD_FIVE_TIMES: &str = "
+fn t() -> Solid { return swept_volume(box(3mm, 3mm, 3mm), 1, 0, 0, 7mm); }
+fn main() {
+    let s = swept_volume(box(2mm, 2mm, 2mm), 0, 0, 1, 9mm);
+    let same = swept_volume(box(2mm, 2mm, 2mm), 0, 0, 1, 9mm);
+    let whole = cut_opt(box(4mm, 4mm, 4mm), box(1mm, 1mm, 1mm));
+    emit union(move(s, 5mm, 0mm, 0mm), move(whole, 10mm, 0mm, 0mm), move(s, 15mm, 0mm, 0mm),
+        move(same, 20mm, 0mm, 0mm), move(t(), 25mm, 0mm, 0mm), move(t(), 30mm, 0mm, 0mm));
+}";
+
+    /// What the lowering of [`TOLD_FIVE_TIMES`] tells with these entries in the geometry cache, and
+    /// the backend it was lowered on.
+    fn five_told(
+        has_memo: bool,
+        forks: bool,
+        kept: &[(memo::GeomDigest, MendTable)],
+    ) -> (Vec<Diagnostic>, MemoStub) {
+        let r = crate::pipeline::compile(TOLD_FIVE_TIMES);
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let mut b = MemoStub::new(LoweringMemo::new(false));
+        b.inner.memo.set_enabled(has_memo);
+        (b.forks, b.is_apart) = (forks, true);
+        (b.stored, b.kept) = (Some(Vec::new()), kept.to_vec());
+        let design = r.design.expect("an IR");
+        let done = lower_with_placements_with_warnings(&design, &mut b).expect("lowers");
+        (done.warnings, b)
+    }
+
+    /// Nothing in the cache, everything that a build puts there, and each entry of it alone.
+    fn caches(stored: &[(memo::GeomDigest, MendTable)]) -> Vec<&[(memo::GeomDigest, MendTable)]> {
+        let alone = stored.iter().map(std::slice::from_ref);
+        [&[], stored].into_iter().chain(alone).collect()
+    }
+
+    // Value: protects=of every call that is mended there is one warning, at its own place in the source, also where the memo would have a copy for the second one of two equal calls; fails_when=a sweep that a cached shape told of is built for another parent and goes into the memo, whose copies tell nothing; why_new=the memo asked whether the build of a shape had raised a warning, and that one was told before; seam=Lowerer::mends_below; no_claim=the workers (the test below), the bytes on disk (datum-occt)
+    #[test]
+    fn a_mended_sweep_that_a_cached_shape_told_of_is_no_model_for_copies() {
+        let (cold, b) = five_told(false, false, &[]);
+        let told: Vec<(&str, &str)> = (cold.iter())
+            .map(|w| {
+                let line = TOLD_FIVE_TIMES[..w.span.start].lines().next_back();
+                (w.code.as_deref().unwrap_or(""), line.unwrap_or("").trim())
+            })
+            .collect();
+        let of_t = ("W0967", "fn t() -> Solid { return");
+        let expected = [
+            ("W0967", "let s ="),
+            ("W0491", "let whole ="),
+            ("W0967", "let same ="),
+            of_t,
+            of_t,
+        ];
+        assert_eq!(told, expected);
+        let stored = b.stored.expect("a cache");
+        for kept in caches(&stored) {
+            let (warm, b) = five_told(true, false, kept);
+            assert_eq!(warm, cold, "{} entries", kept.len());
+            assert!(!kept.is_empty() || b.inner.memo.stats().hits > 0);
+        }
+    }
+
+    // Value: protects=a lowering with workers tells the same as one without, in the same order, whatever is in the cache; fails_when=the walk and a worker each tell of one mended sweep: the walk read a shape with it back, and the worker built it or read it back for another parent; why_new=both did; seam=Lowerer::adopt_job; no_claim=the shapes (datum-occt/tests/parallel_lowering.rs)
+    #[test]
+    fn a_worker_does_not_tell_again_what_a_cached_shape_told() {
+        let (cold, b) = five_told(false, false, &[]);
+        let stored = b.stored.expect("a cache");
+        for kept in caches(&stored) {
+            for has_memo in [false, true] {
+                let before = parallel::jobs_adopted();
+                let (warm, _) = five_told(has_memo, true, kept);
+                assert_eq!(warm, cold, "{} entries, memo {has_memo}", kept.len());
+                assert!(!kept.is_empty() || parallel::jobs_adopted() > before);
+            }
+        }
+    }
+
+    // Value: protects=a shape on an imported assembly of which something was left out is not kept without that warning; fails_when=the second of two shapes on one such import is stored, since the warning came with the first, and a design that has only this one hears nothing; why_new=only the warnings of the shape's own build were asked for; seam=Lowerer::mends_below; no_claim=what the OCCT backend leaves out
+    #[test]
+    fn no_shape_on_an_import_with_a_warning_is_stored() {
+        let span = Span::new(0, 0);
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/vendor/cube.step"
+        );
+        let mut design = Design::default();
+        let asset = design.add_imported_asset(crate::ir::ImportedAsset {
+            path: path.into(),
+            format: crate::ir::AssetFormat::Step,
+            content_hash: None,
+            root: None,
+            span,
+        });
+        let group = design.add_shape(ShapeKind::ImportedAssembly { asset }, span, Vec::new());
+        let mm = |value| crate::ir::Quantity::new(value, crate::units::Dimension::Length);
+        let moved = [5.0, 9.0].map(|x| {
+            let (dx, dy, dz) = (mm(x), mm(0.0), mm(0.0));
+            design.add_shape(ShapeKind::Translate { dx, dy, dz }, span, vec![group])
+        });
+        let root = design.add_shape(ShapeKind::Union, span, moved.to_vec());
+        for (left_out, stores) in [(vec!["Lid".to_string()], 0), (Vec::new(), 4)] {
+            let mut b = MemoStub::new(LoweringMemo::new(false));
+            let warnings = left_out.len();
+            (b.stored, b.left_out) = (Some(Vec::new()), left_out);
+            b.read = Some(fnv1a_hex(&std::fs::read(path).unwrap()));
+            let done = lower_shape_to_with_warnings(&design, &mut b, root).expect("lowers");
+            assert_eq!(done.warnings.len(), warnings, "{:?}", done.warnings);
+            assert_eq!(b.stored.map(|all| all.len()), Some(stores));
+        }
     }
 
     // Value: protects=an identical design lowered again on one backend is served from the
@@ -6975,7 +7149,9 @@ pub struct Lowered {
     pub placements: Placements,
     /// Non-fatal diagnostics raised while lowering (`W0491` — a `cut_opt` whose tool
     /// removed nothing; `W0448` — a surface that an imported assembly left out; `W0771` — a
-    /// screwed part an assembly view could not turn), in lowering order. The geometry is valid; callers print these.
+    /// screwed part an assembly view could not turn; `W0967` — a swept volume that was mended). They stand in the
+    /// order of the shapes they are about, however those were made ([`mends`]). The geometry is valid; callers print
+    /// these.
     pub warnings: Vec<Diagnostic>,
     /// On an assembly view ([`crate::mechanism::check_view`] / `retention_view`): the
     /// screwed parts left at their modeled angle (each one's `W0771` is in `warnings`).
@@ -7167,7 +7343,7 @@ fn lower_root(
             // turns the fit into a real COMPILER GATE — see `place_fit_obligation_operands`.
             let seat = lowerer.place_fit_obligation_operands();
             let mut placements = std::mem::take(&mut lowerer.placements);
-            let mut warnings = std::mem::take(&mut lowerer.warnings);
+            let mut of_centres = Vec::new();
             for part in centres::parts_to_measure(design, root) {
                 let Some(placed) = placement_of(&placements, part) else {
                     continue;
@@ -7186,9 +7362,11 @@ fn lower_root(
                 // In its own frame, where its letters can be found.
                 if let Ok(Some(own)) = lowerer.lower_to_look(part) {
                     let backend = &mut *lowerer.backend;
-                    warnings.extend(centres::warnings(backend, design, part, own, pieces));
+                    of_centres.extend(centres::warnings(backend, design, part, own, pieces));
                 }
             }
+            let mut warnings = lowerer.told(root);
+            warnings.extend(of_centres);
             // The assembly CHECK VIEW: every screwed part is checked as its turn
             // envelope (its final angle is not controlled); the retention view: as its
             // turn core. One it cannot turn stays at its modeled angle (W0771), and every
@@ -7658,10 +7836,10 @@ struct Lowerer<'a, B: GeometryBackend> {
     /// lowered (see [`Placements`]). Empty for a design with no union root.
     placements: Placements,
     /// NON-FATAL diagnostics raised while lowering (e.g. a `cut_opt` whose tool removed
-    /// nothing, W0491), in lowering order. Surfaced by the `*_with_warnings` entry points.
-    warnings: Vec<Diagnostic>,
-    /// The swept volumes that are not the exact ones, in the order in which the user was told of
-    /// them ([`mends`]): each has one of the `warnings`.
+    /// nothing, W0491), each with the shape it is about. What the `*_with_warnings` entry points
+    /// surface is made of these and of `mended` at the end ([`Self::told`]).
+    warnings: Vec<(ShapeId, Diagnostic)>,
+    /// The swept volumes that are not the exact ones, each once ([`mends`]).
     mended: Vec<(ShapeId, Vec<SweptMend>)>,
     /// P2: this lowering's structural memo plan ([`memo`]) — `None` when the backend
     /// does not memoize (or its memo is switched off), and then every shape is built.
@@ -7821,14 +7999,13 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                         self.memo_keep(sid, id, h);
                     }
                     for (sweep, mends) in mended {
-                        self.tell_mends(sweep, mends);
+                        self.note_mends(sweep, mends);
                     }
                     return Ok(Some(h));
                 }
             }
         }
-        let side_effects = (self.warnings.len(), self.placements.len());
-        let mended = self.mended.len();
+        let (noted, placed) = (self.noted(), self.placements.len());
         let started = digest.map(|_| std::time::Instant::now());
         let built = self.build_shape(id)?;
         if let Some(shape) = self.design.shapes.get(id.0) {
@@ -7838,23 +8015,22 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
         if let (Some(sid), Some(h)) = (sid, built) {
             // Belt and braces: an eligible kind's only product is its handle. A build that
-            // recorded a warning or a placement could not be replayed by a copy, so it is
-            // never kept (and therefore never served).
-            if (self.warnings.len(), self.placements.len()) == side_effects {
+            // recorded a placement could not be replayed by a copy, nor a shape of which there is
+            // something to tell, so it is never kept (and therefore never served).
+            if self.placements.len() == placed && self.is_silent(id, noted) {
                 self.memo_keep(sid, id, h);
             }
         }
         if let (Some(key), Some(h), Some(t0)) = (digest, built, started) {
-            // Only a build worth reading back is stored, and only one whose warnings a hit can
-            // say again (those of mended swept volumes, [`mends`]) and whose imported files
-            // were the ones its digest names. The placements a cacheable subtree records belong
-            // to its `fuse` / `union` members, which nothing reads ([`cacheable_compound`]).
-            if self.warnings.len() - side_effects.0 == self.mended.len() - mended
-                && !self.unpinned.contains(&id)
+            // Only a build worth reading back is stored, and only one of which a hit can say all
+            // that there is to tell ([`mends`]) and whose imported files were the ones its digest
+            // names. The placements a cacheable subtree records belong to its `fuse` / `union`
+            // members, which nothing reads ([`cacheable_compound`]).
+            if !self.unpinned.contains(&id)
                 && !self.kept_by_its_import(id)
                 && t0.elapsed() >= self.backend.geom_cache_min_build()
             {
-                if let Some(table) = self.mends_below(id, mended) {
+                if let Some(table) = self.table_of(id, noted) {
                     origin::settle(self.design, self.backend, id, h);
                     self.backend.geom_cache_store(&key, h, &table);
                 }
@@ -7923,7 +8099,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                     .is_none()
             });
         if let Some(key) = digest {
-            // Its operands were lowered before, and told what there was to tell of them.
+            // Its operands were lowered before, and what there is to tell of them is noted.
             if let Some((h, _)) = self.backend.geom_cache_load(&key) {
                 if let Some(sid) = sid {
                     self.memo_keep(sid, shape.id, h);
@@ -8297,7 +8473,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 h
             }
             ShapeKind::ImportedAssembly { asset } => {
-                let (h, hash) = self.lower_imported_assembly(*asset, span)?;
+                let (h, hash) = self.lower_imported_assembly(id, *asset, span)?;
                 self.note_import(id, *asset, &hash);
                 h
             }
@@ -8658,10 +8834,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// Returns the group with the hash of the bytes it was built from.
     fn lower_imported_assembly(
         &mut self,
+        id: ShapeId,
         asset: crate::ir::AssetId,
         span: Span,
     ) -> Result<(Handle, String), Diagnostic> {
-        let (handles, hash) = self.explode_assembly_members(asset, span)?;
+        let (handles, hash) = self.explode_assembly_members(id, asset, span)?;
         // A lone member is itself the deliverable (a compound of one is that one).
         if handles.len() == 1 {
             return Ok((handles[0], hash));
@@ -8686,6 +8863,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
     /// decides how to group the members. The hash of the file's bytes comes with them.
     fn explode_assembly_members(
         &mut self,
+        id: ShapeId,
         asset: crate::ir::AssetId,
         span: Span,
     ) -> Result<(Vec<Handle>, String), Diagnostic> {
@@ -8724,8 +8902,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 )
                 .with_code(code)
             })?;
-        self.warnings
-            .extend(surfaces_left_out(&desc_path, &left_out, span));
+        if let Some(warning) = surfaces_left_out(&desc_path, &left_out, span) {
+            self.note_warning(id, warning);
+        }
         // The per-build DETERMINISM GUARD (§4.2), identical to `lower_imported_solid`.
         if hash.is_empty() {
             return Err(hash_guard_diag(&desc_path, span));
@@ -9021,7 +9200,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 Diagnostic::error(e.message, span).with_code(code)
             })?;
         let mends = self.backend.swept_mends(swept);
-        self.tell_mends(shape.id, mends);
+        self.note_mends(shape.id, mends);
         Ok(swept)
     }
 
@@ -11093,7 +11272,8 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         match cut_effect(self.backend, base, tool, result) {
             CutEffect::Removed => Ok(result),
             CutEffect::Missed => {
-                self.warnings.push(
+                self.note_warning(
+                    shape.id,
                     Diagnostic::warning(
                         "cut_opt removed no material: the tool does not reach the base, so the \
                          base is used unchanged (this is cut_opt's optional behaviour; use `cut` \

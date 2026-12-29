@@ -1,16 +1,22 @@
-//! Places where a `swept_volume` is not the exact one, and what the user is told of them (`W0967`), at the
-//! `swept_volume` in the source.
+//! What a lowering tells the user, and above all of the places where a `swept_volume` is not the exact one (`W0967`),
+//! at the `swept_volume` in the source.
 //!
-//! Such a sweep takes minutes, so the geometry cache has to keep it, and everything that is made from it. But a shape
-//! that is read back skips its whole subtree, and nobody would hear of the places. So an entry holds a [`MendTable`]
-//! beside its shape: every mended sweep in the subtree with its places, by its content digest ([`memo::GeomDigest`]). A
-//! hit says of each what a build says ([`Lowerer::tell_mends`]). The digest and not the shape's number, because an
-//! entry serves every design with the same content, and there the sweep has another number and another place in the
-//! source.
+//! While shapes are made it is only noted, each time with the shape that it is about. One place says at the end what is
+//! told ([`Lowerer::told`]): of every shape once, in an order that the design alone gives. So the list is the same
+//! whether a shape was built, copied, read back or lowered by a worker, and whichever of these came first.
 //!
-//! That is all a hit can say again. A subtree with any other warning is not stored.
+//! What is kept of a shape for later has to tell as much as the shape itself, also what was noted long before that shape
+//! was built, for another one that needed a part of it as well ([`Lowerer::mends_below`]):
+//!
+//! - A mended sweep takes minutes, so the geometry cache has to keep it, and everything that is made from it. But a
+//!   shape that is read back skips its whole subtree, and nobody would hear of the places. So an entry holds a
+//!   [`MendTable`] beside its shape: every mended sweep in the subtree with its places, by its content digest
+//!   ([`memo::GeomDigest`]). The digest and not the shape's number, because an entry serves every design with the same
+//!   content, and there the sweep has another number and another place in the source.
+//! - That is all an entry can say. A shape with any other warning in its subtree is not stored.
+//! - A copy out of the geometry memo says nothing. A shape with something to tell in its subtree is not kept there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{memo, GeometryBackend, Lowerer};
 use crate::diag::Diagnostic;
@@ -131,45 +137,87 @@ fn made_from(design: &Design, root: ShapeId) -> Vec<ShapeId> {
     order
 }
 
+/// How much a lowering had noted at some time.
+#[derive(Clone, Copy)]
+pub(super) struct Noted {
+    warnings: usize,
+    mended: usize,
+}
+
 impl<B: GeometryBackend> Lowerer<'_, B> {
-    /// Once in a lowering, whether `id` was built or is in a shape that was read back.
-    pub(super) fn tell_mends(&mut self, id: ShapeId, mends: Vec<SweptMend>) {
-        if self.mended.iter().any(|(told, _)| *told == id) {
-            return;
-        }
-        let Some(shape) = self.design.shapes.get(id.0) else {
-            return;
-        };
-        if let Some(what) = said_of(&mends) {
-            let warning = Diagnostic::warning(what, shape.span).with_code("W0967");
-            self.warnings.push(warning);
+    /// Any warning about `id` but that of a mended sweep.
+    pub(super) fn note_warning(&mut self, id: ShapeId, warning: Diagnostic) {
+        self.warnings.push((id, warning));
+    }
+
+    /// Where the swept volume `id` was mended. It can be known already, from a shape that was read back.
+    pub(super) fn note_mends(&mut self, id: ShapeId, mends: Vec<SweptMend>) {
+        if !mends.is_empty() && self.mended.iter().all(|(known, _)| *known != id) {
             self.mended.push((id, mends));
         }
+    }
+
+    pub(super) fn noted(&self) -> Noted {
+        Noted {
+            warnings: self.warnings.len(),
+            mended: self.mended.len(),
+        }
+    }
+
+    /// All that was noted, as the user is told: first of what `root` is made from, each shape after its inputs, then of
+    /// what else was lowered, by number.
+    pub(super) fn told(&self, root: ShapeId) -> Vec<Diagnostic> {
+        let mended = self.mended.iter().filter_map(|(id, mends)| {
+            let span = self.design.shapes.get(id.0)?.span;
+            let warning = Diagnostic::warning(said_of(mends)?, span).with_code("W0967");
+            Some((*id, warning))
+        });
+        let mut all: Vec<(ShapeId, Diagnostic)> =
+            self.warnings.iter().cloned().chain(mended).collect();
+        if all.len() > 1 {
+            let order = made_from(self.design, root).into_iter().zip(0..);
+            let order: BTreeMap<ShapeId, usize> = order.collect();
+            all.sort_by_key(|(id, _)| (order.get(id).copied().unwrap_or(usize::MAX), *id));
+        }
+        all.into_iter().map(|(_, warning)| warning).collect()
     }
 
     fn digest_of(&self, id: ShapeId) -> Option<memo::GeomDigest> {
         self.digests.as_ref()?.get(id.0).copied().flatten()
     }
 
-    /// What an entry for `root` has to hold of the sweeps that this lowering mended, also of those that another shape
-    /// needed before. `None` if a hit could not say all of it: one of them has no digest, or one that was told since
-    /// there were `since` of them is none that `root` is made from.
-    pub(super) fn mends_below(&self, root: ShapeId, since: usize) -> Option<MendTable> {
-        let mut table = MendTable::default();
-        if self.mended.is_empty() {
-            return Some(table);
+    /// The mended sweeps that `root` is made from, also those that another shape needed before. `None` if there is more to
+    /// tell of `root` than these: another warning of a shape that it is made from, or anything that was noted while it was
+    /// built (`since` then) and is about none of them.
+    fn mends_below(&self, root: ShapeId, since: Noted) -> Option<Vec<&(ShapeId, Vec<SweptMend>)>> {
+        if self.warnings.is_empty() && self.mended.is_empty() {
+            return Some(Vec::new());
         }
         let below = made_from(self.design, root);
-        let new = self.mended.get(since..).unwrap_or_default();
-        if !new.iter().all(|(id, _)| below.contains(id)) {
+        let new = self.mended.get(since.mended..).unwrap_or_default();
+        if self.warnings.len() > since.warnings
+            || self.warnings.iter().any(|(id, _)| below.contains(id))
+            || !new.iter().all(|(id, _)| below.contains(id))
+        {
             return None;
         }
-        for id in below {
-            if let Some((_, mends)) = self.mended.iter().find(|(told, _)| *told == id) {
-                let digest = self.digest_of(id)?;
-                if table.0.iter().all(|(known, _)| *known != digest) {
-                    table.0.push((digest, mends.clone()));
-                }
+        let mended = |id: &ShapeId| self.mended.iter().find(|(known, _)| known == id);
+        Some(below.iter().filter_map(mended).collect())
+    }
+
+    /// Whether there is nothing to tell of `root`, so that a copy of it does for another shape.
+    pub(super) fn is_silent(&self, root: ShapeId, since: Noted) -> bool {
+        self.mends_below(root, since)
+            .is_some_and(|mended| mended.is_empty())
+    }
+
+    /// What an entry of the geometry cache for `root` has to hold. `None` if a hit could not say all that there is to tell.
+    pub(super) fn table_of(&self, root: ShapeId, since: Noted) -> Option<MendTable> {
+        let mut table = MendTable::default();
+        for (id, mends) in self.mends_below(root, since)? {
+            let digest = self.digest_of(*id)?;
+            if table.0.iter().all(|(known, _)| *known != digest) {
+                table.0.push((digest, mends.clone()));
             }
         }
         Some(table)
