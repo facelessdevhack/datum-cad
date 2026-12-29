@@ -83,11 +83,79 @@ fn bolts_without_a_locator_are_missed_where_the_lever_does_not_reach_them() {
     }
 }
 
-// Value: protects=a bolt that may be in one of three holes, of which the lever passes over two, is neither clear nor hit;
-// fails_when=one place speaks for all, or a hole that nobody looked at is left out; why_new=where such a bolt is was asked by the
-// order alone; seam=none; no_claim=the wording of the places
+/// The one pair of the sweep that is not clear.
+fn not_clear(sweep: &Sweep) -> &PairMotion {
+    let open: Vec<&PairMotion> = (sweep.pairs.iter())
+        .filter(|p| p.status != Status::Pass)
+        .collect();
+    let [open] = open[..] else {
+        panic!("{:?}", sweep.pairs);
+    };
+    open
+}
+
+/// The driver values (°) at which a detail tells of collisions.
+fn told_at(detail: &str) -> Vec<f64> {
+    let each = detail.split("collide at driver ").skip(1);
+    let each = each.map(|t| t.split('°').next().expect("a value").parse());
+    each.collect::<Result<_, _>>().expect("numbers")
+}
+
+// Value: protects=two bolts that are alike are in both holes however they are put in: a lever that meets the head over one of
+// these fails, whichever bolt that is (it meets it at -35.2°, by hand: the edge 7 mm beside its middle line, the head's circle of
+// 2.75 mm at 16 degrees); fails_when=each bolt is asked by itself whether it may be in the other hole; why_new=it was; seam=none;
+// no_claim=bolts of different kinds in the same holes
 #[test]
-fn a_bolt_that_is_hit_in_some_of_its_places_is_undecided() {
+fn two_bolts_in_two_holes_cannot_keep_out_of_one_of_them() {
+    let stops = [("-90deg, 0deg, -90deg", "-90deg, -15deg, -90deg")];
+    let changes: Vec<_> = stops.iter().chain(&LOOSE).copied().collect();
+    let sweep = swept(&lever("10.5mm", &changes));
+    let pair = not_clear(&sweep);
+    assert_eq!(pair.status, Status::Fail, "{}", pair.detail);
+    let told = "`lever` and the head of `ISO 4762 M3x10` or `ISO 4762 M3x10-2` on `lid` collide";
+    assert!(pair.detail.contains(told), "{}", pair.detail);
+    assert!(pair.detail.contains("at (28, -8) mm"), "{}", pair.detail);
+    // The middle of the head is 29.12 mm from the post, 15.95° under its x axis.
+    let far = 28f64.hypot(8.0);
+    let from = -(8f64 / 28.0).atan() - ((7.0 + 2.75) / far).asin();
+    let at = pair.at.expect("a driver value");
+    assert!((at - from).to_degrees().abs() < 0.6, "{at} {from}");
+}
+
+// Value: protects=a pair is told where it collides first, whichever screw that is with and in whatever order the screws are
+// declared; fails_when=the first screw of the list speaks for all; why_new=it did; seam=none; no_claim=how the screws are numbered
+#[test]
+fn the_first_of_several_collisions_is_told_in_every_order() {
+    let source = lever(
+        "10.5mm",
+        &[("-90deg, 0deg, -90deg", "-90deg, 30deg, -90deg")],
+    );
+    let mut lines: Vec<&str> = source.lines().collect();
+    let bolts: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].trim_start().starts_with("bolt("))
+        .collect();
+    let [one, two] = bolts[..] else {
+        panic!("{} bolts", bolts.len());
+    };
+    lines.swap(one, two);
+    let told = [source.clone(), lines.join("\n")].map(|source| {
+        let sweep = swept(&source);
+        let pair = not_clear(&sweep).clone();
+        assert_eq!(pair.status, Status::Fail, "{}", pair.detail);
+        (pair.at, told_at(&pair.detail), (pair.a, pair.b))
+    });
+    assert_eq!(told[0], told[1]);
+    let (at, each, _) = &told[0];
+    let at = at.expect("a driver value").to_degrees();
+    assert!(each.len() == 2 && each[0] < each[1], "{each:?}");
+    assert!((at - each[0]).abs() < 0.01, "{at} {each:?}");
+}
+
+// Value: protects=two bolts that may be in three holes, of which the lever passes over one, are neither clear nor hit, and where it
+// passes over two one of them is; fails_when=one place speaks for all, or a hole that nobody looked at is left out; why_new=where
+// such a bolt is was asked by the order alone; seam=none; no_claim=the wording of the places
+#[test]
+fn bolts_that_can_keep_out_of_the_way_are_undecided() {
     let third = |hole: &str| -> Vec<(String, String)> {
         // (Out of the lever's reach, in the corner of base and lid.)
         [
@@ -123,14 +191,19 @@ fn a_bolt_that_is_hit_in_some_of_its_places_is_undecided() {
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
     let all: Vec<_> = holes.iter().chain(&LOOSE).copied().collect();
-    let sweep = swept(&wide(&lever("10.5mm", &all)));
-    assert_eq!(sweep.status(), Status::Indeterminate);
-    let open = sweep.pairs.iter().find(|p| p.status != Status::Pass);
-    let detail = &open.expect("an open pair").detail;
-    assert!(
-        detail.contains("`ISO 4762 M3x10` on `lid` may be in one of several places"),
-        "{detail}"
-    );
+    let over_two = swept(&wide(&lever("10.5mm", &all)));
+    let pair = not_clear(&over_two);
+    assert_eq!(pair.status, Status::Fail, "{}", pair.detail);
+    let stops = [("-90deg, 0deg, -90deg", "-90deg, -15deg, -90deg")];
+    let all: Vec<_> = all.iter().chain(&stops).copied().collect();
+    let over_one = swept(&wide(&lever("10.5mm", &all)));
+    let pair = not_clear(&over_one);
+    assert_eq!(pair.status, Status::Indeterminate, "{}", pair.detail);
+    let detail = &pair.detail;
+    for bolt in ["`ISO 4762 M3x10`", "`ISO 4762 M3x10-2`"] {
+        let told = format!("{bolt} on `lid` may be in one of several places");
+        assert!(detail.contains(&told), "{detail}");
+    }
     assert!(detail.contains("(30, 40)"), "{detail}");
 }
 
