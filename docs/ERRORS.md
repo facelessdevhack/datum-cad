@@ -3818,7 +3818,8 @@ Where a part finds no way in even with every other part gone that can go, the li
 turns is bounded, so this is no proof that there is none. Where it says they were not looked for
 (as for a part that takes a spring), only straight ways and ways round a
 corner were tried. Give the part a way, or change what it does not get past. Where that is a bought
-part that the machine stands in, write the `place(cord);` that the line ends with.
+part that the machine stands in, write the `place(cord);` that the line ends with. Where the part stands
+in another one, no way ends there: the line ends with `proven: …` and names the two.
 
 Environment geometry (`reference(…)`, imports) that is fixed to one part or nested with it goes
 along with that part and is in the way like it; what is fixed to several parts or to none has a

@@ -232,6 +232,7 @@ mod links;
 mod overlap;
 mod pieces;
 mod place;
+mod proof;
 mod reach;
 mod rigid_path;
 mod shares;
@@ -721,7 +722,7 @@ pub fn solve_order_with_unseeded_trials(
             OrderSearch::Pruned,
         );
     }
-    solve_order_located(
+    let order = solve_order_located(
         design,
         graph,
         solved,
@@ -729,7 +730,8 @@ pub fn solve_order_with_unseeded_trials(
         uncertified,
         OrderSearch::Pruned,
         false,
-    )
+    );
+    proof::explained(design, graph, order, backend)
 }
 
 /// [`solve_order_with`] with an explicit [`OrderSearch`] (no environment lookup): the
@@ -761,7 +763,9 @@ pub fn solve_order_with_search(
         let solve = |design: &Design| solve(design, backend);
         order = aboard::in_a_place(design, graph, (order, &BTreeSet::new()), solve);
     }
-    fold_untraced(design, graph.parts.len(), order, &untraced).outside_the_place(design, graph)
+    let order = fold_untraced(design, graph.parts.len(), order, &untraced);
+    let order = order.outside_the_place(design, graph);
+    proof::explained(design, graph, order, backend)
 }
 
 /// A search outcome on a view with screwed parts it could not turn (`untraced`, `W0771`):
@@ -1324,7 +1328,7 @@ fn solve_order_located_on(
     if loose.is_none() {
         let joins = |i: &usize| !aboard.joins(settled.bolts[*i].members).is_empty();
         if let Some(wrong) = (settled.wrong.as_ref()).filter(|w| w.bolts.iter().any(joins)) {
-            return wrong.order(&settled.bolts);
+            return wrong.measured(design, graph, &settled.bolts);
         }
         if settled.bolts.iter().any(spots::Loose::is_in_several) {
             // (A sweep names its bodies by their handles, and a bolt is another body at each of its places: every
@@ -1902,6 +1906,7 @@ fn solve_order_located_on(
             let mut outcome = OrderOutcome::Ordered;
             let mut chain_diagnostics = Vec::new();
             let mut chain_ways = Vec::new();
+            let mut chain_proof = None;
             crate::ride_assembly::note("insertion order: the structure", t_order);
             if crate::ride_assembly::profiling() {
                 eprintln!("[assembly-profile] {}", crate::collide::stats::summary());
@@ -1964,6 +1969,8 @@ fn solve_order_located_on(
                         hardware_steps.insert(done - 1, step);
                     }
                 }
+                let failed = checked.iter().any(|ca| ca.status() == Status::Fail);
+                chain_proof = failed.then(|| geom.proof_of_a_chain(&checked)).flatten();
                 for ca in checked {
                     lines.push(ca.summary(&names));
                     chain_diagnostics.extend(ca.diagnostics(design, &names));
@@ -2014,6 +2021,18 @@ fn solve_order_located_on(
                 }
             }
             let ordered = outcome == OrderOutcome::Ordered;
+            if outcome == OrderOutcome::Blocked {
+                let overlap = || {
+                    let collide = geom.colliding(backend, &vec![true; n]);
+                    match geom.who_collides(backend, &collide, &chain)? {
+                        proof::Collision::Always(proof) => Some(proof),
+                        proof::Collision::Seen(_) => None,
+                    }
+                };
+                if let Some(proof) = chain_proof.or_else(overlap) {
+                    detail = proof.added_to(&detail);
+                }
+            }
             return InsertionOrder {
                 blocked: if ordered { Vec::new() } else { chain.clone() },
                 outcome,
@@ -2386,7 +2405,7 @@ fn solve_order_located_on(
         let collide = geom.colliding(backend, &state.present);
         let ends_in_another = |&m: &usize| geom.ends_in_another(&collide, &[m]);
         let none_ends = remaining.iter().all(ends_in_another);
-        let mut who_collides = geom.who_collides(&collide, &remaining);
+        let who_collides = geom.who_collides(backend, &collide, &remaining);
         // Only the ground is a confirmed prefix: the removed parts go in LAST.
         let order = vec![0usize];
         let (outcome, detail) = if let Some(why) = unapplied {
@@ -2445,9 +2464,14 @@ fn solve_order_located_on(
             };
             let trapped = if remaining.is_empty() {
                 "no insertion order".to_string()
-            } else if let Some(why) = who_collides.take_if(|_| none_ends) {
+            } else if none_ends {
+                // (What is no proof is told here.)
+                let why = match &who_collides {
+                    Some(proof::Collision::Seen(why)) => format!(" — {why}"),
+                    _ => String::new(),
+                };
                 format!(
-                    "no insertion order: parts {} are trapped — {why}{pressed}",
+                    "no insertion order: parts {} are trapped{why}{pressed}",
                     member_list(&remaining)
                 )
             } else {
@@ -2475,8 +2499,12 @@ fn solve_order_located_on(
         let over = stands_there
             .then(|| place::why_stuck(&geom, &mut judge, backend, &state.present))
             .flatten();
-        let whys = who_collides.iter().chain(stuck.iter().map(|s| &s.why));
-        let whys = whys.chain(&over);
+        let blocked = outcome == OrderOutcome::Blocked;
+        let seen = who_collides.iter().filter_map(|c| match c {
+            proof::Collision::Seen(why) if !(blocked && none_ends) => Some(why),
+            _ => None,
+        });
+        let whys = seen.chain(stuck.iter().map(|s| &s.why)).chain(&over);
         let mut detail = whys.fold(detail, |detail, why| format!("{detail}; {why}"));
         let names = crate::assembly::member_display_names(design, graph);
         for &m in remaining.iter().filter(|&&m| geom.left_out[m] > 0) {
@@ -2485,6 +2513,14 @@ fn solve_order_located_on(
                 crate::assembly::member_in_words(&names, m),
                 geom.left_out[m]
             ));
+        }
+        if let Some(proof::Collision::Always(proof)) = who_collides {
+            detail = proof.added_to(&detail);
+        } else if blocked && maneuvers.is_empty() {
+            // (A maneuver has moved what the other proofs are about.)
+            if let Some(proof) = geom.proof(backend) {
+                detail = proof.added_to(&detail);
+            }
         }
         return InsertionOrder {
             outcome,
@@ -2712,8 +2748,20 @@ fn solve_spring_order(
         chain_diagnostics: vec![diagnostic],
         ..Default::default()
     };
+    // (What is wrong with a spring where it stands is wrong in every order.)
+    let of_the_spring = |d: crate::diag::Diagnostic| {
+        let proof = proof::of_a_fault(&d);
+        let order = failure(d);
+        match proof {
+            Some(proof) => InsertionOrder {
+                detail: proof.added_to(&order.detail),
+                ..order
+            },
+            None => order,
+        }
+    };
     if let Some(d) = poses.diagnostics.first() {
-        return failure(d.clone());
+        return of_the_spring(d.clone());
     }
     let first_site = poses
         .elements
@@ -2751,7 +2799,7 @@ fn solve_spring_order(
         backend,
     ) {
         Ok(scene) => scene,
-        Err(d) => return failure(d),
+        Err(d) => return of_the_spring(d),
     };
     if !geom.design.printed_leaves.is_empty() {
         for (i, solid) in scene.rigid_members().enumerate() {
@@ -2965,6 +3013,7 @@ fn solve_spring_order(
                 Wanted::Order => Vec::new(),
             };
             let mut why_never = search.why_never_in(&never_in, carry.is_some());
+            let mut collide: Vec<_> = stuck::NeverIn::collisions(&never_in).into_iter().collect();
             let nobody = never_in.is_empty();
             let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
             judged.in_the_way.borrow_mut().extend(in_the_way);
@@ -3001,12 +3050,11 @@ fn solve_spring_order(
                     member_list(&stall.remaining)
                 ));
             }
-            let why_never = why_never.or_else(|| {
+            if why_never.is_none() && nobody {
                 let there = |m: usize| m == 0 || search.fixed[m] || stall.remaining.contains(&m);
                 let there: Vec<bool> = (0..n).map(there).collect();
-                let collide = nobody.then(|| geom.colliding(backend, &there))?;
-                geom.who_collides(&collide, &stall.remaining)
-            });
+                collide = geom.colliding(backend, &there);
+            }
             if let Some(why) = why_never {
                 result.detail.push_str(&format!("; {why}"));
             }
@@ -3020,6 +3068,9 @@ fn solve_spring_order(
                     result.detail.push_str(&format!("; {why}"));
                 }
             }
+            if let Some(collision) = geom.who_collides(backend, &collide, &stall.remaining) {
+                result.detail = collision.added_to(&result.detail);
+            }
             result.blocked = stall.remaining;
             // (What this search does not find proves nothing, but for a bolt no order helps.)
             let stuck = hopeless_bolts(&search.geom, backend, &present);
@@ -3027,6 +3078,9 @@ fn solve_spring_order(
                 let why: Vec<&str> = stuck.iter().map(|s| s.why.as_str()).collect();
                 result.detail = format!("no insertion order: {}", why.join("; "));
                 result.outcome = OrderOutcome::Blocked;
+                if let Some(proof) = search.geom.proof(backend) {
+                    result.detail = proof.added_to(&result.detail);
+                }
                 result.chain_diagnostics.clear();
                 result.stuck_hardware = stuck;
             }

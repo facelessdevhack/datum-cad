@@ -97,11 +97,18 @@ pub(super) struct NeverIn {
     past: Vec<usize>,
     /// Whether paths with turns were searched for it there and none was found.
     no_turns: bool,
-    /// Which parts it collides with where it stands: nothing else is said of it then.
-    collides: Option<String>,
+    /// The pairs of it with parts that it collides with where it stands: nothing else is said of it then.
+    collides: Vec<(usize, usize)>,
 }
 
 impl NeverIn {
+    /// The pairs that collide among all of these.
+    pub(super) fn collisions(all: &[NeverIn]) -> BTreeSet<(usize, usize)> {
+        all.iter()
+            .flat_map(|n| n.collides.iter().copied())
+            .collect()
+    }
+
     pub(super) fn members(self) -> impl Iterator<Item = usize> {
         std::iter::once(self.member).chain(self.past)
     }
@@ -709,11 +716,11 @@ impl SpringSearch<'_> {
         let mut asked = 0;
         for (member, there) in self.stay_on_their_own(backend, whole) {
             let past = self.least_in_the_way(backend, member, &there);
-            let collide = self.geom.colliding(backend, &there);
-            let collides = self.geom.who_collides(&collide, &[member]);
+            let mut collides = self.geom.colliding(backend, &there);
+            collides.retain(|&(a, b)| a == member || b == member);
             let mut no_turns = false;
             // (The search has no such paths for a part that takes a spring.)
-            let asks = collides.is_none() && !self.scene.is_spring_seat(member);
+            let asks = collides.is_empty() && !self.scene.is_spring_seat(member);
             if !past.is_empty() && asked < SAID && asks {
                 asked += 1;
                 no_turns = self.leaves_on_no_path(backend, &there);
@@ -771,8 +778,8 @@ impl SpringSearch<'_> {
         found.into_iter().min_by_key(into).unwrap_or_default()
     }
 
-    /// That in words. Where no part stays by itself: which ones keep each other out. `carried`: why the
-    /// parts of a carry do not go in is said already.
+    /// That in words, but for the collisions ([`NeverIn::collisions`]). Where no part stays by itself: which ones
+    /// keep each other out. `carried`: why the parts of a carry do not go in is said already.
     pub(super) fn why_never_in(&self, never_in: &[NeverIn], carried: bool) -> Option<String> {
         const HOW: &str = "neither straight nor round a corner in any order";
         const PAST: &str = "the straight way out with the fewest parts in it does not get past";
@@ -793,13 +800,14 @@ impl SpringSearch<'_> {
                 .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
         }
         let said = |n: &&NeverIn| {
-            (!n.past.is_empty() || n.collides.is_some()) && !(carried && of_a_carry(n.member))
+            (!n.past.is_empty() || !n.collides.is_empty()) && !(carried && of_a_carry(n.member))
         };
         let kept: Vec<&NeverIn> = never_in.iter().filter(said).collect();
         let each = kept.iter().take(SAID).map(|n| {
             let [own, past] = [&[n.member][..], &n.past].map(list);
-            if let Some(why) = &n.collides {
-                return format!("{own} finds no way in: {why}");
+            // (With which parts is told once for all.)
+            if !n.collides.is_empty() {
+                return format!("{own} finds no way in");
             }
             let turns = match n.no_turns {
                 true => "ways with turns were tried without finding one",
