@@ -367,10 +367,7 @@ fn compositions(
         if !whole || !comparable {
             return None;
         }
-        let held = |interface: usize| {
-            let interface = design.interfaces.get(interface);
-            interface.is_some_and(|i| inside.contains(&i.face.shape))
-        };
+        let held = |interface: usize| inside.contains(&graph.shape_of(design, interface));
         let connectors = design.connectors.iter().enumerate();
         let connectors = connectors.filter(|(_, c)| held(c.a) && held(c.b));
         let sites = design.spring_sites.iter().enumerate().filter(|(_, s)| {

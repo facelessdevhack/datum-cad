@@ -3027,6 +3027,9 @@ pub struct Design {
     /// By deliverable and member, for the members that the source has in a group which is moved as a whole.
     /// Only the listed design has any ([`crate::pipeline::CompileResult::machine`]). Rendered only then.
     pub stands: BTreeMap<(ShapeId, ShapeId), crate::assembly::Stand>,
+    /// By interface, for those that only some deliverables have on a part of a moved group. Only the listed design
+    /// has any. Rendered only then.
+    pub on_parts: BTreeMap<usize, crate::assembly::OnPart>,
     /// By deliverable the members that are several parts of which something is not looked into, and what and
     /// why in words. Rendered only when non-empty.
     pub unseen: BTreeMap<ShapeId, Vec<(ShapeId, String)>>,
@@ -3196,6 +3199,12 @@ impl Design {
         self.is_place(id) || self.is_nothing_but_references(id, crate::mounting::applies(self))
     }
 
+    /// Whether the source does not have `connector`: it holds what is bought in a moved group to a part of it.
+    pub(crate) fn is_made_for_a_group(&self, connector: &Connector) -> bool {
+        let on = self.on_parts.get(&connector.a);
+        on.is_some_and(|on| on.else_on.is_none())
+    }
+
     /// Whether the machine stands in member shape `id`: the design says so (`place(…)`).
     pub fn is_place(&self, id: ShapeId) -> bool {
         self.places.iter().any(|p| p.members.contains(&id))
@@ -3235,6 +3244,8 @@ impl std::fmt::Debug for Design {
             member_names,
             manufacturing,
             emitted_manufacturing,
+            // What is made otherwise than the end of `main` says is rendered.
+            emitted_with: _,
             joints,
             fem_cases,
             rides,
@@ -3244,8 +3255,6 @@ impl std::fmt::Debug for Design {
             fem_springs,
             spring_stops,
             positions,
-            // What is made otherwise than the end of `main` says is rendered.
-            emitted_with: _,
             emit_numbers,
             applied_loads,
             scope_root,
@@ -3278,6 +3287,7 @@ impl std::fmt::Debug for Design {
             named_shapes: _,
             stacks,
             stands,
+            on_parts,
             unseen,
             // The source text is what it is made from.
             written: _,
@@ -3407,6 +3417,9 @@ impl std::fmt::Debug for Design {
         }
         if !stands.is_empty() {
             d.field("stands", stands);
+        }
+        if !on_parts.is_empty() {
+            d.field("on_parts", on_parts);
         }
         if !unseen.is_empty() {
             d.field("unseen", unseen);
@@ -4041,6 +4054,16 @@ impl Design {
         ManufacturingResolver::new(self, None)
     }
 
+    /// [`Self::manufacturing_resolver`] as if nothing were a member of one of these.
+    pub(crate) fn resolver_without(
+        &self,
+        these: &std::collections::BTreeSet<ShapeId>,
+    ) -> ManufacturingResolver<'_> {
+        let included = self.shapes.iter().map(|s| !these.contains(&s.id));
+        let included: Vec<bool> = included.collect();
+        ManufacturingResolver::new(self, Some(&included))
+    }
+
     /// Manufacturing inherited along the member paths inside this emitted compound.
     /// Other assemblies can contain the same leaf with different settings.
     pub(crate) fn emitted_assembly_resolver(&self, root: ShapeId) -> ManufacturingResolver<'_> {
@@ -4054,16 +4077,6 @@ impl Design {
                 pending.extend(self.shapes[id.0].inputs.iter().copied());
             }
         }
-    /// [`Self::manufacturing_resolver`] as if nothing were a member of one of these.
-    pub(crate) fn resolver_without(
-        &self,
-        these: &std::collections::BTreeSet<ShapeId>,
-    ) -> ManufacturingResolver<'_> {
-        let included = self.shapes.iter().map(|s| !these.contains(&s.id));
-        let included: Vec<bool> = included.collect();
-        ManufacturingResolver::new(self, Some(&included))
-    }
-
         ManufacturingResolver::new(self, Some(&included))
     }
 

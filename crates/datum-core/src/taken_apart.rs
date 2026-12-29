@@ -451,11 +451,15 @@ impl Machine {
         if design.connectors.is_empty() {
             return Vec::new();
         }
-        let joined = Joined::new(design, roots);
-        let shapes = connector_shapes(design);
-        let inside = |graph: AssemblyGraph| Inside {
-            owners: owners(design, &graph, shapes.as_flattened()),
-            graph,
+        let joined = Joined::below(design, roots);
+        let inside = |graph: AssemblyGraph| {
+            let shapes = connector_shapes(design, &graph);
+            let owners = owners(design, &graph, shapes.as_flattened());
+            Inside {
+                graph,
+                shapes,
+                owners,
+            }
         };
         let assembly = inside(graph.clone());
         // (Most groups in groups have no connector, and none is looked for through them.)
@@ -472,7 +476,11 @@ impl Machine {
         let of_groups = with_joints.filter_map(|group| Some((unions(group.layout)?, &group.parts)));
         let mut joints = Vec::new();
         for (inside, parts) in std::iter::once((&assembly, &self.members)).chain(of_groups) {
-            let Inside { graph, owners } = inside;
+            let Inside {
+                graph,
+                shapes,
+                owners,
+            } = inside;
             // (One with a side on several parts as a whole is no edge there.)
             let on_groups = graph.dangling.iter().filter(|&&c| {
                 let known = |o: &Owner| matches!(o, Owner::Member(_) | Owner::Group);
@@ -580,6 +588,7 @@ impl Joint {
 /// What the connectors do in a group: its graph, and who has both sides of each connector there.
 struct Inside {
     graph: AssemblyGraph,
+    shapes: Vec<[ShapeId; 2]>,
     owners: Vec<Owner>,
 }
 

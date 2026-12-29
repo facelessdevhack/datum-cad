@@ -2681,12 +2681,14 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   else. `datum check`, `assembly`, `verify`, `optimize`, `build`, `export`, `bom` and `draw` take its parts one by one, as
   `group/lid`: what joins them, whether they collide, move, go in and are held, and one print file for each. A
   part that no connector places goes where its group goes, and so does a bought one that no connector is on. A
-  connector on the group as a whole is on the part that is nearest to its locator. Some groups stay one part:
+  connector on the group as a whole is on the part that is nearest to its locator. What the group and the assembly
+  round it are assigned (`g.material = petg;`) holds for the parts, and what is refused as a list is refused as a
+  group. Another deliverable with the same parts does not see the group. Some groups stay one part:
   one whose parts are in the machine more than once (moved twice, a pattern), one that is mirrored, one with a
   connector without a locator that is turned, or that such a connector joins to something outside of it, and one
   where it cannot be told which part a connector on the whole is on. Where anything but glue joins the parts of
   such a one, `datum assembly` says so (`UNPROVEN … (not looked into)`, exit 3). `emit move(union(a, b), …)` is one
-  print as long as no connector joins the two. The viewer, `datum simulate` (but a load case on one part) and
+  print as long as no connector joins the two, also beside an assembly that has its parts. The viewer, `datum simulate` (but a load case on one part) and
   `datum robot-plan` still take every group for one part and say so (`W0418`; the two commands end with exit 3); a push
   to Fusion refuses one with something in it that moves or springs (`E0921`).
 - **Loose parts in a group.** A connector holds the body that its interface is on, not all of the member that

@@ -244,10 +244,12 @@ fn a_connector_holds_the_body_that_it_is_on_and_not_those_beside_it() {
     ] {
         for (i, emits) in orders(members).iter().enumerate() {
             let source = on_the_plate(&joints, group, emits);
-            let found = loose(&source);
-            match i {
-                0 => assert_eq!(found, expected, "{source}"),
-                _ => assert!(!found.is_empty(), "{source}"),
+            match told(&source) {
+                _ if i == 0 => assert_eq!(loose(&source), expected, "{source}"),
+                Ok(found) => assert!(!found.is_empty(), "{source}"),
+                // (The plate would have to go to the plug that the group turned, and nothing joins the two to the
+                // first part. The same parts in a list are refused so, too.)
+                Err(codes) => assert_eq!(codes, ["E0338"], "{source}"),
             }
         }
     }

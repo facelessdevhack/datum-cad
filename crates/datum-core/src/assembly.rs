@@ -43,7 +43,7 @@
 //! constrained). The conservative direction — over-reporting looseness — is the
 //! safe one, and a part with no ground path is ALWAYS loose.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::Diagnostic;
 use crate::ir::{Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, Signature, StandardPart};
@@ -364,6 +364,9 @@ pub struct AssemblyGraph {
     pub dangling: Vec<usize>,
     /// By member, for those that the source has in a group which is moved as a whole.
     pub stands: BTreeMap<usize, Stand>,
+    /// By interface the shape that it is on here, where that is not the one of [`Design::interfaces`]
+    /// ([`OnPart`]).
+    pub on: BTreeMap<usize, ShapeId>,
 }
 
 /// Where a member stands before any connector places it, because the source moves a group that it is in
@@ -372,12 +375,43 @@ pub struct AssemblyGraph {
 pub struct Stand {
     /// From the member's coordinates to those of the deliverable.
     pub at: Transform,
+    /// What the member is called there.
+    pub name: String,
     /// The numbers of the groups round it, the innermost first: what no connector places goes where the
     /// others of its group went.
     pub groups: Vec<usize>,
 }
 
+/// An interface that the listed design has on a part of a moved group, and only in the deliverables that have the
+/// parts of that group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnPart {
+    /// These deliverables.
+    pub roots: BTreeSet<ShapeId>,
+    /// Where it is in every other one, as the source has it: `None` for one that the source has not.
+    pub else_on: Option<(ShapeId, crate::ir::MateFrame)>,
+}
+
+/// No shape has this id: an interface on it is on no member.
+pub(crate) const NO_SHAPE: ShapeId = ShapeId(usize::MAX);
+
 impl AssemblyGraph {
+    /// The shape that `interface` is on in this deliverable.
+    pub(crate) fn shape_of(&self, design: &Design, interface: usize) -> ShapeId {
+        let own = design.interfaces.get(interface).map(|i| i.face.shape);
+        let here = self.on.get(&interface).copied();
+        here.or(own).unwrap_or(NO_SHAPE)
+    }
+
+    /// The frame of `interface` in the coordinates of [`Self::shape_of`].
+    pub(crate) fn frame_of(&self, design: &Design, interface: usize) -> Option<Transform> {
+        let frame = match self.on.contains_key(&interface) {
+            true => design.on_parts.get(&interface)?.else_on?.1,
+            false => design.interfaces.get(interface)?.frame?,
+        };
+        Some(Transform::from_frame(&frame))
+    }
+
     /// The number of sub-parts.
     pub fn len(&self) -> usize {
         self.parts.len()
@@ -466,10 +500,16 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
         }
         _ => BTreeMap::new(),
     };
+    let elsewhere = design.on_parts.iter().filter(|(_, on)| {
+        let has = |root: &ShapeId| on.roots.contains(root);
+        !roots.iter().any(has)
+    });
+    let on = elsewhere.map(|(&i, on)| (i, on.else_on.map_or(NO_SHAPE, |(shape, _)| shape)));
     let members = AssemblyGraph {
         parts,
         groups,
         stands,
+        on: on.collect(),
         ..Default::default()
     };
     crate::seating::connect(design, roots, members)
@@ -1080,6 +1120,26 @@ pub fn gear_train_diagnostics(design: &Design, graph: &AssemblyGraph) -> Vec<Dia
     diags
 }
 
+/// By gear the first one of all that `meshes` join it to, in one walk through each train.
+fn first_of_each_train(meshes: impl Iterator<Item = [usize; 2]>) -> BTreeMap<usize, usize> {
+    let mut meshes_with: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for [a, b] in meshes {
+        meshes_with.entry(a).or_default().push(b);
+        meshes_with.entry(b).or_default().push(a);
+    }
+    let mut first = BTreeMap::new();
+    for &start in meshes_with.keys() {
+        let mut open = vec![start];
+        while let Some(gear) = open.pop() {
+            if !first.contains_key(&gear) {
+                first.insert(gear, start);
+                open.extend(&meshes_with[&gear]);
+            }
+        }
+    }
+    first
+}
+
 /// WARN about a SOLVED gear-mesh layout that drifted OFF the mesh axis (one warning
 /// per off-axis gear member, deterministic in member order).
 ///
@@ -1319,16 +1379,22 @@ pub fn interface_member_frame(
     let Some(frame) = i.frame else {
         return Ok(None);
     };
-    // A group that is marked as a whole and taken apart has each of its parts where that is.
-    let on = i.face.shape;
-    let taken_apart = design.references.contains(&on)
-        && unions_of(design, on).contains(&on)
-        && leaf_members(design, on).contains(&member_shape);
-    let path = match taken_apart {
-        true => Transform::IDENTITY,
-        false => path_transform(design, member_shape, on)?,
+    let there = |on: ShapeId, frame: &crate::ir::MateFrame| {
+        // A group that is marked as a whole and taken apart has each of its parts where that is.
+        let taken_apart = design.references.contains(&on)
+            && unions_of(design, on).contains(&on)
+            && leaf_members(design, on).contains(&member_shape);
+        let path = match taken_apart {
+            true => Transform::IDENTITY,
+            false => path_transform(design, member_shape, on)?,
+        };
+        Ok(Some(path.compose(&Transform::from_frame(frame))))
     };
-    Ok(Some(path.compose(&Transform::from_frame(&frame))))
+    let elsewhere = design.on_parts.get(&iface).and_then(|on| on.else_on);
+    there(i.face.shape, &frame).or_else(|why| match elsewhere {
+        Some((on, frame)) => there(on, &frame),
+        None => Err(why),
+    })
 }
 
 /// Whether a connector joins two LOCATED interfaces (both carry a mate frame) and
@@ -3041,6 +3107,13 @@ fn fastener_designation(part: &StandardPart) -> String {
     )
 }
 
+/// What the source calls the member `part` of this deliverable, with the groups round it.
+fn name_here<'a>(design: &'a Design, graph: &'a AssemblyGraph, part: &SubPart) -> Option<&'a str> {
+    let in_group = graph.stands.get(&part.index);
+    let in_group = in_group.map(|stand| &stand.name[..]);
+    in_group.or_else(|| source_member_name(design, part.shape))
+}
+
 /// A stable, human name for member `i` (e.g. `part #0 \`coil\` (shape 7)`): the
 /// member index (unambiguous, deterministic), plus its source binding name when the
 /// `assembly(...)` call recorded one ([`member_display_name`]).
@@ -3052,7 +3125,7 @@ pub(crate) fn member_name(design: &Design, graph: &AssemblyGraph, i: usize) -> S
                 .part_name(p.shape)
                 .map(|n| format!(" «{n}»"))
                 .unwrap_or_default();
-            match source_member_name(design, p.shape) {
+            match name_here(design, graph, p) {
                 Some(name) => format!("part #{} `{}`{named} (shape {})", p.index, name, p.shape.0),
                 None => format!("part #{}{named} (shape {})", p.index, p.shape.0),
             }
@@ -3131,7 +3204,7 @@ pub(crate) fn member_in_words(names: &[String], m: usize) -> String {
 /// `-2`, `-3`, … in member order. Used as the product name of the assembled STEP.
 pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
     numbered(graph.parts.iter().map(|p| {
-        source_member_name(design, p.shape)
+        name_here(design, graph, p)
             .map(str::to_string)
             .or_else(|| union_member_name(design, p.shape))
             .or_else(|| {
@@ -3506,6 +3579,23 @@ mod tests {
         );
     }
 
+    // Value: protects=each gear is told from the first one of its own train, however long that is and in whatever order
+    // its meshes are written; fails_when=the first number wanders along the train one mesh at a time, or two trains are
+    // one; why_new=a train written from its end took a walk through all meshes for each gear; seam=first_of_each_train;
+    // no_claim=the time
+    #[test]
+    fn a_gear_train_starts_at_its_first_gear() {
+        let n = 200_000;
+        let of = |from: usize| (from..from + n - 1).rev().map(|i| [i, i + 1]);
+        let first = first_of_each_train(of(0).chain(of(n)));
+        assert_eq!(first.len(), 2 * n);
+        assert!(first.into_iter().all(|(gear, first)| first == gear / n * n));
+        let ring = [[7, 5], [5, 6], [6, 7], [2, 9]];
+        let first = first_of_each_train(ring.into_iter());
+        let want = [(2, 2), (5, 5), (6, 5), (7, 5), (9, 2)];
+        assert_eq!(first, BTreeMap::from(want));
+    }
+
     #[test]
     fn a_single_even_gear_pair_meshes_on_axis_without_a_tilt_warning() {
         // A single meshing PAIR's driven gear spins IN PLACE at [cd, 0, 0] (dy = 0)
@@ -3544,23 +3634,6 @@ mod tests {
         let d = design_of(BOLTED);
         let g = build_graph(&d);
         let s = solve(&d, &g);
-    // Value: protects=each gear is told from the first one of its own train, however long that is and in whatever order
-    // its meshes are written; fails_when=the first number wanders along the train one mesh at a time, or two trains are
-    // one; why_new=a train written from its end took a walk through all meshes for each gear; seam=first_of_each_train;
-    // no_claim=the time
-    #[test]
-    fn a_gear_train_starts_at_its_first_gear() {
-        let n = 200_000;
-        let of = |from: usize| (from..from + n - 1).rev().map(|i| [i, i + 1]);
-        let first = first_of_each_train(of(0).chain(of(n)));
-        assert_eq!(first.len(), 2 * n);
-        assert!(first.into_iter().all(|(gear, first)| first == gear / n * n));
-        let ring = [[7, 5], [5, 6], [6, 7], [2, 9]];
-        let first = first_of_each_train(ring.into_iter());
-        let want = [(2, 2), (5, 5), (6, 5), (7, 5), (9, 2)];
-        assert_eq!(first, BTreeMap::from(want));
-    }
-
         assert_eq!(s.placement(0), Some(Transform::IDENTITY));
         let t1 = s.placement(1).expect("plate 2 positioned");
         assert!(

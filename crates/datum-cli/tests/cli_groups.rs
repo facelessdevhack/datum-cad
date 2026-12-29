@@ -50,6 +50,15 @@ struct Stands {
     words: &'static [&'static str],
 }
 
+/// An interface on the group that nothing uses: it says nothing of the machine.
+const SPARE: &str = "
+struct SpareOnAGroup { d: Length }
+fn with_spare(group: Solid) -> Solid {
+    provide(group.spare, SpareOnAGroup { d: 1mm }, move(cylinder(1mm, 1mm, datum_z()), 1mm, 2mm, 3mm));
+    return group;
+}
+";
+
 const STANDS: [Stands; 2] = [
     Stands {
         how: "moved",
@@ -61,8 +70,8 @@ const STANDS: [Stands; 2] = [
     },
     Stands {
         how: "turned",
-        before: "rotate(",
-        after: ", 0, 0, 1, 90deg)",
+        before: "with_spare(rotate(",
+        after: ", 0, 0, 1, 90deg))",
         point: |[x, y, z]| [-y, x, z],
         direction: |[x, y, z]| [-y, x, z],
         words: &["+X", "−X", "+Y", "−Y"],
@@ -238,7 +247,7 @@ impl Line {
 fn verdict(said: &Said) -> Vec<Line> {
     let lines = said.text.lines().filter(|l| !l.starts_with([' ', '\t']));
     let without = |line: &str| {
-        let mut line = line.replace("`move/", "`").replace("`rotate/", "`");
+        let mut line = line.replace("`move/", "`").replace("`with_spare/", "`");
         while let Some(at) = line.find(" (shape ") {
             let end = at + line[at..].find(')').expect("the number ends") + 1;
             let name = line[..at].rfind(" `").filter(|_| line[..at].ends_with('`'));
@@ -262,7 +271,8 @@ fn verdict(said: &Said) -> Vec<Line> {
 /// What `datum bom` lists.
 fn bill(design: &Path) -> Option<String> {
     let said = datum("bom", design, &[]);
-    let whole = said.stdout.replace("move/", "").replace("rotate/", "");
+    let whole = said.stdout.replace("move/", "");
+    let whole = whole.replace("with_spare/", "");
     (said.exit == Some(0)).then_some(whole)
 }
 
@@ -316,6 +326,7 @@ fn as_one_group(part: usize, parts: usize) {
                 at.clone(),
                 &format!("assembly({before}union{parts}{after})"),
             );
+            group += SPARE;
             std::fs::write(&file, group).expect("write the group");
             let group = datum("assembly", &design, &[]);
             if let Some((_, code, issue)) = OPEN.iter().find(|(open, ..)| *open == name) {
@@ -934,4 +945,415 @@ fn requirements_name_a_group_and_its_parts() {
         said.text
     );
     assert_eq!(said.exit, Some(0), "{}", said.text);
+}
+
+/// Two parts, one on the other.
+const PAIR: &str = "    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm);
+    glue(provide(a.t, S { d: 1mm }, hole(1mm, 5mm, 10mm)), provide(b.l, S { d: 1mm }, hole(1mm, 5mm, 10mm)));
+";
+
+/// The two parts by themselves.
+const NO_BOND: &str = "    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm);
+";
+
+/// A deliverable of parts that another one has in a moved group.
+struct Beside {
+    what: &'static str,
+    /// [`PAIR`] or [`NO_BOND`].
+    pair: &'static str,
+    parts: &'static str,
+    /// Its `emit`, and that of the group.
+    emits: [&'static str; 2],
+    /// Lines that `datum assembly` says of it.
+    says: &'static [&'static str],
+    exit: i32,
+}
+
+const BESIDE: [Beside; 6] = [
+    Beside {
+        what: "what holds a bought part that no connector is on",
+        pair: NO_BOND,
+        parts: "    let field = reference(move(box(50mm, 50mm, 5mm), 0mm, 0mm, -25mm));\n",
+        emits: ["a, field", "move(union(a, field), 50mm, 0mm, 0mm)"],
+        says: &["LOOSE: part #1 (no path to ground)"],
+        exit: 1,
+    },
+    Beside {
+        what: "a connector on the group as a whole",
+        pair: PAIR,
+        parts: "    let wall = move(box(5mm, 10mm, 20mm), -5mm, 0mm, 0mm);
+    let g = move(union(a, b), 0mm, 0mm, 0mm);
+    glue(provide(wall.f, S { d: 1mm }, hole(1mm, 0mm, 4mm)), provide(g.f, S { d: 1mm }, hole(1mm, 0mm, 4mm)));
+",
+        emits: ["wall, a", "wall, g"],
+        says: &["LOOSE: part #1 (no path to ground)"],
+        exit: 1,
+    },
+    Beside {
+        what: "a connector on a `union` that only one of the two moves",
+        pair: PAIR,
+        parts: "    let wall = move(box(5mm, 10mm, 20mm), -5mm, 0mm, 0mm);
+    let u = union(a, b);
+    glue(provide(wall.f, S { d: 1mm }, hole(1mm, 0mm, 14mm)), provide(u.f, S { d: 1mm }, hole(1mm, 0mm, 14mm)));
+",
+        emits: ["wall, u", "wall, move(u, 0mm, 0mm, 0mm)"],
+        says: &[
+            "LOOSE: part #1 (no path to ground)",
+            "LOOSE: part #2 (no path to ground)",
+        ],
+        exit: 1,
+    },
+    Beside {
+        what: "names",
+        pair: PAIR,
+        parts: "",
+        emits: ["a, b", "move(union(a, b), 50mm, 0mm, 0mm)"],
+        says: &["1. Place part #0 `a` (shape", "2. Bond part #1 `b` (shape"],
+        exit: 0,
+    },
+    Beside {
+        what: "the mark of a group in the group",
+        pair: PAIR,
+        parts: "    let c = move(box(10mm, 10mm, 5mm), 0mm, 0mm, -5mm);
+    let d = move(box(10mm, 10mm, 4mm), 0mm, 0mm, -9mm);
+    glue(provide(a.u, S { d: 1mm }, hole(1mm, 5mm, 0mm)), provide(c.t, S { d: 1mm }, hole(1mm, 5mm, 0mm)));
+    glue(provide(c.u, S { d: 1mm }, hole(1mm, 5mm, -5mm)), provide(d.t, S { d: 1mm }, hole(1mm, 5mm, -5mm)));
+",
+        emits: [
+            "a, c",
+            "move(union(a, b, reference(union(c, d))), 9mm, 0mm, 0mm)",
+        ],
+        says: &["2. Bond part #1 `c` (shape"],
+        exit: 0,
+    },
+    Beside {
+        what: "that the group is there twice",
+        pair: NO_BOND,
+        parts: "    let c = box(14mm, 10mm, 10mm);
+    let d = move(box(10mm, 10mm, 10mm), 10mm, 0mm, 0mm);
+    glue(provide(c.s, S { d: 1mm }, hole(1mm, 0mm, 0mm)), provide(d.s, S { d: 1mm }, hole(1mm, 0mm, 0mm)));
+    let g = move(union(c, d), 50mm, 0mm, 0mm);
+",
+        emits: ["g", "g, move(g, 0mm, 40mm, 0mm)"],
+        says: &["FAIL: parts #0 / #1 — common volume 400mm³"],
+        exit: 1,
+    },
+];
+
+// Value: protects=a deliverable is told alike whether another one has its parts in a moved group or not, and in either
+// order; fails_when=what is made for a group (what holds a bought part, the part that a connector is on, a name, a
+// mark) is in the design that both share; why_new=`datum assembly` ended with 0 for a loose part; seam=none;
+// no_claim=how the parts are made (`listed_groups.rs` in datum-core)
+#[test]
+fn what_a_group_brings_is_in_its_own_deliverable_only() {
+    for (n, beside) in BESIDE.iter().enumerate() {
+        let Beside {
+            what,
+            pair,
+            parts,
+            emits: [own, group],
+            says,
+            exit,
+        } = beside;
+        let told = [[own, group], [group, own]].map(|emits| {
+            let emits = emits.map(|parts| format!("    emit assembly({parts});\n"));
+            let body = format!("{pair}{parts}{}", emits.concat());
+            let first = emits[0].contains(group);
+            let said = said_of(
+                &format!("beside_{n}_{}", usize::from(first)),
+                "assembly",
+                &body,
+            );
+            assert_eq!(said.exit, Some(*exit), "{what}: {}", said.text);
+            let mut each = said.stdout.split("== assembly `assembly` ==").skip(1);
+            let of_it = each.nth(usize::from(first));
+            let of_it = of_it.expect("a report of each");
+            for line in *says {
+                assert!(said.text.contains(line), "{what}: {line}\n{}", said.text);
+            }
+            of_it.to_string()
+        });
+        assert_eq!(told[0], told[1], "{what}");
+    }
+}
+
+// Value: protects=a group that is emitted by itself is one print where it stands, also where an assembly has its parts,
+// and these are prints of their own; fails_when=every `emit` of the group gets the parts; why_new=its file was gone,
+// and it lost its place; seam=none; no_claim=names of files
+#[test]
+fn a_group_that_is_emitted_beside_its_assembly_is_one_print() {
+    let dir = designs::scratch("print_beside");
+    let parts = "    let a = box(10mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 5mm), 20mm, 0mm, 0mm);
+    let g = move(union(a, b), 50mm, 0mm, 0mm);\n";
+    for emits in [
+        ["emit g;", "emit assembly(g);"],
+        ["emit assembly(g);", "emit g;"],
+    ] {
+        let design = dir.join("design.datum");
+        let out = dir.join("out");
+        let _ = std::fs::remove_dir_all(&out);
+        let source = format!(
+            "fn main() {{\n    process fdm;\n{parts}{}}}\n",
+            emits.concat()
+        );
+        std::fs::write(&design, source).expect("write a design");
+        let said = datum("export", &design, &[Path::new("-o"), &out]);
+        assert_eq!(said.exit, Some(0), "{emits:?}: {}", said.text);
+        assert!(
+            said.text.contains("OK: wrote 3 parts"),
+            "{emits:?}: {}",
+            said.text
+        );
+        let boxes = boxes_of(&out.join("g.step"));
+        let want = [
+            [50_000, 0, 0, 60_000, 10_000, 10_000],
+            [70_000, 0, 0, 80_000, 10_000, 5_000],
+        ];
+        assert_eq!(boxes, want, "{emits:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=no reason to keep a group in one piece is seen where it is not there, so that a right machine passes;
+// fails_when=an interface that nothing uses, a setting that changes after the `emit`, a part that the group names twice,
+// two mirrors or a whole turn count; why_new=the first three ended with 3; seam=none; no_claim=the reasons themselves
+// (`listed_groups.rs` in datum-core)
+#[test]
+fn a_right_group_is_looked_into() {
+    let dir = designs::scratch("right_groups");
+    let moved = "move(union(base, lever, cap), 50mm, 0mm, 0mm)";
+    let spare = format!(
+        "let g = {moved};
+    provide(g.spare, S {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 53.15mm, 0mm, 8mm));
+    "
+    );
+    for (what, before, group, after, motions) in [
+        ("unused interface", &spare[..], "g", "", 1),
+        (
+            "another process after it",
+            "",
+            moved,
+            "process cnc_mill; emit box(10mm, 10mm, 10mm);",
+            1,
+        ),
+        (
+            "a part twice",
+            "",
+            "move(union(union(base, lever), base, cap), 50mm, 0mm, 0mm)",
+            "",
+            1,
+        ),
+        (
+            "mirrored twice",
+            "",
+            "mirror(mirror(union(base, lever, cap), 1, 0, 0), 1, 0, 0)",
+            "",
+            1,
+        ),
+        (
+            "turned once round",
+            "",
+            "rotate(union(base, lever, cap), 0, 0, 1, 360deg)",
+            "",
+            1,
+        ),
+        (
+            "another one of the same function",
+            "",
+            moved,
+            "emit rig(10deg);",
+            2,
+        ),
+    ] {
+        let source = LEVER.replace(
+            "return assembly(GROUP);",
+            &format!("{before}return assembly({group});"),
+        );
+        let source = source.replace("emit rig(30deg);", &format!("emit rig(30deg); {after}"));
+        let design = dir.join("design.datum");
+        std::fs::write(&design, source).expect("write a design");
+        let said = datum("assembly", &design, &[]);
+        assert_eq!(said.exit, Some(0), "{what}: {}", said.text);
+        let is = said.text.matches("PASS: motion of pivot #").count();
+        assert_eq!(is, motions, "{what}: {}", said.text);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A design that `datum check` refuses: the code, the parts, what `assembly(…)` lists, and what follows it.
+struct Refused {
+    code: &'static str,
+    parts: &'static str,
+    listed: &'static str,
+    after: &'static str,
+}
+
+const REFUSED: [Refused; 9] = [
+    Refused {
+        code: "E0499",
+        parts: "    let t = printed_thread(6mm, 1mm, 10mm);
+    t.process = cnc_mill;
+    let c = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
+",
+        listed: "t, c",
+        after: "",
+    },
+    Refused {
+        code: "E0358",
+        parts: "    let c = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 20mm);
+    connect(provide(b.t, S { d: 1mm }), provide(c.l, S { d: 1mm }));
+",
+        listed: "a, b, c",
+        after: "",
+    },
+    Refused {
+        code: "E0708",
+        parts: "    a.process = cnc_mill;
+    a.material = aluminium_6061;
+    b.material = aluminium_6061;
+",
+        listed: "a, b",
+        after: "",
+    },
+    Refused {
+        code: "E0707",
+        parts: "    let c = move(box(10mm, 10mm, 5mm), 0mm, 0mm, -5mm);
+    let other = assembly(a, c);
+    other.material = petg;
+    emit other;
+",
+        listed: "a, b",
+        after: "",
+    },
+    Refused {
+        code: "E0500",
+        parts: "    let ring = bore_hole(cylinder(12mm, 3mm, datum_z()), 10mm, datum_z());
+",
+        listed: "ring, a",
+        after: "    ring.process = laser_cut;\n",
+    },
+    // Each of the two pieces has both sides of the bond in the same way.
+    Refused {
+        code: "E0336",
+        parts: "    let pair = union(a, b);
+    let one = move(cut(move(box(60mm, 60mm, 30mm), -10mm, -10mm, -3mm), pair), 100mm, 0mm, 0mm);
+    let two = move(cut(move(box(60mm, 60mm, 30mm), -10mm, -10mm, -3mm), pair), 200mm, 0mm, 0mm);
+",
+        listed: "one, two",
+        after: "",
+    },
+    // The bolt is not emitted.
+    Refused {
+        code: "E0368",
+        parts: "    let bore = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), bore);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let bolt = fuse(move(extrude(regular_profile(6, 10mm), 4mm, datum_z()), 0mm, 0mm, -4mm), thread);
+    screw(bore, thread);
+    let spacer = move(box(5mm, 5mm, 5mm), 30mm, 0mm, 0mm);
+",
+        listed: "block, spacer",
+        after: "",
+    },
+    // One part is there by itself, too, and so it is made.
+    Refused {
+        code: "E0782",
+        parts: "    let one = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 20mm);
+    let two = move(box(4mm, 4mm, 4mm), 8mm, 0mm, 20mm);
+    let note = reference(union(one, two));
+    attach(provide(b.u, S { d: 1mm }, hole(1mm, 0mm, 20mm)), provide(one.l, S { d: 1mm }, hole(1mm, 0mm, 20mm)));
+",
+        listed: "a, b, note, one",
+        after: "",
+    },
+    Refused {
+        code: "E0783",
+        parts: "    let one = move(box(4mm, 4mm, 4mm), 0mm, 0mm, 20mm);
+    let two = move(box(4mm, 4mm, 4mm), 8mm, 0mm, 20mm);
+    let note = reference(union(one, two));
+    place(one);
+",
+        listed: "a, b, note, one",
+        after: "",
+    },
+];
+
+// Value: protects=a design that is refused as a list is refused as a moved group, for the same reason; fails_when=a rule
+// is asked of the members of the source; why_new=each of these was accepted; seam=none; no_claim=a group that stays one
+// part, right designs
+#[test]
+fn what_is_refused_as_a_list_is_refused_as_a_group() {
+    for refused in &REFUSED {
+        let Refused {
+            code,
+            parts,
+            listed,
+            after,
+        } = refused;
+        let codes = [
+            format!("assembly({listed})"),
+            format!("assembly(move(union({listed}), 50mm, 0mm, 0mm))"),
+            format!("assembly(move(union({listed}), 0mm, 50mm, 0mm), move(box(1mm, 1mm, 1mm), 0mm, 0mm, 90mm))"),
+        ]
+        .map(|emit| {
+            let bond = if listed.contains("a, b") || listed.contains("one, two") { PAIR } else { NO_BOND };
+            let body = format!("{bond}{parts}    emit {emit};\n{after}");
+            let said = said_of(&format!("refused_{code}"), "check", &body);
+            let codes: BTreeSet<String> = said
+                .text
+                .match_indices("[E")
+                .filter_map(|(at, _)| Some(said.text.get(at + 1..at + 6)?.to_string()))
+                .collect();
+            assert_eq!(said.exit, Some(1), "{code}, {emit}: {}", said.text);
+            assert!(codes.contains(*code), "{emit}: {}", said.text);
+            codes
+        });
+        assert_eq!(codes[0], codes[1], "{code}");
+        assert_eq!(codes[0], codes[2], "{code}");
+    }
+}
+
+// Value: protects=a load case on a group as a whole is on that one body where the group stands, whatever is emitted;
+// fails_when=it is moved to the list of the parts, which stand where they were built (`E0806`); why_new=a right design
+// was refused; seam=none; no_claim=the stress, load cases on an assembly
+#[test]
+fn a_load_case_on_a_group_is_where_the_group_stands() {
+    let body = |emit: &str| {
+        format!(
+            "    let a = box(20mm, 10mm, 10mm);
+    let b = move(box(10mm, 10mm, 10mm), 0mm, 0mm, 10mm);
+    glue(provide(a.t, S {{ d: 1mm }}, hole(1mm, 5mm, 10mm)), provide(b.l, S {{ d: 1mm }}, hole(1mm, 5mm, 10mm)));
+    let g = move(union(a, b), 50mm, 0mm, 0mm);
+    g.material = petg;
+    let root = move(box(1mm, 20mm, 30mm), 49mm, -5mm, -5mm);
+    let tip = move(box(1mm, 20mm, 30mm), 70mm, -5mm, -5mm);
+    let load = load_case(g, [fixture(root)], [force(tip, (0N, 0N, -5N))]);
+    obligation(safety_factor(g, load) >= 2, fdm);
+    {emit}\n"
+        )
+    };
+    let dir = designs::scratch("group_load");
+    for (n, emit) in ["emit assembly(g);", "emit g; emit assembly(g);"]
+        .into_iter()
+        .enumerate()
+    {
+        let design = dir.join(format!("{n}.datum"));
+        let hole = "fn hole(d: Length, at: Length, z: Length) -> Solid { return move(cylinder(d, 20mm, datum_z()), at, at, z); }";
+        let source = format!(
+            "struct S {{ d: Length }}\n{hole}\nfn main() {{\n    process fdm;\n{}}}\n",
+            body(emit)
+        );
+        std::fs::write(&design, source).expect("write a design");
+        let said = datum("verify", &design, &[Path::new("--fem")]);
+        assert_eq!(said.exit, Some(0), "{emit}: {}", said.text);
+        assert!(
+            said.text.contains("PASS: safety_factor(g, load) >= 2"),
+            "{emit}: {}",
+            said.text
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -625,7 +625,7 @@ impl InsertionOrder {
     /// rest in like a part. (The located ones have a step only for a bought part that has to go on
     /// later than the part it is fixed to, and that is one.)
     pub fn without_environment(mut self, design: &Design, graph: &AssemblyGraph) -> Self {
-        if along_the_mates(design) {
+        if along_the_mates(design, graph) {
             return self;
         }
         let mounted = |m: usize| {
@@ -653,10 +653,13 @@ impl InsertionOrder {
 
 /// Whether the parts go in along their mates, searched by taking the assembly apart, and not along
 /// `+Z` alone.
-fn along_the_mates(design: &Design) -> bool {
+fn along_the_mates(design: &Design, graph: &AssemblyGraph) -> bool {
     let mut connectors = design.connectors.iter();
     !design.spring_sites.is_empty()
-        || connectors.any(|c| crate::assembly::connector_is_located(design, c))
+        || connectors.any(|c| {
+            crate::assembly::connector_is_located(design, c)
+                && graph.shape_of(design, c.a) != crate::assembly::NO_SHAPE
+        })
 }
 
 /// SEARCH for a collision-free insertion ORDER over the SOLVED assembly.
@@ -777,7 +780,7 @@ pub fn solve_order_with_search(
     };
     let mut order = solve(design, backend);
     // (The search along the mates has asked that itself.)
-    if !along_the_mates(design) {
+    if !along_the_mates(design, graph) {
         let solve = |design: &Design| solve(design, backend);
         order = aboard::in_a_place(design, graph, (order, &BTreeSet::new()), solve);
     }
@@ -838,7 +841,7 @@ fn solve_order_legacy(
     // An assembly with LOCATED (frame-mated) connectors inserts each such part along
     // its own mate axis — a general direction, not `+Z` — via the disassembly search
     // below. A legacy-only assembly takes the exact historical `+Z` path.
-    if along_the_mates(design) {
+    if along_the_mates(design, graph) {
         return solve_order_located(design, graph, solved, backend, uncertified, search, true);
     }
 
