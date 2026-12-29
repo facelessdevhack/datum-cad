@@ -430,7 +430,8 @@ motion check — and the collision check's apart pairs are judged on triangle me
 kernel boolean per sample. Each part is meshed once (a private copy at 0.005 mm, its deviation
 MEASURED against the surface; over 0.0125 mm it is meshed again at a quarter of that deflection,
 and only a part still over keeps the kernel — the ladder below). A curved face whose BRepMesh
-figure is over the bound takes a PROVEN two-sided bound when that is smaller (second-derivative
+figure is over the bound, or whose spline surface has a crease inside a triangle (which no measured point
+need be near), takes a PROVEN two-sided bound (second-derivative
 bounds from B-spline control nets, closed form for cylinder, cone, sphere and torus; a face it
 cannot prove keeps the figure; the outline counts with the edges' tolerances, and where these alone are
 beyond the bound, as on many a bought body, it is measured in the face's own parameters instead; every edge

@@ -12,7 +12,7 @@ use super::*;
 use crate::context::{empty_ctx, private_copy};
 use crate::mesh_samples::to_triangle;
 use crate::meshed::{mesh_coarsely, sides_of};
-use crate::meshes::{hold, COLLISION_LIMIT};
+use crate::meshes::{hold, FaceMesh, COLLISION_LIMIT};
 use crate::second_look::tests::Random;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -275,38 +275,65 @@ fn farthest(face: &MeshedFace, points: impl Iterator<Item = XYZ>) -> f64 {
     points.map(nearest).fold(0.0, f64::max)
 }
 
+/// A roof over the diamond with the corners (-10, 0), (`top`, -20), (10, 0), (`top`, 20): as high along x = `us` as `highs`
+/// says, straight between them. Its two triangles meet along y = 0.
+fn roof(us: &[f64], highs: &[f64], top: f64, tolerance: Option<f64>) -> MeshedFace {
+    let vs = [-20.0, 20.0];
+    let poles: Vec<Pnt> = (us.iter().zip(highs))
+        .flat_map(|(&x, &z)| vs.map(|y| Pnt::new(x, y, z)))
+        .collect();
+    let mut mults = vec![1; us.len()];
+    (mults[0], mults[us.len() - 1]) = (2, 2);
+    let sheet = BSplineSurface::new(&poles, 2, us, &vs, &mults, &[2, 2], 1, 1, false, false);
+    let surface = HSurface::new(Surface::BSpline(sheet.unwrap()));
+    let places = [(-10.0, 0.0), (top, -20.0), (10.0, 0.0), (top, 20.0)];
+    let places = places.map(|(u, v)| Pnt2d::new(u, v));
+    let rims = [0, 1, 2, 3].map(|k| Rim {
+        line: spline(vec![places[k], places[(k + 1) % 4]], &[0.0, 1.0], &[2, 2]),
+        first: 0.0,
+        last: 1.0,
+        nodes: vec![k + 1, (k + 1) % 4 + 1],
+        at: vec![0.0, 1.0],
+    });
+    let triangles = vec![[1, 2, 3], [1, 3, 4]];
+    face_of(&surface, &places, triangles, &rims, tolerance)
+}
+
+/// Points of a line along y, 20 long.
+fn along_y(x: f64, z: f64) -> impl Iterator<Item = XYZ> {
+    (-20..=20).map(move |y| XYZ::new(x, 0.5 * f64::from(y), z))
+}
+
 #[test]
 fn a_crease_of_the_surface_between_the_corners_of_a_triangle_counts() {
-    // A roof over the diamond with the corners (-10, 0), (`ridge`, -20), (10, 0), (`ridge`, 20): 0.08 mm high along
-    // x = `ridge`, 0 at x = -10 and 10. Its two triangles meet along y = 0.
     for (ridge, tolerance) in [(0.0, 1e-7), (3.0, 1e-7), (0.0, 0.05), (3.0, 0.05)] {
-        let (us, vs) = ([-10.0, ridge, 10.0], [-20.0, 20.0]);
-        let poles: Vec<Pnt> = (us.iter().zip([0.0, 0.08, 0.0]))
-            .flat_map(|(&x, z)| vs.map(|y| Pnt::new(x, y, z)))
-            .collect();
-        let (mu, mv) = ([2, 1, 2], [2, 2]);
-        let sheet = BSplineSurface::new(&poles, 2, &us, &vs, &mu, &mv, 1, 1, false, false);
-        let surface = HSurface::new(Surface::BSpline(sheet.unwrap()));
-        let places = [(-10.0, 0.0), (ridge, -20.0), (10.0, 0.0), (ridge, 20.0)];
-        let places = places.map(|(u, v)| Pnt2d::new(u, v));
-        let rim = |k: usize| Rim {
-            line: spline(vec![places[k], places[(k + 1) % 4]], &[0.0, 1.0], &[2, 2]),
-            first: 0.0,
-            last: 1.0,
-            nodes: vec![k + 1, (k + 1) % 4 + 1],
-            at: vec![0.0, 1.0],
-        };
-        let rims = [0, 1, 2, 3].map(rim);
         for limit in [1.0, COLLISION_LIMIT] {
-            let triangles = vec![[1, 2, 3], [1, 3, 4]];
-            let roof = face_of(&surface, &places, triangles, &rims, Some(tolerance));
+            let roof = roof(
+                &[-10.0, ridge, 10.0],
+                &[0.0, 0.08, 0.0],
+                ridge,
+                Some(tolerance),
+            );
             let bound = hold(&roof, limit).unwrap().unwrap();
-            let top = (-20..=20).map(|y| XYZ::new(ridge, f64::from(y), 0.08));
-            let far = farthest(&roof, top);
+            let far = farthest(&roof, along_y(ridge, 0.08));
             assert!(limit < 1.0 || far > 0.079, "{far}");
             assert!(bound >= far, "{ridge} {tolerance}: {bound} {far}");
             assert!(bound <= limit, "{ridge} {tolerance}: {bound}");
         }
+    }
+}
+
+#[test]
+fn a_ridge_between_the_places_that_are_measured_counts() {
+    // 0.1 mm wide.
+    for high in [0.02, 0.2, 3.0] {
+        let highs = [0.0, 0.0, high, 0.0, 0.0];
+        let roof = roof(&[-10.0, 1.95, 2.0, 2.05, 10.0], &highs, 5.0, None);
+        let measured = roof.strayed().unwrap();
+        assert!(measured.iter().all(|&off| off < 1e-9), "{measured:?}");
+        let told = FaceMesh::of(&roof).unwrap().off;
+        let far = farthest(&roof, along_y(2.0, high));
+        assert!(told >= far, "{high}: {told} {far}");
     }
 }
 

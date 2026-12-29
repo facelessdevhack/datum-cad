@@ -838,6 +838,56 @@ fn cut(knots: &[f64], size: f64, most: usize) -> Vec<f64> {
     out
 }
 
+/// The middle one of the widths of all triangles by a parameter.
+fn width(mesh: &Triangulation, of: fn(&Pnt2d) -> f64) -> f64 {
+    let wide = |t: &[usize; 3]| {
+        let [a, b, c] = t.map(|n| of(&mesh.uv_nodes[n - 1]));
+        a.max(b).max(c) - a.min(b).min(c)
+    };
+    let mut all: Vec<f64> = mesh.triangles.iter().map(wide).collect();
+    let middle = all.len() / 2;
+    *all.select_nth_unstable_by(middle, f64::total_cmp).1
+}
+
+/// From where to where three points of the parameters reach.
+fn around([a, b, c]: [(f64, f64); 3]) -> ((f64, f64), (f64, f64)) {
+    let least = |x: f64, y: f64, z: f64| x.min(y).min(z);
+    let most = |x: f64, y: f64, z: f64| x.max(y).max(z);
+    (
+        (least(a.0, b.0, c.0), least(a.1, b.1, c.1)),
+        (most(a.0, b.0, c.0), most(a.1, b.1, c.1)),
+    )
+}
+
+/// How far the creases of a surface bring it from the triangles that they run through, at most (mm). What is measured at
+/// some points of a triangle tells nothing of a fold between them. 0 for a surface whose creases are not known.
+pub(crate) fn creased(face: &MeshedFace) -> Answer<f64> {
+    let mesh = face.mesh.read();
+    let (Some(surface), true) = (&face.surface, mesh.has_uv_nodes()) else {
+        return Ok(0.0);
+    };
+    let Surface::BSpline(s) = &**untrimmed(surface) else {
+        return Ok(0.0);
+    };
+    let is_sharp = |mults: &[i32], degree| mults[1..mults.len() - 1].iter().any(|&m| m >= degree);
+    if !is_sharp(s.u_multiplicities(), s.u_degree())
+        && !is_sharp(s.v_multiplicities(), s.v_degree())
+    {
+        return Ok(0.0);
+    }
+    let Some(bends) = Bends::of(surface, width(&mesh, Pnt2d::x), width(&mesh, Pnt2d::y))? else {
+        return Ok(0.0);
+    };
+    let mut worst = 0.0_f64;
+    for t in &mesh.triangles {
+        work::tick();
+        let (low, high) = around(t.map(|n| (mesh.uv_nodes[n - 1].x(), mesh.uv_nodes[n - 1].y())));
+        let over = bends.over(low, high);
+        worst = worst.max(over.map_or(f64::INFINITY, |over| over.creased));
+    }
+    Ok(worst)
+}
+
 /// A corner of a triangle, or of a piece of one: the parameters of a point of the surface, a point of the triangle, and
 /// how far the two are apart.
 #[derive(Clone, Copy)]
@@ -882,17 +932,8 @@ impl<'a> Curved<'a> {
         let (Some(surface), true) = (&face.surface, mesh.has_uv_nodes()) else {
             return Ok(None);
         };
-        // The middle one of the widths of all triangles.
-        let width = |of: fn(&Pnt2d) -> f64| {
-            let wide = |t: &[usize; 3]| {
-                let [a, b, c] = t.map(|n| of(&mesh.uv_nodes[n - 1]));
-                a.max(b).max(c) - a.min(b).min(c)
-            };
-            let mut all: Vec<f64> = mesh.triangles.iter().map(wide).collect();
-            let middle = all.len() / 2;
-            *all.select_nth_unstable_by(middle, f64::total_cmp).1
-        };
-        let Some(bends) = Bends::of(surface, width(Pnt2d::x), width(Pnt2d::y))? else {
+        let Some(bends) = Bends::of(surface, width(&mesh, Pnt2d::x), width(&mesh, Pnt2d::y))?
+        else {
             return Ok(None);
         };
         let with = |places: &[Pnt2d], around: f64| {
@@ -958,10 +999,7 @@ impl<'a> Curved<'a> {
 
     fn piece(&self, t: [Corner; 3], room: f64, depth: u32) -> Answer<Option<f64>> {
         let [a, b, c] = t;
-        let least = |x: f64, y: f64, z: f64| x.min(y).min(z);
-        let most = |x: f64, y: f64, z: f64| x.max(y).max(z);
-        let low = (least(a.at.0, b.at.0, c.at.0), least(a.at.1, b.at.1, c.at.1));
-        let high = (most(a.at.0, b.at.0, c.at.0), most(a.at.1, b.at.1, c.at.1));
+        let (low, high) = around([a.at, b.at, c.at]);
         let Some(over) = self.bends.over(low, high) else {
             return Ok(None);
         };
@@ -972,7 +1010,7 @@ impl<'a> Curved<'a> {
         let farthest = (low.0.abs().max(high.0.abs()), low.1.abs().max(high.1.abs()));
         let rounding = ROUNDING * (by_u * farthest.0 + by_v * farthest.1);
         let bent = smooth + over.creased + rounding;
-        let off = most(a.off, b.off, c.off);
+        let off = a.off.max(b.off).max(c.off);
         let own = off + bent;
         if !own.is_finite() {
             return Ok(None);
