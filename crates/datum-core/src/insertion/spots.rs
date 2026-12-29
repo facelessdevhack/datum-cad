@@ -220,12 +220,14 @@ fn middle(both: [Option<BBox>; 2]) -> [f64; 2] {
     [0, 1].map(|k| 0.5 * (a.min[k].max(b.min[k]) + a.max[k].min(b.max[k])))
 }
 
-/// Where the bolts without a locator may be between the placed `solids` of the members, all together.
+/// Where the bolts without a locator may be between the placed `solids` of the members, all together. `everywhere`: it is
+/// asked whether these are all, also where no other part comes near.
 pub(crate) fn settle(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     solids: &[Option<Handle>],
+    everywhere: bool,
     backend: &mut impl GeometryBackend,
 ) -> Settled {
     let screws = fitted::list(design, graph, &[]).into_iter();
@@ -292,7 +294,7 @@ pub(crate) fn settle(
         fixed.extend(rod.map(|rod| (rod, bolt.name)));
     }
     // Where another part comes near one of them, or there seem to be too few places, it is asked whether these are all.
-    let mut everywhere = out.iter().any(|b| !b.clear);
+    let mut everywhere = everywhere || out.iter().any(|b| !b.clear);
     loop {
         // (By kind: the same for all that are alike.)
         let mut faces: BTreeMap<usize, Vec<Option<f64>>> = BTreeMap::new();

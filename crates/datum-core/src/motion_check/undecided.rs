@@ -164,6 +164,7 @@ mod tests {
             samples: 7,
             pairs: Vec::new(),
             gaps: Vec::new(),
+            fitted_gaps: Vec::new(),
             out_of_range: Vec::new(),
             partly: Vec::new(),
             unsolved: Vec::new(),

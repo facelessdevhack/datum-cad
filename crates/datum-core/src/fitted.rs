@@ -19,6 +19,8 @@ use crate::ir::{
 use crate::span::Span;
 use crate::stacked_bolt::{Holder, Shank};
 
+pub(crate) mod room;
+
 /// What a piece is. (Numbers are into [`Design::standard_parts`].)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Piece {

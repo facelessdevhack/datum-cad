@@ -248,7 +248,14 @@ impl Stack<'_> {
         order: Vec<usize>,
         mut status: impl FnMut(&mut B, usize, &[bool]) -> Status,
     ) -> Fitted {
-        let settled = settle(self.design, self.graph, self.solved, &self.handles, backend);
+        let settled = settle(
+            self.design,
+            self.graph,
+            self.solved,
+            &self.handles,
+            false,
+            backend,
+        );
         // (What holds the place the machine stands in together is in from the start.)
         let is_there = |b: &Loose| b.members.iter().all(|&m| self.is_place(m));
         let loose: Vec<Loose> = settled
