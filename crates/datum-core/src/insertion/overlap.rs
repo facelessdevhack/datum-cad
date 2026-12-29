@@ -4,8 +4,9 @@
 //! ends there for the one that goes in last, so none with turns or bends is looked for. It is that
 //! check's own verdict ([`colliding_pairs`]).
 
+use super::proof::{self, Collision};
 use super::LocatedGeom;
-use crate::assembly::{member_display_names, member_in_words};
+use crate::assembly::member_in_words;
 use crate::assembly_collision::colliding_pairs;
 use crate::geom::GeometryBackend;
 use std::collections::BTreeSet;
@@ -59,20 +60,25 @@ impl LocatedGeom<'_> {
         })
     }
 
-    /// [`who_collides`] of these members.
-    pub(super) fn who_collides(&self, pairs: &[(usize, usize)], stuck: &[usize]) -> Option<String> {
-        who_collides(&member_display_names(self.design, self.graph), pairs, stuck)
+    /// That those of the `pairs` ([`Self::colliding`]) with one of the `stuck` parts collide.
+    pub(super) fn who_collides(
+        &self,
+        backend: &mut impl GeometryBackend,
+        pairs: &[(usize, usize)],
+        stuck: &[usize],
+    ) -> Option<Collision> {
+        proof::who_collides(
+            self.design,
+            self.graph,
+            &self.seated,
+            (pairs, stuck),
+            backend,
+        )
     }
 }
 
-/// Which of the `pairs` have one of the `stuck` parts, in words. `None`: none has.
-pub(super) fn who_collides(
-    names: &[String],
-    pairs: &[(usize, usize)],
-    stuck: &[usize],
-) -> Option<String> {
-    let of_these = |(a, b): &&(usize, usize)| stuck.contains(a) || stuck.contains(b);
-    let pairs: Vec<_> = pairs.iter().filter(of_these).collect();
+/// That these `pairs` collide where they stand, in words. `None`: there are none.
+pub(super) fn in_words(names: &[String], pairs: &[(usize, usize)]) -> Option<String> {
     let mut named: Vec<String> = (pairs.iter().take(NAMED))
         .map(|(a, b)| {
             let [a, b] = [a, b].map(|&m| member_in_words(names, m));

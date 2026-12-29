@@ -1,25 +1,30 @@
 //! What can never go in, whatever the order and the way: the reason behind a "no order" that is more than
 //! "none was found".
 //!
-//! A [`Proof`] rests on what was measured, or on a rule of the language, and never on what was tried. It adds
-//! its sentence to an [`OrderOutcome::Blocked`], and changes nothing else of it.
+//! A [`Proof`] rests on what was measured, or on a rule of the language, and never on what was tried. What it may
+//! read of the machine is in one place: [`Finished`]. It adds its sentence to an [`OrderOutcome::Blocked`], and
+//! changes nothing else of it.
 
-use super::overlap::{collide, who_collides};
+use super::overlap::{collide, in_words};
 use super::{
-    along_the_mates, InsertionOrder, JointMotion, LocatedGeom, OrderOutcome, SweepFrom, SweepSpec,
-    TwistSpec, MOTION_CLEARANCE_ALLOWANCE,
+    along_the_mates, InsertionOrder, JointMotion, LocatedGeom, OrderOutcome, Shares, SweepFrom,
+    SweepSpec, TwistSpec, MOTION_CLEARANCE_ALLOWANCE,
 };
-use crate::assembly::{member_display_names, member_in_words, AssemblyGraph, SolveResult};
-use crate::assembly_collision::{colliding_pairs, spring_hardware, PRESS_FIT_ALLOWANCE};
+use crate::assembly::{member_display_names, member_in_words, AssemblyGraph};
+use crate::assembly_collision::{
+    colliding_as_judged, member_box, spring_hardware, PRESS_FIT_ALLOWANCE,
+};
 use crate::diag::{Diagnostic, Severity};
 use crate::discharge::Status;
-use crate::geom::{placement_of, GeometryBackend, Handle};
-use crate::ir::{ConnectorKind, Design};
+use crate::geom::{GeometryBackend, Handle, Placements};
+use crate::ir::{Design, ShapeId};
 use crate::mounting::fmt;
 
 mod apart;
+mod finished;
 
 use apart::{Apart, Body, Work};
+use finished::{is_put_in, Finished};
 
 /// Why there is no order. The names are those of the report.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +96,45 @@ impl Proof {
     }
 }
 
+/// That parts collide where they stand.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Collision {
+    /// In every finished machine.
+    Always(Proof),
+    /// As the collision check sees them, in words. (A printed screw may be turned to an angle at which they do not,
+    /// or a leaf bends.)
+    Seen(String),
+}
+
+impl Collision {
+    /// `detail` with that after it.
+    pub(super) fn added_to(&self, detail: &str) -> String {
+        match self {
+            Collision::Always(proof) => proof.added_to(detail),
+            Collision::Seen(said) => format!("{detail}; {said}"),
+        }
+    }
+}
+
+/// That those of the `pairs` which have one of the `stuck` parts collide: [`colliding_pairs`] tells of the pairs.
+/// `placements`: the members as they were lowered.
+///
+/// [`colliding_pairs`]: crate::assembly_collision::colliding_pairs
+pub(super) fn who_collides(
+    design: &Design,
+    graph: &AssemblyGraph,
+    placements: &Placements,
+    (pairs, stuck): (&[(usize, usize)], &[usize]),
+    backend: &mut impl GeometryBackend,
+) -> Option<Collision> {
+    let of_these = |(a, b): &&(usize, usize)| stuck.contains(a) || stuck.contains(b);
+    let pairs: Vec<_> = pairs.iter().filter(of_these).copied().collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    Finished::of(design, graph, placements, backend).collision(&pairs, backend)
+}
+
 /// To a tenth of a millimetre, on the safe side.
 fn up(x: f64) -> f64 {
     (x * 10.0).ceil() / 10.0
@@ -108,54 +152,84 @@ pub(super) fn of_a_fault(d: &Diagnostic) -> Option<Proof> {
     own.then_some(Proof::Fault { code })
 }
 
-/// Whether what keeps a ride's chain out of its track is the chain or the track itself. `alone`: no hardware is on
-/// them.
-pub(super) fn of_a_chain(
+/// The proof in bolts that do not fit the parts they hold, of these connectors: where one of them is put in at all.
+pub(super) fn of_the_bolts(
     design: &Design,
     graph: &AssemblyGraph,
-    checked: &[crate::ride_assembly::ChainAssembly],
-    alone: bool,
+    connectors: impl IntoIterator<Item = usize>,
 ) -> Option<Proof> {
-    if !alone {
-        return None;
-    }
-    let setups = crate::ride::setups(design, graph);
-    let failed = checked.iter().any(|ca| {
-        let (Some(t), Some(Ok(own))) = (&ca.thread, setups.get(ca.ride)) else {
-            return false;
-        };
-        let is_own = |m: &usize| *m == own.track_member || own.links.contains(m);
-        let bends = t
-            .ranges
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .is_some_and(|r| {
-                let mut all = r.ranges.iter().flat_map(|r| &r.measures);
-                all.any(|(_, d)| d.verdict == crate::route::Verdict::Fail)
-            });
-        let hits = t
-            .pairs
-            .iter()
-            .any(|(_, p)| p.status == Status::Fail && is_own(&p.a) && is_own(&p.b));
-        bends || hits
-    });
-    failed.then_some(Proof::Chain)
+    let mut connectors = connectors.into_iter();
+    let put_in = |c| {
+        let mut edges = graph.edges.iter().filter(|e| e.connector == c);
+        edges.any(|e| is_put_in(design, graph, [e.a, e.b]))
+    };
+    connectors.any(put_in).then_some(Proof::Bolts)
 }
 
 impl LocatedGeom<'_> {
+    /// Whether what keeps a ride's chain out of its track is the chain or the track itself, without any hardware
+    /// that is on them.
+    pub(super) fn proof_of_a_chain(
+        &self,
+        backend: &mut impl GeometryBackend,
+        checked: &[crate::ride_assembly::ChainAssembly],
+    ) -> Option<Proof> {
+        let setups = crate::ride::setups(self.design, self.graph);
+        let finished = Finished::of(self.design, self.graph, &self.seated, backend);
+        let failed = checked.iter().any(|ca| {
+            let (Some(t), Some(Ok(own))) = (&ca.thread, setups.get(ca.ride)) else {
+                return false;
+            };
+            let is_own = |m: &usize| *m == own.track_member || own.links.contains(m);
+            let holds_one = |h: usize| self.item(h).is_none_or(|i| i.members.iter().any(is_own));
+            let members = 0..self.graph.parts.len();
+            if self.pieces().any(holds_one) || !members.filter(is_own).all(|m| finished.is_stiff(m))
+            {
+                return false;
+            }
+            let bends = t
+                .ranges
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|r| {
+                    let mut all = r.ranges.iter().flat_map(|r| &r.measures);
+                    all.any(|(_, d)| d.verdict == crate::route::Verdict::Fail)
+                });
+            let hits = t
+                .pairs
+                .iter()
+                .any(|(_, p)| p.status == Status::Fail && is_own(&p.a) && is_own(&p.b));
+            bends || hits
+        });
+        failed.then_some(Proof::Chain)
+    }
+
     /// The proof that some bolt or some joint cannot be put together past its own two parts, in whatever order.
     pub(super) fn proof(&self, backend: &mut impl GeometryBackend) -> Option<Proof> {
-        let bolts: Vec<usize> = self.hardware().collect();
-        let short = |h: &usize| self.item(*h).is_some_and(|i| i.short.is_some());
-        if bolts.iter().any(short) {
-            return Some(Proof::Bolts);
+        let (design, graph) = (self.design, self.graph);
+        let bolts = || self.pieces().filter_map(|h| Some((h, self.item(h)?)));
+        let short = bolts().filter(|(_, i)| i.short.is_some());
+        let short = of_the_bolts(design, graph, short.map(|(_, i)| i.connector));
+        if short.is_some() {
+            return short;
         }
-        let names = member_display_names(self.design, self.graph);
-        for h in bolts.into_iter().filter(|&h| !self.by_tool_alone(h)) {
-            let Some(item) = self.item(h) else { continue };
-            for m in item.members {
-                let tool = self.tool_spec(h, m);
-                if tool.is_some_and(|spec| self.swept(backend, &spec) == Status::Fail) {
+        let names = member_display_names(design, graph);
+        let finished = Finished::of(design, graph, &self.seated, backend);
+        for (h, item) in bolts().filter(|(_, i)| is_put_in(design, graph, i.members)) {
+            let Some(tool) = item.own_tool() else {
+                continue;
+            };
+            for m in item.members.into_iter().filter(|&m| finished.is_made(m)) {
+                let Some(there) = finished.there(m, backend) else {
+                    continue;
+                };
+                let room = SweepSpec {
+                    stat: there,
+                    sbox: member_box(backend, there),
+                    shares: Shares::AtMost(PRESS_FIT_ALLOWANCE),
+                    ..self.in_place(tool, h)
+                };
+                if self.swept(backend, &room) == Status::Fail {
                     return Some(Proof::Tool {
                         bolt: item.name.clone(),
                         by: member_in_words(&names, m),
@@ -163,7 +237,7 @@ impl LocatedGeom<'_> {
                 }
             }
         }
-        (1..self.graph.parts.len()).find_map(|m| self.joint_proof(backend, m, &names))
+        (1..graph.parts.len()).find_map(|m| self.joint_proof(backend, m, (&finished, &names)))
     }
 
     /// The way that the joint of `m` prescribes, past the other part of the joint alone: the turn, and the push for as
@@ -172,7 +246,7 @@ impl LocatedGeom<'_> {
         &self,
         backend: &mut impl GeometryBackend,
         m: usize,
-        names: &[String],
+        (finished, names): (&Finished, &[String]),
     ) -> Option<Proof> {
         if matches!(self.motions[m], JointMotion::Straight) {
             return None;
@@ -183,11 +257,10 @@ impl LocatedGeom<'_> {
         let kind = self.design.connectors.get(edge.connector)?.kind;
         let joint = self.design.joints.get(kind.joint()?)?;
         let mover = self.mover(backend, m);
-        if mover.taint
-            || [m, other]
-                .into_iter()
-                .any(|m| has_a_thread(self.design, self.graph, m))
-        {
+        let known = |m: usize| {
+            finished.is_stiff(m) && !has_a_thread(self.design, self.graph.parts[m].shape)
+        };
+        if mover.taint || ![m, other].into_iter().all(known) {
             return None;
         }
         let blocked = |how| Proof::Joint {
@@ -231,7 +304,6 @@ impl LocatedGeom<'_> {
 pub(super) fn explained(
     design: &Design,
     graph: &AssemblyGraph,
-    solved: &SolveResult,
     order: InsertionOrder,
     backend: &mut impl GeometryBackend,
 ) -> InsertionOrder {
@@ -239,7 +311,7 @@ pub(super) fn explained(
         return order;
     }
     let started = std::time::Instant::now();
-    let found = of_the_bodies(design, graph, solved, &order, backend);
+    let found = of_the_bodies(design, graph, &order, backend);
     crate::ride_assembly::note("insertion order: whether there can be one", started);
     match found {
         Some(proof) => InsertionOrder {
@@ -253,37 +325,34 @@ pub(super) fn explained(
 fn of_the_bodies(
     design: &Design,
     graph: &AssemblyGraph,
-    solved: &SolveResult,
     order: &InsertionOrder,
     backend: &mut impl GeometryBackend,
 ) -> Option<Proof> {
-    let (stuck, told) = (&order.blocked, &order.detail);
+    let stuck = &order.blocked;
     let names = member_display_names(design, graph);
     let called = |m: usize| member_in_words(&names, m);
     let placed = crate::geom::lower_with_placements_with_warnings(design, backend).ok()?;
-    let placed = placed.placements;
+    let finished = Finished::of(design, graph, &placed.placements, backend);
     // (The search along the mates has asked that itself.)
     if !along_the_mates(design) || !design.spring_sites.is_empty() {
         let everyone = vec![true; graph.parts.len()];
-        let pairs = colliding_pairs(design, graph, &placed, &everyone, backend);
-        let pairs: Vec<_> = pairs.iter().map(|p| (p.a, p.b)).collect();
-        if let Some(said) = who_collides(&names, &pairs, stuck) {
-            // (The search with springs may have said it.)
-            return (!told.contains(&said)).then_some(Proof::Overlap { said });
+        let pairs = colliding_as_judged(design, graph, &finished.judged, &everyone, backend);
+        let of_these = |(a, b): &(usize, usize)| stuck.contains(a) || stuck.contains(b);
+        let pairs: Vec<_> = (pairs.iter().map(|p| (p.a, p.b)).filter(of_these)).collect();
+        if let Some(Collision::Always(proof)) = finished.collision(&pairs, backend) {
+            return Some(proof);
         }
     }
-    let solids: Vec<Option<Handle>> = (graph.parts.iter())
-        .map(|p| placement_of(&placed, p.shape))
-        .collect();
-    if let Some((bolt, m)) = bolt_in_a_part(design, graph, solved, &solids, backend) {
+    if let Some((bolt, m)) = bolt_in_a_part(&finished, backend) {
         let said = collide(&format!("`{bolt}` and {}", called(m)));
         return Some(Proof::Overlap { said });
     }
-    let rigid = |m: usize| is_rigid(design, graph, m);
+    let solids = finished.solids();
+    let rigid = finished.rigid();
     let coaxial = crate::assembly_collision::CoaxialPairs::new(design, graph);
     let mut pairs = Vec::new();
-    for &a in stuck.iter().filter(|&&m| rigid(m)) {
-        for b in (0..graph.parts.len()).filter(|&b| b != a && rigid(b)) {
+    for &a in stuck.iter().filter(|&&m| rigid[m]) {
+        for b in (0..graph.parts.len()).filter(|&b| b != a && rigid[b]) {
             // (Two that are both stuck are asked once.)
             if !stuck.contains(&b) || a < b {
                 pairs.push([a, b]);
@@ -348,57 +417,29 @@ fn never_apart(
     }
 }
 
-/// Whether member `m` is made for this machine as one rigid body, and stands in it as it is made. (Nobody knows of a
-/// bought part whether it bends, or comes in pieces; and the machine is not built in the place it stands in.)
-fn is_rigid(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
-    let shape = graph.parts[m].shape;
-    let bends = graph
-        .edges
-        .iter()
-        .filter(|e| e.a == m || e.b == m)
-        .any(|e| {
-            let kind = design.connectors.get(e.connector).map(|c| c.kind);
-            kind.is_none_or(|k| {
-                // (A screwed part stands in the view as all it sweeps in a turn.)
-                matches!(
-                    k,
-                    ConnectorKind::Ball { .. }
-                        | ConnectorKind::Hinge { .. }
-                        | ConnectorKind::Peg { .. }
-                        | ConnectorKind::Lock { .. }
-                        | ConnectorKind::Ride { .. }
-                        | ConnectorKind::Flexure { .. }
-                        | ConnectorKind::Bayonet { .. }
-                        | ConnectorKind::Screw { .. }
-                )
-            })
-        });
-    !(bends
-        || design.is_reference(shape)
-        || design.is_environment(shape)
-        || design.printed_leaves.contains_key(&shape)
-        || has_a_thread(design, graph, m))
-}
-
-/// Whether member `m` has a printed thread: the view that is checked has more material there than the part.
-fn has_a_thread(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
-    let part = graph.parts[m].shape;
+/// Whether the part `shape` has a printed thread: the view that is checked has more material there than the part.
+fn has_a_thread(design: &Design, shape: ShapeId) -> bool {
     let mut threads = design.threads.iter();
-    threads.any(|t| crate::joint::part_contains(design, part, t.shape))
+    threads.any(|t| crate::joint::part_contains(design, shape, t.shape))
 }
 
 /// A bolt with a place of its own that stands in a part which it does not hold: with its head, or with more of its
 /// shank than a thread is deep.
 fn bolt_in_a_part(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
-    solids: &[Option<Handle>],
+    finished: &Finished,
     backend: &mut impl GeometryBackend,
 ) -> Option<(String, usize)> {
     /// The core of a thread is at least so much of it wide.
     const CORE: f64 = 0.75;
-    for bolt in spring_hardware(design, graph, solved, solids, backend) {
+    let (design, graph) = (finished.design, finished.graph);
+    let hardware = spring_hardware(design, graph, &finished.solved, &finished.solids(), backend);
+    if hardware.is_empty() {
+        return None;
+    }
+    let there: Vec<_> = (0..graph.parts.len())
+        .map(|m| finished.there(m, backend))
+        .collect();
+    for bolt in hardware {
         let connector = design.connectors.get(bolt.connector)?;
         let located = crate::assembly::connector_is_located(design, connector);
         let part = connector
@@ -419,8 +460,10 @@ fn bolt_in_a_part(
         let (Some(shank), Some(core)) = (shank(wide), shank(CORE * wide)) else {
             continue;
         };
-        for (m, solid) in solids.iter().enumerate() {
-            let Some(solid) = solid.filter(|_| !bolt.members.contains(&m)) else {
+        let put_in = is_put_in(design, graph, bolt.members);
+        for (m, solid) in there.iter().enumerate() {
+            let apart = !bolt.members.contains(&m) && (put_in || finished.is_made(m));
+            let Some(solid) = solid.filter(|_| apart) else {
                 continue;
             };
             let shared =

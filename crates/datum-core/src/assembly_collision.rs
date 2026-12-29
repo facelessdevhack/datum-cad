@@ -250,7 +250,7 @@ pub fn check_collisions_in_view(
     let t_lower = std::time::Instant::now();
     let lowered = lower_with_placements_with_warnings(design, backend);
     crate::ride_assembly::note("  collision: the geometry", t_lower);
-    let (mut placements, untraced, mut warnings) = match lowered {
+    let (placements, untraced, mut warnings) = match lowered {
         Ok(l) => (l.placements, l.untraced, l.warnings),
         Err(diags) => {
             // The geometry could not be built: report every pair as indeterminate
@@ -295,11 +295,7 @@ pub fn check_collisions_in_view(
 
     warnings.retain(|w| w.code.as_deref() != Some("W0771"));
     let t_step = crate::profile::Stamp::now();
-    let relaxed = (!actual.printed_leaves.is_empty()).then(|| placements.clone());
-    if relaxed.is_some() {
-        with_working_leaves(design, graph, &mut placements, backend);
-    }
-
+    let (drawn, placements) = (&placements, &as_judged(design, graph, &placements, backend));
     crate::ride_assembly::note("  collision: printed leaves' working members", t_step);
     let n = graph.parts.len();
     let t_step = crate::profile::Stamp::now();
@@ -309,15 +305,15 @@ pub fn check_collisions_in_view(
     // member's pairs always take the exact path.
     let boxes: Vec<Option<BBox>> = match filter {
         PairFilter::Exhaustive => vec![None; n],
-        PairFilter::BoundingBox => member_boxes(graph, &placements, &everyone, backend),
+        PairFilter::BoundingBox => member_boxes(graph, placements, &everyone, backend),
     };
     crate::ride_assembly::note("  collision: boxes", t_step);
-    let found = (&placements, &boxes[..]);
+    let found = (placements, &boxes[..]);
     let mut pairs = judge_pairs(design, graph, found, (filter, false), &everyone, backend);
     let t_step = crate::profile::Stamp::now();
-    let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
+    let mut nuts = check_panel_nuts(design, graph, placements, &boxes, backend);
     let (mut washers, mut bolt_hardware) =
-        check_washers(design, graph, Ok(&placements), &boxes, backend);
+        check_washers(design, graph, Ok(placements), &boxes, backend);
     crate::ride_assembly::note("  collision: nuts + washers", t_step);
     // A screwed part the view could not turn stands at its modeled angle: clear there is
     // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
@@ -347,13 +343,7 @@ pub fn check_collisions_in_view(
         }
     }
     let t_step = crate::profile::Stamp::now();
-    let springs = check_spring_collisions_in_view(
-        design,
-        actual,
-        graph,
-        relaxed.as_ref().unwrap_or(&placements),
-        backend,
-    );
+    let springs = check_spring_collisions_in_view(design, actual, graph, drawn, backend);
     crate::ride_assembly::note("  collision: springs", t_step);
     CollisionReport {
         pairs,
@@ -372,7 +362,7 @@ pub fn check_collisions_in_view(
 fn judge_pairs(
     design: &Design,
     graph: &AssemblyGraph,
-    (placements, boxes): (&crate::geom::Placements, &[Option<BBox>]),
+    (placements, boxes): (&Placements, &[Option<BBox>]),
     (filter, which): (PairFilter, bool),
     asked: &[bool],
     backend: &mut impl GeometryBackend,
@@ -541,34 +531,52 @@ fn judge_pairs(
 pub(crate) fn colliding_pairs(
     design: &Design,
     graph: &AssemblyGraph,
-    placements: &crate::geom::Placements,
+    placements: &Placements,
     asked: &[bool],
     backend: &mut impl GeometryBackend,
 ) -> Vec<PairCollision> {
-    let mut placements = placements.clone();
-    if !design.printed_leaves.is_empty() {
-        with_working_leaves(design, graph, &mut placements, backend);
-    }
-    let boxes = member_boxes(graph, &placements, asked, backend);
-    let found = (&placements, &boxes[..]);
+    let judged = as_judged(design, graph, placements, backend);
+    colliding_as_judged(design, graph, &judged, asked, backend)
+}
+
+/// [`colliding_pairs`] of bodies that are [`as_judged`].
+pub(crate) fn colliding_as_judged(
+    design: &Design,
+    graph: &AssemblyGraph,
+    judged: &Placements,
+    asked: &[bool],
+    backend: &mut impl GeometryBackend,
+) -> Vec<PairCollision> {
+    let boxes = member_boxes(graph, judged, asked, backend);
     let filter = (PairFilter::BoundingBox, true);
-    let mut pairs = judge_pairs(design, graph, found, filter, asked, backend);
+    let mut pairs = judge_pairs(design, graph, (judged, &boxes), filter, asked, backend);
     pairs.retain(|p| p.status == Status::Fail);
     pairs
 }
 
-/// Put the leaves of printed springs where they work.
-fn with_working_leaves(
+/// The bodies that the members are judged as for collisions with each other. A printed leaf bends to where it works,
+/// and its room there is checked with the springs: its part is without it. (A part whose leaf has no known pose stays
+/// as it is drawn.)
+pub(crate) fn as_judged(
     design: &Design,
     graph: &AssemblyGraph,
-    placements: &mut crate::geom::Placements,
+    placements: &Placements,
     backend: &mut impl GeometryBackend,
-) {
-    let solved = crate::assembly::solve(design, graph);
-    // Diagnostics for this split are emitted by the spring-pair check.
-    let _ = spring_pose::printed::apply_working_members(
-        design, graph, &solved, placements, false, backend,
-    );
+) -> Placements {
+    let mut placements = placements.clone();
+    if !design.printed_leaves.is_empty() {
+        let solved = crate::assembly::solve(design, graph);
+        // Diagnostics for this split are emitted by the spring-pair check.
+        let _ = spring_pose::printed::apply_working_members(
+            design,
+            graph,
+            &solved,
+            &mut placements,
+            false,
+            backend,
+        );
+    }
+    placements
 }
 
 /// The conservative box of each of the members `asked` (`None`: not measured).

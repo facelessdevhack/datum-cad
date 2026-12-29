@@ -567,6 +567,21 @@ pub(crate) fn has_material(design: &Design, host: ShapeId, placed: ShapeId) -> b
     !material_path(design, host, placed).is_empty()
 }
 
+/// How many printed leaves the construction of `host` has; one that is used twice counts twice.
+pub(crate) fn leaves_in(design: &Design, host: ShapeId) -> usize {
+    let mut count = vec![0_usize; design.shapes.len()];
+    for (i, shape) in design.shapes.iter().enumerate().take(host.0 + 1) {
+        let own = usize::from(design.printed_leaves.contains_key(&ShapeId(i)));
+        // (A shape's inputs come before it. Of another one nobody would know.)
+        let of = shape.inputs.iter().map(|input| match input.0 < i {
+            true => count[input.0],
+            false => usize::MAX,
+        });
+        count[i] = of.fold(own, usize::saturating_add);
+    }
+    count.get(host.0).copied().unwrap_or(0)
+}
+
 /// How the material of `placed` gets into `host`: the nodes from `placed` up to `host`, each an
 /// input of the next. Empty when it does not.
 pub(crate) fn material_path(design: &Design, host: ShapeId, placed: ShapeId) -> Vec<ShapeId> {

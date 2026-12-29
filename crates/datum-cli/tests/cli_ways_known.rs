@@ -107,6 +107,8 @@ fn said_of(file: &Path) -> Result<Said, String> {
     let Some((order, line)) = line else {
         return Err(text);
     };
+    let collisions = line.matches("collide where they stand").count();
+    assert!(collisions < 2, "a collision is told once: {line}");
     let proven = line.split_once("proven: ").map(|(_, why)| why.to_string());
     Ok(Said { order, proven })
 }
@@ -877,6 +879,190 @@ fn what_a_proof_must_not_say() {
     check(all, &not_found, &["captive_ring", "behind_a_sheet"]);
 }
 
+// ---- What a proof may read: the finished machine, and nothing that a search or a drawing makes of it ----
+
+/// The carrier of a bought unit in `channel_1_6_open`, which leads out. The unit comes with its own screw in it.
+const SUPPLIED: &str = r#"struct Seat { d: Length }
+// The unit as it is bought: a foot with a roof over a clip, and the screw between the two under the roof.
+fn at(s: Solid) -> Solid { return move(s, 5.7mm, 5.7mm, 2mm); }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let block = cut(move(box(69.060mm, 24.260mm, 97.004mm), -6.400mm, -6.400mm, -69.864mm), fuse(move(box(20.210mm, 11.860mm, 53.702mm), -0.200mm, -0.200mm, -32.762mm), move(box(56.660mm, 11.860mm, 21.140mm), -0.200mm, -0.200mm, -32.762mm), move(box(20.210mm, 11.860mm, 52.043mm), 36.250mm, -0.200mm, -63.664mm), move(box(52.302mm, 11.860mm, 21.140mm), 4.158mm, -0.200mm, -63.664mm), move(box(51.778mm, 11.860mm, 21.140mm), -27.410mm, -0.200mm, -63.664mm)));
+    // The carrier fills the channel, but for 0.2 mm on each side.
+    let carrier = cut(move(box(19.810mm, 11.460mm, 20.740mm), 0.000mm, 0.000mm, -0.200mm), at(move(box(9mm, 9mm, 30mm), -4.5mm, -4.5mm, 0mm)));
+    let hole = move(cylinder(2.4mm, 8mm, z), 0mm, 0mm, -1mm);
+    let foot = fuse(move(box(8mm, 8mm, 4mm), -4mm, -4mm, 0mm), move(box(1.5mm, 8mm, 12mm), -4mm, -4mm, 0mm),
+                    move(box(8mm, 8mm, 1.5mm), -4mm, -4mm, 11mm));
+    let clip = move(box(5mm, 5mm, 1.5mm), -2.4mm, -2.5mm, 4mm);
+    let foot = reference(at(cut(foot, hole)));
+    let clip = reference(at(cut(clip, hole)));
+    let m = cylinder(1mm, 1mm, z);
+    let seat = at(move(cylinder(2mm, 1mm, z), 0mm, 0mm, 4mm));
+    bolt(provide(foot.clip, Seat { d: 2mm }, seat), provide(clip.foot, Seat { d: 2mm }, seat), cap_screw(M2, 5));
+    let floor = at(move(m, 3mm, 3mm, 0mm));
+    attach(provide(carrier.unit, Seat { d: 1mm }, floor), provide(foot.carrier, Seat { d: 1mm }, floor));
+    let on = move(m, 1mm, 1mm, -0.2mm);
+    glue(provide(block.carrier, Seat { d: 1mm }, on), provide(carrier.block, Seat { d: 1mm }, on));
+    emit assembly(block, carrier, foot, clip);
+}
+"#;
+
+/// A bought box, drawn with its lid on. What is screwed to its floor goes in with the lid off.
+const ENCLOSURE: &str = r#"struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    // A box with its lid on, as it is bought; the board holder is screwed to its floor with the lid off.
+    let room = move(box(40mm, 40mm, 30mm), -20mm, -20mm, 8mm);
+    let thread = move(cylinder(2.5mm, 14mm, z), 0mm, 0mm, -1mm);
+    let enclosure = reference(cut(cut(move(box(48mm, 48mm, 42mm), -24mm, -24mm, 0mm), room), thread));
+    let holder = cut(move(box(20mm, 20mm, 3mm), -10mm, -10mm, 8mm), move(cylinder(3.4mm, 14mm, z), 0mm, 0mm, 5mm));
+    let at = move(cylinder(3mm, 1mm, z), 0mm, 0mm, 8mm);
+    bolt(provide(enclosure.thread, Seat { d: 3mm }, at), provide(holder.hole, Seat { d: 3mm }, at), cap_screw(M3, 10));
+    let pin = move(cylinder(1mm, 1mm, z), 8mm, 8mm, 8mm);
+    glue(provide(enclosure.pin, Seat { d: 1mm }, pin), provide(holder.pin, Seat { d: 1mm }, pin));
+    emit assembly(enclosure, holder);
+}
+"#;
+
+/// The leaf is bent up, and the cube is put in.
+const UNDER_A_LEAF: &str = r#"struct Seat { d: Length }
+fn main() {
+    process fdm;
+    // A pocket with a printed leaf across its mouth: the leaf is bent up, and the cube is put in.
+    let house = cut(move(box(40mm, 14mm, 14mm), -14mm, -7mm, 0mm), move(box(9mm, 7.6mm, 30mm), 4mm, -3.8mm, 4mm));
+    let leaf = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), -8mm, 0mm, 14.7mm);
+    let step = move(box(4mm, 8mm, 3mm), -12mm, -4mm, 13mm);
+    let base = fuse(house, step, leaf);
+    base.material = petg;
+    base.print_up = (0, 0, 1);
+    let cube = move(box(7mm, 7mm, 7mm), 5mm, -3.5mm, 4mm);
+    let on = move(cylinder(1mm, 1mm, datum_z()), 8mm, 0mm, 4mm);
+    glue(provide(base.cube, Seat { d: 1mm }, on), provide(cube.base, Seat { d: 1mm }, on));
+    emit assembly(base, cube);
+}
+"#;
+
+/// A wing screw: turned in first, and then the post beside its wing.
+const WING: &str = r#"struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let hole = printed_thread_hole(10mm, 1.5mm, 10mm);
+    let nut = cut(move(box(60mm, 60mm, 10mm), -30mm, -30mm, 0mm), hole);
+    let thread = printed_thread(10mm, 1.5mm, 14mm);
+    let neck = move(cylinder(7mm, 2mm, datum_z()), 0mm, 0mm, -1mm);
+    let head = move(box(6mm, 40mm, 5mm), -3mm, -20mm, -5.5mm);
+    let screwed = fuse(thread, neck, head);
+    screw(hole, thread);
+    let post = move(box(6mm, 6mm, 10mm), 14mm, -3mm, -10mm);
+    let at = move(cylinder(1mm, 1mm, datum_z()), 17mm, 0mm, 0mm);
+    glue(provide(nut.post, Seat { d: 1mm }, at), provide(post.nut, Seat { d: 1mm }, at));
+    emit assembly(nut, screwed, post);
+}
+"#;
+
+/// The same beside the head of a bolt.
+const WING_AND_BOLT: &str = r#"struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    // A wing screw that is turned clear of the head of a bolt beside it.
+    let hole = printed_thread_hole(10mm, 1.5mm, 10mm);
+    let nut = cut(cut(move(box(60mm, 60mm, 10mm), -30mm, -30mm, 0mm), hole), move(cylinder(2.5mm, 14mm, z), 17mm, 0mm, -1mm));
+    let thread = printed_thread(10mm, 1.5mm, 14mm);
+    let neck = move(cylinder(7mm, 3mm, z), 0mm, 0mm, -2.5mm);
+    let head = move(box(6mm, 40mm, 8mm), -3mm, -20mm, -10.2mm);
+    let screwed = fuse(thread, neck, head);
+    screw(hole, thread);
+    let tab = cut(move(box(8mm, 8mm, 2mm), 13mm, -4mm, -2mm), move(cylinder(3.4mm, 9mm, z), 17mm, 0mm, -5mm));
+    let at = move(rotate(cylinder(3mm, 1mm, z), 1, 0, 0, 180deg), 17mm, 0mm, 0mm);
+    bolt(provide(nut.tab, Seat { d: 3mm }, at), provide(tab.nut, Seat { d: 3mm }, at), cap_screw(M3, 8));
+    let pin = move(cylinder(1mm, 1mm, z), 19mm, 3mm, 0mm);
+    glue(provide(nut.pin, Seat { d: 1mm }, pin), provide(tab.pin, Seat { d: 1mm }, pin));
+    emit assembly(nut, screwed, tab);
+}
+"#;
+
+/// The leaf of `examples/printed_leaf_spring.datum`, and a screw over it: 0.6 mm deep in the leaf as it is printed, and
+/// clear of it under the pad. Elsewhere a washer does not get past the neck over it.
+const BOLT_OVER_A_LEAF: &str = r#"struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let z = datum_z();
+    // The leaf of examples/printed_leaf_spring.datum: its nose stands at z = 5.5 mm as it is printed, and at 4.5 mm
+    // under the pad.
+    let foot = box(8mm, 24mm, 6mm);
+    let floor = move(box(80mm, 32mm, 2mm), 0mm, 0mm, -2mm);
+    let pin = move(cylinder(5mm, 15mm, z), 35mm, 4mm, 0mm);
+    let shoulder = move(cylinder(9mm, 4mm, z), 35mm, 4mm, 0mm);
+    let key = move(box(4mm, 4mm, 15mm), 42mm, 2mm, 0mm);
+    let deck = move(box(8mm, 8mm, 2mm), 40mm, 0mm, -1mm);
+    let leaf = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), 8mm, 14mm, 4mm);
+    let base = fuse(foot, floor, pin, shoulder, deck, key, leaf);
+    base.material = petg;
+    base.print_up = (0, 0, 1);
+
+    let bore = move(cylinder(5.5mm, 5mm, z), 35mm, 4mm, 0mm);
+    let slot = move(box(4.5mm, 4.5mm, 5mm), 41.75mm, 1.75mm, 0mm);
+    let pad = cut(cut(move(box(21mm, 15.8mm, 3mm), 28mm, 0mm, 0mm), bore), slot);
+    let slide_a = provide(base.slide, Seat { d: 5mm }, pin);
+    let slide_b = provide(pad.slide, Seat { d: 5.5mm }, bore);
+    rail(slide_a, slide_b, 4mm, 4.5mm, 4.5mm);
+    let keeper_bore = move(cylinder(5.1mm, 4mm, z), 35mm, 4mm, 0mm);
+    let keeper = cut(move(cylinder(9mm, 3mm, z), 35mm, 4mm, 0mm), keeper_bore);
+    let keeper_seat = move(cylinder(1mm, 1mm, z), 35mm, 4mm, 7.5mm);
+    glue(provide(base.keeper_seat, Seat { d: 5mm }, keeper_seat), provide(keeper.mount, Seat { d: 5mm }, keeper_bore));
+    let tip = move(cylinder(1mm, 1mm, z), 38mm, 14mm, 0mm);
+    let bias = leaf_between(leaf, provide(pad.tip, Seat { d: 3mm }, tip));
+
+    // Over the tip a screw through an arm into a strap, its head down: it is put in while the leaf is held back.
+    let arm = cut(fuse(move(box(12mm, 4mm, 10.8mm), 29mm, 24mm, 0mm), move(box(12mm, 12mm, 3.8mm), 29mm, 16mm, 7mm)),
+                  move(cylinder(3.4mm, 9mm, z), 35mm, 18.8mm, 5mm));
+    let strap = cut(move(box(12mm, 12mm, 6mm), 29mm, 16mm, 10.8mm), move(cylinder(2.5mm, 9mm, z), 35mm, 18.8mm, 9mm));
+    let low = move(cylinder(1mm, 1mm, z), 35mm, 26mm, 0mm);
+    glue(provide(base.arm, Seat { d: 1mm }, low), provide(arm.base, Seat { d: 1mm }, low));
+    let over = move(rotate(cylinder(3mm, 1mm, z), 1, 0, 0, 180deg), 35mm, 18.8mm, 10.8mm);
+    bolt(provide(strap.thread, Seat { d: 3mm }, over), provide(arm.hole, Seat { d: 3mm }, over), cap_screw(M3, 8));
+
+    // Elsewhere a washer that does not get past the neck over it.
+    let block = cut(move(box(14mm, 14mm, 8mm), 60mm, 2mm, 0mm), move(cylinder(2.5mm, 10mm, z), 67mm, 9mm, -1mm));
+    let neck = cut(cut(cut(move(box(14mm, 14mm, 14mm), 60mm, 2mm, 8mm), move(cylinder(3.4mm, 9mm, z), 67mm, 9mm, 6mm)),
+                       move(cylinder(7.6mm, 6mm, z), 67mm, 9mm, 11mm)), move(cylinder(6.2mm, 9mm, z), 67mm, 9mm, 15mm));
+    let under = move(cylinder(1mm, 1mm, z), 62mm, 4mm, 0mm);
+    glue(provide(base.block, Seat { d: 1mm }, under), provide(block.base, Seat { d: 1mm }, under));
+    let at = move(cylinder(3mm, 1mm, z), 67mm, 9mm, 8mm);
+    bolt(provide(block.thread, Seat { d: 3mm }, at), provide(neck.hole, Seat { d: 3mm }, at), cap_screw(M3, 10), plain_washer(M3));
+    emit assembly(base, pad, keeper, arm, strap, block, neck);
+}
+"#;
+
+// Value: protects=a proof rests on what holds in every order: not on the screw inside of a bought unit that the search
+// has taken apart, on a lid that is drawn on its box, on a leaf as it is printed, nor on a wing screw at every angle at
+// once; fails_when=a proof reads the last state of the search, or the bodies as they are drawn; why_new=each of these
+// was proven to have no order; seam=none; no_claim=that an order is found.
+#[test]
+fn a_proof_reads_the_finished_machine() {
+    let pressed = UNDER_A_LEAF.replace("box(7mm, 7mm, 7mm)", "box(7mm, 7mm, 10.7mm)");
+    assert_ne!(pressed, UNDER_A_LEAF);
+    // (Its clip stands 0.2 mm deep in its foot, as it is drawn.)
+    let deep = SUPPLIED.replace("-2.4mm, -2.5mm, 4mm", "-2.4mm, -2.5mm, 3.8mm");
+    assert_ne!(deep, SUPPLIED);
+    let all = [
+        ("supplied", Way, SUPPLIED),
+        ("supplied_with_an_overlap", AsOne, &deep),
+        ("enclosure", AsOne, ENCLOSURE),
+        ("under_a_leaf", AsOne, UNDER_A_LEAF),
+        ("pressed_by_a_leaf", AsOne, &pressed),
+        ("wing", Way, WING),
+        ("wing_and_bolt", Way, WING_AND_BOLT),
+        ("bolt_over_a_leaf", AsOne, BOLT_OVER_A_LEAF),
+    ];
+    let all = all.map(|(name, right, source)| known(name, right, source.to_string()));
+    check(all.into(), &["supplied", "wing", "wing_and_bolt"], &[]);
+}
+
 // ---- A spring that stands apart ----
 
 /// The machine with a cap on a spring beside it, on a stand that is glued to its first part.
@@ -1098,6 +1284,34 @@ fn main() {
 }
 "#;
 
+/// A lip over a spring keeps it out; and beside it a lid has a bore 0.4 mm too small for its post.
+const LID_AND_SPRING: &str = r#"struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let tower = move(box(2mm, 8mm, 50mm), 0mm, 8mm, 3mm);
+    let lip = move(box(5mm, 8mm, 4mm), 1mm, 8mm, 49mm);
+    let base = fuse(box(120mm, 24mm, 4mm), post, pin, tower, lip, move(cylinder(10mm, 20mm, datum_z()), 90mm, 12mm, 3mm));
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let notch = move(box(8mm, 10mm, 6mm), -1mm, 7mm, -1mm);
+    let cap = cut(cut(box(48mm, 24mm, 4mm), hole), notch);
+    let marker = cylinder(1mm, 1mm, datum_z());
+    let deck = move(marker, 44mm, 12mm, 36mm);
+    let top = move(marker, 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let lid = cut(move(box(40mm, 24mm, 4mm), 70mm, 0mm, 4mm), move(cylinder(9.6mm, 6mm, datum_z()), 90mm, 12mm, 3mm));
+    let on = move(marker, 75mm, 5mm, 4mm);
+    glue(provide(base.lid, Seat { d: 1mm }, on), provide(lid.base, Seat { d: 1mm }, on));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    spring(a, b, coil, spring_rod(rod, 0.7mm));
+    emit assembly(base, cap, lid);
+}
+"#;
+
 // Value: protects=each kind of proof is told, with its reason, and a machine without one says none; fails_when=a
 // proof is lost, or told of an import that only stands too high.
 #[test]
@@ -1125,6 +1339,10 @@ fn each_proof_says_why() {
         (
             repository("examples/loose_bracket.datum"),
             "`g1` (part #0) and `f` (part #2) collide where they stand",
+        ),
+        (
+            LID_AND_SPRING.to_string(),
+            "`base` (part #0) and `lid` (part #2) collide where they stand",
         ),
         (
             repository(&format!("{tests}/fixtures/spring-review/bind_hidden.datum")),

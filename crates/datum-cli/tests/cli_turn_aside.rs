@@ -466,7 +466,7 @@ fn a_part_that_collides_where_it_stands_is_not_searched_for_a_way() {
 
     let (code, order, _) = assembly(&on_a_post(9.6, BESIDE_A_POST, ", stand, cap"), "lid");
     assert_eq!(code, Some(1), "{order}");
-    let expected = format!("`lid` (part #1) finds no way in: {both}");
+    let expected = format!("`lid` (part #1) finds no way in; proven: {both}");
     assert!(order.ends_with(&expected), "{order}");
 
     // (The rear wall is 0.8 mm³ deep in a lid that has to be shifted off it to come past its lip: 1 mm³ is

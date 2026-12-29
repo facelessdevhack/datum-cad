@@ -15,7 +15,7 @@
 
 use super::grip::{Hold, HoldBy};
 use super::{InsertionOrder, OrderOutcome, StuckHardware};
-use crate::assembly::Transform;
+use crate::assembly::{AssemblyGraph, Transform};
 use crate::bearing::{along, highest, lies, Footprint, Lies, Stretch, CHORD_MM};
 use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
@@ -288,13 +288,18 @@ impl Reach {
 }
 
 /// No order, for the bolts `stuck` that are too short for any.
-pub(super) fn no_order(stuck: Vec<StuckHardware>) -> InsertionOrder {
+pub(super) fn no_order(
+    design: &Design,
+    graph: &AssemblyGraph,
+    stuck: Vec<StuckHardware>,
+) -> InsertionOrder {
     let why: Vec<&str> = stuck.iter().map(|s| s.why.as_str()).collect();
+    let detail = format!("no insertion order: {}", why.join("; "));
+    let proof = super::proof::of_the_bolts(design, graph, stuck.iter().map(|s| s.connector));
     InsertionOrder {
         outcome: OrderOutcome::Blocked,
         order: vec![0],
-        detail: super::proof::Proof::Bolts
-            .added_to(&format!("no insertion order: {}", why.join("; "))),
+        detail: proof.map_or(detail.clone(), |proof| proof.added_to(&detail)),
         stuck_hardware: stuck,
         ..Default::default()
     }

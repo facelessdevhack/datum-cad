@@ -375,7 +375,7 @@ pub(super) fn out_of_reach(
             })
         })
         .collect();
-    (!stuck.is_empty()).then(|| reach::no_order(stuck))
+    (!stuck.is_empty()).then(|| reach::no_order(design, graph, stuck))
 }
 
 /// The members at `placements` with `hardware` on them, each piece (the members it is fixed to, its solid)
@@ -508,6 +508,13 @@ impl Item {
             HardwareKind::Bolt { .. } => self.mounted.clone(),
             HardwareKind::PanelNut => vec![aboard.part(members[0]).unwrap_or(members[0])],
         };
+    }
+
+    /// The room its tool takes past its own two parts, as wide as its head. `None`: a nut, or a bolt without a place of
+    /// its own.
+    pub(super) fn own_tool(&self) -> Option<Boxed> {
+        let [_, own] = self.tool?;
+        self.places.is_none().then_some(own)
     }
 
     /// Whether `way` leads straight off along its axis, all the way out.
