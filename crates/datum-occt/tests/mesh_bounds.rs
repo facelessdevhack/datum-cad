@@ -209,3 +209,68 @@ fn locally_refined_sweep_is_closed_and_wound_consistently() {
     assert!(!edges.is_empty());
     assert!(edges.values().all(|e| *e == [1, 1]));
 }
+
+/// The STEP file of `h` with the curve of every spline edge pushed aside by `by` (mm, along z) between its ends: as a
+/// CAD program writes a body whose edges it knows less well than its faces.
+fn with_loose_edges(b: &mut OcctBackend, h: Handle, by: f64) -> std::path::PathBuf {
+    use datum_core::geom::GeometryBackend;
+    let dir = tempfile::tempdir().expect("a folder").keep();
+    let path = dir.join("loose.step");
+    b.write_step(h, &path).expect("STEP");
+    let text = std::fs::read_to_string(&path).expect("the file");
+    let mut moved = std::collections::BTreeSet::new();
+    for line in text
+        .split(";\n")
+        .filter(|l| l.contains("= B_SPLINE_CURVE_WITH_KNOTS"))
+    {
+        let poles = line.split('(').nth(2).and_then(|p| p.split(')').next());
+        let poles: Vec<&str> = poles.expect("poles").split(',').map(str::trim).collect();
+        moved.extend(poles[1..poles.len() - 1].iter().map(|p| p.to_string()));
+    }
+    assert!(!moved.is_empty());
+    let out: Vec<String> = (text.split(";\n"))
+        .map(|line| {
+            let name = line.split(' ').next().unwrap_or("");
+            if !moved.contains(name.trim()) {
+                return line.to_string();
+            }
+            let (head, z) = line.rsplit_once(',').expect("a point");
+            let z = z.trim().trim_end_matches(')');
+            let z: f64 = z.parse().unwrap_or_else(|_| panic!("a number: {line}"));
+            format!("{head},{:.12}))", z + by)
+        })
+        .collect();
+    std::fs::write(&path, out.join(";\n")).expect("written");
+    path
+}
+
+#[test]
+fn a_body_with_loose_edges_has_a_collision_mesh() {
+    use datum_core::geom::GeometryBackend;
+    let (mut b, h) = build(
+        "let p = segment_path((0mm, 0mm, 0mm), 0deg, [
+            path_line(105mm), path_turn(79mm, -77deg, 10mm), path_line(6mm)]);
+        return sweep(polygon_profile([(-5mm,-23mm), (52mm,-23mm),
+            (52mm,22mm), (-5mm,22mm)]), p);",
+    );
+    let exact = b.collision_mesh(h).expect("a mesh");
+    let path = with_loose_edges(&mut b, h, 0.007);
+    let (loose, _) = b.import_step(&path).expect("imported");
+    std::fs::remove_dir_all(path.parent().expect("its folder")).expect("removed");
+    let mesh = b
+        .collision_mesh(loose)
+        .expect("a mesh of the loose body, too");
+    assert!(mesh.mesh.deviation <= LIMIT, "{}", mesh.mesh.deviation);
+    // (Its edges are 0.007 mm beside the faces at the corners of the triangles.)
+    assert!(mesh.mesh.deviation >= 0.007, "{}", mesh.mesh.deviation);
+    let (few, many) = (exact.mesh.triangle_count(), mesh.mesh.triangle_count());
+    assert!(many < 4 * few, "{few} -> {many}");
+    for f in report(&b, loose, 0.005)
+        .iter()
+        .filter(|f| f[0] == KIND_CURVED)
+    {
+        assert_sound("loose", f);
+        // No more triangles than the distances are looked at for.
+        assert!(f[8] >= 0.0, "{f:?}");
+    }
+}

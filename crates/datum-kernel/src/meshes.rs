@@ -366,14 +366,14 @@ fn most(of: &[f64]) -> f64 {
 pub(crate) fn hold(face: &MeshedFace, limit: f64) -> Answer<Option<f64>> {
     for pass in 0.. {
         work::tick();
-        let Some(curved) = Curved::of(face)? else {
+        let Some(curved) = Curved::of(face, limit)? else {
             return Ok(None);
         };
         let Some(bounds) = curved.bounds(limit)? else {
             return Ok(None);
         };
         let bad: Vec<usize> = (0..bounds.len()).filter(|&t| bounds[t] > limit).collect();
-        if bad.is_empty() || pass >= 8 || !face.split(&bad)? {
+        if bad.is_empty() || pass >= 8 || curved.least > limit || !face.split(&bad)? {
             let bound = most(&bounds);
             if pass > 0 {
                 // (What the mesher said is about triangles that are gone.)
