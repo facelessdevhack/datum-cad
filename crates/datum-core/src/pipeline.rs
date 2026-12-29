@@ -728,6 +728,351 @@ pub fn compile_with_overrides(
     compile_up_to_with_overrides(source, Phase::Check, overrides)
 }
 
+/// Metadata for a single formal parameter of a `.datum` function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamMeta {
+    pub name: String,
+    pub type_str: String,
+    pub has_default: bool,
+    pub default_str: Option<String>,
+    /// Whether this parameter is a lowered module `context` parameter (keyword-only).
+    pub is_context: bool,
+    pub doc: Option<String>,
+}
+
+/// Metadata for a `.datum` function declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FnMeta {
+    /// Entry-module function name.
+    pub name: String,
+    /// Internal symbol in [`LoadedModule::program`].
+    pub symbol: String,
+    pub is_pub: bool,
+    pub is_main: bool,
+    pub doc: Option<String>,
+    pub params: Vec<ParamMeta>,
+    pub return_type_str: String,
+}
+
+/// Metadata for a module-level `context` declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMeta {
+    pub name: String,
+    pub type_str: String,
+    pub default_str: String,
+    pub doc: Option<String>,
+    pub readers: Vec<String>,
+}
+
+/// A loaded, flattened, context-lowered, and typechecked `.datum` module ready for
+/// introspection and direct function evaluation without requiring `fn main`.
+#[derive(Clone, Debug)]
+pub struct LoadedModule {
+    /// Filesystem path the module was loaded from, if loaded from disk.
+    pub path: Option<std::path::PathBuf>,
+    /// Display name (the entry path or an in-memory buffer name like `"<datum>"`).
+    pub name: String,
+    /// Flattened, context-lowered AST ready for evaluation.
+    pub program: Program,
+    /// Source map covering every loaded file for localized diagnostic rendering.
+    pub source_map: crate::diag::SourceMap,
+    /// Diagnostics from loading, lexing, parsing, doc comments, context lowering,
+    /// and typechecking.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Entry-module functions (excluding synthesized context default helpers), in
+    /// declaration order.
+    pub functions: Vec<FnMeta>,
+    /// Entry-module `context` declarations, in declaration order.
+    pub contexts: Vec<ContextMeta>,
+    /// Printer calibration applied during evaluation (defaults to `None`).
+    pub calibration: crate::calibration::Calibration,
+}
+
+impl LoadedModule {
+    /// Load, flatten, context-lower, and typecheck a `.datum` file or module directory
+    /// without requiring `fn main`.
+    pub fn from_path(entry: &Path) -> Self {
+        let name = entry.display().to_string();
+        let raw = crate::module::load(entry);
+        let mut diagnostics = raw.diagnostics;
+        let has_load_errors = diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error);
+        if !has_load_errors {
+            let typeck = crate::typeck::check_program(&raw.program);
+            diagnostics.extend(typeck.diagnostics);
+        }
+        let source_map = crate::diag::SourceMap::new(name.clone(), raw.source, raw.files);
+        let functions = extract_fn_metas(&raw.program, &source_map);
+        let contexts = extract_context_metas(&raw.program, &raw.contexts);
+        LoadedModule {
+            path: Some(entry.to_path_buf()),
+            name,
+            program: raw.program,
+            source_map,
+            diagnostics,
+            functions,
+            contexts,
+            calibration: None,
+        }
+    }
+
+    /// Lex, parse, context-lower, and typecheck in-memory `.datum` source without
+    /// requiring `fn main`.
+    pub fn from_source(source: &str, name: &str) -> Self {
+        let mut diagnostics = Vec::new();
+        let lexed = crate::lexer::lex(source);
+        diagnostics.extend(lexed.errors);
+        let toks = crate::doc::toks(&lexed.tokens);
+        let parsed = crate::parser::parse(lexed.tokens, source.len());
+        let mut program = parsed.program;
+        diagnostics.extend(parsed.errors);
+        diagnostics.extend(crate::doc::attach(&mut program, &toks, &lexed.comments));
+
+        let mut context_infos = Vec::new();
+        let has_front_errors = diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error);
+        if !has_front_errors {
+            let report = crate::context::lower(&mut program);
+            diagnostics.extend(report.diagnostics);
+            context_infos = report.contexts;
+        }
+        let has_ctx_errors = diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error);
+        if !has_ctx_errors {
+            let typeck = crate::typeck::check_program(&program);
+            diagnostics.extend(typeck.diagnostics);
+        }
+
+        let source_map = crate::diag::SourceMap::single(name, source);
+        let functions = extract_fn_metas(&program, &source_map);
+        let contexts = extract_context_metas(&program, &context_infos);
+        LoadedModule {
+            path: None,
+            name: name.to_string(),
+            program,
+            source_map,
+            diagnostics,
+            functions,
+            contexts,
+            calibration: None,
+        }
+    }
+
+    /// Whether loading, parsing, context lowering, or typechecking produced any hard error.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error)
+    }
+
+    /// Whether this module declares `fn main`.
+    pub fn has_main(&self) -> bool {
+        self.functions.iter().any(|f| f.is_main)
+    }
+
+    /// Look up a function's metadata by entry-module name.
+    pub fn function(&self, name: &str) -> Option<&FnMeta> {
+        self.functions.iter().find(|f| f.name == name)
+    }
+
+    /// All `pub fn` declarations in this module, in declaration order.
+    pub fn public_functions(&self) -> Vec<&FnMeta> {
+        self.functions.iter().filter(|f| f.is_pub).collect()
+    }
+
+    /// Evaluate any named function in this module directly with typed arguments,
+    /// replayable shape/part arguments, and optional context overrides.
+    pub fn call(&self, call: &crate::eval::CallReplay) -> crate::eval::FnCallResult {
+        if self.has_errors() {
+            return crate::eval::FnCallResult {
+                value: None,
+                design: crate::ir::Design::default(),
+                emits: Vec::new(),
+                default_process: None,
+                diagnostics: self.diagnostics.clone(),
+            };
+        }
+        crate::eval::evaluate_fn_call_calibrated(
+            &self.program,
+            call,
+            crate::eval::DEFAULT_FUEL,
+            &self.calibration,
+        )
+    }
+
+    /// Evaluate `fn main` (if present) through `Phase::Check` with optional argument overrides.
+    pub fn eval_main(&self, overrides: &BTreeMap<String, Quantity>) -> CompileResult {
+        let mut result = CompileResult {
+            program: self.program.clone(),
+            diagnostics: self.diagnostics.clone(),
+            reached: Some(Phase::Typeck),
+            source: self.source_map.text.clone(),
+            files: self.source_map.files.clone(),
+            calibration: self.calibration.clone(),
+            ..CompileResult::default()
+        };
+        if result.has_errors() {
+            return result;
+        }
+        let (eval, _) = crate::eval::evaluate_entry_with_joints(
+            &result.program,
+            overrides,
+            &result.calibration,
+            None,
+        );
+        result.diagnostics.extend(eval.diagnostics);
+        result.emits = eval.emits;
+        result.default_process = eval.default_process;
+        result.reached = Some(Phase::Eval);
+        if result.has_errors() {
+            return result;
+        }
+        result.deferred_obligations = check_evaluated_design(
+            &eval.design,
+            &result.emits,
+            &result.program,
+            result.project.as_ref(),
+            &mut result.diagnostics,
+        );
+        result.reached = Some(Phase::Check);
+        result.design = Some(eval.design);
+        result
+    }
+}
+
+/// Convenience wrapper for [`LoadedModule::from_path`].
+pub fn load_module_path(entry: &Path) -> LoadedModule {
+    LoadedModule::from_path(entry)
+}
+
+/// Convenience wrapper for [`LoadedModule::from_source`].
+pub fn load_module_source(source: &str, name: &str) -> LoadedModule {
+    LoadedModule::from_source(source, name)
+}
+
+fn extract_fn_metas(program: &Program, source_map: &crate::diag::SourceMap) -> Vec<FnMeta> {
+    let mut out = Vec::new();
+    for item in program {
+        let crate::ast::Item::Fn(f) = item else {
+            continue;
+        };
+        // Skip synthesized `context#*` helper functions and imported modules' mangled functions.
+        if crate::context::default_fn_context(&f.name.node).is_some()
+            || crate::module::is_imported_symbol(&f.name.node)
+        {
+            continue;
+        }
+        let params = f
+            .params
+            .iter()
+            .map(|p| ParamMeta {
+                name: p.name.node.clone(),
+                type_str: crate::context::type_text(&p.ty),
+                has_default: p.has_default(),
+                default_str: p.default.as_ref().map(|d| {
+                    if p.context {
+                        // Look up the human-readable context default expression if available.
+                        program
+                            .iter()
+                            .find_map(|it| match it {
+                                crate::ast::Item::Context(c)
+                                    if c.module.is_empty() && c.name.node == p.name.node =>
+                                {
+                                    Some(crate::pretty::format_expr(&c.default))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| crate::pretty::format_expr(d))
+                    } else {
+                        crate::pretty::format_expr(d)
+                    }
+                }),
+                is_context: p.context,
+                doc: p.doc.clone(),
+            })
+            .collect();
+        let return_type_str = f
+            .ret
+            .as_ref()
+            .map(crate::context::type_text)
+            .unwrap_or_else(|| "()".to_string());
+        out.push(FnMeta {
+            name: f.name.node.clone(),
+            symbol: f.name.node.clone(),
+            is_pub: f.vis.is_public(),
+            is_main: f.is_main(),
+            doc: extract_leading_fn_doc(source_map, f.span),
+            params,
+            return_type_str,
+        });
+    }
+    out
+}
+
+fn extract_context_metas(
+    program: &Program,
+    infos: &[crate::context::ContextInfo],
+) -> Vec<ContextMeta> {
+    let mut out = Vec::new();
+    for item in program {
+        let crate::ast::Item::Context(c) = item else {
+            continue;
+        };
+        if !c.module.is_empty() {
+            continue;
+        }
+        let info = infos
+            .iter()
+            .find(|ci| ci.module.is_empty() && ci.name == c.name.node);
+        out.push(ContextMeta {
+            name: c.name.node.clone(),
+            type_str: crate::context::type_text(&c.ty),
+            default_str: info
+                .map(|ci| ci.default_text.clone())
+                .unwrap_or_else(|| crate::pretty::format_expr(&c.default)),
+            doc: c.doc.clone(),
+            readers: info
+                .map(|ci| {
+                    ci.readers
+                        .iter()
+                        .filter(|r| !crate::module::is_imported_symbol(r))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+    }
+    out
+}
+
+/// Extract contiguous leading `///` doc-comment lines immediately preceding `span`.
+fn extract_leading_fn_doc(
+    source_map: &crate::diag::SourceMap,
+    span: crate::span::Span,
+) -> Option<String> {
+    let (_, file_text, local) = source_map.locate(span);
+    let prefix = file_text.get(..local.start.min(file_text.len()))?;
+    let nl = prefix.rfind('\n')?;
+    let before = &prefix[..nl];
+    let mut lines: Vec<&str> = Vec::new();
+    for raw_line in before.rsplit('\n') {
+        let trimmed = raw_line.trim();
+        let Some(rest) = trimmed.strip_prefix("///") else {
+            break;
+        };
+        if rest.starts_with('/') {
+            break;
+        }
+        lines.push(rest.trim());
+    }
+    lines.reverse();
+    let non_empty: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+    (!non_empty.is_empty()).then(|| non_empty.join("\n"))
+}
+
 /// By joint the coordinate it has in `machines`, the emitted ones: as `stand` has it for one that
 /// was solved with a loop, else at its position or as it is drawn.
 fn joint_stands(

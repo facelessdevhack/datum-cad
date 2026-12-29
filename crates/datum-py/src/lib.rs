@@ -3,7 +3,9 @@
 //! mapper, Rust B-rep geometry kernel, verification engines, and CAD/Fusion exporters.
 
 mod builder;
+mod datum_mod;
 mod design;
+mod interop;
 mod param;
 mod quantity;
 mod solid;
@@ -40,6 +42,30 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<design::PyFusionExportResult>()?;
     m.add_class::<design::PyBomItem>()?;
 
+    // Callable `.datum` module bridge
+    m.add_class::<datum_mod::PyDatumModule>()?;
+    m.add_class::<datum_mod::PyDatumFunction>()?;
+    m.add_class::<datum_mod::PyDatumStruct>()?;
+
+    // In-memory mesh, buffer, and exact B-rep interop
+    m.add_class::<interop::PyArrayBuffer>()?;
+    m.add_class::<interop::PyDisplayFace>()?;
+    m.add_class::<interop::PyDisplayEdge>()?;
+    m.add_class::<interop::PyMesh>()?;
+    m.add_class::<interop::PyPlacedMesh>()?;
+    m.add_class::<interop::PyBrepFrame>()?;
+    m.add_class::<interop::PyBrepSurface>()?;
+    m.add_class::<interop::PyBrepCurve>()?;
+    m.add_class::<interop::PyBrepCurve2d>()?;
+    m.add_class::<interop::PyBrepCoedge>()?;
+    m.add_class::<interop::PyBrepLoop>()?;
+    m.add_class::<interop::PyBrepFace>()?;
+    m.add_class::<interop::PyBrepEdge>()?;
+    m.add_class::<interop::PyBrepVertex>()?;
+    m.add_class::<interop::PyBrepShell>()?;
+    m.add_class::<interop::PyBrepSolid>()?;
+    m.add_class::<interop::PyBrep>()?;
+
     // Units, symbolic parameters, math
     m.add_function(wrap_pyfunction!(quantity::unit, m)?)?;
     m.add_function(wrap_pyfunction!(quantity::param, m)?)?;
@@ -58,6 +84,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(design::abort_design, m)?)?;
     m.add_function(wrap_pyfunction!(design::compile_datum, m)?)?;
     m.add_function(wrap_pyfunction!(design::load_datum, m)?)?;
+    m.add_function(wrap_pyfunction!(datum_mod::import_datum, m)?)?;
+    m.add_function(wrap_pyfunction!(datum_mod::module_from_source, m)?)?;
 
     // Primitives
     m.add_function(wrap_pyfunction!(builder::make_box, m)?)?;

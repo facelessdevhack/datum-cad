@@ -2945,6 +2945,119 @@ impl OcctBackend {
             .map_err(err)?;
         Ok(raw.into_iter().map(SurfaceType::from_geomabs).collect())
     }
+
+    /// Returns the STEP bytes of `h` with `name` in the STEP header, checked by `step_count`
+    /// just like [`GeometryBackend::write_step`], with zero disk I/O on the default Rust kernel.
+    pub fn step_bytes(&mut self, h: Handle, name: &str) -> GeometryResult<Vec<u8>> {
+        #[cfg(not(feature = "opencascade"))]
+        {
+            self.whole_step_bytes(&[h.0], &[], |ctx| ctx.step_bytes(h.0, name).map_err(err))
+        }
+        #[cfg(feature = "opencascade")]
+        {
+            let dir = tempfile::tempdir().map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not create temp directory for STEP bytes: {e}"
+                )))
+            })?;
+            let path = step_temp_file(dir.path(), name);
+            self.write_step(h, &path)?;
+            std::fs::read(&path).map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not read back STEP bytes: {e}"
+                )))
+            })
+        }
+    }
+
+    /// Returns the named-tree STEP bytes of compound `h` with `name` in the STEP header,
+    /// checked by `step_count` just like [`GeometryBackend::write_step_named`], with zero disk
+    /// I/O on the default Rust kernel.
+    pub fn step_named_bytes(
+        &mut self,
+        h: Handle,
+        tree: &datum_core::step_names::NamedNode,
+        name: &str,
+    ) -> GeometryResult<Vec<u8>> {
+        #[cfg(not(feature = "opencascade"))]
+        {
+            let (names, counts) = tree.preorder();
+            let names: Vec<String> = names.into_iter().map(|n| n.replace('\n', " ")).collect();
+            self.whole_step_bytes(&[h.0], &[], |ctx| {
+                ctx.step_named_bytes(h.0, &counts, &names.join("\n"), name)
+                    .map_err(err)
+            })
+        }
+        #[cfg(feature = "opencascade")]
+        {
+            let dir = tempfile::tempdir().map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not create temp directory for STEP bytes: {e}"
+                )))
+            })?;
+            let path = step_temp_file(dir.path(), name);
+            self.write_step_named(h, tree, &path)?;
+            std::fs::read(&path).map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not read back STEP bytes: {e}"
+                )))
+            })
+        }
+    }
+
+    /// Returns the assembled STEP bytes for `items` under `top_name`, checked by `step_count`
+    /// and canonically style-ordered just like [`GeometryBackend::write_step_assembly`], with
+    /// zero disk I/O on the default Rust kernel.
+    pub fn step_assembly_bytes(
+        &mut self,
+        items: &[datum_core::geom::AssemblyStepItem],
+        top_name: &str,
+    ) -> GeometryResult<Vec<u8>> {
+        #[cfg(not(feature = "opencascade"))]
+        {
+            let handles: Vec<usize> = items.iter().map(|i| i.handle.0).collect();
+            let names: Vec<String> = items
+                .iter()
+                .map(|i| i.name.replace(['\n', '\r'], " "))
+                .collect();
+            let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
+            self.whole_step_bytes(&handles, &names, |ctx| {
+                let bytes = ctx
+                    .step_assembly_bytes(&handles, &names.join("\n"), &rgb, top_name)
+                    .map_err(err)?;
+                Ok(match String::from_utf8(bytes) {
+                    Ok(text) => datum_core::assembly_export::canonicalize_step_styles(&text)
+                        .into_bytes(),
+                    Err(e) => e.into_bytes(),
+                })
+            })
+        }
+        #[cfg(feature = "opencascade")]
+        {
+            let dir = tempfile::tempdir().map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not create temp directory for STEP bytes: {e}"
+                )))
+            })?;
+            let path = step_temp_file(dir.path(), top_name);
+            self.write_step_assembly(items, top_name, &path)?;
+            std::fs::read(&path).map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not read back STEP bytes: {e}"
+                )))
+            })
+        }
+    }
+}
+
+#[cfg(feature = "opencascade")]
+fn step_temp_file(dir: &Path, name: &str) -> PathBuf {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .unwrap_or("part.step");
+    dir.join(base)
 }
 
 /// The kind of a face's underlying surface (OCCT `GeomAbs_SurfaceType`).

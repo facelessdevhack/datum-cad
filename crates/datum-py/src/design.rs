@@ -645,17 +645,77 @@ pub struct PyDesign {
     pub name: String,
     pub design: Design,
     pub root: ShapeId,
+    /// All emitted deliverable roots from the evaluation that built `design`
+    /// (for multi-emit `.datum` files, `check()` must see every emitted root
+    /// so connectors belonging to sibling deliverables do not trigger E0368).
+    pub emitted_roots: Vec<ShapeId>,
     pub source_map: SourceMap,
     pub compile_diagnostics: Vec<Diagnostic>,
     /// Optional Python callback `re_eval(overrides: dict[str, Quantity]) -> Design`
     /// set by `@part` / `@assembly` so perturbation checks can re-run the Python model!
     pub re_eval: Option<Py<PyAny>>,
+    /// When this `Design` was produced by calling a function on a `.datum` module,
+    /// remembers its module & replayable call so it can be passed directly into
+    /// another function on the same module (e.g. `mod.gripper(mod.adapter(), ...)`).
+    pub datum_origin: Option<crate::datum_mod::DatumCallOrigin>,
 }
 
 type LoweredPart = (String, ShapeId, Handle);
 type PartFaces = (String, ShapeId, Handle, Vec<PyFaceOrigin>);
 
 impl PyDesign {
+    pub fn from_datum_call(
+        name: String,
+        design: Design,
+        root: ShapeId,
+        source_map: SourceMap,
+        compile_diagnostics: Vec<Diagnostic>,
+        datum_origin: Option<crate::datum_mod::DatumCallOrigin>,
+    ) -> Self {
+        PyDesign {
+            name,
+            design,
+            root,
+            emitted_roots: vec![root],
+            source_map,
+            compile_diagnostics,
+            re_eval: None,
+            datum_origin,
+        }
+    }
+
+    pub fn with_emitted_roots(mut self, roots: Vec<ShapeId>) -> Self {
+        if !roots.is_empty() {
+            self.emitted_roots = roots;
+        }
+        self
+    }
+
+    fn emitted_deliverables(&self) -> Vec<EmittedDeliverable> {
+        let roots: &[ShapeId] = if self.emitted_roots.is_empty() {
+            std::slice::from_ref(&self.root)
+        } else {
+            &self.emitted_roots
+        };
+        roots
+            .iter()
+            .map(|&sid| {
+                let name = self
+                    .design
+                    .part_name(sid)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| self.effective_name());
+                EmittedDeliverable {
+                    name,
+                    shape: Some(sid),
+                    part: None,
+                    standard_part: None,
+                    process: self.design.manufacturing.default_process.clone(),
+                    span: datum_core::span::Span::new(0, 0),
+                }
+            })
+            .collect()
+    }
     pub fn is_assembly(&self) -> bool {
         self.design.manufacturing.assemblies.contains(&self.root)
             || !self.design.connectors.is_empty()
@@ -1259,18 +1319,11 @@ impl PyDesign {
     /// manufacturing validity (E0702/E0707/E0708), and DFM.
     pub fn check(&self) -> PyCheckReport {
         let mut all_diags = self.compile_diagnostics.clone();
-        let emit = EmittedDeliverable {
-            name: self.effective_name(),
-            shape: Some(self.root),
-            part: None,
-            standard_part: None,
-            process: self.design.manufacturing.default_process.clone(),
-            span: datum_core::span::Span::new(0, 0),
-        };
+        let emits = self.emitted_deliverables();
         let mut phase_diags = Vec::new();
         let deferred_obligations = check_evaluated_design(
             &self.design,
-            &[emit],
+            &emits,
             &Program::default(),
             None,
             &mut phase_diags,
@@ -1511,17 +1564,10 @@ impl PyDesign {
         let mut report_lines = Vec::new();
 
         // Keep non-error check diagnostics (warnings like W0770, W0370).
-        let emit = EmittedDeliverable {
-            name: self.effective_name(),
-            shape: Some(self.root),
-            part: None,
-            standard_part: None,
-            process: self.design.manufacturing.default_process.clone(),
-            span: datum_core::span::Span::new(0, 0),
-        };
+        let emits = self.emitted_deliverables();
         let _ = check_evaluated_design(
             &self.design,
-            &[emit],
+            &emits,
             &Program::default(),
             None,
             &mut all_diags,
@@ -1969,6 +2015,58 @@ impl PyDesign {
         Ok(written.mesh.tris.len())
     }
 
+    /// Tessellate this design into an in-memory world-space `Mesh` with zero-copy
+    /// PEP 3118 / NumPy buffers (`vertices`, `normals`, `triangles`, `triangle_face_ids`)
+    /// plus exact per-face and per-edge metadata.
+    #[pyo3(signature = (deflection=0.05))]
+    pub fn mesh(&self, deflection: f64) -> PyResult<crate::interop::PyMesh> {
+        crate::interop::design_mesh(&self.design, self.root, deflection)
+    }
+
+    /// Tessellate each fabricated body of this design into an in-memory `PlacedMesh`
+    /// carrying its part name, own-frame `Mesh`, and 4x4 row-major placement transform.
+    #[pyo3(signature = (deflection=0.05))]
+    pub fn meshes(&self, deflection: f64) -> PyResult<Vec<crate::interop::PyPlacedMesh>> {
+        crate::interop::design_meshes(&self.design, self.root, deflection)
+    }
+
+    /// Extract the exact, kernel-neutral boundary representation (`Brep`) of this design
+    /// in memory: analytic & NURBS surfaces, 3D curves, 2D pcurves, and full topology.
+    pub fn brep(&self) -> PyResult<crate::interop::PyBrep> {
+        crate::interop::design_brep(&self.design, self.root)
+    }
+
+    /// Serialize this design to STEP (ISO 10303-21) bytes in memory without touching disk.
+    pub fn to_step_bytes<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let top = self.effective_name();
+        let bytes = crate::interop::design_to_step_bytes(&self.design, self.root, &top)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes))
+    }
+
+    /// Serialize this design to a UTF-8 STEP string in memory without touching disk.
+    pub fn to_step_str(&self) -> PyResult<String> {
+        let top = self.effective_name();
+        let bytes = crate::interop::design_to_step_bytes(&self.design, self.root, &top)?;
+        String::from_utf8(bytes)
+            .map_err(|e| PyRuntimeError::new_err(format!("STEP output is not valid UTF-8: {e}")))
+    }
+
+    /// Serialize this design to STL bytes in memory (binary STL by default; `ascii=True`
+    /// for ASCII STL) without touching disk.
+    #[pyo3(signature = (deflection=0.05, ascii=false))]
+    pub fn to_stl_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        deflection: f64,
+        ascii: bool,
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let bytes = crate::interop::design_to_stl_bytes(&self.design, self.root, deflection, ascii)?;
+        Ok(pyo3::types::PyBytes::new(py, &bytes))
+    }
+
     /// Export each fabricated body of a part or assembly as its own file (`<part>.stl`
     /// and/or `<part>.step`) in `out_dir`, excluding purchased fasteners and reference parts.
     /// Returns a mapping of `{part_name: written_path}` (or `{part_name.ext: path}` for `"both"`).
@@ -2272,9 +2370,11 @@ pub fn finish_design(root: &PySolid, re_eval: Option<Py<PyAny>>) -> PyResult<PyD
         name,
         design,
         root: root_id,
+        emitted_roots: vec![root_id],
         source_map,
         compile_diagnostics,
         re_eval,
+        datum_origin: None,
     })
 }
 
@@ -2308,32 +2408,43 @@ pub fn compile_datum(
                 .or_else(|| pc.model.as_ref().map(|m| m.fn_name.clone()))
                 .unwrap_or_else(|| "design".to_string());
             let source_map = SourceMap::new("<datum>", pc.source, pc.files);
+            let emitted_roots = if pc.deliverables.is_empty() {
+                vec![root]
+            } else {
+                pc.deliverables
+            };
             return Ok(PyDesign {
                 name,
                 design,
                 root,
+                emitted_roots,
                 source_map,
                 compile_diagnostics: pc.diagnostics,
                 re_eval: None,
+                datum_origin: None,
             });
         }
     }
     let res = compile_up_to_with_overrides(source, Phase::Check, &ov);
     let source_map = res.source_map("<datum>");
-    let root = res
-        .emits
-        .first()
-        .and_then(|e| e.shape)
-        .unwrap_or(ShapeId(0));
+    let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
+    let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
+    let emitted_roots = if emitted_roots.is_empty() {
+        vec![root]
+    } else {
+        emitted_roots
+    };
     let name = res.part_name().unwrap_or("design").to_string();
     let design = res.design.unwrap_or_default();
     Ok(PyDesign {
         name,
         design,
         root,
+        emitted_roots,
         source_map,
         compile_diagnostics: res.diagnostics,
         re_eval: None,
+        datum_origin: None,
     })
 }
 
@@ -2363,32 +2474,43 @@ pub fn load_datum(
                 .or_else(|| pc.model.as_ref().map(|m| m.fn_name.clone()))
                 .unwrap_or_else(|| path.to_string());
             let source_map = SourceMap::new(path, pc.source, pc.files);
+            let emitted_roots = if pc.deliverables.is_empty() {
+                vec![root]
+            } else {
+                pc.deliverables
+            };
             return Ok(PyDesign {
                 name,
                 design,
                 root,
+                emitted_roots,
                 source_map,
                 compile_diagnostics: pc.diagnostics,
                 re_eval: None,
+                datum_origin: None,
             });
         }
     }
     let res = compile_path_up_to_with_overrides(p, Phase::Check, &ov);
     let source_map = res.source_map(path);
-    let root = res
-        .emits
-        .first()
-        .and_then(|e| e.shape)
-        .unwrap_or(ShapeId(0));
+    let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
+    let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
+    let emitted_roots = if emitted_roots.is_empty() {
+        vec![root]
+    } else {
+        emitted_roots
+    };
     let name = res.part_name().unwrap_or(path).to_string();
     let design = res.design.unwrap_or_default();
     Ok(PyDesign {
         name,
         design,
         root,
+        emitted_roots,
         source_map,
         compile_diagnostics: res.diagnostics,
         re_eval: None,
+        datum_origin: None,
     })
 }
 

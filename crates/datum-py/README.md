@@ -1,6 +1,8 @@
 # `datum-py` — Python bindings for datum CAD (PyO3)
 
-Author parametric parts and mechanisms in Python while executing directly on datum's Rust compiler, dimensional algebra, symbolic expression tracker, Rust B-rep kernel, verification engines, and CAD/Fusion exporters.
+Call `.datum` modules directly from Python, author parametric parts and mechanisms in Python, verify geometry and full-range assembly motion, and bridge directly into NumPy, Trimesh, PyVista, B-rep tools, and STEP/STL/Fusion pipelines — all executing on datum's Rust compiler and B-rep kernel.
+
+See **[`docs/PYTHON.md`](../../docs/PYTHON.md)** for the full guide and API reference.
 
 ## Quick start
 
@@ -19,11 +21,13 @@ VIRTUAL_ENV=$PWD/.venv uvx maturin develop --manifest-path crates/datum-py/Cargo
 
 ## Highlights
 
-- **Dimensioned units**: `mm`, `cm`, `m`, `inch`, `deg`, `rad`, `N`, `kN`, `MPa`, `GPa`, `kg`, `g`, `s` backed by `datum_core::units`. Dimension mismatches (`10*mm + 20*deg`) fail immediately.
-- **Symbolic expressions & parameter tracking**: `@part` and `@assembly` automatically register numeric arguments in `datum_core::param::ExprArena`. Arithmetic, math (`sin`, `cos`, `tan`, `asin`, `acos`, `sqrt`, `min_qty`, `max_qty`), comparisons, and `if`/`require`/`ensure` guards are tracked on every IR slot (`design.parameters`, `design.bindings`, `design.guards`, `design.evaluate_expressions(...)`) and exported parametrically to Fusion 360 via `design.export_fusion(...)` with live perturbation verification.
-- **Python source mapping**: Each geometry, constraint, and obligation call captures its Python `(file, line)` into a `datum_core::diag::SourceMap`. Compiler diagnostics, `design.face_origins()`, and 3D point lookup `design.lookup(x, y, z)` map built B-rep faces back to the exact Python file and line that created them.
-- **Full verification & export**:
-  - `design.check()` runs the exact same kernel-free check phase as `datum check` (`datum_core::pipeline::check_evaluated_design`: unjoined parts, self-connectors, located frames, duplicate names, mechanism fits, manufacturing compatibility, DFM).
-  - `design.verify()` checks, builds, discharges all obligations, measures physical properties, and — for assemblies — also runs full assembly verification (collisions, retention, insertion order, tool accessibility, motion sweeps).
-  - `design.check_assembly()` runs every assembly check (with tool access judged in mounting order) AND discharges all obligations, reporting exact failing pairs, motion collisions, gaps, retention holders, and localized diagnostics.
-  - `design.export_step(...)`, `design.export_stl(..., ascii=False)` (binary STL by default, excluding purchased fasteners), `design.export_parts(out_dir, format="stl"|"step"|"both")` (one file per fabricated body), `design.export_fusion(...)`, `design.bom()`, plus `datum.compile(...)` / `datum.load(...)` for native `.datum` designs.
+- **Call `.datum` functions directly from Python**: Load any `.datum` file or source string with `datum.import_datum(path)` / `datum.module_from_source(src)` and call individual math, helper, part, or assembly functions (`mod.my_part(width=50*mm)`) without needing a `main()`/`emit`. Ideal for `pytest` verification sweeps and Python workflows.
+- **In-memory geometry interop (no temp files)**:
+  - **NumPy / Trimesh / PyVista**: `design.mesh()` and `design.meshes()` expose zero-copy PEP 3118 `ArrayBuffer` arrays (`vertices`, `normals`, `triangles`, `triangle_face_ids`) plus per-face and per-edge geometric metadata.
+  - **Exact analytic + NURBS B-rep**: `design.brep()` returns the kernel-neutral exact B-rep topology (`solids`, `shells`, `faces`, `edges`, `vertices`) preserving analytic surfaces and rational B-splines.
+  - **In-memory CAD exchange**: `design.to_step_bytes()`, `design.to_step_str()`, and `design.to_stl_bytes()` feed directly into CadQuery, build123d, OCCT, or web services.
+- **Ergonomic, fully typed Python CAD API**:
+  - Positional and keyword arguments everywhere (`cylinder(radius=5*mm, height=20*mm)`, `move(s, dz=10*mm)`, `rotate(s, axis=(0, 0, 1), angle=90*deg)`, `mirror(s, (1, 0, 0))`).
+  - Complete PEP 561 type stubs (`__init__.pyi` + `py.typed`) and interactive `datum.help(topic)` (covering every API symbol, category, and `[Exxxx]` diagnostic code).
+- **Dimensioned units & symbolic parameter tracking**: `mm`, `cm`, `m`, `inch`, `deg`, `rad`, `N`, `kN`, `MPa`, `GPa`, `kg`, `g`, `s` backed by `datum_core::units`. `@part` and `@assembly` track symbolic expressions, `if` branches, and `require`/`ensure` guards on every IR slot (`design.parameters`, `design.bindings`, `design.guards`, `design.evaluate_expressions(...)`) for parametric Fusion 360 export (`design.export_fusion(...)`).
+- **Python source mapping & full verification**: Diagnostics, `design.face_origins()`, and 3D point lookup `design.lookup(x, y, z)` point to the exact Python `file:line`. `design.check()`, `design.verify()`, and `design.check_assembly()` run the same static checks, obligation discharge, collision detection, retention, insertion-order, tool-accessibility, and full-range motion-sweep engines as the `datum` CLI.

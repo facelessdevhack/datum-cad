@@ -361,10 +361,14 @@ mod range_sample;
 
 // ---- convenient top-level re-exports ----
 pub use diag::{Diagnostic, Severity};
+pub use eval::{
+    evaluate_fn_call, evaluate_fn_call_calibrated, CallArg, CallReplay, EvalValue, FnCallResult,
+};
 pub use pipeline::{
     compile, compile_path, compile_path_up_to, compile_path_up_to_with_overrides,
     compile_path_with_overrides, compile_up_to, compile_up_to_with_overrides,
-    compile_with_overrides, CompileResult, Phase,
+    compile_with_overrides, load_module_path, load_module_source, CompileResult, ContextMeta,
+    FnMeta, LoadedModule, ParamMeta, Phase,
 };
 pub use span::{Span, Spanned};
 
