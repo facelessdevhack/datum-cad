@@ -1,7 +1,7 @@
 //! Treat a fused living hinge as one incoming print during assembly.
 
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, SubPart, Transform};
-use crate::diag::{Diagnostic, Severity};
+use crate::diag::Diagnostic;
 use crate::geom::{placement_of, BBox, GeometryBackend, GeometryError, Handle};
 use crate::insertion::{InsertionOrder, OrderOutcome};
 use crate::ir::{ConnectorKind, Design};
@@ -38,12 +38,9 @@ pub(crate) fn order(
             withdrawals,
             ..Default::default()
         },
+        // (What is refused here is only not proven: `W0832`.)
         Err(d) => InsertionOrder {
-            outcome: if d.severity == Severity::Error {
-                OrderOutcome::Blocked
-            } else {
-                OrderOutcome::Indeterminate
-            },
+            outcome: OrderOutcome::Indeterminate,
             blocked: (0..n).collect(),
             detail: d.message.clone(),
             chain_diagnostics: vec![d],

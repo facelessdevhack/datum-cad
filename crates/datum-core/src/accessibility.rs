@@ -241,9 +241,11 @@ impl AccessibilityReport {
 
     /// Read the report of the FINISHED machine by the mounting `order`: what counts is whether
     /// a bolt goes in when it is its turn. One the order puts in is reachable, whatever comes
-    /// later; one that is why there is no order is obstructed, by its own two parts too. An
-    /// order that says nothing of a bolt leaves its verdict as it was. Returns a `W0369` for
-    /// the bolts a later part covers: it can be put in, but not loosened with that part on.
+    /// later; one that goes in in no order by a proof about itself
+    /// ([`crate::insertion::InsertionOrder::hopeless_hardware`]) is obstructed, by its own two
+    /// parts too. Without an order nobody knows whether what is over a bolt in the finished
+    /// machine is there before it. Returns a `W0369` for the bolts a later part covers: it can
+    /// be put in, but not loosened with that part on.
     pub fn judge_in_order(
         &mut self,
         design: &Design,
@@ -258,6 +260,7 @@ impl AccessibilityReport {
                 .standard_parts
                 .get(f.fastener)
                 .map_or_else(|| "bolt".to_string(), |p| p.designation.clone());
+            let hopeless = order.hopeless_hardware.contains(&f.connector);
             if let Some(stuck) = order
                 .stuck_hardware
                 .iter()
@@ -267,13 +270,13 @@ impl AccessibilityReport {
                 let known = stuck.blocker.is_some()
                     && matches!(f.reach, Reach::Obstructed { .. })
                     && f.status == Status::Fail;
-                if order.has_no_order() && !known {
+                if hopeless && !known {
                     f.status = Status::Fail;
                     if let Some(blocker) = stuck.blocker {
                         f.reach = Reach::Obstructed { blocker };
                     }
                     f.detail = format!("{}: OBSTRUCTED", stuck.why);
-                } else if !known {
+                } else if !hopeless {
                     f.status = Status::Indeterminate;
                     f.detail = stuck.why.clone();
                 }
@@ -295,6 +298,19 @@ impl AccessibilityReport {
             }
             let step = order.hardware.iter().find(|s| s.connector == f.connector);
             let goes_in = elsewhere || step.is_some();
+            if let (false, false, Reach::Obstructed { blocker }) =
+                (order.is_ordered(), hopeless, f.reach)
+            {
+                if f.status == Status::Fail {
+                    f.status = Status::Indeterminate;
+                    f.detail = format!(
+                        "in the finished machine {} is in the way of the tool for `{screw}`, and without an order \
+                         of the parts nobody knows whether the bolt goes in before that",
+                        part(blocker)
+                    );
+                }
+                continue;
+            }
             if !order.is_ordered() || !goes_in || f.status == Status::Pass {
                 continue;
             }
@@ -1328,6 +1344,41 @@ mod tests {
         assert_eq!(open.fasteners[0].status, Status::Indeterminate, "{open:#?}");
         assert_eq!(open.fasteners[0].detail, "its way could not be measured");
         assert_eq!((open.reachable(), open.obstructed()), (1, 0));
+    }
+
+    // Value: protects=without an order the part over a bolt in the finished machine is no obstruction, for the bolt may
+    // go in before it, but what is proven of the bolt itself is; fails_when=every bolt is obstructed because one is, or
+    // because the order was not found; why_new=both were so (#517); seam=orders written by hand; no_claim=the proof.
+    #[test]
+    fn a_bolt_is_obstructed_by_a_proof_of_its_own() {
+        use crate::insertion::{HardwareKind, InsertionOrder, OrderOutcome, StuckHardware};
+        let d = design_of(BOLTED_3);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let finished = check_accessibility(&d, &g, &s, &mut FakeBackend::with_common_volume(500.0));
+        assert_eq!(finished.obstructed(), 2);
+        let connectors: Vec<usize> = finished.fasteners.iter().map(|f| f.connector).collect();
+        let stuck = |f: &FastenerAccess| StuckHardware {
+            connector: f.connector,
+            kind: HardwareKind::PanelNut,
+            blocker: Some(2),
+            why: "it is in the way".into(),
+        };
+        let stuck: Vec<StuckHardware> = finished.fasteners.iter().map(stuck).collect();
+        for said_of_both in [Vec::new(), stuck] {
+            for (hopeless, obstructed) in [(&[][..], 0), (&connectors[..1], 1), (&connectors, 2)] {
+                let order = InsertionOrder {
+                    outcome: OrderOutcome::Indeterminate,
+                    stuck_hardware: said_of_both.clone(),
+                    hopeless_hardware: hopeless.iter().copied().collect(),
+                    ..Default::default()
+                };
+                let mut report = finished.clone();
+                report.judge_in_order(&d, &g, &order);
+                let found = (report.obstructed(), report.indeterminate());
+                assert_eq!(found, (obstructed, 2 - obstructed), "{report:#?}");
+            }
+        }
     }
 
     #[test]

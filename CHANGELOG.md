@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.49.0] - 2026-12-29
+
+### Changed
+
+- **`NO-ORDER` only with a proof.** Where `datum assembly` finds no way in for a part, it said "no order" and exit 1, as if that were proven. Now it says
+  `INDETERMINATE: no way found for …`, exit 3: how far the part comes out of its place, in which direction, what is in its way there, what was tried, and
+  whether the search ended at its limit of work (#517, #574). The same holds for joints (W0721 instead of E0737), springs (W0832 instead of E0840) and chains
+  (W0750 instead of E0763 to E0767) without a proof. Every fault that is proven keeps exit 1. In scripts, exit 3 means "not verified", never "passed".
+- New proofs: a bolt or washer that stands in a part that it does not hold, more bolts than places for them, a coil's own seat in its closing stroke, a chain
+  whose way in runs into its own track.
+
+### Fixed
+
+- `datum help NO-ORDER` explains the verdict and its proofs.
+
 ## [0.46.48.0] - 2026-12-29
 
 ### Fixed

@@ -92,7 +92,7 @@ impl Blocked {
 
 /// A part that finds no way out even past nothing but what is there in every order.
 pub(super) struct NeverIn {
-    member: usize,
+    pub(super) member: usize,
     /// The members in the straight way of its that has the fewest of them.
     past: Vec<usize>,
     /// Whether paths with turns were searched for it there and none was found.

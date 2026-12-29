@@ -857,42 +857,113 @@ pub(crate) fn check_fitted(
     fitted.hardware.retain(|&(m, _)| !on_a_place(m));
     let fitted = &fitted;
     let mut out = Vec::new();
-    for (r, s) in crate::ride::setups(design, graph).into_iter().enumerate() {
-        let Ok(s) = s else { continue };
+    for s in crate::ride::setups(design, graph).into_iter().flatten() {
         let groups = crate::ride_motion::ride_groups(design, graph, &s);
-        let (carriers, wheel_idler) = (groups.carriers, groups.wheel_idler);
-        let t0 = std::time::Instant::now();
-        let mut ca = check_one(design, graph, solved, fitted, backend, r, &s, &carriers);
-        note(&format!("ride #{r}: open chain + into the track"), t0);
-        let t0 = std::time::Instant::now();
-        if ca.unavailable.is_none() {
-            let station = match &ca.mode {
-                RideAssembly::Thread { entry, .. } => *entry,
-                _ => design.rides[r].phase,
-            };
-            // W5c: the closing joint's collar — parked through the closing snap, locked
-            // right after it (the sequence's last step).
-            let collars = collars(design, graph, solved, &s);
-            let closing_collar = collars.iter().find(|c| c.joint == 0);
-            let (closing, lock) = closing_step(
-                design,
-                graph,
-                solved,
-                fitted,
-                backend,
-                &s,
-                &carriers,
-                &wheel_idler,
-                station,
-                closing_collar,
-            );
-            ca.closing = closing;
-            ca.locks.extend(lock);
-        }
-        note(&format!("ride #{r}: closing snap + its lock"), t0);
-        out.push(ca);
+        let carriers = &groups.carriers;
+        out.push(check_ride(
+            design,
+            graph,
+            solved,
+            fitted,
+            backend,
+            (&s, carriers),
+            &groups.wheel_idler,
+        ));
     }
     out
+}
+
+/// The members that a ride's chain is put together of and into: its track, its links, and the collars that lock those to
+/// each other.
+pub(crate) fn own_members(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    s: &RideSetup,
+) -> Vec<usize> {
+    let collars = collars(design, graph, solved, s);
+    let collars = collars.iter().map(|c| c.member);
+    let own = std::iter::once(s.track_member).chain(s.links.iter().copied());
+    own.chain(collars).collect()
+}
+
+/// [`check`] of one ride with nothing there but its [`own_members`]: not what a link carries, nor what stands on the
+/// track or beside it.
+pub(crate) fn check_alone(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    placements: &Placements,
+    s: &RideSetup,
+    backend: &mut impl GeometryBackend,
+) -> ChainAssembly {
+    let own = own_members(design, graph, solved, s);
+    let is_own = |shape: &crate::ir::ShapeId| own.iter().any(|&m| graph.parts[m].shape == *shape);
+    let mut alone = Fitted {
+        members: placements.clone(),
+        hardware: Vec::new(),
+    };
+    alone.members.retain(|(shape, _)| is_own(shape));
+    let groups = crate::ride_motion::ride_groups(design, graph, s);
+    let mut carriers = groups.carriers;
+    for (m, carrier) in carriers.iter_mut().enumerate() {
+        if !own.contains(&m) {
+            // (So it is of no link's group, and has no body.)
+            *carrier = Carrier::Static;
+        }
+    }
+    check_ride(
+        design,
+        graph,
+        solved,
+        &alone,
+        backend,
+        (s, &carriers),
+        &groups.wheel_idler,
+    )
+}
+
+/// [`check_fitted`] of one ride.
+fn check_ride(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    fitted: &Fitted,
+    backend: &mut impl GeometryBackend,
+    (s, carriers): (&RideSetup, &[Carrier]),
+    wheel_idler: &[bool],
+) -> ChainAssembly {
+    let r = s.ride;
+    let t0 = std::time::Instant::now();
+    let mut ca = check_one(design, graph, solved, fitted, backend, r, s, carriers);
+    note(&format!("ride #{r}: open chain + into the track"), t0);
+    let t0 = std::time::Instant::now();
+    if ca.unavailable.is_none() {
+        let station = match &ca.mode {
+            RideAssembly::Thread { entry, .. } => *entry,
+            _ => design.rides[r].phase,
+        };
+        // W5c: the closing joint's collar — parked through the closing snap, locked
+        // right after it (the sequence's last step).
+        let collars = collars(design, graph, solved, s);
+        let closing_collar = collars.iter().find(|c| c.joint == 0);
+        let (closing, lock) = closing_step(
+            design,
+            graph,
+            solved,
+            fitted,
+            backend,
+            s,
+            carriers,
+            wheel_idler,
+            station,
+            closing_collar,
+        );
+        ca.closing = closing;
+        ca.locks.extend(lock);
+    }
+    note(&format!("ride #{r}: closing snap + its lock"), t0);
+    ca
 }
 
 /// The CLOSING SNAP's path (see the module docs, step 3): joint 0's mover, with the chain

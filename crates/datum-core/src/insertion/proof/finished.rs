@@ -9,7 +9,7 @@
 //! - Of a bought body nobody knows whether it bends, opens or comes in pieces, nor what it came fastened to
 //!   ([`is_put_in`]). It is where it is drawn in the end, but nothing is shown by it on the way there.
 
-use super::{in_words, Collision, Proof};
+use super::{in_words, Collision, Why};
 use crate::assembly::{member_display_names, AssemblyGraph, SolveResult};
 use crate::assembly_collision::{as_judged, colliding_as_judged};
 use crate::geom::{placement_of, GeometryBackend, Handle, Placements};
@@ -194,7 +194,7 @@ impl<'a> Finished<'a> {
         let names = member_display_names(self.design, self.graph);
         let always = self.always_collide(pairs, backend);
         match in_words(&names, &always) {
-            Some(said) => Some(Collision::Always(Proof::Overlap { said })),
+            Some(said) => Some(Collision::Always(Why::Overlap { said }.into())),
             None => in_words(&names, pairs).map(Collision::Seen),
         }
     }

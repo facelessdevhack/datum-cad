@@ -247,7 +247,8 @@ fn check_warns_about_keyed_conditional_retention() {
 fn a_blocked_assembly_motion_writes_nothing() {
     // Review 2 (probe): a bridge on the cup over the hanger — the ball cannot come down
     // through it (it must rise ~6 mm to clear the hooks), so the snap joint cannot be put
-    // together. `build -o` used to PASS and write; now E0737, exit 1, nothing written.
+    // together. `build -o` used to PASS and write; now exit 1, nothing written: the bridge is in the room of the
+    // socket's own fingers (E0739), so nothing is proven about its push, and the order is only not found (W0721).
     let dir = tmp("bridge");
     let src = pair(SNAP, false).replace(
         "let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);",
@@ -259,7 +260,10 @@ fn a_blocked_assembly_motion_writes_nothing() {
     let out = dir.join("bridge.stl");
     let (code, _, stderr) = run(&["build", &src, "-o", out.to_str().unwrap()], &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("E0737"), "{stderr}");
+    assert!(
+        stderr.contains("[E0739]") && stderr.contains("[W0721]"),
+        "{stderr}"
+    );
     assert!(
         !out.exists(),
         "a joint that cannot be assembled must not be written"

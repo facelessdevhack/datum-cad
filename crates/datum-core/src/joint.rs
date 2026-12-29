@@ -6964,13 +6964,7 @@ impl JointReport {
     }
 
     fn apply(&mut self, order: &crate::insertion::InsertionOrder, scope: Option<usize>) {
-        let verdict = if order.has_no_order() {
-            Status::Fail
-        } else if order.is_indeterminate() {
-            Status::Indeterminate
-        } else {
-            Status::Pass
-        };
+        let verdict = order.status();
         for r in &mut self.rows {
             if scope.is_some_and(|g| g != r.site.scope) {
                 continue;

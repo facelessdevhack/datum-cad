@@ -3,6 +3,9 @@
 //! carriage is clear of its track, a path swept over whole laps must still be checked
 //! between them, and a TRACK that travels over a carriage that holds without it is judged as the
 //! same carriage on that track is.
+mod common;
+
+use common::orders::{says, APART};
 use datum_core::assembly::{build_graph, solve, ClaimKind};
 use datum_core::discharge::Status;
 use datum_core::retention::ClaimResult;
@@ -143,13 +146,13 @@ fn an_undecided_threading_counts_only_for_the_state_it_was_met_in() {
     // undecided threading of the tests was met in the last state; seam=none
     // (Its right end is closed by a wall on the path itself, at x = 56.)
     let order = mounted(&with_a_bolt_and_a_sealed_plug("104mm", "106mm"));
-    assert!(order.has_no_order(), "{order:#?}");
+    assert_eq!(says(&order), APART, "{order:#?}");
     assert_eq!(order.blocked, [3], "{}", order.detail);
     assert!(order.detail.contains("are trapped"), "{}", order.detail);
-    // With a wall across the left end too the carriage is still undecided at the end: that one
-    // does explain the parts left, and the verdict stays INDETERMINATE.
+    // With a wall across the left end too the carriage is still undecided at the end, and told; the plug
+    // is shut in all the same, and that is proven.
     let order = mounted(&with_a_bolt_and_a_sealed_plug("0mm", "106mm"));
-    assert!(order.is_indeterminate(), "{order:#?}");
+    assert_eq!(says(&order), APART, "{order:#?}");
     assert_eq!(order.blocked, [1, 3], "{}", order.detail);
     assert!(
         order.detail.contains("the carriage #1") && order.detail.contains("part #0"),

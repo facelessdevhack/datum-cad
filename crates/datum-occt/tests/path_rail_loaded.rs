@@ -1,6 +1,9 @@
 //! A `rail_along` carriage (or its track) threaded in TOGETHER with what it carries, on the kernel:
 //! what a roof on the track keeps on the carriage is put on it on the bench, and the lot goes in as
 //! one unit, every part and bolt of it swept along the way.
+mod common;
+
+use common::orders::{says, Says};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::insertion::{solve_order_with_search, InsertionOrder, OrderSearch};
 use datum_occt::OcctBackend;
@@ -959,7 +962,7 @@ fn a_unit_held_to_the_track_is_not_threaded_off_it() {
             "glue(provide(track.tie, Seat { d: 1mm }, move(side, hx, -14.9mm, 11mm)), provide(plate.tie, Seat { d: 1mm }, move(side, hx, -14.9mm, 11mm)));",
         ),
     ]);
-    assert!(order.has_no_order(), "{order:#?}");
+    assert_eq!(says(&order), Says::NotFound, "{order:#?}");
     // A rod it slides on holds nothing fast: it is not led along its path, which proves nothing.
     let (order, _) = plateless(&[
         (

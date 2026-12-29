@@ -74,7 +74,7 @@ use crate::imported_files::{changed_asset, fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 11;
+pub const CACHE_FORMAT_VERSION: u32 = 12;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -247,6 +247,14 @@ struct DiagRec {
 struct OrderRec {
     scope: usize,
     outcome: u8,
+    /// The reason and the words of the proof that there is no order ([`datum_core::insertion::Proof`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proof: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    no_way: Option<NoWayRec>,
+    /// The connectors of the hardware that goes in in no order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hopeless_hardware: Vec<usize>,
     order: Vec<usize>,
     blocked: Vec<usize>,
     detail: String,
@@ -329,6 +337,54 @@ struct StuckHardwareRec {
     kind: HardwareKindRec,
     blocker: Option<usize>,
     why: String,
+}
+
+/// A [`datum_core::insertion::NoWay`].
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct NoWayRec {
+    stuck: Vec<StuckRec>,
+    more: usize,
+    tried: String,
+    limited: bool,
+    notes: Vec<String>,
+}
+
+/// A name, and the number of a member.
+type BodyRec = (String, Option<usize>);
+
+/// Each part, how far (mm, `f64::to_bits`) it gets in which direction, and what is in its way.
+type StuckRec = (BodyRec, Option<(u64, [u64; 3])>, Vec<BodyRec>);
+
+fn no_way_rec(n: &datum_core::insertion::NoWay) -> NoWayRec {
+    let body = |b: &datum_core::insertion::Body| (b.name.clone(), b.member);
+    let stuck = n.stuck.iter().map(|s| {
+        let far = s.farthest.map(|(mm, axis)| (mm.to_bits(), vec_bits(axis)));
+        (body(&s.part), far, s.in_the_way.iter().map(body).collect())
+    });
+    NoWayRec {
+        stuck: stuck.collect(),
+        more: n.more,
+        tried: n.tried.clone(),
+        limited: n.limited,
+        notes: n.notes.clone(),
+    }
+}
+
+fn no_way_of(r: NoWayRec) -> datum_core::insertion::NoWay {
+    let body = |(name, member): BodyRec| datum_core::insertion::Body { name, member };
+    let stuck = r.stuck.into_iter();
+    let stuck = stuck.map(|(part, far, by)| datum_core::insertion::Stuck {
+        part: body(part),
+        farthest: far.map(|(mm, axis)| (f64::from_bits(mm), vec_of_bits(axis))),
+        in_the_way: by.into_iter().map(body).collect(),
+    });
+    datum_core::insertion::NoWay {
+        stuck: stuck.collect(),
+        more: r.more,
+        tried: r.tried,
+        limited: r.limited,
+        notes: r.notes,
+    }
 }
 
 /// A [`datum_core::insertion::JointWay`], `f64::to_bits`.
@@ -777,9 +833,12 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                 scope: *scope,
                 outcome: match o.outcome {
                     OrderOutcome::Ordered => 0,
-                    OrderOutcome::Blocked => 1,
+                    OrderOutcome::Blocked(_) => 1,
                     OrderOutcome::Indeterminate => 2,
                 },
+                proof: (o.proof()).map(|p| (p.reason().to_string(), p.said().to_string())),
+                no_way: o.no_way.as_ref().map(no_way_rec),
+                hopeless_hardware: o.hopeless_hardware.iter().copied().collect(),
                 order: o.order.clone(),
                 blocked: o.blocked.clone(),
                 detail: o.detail.clone(),
@@ -979,10 +1038,13 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
         {
             return None;
         }
-        let outcome = match o.outcome {
-            0 => OrderOutcome::Ordered,
-            1 => OrderOutcome::Blocked,
-            2 => OrderOutcome::Indeterminate,
+        // (No order without its proof.)
+        let outcome = match (o.outcome, o.proof) {
+            (0, None) => OrderOutcome::Ordered,
+            (1, Some((reason, said))) => {
+                OrderOutcome::Blocked(datum_core::insertion::Proof::recorded(&reason, said)?)
+            }
+            (2, None) => OrderOutcome::Indeterminate,
             _ => return None,
         };
         let mut chain_diagnostics = Vec::with_capacity(o.chain_diagnostics.len());
@@ -993,6 +1055,8 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
             o.scope,
             InsertionOrder {
                 outcome,
+                no_way: o.no_way.map(no_way_of),
+                hopeless_hardware: o.hopeless_hardware.into_iter().collect(),
                 order: o.order,
                 blocked: o.blocked,
                 detail: o.detail,
@@ -1569,6 +1633,8 @@ mod tests {
         // 17 significant digits that serde_json's default parser reads back 1 ULP off
         let tight = f64::from_bits(0x4043_b70e_a022_798f);
         assert_eq!(tight.to_string(), "39.430133835633676");
+        let proof = datum_core::insertion::Proof::recorded("never-apart", "p".into());
+        let proof = proof.expect("a reason that proofs have");
         let v = Verdict {
             kernel: vec![KernelProof {
                 connector: 3,
@@ -1580,7 +1646,25 @@ mod tests {
             orders: vec![(
                 1,
                 InsertionOrder {
-                    outcome: OrderOutcome::Blocked,
+                    outcome: OrderOutcome::Blocked(proof),
+                    no_way: Some(datum_core::insertion::NoWay {
+                        stuck: vec![datum_core::insertion::Stuck {
+                            part: datum_core::insertion::Body {
+                                name: "lid".into(),
+                                member: Some(1),
+                            },
+                            farthest: Some((tight, [0.0, -0.0, tight])),
+                            in_the_way: vec![datum_core::insertion::Body {
+                                name: "M3x8".into(),
+                                member: None,
+                            }],
+                        }],
+                        more: 2,
+                        tried: "t".into(),
+                        limited: true,
+                        notes: vec!["n".into()],
+                    }),
+                    hopeless_hardware: std::collections::BTreeSet::from([7]),
                     order: vec![0, 2],
                     blocked: vec![1],
                     detail: "x".into(),
@@ -1814,6 +1898,13 @@ mod tests {
             });
         }
         assert!(verdict_of(damaged).is_none());
+        // "No order" is read with its proof only: not from an entry that has none, nor one nobody knows.
+        for proof in [None, Some(("tried".to_string(), "p".to_string()))] {
+            let mut bare: Entry = serde_json::from_slice(&json).unwrap();
+            assert!(bare.orders[0].proof.is_some());
+            bare.orders[0].proof = proof;
+            assert!(verdict_of(bare).is_none());
+        }
         // NaN != NaN, so compare every float bit for bit
         let bits = |o: &InsertionOrder| {
             let w: Vec<Option<[u64; 3]>> = o

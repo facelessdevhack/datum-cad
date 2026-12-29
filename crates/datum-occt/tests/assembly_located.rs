@@ -6,6 +6,9 @@
 //! Measured values are asserted with tolerance bands (OCCT geometry is not promised
 //! bit-reproducible across platforms).
 
+mod common;
+
+use common::orders::{says, Says, BOLTS, COLLIDE};
 use datum_core::accessibility::check_accessibility;
 use datum_core::assembly::{
     build_graph, connector_is_located, loose_parts, member_display_names, solve, ClaimKind,
@@ -15,7 +18,7 @@ use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
 use datum_core::geom::GeometryBackend;
 use datum_core::insertion::{
-    solve_order, solve_order_with_search, HardwareStep, InsertionOrder, OrderOutcome, OrderSearch,
+    solve_order, solve_order_with_search, HardwareStep, InsertionOrder, OrderSearch,
 };
 use datum_core::ir::Design;
 use datum_core::mounting::instructions;
@@ -127,7 +130,7 @@ fn the_glued_assembly_example_is_fully_constrained_clear_ordered_and_reachable()
     assert_eq!(access.reachable(), 3, "{:?}", access.fasteners);
 
     let order = solve_order(&d, &g, &s, &mut b);
-    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    assert_eq!(says(&order), Says::Ordered, "{}", order.detail);
     let pos = |m: usize| order.order.iter().position(|&x| x == m).unwrap();
     assert!(
         pos(1) < pos(3) && pos(2) < pos(3),
@@ -148,7 +151,7 @@ fn insertion_order_is_found_whatever_order_the_members_are_written_in() {
     let g = build_graph(&d);
     let s = solve(&d, &g);
     let order = solve_order(&d, &g, &s, &mut OcctBackend::new());
-    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    assert_eq!(says(&order), Says::Ordered, "{}", order.detail);
     let pos = |m: usize| order.order.iter().position(|&x| x == m).unwrap();
     // members: 0 base, 1 cover, 2 pad, 3 disc, 4 board
     assert!(pos(3) < pos(1) && pos(4) < pos(1), "{:?}", order.order);
@@ -291,7 +294,7 @@ fn a_panel_mounted_socket_passes_through_its_hole_and_is_fully_constrained() {
         col.pairs
     );
     let order = solve_order(&d, &g, &s, &mut b);
-    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    assert_eq!(says(&order), Says::Ordered, "{}", order.detail);
 }
 
 #[test]
@@ -316,12 +319,7 @@ fn a_located_bayonet_is_not_ordered_by_a_straight_withdrawal_alone() {
     let s = solve(&d, &g);
     let mut b = OcctBackend::new();
     let order = solve_order(&d, &g, &s, &mut b);
-    assert_eq!(
-        order.outcome,
-        OrderOutcome::Indeterminate,
-        "{}",
-        order.detail
-    );
+    assert_eq!(says(&order), Says::NotMeasured, "{}", order.detail);
     assert!(order.detail.contains("bayonet"), "{}", order.detail);
     // Value: protects=the place a machine is locked into needs no twist of its own, located or not;
     // fails_when=the twist is asked for before the place is left out (INDETERMINATE); why_new=no place had
@@ -341,7 +339,7 @@ fn a_located_bayonet_is_not_ordered_by_a_straight_withdrawal_alone() {
         assert_eq!(kinds.all(|c| connector_is_located(&d, c)), located);
         let g = build_graph(&d);
         let order = solve_order(&d, &g, &solve(&d, &g), &mut b);
-        assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+        assert_eq!(says(&order), Says::Ordered, "{}", order.detail);
         assert_eq!(order.order, [0]);
     }
 }
@@ -371,7 +369,7 @@ fn a_part_nested_in_a_tilted_pocket_is_placed_and_collision_free() {
     assert!(!col.has_collision(), "{:?}", col.pairs);
     assert_eq!(col.indeterminate(), 0);
     let order = solve_order(&d, &g, &s, &mut b);
-    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    assert_eq!(says(&order), Says::Ordered, "{}", order.detail);
     // Nothing closes over it: lifting out along the tilted axis is free.
     let loose = loose_parts(&d, &g, &s);
     let report = prove_retention(&d, &g, &s, &loose, &mut b);
@@ -416,7 +414,7 @@ fn a_long_beam_under_a_post_arm_goes_in_before_the_post() {
         let s = solve(&d, &g);
         let mut b = OcctBackend::new();
         let order = solve_order(&d, &g, &s, &mut b);
-        assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+        assert_eq!(says(&order), Says::Ordered, "{}", order.detail);
         assert_eq!(order.order, want, "arm at y {arm_y}: {}", order.detail);
     }
 }
@@ -503,12 +501,7 @@ fn glue_operand_order_never_changes_the_insertion_verdict_or_order() {
     ];
     for (what, src) in &variants {
         let order = order_both_searches(src);
-        assert_eq!(
-            order.outcome,
-            OrderOutcome::Ordered,
-            "{what}: {}",
-            order.detail
-        );
+        assert_eq!(says(&order), Says::Ordered, "{what}: {}", order.detail);
         // The beam lifts off first, then the posts: it goes in last.
         assert_eq!(order.order, vec![0, 2, 1, 3], "{what}: {}", order.detail);
     }
@@ -547,12 +540,7 @@ fn a_part_leaves_along_whichever_of_its_connectors_axes_is_clear() {
     ];
     for (what, src) in &variants {
         let order = order_both_searches(src);
-        assert_eq!(
-            order.outcome,
-            OrderOutcome::Ordered,
-            "{what}: {}",
-            order.detail
-        );
+        assert_eq!(says(&order), Says::Ordered, "{what}: {}", order.detail);
         assert_eq!(order.order, vec![0, 1], "{what}");
     }
 }
@@ -569,7 +557,7 @@ fn a_bracket_with_blocked_mate_axes_can_leave_through_an_open_end() {
         )],
     );
     let order = order_both_searches(&src);
-    assert_eq!(order.outcome, OrderOutcome::Ordered, "{}", order.detail);
+    assert_eq!(says(&order), Says::Ordered, "{}", order.detail);
     let path = &order.rigid_paths[&1];
     assert!(path.poses.last().unwrap().offset[1].abs() > 20.0);
 }
@@ -592,12 +580,7 @@ fn a_thin_part_never_passes_through_material_between_two_samples() {
     );
     for (what, src) in [("thin roof", src), ("thick roof", thick)] {
         let order = order_both_searches(&src);
-        assert_eq!(
-            order.outcome,
-            OrderOutcome::Ordered,
-            "{what}: {}",
-            order.detail
-        );
+        assert_eq!(says(&order), Says::Ordered, "{what}: {}", order.detail);
         let path = &order.rigid_paths[&1];
         assert!(
             path.poses.iter().all(|p| p.offset[2].abs() < 1e-8),
@@ -830,6 +813,7 @@ fn bolts_on_and_beside_a_rides_chain() {
         (
             edited(&[("cylinder(2.5mm, 4mm", "cylinder(2.5mm, 1mm")]),
             "`b7` (part #15) has no hole for its shank there",
+            BOLTS,
         ),
         (
             edited(&[(
@@ -837,19 +821,23 @@ fn bolts_on_and_beside_a_rides_chain() {
                 "pad1.hole, cap_screw(M3, 10)",
             )]),
             "`ISO 4762 M3x10` runs into `b3` (part #9) in the closed chain",
+            COLLIDE,
         ),
         (
             one_washer.clone(),
             "link 5's tag5 collides with cover while threaded along the path",
+            COLLIDE,
         ),
         (
             one_waits,
             "link 5's tag5 collides with cover while threaded along the path",
+            COLLIDE,
         ),
         // (Under the roof there is no room for its tool then.)
         (
             edited(&[("let tag5 = tag(top)", "let tag5 = reference(tag(top))")]),
             "`cover` (part #2) is in the way of its tool",
+            Says::NotFound,
         ),
     ];
     std::thread::scope(|s| {
@@ -886,13 +874,13 @@ fn bolts_on_and_beside_a_rides_chain() {
                 assert!(at(pair[0]) < at(pair[1]), "{pair:?}: {steps:#?}");
             }
         });
-        for (src, why) in &no_order {
+        for (src, why, said) in &no_order {
             s.spawn(move || {
                 let design = design_of(src);
                 let graph = build_graph(&design);
                 let solved = solve(&design, &graph);
                 let order = solve_order(&design, &graph, &solved, &mut OcctBackend::new());
-                assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+                assert_eq!(says(&order), *said, "{}", order.detail);
                 assert!(order.detail.contains(why), "{}", order.detail);
                 // (And only of the rest is it said that there is an order.)
                 let told = order.detail.matches("insertion order exists").count();
@@ -1195,7 +1183,7 @@ fn roofed(j: Joint, pitch: Length) -> (Solid, Solid, Solid) {
             assert!(
                 order.is_indeterminate(),
                 "{:?}: {}",
-                order.outcome,
+                says(&order),
                 order.detail
             );
             let told = "not shown to go on past the links beside its own";
@@ -1293,7 +1281,7 @@ fn tag(inner: Length) -> Solid {
                 let order = solve_order(&design, &graph, &solved, &mut OcctBackend::new());
                 let detail = &order.detail;
                 if inner == "11.3mm" {
-                    assert!(order.is_indeterminate(), "{:?}: {detail}", order.outcome);
+                    assert!(order.is_indeterminate(), "{:?}: {detail}", says(&order));
                     let told = "with the lock collars of the link parked, as its snaps need them";
                     assert!(detail.contains("`tag4`"), "{detail}");
                     assert!(detail.contains(told), "{detail}");
@@ -1334,12 +1322,8 @@ fn main() {{
 fn a_thin_wall_is_in_the_way_of_a_thin_part() {
     let trapped = |what: &str, src: &str| {
         let order = order_both_searches(src);
-        assert_eq!(
-            order.outcome,
-            OrderOutcome::Blocked,
-            "{what}: {}",
-            order.detail
-        );
+        // (A thin wall is none for the proof: a way may share as much with a part as passing it takes.)
+        assert_eq!(says(&order), Says::NotFound, "{what}: {}", order.detail);
         assert_eq!(order.blocked, [1], "{what}");
     };
     for (d, wall) in [(1.0, 0.05), (1.6, 0.3)] {
@@ -1451,22 +1435,17 @@ fn main() {{
         ))
     };
     let skin = "fuse(bored, move(cylinder(4mm, 0.05mm, z), 0mm, 0mm, 2mm))";
-    for (what, deep, plate, locate, goes_in) in [
-        ("deep enough", 11.0, "bored", true, true),
-        ("too shallow", 10.95, "bored", true, false),
-        ("a skin over the hole", 20.0, skin, true, false),
-        ("deep enough", 11.0, "bored", false, true),
-        ("too shallow", 10.95, "bored", false, false),
+    // (Where it has a locator it stands only 0.05 mm deep in the material: too little for a proof.)
+    for (what, deep, plate, locate, said) in [
+        ("deep enough", 11.0, "bored", true, Says::Ordered),
+        ("too shallow", 10.95, "bored", true, Says::NotFound),
+        ("a skin over the hole", 20.0, skin, true, Says::NotFound),
+        ("deep enough", 11.0, "bored", false, Says::Ordered),
+        ("too shallow", 10.95, "bored", false, BOLTS),
     ] {
         let d = bolted(deep, plate, locate);
         let g = build_graph(&d);
         let order = solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new());
-        assert_eq!(
-            order.is_ordered(),
-            goes_in,
-            "{what}, {locate}: {}",
-            order.detail
-        );
-        assert!(goes_in || order.outcome == OrderOutcome::Blocked, "{what}");
+        assert_eq!(says(&order), said, "{what}, {locate}: {}", order.detail);
     }
 }

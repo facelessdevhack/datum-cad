@@ -5,8 +5,11 @@
 //! as one piece with the part it sits on (`Fused`), and as `reference(…)` (`Bought`). How much room
 //! there is over the body is known in numbers, so the fused machine's verdict is too; the bought one
 //! goes together where one of the other two does.
+mod common;
+
+use common::orders::{says, Says};
 use datum_core::assembly::{build_graph, solve};
-use datum_core::insertion::{solve_order_with_search, InsertionOrder, OrderOutcome, OrderSearch};
+use datum_core::insertion::{solve_order_with_search, InsertionOrder, OrderSearch};
 use datum_occt::OcctBackend;
 
 /// The insertion order of `src` and its mounting instructions, on the view the commands search.
@@ -24,7 +27,7 @@ fn mounted_by(src: &str, search: OrderSearch) -> (InsertionOrder, String) {
 
 fn ordered(src: &str) -> bool {
     let (order, _) = mounted_by(src, OrderSearch::Pruned);
-    let decided = order.outcome != OrderOutcome::Indeterminate;
+    let decided = says(&order) != Says::NotMeasured;
     assert!(decided, "{}\n{src}", order.detail);
     order.is_ordered()
 }
@@ -343,7 +346,7 @@ fn a_bought_body_passes_where_a_fused_one_or_a_part_of_its_own_does() {
 fn a_bought_part_that_only_rests_counts() {
     let low = tunnel(&mut Draw(1), -2.0).source(As::Bought("rest"), true, false);
     let (order, _) = mounted_by(&low, OrderSearch::Pruned);
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     assert!(named(&order, "servo"), "{}", order.detail);
     assert!(ordered(&placed(&low, "servo")));
     let high = tunnel(&mut Draw(1), 2.0).source(As::Bought("rest"), false, false);
@@ -437,7 +440,7 @@ fn a_bolt_into_the_place_goes_in_past_all_of_it() {
             assert_eq!((&order.order[..], order.hardware.len()), (after, 1));
             assert!(text.contains("and tighten: it holds `base` to `"), "{text}");
             let (order, _) = mounted_by(blocked, search);
-            assert!(order.has_no_order(), "{}", order.detail);
+            assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
             let why = format!("`{hood}` (part #");
             assert!(order.detail.contains(&why), "{}", order.detail);
         }
@@ -463,7 +466,7 @@ fn what_keeps_lowered_parts_out_is_named() {
     );
     for (source, name) in [(shut_in, "block"), (hooded.as_str(), "hood")] {
         let (order, _) = mounted_by(source, OrderSearch::Pruned);
-        assert!(order.has_no_order(), "{}", order.detail);
+        assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
         let it_is = named_with(&order, "there is an order", name);
         assert!(it_is, "{}", order.detail);
         assert!(ordered(&placed(source, name)));
@@ -478,7 +481,7 @@ fn what_keeps_lowered_parts_out_is_named() {
     let (order, _) = mounted_by(below, OrderSearch::Pruned);
     let word = "`hood`, the first part, is bought and in the way: if the machine stands in it, name a part of \
                 the machine first in `assembly(…)`, and write `place(hood);`";
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     assert!(order.detail.ends_with(word), "{}", order.detail);
 }
 
@@ -561,7 +564,7 @@ fn main() {
 ";
     for (source, name) in [(servo.as_str(), "servo"), (panel, "panel")] {
         let (order, _) = mounted_by(source, OrderSearch::Pruned);
-        assert!(order.has_no_order(), "{name}: {}", order.detail);
+        assert_eq!(says(&order), Says::NotFound, "{name}: {}", order.detail);
         assert!(named(&order, name), "{}", order.detail);
         let (order, _) = mounted_by(&placed(source, name), OrderSearch::Pruned);
         assert!(order.is_ordered(), "{name}: {}", order.detail);
@@ -635,7 +638,7 @@ fn a_bought_body_is_on_its_part_whichever_of_the_two_has_the_pocket() {
     }
     let wide = over(&lid(&mut draw, -1.5), true);
     let (order, _) = mounted_by(&wide, OrderSearch::Pruned);
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     assert!(named(&order, "servo"), "{}", order.detail);
 }
 
@@ -671,7 +674,7 @@ fn what_the_ground_part_is_screwed_to_is_not_left_out_without_a_word() {
         )
     };
     let (order, _) = hooded("14mm");
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     assert!(named(&order, "motor"), "{}", order.detail);
     let (order, text) = hooded("44mm");
     assert!(order.is_ordered(), "{}", order.detail);
@@ -716,7 +719,7 @@ fn a_bought_block_on_the_ground_makes_no_unit_of_two_parts() {
 ";
     let frame = cartridge[main..begin].replacen("fn main() {\n    process fdm;\n", "", 1);
     let (order, _) = mounted_by(&written(&(frame + parts), true), OrderSearch::Pruned);
-    assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
 }
 
 // Value: protects=a part that hangs on a bought one goes on after the part that carries that, and the step
@@ -830,7 +833,7 @@ fn a_bolt_goes_in_past_a_bought_body() {
     let beside = with_the_arm_at("26mm");
     assert!(beside.is_ordered(), "{}", beside.detail);
     let over = with_the_arm_at("17mm");
-    assert_eq!(over.outcome, OrderOutcome::Blocked, "{}", over.detail);
+    assert_eq!(says(&over), Says::NotFound, "{}", over.detail);
     let why = "`servo` (part #2) is in the way of its tool";
     assert!(over.detail.contains(why), "{}", over.detail);
 }
@@ -871,7 +874,7 @@ fn a_board_is_lifted_with_the_bought_body_on_it() {
     assert_eq!(low.maneuvers.len(), 1, "{low:#?}");
     assert_eq!(low.order, [0, 1]);
     let high = board("22mm");
-    assert_eq!(high.outcome, OrderOutcome::Blocked, "{}", high.detail);
+    assert_eq!(says(&high), Says::NotFound, "{}", high.detail);
 }
 
 // Value: protects=a bought body that was moved aside with its part and turns out to go on later goes on
@@ -988,7 +991,7 @@ fn bought_bodies_come_apart_past_their_own_bolts() {
         "{text}"
     );
     let (order, _) = mounted_by(&written(&covered(6), true), OrderSearch::Pruned);
-    assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     let why = "`ISO 4762 M3x6` does not reach its thread";
     assert!(order.detail.contains(why), "{}", order.detail);
 }
@@ -1101,7 +1104,7 @@ fn main() {";
         for (mouth, more, on_it) in [("4mm", "", "pill"), ("5.6mm", hat, "pill, hat")] {
             s.spawn(move || {
                 let (order, _) = pod(mouth, "1mm", "90deg", more, on_it);
-                assert_eq!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+                assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
                 let why = "`pill` (part #6) cannot be put onto its link `b3` (part #5)";
                 assert!(order.detail.contains(why), "{}", order.detail);
             });
@@ -1329,7 +1332,7 @@ fn what_covers_a_bolt_into_the_place_goes_in_past_that() {
     for open in [String::new(), window("39mm", "0.5mm", "28mm")] {
         let src = in_a_case(false, &open, "", "");
         let (order, _) = mounted_by(&src, OrderSearch::Pruned);
-        assert!(order.has_no_order(), "{open}: {}", order.detail);
+        assert_eq!(says(&order), Says::NotFound, "{open}: {}", order.detail);
         let why = "`lid` (part #1), in the way of `ISO 4762 M3x10`, would have to go in after that, when the machine \
                    stands in its place (`place`): `case` (part #2) is in its way then";
         assert!(order.detail.contains(why), "{open}: {}", order.detail);
@@ -1425,7 +1428,7 @@ fn all_of_the_place_is_in_the_way_of_what_goes_in_there() {
         in_a_case(false, wide, &more, ", beam")
     };
     let (order, _) = mounted_by(&beam("0mm"), OrderSearch::Pruned);
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     assert!(
         order.detail.contains("`beam` (part #2) is in its way then"),
         "{}",
@@ -1451,7 +1454,7 @@ fn all_of_the_place_is_in_the_way_of_what_goes_in_there() {
         )
     };
     let (order, _) = mounted_by(&rail("0mm"), OrderSearch::Pruned);
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     set_in(&rail("-5mm"));
 }
 
@@ -1528,7 +1531,7 @@ fn a_printed_screw_into_the_place_is_a_bolt_into_it() {
     assert!(all.is_sorted(), "{steps:#?}");
     // Under a roof.
     let (order, _) = mounted_by(&machine("35mm", hole, head, ""), OrderSearch::Pruned);
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     let why = "`s` (part #1) goes in when the machine stands in its place (`place`): `case` (part #2) is in its \
                way then";
     assert!(order.detail.contains(why), "{}", order.detail);
@@ -1573,7 +1576,7 @@ fn main() {{
     assert_eq!((&order.order[..], at), (&[0, 1][..], [1, 0]));
     let shell = "cut(move(box(100mm, 100mm, 60mm), -30mm, -30mm, -60mm), fuse(slots, move(box(90mm, 90mm, 50mm), -25mm, -25mm, -54mm)))";
     let (order, _) = mounted_by(&machine(shell), OrderSearch::Pruned);
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     let why = "cannot be put in: `table` (part #2) is in its way";
     assert!(order.detail.contains(why), "{}", order.detail);
 }
@@ -1625,7 +1628,7 @@ fn a_rail_moves_nothing_of_the_place() {
     ];
     for (src, who) in cases {
         let (order, _) = mounted_by(&src, OrderSearch::Pruned);
-        assert!(order.has_no_order(), "{}\n{src}", order.detail);
+        assert_eq!(says(&order), Says::NotFound, "{}\n{src}", order.detail);
         assert!(order.detail.contains(who), "{}", order.detail);
         assert!(order.detail.contains("`roof` (part #"), "{}", order.detail);
     }
@@ -1663,7 +1666,7 @@ fn main() {{
     };
     // (Over the small bolt, clear of the tool of the one into the table.)
     let (order, _) = mounted_by(&machine("14mm"), OrderSearch::Pruned);
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     let why = "`ISO 4762 M3x10` cannot be put in: `pin` (part #5) is in the way of its tool";
     assert!(order.detail.contains(why), "{}", order.detail);
     let (order, _) = mounted_by(&machine("100mm"), OrderSearch::Pruned);
@@ -1706,13 +1709,18 @@ fn main() {{
         ("24mm", "-30mm, -30mm, 400mm"),
     ] {
         let (order, _) = mounted_by(&machine(deep, over), OrderSearch::Pruned);
-        assert!(order.has_no_order(), "{deep} {over}: {}", order.detail);
+        assert_eq!(
+            says(&order),
+            Says::NotFound,
+            "{deep} {over}: {}",
+            order.detail
+        );
         let why = "`ISO 4762 M8x25` cannot be put in: `hood` (part #4) is in the way of its tool";
         assert!(order.detail.contains(why), "{}", order.detail);
     }
     // (Over the rim of the cap, clear of the bolt and its tool.)
     let (order, _) = mounted_by(&machine("14mm", "12mm, -30mm, 80mm"), OrderSearch::Pruned);
-    assert!(order.has_no_order(), "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     let why = "`cap` (part #2), in the way of `ISO 4762 M8x25`, would have to go in after that, when the machine \
                stands in its place (`place`): `hood` (part #4) is in its way then";
     assert!(order.detail.contains(why), "{}", order.detail);

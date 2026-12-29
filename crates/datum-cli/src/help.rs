@@ -1,7 +1,7 @@
 //! `datum help <name>`: what the manuals say about ONE thing. They are far too long to read for
 //! a signature, so they are part of the program and only the passages about the name are printed:
-//! a builtin or any other name of the language, an error code, a section (`9.6`), a command, one of
-//! the two short guides, or the records of `datum assembly --json`.
+//! a builtin or any other name of the language, an error code, a section (`9.6`), a command, the verdicts
+//! `NO-ORDER` and `INDETERMINATE`, one of the two short guides, or the records of `datum assembly --json`.
 
 use std::process::ExitCode;
 
@@ -456,14 +456,21 @@ fn close_to(word: &str) -> Vec<String> {
         .collect()
 }
 
+/// The section of ERRORS.md on a word that a verdict of `datum assembly` begins with.
+fn verdict(word: &str) -> Option<&'static str> {
+    let known = ["NO-ORDER", "INDETERMINATE"];
+    let known = known.iter().any(|v| v.eq_ignore_ascii_case(word));
+    ERRORS.section(word).filter(|_| known)
+}
+
 /// `command`: the command line, for `datum help build`.
 pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> ExitCode {
     let [first, rest @ ..] = topic else {
         print!("{}", command.render_help());
         println!(
             "\n`datum help <name>` also knows every builtin (`cylinder`), every error code (`E0422`), the \
-             sections of the\nlanguage reference (`9.6`), two short guides (`quickstart`, \
-             `mechanisms`) and the `records` of `datum assembly --json`."
+             sections of the\nlanguage reference (`9.6`), the verdicts `NO-ORDER` and `INDETERMINATE`, two short guides \
+             (`quickstart`,\n`mechanisms`) and the `records` of `datum assembly --json`."
         );
         return ExitCode::SUCCESS;
     };
@@ -492,7 +499,7 @@ pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> Ex
     let wanted = name.trim_start_matches('§').trim();
     let found = if wanted.is_empty() {
         None
-    } else if let Some(section) = LANGUAGE.section(wanted) {
+    } else if let Some(section) = (LANGUAGE.section(wanted)).or_else(|| verdict(wanted)) {
         Some(section_shown(section, all))
     } else {
         about(wanted, all)

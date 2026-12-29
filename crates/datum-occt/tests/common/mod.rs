@@ -6,6 +6,7 @@
 pub mod bolts;
 pub mod letters;
 pub mod observe;
+pub mod orders;
 pub mod prefilter;
 pub mod splines;
 pub mod tessellated;

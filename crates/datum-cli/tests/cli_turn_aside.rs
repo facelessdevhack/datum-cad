@@ -32,6 +32,11 @@ fn assembly(source: &str, part: &str) -> (Option<i32>, String, String) {
     (out.status.code(), order.to_string(), step.to_string())
 }
 
+/// That no way was found. (Nothing proves that there is none: no part is wider than what it has to get through.)
+fn not_found(code: Option<i32>, order: &str) -> bool {
+    code == Some(3) && order.starts_with("INDETERMINATE: no way found for ")
+}
+
 /// How far (mm) the last leg of a step goes: "…, then 31.9 mm toward −X into place."
 fn last_leg(step: &str) -> f64 {
     let (_, last) = step
@@ -93,21 +98,17 @@ fn main() {{
 // Value: protects=a bought part that leaves its groove after 31 mm goes in in front of a post 32.7 mm from
 // its nose, and the step says how far it slides; 1 mm nearer than it needs it goes in in no way, and the
 // message does not offer to take it out of the check; fails_when=the first leg is as long as the part and
-// 2 mm (41.8 mm: NO-ORDER, `place(pump);`), or a length is believed without a sweep; why_new=#501;
+// 2 mm (41.8 mm: no way found, `place(pump);`), or a length is believed without a sweep; why_new=#501;
 // seam=none; no_claim=which way it turns.
 #[test]
 fn a_part_turns_aside_where_its_groove_ends() {
     slides_in(&pump(32.5), (31.0, 32.7), "moving down (−Z), then ");
     assert_eq!(assembly(&pump(32.5), "pump").0, Some(0));
     let (code, order, _) = assembly(&pump(29.8), "pump");
-    assert!(
-        code == Some(1) && order.starts_with("NO-ORDER: "),
-        "{order}"
-    );
-    assert!(
-        order.contains("without finding a way out") || order.contains("found no way out"),
-        "{order}"
-    );
+    assert!(not_found(code, &order), "{order}");
+    // (To the post: 29.8 mm from the bed, and 0.2 mm more from the nose.)
+    let far = "taken out of its place, it comes 30 mm toward +X, and there `base` (part #0) is in its way";
+    assert!(order.contains(far), "{order}");
     assert!(!order.contains("place("), "{order}");
 }
 
@@ -188,10 +189,7 @@ fn it_turns_aside_however_the_machine_stands() {
         };
         slides_in(&machine(32.0).source(), (31.0, 32.2), then);
         let (code, order, _) = assembly(&machine(30.0).source(), "pump");
-        assert!(
-            code == Some(1) && order.starts_with("NO-ORDER: "),
-            "{turned}: {order}"
-        );
+        assert!(not_found(code, &order), "{turned}: {order}");
     }
 }
 
@@ -305,10 +303,7 @@ fn main() {{
     let shift = last_leg(&step) / 2f64.sqrt();
     assert!(1.9 < shift && shift < 3.2, "{step}");
     let (code, order, _) = assembly(&case(40.0), "lid");
-    assert!(
-        code == Some(1) && order.starts_with("NO-ORDER: "),
-        "{order}"
-    );
+    assert!(not_found(code, &order), "{order}");
 }
 
 /// A lid of 40 x 36 x 15 mm glued on the floor of a pocket that is 0.1 mm wider at the back and the sides and
@@ -334,7 +329,7 @@ fn main() {{
 
 // Value: protects=a lid that has to be shifted by less than 1 mm to come past a lip is shifted and lifted
 // out, down to a shift of a tenth of a mm, and with a lip that reaches farther than the lid can be shifted
-// there is no way; fails_when=a way shorter than 1 mm is taken for play (NO-ORDER); why_new=#461; seam=none.
+// there is no way; fails_when=a way shorter than 1 mm is taken for play (none found); why_new=#461; seam=none.
 #[test]
 fn a_shift_of_less_than_a_millimetre_is_a_way() {
     for (front, over) in [(0.8, 0.4), (0.8, 0.6), (0.15, 0.05)] {
@@ -349,10 +344,7 @@ fn a_shift_of_less_than_a_millimetre_is_a_way() {
         assert!(step.contains("toward −Y into place"), "{step}");
     }
     let (code, order, _) = assembly(&lipped(0.8, 0.9), "lid");
-    assert!(
-        code == Some(1) && order.starts_with("NO-ORDER: "),
-        "{order}"
-    );
+    assert!(not_found(code, &order), "{order}");
 }
 
 // Value: protects=a way that is a little tilted is not told as one along an axis: followed for the 31 mm
@@ -552,7 +544,7 @@ fn main() {{
 // Value: protects=a way is found however fine the mesh of a body is that it is judged against: each of three
 // cubes slides 125.5 mm on under its roof and is lifted out, beside a ball of 20 000 triangles that none of
 // them comes near; fails_when=a share of the work is smaller than one sweep and is lost with it, or a pose is
-// priced by triangles that are nowhere near it (NO-ORDER, "reached its work limit"); why_new=#572 gave the
+// priced by triangles that are nowhere near it (none found, "ended at its limit of work"); why_new=#572 gave the
 // stuck parts one limit; seam=none; no_claim=how long it takes.
 #[test]
 fn a_fine_mesh_elsewhere_does_not_use_up_the_search() {
