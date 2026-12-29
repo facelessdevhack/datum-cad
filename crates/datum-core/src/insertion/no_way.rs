@@ -111,7 +111,9 @@ impl Stuck {
                 fmt((mm * 10.0).floor() / 10.0),
                 direction_words(axis)
             ),
-            _ => format!("{it} does not come out of its place: {by} {is} in its way"),
+            _ => format!(
+                "{it} does not come out of its place on any straight way that was tried: {by} {is} in its way"
+            ),
         })
     }
 }
