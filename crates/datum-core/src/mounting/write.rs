@@ -256,15 +256,20 @@ impl<'a> Writer<'a> {
         first.collect()
     }
 
-    /// What lies in the place before the machine is set into it is brought in a step of its own before that.
+    /// What lies in the place before the machine is set into it is brought to that, not to the machine.
     fn say_what_lies_there_first(&self, steps: &mut [Step]) {
         let place = self.named(&self.first_place());
-        let first =
-            |c: &Come| matches!(c.item, Item::Member(m) if self.order.there_first.contains(&m));
-        for step in steps.iter_mut().filter(|s| s.brings.iter().any(first)) {
-            step.text.push_str(&format!(
-                " It lies in {place} before the machine is set into that, over it: hold it there."
-            ));
+        for step in steps {
+            let mut brings = step.brings.iter().filter_map(|c| match c.item {
+                Item::Member(m) => Some(m),
+                _ => None,
+            });
+            if let Some(m) = brings.find(|m| self.order.there_first.contains(m)) {
+                step.text = format!(
+                    "Put `{}` where it goes in {place}, and hold it there: the machine is set into that over it.",
+                    self.name(m)
+                );
+            }
         }
     }
 

@@ -1229,11 +1229,19 @@ fn solve_order_located(
                 let out = judged.out.take();
                 (out.ways, out.told(order))
             };
-            // (Where the way out of the place that leaves the least behind finds no order, another one may.)
+            // Where the way out of the place that leaves the least behind finds no order, another one may: before
+            // the first one is searched for paths with turns, which takes long.
+            judged.in_short.set(true);
             let (ways, first) = on(0, wanted);
-            let mut others = (1..ways).filter(|_| !first.is_ordered());
+            if first.is_ordered() || ways < 2 {
+                return first;
+            }
             let ordered = |way| Some(on(way, Wanted::Order).1).filter(InsertionOrder::is_ordered);
-            others.find_map(ordered).unwrap_or(first)
+            if let Some(order) = (1..ways).find_map(ordered) {
+                return order;
+            }
+            judged.in_short.set(false);
+            on(0, wanted).1
         };
         judged.whatever_is_bought.set(false);
         let mut order = solve(Count::Aboard, Wanted::Verdict);
@@ -1401,6 +1409,7 @@ fn solve_order_located_on(
             let order = spots::wherever(&settled.bolts, |bolts| {
                 let own = Judged::default();
                 own.way_out.set(judged.way_out.get());
+                own.in_short.set(judged.in_short.get());
                 let order = solve_order_located_on(
                     (design, as_written),
                     graph,
@@ -1781,12 +1790,12 @@ fn solve_order_located_on(
         // A bolt between two bought bodies on one part goes along like them ([`aboard`]).
         geom.reload_hardware();
     }
-    let began = std::time::Instant::now();
     let springs = spring_poses.elements.iter().map(|s| s.members);
     let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
     let seats: Vec<usize> = springs.flat_map(|m| [m.a, m.b]).collect();
-    geom.leave_the_place(judged.way_out.get(), (solved, &parents), &seats, backend);
-    crate::ride_assembly::note("insertion order: out of the place as one", began);
+    if !geom.leave_the_place(judged.way_out.get(), (solved, &parents), &seats, backend) {
+        return indeterminate("there is no other way out of the place".to_string());
+    }
     judged.out.replace(geom.out.clone());
     if with_springs {
         let scene = (spring_poses, hardware);
@@ -1959,6 +1968,9 @@ fn solve_order_located_on(
             if let Some(still) = still {
                 stands_there = still;
                 continue;
+            }
+            if judged.in_short.get() && geom.out.ways > 1 {
+                return indeterminate("another way out of the place comes first".to_string());
             }
             if chain.is_empty() && !all_may_leave {
                 let near = place::over(&geom, &mut judge, backend, &state.present);
@@ -6666,7 +6678,11 @@ impl SpringSearch<'_> {
             return Vec::new();
         }
         let judge = self.judge.get_or_insert_with(|| spring_judge(geom));
-        place::over(geom, judge, backend, present)
+        // (What covers the others is a long question.)
+        match geom.free_of_the_left(judge, backend, present) {
+            Some(x) => vec![x],
+            None => place::over(geom, judge, backend, present),
+        }
     }
 
     /// Every part that comes out is out: so must the hardware be that is left
@@ -8624,6 +8640,8 @@ struct Judged {
     whatever_is_bought: std::cell::Cell<bool>,
     /// The way on which the machine leaves its place ([`far_side`]), and how it did in the last search.
     way_out: std::cell::Cell<usize>,
+    /// Whether a search gives up where another way may do.
+    in_short: std::cell::Cell<bool>,
     out: std::cell::RefCell<far_side::Out>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,

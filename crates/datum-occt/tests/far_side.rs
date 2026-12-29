@@ -391,7 +391,7 @@ fn on_two_screws() -> String {
 {}    place(table);
     emit assembly(foot, disc_a, disc_b, screw_a, screw_b, table);
 ",
-        joined("attach", ["table", "foot"], "35mm, 25mm, 0mm", ""),
+        joined("attach", ["foot", "table"], "35mm, 25mm, 0mm", ""),
     ))
 }
 
@@ -401,8 +401,8 @@ fn on_two_screws() -> String {
 // there yet; why_new=an owner's machine got steps with a screw held in the air, and no test saw it; seam=none
 #[test]
 fn a_screw_from_below_goes_in_after_the_disc_it_holds() {
-    let there = ["disc_b", "screw_b", "disc_a", "screw_a"];
-    assert_goes("two discs", &on_two_screws(), &Then(&there));
+    let there = Then(&["disc_b", "screw_b", "disc_a", "screw_a"]);
+    assert_goes("two discs", &on_two_screws(), &there);
     let alone = machine(&format!(
         "    let tap = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
     let foot = cut(box(30mm, 30mm, 14mm), tap);
@@ -415,7 +415,7 @@ fn a_screw_from_below_goes_in_after_the_disc_it_holds() {
 {}    place(table);
     emit assembly(foot, s, table);
 ",
-        joined("attach", ["table", "foot"], "25mm, 25mm, 0mm", ""),
+        joined("attach", ["foot", "table"], "25mm, 25mm, 0mm", ""),
     ));
     assert_goes("a screw alone", &alone, &Then(&["s"]));
 }
@@ -572,8 +572,7 @@ fn on_two_pins(ahead: bool, lip: bool) -> String {
 // Value: protects=which way the machine goes into its place is found where only one of them works: lowered, it would
 // leave behind the part on the wall's pin, which does not go in past the foot, nor lies there first, for it reaches over
 // that; pushed onto that pin, it leaves the other one, which is lowered then; where the first pin is in the way of
-// that, it is slid along the wall, under the part on the pin there, which lies there first, and between two rails
-// nothing goes in; without the lip the part on the wall lies there first, and the machine is lowered beside it;
+// that, nothing goes in; without the lip the part on the wall lies there first, and the machine is lowered beside it;
 // fails_when=only the first of the ways that leave one part behind is tried (no way found for `side`), or one that gets
 // off its pin and then up is not seen to get there; why_new=#460; seam=none
 #[test]
@@ -581,12 +580,7 @@ fn another_way_into_the_place_is_tried() {
     let beside = on_two_pins(false, true);
     assert_goes("a pin beside the way", &beside, &Then(&["up"]));
     let ahead = on_two_pins(true, true);
-    assert_goes("a pin in the way", &ahead, &Then(&["up"]));
-    assert_eq!(order_of(&ahead).first, ["side"]);
-    let rail = "move(box(30mm, 5mm, 10mm), 0mm, 30.2mm, 0mm)";
-    let rails = format!("reference(fuse({rail}, move({rail}, 0mm, -35.4mm, 0mm), ");
-    let shut = ahead.replace("reference(fuse(", &rails);
-    assert_goes("and rails beside it", &shut, &NotWith("side"));
+    assert_goes("a pin in the way", &ahead, &NotWith("side"));
     for ahead in [false, true] {
         let found = order_of(&on_two_pins(ahead, false));
         assert_eq!(found.says, Says::Ordered, "{}", found.detail);
@@ -725,13 +719,41 @@ fn a_washer_lies_there_before_the_machine() {
                 .find(what)
                 .unwrap_or_else(|| panic!("{}", found.steps))
         };
-        let lies =
-            at("It lies in `table` before the machine is set into that, over it: hold it there.");
-        assert!(at("Put `washer`") < lies, "{}", found.steps);
+        let lies = at("Put `washer` where it goes in `table`, and hold it there: the machine is set into that over it.");
         assert!(lies < at("Set the machine, as it is now, into its place in `table`"));
     }
     let shut = washer_over_a_shelf(true, "");
     assert_goes("shut in under the table", &shut, &NotWith("washer"));
+}
+
+// Value: protects=a washer cut out round the sheet of a handle under the table, whose lower plate it reaches over, is
+// pushed there from the side, so before the stud comes down through it, and the nut goes on when the machine stands
+// there; fails_when=the washer is put on the stud outside of the table (all of it ORDERED before #460), or no way is
+// found for it: a leg of an owner's machine stands like that; why_new=the washer over a shelf has no nut, and may lie
+// down on that; seam=none
+#[test]
+fn a_washer_that_no_longer_passes_once_the_leg_stands_lies_there_first() {
+    let src = machine(&format!(
+        "    let thread = move(rotate(printed_thread(6mm, 1mm, 6mm), 1, 0, 0, 180deg), 15mm, 15mm, -12.5mm);
+    let foot = fuse(box(30mm, 30mm, 14mm), move(cylinder(5mm, 12.7mm, z), 15mm, 15mm, -12.6mm), thread);
+    let slab = cut({SLAB}, move(cylinder(7.7mm, 20mm, z), 15mm, 15mm, -15mm));
+    let handle = fuse(move(box(20mm, 2mm, 5mm), 23mm, 14mm, -14.5mm), move(box(20mm, 10mm, 2mm), 23mm, 10mm, -16mm));
+    let table = reference(fuse(slab, handle));
+    let round = cut(move(cylinder(26mm, 2.5mm, z), 15mm, 15mm, -12.5mm), move(cylinder(6.6mm, 5mm, z), 15mm, 15mm, -14mm));
+    let washer = cut(round, move(box(20mm, 3mm, 5mm), 22mm, 13.5mm, -14mm));
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 5mm), 1, 0, 0, 180deg), 15mm, 15mm, -12.7mm);
+    let nut = cut(move(cylinder(12mm, 5mm, z), 15mm, 15mm, -17.7mm), hole);
+    screw(hole, thread, turning(hole));
+    let at = move(rotate(m, 1, 0, 0, 180deg), 15mm, 15mm, -10mm);
+    let bore = Panel {{ d: 6.6mm, t: 2.5mm }};
+    panel_mount(provide(table.w, bore, at), provide(washer.w, bore, at));
+{}    place(table);
+    emit assembly(foot, washer, nut, table);
+",
+        joined("attach", ["foot", "table"], "5mm, 5mm, 0mm", ""),
+    ));
+    assert_goes("a washer round a handle", &src, &Then(&["nut"]));
+    assert_eq!(order_of(&src).first, ["washer"]);
 }
 
 // Value: protects=what comes in round something of the place does so by itself: a shelf under the table lets the

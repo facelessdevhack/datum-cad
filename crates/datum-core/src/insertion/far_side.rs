@@ -10,10 +10,12 @@
 //! what else of it is on the far side.
 
 use super::aboard::{Aboard, Count};
-use super::aside::{Asked, Legs, Purse, LONG_MM};
+use super::aside::{each_once, Asked, Legs, Purse, LONG_MM};
 use super::no_way::NoWay;
-use super::{extent, InPlace, InsertionOrder, Judge, LocatedGeom, OrderOutcome, OrderSearch};
-use crate::assembly::{AssemblyGraph, SolveResult};
+use super::{
+    extent, InPlace, InsertionOrder, Judge, LocatedGeom, OrderOutcome, OrderSearch, WORLD,
+};
+use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::geom::{GeometryBackend, Handle};
 use crate::ir::Design;
@@ -54,41 +56,66 @@ impl Out {
     }
 }
 
-/// What of the `unit` does not get out along `way` with the first of it, the ground part. `None`: nor does that.
-fn stays(
-    unit: &mut [(usize, Asked<'_>)],
-    way: Legs,
-    backend: &mut impl GeometryBackend,
-) -> Option<Vec<usize>> {
-    let ((_, ground), riders) = unit.split_first_mut()?;
-    if !ground.gets_out(backend, way) {
-        return None;
+/// The ground part and what may come along with it, asked for ways out of the place that all of it takes as one.
+struct Unit<'a> {
+    ground: Asked<'a>,
+    riders: Vec<(usize, Asked<'a>)>,
+    /// The ways that the ground part has, each with what does not come along.
+    found: Vec<(Legs, Vec<usize>)>,
+    /// Whether every way is asked that may leave as little behind as another one does, or, for less work, only
+    /// one that may leave less; and whether there were others then.
+    every: bool,
+    others: bool,
+}
+
+impl Unit<'_> {
+    fn fewest(&self) -> Option<&Vec<usize>> {
+        let all = self.found.iter().map(|(_, left)| left);
+        all.min_by_key(|left| left.len())
     }
-    let left = riders.iter_mut();
-    let left = left.filter_map(|(x, own)| (!own.gets_out(backend, way)).then_some(*x));
-    Some(left.collect())
+
+    /// Ask that way of the `machine`. What the meshes show to stay is counted first: that the rest comes along takes
+    /// long to prove.
+    fn ask(&mut self, machine: &LocatedGeom<'_>, backend: &mut impl GeometryBackend, way: Legs) {
+        if !self.ground.gets_out(backend, way) {
+            return;
+        }
+        let held = self.riders.iter_mut();
+        let held = held.filter_map(|(x, own)| own.runs_into_it(backend, way).then_some(*x));
+        let held = machine.with_what_it_holds(held.collect()).len();
+        let fewest = self.fewest().map_or(usize::MAX, Vec::len);
+        if held > fewest || held == fewest && !self.every {
+            self.others |= held == fewest;
+            return;
+        }
+        let left = self.riders.iter_mut();
+        let left = left.filter_map(|(x, own)| (!own.gets_out(backend, way)).then_some(*x));
+        let left = machine.with_what_it_holds(left.collect());
+        self.found.push((way, left));
+    }
 }
 
 impl<'a> LocatedGeom<'a> {
-    /// Take the machine out of its place on that `way`, by how little it leaves behind ([`Out`]). What bears on a
-    /// spring's `seats` does not come last, nor what a bolt goes through.
+    /// Take the machine out of its place on that one of the ways that leave the least behind ([`Out`]), if there are
+    /// so many. What bears on a spring's `seats` does not come last, nor what a bolt goes through.
     pub(super) fn leave_the_place(
         &mut self,
         way: usize,
         (solved, parents): (&SolveResult, &[Option<usize>]),
         seats: &[usize],
         backend: &mut impl GeometryBackend,
-    ) {
+    ) -> bool {
+        let began = std::time::Instant::now();
         let last = super::place::that_come_last(self.design, self.graph);
         if !seats.iter().any(|m| last.contains(m)) && self.through(&last, backend).is_empty() {
             self.out.last = last;
         }
-        let ways = self.ways_out((solved, parents), backend);
-        self.out.ways = ways.len().min(MOST_WAYS);
+        let (ways, others) = self.ways_out((solved, parents), way > 0, backend);
+        self.out.ways = (ways.len() + usize::from(others)).min(MOST_WAYS);
         let Some((legs, left)) = ways.into_iter().nth(way) else {
             // (Without that all of the place is there at once.)
             self.out.last.clear();
-            return;
+            return way == 0;
         };
         for cluster in self.aboard.clusters(self.design, self.graph) {
             if left.contains(&cluster[0]) {
@@ -97,51 +124,58 @@ impl<'a> LocatedGeom<'a> {
                 });
             }
         }
-        self.out.left = self.with_what_it_holds(left);
+        // (What is farther from the ground part comes out first.)
+        let steps = left.iter().map(|&x| self.aboard.part(x).unwrap_or(x));
+        let mut left: Vec<usize> = steps.collect();
+        left.sort_by_key(|&x| std::cmp::Reverse((self.aboard.depth(x), x)));
+        self.out.left = left;
         self.come_round(legs, solved, backend);
+        let Out { left, first, .. } = &self.out;
+        let how =
+            format!("  out of the place along {legs:?}: {left:?} stay, {first:?} lie there first");
+        crate::ride_assembly::note(&how, began);
+        true
     }
 
-    /// The ways out of the place, each with what does not come along: the one that leaves the least behind first.
-    /// None: nothing is asked, or all of it comes along on one.
+    /// The ways out of the place that leave the least behind, each with that: `every` one, or the first, and
+    /// whether there may be others. None: nothing is asked, or all of it comes along on one.
     fn ways_out(
         &self,
         (solved, parents): (&SolveResult, &[Option<usize>]),
+        every: bool,
         backend: &mut impl GeometryBackend,
-    ) -> Vec<(Legs, Vec<usize>)> {
+    ) -> (Vec<(Legs, Vec<usize>)>, bool) {
         let there: Vec<usize> = self.the_place().collect();
         let stands = |m: usize| self.aboard.stands(m);
         let edges = self.graph.edges.iter();
         let of_place = edges.filter(|e| stands(e.a) != stands(e.b));
         let of_place = of_place.map(|e| if stands(e.a) { e.b } else { e.a });
-        let joined = of_place.chain(self.through(&there, backend)).collect();
+        let joined: BTreeSet<usize> = of_place.chain(self.through(&there, backend)).collect();
         let riders = self.riders(parents, &joined);
         if riders.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
-        let along = self.along_the_place(solved);
+        // (Lifted first: of two ways that leave as little behind the first one counts.)
+        let of_those = joined.iter().flat_map(|&m| self.asides(solved, m));
+        let along = each_once(WORLD.into_iter().chain(of_those));
         let (known, enough) = (self.poses.clone(), Purse::of(usize::MAX));
-        let ground = std::iter::once((0, vec![0]));
-        let unit = ground.chain(riders.iter().cloned()).map(|(x, own)| {
-            let own = (&own[..], &there[..]);
-            (
-                x,
-                Asked::with_the_ground(self, backend, own, (&known, &enough)),
-            )
-        });
-        let mut unit: Vec<(usize, Asked<'_>)> = unit.collect();
-        let mut found: Vec<(Legs, Vec<usize>)> = Vec::new();
-        for &axis in &along {
-            let way = (None, axis);
-            found.extend(stays(&mut unit, way, backend).map(|left| (way, left)));
-        }
+        let mut asked = |bodies: &[usize]| {
+            Asked::with_the_ground(self, backend, (bodies, &there), (&known, &enough))
+        };
+        let mut unit = Unit {
+            ground: asked(&[0]),
+            riders: riders.iter().map(|(x, own)| (*x, asked(own))).collect(),
+            found: Vec::new(),
+            every,
+            others: false,
+        };
+        along
+            .iter()
+            .for_each(|&axis| unit.ask(self, backend, (None, axis)));
         // Round a corner, off a hook: the ground part where it has no way straight out, else with each of those
         // that would be left behind.
         for alone in [true, false] {
-            let asks = match found
-                .iter()
-                .map(|(_, left)| left)
-                .min_by_key(|left| left.len())
-            {
+            let asks = match unit.fewest() {
                 None if alone => vec![0],
                 Some(left) if !alone => left.clone(),
                 _ => Vec::new(),
@@ -153,41 +187,26 @@ impl<'a> LocatedGeom<'a> {
                 let work = Purse::of(MOST_WORK);
                 let own = (&bodies[..], &there[..]);
                 let mut both = Asked::with_the_ground(self, backend, own, (&known, &work));
-                for way in both.ways_aside(backend, (&along, &along), (1, LONG_MM)) {
-                    let way = (way.pre, way.axis);
-                    found.extend(stays(&mut unit, way, backend).map(|left| (way, left)));
+                let ways = both.ways_aside(backend, (&along, &along), (1, LONG_MM));
+                ways.iter()
+                    .for_each(|way| unit.ask(self, backend, (way.pre, way.axis)));
+            }
+        }
+        // Out of a closed room nothing gets: what cannot begin to move with the ground part is behind.
+        if unit.found.is_empty() {
+            for axis in along {
+                if !unit.ground.is_held(backend, (axis, LONG_MM), false) {
+                    let held = unit.riders.iter_mut().filter_map(|(x, own)| {
+                        own.is_held(backend, (axis, LONG_MM), false).then_some(*x)
+                    });
+                    unit.found.push(((None, axis), held.collect()));
                 }
             }
         }
-        let mut closed = Vec::new();
-        // Out of a closed room nothing gets: what cannot begin to move with the ground part is behind.
-        for &axis in along.iter().filter(|_| found.is_empty()) {
-            let held = unit
-                .iter_mut()
-                .filter_map(|(x, own)| own.is_held(backend, axis, LONG_MM).then_some(*x));
-            let held: Vec<usize> = held.collect();
-            if !held.contains(&0) {
-                closed.push(((None, axis), held));
-            }
-        }
-        found.extend(closed);
-        if found.iter().any(|(_, left)| left.is_empty()) {
-            return Vec::new();
-        }
-        found.sort_by_key(|(_, left)| left.len());
-        found
-    }
-
-    /// The directions along which something may get out of the place.
-    fn along_the_place(&self, solved: &SolveResult) -> Vec<[f64; 3]> {
-        self.along_the_frames(
-            solved,
-            &|e| match [e.a, e.b].map(|m| self.aboard.stands(m)) {
-                [false, true] => Some(e.a),
-                [true, false] => Some(e.b),
-                _ => None,
-            },
-        )
+        let fewest = unit.fewest().map_or(0, Vec::len);
+        unit.found
+            .retain(|(_, left)| fewest > 0 && left.len() == fewest);
+        (unit.found, unit.others && fewest > 0)
     }
 
     /// The parts that a bolt or a printed screw through a hole of these bodies of the place holds to each other.
@@ -223,7 +242,7 @@ impl<'a> LocatedGeom<'a> {
             let (sin, cos) = (f64::from(k) * std::f64::consts::FRAC_PI_4).sin_cos();
             let side = std::array::from_fn(|i| cos * u[i] + sin * v[i]);
             let (lo, hi) = extent(&self.boxes[x], side);
-            own.is_held(backend, side, hi - lo)
+            own.is_held(backend, (side, hi - lo), false)
         })
     }
 
@@ -262,34 +281,35 @@ impl<'a> LocatedGeom<'a> {
         whole.chain(steps).collect()
     }
 
-    /// `left` with the parts that nothing else holds, neither to the machine nor to the place; what is farther
-    /// from the ground part comes out first.
-    fn with_what_it_holds(&self, left: Vec<usize>) -> Vec<usize> {
-        let steps = left.iter().map(|&x| self.aboard.part(x).unwrap_or(x));
-        let mut left: Vec<usize> = steps.collect();
-        let members = 0..self.graph.parts.len();
-        let from = members.filter(|&m| m == 0 || self.aboard.stands(m));
-        let from: Vec<usize> = from.collect();
+    /// `left`, if that is something, with the parts that nothing else holds to the machine: outside of its place they
+    /// would hang in the air.
+    fn with_what_it_holds(&self, mut left: Vec<usize>) -> Vec<usize> {
+        if left.is_empty() {
+            return left;
+        }
         let bolts = left.iter().filter_map(|&x| self.item(x));
         let bolts: Vec<usize> = bolts.map(|i| i.connector).collect();
-        let is_out =
-            |m: usize| [Some(m), self.aboard.part(m)].map(|x| x.is_some_and(|x| left.contains(&x)));
-        let held = |without: bool| {
-            super::threading::joined(
-                self.graph,
-                &from,
-                &|m| !(without && is_out(m).contains(&true)),
-                &|e, _| !(without && bolts.contains(&e.connector)),
-            )
+        let is_left = |m: usize| {
+            left.contains(&m) || self.aboard.part(m).is_none_or(|part| left.contains(&part))
         };
-        let (all, others) = (held(false), held(true));
-        let only = 1..self.graph.parts.len();
-        let only = only.filter(|&m| all[m] && !others[m] && self.aboard.has_a_step(m));
-        let only: Vec<usize> = only.filter(|m| !left.contains(m)).collect();
-        left.extend(only);
-        left.sort_by_key(|&x| std::cmp::Reverse((self.aboard.depth(x), x)));
-        left.dedup();
+        let holds = |e: &AssemblyEdge, _| !bolts.contains(&e.connector);
+        let held = super::threading::joined(self.graph, &[0], &|m| !is_left(m), &holds);
+        let steps = (1..self.graph.parts.len()).filter(|&m| self.aboard.has_a_step(m));
+        let lost: Vec<usize> = steps.filter(|&m| !held[m] && !left.contains(&m)).collect();
+        left.extend(lost);
         left
+    }
+
+    /// A part that is left behind and gets out of the state `present` by itself.
+    pub(super) fn free_of_the_left(
+        &self,
+        judge: &mut Judge,
+        backend: &mut impl GeometryBackend,
+        present: &[bool],
+    ) -> Option<usize> {
+        let left = self.out.left.iter().copied();
+        let mut left = left.filter(|&x| present[x] && self.item(x).is_none());
+        left.find(|&x| judge.leave(self, backend, x, present).status == Status::Pass)
     }
 
     /// Give what is left behind when the machine leaves its place along `way`, but comes out along none of its own
@@ -302,23 +322,21 @@ impl<'a> LocatedGeom<'a> {
             let still = self.out.left.iter().copied();
             let still = still.filter(|&x| present[x] && self.item(x).is_none());
             let still: Vec<usize> = still.collect();
-            let free = still.iter().find_map(|&x| {
-                let out = judge.leave(self, backend, x, &present);
-                (out.status == Status::Pass).then(|| self.without(x, &out.left))
-            });
-            if let Some(without) = free {
-                present = without;
+            if let Some(x) = self.free_of_the_left(&mut judge, backend, &present) {
+                let left = judge.leave(self, backend, x, &present).left;
+                present = self.without(x, &left);
                 continue;
             }
             let asked = (still.clone(), &present[..]);
             if !still.is_empty() && self.turn_aside(solved, &mut judge, backend, asked) {
                 continue;
             }
-            let mut still = still.into_iter();
-            let first = still.find(|&x| self.may_lie_there_first(x, way, solved, backend));
-            let Some(x) = first else { break };
-            self.out.left.retain(|&m| m != x);
-            self.out.first.push(x);
+            let first = still.into_iter();
+            let first = first.filter(|&x| self.may_lie_there_first(x, way, solved, backend));
+            self.out.first = first.collect();
+            let lies = |x: &usize| self.out.first.contains(x);
+            self.out.left.retain(|x| !lies(x));
+            break;
         }
     }
 
@@ -332,27 +350,25 @@ impl<'a> LocatedGeom<'a> {
         backend: &mut impl GeometryBackend,
     ) -> bool {
         let own = self.with_load(&[x]);
-        let later = self.with_load(&self.out.left);
-        let goes_later = |m: usize| {
-            let on = |i: &super::hardware::Item| {
-                i.into_the_place || i.mounted.iter().any(|m| later.contains(m))
-            };
-            later.contains(&m) || self.item(m).is_some_and(on)
-        };
         let everything = self.everything();
+        let later = self.with_load(&self.for_the_place(&everything));
         let rest = (0..everything.len()).filter(|&m| everything[m] && !self.is_of_the_place(m));
-        let rest: Vec<usize> = rest.filter(|&m| !goes_later(m)).collect();
+        let rest: Vec<usize> = rest.filter(|m| !later.contains(m)).collect();
         let there: Vec<usize> = self.the_place().collect();
-        let along = self.along_the_place(solved);
+        let along = self.asides(solved, x);
         let (enough, work) = (Purse::of(usize::MAX), Purse::of(MOST_WORK));
-        let known = (&self.poses, &enough);
-        let mut rest = Asked::with_the_ground(self, backend, (&rest, &own), known);
-        let known = (&self.poses, &work);
-        let mut alone = Asked::with_the_ground(self, backend, (&own, &there), known);
+        let past = |bodies: &[usize], there: &[usize], work, backend: &mut _| {
+            Asked::with_the_ground(self, backend, (bodies, there), (&self.poses, work))
+        };
+        if !past(&rest, &own, &enough, backend).gets_out(backend, way) {
+            return false;
+        }
+        let mut alone = past(&own, &there, &enough, backend);
         let mut straight = along.iter();
-        rest.gets_out(backend, way)
-            && (straight.any(|&axis| alone.gets_out(backend, (None, axis)))
-                || !(alone.ways_aside(backend, (&along, &along), (1, LONG_MM))).is_empty())
+        straight.any(|&axis| alone.gets_out(backend, (None, axis))) || {
+            let mut alone = past(&own, &there, &work, backend);
+            !(alone.ways_aside(backend, (&along, &along), (1, LONG_MM))).is_empty()
+        }
     }
 }
 
@@ -369,12 +385,13 @@ pub(crate) fn left_behind(
         .iter()
         .map(|&h| crate::assembly_collision::member_box(backend, h));
     let Some(boxes) = boxes.collect::<Option<Vec<_>>>() else {
-        return Vec::new();
+        // (What cannot be measured is not shown to come along.)
+        return (1..graph.parts.len()).collect();
     };
     let mut geom = super::bare_geom(design, graph, handles, boxes);
     geom.reload(|aboard| *aboard = Aboard::counted(design, graph, Count::Each));
     let known = (solved, &crate::assembly::parent_edges(graph)[..]);
-    let mut ways = geom.ways_out(known, backend).into_iter();
+    let mut ways = geom.ways_out(known, false, backend).0.into_iter();
     ways.next().map(|(_, left)| left).unwrap_or_default()
 }
 

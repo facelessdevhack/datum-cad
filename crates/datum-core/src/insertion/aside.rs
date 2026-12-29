@@ -17,7 +17,7 @@ use super::{
     JointMotion, Judge, LocatedGeom, Mover, OrderSearch, PairMemo, SpringSearch, SweepFrom,
     SweepSpec, Table, DIAGONALS, MESH_DISTANCE_CAP_MM, MOTION_CLEARANCE_ALLOWANCE, WORLD,
 };
-use crate::assembly::{AssemblyEdge, SolveResult, Transform};
+use crate::assembly::{SolveResult, Transform};
 use crate::assembly_collision::box_separation;
 use crate::collide::{
     judge_quick, triangles_between, MeshInstance, Quick, Verdict, CONTACT_TOLERANCE_MM,
@@ -156,50 +156,50 @@ impl<'a> Asked<'a> {
         }
     }
 
-    /// Whether it gets out along `axis`, after that `first` leg if there is one.
-    pub(super) fn gets_out(
+    /// Whether it gets out on that `way`.
+    pub(super) fn gets_out(&mut self, backend: &mut impl GeometryBackend, way: Legs) -> bool {
+        self.free(backend, self.along(way))
+    }
+
+    /// Whether it runs into something there, as far as the meshes say: that is soon known.
+    pub(super) fn runs_into_it(&mut self, backend: &mut impl GeometryBackend, way: Legs) -> bool {
+        self.geom.cands[self.m] = vec![self.along(way)];
+        self.pairs.iter().any(|&pair| {
+            let legs = [Leg::First, Leg::Second].into_iter();
+            let mut sweeps = legs.flat_map(|leg| self.sweeps(pair, leg));
+            sweeps.any(|sweep| self.hits(backend, &sweep))
+        })
+    }
+
+    /// Whether something keeps it from going so `far` (mm) along `axis`: `surely`, by the meshes alone.
+    pub(super) fn is_held(
         &mut self,
         backend: &mut impl GeometryBackend,
-        (first, axis): Legs,
+        (axis, far): ([f64; 3], f64),
+        surely: bool,
     ) -> bool {
+        let pairs = self.pairs.clone().into_iter();
+        let sweeps = pairs.filter_map(|pair| self.straight(pair, (axis, far)));
+        let sweeps: Vec<SweepSpec> = sweeps.collect();
+        sweeps.iter().any(|sweep| self.hits(backend, sweep))
+            || !surely && !sweeps.iter().all(|s| self.proven(backend, s, true))
+    }
+
+    /// Whether two bodies run into each other on that sweep, as far as their meshes say.
+    fn hits(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> bool {
+        let known = (self.poses, self.work);
+        let pair = (!apart_all_the_way(sweep)).then(|| Pair::of(backend, sweep, known));
+        (pair.flatten()).is_some_and(|pair| pair.first_hit(sweep, sweep.travel).is_some())
+    }
+
+    /// The way out along `axis`, after that `first` leg if there is one.
+    fn along(&self, (first, axis): Legs) -> Candidate {
         let straight = Candidate {
             axis,
             retraction: retraction_along(&self.geom.boxes, &self.reach, axis),
             pre: None,
         };
-        let way = first.map_or(straight, |first| self.way(first, axis));
-        self.free(backend, way)
-    }
-
-    /// Whether something keeps it from going so `far` (mm) along `axis`.
-    pub(super) fn is_held(
-        &mut self,
-        backend: &mut impl GeometryBackend,
-        axis: [f64; 3],
-        far: f64,
-    ) -> bool {
-        self.runs_into_it(backend, axis, far)
-            || !self.pairs.clone().into_iter().all(|pair| {
-                let sweep = self.straight(pair, (axis, far));
-                sweep.is_none_or(|sweep| self.proven(backend, &sweep, true))
-            })
-    }
-
-    /// The same, as far as the meshes say: that is soon known.
-    fn runs_into_it(
-        &mut self,
-        backend: &mut impl GeometryBackend,
-        axis: [f64; 3],
-        far: f64,
-    ) -> bool {
-        self.pairs.clone().into_iter().any(|pair| {
-            let sweep = self.straight(pair, (axis, far));
-            let sweep = sweep.filter(|sweep| !apart_all_the_way(sweep));
-            sweep.is_some_and(|sweep| {
-                let pair = Pair::of(backend, &sweep, (self.poses, self.work));
-                pair.is_some_and(|pair| pair.first_hit(&sweep, far).is_some())
-            })
-        })
+        first.map_or(straight, |first| self.way(first, axis))
     }
 
     /// So far along `first`, then along `axis` out of the machine.
@@ -393,7 +393,8 @@ impl<'a> Asked<'a> {
         // Every straight leg that leads somewhere: the long ones first.
         let mut short = Vec::new();
         for &axis in straight {
-            if least > NEAR_MM && self.runs_into_it(backend, axis, least) {
+            // (How far it goes takes long to say.)
+            if least > NEAR_MM && self.is_held(backend, (axis, least), true) {
                 continue;
             }
             let Some(room) = self.room(backend, axis).filter(|room| *room >= least) else {
@@ -727,7 +728,7 @@ pub(super) fn nearest([mut yes, mut no]: [f64; 2], mut holds: impl FnMut(f64) ->
 }
 
 /// `axes` and what comes with them, each once.
-fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
+pub(super) fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
     let mut out: Vec<[f64; 3]> = Vec::new();
     for a in axes {
         let known = out.iter().any(|&x| dot(x, a) > 1.0 - 1e-9);
@@ -929,20 +930,9 @@ impl<'a> LocatedGeom<'a> {
 
     /// The directions `m` may turn aside to: along the world, along the frames of what joins it to
     /// others, and along the diagonals.
-    fn asides(&self, solved: &SolveResult, m: usize) -> Vec<[f64; 3]> {
-        self.along_the_frames(solved, &|e| (e.a == m || e.b == m).then_some(m))
-    }
-
-    /// The directions along the world, along the frames in which connectors join a member (`of`: which one, if
-    /// any), and along the diagonals.
-    pub(super) fn along_the_frames(
-        &self,
-        solved: &SolveResult,
-        of: &dyn Fn(&AssemblyEdge) -> Option<usize>,
-    ) -> Vec<[f64; 3]> {
+    pub(super) fn asides(&self, solved: &SolveResult, m: usize) -> Vec<[f64; 3]> {
         let edges = self.graph.edges.iter();
-        let of_mates = edges.filter_map(|e| {
-            let m = of(e)?;
+        let of_mates = edges.filter(|e| e.a == m || e.b == m).filter_map(|e| {
             let c = self.design.connectors.get(e.connector)?;
             let own = if e.a == m { c.a } else { c.b };
             let at =

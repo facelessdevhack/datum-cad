@@ -369,15 +369,8 @@ pub(super) fn why_stuck(
 
 /// A word on several places, where one of them is in the way.
 fn all_at_once(geom: &LocatedGeom<'_>, in_the_way: &[usize]) -> &'static str {
-    let last = |s: &crate::ir::ShapeId| {
-        geom.out
-            .last
-            .iter()
-            .any(|&m| geom.graph.parts[m].shape == *s)
-    };
-    let places = geom.design.places.iter();
-    let there = places.filter(|p| !p.members.iter().all(last));
-    match in_the_way.iter().any(|&o| geom.is_of_the_place(o)) && there.count() > 1 {
+    let several = geom.design.places.len() > 1 && geom.out.last.is_empty();
+    match several && in_the_way.iter().any(|&o| geom.is_of_the_place(o)) {
         true => {
             "; all that the design names with `place` is there at once, and whether it goes in where the machine \
              is set into one after the other is not searched"
