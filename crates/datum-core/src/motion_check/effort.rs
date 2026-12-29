@@ -196,7 +196,8 @@ impl Machine<'_> {
                 };
                 let at_home = (&self.base.placements[..], &world[..]);
                 let coords = &self.base.coords;
-                let path = PathSweep::of_mechanism(design, graph, at_home, coords, (j, &[j]), &held, true);
+                let path =
+                    PathSweep::of_mechanism(design, graph, at_home, coords, (j, &[j]), &held, true);
                 refine(
                     &mut qs,
                     &mut poses,

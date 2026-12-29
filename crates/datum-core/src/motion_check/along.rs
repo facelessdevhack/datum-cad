@@ -1210,6 +1210,174 @@ fn main() {
         }
     }
 
+    // Value: protects=a gear that turns with a linkage is never certified on its samples, one that a crank turns is
+    // bounded and the linkage behind it read as ever; fails_when=a follower of a joint that a loop moves counts as
+    // bounded or as standing still; why_new=new; seam=PathSweep::tied; no_claim=how far the linkage itself turns
+    #[test]
+    fn gears_that_a_loop_turns_have_no_bound() {
+        let of = |gear: &str, slide: &str| {
+            let src = r#"
+struct Seat { d: Length }
+fn pin(x: Length) -> Solid { return move(cylinder(6mm, 30mm, datum_z()), x, 0mm, 0mm); }
+fn cog(spin: Angle, x: Length) -> Solid {
+    return move(cut(rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, spin), move(cylinder(6.6mm, 20mm, datum_z()), 0mm, 0mm, -5mm)), x, 0mm, 10mm);
+}
+fn main() {
+    process fdm;
+    let plate = fuse(move(box(200mm, 60mm, 5mm), -50mm, -30mm, -5mm), pin(0mm), pin(-24.1mm));
+    let stud = move(cylinder(3mm, 10mm, datum_z()), 0mm, 8mm, 16mm);
+    let crank = fuse(cog(0deg, 0mm), stud);
+    let other = cog(7.5deg, -24.1mm);
+    let end = move(cylinder(3mm, 10mm, datum_z()), 60mm, 0mm, 16mm);
+    let rod = fuse(move(box(60mm, 4mm, 3mm), 0mm, 3mm, 20mm), move(cylinder(6mm, 3mm, datum_z()), 60mm, 0mm, 20mm));
+    let block = fuse(move(box(10mm, 10mm, 4mm), 55mm, -5mm, 8mm), end);
+    let fit = Seat { d: 3mm };
+    let hole = Seat { d: 3.6mm };
+    let way = move(rotate(cylinder(3mm, 5mm, datum_z()), 0, 1, 0, 90deg), 55mm, 0mm, 10mm);
+    pivot(provide(plate.a, fit, pin(0mm)), provide(crank.bore, hole, pin(0mm)));
+    pivot(provide(plate.b, fit, pin(-24.1mm)), provide(other.bore, hole, pin(-24.1mm))GEAR);
+    pivot(provide(crank.stud, fit, stud), provide(rod.a, hole, stud));
+    pivot(provide(block.end, fit, end), provide(rod.b, hole, end));
+    rail(provide(plate.way, fit, way), provide(block.way, hole, way)SLIDE);
+    gear_drive(crank, other);
+    emit assembly(plate, crank, other, rod, block);
+}
+"#;
+            design_of(&src.replace("GEAR", gear).replace("SLIDE", slide))
+        };
+        let boxes = [
+            block([-50.0, -30.0, -5.0], [150.0, 30.0, 30.0]),
+            block([-13.0, -13.0, 10.0], [13.0, 13.0, 26.0]),
+            block([-37.1, -13.0, 10.0], [-11.1, 13.0, 16.0]),
+            block([-3.0, -3.0, 20.0], [63.0, 11.0, 23.0]),
+            block([55.0, -5.0, 8.0], [65.0, 5.0, 26.0]),
+        ];
+        let sweep = |d: &Design, j: usize| {
+            let g = build_graph(d);
+            let (base, coords) = posed(d, &g, &[]);
+            let at = (&base[..], &boxes[..]);
+            let path = PathSweep::of_mechanism(d, &g, at, &coords, (j, &[j]), &|_| false, false);
+            let of = |m: usize, other: usize| (path.bounds(m, other), path.is_tied(m, other));
+            (path.tied(), of(1, 0), of(2, 0), of(1, 2), of(3, 0))
+        };
+        // The slide drives: the crank is the linkage's own, the other gear turns with it.
+        let (why, crank, other, both, rod) = sweep(&of("", ", -2mm, 2mm"), 4);
+        assert!(why.expect("no bound").contains("pivot #1"));
+        assert_eq!((crank, rod), ((false, false), (false, false)));
+        assert_eq!((other, both), ((false, true), (false, true)));
+        // The other gear drives: both gears are bounded, the rod is a linkage as any other.
+        let (why, crank, other, both, rod) = sweep(&of(", -30deg, 30deg", ", -20mm, 20mm"), 1);
+        assert_eq!(why, None);
+        assert_eq!(
+            (crank, other, both, rod),
+            ((true, false), (true, false), (true, false), (false, false))
+        );
+    }
+
+    /// A finger on a gear that turns 32 times while its crank turns once, and a post in its way, both 1 mm thick:
+    /// the distance worked out instead of measured.
+    struct Finger<'a> {
+        at: &'a dyn Fn(f64) -> Transform,
+        /// What the gears say of the travel between two samples; `None`: the poses alone.
+        bound: Option<&'a dyn Fn(f64, f64) -> PathTravel>,
+        axis: [f64; 2],
+    }
+
+    impl super::super::Sampler for Finger<'_> {
+        fn pose(&mut self, qs: &[f64]) -> Vec<super::super::Pt> {
+            let pt = |&q: &f64| super::super::Pt {
+                q,
+                rel: Some((self.at)(q)),
+                world: [Some(Transform::IDENTITY), Some((self.at)(q))],
+                probe: super::super::Probe::Unmeasured,
+            };
+            qs.iter().map(pt).collect()
+        }
+
+        fn measure(&mut self, pts: &mut [super::super::Pt]) {
+            for p in pts {
+                // The post stands 8 mm from the axis, 100 degrees on from the finger, which reaches 10 mm out.
+                let rel = p.rel.expect("a pose");
+                let along = (0..=1000).map(|i| {
+                    let x = 0.01 * f64::from(i);
+                    let at = rel.apply([self.axis[0] + x, self.axis[1], 0.0]);
+                    let (s, c) = 100.0_f64.to_radians().sin_cos();
+                    (at[0] - self.axis[0] - 8.0 * c).hypot(at[1] - self.axis[1] - 8.0 * s)
+                });
+                let gap = along.fold(f64::INFINITY, f64::min) - 1.0;
+                p.probe = match gap > 0.0 {
+                    true => super::super::Probe::apart(gap, Some(gap)),
+                    false => super::super::Probe::Collide(1.0),
+                };
+            }
+        }
+
+        fn near_area(&mut self, _: &super::super::Pt, _: f64) -> Option<f64> {
+            None
+        }
+
+        fn along(&self, a: &super::super::Pt, b: &super::super::Pt) -> Option<PathTravel> {
+            Some((self.bound?)(a.q, b.q))
+        }
+    }
+
+    // Value: protects=a gear that stands the same at every sample AND half way between them, and hits something on
+    // the way round, is found; fails_when=the certification has no word of the gears: it then certifies the pair,
+    // which is shown here as well; why_new=new; seam=certify with PathSweep::between; no_claim=the kernel
+    #[test]
+    fn a_finger_that_every_sample_shows_at_one_place_is_found_hitting_a_post() {
+        let axis = [165.05, 0.0];
+        let d = design_of(&crate::mechanism::gears::tests::wheels(
+            &[
+                ("a", 320, 0.0, 0.0, ", 0deg, 360deg"),
+                ("b", 10, 18.0, axis[0], ""),
+            ],
+            "    gear_drive(a, b);",
+        ));
+        let g = build_graph(&d);
+        let (base, coords) = posed(&d, &g, &[]);
+        let own = BBox {
+            min: [axis[0] - 6.0, -6.0, 10.0],
+            max: [axis[0] + 10.0, 6.0, 16.0],
+        };
+        let boxes = [
+            block([-170.0, -170.0, -5.0], [200.0, 170.0, 40.0]),
+            block([-161.0, -161.0, 10.0], [161.0, 161.0, 16.0]),
+            Some(own),
+        ];
+        let at = (&base[..], &boxes[..]);
+        let path = PathSweep::of_mechanism(&d, &g, at, &coords, (0, &[0]), &|_| false, false);
+        let rel = |q: f64| {
+            let p = posed(&d, &g, &[(0, 0, q)]).0;
+            super::super::relative(&base, &p, 0, 2).expect("placed")
+        };
+        let bound = |a: f64, b: f64| {
+            path.between(2, 0, path.span(a, b).as_ref())
+                .expect("bounded")
+        };
+        let judge = |bound: Option<&dyn Fn(f64, f64) -> PathTravel>| {
+            use super::super::Sampler;
+            let mut finger = Finger {
+                at: &rel,
+                bound,
+                axis,
+            };
+            let qs: Vec<f64> = (0..=16)
+                .map(|i| std::f64::consts::TAU * f64::from(i) / 16.0)
+                .collect();
+            let mut pts = finger.pose(&qs);
+            finger.measure(&mut pts);
+            let lb = [boxes[0], boxes[2]];
+            super::super::certify(&pts, &own, lb, 4_000, 0.01, &mut finger)
+        };
+        let blind = judge(None);
+        assert!(
+            blind.collision.is_none() && blind.uncertified.is_none(),
+            "{blind:?}"
+        );
+        assert!(judge(Some(&bound)).collision.is_some());
+    }
+
     /// How far a corner of `b` moves between two poses of the last member.
     fn travel_of(
         b: &Option<BBox>,
