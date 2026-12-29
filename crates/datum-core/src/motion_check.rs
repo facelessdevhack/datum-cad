@@ -1450,7 +1450,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 path: &path,
                 shown: Shown::of(design, j),
             };
-            let (left, mut beside): (nearest::Left, nearest::Left) =
+            let (mut left, mut beside): (nearest::Left, nearest::Left) =
                 left.into_iter().partition(|(at, _)| at.1 < n);
             let is_known = |k: usize| hardware.is_exact(&all, k);
             beside.retain(|&(a, b), _| {
@@ -1478,6 +1478,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 }
                 let own = (&drawn[..], &boxes[..], &local[..]);
                 let all = on.with(own, &base_pl, (&names, &nuts), backend);
+                let mut seen = nearest::Left::new();
                 let mut pairs = check_pairs(
                     backend,
                     &all.handles,
@@ -1496,8 +1497,9 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                         let both = [a, b].map(|k| on.on(&all, k));
                         on.asks(&all, a, b) && standing.go_together(both)
                     },
-                    None,
+                    Some(&mut seen),
                 );
+                left.extend(seen.into_iter().filter(|(both, _)| both.1 < n));
                 let swept = hardware::Swept {
                     handles: &drawn,
                     untraced: &[],
