@@ -746,18 +746,25 @@ fn mechanism(
             });
         }
         machine.home = drag.home().coordinates.clone();
+        let shapes = Shapes::new(assembled, &emitted, compiled, drag);
+        let mut along = mechanism.nodes.clone();
+        for (member, node) in shapes.carried() {
+            if let Some(with) = along.get_mut(member) {
+                with.push(node);
+            }
+        }
         for (parent, child, origin) in drag.glide_tree() {
             if let Some(&parent) = mechanism.nodes[parent].first() {
                 machine
                     .glide
-                    .extend(mechanism.nodes[child].iter().map(|&node| proto::GlideLink {
+                    .extend(along[child].iter().map(|&node| proto::GlideLink {
                         parent,
                         node,
                         origin,
                     }));
             }
         }
-        mechanism.shapes = Some(Shapes::new(assembled, &emitted, compiled, drag));
+        mechanism.shapes = Some(shapes);
     }
     let does = drag.as_ref().map_or(&fixed[..], |drag| drag.mobility());
     for (member, nodes) in mechanism.nodes.iter().enumerate() {
