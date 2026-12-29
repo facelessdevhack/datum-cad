@@ -3226,6 +3226,11 @@ fn solve_spring_order(
                 Some(proof::Collision::Seen(why)) => result.note(why),
                 None => {}
             }
+            // (Where nothing was met at the deepest stall there is no use in building the coils once more.)
+            let met = |d: &crate::diag::Diagnostic| d.severity == crate::diag::Severity::Error;
+            if !result.chain_diagnostics.iter().any(met) {
+                return result;
+            }
             match proof::of_a_stroke(geom.design, geom.graph, &search.scene, backend) {
                 Some(proof) => result.proven(proof),
                 None => result,

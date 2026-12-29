@@ -414,7 +414,7 @@ impl<'a> Scene<'a> {
                 .enumerate()
                 .find_map(|(end, seat)| {
                     let still = self.members.get(seat).filter(|_| known(seat))?.handle;
-                    let hits = (1..=POSES).any(|k| {
+                    let hits = (1..=POSES).rev().any(|k| {
                         let on = stroke * k as f64 / POSES as f64;
                         let mut frame = p.mount_frames[0];
                         let up = frame.z_axis();
