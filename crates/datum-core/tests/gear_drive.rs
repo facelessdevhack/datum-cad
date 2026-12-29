@@ -1,0 +1,244 @@
+//! `gear_drive`: what is a pair of gears that mesh, and what is refused (kernel-free).
+
+use datum_core::pipeline::compile;
+
+/// A frame with pins, wheels of module 1 on them (bore 6.6 on pins of 6) and a `gear_drive` each.
+/// `wheels`: name, teeth, turn (deg), x, y, z (mm).
+struct Train<'a> {
+    wheels: &'a [(&'a str, u32, f64, f64, f64, f64)],
+    /// The range of the first pivot.
+    range: &'a str,
+    /// The rest of `main`, before the `emit`.
+    then: &'a str,
+    parts: &'a str,
+}
+
+const HEAD: &str = r#"
+struct Seat { d: Length }
+fn pin(x: Length, y: Length) -> Solid { return move(cylinder(6mm, 40mm, datum_z()), x, y, 0mm); }
+fn cog(n: Count, spin: Angle, x: Length, y: Length, z: Length) -> Solid {
+    let teeth = rotate(spur_gear(1mm, n, 20deg, 6mm), 0, 0, 1, spin);
+    return move(cut(teeth, move(cylinder(6.6mm, 20mm, datum_z()), 0mm, 0mm, -5mm)), x, y, z);
+}
+"#;
+
+impl Train<'_> {
+    fn source(&self) -> String {
+        let mut frame = String::from("move(box(200mm, 200mm, 5mm), -100mm, -100mm, -5mm)");
+        let (mut made, mut joined, mut parts) = (String::new(), String::new(), String::new());
+        for (k, (name, teeth, spin, x, y, z)) in self.wheels.iter().enumerate() {
+            frame += &format!(", pin({x}mm, {y}mm)");
+            made += &format!("    let {name} = cog({teeth}, {spin}deg, {x}mm, {y}mm, {z}mm);\n");
+            let range = if k == 0 { self.range } else { "" };
+            joined += &format!(
+                "    pivot(provide(frame.p{k}, Seat {{ d: 6mm }}, pin({x}mm, {y}mm)), \
+                 provide({name}.bore, Seat {{ d: 6.6mm }}, pin({x}mm, {y}mm)){range});\n"
+            );
+            parts += &format!(", {name}");
+        }
+        format!(
+            "{HEAD}fn main() {{\n    process fdm;\n    let frame = fuse({frame});\n{made}{joined}{}\n    \
+             emit assembly(frame{parts}{});\n}}\n",
+            self.then, self.parts
+        )
+    }
+}
+
+fn codes(source: &str) -> Vec<(String, String)> {
+    let result = compile(source);
+    let errors = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == datum_core::diag::Severity::Error);
+    errors
+        .map(|d| {
+            (
+                d.code.clone().unwrap_or_default().to_string(),
+                d.message.clone(),
+            )
+        })
+        .collect()
+}
+
+fn accepted(source: &str) {
+    assert_eq!(codes(source), [], "{source}");
+}
+
+fn refused(source: &str, code: &str, says: &[&str]) -> String {
+    let found = codes(source);
+    let [(got, message)] = &found[..] else {
+        panic!("expected {code} alone, got {found:?}\n{source}");
+    };
+    assert_eq!(got, code, "{message}");
+    for word in says {
+        assert!(message.contains(word), "{word:?} is not in: {message}");
+    }
+    message.clone()
+}
+
+/// 16 and 24 teeth, the axes `distance` apart, the second one turned by `spin` and lifted by `z`.
+fn pair(distance: f64, spin: f64, z: f64) -> String {
+    Train {
+        wheels: &[
+            ("a", 16, 0.0, 0.0, 0.0, 10.0),
+            ("b", 24, spin, distance, 0.0, 10.0 + z),
+        ],
+        range: ", -180deg, 180deg",
+        then: "    gear_drive(a, b);",
+        parts: "",
+    }
+    .source()
+}
+
+#[test]
+fn two_gears_that_mesh_are_accepted() {
+    accepted(&pair(20.0, 7.5, 0.0));
+    accepted(&pair(20.1, 7.5, 0.0));
+    accepted(&pair(20.1, 7.5 + 15.0, 4.0));
+}
+
+#[test]
+fn the_wrong_distance_is_refused_with_the_right_one() {
+    refused(
+        &pair(19.8, 7.5, 0.0),
+        "E0526",
+        &["19.8000mm apart", "0.2000mm less", "8.0000mm + 12.0000mm"],
+    );
+    refused(&pair(20.6, 7.5, 0.0), "E0526", &["0.6000mm more"]);
+    refused(&pair(30.0, 7.5, 0.0), "E0526", &["10.0000mm more"]);
+}
+
+#[test]
+fn few_teeth_far_apart_let_go_of_each_other() {
+    // Worked out apart: 1.18 at 10.2 mm, 0.94 at 10.5 mm.
+    let of = |distance: f64| {
+        Train {
+            wheels: &[
+                ("a", 10, 0.0, 0.0, 0.0, 10.0),
+                ("b", 10, 18.0, distance, 0.0, 10.0),
+            ],
+            range: "",
+            then: "    gear_drive(a, b);",
+            parts: "",
+        }
+        .source()
+    };
+    accepted(&of(10.2));
+    refused(&of(10.49), "E0526", &["contact ratio 0.9"]);
+}
+
+/// Gears of 20 teeth at the corners of a triangle or a square, each beside the next.
+#[test]
+fn three_gears_in_a_ring_lock_each_other_and_four_do_not() {
+    let side = 20.05;
+    let high = side * 3f64.sqrt() / 2.0;
+    let three = Train {
+        // (Turned so that each of the three meshes has a tooth in a gap: 60° is 3 1/3 teeth of 18°.)
+        wheels: &[
+            ("a", 18, 0.0, 0.0, 0.0, 10.0),
+            ("b", 18, 10.0, 18.05, 0.0, 10.0),
+            ("c", 18, 10.0, 9.025, high * 0.9, 10.0),
+        ],
+        range: ", -90deg, 90deg",
+        then: "    gear_drive(a, b);\n    gear_drive(b, c);\n    gear_drive(c, a);",
+        parts: "",
+    };
+    let found = codes(&three.source());
+    assert!(
+        found
+            .iter()
+            .all(|(code, _)| code == "E0527" || code == "E0529"),
+        "{found:?}"
+    );
+    assert!(!found.is_empty());
+    let four = Train {
+        wheels: &[
+            ("a", 20, 0.0, 0.0, 0.0, 10.0),
+            ("b", 20, 9.0, side, 0.0, 10.0),
+            ("c", 20, 0.0, side, side, 10.0),
+            ("d", 20, 9.0, 0.0, side, 10.0),
+        ],
+        range: ", -90deg, 90deg",
+        then: "    gear_drive(a, b);\n    gear_drive(b, c);\n    gear_drive(c, d);\n    gear_drive(d, a);",
+        parts: "",
+    };
+    accepted(&four.source());
+}
+
+#[test]
+fn faces_side_by_side_are_refused() {
+    refused(
+        &pair(20.1, 7.5, 7.0),
+        "E0526",
+        &["1.0000mm apart along the axis"],
+    );
+    refused(
+        &pair(20.1, 7.5, 5.5),
+        "E0526",
+        &["overlap by 0.5000mm", "less than the 1.0000mm"],
+    );
+}
+
+#[test]
+fn a_tooth_on_a_tooth_is_refused_and_the_turn_it_names_repairs_it() {
+    let says = refused(&pair(20.1, 0.0, 0.0), "E0527", &["a tooth on a tooth"]);
+    let turn = |says: &str| -> f64 {
+        let of = says.split("the second gear by ").nth(1).expect("a turn");
+        of.split('°')
+            .next()
+            .expect("a number")
+            .parse()
+            .expect("a number")
+    };
+    accepted(&pair(20.1, turn(&says), 0.0));
+    let says = refused(&pair(20.1, 10.0, 0.0), "E0527", &["off the middle"]);
+    assert!((turn(&says) + 2.5).abs() < 1e-3, "{says}");
+    accepted(&pair(20.1, 10.0 + turn(&says), 0.0));
+}
+
+#[test]
+fn what_has_no_teeth_or_other_teeth_is_refused() {
+    let with = |b: &str, drive: &str| {
+        format!(
+            "{HEAD}fn main() {{\n    process fdm;\n    let frame = fuse(move(box(80mm, 80mm, 5mm), -40mm, -40mm, -5mm), \
+             pin(0mm, 0mm), pin(20.1mm, 0mm));\n    let a = cog(16, 0deg, 0mm, 0mm, 10mm);\n    let b = {b};\n    \
+             pivot(provide(frame.p, Seat {{ d: 6mm }}, pin(0mm, 0mm)), provide(a.bore, Seat {{ d: 6.6mm }}, pin(0mm, 0mm)));\n    \
+             pivot(provide(frame.q, Seat {{ d: 6mm }}, pin(20.1mm, 0mm)), provide(b.bore, Seat {{ d: 6.6mm }}, pin(20.1mm, 0mm)));\n    \
+             {drive}\n    emit assembly(frame, a, b);\n}}\n"
+        )
+    };
+    let at = |gear: &str| format!("move({gear}, 20.1mm, 0mm, 10mm)");
+    let drive = "gear_drive(a, b);";
+    accepted(&with(
+        &at("rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, 7.5deg)"),
+        drive,
+    ));
+    refused(
+        &with(&at("cylinder(24mm, 6mm, datum_z())"), drive),
+        "E0526",
+        &["holds no gear"],
+    );
+    refused(
+        &with(&at("spur_gear(1.25mm, 24, 20deg, 6mm)"), drive),
+        "E0526",
+        &["module 1mm", "module 1.25mm"],
+    );
+    refused(
+        &with(&at("spur_gear(1mm, 24, 25deg, 6mm)"), drive),
+        "E0526",
+        &["20.000°", "25.000°"],
+    );
+    refused(
+        &with(&at("helical_gear(1mm, 24, 20deg, 6mm, 15deg)"), drive),
+        "E0526",
+        &["helical"],
+    );
+    // Cut out of a disc the gear is a hole, not teeth; mirrored it has no frame.
+    let hole = "cut(cylinder(40mm, 6mm, datum_z()), rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, 7.5deg))";
+    refused(&with(&at(hole), drive), "E0526", &["not its teeth"]);
+    refused(
+        &with(&at("spur_gear(1mm, 24, 20deg, 6mm)"), "gear_drive(a);"),
+        "E0100",
+        &[],
+    );
+}

@@ -2970,6 +2970,8 @@ pub struct Design {
     /// Every `rack_drive(rack, pinion)`: a pinion's pivot driven by a `rail_along`'s
     /// travel. Rendered only when non-empty.
     pub rack_drives: Vec<crate::path_rail::RackDrive>,
+    /// Every `gear_drive(a, b)`: two spur gears that turn each other. Rendered only when non-empty.
+    pub gear_drives: Vec<crate::gear_drive::GearDrive>,
     /// Every `dovetail_joint(...)` built, in evaluation order (index of
     /// [`ConnectorKind::Dovetail`]; see [`crate::dovetail`]). Rendered only when non-empty.
     pub dovetails: Vec<crate::dovetail::DovetailSpec>,
@@ -3267,6 +3269,7 @@ impl std::fmt::Debug for Design {
             mech_joints,
             path_rails,
             rack_drives,
+            gear_drives,
             dovetails,
             check_view: _,
             view_subset: _,
@@ -3372,6 +3375,9 @@ impl std::fmt::Debug for Design {
         }
         if !rack_drives.is_empty() {
             d.field("rack_drives", rack_drives);
+        }
+        if !gear_drives.is_empty() {
+            d.field("gear_drives", gear_drives);
         }
         if !dovetails.is_empty() {
             d.field("dovetails", dovetails);

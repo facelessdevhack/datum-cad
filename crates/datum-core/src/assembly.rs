@@ -363,6 +363,8 @@ pub struct AssemblyGraph {
     /// (e.g. a self-loop, or an interface whose shape is not under any member).
     /// Kept for diagnostics; they constrain nothing.
     pub dangling: Vec<usize>,
+    /// The `gear_drive`s that it has a gear of.
+    pub gears: Vec<crate::seating::GearSeat>,
     /// By member, for those that the source has in a group which is moved as a whole.
     pub stands: BTreeMap<usize, Stand>,
     /// By interface the shape that it is on here, where that is not the one of [`Design::interfaces`]
@@ -513,7 +515,9 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
         on: on.collect(),
         ..Default::default()
     };
-    crate::seating::connect(design, roots, members)
+    let mut graph = crate::seating::connect(design, roots, members);
+    graph.gears = crate::seating::gear_seats(design, &graph);
+    graph
 }
 
 /// The LEAF members under `root`, in deterministic order: a `union` (what
@@ -1762,6 +1766,7 @@ pub(crate) fn connector_frame_diagnostics(
             design, graph, solved,
         ));
     }
+    diags.extend(crate::mechanism::gears::diagnostics(design, graph, solved));
     diags
 }
 

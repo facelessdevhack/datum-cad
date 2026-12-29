@@ -2818,6 +2818,21 @@ impl Checker {
                     }
                 }
             }
+            "gear_drive" => {
+                self.expect_arity(name, 2, &arg_types, span);
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`gear_drive(a, b)` takes two solids (the gears that mesh), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0526",
+                        );
+                    }
+                }
+            }
             "glue" | "nest" | "attach" => {
                 self.expect_arity(name, 2, &arg_types, span);
                 // Both operands are provided (and, checked at eval, LOCATED) interfaces.
@@ -3753,6 +3768,7 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "rail"
             | "rail_along"
             | "rack_drive"
+            | "gear_drive"
             | "rest"
             | "attach"
             | "reference"
@@ -3816,6 +3832,7 @@ fn is_reserved_callee(name: &str) -> bool {
             | "rail"
             | "rail_along"
             | "rack_drive"
+            | "gear_drive"
             | "rest"
             | "attach"
     )

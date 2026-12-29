@@ -255,7 +255,7 @@ impl<'a> Leg<'a> {
         mut to: Vec<Vec<f64>>,
         cuts: Vec<Option<(f64, f64)>>,
     ) -> Leg<'a> {
-        // A `rack_drive`n pivot is no unknown: its coordinate follows its rail's.
+        // A pivot that a rack or other gears turn is no unknown.
         for c in &walk.couplings {
             if let Some(f) = fixed.get_mut(c.pivot).and_then(|v| v.first_mut()) {
                 *f = true;
@@ -385,7 +385,7 @@ impl<'a> Leg<'a> {
         FELT_BY.with(|n| n.set(n.get() + 1));
         let driven = |j: usize| {
             let mut all = self.walk.couplings.iter();
-            all.any(|c| c.rail == joint && c.pivot == j)
+            all.any(|c| c.pivot == j && c.follows(joint))
         };
         let mut felt = vec![false; self.walk.cuts.len()];
         for (k, e) in self.walk.tree.iter().enumerate() {

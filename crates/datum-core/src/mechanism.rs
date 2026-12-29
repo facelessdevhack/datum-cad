@@ -27,10 +27,12 @@ use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 use crate::path_rail::ON_RACK_MM;
 
 mod follow;
+pub(crate) mod gears;
 pub mod turning;
 pub(crate) use follow::unsaid;
 pub use follow::{Halt, Route, Stop};
 use follow::{Leg, NotFollowed, Work};
+use gears::Coupling;
 
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
@@ -437,20 +439,8 @@ pub(crate) struct FastWalk {
     ground: Transform,
     pub(crate) tree: Vec<TreeEdge>,
     pub(crate) cuts: Vec<CutEdge>,
-    /// The `rack_drive`s: each a pivot coordinate set by a `rail_along`'s
-    /// ([`Coupling`]), applied before every placement.
+    /// The pivots that a rack or other gears turn, set before every placement.
     pub(crate) couplings: Vec<Coupling>,
-}
-
-/// A `rack_drive` in the walk: pivot `pivot`'s coordinate is the turn that rolls its pinion
-/// on the rack as `rail_along` joint `rail` travels (`sign` read from the modeled pose,
-/// [`crate::path_rail::drive_geometry`]).
-#[derive(Clone, Debug)]
-pub(crate) struct Coupling {
-    drive: usize,
-    pub(crate) rail: usize,
-    pub(crate) pivot: usize,
-    sign: f64,
 }
 
 /// The rolling sense of every `rack_drive` of `design` whose geometry reads in the placed
@@ -591,33 +581,22 @@ pub(crate) fn drive_pose<'d>(
     ))
 }
 
-impl Coupling {
-    /// Set the driven pivot's coordinate in `q` from its rail's.
-    fn apply(&self, design: &Design, q: &mut [Vec<f64>]) {
-        let (Some(d), Some(MechKind::PathRail { rail })) = (
-            design.rack_drives.get(self.drive),
-            design.mech_joints.get(self.rail).map(|m| m.kind),
-        ) else {
-            return;
-        };
-        let Some(spec) = design.path_rails.get(rail) else {
-            return;
-        };
-        let u = q
-            .get(self.rail)
-            .and_then(|v| v.first().copied())
-            .unwrap_or(0.0);
-        if let Some(slot) = q.get_mut(self.pivot).and_then(|v| v.first_mut()) {
-            *slot = d.turn(spec, u, self.sign);
-        }
-    }
-}
-
 impl FastWalk {
     pub(crate) fn build(
         design: &Design,
         graph: &crate::assembly::AssemblyGraph,
         base: &[Vec<f64>],
+    ) -> FastWalk {
+        FastWalk::led_by(design, graph, base, &[])
+    }
+
+    /// [`FastWalk::build`], the pivots `set` by the caller before those that follow them in a train of
+    /// gears.
+    pub(crate) fn led_by(
+        design: &Design,
+        graph: &crate::assembly::AssemblyGraph,
+        base: &[Vec<f64>],
+        set: &[usize],
     ) -> FastWalk {
         let n = graph.parts.len();
         let (solved, parent) = crate::assembly::walk_with(design, graph, base);
@@ -736,18 +715,11 @@ impl FastWalk {
                 },
             });
         }
-        let couplings = if design.rack_drives.is_empty() {
+        let couplings = if design.rack_drives.is_empty() && graph.gears.is_empty() {
             Vec::new()
         } else {
-            drive_signs(design, graph, &solved)
-                .into_iter()
-                .map(|(k, sign)| Coupling {
-                    drive: k,
-                    rail: design.rack_drives[k].rail_joint,
-                    pivot: design.rack_drives[k].pivot_joint,
-                    sign,
-                })
-                .collect()
+            let order = gears::Order { design, set };
+            gears::Train::of(design, graph, &tree, &solved).couplings(&order)
         };
         FastWalk {
             n,
@@ -788,10 +760,13 @@ impl FastWalk {
         p
     }
 
-    /// Set every `rack_drive`n pivot's coordinate in `q` from its rail's.
+    /// Set the coordinate in `q` of every pivot that a rack or other gears turn.
     pub(crate) fn couple(&self, design: &Design, q: &mut [Vec<f64>]) {
         for c in &self.couplings {
-            c.apply(design, q);
+            let turn = c.value(design, q);
+            if let Some(slot) = q.get_mut(c.pivot).and_then(|v| v.first_mut()) {
+                *slot = turn;
+            }
         }
     }
 
@@ -877,11 +852,11 @@ impl FastWalk {
         true
     }
 
-    /// What the coordinates of mechanism joint `joint` move: the tree edges they turn (with a
-    /// `rail_along` those of the pinions it drives) and every edge below them (in walk order),
+    /// What the coordinates of mechanism joint `joint` move: the tree edges they turn (with those of
+    /// the pivots that follow it) and every edge below them (in walk order),
     /// and the cuts with a member among their children — every residual they can change.
     pub(crate) fn reach(&self, joint: usize) -> CoordinateReach {
-        let driven = |j: usize| (self.couplings.iter()).any(|c| c.rail == joint && c.pivot == j);
+        let driven = |j: usize| (self.couplings.iter()).any(|c| c.pivot == j && c.follows(joint));
         let mut moved = vec![false; self.n];
         let mut edges = Vec::new();
         for (k, e) in self.tree.iter().enumerate() {

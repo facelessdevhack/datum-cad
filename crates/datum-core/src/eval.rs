@@ -5486,6 +5486,7 @@ impl<'a> Evaluator<'a> {
             ),
             "rail_along" => (Some(self.eval_rail_along(args, span, scope)), untracked),
             "rack_drive" => (Some(self.eval_rack_drive(args, span, scope)), untracked),
+            "gear_drive" => (Some(self.eval_gear_drive(args, span, scope)), untracked),
             "rest" => (
                 Some(self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope)),
                 untracked,
@@ -13378,29 +13379,8 @@ impl<'a> Evaluator<'a> {
                 span,
             );
         }
-        // A spin about a spur gear's own Z sets tooth phase. The neutral
-        // model cannot re-solve rack engagement when a user changes that
-        // angle. Guard it at the checked value, leaving rotations of other
-        // features (a bore or a handle, for example) independent.
         if self.param_live {
-            let spins = self.history_picks(pinion_v, argv[1].1, |me, id| {
-                let shape = &me.design.shapes[id.0];
-                shape.inputs.first() == Some(&gear)
-                    && matches!(&shape.kind, crate::ir::ShapeKind::Rotate { ax, ay, .. }
-                        if ax.value == 0.0 && ay.value == 0.0)
-            })?;
-            for id in spins {
-                let slot = crate::param::Slot::Shape {
-                    shape: id,
-                    field: crate::param::slots::ShapeField::Angle,
-                };
-                if let Some(sym) = self.param.as_ref().and_then(|st| st.sym_of(&slot)) {
-                    let shape = &self.design.shapes[id.0];
-                    if let crate::ir::ShapeKind::Rotate { angle, .. } = shape.kind {
-                        self.pin(GuardKind::RackPhase, angle, sym, span)?;
-                    }
-                }
-            }
+            self.pin_tooth_phase(pinion_v, gear, argv[1].1, span)?;
         }
         // The pitch line's locus over the whole path, once.
         let rail = self.design.path_rails[rail_k].frames.0.clone();
@@ -13432,6 +13412,139 @@ impl<'a> Evaluator<'a> {
             teeth,
             gear_width: width.value,
             locus: crate::path_rail::LocusCache(std::sync::Arc::new(table)),
+            span,
+        });
+        Ok(Value::Unit)
+    }
+
+    /// A spin about a spur gear's own Z sets the phase of its teeth. The neutral model cannot mesh them again
+    /// when a user changes that angle: guard it at the checked value, and leave the rotations of other
+    /// features (a bore, a handle) independent.
+    fn pin_tooth_phase(
+        &mut self,
+        operand: ShapeId,
+        gear: ShapeId,
+        at: Span,
+        span: Span,
+    ) -> EvalOut<()> {
+        let spins = self.history_picks(operand, at, |me, id| {
+            let shape = &me.design.shapes[id.0];
+            shape.inputs.first() == Some(&gear)
+                && matches!(&shape.kind, crate::ir::ShapeKind::Rotate { ax, ay, .. }
+                    if ax.value == 0.0 && ay.value == 0.0)
+        })?;
+        for id in spins {
+            let slot = crate::param::Slot::Shape {
+                shape: id,
+                field: crate::param::slots::ShapeField::Angle,
+            };
+            if let Some(sym) = self.param.as_ref().and_then(|st| st.sym_of(&slot)) {
+                let shape = &self.design.shapes[id.0];
+                if let crate::ir::ShapeKind::Rotate { angle, .. } = shape.kind {
+                    self.pin(GuardKind::RackPhase, angle, sym, span)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `gear_drive(a, b)`: two solids, each a `spur_gear` or a part with exactly one, that mesh. Only what
+    /// the gears are is read here (`E0526`); how they sit and turn is a matter of the assembly
+    /// ([`crate::mechanism::gears`]).
+    fn eval_gear_drive(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let argv = self.eval_positional_args("gear_drive", args, scope)?;
+        let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
+            me.fatal(format!("`gear_drive`: {msg}"), at, "E0526");
+            Err(Abort)
+        };
+        let [(a, at_a), (b, at_b)] = argv.as_slice() else {
+            let msg = format!("it takes 2 arguments (the two gears), found {}", argv.len());
+            return bad(self, msg, span);
+        };
+        let mut sides = Vec::new();
+        for (value, at) in [(a, *at_a), (b, *at_b)] {
+            let (Value::Shape(operand)
+            | Value::Part {
+                shape: operand,
+                part: None,
+                ..
+            }) = *value
+            else {
+                let kind = value.kind_name();
+                let msg = format!(
+                    "it takes two solids, each a `spur_gear` or a part with one, found {kind}"
+                );
+                return bad(self, msg, at);
+            };
+            let gears = self.history_picks(operand, at, |me, id| {
+                let shape = me.design.shapes.get(id.0);
+                shape.is_some_and(|s| matches!(s.kind, crate::ir::ShapeKind::Gear { .. }))
+            })?;
+            let gear = match gears.as_slice() {
+                [one] => *one,
+                [] => {
+                    let msg =
+                        "this solid holds no gear: it has no teeth that `spur_gear` made, so \
+                               it can turn nothing";
+                    return bad(self, msg.into(), at);
+                }
+                _ => {
+                    let msg = format!(
+                        "this solid holds {} gears: name the one that meshes, before it is joined \
+                         to the others",
+                        gears.len()
+                    );
+                    return bad(self, msg, at);
+                }
+            };
+            let kind = self.design.shapes.get(gear.0).map(|s| s.kind.clone());
+            let Some(crate::ir::ShapeKind::Gear {
+                module,
+                teeth,
+                pressure_angle,
+                width,
+                helix_angle,
+            }) = kind
+            else {
+                return Err(Abort);
+            };
+            if helix_angle.value.abs() > 1e-12 {
+                let msg = "this is a helical gear; only spur gears are worked out";
+                return bad(self, msg.into(), at);
+            }
+            let count = teeth.value.round();
+            if !(count >= 1.0 && count <= f64::from(u32::MAX)) {
+                return bad(self, "this gear has no teeth".into(), at);
+            }
+            let form = (module.value, pressure_angle.value);
+            sides.push((operand, gear, form, count as u32, width.value));
+        }
+        let [a, b] = [sides[0], sides[1]];
+        let apart = [(a.2 .0, b.2 .0), (a.2 .1, b.2 .1)].map(|(x, y)| (x - y).abs() > 1e-9);
+        if apart != [false; 2] {
+            let show = |(m, angle): (f64, f64)| {
+                format!("module {}mm, {:.3}°", fmt_mm(m), angle.to_degrees())
+            };
+            let msg = format!(
+                "the first gear has {}, the second {}: gears that mesh have the same module and \
+                 pressure angle",
+                show(a.2),
+                show(b.2)
+            );
+            return bad(self, msg, span);
+        }
+        if self.param_live {
+            for (side, at) in [(a, *at_a), (b, *at_b)] {
+                self.pin_tooth_phase(side.0, side.1, at, span)?;
+            }
+        }
+        self.design.gear_drives.push(crate::gear_drive::GearDrive {
+            gears: [a.1, b.1],
+            operands: [a.0, b.0],
+            module: a.2 .0,
+            pressure_angle: a.2 .1,
+            teeth: [a.3, b.3],
+            widths: [a.4, b.4],
             span,
         });
         Ok(Value::Unit)

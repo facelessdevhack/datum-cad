@@ -386,6 +386,11 @@ fn run_semantic_phases(
                 result.diagnostics.push(d);
             }
         }
+        for d in crate::mechanism::gears::split_diagnostics(design, emitted_graphs) {
+            if !result.diagnostics.contains(&d) {
+                result.diagnostics.push(d);
+            }
+        }
         // Retained joints (W5): the ANALYTIC proofs (assembleable / retained / free,
         // worst-case tolerances, Lipschitz-certified) are geometry-free, so `check`
         // rejects a joint that can fall apart (E0725–E0733) and warns about a keyed
