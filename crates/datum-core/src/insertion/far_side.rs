@@ -47,6 +47,18 @@ struct Unit<'a> {
     riders: Vec<(usize, Asked<'a>)>,
     /// What stays behind, by the way that the ground part has.
     left: Vec<Vec<usize>>,
+    /// Whether only the way counts that leaves the fewest behind, and whether others were left out for that.
+    fewest_only: bool,
+    others: bool,
+}
+
+/// What is left behind when the machine leaves its place ([`LocatedGeom::left_behind`]).
+#[derive(Default)]
+pub(super) struct Left {
+    /// By the way it takes: the fewest first, the same only once.
+    pub(super) by_way: Vec<Vec<usize>>,
+    /// Whether there may be other ways, which were not looked at to the end.
+    pub(super) others: bool,
 }
 
 impl Unit<'_> {
@@ -80,6 +92,11 @@ impl Unit<'_> {
                 if self.left.iter().any(no_better) {
                     return false;
                 }
+                let most = self.left.iter().map(Vec::len).min();
+                if self.fewest_only && most.is_some_and(|most| stays.len() >= most) {
+                    self.others = true;
+                    return false;
+                }
             }
         }
         let all = stays.is_empty();
@@ -103,19 +120,19 @@ impl Unit<'_> {
 }
 
 impl<'a> LocatedGeom<'a> {
-    /// What is left behind when the machine leaves its place, by the way it takes: the fewest first, the same
-    /// only once. Nothing at all: everything comes along on one of them.
+    /// What is left behind when the machine leaves its place: on the way that leaves the `fewest`, or on all of
+    /// them. Nothing at all: everything comes along on one.
     pub(super) fn left_behind(
         &self,
-        solved: &SolveResult,
-        parents: &[Option<usize>],
+        (solved, parents): (&SolveResult, &[Option<usize>]),
+        fewest: bool,
         backend: &mut impl GeometryBackend,
-    ) -> Vec<Vec<usize>> {
+    ) -> Left {
         if self.the_place().next().is_none() {
-            return Vec::new();
+            return Left::default();
         }
         let (machine, there) = self.by_the_solids(backend);
-        machine.left_by(solved, parents, &there, backend)
+        machine.left_by((solved, parents), &there, fewest, backend)
     }
 
     /// This machine with every body of the place that has no mesh as a whole in its solids: most of those have
@@ -150,14 +167,14 @@ impl<'a> LocatedGeom<'a> {
     /// [`Self::left_behind`] past what is `there`.
     fn left_by(
         &self,
-        solved: &SolveResult,
-        parents: &[Option<usize>],
+        (solved, parents): (&SolveResult, &[Option<usize>]),
         there: &[usize],
+        fewest: bool,
         backend: &mut impl GeometryBackend,
-    ) -> Vec<Vec<usize>> {
+    ) -> Left {
         let riders = self.riders(parents, &self.through(there, backend));
         if riders.is_empty() {
-            return Vec::new();
+            return Left::default();
         }
         let full = Purse::of(usize::MAX);
         let mut asked = |bodies: &[usize]| {
@@ -167,6 +184,8 @@ impl<'a> LocatedGeom<'a> {
             ground: asked(&[0]),
             riders: riders.iter().map(|r| (r.x, asked(&r.bodies))).collect(),
             left: Vec::new(),
+            fewest_only: fewest,
+            others: false,
         };
         let along = self.along_the_frames(solved, &|e| match [e.a, e.b]
             .map(|m| self.aboard.stands(m))
@@ -177,7 +196,7 @@ impl<'a> LocatedGeom<'a> {
         });
         for &axis in &along {
             if unit.goes_out(backend, (None, axis)) {
-                return Vec::new();
+                return Left::default();
             }
         }
         // Round a corner, off a hook (what is no more than play leads nowhere): the ground part alone where it
@@ -203,7 +222,7 @@ impl<'a> LocatedGeom<'a> {
                 let ways = both.ways_aside(backend, (&along, &along), (1, LONG_MM));
                 for way in ways {
                     if unit.goes_out(backend, (way.pre, way.axis)) {
-                        return Vec::new();
+                        return Left::default();
                     }
                 }
             }
@@ -215,17 +234,21 @@ impl<'a> LocatedGeom<'a> {
                 if unit.goes(backend, held, |own, backend| {
                     own.goes(backend, axis, LONG_MM)
                 }) {
-                    return Vec::new();
+                    return Left::default();
                 }
             }
         }
+        // (The first of the fewest stays the first one, whatever only that holds.)
+        unit.left.sort_by_key(Vec::len);
         let left = unit.left.into_iter();
-        let mut left: Vec<Vec<usize>> = left.map(|l| self.with_what_it_holds(l)).collect();
-        left.sort_by_key(Vec::len);
+        let mut by_way: Vec<Vec<usize>> = left.map(|l| self.with_what_it_holds(l)).collect();
         let mut seen = BTreeSet::new();
-        left.retain(|l| seen.insert(l.clone()));
-        left.truncate(MOST_WAYS);
-        left
+        by_way.retain(|l| seen.insert(l.clone()));
+        by_way.truncate(if fewest { 1 } else { MOST_WAYS });
+        Left {
+            others: unit.others || seen.len() > by_way.len(),
+            by_way,
+        }
     }
 
     /// From here on `left` goes in when the machine stands in its place: the last one first. (What of it goes

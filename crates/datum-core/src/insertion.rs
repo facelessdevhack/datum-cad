@@ -1271,15 +1271,18 @@ fn along_a_way_out(judged: &Judged, mut solve: impl FnMut() -> InsertionOrder) -
         solve()
     };
     let first = along(0, false);
-    let (many, gave_up) = (judged.ways_out.get(), judged.gave_up.get());
-    if first.is_ordered() || many < 2 {
+    let gave_up = judged.gave_up.get();
+    if first.is_ordered() || judged.ways_out.get() < 2 {
         return first;
     }
-    if let Some(other) = (1..many)
-        .map(|way| along(way, false))
-        .find(InsertionOrder::is_ordered)
-    {
-        return other;
+    // (How many there are is only known from the second one on.)
+    let mut way = 1;
+    while way < judged.ways_out.get() {
+        let other = along(way, false);
+        if other.is_ordered() {
+            return other;
+        }
+        way += 1;
     }
     let first = match gave_up {
         true => along(0, true),
@@ -1814,11 +1817,20 @@ fn solve_order_located_on(
     if !springs.flat_map(|m| [m.a, m.b]).any(|m| last.contains(&m)) {
         geom.last = last;
     }
-    let ways_out = geom.left_behind(solved, &parents, backend);
+    // (All the other ways take long to ask: only where the first one finds no order.)
+    let way = judged.way_out.get();
+    let left = geom.left_behind((solved, &parents), way == 0, backend);
     crate::ride_assembly::note("insertion order: out of the place as one", began);
-    judged.ways_out.set(ways_out.len());
-    match ways_out.get(judged.way_out.get()) {
-        Some(left) => geom.leave_behind(left),
+    (judged.ways_out).set(left.by_way.len() + usize::from(left.others && way == 0));
+    match left.by_way.get(way) {
+        Some(left) => {
+            geom.leave_behind(left);
+            if with_springs {
+                // (That search looks for a place to turn aside only when all else has failed.)
+                place::come_round(&mut geom, solved, backend);
+            }
+        }
+        None if way > 0 => return indeterminate("there is no other way out of the place".into()),
         // (Without that all of the place is there at once.)
         None => geom.last.clear(),
     }
@@ -1836,9 +1848,7 @@ fn solve_order_located_on(
     let mut judge = Judge::new(&geom, search);
     // What is in: every member, and the hardware that joins a mounted one. The place the machine
     // stands in is there as long as something goes into that ([`place`]).
-    let everything: Vec<bool> = (0..geom.handles.len())
-        .map(|x| !geom.comes_last(x) && (x < n || geom.is_in(x) || geom.is_of_the_place(x)))
-        .collect();
+    let everything = geom.everything();
     let mut stands_there = !geom.for_the_place(&everything).is_empty();
     let mut state = Dismantling::new(match stands_there {
         true => everything,
@@ -3132,9 +3142,7 @@ fn solve_spring_order(
     // The place the machine stands in is there as long as something goes into it, as in the rigid search
     // ([`place`]), and all the time where a spring bears on it, whose seat must stay where the spring is
     // installed. What is aboard a part is there with it ([`aboard`]).
-    let mut present: Vec<bool> = (0..bodies)
-        .map(|x| !geom.comes_last(x) && (x < n || geom.is_in(x) || geom.is_of_the_place(x)))
-        .collect();
+    let mut present = geom.everything();
     search.stays_there = search.scene.bears_on_the_place();
     let covered = search.leave_the_place(backend, &mut present);
     crate::ride_assembly::note("  mounting search: the spring scene", t_scene);
@@ -6715,7 +6723,12 @@ impl SpringSearch<'_> {
             return Vec::new();
         }
         let judge = self.judge.get_or_insert_with(|| spring_judge(geom));
-        place::over(geom, judge, backend, present)
+        // (What covers the others is a long question.)
+        let free = place::left_behind_and_free(geom, judge, backend, present);
+        match free {
+            Some(m) => vec![m],
+            None => place::over(geom, judge, backend, present),
+        }
     }
 
     /// Every part that comes out is out: so must the hardware be that is left

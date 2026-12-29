@@ -7,8 +7,8 @@
 //! as little else as that needs ([`next`]).
 
 use super::dismantle::{called, cannot_leave, Dismantling};
-use super::{Judge, LocatedGeom, StuckHardware};
-use crate::assembly::AssemblyGraph;
+use super::{Judge, LocatedGeom, OrderSearch, StuckHardware};
+use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::geom::GeometryBackend;
 use crate::ir::{ConnectorKind, Design, ShapeId};
@@ -51,6 +51,15 @@ impl LocatedGeom<'_> {
             Some(item) => item.members.iter().any(|m| self.last.contains(m)),
             None => self.last.contains(&x),
         }
+    }
+
+    /// The whole machine in its place, but for what comes last: every member, and the hardware that joins a
+    /// mounted one.
+    pub(super) fn everything(&self) -> Vec<bool> {
+        let members = self.graph.parts.len();
+        let is_in = |x: usize| x < members || self.is_in(x) || self.is_of_the_place(x);
+        let all = (0..self.handles.len()).map(|x| is_in(x) && !self.comes_last(x));
+        all.collect()
     }
 
     /// What is `present` and goes in when the machine stands in its place, the last one first.
@@ -286,6 +295,42 @@ pub(super) fn next(
         }
     }
     Next::Stuck
+}
+
+/// A part that goes into the place from its far side and comes out of the state `present` by itself.
+pub(super) fn left_behind_and_free(
+    geom: &LocatedGeom<'_>,
+    judge: &mut Judge,
+    backend: &mut impl GeometryBackend,
+    present: &[bool],
+) -> Option<usize> {
+    let there = geom.left_behind.iter().copied();
+    let mut there = there.filter(|&x| present[x] && geom.item(x).is_none());
+    there.find(|&x| judge.leave(geom, backend, x, present).status == Status::Pass)
+}
+
+/// Give what goes into the place from its far side, but comes out along none of its ways, one that turns aside:
+/// each past what is left when those that come out before it have.
+pub(super) fn come_round(
+    geom: &mut LocatedGeom<'_>,
+    solved: &SolveResult,
+    backend: &mut impl GeometryBackend,
+) {
+    let mut judge = Judge::new(geom, OrderSearch::Pruned);
+    let mut present = geom.everything();
+    loop {
+        while let Some(m) = left_behind_and_free(geom, &mut judge, backend, &present) {
+            let left = judge.leave(geom, backend, m, &present).left;
+            present = geom.without(m, &left);
+        }
+        let still = geom.left_behind.iter().copied();
+        let still =
+            still.filter(|&x| present[x] && geom.aboard.has_a_step(x) && geom.item(x).is_none());
+        let still: Vec<usize> = still.collect();
+        if still.is_empty() || !geom.turn_aside(solved, &mut judge, backend, (still, &present)) {
+            return;
+        }
+    }
 }
 
 /// What goes into the place and is still in the state `present`, the last one first.
