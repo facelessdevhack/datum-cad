@@ -287,3 +287,34 @@ fn main() {{
     assert_eq!(order["others"].as_array().map(Vec::len), Some(2), "{order}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=a part comes as far as the first thing it meets (16.55 - 8.3 = 8.25 mm, by the design), also where that and
+// the part itself are thinner than two looked-at poses are apart; fails_when=the poses alone are asked: they miss the flange
+// and tell of the head at 29.2 mm; why_new=second reader; seam=none; no_claim=a sweep that could not be judged.
+#[test]
+fn a_part_comes_as_far_as_the_first_thin_thing_in_its_way() {
+    let source = "struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let post = move(cylinder(10mm, 30.5mm, z), 20mm, 20mm, 7.5mm);
+    let flange = move(cylinder(13mm, 0.3mm, z), 20mm, 20mm, 16.55mm);
+    let head = move(cylinder(13mm, 6mm, z), 20mm, 20mm, 37.5mm);
+    let base = fuse(box(40mm, 40mm, 8mm), post, flange, head);
+    let hole = move(box(10.6mm, 10.6mm, 7mm), 14.7mm, 14.7mm, 7mm);
+    let ring = cut(move(cylinder(24mm, 0.3mm, z), 20mm, 20mm, 8mm), hole);
+    let on = move(m, 29mm, 20mm, 8mm);
+    glue(provide(base.r, Seat { d: 1mm }, on), provide(ring.b, Seat { d: 1mm }, on));
+    emit assembly(base, ring);
+}
+";
+    let dir = designs::scratch("no_way_thin_flange");
+    std::fs::write(dir.join("m.datum"), source).expect("write the design");
+    let said = datum(&dir, &["assembly", "m.datum"]);
+    let far =
+        "taken out of its place, it comes 8.2 mm up (+Z), and there `base` (part #0) is in its way";
+    assert!(said.out.contains(far), "{}{}", said.out, said.err);
+    assert_eq!(said.exit, Some(3));
+    let _ = std::fs::remove_dir_all(&dir);
+}

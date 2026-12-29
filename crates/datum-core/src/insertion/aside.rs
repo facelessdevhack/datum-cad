@@ -172,22 +172,37 @@ impl<'a> Asked<'a> {
 
     /// Whether that sweep is clear, as the searches judge it. `begun`: also when nothing is left for it.
     fn proven(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec, begun: bool) -> bool {
+        self.judged(backend, sweep, begun) == Some(Status::Pass)
+    }
+
+    /// That sweep, as the searches judge it. `None`: nothing is left for it, and it is not `begun`.
+    fn judged(
+        &self,
+        backend: &mut impl GeometryBackend,
+        sweep: &SweepSpec,
+        begun: bool,
+    ) -> Option<Status> {
         if apart_all_the_way(sweep) {
-            return true;
+            return Some(Status::Pass);
         }
         if let Some(known) = self.geom.sweeps.get(&sweep.key()) {
-            return known == Status::Pass;
+            return Some(known);
         }
         if !begun && self.work.empty() {
-            return false;
+            return None;
         }
         let (SweepFrom::Seat(body) | SweepFrom::Corner(body, ..)) = sweep.from;
         let bodies = [body, sweep.stat].map(|h| backend.collision_mesh(h));
         let triangles = bodies.iter().flatten().map(|b| b.mesh.triangle_count());
         self.work.pay(price(SLIDE_WORK, triangles.sum()));
         let mark = backend.arena_mark();
-        let clear = self.geom.swept(backend, sweep) == Status::Pass;
-        backend.arena_truncate(mark).is_ok() && clear
+        let judged = self.geom.swept(backend, sweep);
+        let is_kept = backend.arena_truncate(mark).is_ok();
+        Some(if is_kept {
+            judged
+        } else {
+            Status::Indeterminate
+        })
     }
 
     /// The sweep of the pair `(i, o)` on a first leg.
@@ -252,25 +267,31 @@ impl<'a> Asked<'a> {
         Some((far, by))
     }
 
-    /// [`Self::reach`] by the sweeps that judge a way: they miss no wall that is thinner than two poses are apart.
+    /// [`Self::reach`] (`found`) by the sweeps that judge a way, too: they miss no wall that is thinner than two poses
+    /// are apart. `None`: that nothing ends it is not shown.
     fn reach_swept(
         &mut self,
         backend: &mut impl GeometryBackend,
         axis: [f64; 3],
-    ) -> (f64, Option<usize>) {
-        let mut far = retraction_along(&self.geom.boxes, &self.reach, axis);
-        let mut by = None;
+        found: (f64, Option<usize>),
+    ) -> Option<(f64, Option<usize>)> {
+        let (mut far, mut by) = found;
+        let mut open = false;
         for pair in self.pairs.clone() {
-            let mut clear = |length: f64| {
+            let mut judged = |length: f64| {
                 let sweep = self.straight(pair, (axis, length));
-                sweep.is_none_or(|s| self.proven(backend, &s, false))
+                sweep.map_or(Some(Status::Pass), |s| self.judged(backend, &s, false))
             };
-            if !clear(far) {
-                far = nearest([0.0, far], clear)[0];
-                by = Some(pair.1);
+            match judged(far) {
+                Some(Status::Pass) => {}
+                Some(Status::Fail) => {
+                    far = nearest([0.0, far], |length| judged(length) != Some(Status::Fail))[0];
+                    by = Some(pair.1);
+                }
+                Some(Status::Indeterminate) | None => open = true,
             }
         }
-        (far, by)
+        (by.is_some() || !open).then_some((far, by))
     }
 
     /// Add to `found` the ways that turn off the straight leg `(axis, room)`. Whether there are `most`.
@@ -729,21 +750,25 @@ impl<'a> LocatedGeom<'a> {
         if self.both_ways[m] && !self.slid[m] && advanced::plain(self, m) {
             let mut asked = Asked::new(self, backend, (m, &there), (&self.poses, &work));
             for axis in straight {
-                let Some(mut found) = asked.reach(backend, axis) else {
+                let before = best.map_or(0.0, |(mm, _)| mm);
+                let Some(found) = asked.reach(backend, axis) else {
                     continue;
                 };
-                if found.1.is_none() {
-                    found = asked.reach_swept(backend, axis);
-                }
+                // (Only a way that would be the farthest is looked at so closely.)
+                let found = match found.1.is_none() || found.0 > before.max(NEAR_MM) {
+                    true => asked.reach_swept(backend, axis, found),
+                    false => Some(found),
+                };
                 if work.empty() {
                     break;
                 }
-                let (far, by_what) = found;
+                let Some((far, by_what)) = found else {
+                    continue;
+                };
                 // (A part that gets out past all others is kept in by something else.)
                 let Some(o) = by_what else {
                     return (None, Vec::new());
                 };
-                let before = best.map_or(0.0, |(mm, _)| mm);
                 if far > before.max(NEAR_MM) {
                     (best, by) = (Some((far, axis)), vec![o]);
                 } else if best.is_none() && !by.contains(&o) {
