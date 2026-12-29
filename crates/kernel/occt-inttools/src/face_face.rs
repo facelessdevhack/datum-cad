@@ -253,6 +253,32 @@ impl FaceFace {
         self.my_hs1 = Some(hs1.clone());
         self.my_hs2 = Some(hs2.clone());
 
+        // Not in OCCT: a wall and a plane, whose crossing has a closed form.
+        if !self.as_occt {
+            if let Some(line) = crossings::wall_and_plane(&hs1, &hs2)? {
+                self.my_seq_of_curve.extend(line);
+                self.compute_tol_reached3d(&hs1, &hs2, ctx)?;
+                for c in &mut self.my_seq_of_curve {
+                    if !self.my_approx1 {
+                        c.set_first_curve2d(None);
+                    }
+                    if !self.my_approx2 {
+                        c.set_second_curve2d(None);
+                    }
+                }
+                self.my_is_done = true;
+                if b_reverse {
+                    for ic in &mut self.my_seq_of_curve {
+                        let c1 = ic.first_curve2d().cloned();
+                        let c2 = ic.second_curve2d().cloned();
+                        ic.set_first_curve2d(c2);
+                        ic.set_second_curve2d(c1);
+                    }
+                }
+                return Ok(());
+            }
+        }
+
         let sa1 = SurfaceAdaptor::Geom(hs1.clone());
         let sa2 = SurfaceAdaptor::Geom(hs2.clone());
         let mut dom1 = BaseTopolTool::adaptive(&sa1)?;
