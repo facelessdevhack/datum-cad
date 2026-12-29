@@ -2,7 +2,7 @@
 
 use super::Hinge;
 use crate::assembly::{AssemblyGraph, SolveResult};
-use crate::assembly_collision::{spring_hardware, SPRING_OVERLAP_EPS};
+use crate::assembly_collision::SPRING_OVERLAP_EPS;
 use crate::diag::Diagnostic;
 use crate::geom::{lower_shape_to, GeometryBackend, GeometryError, GeometryResult, Handle};
 use crate::ir::{Design, MechKind};
@@ -139,13 +139,13 @@ pub(crate) fn certify(
                 obstacles[side].push(body);
             }
         }
-        for h in spring_hardware(design, graph, solved, members, backend) {
+        for h in crate::fitted::placed(design, (graph, solved), members, backend) {
             let cluster = h
-                .owner
+                .owner()
                 .and_then(|m| rigid.get(m))
                 .ok_or_else(|| bounds("hinge hardware has no rigid owner"))?;
             let side = usize::from(*cluster == b);
-            let body = h.handle.map_err(|why| fail(why, "W0831"))?;
+            let body = h.solid.map_err(|why| fail(why, "W0831"))?;
             let body = place(backend, body, &local[side]).map_err(measure)?;
             sides[side].push(body);
             obstacles[side].push(body);

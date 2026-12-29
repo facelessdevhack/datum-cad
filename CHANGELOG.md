@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.46.0] - 2026-12-29
+
+### Changed
+
+- **The screws, washers, nuts and inserts of a machine are listed in one place** (`fitted.rs`): the assembled STEP, the viewer, the mounting steps, tool access,
+  the motion check, springs, `bom`, print files and the part list read one list instead of gathering them each in a way of its own. No answer changes; it is the
+  base for a motion check that sees every screw (#512, #532, #543).
+- `datum check` of a machine with thousands of parts and panel nuts takes about half the time: the names of the parts are numbered in one pass.
+
 ## [0.46.45.0] - 2026-12-29
 
 ### Fixed

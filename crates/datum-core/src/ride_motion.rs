@@ -402,11 +402,7 @@ fn with_hardware(
     backend: &mut impl GeometryBackend,
 ) -> Result<crate::geom::Placements, String> {
     use crate::insertion::hardware::{hardware, on_members};
-    let handles: Vec<_> = graph
-        .parts
-        .iter()
-        .map(|p| crate::geom::placement_of(&placements, p.shape))
-        .collect();
+    let handles = crate::fitted::solids(graph, &placements);
     let mut bodies = Vec::new();
     for h in hardware(design, graph, solved, (&handles, &[]), backend) {
         for piece in h.pieces.iter().filter(|_| h.located) {

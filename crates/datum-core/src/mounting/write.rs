@@ -7,6 +7,8 @@ mod references;
 mod springs;
 mod threading;
 
+use std::collections::BTreeMap;
+
 use hardware::Fastening;
 use springs::carrier_groups;
 use threading::put_on_first;
@@ -102,6 +104,8 @@ pub(super) struct Writer<'a> {
     /// The members of the rides' chains, which go in as chains, link by link: the link, then what
     /// it carries.
     links: Vec<Vec<usize>>,
+    /// [`crate::fitted::panel_nuts`].
+    panel_nuts: BTreeMap<usize, String>,
     fastening: Vec<Fastening>,
     lines: Vec<Line>,
     /// The release lines of the carries' holds, by the place they stand at.
@@ -116,6 +120,7 @@ impl<'a> Writer<'a> {
         order: &'a InsertionOrder,
     ) -> Self {
         let names = crate::assembly::member_display_names(design, graph);
+        let panel_nuts = crate::fitted::panel_nuts(design, graph, &names);
         let names = graph.parts.iter().zip(names);
         let names = names.map(|(p, n)| crate::assembly::labelled(design, p.shape, &n));
         let position: Vec<Option<usize>> = (0..graph.parts.len())
@@ -153,6 +158,7 @@ impl<'a> Writer<'a> {
             position,
             group_of,
             links,
+            panel_nuts,
             fastening: Vec::new(),
             lines: Vec::new(),
             releases: Vec::new(),

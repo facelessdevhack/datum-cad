@@ -3,9 +3,9 @@
 //! ([`crate::bom`]) and of the print plan ([`crate::part_plan`]); nothing is decided here.
 
 use crate::assembly::{member_display_names, AssemblyGraph};
-use crate::assembly_export::{panel_nut_name, panel_nut_sites, NutSite};
 use crate::bom::{line_key, site_line_key, LineKey};
-use crate::ir::{Design, NutRef, ShapeId};
+use crate::fitted::{self, Fitted, Piece};
+use crate::ir::{Design, ShapeId};
 use crate::part_plan::{base_name, hinge_prints, HingePrint, PrintKey, PrintKeys};
 
 /// What a body is.
@@ -69,7 +69,7 @@ pub struct PartItems<'d> {
     names: Vec<String>,
     keys: PrintKeys<'d>,
     hinges: Vec<HingePrint>,
-    nuts: Vec<NutSite>,
+    fitted: Vec<Fitted>,
 }
 
 impl<'d> PartItems<'d> {
@@ -80,7 +80,7 @@ impl<'d> PartItems<'d> {
             names: member_display_names(design, graph),
             keys: PrintKeys::new(design),
             hinges: hinge_prints(design, graph),
-            nuts: panel_nut_sites(design, graph),
+            fitted: fitted::list(design, graph, &[]),
         }
     }
 
@@ -96,23 +96,23 @@ impl<'d> PartItems<'d> {
 
     /// The bolt of connector `connector`, or the washer under its head.
     pub fn fastener(&self, connector: usize, washer: bool) -> Option<Item> {
-        let connector = self.design.connectors.get(connector)?;
-        let part = match washer {
-            true => connector.washer(),
-            false => connector.fastener(),
-        };
-        self.standard(part?)
+        self.piece(connector, |piece| match washer {
+            true => matches!(piece, Piece::Washer(_)),
+            false => matches!(piece, Piece::Screw(_)),
+        })
     }
 
     /// The nut of the `panel_mount` with this number among the connectors.
     pub fn nut(&self, connector: usize) -> Option<Item> {
-        let site = self.nuts.iter().find(|n| n.connector == connector)?;
-        match site.nut.nut {
-            NutRef::Standard(part) => self.standard(part),
-            NutRef::Solid(shape) => {
-                let name = base_name(&panel_nut_name(self.design, self.graph, site));
-                Some(self.made(shape, name))
-            }
+        self.piece(connector, Piece::is_panel_nut)
+    }
+
+    fn piece(&self, connector: usize, is_it: impl Fn(Piece) -> bool) -> Option<Item> {
+        let mut all = self.fitted.iter();
+        let fitted = all.find(|f| f.connector == connector && is_it(f.piece))?;
+        match fitted.piece.made() {
+            Some(shape) => Some(self.made(shape, base_name(&fitted.base))),
+            None => self.standard(fitted.piece.bought()?),
         }
     }
 

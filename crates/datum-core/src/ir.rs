@@ -1982,12 +1982,6 @@ impl Connector {
         self.kind.removed_dof()
     }
 
-    /// The bought parts a bolted connector is put together with: its screw, a washer, a nut or an insert.
-    pub fn bought(&self) -> impl Iterator<Item = usize> {
-        let nut = self.nut.filter(|_| self.fastener().is_some());
-        [self.fastener(), self.washer(), nut].into_iter().flatten()
-    }
-
     /// The washer underneath the head of a cap screw, when requested.
     pub fn washer(&self) -> Option<usize> {
         match self.kind {

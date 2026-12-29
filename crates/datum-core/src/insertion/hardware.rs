@@ -62,10 +62,11 @@ use super::{
 };
 use crate::accessibility::ToolRoom;
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, Transform};
-use crate::assembly_collision::{member_box, spring_hardware, PRESS_FIT_ALLOWANCE};
+use crate::assembly_collision::{member_box, PRESS_FIT_ALLOWANCE};
 use crate::discharge::Status;
+use crate::fitted;
 use crate::geom::{BBox, GeometryBackend, Handle, Placements};
-use crate::ir::{Design, Envelope, Quantity, Signature};
+use crate::ir::{Connector, Design, Envelope, Quantity, Signature};
 use crate::ride_assembly::Fitted;
 use crate::stacked_bolt::Spot;
 
@@ -82,6 +83,19 @@ pub enum HardwareKind {
     },
     /// The nut of a `panel_mount`.
     PanelNut,
+}
+
+impl HardwareKind {
+    pub(super) fn of(conn: &Connector) -> HardwareKind {
+        match conn.fastener() {
+            Some(screw) => HardwareKind::Bolt {
+                screw,
+                washer: conn.washer(),
+                nut: conn.nut,
+            },
+            None => HardwareKind::PanelNut,
+        }
+    }
 }
 
 /// One piece of hardware going in ([`super::InsertionOrder::hardware`]).
@@ -270,9 +284,10 @@ pub(crate) fn hardware(
     backend: &mut impl GeometryBackend,
 ) -> Vec<Hardware> {
     let mut out: Vec<Hardware> = Vec::new();
-    for h in spring_hardware(design, graph, solved, handles, backend) {
+    for h in fitted::placed(design, (graph, solved), handles, backend) {
+        let (pose, h, solid) = (h.pose, h.fitted, h.solid.ok());
         let own = loose.iter().find(|b| b.connector == h.connector);
-        let drawn = (h.handle.ok()).and_then(|solid| Some((solid, member_box(backend, solid)?)));
+        let drawn = solid.and_then(|solid| Some((solid, member_box(backend, solid)?)));
         // (A bolt whose holes differ is drawn on the stack's axis, which may be no place of its at all: that body
         // answers nothing. One that no part comes near is then judged in one of its places.)
         let everywhere = own.filter(|b| {
@@ -304,12 +319,13 @@ pub(crate) fn hardware(
             continue;
         };
         let frame =
-            crate::assembly::world_interface_frame(design, graph, solved, conn.a, h.members[0]);
+            crate::assembly::world_interface_frame(design, graph, solved, conn.a, h.joins[0]);
         let located = crate::assembly::connector_is_located(design, conn);
-        let (kind, axis, reach) = match conn.fastener() {
-            Some(screw) => {
-                let solids = h.members.map(|m| handles.get(m).copied().flatten());
-                let reach = match (solids, frame, h.pose) {
+        let kind = HardwareKind::of(conn);
+        let (axis, reach) = match kind {
+            HardwareKind::Bolt { .. } => {
+                let solids = h.joins.map(|m| handles.get(m).copied().flatten());
+                let reach = match (solids, frame, pose) {
                     _ if !located => {
                         let unknown = || Reach::Unknown("where it is is not known".into());
                         own.map_or_else(unknown, |b| b.reach.clone())
@@ -319,16 +335,10 @@ pub(crate) fn hardware(
                     }
                     _ => Reach::Unknown("it could not be placed".into()),
                 };
-                let kind = HardwareKind::Bolt {
-                    screw,
-                    washer: conn.washer(),
-                    nut: conn.nut,
-                };
-                (kind, frame, Some(reach))
+                (frame, Some(reach))
             }
             // Only the axis line and its outwards direction matter.
-            None => (
-                HardwareKind::PanelNut,
+            HardwareKind::PanelNut => (
                 frame.map(|mut f| {
                     for row in &mut f.rot {
                         row[1] = -row[1];
@@ -342,7 +352,7 @@ pub(crate) fn hardware(
         out.push(Hardware {
             connector: h.connector,
             kind,
-            members: h.members,
+            members: h.joins,
             axis,
             located,
             pieces: vec![piece],
@@ -378,9 +388,8 @@ pub(super) fn out_of_reach(
     (!stuck.is_empty()).then(|| reach::no_order(design, graph, stuck))
 }
 
-/// The members at `placements` with `hardware` on them, each piece (the members it is fixed to, its solid)
-/// with the first of its members, but with what a ride's link carries rather than the link: of a link's own
-/// bodies the checks of the chain leave out its neighbours.
+/// The members at `placements` with `hardware` on them, each piece (the members it is fixed to, its solid) with its
+/// [`fitted::carrier`].
 pub(crate) fn on_members(
     design: &Design,
     graph: &AssemblyGraph,
@@ -392,10 +401,9 @@ pub(crate) fn on_members(
         .flatten()
         .flat_map(|s| s.links)
         .collect();
-    let owned = hardware.iter().filter_map(|(members, solid)| {
-        let carried = members.iter().find(|m| !links.contains(m));
-        Some((*carried.or(members.first())?, *solid))
-    });
+    let owned = hardware
+        .iter()
+        .filter_map(|(members, solid)| Some((fitted::carrier(members, &links)?, *solid)));
     Fitted {
         members: placements,
         hardware: owned.collect(),
@@ -783,7 +791,7 @@ fn bolt(
     let clamped = h.axis.map_or(0.0, |w| under_head - dot(w.trans, room.axis));
     Some(Body {
         solid: (whole, bounds),
-        // (The head stands on the other one: [`crate::assembly_export::fastener_pose`].)
+        // (The head stands on the other one: [`crate::fitted::Fitted::pose`].)
         threaded: Some((h.members[0], boxed(backend, slim))),
         shank: h.axis.map(|foot| Shank {
             foot,

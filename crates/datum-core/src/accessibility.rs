@@ -93,6 +93,7 @@
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
+use crate::fitted::Piece;
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle, Placements,
 };
@@ -529,27 +530,21 @@ struct BoltedFastener {
 /// is benign; it is recorded here so the coverage gap is explicit.
 fn bolted_fasteners(design: &Design, graph: &AssemblyGraph) -> Vec<BoltedFastener> {
     let n = graph.parts.len();
-    let mut out = Vec::new();
-    for e in &graph.edges {
-        if e.a >= n || e.b >= n {
-            continue;
+    let all = crate::fitted::pieces(design, graph);
+    let screws = all.filter_map(|(_, e, _, piece)| match piece {
+        Piece::Screw(fastener)
+            if e.a < n && e.b < n && design.standard_parts.get(fastener).is_some() =>
+        {
+            Some(BoltedFastener {
+                a: e.a,
+                b: e.b,
+                connector: e.connector,
+                fastener,
+            })
         }
-        let Some(conn) = design.connectors.get(e.connector) else {
-            continue;
-        };
-        if let Some(fastener) = conn.fastener() {
-            // Only check a fastener that resolves to a real standard part.
-            if design.standard_parts.get(fastener).is_some() {
-                out.push(BoltedFastener {
-                    a: e.a,
-                    b: e.b,
-                    connector: e.connector,
-                    fastener,
-                });
-            }
-        }
-    }
-    out
+        _ => None,
+    });
+    screws.collect()
 }
 
 /// Check ONE bolted fastener: build its tool-clearance cylinder and scan every other
@@ -1181,6 +1176,17 @@ mod tests {
         let g = build_graph(&d);
         let s = solve(&d, &g);
         check_accessibility(&d, &g, &s, backend)
+    }
+
+    #[test]
+    fn an_edge_to_a_member_that_there_is_not_is_not_checked() {
+        let d = design_of(BOLTED);
+        let mut g = build_graph(&d);
+        let s = solve(&d, &g);
+        g.edges[0].b = g.parts.len();
+        let report = check_accessibility(&d, &g, &s, &mut StubBackend::new());
+        let checked = report.fasteners.iter().map(|f| f.connector);
+        assert_eq!(checked.collect::<Vec<_>>(), [g.edges[1].connector]);
     }
 
     // ---- tool-clearance modeling ------------------------------------------

@@ -42,11 +42,12 @@
 //! the lowering boundary before any coordinate reaches the kernel (a NaN/Inf
 //! coordinate can SIGSEGV OCCT).
 
-use crate::assembly::{AssemblyGraph, SolveResult};
+use crate::assembly::AssemblyGraph;
 use crate::diag::{Diagnostic, Label};
 use crate::discharge::{
     decided, nearer_end, shown_between, verdict_between, Status, NEAR_BOUNDARY_EPSILON,
 };
+use crate::fitted::{self, Fitted, Piece, Placed};
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, ExactPair, GeometryBackend,
     GeometryResult, Handle, Placements,
@@ -697,79 +698,6 @@ impl SpringCollisionReport {
     }
 }
 
-pub(crate) struct SpringHardware {
-    pub name: String,
-    pub connector: usize,
-    pub span: Span,
-    /// Which member carries this geometry when its pose is a rigid invariant.
-    pub owner: Option<usize>,
-    /// The two members it fastens: it is there only while both are.
-    pub members: [usize; 2],
-    /// Where a fastener stands when its parts are where the assembly was solved
-    /// ([`crate::assembly_export::fastener_pose`]).
-    pub pose: Option<crate::assembly::Transform>,
-    pub handle: Result<Handle, String>,
-}
-
-/// The same hardware models and placement as the assembled STEP. Resolve each
-/// independently so a missing nut cannot conceal a witnessed bolt collision.
-pub(crate) fn spring_hardware(
-    design: &Design,
-    graph: &AssemblyGraph,
-    solved: &SolveResult,
-    members: &[Option<Handle>],
-    backend: &mut impl GeometryBackend,
-) -> Vec<SpringHardware> {
-    let named = crate::assembly_export::hardware(design, graph, vec![]);
-    let mut hardware = Vec::new();
-    for fastener in named.fasteners {
-        let Some(edge) = graph.edges.get(fastener.edge) else {
-            continue;
-        };
-        let Some(connector) = design.connectors.get(edge.connector) else {
-            continue;
-        };
-        let Some(part) = design.standard_parts.get(fastener.part) else {
-            continue;
-        };
-        let solids = [edge.a, edge.b].map(|m| members.get(m).copied().flatten());
-        let located = crate::assembly::connector_is_located(design, connector);
-        let pose = crate::assembly_export::fastener_pose(
-            design, graph, solved, edge, part, solids, backend,
-        );
-        let handle = pose.clone().and_then(|frame| {
-            let h = crate::geom::lower_standard_part(part, backend).map_err(|e| e.message)?;
-            crate::mechanism::place(backend, h, &frame).map_err(|e| e.message)
-        });
-        hardware.push(SpringHardware {
-            name: fastener.name,
-            connector: edge.connector,
-            span: connector.span,
-            owner: located.then_some(edge.a),
-            members: [edge.a, edge.b],
-            pose: pose.ok(),
-            handle,
-        });
-    }
-    for nut in named.nuts {
-        let Some(connector) = design.connectors.get(nut.site.connector) else {
-            continue;
-        };
-        let handle =
-            crate::assembly_export::place_panel_nut(design, graph, solved, &nut.site, backend);
-        hardware.push(SpringHardware {
-            name: nut.name,
-            connector: nut.site.connector,
-            span: connector.span,
-            owner: Some(nut.site.panel),
-            members: [nut.site.panel, nut.site.part],
-            pose: None,
-            handle,
-        });
-    }
-    hardware
-}
-
 fn check_spring_collisions(
     design: &Design,
     graph: &AssemblyGraph,
@@ -780,11 +708,7 @@ fn check_spring_collisions(
         return SpringCollisionReport::default();
     }
     let solved = crate::assembly::solve(design, graph);
-    let members: Vec<_> = graph
-        .parts
-        .iter()
-        .map(|p| placement_of(placements, p.shape))
-        .collect();
+    let members = fitted::solids(graph, placements);
     let poses = spring_pose::resolve_finished_poses(design, graph, &solved, &members, backend);
     if poses.elements.is_empty() && poses.general.is_empty() {
         return SpringCollisionReport {
@@ -793,7 +717,7 @@ fn check_spring_collisions(
         };
     }
     let mark = backend.arena_mark();
-    let hardware = spring_hardware(design, graph, &solved, &members, backend);
+    let hardware = fitted::placed(design, (graph, &solved), &members, backend);
     let mut out = spring_pairs_at(
         design,
         graph,
@@ -853,7 +777,7 @@ pub(crate) fn spring_pairs_at(
     frames: &[Option<crate::assembly::Transform>],
     poses: &spring_pose::PoseSet,
     members: &[Option<Handle>],
-    hardware: &[SpringHardware],
+    hardware: &[Placed],
     backend: &mut impl GeometryBackend,
 ) -> SpringCollisionReport {
     spring_pairs_traced(
@@ -870,7 +794,7 @@ pub(crate) fn spring_pairs_traced(
     frames: &[Option<crate::assembly::Transform>],
     poses: &spring_pose::PoseSet,
     members: &[Option<Handle>],
-    hardware: &[SpringHardware],
+    hardware: &[Placed],
     backend: &mut impl GeometryBackend,
     mut reach: Option<&mut SpringReach>,
 ) -> SpringCollisionReport {
@@ -882,7 +806,8 @@ pub(crate) fn spring_pairs_traced(
         // A printed leaf's rigid view replaces its host member, and a compression spring's
         // proofs read members through its contact patches and bands: not traced.
         r.complete = design.printed_leaves.is_empty() && poses.elements.is_empty();
-        r.referenced.extend(hardware.iter().filter_map(|h| h.owner));
+        let owners = hardware.iter().filter_map(Placed::owner);
+        r.referenced.extend(owners);
     }
     let mut rigid = Vec::new();
     if !design.printed_leaves.is_empty() {
@@ -1081,10 +1006,10 @@ pub(crate) fn spring_pairs_traced(
         }
         for h in hardware {
             probe(
-                SpringObstacle::Hardware(h.name.clone()),
-                &h.name,
-                Some(h.span),
-                h.handle.as_ref().ok().copied(),
+                SpringObstacle::Hardware(h.fitted.name.clone()),
+                &h.fitted.name,
+                Some(h.fitted.span),
+                h.solid.as_ref().ok().copied(),
                 None,
                 None,
                 None,
@@ -1153,7 +1078,7 @@ pub(crate) fn spring_pairs_traced(
                 .chain(
                     hardware
                         .iter()
-                        .map(|h| (h.handle.as_ref().ok().copied(), None)),
+                        .map(|h| (h.solid.as_ref().ok().copied(), None)),
                 )
                 .chain(earlier.iter().map(|&other| (Some(other), None)));
             let mut plans = Vec::new();
@@ -1412,10 +1337,10 @@ pub(crate) fn spring_pairs_traced(
                 }
                 for hw in hardware {
                     measure(
-                        SpringObstacle::Hardware(hw.name.clone()),
-                        &hw.name,
-                        Some(hw.span),
-                        hw.handle.as_ref().ok().copied(),
+                        SpringObstacle::Hardware(hw.fitted.name.clone()),
+                        &hw.fitted.name,
+                        Some(hw.fitted.span),
+                        hw.solid.as_ref().ok().copied(),
                         None,
                         false,
                         None,
@@ -1773,9 +1698,7 @@ fn apart_detail(gap: f64) -> String {
 }
 
 /// Measure every PANEL NUT (`panel_mount(hole, part, nut)`) against every member in
-/// the solved positions. The nut is placed exactly as the assembled STEP places it
-/// ([`crate::assembly_export::place_panel_nut`]: coaxial, its top on the panel's
-/// far side).
+/// the solved positions, where [`Fitted::placed`] has it.
 ///
 /// DECISION — the nut is NOT measured against its OWN panel-mounted part: the nut is
 /// threaded onto that part's body, so their overlap (a norm nut's envelope has no
@@ -1796,33 +1719,32 @@ fn check_panel_nuts(
     boxes: &[Option<BBox>],
     backend: &mut impl GeometryBackend,
 ) -> Vec<NutCollision> {
-    let sites = crate::assembly_export::panel_nut_sites(design, graph);
-    if sites.is_empty() {
+    let nuts = panel_nuts(design, graph);
+    if nuts.is_empty() {
         return Vec::new();
     }
     let solved = crate::assembly::solve(design, graph);
+    let members = fitted::solids(graph, placements);
     let mut out = Vec::new();
-    for site in &sites {
-        let placed = crate::assembly_export::place_panel_nut(design, graph, &solved, site, backend);
-        let nut_box = match placed {
+    for nut in nuts {
+        let nut = nut.placed(design, (graph, &solved), &members, backend);
+        let nut_box = match nut.solid {
             Ok(h) if boxes.iter().any(Option::is_some) => member_box(backend, h),
             _ => None,
         };
-        for (member, part) in graph.parts.iter().enumerate() {
-            if member == site.part {
-                continue;
-            }
+        let part = nut.fitted.joins[1];
+        for (member, &solid) in members.iter().enumerate().filter(|&(m, _)| m != part) {
             let (measured, status, detail) = hardware_overlap(
                 "panel nut",
-                &placed,
+                &nut.solid,
                 &nut_box,
-                placement_of(placements, part.shape),
+                solid,
                 &boxes[member],
                 backend,
             );
             out.push(HardwareCollision {
-                connector: site.connector,
-                part: site.part,
+                connector: nut.fitted.connector,
+                part,
                 member,
                 measured,
                 status,
@@ -1833,6 +1755,12 @@ fn check_panel_nuts(
     out
 }
 
+fn panel_nuts(design: &Design, graph: &AssemblyGraph) -> Vec<Fitted> {
+    let mut all = fitted::list(design, graph, &[]);
+    all.retain(|f| f.piece.is_panel_nut());
+    all
+}
+
 fn check_washers(
     design: &Design,
     graph: &AssemblyGraph,
@@ -1840,80 +1768,83 @@ fn check_washers(
     boxes: &[Option<BBox>],
     backend: &mut impl GeometryBackend,
 ) -> (Vec<HardwareCollision>, Vec<BoltHardwareCollision>) {
-    use crate::ir::StandardPartKind::PlainWasher;
-    let sites = graph.edges.iter().filter_map(|edge| {
-        design
-            .connectors
-            .get(edge.connector)
-            .map(|conn| (edge, conn))
-    });
-    if !sites.clone().any(|(_, conn)| conn.washer().is_some()) {
+    let mut bolts = fitted::list(design, graph, &[]);
+    bolts.retain(|f| matches!(f.piece, Piece::Screw(_) | Piece::Washer(_)));
+    let is_washer = |f: &Fitted| matches!(f.piece, Piece::Washer(_));
+    if !bolts.iter().any(is_washer) {
         return (Vec::new(), Vec::new());
     }
-    let solved = placements.map(|p| (crate::assembly::solve(design, graph), p));
+    let solids = match placements {
+        Ok(p) => fitted::solids(graph, p),
+        Err(_) => vec![None; graph.parts.len()],
+    };
+    let solved = placements.map(|_| crate::assembly::solve(design, graph));
     let use_boxes = boxes.iter().any(Option::is_some);
-    let mut hardware = Vec::new();
-    for (edge, conn) in sites {
-        for item in conn
-            .fastener()
-            .into_iter()
-            .chain(conn.washer())
-            .filter_map(|i| design.standard_parts.get(i))
-        {
-            let placed = match &solved {
-                Ok((s, p)) => crate::assembly_export::placed_fastener(
-                    design, graph, s, edge, item, p, backend,
-                ),
-                Err(why) => Err(why.to_string()),
-            };
-            let bbox = match placed {
-                Ok(h) if use_boxes => member_box(backend, h),
-                _ => None,
-            };
-            hardware.push((edge, item.kind, placed, bbox));
-        }
+    let mut hardware = Vec::with_capacity(bolts.len());
+    for piece in bolts {
+        let placed = match &solved {
+            Ok(solved) => piece.placed(design, (graph, solved), &solids, backend),
+            Err(why) => Placed {
+                fitted: piece,
+                pose: None,
+                solid: Err(why.to_string()),
+            },
+        };
+        let bbox = match placed.solid {
+            Ok(h) if use_boxes => member_box(backend, h),
+            _ => None,
+        };
+        hardware.push((placed, bbox));
     }
 
     let mut members = Vec::new();
     let mut pairs = Vec::new();
-    for (washer, _, placed, bbox) in hardware
-        .iter()
-        .filter(|(_, kind, _, _)| *kind == PlainWasher)
-    {
-        for (member, part) in graph.parts.iter().enumerate() {
-            let h = placements.ok().and_then(|p| placement_of(p, part.shape));
-            let (measured, status, detail) =
-                hardware_overlap("washer", placed, bbox, h, &boxes[member], backend);
+    for (washer, bbox) in hardware.iter().filter(|(p, _)| is_washer(&p.fitted)) {
+        let (connector, part) = (washer.fitted.connector, washer.fitted.joins[1]);
+        for (member, &solid) in solids.iter().enumerate() {
+            let (measured, status, detail) = hardware_overlap(
+                "washer",
+                &washer.solid,
+                bbox,
+                solid,
+                &boxes[member],
+                backend,
+            );
             members.push(HardwareCollision {
-                connector: washer.connector,
-                part: washer.b,
+                connector,
+                part,
                 member,
                 measured,
                 status,
                 detail,
             });
         }
-        for (other, kind, other_shape, other_box) in &hardware {
+        for (other, other_box) in &hardware {
             // The matching screw and washer share a designed seat. For two
             // washers include the pair only when visiting the earlier connector.
-            if other.connector == washer.connector
-                || (*kind == PlainWasher && other.connector < washer.connector)
-            {
+            let theirs = other.fitted.connector;
+            if theirs == connector || (is_washer(&other.fitted) && theirs < connector) {
                 continue;
             }
-            let (measured, status, detail) = match other_shape {
-                Ok(h) => hardware_overlap("washer", placed, bbox, Some(*h), other_box, backend),
+            let part_of = |p: Piece| design.standard_parts.get(p.bought()?);
+            let Some(other_kind) = part_of(other.fitted.piece).map(|p| p.kind) else {
+                continue;
+            };
+            let (measured, status, detail) = match &other.solid {
+                Ok(h) => {
+                    hardware_overlap("washer", &washer.solid, bbox, Some(*h), other_box, backend)
+                }
                 Err(why) => (
                     None,
                     Status::Indeterminate,
-                    format!("could not place {}: {why}", kind.name()),
+                    format!("could not place {}: {why}", other_kind.name()),
                 ),
             };
             pairs.push(BoltHardwareCollision {
-                washer_connector: washer.connector,
-                other_connector: other.connector,
-                other_kind: *kind,
-                members: [washer.b, other.b],
+                washer_connector: connector,
+                other_connector: theirs,
+                other_kind,
+                members: [part, other.fitted.joins[1]],
                 measured,
                 status,
                 detail,
@@ -1968,11 +1899,12 @@ fn hardware_overlap(
 /// Every panel-nut row marked INDETERMINATE (the geometry could not be built).
 fn unmeasured_nuts(design: &Design, graph: &AssemblyGraph, detail: &str) -> Vec<NutCollision> {
     let mut out = Vec::new();
-    for site in crate::assembly_export::panel_nut_sites(design, graph) {
-        for member in (0..graph.parts.len()).filter(|&m| m != site.part) {
+    for nut in panel_nuts(design, graph) {
+        let part = nut.joins[1];
+        for member in (0..graph.parts.len()).filter(|&m| m != part) {
             out.push(NutCollision {
-                connector: site.connector,
-                part: site.part,
+                connector: nut.connector,
+                part,
                 member,
                 measured: None,
                 status: Status::Indeterminate,
