@@ -3945,6 +3945,15 @@ fn report_checks(
             ),
         );
     }
+    for pair in &collision.bolts {
+        let [a, b] = &pair.names;
+        report::check(
+            "bolts",
+            pair.status,
+            pair.status.tag(),
+            format_args!("{a} / {b} — {}", pair.detail),
+        );
+    }
     report::line(format_args!(
         "collision: {} pair(s) clear, {} colliding, {} indeterminate",
         collision.passed(),

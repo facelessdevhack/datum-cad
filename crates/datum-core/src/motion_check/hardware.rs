@@ -260,6 +260,7 @@ impl<'a> Hardware<'a> {
                         surely: Some(h),
                         made_of: Vec::new(),
                         at: None,
+                        face: None,
                     })
                     .collect(),
             },

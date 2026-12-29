@@ -5,12 +5,13 @@ use super::{along, Bolt, Fitted, Piece};
 use crate::assembly::{world_interface_frame, AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::member_box;
 use crate::bearing::{along as stretches, Footprint};
-use crate::geom::{lower_standard_part, BBox, GeometryBackend, Handle};
+use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::reach::nut_face;
 use crate::insertion::spots::{self, seats::Rod};
 use crate::ir::Design;
 use crate::mechanism::place;
 use crate::stacked_bolt::Shank;
+use std::f64::consts::FRAC_PI_3;
 
 /// A regular hexagon is this much wider over its corners than over its flats.
 pub(crate) const CORNERS: f64 = 1.154_700_538_379_251_7;
@@ -29,6 +30,8 @@ pub(crate) struct Place {
     pub made_of: Vec<(Told, Handle)>,
     /// Where its line is (mm), of a bolt without a locator.
     pub at: Option<[f64; 2]>,
+    /// The height (mm) of the face that a nut bears on, along the line of its bolt, of one with a locator.
+    pub face: Option<f64>,
 }
 
 impl Place {
@@ -38,6 +41,7 @@ impl Place {
             surely: Some(solid),
             made_of,
             at: None,
+            face: None,
         }
     }
 }
@@ -254,42 +258,37 @@ impl<'a> Room<'a> {
                 surely: Some(flats),
                 made_of: vec![(Told::Nut, corners)],
                 at: None,
+                face: Some(face),
             })
         });
         let each: Option<Vec<Place>> = each.collect();
         each.ok_or_else(|| "it could not be built".into())
     }
 
-    /// The nut of a `body`, where that is in one known place, turned as a hexagon may be: `count` ways, evenly.
+    /// The nut of a bolt with a locator as the hexagon that it is, on the `face` that it bears on, turned `count` ways evenly.
     pub(crate) fn turned(
         &self,
         body: &Body,
+        face: f64,
         count: usize,
         backend: &mut impl GeometryBackend,
     ) -> Vec<Handle> {
-        let (Piece::Holder(i), [one]) = (body.fitted.piece, &body.places[..]) else {
+        let conn = self.design.connectors.get(body.fitted.connector);
+        let nut = conn.and_then(|c| Bolt::of(self.design, c)?.nut);
+        let (Some([r, high]), Some(line)) = (nut, self.line(&body.fitted)) else {
             return Vec::new();
         };
-        let part = self.design.standard_parts.get(i);
-        let solid = part.and_then(|p| lower_standard_part(p, backend).ok());
-        let (Some(solid), Some(line)) = (solid, self.line(&body.fitted)) else {
-            return Vec::new();
+        let one = |k: usize| {
+            let first = FRAC_PI_3 * k as f64 / count as f64;
+            let corner = |c: usize| {
+                let (y, x) = (first + FRAC_PI_3 * c as f64).sin_cos();
+                (r * CORNERS * x, r * CORNERS * y)
+            };
+            let flat = backend.profile(&[0, 1, 2, 3, 4, 5].map(corner)).ok()?;
+            let solid = backend.extrude(flat, high).ok()?;
+            place(backend, solid, &along(&line, face - high)).ok()
         };
-        let mut low = |h: Handle, frame: Option<&Transform>| {
-            let own = frame.map(|f| place(backend, h, &f.inverse()).ok());
-            let h = own.unwrap_or(Some(h))?;
-            Some(member_box(backend, h)?.min[2])
-        };
-        let (Some(from), Some(to)) = (low(solid, None), low(one.within, Some(&line))) else {
-            return Vec::new();
-        };
-        let up = along(&line, to - from);
-        let each = (0..count).filter_map(|k| {
-            let angle = std::f64::consts::FRAC_PI_3 * k as f64 / count as f64;
-            let own = backend.rotate_z(solid, angle).ok()?;
-            place(backend, own, &up).ok()
-        });
-        each.collect()
+        (0..count).filter_map(one).collect()
     }
 
     /// The line of a bolt with a locator, `+Z` toward its head.
@@ -336,6 +335,7 @@ impl<'a> Room<'a> {
             surely: None,
             made_of: Vec::new(),
             at: None,
+            face: None,
         });
         Body {
             fitted,
@@ -455,5 +455,6 @@ fn rod_place(rod: &Rod, backend: &mut impl GeometryBackend) -> Option<Place> {
         surely: Some(surely),
         made_of,
         at: Some(rod.at),
+        face: None,
     })
 }

@@ -57,6 +57,9 @@ use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::spring_pose::{self, ElementPose};
 
+mod bolts;
+pub use bolts::BoltCollision;
+
 /// The intended press-fit allowance (mm³). A common volume at or below this is
 /// treated as an INTENDED interference (a press fit / tangent-face boolean fuzz),
 /// not a collision. Chosen above kernel boolean noise but below any meaningful
@@ -157,6 +160,8 @@ pub struct CollisionReport {
     pub washers: Vec<HardwareCollision>,
     /// Each washer against the screw and washer at every other bolt station, once per pair.
     pub bolt_hardware: Vec<BoltHardwareCollision>,
+    /// The bolts and their nuts that are not clear of a part that they do not hold.
+    pub bolts: Vec<BoltCollision>,
     /// The screwed parts the check view could not turn (`W0771`): measured at their
     /// modeled angle only, so none of their pairs / nuts passes (INDETERMINATE).
     pub untraced: Vec<crate::mechanism::UntracedTurn>,
@@ -176,6 +181,7 @@ impl CollisionReport {
             .map(|p| p.status)
             .chain(self.nuts.iter().chain(&self.washers).map(|n| n.status))
             .chain(self.bolt_hardware.iter().map(|p| p.status))
+            .chain(self.bolts.iter().map(|p| p.status))
             .chain(self.springs.pairs.iter().map(|p| p.status))
             .chain(unpaired)
     }
@@ -288,6 +294,7 @@ pub fn check_collisions_in_view(
                 ),
                 washers,
                 bolt_hardware,
+                bolts: Vec::new(),
                 untraced: Vec::new(),
                 warnings: Vec::new(),
             };
@@ -319,6 +326,11 @@ pub fn check_collisions_in_view(
     let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
     let (mut washers, mut bolt_hardware) =
         check_washers(design, graph, Ok(&placements), &boxes, backend);
+    let bolts = {
+        let solved = crate::assembly::solve(design, graph);
+        let members = fitted::solids(graph, &placements);
+        bolts::check(design, (graph, &solved), &members, &boxes, backend)
+    };
     crate::ride_assembly::note("  collision: nuts + washers", t_step);
     // A screwed part the view could not turn stands at its modeled angle: clear there is
     // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
@@ -362,6 +374,7 @@ pub fn check_collisions_in_view(
         springs,
         washers,
         bolt_hardware,
+        bolts,
         untraced,
         warnings,
     }
