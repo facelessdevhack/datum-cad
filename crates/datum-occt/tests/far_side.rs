@@ -1376,6 +1376,10 @@ fn drawn(sides: [Beside; 4], under: Under, tilt: &str) -> String {
 fn a_random_machine_leaves_behind_what_has_a_flange_under_the_table() {
     let by_hand = std::env::var("DATUM_WAYS_KNOWN").ok();
     let many: u64 = by_hand.and_then(|n| n.parse().ok()).unwrap_or(10);
+    assert!(
+        many > 0,
+        "DATUM_WAYS_KNOWN: how many machines, at least one"
+    );
     let mut wrong = Vec::new();
     for seed in 1..=many {
         let mut random = Random(seed);
