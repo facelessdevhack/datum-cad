@@ -179,3 +179,55 @@ impl<'a> Orders<'a> {
         crate::spring_report::gate_order(&self.joints.scopes, self.gate, root, graph)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datum_core::insertion::{NoWay, OrderOutcome, Proof};
+
+    /// Two poses of one machine, the second one held to a hair, so that its own stops are out of its reach.
+    fn poses() -> (Design, Vec<Option<ShapeId>>) {
+        let source = include_str!("../tests/fixtures/spring_two_poses.datum").replacen(
+            "    } else {\n        slide(guide, bush, -2mm, 0mm, at);",
+            "    } else {\n        slide(guide, bush, at, at + 0.001mm, at);",
+            1,
+        );
+        let result = datum_core::pipeline::compile(&source);
+        let roots = result.emits.iter().map(|e| e.shape).collect();
+        (result.design.expect("a good design"), roots)
+    }
+
+    // Value: protects=a machine of several poses has no order only where each pose has a proof; fails_when=the proof of the
+    // pose that is asked about counts for one in which only no way was found, or nobody has searched; why_new=#517;
+    // seam=the orders are written by hand; no_claim=the searches.
+    #[test]
+    fn several_poses_have_no_order_only_with_a_proof_each() {
+        let (design, roots) = poses();
+        let proof = || Proof::recorded("never-apart", "p".into()).expect("a reason of a proof");
+        let proven = || InsertionOrder {
+            outcome: OrderOutcome::Blocked(proof()),
+            ..InsertionOrder::default()
+        };
+        let not_found = InsertionOrder {
+            outcome: OrderOutcome::Indeterminate,
+            no_way: Some(NoWay::default()),
+            ..InsertionOrder::default()
+        };
+        let settled = |there: Option<InsertionOrder>| {
+            let of = |k: usize| {
+                assert_eq!(k, 0, "the pose that the second one is reached from");
+                there.clone()
+            };
+            settle(&design, &roots, 1, proven(), &[], of)
+        };
+        assert!(settled(Some(proven())).has_no_order());
+        for there in [Some(not_found), None] {
+            let order = settled(there);
+            assert!(
+                order.is_indeterminate() && order.no_way.is_some(),
+                "{order:?}"
+            );
+        }
+        assert!(settled(Some(InsertionOrder::default())).is_ordered());
+    }
+}

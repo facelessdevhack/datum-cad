@@ -291,6 +291,8 @@ fn help_answers_for_every_kind_of_name() {
         (&["9.6"], "### 9.6 Springs"),
         (&["quickstart"], "# datum quick start"),
         (&["mechanisms"], "# datum mechanisms in short"),
+        (&["NO-ORDER"], "whatever is tried"),
+        (&["indeterminate"], "no way found for"),
         (&["build"], "Usage: datum build"),
         (&["calibrate", "record"], "Usage: datum calibrate record"),
         // A command and a builtin.

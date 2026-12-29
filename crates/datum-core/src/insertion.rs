@@ -251,7 +251,7 @@ pub use fastener_path::{FastenerPath, FastenerPose};
 pub(crate) use grip::short_insert;
 pub use grip::{Hold, HoldBy};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
-pub use no_way::{NoWay, Stuck};
+pub use no_way::{Body, NoWay, Stuck};
 pub use proof::Proof;
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 pub(crate) use shares::Shares;
@@ -1794,6 +1794,7 @@ fn solve_order_located_on(
     // links in their straight line, too, else before its own link is snapped on ([`links::Loads`]).
     let mut chain_stuck: Vec<(Status, StuckHardware)> = Vec::new();
     let mut shut_in: Vec<(Status, String)> = Vec::new();
+    let mut unloaded: Vec<Stuck> = Vec::new();
     // (The proof of a chain knows nothing of the place the machine stands in, so it is in by then.)
     while stands_there && !chain.is_empty() {
         let out = (&mut chosen[..], &mut chosen_pre[..]);
@@ -1849,6 +1850,7 @@ fn solve_order_located_on(
             }
             chain_stuck.append(&mut found.stuck);
             shut_in.append(&mut found.shut_in);
+            unloaded.append(&mut found.no_way);
             // What only hangs on its link is told with the link: where nothing is bolted there, nor led
             // on round a corner, no step has to come before another.
             let alone = hardware.is_empty() && found.paths.is_empty() && found.steps.is_empty();
@@ -2069,7 +2071,15 @@ fn solve_order_located_on(
                 order,
                 detail,
                 no_way: blocked.then(|| NoWay {
-                    tried: "the steps in which a chain goes into its track".into(),
+                    // (What does not go onto the chain keeps that from being asked about.)
+                    tried: match unloaded.is_empty() && chain_stuck.is_empty() {
+                        true => "the steps in which a chain goes into its track",
+                        false => EVERY_WAY,
+                    }
+                    .into(),
+                    more: (shut_in.iter().filter(|(st, _)| *st == Status::Fail).count())
+                        .saturating_sub(unloaded.len().min(no_way::SAID)),
+                    stuck: unloaded.into_iter().take(no_way::SAID).collect(),
                     notes,
                     ..NoWay::default()
                 }),
@@ -3107,7 +3117,7 @@ fn solve_spring_order(
             let diagnostic = if let Some(carry) = carry {
                 // (Parts that stay whatever is carried say more than what was in the way of the carry.)
                 why_never.take().map_or(carry, |why| search.warning(&why))
-            } else if let Some(why) = unmeasured {
+            } else if let Some(why) = &unmeasured {
                 // (It names its spring already, here and below.)
                 crate::diag::Diagnostic {
                     severity: crate::diag::Severity::Warning,
@@ -3134,7 +3144,7 @@ fn solve_spring_order(
             };
             let left = |m: usize| m >= n || m == 0 || search.fixed[m] || told.contains(&m);
             let there: Vec<bool> = (0..bodies).map(|x| present[x] && left(x)).collect();
-            result.no_way = Some(NoWay {
+            result.no_way = unmeasured.is_none().then(|| NoWay {
                 limited: search.exhausted
                     || search.tilt_limited
                     || !search.geom.poses.cut_short(told).is_empty(),
@@ -13832,14 +13842,13 @@ mod tests {
     // ---- a blocked insertion is reported ----------------------------------
 
     #[test]
-    fn a_part_that_collides_along_every_insertion_has_no_order() {
+    fn a_part_that_collides_everywhere_has_no_order() {
         // Every sample of every candidate collides with a placed part (a large
         // scripted overlap at all depths): after the ground, NO part can be inserted
-        // => NO-ORDER, naming the blocked parts. This is the interlocked / blocked
-        // case (no straight-line insertion clears the placed set).
+        // => NO-ORDER, naming the blocked parts: the two collide where they stand, too.
         let mut b = FakeBackend::with_common_volume(500.0);
         let report = order(BOLTED, &mut b);
-        assert_eq!(says(&report), "no-way-found", "{}", report.detail);
+        assert_eq!(says(&report), "parts-collide", "{}", report.detail);
         // The ground (0) is still placed; member 1 is blocked.
         assert_eq!(report.order, vec![0]);
         assert_eq!(report.blocked, vec![1]);
@@ -13856,7 +13865,7 @@ mod tests {
         // (near-seat) samples collide.
         let mut b = DepthBackend::new(10.0, 500.0);
         let report = order(BOLTED, &mut b);
-        assert_eq!(says(&report), "no-way-found", "{}", report.detail);
+        assert_eq!(says(&report), "parts-collide", "{}", report.detail);
         assert_eq!(report.blocked, vec![1]);
     }
 

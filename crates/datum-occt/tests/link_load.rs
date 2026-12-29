@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, Says};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::insertion::{solve_order, InsertionOrder};
 use datum_core::pipeline::{compile, compile_path, CompileResult};
@@ -147,7 +147,7 @@ fn a_part_goes_onto_a_link_that_stands_at_any_angle() {
         }
         s.spawn(|| {
             let found = order(compile(&chain("b1", &pill("b1", "8mm", "0deg"), "pill")));
-            assert_eq!(says(&found), BOLTS, "{}", found.detail);
+            assert_eq!(says(&found), Says::NotFound, "{}", found.detail);
             let why =
                 "`pill` (part #10) cannot be put onto its link `b1` (part #3): no way was found";
             assert!(found.detail.contains(why), "{}", found.detail);
@@ -212,7 +212,7 @@ fn a_part_goes_onto_a_link_along_what_is_round_it() {
             let lines = walled(high);
             s.spawn(move || {
                 let found = order(compile(&chain("b1", &lines, "pill")));
-                assert_eq!(says(&found), BOLTS, "{high}: {}", found.detail);
+                assert_eq!(says(&found), Says::NotFound, "{high}: {}", found.detail);
             });
         }
     });
@@ -259,7 +259,7 @@ fn an_undecided_link_hides_no_impossible_one() {
     assert_eq!(says(&undecided), Says::NotMeasured);
     assert!(undecided.detail.contains(why), "{}", undecided.detail);
     let shut = found("8mm");
-    assert_eq!(says(&shut), BOLTS, "{}", shut.detail);
+    assert_eq!(says(&shut), Says::NotFound, "{}", shut.detail);
     let why = "`pill` (part #10) cannot be put onto its link `b3` (part #5)";
     assert!(shut.detail.contains(why), "{}", shut.detail);
     let _ = std::fs::remove_dir_all(&dir);

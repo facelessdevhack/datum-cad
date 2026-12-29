@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, Says, JOINT};
 use common::{quads_of_boxes, scratch, stl_of_quads};
 use datum_core::assembly::{build_graph, loose_parts, solve};
 use datum_core::discharge::Status;
@@ -167,7 +167,7 @@ fn an_obstacle_on_the_snap_path_still_blocks_the_insertion() {
                    move(cylinder(8mm, 4mm, datum_z()), 10mm, 0mm, 4mm + j.receiver_bottom + j.mover_top - 3mm)))";
     let d = design(&pair("process fdm;", SNAP, cup, ""));
     let o = order(&d);
-    assert_eq!(says(&o), BOLTS, "{}", o.detail);
+    assert_eq!(says(&o), JOINT, "{}", o.detail);
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn an_over_depth_interference_still_collides() {
         hanger,
     ));
     let o = order(&d);
-    assert_eq!(says(&o), BOLTS, "{}", o.detail);
+    assert_eq!(says(&o), JOINT, "{}", o.detail);
     // Without the oversize ball the same joint inserts.
     let d = design(&pair(
         "process fdm { running_clearance: 0.6mm };",

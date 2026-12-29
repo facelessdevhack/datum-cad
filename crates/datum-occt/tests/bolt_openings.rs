@@ -4,7 +4,7 @@
 mod common;
 
 use common::bolts::{design, ordered, ordered_as, Random};
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, unfit, Says, BOLTS};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::assembly_export::plan_assembly_export;
 use datum_core::geom::GeometryBackend;
@@ -377,7 +377,7 @@ fn a_bolt_stands_wherever_an_opening_lets_it() {
         let expected = if all().all(|deep| deep > 0.0) {
             Says::Ordered
         } else if all().all(|deep| deep <= 0.0) {
-            BOLTS
+            unfit(kinds == [None, None])
         } else {
             Says::NotMeasured
         };
@@ -426,7 +426,7 @@ type OutcomeName = &'static str;
 fn name(outcome: Says) -> OutcomeName {
     match outcome {
         Says::Ordered => "ordered",
-        BOLTS => "blocked",
+        BOLTS | Says::NotFound => "blocked",
         _ => "undecided",
     }
 }

@@ -2708,11 +2708,13 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   check (a carriage that passes the nut mid-stroke collides with the panel's body), and finds its
   way in: onto the part's thread from behind, or, where only a side window leads to the nut room,
   through that and up against the panel before the part comes in. In the lid of a closed box panel,
-  part and nut are put together first and go in as one. No way in is no insertion order. A nut that
+  part and nut are put together first and go in as one. Where no way in is found the order is INDETERMINATE. A nut that
   cannot be placed in the export is `E0507`. A standard nut is listed by `datum bom`.
 - **`glue`** has no glue-line gap argument (arity 2): an intentional standoff is expressed exactly by
   the locator position.
-- **Insertion order** — each located part inserts along a mate axis (not `+Z`). A part held only by
+- **Insertion order** — `NO-ORDER` (exit `1`) is said only with a proof, which ends its line; where a way in was only not
+  found it is `INDETERMINATE: no way found for …` (exit `3`), with how far the part comes and what is in its way
+  (`datum help NO-ORDER`, `datum help INDETERMINATE`). Each located part inserts along a mate axis (not `+Z`). A part held only by
   `glue` / `nest` / `bolt` / `panel_mount` (or a located face-mate / coaxial seat) may go in along
   EITHER direction of ANY of its connectors' mate axes — whichever is clear of the parts already
   there — so neither the order of a connector's arguments (`glue(a, b)` = `glue(b, a)`) nor which
@@ -2770,7 +2772,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   shank in other parts, its length and the depth of its hole. Where another part lets it in at none of them it is
   `OBSTRUCTED`, where at some, the result is INDETERMINATE, and the report says at which: a locator says where the
   bolt is. Each of several bolts needs a place of its own, beside the heads of the others. With fewer places than
-  bolts, or fewer that are free, there is no order (exit `1`), and the report names the bolts and the places. (So
+  bolts there is no order (exit `1`), with fewer that something else leaves free none is found (exit `3`), and the
+  report names the bolts and the places. (So
   two bolts to one bore in the middle are refused: give each a hole.) Its head is on the part
   that lies over the other one where the bolt is, whichever comes first in `bolt`, and whatever else that
   part has farther down (a skirt round the other, pins into it). Its length is measured at every place along
@@ -3746,8 +3749,8 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
    What a link carries is put onto it part by part and with room for the
    tool of each bolt (straight on along its mates or where the
    faces round it lead it, those of the link, of what else is on it and its own; or with turns, also
-   two parts fastened together as one); a part that finds no way onto its link, with nothing else
-   there, is no order. The steps put it on when the chain is snapped together, where its way is
+   two parts fastened together as one); where a part finds no way onto its link, with nothing else
+   there, the order is INDETERMINATE. The steps put it on when the chain is snapped together, where its way is
    clear of the links beside its own, too, in the straight layout. Where that is not shown (or it goes on
    with turns) the link is taken on its own, gets what it carries, past its lock collars where they are
    parked, and is snapped on with it. Where it does not go on past those, or the link cannot be
@@ -4073,7 +4076,7 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   that runs on past the path's end holds it until then); a run whose free end cannot be shown is
   INDETERMINATE, never threaded — certified against every part still in
   like a motion sweep (refined samples, every interval certified). A run that is blocked is never a
-  proof that there is no order (`NO-ORDER` / `E0737`), it is INDETERMINATE and says what is in the way
+  proof that there is no order (`NO-ORDER` / `E0737`), it is INDETERMINATE (`no way found for …`) and says what is in the way
   and what was not searched: a part of its own (an end stop, the base the track is fixed to) could be
   mounted after the threading, and a carriage whose track itself closes both ends (or whose path is
   closed, a ring) may go in between them, through a loading pocket or an open top. The instructions
@@ -4191,7 +4194,7 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   screw) goes in when the machine stands there, past all of the place (and until then nothing moves a
   body of the place, on a rail or otherwise): last, if a tool reaches it with
   everything on. A part that covers it goes in after it, so that part has to pass the place as well: a lid over
-  the bolt does not go through the roof of the case, and then there is no order. The mounting
+  the bolt does not go through the roof of the case, and then no order is found. The mounting
   instructions say when the machine is set into its place. A bolt that the chain of a `ride` covers is
   INDETERMINATE (chains are laid in outside); a machine with a spring that bears on the place is put
   together there from the start.
@@ -4311,7 +4314,7 @@ diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite
   short with the coils relaxed under it (with any parts fastened to it, pre-assembled), each
   guide (with any parts fastened to it, pre-assembled too) pushed in through it until the
   guide's stop meets it, then all home together through the stroke. It needs each guide to reach into its coil's turns over the whole stroke
-  (`E0840` when refused); a guide that does not touch the closing member or that the closing
+  (`W0832` when refused); a guide that does not touch the closing member or that the closing
   member is not measured bearing on, a guide that is a bore round the coil (only rods are
   measured), a square shoulder or any other face of a guide toward the first seat moving into
   the loaded turns (a full coaxial lead-in up to 45° is allowed: the instructions then ask for

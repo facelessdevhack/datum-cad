@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{gear_train_diagnostics, member_display_names, solve, AssemblyGraph};
-use datum_core::insertion::InsertionOrder;
+use datum_core::insertion::{InsertionOrder, NoWay};
 use datum_core::ir::{Design, ShapeId};
 use datum_core::mounting_pose::{set_back, Deliverable};
 use datum_view_proto::{BBox, Group, Mounting, Mountings, NoOrder, QueryError, Scene};
@@ -289,29 +289,35 @@ fn unplaced(assembled: &Assembled, here: &Deliverable<'_>) -> Option<NoOrder> {
 
 /// What the search says of an order it has not found, with the parts it could not bring in.
 fn no_order(assembled: &Assembled, order: &InsertionOrder) -> NoOrder {
-    const NONE: &str = "datum found no order in which all parts go in without a collision";
     let what = match (order.proof(), &order.no_way) {
         (Some(_), _) => "there is no order in which all parts go in without a collision",
-        (_, Some(_)) => NONE,
+        (_, Some(_)) => {
+            "datum found no order in which all parts go in without a collision, and nothing shows that \
+             there is none"
+        }
         _ => "datum could not find out in which order the parts go in",
     };
     let hardware = &order.stuck_hardware;
-    let mut why = match (order.chain_diagnostics.first(), hardware.is_empty()) {
-        _ if what == NONE => format!(
-            "{what}, and nothing shows that there is none: {}",
-            order.detail
-        ),
-        (Some(d), _) => format!("{what}: {}", d.message),
-        (None, false) => {
+    let how_far = order.no_way.as_ref().map(NoWay::how_far);
+    let how_far = how_far.filter(|how| !how.is_empty());
+    let mut why = match (
+        order.chain_diagnostics.first(),
+        hardware.is_empty(),
+        how_far,
+    ) {
+        (Some(d), ..) => format!("{what}: {}", d.message),
+        (None, false, _) => {
             let why: Vec<&str> = hardware.iter().map(|h| h.why.as_str()).collect();
             format!("{what}: {}", why.join("; "))
         }
-        (None, true) if order.proof().is_some() => what.to_string(),
-        (None, true) => format!("{what}. `datum assembly` says more"),
+        (None, true, Some(how)) => format!("{what}: {how}"),
+        (None, true, None) if order.proof().is_some() => what.to_string(),
+        (None, true, None) => format!("{what}. `datum assembly` says more"),
     };
     if let Some(proof) = order.proof() {
         why = format!("{why}; proven: {}", proof.said());
     }
+    let why = without_numbers(&why);
     let members = &assembled.placed.members;
     // All of them, the base too: then none was tried, and none is stuck more than another.
     let tried = order.blocked.len() < members.len();
@@ -322,6 +328,15 @@ fn no_order(assembled: &Assembled, order: &InsertionOrder) -> NoOrder {
             .filter_map(|m| members.get(*m).copied().flatten())
             .collect(),
     }
+}
+
+/// `text` for somebody who sees the parts and not their numbers: `lid` for "`lid` (part #1)".
+fn without_numbers(text: &str) -> String {
+    let mut pieces = text.split(" (part #");
+    let first = pieces.next().unwrap_or_default();
+    let rest = pieces.map(|p| p.trim_start_matches(|c: char| c.is_ascii_digit()));
+    let rest = rest.map(|p| p.strip_prefix(')').unwrap_or(p));
+    std::iter::once(first).chain(rest).collect()
 }
 
 /// The bolts, washers and nuts that cannot go in, each once however much is in its way.
@@ -393,7 +408,7 @@ pub(super) struct Settled<'a> {
 mod tests {
     use super::super::build::{compile, compile_for_viewer, construct, Outcome};
     use super::*;
-    use datum_core::insertion::{NoWay, OrderOutcome};
+    use datum_core::insertion::OrderOutcome;
     use datum_core::ir::ShapeKind;
     use datum_core::joints::{JointName, JointValue};
 
@@ -501,6 +516,8 @@ hole = { standing = \"0mm\" }
         let none = mounting.no_order.as_ref().unwrap();
         assert_eq!(none.stuck, [of.placed.members[1].unwrap()]);
         assert!(none.why.contains("found no order"), "{}", none.why);
+        let told = without_numbers("`lid` (part #12) hits `a` (part #0), and `b` (glued)");
+        assert_eq!(told, "`lid` hits `a`, and `b` (glued)");
 
         // Where nothing could be tried no part is to blame.
         let untried = InsertionOrder {

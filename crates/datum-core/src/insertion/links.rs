@@ -18,7 +18,7 @@ use super::advanced::{NoPath, RigidAssembly};
 use super::bench::{Piece, Workbench};
 use super::dismantle::{called, cannot_leave};
 use super::{
-    aboard, hardware, Judge, LocatedGeom, OrderSearch, RigidPath, StuckHardware, Subassembly,
+    aboard, hardware, Judge, LocatedGeom, OrderSearch, RigidPath, Stuck, StuckHardware, Subassembly,
 };
 use crate::assembly::{SolveResult, Transform};
 use crate::discharge::Status;
@@ -44,6 +44,8 @@ pub(super) struct OnTheLink {
     pub stuck: Vec<(Status, StuckHardware)>,
     /// What cannot be put onto the link, in words.
     pub shut_in: Vec<(Status, String)>,
+    /// Of that, what no way was found for, and how far it comes off the link.
+    pub no_way: Vec<Stuck>,
     /// The bought parts that go onto it by themselves ([`super::aboard`]).
     pub steps: Vec<usize>,
 }
@@ -227,6 +229,9 @@ fn off_the_link(
                 named(base)
             );
             out.shut_in.push((status, why));
+        }
+        if !unsure {
+            out.no_way = Stuck::of(geom, backend, &carried(&bench), &there);
         }
     }
     out.left = (0..there.len())

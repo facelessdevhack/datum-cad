@@ -1346,6 +1346,41 @@ mod tests {
         assert_eq!((open.reachable(), open.obstructed()), (1, 0));
     }
 
+    // Value: protects=without an order the part over a bolt in the finished machine is no obstruction, for the bolt may
+    // go in before it, but what is proven of the bolt itself is; fails_when=every bolt is obstructed because one is, or
+    // because the order was not found; why_new=both were so (#517); seam=orders written by hand; no_claim=the proof.
+    #[test]
+    fn a_bolt_is_obstructed_by_a_proof_of_its_own() {
+        use crate::insertion::{HardwareKind, InsertionOrder, OrderOutcome, StuckHardware};
+        let d = design_of(BOLTED_3);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let finished = check_accessibility(&d, &g, &s, &mut FakeBackend::with_common_volume(500.0));
+        assert_eq!(finished.obstructed(), 2);
+        let connectors: Vec<usize> = finished.fasteners.iter().map(|f| f.connector).collect();
+        let stuck = |f: &FastenerAccess| StuckHardware {
+            connector: f.connector,
+            kind: HardwareKind::PanelNut,
+            blocker: Some(2),
+            why: "it is in the way".into(),
+        };
+        let stuck: Vec<StuckHardware> = finished.fasteners.iter().map(stuck).collect();
+        for said_of_both in [Vec::new(), stuck] {
+            for (hopeless, obstructed) in [(&[][..], 0), (&connectors[..1], 1), (&connectors, 2)] {
+                let order = InsertionOrder {
+                    outcome: OrderOutcome::Indeterminate,
+                    stuck_hardware: said_of_both.clone(),
+                    hopeless_hardware: hopeless.iter().copied().collect(),
+                    ..Default::default()
+                };
+                let mut report = finished.clone();
+                report.judge_in_order(&d, &g, &order);
+                let found = (report.obstructed(), report.indeterminate());
+                assert_eq!(found, (obstructed, 2 - obstructed), "{report:#?}");
+            }
+        }
+    }
+
     #[test]
     fn the_clamped_plates_never_block_their_own_fastener() {
         // Even with a HUGE scripted overlap, the two plates the joint clamps are

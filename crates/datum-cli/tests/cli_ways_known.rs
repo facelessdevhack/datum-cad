@@ -2,9 +2,9 @@
 //! are made. Channels are cut along a way, grooves and lids are worked out from their boxes, and the rest
 //! is made to tempt a proof that is none.
 //!
-//! Two numbers are always 0: an order where there is none, and a proof where there is a way. What
-//! `datum assembly` does not find yet, and what it proves, are lists of names: a change that finds more
-//! takes names out of the first, and one that proves more adds names to the second.
+//! Two numbers are always 0: an order where there is none, and NO-ORDER where there is a way or nobody knows. What
+//! `datum assembly` does not find yet (INDETERMINATE), and what it proves (NO-ORDER), are lists of names: a change that
+//! finds more takes names out of the first, and one that proves more adds names to the second.
 //!
 //! By hand, over many more machines and with any program:
 //! `DATUM_WAYS_KNOWN=2000 DATUM_WAYS_PROGRAM=target/release/datum cargo test --test cli_ways_known -- --nocapture`
@@ -97,9 +97,9 @@ fn said_of(file: &Path) -> Result<Said, String> {
     let line = text.lines().find_map(|l| {
         let order = verdicts.into_iter().find(|v| {
             let rest = l.strip_prefix(v).and_then(|r| r.strip_prefix(": "));
-            // (Much else may be open. The search with springs says how far it got.)
+            // (Much else may be open.)
             let of_the_order =
-                |r: &str| r.starts_with("insertion order") || r.contains("withdrawals verified");
+                |r: &str| r.starts_with("insertion order") || r.starts_with("no way found for ");
             rest.is_some_and(|r| *v != "INDETERMINATE" || of_the_order(r))
         })?;
         Some((order, l))
@@ -110,6 +110,11 @@ fn said_of(file: &Path) -> Result<Said, String> {
     let collisions = line.matches("collide where they stand").count();
     assert!(collisions < 2, "a collision is told once: {line}");
     let proven = line.split_once("proven: ").map(|(_, why)| why.to_string());
+    assert_eq!(
+        proven.is_some(),
+        order == "NO-ORDER",
+        "no order is one that is proven: {line}"
+    );
     Ok(Said { order, proven })
 }
 
@@ -167,7 +172,6 @@ fn check(all: Vec<Known>, not_found: &[&str], proven: &[&str]) {
                     k.source
                 );
             }
-            assert_eq!(said.order, "NO-ORDER", "{name}: {why}");
         }
         if k.right == Way && said.order != "ORDERED" {
             missed.push(name);
@@ -1383,5 +1387,5 @@ fn each_proof_says_why() {
     // An imported pin that is wider than its bore: nobody knows whether it is one rigid body.
     let bought = designs::workspace().join("examples/import_connect.datum");
     let said = said_of(&bought).expect("a verdict");
-    assert_eq!((said.order, said.proven), ("NO-ORDER", None));
+    assert_eq!((said.order, said.proven), ("INDETERMINATE", None));
 }

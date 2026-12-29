@@ -384,10 +384,10 @@ pub(crate) fn order(what: &str, order: &InsertionOrder) {
     let stuck = stuck.map(|s| {
         let far = s.farthest;
         json!({
-            "part": s.part,
+            "part": s.part.name,
             "farthest_mm": far.map(|(mm, _)| mm),
             "direction": far.map(|(_, axis)| axis),
-            "in_the_way": s.in_the_way,
+            "in_the_way": s.in_the_way.iter().map(|b| &b.name).collect::<Vec<_>>(),
         })
     });
     let mut stuck = stuck.collect::<Vec<_>>().into_iter();

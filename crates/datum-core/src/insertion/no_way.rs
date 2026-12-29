@@ -4,12 +4,11 @@
 //! The searches take a machine apart, so everything here is told as a way out: a part goes in the other way round.
 
 use super::aside::nearest;
-use super::dismantle::called;
 use super::{
     sample_count, sweep_pair, InsertionOrder, LocatedGeom, OrderOutcome, Shares, StuckHardware,
     WORLD,
 };
-use crate::assembly::{member_display_names, member_in_words, AssemblyGraph};
+use crate::assembly::{member_display_names, AssemblyGraph};
 use crate::assembly_collision::{member_box, CoaxialPairs};
 use crate::diag::{Diagnostic, Severity};
 use crate::discharge::Status;
@@ -21,7 +20,7 @@ use crate::mounting::{and_list, direction_words, fmt};
 pub(super) const SAID: usize = 3;
 
 /// A part that comes this far (mm) out of its place moves; anything less is play.
-const LEAST_MM: f64 = 0.1;
+const LEAST_MM: f64 = 0.5;
 
 /// See the head of the file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,21 +37,65 @@ pub struct NoWay {
     pub notes: Vec<String>,
 }
 
+/// A part of the machine, or a bolt or a nut in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Body {
+    pub name: String,
+    /// Its number, when it is a member of the assembly.
+    pub member: Option<usize>,
+}
+
+impl Body {
+    fn said(&self) -> String {
+        match self.member {
+            Some(m) => format!("`{}` (part #{m})", self.name),
+            None => format!("`{}`", self.name),
+        }
+    }
+}
+
 /// Something that no way was found for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stuck {
-    /// In words.
-    pub part: String,
+    pub part: Body,
     /// How far (mm) it comes out of its place on the straight way that leads farthest, and along which unit direction.
     pub farthest: Option<(f64, [f64; 3])>,
-    /// What it meets there, in words.
-    pub in_the_way: Vec<String>,
+    /// What it meets there.
+    pub in_the_way: Vec<Body>,
 }
 
 impl Stuck {
+    /// The first [`SAID`] of these `parts` in the state `present` of a search that takes the machine apart.
+    pub(super) fn of(
+        geom: &LocatedGeom<'_>,
+        backend: &mut impl GeometryBackend,
+        parts: &[usize],
+        present: &[bool],
+    ) -> Vec<Stuck> {
+        let names = member_display_names(geom.design, geom.graph);
+        let body = |x: usize| Body {
+            name: match (names.get(x), geom.item(x)) {
+                (Some(name), _) => name.clone(),
+                (None, Some(item)) => item.name.clone(),
+                (None, None) => "another part".into(),
+            },
+            member: names.get(x).map(|_| x),
+        };
+        let told = parts.iter().take(SAID).map(|&m| {
+            let (farthest, by) = geom.farthest(backend, m, present);
+            Stuck {
+                part: body(m),
+                farthest,
+                in_the_way: by.into_iter().map(body).collect(),
+            }
+        });
+        told.collect()
+    }
+
     /// How far `it` comes, when that is known.
     fn said(&self, it: &str) -> Option<String> {
-        let by = and_list(&self.in_the_way);
+        let by: Vec<String> = self.in_the_way.iter().map(Body::said).collect();
+        let by = and_list(&by);
         let is = match self.in_the_way.len() {
             0 => return None,
             1 => "is",
@@ -78,26 +121,22 @@ impl NoWay {
         present: &[bool],
         tried: &str,
     ) -> NoWay {
-        let names = member_display_names(geom.design, geom.graph);
-        let word = |x: usize| called(geom, &names, x).1;
-        let told = stuck.iter().take(SAID).map(|&m| {
-            let (farthest, by) = geom.farthest(backend, m, present);
-            Stuck {
-                part: word(m),
-                farthest,
-                in_the_way: by.into_iter().map(word).collect(),
-            }
-        });
         NoWay {
-            stuck: told.collect(),
+            stuck: Stuck::of(geom, backend, stuck, present),
             more: stuck.len().saturating_sub(SAID),
             tried: tried.into(),
             ..NoWay::default()
         }
     }
 
+    /// How far each part comes and what it meets there, in words.
+    pub fn how_far(&self) -> String {
+        let each = self.stuck.iter().filter_map(|s| s.said(&s.part.said()));
+        each.collect::<Vec<_>>().join("; ")
+    }
+
     fn said(&self) -> String {
-        let mut parts: Vec<String> = self.stuck.iter().map(|s| s.part.clone()).collect();
+        let mut parts: Vec<String> = self.stuck.iter().map(|s| s.part.said()).collect();
         if self.more > 0 {
             parts.push(format!("{} more", self.more));
         }
@@ -105,30 +144,27 @@ impl NoWay {
             true => "the parts of the machine".to_string(),
             false => and_list(&parts),
         };
-        let mut said = format!("no way found for {who}");
-        if parts.len() == 1 {
-            let how = self.stuck.iter().find_map(|s| s.said("it"));
-            said.extend(how.map(|how| format!(": {how}")));
-        }
-        let mut add = |more: &str| {
-            said.push_str("; ");
-            said.push_str(more);
+        let one = self.stuck.iter().find_map(|s| s.said("it"));
+        let first = match one.filter(|_| parts.len() == 1) {
+            Some(how) => format!("no way found for {who}: {how}"),
+            None => format!("no way found for {who}"),
         };
+        let mut all = vec![first];
         if parts.len() > 1 {
-            let each = self.stuck.iter().filter_map(|s| s.said(&s.part));
-            each.for_each(|s| add(&s));
+            all.push(self.how_far());
         }
         if !self.tried.is_empty() {
-            add(&match self.limited {
-                true => format!(
-                    "tried: {}, and that ended at its limit of work, so there are ways it has not looked at",
-                    self.tried
-                ),
-                false => format!("tried: {}", self.tried),
-            });
+            let limit = match self.limited {
+                true => {
+                    ", and that ended at its limit of work, so there are ways it has not looked at"
+                }
+                false => "",
+            };
+            all.push(format!("tried: {}{limit}", self.tried));
         }
-        self.notes.iter().for_each(|note| add(note));
-        said
+        all.extend(self.notes.iter().cloned());
+        all.retain(|said| !said.is_empty());
+        all.join("; ")
     }
 }
 
@@ -157,7 +193,7 @@ impl InsertionOrder {
         let stuck = self.no_way.iter().flat_map(|n| &n.stuck);
         let moves = stuck.filter(|s| s.farthest.is_some_and(|(mm, _)| mm >= LEAST_MM));
         let mut detail = self.detail;
-        for how in moves.filter_map(|s| s.said(&s.part)) {
+        for how in moves.filter_map(|s| s.said(&s.part.said())) {
             detail.push_str(&format!("; {how}"));
         }
         InsertionOrder {
@@ -191,7 +227,10 @@ impl InsertionOrder {
     /// that there is none, that is told.
     pub(super) fn told(mut self, design: &Design, graph: &AssemblyGraph) -> InsertionOrder {
         let names = member_display_names(design, graph);
-        let word = |m: usize| member_in_words(&names, m);
+        let word = |m: usize| Body {
+            name: names.get(m).cloned().unwrap_or_default(),
+            member: Some(m),
+        };
         let mut no_way = self.no_way.take().unwrap_or_default();
         if no_way.stuck.is_empty() {
             no_way.stuck = of_hardware(design, graph, &self.stuck_hardware, word);
@@ -220,13 +259,16 @@ fn of_hardware(
     design: &Design,
     graph: &AssemblyGraph,
     stuck: &[StuckHardware],
-    word: impl Fn(usize) -> String,
+    word: impl Fn(usize) -> Body,
 ) -> Vec<Stuck> {
     let all = crate::fitted::bodies(design, graph, &[]);
     let named = stuck.iter().filter_map(|s| {
         let own = all.iter().find(|f| f.connector == s.connector)?;
         Some(Stuck {
-            part: format!("`{}`", own.name),
+            part: Body {
+                name: own.name.clone(),
+                member: None,
+            },
             farthest: None,
             in_the_way: s.blocker.into_iter().map(&word).collect(),
         })
@@ -266,7 +308,10 @@ impl FromAbove {
         stuck: &[usize],
         placed: &[bool],
     ) -> NoWay {
-        let word = |m: usize| member_in_words(&self.names, m);
+        let word = |m: usize| Body {
+            name: self.names[m].clone(),
+            member: Some(m),
+        };
         let told = stuck.iter().take(SAID).map(|&m| {
             let (mut far, mut by) = (self.far, None);
             for o in (0..placed.len()).filter(|&o| placed[o]) {

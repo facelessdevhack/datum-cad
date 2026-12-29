@@ -5,7 +5,7 @@
 //! same carriage on that track is.
 mod common;
 
-use common::orders::{says, Says};
+use common::orders::{says, APART};
 use datum_core::assembly::{build_graph, solve, ClaimKind};
 use datum_core::discharge::Status;
 use datum_core::retention::ClaimResult;
@@ -146,7 +146,7 @@ fn an_undecided_threading_counts_only_for_the_state_it_was_met_in() {
     // undecided threading of the tests was met in the last state; seam=none
     // (Its right end is closed by a wall on the path itself, at x = 56.)
     let order = mounted(&with_a_bolt_and_a_sealed_plug("104mm", "106mm"));
-    assert_eq!(says(&order), Says::NotFound, "{order:#?}");
+    assert_eq!(says(&order), APART, "{order:#?}");
     assert_eq!(order.blocked, [3], "{}", order.detail);
     assert!(order.detail.contains("are trapped"), "{}", order.detail);
     // With a wall across the left end too the carriage is still undecided at the end: that one

@@ -12,7 +12,7 @@
 
 mod common;
 
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, Says, COLLIDE};
 use datum_core::accessibility::{check_accessibility, Reach};
 use datum_core::assembly::{build_graph, solve, Transform};
 use datum_core::assembly_collision::check_collisions;
@@ -260,7 +260,7 @@ fn a_three_plate_stack_has_no_order_with_its_bolts_against_built_geometry() {
     let report = solve_order(&design, &graph, &solved, &mut backend);
     assert_eq!(
         says(&report),
-        BOLTS,
+        COLLIDE,
         "the top plate and the lower bolts keep each other out: {}",
         report.detail
     );
@@ -285,7 +285,7 @@ fn colliding_gears_have_no_collision_free_insertion_order_against_built_geometry
     let report = solve_order(&design, &graph, &solved, &mut backend);
     assert_eq!(
         says(&report),
-        BOLTS,
+        COLLIDE,
         "interpenetrating gears cannot be inserted in any order: {}",
         report.detail
     );

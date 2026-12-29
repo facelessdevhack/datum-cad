@@ -5,7 +5,7 @@
 mod common;
 
 use common::bolts::{as_stl, design, ordered, ordered_in, source, Random, SHAPES};
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, unfit, Says, BOLTS};
 use datum_core::assembly::{build_graph, solve, Transform};
 use datum_core::assembly_export::plan_assembly_export;
 use datum_core::geom::GeometryBackend;
@@ -212,6 +212,7 @@ fn hold(case: &Case, dir: &Path) -> &'static str {
     let s = solve(&d, &g);
     let order = solve_order(&d, &g, &s, &mut b);
     let expected = case.expected();
+    let made = matches!(case.lid, Lid::Modelled);
     let kind = match expected {
         Expected::Engaged(deep) => {
             assert_eq!(says(&order), Says::Ordered, "{case:?}: {}", order.detail);
@@ -223,7 +224,7 @@ fn hold(case: &Case, dir: &Path) -> &'static str {
             "engaged"
         }
         Expected::Short(needed) => {
-            assert_eq!(says(&order), BOLTS, "{case:?}: {}", order.detail);
+            assert_eq!(says(&order), unfit(made), "{case:?}: {}", order.detail);
             let told = format!(
                 "it is {} mm long, and its head comes to rest on `lid` (part #1) {needed} mm from \
                  where `base` (part #0) begins",
@@ -248,7 +249,7 @@ fn hold(case: &Case, dir: &Path) -> &'static str {
             "undecided"
         }
         Expected::TooLong => {
-            assert_eq!(says(&order), BOLTS, "{case:?}: {}", order.detail);
+            assert_eq!(says(&order), unfit(made), "{case:?}: {}", order.detail);
             assert!(
                 order.detail.contains("has no hole for its shank there"),
                 "{case:?}: {}",
@@ -484,9 +485,10 @@ fn a_bolt_between_two_references_with_a_step_is_put_in() {
         )
     };
     engaged(&bridge(20), 4.0);
+    // (Its head rests on a bought part, of which nobody knows whether it is one rigid body.)
     refused(
         &bridge(12),
-        BOLTS,
+        Says::NotFound,
         "on `lid` (part #4) 16 mm from where `base` (part #3) begins",
     );
 }
@@ -921,11 +923,20 @@ impl Deep {
             assert_eq!(says(&order), outcome, "{self:?}: {}", order.detail);
             assert!(order.detail.contains(why), "{self:?}: {}", order.detail);
         };
+        let unfit = unfit(self.located || matches!(self.of, Of::Modelled));
         let deep = self.bolt - self.over() - self.recess;
         // (Where it only ends in the recess, that is as wide as its head or not.)
         let narrow = self.wide < HEAD;
+        // (A proof takes more than 2 mm³ of the core of its thread, 2.25 mm wide, in the material.)
+        let stands_in = |high: f64| match high * 0.25 * std::f64::consts::PI * 2.25 * 2.25 > 2.0 {
+            true => unfit,
+            false => Says::NotFound,
+        };
         if deep > self.thread && self.located {
-            told(BOLTS, "has no hole for its shank there");
+            told(
+                stands_in(deep - self.thread),
+                "has no hole for its shank there",
+            );
             return "too long";
         }
         if deep > 0.0 {
@@ -940,7 +951,12 @@ impl Deep {
         }
         if narrow && self.bolt > self.over() {
             if self.located && self.lip > 0.0 && self.off < 0.5 * CORE {
-                told(BOLTS, "has no hole for its shank there");
+                // (On one side of it only.)
+                let said = match says(&order) {
+                    Says::NotFound => Says::NotFound,
+                    _ => unfit,
+                };
+                told(said, "has no hole for its shank there");
                 return "in its way";
             }
             let before = format!("a hole wider than its thread, {} mm before", 0.0 - deep);
@@ -949,7 +965,7 @@ impl Deep {
         }
         let needed = self.over() + if narrow { 0.0 } else { self.recess };
         let short = format!("on `lid` (part #1) {needed} mm from where `base` (part #0) begins");
-        told(BOLTS, &short);
+        told(unfit, &short);
         "short"
     }
 }
@@ -1095,11 +1111,11 @@ fn a_recess_nobody_looked_into_leaves_a_bolt_undecided() {
     let deep = format!("fuse({}, {})", aside(thread), aside(recess));
     for (parts, length, outcome) in [
         (on_the_axis(), 12, Says::Ordered),
-        (on_the_axis(), 8, BOLTS),
+        (on_the_axis(), 8, Says::NotFound),
         (both(&aside(thread)), 12, Says::Ordered),
         (both(&deep), 12, Says::NotMeasured),
         (both(&deep), 20, Says::Ordered),
-        (both(&deep), 8, BOLTS),
+        (both(&deep), 8, Says::NotFound),
         // (Their holes are read off both, and it is long enough wherever there might be another one.)
         ([aside(thread), aside(through)], 12, Says::Ordered),
     ] {
@@ -1269,9 +1285,13 @@ fn a_bolt_without_a_place_against_several_holes() {
         let order = ordered_in(&dir, &imports, &body);
         let (outcome, why, kind) = match expected {
             At::Engaged(_) => (Says::Ordered, "", "engaged"),
-            At::Short => (BOLTS, "does not reach its thread", "short"),
+            At::Short => (
+                unfit(imports.is_empty()),
+                "does not reach its thread",
+                "short",
+            ),
             // (Its shank gets nowhere into both, or its head falls through where it does.)
-            At::Nowhere => (BOLTS, "through `lid`", "nowhere"),
+            At::Nowhere => (unfit(imports.is_empty()), "through `lid`", "nowhere"),
             At::Unknown => (Says::NotMeasured, "is not shown to reach", "unknown"),
         };
         let told = format!("{into:?} {through:?} {stl} {body}: {}", order.detail);
@@ -1491,7 +1511,11 @@ fn an_stl_over_a_wide_bore_leaves_a_bolt_undecided() {
     return assembly(base, lid);"
             );
             let order = ordered_in(&dir, &import, &body);
-            assert_eq!(says(&order), outcome, "{body}: {}", order.detail);
+            let said = match outcome {
+                BOLTS => unfit(!lid.contains("its_lid")),
+                other => other,
+            };
+            assert_eq!(says(&order), said, "{body}: {}", order.detail);
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -1520,7 +1544,7 @@ fn a_bolt_has_play_in_the_lid_over_an_stl() {
     let one_deeper = "move(bar(6mm, -8mm, 1mm), 25mm, 15mm, 0mm)";
     let drafted = "move(fuse(bar(8mm, -8mm, 1mm), move(cone(2.4mm, 2.6mm, 12mm, datum_z()), 0mm, 0mm, -19mm)), 0mm, 28mm, 0mm)";
     let slotted = "move(fuse(bar(8mm, -8mm, 1mm), bar(2.5mm, -19mm, 1mm)), 0mm, 28mm, 0mm)";
-    let (blocked, open) = (BOLTS, Says::NotMeasured);
+    let (blocked, open) = (unfit(false), Says::NotMeasured);
     for (name, more, length, found) in [
         ("pocket", pocket.to_string(), 12, Ok(6.0)),
         ("plain", "bar(1mm, -1mm, 1mm)".into(), 12, Ok(6.0)),
@@ -1739,7 +1763,7 @@ fn a_lid_with_a_skirt_is_the_upper_part() {
                 let order = ordered_in(&dir, &import, &body);
                 let told = format!("{body}: {}", order.detail);
                 if length == 6 {
-                    assert_eq!(says(&order), BOLTS, "{told}");
+                    assert_eq!(says(&order), unfit(!lid.contains("its_lid")), "{told}");
                     let short = "on `lid` (part #1) 6 mm from where `base` (part #0) begins";
                     assert!(order.detail.contains(short), "{told}");
                     continue;
@@ -1883,7 +1907,8 @@ fn a_washer_may_go_in_before_its_bolt() {
     );
     for closed in [all.clone(), door(0.4)] {
         let shut = "cannot be put in: `lid` (part #1) is in its way";
-        refused(&bridge(&closed, 6.0, 16, washer), BOLTS, shut);
+        // (Its way in was only tried.)
+        refused(&bridge(&closed, 6.0, 16, washer), Says::NotFound, shut);
     }
 }
 

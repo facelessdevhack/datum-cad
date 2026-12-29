@@ -342,18 +342,24 @@ struct StuckHardwareRec {
 /// A [`datum_core::insertion::NoWay`].
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct NoWayRec {
-    /// Each part, how far (mm, `f64::to_bits`) it gets in which direction, and what is in its way.
-    stuck: Vec<(String, Option<(u64, [u64; 3])>, Vec<String>)>,
+    stuck: Vec<StuckRec>,
     more: usize,
     tried: String,
     limited: bool,
     notes: Vec<String>,
 }
 
+/// A name, and the number of a member.
+type BodyRec = (String, Option<usize>);
+
+/// Each part, how far (mm, `f64::to_bits`) it gets in which direction, and what is in its way.
+type StuckRec = (BodyRec, Option<(u64, [u64; 3])>, Vec<BodyRec>);
+
 fn no_way_rec(n: &datum_core::insertion::NoWay) -> NoWayRec {
+    let body = |b: &datum_core::insertion::Body| (b.name.clone(), b.member);
     let stuck = n.stuck.iter().map(|s| {
         let far = s.farthest.map(|(mm, axis)| (mm.to_bits(), vec_bits(axis)));
-        (s.part.clone(), far, s.in_the_way.clone())
+        (body(&s.part), far, s.in_the_way.iter().map(body).collect())
     });
     NoWayRec {
         stuck: stuck.collect(),
@@ -365,11 +371,12 @@ fn no_way_rec(n: &datum_core::insertion::NoWay) -> NoWayRec {
 }
 
 fn no_way_of(r: NoWayRec) -> datum_core::insertion::NoWay {
+    let body = |(name, member): BodyRec| datum_core::insertion::Body { name, member };
     let stuck = r.stuck.into_iter();
-    let stuck = stuck.map(|(part, far, in_the_way)| datum_core::insertion::Stuck {
-        part,
+    let stuck = stuck.map(|(part, far, by)| datum_core::insertion::Stuck {
+        part: body(part),
         farthest: far.map(|(mm, axis)| (f64::from_bits(mm), vec_of_bits(axis))),
-        in_the_way,
+        in_the_way: by.into_iter().map(body).collect(),
     });
     datum_core::insertion::NoWay {
         stuck: stuck.collect(),
@@ -1642,9 +1649,15 @@ mod tests {
                     outcome: OrderOutcome::Blocked(proof),
                     no_way: Some(datum_core::insertion::NoWay {
                         stuck: vec![datum_core::insertion::Stuck {
-                            part: "`lid` (part #1)".into(),
+                            part: datum_core::insertion::Body {
+                                name: "lid".into(),
+                                member: Some(1),
+                            },
                             farthest: Some((tight, [0.0, -0.0, tight])),
-                            in_the_way: vec!["`base` (part #0)".into()],
+                            in_the_way: vec![datum_core::insertion::Body {
+                                name: "M3x8".into(),
+                                member: None,
+                            }],
                         }],
                         more: 2,
                         tried: "t".into(),

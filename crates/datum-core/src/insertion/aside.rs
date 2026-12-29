@@ -683,7 +683,7 @@ impl<'a> LocatedGeom<'a> {
     /// How far `m` comes out of the state `present` on the straight way that leads farthest, once the hardware that
     /// can go has gone, and what is in its way there: what holds it, what ends that way, or, of a part that does not
     /// move at all, what is in the way in any direction. A part that a joint guides, or that costs too much to look
-    /// at, is only told what is in its way.
+    /// at, is only told what is in its way. (Nothing: no other part keeps it in.)
     pub(super) fn farthest(
         &self,
         backend: &mut impl GeometryBackend,
@@ -708,13 +708,17 @@ impl<'a> LocatedGeom<'a> {
         if self.both_ways[m] && !self.slid[m] && advanced::plain(self, m) {
             let mut asked = Asked::new(self, backend, (m, &there), (&self.poses, &work));
             for axis in straight {
-                // (What ends nowhere is stopped by something else than a part.)
-                let Some((far, Some(o))) = asked.reach(backend, axis) else {
-                    continue;
-                };
+                let found = asked.reach(backend, axis);
                 if work.empty() {
                     break;
                 }
+                let Some((far, by_what)) = found else {
+                    continue;
+                };
+                // (A part that gets out past all others is kept in by something else.)
+                let Some(o) = by_what else {
+                    return (None, Vec::new());
+                };
                 let before = best.map_or(0.0, |(mm, _)| mm);
                 if far > before.max(NEAR_MM) {
                     (best, by) = (Some((far, axis)), vec![o]);

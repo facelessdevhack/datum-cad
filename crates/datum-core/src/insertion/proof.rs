@@ -6,6 +6,7 @@
 //! nothing outside of this file makes one.
 
 use super::overlap::{collide, in_words};
+use super::spots::seats::Rod;
 use super::{
     along_the_mates, InsertionOrder, JointMotion, LocatedGeom, Shares, SweepFrom, SweepSpec,
     TwistSpec, MOTION_CLEARANCE_ALLOWANCE,
@@ -17,7 +18,7 @@ use crate::assembly_collision::{
 use crate::diag::{Diagnostic, Severity};
 use crate::discharge::Status;
 use crate::fitted::{self, Fitted, GoesWith, Piece};
-use crate::geom::{GeometryBackend, Handle, Placements};
+use crate::geom::{BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{Design, ShapeId};
 use crate::mounting::fmt;
 
@@ -387,7 +388,8 @@ pub(super) fn explained(
     let mut proof = None;
     if let Ok(placed) = crate::geom::lower_with_placements_with_warnings(design, backend) {
         let finished = Finished::of(design, graph, &placed.placements, backend);
-        let inside = bolts_in_parts(&finished, backend);
+        let stuck: BTreeSet<usize> = (order.stuck_hardware.iter().map(|s| s.connector)).collect();
+        let inside = bolts_in_parts(&finished, &stuck, backend);
         let hopeless = inside.iter().map(|(bolt, _)| bolt.connector);
         order.hopeless_hardware.extend(hopeless);
         if order.proof().is_none() {
@@ -423,6 +425,9 @@ fn of_the_bodies(
         }
     }
     if let Some((bolt, m)) = inside {
+        if bolt.joins.contains(m) {
+            return Some(Why::Bolts.into());
+        }
         let said = collide(&format!("`{}` and {}", bolt.name, called(*m)));
         return Some(Why::Overlap { said }.into());
     }
@@ -501,44 +506,80 @@ fn has_a_thread(design: &Design, shape: ShapeId) -> bool {
     threads.any(|t| crate::joint::part_contains(design, shape, t.shape))
 }
 
-/// The bolts with a place of their own, and the washers, that stand in a part which they do not hold, each with the
-/// first such part: with the head, or with more of the shank than a thread is deep.
-fn bolts_in_parts(finished: &Finished, backend: &mut impl GeometryBackend) -> Vec<(Fitted, usize)> {
-    /// The core of a thread is at least so much of it wide.
-    const CORE: f64 = 0.75;
+/// So much (mm³) of a bolt in a part is more than any film between the two.
+const STANDS_IN: f64 = 2.0 * PRESS_FIT_ALLOWANCE;
+
+/// The core of a thread is at least so much of it wide.
+const CORE: f64 = 0.75;
+
+/// The bolts and the washers that stand in a part, each with the first such part: with the head, or with more of the
+/// shank than a thread is deep. In the two parts that a bolt holds itself that is asked of the `stuck` ones (their
+/// connectors): they have no hole for it, and in the one under its head there is no thread either.
+fn bolts_in_parts(
+    finished: &Finished,
+    stuck: &BTreeSet<usize>,
+    backend: &mut impl GeometryBackend,
+) -> Vec<(Fitted, usize)> {
     let (design, graph) = (finished.design, finished.graph);
     let mut pieces = fitted::bodies(design, graph, &[]);
-    pieces.retain(|f| {
-        matches!(
-            (f.piece, f.goes_with),
-            (Piece::Screw(_) | Piece::Washer(_), GoesWith::Thread(_))
-        )
-    });
-    let mut found = Vec::new();
+    pieces.retain(|f| matches!(f.piece, Piece::Screw(_) | Piece::Washer(_)));
     if pieces.is_empty() {
-        return found;
+        return Vec::new();
     }
     let solids = finished.solids();
-    let there: Vec<_> = (0..graph.parts.len())
+    let there: Vec<Option<Solid>> = (0..graph.parts.len())
         .map(|m| {
-            let solid = finished.there(m, backend);
-            solid.map(|solid| (solid, member_box(backend, solid)))
+            let solid = finished.there(m, backend)?;
+            Some((solid, member_box(backend, solid)))
         })
         .collect();
-    for piece in pieces {
-        let bolt = piece.placed(design, (graph, &finished.solved), &solids, backend);
-        let part = (bolt.fitted.piece.bought()).and_then(|i| design.standard_parts.get(i));
+    let mut found = with_a_place(finished, (&pieces, stuck), &solids, &there, backend);
+    if pieces
+        .iter()
+        .any(|f| matches!(f.goes_with, GoesWith::Somewhere(_)))
+    {
+        found.extend(wherever_they_are(
+            finished, &pieces, &solids, &there, backend,
+        ));
+    }
+    found
+}
+
+type Solid = (Handle, Option<BBox>);
+
+/// How much (mm³) of `body` stands in `part`. `None`: that could not be measured.
+fn shared(backend: &mut impl GeometryBackend, body: Solid, part: Solid) -> Option<f64> {
+    let boxes = body.1.zip(part.1);
+    if boxes.is_some_and(|(a, b)| box_separation(&a, &b).is_some()) {
+        return Some(0.0);
+    }
+    backend.common_volume(body.0, part.0).ok()
+}
+
+/// [`bolts_in_parts`] of those with a locator.
+fn with_a_place(
+    finished: &Finished,
+    (pieces, stuck): (&[Fitted], &BTreeSet<usize>),
+    solids: &[Option<Handle>],
+    there: &[Option<Solid>],
+    backend: &mut impl GeometryBackend,
+) -> Vec<(Fitted, usize)> {
+    let (design, graph) = (finished.design, finished.graph);
+    let fits_nowhere = never_fit(design, graph, stuck.iter().copied());
+    let mut found = Vec::new();
+    for piece in pieces.iter().filter(|f| f.goes_with.fixed().is_some()) {
+        let bolt = (piece.clone()).placed(design, (graph, &finished.solved), solids, backend);
+        let part = (piece.piece.bought()).and_then(|i| design.standard_parts.get(i));
         let (Some(part), Some(pose), Ok(body)) = (part, bolt.pose, bolt.solid) else {
             continue;
         };
-        let bolt = bolt.fitted;
         let size = |of: &str| part.dimensions.get(of).map(|q| q.value);
         let mut shank = |wide: f64| {
             let rod = backend.cylinder(wide, size("length")?).ok()?;
             crate::mechanism::place(backend, rod, &pose).ok()
         };
         // (A washer has no thread: all of it counts.)
-        let threaded = match (bolt.piece, size("nominal")) {
+        let threaded = match (piece.piece, size("nominal")) {
             (Piece::Screw(_), Some(wide)) => match (shank(wide), shank(CORE * wide)) {
                 (Some(shank), Some(core)) => Some([shank, core]),
                 _ => continue,
@@ -546,29 +587,81 @@ fn bolts_in_parts(finished: &Finished, backend: &mut impl GeometryBackend) -> Ve
             (Piece::Screw(_), None) => continue,
             _ => None,
         };
-        let put_in = is_put_in(design, graph, bolt.joins);
-        let its_box = member_box(backend, body);
+        let put_in = is_put_in(design, graph, piece.joins);
+        let body = (body, member_box(backend, body));
         for (m, there) in there.iter().enumerate() {
-            let apart = !bolt.joins.contains(&m) && (put_in || !is_bought(design, graph, m));
-            let Some((solid, bounds)) = there.filter(|_| apart) else {
+            let asked = match piece.joins.contains(&m) {
+                true => put_in && fits_nowhere.contains(&piece.connector),
+                false => put_in || !is_bought(design, graph, m),
+            };
+            let Some(part) = there.filter(|_| asked) else {
                 continue;
             };
-            let boxes = its_box.zip(bounds);
-            if boxes.is_some_and(|(a, b)| box_separation(&a, &b).is_some()) {
-                continue;
-            }
-            let shared =
-                |backend: &mut _, h| GeometryBackend::common_volume(backend, h, solid).ok();
-            let whole = shared(backend, body);
-            let Some(whole) = whole.filter(|&v| v > 2.0 * PRESS_FIT_ALLOWANCE) else {
+            let Some(whole) = shared(backend, body, part).filter(|&v| v > STANDS_IN) else {
                 continue;
             };
-            let thread = threaded.map_or(Some(0.0), |[shank, core]| {
-                Some(shared(backend, shank)? - shared(backend, core)?)
+            let threaded = threaded.filter(|_| m != piece.joins[1]);
+            let thread = threaded.map_or(Some(0.0), |both| {
+                let [shank, core] = both.map(|rod| shared(backend, (rod, None), part));
+                Some(shank? - core?)
             });
-            if thread.is_some_and(|thread| whole - thread > 2.0 * PRESS_FIT_ALLOWANCE) {
-                found.push((bolt, m));
+            if thread.is_some_and(|thread| whole - thread > STANDS_IN) {
+                found.push((piece.clone(), m));
                 break;
+            }
+        }
+    }
+    found
+}
+
+/// [`bolts_in_parts`] of those without a locator, in parts that they do not hold: each at every place that it may have,
+/// where these are all there are.
+fn wherever_they_are(
+    finished: &Finished,
+    pieces: &[Fitted],
+    solids: &[Option<Handle>],
+    there: &[Option<Solid>],
+    backend: &mut impl GeometryBackend,
+) -> Vec<(Fitted, usize)> {
+    let (design, graph) = (finished.design, finished.graph);
+    let settled = super::spots::settle(design, graph, &finished.solved, solids, backend);
+    let mut found = Vec::new();
+    for bolt in settled.bolts.iter().filter(|b| b.complete) {
+        let is_it =
+            |f: &&Fitted| f.connector == bolt.connector && matches!(f.piece, Piece::Screw(_));
+        let piece = pieces.iter().find(is_it);
+        // (Its places are read off both of its parts.)
+        let made = !never_fit(design, graph, [bolt.connector]).is_empty();
+        let Some(piece) = piece.filter(|_| made) else {
+            continue;
+        };
+        let mut in_a_part = |rod: &Rod| {
+            let [shank, others @ ..] = rod.pieces;
+            let [r, from, to] = shank;
+            let pieces = std::iter::once([CORE * r, from, to]).chain(others);
+            let bodies: Vec<Solid> = pieces
+                .filter(|[r, from, to]| *r > 0.0 && to > from)
+                .filter_map(|[r, from, to]| {
+                    let body = backend.cylinder(2.0 * r, to - from).ok()?;
+                    let body = backend.translate(body, rod.at[0], rod.at[1], from).ok()?;
+                    Some((body, member_box(backend, body)))
+                })
+                .collect();
+            let mut others = there.iter().enumerate();
+            others.find_map(|(m, part)| {
+                let part = part.filter(|_| !bolt.members.contains(&m))?;
+                let mut bodies = bodies.iter();
+                let inside = |v: f64| v > STANDS_IN;
+                let stands = bodies.any(|&b| shared(backend, b, part).is_some_and(inside));
+                stands.then_some(m)
+            })
+        };
+        // (One with play may stand beside its line.)
+        let known = !bolt.rods.is_empty() && bolt.rods.iter().all(|rod| rod.play == 0.0);
+        let mut parts = bolt.rods.iter().filter(|_| known).map(&mut in_a_part);
+        if let Some(Some(first)) = parts.next() {
+            if parts.all(|m| m.is_some()) {
+                found.push((piece.clone(), first));
             }
         }
     }

@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, Says, BOLTS, COLLIDE};
 use datum_core::accessibility::check_accessibility;
 use datum_core::assembly::{
     build_graph, connector_is_located, loose_parts, member_display_names, solve, ClaimKind,
@@ -813,6 +813,7 @@ fn bolts_on_and_beside_a_rides_chain() {
         (
             edited(&[("cylinder(2.5mm, 4mm", "cylinder(2.5mm, 1mm")]),
             "`b7` (part #15) has no hole for its shank there",
+            BOLTS,
         ),
         (
             edited(&[(
@@ -820,19 +821,23 @@ fn bolts_on_and_beside_a_rides_chain() {
                 "pad1.hole, cap_screw(M3, 10)",
             )]),
             "`ISO 4762 M3x10` runs into `b3` (part #9) in the closed chain",
+            COLLIDE,
         ),
         (
             one_washer.clone(),
             "link 5's tag5 collides with cover while threaded along the path",
+            COLLIDE,
         ),
         (
             one_waits,
             "link 5's tag5 collides with cover while threaded along the path",
+            COLLIDE,
         ),
         // (Under the roof there is no room for its tool then.)
         (
             edited(&[("let tag5 = tag(top)", "let tag5 = reference(tag(top))")]),
             "`cover` (part #2) is in the way of its tool",
+            Says::NotFound,
         ),
     ];
     std::thread::scope(|s| {
@@ -869,13 +874,13 @@ fn bolts_on_and_beside_a_rides_chain() {
                 assert!(at(pair[0]) < at(pair[1]), "{pair:?}: {steps:#?}");
             }
         });
-        for (src, why) in &no_order {
+        for (src, why, said) in &no_order {
             s.spawn(move || {
                 let design = design_of(src);
                 let graph = build_graph(&design);
                 let solved = solve(&design, &graph);
                 let order = solve_order(&design, &graph, &solved, &mut OcctBackend::new());
-                assert_eq!(says(&order), BOLTS, "{}", order.detail);
+                assert_eq!(says(&order), *said, "{}", order.detail);
                 assert!(order.detail.contains(why), "{}", order.detail);
                 // (And only of the rest is it said that there is an order.)
                 let told = order.detail.matches("insertion order exists").count();
@@ -1317,7 +1322,8 @@ fn main() {{
 fn a_thin_wall_is_in_the_way_of_a_thin_part() {
     let trapped = |what: &str, src: &str| {
         let order = order_both_searches(src);
-        assert_eq!(says(&order), BOLTS, "{what}: {}", order.detail);
+        // (A thin wall is none for the proof: a way may share as much with a part as passing it takes.)
+        assert_eq!(says(&order), Says::NotFound, "{what}: {}", order.detail);
         assert_eq!(order.blocked, [1], "{what}");
     };
     for (d, wall) in [(1.0, 0.05), (1.6, 0.3)] {
@@ -1429,22 +1435,17 @@ fn main() {{
         ))
     };
     let skin = "fuse(bored, move(cylinder(4mm, 0.05mm, z), 0mm, 0mm, 2mm))";
-    for (what, deep, plate, locate, goes_in) in [
-        ("deep enough", 11.0, "bored", true, true),
-        ("too shallow", 10.95, "bored", true, false),
-        ("a skin over the hole", 20.0, skin, true, false),
-        ("deep enough", 11.0, "bored", false, true),
-        ("too shallow", 10.95, "bored", false, false),
+    // (Where it has a locator it stands only 0.05 mm deep in the material: too little for a proof.)
+    for (what, deep, plate, locate, said) in [
+        ("deep enough", 11.0, "bored", true, Says::Ordered),
+        ("too shallow", 10.95, "bored", true, Says::NotFound),
+        ("a skin over the hole", 20.0, skin, true, Says::NotFound),
+        ("deep enough", 11.0, "bored", false, Says::Ordered),
+        ("too shallow", 10.95, "bored", false, BOLTS),
     ] {
         let d = bolted(deep, plate, locate);
         let g = build_graph(&d);
         let order = solve_order(&d, &g, &solve(&d, &g), &mut OcctBackend::new());
-        assert_eq!(
-            order.is_ordered(),
-            goes_in,
-            "{what}, {locate}: {}",
-            order.detail
-        );
-        assert!(goes_in || says(&order) == BOLTS, "{what}");
+        assert_eq!(says(&order), said, "{what}, {locate}: {}", order.detail);
     }
 }

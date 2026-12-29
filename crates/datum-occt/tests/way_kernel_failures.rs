@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, Says};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::geom::{
     BBox, ConicalSpan, CylindricalSpan, GeometryBackend, GeometryError, GeometryResult, Handle,
@@ -146,7 +146,7 @@ fn is(order: &InsertionOrder, outcome: Says, why: &str) {
 }
 
 // Value: protects=a part no way was found for is INDETERMINATE while a distance on its paths could not be
-// measured, or came out as no number, with the two bodies named, and NO-ORDER when everything was;
+// measured, or came out as no number, with the two bodies named, and only not found when everything was;
 // fails_when=a failed measurement counts as a collision, or as nothing.
 #[test]
 fn a_distance_that_could_not_be_measured_blocks_no_way() {
@@ -159,7 +159,7 @@ fn a_distance_that_could_not_be_measured_blocks_no_way() {
             glue(provide(frame.seat, Seat { d: 1mm }, at), provide(key.seat, Seat { d: 1mm }, at));
             emit assembly(frame, key);
         }";
-    is(&order(source, Distance::Measured), BOLTS, "");
+    is(&order(source, Distance::Measured), Says::NotFound, "");
     for distance in [Distance::Fails, Distance::NoNumber] {
         is(
             &order(source, distance),
@@ -195,7 +195,7 @@ fn without_a_mesh_nothing_passes_on_samples_alone() {
     let block = "move(box(1mm, 1mm, 4mm), 3.5mm, 3.5mm, 0.5mm)";
     for up in [0.86, 0.96] {
         let shut = order(&under_a_roof(up, 2.0, block), Distance::Measured);
-        is(&shut, BOLTS, "");
+        is(&shut, Says::NotFound, "");
     }
     let open = order(&under_a_roof(0.86, 11.0, block), Distance::Measured);
     is(&open, Says::Ordered, "");

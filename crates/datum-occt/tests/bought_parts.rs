@@ -7,7 +7,7 @@
 //! goes together where one of the other two does.
 mod common;
 
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, Says};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::insertion::{solve_order_with_search, InsertionOrder, OrderSearch};
 use datum_occt::OcctBackend;
@@ -719,7 +719,7 @@ fn a_bought_block_on_the_ground_makes_no_unit_of_two_parts() {
 ";
     let frame = cartridge[main..begin].replacen("fn main() {\n    process fdm;\n", "", 1);
     let (order, _) = mounted_by(&written(&(frame + parts), true), OrderSearch::Pruned);
-    assert_eq!(says(&order), BOLTS, "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
 }
 
 // Value: protects=a part that hangs on a bought one goes on after the part that carries that, and the step
@@ -833,7 +833,7 @@ fn a_bolt_goes_in_past_a_bought_body() {
     let beside = with_the_arm_at("26mm");
     assert!(beside.is_ordered(), "{}", beside.detail);
     let over = with_the_arm_at("17mm");
-    assert_eq!(says(&over), BOLTS, "{}", over.detail);
+    assert_eq!(says(&over), Says::NotFound, "{}", over.detail);
     let why = "`servo` (part #2) is in the way of its tool";
     assert!(over.detail.contains(why), "{}", over.detail);
 }
@@ -874,7 +874,7 @@ fn a_board_is_lifted_with_the_bought_body_on_it() {
     assert_eq!(low.maneuvers.len(), 1, "{low:#?}");
     assert_eq!(low.order, [0, 1]);
     let high = board("22mm");
-    assert_eq!(says(&high), BOLTS, "{}", high.detail);
+    assert_eq!(says(&high), Says::NotFound, "{}", high.detail);
 }
 
 // Value: protects=a bought body that was moved aside with its part and turns out to go on later goes on
@@ -991,7 +991,7 @@ fn bought_bodies_come_apart_past_their_own_bolts() {
         "{text}"
     );
     let (order, _) = mounted_by(&written(&covered(6), true), OrderSearch::Pruned);
-    assert_eq!(says(&order), BOLTS, "{}", order.detail);
+    assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
     let why = "`ISO 4762 M3x6` does not reach its thread";
     assert!(order.detail.contains(why), "{}", order.detail);
 }
@@ -1104,7 +1104,7 @@ fn main() {";
         for (mouth, more, on_it) in [("4mm", "", "pill"), ("5.6mm", hat, "pill, hat")] {
             s.spawn(move || {
                 let (order, _) = pod(mouth, "1mm", "90deg", more, on_it);
-                assert_eq!(says(&order), BOLTS, "{}", order.detail);
+                assert_eq!(says(&order), Says::NotFound, "{}", order.detail);
                 let why = "`pill` (part #6) cannot be put onto its link `b3` (part #5)";
                 assert!(order.detail.contains(why), "{}", order.detail);
             });

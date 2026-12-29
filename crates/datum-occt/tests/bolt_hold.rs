@@ -4,7 +4,7 @@
 mod common;
 
 use common::bolts::{design, ordered};
-use common::orders::{says, Says, BOLTS};
+use common::orders::{says, Says, BOLTS, COLLIDE};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::assembly_export::plan_assembly_export;
 use datum_core::geom::GeometryBackend;
@@ -460,7 +460,7 @@ fn a_cover_over_the_head_in_its_hole_is_in_the_way() {
         let cover = block([4.0, 16.0], 40.0, [from, from + 3.5]);
         covered(&two, &cover)
     };
-    is(&under(4.5), BOLTS, "`cover`");
+    is(&under(4.5), COLLIDE, "`cover`");
     is(&under(7.5), Says::Ordered, "");
     let after = ordered(&under(7.5))
         .hardware
@@ -493,7 +493,7 @@ fn a_cover_over_the_head_in_its_hole_is_in_the_way() {
         );
         is(
             &covered(&two, &cover),
-            BOLTS,
+            COLLIDE,
             "`cover` (part #2) is in the way of its tool",
         );
     }

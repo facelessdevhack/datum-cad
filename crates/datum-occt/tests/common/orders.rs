@@ -34,3 +34,12 @@ pub fn says(order: &InsertionOrder) -> Says {
         (OrderOutcome::Indeterminate, None) => Says::NotMeasured,
     }
 }
+
+/// Bolts that do not fit the parts they hold. That is proven where all that they are measured on is `made` for the
+/// machine: nobody knows of an imported part whether it is one rigid body.
+pub fn unfit(made: bool) -> Says {
+    match made {
+        true => BOLTS,
+        false => Says::NotFound,
+    }
+}

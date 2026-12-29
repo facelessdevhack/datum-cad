@@ -87,12 +87,14 @@ fn lip_obstructs_relaxed_entry_only() {
     let cap = cut(cut(box(48mm, 24mm, 4mm), hole), notch);
 "#,
         );
-    let (out, err) = assemble(&src, 1);
+    // (Not proven: only the straight way of the coil was tried.)
+    let (out, err) = assemble(&src, 3);
     assert!(
-        out.contains("NO-ORDER") && out.contains("relaxed spring entry"),
+        out.contains("INDETERMINATE: no way found for `cap` (part #1)")
+            && out.contains("relaxed spring entry"),
         "{out}"
     );
-    assert!(err.contains("E0840") && !err.contains("E0839"), "{err}");
+    assert!(err.contains("W0832") && !err.contains("E08"), "{err}");
 }
 
 #[test]
@@ -1591,7 +1593,7 @@ fn a_hold_is_refused_for_two_closers_or_a_late_coil_guide() {
     let (out, err) = assemble(&via_keeper, 3);
     assert!(
         out.contains(
-            "INDETERMINATE: 0 of 3 withdrawals verified before the deepest stall: the withdrawal \
+            "0 of 3 withdrawals verified before the deepest stall: the withdrawal \
              of `lid` (member #1) collides with `keeper` (member #2)"
         ) && !out.contains("ORDERED: a collision-free insertion order exists"),
         "{out}"
@@ -1740,7 +1742,8 @@ fn main() {
 fn a_keyed_closer_is_no_guide_conflict() {
     let (out, err) = assemble(KEYED_LID, 1);
     assert!(
-        out.contains("INDETERMINATE: 0 of 2 withdrawals verified before the deepest stall: a keyed or elastic snap transition could not be bounded")
+        out.contains("INDETERMINATE: no way found for ")
+            && out.contains("0 of 2 withdrawals verified before the deepest stall: a keyed or elastic snap transition could not be bounded")
             && !out.contains("NO-ORDER"),
         "{out}"
     );
@@ -1981,7 +1984,7 @@ fn a_carried_closer_goes_in_with_the_parts_fastened_to_it() {
 
 // Value: protects=the carry is refused, with the reason, for a guide that does not reach the
 // coil's active turns at the start of the stroke (the loaded turns would ride on nothing:
-// witnessed, the determinate NO-ORDER, E0840), and not planned for a guide that does not touch
+// witnessed), and not planned for a guide that does not touch
 // the closer in the finished assembly (no stop of it brings the closer home, but it might go in
 // on its own through the closer held one stroke short: UNPROVEN, W0832, never E0840);
 // fails_when=the carry is planned for them (ORDERED), the short guide is left unproven, or the
@@ -2008,9 +2011,11 @@ fn a_carry_needs_a_guide_through_the_coil_and_a_stop_on_the_closer() {
             "let s2 = move(cylinder(17mm, 16mm, datum_z()), 45mm, 15mm, 2.5mm);",
         );
     assert_eq!(short.matches("2.5mm);").count(), 4);
-    let (out, err) = assemble(&short, 1);
+    // (A blocked carry and blocked straight ways are what datum has tried, and no proof.)
+    let (out, err) = assemble(&short, 3);
     assert!(
-        verdict(&out).starts_with("NO-ORDER: no mounting order among datum's moves: `lid`")
+        verdict(&out).starts_with("INDETERMINATE: no way found for `lid` (part #1)")
+            && verdict(&out).contains("; no mounting order among datum's moves: `lid`")
             && verdict(&out).ends_with(
                 "and not by its guides carrying `lid` (member #1) in (each in through it and its \
                  relaxed coil, then all home together through the closing stroke): at the start \
@@ -2020,7 +2025,7 @@ fn a_carry_needs_a_guide_through_the_coil_and_a_stop_on_the_closer() {
             ),
         "{out}"
     );
-    assert!(err.contains("E0840") && !err.contains("W0832"), "{err}");
+    assert!(err.contains("W0832") && !err.contains("E0840"), "{err}");
 
     // The heads 0.5 mm above the lid: the rods stand off it.
     let miss = CARRY
