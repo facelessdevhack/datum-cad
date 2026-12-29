@@ -95,6 +95,7 @@ const SCREWS: Why = why(
         "accessibility: ",
         "PASS: washer at ",
         "PASS: panel nut of ",
+        "FAIL: `ISO ",
         "[W0560] ",
     ],
 );
