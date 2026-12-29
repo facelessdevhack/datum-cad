@@ -469,9 +469,14 @@ fn a_part_that_collides_where_it_stands_is_not_searched_for_a_way() {
     let expected = format!("`lid` (part #1) finds no way in: {both}");
     assert!(order.ends_with(&expected), "{order}");
 
-    // (0.94 mm³ in common, of the 1 mm³ that is allowed.)
-    let (order, ..) = poses_judged(&on_a_post(9.985, "", ""));
-    assert!(order.starts_with("ORDERED: "), "{order}");
+    // (The rear wall is 0.8 mm³ deep in a lid that has to be shifted off it to come past its lip: 1 mm³ is
+    // allowed.)
+    let boss = "lip, move(box(10mm, 1.108mm, 10mm), 15mm, -1.1mm, 7mm));";
+    let pressed = lipped(0.8, 0.4).replace("lip);", boss);
+    assert!(pressed.contains(boss));
+    let (code, order, step) = assembly(&pressed, "lid");
+    assert!(code == Some(0) && order.starts_with("ORDERED: "), "{order}");
+    assert!(step.contains("toward −Y into place"), "{step}");
 }
 
 // Value: protects=a part that is caught costs little beside nine others: with ten rings under the heads of
