@@ -11,7 +11,7 @@
 //! closed room), what cannot even begin to move with it is left behind. How the machine as a whole gets in is
 //! not asked, nor what else of it is on the far side.
 
-use super::aside::{each_once, Asked, Purse, LONG_MM};
+use super::aside::{Asked, Legs, Purse, LONG_MM};
 use super::no_way::NoWay;
 use super::{
     extent, member_box, retraction_along, sample_count, sweep_pair, CoaxialPairs, InsertionOrder,
@@ -26,6 +26,11 @@ use std::collections::BTreeSet;
 
 /// So many ways to set the machine into its place are tried at most, by what they leave behind.
 const MOST_WAYS: usize = 4;
+
+/// What may be spent on ways round a corner, for all that are asked and for each (judgements of a pose, about
+/// 10 µs).
+const ALL_WORK: usize = 500_000;
+const MOST_WORK: usize = 100_000;
 
 /// Something that is joined to the place, or carried by such a part.
 struct Rider {
@@ -44,18 +49,30 @@ struct Unit<'a> {
 }
 
 impl Unit<'_> {
-    /// Ask a way: which of them it `leads` out. Whether that is all of them. (A way that leaves behind what
-    /// another one does, and more, is no better: what is in the way of that comes out before it.)
+    /// Ask a way: which of them it `leads` out, and first, by the meshes, which it does not. Whether it does all
+    /// of them. (A way that leaves behind what another one does, and more, is no better: what is in the way of
+    /// that comes out before it.)
     fn goes<B>(
         &mut self,
         backend: &mut B,
+        mut is_held: impl FnMut(&mut Asked<'_>, &mut B) -> bool,
         mut leads: impl FnMut(&mut Asked<'_>, &mut B) -> bool,
     ) -> bool {
+        if is_held(&mut self.ground, backend) {
+            return false;
+        }
         let known = |x: usize| self.left.iter().any(|left| left.contains(&x));
         self.riders.sort_by_key(|(x, _)| (!known(*x), *x));
-        let mut stays = Vec::new();
-        for (x, own) in &mut self.riders {
-            if !leads(own, backend) {
+        let mut stays: Vec<usize> = Vec::new();
+        for proven in [false, true] {
+            for (x, own) in &mut self.riders {
+                let out = match proven {
+                    false => !is_held(own, backend),
+                    true => stays.contains(x) || leads(own, backend),
+                };
+                if out {
+                    continue;
+                }
                 stays.push(*x);
                 let no_better = |left: &Vec<usize>| left.iter().all(|x| stays.contains(x));
                 if self.left.iter().any(no_better) {
@@ -69,6 +86,15 @@ impl Unit<'_> {
         let all = stays.is_empty();
         self.left.push(stays);
         all
+    }
+
+    /// [`Self::goes`] out along `way`.
+    fn goes_out(&mut self, backend: &mut impl GeometryBackend, way: Legs) -> bool {
+        self.goes(
+            backend,
+            |own, backend| own.runs_into_it(backend, way),
+            |own, backend| own.gets_out(backend, way),
+        )
     }
 
     /// What the first of the ways that leave the fewest behind does.
@@ -94,7 +120,7 @@ impl<'a> LocatedGeom<'a> {
         if riders.is_empty() {
             return Vec::new();
         }
-        let full = Purse::full();
+        let full = Purse::of(usize::MAX);
         let mut asked = |bodies: &[usize]| {
             Asked::with_the_ground(self, backend, (bodies, &there), (&self.poses, &full))
         };
@@ -103,11 +129,15 @@ impl<'a> LocatedGeom<'a> {
             riders: riders.iter().map(|r| (r.x, asked(&r.bodies))).collect(),
             left: Vec::new(),
         };
-        let members = riders.iter().map(|r| r.x).filter(|&x| self.is_member(x));
-        let mates = std::iter::once(0).chain(members);
-        let along = each_once(mates.flat_map(|m| self.asides(solved, m)));
+        let along = self.along_the_frames(solved, &|e| match [e.a, e.b]
+            .map(|m| self.aboard.stands(m))
+        {
+            [false, true] => Some(e.a),
+            [true, false] => Some(e.b),
+            _ => None,
+        });
         for &axis in &along {
-            if unit.goes(backend, |own, backend| own.gets_out(backend, (None, axis))) {
+            if unit.goes_out(backend, (None, axis)) {
                 return Vec::new();
             }
         }
@@ -119,9 +149,9 @@ impl<'a> LocatedGeom<'a> {
                 Some(left) if !alone => left.clone(),
                 _ => continue,
             };
-            let all: Vec<bool> = (0..self.handles.len()).map(|x| self.is_member(x)).collect();
-            let mut limit = self.limit(backend, asks, &all);
-            while let Some((x, work)) = limit.next() {
+            let work = (ALL_WORK / asks.len()).min(MOST_WORK);
+            for x in asks {
+                let work = Purse::of(work);
                 let load = riders.iter().filter(|r| r.x == x);
                 let load = load.flat_map(|r| r.bodies.iter().copied());
                 // (The ground part last: it lies on the place all the way, which takes long to judge.)
@@ -129,10 +159,8 @@ impl<'a> LocatedGeom<'a> {
                 let known = (&self.poses, &work);
                 let mut both = Asked::with_the_ground(self, backend, (&bodies, &there), known);
                 let ways = both.ways_aside(backend, (&along, &along), (1, LONG_MM));
-                limit.settle(x, &work);
                 for way in ways {
-                    let way = (way.pre, way.axis);
-                    if unit.goes(backend, |own, backend| own.gets_out(backend, way)) {
+                    if unit.goes_out(backend, (way.pre, way.axis)) {
                         return Vec::new();
                     }
                 }
@@ -140,7 +168,11 @@ impl<'a> LocatedGeom<'a> {
         }
         if unit.left.is_empty() {
             for &axis in &along {
-                if unit.goes(backend, |own, backend| own.goes(backend, axis, LONG_MM)) {
+                let held =
+                    |own: &mut Asked<'_>, backend: &mut _| own.is_held(backend, axis, LONG_MM);
+                if unit.goes(backend, held, |own, backend| {
+                    own.goes(backend, axis, LONG_MM)
+                }) {
                     return Vec::new();
                 }
             }
@@ -168,10 +200,6 @@ impl<'a> LocatedGeom<'a> {
         self.left_behind = steps.collect();
         let depth = |&x: &usize| self.aboard.depth(x);
         (self.left_behind).sort_by_key(|x| std::cmp::Reverse((depth(x), *x)));
-    }
-
-    fn is_member(&self, x: usize) -> bool {
-        x < self.graph.parts.len()
     }
 
     /// The parts that a bolt or a printed screw through a hole of the place, what is `there`, holds to each other.
@@ -207,7 +235,7 @@ impl<'a> LocatedGeom<'a> {
         if near.is_empty() {
             return false;
         }
-        let work = Purse::full();
+        let work = Purse::of(usize::MAX);
         let known = (&self.poses, &work);
         let mut own = Asked::with_the_ground(self, backend, (&[x], &near), known);
         let (u, v) = crate::inspect::transverse(axis);
@@ -215,7 +243,7 @@ impl<'a> LocatedGeom<'a> {
             let (sin, cos) = (f64::from(k) * std::f64::consts::FRAC_PI_4).sin_cos();
             let side = std::array::from_fn(|i| cos * u[i] + sin * v[i]);
             let (lo, hi) = extent(&self.boxes[x], side);
-            !own.goes(backend, side, hi - lo)
+            own.is_held(backend, side, hi - lo)
         })
     }
 

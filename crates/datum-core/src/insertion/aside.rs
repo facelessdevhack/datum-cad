@@ -17,7 +17,7 @@ use super::{
     JointMotion, Judge, LocatedGeom, Mover, OrderSearch, PairMemo, SpringSearch, SweepFrom,
     SweepSpec, Table, DIAGONALS, MESH_DISTANCE_CAP_MM, MOTION_CLEARANCE_ALLOWANCE, WORLD,
 };
-use crate::assembly::{SolveResult, Transform};
+use crate::assembly::{AssemblyEdge, SolveResult, Transform};
 use crate::assembly_collision::box_separation;
 use crate::collide::{
     judge_quick, triangles_between, MeshInstance, Quick, Verdict, CONTACT_TOLERANCE_MM,
@@ -159,21 +159,52 @@ impl<'a> Asked<'a> {
         }
     }
 
-    /// Whether it gets out along `axis`, after that `first` leg if there is one.
-    pub(super) fn gets_out(
-        &mut self,
-        backend: &mut impl GeometryBackend,
-        (first, axis): Legs,
-    ) -> bool {
-        let way = match first {
+    /// The way out along `axis`, after that `first` leg if there is one.
+    fn along(&self, (first, axis): Legs) -> Candidate {
+        match first {
             Some(first) => self.way(first, axis),
             None => Candidate {
                 axis,
                 retraction: retraction_along(&self.geom.boxes, &self.reach, axis),
                 pre: None,
             },
-        };
-        self.free(backend, way)
+        }
+    }
+
+    /// Whether it gets out on that way.
+    pub(super) fn gets_out(&mut self, backend: &mut impl GeometryBackend, way: Legs) -> bool {
+        self.free(backend, self.along(way))
+    }
+
+    /// Whether it runs into something on that way, as far as the meshes say: soon known, and only that it does.
+    pub(super) fn runs_into_it(&mut self, backend: &mut impl GeometryBackend, way: Legs) -> bool {
+        self.geom.cands[self.m] = vec![self.along(way)];
+        self.pairs.iter().any(|&pair| {
+            let legs = [Leg::First, Leg::Second].into_iter();
+            let mut sweeps = legs.flat_map(|leg| self.sweeps(pair, leg));
+            sweeps.any(|sweep| self.hits(backend, &sweep))
+        })
+    }
+
+    /// Whether it runs into something so soon (mm) along `axis`, as far as the meshes say.
+    pub(super) fn is_held(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        axis: [f64; 3],
+        soon: f64,
+    ) -> bool {
+        (0..self.pairs.len()).any(|at| {
+            let sweep = self.straight(self.pairs[at], (axis, soon));
+            sweep.is_some_and(|sweep| self.hits(backend, &sweep))
+        })
+    }
+
+    fn hits(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> bool {
+        if apart_all_the_way(sweep) {
+            return false;
+        }
+        let pair = Pair::of(backend, sweep, (self.poses, self.work));
+        pair.is_some_and(|pair| pair.first_hit(sweep, sweep.travel).is_some())
     }
 
     /// Whether it gets `far` (mm) straight along `axis`.
@@ -377,12 +408,12 @@ impl<'a> Asked<'a> {
         // Every straight leg that leads somewhere: the long ones first.
         let mut short = Vec::new();
         for &axis in straight {
-            let Some(room) = self.room(backend, axis) else {
-                continue;
-            };
-            if room < least {
+            if least > NEAR_MM && self.is_held(backend, axis, least) {
                 continue;
             }
+            let Some(room) = self.room(backend, axis).filter(|room| *room >= least) else {
+                continue;
+            };
             if room < LONG_MM {
                 short.push((axis, room));
             } else if self.turns(backend, (axis, room), asides, (&mut found, most)) {
@@ -711,7 +742,7 @@ pub(super) fn nearest([mut yes, mut no]: [f64; 2], mut holds: impl FnMut(f64) ->
 }
 
 /// `axes` and what comes with them, each once.
-pub(super) fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
+fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
     let mut out: Vec<[f64; 3]> = Vec::new();
     for a in axes {
         let known = out.iter().any(|&x| dot(x, a) > 1.0 - 1e-9);
@@ -730,10 +761,10 @@ pub(super) struct Purse {
 }
 
 impl Purse {
-    /// One that is never empty.
-    pub(super) fn full() -> Purse {
+    /// One with so much in it.
+    pub(super) fn of(may: usize) -> Purse {
         Purse {
-            may: usize::MAX,
+            may,
             spent: Cell::new(0),
         }
     }
@@ -757,7 +788,7 @@ const PART_WORK: usize = 10_000;
 /// their end, up to the same for each, and so on until it is spent: so the order of the parts does not
 /// decide which of them finds its way, and many stuck parts take no longer than a few. (What was judged is
 /// known the next time: [`Poses`].) There is at least as much as one sweep takes for each part.
-pub(super) struct Limit {
+struct Limit {
     all: usize,
     /// What each may have spent in this round, and what each has.
     may: usize,
@@ -783,7 +814,7 @@ impl Limit {
     }
 
     /// The next part to ask, and what it may spend.
-    pub(super) fn next(&mut self) -> Option<(usize, Purse)> {
+    fn next(&mut self) -> Option<(usize, Purse)> {
         loop {
             while let Some(m) = self.round.pop() {
                 let spent = self.spent[&m];
@@ -820,7 +851,7 @@ impl Limit {
     }
 
     /// Note what `m` has spent now: how much that was this time.
-    pub(super) fn settle(&mut self, m: usize, purse: &Purse) -> usize {
+    fn settle(&mut self, m: usize, purse: &Purse) -> usize {
         if purse.empty() {
             self.open.push(m);
         }
@@ -853,10 +884,7 @@ impl<'a> LocatedGeom<'a> {
         let there = own.left;
         let straight = self.cands[m].iter().filter(|c| c.pre.is_none());
         let straight = each_once(straight.map(|c| c.axis));
-        let work = Purse {
-            may: WORK,
-            spent: Cell::new(0),
-        };
+        let work = Purse::of(WORK);
         let (mut best, mut by): (Farthest, Vec<usize>) = (None, Vec::new());
         if self.both_ways[m] && !self.slid[m] && advanced::plain(self, m) {
             let mut asked = Asked::new(self, backend, (m, &there), (&self.poses, &work));
@@ -900,7 +928,7 @@ impl<'a> LocatedGeom<'a> {
     }
 
     /// The limit of work of `parts` of the state `present`.
-    pub(super) fn limit(
+    fn limit(
         &self,
         backend: &mut impl GeometryBackend,
         parts: Vec<usize>,
@@ -916,9 +944,20 @@ impl<'a> LocatedGeom<'a> {
 
     /// The directions `m` may turn aside to: along the world, along the frames of what joins it to
     /// others, and along the diagonals.
-    pub(super) fn asides(&self, solved: &SolveResult, m: usize) -> Vec<[f64; 3]> {
+    fn asides(&self, solved: &SolveResult, m: usize) -> Vec<[f64; 3]> {
+        self.along_the_frames(solved, &|e| (e.a == m || e.b == m).then_some(m))
+    }
+
+    /// The directions along the world, along the frames in which connectors join a member (`of`: which one, if
+    /// any), and along the diagonals.
+    pub(super) fn along_the_frames(
+        &self,
+        solved: &SolveResult,
+        of: &dyn Fn(&AssemblyEdge) -> Option<usize>,
+    ) -> Vec<[f64; 3]> {
         let edges = self.graph.edges.iter();
-        let of_mates = edges.filter(|e| e.a == m || e.b == m).filter_map(|e| {
+        let of_mates = edges.filter_map(|e| {
+            let m = of(e)?;
             let c = self.design.connectors.get(e.connector)?;
             let own = if e.a == m { c.a } else { c.b };
             let at =
