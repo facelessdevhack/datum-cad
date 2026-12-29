@@ -11,6 +11,7 @@
 
 use super::aboard::Aboard;
 use super::fastener_path::dot;
+use super::rigid_path::{Budget, KERNEL_WORK, SLIDE_WORK};
 use super::{
     advanced, box_union, retraction_along, shifted_box, sweep_window, Candidate, GeometryBackend,
     Judge, LocatedGeom, Mover, OrderSearch, PairMemo, SpringSearch, SweepFrom, SweepSpec, Table,
@@ -21,6 +22,8 @@ use crate::assembly_collision::box_separation;
 use crate::collide::{judge_quick, MeshInstance, Quick, Verdict, CONTACT_TOLERANCE_MM};
 use crate::discharge::Status;
 use crate::geom::{BBox, Handle};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 /// How exactly (mm) it is measured where a part may turn; a way of no more is only play.
 const NEAR_MM: f64 = 0.05;
@@ -53,6 +56,10 @@ const HALVINGS: usize = 64;
 /// that they are free.
 const MOST_WAYS: usize = 4;
 
+/// Work of judging a pose at which two bodies run into each other, in judgements of one where they are
+/// apart. (Where they touch, or the meshes do not say, it is about that of the kernel.)
+const DEEP_WORK: usize = 3;
+
 /// The two legs of a way round a corner.
 #[derive(Clone, Copy, PartialEq)]
 enum Leg {
@@ -71,6 +78,9 @@ struct Asked<'a> {
     pairs: Vec<(usize, usize)>,
     /// The box of all that moves.
     reach: BBox,
+    poses: &'a Poses,
+    /// What may still be spent on it. (What is not looked at any more counts as in the way.)
+    work: &'a Budget,
 }
 
 impl<'a> Asked<'a> {
@@ -78,8 +88,8 @@ impl<'a> Asked<'a> {
     fn new(
         geom: &LocatedGeom<'a>,
         backend: &mut impl GeometryBackend,
-        m: usize,
-        present: &[bool],
+        (m, present): (usize, &[bool]),
+        (poses, work): (&'a Poses, &'a Budget),
     ) -> Asked<'a> {
         let load = geom.along(m, present);
         let mut unit = vec![(m, geom.mover(backend, m))];
@@ -94,6 +104,8 @@ impl<'a> Asked<'a> {
             reach: box_union(&geom.boxes, &moving),
             unit,
             geom: geom.clone(),
+            poses,
+            work,
         }
     }
 
@@ -121,7 +133,7 @@ impl<'a> Asked<'a> {
         &mut self,
         backend: &mut impl GeometryBackend,
         way: Candidate,
-    ) -> Option<Option<(Pair, f64)>> {
+    ) -> Option<Option<(Pair<'a>, f64)>> {
         self.geom.cands[self.m] = vec![way];
         let mut pairs = self.pairs.iter().enumerate();
         let (at, hit) = pairs.find_map(|(at, &pair)| {
@@ -129,8 +141,8 @@ impl<'a> Asked<'a> {
             if apart_all_the_way(&sweep) {
                 return None;
             }
-            let Some(pair) = Pair::of(backend, &sweep) else {
-                return (!proven(&self.geom, backend, &sweep)).then_some((at, None));
+            let Some(pair) = Pair::of(backend, &sweep, (self.poses, self.work)) else {
+                return (!self.proven(backend, &sweep)).then_some((at, None));
             };
             let [_, out] = pair.first_hit(&sweep, sweep.travel)?;
             Some((at, Some((pair, out))))
@@ -145,8 +157,27 @@ impl<'a> Asked<'a> {
         self.pairs.iter().all(|&pair| {
             let legs = [Leg::First, Leg::Second].into_iter();
             let mut sweeps = legs.flat_map(|leg| self.sweeps(pair, leg));
-            sweeps.all(|s| proven(&self.geom, backend, &s))
+            sweeps.all(|s| self.proven(backend, &s))
         })
+    }
+
+    /// Whether that sweep is clear, as the searches judge it.
+    fn proven(&self, backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> bool {
+        if apart_all_the_way(sweep) {
+            return true;
+        }
+        if let Some(known) = self.geom.sweeps.get(&sweep.key()) {
+            return known == Status::Pass;
+        }
+        let (SweepFrom::Seat(body) | SweepFrom::Corner(body, ..)) = sweep.from;
+        let bodies = [body, sweep.stat].map(|h| backend.collision_mesh(h));
+        let triangles = bodies.iter().flatten().map(|b| b.mesh.triangle_count());
+        if !self.work.judge(SLIDE_WORK, triangles.sum()) {
+            return false;
+        }
+        let mark = backend.arena_mark();
+        let clear = self.geom.swept(backend, sweep) == Status::Pass;
+        backend.arena_truncate(mark).is_ok() && clear
     }
 
     /// The sweep of the pair `(i, o)` on a first leg.
@@ -169,7 +200,7 @@ impl<'a> Asked<'a> {
             if apart_all_the_way(&whole) {
                 continue;
             }
-            far = match Pair::of(backend, &whole) {
+            far = match Pair::of(backend, &whole, (self.poses, self.work)) {
                 Some(pair) => match pair.first_hit(&whole, far) {
                     Some(ends) => {
                         let clear = |at| pair.clear(backend, pair.to([(axis, at)]));
@@ -180,7 +211,7 @@ impl<'a> Asked<'a> {
                 None => {
                     let mut clear = |length: f64| {
                         let sweep = self.straight(pair, (axis, length));
-                        sweep.is_none_or(|s| proven(&self.geom, backend, &s))
+                        sweep.is_none_or(|s| self.proven(backend, &s))
                     };
                     match clear(far) {
                         true => far,
@@ -205,7 +236,7 @@ impl<'a> Asked<'a> {
         (found, most): (&mut Vec<Candidate>, usize),
     ) -> bool {
         for &aside in asides.iter().filter(|w| dot(**w, axis).abs() <= 0.99) {
-            if found.len() == most {
+            if found.len() == most || self.work.spent() {
                 break;
             }
             found.extend(self.turn(backend, (axis, room), aside));
@@ -261,23 +292,15 @@ fn apart_all_the_way(sweep: &SweepSpec) -> bool {
     !sweep.mbox.zip(sweep.sbox).is_none_or(near)
 }
 
-/// Whether that sweep is clear, as the searches judge it.
-fn proven(geom: &LocatedGeom<'_>, backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> bool {
-    if apart_all_the_way(sweep) {
-        return true;
-    }
-    let mark = backend.arena_mark();
-    let clear = geom.swept(backend, sweep) == Status::Pass;
-    backend.arena_truncate(mark).is_ok() && clear
-}
-
 /// Two bodies as a sweep has them, for one pose after the other.
-struct Pair {
+struct Pair<'w> {
     moving: MeshInstance,
     still: MeshInstance,
     bodies: (Handle, Handle),
     /// How the moving one came to where the sweep starts.
     came: [f64; 3],
+    poses: &'w Poses,
+    work: &'w Budget,
 }
 
 /// What two bodies do at one pose, as far as their meshes say.
@@ -290,9 +313,55 @@ enum There {
     Collide(f64),
 }
 
-impl Pair {
+/// What is known of a pose.
+#[derive(Clone, Copy)]
+struct Known {
+    there: There,
+    /// Gaps are told up to this (mm).
+    cap: f64,
+    /// By what they share, where the meshes do not say.
+    clear: Option<bool>,
+}
+
+impl Known {
+    fn holds_up_to(&self, cap: f64) -> bool {
+        self.cap >= cap || !matches!(self.there, There::Clear(gap) if gap > 0.0)
+    }
+}
+
+/// Two bodies, and how far (mm, its bits) the first one has moved from where it was built.
+type Pose = ((Handle, Handle), [u64; 3]);
+
+/// The poses judged so far. (Every turn is asked from the same few places, and once more where the search
+/// begins again.)
+#[derive(Clone, Default)]
+pub(super) struct Poses(Arc<Mutex<BTreeMap<Pose, Known>>>);
+
+impl Poses {
+    fn at(to: [f64; 3]) -> [u64; 3] {
+        // (0 and -0 are one place.)
+        to.map(|x| (x + 0.0).to_bits())
+    }
+
+    fn get(&self, bodies: (Handle, Handle), to: [f64; 3]) -> Option<Known> {
+        let known = self.0.lock().ok()?;
+        known.get(&(bodies, Self::at(to))).copied()
+    }
+
+    fn set(&self, bodies: (Handle, Handle), to: [f64; 3], known: Known) {
+        if let Ok(mut all) = self.0.lock() {
+            all.insert((bodies, Self::at(to)), known);
+        }
+    }
+}
+
+impl<'w> Pair<'w> {
     /// `None`: one of them has no mesh.
-    fn of(backend: &mut impl GeometryBackend, sweep: &SweepSpec) -> Option<Pair> {
+    fn of(
+        backend: &mut impl GeometryBackend,
+        sweep: &SweepSpec,
+        (poses, work): (&'w Poses, &'w Budget),
+    ) -> Option<Pair<'w>> {
         let (SweepFrom::Seat(body) | SweepFrom::Corner(body, ..)) = sweep.from;
         let came = sweep.from.came();
         Some(Pair {
@@ -300,6 +369,8 @@ impl Pair {
             still: backend.collision_mesh(sweep.stat)?,
             bodies: (body, sweep.stat),
             came: came.map_or([0.0; 3], |(axis, length)| axis.map(|a| a * length)),
+            poses,
+            work,
         })
     }
 
@@ -313,18 +384,38 @@ impl Pair {
         std::array::from_fn(|k| self.came[k] + along(k))
     }
 
+    fn triangles(&self) -> usize {
+        self.moving.mesh.triangle_count() + self.still.mesh.triangle_count()
+    }
+
     /// `cap`: gaps are told up to this (mm).
     fn at(&self, to: [f64; 3], cap: f64) -> There {
-        let there = self
+        let known = self.poses.get(self.bodies, to);
+        if let Some(known) = known.filter(|known| known.holds_up_to(cap)) {
+            return known.there;
+        }
+        if self.work.spent() {
+            return There::Collide(0.0);
+        }
+        let moved = self
             .moving
             .moved(&Transform::translation(to[0], to[1], to[2]));
-        match judge_quick(&there, &self.still, MOTION_CLEARANCE_ALLOWANCE, cap) {
-            Quick::Done(Verdict::Apart(gap)) => There::Clear(gap),
-            Quick::Done(Verdict::Touch) => There::Clear(0.0),
-            Quick::Done(Verdict::Collide) => There::Collide(0.0),
-            Quick::Deep(depth) if depth > DEEP_MM => There::Collide(depth),
-            Quick::Done(Verdict::Unsure) | Quick::Deep(_) => There::Unsure,
-        }
+        let judged = judge_quick(&moved, &self.still, MOTION_CLEARANCE_ALLOWANCE, cap);
+        let (there, work) = match judged {
+            Quick::Done(Verdict::Apart(gap)) => (There::Clear(gap), 1),
+            Quick::Done(Verdict::Touch) => (There::Clear(0.0), KERNEL_WORK),
+            Quick::Done(Verdict::Collide) => (There::Collide(0.0), KERNEL_WORK),
+            Quick::Deep(depth) if depth > DEEP_MM => (There::Collide(depth), DEEP_WORK),
+            Quick::Done(Verdict::Unsure) | Quick::Deep(_) => (There::Unsure, KERNEL_WORK),
+        };
+        self.work.judge(work, self.triangles());
+        let known = Known {
+            there,
+            cap,
+            clear: None,
+        };
+        self.poses.set(self.bodies, to, known);
+        there
     }
 
     /// Whether they are clear of each other there: by what they share where the meshes do not say.
@@ -333,8 +424,23 @@ impl Pair {
             There::Clear(_) => true,
             There::Collide(_) => false,
             There::Unsure => {
+                let known = self.poses.get(self.bodies, to);
+                if let Some(clear) = known.and_then(|known| known.clear) {
+                    return clear;
+                }
+                if !self.work.judge(KERNEL_WORK, self.triangles()) {
+                    return false;
+                }
                 let shared = super::between::shared(backend, self.bodies, to, 1.0);
-                shared.is_some_and(|v| v <= MOTION_CLEARANCE_ALLOWANCE)
+                let clear = shared.is_some_and(|v| v <= MOTION_CLEARANCE_ALLOWANCE);
+                let known = known.map(|known| Known {
+                    clear: Some(clear),
+                    ..known
+                });
+                known
+                    .into_iter()
+                    .for_each(|k| self.poses.set(self.bodies, to, k));
+                clear
             }
         }
     }
@@ -424,6 +530,61 @@ fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
     out
 }
 
+/// What the parts of one state may spend together, in work limits of one search for a path with turns: as
+/// many as that search has for all its groups, and one more for every so many parts of the machine. (The rest
+/// of the search grows with those, too.)
+const LIMITS: usize = 2;
+const PARTS_A_LIMIT: usize = 20;
+
+/// The limit of work of the parts that are asked in one state. Each may spend the same small share, then
+/// those that came to its end the same larger one: so the order of the parts does not decide which of them
+/// finds its way, and many stuck parts take no longer than a few. (What was judged is known the second
+/// time: [`Poses`].)
+struct Limit {
+    left: Budget,
+    /// The parts still to ask, the next one last, and what each may spend.
+    round: (Vec<usize>, usize),
+    /// Those that came to the end of their share.
+    open: Vec<usize>,
+    again: bool,
+}
+
+impl Limit {
+    /// `parts` of a machine of so many `members`.
+    fn of(parts: Vec<usize>, members: usize) -> Limit {
+        let left = Budget::full_ones(LIMITS + members / PARTS_A_LIMIT);
+        let share = left.left() / (2 * parts.len().max(1));
+        Limit {
+            left,
+            round: (parts.into_iter().rev().collect(), share),
+            open: Vec::new(),
+            again: true,
+        }
+    }
+
+    /// The next part to ask, and what it may spend.
+    fn next(&mut self) -> Option<(usize, Budget)> {
+        if self.round.0.is_empty() && std::mem::take(&mut self.again) {
+            let mut open = std::mem::take(&mut self.open);
+            open.reverse();
+            let share = self.left.left() / open.len().max(1);
+            self.round = (open, share);
+        }
+        let (parts, share) = &mut self.round;
+        parts.pop().map(|m| (m, Budget::of(*share)))
+    }
+
+    /// Take off what `m` has spent of its `share`: how much that is.
+    fn settle(&mut self, m: usize, share: &Budget) -> usize {
+        if share.spent() {
+            self.open.push(m);
+        }
+        let spent = self.round.1 - share.left();
+        self.left.spend(spent);
+        spent
+    }
+}
+
 impl<'a> LocatedGeom<'a> {
     /// The directions `m` may turn aside to: along the world, along the frames of what joins it to
     /// others, and along the diagonals.
@@ -442,17 +603,21 @@ impl<'a> LocatedGeom<'a> {
     }
 
     /// The ways of `m` out of the state `present` that turn aside where nothing is in the way, along each
-    /// pair of directions: at most `most`.
+    /// pair of directions: at most `most`, and those that are found for that `work`.
     pub(super) fn ways_aside(
         &self,
         backend: &mut impl GeometryBackend,
         solved: &SolveResult,
         (m, present): (usize, &[bool]),
-        most: usize,
+        (most, work): (usize, &Budget),
     ) -> Vec<Candidate> {
         let asks = self.both_ways[m] && !self.slid[m] && advanced::plain(self, m);
         let mut found = Vec::new();
         if !asks || self.aboard.turns(m, present) {
+            return found;
+        }
+        let collide = self.colliding(backend, present);
+        if self.ends_in_another(&collide, &[m]) {
             return found;
         }
         let minor = &self.minor[m];
@@ -462,7 +627,7 @@ impl<'a> LocatedGeom<'a> {
         let straight = straight.map(|(_, c)| c.axis);
         let straight = each_once(straight.chain(WORLD).chain(DIAGONALS));
         let asides = self.asides(solved, m);
-        let mut asked = Asked::new(self, backend, m, present);
+        let mut asked = Asked::new(self, backend, (m, present), (&self.poses, work));
         // Every straight leg that leads somewhere: the long ones first.
         let mut short = Vec::new();
         for axis in straight {
@@ -528,7 +693,8 @@ impl<'a> LocatedGeom<'a> {
         let hardware = self.hardware().filter(|&h| present[h]);
         let idle = hardware.filter(|&h| judge.status(self, backend, h, present) == Status::Pass);
         let idle: Vec<usize> = idle.collect();
-        for m in parts {
+        let mut limit = Limit::of(parts, self.graph.parts.len());
+        while let Some((m, work)) = limit.next() {
             let own = self.unfasten(m, present, &mut |x, state| {
                 judge.status(self, backend, x, state)
             });
@@ -538,8 +704,10 @@ impl<'a> LocatedGeom<'a> {
             let mut there = own.left;
             idle.iter().for_each(|&h| there[h] = false);
             let began = std::time::Instant::now();
-            let ways = self.ways_aside(backend, solved, (m, &there), 1);
-            let what = format!("  structure: #{m} may turn aside: {}", !ways.is_empty());
+            let ways = self.ways_aside(backend, solved, (m, &there), (1, &work));
+            let spent = limit.settle(m, &work);
+            let found = !ways.is_empty();
+            let what = format!("  structure: #{m} may turn aside: {found} ({spent} units of work)");
             crate::ride_assembly::note(&what, began);
             let new = |way: &Candidate| !self.cands[m].contains(way);
             let ways: Vec<Candidate> = ways.into_iter().filter(new).collect();
@@ -575,20 +743,25 @@ impl<'a> SpringSearch<'a> {
         // (Each time at least one more part has a way.)
         for _ in 1..self.geom.graph.parts.len() {
             let geom = self.geom.clone();
-            let mut added: Vec<(usize, Vec<Candidate>)> = Vec::new();
-            for m in (1..geom.graph.parts.len()).filter(|&m| left[m]) {
+            let mut added: BTreeMap<usize, Vec<Candidate>> = BTreeMap::new();
+            let asked = (1..geom.graph.parts.len()).filter(|&m| {
                 let stays = self.fixed[m] || self.scene.is_spring_seat(m);
-                if stays || !self.may_leave_alone(m, &left) {
-                    continue;
-                }
+                left[m] && !stays && self.may_leave_alone(m, &left)
+            });
+            let mut limit = Limit::of(asked.collect(), geom.graph.parts.len());
+            while let Some((m, work)) = limit.next() {
                 let began = std::time::Instant::now();
-                let ways = geom.ways_aside(backend, solved, (m, &left), MOST_WAYS);
-                let what = format!("  mounting search: {} ways of #{m} turn aside", ways.len());
+                let ways = geom.ways_aside(backend, solved, (m, &left), (MOST_WAYS, &work));
+                let spent = limit.settle(m, &work);
+                let found = ways.len();
+                let what = format!(
+                    "  mounting search: {found} ways of #{m} turn aside ({spent} units of work)"
+                );
                 crate::ride_assembly::note(&what, began);
                 let new = |way: &Candidate| !geom.cands[m].contains(way);
                 let ways: Vec<Candidate> = ways.into_iter().filter(new).collect();
                 if !ways.is_empty() {
-                    added.push((m, ways));
+                    added.insert(m, ways);
                 }
             }
             if added.is_empty() {
@@ -632,5 +805,40 @@ mod tests {
         assert_eq!(next - far, 0.125);
         assert_eq!(nearest([far, next], |x| x <= far), [far, next]);
         assert_eq!(nearest([next, far], |x| x > far), [next, far]);
+    }
+
+    // Value: protects=the parts of one state that are asked where they can turn share one limit: each gets the
+    // same in the first round, only those that needed more are asked again, each with the same again, and in
+    // a machine of 19 parts all together never spend more than two searches for a path; fails_when=each part
+    // has a limit of its own, or the first one uses up what the last one needs; why_new=#572; seam=none.
+    #[test]
+    fn the_parts_of_a_state_share_one_limit_of_work() {
+        for needs in [
+            vec![usize::MAX; 10],
+            vec![10, usize::MAX, 10, 700_000],
+            vec![1],
+        ] {
+            let mut limit = Limit::of((0..needs.len()).collect(), 19);
+            let mut given: Vec<Vec<usize>> = vec![Vec::new(); needs.len()];
+            let (mut order, mut spent) = (Vec::new(), 0);
+            while let Some((m, work)) = limit.next() {
+                order.push(m);
+                given[m].push(work.left());
+                work.spend(needs[m]);
+                spent += limit.settle(m, &work);
+            }
+            assert!(spent <= 800_000, "{needs:?}: {spent}");
+            let more: Vec<usize> = (0..needs.len()).filter(|&m| needs[m] > 200_000).collect();
+            let expected: Vec<usize> = (0..needs.len()).chain(more).collect();
+            assert_eq!(order, expected, "{needs:?}");
+            for round in 0..2 {
+                let shares: Vec<usize> =
+                    given.iter().filter_map(|g| g.get(round).copied()).collect();
+                assert!(
+                    shares.windows(2).all(|s| s[0] == s[1]),
+                    "{needs:?}: {shares:?}"
+                );
+            }
+        }
     }
 }

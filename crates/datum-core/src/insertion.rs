@@ -229,6 +229,7 @@ mod grip;
 pub(crate) mod hardware;
 mod leads;
 mod links;
+mod overlap;
 mod pieces;
 mod place;
 mod proof;
@@ -1705,6 +1706,9 @@ fn solve_order_located_on(
         resolves: judged.resolves.clone(),
         corner_meshes: judged.corner_meshes.clone(),
         pieces: judged.pieces.clone(),
+        seated: std::sync::Arc::new(placements.clone()),
+        overlaps: judged.overlaps.clone(),
+        poses: judged.poses.clone(),
     };
     if with_springs {
         let scene = (spring_poses, hardware);
@@ -2388,6 +2392,11 @@ fn solve_order_located_on(
                  together, as one unit, is not searched"
             )
         }));
+        // Who has no way because it collides where it stands ([`overlap`]).
+        let collide = geom.colliding(backend, &state.present);
+        let ends_in_another = |&m: &usize| geom.ends_in_another(&collide, &[m]);
+        let none_ends = remaining.iter().all(ends_in_another);
+        let mut who_collides = geom.who_collides(&collide, &remaining);
         // Only the ground is a confirmed prefix: the removed parts go in LAST.
         let order = vec![0usize];
         let (outcome, detail) = if let Some(why) = unapplied {
@@ -2438,6 +2447,11 @@ fn solve_order_located_on(
                 .collect();
             let trapped = if remaining.is_empty() {
                 "no insertion order".to_string()
+            } else if let Some(why) = who_collides.take_if(|_| none_ends) {
+                format!(
+                    "no insertion order: parts {} are trapped — {why}",
+                    member_list(&remaining)
+                )
             } else {
                 format!(
                     "no insertion order: parts {} are trapped — none can be withdrawn along a \
@@ -2473,7 +2487,8 @@ fn solve_order_located_on(
         let over = stands_there
             .then(|| place::why_stuck(&geom, &mut judge, backend, &state.present))
             .flatten();
-        let whys = stuck.iter().map(|s| &s.why).chain(&over);
+        let whys = who_collides.iter().chain(stuck.iter().map(|s| &s.why));
+        let whys = whys.chain(&over);
         let mut detail = whys.fold(detail, |detail, why| format!("{detail}; {why}"));
         let names = crate::assembly::member_display_names(design, graph);
         for &m in remaining.iter().filter(|&&m| geom.left_out[m] > 0) {
@@ -2980,6 +2995,7 @@ fn solve_spring_order(
                 Wanted::Order => Vec::new(),
             };
             let mut why_never = search.why_never_in(&never_in, carry.is_some());
+            let nobody = never_in.is_empty();
             let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
             judged.in_the_way.borrow_mut().extend(in_the_way);
             let diagnostic = if let Some(carry) = carry {
@@ -3015,6 +3031,12 @@ fn solve_spring_order(
                     member_list(&stall.remaining)
                 ));
             }
+            let why_never = why_never.or_else(|| {
+                let there = |m: usize| m == 0 || search.fixed[m] || stall.remaining.contains(&m);
+                let there: Vec<bool> = (0..n).map(there).collect();
+                let collide = nobody.then(|| geom.colliding(backend, &there))?;
+                geom.who_collides(&collide, &stall.remaining)
+            });
             if let Some(why) = why_never {
                 result.detail.push_str(&format!("; {why}"));
             }
@@ -4491,8 +4513,16 @@ impl SpringSearch<'_> {
             )
             .filter(|g| !g.iter().any(|&m| self.scene.is_spring_seat(m)))
             .collect();
+        let geom = self.geom.clone();
+        let collide = match candidates.is_empty() {
+            true => Vec::new(),
+            false => geom.colliding(backend, present),
+        };
         let mut groups = Vec::new();
         for group in candidates {
+            if geom.ends_in_another(&collide, &group) {
+                continue;
+            }
             if groups.len() == MAX_PATHS {
                 self.paths.asked = false;
                 break;
@@ -8357,6 +8387,12 @@ struct LocatedGeom<'a> {
     corner_meshes: CornerMeshes,
     /// What was cut out of bodies without a collision mesh ([`pieces`]).
     pieces: pieces::Pieces,
+    /// The members where they stand, also after a maneuver.
+    seated: std::sync::Arc<Placements>,
+    /// Which of them collide there ([`overlap`]).
+    overlaps: overlap::Overlaps,
+    /// The poses judged where parts turn aside.
+    poses: aside::Poses,
 }
 
 /// What the searches for one assembly have judged so far, one after the other: every key names its
@@ -8368,6 +8404,8 @@ struct Judged {
     resolves: ResolveMemo,
     corner_meshes: CornerMeshes,
     pieces: pieces::Pieces,
+    overlaps: overlap::Overlaps,
+    poses: aside::Poses,
     /// The bodies none of which leaves on a path with turns when no others are there ([`stuck`]).
     no_path: std::cell::RefCell<BTreeSet<Vec<Handle>>>,
     /// What kept a printed screw from being tilted out, by its member.
@@ -14983,6 +15021,9 @@ mod tests {
             resolves: ResolveMemo::default(),
             corner_meshes: CornerMeshes::default(),
             pieces: Default::default(),
+            seated: Default::default(),
+            overlaps: Default::default(),
+            poses: Default::default(),
         }
     }
 

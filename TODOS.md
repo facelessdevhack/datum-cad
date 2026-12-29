@@ -801,9 +801,12 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 #295, #318, #319, #324, #328, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377, #379, #382 to
 #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437, #441, #447 to
 #450, #454 to #458, #460, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #503, #505, #506, #508 to #517, #520
-to #523, #525 to #532, #534 to #536, #538 to #540, #543 to #548, #550 to #559, #562. Worst first (label `P1`): #447, #460, #512, #529, #550, #551.
+to #523, #525 to #532, #534 to #536, #538 to #540, #543 to #548, #550 to #559, #562, #564 to #567, #569 to #571, #573. Worst first (label `P1`): #447,
+#460, #512, #529, #550, #551.
 
 ## Completed
+
+- **[P2] A colliding or stuck part is searched for minutes (#572)** — **Completed:** v0.46.45.0 (2026-12-29). `insertion/overlap.rs`: the verdict of the collision check decides that no way is looked for; `aside.rs`: all parts of one state share one limit of work, and each pose is judged once.
 
 - **[P2] The bodies of a machine in one list (step 1 for #436, #447, #450)** — **Completed:** v0.46.44.0 (2026-12-28). `taken_apart.rs`: a moved or copied group is taken apart once; loose parts, `bom` and the price of bought groups read the list. The other checks follow.
 

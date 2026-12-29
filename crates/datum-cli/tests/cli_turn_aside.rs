@@ -376,3 +376,137 @@ fn a_tilted_way_is_not_named_after_an_axis() {
     let off = (0..3).map(|k| (said[k] - groove[k]).powi(2)).sum::<f64>();
     assert!(off.sqrt() * 31.0 <= 0.01, "{step}");
 }
+
+/// `datum assembly` of `source`: the line of the order, at how many poses its meshes were judged, and how
+/// many of those are the dear ones: the bodies touch, or the meshes do not say.
+fn poses_judged(source: &str) -> (String, usize, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("machine.datum");
+    std::fs::write(&path, source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .env("DATUM_GATE_CACHE", "off")
+        .env("DATUM_ASSEMBLY_PROFILE", "1")
+        .arg("assembly")
+        .arg(&path)
+        .output()
+        .unwrap();
+    let [said, err] = [out.stdout, out.stderr].map(|s| String::from_utf8(s).unwrap());
+    let verdict = |l: &&str| l.starts_with("ORDERED: ") || l.starts_with("NO-ORDER: ");
+    let order = said.lines().find(verdict);
+    let order = order.unwrap_or_else(|| panic!("{said}{err}")).to_string();
+    let counts = |l: &&str| l.contains("mesh judge: ") && l.contains(" apart, ");
+    let counts = err.lines().rfind(counts).unwrap_or_else(|| panic!("{err}"));
+    let (_, counts) = counts.split_once("mesh judge: ").unwrap();
+    let count = |what: &str| -> usize {
+        let found = counts.split(", ").find_map(|c| c.strip_suffix(what));
+        found.unwrap_or_else(|| panic!("{counts}")).parse().unwrap()
+    };
+    let [apart, touch, deep, collide, unsure] =
+        [" apart", " touch", " deep", " collide", " unsure"].map(count);
+    let dear = touch + unsure;
+    (order, apart + deep + collide + dear, dear)
+}
+
+/// A plate of 100 x 40 x 4 mm glued on a base, round a post of 10 mm that is 30 mm high, in a hole of `bore`
+/// mm; `more` before the assembly, and more `parts` in it.
+fn on_a_post(bore: f64, more: &str, parts: &str) -> String {
+    format!(
+        "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let post = move(cylinder(10mm, 30.5mm, z), 30mm, 20mm, 7.5mm);
+    let head = move(cylinder(18mm, 6mm, z), 90mm, 20mm, 37.5mm);
+    let base = fuse(box(120mm, 40mm, 8mm), post, move(cylinder(10mm, 30.5mm, z), 90mm, 20mm, 7.5mm), head);
+    let lid = cut(move(box(50mm, 30mm, 4mm), 5mm, 5mm, 8mm), move(cylinder({bore}mm, 6mm, z), 30mm, 20mm, 7mm));
+    let on = move(m, 10mm, 10mm, 8mm);
+    glue(provide(base.lid, Seat {{ d: 1mm }}, on), provide(lid.base, Seat {{ d: 1mm }}, on));
+{more}    emit assembly(base, lid{parts});
+}}
+"
+    )
+}
+
+/// A stand with a rod beside that base, and a cap on a coil over the rod.
+const BESIDE_A_POST: &str = "    let pin = move(cylinder(13mm, 34mm, z), -60mm, -50mm, 4mm);
+    let foot = move(box(78mm, 70mm, 4mm), -72mm, -62mm, 0mm);
+    let stand = fuse(foot, move(box(8mm, 24mm, 32mm), -32mm, -62mm, 4mm), pin);
+    let bore = move(cylinder(13.6mm, 5mm, z), -60mm, -50mm, 36mm);
+    let cap = cut(move(box(48mm, 24mm, 4mm), -72mm, -62mm, 36mm), bore);
+    glue(provide(base.stand, Seat { d: 1mm }, move(m, 2mm, 4mm, 0mm)), provide(stand.base, Seat { d: 1mm }, move(m, 2mm, 4mm, 4mm)));
+    glue(provide(stand.deck, Seat { d: 1mm }, move(m, -28mm, -50mm, 36mm)), provide(cap.deck, Seat { d: 1mm }, move(m, -28mm, -50mm, 36mm)));
+    spring(provide(stand.seat, Seat { d: 18mm }, pin), provide(cap.seat, Seat { d: 18mm }, bore),
+           compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(provide(stand.rod, Seat { d: 13mm }, pin), 0.7mm));
+";
+
+// Value: protects=a part that overlaps another one where it stands is told so, both by name, and no way with
+// turns or bends is looked for: one whose bore is 0.4 mm too small for its post is judged at no more poses
+// than its straight ways need; beside it a ring that is only caught under a head is still looked for, and
+// what the collision check lets pass is no overlap; fails_when=such a part is followed along ways that end
+// in the other one (36 000 poses, 46 s instead of 1.2 s), or the message blames a work limit; why_new=#572;
+// seam=the counts of `DATUM_ASSEMBLY_PROFILE`; no_claim=how long it takes.
+#[test]
+fn a_part_that_collides_where_it_stands_is_not_searched_for_a_way() {
+    let both =
+        "`base` (part #0) and `lid` (part #1) collide where they stand in the finished assembly";
+    let (order, judged, _) = poses_judged(&on_a_post(9.6, "", ""));
+    let expected = format!("NO-ORDER: no insertion order: parts #1 are trapped — {both}");
+    assert_eq!(order, expected);
+    assert!(judged < 2_000, "{judged} poses");
+
+    let ring = "    let ring = cut(move(cylinder(16mm, 5mm, z), 90mm, 20mm, 8mm), move(cylinder(10.6mm, 7mm, z), 90mm, 20mm, 7mm));
+    let under = move(m, 96.6mm, 20mm, 8mm);
+    glue(provide(base.ring, Seat { d: 1mm }, under), provide(ring.base, Seat { d: 1mm }, under));
+";
+    let (order, ..) = poses_judged(&on_a_post(9.6, ring, ", ring"));
+    assert!(order.contains("parts #1, #2 are trapped"), "{order}");
+    assert!(order.contains("a path with turns"), "{order}");
+    assert!(order.ends_with(both), "{order}");
+
+    let (code, order, _) = assembly(&on_a_post(9.6, BESIDE_A_POST, ", stand, cap"), "lid");
+    assert_eq!(code, Some(1), "{order}");
+    let expected = format!("`lid` (part #1) finds no way in: {both}");
+    assert!(order.ends_with(&expected), "{order}");
+
+    // (0.94 mm³ in common, of the 1 mm³ that is allowed.)
+    let (order, ..) = poses_judged(&on_a_post(9.985, "", ""));
+    assert!(order.starts_with("ORDERED: "), "{order}");
+}
+
+// Value: protects=a part that is caught costs little beside nine others: with ten rings under the heads of
+// their posts the same place is judged once, not again for every direction a ring may turn to there;
+// fails_when=each turn is judged anew from its corner on (2 056 dear poses, 36 s; 126 without the search for
+// turns); why_new=#572; seam=the counts of `DATUM_ASSEMBLY_PROFILE`; no_claim=how long it takes (what all
+// parts may spend together: the tests of `insertion/aside.rs`).
+#[test]
+fn ten_caught_parts_are_searched_for_little_more() {
+    let mut base = "move(box(400mm, 40mm, 8mm), 0mm, 0mm, -8mm)".to_string();
+    let (mut parts, mut names) = (String::new(), String::new());
+    for i in 0..10 {
+        let x = 20 + 40 * i;
+        base += &format!(
+            ", move(cylinder(10mm, 50.5mm, z), {x}mm, 20mm, -0.5mm), move(cylinder(18mm, 6mm, z), {x}mm, 20mm, 50mm)"
+        );
+        parts += &format!(
+            "    let ring_{i} = cut(move(cylinder(24mm, 8mm, z), {x}mm, 20mm, 0mm), move(cylinder(10.6mm, 10mm, z), {x}mm, 20mm, -1mm));
+    let on_{i} = move(cylinder(1mm, 1mm, z), {x}mm, 28.5mm, 0mm);
+    glue(provide(base.ring_{i}, Seat {{ d: 1mm }}, on_{i}), provide(ring_{i}.base, Seat {{ d: 1mm }}, on_{i}));
+"
+        );
+        names += &format!(", ring_{i}");
+    }
+    let source = format!(
+        "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let z = datum_z();
+    let base = fuse({base});
+{parts}    emit assembly(base{names});
+}}
+"
+    );
+    let (order, _, dear) = poses_judged(&source);
+    assert!(order.starts_with("NO-ORDER: "), "{order}");
+    assert!(dear < 1_000, "{dear} dear poses");
+}

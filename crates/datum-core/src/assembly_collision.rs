@@ -297,45 +297,100 @@ pub fn check_collisions_in_view(
     let t_step = crate::profile::Stamp::now();
     let relaxed = (!actual.printed_leaves.is_empty()).then(|| placements.clone());
     if relaxed.is_some() {
-        let solved = crate::assembly::solve(design, graph);
-        // Diagnostics for this split are emitted by the spring-pair check.
-        let _ = spring_pose::printed::apply_working_members(
-            design,
-            graph,
-            &solved,
-            &mut placements,
-            false,
-            backend,
-        );
+        with_working_leaves(design, graph, &mut placements, backend);
     }
 
     crate::ride_assembly::note("  collision: printed leaves' working members", t_step);
     let n = graph.parts.len();
     let t_step = crate::profile::Stamp::now();
+    let everyone = vec![true; n];
     // Each member's conservative box, measured ONCE (n box queries instead of n²
     // booleans). `None` — unmeasurable, or the exhaustive reference run — means the
     // member's pairs always take the exact path.
     let boxes: Vec<Option<BBox>> = match filter {
         PairFilter::Exhaustive => vec![None; n],
-        PairFilter::BoundingBox => graph
-            .parts
-            .iter()
-            .map(|p| placement_of(&placements, p.shape).and_then(|h| member_box(backend, h)))
-            .collect(),
+        PairFilter::BoundingBox => member_boxes(graph, &placements, &everyone, backend),
     };
+    crate::ride_assembly::note("  collision: boxes", t_step);
+    let found = (&placements, &boxes[..]);
+    let mut pairs = judge_pairs(design, graph, found, filter, &everyone, backend);
+    let t_step = crate::profile::Stamp::now();
+    let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
+    let (mut washers, mut bolt_hardware) =
+        check_washers(design, graph, Ok(&placements), &boxes, backend);
+    crate::ride_assembly::note("  collision: nuts + washers", t_step);
+    // A screwed part the view could not turn stands at its modeled angle: clear there is
+    // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
+    // envelope, which would collide too).
+    for (members, status, detail) in pairs
+        .iter_mut()
+        .map(|p| ([p.a, p.b], &mut p.status, &mut p.detail))
+        .chain(
+            nuts.iter_mut()
+                .chain(&mut washers)
+                .map(|n| ([n.part, n.member], &mut n.status, &mut n.detail)),
+        )
+        .chain(
+            bolt_hardware
+                .iter_mut()
+                .map(|p| (p.members, &mut p.status, &mut p.detail)),
+        )
+    {
+        if *status != Status::Pass {
+            continue;
+        }
+        if let Some(note) = crate::mechanism::untraced_note(&untraced, &members) {
+            *status = Status::Indeterminate;
+            *detail = format!(
+                "{detail}; but {note}: not proven clear at every angle, left indeterminate"
+            );
+        }
+    }
+    let t_step = crate::profile::Stamp::now();
+    let springs = check_spring_collisions_in_view(
+        design,
+        actual,
+        graph,
+        relaxed.as_ref().unwrap_or(&placements),
+        backend,
+    );
+    crate::ride_assembly::note("  collision: springs", t_step);
+    CollisionReport {
+        pairs,
+        nuts,
+        springs,
+        washers,
+        bolt_hardware,
+        untraced,
+        warnings,
+    }
+}
+
+/// Every pair of the members `asked`, in pair order, where they stand. `boxes`: each member's own (`None`:
+/// its pairs are measured whatever their boxes say).
+fn judge_pairs(
+    design: &Design,
+    graph: &AssemblyGraph,
+    (placements, boxes): (&crate::geom::Placements, &[Option<BBox>]),
+    filter: PairFilter,
+    asked: &[bool],
+    backend: &mut impl GeometryBackend,
+) -> Vec<PairCollision> {
+    let n = graph.parts.len();
+    let t_step = crate::profile::Stamp::now();
     let coax = CoaxialPairs::new(design, graph);
     // Printed screws: a screw and its hole part may overlap only inside the thread zone, by
     // the screw's thread.
-    let zones = screw_zones(design, graph, backend);
-    crate::ride_assembly::note("  collision: boxes + screw zones", t_step);
+    let zones = screw_zones(design, graph, asked, backend);
+    crate::ride_assembly::note("  collision: screw zones", t_step);
     // The pairs the boxes leave to the exact path are judged on the collision MESHES first,
     // all at once and in parallel (pure queries): an apart pair, or a contact whose common
     // volume the meshes bound within the allowance, needs no kernel boolean
     // ([`plan_pair`]). The meshes come from the backend, in pair order.
     let judged = judge_on_meshes(
         graph,
-        &placements,
-        &boxes,
+        (placements, asked),
+        boxes,
         &zones,
         &coax,
         filter == PairFilter::BoundingBox,
@@ -348,7 +403,7 @@ pub fn check_collisions_in_view(
     let mut rows: Vec<PairRow> = Vec::new();
     let mut exact: Vec<(Handle, Handle, bool)> = Vec::new();
     for i in 0..n {
-        for j in (i + 1)..n {
+        for j in ((i + 1)..n).filter(|&j| asked[i] && asked[j]) {
             if let Some((hole_m, screw_m, ex)) = zones
                 .iter()
                 .find(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
@@ -357,7 +412,7 @@ pub fn check_collisions_in_view(
                 // hole part joins the kernel's measurements below.
                 match plan_screw_pair(
                     graph,
-                    &placements,
+                    placements,
                     i,
                     j,
                     *hole_m,
@@ -403,7 +458,7 @@ pub fn check_collisions_in_view(
             let prove_apart = filter == PairFilter::BoundingBox;
             match plan_pair(
                 graph,
-                &placements,
+                placements,
                 i,
                 j,
                 seated,
@@ -461,56 +516,54 @@ pub fn check_collisions_in_view(
             }
         });
     }
-    let t_step = crate::profile::Stamp::now();
-    let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
-    let (mut washers, mut bolt_hardware) =
-        check_washers(design, graph, Ok(&placements), &boxes, backend);
-    crate::ride_assembly::note("  collision: nuts + washers", t_step);
-    // A screwed part the view could not turn stands at its modeled angle: clear there is
-    // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
-    // envelope, which would collide too).
-    for (members, status, detail) in pairs
-        .iter_mut()
-        .map(|p| ([p.a, p.b], &mut p.status, &mut p.detail))
-        .chain(
-            nuts.iter_mut()
-                .chain(&mut washers)
-                .map(|n| ([n.part, n.member], &mut n.status, &mut n.detail)),
-        )
-        .chain(
-            bolt_hardware
-                .iter_mut()
-                .map(|p| (p.members, &mut p.status, &mut p.detail)),
-        )
-    {
-        if *status != Status::Pass {
-            continue;
-        }
-        if let Some(note) = crate::mechanism::untraced_note(&untraced, &members) {
-            *status = Status::Indeterminate;
-            *detail = format!(
-                "{detail}; but {note}: not proven clear at every angle, left indeterminate"
-            );
-        }
+    pairs
+}
+
+/// The pairs of the members `asked` that collide where they stand: those that [`check_collisions_in_view`]
+/// tells of the same view with the same `placements`.
+pub(crate) fn colliding_pairs(
+    design: &Design,
+    graph: &AssemblyGraph,
+    placements: &crate::geom::Placements,
+    asked: &[bool],
+    backend: &mut impl GeometryBackend,
+) -> Vec<PairCollision> {
+    let mut placements = placements.clone();
+    if !design.printed_leaves.is_empty() {
+        with_working_leaves(design, graph, &mut placements, backend);
     }
-    let t_step = crate::profile::Stamp::now();
-    let springs = check_spring_collisions_in_view(
-        design,
-        actual,
-        graph,
-        relaxed.as_ref().unwrap_or(&placements),
-        backend,
+    let boxes = member_boxes(graph, &placements, asked, backend);
+    let found = (&placements, &boxes[..]);
+    let filter = PairFilter::BoundingBox;
+    let mut pairs = judge_pairs(design, graph, found, filter, asked, backend);
+    pairs.retain(|p| p.status == Status::Fail);
+    pairs
+}
+
+/// Put the leaves of printed springs where they work.
+fn with_working_leaves(
+    design: &Design,
+    graph: &AssemblyGraph,
+    placements: &mut crate::geom::Placements,
+    backend: &mut impl GeometryBackend,
+) {
+    let solved = crate::assembly::solve(design, graph);
+    // Diagnostics for this split are emitted by the spring-pair check.
+    let _ = spring_pose::printed::apply_working_members(
+        design, graph, &solved, placements, false, backend,
     );
-    crate::ride_assembly::note("  collision: springs", t_step);
-    CollisionReport {
-        pairs,
-        nuts,
-        springs,
-        washers,
-        bolt_hardware,
-        untraced,
-        warnings,
-    }
+}
+
+/// The conservative box of each of the members `asked` (`None`: not measured).
+fn member_boxes(
+    graph: &AssemblyGraph,
+    placements: &crate::geom::Placements,
+    asked: &[bool],
+    backend: &mut impl GeometryBackend,
+) -> Vec<Option<BBox>> {
+    let parts = graph.parts.iter().zip(asked);
+    let bodies = parts.map(|(p, asked)| asked.then(|| placement_of(placements, p.shape))?);
+    bodies.map(|h| member_box(backend, h?)).collect()
 }
 
 fn check_spring_collisions_in_view(
@@ -2000,6 +2053,7 @@ impl CoaxialPairs {
 fn screw_zones(
     design: &Design,
     graph: &AssemblyGraph,
+    asked: &[bool],
     backend: &mut impl GeometryBackend,
 ) -> Vec<(usize, usize, Option<crate::mechanism::ThreadExemption>)> {
     if design.screws.is_empty() {
@@ -2012,7 +2066,7 @@ fn screw_zones(
             .connectors
             .get(e.connector)
             .is_some_and(|c| c.kind.screw().is_some());
-        if is_screw {
+        if is_screw && asked[e.a] && asked[e.b] {
             let ex =
                 crate::mechanism::thread_exemption(design, graph, &solved, backend, e.connector);
             out.push((e.a, e.b, ex));
@@ -2168,7 +2222,7 @@ fn finish_screw_pair(
 #[allow(clippy::too_many_arguments)]
 fn judge_on_meshes(
     graph: &AssemblyGraph,
-    placements: &crate::geom::Placements,
+    (placements, asked): (&crate::geom::Placements, &[bool]),
     boxes: &[Option<BBox>],
     zones: &[(usize, usize, Option<crate::mechanism::ThreadExemption>)],
     coax: &CoaxialPairs,
@@ -2186,7 +2240,7 @@ fn judge_on_meshes(
     let mut needed = vec![false; n];
     let mut handles: Vec<Handle> = Vec::new();
     for i in 0..n {
-        for j in (i + 1)..n {
+        for j in ((i + 1)..n).filter(|&j| asked[i] && asked[j]) {
             if zones
                 .iter()
                 .any(|(h, s, _)| (*h == i && *s == j) || (*h == j && *s == i))
