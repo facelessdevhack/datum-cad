@@ -512,6 +512,8 @@ pub struct InsertionOrder {
     /// From where on the machine stands in its place (`place(…)`): what goes in after that goes in
     /// there. `None`: it is put together outside of it as a whole, or has none.
     pub in_place: Option<InPlace>,
+    /// The members that lie in that place before the machine is set into it.
+    pub there_first: Vec<usize>,
 }
 
 /// A place in the mounting order ([`InsertionOrder::in_place`]).
@@ -1211,6 +1213,7 @@ fn solve_order_located(
     let mut solve = |design: &Design, backend: &mut _| {
         let mut solve = |count: Count, wanted: Wanted| {
             judged.some_last.set(false);
+            judged.there_first.take();
             let mut order = solve_order_located_on(
                 (design, as_written),
                 graph,
@@ -1221,8 +1224,16 @@ fn solve_order_located(
                 (count, false, None, false, wanted),
                 (&mut untraced, &judged),
             );
-            if let Some(at) = &mut order.in_place {
-                at.some_last = judged.some_last.get();
+            let (some_last, first) = (judged.some_last.get(), judged.there_first.take());
+            if order.is_ordered() && (some_last || !first.is_empty()) {
+                // (Something may lie there first, and nothing go in after that.)
+                let all = InPlace {
+                    members: order.order.len(),
+                    hardware: order.hardware.len(),
+                    some_last,
+                };
+                order.in_place.get_or_insert(all).some_last = some_last;
+                order.there_first = first;
             }
             order
         };
@@ -1439,6 +1450,7 @@ fn solve_order_located_on(
                 judged.ways_out.set(own.ways_out.get());
                 judged.gave_up.set(own.gave_up.get());
                 judged.some_last.set(own.some_last.get());
+                judged.there_first.replace(own.there_first.take());
                 in_the_ways.push((order.detail.clone(), own.in_the_way.take()));
                 order
             });
@@ -1782,6 +1794,7 @@ fn solve_order_located_on(
         items,
         aboard,
         left_behind: Vec::new(),
+        there_first: Vec::new(),
         last: Vec::new(),
         sboxes: boxes.iter().map(trusted_box).collect(),
         handles,
@@ -1825,16 +1838,14 @@ fn solve_order_located_on(
     match left.by_way.get(way) {
         Some(left) => {
             geom.leave_behind(left);
-            if with_springs {
-                // (That search looks for a place to turn aside only when all else has failed.)
-                place::come_round(&mut geom, solved, backend);
-            }
+            place::come_round(&mut geom, solved, backend);
         }
         None if way > 0 => return indeterminate("there is no other way out of the place".into()),
         // (Without that all of the place is there at once.)
         None => geom.last.clear(),
     }
     judged.some_last.set(!geom.last.is_empty());
+    (judged.there_first.borrow_mut()).clone_from(&geom.there_first);
     if with_springs {
         let scene = (spring_poses, hardware);
         return solve_spring_order(&mut geom, solved, scene, (wanted, judged), backend);
@@ -2218,7 +2229,7 @@ fn solve_order_located_on(
         let mut stranding: Vec<usize> = Vec::new();
         let mut tried = 0usize;
         let mut in_order = remaining.clone();
-        in_order.sort_by_key(|&m| !geom.bought(m));
+        in_order.sort_by_key(|m| (!geom.there_first.contains(m), !geom.bought(*m)));
         if removal.is_some() {
             in_order.clear();
         }
@@ -6719,6 +6730,10 @@ impl SpringSearch<'_> {
     ) -> Vec<usize> {
         let geom = &*self.geom.clone();
         let there = geom.the_place().any(|p| present[p]);
+        if !there && self.sub_base.is_none() {
+            let first = geom.there_first.iter().copied();
+            return first.filter(|&x| present[x]).collect();
+        }
         if !there || self.stays_there || self.sub_base.is_some() {
             return Vec::new();
         }
@@ -8615,6 +8630,8 @@ struct LocatedGeom<'a> {
     /// What goes into the place the machine stands in from the far side of it, the last one first
     /// ([`far_side`]).
     left_behind: Vec<usize>,
+    /// What lies in the place before the machine is set into it ([`place::come_round`]).
+    there_first: Vec<usize>,
     /// The members of the places that come last ([`place::that_come_last`]).
     last: Vec<usize>,
     /// Each member's seated handle.
@@ -8696,6 +8713,8 @@ struct Judged {
     gave_up: std::cell::Cell<bool>,
     /// Whether the last one had places that come last ([`place::that_come_last`]).
     some_last: std::cell::Cell<bool>,
+    /// [`InsertionOrder::there_first`] of the last one.
+    there_first: std::cell::RefCell<Vec<usize>>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,
 }
@@ -15305,6 +15324,7 @@ mod tests {
             items: Vec::new(),
             aboard: Aboard::default(),
             left_behind: Vec::new(),
+            there_first: Vec::new(),
             last: Vec::new(),
             sboxes: boxes.iter().map(trusted_box).collect(),
             handles,

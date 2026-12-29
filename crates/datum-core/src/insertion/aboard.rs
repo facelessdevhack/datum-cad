@@ -304,6 +304,12 @@ impl Aboard {
         self.stands.get(m).copied().unwrap_or(false)
     }
 
+    /// The body `x` is of the place too: a solid of one of its members.
+    pub(super) fn stands_too(&mut self, x: usize) {
+        self.stands.resize(self.stands.len().max(x), false);
+        self.stands.push(true);
+    }
+
     /// Whether `x` goes along with a part, and has no step of its own.
     pub(super) fn goes_along(&self, x: usize) -> bool {
         self.of.get(x).is_some_and(Option::is_some)
@@ -598,6 +604,17 @@ impl InsertionOrder {
                     "; it stands there when {} {} in, past all of that",
                     crate::mounting::and_list(&there),
                     if there.len() == 1 { "goes" } else { "go" }
+                ));
+            }
+            if !self.there_first.is_empty() {
+                let first = self.there_first.iter();
+                let first: Vec<String> = first
+                    .map(|&m| crate::assembly::member_in_words(&names, m))
+                    .collect();
+                self.detail.push_str(&format!(
+                    "; before that {} {} there: the machine is set into its place over it",
+                    crate::mounting::and_list(&first),
+                    if first.len() == 1 { "lies" } else { "lie" }
                 ));
             }
             if !last.is_empty() {

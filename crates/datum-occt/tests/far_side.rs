@@ -27,6 +27,8 @@ struct Found {
     detail: String,
     /// What goes in when the machine stands in its place, in that order; `None`: it is set in as one.
     there: Option<Vec<String>>,
+    /// What lies in that before.
+    first: Vec<String>,
     /// The mounting instructions.
     steps: String,
 }
@@ -46,6 +48,11 @@ fn order_of(src: &str) -> Found {
         steps: datum_core::mounting::instructions(&d, &graph, &solved, &order).render(),
         says: says(&order),
         there: there.map(|all| all.iter().map(|&m| names[m].clone()).collect()),
+        first: order
+            .there_first
+            .iter()
+            .map(|&m| names[m].clone())
+            .collect(),
         detail: order.detail,
     }
 }
@@ -432,8 +439,13 @@ fn several_places_are_there_at_once() {
 }
 
 /// A foot with two others glued to it: `up` is on a pin of the table, `side` on one of the wall that looks along X.
-/// The first pin is beside the foot, or, `ahead`, where the foot would pass if all of it came along X.
-fn on_two_pins(ahead: bool) -> String {
+/// The first pin is beside the foot, or, `ahead`, where the foot would pass if all of it came along X. `lip`: `side`
+/// reaches over the foot.
+fn on_two_pins(ahead: bool, lip: bool) -> String {
+    let lip = match lip {
+        true => ", move(box(10mm, 10mm, 13mm), -10mm, 0mm, 5mm), move(box(20mm, 10mm, 4mm), -10mm, 0mm, 14mm)",
+        false => "",
+    };
     let ([x, y], turn) = match ahead {
         true => (["30mm", "0mm"], X),
         false => (["0mm", "30mm"], Y),
@@ -451,7 +463,7 @@ fn on_two_pins(ahead: bool) -> String {
     let lying = move(rotate(cylinder(8mm, 14mm, z), 0, 1, 0, 90deg), -24mm, 15mm, 8mm);
     let bore = move(rotate(cylinder(8.4mm, 20mm, z), 0, 1, 0, 90deg), -28mm, 15mm, 8mm);
     let ear = cut(move(box(14mm, 30mm, 16mm), -24mm, 0mm, 0mm), bore);
-    let side = fuse(ear, move(box(10mm, 10mm, 5mm), -10mm, 0mm, 0mm));
+    let side = fuse(ear, move(box(10mm, 10mm, 5mm), -10mm, 0mm, 0mm){lip});
     let table = reference(fuse({SLAB}, pin, lying, move(box(6mm, 100mm, 60mm), -30mm, -35mm, 0mm)));
 {}{}{}{}{}    place(table);
     emit assembly(foot, up, side, table);
@@ -465,13 +477,22 @@ fn on_two_pins(ahead: bool) -> String {
 }
 
 // Value: protects=which way the machine goes into its place is found where only one of them works: lowered, it would
-// leave behind the part on the wall's pin, which does not go in past the foot; pushed onto that pin, it leaves the
-// other one, which is lowered then; where the first pin is in the way of that, nothing goes in; fails_when=only the
-// first of the ways that leave one part behind is tried (no way found for `side`); why_new=#460; seam=none
+// leave behind the part on the wall's pin, which does not go in past the foot, nor lies there first, for it reaches over
+// that; pushed onto that pin, it leaves the other one, which is lowered then; where the first pin is in the way of
+// that, nothing goes in; without the lip the part on the wall lies there first, and the machine is lowered beside it;
+// fails_when=only the first of the ways that leave one part behind is tried (no way found for `side`), or one that gets
+// off its pin and then up is not seen to get there; why_new=#460; seam=none
 #[test]
 fn another_way_into_the_place_is_tried() {
-    assert_goes("a pin beside the way", &on_two_pins(false), &Then(&["up"]));
-    assert_goes("a pin in the way", &on_two_pins(true), &NotWith("side"));
+    let beside = on_two_pins(false, true);
+    assert_goes("a pin beside the way", &beside, &Then(&["up"]));
+    let ahead = on_two_pins(true, true);
+    assert_goes("a pin in the way", &ahead, &NotWith("side"));
+    for ahead in [false, true] {
+        let found = order_of(&on_two_pins(ahead, false));
+        assert_eq!(found.says, Says::Ordered, "{}", found.detail);
+        assert_eq!(found.first, ["side"], "{}", found.detail);
+    }
 }
 
 // Value: protects=what the part from below carries goes in with it: a flange on its neck, though only the neck is
@@ -537,6 +558,57 @@ fn main() {{
         &machine("-12mm", "-6mm"),
         &NotWith("disc"),
     );
+}
+
+/// A foot with a stud through the table, and a washer round that under it. A shelf 9 mm under the table leaves 1 mm
+/// under the stud, so the washer, 3 mm thick, does not get off it there; it is open at one side, or `shut`.
+fn washer_over_a_shelf(shut: bool, beside: &str) -> String {
+    let side = match shut {
+        true => ", move(box(3mm, 100mm, 12mm), 62mm, -35mm, -22mm)",
+        false => "",
+    };
+    machine(&format!(
+        "    let stud = move(cylinder(8mm, 19mm, z), 15mm, 15mm, -18mm);
+    let foot = fuse(box(30mm, 30mm, 14mm), stud);
+    let hole = move(cylinder(12.4mm, 20mm, z), 15mm, 15mm, -15mm);
+    let walls = fuse(move(box(3mm, 100mm, 12mm), -35mm, -35mm, -22mm), move(box(100mm, 3mm, 12mm), -35mm, -35mm, -22mm), move(box(100mm, 3mm, 12mm), -35mm, 62mm, -22mm){side});
+    let table = reference(fuse(cut({SLAB}, hole), move(box(100mm, 100mm, 3mm), -35mm, -35mm, -22mm), walls));
+    let bore = move(cylinder(8.6mm, 5mm, z), 15mm, 15mm, -14mm);
+    let washer = cut(move(cylinder(30mm, 3mm, z), 15mm, 15mm, -13mm), bore);
+{}{}{beside}    place(table);
+    emit assembly(foot, washer, table);
+",
+        joined("attach", ["foot", "table"], "5mm, 5mm, 0mm", ""),
+        joined("glue", ["table", "washer"], "26mm, 15mm, -10mm", ""),
+    ))
+}
+
+// Value: protects=a washer that does not get onto the stud any more once the machine stands lies there first, and the
+// machine is set into its place over it, in this order of the steps, also beside a spring; where it does not get
+// under the table at all no way is found; fails_when=it is put on outside with nothing said of the table, or a machine
+// that somebody builds like that is refused (no way found for `washer`); why_new=what lay in the place before the
+// machine had no word; seam=none
+#[test]
+fn a_washer_lies_there_before_the_machine() {
+    let open = washer_over_a_shelf(false, "");
+    for src in [open.clone(), beside_a_spring(&open, "foot")] {
+        let found = order_of(&src);
+        assert_eq!(found.says, Says::Ordered, "{}", found.detail);
+        assert_eq!(found.first, ["washer"], "{}", found.detail);
+        assert_eq!(found.there, Some(Vec::new()), "{}", found.detail);
+        let at = |what: &str| {
+            found
+                .steps
+                .find(what)
+                .unwrap_or_else(|| panic!("{}", found.steps))
+        };
+        let lies =
+            at("It lies in `table` before the machine is set into that, over it: hold it there.");
+        assert!(at("Put `washer`") < lies, "{}", found.steps);
+        assert!(lies < at("Set the machine, as it is now, into its place in `table`"));
+    }
+    let shut = washer_over_a_shelf(true, "");
+    assert_goes("shut in under the table", &shut, &NotWith("washer"));
 }
 
 // Value: protects=what comes in round something of the place does so by itself: a shelf under the table lets the
@@ -622,7 +694,12 @@ fn a_spring_beside_it_changes_nothing() {
             NotWith("plate"),
         ),
         ("a bracket on hooks", on_hooks("case, hung"), "case", AsOne),
-        ("another way", on_two_pins(false), "foot", Then(&["up"])),
+        (
+            "another way",
+            on_two_pins(false, true),
+            "foot",
+            Then(&["up"]),
+        ),
     ] {
         assert_goes(what, &beside_a_spring(&src, first), &goes);
     }

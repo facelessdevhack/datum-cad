@@ -208,6 +208,7 @@ impl<'a> Writer<'a> {
         let mut steps = vec![base];
         steps.extend(self.numbered());
         steps.extend(self.set_in_last());
+        self.say_what_lies_there_first(&mut steps);
         references::go_along(&mut steps);
         steps
     }
@@ -255,6 +256,21 @@ impl<'a> Writer<'a> {
         match self.order.in_place.is_some_and(|p| p.some_last) {
             true => crate::insertion::that_come_last(self.design, self.graph),
             false => Vec::new(),
+        }
+    }
+
+    /// What lies in the place before the machine is set into it is brought in a step of its own before that.
+    fn say_what_lies_there_first(&self, steps: &mut [Step]) {
+        let last = self.last_places();
+        let place = (0..self.graph.parts.len()).filter(|m| !last.contains(m));
+        let place = place.filter(|&m| self.design.is_place(self.graph.parts[m].shape));
+        let place = self.named(&place.collect::<Vec<usize>>());
+        let first =
+            |c: &Come| matches!(c.item, Item::Member(m) if self.order.there_first.contains(&m));
+        for step in steps.iter_mut().filter(|s| s.brings.iter().any(first)) {
+            step.text.push_str(&format!(
+                " It lies in {place} before the machine is set into that, over it: hold it there."
+            ));
         }
     }
 

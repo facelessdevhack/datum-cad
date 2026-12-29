@@ -102,8 +102,16 @@ impl LocatedGeom<'_> {
     pub(super) fn shares(&self, m: usize, o: usize) -> Shares {
         match self.is_hardware(m, o) {
             true => Shares::HARDWARE,
+            false if self.brushes(m, o) => Shares::AtMost(PRESS_FIT_ALLOWANCE),
             false => Shares::of_parts(self.coax.contains(m, o)),
         }
+    }
+
+    /// Whether `m` goes into the place from its far side, and `o` is of that: a bought body, as it was drawn. The
+    /// two may share as much on the way as two parts that stand beside each other.
+    fn brushes(&self, m: usize, o: usize) -> bool {
+        let part = self.aboard.part(m).unwrap_or(m);
+        self.left_behind.contains(&part) && self.is_of_the_place(o)
     }
 
     /// [`Self::shares`] of the bodies themselves.
@@ -123,6 +131,7 @@ impl LocatedGeom<'_> {
     pub(super) fn round_the_corner(&self, m: usize, o: usize) -> Shares {
         match self.is_hardware(m, o) {
             true => Shares::HARDWARE,
+            false if self.brushes(m, o) => Shares::AtMost(PRESS_FIT_ALLOWANCE),
             false => Shares::Contact,
         }
     }

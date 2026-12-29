@@ -135,30 +135,29 @@ impl<'a> LocatedGeom<'a> {
         machine.left_by((solved, parents), &there, fewest, backend)
     }
 
-    /// This machine with every body of the place that has no mesh as a whole in its solids: most of those have
-    /// one, and their boxes say what is nowhere near. And what the place is then.
-    fn by_the_solids(&self, backend: &mut impl GeometryBackend) -> (LocatedGeom<'a>, Vec<usize>) {
+    /// This machine with every body of the place that has no mesh as a whole in its solids ([`super::pieces`]), and
+    /// what the place is then.
+    pub(super) fn by_the_solids(
+        &self,
+        backend: &mut impl GeometryBackend,
+    ) -> (LocatedGeom<'a>, Vec<usize>) {
         let mut out = self.clone();
         let mut there = Vec::new();
         for o in self.the_place() {
-            let body = self.handles[o];
             let seat = (0..self.graph.parts.len()).any(|m| self.coax.contains(m, o));
-            let whole = seat || backend.collision_mesh(body).is_some() || !backend.all_solid(body);
-            let solids = match whole {
+            let solids = match seat {
                 true => Vec::new(),
-                false => backend.solids_of(body).unwrap_or_default(),
+                false => self.pieces.solids(backend, self.handles[o]),
             };
-            let boxed = solids.iter().map(|&h| Some((h, member_box(backend, h)?)));
-            match boxed.collect::<Option<Vec<_>>>() {
-                Some(solids) if solids.len() > 1 => {
-                    for (solid, bounds) in solids {
-                        there.push(out.handles.len());
-                        out.handles.push(solid);
-                        out.boxes.push(bounds);
-                        out.sboxes.push(Some(bounds));
-                    }
-                }
-                _ => there.push(o),
+            if solids.is_empty() {
+                there.push(o);
+            }
+            for (solid, bounds) in solids {
+                there.push(out.handles.len());
+                out.aboard.stands_too(out.handles.len());
+                out.handles.push(solid);
+                out.boxes.push(bounds);
+                out.sboxes.push(Some(bounds));
             }
         }
         (out, there)
@@ -187,13 +186,7 @@ impl<'a> LocatedGeom<'a> {
             fewest_only: fewest,
             others: false,
         };
-        let along = self.along_the_frames(solved, &|e| match [e.a, e.b]
-            .map(|m| self.aboard.stands(m))
-        {
-            [false, true] => Some(e.a),
-            [true, false] => Some(e.b),
-            _ => None,
-        });
+        let along = self.along_the_place(solved);
         for &axis in &along {
             if unit.goes_out(backend, (None, axis)) {
                 return Left::default();
@@ -249,6 +242,76 @@ impl<'a> LocatedGeom<'a> {
             others: unit.others || seen.len() > by_way.len(),
             by_way,
         }
+    }
+
+    /// The directions along which something may get out of the place.
+    fn along_the_place(&self, solved: &SolveResult) -> Vec<[f64; 3]> {
+        self.along_the_frames(
+            solved,
+            &|e| match [e.a, e.b].map(|m| self.aboard.stands(m)) {
+                [false, true] => Some(e.a),
+                [true, false] => Some(e.b),
+                _ => None,
+            },
+        )
+    }
+
+    /// Whether `x`, which goes into the place (what is `there`), may lie in it before the machine does: it gets out
+    /// of the bare place, and all that comes along gets out past it on one way, and out of the place as well.
+    pub(super) fn may_lie_there_first(
+        &self,
+        solved: &SolveResult,
+        (x, there): (usize, &[usize]),
+        backend: &mut impl GeometryBackend,
+    ) -> bool {
+        let along = self.along_the_place(solved);
+        let full = Purse::of(usize::MAX);
+        let known = (&self.poses, &full);
+        let own = self.with_load(&[x]);
+        let later = self.with_load(&self.left_behind);
+        let goes_later = |m: usize| {
+            let on = |i: &super::hardware::Item| i.mounted.iter().any(|m| later.contains(m));
+            later.contains(&m) || own.contains(&m) || self.item(m).is_some_and(on)
+        };
+        let everything = self.everything();
+        let rest = (0..everything.len()).filter(|&m| everything[m] && !self.is_of_the_place(m));
+        let rest: Vec<usize> = rest.filter(|&m| !goes_later(m)).collect();
+        let parents = crate::assembly::parent_edges(self.graph);
+        let riders = self.riders(&parents, &self.through(there, backend));
+        let riders = riders.into_iter().filter(|r| !goes_later(r.x));
+        let riders: Vec<Rider> = riders.collect();
+        let mut past = |bodies: &[usize], there: &[usize]| {
+            Asked::with_the_ground(self, backend, (bodies, there), known)
+        };
+        let mut alone = past(&own, there);
+        let mut others = past(&rest, &own);
+        let mut unit = Unit {
+            ground: past(&[0], there),
+            riders: riders
+                .iter()
+                .map(|r| (r.x, past(&r.bodies, there)))
+                .collect(),
+            left: Vec::new(),
+            fewest_only: true,
+            others: false,
+        };
+        let ways = || along.iter().map(|&axis| (None, axis));
+        let over_it = ways().any(|way| {
+            !others.runs_into_it(backend, way)
+                && others.gets_out(backend, way)
+                && unit.goes_out(backend, way)
+        });
+        if !over_it {
+            return false;
+        }
+        if ways().any(|way| !alone.runs_into_it(backend, way) && alone.gets_out(backend, way)) {
+            return true;
+        }
+        let work = Purse::of(MOST_WORK);
+        let known = (&self.poses, &work);
+        let mut alone = Asked::with_the_ground(self, backend, (&own, there), known);
+        alone.has_meshes(backend)
+            && !(alone.ways_aside(backend, (&along, &along), (1, LONG_MM))).is_empty()
     }
 
     /// From here on `left` goes in when the machine stands in its place: the last one first. (What of it goes

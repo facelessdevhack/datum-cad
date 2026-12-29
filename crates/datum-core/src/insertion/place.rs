@@ -310,26 +310,47 @@ pub(super) fn left_behind_and_free(
 }
 
 /// Give what goes into the place from its far side, but comes out along none of its ways, one that turns aside:
-/// each past what is left when those that come out before it have.
+/// each past what is left when those that come out before it have. What has none either, but may lie there
+/// before the machine is set over it, does ([`LocatedGeom::there_first`]).
 pub(super) fn come_round(
     geom: &mut LocatedGeom<'_>,
     solved: &SolveResult,
     backend: &mut impl GeometryBackend,
 ) {
-    let mut judge = Judge::new(geom, OrderSearch::Pruned);
+    // (Past the solids of the place, which have meshes: that is far quicker.)
+    let (mut machine, there) = geom.by_the_solids(backend);
     let mut present = geom.everything();
+    geom.the_place().for_each(|p| present[p] = false);
+    present.resize(machine.handles.len(), false);
+    there.iter().for_each(|&p| present[p] = true);
+    let mut judge = Judge::new(&machine, OrderSearch::Pruned);
     loop {
-        while let Some(m) = left_behind_and_free(geom, &mut judge, backend, &present) {
-            let left = judge.leave(geom, backend, m, &present).left;
-            present = geom.without(m, &left);
+        while let Some(m) = left_behind_and_free(&machine, &mut judge, backend, &present) {
+            let left = judge.leave(&machine, backend, m, &present).left;
+            present = machine.without(m, &left);
         }
-        let still = geom.left_behind.iter().copied();
-        let still =
-            still.filter(|&x| present[x] && geom.aboard.has_a_step(x) && geom.item(x).is_none());
+        let still = machine.left_behind.iter().copied();
+        let still = still
+            .filter(|&x| present[x] && machine.aboard.has_a_step(x) && machine.item(x).is_none());
         let still: Vec<usize> = still.collect();
-        if still.is_empty() || !geom.turn_aside(solved, &mut judge, backend, (still, &present)) {
-            return;
+        let asked = (still.clone(), &present[..]);
+        if still.is_empty() {
+            break;
         }
+        if machine.turn_aside(solved, &mut judge, backend, asked) {
+            continue;
+        }
+        let mut still = still.into_iter();
+        let first = still.find(|&x| machine.may_lie_there_first(solved, (x, &there), backend));
+        let Some(x) = first else { break };
+        machine.left_behind.retain(|&m| m != x);
+        machine.there_first.push(x);
+        judge = Judge::new(&machine, OrderSearch::Pruned);
+    }
+    geom.left_behind = machine.left_behind;
+    geom.there_first = machine.there_first;
+    for m in 0..geom.cands.len() {
+        geom.cands[m].clone_from(&machine.cands[m]);
     }
 }
 
