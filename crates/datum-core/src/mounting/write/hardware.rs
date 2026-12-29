@@ -141,11 +141,8 @@ impl Writer<'_> {
                         text
                     }
                     HardwareKind::PanelNut => {
-                        let nut = crate::fitted::list(design, self.graph, &[])
-                            .into_iter()
-                            .find(|f| f.connector == step.connector)
-                            .map(|f| f.base)
-                            .unwrap_or_default();
+                        let nut = self.panel_nuts.get(&step.connector).cloned();
+                        let nut = nut.unwrap_or_default();
                         let moving = match step.path {
                             None => format!(", moving {way}"),
                             Some(_) => String::new(),

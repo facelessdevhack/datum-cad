@@ -185,29 +185,13 @@ pub fn list(design: &Design, graph: &AssemblyGraph, taken: &[String]) -> Vec<Fit
         Piece::PanelNut(_) => 1,
         Piece::Holder(_) => 2,
     });
-    let standard = |i: usize| {
-        let part = design.standard_parts.get(i)?;
-        Some(format!(
-            "{} {}",
-            part.kind.norm_reference(),
-            part.designation
-        ))
-    };
     let mut names = Names::new(taken.iter().map(String::as_str));
     let mut members: Option<Vec<String>> = None;
     let named = all.into_iter().filter_map(|(edge, e, conn, piece)| {
-        let base = match piece {
-            Piece::Screw(i) | Piece::Washer(i) | Piece::Holder(i) => standard(i)?,
-            Piece::PanelNut(nut) => match nut.nut {
-                NutRef::Standard(i) => standard(i),
-                NutRef::Solid(_) => {
-                    let members =
-                        members.get_or_insert_with(|| member_display_names(design, graph));
-                    members.get(e.b).map(|part| format!("{part} nut"))
-                }
-            }
-            .unwrap_or_else(|| "panel nut".to_string()),
-        };
+        let base = base_name(design, piece, || {
+            let members = members.get_or_insert_with(|| member_display_names(design, graph));
+            members.get(e.b).map(String::as_str)
+        })?;
         Some(Fitted {
             piece,
             connector: e.connector,
@@ -224,6 +208,48 @@ pub fn list(design: &Design, graph: &AssemblyGraph, taken: &[String]) -> Vec<Fit
         })
     });
     named.collect()
+}
+
+/// What a piece is called before it is numbered. `part`: the display name of the member that its connector puts in.
+fn base_name<'n>(
+    design: &Design,
+    piece: Piece,
+    part: impl FnOnce() -> Option<&'n str>,
+) -> Option<String> {
+    let standard = |i: usize| {
+        let part = design.standard_parts.get(i)?;
+        Some(format!(
+            "{} {}",
+            part.kind.norm_reference(),
+            part.designation
+        ))
+    };
+    match piece {
+        Piece::Screw(i) | Piece::Washer(i) | Piece::Holder(i) => standard(i),
+        Piece::PanelNut(nut) => Some(
+            match nut.nut {
+                NutRef::Standard(i) => standard(i),
+                NutRef::Solid(_) => part().map(|part| format!("{part} nut")),
+            }
+            .unwrap_or_else(|| "panel nut".to_string()),
+        ),
+    }
+}
+
+/// What the nut of each panel mount is, by connector: its [`Fitted::base`]. `members`: [`member_display_names`].
+pub(crate) fn panel_nuts(
+    design: &Design,
+    graph: &AssemblyGraph,
+    members: &[String],
+) -> BTreeMap<usize, String> {
+    let mut nuts = BTreeMap::new();
+    for (_, e, _, piece) in pieces(design, graph) {
+        let part = || members.get(e.b).map(String::as_str);
+        if let Some(base) = base_name(design, piece, part).filter(|_| piece.is_panel_nut()) {
+            nuts.entry(e.connector).or_insert(base);
+        }
+    }
+    nuts
 }
 
 /// The pieces that have a body: all but the nuts and inserts of the bolts.

@@ -3090,9 +3090,8 @@ pub(crate) fn member_in_words(names: &[String], m: usize) -> String {
 /// de-duplicated deterministically by appending
 /// `-2`, `-3`, … in member order. Used as the product name of the assembled STEP.
 pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(graph.parts.len());
-    for p in &graph.parts {
-        let base = source_member_name(design, p.shape)
+    numbered(graph.parts.iter().map(|p| {
+        source_member_name(design, p.shape)
             .map(str::to_string)
             .or_else(|| union_member_name(design, p.shape))
             .or_else(|| {
@@ -3108,16 +3107,14 @@ pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<Strin
                     })
                     .flatten()
             })
-            .unwrap_or_else(|| format!("part-{}", p.index));
-        let mut name = base.clone();
-        let mut k = 2;
-        while out.contains(&name) {
-            name = format!("{base}-{k}");
-            k += 1;
-        }
-        out.push(name);
-    }
-    out
+            .unwrap_or_else(|| format!("part-{}", p.index))
+    }))
+}
+
+/// `bases` in their order, each with `-2`, `-3` … behind it where an earlier one has it.
+fn numbered(bases: impl Iterator<Item = String>) -> Vec<String> {
+    let mut taken = crate::fitted::Names::default();
+    bases.map(|base| taken.give(&base)).collect()
 }
 
 #[cfg(test)]
@@ -4259,6 +4256,39 @@ mod tests {
             "{}",
             e.message
         );
+    }
+
+    // Value: protects=two members never have one name, and a number stays with the member it had; fails_when=one is given
+    // twice or counted anew; why_new=the names that are taken are no longer searched one by one; seam=numbered;
+    // no_claim=where a name comes from
+    #[test]
+    fn names_are_numbered_as_by_looking_through_all_earlier_ones() {
+        let written = ["x", "x-2", "x-3", "x-2-2", "x 2", "x-02", "y", "y-2", ""];
+        // xorshift64
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for _ in 0..5000 {
+            let several = 1 + random(written.len());
+            let bases: Vec<String> = (0..random(30))
+                .map(|_| written[random(several)].to_string())
+                .collect();
+            let mut expected: Vec<String> = Vec::new();
+            for base in &bases {
+                let mut name = base.clone();
+                let mut k = 2;
+                while expected.contains(&name) {
+                    name = format!("{base}-{k}");
+                    k += 1;
+                }
+                expected.push(name);
+            }
+            assert_eq!(numbered(bases.iter().cloned()), expected, "{bases:?}");
+        }
     }
 
     #[test]
