@@ -24,10 +24,14 @@ fn ordered(name: &str, source: &str) {
     assert!(said.contains("ORDERED: "), "{said}");
 }
 
+/// The program finds no way for it, and says so or proves that there is none. (Between the sheets and pockets here there is
+/// often more room than a proof takes.)
 fn shut_in(name: &str, source: &str) {
     let (code, said) = assembly(name, source);
-    assert_eq!(code, Some(1), "{source}\n{said}");
-    assert!(said.contains("NO-ORDER"), "{said}");
+    let (found, proven) = ("INDETERMINATE: no way found for ", "NO-ORDER: ");
+    let not_found = code == Some(3) && said.contains(found) && !said.contains(proven);
+    let proven = code == Some(1) && said.contains(proven);
+    assert!(not_found || proven, "{code:?}\n{source}\n{said}");
 }
 
 // Value: protects=a sheet shut in below a wall thinner than the sample distance is not ordered through
@@ -90,12 +94,10 @@ fn main() {{
         let said = assembly(name, source).1;
         assert!(said.contains(what), "{source}\n{said}");
     };
-    says("lip", &housing("12mm", "1.12mm", true), "NO-ORDER: ");
-    says(
-        "lip_over_a_press_fit",
-        &housing("8mm", "1.05mm", true),
-        "NO-ORDER: ",
-    );
+    // (The lip is thinner than what a way may share: too thin for a proof.)
+    let lip = "INDETERMINATE: no way found for `flange` (part #1)";
+    says("lip", &housing("12mm", "1.12mm", true), lip);
+    says("lip_over_a_press_fit", &housing("8mm", "1.05mm", true), lip);
     says("press_fit", &housing("8mm", "1.05mm", false), "ORDERED: ");
 }
 

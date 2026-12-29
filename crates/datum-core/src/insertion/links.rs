@@ -231,7 +231,7 @@ fn off_the_link(
             out.shut_in.push((status, why));
         }
         if !unsure {
-            out.no_way = Stuck::of(geom, backend, &carried(&bench), &there);
+            out.no_way = Stuck::of(geom, backend, (&carried(&bench), &|_| true), &there);
         }
     }
     out.left = (0..there.len())

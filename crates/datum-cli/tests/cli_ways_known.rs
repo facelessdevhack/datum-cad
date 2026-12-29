@@ -1069,6 +1069,11 @@ fn main() {
 // was proven to have no order; seam=none; no_claim=that an order is found.
 #[test]
 fn a_proof_reads_the_finished_machine() {
+    let all = read_of_the_finished_machine();
+    check(all, &["supplied", "wing", "wing_and_bolt"], &[]);
+}
+
+fn read_of_the_finished_machine() -> Vec<Known> {
     let pressed = UNDER_A_LEAF.replace("box(7mm, 7mm, 7mm)", "box(7mm, 7mm, 10.7mm)");
     assert_ne!(pressed, UNDER_A_LEAF);
     // (Its clip stands 0.2 mm deep in its foot, as it is drawn.)
@@ -1085,8 +1090,25 @@ fn a_proof_reads_the_finished_machine() {
         ("bolt_over_a_leaf", AsOne, BOLT_OVER_A_LEAF),
         ("bolt_under_a_leaf", AsOne, BOLT_UNDER_A_LEAF),
     ];
-    let all = all.map(|(name, right, source)| known(name, right, source.to_string()));
-    check(all.into(), &["supplied", "wing", "wing_and_bolt"], &[]);
+    all.map(|(name, right, source)| known(name, right, source.to_string()))
+        .into()
+}
+
+// Value: protects=a spring in the machine makes no proof out of what is none; fails_when=the search with springs, which is
+// asked for proofs since #517, reads something else than the finished machine; why_new=#517; seam=none; no_claim=a spring on
+// the parts themselves.
+#[test]
+fn beside_a_spring_a_proof_says_no_more() {
+    let mut all = temptations();
+    all.retain(|k| by_hand().is_some() || !SLOW.contains(&k.name.as_str()));
+    all.extend(read_of_the_finished_machine());
+    let beside = |k: &Known| {
+        let (_, emitted) = k.source.split_once("emit assembly(").expect("an assembly");
+        let first = emitted.split([',', ')']).next().expect("its first part");
+        beside_a_spring(k, first)
+    };
+    let all: Vec<Known> = all.iter().map(beside).collect();
+    check(all, &[], &[]);
 }
 
 // ---- A spring that stands apart ----
@@ -1095,21 +1117,21 @@ fn a_proof_reads_the_finished_machine() {
 fn beside_a_spring(k: &Known, first: &str) -> Known {
     let at = |s: &str| format!("move({s}, -300mm, 0mm, 0mm)");
     let parts = [
-        ("pin", at(&disc(13.0, 34.0, [12.0, 12.0, 4.0]))),
+        ("coil_pin", at(&disc(13.0, 34.0, [12.0, 12.0, 4.0]))),
         (
-            "stand",
+            "coil_stand",
             fuse(&[
                 at(&block([0.0; 3], [48.0, 24.0, 4.0])),
                 at(&block([40.0, 0.0, 4.0], [48.0, 24.0, 36.0])),
-                "pin".into(),
+                "coil_pin".into(),
             ]),
         ),
-        ("bore", at(&disc(13.6, 5.0, [12.0, 12.0, 36.0]))),
+        ("coil_bore", at(&disc(13.6, 5.0, [12.0, 12.0, 36.0]))),
         (
-            "cap",
+            "coil_cap",
             cut(
                 &at(&block([0.0, 0.0, 36.0], [48.0, 24.0, 40.0])),
-                &["bore".into()],
+                &["coil_bore".into()],
             ),
         ),
     ];
@@ -1120,22 +1142,22 @@ fn beside_a_spring(k: &Known, first: &str) -> Known {
     more += &mate(
         "glue",
         first,
-        "stand",
+        "coil_stand",
         &at(&disc(1.0, 1.0, [44.0, 12.0, 0.0])),
     );
     more += &mate(
         "glue",
-        "stand",
-        "cap",
+        "coil_stand",
+        "coil_cap",
         &at(&disc(1.0, 1.0, [44.0, 12.0, 36.0])),
     );
-    more += "    spring(provide(stand.seat, Seat { d: 18mm }, pin), provide(cap.seat, Seat { d: 18mm }, bore),
-        compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(provide(stand.rod, Seat { d: 13mm }, pin), 0.7mm));\n";
+    more += "    spring(provide(coil_stand.seat, Seat { d: 18mm }, coil_pin), provide(coil_cap.seat, Seat { d: 18mm }, coil_bore),
+        compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(provide(coil_stand.rod, Seat { d: 13mm }, coil_pin), 0.7mm));\n";
     let (before, emitted) = k
         .source
         .split_once("    emit assembly(")
         .expect("an assembly");
-    let emitted = emitted.replacen(")", ", stand, cap)", 1);
+    let emitted = emitted.replacen(")", ", coil_stand, coil_cap)", 1);
     let source = format!("{before}{more}    emit assembly({emitted}");
     known(format!("{}_beside_a_spring", k.name), k.right, source)
 }
@@ -1177,12 +1199,7 @@ fn a_spring_that_stands_apart_changes_no_answer() {
     println!("{}", changed.join("\n"));
     assert!(ordered.is_empty(), "{}", ordered.join("\n"));
     if by_hand().is_none() {
-        // (The search with springs says that it found none, and proves nothing about two parts.)
-        let known = [
-            "channel_1_5_shut: NO-ORDER, proven; beside a spring INDETERMINATE",
-            "channel_1_6_open: NO-ORDER; beside a spring INDETERMINATE",
-        ];
-        assert_eq!(changed, known);
+        assert_eq!(changed, [""; 0]);
     }
 }
 

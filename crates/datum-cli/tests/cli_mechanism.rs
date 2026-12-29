@@ -1042,8 +1042,8 @@ fn bolts_are_steps_with_size_and_count() {
 }
 
 // Value: protects=a panel nut goes in by a way of its own: through the block's side window and up
-// against the panel, before the part that is screwed into it; with the window too narrow it
-// cannot go in at all; fails_when=a nut may only move along its axis (the window design is rejected),
+// against the panel, before the part that is screwed into it; with the window too narrow no
+// way in is found; fails_when=a nut may only move along its axis (the window design is rejected),
 // or is not looked at (the narrow one is accepted); why_new=it was not; seam=none;
 // no_claim=turning the part while the nut is held.
 #[test]
@@ -1066,9 +1066,11 @@ fn a_panel_nut_goes_in_through_its_window() {
     let closed = "bx(0.0mm, 51.0mm, -10.0mm, 10.0mm, top - plate_t - room_h, top - plate_t)";
     assert!(example.contains(window), "the example changed");
     let (code, out, _) = mounted("panel_nut_closed", &example.replace(window, closed));
-    assert_eq!(code, Some(1), "{out}");
+    // (Not proven: a nut is no part that a proof is asked about.)
+    assert_eq!(code, Some(3), "{out}");
     assert!(
-        out.contains("`socket nut` cannot be put in: `block` (part #0) is in its way"),
+        out.contains("INDETERMINATE: no way found for `socket nut`")
+            && out.contains("`socket nut` cannot be put in: `block` (part #0) is in its way"),
         "{out}"
     );
     // No body below the panel in the way: the nut comes from behind, after the part.

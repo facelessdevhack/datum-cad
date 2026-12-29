@@ -41,7 +41,7 @@ fn main() {{
 /// (17.8 mm), and no proof looks at that.
 const NOT_PROVEN: &str = "15mm";
 /// Wider than the diagonal.
-const PROVEN: &str = "19mm";
+const PROVEN: &str = "20mm";
 
 struct Run {
     exit: Option<i32>,
@@ -218,5 +218,65 @@ fn main() {
     let proof = "proven: `ISO 7089 M4` and `rib` (part #2) collide where they stand";
     assert!(said.out.contains(proof), "{}{}", said.out, said.err);
     assert_eq!(said.exit, Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Value: protects=of many stuck parts the first three are told with how far they come (37.5 - 13 = 24.5 mm, by the design),
+// the others are counted, and the line says that the search ended at its limit; fails_when=it reads as if all ways had been
+// looked at; why_new=#574; seam=none; no_claim=which of the searches ended there.
+#[test]
+fn a_search_that_ends_at_its_limit_says_so() {
+    let (mut posts, mut rings, mut names) = (String::new(), String::new(), String::new());
+    for i in 0..10 {
+        let x = 20.0 + 40.0 * f64::from(i);
+        // (The head is wider than the hole of the ring, and narrower than its diagonal: no proof.)
+        posts += &format!(
+            ", move(cylinder(10mm, 30.5mm, z), {x}mm, 20mm, 7.5mm), move(cylinder(13mm, 6mm, z), {x}mm, 20mm, 37.5mm)"
+        );
+        let (left, on) = (x - 5.3, x + 9.0);
+        rings += &format!(
+            "    let ring_{i} = cut(move(cylinder(24mm, 5mm, z), {x}mm, 20mm, 8mm), move(box(10.6mm, 10.6mm, 7mm), {left}mm, 14.7mm, 7mm));
+    let on_{i} = move(m, {on}mm, 20mm, 8mm);
+    glue(provide(base.r{i}, Seat {{ d: 1mm }}, on_{i}), provide(ring_{i}.b, Seat {{ d: 1mm }}, on_{i}));
+"
+        );
+        names += &format!(", ring_{i}");
+    }
+    let source = format!(
+        "struct Seat {{ d: Length }}
+fn main() {{
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let base = fuse(box(400mm, 40mm, 8mm){posts});
+{rings}    emit assembly(base{names});
+}}
+"
+    );
+    let dir = designs::scratch("no_way_limit");
+    std::fs::write(dir.join("m.datum"), source).expect("write the design");
+    let said = datum(&dir, &["assembly", "m.datum", "--json"]);
+    assert_eq!(said.exit, Some(3), "{}{}", said.out, said.err);
+    let records = said
+        .out
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("JSON"));
+    let order = records
+        .into_iter()
+        .find(|r| r["check"] == "insertion order")
+        .expect("the order");
+    let text = order["text"].as_str().expect("a text");
+    let who =
+        "no way found for `ring_0` (part #1), `ring_1` (part #2), `ring_2` (part #3) and 7 more; ";
+    assert!(text.starts_with(who), "{text}");
+    assert_eq!(
+        text.matches(" comes 24.5 mm up (+Z), and there `base` (part #0) is in its way")
+            .count(),
+        3,
+        "{text}"
+    );
+    assert!(text.contains("ended at its limit of work"), "{text}");
+    assert_eq!(order["reason"], "work-limit");
+    assert_eq!(order["others"].as_array().map(Vec::len), Some(2), "{order}");
     let _ = std::fs::remove_dir_all(&dir);
 }

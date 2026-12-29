@@ -39,13 +39,14 @@ pub struct Proof {
 
 impl Proof {
     /// What [`Self::reason`] may be.
-    const REASONS: [&'static str; 7] = [
+    const REASONS: [&'static str; 8] = [
         "bolt-does-not-fit",
         "tool-blocked",
         "joint-blocked",
         "chain-blocked",
         "parts-collide",
         "spring-refused",
+        "stroke-blocked",
         "never-apart",
     ];
 
@@ -68,7 +69,7 @@ impl Proof {
 
 impl From<Why> for Proof {
     fn from(why: Why) -> Proof {
-        let [bolts, tool, joint, chain, overlap, fault, never] = Self::REASONS;
+        let [bolts, tool, joint, chain, overlap, fault, stroke, never] = Self::REASONS;
         let reason = match &why {
             Why::Bolts => bolts,
             Why::Tool { .. } => tool,
@@ -76,6 +77,7 @@ impl From<Why> for Proof {
             Why::Chain => chain,
             Why::Overlap { .. } => overlap,
             Why::Fault { .. } => fault,
+            Why::Stroke { .. } => stroke,
             Why::Never { .. } => never,
         };
         let said = why.said();
@@ -102,6 +104,8 @@ enum Why {
     Overlap { said: String },
     /// An error of a spring where it stands.
     Fault { code: String },
+    /// One of the seats of a coil is in the way of the coil where that is pressed together between them.
+    Stroke { spring: usize, by: String },
     /// Two parts that no motion takes apart.
     Never {
         one: String,
@@ -130,6 +134,10 @@ impl Why {
             Why::Overlap { said } => said.clone(),
             Why::Fault { code } => format!(
                 "the spring itself is refused where it stands ({code}), in whatever order it is mounted"
+            ),
+            Why::Stroke { spring, by } => format!(
+                "spring #{spring} is pressed together between its two seats along its axis only, and {by}, one \
+                 of them, is itself in the way of the coil on that stroke"
             ),
             Why::Never { one, other, why } => match why {
                 Apart::ClosedIn { disc } => format!(
@@ -192,6 +200,25 @@ pub(super) fn of_a_fault(d: &Diagnostic) -> Option<Proof> {
     let code = d.code.clone().filter(|_| d.severity == Severity::Error)?;
     let own = !matches!(code.as_str(), "E0840" | "E0845");
     own.then(|| Why::Fault { code }.into())
+}
+
+/// The proof that a coil of the `scene` cannot be pressed together past its own two seats.
+pub(super) fn of_a_stroke(
+    design: &Design,
+    graph: &AssemblyGraph,
+    scene: &crate::spring_mount::Scene<'_>,
+    backend: &mut impl GeometryBackend,
+) -> Option<Proof> {
+    let turned = crate::mechanism::screwed_members(design, graph);
+    let known = |m: usize| {
+        let shape = graph.parts[m].shape;
+        is_stiff(design, graph, m)
+            && !has_a_thread(design, shape)
+            && !turned.iter().any(|t| t.0 == m)
+    };
+    let (spring, m) = scene.blocked_stroke(&known, STANDS_IN, backend)?;
+    let by = member_in_words(&member_display_names(design, graph), m);
+    Some(Why::Stroke { spring, by }.into())
 }
 
 /// The proof in bolts that do not fit the parts they hold, of these connectors. Each was measured from where its head

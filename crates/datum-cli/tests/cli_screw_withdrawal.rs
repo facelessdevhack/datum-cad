@@ -46,8 +46,8 @@ fn main() {
 
 // Value: protects=a screw withdrawn DEEPER through its threaded hole is judged with the region
 // its other material passes that way: a plain Ø5.3 mm shank (between the hole's minor and the
-// thread zone's radius) above the entry cannot follow the thread through the hole, so the stud
-// under the bridge has no insertion order; fails_when=the way-out exemption (everything below
+// thread zone's radius) above the entry cannot follow the thread through the hole, so no way is
+// found for the stud under the bridge; fails_when=the way-out exemption (everything below
 // the shank's top) also serves the way deeper, so the shank passes the hole's thread exempted
 // and the stud is certified ORDERED, withdrawn down through the block; why_new=screws were only
 // withdrawn out of their holes when the exemption was written; seam=none; no_claim=a shank
@@ -66,11 +66,13 @@ fn a_shank_does_not_follow_its_thread_deeper_through_the_hole() {
         out.contains("PASS: parts #0 / #1 — screwed in"),
         "the stud is seated (its shank above the entry):\n{out}"
     );
+    // (Not proven: no proof is asked about a part in a printed thread.)
     assert!(
-        !out.contains("ORDERED") && out.contains("NO-ORDER"),
+        !out.contains("ORDERED")
+            && out.contains("INDETERMINATE: no way found for `stud` (part #1)"),
         "the shank cannot pass the thread:\n{out}"
     );
-    assert_eq!(code, Some(1), "{out}");
+    assert_eq!(code, Some(3), "{out}");
     // The thread alone turns on through the hole and out of its far side.
     let bare = dir.join("bare.datum");
     std::fs::write(&bare, STUD_UNDER_A_BRIDGE.replace("SHANK", "thread")).expect("write");

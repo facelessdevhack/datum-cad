@@ -500,16 +500,17 @@ fn main() {";
     out
 }
 
-/// B1: a chain in an ENCLOSED channel cannot be laid in from above (E0764, pointing at
-/// threading); `thread_from(entry)` feeds it in where the channel is open and pulls it along
+/// B1: a chain in an ENCLOSED channel cannot be laid in from above (pointing at threading;
+/// W0750, for the cover is a part of its own, which might go on after the chain); `thread_from(entry)` feeds it in where the channel is open and pulls it along
 /// the path with the tensioner at its slack end — certified clear, every joint in range.
 #[test]
 fn an_enclosed_channel_is_threaded_from_its_entry() {
     let laid = write("roof_laid", &roofed("3mm", ""));
     let (code, stdout, stderr) = run(&["assembly", &laid]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
     assert!(
-        stderr.contains("[E0764]")
+        stderr.contains("[W0750]")
+            && !stderr.contains("[E076")
             && stderr.contains("cannot be laid into the track")
             && stderr.contains("thread_from(entry)"),
         "{stderr}"
@@ -575,20 +576,20 @@ fn a_track_with_a_roof_of_its_own_too_low_is_proven() {
     assert!(stdout.contains(proven), "{stdout}");
 }
 
-/// An entry under the roof: the links cannot go in there.
+/// An entry under the roof: the links do not go in there past the cover, a part of its own.
 #[test]
-fn a_threading_entry_where_the_channel_is_closed_is_e0764() {
+fn a_threading_entry_where_the_channel_is_closed_is_named() {
     let f = write("roof_entry", &roofed("3mm", ", thread_from(93mm)"));
     let (code, stdout, stderr) = run(&["assembly", &f]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
     assert!(
-        stderr.contains("[E0764]")
+        stderr.contains("[W0750]")
             && stderr.contains("cannot be put into the track at the entry")
             && stderr.contains("(s = 93 mm)"),
         "{stderr}"
     );
-    assert!(!stderr.contains("[E0765]"), "{stderr}");
-    // The pull along the path waits for a clear entry (it is not run: no E0765 either way).
+    assert!(!stderr.contains("[E076"), "{stderr}");
+    // The pull along the path waits for a clear entry (it is not run).
     assert!(
         stdout.contains("its pull along the path is checked once the entry is clear"),
         "{stdout}"
@@ -663,17 +664,17 @@ fn main() {";
 /// Review W6b-closing (probe `p1c_full_roof`): the chain threads in through a side slot
 /// under a roof 1 mm above it, but the closing joint's mover needs its 9.378 mm insertion
 /// stroke of room along the snap axis — the slack alone does not make the closing snap
-/// possible: E0767, naming the roof.
+/// possible, naming the roof (W0750: a part of its own, which might go on after the chain).
 #[test]
-fn a_closing_snap_without_room_for_its_stroke_is_e0767() {
+fn a_closing_snap_without_room_for_its_stroke_names_the_roof() {
     let f = write(
         "full_roof",
         &full_roof("1mm", ", thread_from(93mm, (0, -1, 0))"),
     );
     let (code, stdout, stderr) = run(&["assembly", &f]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
     assert!(
-        stderr.contains("[E0767]")
+        stderr.contains("[W0750]")
             && stderr.contains("cannot rise its 9.378 mm insertion stroke")
             && stderr.contains("runs into cover"),
         "{stderr}"
@@ -822,23 +823,21 @@ fn an_idler_rubbing_its_end_stop_is_caught() {
     );
 }
 
-/// Review W6b-gate: `build -o` refuses a design whose ride chain cannot be put together by
-/// the chain's OWN code (here E0764: links under a roof cannot be laid in) — never the
-/// generic E0737 that blames a joint's snap motion — and writes nothing.
+/// Review W6b-gate: `build -o` refuses a design whose ride chain is not found to go together by
+/// the chain's OWN words (here links under a roof, a part of its own, that cannot be laid in) — never the
+/// generic W0721 that speaks of a joint — and writes nothing.
 #[test]
 fn build_reports_the_chains_own_code_and_writes_nothing() {
     let f = write("roof_build", &roofed("3mm", ""));
     let out = PathBuf::from(&f).with_extension("step");
     let (code, stdout, stderr) = run(&["build", "-o", out.to_str().unwrap(), &f]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+    let said = "cannot be laid into the track";
     assert!(
-        stderr.contains("[E0764]") && !stderr.contains("[E0737]"),
+        stderr.contains("[W0750]") && stderr.contains(said) && !stderr.contains("[E07"),
         "{stderr}"
     );
-    assert!(
-        stderr.contains("a ride's chain cannot be put together — nothing was written"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("nothing was written; exit 3"), "{stderr}");
     assert!(!out.exists(), "nothing may be written");
 }
 

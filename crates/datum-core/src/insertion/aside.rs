@@ -252,6 +252,27 @@ impl<'a> Asked<'a> {
         Some((far, by))
     }
 
+    /// [`Self::reach`] by the sweeps that judge a way: they miss no wall that is thinner than two poses are apart.
+    fn reach_swept(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        axis: [f64; 3],
+    ) -> (f64, Option<usize>) {
+        let mut far = retraction_along(&self.geom.boxes, &self.reach, axis);
+        let mut by = None;
+        for pair in self.pairs.clone() {
+            let mut clear = |length: f64| {
+                let sweep = self.straight(pair, (axis, length));
+                sweep.is_none_or(|s| self.proven(backend, &s, false))
+            };
+            if !clear(far) {
+                far = nearest([0.0, far], clear)[0];
+                by = Some(pair.1);
+            }
+        }
+        (far, by)
+    }
+
     /// Add to `found` the ways that turn off the straight leg `(axis, room)`. Whether there are `most`.
     fn turns(
         &mut self,
@@ -708,13 +729,16 @@ impl<'a> LocatedGeom<'a> {
         if self.both_ways[m] && !self.slid[m] && advanced::plain(self, m) {
             let mut asked = Asked::new(self, backend, (m, &there), (&self.poses, &work));
             for axis in straight {
-                let found = asked.reach(backend, axis);
+                let Some(mut found) = asked.reach(backend, axis) else {
+                    continue;
+                };
+                if found.1.is_none() {
+                    found = asked.reach_swept(backend, axis);
+                }
                 if work.empty() {
                     break;
                 }
-                let Some((far, by_what)) = found else {
-                    continue;
-                };
+                let (far, by_what) = found;
                 // (A part that gets out past all others is kept in by something else.)
                 let Some(o) = by_what else {
                     return (None, Vec::new());
@@ -729,9 +753,14 @@ impl<'a> LocatedGeom<'a> {
             return (best, by);
         }
         let others = self.without(m, &there);
-        let hits = (0..others.len()).filter(|&o| others[o]);
-        let hits = hits.filter(|&o| judge.past(self, backend, (m, 0), o) == Status::Fail);
-        (None, hits.collect())
+        let ways = (0..self.cands[m].len()).filter(|&k| self.cands[m][k].pre.is_none());
+        let ways: Vec<usize> = ways.collect();
+        let mut hits = |o: usize| {
+            let past = |&way: &usize| judge.past(self, backend, (m, way), o) == Status::Fail;
+            ways.iter().any(past)
+        };
+        let by = (0..others.len()).filter(|&o| others[o] && hits(o));
+        (None, by.collect())
     }
 
     /// The limit of work of `parts` of the state `present`.

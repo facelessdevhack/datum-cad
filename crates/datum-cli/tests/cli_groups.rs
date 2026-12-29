@@ -72,6 +72,7 @@ const ORDER: Why = why(
         "insertion order",
         "NO-ORDER: ",
         "INDETERMINATE: insertion order",
+        "INDETERMINATE: no way found for ",
         "Mounting instructions",
         "[W0369] ",
     ],

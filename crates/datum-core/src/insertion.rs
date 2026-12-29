@@ -2609,7 +2609,13 @@ fn solve_order_located_on(
             result.no_way = Some(NoWay {
                 notes,
                 limited,
-                ..NoWay::of(&geom, backend, &result.blocked, &state.present, tried)
+                ..NoWay::of(
+                    &geom,
+                    backend,
+                    (&result.blocked, &|_| true),
+                    &state.present,
+                    tried,
+                )
             });
         }
         return result;
@@ -3063,7 +3069,13 @@ fn solve_spring_order(
                 detail: lead.0.message.clone(),
                 no_way: Some(NoWay {
                     notes: vec![lead.0.message.clone()],
-                    ..NoWay::of(geom, backend, &[closer], &present, WITH_SPRINGS)
+                    ..NoWay::of(
+                        geom,
+                        backend,
+                        (&[closer], &|_| false),
+                        &present,
+                        WITH_SPRINGS,
+                    )
                 }),
                 blocked,
                 chain_diagnostics: conflicts.into_iter().map(|(d, _)| d).collect(),
@@ -3144,11 +3156,12 @@ fn solve_spring_order(
             };
             let left = |m: usize| m >= n || m == 0 || search.fixed[m] || told.contains(&m);
             let there: Vec<bool> = (0..bodies).map(|x| present[x] && left(x)).collect();
+            let free = |m: usize| !search.scene.is_spring_seat(m);
             result.no_way = unmeasured.is_none().then(|| NoWay {
                 limited: search.exhausted
                     || search.tilt_limited
                     || !search.geom.poses.cut_short(told).is_empty(),
-                ..NoWay::of(&search.geom, backend, told, &there, WITH_SPRINGS)
+                ..NoWay::of(&search.geom, backend, (told, &free), &there, WITH_SPRINGS)
             });
             result.detail = format!(
                 "{} of {total} withdrawals verified before the deepest stall: {}",
@@ -3202,11 +3215,12 @@ fn solve_spring_order(
                 }
             }
             match collision {
-                Some(proof::Collision::Always(proof)) => result.proven(proof),
-                Some(proof::Collision::Seen(why)) => {
-                    result.note(why);
-                    result
-                }
+                Some(proof::Collision::Always(proof)) => return result.proven(proof),
+                Some(proof::Collision::Seen(why)) => result.note(why),
+                None => {}
+            }
+            match proof::of_a_stroke(geom.design, geom.graph, &search.scene, backend) {
+                Some(proof) => result.proven(proof),
                 None => result,
             }
         }

@@ -2769,9 +2769,9 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   its length is not asked.) The mounting instructions list the bolts with size and count: "Put in 4 x ISO
   4762 M4x12 and tighten". A bolt between un-located interfaces stands along `+Z`, in one of the places both
   parts have for it, and what is said of it holds at every one of them: its tool room, the way of its head, its
-  shank in other parts, its length and the depth of its hole. Where another part lets it in at none of them it is
-  `OBSTRUCTED`, where at some, the result is INDETERMINATE, and the report says at which: a locator says where the
-  bolt is. Each of several bolts needs a place of its own, beside the heads of the others. With fewer places than
+  shank in other parts, its length and the depth of its hole. Where it stands in another part at all of them it is
+  `OBSTRUCTED`. Where another part is only in its way, or that is so at some of them, the result is INDETERMINATE, and the
+  report says at which: a locator says where the bolt is. Each of several bolts needs a place of its own, beside the heads of the others. With fewer places than
   bolts there is no order (exit `1`), with fewer that something else leaves free none is found (exit `3`), and the
   report names the bolts and the places. (So
   two bolts to one bore in the middle are refused: give each a hole.) Its head is on the part

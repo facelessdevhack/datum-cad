@@ -1137,9 +1137,9 @@ their heads (at least as wide as the head + 2 mm for the tool), or move them out
 
 A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is [`NO-ORDER`](#no-order), and the
 command exits `1`. That is said where it is proven of the bolt itself: one of the two parts it holds is a roof over its
-head, it stands in a third part, or it does not reach its thread. Where only no way in was found for it (past a part that
-might go in later, or with too narrow a hole), it is INDETERMINATE and the command exits `3`. The report names the part in
-the way of the bolt or of its tool.
+head or has no hole for it (only the part it is screwed into may have a core hole), it stands in a third part, or it does
+not reach its thread. Where only no way in was found for it, past a part that might go in later, it is INDETERMINATE and
+the command exits `3`. The report names the part in the way of the bolt or of its tool.
 
 So is a bolt that is too short: one that ends before the part it is screwed into begins, from where its
 head really comes to rest (on a wall beside its seat, say, or on a washer). No tool and no order helps
@@ -3591,7 +3591,8 @@ active-turn bow envelope.
 #### E0840 — spring mounting is obstructed
 
 A machine with this spring goes together in no order, and that is proven ([`NO-ORDER`](#no-order)): the
-message ends with the proof (`proven: …`), often two parts that stand in each other. An action that is
+message ends with the proof (`proven: …`): one of the two seats of a coil is itself in the way of its closing
+stroke, or two parts stand in each other. An action that is
 blocked in every order datum has tried, on the ways it knows, is no proof: that is `W0832`, INDETERMINATE.
 
 So is a GUIDE CONFLICT ("no mounting order among datum's
@@ -5267,6 +5268,8 @@ measured failure — not a false alarm.
   that. Free the way of the push.
 - `parts-collide`: two parts, or a bolt and a part, stand in each other in the finished machine. Move one, or cut room for it.
 - `spring-refused`: the spring itself is refused where it stands, with the code that is named.
+- `stroke-blocked`: a coil is pressed together between its two seats along its axis, and one of them is in the way of the
+  coil on that stroke. Clear the room of the coil up to its free length.
 - `never-apart`: no motion takes the two parts apart. Make the opening larger than what goes through, or cut one of the parts in two.
 
 Exit `1`. `build`, `export` and `verify` refuse a machine with retained joints then (`E0737`).

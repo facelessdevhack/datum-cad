@@ -65,11 +65,12 @@ pub struct Stuck {
 }
 
 impl Stuck {
-    /// The first [`SAID`] of these `parts` in the state `present` of a search that takes the machine apart.
+    /// The first [`SAID`] of these `parts` in the state `present` of a search that takes the machine apart. How far one
+    /// comes is asked of those that are `free` of springs, which hold a part by more than being in its way.
     pub(super) fn of(
         geom: &LocatedGeom<'_>,
         backend: &mut impl GeometryBackend,
-        parts: &[usize],
+        (parts, free): (&[usize], &dyn Fn(usize) -> bool),
         present: &[bool],
     ) -> Vec<Stuck> {
         let names = member_display_names(geom.design, geom.graph);
@@ -82,7 +83,10 @@ impl Stuck {
             member: names.get(x).map(|_| x),
         };
         let told = parts.iter().take(SAID).map(|&m| {
-            let (farthest, by) = geom.farthest(backend, m, present);
+            let (farthest, by) = match free(m) {
+                true => geom.farthest(backend, m, present),
+                false => (None, Vec::new()),
+            };
             Stuck {
                 part: body(m),
                 farthest,
@@ -113,16 +117,16 @@ impl Stuck {
 }
 
 impl NoWay {
-    /// The parts `stuck` in the state `present` of a search that takes the machine apart.
+    /// The parts `stuck` in the state `present` of a search that takes the machine apart ([`Stuck::of`]).
     pub(super) fn of(
         geom: &LocatedGeom<'_>,
         backend: &mut impl GeometryBackend,
-        stuck: &[usize],
+        (stuck, free): (&[usize], &dyn Fn(usize) -> bool),
         present: &[bool],
         tried: &str,
     ) -> NoWay {
         NoWay {
-            stuck: Stuck::of(geom, backend, stuck, present),
+            stuck: Stuck::of(geom, backend, (stuck, free), present),
             more: stuck.len().saturating_sub(SAID),
             tried: tried.into(),
             ..NoWay::default()

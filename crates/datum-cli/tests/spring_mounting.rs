@@ -97,6 +97,34 @@ fn lip_obstructs_relaxed_entry_only() {
     assert!(err.contains("W0832") && !err.contains("E08"), "{err}");
 }
 
+// Value: protects=a seat that is itself in the way of its coil's closing stroke is a proof, for a coil is pressed together
+// along its axis only: the lip begins 36.5 mm over the seat, and the coil is 38 mm long before it is pressed to 32;
+// fails_when=it is only not found (exit 3), or a lip over all of the stroke is one, too (the test above); why_new=#517;
+// seam=none; no_claim=a seat that bends or is bought.
+#[test]
+fn a_seat_in_the_way_of_its_own_coil_is_proven() {
+    let src = CAPTURED
+        .replace(
+            "let base = fuse(box(48mm, 24mm, 4mm), post, pin);",
+            "let tower = move(box(2mm, 8mm, 39mm), 0mm, 8mm, 3mm);
+    let lip = move(box(5mm, 8mm, 1.5mm), 1mm, 8mm, 40.5mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin, tower, lip);",
+        )
+        .replace(
+            "let cap = cut(box(48mm, 24mm, 4mm), hole);",
+            "let notch = move(box(8mm, 10mm, 6mm), -1mm, 7mm, -1mm);
+    let cap = cut(cut(box(48mm, 24mm, 4mm), hole), notch);",
+        );
+    let (out, err) = assemble(&src, 1);
+    let proof = "proven: spring #0 is pressed together between its two seats along its axis only, and `base` \
+                 (part #0), one of them, is itself in the way of the coil on that stroke";
+    assert!(
+        verdict(&out).starts_with("NO-ORDER: ") && verdict(&out).ends_with(proof),
+        "{out}"
+    );
+    assert!(err.contains("[E0840]"), "{err}");
+}
+
 #[test]
 fn sideways_closure_has_no_bounded_compression_stroke() {
     // The cap clears the shortened rod and slides onto its bond from the side.
@@ -303,7 +331,7 @@ fn a_closing_member_over_a_bolt_into_the_place_goes_in_past_that() {
     let (out, _) = assemble(&on_a_table(opening, side), 0);
     in_order(&out, [close, release, set, bolt]);
     let roof = "move(box(6mm, 60mm, 90mm), -16mm, -18mm, 0mm), move(box(80mm, 60mm, 6mm), -16mm, -18mm, 84mm)";
-    let (out, _) = assemble(&on_a_table(none, roof), 1);
+    let (out, _) = assemble(&on_a_table(none, roof), 3);
     assert!(!verdict(&out).starts_with("ORDERED:"), "{out}");
     let why = "`cap` (part #1), in the way of `ISO 4762 M3x12`, would have to go in after that, when the machine \
                stands in its place (`place`): `table` (part #2) is in its way then";
@@ -827,13 +855,14 @@ fn main() {{
          move(box(4mm, 72mm, 22.5mm), -38mm, -138mm, -4mm), \
          move(box(88mm, 4mm, 22.5mm), -38mm, -66mm, -4mm)",
     );
-    let (out, err) = assemble(&boxed, 3);
+    let (out, err) = assemble(&boxed, 1);
     assert!(
         out.contains("1 of 5 withdrawals verified before the deepest stall")
+            && out.contains("proven: `upper_half` (part #3) never gets out of `base` (part #0)")
             && !out.contains("pre-assembled"),
         "{out}"
     );
-    assert!(err.contains("W0832"), "{err}");
+    assert!(err.contains("E0840"), "{err}");
 }
 
 // A printed coil pushes a lid up two guide pins against their heads (the upper end of its
@@ -1355,9 +1384,11 @@ fn the_bolts_that_tie_a_group_to_a_reference_go_in_after_it() {
         assert_eq!(src.matches(from).count(), 1, "{from}");
         src.replace(from, to)
     });
-    let (out, _) = assemble(&bolted, 1);
+    // (Not proven: that the roof is there before them is so only in the orders that were tried.)
+    let (out, _) = assemble(&bolted, 3);
     assert!(
-        !verdict(&out).starts_with("ORDERED:") && out.matches("OBSTRUCTED: fastener").count() == 2,
+        out.contains("\nINDETERMINATE: no way found for ")
+            && out.matches("INDETERMINATE: fastener").count() == 2,
         "{out}"
     );
     let roof = "move(box(76mm, 72mm, 3mm), 62mm, -134mm, 7mm)";
@@ -1626,7 +1657,7 @@ fn a_held_lid_compresses_its_coil_only_on_a_guide_already_in() {
     let (out, err) = assemble(&open, 3);
     assert!(
         out.contains(
-            "INDETERMINATE: no mounting order among single parts and pre-assembled groups: \
+            "; no mounting order among single parts and pre-assembled groups: \
              `lid` (member #1) may compress printed coil spring #0 only with its guide `rod` \
              (member #3) already fastened to the first seat `base` (member #0), but with `rod` \
              (member #3) in, `lid` (member #1) cannot go in (going in down (−Z) it meets `rod` \
@@ -1800,7 +1831,7 @@ fn verdict(out: &str) -> &str {
         .find(|l| {
             l.starts_with("ORDERED:")
                 || l.starts_with("NO-ORDER:")
-                || l.starts_with("INDETERMINATE:")
+                || l.starts_with("INDETERMINATE:") && !l.contains(": fastener at connector")
         })
         .unwrap_or("")
 }
@@ -2166,9 +2197,11 @@ fn a_square_shoulder_moving_into_the_loaded_turns_leaves_the_carry_unproven() {
     assert_eq!(step.matches("3.5mm);").count(), 4);
     let (out, err) = assemble(&step, 3);
     assert!(
-        verdict(&out).starts_with(
-            "INDETERMINATE: no mounting order among single parts and pre-assembled groups: `lid`"
-        ) && verdict(&out).ends_with(
+        verdict(&out).starts_with("INDETERMINATE: no way found for `lid` (part #1); tried: ")
+            && verdict(&out).contains(
+                "; no mounting order among single parts and pre-assembled groups: `lid`"
+            )
+            && verdict(&out).ends_with(
             "is not proven: the Ø16.3 section of `rod1` (member #2) ends in a square shoulder 0.5 \
              mm from the first seat, inside spring #0's turns for the whole stroke: it moves from \
              2.5 mm to 0.5 mm from that seat, into turns that sat on the thinner section between \

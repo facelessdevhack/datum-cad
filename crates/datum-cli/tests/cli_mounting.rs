@@ -160,7 +160,7 @@ fn without_an_order_the_stuck_part_is_named() {
     let out = datum(&["assembly", built.design().to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("NO-ORDER"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("INDETERMINATE: no way found for `plug`"));
 }
 
 // Value: protects=a model whose bolts could not be placed is not the assembly somebody would
