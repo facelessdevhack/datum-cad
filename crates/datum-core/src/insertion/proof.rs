@@ -256,45 +256,28 @@ pub(super) fn never_fit(
     connectors.into_iter().filter(rests).collect()
 }
 
-impl LocatedGeom<'_> {
-    /// Whether what keeps a ride's chain out of its track is the chain or the track itself, without any hardware
-    /// that is on them.
-    pub(super) fn proof_of_a_chain(
-        &self,
-        checked: &[crate::ride_assembly::ChainAssembly],
-    ) -> Option<Proof> {
-        let setups = crate::ride::setups(self.design, self.graph);
-        let failed = checked.iter().any(|ca| {
-            let (Some(t), Some(Ok(own))) = (&ca.thread, setups.get(ca.ride)) else {
-                return false;
-            };
-            let is_own = |m: &usize| *m == own.track_member || own.links.contains(m);
-            let holds_one = |h: usize| self.item(h).is_none_or(|i| i.members.iter().any(is_own));
-            let members = 0..self.graph.parts.len();
-            if self.pieces().any(holds_one)
-                || !members
-                    .filter(is_own)
-                    .all(|m| is_stiff(self.design, self.graph, m))
-            {
-                return false;
-            }
-            let bends = t
-                .ranges
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .is_some_and(|r| {
-                    let mut all = r.ranges.iter().flat_map(|r| &r.measures);
-                    all.any(|(_, d)| d.verdict == crate::route::Verdict::Fail)
-                });
-            let hits = t
-                .pairs
-                .iter()
-                .any(|(_, p)| p.status == Status::Fail && is_own(&p.a) && is_own(&p.b));
-            bends || hits
-        });
-        failed.then(|| Why::Chain.into())
-    }
+/// The proof that one of the chains that were not found to go together (`checked`) does not even in its own track with
+/// nothing else there: the steps of a chain are prescribed.
+pub(super) fn of_a_chain(
+    design: &Design,
+    (graph, solved): (&AssemblyGraph, &crate::assembly::SolveResult),
+    placements: &Placements,
+    checked: &[crate::ride_assembly::ChainAssembly],
+    backend: &mut impl GeometryBackend,
+) -> Option<Proof> {
+    use crate::ride_assembly::{check_alone, own_members};
+    let setups = crate::ride::setups(design, graph);
+    let failed = checked.iter().filter(|ca| ca.status() == Status::Fail);
+    let mut failed = failed.filter_map(|ca| setups.get(ca.ride)?.as_ref().ok());
+    let is_blocked = failed.any(|own| {
+        let mut members = own_members(design, graph, solved, own).into_iter();
+        members.all(|m| is_stiff(design, graph, m))
+            && check_alone(design, graph, solved, placements, own, backend).status() == Status::Fail
+    });
+    is_blocked.then(|| Why::Chain.into())
+}
 
+impl LocatedGeom<'_> {
     /// The proof that some bolt or some joint cannot be put together past its own two parts, in whatever order, and
     /// the connectors of all bolts of which that is so.
     pub(super) fn proof(

@@ -2009,8 +2009,8 @@ fn solve_order_located_on(
                         hardware_steps.insert(done - 1, step);
                     }
                 }
-                let failed = checked.iter().any(|ca| ca.status() == Status::Fail);
-                chain_proof = failed.then(|| geom.proof_of_a_chain(&checked)).flatten();
+                chain_proof =
+                    proof::of_a_chain(design, (graph, solved), &placements, &checked, backend);
                 for ca in checked {
                     lines.push(ca.summary(&names));
                     chain_diagnostics.extend(ca.diagnostics(design, &names));

@@ -548,32 +548,124 @@ fn a_channel_too_low_to_thread_through_is_e0765() {
     assert!(stdout.contains(proven), "{stdout}");
 }
 
-// Value: protects=a chain is proven to have no way in only where its own track is in the way (a cover that is a
-// part of its own might go on later); fails_when=nothing is proven of a track that is its own roof.
-#[test]
-fn a_track_with_a_roof_of_its_own_too_low_is_proven() {
-    let mut src = source();
-    for (from, to) in [
-        ("floor: Length) -> Solid {\n    let plate", "floor: Length, top: Length) -> Solid {\n    let plate"),
+/// The stand-in with these changes, each of which it has once.
+fn changed(changes: &[(&str, &str)]) -> String {
+    changes.iter().fold(source(), |src, (from, to)| {
+        assert_eq!(
+            src.matches(from).count(),
+            1,
+            "the stand-in has changed: {from}"
+        );
+        src.replace(from, to)
+    })
+}
+
+const PLATE: &str = "floor: Length) -> Solid {\n    let plate";
+const PLATE_AND_TOP: &str = "floor: Length, top: Length) -> Solid {\n    let plate";
+const BODY: &str = "let body = fuse(plate, post);";
+const FLOOR: &str = "base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);";
+const RIDE: &str = "0mm, slide);";
+
+/// Where the roof of [`roofed`] is, it is of one piece with the track here.
+fn roof_of_its_own(gap: &str, assembly: &str) -> String {
+    changed(&[
+        (PLATE, PLATE_AND_TOP),
         (
-            "let body = fuse(plate, post);",
+            BODY,
             "let roof = fuse(move(box(16mm, 32mm, 3mm), -8mm, r - 12mm, top), move(box(16mm, 4mm, top - floor), -8mm, r + 16mm, floor));
     let body = fuse(plate, post, roof);",
         ),
         (
-            "base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);",
-            "base(l, r, -(4mm + j.receiver_bottom) - 4.5mm, j.mover_top + 3.5mm);",
+            FLOOR,
+            &format!("base(l, r, -(4mm + j.receiver_bottom) - 4.5mm, j.mover_top + 4mm + {gap});"),
         ),
-        ("0mm, slide);", "0mm, slide, thread_from(200mm));"),
-    ] {
-        assert_eq!(src.matches(from).count(), 1, "the stand-in has changed: {from}");
-        src = src.replace(from, to);
-    }
-    let (code, stdout, stderr) = run(&["assembly", &write("roof_of_its_own", &src)]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
-    assert!(stderr.contains("[E0765]"), "{stderr}");
+        (RIDE, &format!("0mm, slide{assembly});")),
+    ])
+}
+
+/// That there is proven to be no order for this source, by the prescribed steps of its chain, with an error of this code.
+fn chain_is_proven(stem: &str, src: &str, code: &str) {
+    let (exit, stdout, stderr) = run(&["assembly", &write(stem, src)]);
+    assert_eq!(exit, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains(code), "{stderr}");
     let proven = "proven: the chain goes into its track in the prescribed way only";
     assert!(stdout.contains(proven), "{stdout}");
+}
+
+// Value: protects=a chain is proven to have no way in only where its own track is in the way (a cover that is a
+// part of its own might go on later); fails_when=nothing is proven of a track that is its own roof.
+#[test]
+fn a_track_with_a_roof_of_its_own_too_low_is_proven() {
+    let src = roof_of_its_own("-0.5mm", ", thread_from(200mm)");
+    chain_is_proven("roof_of_its_own", &src, "[E0765]");
+}
+
+// Value: protects=a chain whose prescribed way in ends in its own track is proven to have none, where it is threaded in and
+// where it is laid in; fails_when=only the pull along the path is read, which waits for a clear entry; why_new=second reader;
+// seam=none; no_claim=a cover of its own (`a_threading_entry_where_the_channel_is_closed_is_named`).
+#[test]
+fn a_way_in_through_a_roof_of_the_track_itself_is_proven_to_be_none() {
+    for (stem, assembly) in [("own_entry", ", thread_from(93mm)"), ("own_laid", "")] {
+        chain_is_proven(stem, &roof_of_its_own("3mm", assembly), "[E0764]");
+    }
+}
+
+// Value: protects=the same of the closing snap, which has no room for its stroke under a roof of the track itself;
+// fails_when=only the way in is read; why_new=found by reading; seam=none; no_claim=a roof that is a part of its own
+// (`a_closing_snap_without_room_for_its_stroke_names_the_roof`).
+#[test]
+fn a_closing_snap_under_a_roof_of_the_track_itself_is_proven_to_have_no_room() {
+    let low = |of: &str| of.replace("25mm, datum_z()", "15mm, datum_z()");
+    let post = "let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);";
+    let idler = "let body = cylinder(14mm, 25mm, datum_z());";
+    let src = changed(&[
+        (post, &low(post)),
+        (idler, &low(idler)),
+        (PLATE, PLATE_AND_TOP),
+        (
+            BODY,
+            "let roof = fuse(move(box(100mm, 130mm, 3mm), -50mm, -50mm, top), move(box(100mm, 4mm, top - floor), -50mm, -55mm, floor));
+    let body = fuse(plate, post, roof);",
+        ),
+        (
+            FLOOR,
+            "base(l, r, -(4mm + j.receiver_bottom) - 4.5mm, j.mover_top + 5mm);",
+        ),
+        (RIDE, "0mm, slide, thread_from(93mm, (0, -1, 0)));"),
+    ]);
+    chain_is_proven("own_closing", &src, "[E0767]");
+}
+
+// Value: protects=what a link carries might go onto it when the chain is in its track, so nothing is proven by that;
+// fails_when=the chain is judged with all that is on it; why_new=found by reading; seam=none; no_claim=whether the arm
+// can go on there.
+#[test]
+fn an_arm_on_a_link_under_a_hook_of_the_track_is_no_proof() {
+    // (The arm reaches from the middle of the top run under a hook beside the chain.)
+    let src = changed(&[
+        (PLATE, PLATE_AND_TOP),
+        (
+            BODY,
+            "let hook = fuse(move(box(16mm, 15mm, 3mm), -8mm, r + 10mm, top), move(box(16mm, 4mm, top - floor), -8mm, r + 21mm, floor));
+    let body = fuse(plate, post, hook);",
+        ),
+        (
+            "    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);",
+            "    let arm = box(4mm, 20mm, 3mm);
+    let on = move(cylinder(1mm, 1mm, datum_z()), pitch / 2, 0mm, j.mover_top + 4mm);
+    let foot = move(cylinder(1mm, 1mm, datum_z()), 2mm, 18mm, 0mm);
+    glue(provide(b3.top, Seat { d: 1mm }, on), provide(arm.foot, Seat { d: 1mm }, foot));
+    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm, j.mover_top + 8mm);",
+        ),
+        ("b7);\n    chain.material", "b7, arm);\n    chain.material"),
+    ]);
+    let (code, stdout, stderr) = run(&["assembly", &write("arm_under_a_hook", &src)]);
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[W0750]") && stderr.contains("(b3)"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("proven: "), "{stdout}");
 }
 
 /// An entry under the roof: the links do not go in there past the cover, a part of its own.
