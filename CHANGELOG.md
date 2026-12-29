@@ -12,6 +12,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   its own, and a pinion on a moving carriage jumped off its shaft: 31.8 mm in the middle of a 6 mm drag. A body now glides in the frame of the part it
   is jointed to, and a coil spring goes with the part its first seat is on.
 
+## [0.46.52.0] - 2026-12-29
+
+### Fixed
+
+- **What is fixed to a part with a printed screw thread turns with it, in every check.** Nobody knows at which angle such a part ends when it is tight, so the
+  checks take it at every angle; what is glued, bolted or snapped to it stayed where it was drawn. A lever that hits the tag on a knob passed (#597), and a cap
+  bolted to a knob found no hole (#592). Now the part and all that is fixed to it, with its screws, washers and nuts, are one unit: inside of it bodies stand
+  as drawn, to everything else they are what they take up in a turn. What is held at a second place does not turn. Collision, motion, springs, retention, tool
+  access, the order and `verify` ask the same question.
+- **STEP files with units written in another way are read** (#616): degrees with `NAMED_UNIT(*)`, as Creo writes them, and the parts of the steradian in
+  another order. A unit that cannot be read is an error now; before, a damaged prefix could make a body a thousand times too large. By @facelessdevhack (#619).
+
 ## [0.46.51.0] - 2026-12-29
 
 ### Fixed

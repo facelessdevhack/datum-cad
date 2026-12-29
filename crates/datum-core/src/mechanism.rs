@@ -27,6 +27,7 @@ use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 use crate::path_rail::ON_RACK_MM;
 
 mod follow;
+pub mod turning;
 pub(crate) use follow::unsaid;
 pub use follow::{Halt, Route, Stop};
 use follow::{Leg, NotFollowed, Work};
@@ -2377,7 +2378,7 @@ fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
 /// - every SCREWED part (the part of a `screw` that turns, [`screwed_members`]: the thread
 ///   side unless `turning(…)` says otherwise) replaced, after lowering, by its
 ///   TURN ENVELOPE (`turn_envelope_bands`): its final angle is not controlled (a hex
-///   head stops anywhere), so it is checked at every angle at once.
+///   head stops anywhere), so it is checked at every angle at once. So is what is fixed to it ([`turning`]).
 ///
 /// The view keeps its deliverable explicit (`scope_root`), since rewritten thread
 /// subtrees leave unreferenced nodes behind. Real geometry (exports, the retention
@@ -3375,6 +3376,8 @@ pub struct UntracedTurn {
     pub why: String,
     /// `true` on the retention (subset) view: its turn CORE; else its turn ENVELOPE.
     pub core: bool,
+    /// Whether it is the part with the thread; else it turns with that one, or beside it.
+    pub own: bool,
 }
 
 impl UntracedTurn {
@@ -3385,6 +3388,13 @@ impl UntracedTurn {
         } else {
             "turn envelope"
         };
+        if !self.own {
+            return format!(
+                "a printed screw turns part #{} `{}` against the others, and it is there at its modeled \
+                 angle only ({})",
+                self.member, self.name, self.why
+            );
+        }
         format!(
             "screwed part #{} `{}` stands at its modeled angle only (its {what} cannot be built: \
              {}; W0771)",
@@ -3409,8 +3419,11 @@ impl UntracedTurn {
         };
         crate::diag::Diagnostic::warning(
             format!(
-                "the {what} of screwed part #{} `{}` cannot be built ({}): {consequence}",
-                self.member, self.name, self.why
+                "the {what} of {}part #{} `{}` cannot be built ({}): {consequence}",
+                if self.own { "screwed " } else { "" },
+                self.member,
+                self.name,
+                self.why
             ),
             design
                 .shapes
@@ -3430,86 +3443,19 @@ pub fn untraced_note(untraced: &[UntracedTurn], members: &[usize]) -> Option<Str
         .map(UntracedTurn::note)
 }
 
-/// Replace every SCREWED member's placed handle by its turn envelope (`check_view`
-/// designs only; its turn core on the retention view). Returns the members whose envelope
-/// / core could not be traced — they stay at their modeled angle (`W0771`, see
-/// [`UntracedTurn`]).
+/// Replace the placed handle of every member that a printed screw turns, or that is fixed to one of these
+/// ([`turning::Turns`]), by its turn envelope (`check_view` designs only; its turn core on the retention view): what it is
+/// for all that does not turn with it. Returns how the members stand to each other, and those whose envelope / core could
+/// not be traced: they stay at their modeled angle (`W0771`, see [`UntracedTurn`]).
 pub fn substitute_turn_envelopes(
     design: &Design,
     backend: &mut impl crate::geom::GeometryBackend,
     placements: &mut crate::geom::Placements,
-) -> Vec<UntracedTurn> {
-    let mut untraced = Vec::new();
-    if !design.check_view || design.screws.is_empty() {
-        return untraced;
+) -> (turning::Standing, Vec<UntracedTurn>) {
+    match design.check_view && !design.screws.is_empty() {
+        true => turning::Standing::build(design, backend, placements),
+        false => Default::default(),
     }
-    let graph = crate::assembly::build_graph(design);
-    let solved = crate::assembly::solve(design, &graph);
-    let names = crate::assembly::member_display_names(design, &graph);
-    let core = design.view_subset;
-    for (member, iface, _) in screwed_members(design, &graph) {
-        let Some(part) = graph.parts.get(member) else {
-            continue;
-        };
-        let skip = |why: String| UntracedTurn {
-            member,
-            shape: part.shape,
-            name: names
-                .get(member)
-                .cloned()
-                .unwrap_or_else(|| format!("part #{member}")),
-            why,
-            core,
-        };
-        let frame = match crate::assembly::interface_member_frame(design, iface, part.shape) {
-            Ok(Some(f)) => f,
-            _ => {
-                untraced.push(skip("its thread frame cannot be derived".into()));
-                continue;
-            }
-        };
-        let Some(world) =
-            crate::assembly::world_interface_frame(design, &graph, &solved, iface, member)
-        else {
-            untraced.push(skip(
-                "its thread's solved world frame cannot be derived".into(),
-            ));
-            continue;
-        };
-        if design.view_subset {
-            // The retention view: the turn CORE (a subset).
-            let built = build_turn_core(design, part.shape, (&frame, &world), backend);
-            match built {
-                Ok(Some(h)) => {
-                    for slot in placements.iter_mut().filter(|(s, _)| *s == part.shape) {
-                        slot.1 = h;
-                    }
-                }
-                // Nothing kept at every angle: the part's own geometry stays — at its modeled
-                // angle it may stop what the part at another angle would not, so the
-                // retention proofs never count it (W0771).
-                Ok(None) => untraced.push(skip("nothing of it is kept at every angle".into())),
-                Err(e) => untraced.push(skip(format!("the kernel failed: {}", e.message))),
-            }
-            continue;
-        }
-        let bands = match turn_envelope_bands(design, part.shape, &frame) {
-            Ok(b) => b,
-            Err(why) => {
-                untraced.push(skip(why));
-                continue;
-            }
-        };
-        match build_bands(backend, &bands, &world) {
-            Ok(h) => {
-                for slot in placements.iter_mut().filter(|(s, _)| *s == part.shape) {
-                    slot.1 = h;
-                }
-            }
-            Err(e) => untraced.push(skip(format!("the kernel failed: {}", e.message))),
-        }
-    }
-    untraced
 }
 
 /// What the solid `member` keeps at every angle about the axis `frame` ([`turn_core_bands`]), standing at `world`.
@@ -3530,21 +3476,6 @@ fn build_turn_core(
     }
     let gone = build_bands(backend, &remove, world)?;
     backend.cut(core, gone).map(Some)
-}
-
-/// What a printed screw or nut (`member`, its thread interface: [`screwed_members`]) has where it stands whatever
-/// angle it is turned to in the end. `None`: nothing, or that is not known.
-pub(crate) fn turn_core(
-    design: &Design,
-    graph: &crate::assembly::AssemblyGraph,
-    solved: &crate::assembly::SolveResult,
-    (member, iface): (usize, usize),
-    backend: &mut impl crate::geom::GeometryBackend,
-) -> Option<crate::geom::Handle> {
-    let shape = graph.parts.get(member)?.shape;
-    let frame = crate::assembly::interface_member_frame(design, iface, shape).ok()??;
-    let world = crate::assembly::world_interface_frame(design, graph, solved, iface, member)?;
-    build_turn_core(design, shape, (&frame, &world), backend).ok()?
 }
 
 /// Build envelope `bands` (in an axis frame) as one solid placed at `world`.

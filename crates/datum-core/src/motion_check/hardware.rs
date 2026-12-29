@@ -13,6 +13,7 @@ use crate::fitted::room::{Body, Place, Room, Told};
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::spots::told;
 use crate::ir::Design;
+use crate::mechanism::turning::Standing;
 use crate::mechanism::{place, UntracedTurn};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +39,8 @@ pub(super) struct Swept<'s> {
 
 pub(super) struct Hardware<'a> {
     room: Option<Room<'a>>,
+    /// How the bodies stand to each other, and which turns of printed screws both of a pair here go along with.
+    past: Option<(&'a Standing, Vec<usize>)>,
 }
 
 /// The solids of the members, their boxes at the build pose, and those in their own frames.
@@ -130,20 +133,31 @@ enum Judged<'h> {
 
 impl<'a> Hardware<'a> {
     pub(super) fn none() -> Self {
-        Hardware { room: None }
+        let (room, past) = (None, None);
+        Hardware { room, past }
     }
 
-    /// `members`: their solids at the build pose.
+    fn turn(&mut self, backend: &mut impl GeometryBackend) {
+        if let Some((room, (standing, shared))) = self.room.as_mut().zip(self.past.as_ref()) {
+            room.turn(standing, shared, backend);
+        }
+    }
+
+    /// `members`: their solids at the build pose, as they are drawn. `past`: for which pairs.
     pub(super) fn of(
         design: &'a Design,
         at: (&'a AssemblyGraph, &'a SolveResult),
         members: &[Option<Handle>],
+        past: (&'a Standing, Vec<usize>),
         backend: &mut impl GeometryBackend,
     ) -> Self {
         let room = Room::of(design, at, members, backend);
-        Hardware {
+        let mut own = Hardware {
             room: Some(room).filter(|r| !r.bodies.is_empty()),
-        }
+            past: Some(past),
+        };
+        own.turn(backend);
+        own
     }
 
     fn bodies(&self) -> &[Body] {
@@ -172,6 +186,7 @@ impl<'a> Hardware<'a> {
             room.renew(backend);
             all.is_known = room.is_known();
         }
+        self.turn(backend);
         for (k, body) in self.bodies().iter().enumerate() {
             if body.like != k {
                 continue;
@@ -200,11 +215,18 @@ impl<'a> Hardware<'a> {
         all
     }
 
-    /// Whether the bodies `a` and `b` are asked about: no piece against the two parts that it holds together, nor against one of
-    /// its own bolt.
+    /// Whether the bodies `a` and `b` are asked about here: no piece against the two parts that it holds together, nor against one
+    /// of its own bolt.
     pub(super) fn asks(&self, all: &All, a: usize, b: usize) -> bool {
         let members = all.handles.len() - all.of.len();
         let piece = |k: usize| Some(&self.bodies()[all.of[k.checked_sub(members)?].0].fitted);
+        let on = |k: usize| piece(k).map_or([k; 2], |p| p.joins);
+        let is_here = |(standing, shared): &(&Standing, Vec<usize>)| {
+            standing.is_trivial() || standing.turns.shared(on(a), on(b)) == *shared
+        };
+        if !self.past.as_ref().is_none_or(is_here) {
+            return false;
+        }
         match (piece(a), piece(b)) {
             (None, None) => true,
             (Some(p), None) => !p.joins.contains(&b),
@@ -240,8 +262,9 @@ impl<'a> Hardware<'a> {
         };
         if open.iter().flatten().any(|&k| is_loose(k)) {
             room.look(backend);
+            self.turn(backend);
         }
-        let room = &*room;
+        let Some(room) = &self.room else { return };
         let measured = Measured {
             of: &all.of,
             members,

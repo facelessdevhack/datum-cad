@@ -1056,3 +1056,77 @@ fn main() {{
         assert!(found.contains(&code.to_string()), "{emits} {found:?}");
     }
 }
+
+/// A knob (1) in a base (0), its axis through the origin. On it a tag (2) is glued and a grip (3) turns on a pin; beside the
+/// axis a small screw (4) is in it, a cap (5) on that; on the axis its own stud goes up into a nut (6), a flag (7) on that.
+/// `MORE` may join them once more.
+const KNOB: &str = r#"
+struct Pin { d: Length }
+fn at(x: Length, y: Length, z: Length) -> Solid { return move(cylinder(1mm, 1mm, datum_z()), x, y, z); }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let hole = rotate(printed_thread_hole(10mm, 2mm, 9mm), 1, 0, 0, 180deg);
+    let base = cut(move(box(90mm, 90mm, 12mm), -45mm, -45mm, -12mm), hole);
+    let thread = rotate(printed_thread(10mm, 2mm, 8mm), 1, 0, 0, 180deg);
+    let stud = move(printed_thread(8mm, 1.5mm, 10mm), 0mm, 0mm, 8mm);
+    let small = move(rotate(printed_thread_hole(6mm, 1.5mm, 6mm), 1, 0, 0, 180deg), 12mm, 0mm, 8mm);
+    let knob = cut(fuse(cylinder(40mm, 8mm, z), move(cylinder(6mm, 20mm, z), -12mm, 0mm, 1mm), thread, stud), small);
+    let tag = move(box(4mm, 4mm, 3mm), -2mm, 10mm, 8mm);
+    let grip = move(cut(cylinder(12mm, 10mm, z), cylinder(6.8mm, 10mm, z)), -12mm, 0mm, 9mm);
+    let own = move(rotate(printed_thread(6mm, 1.5mm, 5mm), 1, 0, 0, 180deg), 12mm, 0mm, 8mm);
+    let grub = fuse(move(cylinder(8mm, 3mm, z), 12mm, 0mm, 8mm), own);
+    let cap = move(cylinder(8mm, 2mm, z), 12mm, 0mm, 11mm);
+    let bore = move(rotate(printed_thread_hole(8mm, 1.5mm, 9mm), 1, 0, 0, 0deg), 0mm, 0mm, 8mm);
+    let nut = cut(move(cylinder(14mm, 8mm, z), 0mm, 0mm, 8mm), bore);
+    let flag = move(box(4mm, 20mm, 2mm), -2mm, 0mm, 16mm);
+    screw(hole, thread);
+    glue(provide(knob.a, Pin { d: 1mm }, at(0mm, 12mm, 8mm)), provide(tag.a, Pin { d: 1mm }, at(0mm, 12mm, 8mm)));
+    pivot(provide(knob.p, Pin { d: 6mm }, move(cylinder(6mm, 10mm, z), -12mm, 0mm, 9mm)), provide(grip.p, Pin { d: 6.8mm }, move(cylinder(6.8mm, 10mm, z), -12mm, 0mm, 9mm)));
+    screw(small, own);
+    glue(provide(grub.b, Pin { d: 1mm }, at(12mm, 0mm, 11mm)), provide(cap.b, Pin { d: 1mm }, at(12mm, 0mm, 11mm)));
+    screw(bore, stud);
+    glue(provide(nut.c, Pin { d: 1mm }, at(0mm, 5mm, 16mm)), provide(flag.c, Pin { d: 1mm }, at(0mm, 5mm, 16mm)));
+MORE
+    emit assembly(base, knob, tag, grip, grub, cap, nut, flag);
+}
+"#;
+
+// Value: protects=what turns with each printed screw: all that is fixed to the part it turns, also over other screws and over a nut on
+// the same axis; what turns on a joint there goes along with it; and what something else holds stays, the part itself alone is taken
+// round; fails_when=the units end at the first connector, a nut on the axis counts as a second hold, or a real one does not;
+// why_new=only the part with the thread was known; seam=none; no_claim=the bodies (datum-occt, `turns_with_its_screw`)
+#[test]
+fn what_is_fixed_to_a_screwed_part_is_in_its_unit() {
+    use datum_core::mechanism::turning::Turns;
+    let units_of = |source: &str| {
+        let d = accepted(source);
+        let g = build_graph(&d);
+        let named = |of: &[bool]| (0..of.len()).filter(|&m| of[m]).collect::<Vec<_>>();
+        let turns = Turns::of(&d, &g, &solve(&d, &g));
+        let each = turns
+            .all
+            .iter()
+            .map(|t| (t.member, named(&t.round), named(&t.along)));
+        each.collect::<Vec<_>>()
+    };
+    let units = |more: &str| units_of(&KNOB.replace("MORE", more));
+    let small = (4, vec![4, 5], vec![4, 5]);
+    let to_the_nut = (1, vec![1, 2, 4, 5], vec![1, 2, 3, 4, 5]);
+    let free = (1, vec![1, 2, 4, 5, 6, 7], vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(units(""), [free.clone(), small.clone(), to_the_nut.clone()]);
+    // A bolt on the axis holds the knob to the base at any angle.
+    let bolt = "    bolt(provide(base.d, Pin { d: 3mm }, move(cylinder(3mm, 1mm, z), 0mm, 0mm, -5mm)), provide(knob.d, Pin { d: 3mm }, move(cylinder(3mm, 1mm, z), 0mm, 0mm, -5mm)), cap_screw(M3, 10));";
+    assert_eq!(units(bolt), [free, small.clone(), to_the_nut.clone()]);
+    // One that turns on the axis itself stays while the screw does.
+    let axle = |hub: &str| KNOB.replace("MORE", "").replace("-12mm, 0mm, 9mm", hub);
+    assert_eq!(units_of(&axle("0mm, 0mm, 9mm"))[0].2, [1, 2, 4, 5, 6, 7]);
+    let alone = |m: usize| (m, vec![m], vec![m]);
+    // The flag is held by the base, too: the nut stands, and the knob turns between the two.
+    let flag = "    glue(provide(base.h, Pin { d: 1mm }, at(0mm, 18mm, -5mm)), provide(flag.h, Pin { d: 1mm }, at(0mm, 18mm, -5mm)));";
+    let knob = (1, vec![1, 2, 4, 5], vec![1, 2, 3, 4, 5]);
+    assert_eq!(units(flag), [knob, small.clone(), to_the_nut]);
+    // So is the tag: nothing fixed to the knob turns, but for the small screw.
+    let tag = flag.replace("flag.h", "tag.h");
+    assert_eq!(units(&tag), [alone(1), small, alone(1)]);
+}

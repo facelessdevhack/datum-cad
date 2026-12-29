@@ -451,8 +451,9 @@ pub fn check_accessibility_with(
 
     // Build the assembly once, capturing each member's placed handle (same lowering
     // the collision check uses, so geometry and positions agree by construction).
-    let (placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
-        Ok(l) => (l.placements, l.untraced),
+    let lowered = lower_with_placements_with_warnings(design, backend);
+    let (placements, standing, untraced) = match lowered {
+        Ok(l) => (l.placements, l.standing, l.untraced),
         Err(diags) => {
             // The geometry could not be built: every fastener is indeterminate
             // (never a silent pass), attributing the lowering failure.
@@ -489,15 +490,18 @@ pub fn check_accessibility_with(
     let solids: Vec<Option<Handle>> = (graph.parts.iter())
         .map(|p| member_handle(&placements, p.shape))
         .collect();
+    let solids = standing.as_drawn(&solids);
     let settled = crate::insertion::spots::settle(design, graph, solved, &solids, false, backend);
     let mut out = Vec::with_capacity(fasteners.len());
     for f in &fasteners {
         let loose = settled.bolts.iter().find(|b| b.connector == f.connector);
+        // (What a printed screw turns has its bolts put in where it is drawn: it can be turned there till it is tight.)
+        let to_the_bolt = standing.placements_to([f.a, f.b], &placements);
         out.push(check_one_fastener(
             design,
             graph,
             solved,
-            &placements,
+            &to_the_bolt,
             &boxes,
             (f, loose),
             backend,
@@ -509,7 +513,11 @@ pub fn check_accessibility_with(
         let scanned: Vec<usize> = untraced
             .iter()
             .map(|u| u.member)
-            .filter(|&m| m != f.joined.0 && m != f.joined.1)
+            .filter(|&m| {
+                m != f.joined.0
+                    && m != f.joined.1
+                    && standing.turns.are_apart([m; 2], f.joined.into())
+            })
             .collect();
         if let Some(note) = crate::mechanism::untraced_note(&untraced, &scanned) {
             f.status = Status::Indeterminate;
