@@ -10,14 +10,14 @@ use occt_convert::ParameterisationType;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
 use occt_geom::{BSplineSurface, Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_geomfill::geomlib::planar_surface;
-use occt_gp::{Pnt, Pnt2d, XYZ};
+use occt_gp::{Pnt2d, XYZ};
 use occt_parallel::work;
 use occt_topo::brep::tool;
 use occt_topo::poly::{PolygonOnTriangulation, Triangulation};
 use occt_topo::{Edge, Explorer, Location, ShapeEnum, Vertex};
 
 use crate::error::{Answer, Failure};
-use crate::meshed::{sides_along, sides_of, MeshedFace, Side};
+use crate::meshed::{sides_along, MeshedFace, Side};
 
 /// A plane face and its triangles, by direction (mm).
 #[derive(Clone, Copy, Debug)]

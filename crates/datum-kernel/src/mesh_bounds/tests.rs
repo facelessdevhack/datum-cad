@@ -4,14 +4,14 @@ use occt_geom::geom2d::BSplineCurve2d;
 use occt_geom::{
     BSplineCurve, ConicalSurface, CylindricalSurface, SphericalSurface, ToroidalSurface,
 };
-use occt_gp::Ax3;
+use occt_gp::{Ax3, Pnt};
 use occt_topo::poly::HTriangulation;
 use occt_topo::{Builder, Shape};
 
 use super::*;
 use crate::context::{empty_ctx, private_copy};
 use crate::mesh_samples::to_triangle;
-use crate::meshed::mesh_coarsely;
+use crate::meshed::{mesh_coarsely, sides_of};
 use crate::meshes::{hold, COLLISION_LIMIT};
 use crate::second_look::tests::Random;
 
@@ -485,7 +485,8 @@ fn the_derivatives_are_within_their_bounds() {
         ((1.7, 2.6), (2.0001, 3.0001)),
         ((0.3, 0.5), (1.4, 2.5)),
     ];
-    let all: [(Surface, &[((f64, f64), (f64, f64))]); 6] = [
+    type Part = ((f64, f64), (f64, f64));
+    let all: [(Surface, &[Part]); 6] = [
         (
             CylindricalSurface::new(at, 7.0)
                 .map(Surface::Cylinder)
