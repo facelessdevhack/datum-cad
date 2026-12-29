@@ -1200,7 +1200,7 @@ fn main() {
     let link = move(box(105mm, 8mm, 4mm), -105mm, 0mm, 0mm);
     let base = fuse(askew(cut(bed, groove)), link, box(48mm, 24mm, 4mm), pin, post);
     // The slide: its T-shaped tenon is at x = 10 to 20 mm, so 30 mm further on it is out of the groove.
-    let slide = askew(fuse(blk(0mm, 39.8mm, 10mm, 25mm, 45mm), blk(10mm, 20mm, 1.8mm, 20mm, 26mm),
+    let slide = askew(fuse(blk(0mm, 39.8mm, 10mm, 25mm, 45mm), blk(10mm, 20mm, 1.8mm, 19mm, 26mm),
                            blk(10mm, 20mm, 3.8mm, 17.2mm, 19.8mm)));
     let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
     let cap = cut(box(48mm, 24mm, 4mm), hole);
