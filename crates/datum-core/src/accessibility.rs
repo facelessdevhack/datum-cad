@@ -489,7 +489,7 @@ pub fn check_accessibility_with(
     let solids: Vec<Option<Handle>> = (graph.parts.iter())
         .map(|p| member_handle(&placements, p.shape))
         .collect();
-    let settled = crate::insertion::spots::settle(design, graph, solved, &solids, backend);
+    let settled = crate::insertion::spots::settle(design, graph, solved, &solids, false, backend);
     let mut out = Vec::with_capacity(fasteners.len());
     for f in &fasteners {
         let loose = settled.bolts.iter().find(|b| b.connector == f.connector);

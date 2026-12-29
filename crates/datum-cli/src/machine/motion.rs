@@ -56,6 +56,7 @@ impl Machine<'_> {
             "joints": [],
             "pairs_left_out": 0,
             "pairs": [],
+            "near_hardware": [],
             "out_of_range": [],
             "not_closed_at_drive": [],
             "not_settled_at_drive": [],
@@ -86,6 +87,15 @@ impl Machine<'_> {
         });
         let listed: Vec<Value> = (pairs.into_iter())
             .filter_map(|pair| self.pair(s, scale, pair, in_text.as_ref()))
+            .collect();
+        let hardware: Vec<Value> = (s.fitted_gaps.iter())
+            .map(|g| {
+                json!({
+                    "between": g.names,
+                    "smallest_gap_mm": exact(g.gap),
+                    "smallest_gap_at_drive": scale.counted(g.at),
+                })
+            })
             .collect();
         let out_of_range: Vec<Value> = (s.out_of_range.iter())
             .map(|&(k, q, v)| {
@@ -130,6 +140,7 @@ impl Machine<'_> {
             "joints": joints,
             "pairs_left_out": all - listed.len(),
             "pairs": listed,
+            "near_hardware": hardware,
             "out_of_range": out_of_range,
             "not_closed_at_drive": s.unsolved.iter().map(|&q| scale.value(q)).collect::<Vec<_>>(),
             "not_settled_at_drive": s.unsettled.iter().map(|u| scale.value(u.0)).collect::<Vec<_>>(),

@@ -670,7 +670,7 @@ fn wherever_they_are(
     backend: &mut impl GeometryBackend,
 ) -> Vec<(Fitted, usize)> {
     let (design, graph) = (finished.design, finished.graph);
-    let settled = super::spots::settle(design, graph, &finished.solved, solids, backend);
+    let settled = super::spots::settle(design, graph, &finished.solved, solids, false, backend);
     let mut found = Vec::new();
     for bolt in settled.bolts.iter().filter(|b| b.complete) {
         let is_it =

@@ -1,0 +1,32 @@
+// A compression spring round a pin. The cap that presses it is held to the plate under it by two M3 screws with nuts, one beside the
+// coil. (That bolt is not shown to have a way in: only the clearance of the spring is asked.)
+struct Seat { d: Length }
+
+fn holes(from: Length, to: Length) -> Solid {
+    return fuse(move(cylinder(3.4mm, to - from, datum_z()), 23.5mm, 12mm, from), move(cylinder(3.4mm, to - from, datum_z()), 33mm, 5mm, from));
+}
+
+fn spring_fixture(force_min: Force = 39N) -> Part {
+    let post = move(box(8mm, 24mm, 32mm), 40mm, 0mm, 4mm);
+    let pin = move(cylinder(13mm, 34mm, datum_z()), 12mm, 12mm, 4mm);
+    let base = fuse(box(48mm, 24mm, 4mm), post, pin);
+    let hole = move(cylinder(13.6mm, 5mm, datum_z()), 12mm, 12mm, 0mm);
+    let cap = cut(box(48mm, 24mm, 4mm), fuse(hole, holes(-1mm, 5mm)));
+    let plate = cut(move(box(20mm, 24mm, 4mm), 20mm, 0mm, 4mm), holes(3mm, 9mm));
+    let deck = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 36mm);
+    let top = move(cylinder(1mm, 1mm, datum_z()), 44mm, 12mm, 0mm);
+    glue(provide(base.deck, Seat { d: 1mm }, deck), provide(cap.deck, Seat { d: 1mm }, top));
+    let one = move(cylinder(3mm, 1mm, datum_z()), 23.5mm, 12mm, 4mm);
+    let two = move(cylinder(3mm, 1mm, datum_z()), 33mm, 5mm, 4mm);
+    bolt(provide(cap.one, Seat { d: 3mm }, one), provide(plate.one, Seat { d: 3mm }, one), cap_screw(M3, 12), hex_nut(M3));
+    bolt(provide(cap.two, Seat { d: 3mm }, two), provide(plate.two, Seat { d: 3mm }, two), cap_screw(M3, 12), hex_nut(M3));
+    let a = provide(base.spring_seat, Seat { d: 18mm }, pin);
+    let b = provide(cap.spring_seat, Seat { d: 18mm }, hole);
+    let rod = provide(base.spring_guide, Seat { d: 13mm }, pin);
+    let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
+    let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));
+    obligation(spring_force(bias) >= force_min, fdm);
+    return assembly(base, cap, plate);
+}
+
+fn main() { process fdm; emit spring_fixture(); }

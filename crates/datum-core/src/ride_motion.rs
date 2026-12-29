@@ -163,6 +163,9 @@ pub struct ClearanceReport {
     pub capped: bool,
     /// Why the sweep could not run at all (no kernel geometry), if so.
     pub unavailable: Option<String>,
+    /// The pairs that are undecided because one part has a nut that is turned nobody knows how, or a bolt that is nobody knows
+    /// where: without that they are clear.
+    pub open: Vec<(usize, usize)>,
     /// The ride's wheels and how their pairs were covered.
     pub wheels: Vec<WheelNote>,
 }
@@ -203,6 +206,22 @@ pub enum WheelCover {
 }
 
 impl ClearanceReport {
+    /// What is known of the pairs that are not clear with all the room that their hardware may take up: `surely` is the same
+    /// sweep with what there is of it for certain.
+    fn leave_open(&mut self, surely: &ClearanceReport) {
+        for p in &mut self.pairs {
+            let mut same = surely.pairs.iter().filter(|q| (q.a, q.b) == (p.a, p.b));
+            if p.status != Status::Pass && same.any(|q| q.status == Status::Pass) {
+                p.status = Status::Indeterminate;
+                self.open.push((p.a, p.b));
+            } else if p.status == Status::Fail
+                && !(surely.pairs.iter()).any(|q| (q.a, q.b, q.status) == (p.a, p.b, Status::Fail))
+            {
+                p.status = Status::Indeterminate;
+            }
+        }
+    }
+
     /// The worst status over the pairs (an unavailable sweep is Indeterminate).
     pub fn status(&self) -> Status {
         if self.unavailable.is_some() {
@@ -276,7 +295,7 @@ pub fn check_rides(
     let (solved, _) = crate::assembly::solve_walk(design, graph);
     let setups = ride::setups(design, graph);
     // The geometry once, at the build pose (lazily: only if some ride gets that far).
-    let mut lowered: Option<Result<crate::geom::Placements, String>> = None;
+    let mut lowered: Option<Result<Fastened, String>> = None;
     let mut out = Vec::new();
     for (r, s) in setups.into_iter().enumerate() {
         let setup = match s {
@@ -346,23 +365,30 @@ pub fn check_rides(
                         .and_then(|(_, p)| with_hardware(design, graph, &solved, p, backend))
                 });
                 Some(match placements {
-                    Ok(p) => {
-                        let p = p.clone();
+                    Ok(fastened) => {
                         let shared_ride =
                             matches!(spec.assembly, crate::ir::RideAssembly::Thread { .. })
                                 .then(|| ride_obj.clone().for_threading_clearance());
-                        clearance_sweep(
-                            design,
-                            graph,
-                            &solved,
-                            &setup,
-                            shared_ride.as_ref().unwrap_or(&ride_obj),
-                            &groups,
-                            &p,
-                            span,
-                            spec.phase,
-                            backend,
-                        )
+                        let mut sweep = |placements: &crate::geom::Placements| {
+                            clearance_sweep(
+                                design,
+                                graph,
+                                &solved,
+                                &setup,
+                                shared_ride.as_ref().unwrap_or(&ride_obj),
+                                &groups,
+                                placements,
+                                span,
+                                spec.phase,
+                                backend,
+                            )
+                        };
+                        let mut found = sweep(&fastened.most);
+                        let surely = fastened.surely.as_ref();
+                        if let Some(surely) = surely.filter(|_| found.status() != Status::Pass) {
+                            found.leave_open(&sweep(surely));
+                        }
+                        found
                     }
                     Err(why) => ClearanceReport {
                         pairs: Vec::new(),
@@ -370,6 +396,7 @@ pub fn check_rides(
                         kernel_calls: 0,
                         capped: false,
                         unavailable: Some(why.clone()),
+                        open: Vec::new(),
                         wheels: Vec::new(),
                     },
                 })
@@ -392,28 +419,61 @@ pub fn check_rides(
     out
 }
 
-/// `placements` with every bolt, washer and nut that has a position on the member that carries
-/// it. `Err`: one of them could not be placed, so nobody knows what it runs into.
+/// The members, each with the hardware that it carries.
+struct Fastened {
+    /// With all the room that this may take up.
+    most: crate::geom::Placements,
+    /// With what there is of it for certain, where that is less.
+    surely: Option<crate::geom::Placements>,
+}
+
+/// `placements` with every bolt, washer and nut on the member that carries it. `Err`: one of them has no place at all, so nobody
+/// knows what it runs into.
 fn with_hardware(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     placements: crate::geom::Placements,
     backend: &mut impl GeometryBackend,
-) -> Result<crate::geom::Placements, String> {
-    use crate::insertion::hardware::{hardware, on_members};
+) -> Result<Fastened, String> {
+    use crate::fitted::room::Room;
+    use crate::insertion::hardware::on_members;
     let handles = crate::fitted::solids(graph, &placements);
-    let mut bodies = Vec::new();
-    for h in hardware(design, graph, solved, (&handles, &[]), backend) {
-        for piece in h.pieces.iter().filter(|_| h.located) {
-            let (solid, _) = piece
-                .solid
-                .ok_or_else(|| format!("`{}` could not be placed or measured", piece.name))?;
-            bodies.push((h.members.to_vec(), solid));
+    let mut surely: Vec<(Vec<usize>, Handle)> = Vec::new();
+    for p in crate::fitted::placed(design, (graph, solved), &handles, backend) {
+        if p.fitted.piece.is_panel_nut() {
+            let no_place = |_| format!("`{}` could not be placed or measured", p.fitted.name);
+            surely.push((p.fitted.joins.to_vec(), p.solid.map_err(no_place)?));
         }
     }
-    let fitted = on_members(design, graph, placements, &bodies);
-    fitted.as_one(graph, backend).map_err(|e| e.message)
+    let room = Room::of(design, (graph, solved), &handles, backend);
+    let mut most = surely.clone();
+    let mut is_open = false;
+    for body in &room.bodies {
+        let joins = body.fitted.joins.to_vec();
+        if body.places.is_empty() {
+            return Err(format!(
+                "`{}` could not be placed or measured",
+                body.fitted.name
+            ));
+        }
+        most.extend(body.places.iter().map(|p| (joins.clone(), p.within)));
+        is_open |= !body.is_exact();
+        if let ([one], None) = (&body.places[..], &body.open) {
+            surely.extend(one.surely.map(|solid| (joins, solid)));
+        }
+    }
+    let fastened = |bodies: &[(Vec<usize>, Handle)], backend: &mut _| {
+        let fitted = on_members(design, graph, placements.clone(), bodies);
+        fitted.as_one(graph, backend).map_err(|e| e.message)
+    };
+    Ok(Fastened {
+        most: fastened(&most, backend)?,
+        surely: match is_open {
+            true => Some(fastened(&surely, backend)?),
+            false => None,
+        },
+    })
 }
 
 /// The RIGID GROUPS of a ride (W6b): what moves with what, from the connector graph alone
@@ -2184,6 +2244,7 @@ fn clearance_sweep(
         kernel_calls: 0,
         capped: false,
         unavailable: Some(why),
+        open: Vec::new(),
         wheels: Vec::new(),
     };
     let Some(track_world) = solved.placement(setup.track_member) else {
@@ -2265,6 +2326,7 @@ fn clearance_sweep(
             kernel_calls: 0,
             capped: false,
             unavailable: None,
+            open: Vec::new(),
             wheels: Vec::new(),
         };
     }
@@ -2512,6 +2574,7 @@ fn clearance_sweep(
         kernel_calls: ctx.kernel_calls,
         capped: part.capped || full.as_ref().is_some_and(|f| f.capped),
         unavailable: None,
+        open: Vec::new(),
         wheels: notes,
     }
 }
