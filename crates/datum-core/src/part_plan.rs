@@ -768,8 +768,10 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         }
         // The entry (index into `named`) of every shape this deliverable placed so far.
         let mut here: BTreeMap<ShapeId, usize> = BTreeMap::new();
-        for (shape, name) in members.into_iter().zip(names) {
-            if seen.insert(shape) {
+        for (i, (shape, name)) in members.into_iter().zip(names).enumerate() {
+            // (What is bought in a group that is moved with a part is in no print file, in any design.)
+            let is_beside = graph.stands.contains_key(&i) && design.is_reference(shape);
+            if !is_beside && seen.insert(shape) {
                 here.insert(shape, named.len());
                 named.push((name, deliverable.to_owned(), shape));
                 counts.push(1);

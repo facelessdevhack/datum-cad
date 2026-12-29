@@ -22,8 +22,8 @@ use crate::seating::{connector_shapes, owners, Joined, Owner};
 use crate::tree_walk::step;
 
 mod listed;
-pub use listed::Listed;
 pub(crate) use listed::{listed, moving_inside};
+pub use listed::{Listed, Written};
 
 /// The most bodies of one assembly that are told apart.
 pub(crate) const MAX_BODIES: usize = 2_000;

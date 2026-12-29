@@ -4845,7 +4845,9 @@ the same part (in a mechanism design any of them: the parts of its screws and jo
 angles).
 Both operands have to be moved alike: one that a `move` / `rotate` / `mirror` / pattern of the
 deliverable places differently from the other (`emit union(move(a, …), b)` with `clearance(a, b)`)
-leaves the obligation INDETERMINATE, and so do the members of a union that nobody emits. A part and
+leaves the obligation INDETERMINATE, and so do the members of a union that nobody emits. The parts of a
+group that is moved as a whole are measured where it puts them, against any other part; a piece, the blank
+or a hole of such a part only against what is moved with it. A part and
 its copy are two parts: with `let b = move(a, …)` and `emit union(a, b)`, `a` is the one that was not
 moved, and so is a piece, the blank or a hole of it. Of a `linear_pattern` that is the first one; a
 `circular_pattern` moves all of them. (A pass says so where there is one more copy that no operand names.)

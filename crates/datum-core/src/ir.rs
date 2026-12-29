@@ -3026,6 +3026,8 @@ pub struct Design {
     /// By deliverable the members that are several parts of which something is not looked into, and what and
     /// why in words. Rendered only when non-empty.
     pub unseen: BTreeMap<ShapeId, Vec<(ShapeId, String)>>,
+    /// Of a listed design the one of the source. Not rendered.
+    pub written: Option<std::sync::Arc<crate::taken_apart::Written>>,
 }
 
 /// One `place(x);`: the machine stands in `x`. It is put together outside and set into it as a whole, so
@@ -3271,6 +3273,8 @@ impl std::fmt::Debug for Design {
             stacks,
             stands,
             unseen,
+            // The source text is what it is made from.
+            written: _,
         } = self;
         let mut d = f.debug_struct("Design");
         d.field("shapes", shapes)

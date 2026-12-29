@@ -628,7 +628,9 @@ impl Held {
         let connected = !design.connectors.is_empty()
             || !design.connections.is_empty()
             || !design.joints.is_empty()
-            || !design.rides.is_empty();
+            || !design.rides.is_empty()
+            // (What a moved group puts somewhere stands like what a connector puts there.)
+            || !design.stands.is_empty();
         let mut scoped = Cow::Borrowed(design);
         let mut connected_in = |root: Option<ShapeId>| {
             if !connected && !mechanism {

@@ -18,7 +18,8 @@ use crate::assembly::{
 use crate::diag::Diagnostic;
 use crate::eval::EmittedDeliverable;
 use crate::ir::{
-    Connector, ConnectorKind, Design, FaceRef, Interface, PartSpec, ShapeId, ShapeKind, Signature,
+    Connector, ConnectorKind, Design, FaceRef, Interface, Metric, Obligation, PartSpec, ShapeId,
+    ShapeKind, Signature,
 };
 use crate::seating::{apart, is_union};
 use crate::span::Span;
@@ -49,6 +50,67 @@ impl Listed {
              one; list them in `assembly(…)` by themselves to have them so here, too"
         );
         Some(Diagnostic::warning(message, first.1).with_code("W0418"))
+    }
+}
+
+/// The source of a listed design.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub(crate) design: Design,
+    /// By what stands for it in the listed design, the shape of the source.
+    pub(crate) from: BTreeMap<ShapeId, ShapeId>,
+}
+
+impl Written {
+    /// By requirement of `design`, a listed one with these deliverables, whether it is measured on the source: all but
+    /// those about the parts of moved groups, and nothing in or beside such parts. What is inside of a part is told
+    /// by the moves between it and the deliverable, which only the source has.
+    pub(crate) fn measures(&self, design: &Design, roots: &[ShapeId]) -> Vec<bool> {
+        let leaves = |shape| {
+            let leaves = leaf_members(design, shape).into_iter();
+            leaves.map(|leaf| as_built(design, leaf))
+        };
+        let members: BTreeSet<ShapeId> = roots.iter().flat_map(|&root| leaves(root)).collect();
+        let moved = design.stands.keys().filter(|(r, _)| roots.contains(r));
+        let moved: BTreeSet<ShapeId> = moved.map(|(_, part)| *part).collect();
+        let made_from = moved.iter().flat_map(|part| &design.shapes[part.0].inputs);
+        let made_from: Vec<ShapeId> = made_from.copied().collect();
+        let is_inside = crate::seating::construction_of(design, &made_from);
+        let on_source = |o: &Obligation| {
+            let geometry = o.predicate.as_ref().filter(|p| {
+                let apart = [
+                    Metric::Clearance,
+                    Metric::Interference,
+                    Metric::InterferenceWithin,
+                ];
+                apart.contains(&p.metric) || p.metric.is_physical()
+            });
+            geometry.is_some_and(|p| {
+                let of: Vec<ShapeId> = [p.a, p.b].into_iter().flat_map(leaves).collect();
+                let is_part = |leaf: &ShapeId| members.contains(leaf) && !is_inside[leaf.0];
+                !of.iter().all(is_part) || of.iter().all(|leaf| !moved.contains(leaf))
+            })
+        };
+        design.obligations.iter().map(on_source).collect()
+    }
+
+    /// The source with these `obligations` of the listed design.
+    pub(crate) fn with(&self, obligations: Vec<Obligation>) -> Design {
+        let mut design = self.design.clone();
+        design.obligations = obligations;
+        for predicate in design
+            .obligations
+            .iter_mut()
+            .filter_map(|o| o.predicate.as_mut())
+        {
+            predicate.a = self.shape(predicate.a);
+            predicate.b = self.shape(predicate.b);
+        }
+        design
+    }
+
+    pub(crate) fn shape(&self, listed: ShapeId) -> ShapeId {
+        self.from.get(&listed).copied().unwrap_or(listed)
     }
 }
 
@@ -593,6 +655,8 @@ struct Maker<'d> {
     groups: usize,
     /// [`Listed::apart`].
     apart: Vec<(String, Span)>,
+    /// The parts, and the bought ones attached to them here.
+    attached: BTreeSet<[ShapeId; 2]>,
     /// What the parts of the groups are called so far.
     names: BTreeMap<ShapeId, String>,
     /// What the source calls the members of its assemblies and unions ([`crate::assembly::source_name`]).
@@ -611,6 +675,7 @@ impl<'d> Maker<'d> {
             members: Vec::new(),
             groups: 0,
             apart: Vec::new(),
+            attached: BTreeSet::new(),
             names: BTreeMap::new(),
             called: called(source),
         }
@@ -771,6 +836,10 @@ impl<'d> Maker<'d> {
             let Some(to) = beside(&made).or_else(|| beside(&held)) else {
                 continue;
             };
+            // (Another deliverable can have both in the same group.)
+            if !self.attached.insert([members[to].shape, member.shape]) {
+                continue;
+            }
             let span = self.source.shapes[member.shape.0].span;
             let frames = [
                 (
@@ -939,6 +1008,11 @@ impl<'d> Maker<'d> {
             self.design.scope_root =
                 inferred.map(|root| stands_for.get(&root).copied().unwrap_or(root));
             rename(&mut self.design, &stands_for);
+            let made = self.made.iter().filter(is_new);
+            self.design.written = Some(std::sync::Arc::new(Written {
+                design: self.source.clone(),
+                from: made.map(|(&shape, &made)| (made, shape)).collect(),
+            }));
             let roots: Vec<ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
             self.design.bought_by_group = crate::part_plan::bought_by_group(&self.design, &roots);
         }
