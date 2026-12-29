@@ -11,13 +11,17 @@
 
 use super::aboard::{Aboard, Count};
 use super::aside::{each_once, Asked, Legs, Purse, LONG_MM};
+use super::fastener_path::dot;
 use super::no_way::NoWay;
 use super::{
-    extent, InPlace, InsertionOrder, Judge, LocatedGeom, OrderOutcome, OrderSearch, WORLD,
+    box_union, extent, first_leg_length, retraction_along, shifted_box, InPlace, InsertionOrder,
+    Judge, LocatedGeom, OrderOutcome, OrderSearch, Wanted, WORLD,
 };
+use crate::accessibility::build_tool_volume;
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult};
+use crate::assembly_collision::{box_separation, member_box};
 use crate::discharge::Status;
-use crate::geom::{GeometryBackend, Handle};
+use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::Design;
 use std::collections::BTreeSet;
 
@@ -28,6 +32,12 @@ const MOST_WORK: usize = 100_000;
 const MOST_WAYS: usize = 4;
 
 /// How the machine leaves its place where something does not come along.
+/// A level of a place: an axis, and from where to where along that (mm).
+type Level = ([f64; 3], (f64, f64));
+
+/// [`Out::stays`].
+pub(super) type Stays = (Vec<usize>, Vec<usize>);
+
 #[derive(Clone, Default)]
 pub(super) struct Out {
     /// How many ways there are. (0: nothing is asked, or all of it comes along on one.)
@@ -200,7 +210,8 @@ impl<'a> LocatedGeom<'a> {
         unit.found
     }
 
-    /// The parts that a bolt or a printed screw through a hole of these bodies of the place holds to each other.
+    /// The parts that a bolt or a printed screw holds to each other through a hole of these bodies of the place: one
+    /// that is closed round it, however wide, and that the machine does not get out of along it.
     fn through(&self, there: &[usize], backend: &mut impl GeometryBackend) -> Vec<usize> {
         let bolts = self.hardware().filter_map(|h| {
             let own = self.item(h)?;
@@ -208,32 +219,99 @@ impl<'a> LocatedGeom<'a> {
         });
         let cuts = self.screw_cuts.iter();
         let screws = cuts.map(|c| (c.screw, c.axis, vec![c.screw, c.hole]));
-        let mut all = Vec::new();
+        // (Several bolts are at one level of it.)
+        let mut known: Vec<(Level, bool)> = Vec::new();
         for (x, axis, holds) in bolts.chain(screws) {
             let into_it = holds.iter().any(|&m| self.aboard.stands(m));
-            if !into_it && self.stands_in_a_hole((x, axis), there, backend) {
+            if into_it || !self.is_closed_in((x, axis), there, backend) {
+                continue;
+            }
+            let level = (axis, extent(&self.boxes[x], axis));
+            let of_it = known.iter().find(|(other, _)| *other == level);
+            let gets_off = of_it.map(|(_, gets_off)| *gets_off).unwrap_or_else(|| {
+                let gets_off = self.gets_off(level, there, backend);
+                known.push((level, gets_off));
+                gets_off
+            });
+            if !gets_off {
                 all.extend(holds);
             }
         }
         all
     }
 
-    /// Whether what is `there` is all round `x`, which stands along `axis`: nearer on every side than `x` is
-    /// wide.
-    fn stands_in_a_hole(
+    /// Whether what is `there` is on every side of `x`, which stands along `axis`.
+    fn is_closed_in(
         &self,
         (x, axis): (usize, [f64; 3]),
         there: &[usize],
         backend: &mut impl GeometryBackend,
     ) -> bool {
+        let all = [box_union(&self.boxes, there)];
+        let (u, v) = crate::inspect::transverse(axis);
+        let own = self.boxes[x];
+        let sides = [0, 1, 2, 3, 4, 5, 6, 7].map(|k| {
+            let (sin, cos) = (f64::from(k) * std::f64::consts::FRAC_PI_4).sin_cos();
+            let side: [f64; 3] = std::array::from_fn(|i| cos * u[i] + sin * v[i]);
+            (side, retraction_along(&all, &own, side))
+        });
+        // (The boxes say it soon where nothing is on one side.)
+        let is_open = |&(side, far): &([f64; 3], f64)| {
+            let swept = box_union(&[own, shifted_box(&own, side, far)], &[0, 1]);
+            let mut there = there.iter();
+            there.all(|&o| box_separation(&swept, &self.boxes[o]).is_some())
+        };
+        if sides.iter().any(is_open) {
+            return false;
+        }
         let work = Purse::of(usize::MAX);
         let mut own = Asked::with_the_ground(self, backend, (&[x], there), (&self.poses, &work));
-        let (u, v) = crate::inspect::transverse(axis);
-        (0..8).all(|k| {
-            let (sin, cos) = (f64::from(k) * std::f64::consts::FRAC_PI_4).sin_cos();
-            let side = std::array::from_fn(|i| cos * u[i] + sin * v[i]);
-            let (lo, hi) = extent(&self.boxes[x], side);
-            own.is_held(backend, (side, hi - lo), false)
+        let mut sides = sides.into_iter();
+        sides.all(|side| own.is_held(backend, side, false))
+    }
+
+    /// Whether the machine as one gets off that level of what is `there`, one way or the other along its axis.
+    fn gets_off(
+        &self,
+        (axis, (lo, hi)): Level,
+        there: &[usize],
+        backend: &mut impl GeometryBackend,
+    ) -> bool {
+        // (A disc that all of it is in, as far as it is at that level.)
+        let all = box_union(&self.boxes, there);
+        let centre: [f64; 3] = std::array::from_fn(|i| 0.5 * (all.min[i] + all.max[i]));
+        let corner: [f64; 3] = std::array::from_fn(|i| all.max[i] - centre[i]);
+        let across = 2.1 * dot(corner, corner).sqrt();
+        let up = lo - dot(centre, axis);
+        let from = std::array::from_fn(|i| centre[i] + up * axis[i]);
+        let mut level = self.clone();
+        let mut at_it = Vec::new();
+        for &o in there {
+            let (low, high) = extent(&self.boxes[o], axis);
+            if low >= hi || high <= lo {
+                continue;
+            }
+            let disc = build_tool_volume(backend, across, hi - lo, from, axis).ok();
+            let part = disc.and_then(|disc| backend.intersect(self.handles[o], disc).ok());
+            let Some((part, volume)) = part.and_then(|h| Some((h, backend.volume(h).ok()?))) else {
+                return false;
+            };
+            if volume <= 0.0 {
+                continue;
+            }
+            let Some(own) = member_box(backend, part) else {
+                return false;
+            };
+            (level.handles[o], level.boxes[o], level.sboxes[o]) = (part, own, Some(own));
+            at_it.push(o);
+        }
+        let machine = self.what_comes_along();
+        let work = Purse::of(usize::MAX);
+        let own = (&machine[..], &at_it[..]);
+        let mut unit = Asked::with_the_ground(&level, backend, own, (&self.poses, &work));
+        [axis, axis.map(|d| -d)].into_iter().any(|along| {
+            let way = (None, along);
+            !unit.runs_into_it(backend, way) && unit.gets_out(backend, way)
         })
     }
 
@@ -328,6 +406,10 @@ impl<'a> LocatedGeom<'a> {
             let lies = |x: &usize| self.out.first.contains(x);
             self.out.left.retain(|x| !lies(x));
             break;
+        let mut all = Vec::new();
+        if there.is_empty() {
+            return all;
+        }
         }
     }
 
@@ -363,6 +445,14 @@ impl<'a> LocatedGeom<'a> {
     }
 }
 
+    /// The machine without its place and what goes in there.
+    fn what_comes_along(&self) -> Vec<usize> {
+        let everything = self.everything();
+        let later = self.with_load(&self.for_the_place(&everything));
+        let own = |m: &usize| everything[*m] && !self.is_of_the_place(*m) && !later.contains(m);
+        (0..everything.len()).filter(own).collect()
+    }
+
 /// What does not come along out of the place of a machine whose parts have no locators, or a living hinge: these
 /// searches do not look for a way in from there.
 pub(crate) fn left_behind(
@@ -375,9 +465,7 @@ pub(crate) fn left_behind(
     if design.places.is_empty() {
         return Vec::new();
     }
-    let boxes = handles
-        .iter()
-        .map(|&h| crate::assembly_collision::member_box(backend, h));
+    let boxes = handles.iter().map(|&h| member_box(backend, h));
     let Some(boxes) = boxes.collect::<Option<Vec<_>>>() else {
         // (What cannot be measured is not shown to come along.)
         return (1..graph.parts.len()).collect();

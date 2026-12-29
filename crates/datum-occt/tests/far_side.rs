@@ -197,6 +197,39 @@ fn clamp(head: &str, holds: bool) -> String {
     let ears = move(box(80mm, 12mm, 20mm), -40mm, -6mm, 40mm);
     let whole = cut(fuse(move(cylinder(50mm, 20mm, z), 0mm, 0mm, 40mm), ears), bore);
     let hole = rotate(cylinder(3.4mm, 40mm, z), 1, 0, 0, 90deg);
+/// `src`, and the same with `from` in the list of its parts written as `to`; each beside a spring, too.
+fn four_of(src: &str, [from, to]: [&str; 2]) -> [String; 4] {
+    assert_eq!(src.matches(from).count(), 1, "{src}");
+    let turned = src.replace(from, to);
+    let first = |s: &str| match s.contains("assembly(plate, ") {
+        true => "plate",
+        false => "foot",
+    };
+    let springs = [src, &turned[..]].map(|s| beside_a_spring(s, first(s)));
+    let [one, other] = springs;
+    [src.to_string(), turned, one, other]
+}
+
+/// A foot over the `table` and a plate 30 mm square, or `wide`, under it, with a boss up to the foot, and one bolt
+/// in the middle of both. Only the foot is joined to the table, by `on`, or where it lies on that.
+fn held_by_one_bolt(table: &str, wide: u32, on: Option<String>) -> String {
+    let on = on.unwrap_or_else(|| joined("attach", ["foot", "table"], "28mm, 28mm, 0mm", ""));
+    let at = 15.0 - f64::from(wide) / 2.0;
+    machine(&format!(
+        "    let hole = move(cylinder(3.4mm, 30mm, z), 15mm, 15mm, -20mm);
+    let foot = cut(box(30mm, 30mm, 14mm), move(cylinder(2.5mm, 9mm, z), 15mm, 15mm, -0.5mm));
+    let table = reference({table});
+    let boss = move(cylinder(14mm, 5mm, z), 15mm, 15mm, -5mm);
+    let plate = cut(fuse(move(box({wide}mm, {wide}mm, 4mm), {at}mm, {at}mm, -8mm), boss), hole);
+    let a = move(rotate(m, 1, 0, 0, 180deg), 15mm, 15mm, 0mm);
+    bolt(provide(foot.a, Seat {{ d: 1mm }}, a), provide(plate.a, Seat {{ d: 1mm }}, a), cap_screw(M3, 16));
+{}{on}    place(table);
+    emit assembly(foot, plate, table);
+",
+        joined("glue", ["foot", "plate"], "20mm, 15mm, 0mm", ""),
+    ))
+}
+
     let tap = rotate(cylinder(2.5mm, 5.8mm, z), 1, 0, 0, 90deg);
     let taps = fuse(move(tap, 33mm, 0.2mm, 50mm), move(tap, -33mm, 0.2mm, 50mm));
     let holes = fuse(move(hole, 33mm, 20mm, 50mm), move(hole, -33mm, 20mm, 50mm));
@@ -402,6 +435,53 @@ fn on_two_screws() -> String {
 #[test]
 fn a_screw_from_below_goes_in_after_the_disc_it_holds() {
     let there = Then(&["disc_b", "screw_b", "disc_a", "screw_a"]);
+// Value: protects=a bolt goes through the place where that is closed round it at any distance: through a hole 24 mm
+// wide, round or square, under a foot and over a plate of 30 mm, the plate goes in when the machine stands there, and
+// not at all in a closed box; whichever of the two is the ground part; a hole that is open at the table's edge, a plate
+// that fits through it, and the walls of a tray round the whole machine, keep nothing in; fails_when=the rim is looked
+// for no farther away than the bolt is wide (ORDERED on the bench, though the joined plates do not go over the table),
+// or walls all round are taken for a hole (a machine in a tray is refused, or gets a step in it); why_new=the hole was
+// as narrow as the bolt; seam=none
+#[test]
+fn a_bolt_in_a_wide_hole_goes_through_the_place() {
+    let thin = "move(box(100mm, 100mm, 4mm), -35mm, -35mm, -4mm)";
+    let shut = "cut(move(box(100mm, 100mm, 64mm), -35mm, -35mm, -64mm), move(box(80mm, 80mm, 50mm), -25mm, -25mm, -54mm))";
+    let round =
+        |table: &str| format!("cut({table}, move(cylinder(24mm, 6mm, z), 15mm, 15mm, -5mm))");
+    let square = format!("cut({thin}, move(box(26mm, 26mm, 6mm), 2mm, 2mm, -5mm))");
+    let open = format!("cut({thin}, move(box(24mm, 80mm, 6mm), 3mm, 3mm, -5mm))");
+    let turned = ["(foot, plate, table)", "(plate, foot, table)"];
+    for (what, table) in [("a round hole", round(thin)), ("a square one", square)] {
+        let [foot, plate, foot_spring, plate_spring] =
+            four_of(&held_by_one_bolt(&table, 30, None), turned);
+        for src in [foot, foot_spring] {
+            assert_goes(what, &src, &Then(&["plate"]));
+        }
+        for src in [plate, plate_spring] {
+            assert_goes(what, &src, &Then(&["foot"]));
+        }
+    }
+    for src in four_of(&held_by_one_bolt(&round(shut), 30, None), turned) {
+        let found = order_of(&src);
+        assert_ne!(found.says, Says::Ordered, "{}\n{src}", found.detail);
+    }
+    let tray = "fuse(cut(move(box(100mm, 100mm, 40mm), -35mm, -35mm, -18mm), move(box(90mm, 90mm, 40mm), -30mm, -30mm, -13mm)), move(box(10mm, 10mm, 27mm), 30mm, 10mm, -13mm))";
+    let beside = joined("attach", ["foot", "table"], "30mm, 15mm, 5mm", X);
+    for (what, src) in [
+        ("open at the edge", held_by_one_bolt(&open, 30, None)),
+        (
+            "a plate that fits through",
+            held_by_one_bolt(&round(thin), 16, None),
+        ),
+        ("a tray", held_by_one_bolt(tray, 30, Some(beside))),
+    ] {
+        let listed = ["(foot, plate, table)", "(foot, table, plate)"];
+        for src in four_of(&src, listed) {
+            assert_goes(what, &src, &AsOne);
+        }
+    }
+}
+
     assert_goes("two discs", &on_two_screws(), &there);
     let alone = machine(&format!(
         "    let tap = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
