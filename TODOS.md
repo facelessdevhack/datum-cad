@@ -802,9 +802,11 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437, #441, #447 to
 #450, #454 to #458, #460, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #503, #505, #506, #508 to #517, #520
 to #523, #525 to #532, #534 to #536, #538 to #540, #543 to #548, #550 to #559, #562, #564 to #567, #569 to #571, #573, #574, #578 to #582, #585 to
-#589. Worst first (label `P1`): #447, #460, #512, #529, #550, #551.
+#589, #591 to #593. Worst first (label `P1`): #447, #460, #512, #529, #550, #551.
 
 ## Completed
+
+- **[P2] NO-ORDER with its proof (step 1 of #517)** — **Completed:** v0.46.47.0 (2026-12-29). `insertion/proof.rs`: five proofs, each reading only what holds in every order (`proof/finished.rs`); `cli_ways_known.rs` measures the search on machines whose right answer is known.
 
 - **[P2] One list of the fitted hardware (step 2 for #512, #532, #543)** — **Completed:** v0.46.46.0 (2026-12-29). `fitted.rs`: kind, name, whom it joins, with which body it goes and where it is; about twenty readers take it, 950 lines are gone.
 

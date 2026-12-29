@@ -4,8 +4,9 @@
 //! ends there for the one that goes in last, so none with turns or bends is looked for. It is that
 //! check's own verdict ([`colliding_pairs`]).
 
+use super::proof::{self, Collision};
 use super::LocatedGeom;
-use crate::assembly::{member_display_names, member_in_words};
+use crate::assembly::member_in_words;
 use crate::assembly_collision::colliding_pairs;
 use crate::geom::GeometryBackend;
 use std::collections::BTreeSet;
@@ -59,24 +60,40 @@ impl LocatedGeom<'_> {
         })
     }
 
-    /// Which of the `pairs` have one of the `stuck` parts, in words. `None`: none has.
-    pub(super) fn who_collides(&self, pairs: &[(usize, usize)], stuck: &[usize]) -> Option<String> {
-        let names = member_display_names(self.design, self.graph);
-        let of_these = |(a, b): &&(usize, usize)| stuck.contains(a) || stuck.contains(b);
-        let pairs: Vec<_> = pairs.iter().filter(of_these).collect();
-        let mut named: Vec<String> = (pairs.iter().take(NAMED))
-            .map(|(a, b)| {
-                let [a, b] = [a, b].map(|&m| member_in_words(&names, m));
-                format!("{a} and {b}")
-            })
-            .collect();
-        match pairs.len().saturating_sub(NAMED) {
-            0 => {}
-            1 => named.push("one more pair".to_string()),
-            more => named.push(format!("{more} more pairs")),
-        }
-        let said = named.join(", ");
-        (!pairs.is_empty())
-            .then(|| format!("{said} collide where they stand in the finished assembly"))
+    /// That those of the `pairs` ([`Self::colliding`]) with one of the `stuck` parts collide.
+    pub(super) fn who_collides(
+        &self,
+        backend: &mut impl GeometryBackend,
+        pairs: &[(usize, usize)],
+        stuck: &[usize],
+    ) -> Option<Collision> {
+        proof::who_collides(
+            self.design,
+            self.graph,
+            &self.seated,
+            (pairs, stuck),
+            backend,
+        )
     }
+}
+
+/// That these `pairs` collide where they stand, in words. `None`: there are none.
+pub(super) fn in_words(names: &[String], pairs: &[(usize, usize)]) -> Option<String> {
+    let mut named: Vec<String> = (pairs.iter().take(NAMED))
+        .map(|(a, b)| {
+            let [a, b] = [a, b].map(|&m| member_in_words(names, m));
+            format!("{a} and {b}")
+        })
+        .collect();
+    match pairs.len().saturating_sub(NAMED) {
+        0 => {}
+        1 => named.push("one more pair".to_string()),
+        more => named.push(format!("{more} more pairs")),
+    }
+    (!pairs.is_empty()).then(|| collide(&named.join(", ")))
+}
+
+/// That `they` are in each other where they stand.
+pub(super) fn collide(they: &str) -> String {
+    format!("{they} collide where they stand in the finished assembly")
 }

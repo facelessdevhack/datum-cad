@@ -73,7 +73,7 @@ fn main() {{
     let groove = fuse(blk(9mm, 41mm, 2mm, 20mm, 26mm), blk(9mm, 41mm, 4mm, 17mm, 21mm));
     let hole = move(rotate(printed_thread_hole(8mm, 1.25mm, 10mm), 0, 1, 0, -90deg), 40mm, 9mm, 12mm);
     let base = cut(bed, fuse(groove, hole));
-    let pump = reference(fuse(blk(0mm, 39.8mm, 10mm, 25mm, 45mm), blk(9mm, 20mm, 1.8mm, 20mm, 26mm),
+    let pump = reference(fuse(blk(0mm, 39.8mm, 10mm, 25mm, 45mm), blk(9mm, 20mm, 1.8mm, 19mm, 26mm),
                               blk(9mm, 20mm, 3.8mm, 17.2mm, 19.8mm)));
     rail(provide(base.groove, Seat {{ d: 1mm }}, along_x(1mm, 31mm, 9mm, 0mm, 18mm)),
          provide(pump.tenon, Seat {{ d: 1mm }}, along_x(1mm, 11mm, 9mm, 0mm, 18mm)), 0mm, 0.2mm);
@@ -159,7 +159,7 @@ fn main() {{
     let hollow = blk(-20mm, front, 16mm, 4mm, 61mm);
     let bed = fuse(cut(blk(-24mm, front + 4mm, 20mm, 0mm, 60mm), hollow), blk(-21mm, 40mm, 17mm, 3mm, 25mm));
     let base = turned(cut(bed, fuse(blk(9mm, 41mm, 2mm, 20mm, 26mm), blk(9mm, 41mm, 4mm, 17mm, 21mm))));
-    let body = turned(fuse(blk(0mm, 39.8mm, 10mm, 25mm, 45mm), blk(9mm, 20mm, 1.8mm, 20mm, 26mm),
+    let body = turned(fuse(blk(0mm, 39.8mm, 10mm, 25mm, 45mm), blk(9mm, 20mm, 1.8mm, 19mm, 26mm),
                            blk(9mm, 20mm, 3.8mm, 17.2mm, {flange})));
     let pump = {pump};
     rail(provide(base.groove, Seat {{ d: 1mm }}, turned(along_x(31mm, 9mm))),
@@ -451,7 +451,7 @@ fn a_part_that_collides_where_it_stands_is_not_searched_for_a_way() {
     let both =
         "`base` (part #0) and `lid` (part #1) collide where they stand in the finished assembly";
     let (order, judged, _) = poses_judged(&on_a_post(9.6, "", ""));
-    let expected = format!("NO-ORDER: no insertion order: parts #1 are trapped — {both}");
+    let expected = format!("NO-ORDER: no insertion order: parts #1 are trapped; proven: {both}");
     assert_eq!(order, expected);
     assert!(judged < 2_000, "{judged} poses");
 
@@ -466,7 +466,7 @@ fn a_part_that_collides_where_it_stands_is_not_searched_for_a_way() {
 
     let (code, order, _) = assembly(&on_a_post(9.6, BESIDE_A_POST, ", stand, cap"), "lid");
     assert_eq!(code, Some(1), "{order}");
-    let expected = format!("`lid` (part #1) finds no way in: {both}");
+    let expected = format!("`lid` (part #1) finds no way in; proven: {both}");
     assert!(order.ends_with(&expected), "{order}");
 
     // (The rear wall is 0.8 mm³ deep in a lid that has to be shifted off it to come past its lip: 1 mm³ is

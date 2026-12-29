@@ -271,11 +271,16 @@ impl Stack<'_> {
         let names = crate::assembly::member_display_names(self.design, self.graph);
         let short = why_stuck(&bolts, |b| b.reach.refused(&b.name, b.members, &names));
         if !short.is_empty() {
-            return Fitted::Short(Box::new(reach::no_order(short)));
+            return Fitted::Short(Box::new(reach::no_order(self.design, self.graph, short)));
         }
         let of_the_machine = |i: &usize| !is_there(&settled.bolts[*i]);
         let wrong = (settled.wrong.as_ref()).filter(|w| w.bolts.iter().any(of_the_machine));
-        let wrong = wrong.map(|w| (w.status, w.order(&settled.bolts)));
+        let wrong = wrong.map(|w| {
+            (
+                w.status,
+                w.measured(self.design, self.graph, &settled.bolts),
+            )
+        });
         if let Some((Status::Fail, order)) = wrong {
             return Fitted::Short(Box::new(order));
         }

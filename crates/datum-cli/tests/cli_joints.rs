@@ -341,6 +341,9 @@ fn a_joint_that_cannot_be_put_together_never_reads_pass() {
     assert!(stdout.contains("intact        PASS"), "{stdout}");
     assert!(stdout.contains("assembly      FAIL"), "{stdout}");
     assert!(!stdout.contains("UNCONDITIONAL"), "{stdout}");
+    let proven =
+        "goes together by a straight push only, and `cup` (part #0) itself is in the way of that";
+    assert!(stdout.contains(proven), "{stdout}");
 }
 
 #[test]

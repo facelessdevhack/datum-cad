@@ -3475,18 +3475,7 @@ pub fn substitute_turn_envelopes(
         };
         if design.view_subset {
             // The retention view: the turn CORE (a subset).
-            let (keep, remove) = turn_core_bands(design, part.shape, &frame);
-            let built = (|| -> crate::geom::GeometryResult<Option<crate::geom::Handle>> {
-                if keep.is_empty() {
-                    return Ok(None);
-                }
-                let k = build_bands(backend, &keep, &world)?;
-                if remove.is_empty() {
-                    return Ok(Some(k));
-                }
-                let r = build_bands(backend, &remove, &world)?;
-                Ok(Some(backend.cut(k, r)?))
-            })();
+            let built = build_turn_core(design, part.shape, (&frame, &world), backend);
             match built {
                 Ok(Some(h)) => {
                     for slot in placements.iter_mut().filter(|(s, _)| *s == part.shape) {
@@ -3518,6 +3507,41 @@ pub fn substitute_turn_envelopes(
         }
     }
     untraced
+}
+
+/// What the solid `member` keeps at every angle about the axis `frame` ([`turn_core_bands`]), standing at `world`.
+/// `None`: nothing.
+fn build_turn_core(
+    design: &Design,
+    member: crate::ir::ShapeId,
+    (frame, world): (&Transform, &Transform),
+    backend: &mut impl crate::geom::GeometryBackend,
+) -> crate::geom::GeometryResult<Option<crate::geom::Handle>> {
+    let (keep, remove) = turn_core_bands(design, member, frame);
+    if keep.is_empty() {
+        return Ok(None);
+    }
+    let core = build_bands(backend, &keep, world)?;
+    if remove.is_empty() {
+        return Ok(Some(core));
+    }
+    let gone = build_bands(backend, &remove, world)?;
+    backend.cut(core, gone).map(Some)
+}
+
+/// What a printed screw or nut (`member`, its thread interface: [`screwed_members`]) has where it stands whatever
+/// angle it is turned to in the end. `None`: nothing, or that is not known.
+pub(crate) fn turn_core(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+    (member, iface): (usize, usize),
+    backend: &mut impl crate::geom::GeometryBackend,
+) -> Option<crate::geom::Handle> {
+    let shape = graph.parts.get(member)?.shape;
+    let frame = crate::assembly::interface_member_frame(design, iface, shape).ok()??;
+    let world = crate::assembly::world_interface_frame(design, graph, solved, iface, member)?;
+    build_turn_core(design, shape, (&frame, &world), backend).ok()?
 }
 
 /// Build envelope `bands` (in an axis frame) as one solid placed at `world`.
