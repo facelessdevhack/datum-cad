@@ -295,6 +295,40 @@ impl Arrangement {
         scene.nearest(|n| self.pose(n).copied())
     }
 
+    /// A drag between solved poses. Interpolate each joint in its parent's
+    /// frame about the joint origin in the build. Links must be parent first.
+    pub fn toward_linked<'a>(
+        &self,
+        to: &Arrangement,
+        t: f64,
+        links: impl Iterator<Item = &'a crate::GlideLink>,
+    ) -> Arrangement {
+        let mut next = self.toward(to, t);
+        if !(0.0 < t && t < 1.0) {
+            return next;
+        }
+        let mut poses: BTreeMap<_, _> = next.moved.iter().map(|m| (m.node, m.pose)).collect();
+        for link in links {
+            let relative = |a: &Self| {
+                let pose = |n| a.pose(n).copied().unwrap_or(Pose::STILL);
+                pose(link.node).then(&pose(link.parent).inverse())
+            };
+            let (a, b) = (relative(self), relative(to));
+            let pivot = link.origin;
+            let [p, q] = [a, b].map(|pose| pose.point(pivot));
+            let shift = std::array::from_fn(|i| p[i] - pivot[i] + t * (q[i] - p[i]));
+            let joint = Pose::about(pivot, a.toward(&b, t).turn, shift);
+            let parent = poses.get(&link.parent).copied().unwrap_or(Pose::STILL);
+            poses.insert(link.node, joint.then(&parent));
+        }
+        next.moved = poses
+            .into_iter()
+            .filter(|(_, pose)| !pose.is_still())
+            .map(|(node, pose)| Moved { node, pose })
+            .collect();
+        next
+    }
+
     /// On the way to another one, from 0 to 1: poses and lengths glide, what is hidden, marked and
     /// pale is already as there.
     pub fn toward(&self, to: &Arrangement, t: f64) -> Arrangement {
