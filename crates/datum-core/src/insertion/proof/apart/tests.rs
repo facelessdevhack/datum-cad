@@ -72,16 +72,17 @@ fn cells(lines: &[Vec<f64>; 3], full: impl Fn(V) -> bool) -> CollisionMesh {
     CollisionMesh::new(&points, &faces, 0.0).expect("a closed body")
 }
 
-fn body(mesh: CollisionMesh, at: Transform) -> Body {
+fn body(mesh: CollisionMesh, at: Transform, work: &Work) -> Body<'_> {
     let mesh = MeshInstance {
         mesh: Arc::new(mesh),
         pose: at,
     };
-    Body::new(mesh, crate::insertion::MOTION_CLEARANCE_ALLOWANCE)
+    Body::new(mesh, crate::insertion::MOTION_CLEARANCE_ALLOWANCE, work)
 }
 
 fn proven(one: CollisionMesh, other: CollisionMesh, at: Transform) -> Option<(bool, Apart)> {
-    never(&body(one, at), &body(other, at))
+    let work = Work::default();
+    never(&body(one, at, &work), &body(other, at, &work))
 }
 
 /// Numbers drawn with a fixed seed (splitmix64).

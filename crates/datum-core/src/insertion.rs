@@ -2021,8 +2021,15 @@ fn solve_order_located_on(
                 }
             }
             let ordered = outcome == OrderOutcome::Ordered;
-            if let Some(proof) = chain_proof.filter(|_| outcome == OrderOutcome::Blocked) {
-                detail = proof.added_to(&detail);
+            if outcome == OrderOutcome::Blocked {
+                let overlap = || {
+                    let collide = geom.colliding(backend, &vec![true; n]);
+                    let said = geom.who_collides(&collide, &chain)?;
+                    Some(proof::Proof::Overlap { said })
+                };
+                if let Some(proof) = chain_proof.or_else(overlap) {
+                    detail = proof.added_to(&detail);
+                }
             }
             return InsertionOrder {
                 blocked: if ordered { Vec::new() } else { chain.clone() },
@@ -2396,7 +2403,7 @@ fn solve_order_located_on(
         let collide = geom.colliding(backend, &state.present);
         let ends_in_another = |&m: &usize| geom.ends_in_another(&collide, &[m]);
         let none_ends = remaining.iter().all(ends_in_another);
-        let mut who_collides = geom.who_collides(&collide, &remaining);
+        let who_collides = geom.who_collides(&collide, &remaining);
         // Only the ground is a confirmed prefix: the removed parts go in LAST.
         let order = vec![0usize];
         let (outcome, detail) = if let Some(why) = unapplied {
@@ -2447,9 +2454,10 @@ fn solve_order_located_on(
                 .collect();
             let trapped = if remaining.is_empty() {
                 "no insertion order".to_string()
-            } else if let Some(why) = who_collides.take_if(|_| none_ends) {
+            } else if none_ends {
+                // (The proof says why.)
                 format!(
-                    "no insertion order: parts {} are trapped — {why}",
+                    "no insertion order: parts {} are trapped",
                     member_list(&remaining)
                 )
             } else {
@@ -2487,8 +2495,9 @@ fn solve_order_located_on(
         let over = stands_there
             .then(|| place::why_stuck(&geom, &mut judge, backend, &state.present))
             .flatten();
-        let whys = who_collides.iter().chain(stuck.iter().map(|s| &s.why));
-        let whys = whys.chain(&over);
+        let blocked = outcome == OrderOutcome::Blocked;
+        let open = who_collides.iter().filter(|_| !blocked);
+        let whys = open.chain(stuck.iter().map(|s| &s.why)).chain(&over);
         let mut detail = whys.fold(detail, |detail, why| format!("{detail}; {why}"));
         let names = crate::assembly::member_display_names(design, graph);
         for &m in remaining.iter().filter(|&&m| geom.left_out[m] > 0) {
@@ -2498,9 +2507,11 @@ fn solve_order_located_on(
                 geom.left_out[m]
             ));
         }
-        // (A maneuver has moved what the proof is about.)
-        if outcome == OrderOutcome::Blocked && maneuvers.is_empty() {
-            if let Some(proof) = geom.proof(backend) {
+        if blocked {
+            let overlap = who_collides.map(|said| proof::Proof::Overlap { said });
+            // (A maneuver has moved what the other proofs are about.)
+            let own = || (maneuvers.is_empty()).then(|| geom.proof(backend))?;
+            if let Some(proof) = overlap.or_else(own) {
                 detail = proof.added_to(&detail);
             }
         }

@@ -451,7 +451,7 @@ fn a_part_that_collides_where_it_stands_is_not_searched_for_a_way() {
     let both =
         "`base` (part #0) and `lid` (part #1) collide where they stand in the finished assembly";
     let (order, judged, _) = poses_judged(&on_a_post(9.6, "", ""));
-    let expected = format!("NO-ORDER: no insertion order: parts #1 are trapped — {both}");
+    let expected = format!("NO-ORDER: no insertion order: parts #1 are trapped; proven: {both}");
     assert_eq!(order, expected);
     assert!(judged < 2_000, "{judged} poses");
 

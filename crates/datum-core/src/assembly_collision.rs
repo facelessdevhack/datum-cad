@@ -313,7 +313,7 @@ pub fn check_collisions_in_view(
     };
     crate::ride_assembly::note("  collision: boxes", t_step);
     let found = (&placements, &boxes[..]);
-    let mut pairs = judge_pairs(design, graph, found, filter, &everyone, backend);
+    let mut pairs = judge_pairs(design, graph, found, (filter, false), &everyone, backend);
     let t_step = crate::profile::Stamp::now();
     let mut nuts = check_panel_nuts(design, graph, &placements, &boxes, backend);
     let (mut washers, mut bolt_hardware) =
@@ -367,12 +367,13 @@ pub fn check_collisions_in_view(
 }
 
 /// Every pair of the members `asked`, in pair order, where they stand. `boxes`: each member's own (`None`:
-/// its pairs are measured whatever their boxes say).
+/// its pairs are measured whatever their boxes say). `which`: only which of them collide is asked, so what the
+/// meshes prove to is not measured, and its row has no volume.
 fn judge_pairs(
     design: &Design,
     graph: &AssemblyGraph,
     (placements, boxes): (&crate::geom::Placements, &[Option<BBox>]),
-    filter: PairFilter,
+    (filter, which): (PairFilter, bool),
     asked: &[bool],
     backend: &mut impl GeometryBackend,
 ) -> Vec<PairCollision> {
@@ -472,6 +473,22 @@ fn judge_pairs(
                     hj,
                     apart_first,
                 } => {
+                    let mut meshes =
+                        || Some([backend.collision_mesh(hi)?, backend.collision_mesh(hj)?]);
+                    let proven = |[a, b]: [crate::collide::MeshInstance; 2]| {
+                        crate::collide::proves_overlap(&a, &b, PRESS_FIT_ALLOWANCE)
+                    };
+                    let meshed = which && !seated && crate::collide::enabled();
+                    if meshed && meshes().is_some_and(proven) {
+                        rows.push(PairRow::Done(PairCollision {
+                            a: i,
+                            b: j,
+                            measured: None,
+                            status: Status::Fail,
+                            detail: "the meshes prove that the parts collide".to_string(),
+                        }));
+                        continue;
+                    }
                     rows.push(PairRow::Exact {
                         i,
                         j,
@@ -534,7 +551,7 @@ pub(crate) fn colliding_pairs(
     }
     let boxes = member_boxes(graph, &placements, asked, backend);
     let found = (&placements, &boxes[..]);
-    let filter = PairFilter::BoundingBox;
+    let filter = (PairFilter::BoundingBox, true);
     let mut pairs = judge_pairs(design, graph, found, filter, asked, backend);
     pairs.retain(|p| p.status == Status::Fail);
     pairs
@@ -1893,68 +1910,6 @@ fn check_washers(
         }
     }
     (members, pairs)
-}
-
-/// Two members that [`check_collisions`] says collide, one of them of `among`. (Of a printed screw and the part it
-/// is in, and of a printed leaf where it is bent, nothing is said here.)
-pub(crate) fn colliding_pair(
-    design: &Design,
-    graph: &AssemblyGraph,
-    among: &[usize],
-    backend: &mut impl GeometryBackend,
-) -> Option<[usize; 2]> {
-    if !design.printed_leaves.is_empty() {
-        return None;
-    }
-    let placements = lower_with_placements_with_warnings(design, backend).ok()?;
-    let placements = placements.placements;
-    let placed = |m: usize| placement_of(&placements, graph.parts[m].shape);
-    let n = graph.parts.len();
-    let boxes: Vec<Option<BBox>> = (0..n).map(|m| member_box(backend, placed(m)?)).collect();
-    let coax = CoaxialPairs::new(design, graph);
-    let zones = screw_zones(design, graph, backend);
-    for i in 0..n {
-        for j in i + 1..n {
-            let screwed = zones
-                .iter()
-                .any(|(h, s, _)| [*h, *s] == [i, j] || [*h, *s] == [j, i]);
-            let asked = among.contains(&i) || among.contains(&j);
-            let apart = box_gap(&boxes[i], &boxes[j]).is_some();
-            if !asked || screwed || apart || coax.contains(i, j) {
-                continue;
-            }
-            // (No boolean for what the meshes know.)
-            let meshes = placed(i).zip(placed(j));
-            let meshes = meshes.filter(|_| crate::collide::enabled());
-            let meshes =
-                meshes.and_then(|(a, b)| backend.collision_mesh(a).zip(backend.collision_mesh(b)));
-            if let Some((a, b)) = meshes {
-                use crate::collide::{judge_verdict, proves_overlap, Verdict};
-                if proves_overlap(&a, &b, PRESS_FIT_ALLOWANCE) {
-                    return Some([i, j]);
-                }
-                let there = judge_verdict(&a, &b, PRESS_FIT_ALLOWANCE, 1.0);
-                if matches!(there, Verdict::Apart(_) | Verdict::Touch) {
-                    continue;
-                }
-            }
-            let row = match plan_pair(graph, &placements, i, j, false, true, None, backend) {
-                PairPlan::Done(row) => row,
-                PairPlan::Exact {
-                    hi,
-                    hj,
-                    apart_first,
-                } => {
-                    let measured = backend.exact_pairs(&[(hi, hj, apart_first)], APART_EPS);
-                    finish_pair(i, j, false, measured.into_iter().next())
-                }
-            };
-            if row.status == Status::Fail {
-                return Some([i, j]);
-            }
-        }
-    }
-    None
 }
 
 /// Compare seated hardware to a member using the same volume tolerance and prefilter.

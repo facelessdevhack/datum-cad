@@ -23,10 +23,12 @@ type V = [f64; 3];
 
 /// So much more than the volume that a way may share counts: between the poses that are measured it may be more.
 const MORE: f64 = 1.5;
-/// How often it is asked at most where a point lies, for one pair of bodies.
-const ASKED: usize = 250_000;
+/// How often it is asked at most where a point lies: for one question about two bodies, and for all of them.
+const ASKED: usize = 150_000;
+const ASKED_IN_ALL: usize = 3_000_000;
 /// Squares along the longer side of a plane.
 const COARSE: usize = 96;
+const FINER: usize = 192;
 const FINE: usize = 256;
 /// Planes along one axis of a body, and cells of the room, at most.
 const LEVELS: usize = 8;
@@ -256,13 +258,37 @@ fn across(middles: &[[f64; 2]], step: f64) -> f64 {
     wide.fold(0.0, f64::max) / (0.5 * std::f64::consts::PI / WAYS as f64).cos()
 }
 
+/// How often it was asked where a point lies: for the question that is asked now, and in all.
+#[derive(Default)]
+pub(super) struct Work {
+    now: Cell<usize>,
+    all: Cell<usize>,
+}
+
+impl Work {
+    /// Whether another two bodies may be asked about.
+    pub(super) fn is_left(&self) -> bool {
+        self.all.get() < ASKED_IN_ALL
+    }
+
+    fn next_question(&self) {
+        self.now.set(0);
+    }
+
+    fn take(&self) -> bool {
+        self.now.set(self.now.get() + 1);
+        self.all.set(self.all.get() + 1);
+        self.now.get() <= ASKED
+    }
+}
+
 /// A rigid body for these questions.
-pub(super) struct Body {
+pub(super) struct Body<'a> {
     mesh: MeshInstance,
     corners: Vec<V>,
     /// The core lies so deep (mm) below the surface of the mesh.
     sure: f64,
-    asked: Cell<usize>,
+    work: &'a Work,
     grains: Vec<Grain>,
 }
 
@@ -276,9 +302,9 @@ struct Disc {
     plane: Plane,
 }
 
-impl Body {
+impl<'a> Body<'a> {
     /// `shared`: the volume (mm³) that it may share with the other one on a way.
-    pub(super) fn new(mesh: MeshInstance, shared: f64) -> Body {
+    pub(super) fn new(mesh: MeshInstance, shared: f64, work: &'a Work) -> Self {
         let ball = (0.75 * MORE * shared / std::f64::consts::PI).cbrt();
         let triangles = mesh.triangles(&crate::assembly::Transform::IDENTITY);
         let frames = frames(&triangles);
@@ -286,7 +312,7 @@ impl Body {
             sure: ball + mesh.mesh.deviation,
             grains: Vec::new(),
             corners: triangles.into_iter().flatten().collect(),
-            asked: Cell::new(0),
+            work,
             mesh,
         };
         let grain = |frame: Frame| Grain {
@@ -299,8 +325,7 @@ impl Body {
     }
 
     fn around(&self, p: V) -> Option<(V, f64, bool)> {
-        self.asked.set(self.asked.get() + 1);
-        (self.asked.get() <= ASKED).then(|| self.mesh.around(p))?
+        self.work.take().then(|| self.mesh.around(p))?
     }
 
     /// How far (mm) `p` lies in the core at least; below 0 how far outside of it at least.
@@ -387,7 +412,7 @@ impl Body {
         let long = (window[1][0] - window[0][0]).max(window[1][1] - window[0][1]);
         let step = (0.5 * gap - self.sure).max(1e-3);
         let squares = (long / step).ceil() as usize;
-        self.cut(plane, window, squares.clamp(COARSE, FINE))
+        self.cut(plane, window, squares.clamp(COARSE, FINER))
     }
 
     /// The plane cut into squares within `window`.
@@ -544,19 +569,24 @@ fn frames(triangles: &[[V; 3]]) -> Vec<Frame> {
 /// Why `a` and `b` never come apart, where that is so; and whether `a` is the first body of it.
 pub(super) fn never(a: &Body, b: &Body) -> Option<(bool, Apart)> {
     for (one, other, first) in [(a, b, true), (b, a, false)] {
+        a.work.next_question();
         let ball = deepest(one).map(|p| (p, 2.0 * one.core(p)));
         if let Some(why) = ball.and_then(|b| closed_in(one, other, b)) {
             return Some((first, why));
         }
     }
-    let discs = [a.discs(), b.discs()];
-    if let Some(why) = threaded(a, b, &discs[1]) {
-        return Some((true, why));
-    }
-    if let Some(why) = threaded(b, a, &discs[0]) {
-        return Some((false, why));
+    let discs = [a, b].map(|body| {
+        a.work.next_question();
+        body.discs()
+    });
+    for (one, other, first) in [(a, b, true), (b, a, false)] {
+        a.work.next_question();
+        if let Some(why) = threaded(one, other, &discs[usize::from(first)]) {
+            return Some((first, why));
+        }
     }
     for (one, other, first) in [(a, b, true), (b, a, false)] {
+        a.work.next_question();
         let widest = discs[usize::from(!first)].first();
         let widest = widest.map(|d| (one.wide(d), d.middle.get()));
         if let Some(why) = widest.and_then(|(wide, at)| closed_in(one, other, (at, wide))) {
@@ -773,7 +803,7 @@ fn filled(
         }
     }
     while let Some((_, c)) = todo.pop_first() {
-        if seen.len() > CELLS || case.asked.get() > ASKED {
+        if seen.len() > CELLS || case.work.now.get() > ASKED {
             return None;
         }
         if (0..3).any(|k| c[k] == 0 || c[k] + 1 == n[k]) {
