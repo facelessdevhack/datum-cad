@@ -2,7 +2,8 @@
 //!
 //! The kernel calls a solid valid if its faces, edges and corners fit together, which does not say it is the right solid.
 //! Over a place in the plane the right one begins where the part begins, ends where the part ends plus the travel, and has
-//! nothing in between: no hollow, no undercut. With a clearance no wall may be nearer than that to the part as it was given.
+//! nothing in between: no hollow, no undercut. So the travel must have closed every gap of the part there. With a clearance no
+//! wall may be nearer than that to the part as it was given.
 
 use std::cell::OnceCell;
 
@@ -13,6 +14,7 @@ use occt_gp::{Pnt, Trsf};
 use occt_topo::Shape;
 
 use super::borders::visible_hit;
+use super::gaps::gaps;
 use super::map::cross;
 use super::mend::Post;
 use super::{each, only, Chain, End, Fitted, Hit, Kind, Life, Options, Step, Surf, Sweep, Vec2};
@@ -191,7 +193,7 @@ fn is_same_at_once(part: &Sweep, result: &Sweep, travel: f64, p: Vec2) -> bool {
         return false;
     }
     let (was, now) = (part.hits(p, None), result.hits(p, None));
-    if !part.sane(&was) {
+    if !part.sane(&was) || has_open_gap(part, &was, travel) {
         return false;
     }
     match (visible_hit(&was, 0).zip(visible_hit(&was, 1)), &now[..]) {
@@ -233,9 +235,22 @@ fn places_round(post: &Post) -> Vec<Vec2> {
         .collect()
 }
 
-/// Whether the result does not begin and end over `p` where the part and its travel say.
+/// Whether the travel leaves a gap of the part open there. The result has none.
+fn has_open_gap(part: &Sweep, was: &[Hit], travel: f64) -> bool {
+    let is_open = |[low, high]: [Hit; 2]| {
+        let to = low.z + travel;
+        to < high.z && far(part, &high, to) && far(part, &low, high.z - travel)
+    };
+    gaps(was).any(is_open)
+}
+
+/// Whether the result does not begin and end over `p` where the part and its travel say, or is solid where the part does not
+/// get.
 fn differ_at(part: &Sweep, result: &Sweep, travel: f64, p: Vec2) -> bool {
     let was = part.own_layers(p);
+    if has_open_gap(part, &was, travel) && part.open_over(p, &was) > 0.0 {
+        return true;
+    }
     let now = result.layers(p);
     let ends = visible_hit(&was, 0).zip(visible_hit(&was, 1));
     let post = (part.options.posts.iter()).find(|post| post.depth(p) > -1e-6);
@@ -420,24 +435,33 @@ impl Sweep {
 
 /// Middles of triangles, seen along z: some of every face.
 fn middles(faces: &[Surf]) -> Vec<Vec2> {
-    let count: usize = faces.iter().filter(|f| !f.side).map(|f| f.t0.len()).sum();
-    let every = count / PLACES + 1;
-    let of_face = |f: &Surf| -> Vec<Vec2> {
-        let corners =
-            f.t0.iter()
-                .step_by(every)
-                .map(|t| t.map(|k| [f.p[k].x(), f.p[k].y()]));
-        corners.filter_map(middle).collect()
+    middles_where(faces, |_| true)
+}
+
+/// Those that are asked for, up to about [`PLACES`].
+pub(super) fn middles_where(faces: &[Surf], is_asked: impl Fn(Vec2) -> bool) -> Vec<Vec2> {
+    let of_face = |f: &Surf| -> Vec<[Vec2; 3]> {
+        occt_parallel::ticks(f.t0.len());
+        let corners = (f.t0.iter()).map(|t| t.map(|k| [f.p[k].x(), f.p[k].y()]));
+        corners.filter(|t| is_asked(centre(t))).collect()
     };
-    faces.iter().filter(|f| !f.side).flat_map(of_face).collect()
+    let asked: Vec<_> = faces.iter().filter(|f| !f.side).map(of_face).collect();
+    let every = asked.iter().map(Vec::len).sum::<usize>() / PLACES + 1;
+    let some = asked.into_iter().flat_map(|t| t.into_iter().step_by(every));
+    some.filter_map(middle).collect()
+}
+
+fn centre([p, q, r]: &[Vec2; 3]) -> Vec2 {
+    [0, 1].map(|i| (p[i] + q[i] + r[i]) / 3.0)
 }
 
 /// None if the triangle is seen edge on, or too near the outline to tell.
-fn middle([p, q, r]: [Vec2; 3]) -> Option<Vec2> {
+fn middle(corners: [Vec2; 3]) -> Option<Vec2> {
+    let [p, q, r] = corners;
     let area = ((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])).abs();
     let side = |a: Vec2, b: Vec2| (b[0] - a[0]).hypot(b[1] - a[1]);
     let round = side(p, q) + side(q, r) + side(r, p);
-    (area >= 1e-3 * round).then(|| [(p[0] + q[0] + r[0]) / 3.0, (p[1] + q[1] + r[1]) / 3.0])
+    (area >= 1e-3 * round).then(|| centre(&corners))
 }
 
 #[cfg(test)]
@@ -451,6 +475,7 @@ mod tests {
     use occt_topo::brep::tool;
     use occt_topo::{topods, Builder, Explorer, Location, ShapeEnum};
 
+    use super::super::gaps::tests::{cube_without, made};
     use super::super::ladder::tests::rough_cube;
     use super::super::mend::polyhedron;
     use super::*;
@@ -588,6 +613,26 @@ mod tests {
         assert!(!wrong.is_empty() && wrong.iter().all(|p| p[0] > 10.0 && p[0] < 10.01));
     }
 
+    #[test]
+    fn a_gap_that_stays_open_is_seen_though_both_ends_are_right() {
+        let part = cube_without([7.3, 11.7, 10.0], |c| c.sphere(12.0).unwrap());
+        let mut sweep = Sweep::default();
+        sweep.run(&part, 13.0).unwrap();
+        let mut wrong = |travel: f64| {
+            sweep.travel = travel;
+            let solid = made(|c| c.box3(20.0, 20.0, 20.0 + travel).unwrap());
+            differences(&sweep, &solid, travel).unwrap().0
+        };
+        assert!(wrong(12.0).is_empty() && wrong(13.0).is_empty());
+        let lens = wrong(7.0);
+        // The gap is wider than the travel up to so far from its middle.
+        let far = (36.0f64 - 3.5 * 3.5).sqrt();
+        assert!(!lens.is_empty());
+        for [x, y] in lens {
+            assert!((x - 7.3).hypot(y - 11.7) < far, "{x} {y}");
+        }
+    }
+
     /// A block with a square hole in it, `wide` mm, along the move, and a tunnel from there to its side at `x = 20`: 2 mm wide,
     /// from height 4 to 6.
     fn holed(wide: f64) -> Shape {
@@ -658,6 +703,10 @@ mod tests {
         assert!(is_valid(&part).unwrap() && is_valid(&result).unwrap());
 
         assert_eq!(differences(&sweep, &result, 20.0).unwrap().0, [[0.0; 2]; 0]);
+        // Nor does it leave a gap. The tunnel is 2 mm high.
+        let mut short = Sweep::default();
+        let low = short.run(&part, 2.0).unwrap();
+        assert_eq!(differences(&short, &low, 2.0).unwrap().0, [[0.0; 2]; 0]);
         // All along the wall, past both corners of the tunnel.
         let is = located(&sweep, &result).unwrap();
         for i in 0..=2200 {

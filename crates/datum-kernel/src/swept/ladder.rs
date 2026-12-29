@@ -21,6 +21,7 @@ use occt_topo::{topods, Explorer, Shape, ShapeEnum};
 
 use super::cavity::no_cavity;
 use super::check::{differences, walls_too_near, Given, Near};
+use super::gaps::TOUCHING;
 use super::grow::{face_count, grown, ways, Source, Way};
 use super::mend::{gathered, Fault, Limits, Post};
 use super::settle::{loosest, settle};
@@ -829,9 +830,10 @@ fn tell(what: impl FnOnce() -> String) {
     }
 }
 
-/// `width` in thousandths, rounded up: somebody who lets the part travel as far as they are told gets a result.
+/// `width` in thousandths, rounded up: somebody who lets the part travel as far as they are told gets a result. What the
+/// numbers leave over a thousandth is less than [`TOUCHING`].
 fn rounded_up(width: f64) -> f64 {
-    (width * 1e3 - 1e-3).ceil() / 1e3
+    ((width - TOUCHING / 2.0) * 1e3).ceil() / 1e3
 }
 
 #[cfg(test)]

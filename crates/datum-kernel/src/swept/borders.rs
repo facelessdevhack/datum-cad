@@ -178,21 +178,22 @@ enum Told {
 
 /// Where the curves that run along two segments and the regions beside them are the same, the borders are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Company {
+pub(super) struct Company {
     /// The lowest of its curves, the next one, and a sum over all others.
-    lead: usize,
+    pub lead: usize,
     second: Option<usize>,
     others: usize,
     /// Of the leading curve.
-    left: usize,
-    right: usize,
+    pub left: usize,
+    pub right: usize,
 }
 
+/// A segment of the map, and where the middle of it is on its leading curve.
 #[derive(Clone, Copy, Debug)]
-struct Piece {
-    with: Company,
+pub(super) struct Piece {
+    pub with: Company,
     at: f64,
-    e: usize,
+    pub e: usize,
     /// The segment runs the way of its leading curve.
     along: bool,
 }
@@ -255,18 +256,6 @@ fn joined(n: usize, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<usize> {
         r[i] = root(&mut r, i);
     }
     r
-}
-
-/// How far (mm) these layers have to move until none leaves a gap to the next.
-fn widest_gap(h: &[Hit]) -> f64 {
-    let (mut within, mut most) = (0, 0f64);
-    for w in h.windows(2) {
-        within -= w[0].sgn;
-        if within <= 0 && w[1].sgn < 0 {
-            most = most.max(w[1].z - w[0].z);
-        }
-    }
-    most
 }
 
 impl Sweep {
@@ -505,7 +494,7 @@ impl Sweep {
     }
 
     /// From a point a step `eta` beside a curve along its sheet to the curve, or to a fold where the sheet ends.
-    fn follow(&self, s: &Surf, b: &Hit, p: Vec2, eta: f64) -> Option<Place> {
+    pub(super) fn follow(&self, s: &Surf, b: &Hit, p: Vec2, eta: f64) -> Option<Place> {
         let r = at(s, b.u, b.v);
         let far = reach(s, b, eta);
         let place = |(u, v): (f64, f64)| {
@@ -1052,11 +1041,8 @@ impl Sweep {
             vec![[Side::default(); 2]; ne],
         ];
         let mut heights = [vec![[0f64; 2]; ne], vec![[0f64; 2]; ne]];
-        let mut needed = self.needed;
         for (stretch, verdict) in stretches.iter().zip(verdicts) {
-            let (gap, verdict) = verdict?;
-            needed = needed.max(gap);
-            for (m, verdict) in verdict.into_iter().enumerate() {
+            for (m, verdict) in verdict?.into_iter().enumerate() {
                 let Some(verdict) = verdict else { continue };
                 for piece in *stretch {
                     border[m][piece.e] = true;
@@ -1066,11 +1052,7 @@ impl Sweep {
                 }
             }
         }
-        self.needed = self
-            .layers_in
-            .iter()
-            .map(|h| widest_gap(h))
-            .fold(needed, f64::max);
+        self.needed = self.travel_needed(&stretches);
         let regions = self.map.loops.len();
         self.region_of = [0, 1].map(|m| {
             let open = (0..ne).filter(|&e| !border[m][e]);
@@ -1115,10 +1097,9 @@ impl Sweep {
         common.is_some_and(|v| self.map.out[v].len() == 2)
     }
 
-    /// What the segments of one stretch are borders of, by direction (None: of nothing), and the travel (mm) that
-    /// closes the gap between what is seen on one side from above and on the other from below.
-    fn decide(&self, stretch: &[Piece]) -> Step<(f64, [Option<Verdict>; 2])> {
-        let nothing = Ok((0.0, [None, None]));
+    /// What the segments of one stretch are borders of, by direction (None: of nothing).
+    fn decide(&self, stretch: &[Piece]) -> Step<[Option<Verdict>; 2]> {
+        let nothing = Ok([None, None]);
         if !stretch
             .first()
             .is_some_and(|q| self.covered[q.with.left] || self.covered[q.with.right])
@@ -1148,22 +1129,15 @@ impl Sweep {
         }
         let limits = self.limits(e, c, [d[0] / n, d[1] / n])?;
         let [below, above] = &limits;
-        let mut gap = 0f64;
-        if let ([Some(l0), Some(r0)], [Some(l1), Some(r1)]) = (below, above) {
-            gap = gap.max(r0.p.z() - l1.p.z()).max(l0.p.z() - r1.p.z());
-        }
-        Ok((
-            gap,
-            [
-                self.verdict(piece, 0, below, c),
-                self.verdict(piece, 1, above, c),
-            ],
-        ))
+        Ok([
+            self.verdict(piece, 0, below, c),
+            self.verdict(piece, 1, above, c),
+        ])
     }
 
     /// The segment of a stretch where both sides have the most room: towards a tapering end the regions get thinner
     /// than the chords stray.
-    fn roomiest<'a>(&self, stretch: &'a [Piece]) -> Option<&'a Piece> {
+    pub(super) fn roomiest<'a>(&self, stretch: &'a [Piece]) -> Option<&'a Piece> {
         let n = stretch.len();
         let middle = stretch.get(n / 2)?;
         let mut best = (-1.0, middle);
@@ -1483,33 +1457,6 @@ mod tests {
             [Some(3), Some(6)]
         );
         assert!(visible_hit(&h[..1], 1).is_none());
-    }
-
-    #[test]
-    fn gaps_along_the_move() {
-        let of = |z: &[(f64, i32)]| z.iter().map(|&(z, s)| layer(0, z, s)).collect::<Vec<_>>();
-        assert_eq!(
-            widest_gap(&of(&[
-                (0.0, -1),
-                (1.0, 1),
-                (3.0, -1),
-                (4.0, 1),
-                (4.5, -1),
-                (5.0, 1)
-            ])),
-            2.0
-        );
-        assert_eq!(
-            widest_gap(&of(&[
-                (0.0, -1),
-                (1.0, -1),
-                (2.0, 1),
-                (3.0, -1),
-                (4.0, 1),
-                (5.0, 1)
-            ])),
-            0.0
-        );
     }
 
     #[test]

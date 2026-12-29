@@ -249,6 +249,36 @@ fn a_gap_that_stays_open_is_refused() {
     }
 }
 
+// Value: protects=no silent wrong volume: a round void or groove is measured where it is widest, not at some place of it, and the travel that the message names does; fails_when=a lens of the void is filled without a word, or the named travel is refused again; why_new=the gap above is as wide all over; seam=E0967; no_claim=what the kernel's unit tests of `gaps.rs` hold against closed forms.
+#[test]
+fn a_round_gap_is_refused_with_the_travel_that_closes_all_of_it() {
+    for (hole, wide) in [
+        ("move(sphere(12mm), 7mm, 12mm, 10mm)", 12.0),
+        ("move(sphere(4mm), 10mm, 10mm, 10mm)", 4.0),
+        (
+            "move(rotate(cylinder(12mm, 40mm, datum_z()), 1, 0, 0, 90deg), 10mm, 30mm, 10mm)",
+            12.0,
+        ),
+    ] {
+        let source = |travel: f64| {
+            format!(
+                "fn main() {{ process fdm; let part = cut(box(20mm, 20mm, 20mm), {hole}); \
+                 emit swept_volume(part, 0, 0, 1, {travel:?}mm); }}"
+            )
+        };
+        for travel in [0.1, 0.58 * wide, wide - 0.01] {
+            let (code, message) = refused(&source(travel));
+            assert_eq!(code, "E0967", "{message}");
+            let told = format!("gap of {wide} mm along the move");
+            assert!(message.contains(&told), "{hole} {travel}: {message}");
+        }
+        let mut b = OcctBackend::new();
+        let s = built(&mut b, &source(wide));
+        let (is, want) = (b.volume(s).unwrap(), 400.0 * (20.0 + wide));
+        assert!((is - want).abs() < 1e-3, "{hole}: {is}, not {want}");
+    }
+}
+
 // Value: protects=a part that is no closed solid, or cannot be grown, is refused with the reason; fails_when=two bodies that share only an edge give some shape, or a blind hole that ends in a point is grown wrongly; why_new=only the refusals of a gap and of the arguments were tested; seam=E0967; no_claim=which other parts can be grown
 #[test]
 fn what_cannot_be_swept_is_refused_with_the_reason() {

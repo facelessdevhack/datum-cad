@@ -2197,7 +2197,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to 0.3016 mm on the faces, at least 0.2997 mm
     beside the walls.
   - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
-    the part begins, end where the part ends plus the travel, and be solid in between. The places are the middles of up
+    the part begins, end where the part ends plus the travel, and be solid in between, and there the travel must have
+    closed every gap of the part. The places are the middles of up
     to 20,000 triangles of each of the two, and 0.003 mm to either side of the upright walls and the edges, all along
     them: at least four on a wall, no farther apart than 1/100 of the part's width. So a wall that stands more than
     0.003 mm beside its place over more than that is found. What is wrong in the middle of a face and falls between
@@ -2208,10 +2209,16 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     borders can fail to come together, mostly in scans of thousands of faces. One face is carried on over the others
     there, over some hundredths of a mm and at most 0.002 mm outside of the exact volume. The warning says at how many
     places, how far and where.
+  - **A gap of the part must be closed by the travel**: a void in it, a groove or a hole across the move, the way from
+    one body to the next one over it or beside it. With a shorter travel something in the middle would stay empty, and a
+    volume with a hollow in it is not built: that is `E0967`. The gap is measured where it is widest, and the message
+    names the travel that closes it. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
+    volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. With a
+    clearance the gaps of the grown part count: a void in it is narrower by at least twice the clearance, a groove that
+    is open at its ends is not, right at the ends.
   - **What is refused.** A direction `(0, 0, 0)`, a travel that is not greater than 0 and a negative clearance are
-    `E0966`. `E0967` is a part with a gap along the move that the travel does not close (the message names the travel
-    it needs), one that is open or touches itself along an edge, one that cannot be grown by the clearance, and one of
-    which no valid solid comes, with the places.
+    `E0966`. `E0967` is a part with a gap that the travel does not close, one that is open or touches itself along an
+    edge, one that cannot be grown by the clearance, and one of which no valid solid comes, with the places.
   - **Limits.**
     - A part whose faces miss each other by more than about 0.00001 mm along an edge, as in some files of other
       programs, often does not come out.

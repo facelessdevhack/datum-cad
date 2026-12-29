@@ -143,7 +143,7 @@ impl Sweep {
         self.settle_labels();
         self.close_slits();
         self.find_borders()?;
-        if self.needed > self.travel + 1e-6 {
+        if self.needed > 0.0 {
             return Err(Stop::Gap(self.needed));
         }
         self.make_chains()?;

@@ -409,6 +409,15 @@ impl Sweep {
         near(u, v, apart(p, &s.at(Pnt2d::new(u, v))))
     }
 
+    /// The place over `p` of the sheet that `h` lies on, if the search finds it from there.
+    pub fn over(&self, h: &Hit, p: Vec2) -> Option<Hit> {
+        let s = &self.faces[h.face];
+        let (u, v) = first_turn(s, self.solve(s, p, (h.u, h.v), 0.2)?);
+        let sgn = if s.normal_z(u, v) < 0.0 { -1 } else { 1 };
+        let z = s.at(Pnt2d::new(u, v)).z();
+        (sgn == h.sgn).then_some(Hit { u, v, z, ..*h })
+    }
+
     /// The place of a surface nearest to `p` in the map, and how far (mm) it is: a target may lie just past a fold or a
     /// patch border. Where the surface has no value it is endlessly far.
     pub fn nearest(&self, s: &Surf, p: Vec2, from: (f64, f64)) -> (f64, (f64, f64)) {

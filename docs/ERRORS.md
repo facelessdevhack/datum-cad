@@ -3464,8 +3464,10 @@ length will do) and how far, and leave the clearance out if there is to be none.
 #### E0967 — the swept volume cannot be built (geom)
 The message says which of these it is:
 - `the part has a gap of 10 mm along the move; it must travel at least that far`: with a shorter travel the space it passes
-  through has a hollow inside, which `swept_volume` does not build. **Fix:** let it travel at least as far as the message
-  says. For a cavity that a part goes into from outside, the depth of the cavity is more than enough.
+  through has a hollow inside, which `swept_volume` does not build. The gap is a void, a groove or a hole across the move, or
+  lies between two bodies one over the other or side by side, and is measured where it is widest (what would stay empty by no
+  more than 0.002 mm, up or sideways, is filled). **Fix:** let it travel at least as far as the message says. For a cavity
+  that a part goes into from outside, the depth of the cavity is more than enough.
 - `the part is not a closed manifold solid`: it has an open side, or it touches itself along an edge, as two boxes that share
   only an edge do. **Fix:** close it, or let the bodies overlap or stay apart.
 - `the clearance cannot be added to this part`: the part could not be grown. It has an inner tip (a blind hole that ends in a

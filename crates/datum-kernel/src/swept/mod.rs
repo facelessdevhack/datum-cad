@@ -1,8 +1,8 @@
 //! The volume a solid passes through on a straight move, with the solid's own surfaces.
 //!
 //! Move a solid along +z by `travel`. Over every point of the plane below, the space it passes through reaches from
-//! the lowest place of the solid there to its highest place plus the travel (as long as the travel closes every gap
-//! the solid has along z). So its boundary is known without a boolean:
+//! the lowest place of the solid there to its highest place plus the travel, as long as the travel closes every gap
+//! the solid has along z. If it does not the part is refused ([`Stop::Gap`]). So its boundary is known without a boolean:
 //!
 //! - what is seen of the solid from below, where it is;
 //! - what is seen of it from above, moved up by the travel;
@@ -22,6 +22,7 @@
 //! | `map.rs`, `refine.rs`, `tangents.rs` | These curves seen along z, cut at their crossings: a map of the plane. |
 //! | `locate.rs` | The faces above a point of the plane, in order. |
 //! | `borders.rs` | Which stretches of the curves are borders of what is seen from below or from above. |
+//! | `gaps.rs` | Whether the travel closes every gap of the solid. |
 //! | `chains.rs`, `junctions.rs` | These joined to chains from one branching point to the next. |
 //! | `corners.rs`, `table.rs` | The corners, each made once: which borders end in it, and where. Loops round the regions. |
 //! | `fit.rs` | For each chain, from corner to corner, the exact points on the surfaces beside it, and curves through them. |
@@ -49,7 +50,8 @@
 //! **How exact it is.** The curves between the corners are exact to [`Options::fit`]. Where two of them run closer
 //! to each other than that, no solid may come of them; there one face is carried on over the others ([`Mend`]). The
 //! check of the result looks beside every border, at places all along it: a wall that stands more than 0.003 mm beside
-//! its place there is refused, and with a clearance one that is nearer to the part than the clearance less as much.
+//! its place there is refused, and with a clearance one that is nearer to the part than the clearance less as much. A gap
+//! that the travel leaves open by more than that is refused there, too, should `gaps.rs` have missed it.
 //!
 //! What depends on the number of faces or curves, each for the time it takes:
 //!
@@ -72,6 +74,7 @@ mod creases;
 mod curves;
 mod faces;
 mod fit;
+mod gaps;
 mod grow;
 mod grower;
 mod held;
@@ -799,7 +802,7 @@ pub(super) struct Sweep {
     pub kinds: [Vec<Kind>; 2],
     pub owners: [Vec<[Side; 2]>; 2],
     pub heights: [Vec<[f64; 2]>; 2],
-    /// The travel that closes every gap of the solid.
+    /// The travel (mm) that closes every gap of the solid, or 0 if this one does.
     pub needed: f64,
 
     // chains.rs, junctions.rs
