@@ -366,7 +366,9 @@ impl Assembly {
         }
         let mut on_groups = BTreeMap::new();
         let mut points = Vec::new();
-        for (i, interface) in design.interfaces.iter().enumerate() {
+        let used = used_interfaces(design);
+        let interfaces = design.interfaces.iter().enumerate();
+        for (i, interface) in interfaces.filter(|(i, _)| used.contains(i)) {
             let shape = interface.face.shape;
             if let (Some((g, at)), Some(frame)) = (groups.get(&shape), interface.frame) {
                 let bodies = machine.bodies_of_shape(design, *g, shape);
@@ -599,6 +601,35 @@ fn called(design: &Design) -> BTreeMap<ShapeId, String> {
     for &union in design.union_names.keys() {
         let names = design.union_member_names(union).unwrap_or_default();
         // (Of a part that a union has twice the first name.)
+/// The interfaces that something asks for the part they are on.
+fn used_interfaces(design: &Design) -> BTreeSet<usize> {
+    let connectors = design.connectors.iter().flat_map(|c| [c.a, c.b]);
+    let springs = design.spring_sites.iter().flat_map(|site| site.frames());
+    let springs = springs.map(|(_, frame)| frame.interface);
+    let stops = design.spring_stops.iter();
+    let stops = stops.flat_map(|stop| [stop.support.interface, stop.hit.interface]);
+    let loads = design.applied_loads.iter().map(|load| load.site.interface);
+    let positions = design.positions.iter().flat_map(|position| {
+        let drives = position.at.iter().flat_map(|at| at.sides);
+        position
+            .places
+            .into_iter()
+            .chain(position.point)
+            .chain(drives)
+    });
+    let metrics = design
+        .obligations
+        .iter()
+        .filter_map(|o| o.predicate.as_ref());
+    let drives = metrics.flat_map(|p| match p.metric {
+        Metric::DriveForce(a, b) | Metric::DriveTorque(a, b) => vec![a, b],
+        _ => Vec::new(),
+    });
+    let rides = design.rides.iter().map(|ride| ride.track_interface);
+    let used = connectors.chain(springs).chain(stops).chain(loads);
+    used.chain(positions).chain(drives).chain(rides).collect()
+}
+
         let parts = design.shapes[union.0].inputs.iter().zip(names).rev();
         called.extend(parts.filter_map(|(&part, name)| Some((part, name?))));
     }

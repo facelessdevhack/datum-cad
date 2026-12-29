@@ -727,6 +727,20 @@ impl<'a> SpringBindings<'a> {
             .copied()
             .unwrap_or(Owner::Missing)
     }
+    /// The interfaces that the site names, by their roles.
+    pub(crate) fn frames(&self) -> impl Iterator<Item = (&'static str, PartFrame)> {
+        let SpringEnd::Located(a) = self.a;
+        let legs = match self.mount {
+            SpringMount::Pivot { legs: [a, b], .. } => Some([("first leg", a), ("second leg", b)]),
+            _ => None,
+        };
+        let guide = self.mount.guide().map(|g| ("guide", g.frame));
+        [("first seat", a), ("second seat", self.b)]
+            .into_iter()
+            .chain(guide)
+            .chain(legs.into_iter().flatten())
+    }
+
 }
 
 impl SpringSite {
@@ -737,23 +751,13 @@ impl SpringSite {
         message: impl Into<String>,
         code: &str,
     ) -> Diagnostic {
-        let SpringEnd::Located(a) = self.a;
-        let guide = self.mount.guide();
-        let legs = match self.mount {
-            SpringMount::Pivot { legs: [a, b], .. } => Some([("first leg", a), ("second leg", b)]),
-            _ => None,
-        };
         let mut diagnostic = if code.starts_with('W') {
             Diagnostic::warning(message, self.span)
         } else {
             Diagnostic::error(message, self.span)
         }
         .with_code(code);
-        let frames = [("first seat", a), ("second seat", self.b)]
-            .into_iter()
-            .chain(guide.map(|g| ("guide", g.frame)))
-            .chain(legs.into_iter().flatten());
-        for (role, frame) in frames {
+        for (role, frame) in self.frames() {
             diagnostic = diagnostic.with_label(Label::new(frame.span, format!("spring {role}")));
             if let Some(interface) = design.interfaces.get(frame.interface) {
                 diagnostic = diagnostic.with_label(Label::new(
