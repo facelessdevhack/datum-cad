@@ -253,7 +253,7 @@ pub(crate) use grip::short_insert;
 pub use grip::{Hold, HoldBy};
 pub use hardware::{HardwareKind, HardwareStep, StuckHardware};
 pub use no_way::{Body, NoWay, Stuck};
-pub(crate) use place::that_may_come_last;
+pub(crate) use place::that_come_last;
 pub use proof::Proof;
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 pub(crate) use shares::Shares;
@@ -521,7 +521,7 @@ pub struct InPlace {
     pub members: usize,
     /// How many steps of [`InsertionOrder::hardware`] are done.
     pub hardware: usize,
-    /// Whether that is without the places that may come last ([`place::that_may_come_last`]): the machine is set
+    /// Whether that is without the places that come last ([`place::that_come_last`]): the machine is set
     /// into those when all of this is done.
     pub some_last: bool,
 }
@@ -1810,7 +1810,7 @@ fn solve_order_located_on(
     let began = std::time::Instant::now();
     let springs = spring_poses.elements.iter().map(|s| s.members);
     let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
-    let last = place::that_may_come_last(design, graph);
+    let last = place::that_come_last(design, graph);
     if !springs.flat_map(|m| [m.a, m.b]).any(|m| last.contains(&m)) {
         geom.last = last;
     }
@@ -2006,6 +2006,13 @@ fn solve_order_located_on(
             if chain.is_empty() && !all_may_leave {
                 let near = place::over(&geom, &mut judge, backend, &state.present);
                 let steps = geom.steps(&state.present);
+                // (What goes in from the far side may have to come round something of the place.)
+                let there = (near.clone(), &state.present[..]);
+                if !geom.left_behind.is_empty()
+                    && geom.turn_aside(solved, &mut judge, backend, there)
+                {
+                    continue;
+                }
                 if !steps.iter().all(|m| near.contains(m)) {
                     let there = (&state.present[..], &maneuvers[..], Some(&near[..]));
                     let found = along_a_path(&geom, solved, &mut judge, backend, there);
@@ -2248,10 +2255,8 @@ fn solve_order_located_on(
                 continue;
             }
         }
-        if aside
-            && removal.is_none()
-            && geom.turn_aside(solved, &mut judge, backend, &state.present)
-        {
+        let there = (geom.steps(&state.present), &state.present[..]);
+        if aside && removal.is_none() && geom.turn_aside(solved, &mut judge, backend, there) {
             continue;
         }
         // Stuck along every straight way: a `rail_along` carriage threaded out along its
@@ -8597,7 +8602,7 @@ struct LocatedGeom<'a> {
     /// What goes into the place the machine stands in from the far side of it, the last one first
     /// ([`far_side`]).
     left_behind: Vec<usize>,
-    /// The members of the places that come last ([`place::that_may_come_last`]).
+    /// The members of the places that come last ([`place::that_come_last`]).
     last: Vec<usize>,
     /// Each member's seated handle.
     handles: Vec<Handle>,
@@ -8676,7 +8681,7 @@ struct Judged {
     /// Whether a search is made to its end though there is another way, and whether the last one was not.
     to_the_end: std::cell::Cell<bool>,
     gave_up: std::cell::Cell<bool>,
-    /// Whether the last one had places that come last ([`place::that_may_come_last`]).
+    /// Whether the last one had places that come last ([`place::that_come_last`]).
     some_last: std::cell::Cell<bool>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,

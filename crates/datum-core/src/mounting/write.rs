@@ -253,7 +253,7 @@ impl<'a> Writer<'a> {
     /// The members of the places that the machine is set into last.
     fn last_places(&self) -> Vec<usize> {
         match self.order.in_place.is_some_and(|p| p.some_last) {
-            true => crate::insertion::that_may_come_last(self.design, self.graph),
+            true => crate::insertion::that_come_last(self.design, self.graph),
             false => Vec::new(),
         }
     }

@@ -539,6 +539,37 @@ fn main() {{
     );
 }
 
+// Value: protects=what comes in round something of the place does so by itself: a shelf under the table lets the
+// plate 23 mm down and then aside, and the mast and the arm of the machine are on it before it is set onto the table;
+// fails_when=a place to turn is only looked for when nothing else leaves any more: then the mast and the arm go in on
+// the table, or the plate is led through a list of tilted poses; why_new=nothing had to turn aside in a place; seam=none
+#[test]
+fn it_comes_in_round_what_is_under_the_table() {
+    let shelf = "move(box(70mm, 100mm, 3mm), -35mm, -35mm, -40mm), move(box(5mm, 100mm, 40mm), -35mm, -35mm, -40mm)";
+    let more = format!(
+        "    let mast = move(box(10mm, 10mm, 40mm), 0mm, 0mm, 14mm);
+    let arm = move(box(60mm, 10mm, 6mm), 0mm, 0mm, 54mm);
+{}{}    place(table);",
+        joined("glue", ["foot", "mast"], "5mm, 5mm, 14mm", ""),
+        joined("glue", ["mast", "arm"], "5mm, 5mm, 54mm", ""),
+    );
+    let src = plate_below(&format!("fuse({SLAB}, {shelf})"))
+        .replace("    place(table);", &more)
+        .replace("assembly(foot, plate,", "assembly(foot, mast, arm, plate,");
+    let found = order_of(&src);
+    let plate = Some(vec!["plate".to_string()]);
+    assert_eq!(
+        (found.says, found.there),
+        (Says::Ordered, plate),
+        "{}",
+        found.detail
+    );
+    let way = found.steps.lines().find(|l| l.contains("Bond `plate`"));
+    let way = way.unwrap_or_else(|| panic!("no step for the plate: {}", found.steps));
+    assert!(way.contains("moving toward −X, then "), "{way}");
+    assert!(way.contains(" mm up (+Z) into place"), "{way}");
+}
+
 /// `src` with a cap on a spring beside it, on a stand that is glued to its part `first`: the other search.
 fn beside_a_spring(src: &str, first: &str) -> String {
     let at = |s: &str| format!("move({s}, -300mm, 0mm, 0mm)");

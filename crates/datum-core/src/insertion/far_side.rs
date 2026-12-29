@@ -9,7 +9,8 @@
 //! Which way that is, the design does not say: the one that leaves the fewest behind, and the next one where
 //! those do not go in there ([`LocatedGeom::left_behind`]). Where the ground part itself has no way out (a
 //! closed room), what cannot even begin to move with it is left behind. How the machine as a whole gets in is
-//! not asked, nor what else of it is on the far side.
+//! not asked, nor what else of it is on the far side. Nor is a place that is only not open to the ground part:
+//! that comes last ([`super::place::that_come_last`]).
 
 use super::aside::{Asked, Legs, Purse, LONG_MM};
 use super::no_way::NoWay;

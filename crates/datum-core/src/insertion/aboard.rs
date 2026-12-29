@@ -576,7 +576,7 @@ impl InsertionOrder {
         if self.is_ordered() && !place.is_empty() {
             let names = crate::assembly::member_display_names(design, graph);
             let last = match self.in_place.is_some_and(|p| p.some_last) {
-                true => super::place::that_may_come_last(design, graph),
+                true => super::place::that_come_last(design, graph),
                 false => Vec::new(),
             };
             let named = |all: &[usize]| {

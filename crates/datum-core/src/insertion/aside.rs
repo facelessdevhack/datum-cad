@@ -1075,7 +1075,8 @@ impl<'a> LocatedGeom<'a> {
     ) -> bool {
         let mut frees = |mut machine: LocatedGeom<'_>| {
             let mut judge = Judge::new(&machine, OrderSearch::Pruned);
-            machine.turn_aside(solved, &mut judge, backend, present)
+            let there = (machine.steps(present), present);
+            machine.turn_aside(solved, &mut judge, backend, there)
         };
         if *whole != self.aboard {
             let mut together = self.clone();
@@ -1087,22 +1088,21 @@ impl<'a> LocatedGeom<'a> {
         frees(self.clone())
     }
 
-    /// Nothing leaves the state `present`: give the parts there a way that turns aside where it is free,
+    /// Nothing leaves the state `present`: give these `parts` of it a way that turns aside where it is free,
     /// one after the other, until something leaves. Whether something does.
     pub(super) fn turn_aside(
         &mut self,
         solved: &SolveResult,
         judge: &mut Judge,
         backend: &mut impl GeometryBackend,
-        present: &[bool],
+        (mut parts, present): (Vec<usize>, &[bool]),
     ) -> bool {
         // (The exhaustive reference goes round no corner.)
         if judge.pruned.is_none() {
             return false;
         }
         let parents = crate::assembly::parent_edges(self.graph);
-        let mut parts = self.steps(present);
-        let all = parts.clone();
+        let all = self.steps(present);
         parts.sort_by_key(|&m| (self.has_dependents(&parents, &all, m), !self.bought(m)));
         // (What could leave is in the way of nothing.)
         let hardware = self.hardware().filter(|&h| present[h]);

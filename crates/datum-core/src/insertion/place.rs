@@ -40,7 +40,7 @@ impl LocatedGeom<'_> {
         movers.into_iter().any(|m| self.aboard.stands(m))
     }
 
-    /// The bodies of the place, but for what comes last ([`that_may_come_last`]).
+    /// The bodies of the place, but for what comes last ([`that_come_last`]).
     pub(super) fn the_place(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.handles.len()).filter(|&x| self.is_of_the_place(x) && !self.comes_last(x))
     }
@@ -79,10 +79,11 @@ impl LocatedGeom<'_> {
     }
 }
 
-/// The members of the places that may come last: the machine is put together in the other ones, and set into these
-/// with that. Nothing goes into them, and they are joined to nothing but the ground part. (Bodies of the place
-/// that are joined to each other are one.) Nothing where all of them are like that.
-pub(crate) fn that_may_come_last(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
+/// The members of the places that come last where something goes into another one from its far side
+/// ([`super::far_side`]): the machine is put together in that, and set into these with it. Nothing goes into
+/// them, and they are joined to nothing but the ground part. (Bodies of the place that are joined to each other
+/// are one.) Nothing where all of them are like that.
+pub(crate) fn that_come_last(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
     let stands = |m: usize| design.is_place(graph.parts[m].shape);
     let place: Vec<usize> = (0..graph.parts.len()).filter(|&m| stands(m)).collect();
     let is_free = |body: &[bool]| {
