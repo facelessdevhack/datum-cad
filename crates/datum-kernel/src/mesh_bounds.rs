@@ -8,9 +8,7 @@ use occt_brepadaptor::BRepAdaptorCurve;
 use occt_convert::geom_convert::curve_to_bspline_curve;
 use occt_convert::ParameterisationType;
 use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
-use occt_geom::{
-    BSplineCurve, BSplineSurface, Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface,
-};
+use occt_geom::{BSplineSurface, Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
 use occt_geomfill::geomlib::planar_surface;
 use occt_gp::{Pnt, Pnt2d, XYZ};
 use occt_parallel::work;
@@ -125,13 +123,13 @@ fn lines(
 /// How far the edges of a face and their lines can be apart, with the tolerance of the edges. `None` where that is not
 /// known: no line, no curve, or one whose chords prove nothing.
 ///
-/// Over each chord the curve is shown never to turn back along it. So its points match those of the chord one by one, and
-/// each lies as far from its own as from the line through the chord, at most.
+/// Over each chord the points of the curve are matched with those of the chord one by one.
 fn outline(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f64>> {
     let mut worst = 0.0_f64;
     for (edge, line) in lines(face) {
         work::tick();
-        let (Some(line), Some(curve)) = (line, tool::curve_transformed(&edge)?.0) else {
+        let (curve, first, last) = tool::curve_transformed(&edge)?;
+        let (Some(line), Some(curve)) = (line, curve) else {
             return Ok(None);
         };
         let corners: Vec<XYZ> = line
@@ -139,12 +137,27 @@ fn outline(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f64>> {
             .iter()
             .map(|&n| mesh.nodes[n - 1].xyz())
             .collect();
-        let Some(off) = off_the_chords(&curve, &line.parameters, &corners)? else {
+        let Some(off) = off_the_chords(&curve, &from_end_to_end(&line, first, last), &corners)?
+        else {
             return Ok(None);
         };
         worst = worst.max(off + tool::tolerance_edge(&edge));
     }
     Ok(worst.is_finite().then_some(worst))
+}
+
+/// The parameters of an edge from `first` to `last` at the corners of the triangles on it. The outer ones are its ends,
+/// whatever the mesher noted there: how far these are from the corners counts, and so does all that lies between them.
+fn from_end_to_end(line: &PolygonOnTriangulation, first: f64, last: f64) -> Vec<f64> {
+    let mut out = line.parameters.clone();
+    if let [start, .., end] = &mut out[..] {
+        (*start, *end) = if start <= end {
+            (first, last)
+        } else {
+            (last, first)
+        };
+    }
+    out
 }
 
 /// How far `curve` is from the line of `corners`, which it passes at `places`.
@@ -170,9 +183,20 @@ fn off_the_chords(curve: &HCurve, places: &[f64], corners: &[XYZ]) -> Answer<Opt
         }
         Curve::BSpline(_) | Curve::Bezier(_) => {
             let spline = curve_to_bspline_curve(curve, ParameterisationType::TgtThetaOver2)?;
-            match hulls(spline, places, &on)? {
-                Some(own) => own,
-                None => return Ok(None),
+            if spline.is_rational() || spline.is_periodic() {
+                return Ok(None);
+            }
+            let spline = Spans {
+                knots: spline.knot_sequence(),
+                poles: spline.poles().iter().map(|p| p.xyz()).collect(),
+                degree: spline.degree() as usize,
+            };
+            match hulls(&spline, places, &on) {
+                // (By a rounding error the poles of a straight line turn back, too.)
+                Some(own) if own.iter().all(|own| own.back <= 1e-9) => {
+                    own.iter().map(Stray::most).collect()
+                }
+                _ => return Ok(None),
             }
         }
         _ => return Ok(None),
@@ -183,71 +207,109 @@ fn off_the_chords(curve: &HCurve, places: &[f64], corners: &[XYZ]) -> Answer<Opt
     Ok(Some(off.fold(0.0, f64::max) + 1e-9))
 }
 
-/// By piece of a spline between two of `places`, how far its poles are from the chord between its ends `on` the curve. The
-/// piece lies within the hull of its poles. `None` where they turn back along the chord: then the curve may do so too.
-fn hulls(mut spline: BSplineCurve, places: &[f64], on: &[XYZ]) -> Answer<Option<Vec<f64>>> {
+/// A spline without weights that does not begin again, by the polynomials of its spans.
+struct Spans<'a> {
+    /// Each as often as it counts.
+    knots: &'a [f64],
+    poles: Vec<XYZ>,
+    degree: usize,
+}
+
+impl Spans<'_> {
+    /// The poles of the pieces from `from` to `to`, each piece of one polynomial, with `cuts` pieces at least. Behind its
+    /// ends the last polynomial goes on, as the kernel has it; `None` where that is more than `BEYOND`.
+    fn over(&self, from: f64, to: f64, cuts: usize) -> Option<Vec<Vec<XYZ>>> {
+        let (degree, count) = (self.degree, self.poles.len());
+        let inner = &self.knots[degree + 1..count];
+        let first = inner.partition_point(|&t| t <= from);
+        let mut ends: Vec<f64> = (1..cuts)
+            .map(|k| from + (to - from) * k as f64 / cuts as f64)
+            .filter(|&t| from < t && t < to)
+            .chain(inner[first..].iter().copied().take_while(|&t| t < to))
+            .chain([from, to])
+            .collect();
+        ends.sort_unstable_by(f64::total_cmp);
+        ends.dedup();
+        let mut out = Vec::with_capacity(ends.len());
+        for ends in ends.windows(2) {
+            work::ticks(degree * degree);
+            let span = degree + inner.partition_point(|&t| t <= ends[0]);
+            let (start, end) = (self.knots[span], self.knots[span + 1]);
+            let beyond = (start - ends[0]).max(ends[1] - end);
+            // (A span without width has no polynomial.)
+            if end <= start || beyond > BEYOND * (end - start) {
+                return None;
+            }
+            out.push(
+                (0..=degree)
+                    .map(|k| self.blossom(span, ends[0], ends[1], k))
+                    .collect(),
+            );
+        }
+        Some(out)
+    }
+
+    /// The blossom of the polynomial of `span` at `to` as often as `count` says, else at `from`: pole number `count` of
+    /// the piece between the two.
+    fn blossom(&self, span: usize, from: f64, to: f64, count: usize) -> XYZ {
+        let first = span - self.degree;
+        let mut poles = self.poles[first..=span].to_vec();
+        for round in 1..=self.degree {
+            let t = if round <= count { to } else { from };
+            for k in (round..=self.degree).rev() {
+                let low = self.knots[first + k];
+                let high = self.knots[span + 1 + k - round];
+                let part = (t - low) / (high - low);
+                poles[k] = poles[k - 1] * (1.0 - part) + poles[k] * part;
+            }
+        }
+        poles[self.degree]
+    }
+}
+
+/// How far the points of a curve can be from those of the chord between its ends, matched one by one.
+struct Stray {
+    /// From the line through the chord.
+    across: f64,
+    /// Along it. A point is matched with the one beside the farthest that the curve came along the chord so far. That is
+    /// itself where the curve never turns back, and else no farther from it than all its ways back together.
+    back: f64,
+}
+
+impl Stray {
+    fn most(&self) -> f64 {
+        self.across + self.back
+    }
+}
+
+/// By piece of a spline between two of `places`, how far it strays from the chord between its ends `on` the curve. `None`
+/// where that is not known. The piece lies within the hull of its poles, and turns back no more than these do.
+fn hulls(spline: &Spans, places: &[f64], on: &[XYZ]) -> Option<Vec<Stray>> {
     /// Each piece is cut into so many first: the poles of a short one are close to it.
     const CUTS: usize = 4;
-    if spline.is_rational() || spline.is_periodic() {
-        return Ok(None);
-    }
     let forward = places[0] < places[1];
-    let mut cuts: Vec<f64> = places
-        .windows(2)
-        .flat_map(|t| (0..CUTS).map(|k| t[0] + (t[1] - t[0]) * k as f64 / CUTS as f64))
-        .chain([places[places.len() - 1]])
-        .chain(spline.knots().iter().copied())
-        .collect();
-    cuts.sort_unstable_by(f64::total_cmp);
-    cuts.dedup();
-    let (first, last) = (spline.knots()[0], spline.knots()[spline.knots().len() - 1]);
-    let (from, to) = (
-        places[0].min(places[places.len() - 1]),
-        places[0].max(places[places.len() - 1]),
-    );
-    let inside = |t: &f64| first <= *t && *t <= last;
-    if !inside(&from) || !inside(&to) {
-        return Ok(None);
-    }
-    cuts.retain(|&t| first < t && t < last);
-    let degree = spline.degree();
-    spline.insert_knots(&cuts, &vec![degree; cuts.len()], 0.0, false)?;
-    // (A knot next to another one may have been taken for it.)
-    let knots = spline.knots();
-    let nearest = |t: f64| {
-        let k = knots.partition_point(|&knot| knot < t);
-        if k > 0 && (k == knots.len() || t - knots[k - 1] < knots[k] - t) {
-            k - 1
-        } else {
-            k
-        }
-    };
-    let (degree, poles) = (degree as usize, spline.poles());
-    if poles.len() != degree * (knots.len() - 1) + 1 {
-        return Ok(None);
-    }
     let mut out = Vec::with_capacity(places.len() - 1);
     for (t, ends) in places.windows(2).zip(on.windows(2)) {
         work::tick();
-        let (low, high) = (nearest(t[0].min(t[1])), nearest(t[0].max(t[1])));
-        let piece = &poles[degree * low..=degree * high];
         let along = ends[1] - ends[0];
         let length = along.modulus();
-        if length <= 1e-9 || (t[0] < t[1]) != forward {
-            return Ok(None);
+        if length.is_nan() || length <= 1e-9 || (t[0] < t[1]) != forward {
+            return None;
         }
         let along = along * (1.0 / length);
-        let across = |p: XYZ| (p - ends[0]).cross_magnitude(along);
-        out.push(piece.iter().map(|p| across(p.xyz())).fold(0.0, f64::max));
         let way = if forward { along } else { -along };
-        if piece
-            .windows(2)
-            .any(|p| (p[1].xyz() - p[0].xyz()).dot(way) < 0.0)
-        {
-            return Ok(None);
+        let (mut across, mut back) = (0.0_f64, 0.0);
+        for piece in spline.over(t[0].min(t[1]), t[0].max(t[1]), CUTS)? {
+            for &p in &piece {
+                across = across.max((p - ends[0]).cross_magnitude(along));
+            }
+            for step in piece.windows(2) {
+                back += (step[0] - step[1]).dot(way).max(0.0);
+            }
         }
+        out.push(Stray { across, back });
     }
-    Ok(Some(out))
+    Some(out)
 }
 
 /// The same measured, at three points over each chord, with what the mesher says of the edge on top.
@@ -259,8 +321,10 @@ fn outline_measured(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f6
             return Ok(None);
         };
         let curve = BRepAdaptorCurve::new(&edge)?;
+        let (first, last) = tool::range(&edge);
+        let places = from_end_to_end(&line, first, last);
         let mut off = line.deflection;
-        for (n, t) in line.nodes.windows(2).zip(line.parameters.windows(2)) {
+        for (n, t) in line.nodes.windows(2).zip(places.windows(2)) {
             work::tick();
             let (a, b) = (mesh.nodes[n[0] - 1].xyz(), mesh.nodes[n[1] - 1].xyz());
             for part in [0.25, 0.5, 0.75] {
@@ -310,22 +374,17 @@ fn outline_in_parameters(
             return Ok(None);
         };
         let (_, first, last, _) = tool::curve_on_surface(&edge, &face.face);
-        let ends = [
-            line.parameters[0],
-            line.parameters[line.parameters.len() - 1],
-        ];
-        let room = occt_gp::precision::p_confusion();
-        if (ends[0].min(ends[1]) - first).abs() > room || (ends[0].max(ends[1]) - last).abs() > room
-        {
-            return Ok(None);
-        }
-        all.push((line, untrimmed_line(curve)));
+        all.push(Line {
+            places: from_end_to_end(&line, first, last),
+            nodes: line.nodes.clone(),
+            curve: untrimmed_line(curve),
+        });
     }
     let mut places = mesh.uv_nodes.clone();
-    for (line, curve) in &all {
-        for (&n, &t) in line.nodes.iter().zip(&line.parameters) {
+    for line in &all {
+        for (&n, &t) in line.nodes.iter().zip(&line.places) {
             work::tick();
-            let (here, there) = (places[n - 1], curve.d0(t)?);
+            let (here, there) = (places[n - 1], line.curve.d0(t)?);
             let node = mesh.nodes[n - 1].xyz();
             let off =
                 |p: Pnt2d| Ok::<_, Failure>((surface.d0(p.x(), p.y())?.xyz() - node).modulus());
@@ -381,25 +440,40 @@ fn line_on_surface(
     Ok(Some(if crossed < straight { other } else { own }))
 }
 
-type Line = (std::sync::Arc<PolygonOnTriangulation>, HCurve2d);
+/// The line of an edge in the parameters.
+struct Line {
+    curve: HCurve2d,
+    /// The corners of triangles on it, and their parameters.
+    nodes: Vec<usize>,
+    places: Vec<f64>,
+}
 
 /// Whether the triangles have `all` lines of the edges for their outline, and none is folded over: so they cover what these
 /// enclose in the parameters, once.
 fn is_covered_once(all: &[Line], mesh: &Triangulation, places: &[Pnt2d]) -> bool {
     work::ticks(mesh.triangles.len());
     let mut on_edges: Vec<Side> = (all.iter())
-        .flat_map(|(line, _)| sides_along(&line.nodes))
+        .flat_map(|line| sides_along(&line.nodes))
         .collect();
     on_edges.sort_unstable();
-    let mut sides: Vec<Side> = mesh.triangles.iter().flat_map(|&t| sides_of(t)).collect();
+    // As they run round the triangles: two that share one run along it in opposite directions.
+    let mut sides: Vec<Side> = (mesh.triangles.iter())
+        .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+        .collect();
     sides.sort_unstable();
-    let ends = sides.chunk_by(|a, b| a == b).filter(|of| of.len() == 1);
+    let mut ends: Vec<Side> = (sides.iter())
+        .filter(|&&(a, b)| sides.binary_search(&(b, a)).is_err())
+        .map(|&(a, b)| (a.min(b), a.max(b)))
+        .collect();
+    ends.sort_unstable();
     let turn = |t: &[usize; 3]| {
         let [a, b, c] = t.map(|n| places[n - 1]);
         (b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x())
     };
     let turns = || mesh.triangles.iter().map(turn);
-    ends.flatten().eq(&on_edges) && (turns().all(|t| t >= 0.0) || turns().all(|t| t <= 0.0))
+    ends == on_edges
+        && sides.windows(2).all(|two| two[0] != two[1])
+        && (turns().all(|t| t >= 0.0) || turns().all(|t| t <= 0.0))
 }
 
 /// The lines of the edges and the sides of the triangles beside them.
@@ -419,21 +493,22 @@ fn between_the_lines(all: &[Line], places: &[Pnt2d], scale: (f64, f64)) -> Answe
         low: (f64::INFINITY, f64::INFINITY),
         high: (f64::NEG_INFINITY, f64::NEG_INFINITY),
     };
-    for (line, curve) in all {
+    for line in all {
         work::tick();
-        let at = within(curve, &line.parameters);
-        let on: Vec<XYZ> = (at.iter())
-            .map(|&t| Ok(stretched(curve.d0(t)?)))
+        let on: Vec<XYZ> = (line.places.iter())
+            .map(|&t| Ok(stretched(line.curve.d0(t)?)))
             .collect::<Answer<_>>()?;
         // How far the pieces of the line can be from the chords between their ends.
-        let own = match &**curve {
+        let own = match &*line.curve {
             Curve2d::Line(_) => 0.0,
             Curve2d::BSpline(s) if !s.is_rational() && !s.is_periodic() => {
-                let poles = s.poles().into_iter().map(|p| Pnt::from_xyz(stretched(p)));
-                let (knots, mults) = (s.knots().to_vec(), s.multiplicities().to_vec());
-                let lifted = BSplineCurve::new(poles.collect(), knots, mults, s.degree(), false)?;
-                match hulls(lifted, &at, &on)? {
-                    Some(own) => own.into_iter().fold(0.0, f64::max),
+                let spline = Spans {
+                    knots: s.knot_sequence(),
+                    poles: s.poles().into_iter().map(stretched).collect(),
+                    degree: s.degree() as usize,
+                };
+                match hulls(&spline, &line.places, &on) {
+                    Some(own) => own.iter().map(Stray::most).fold(0.0, f64::max),
                     None => return Ok(None),
                 }
             }
@@ -443,28 +518,21 @@ fn between_the_lines(all: &[Line], places: &[Pnt2d], scale: (f64, f64)) -> Answe
             work::tick();
             let node = stretched(places[n - 1]);
             let end = (node.x() - p.x()).abs() + (node.y() - p.y()).abs();
-            // (The rounding of what is computed here.)
-            let apart = own * std::f64::consts::SQRT_2 + end + 1e-9;
-            out.apart = out.apart.max(apart);
+            out.apart = out.apart.max(own * std::f64::consts::SQRT_2 + end);
             for p in [node, p] {
                 out.low = (out.low.0.min(p.x() - own), out.low.1.min(p.y() - own));
                 out.high = (out.high.0.max(p.x() + own), out.high.1.max(p.y() + own));
             }
         }
     }
+    let farthest = |low: f64, high: f64| low.abs().max(high.abs());
+    let size = farthest(out.low.0, out.high.0) + farthest(out.low.1, out.high.1);
+    out.apart += 1e-9 + ROUNDING * size;
     Ok(out.apart.is_finite().then_some(out))
 }
 
-/// The `places` on a spline, those at its end that the rounding put beside it.
-fn within(curve: &Curve2d, places: &[f64]) -> Vec<f64> {
-    let Curve2d::BSpline(s) = curve else {
-        return places.to_vec();
-    };
-    let (first, last) = (s.knots()[0], s.knots()[s.knots().len() - 1]);
-    let room = 1e-12 * first.abs().max(last.abs());
-    let inside = |t: f64| Some(t.clamp(first, last)).filter(|end| (end - t).abs() <= room);
-    places.iter().map(|&t| inside(t).unwrap_or(t)).collect()
-}
+/// By how much of its size a parameter, and what is computed of it, can be off.
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
 
 fn untrimmed_line(mut curve: HCurve2d) -> HCurve2d {
     while let Curve2d::Trimmed(t) = &*curve {
@@ -551,8 +619,8 @@ impl Bends {
     }
 }
 
-/// A line that was found by projection ends beside the end of the surface now and then: by no more than this much of the
-/// patch there.
+/// An edge ends beside the end of its line now and then, and a line that was found by projection beside that of the surface:
+/// by no more than this much of the last span or patch.
 const BEYOND: f64 = 0.01;
 
 /// The patches between `from` and `to`, and how many times larger than in them the derivatives can be. That is 1 but where
@@ -831,198 +899,4 @@ impl<'a> Curved<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use occt_geom::geom2d::BSplineCurve2d;
-    use occt_geom::{ConicalSurface, CylindricalSurface, SphericalSurface, ToroidalSurface};
-    use occt_gp::Ax3;
-    use occt_topo::{Builder, Shape};
-
-    use super::*;
-    use crate::context::{empty_ctx, private_copy};
-    use crate::meshed::mesh_coarsely;
-    use crate::meshes::{hold, COLLISION_LIMIT};
-
-    const TAU: f64 = std::f64::consts::TAU;
-    const RADIUS: f64 = 20.0;
-    const HEIGHT: f64 = 10.0;
-
-    /// A pin with triangles.
-    fn pin() -> Shape {
-        let mut ctx = empty_ctx();
-        let ctx = ctx.pin_mut().get_mut();
-        let pin = ctx.cylinder(2.0 * RADIUS, HEIGHT).unwrap();
-        let own = private_copy(ctx.shape(pin).unwrap()).unwrap();
-        mesh_coarsely(&own, 0.005).unwrap();
-        own
-    }
-
-    fn edges(of: &Shape) -> impl Iterator<Item = Edge> + '_ {
-        Explorer::find(of, ShapeEnum::Edge).map(Edge::from_shape_unchecked)
-    }
-
-    /// The wall of `pin`.
-    fn wall(pin: &Shape) -> MeshedFace {
-        let is_round = |face: &MeshedFace| {
-            let surface = face.surface.as_ref().unwrap();
-            matches!(&**surface, Surface::Cylinder(_))
-        };
-        let mut all = MeshedFace::all(pin).unwrap().into_iter();
-        all.find(is_round).unwrap()
-    }
-
-    fn count(face: &MeshedFace) -> usize {
-        face.mesh.read().triangles.len()
-    }
-
-    #[test]
-    fn the_tolerance_of_an_edge_is_not_that_of_a_face_that_fits_it() {
-        let pin = pin();
-        for edge in edges(&pin) {
-            Builder.update_edge_tol(&edge, 0.012).unwrap();
-        }
-        let wall = wall(&pin);
-        let before = count(&wall);
-        let bound = hold(&wall, COLLISION_LIMIT).unwrap().unwrap();
-        // The middle of a side is nearest to the axis.
-        let mesh = wall.mesh.read();
-        let middle = |(a, b): Side| (mesh.nodes[a - 1].xyz() + mesh.nodes[b - 1].xyz()) * 0.5;
-        let off = (mesh.triangles.iter().flat_map(|&t| sides_of(t)))
-            .map(middle)
-            .map(|p| RADIUS - p.x().hypot(p.y()))
-            .fold(0.0, f64::max);
-        assert!(off > 1e-3 && bound >= off, "{off} {bound}");
-        assert!(bound <= COLLISION_LIMIT, "{bound}");
-        assert!(count(&wall) <= 4 * before, "{before} -> {}", count(&wall));
-    }
-
-    /// Puts the end of the wall on its upper edge along a spline with the poles `line`, over 0..`last`.
-    fn end_wall(wall: &MeshedFace, line: impl Fn(f64) -> Vec<Pnt2d>, last: f64) {
-        let is_top = |e: &Edge| {
-            let (curve, first, last) = tool::curve_transformed(e).unwrap();
-            let z = |t: f64| curve.as_ref().unwrap().d0(t).unwrap().z();
-            z(first).min(z(last)) > HEIGHT - 1e-9
-        };
-        let edge = edges(&wall.face).find(is_top).unwrap();
-        let (known, first, ..) = tool::curve_on_surface(&edge, &wall.face);
-        let poles = line(known.unwrap().d0(first).unwrap().y());
-        let degree = poles.len() as i32 - 1;
-        let (knots, mults) = (vec![0.0, last], vec![degree + 1; 2]);
-        let line = BSplineCurve2d::new(poles, knots, mults, degree, false).unwrap();
-        let line = HCurve2d::new(Curve2d::BSpline(line));
-        let (surface, here) = tool::surface(&wall.face);
-        Builder
-            .update_edge_pcurve(&edge, Some(line), surface.as_ref(), &here, 0.03)
-            .unwrap();
-    }
-
-    #[test]
-    fn a_face_that_reaches_beyond_its_triangles_is_as_far_off() {
-        for by in [0.006, -0.006, 0.02, -0.02] {
-            let pin = pin();
-            let wall = wall(&pin);
-            // The wall ends at HEIGHT + `by` in the middle of the edge.
-            let bent = |level: f64| {
-                vec![
-                    Pnt2d::new(0.0, level),
-                    Pnt2d::new(0.5 * TAU, level + 2.0 * by),
-                    Pnt2d::new(TAU, level),
-                ]
-            };
-            end_wall(&wall, bent, TAU);
-            let bound = hold(&wall, COLLISION_LIMIT).unwrap().unwrap();
-            assert!(bound >= f64::abs(by), "{by}: {bound}");
-            assert_eq!(
-                bound <= COLLISION_LIMIT,
-                f64::abs(by) < 0.01,
-                "{by}: {bound}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_line_that_ends_a_rounding_error_before_its_edge_is_known_all_the_same() {
-        let pin = pin();
-        let wall = wall(&pin);
-        let straight = |level: f64| vec![Pnt2d::new(0.0, level), Pnt2d::new(TAU, level)];
-        end_wall(&wall, straight, TAU - 2e-15);
-        let bound = hold(&wall, COLLISION_LIMIT).unwrap().unwrap();
-        assert!(bound <= COLLISION_LIMIT, "{bound}");
-    }
-
-    #[test]
-    fn what_no_split_brings_nearer_is_not_split() {
-        let pin = pin();
-        let wall = wall(&pin);
-        let before = count(&wall);
-        {
-            let mut mesh = wall.mesh.write();
-            let p = mesh.nodes[0].xyz();
-            // 0.03 mm farther from the axis.
-            let out = 1.0 + 0.03 / RADIUS;
-            mesh.nodes[0] = Pnt::new(p.x() * out, p.y() * out, p.z());
-        }
-        let bound = hold(&wall, COLLISION_LIMIT).unwrap().unwrap();
-        assert!(bound >= 0.03 - 1e-9, "{bound}");
-        assert_eq!(count(&wall), before);
-    }
-
-    #[test]
-    fn triangles_with_a_hole_prove_nothing_in_the_parameters() {
-        let pin = pin();
-        for edge in edges(&pin) {
-            Builder.update_edge_tol(&edge, 0.012).unwrap();
-        }
-        let wall = wall(&pin);
-        wall.mesh.write().triangles.pop();
-        assert!(hold(&wall, COLLISION_LIMIT).unwrap().unwrap() > COLLISION_LIMIT);
-    }
-
-    /// A sheet with hills, five poles by five, over 0..2 by 0..3.
-    fn hills() -> Surface {
-        let pole = |i: usize, j: usize| {
-            let high = [0.0, 3.0, -2.0, 1.5, 0.5][(2 * i + 3 * j) % 5];
-            Pnt::new(4.0 * i as f64, 3.0 * j as f64 + 0.3 * high, high)
-        };
-        let poles: Vec<Pnt> = (0..25).map(|n| pole(n / 5, n % 5)).collect();
-        let (us, vs, mults) = ([0.0, 0.7, 2.0], [0.0, 1.0, 3.0], [4, 1, 4]);
-        let sheet =
-            BSplineSurface::new(&poles, 5, &us, &vs, &mults, &mults, 3, 3, false, false).unwrap();
-        Surface::BSpline(sheet)
-    }
-
-    #[test]
-    fn the_derivatives_are_within_their_bounds() {
-        let at = Ax3::default();
-        let all = [
-            Surface::Cylinder(CylindricalSurface::new(at, 7.0).unwrap()),
-            Surface::Cone(ConicalSurface::new(at, 0.4, 2.0).unwrap()),
-            Surface::Sphere(SphericalSurface::new(at, 5.0).unwrap()),
-            Surface::Torus(ToroidalSurface::new(at, 9.0, 2.0).unwrap()),
-            hills(),
-        ];
-        for surface in all {
-            let surface = HSurface::new(surface);
-            let bends = Bends::of(&surface, 0.1, 0.1).unwrap().unwrap();
-            for (low, high) in [
-                // Beyond the sheet by a little at both ends.
-                ((-1e-4, -1e-4), (0.2, 0.3)),
-                ((1.7, 2.6), (2.0001, 3.0001)),
-                ((0.3, 0.5), (1.4, 2.5)),
-            ] {
-                let most = bends.over(low, high).unwrap();
-                for (i, j) in (0..=20).flat_map(|i| (0..=20).map(move |j| (i, j))) {
-                    let part =
-                        |low: f64, high: f64, k: i32| low + (high - low) * f64::from(k) / 20.0;
-                    let d = (surface.d2(part(low.0, high.0, i), part(low.1, high.1, j))).unwrap();
-                    for (d, most) in [d.d2u, d.d2uv, d.d2v, d.d1u, d.d1v].iter().zip(most) {
-                        assert!(d.magnitude() <= most + 1e-9, "{surface:?}: {d:?} {most}");
-                    }
-                }
-            }
-        }
-        // Nothing is known far beyond the end.
-        let sheet = HSurface::new(hills());
-        let bends = Bends::of(&sheet, 0.1, 0.1).unwrap().unwrap();
-        assert!(bends.over((-0.1, 0.0), (0.2, 0.3)).is_none());
-    }
-}
+mod tests;

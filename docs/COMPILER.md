@@ -433,7 +433,8 @@ and only a part still over keeps the kernel — the ladder below). A curved face
 figure is over the bound takes a PROVEN two-sided bound when that is smaller (second-derivative
 bounds from B-spline control nets, closed form for cylinder, cone, sphere and torus; a face it
 cannot prove keeps the figure; the outline counts with the edges' tolerances, and where these alone are
-beyond the bound, as on many a bought body, it is measured in the face's own parameters instead:
+beyond the bound, as on many a bought body, it is measured in the face's own parameters instead; every edge
+counts from end to end:
 `datum-kernel/src/mesh_bounds.rs`), and on a swept wall (a B-spline face of degree ≥ 4) a triangle
 still over it has only its interior edges split (boundary polygons and UV seams keep their
 nodes, so adjacent faces still mate) before the finer retry (`datum-occt/tests/mesh_bounds.rs`). A pose is apart (with
