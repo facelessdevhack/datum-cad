@@ -38,6 +38,10 @@ type Level = ([f64; 3], (f64, f64));
 /// [`Out::stays`].
 pub(super) type Stays = (Vec<usize>, Vec<usize>);
 
+fn is_one_level((a, (low, high)): &Level, (b, (from, to)): &Level) -> bool {
+    dot(*a, *b) > 1.0 - 1e-9 && (low - from).abs().max((high - to).abs()) < 1e-6
+}
+
 /// How the machine leaves its place where something does not come along.
 #[derive(Clone, Default)]
 pub(super) struct Out {
@@ -213,6 +217,7 @@ impl<'a> LocatedGeom<'a> {
             seats.iter().any(|m| body.contains(m)) || !self.through(body, backend).is_empty()
         };
         self.out.last = super::place::that_come_last(self.design, self.graph, is_needed);
+        crate::ride_assembly::note("  out of the place: what comes last", began);
         let (ways, taken) = self.ways_out(way, (solved, parents), backend);
         self.out.ways = ways;
         let Some(Way {
@@ -272,7 +277,9 @@ impl<'a> LocatedGeom<'a> {
         let edges = self.graph.edges.iter();
         let of_place = edges.filter(|e| stands(e.a) != stands(e.b));
         let of_place = of_place.map(|e| if stands(e.a) { e.b } else { e.a });
+        let began = std::time::Instant::now();
         let joined: BTreeSet<usize> = of_place.chain(self.through(&there, backend)).collect();
+        crate::ride_assembly::note("  out of the place: what a bolt holds through it", began);
         let riders = self.riders(parents, &joined);
         if riders.is_empty() {
             return Default::default();
@@ -350,17 +357,21 @@ impl<'a> LocatedGeom<'a> {
         let cuts = self.screw_cuts.iter();
         let screws = cuts.map(|c| (c.screw, c.axis, vec![c.screw, c.hole]));
         // (Several bolts are at one level of it.)
-        let mut known: Vec<(Level, bool)> = Vec::new();
+        let mut known: Vec<((Level, bool), bool)> = Vec::new();
         for (x, axis, holds) in bolts.chain(screws) {
             let into_it = holds.iter().any(|&m| self.aboard.stands(m));
-            if into_it || !self.is_closed_in((x, axis), there, backend) {
+            if into_it {
                 continue;
             }
+            let Some(near) = self.is_closed_in((x, axis), there, backend) else {
+                continue;
+            };
             let level = (axis, extent(&self.boxes[x], axis));
-            let of_it = known.iter().find(|(other, _)| *other == level);
+            let mut of_it = known.iter().filter(|((_, other), _)| *other == near);
+            let of_it = of_it.find(|((other, _), _)| is_one_level(other, &level));
             let gets_off = of_it.map(|(_, gets_off)| *gets_off).unwrap_or_else(|| {
-                let gets_off = self.gets_off(level, there, backend);
-                known.push((level, gets_off));
+                let gets_off = self.gets_off((level, near), there, backend);
+                known.push(((level, near), gets_off));
                 gets_off
             });
             if !gets_off {
@@ -370,13 +381,14 @@ impl<'a> LocatedGeom<'a> {
         all
     }
 
-    /// Whether what is `there` is on every side of `x`, which stands along `axis`.
+    /// Whether what is `there` is on every side of `x`, which stands along `axis`, and if so, whether it is nearer
+    /// than `x` is wide.
     fn is_closed_in(
         &self,
         (x, axis): (usize, [f64; 3]),
         there: &[usize],
         backend: &mut impl GeometryBackend,
-    ) -> bool {
+    ) -> Option<bool> {
         let all = [box_union(&self.boxes, there)];
         let (u, v) = crate::inspect::transverse(axis);
         let own = self.boxes[x];
@@ -392,21 +404,45 @@ impl<'a> LocatedGeom<'a> {
             there.all(|&o| box_separation(&swept, &self.boxes[o]).is_some())
         };
         if sides.iter().any(is_open) {
-            return false;
+            return None;
         }
         let work = Purse::of(usize::MAX);
         let mut own = Asked::with_the_ground(self, backend, (&[x], there), (&self.poses, &work));
+        let near = |own: &mut Asked<'_>, backend: &mut _, side| {
+            let (lo, hi) = extent(&self.boxes[x], side);
+            own.is_held(backend, (side, hi - lo), true)
+        };
+        if sides.iter().all(|&(side, _)| near(&mut own, backend, side)) {
+            return Some(true);
+        }
         let mut sides = sides.into_iter();
-        sides.all(|side| own.is_held(backend, side, false))
+        let closed = sides.all(|side| own.is_held(backend, side, false));
+        closed.then_some(false)
     }
 
-    /// Whether the machine as one gets off that level of what is `there`, one way or the other along its axis.
+    /// Whether the machine as one gets off that level of what is `there`, one way or the other along its axis: off all
+    /// of it, or, where the walls are not `near` a bolt, so that this may be a room with a roof, at least off that.
     fn gets_off(
         &self,
-        (axis, (lo, hi)): Level,
+        ((axis, (lo, hi)), near): (Level, bool),
         there: &[usize],
         backend: &mut impl GeometryBackend,
     ) -> bool {
+        let machine = self.what_comes_along();
+        let gets_off = |level: &LocatedGeom<'_>, there: &[usize], backend: &mut _| {
+            let (own, work) = ((&machine[..], there), Purse::of(usize::MAX));
+            let mut unit = Asked::with_the_ground(level, backend, own, (&self.poses, &work));
+            [axis, axis.map(|d| -d)].into_iter().any(|along| {
+                let way = (None, along);
+                !unit.runs_into_it(backend, way) && unit.gets_out(backend, way)
+            })
+        };
+        if gets_off(self, there, backend) {
+            return true;
+        }
+        if near {
+            return false;
+        }
         // (A disc that all of it is in, as far as it is at that level.)
         let all = box_union(&self.boxes, there);
         let centre: [f64; 3] = std::array::from_fn(|i| 0.5 * (all.min[i] + all.max[i]));
@@ -435,14 +471,7 @@ impl<'a> LocatedGeom<'a> {
             (level.handles[o], level.boxes[o], level.sboxes[o]) = (part, own, Some(own));
             at_it.push(o);
         }
-        let machine = self.what_comes_along();
-        let work = Purse::of(usize::MAX);
-        let own = (&machine[..], &at_it[..]);
-        let mut unit = Asked::with_the_ground(&level, backend, own, (&self.poses, &work));
-        [axis, axis.map(|d| -d)].into_iter().any(|along| {
-            let way = (None, along);
-            !unit.runs_into_it(backend, way) && unit.gets_out(backend, way)
-        })
+        gets_off(&level, &at_it, backend)
     }
 
     /// The machine without its place and what goes in there.
@@ -550,8 +579,7 @@ impl<'a> LocatedGeom<'a> {
             rest.retain(|x| !fastens.contains(x));
             let lying = still.into_iter();
             let lying = lying.filter(|&x| self.passes((&rest, x), way, backend));
-            let mut lying: Vec<usize> = lying.collect();
-            lying.sort_unstable();
+            let lying: Vec<usize> = lying.collect();
             let first = self.first_of_all(lying, solved, backend);
             let lies: Vec<usize> = first.iter().map(|(x, _)| *x).collect();
             let fastens = fastens.into_iter().filter(|&h| on(h, &lies));
