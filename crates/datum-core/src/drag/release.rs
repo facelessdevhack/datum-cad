@@ -241,6 +241,14 @@ impl Drag {
             };
         }
         let found = mechanism::solve_geometric_pose(&design, &self.graph, &[]);
+        // (A train may turn a held joint elsewhere.)
+        let stands = |(&j, v): (&usize, &f64)| {
+            let is = found.coords.get(j).and_then(|q| q.first());
+            is.is_some_and(|is| (is - v).abs() <= 1e-6)
+        };
+        if !held.iter().all(stands) {
+            return None;
+        }
         let pose = self.pose(found.coords, Some(near));
         let open = self.how_open(&pose.coordinates);
         let closed = open.iter().zip(&self.open).all(|(is, may)| is <= may);

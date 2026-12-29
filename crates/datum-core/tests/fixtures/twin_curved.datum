@@ -1,0 +1,31 @@
+struct Seat { d: Length }
+fn up(q: Solid, path: Path) -> Solid { return on_path(rotate(q,1,0,0,-90deg),path,20mm); }
+fn twin_wheel(path: Path, n: Count, z: Length) -> Solid {
+    let gear = rotate(spur_gear(1mm,n,20deg,4mm),0,0,1,180deg/n);
+    return on_path(move(rotate(gear,1,0,0,-90deg),0mm,z,0mm),path,20mm);
+}
+fn main(){
+    process fdm;
+    let path=point_path([(60mm*sin(5deg*i),60mm*(1-cos(5deg*i)),0.05mm*i*i) for i in 0..25],(0,0,1));
+    let a=rack_along(path,1mm,20deg,4mm,(5mm,6mm),(-1,0),20mm,110mm);
+    let b=rack_along(path,1mm,20deg,4mm,(10mm,16mm),(-1,0),20mm,110mm);
+    let track=fuse(a,b,sweep(polygon_profile([(6mm,4mm),(14mm,4mm),(14mm,18mm),(11mm,18mm),(11mm,8mm),(6mm,8mm)]),path));
+    let car=up(move(box(10mm,4mm,2mm),-5mm,-2mm,0mm),path);
+    let left=twin_wheel(path,10,4mm);
+    let right=twin_wheel(path,20,14mm);
+    let carrier=up(move(box(3mm,5mm,4mm),0mm,0mm,21mm),path);
+    let planet=up(move(box(2mm,2mm,4mm),2mm,0mm,26mm),path);
+    let frame=on_path(cylinder(1mm,1mm,datum_z()),path,20mm);
+    let axis=up(move(cylinder(1mm,1mm,datum_z()),0mm,0mm,2mm),path);
+    let stud=up(move(cylinder(1mm,1mm,datum_z()),2mm,0mm,22mm),path);
+    let fit=Seat{d:1mm};
+    let hole=Seat{d:1.6mm};
+    rail_along(track,provide(car.guide,fit,frame),path,20mm,100mm);
+    pivot(provide(car.a,fit,axis),provide(left.bore,hole,axis));
+    pivot(provide(car.b,fit,axis),provide(right.bore,hole,axis));
+    rack_drive(a,left);
+    rack_drive(b,right);
+    pivot(provide(left.stub,fit,axis),provide(carrier.hub,hole,axis));
+    pivot(provide(carrier.stud,fit,stud),provide(planet.hub,hole,stud));
+    emit assembly(track,car,left,right,carrier,planet);
+}

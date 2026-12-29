@@ -72,3 +72,185 @@ fn numbers_too_large_to_count_exactly_are_a_fault_not_a_rounding() {
     let rows: Vec<&[(usize, i128)]> = rows.iter().map(|r| &r[..]).collect();
     assert_eq!(turns(&rows).1, [Fault::TooLarge]);
 }
+
+/// Wheels of module 1 on pins of a plate: name, teeth, turn (deg), x (mm), what its `pivot` takes after its two
+/// interfaces. `more`: the rest of `main` before the `emit`.
+pub(crate) fn wheels(of: &[(&str, u32, f64, f64, &str)], more: &str) -> String {
+    let mut plate = String::from("move(box(300mm, 100mm, 5mm), -100mm, -50mm, -5mm)");
+    let (mut made, mut names) = (String::new(), String::new());
+    for (name, teeth, spin, x, joint) in of {
+        plate += &format!(", pin({x}mm)");
+        made += &format!(
+            "    let {name} = move(cut(rotate(spur_gear(1mm, {teeth}, 20deg, 6mm), 0, 0, 1, {spin}deg), \
+             move(cylinder(6.6mm, 20mm, datum_z()), 0mm, 0mm, -5mm)), {x}mm, 0mm, 10mm);\n    \
+             let {name}_on = provide({name}.bore, Seat {{ d: 6.6mm }}, pin({x}mm));\n"
+        );
+        names += &format!(", {name}");
+        if *joint == "connect" {
+            made = made.replace(
+                &format!("{name}.bore, Seat {{ d: 6.6mm }}"),
+                &format!("{name}.bore, Seat {{ d: 6mm }}"),
+            );
+        }
+        let plate_pin = format!("provide(plate.{name}, Seat {{ d: 6mm }}, pin({x}mm))");
+        made += &match *joint {
+            "connect" => format!("    connect({plate_pin}, {name}_on);\n"),
+            _ => format!("    pivot({plate_pin}, {name}_on{joint});\n"),
+        };
+    }
+    format!(
+        "struct Seat {{ d: Length }}\n\
+         fn pin(x: Length) -> Solid {{ return move(cylinder(6mm, 40mm, datum_z()), x, 0mm, 0mm); }}\n\
+         fn main() {{\n    process fdm;\n    let plate = fuse({plate});\n{made}{more}\n    \
+         emit assembly(plate{names});\n}}\n"
+    )
+}
+
+fn errors(src: &str) -> Vec<(String, String)> {
+    let found = crate::pipeline::compile(src).diagnostics.into_iter();
+    found
+        .filter(|d| d.severity == crate::diag::Severity::Error)
+        .map(|d| (d.code.unwrap_or_default().to_string(), d.message))
+        .collect()
+}
+
+fn built(src: &str) -> (Design, AssemblyGraph) {
+    let design = crate::motion_check::tests::design_of(src);
+    let graph = crate::assembly::build_graph(&design);
+    (design, graph)
+}
+
+// Value: protects=a pivot that is set and follows a train keeps its value or the pose is not reached; fails_when=the
+// coupling overwrites what the caller asked for; why_new=an override of a follower was dropped silently; seam=none
+#[test]
+fn a_pivot_that_is_set_leads_its_train_or_the_pose_is_not_reached() {
+    let (d, g) = built(&wheels(
+        &[
+            ("a", 16, 0.0, 0.0, ", -90deg, 90deg"),
+            ("b", 24, 7.5, 20.1, ""),
+        ],
+        "    gear_drive(a, b);",
+    ));
+    let at = |set: &[(usize, usize, f64)]| {
+        let pose = crate::mechanism::solve_pose(&d, &g, set);
+        (pose.reached(), pose.coords[0][0], pose.coords[1][0])
+    };
+    let near = |got: (bool, f64, f64), a: f64, b: f64| {
+        assert!(
+            got.0 && (got.1 - a).abs() < 1e-9 && (got.2 - b).abs() < 1e-9,
+            "{got:?}"
+        );
+    };
+    // 16 teeth on 24: b turns back by two thirds of a.
+    near(at(&[(0, 0, 0.3)]), 0.3, -0.2);
+    near(at(&[(1, 0, -0.2)]), 0.3, -0.2);
+    near(at(&[(0, 0, 0.3), (1, 0, -0.2)]), 0.3, -0.2);
+    assert!(!at(&[(0, 0, 0.3), (1, 0, 0.1)]).0);
+    assert!(!at(&[(0, 0, 0.0), (1, 0, 1e-4)]).0);
+}
+
+#[test]
+fn poses_given_twice_in_a_train_have_to_agree() {
+    let of = |b: &str| {
+        let b = format!(", -60deg, 60deg, {b}");
+        let a = ("a", 16, 0.0, 0.0, ", -90deg, 90deg, 30deg");
+        wheels(&[a, ("b", 24, 7.5, 20.1, &b)], "    gear_drive(a, b);")
+    };
+    let good = of("-20deg");
+    assert_eq!(errors(&good), []);
+    let bad = errors(&of("-19deg"));
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert_eq!(bad[0].0, "E0529");
+    assert!(
+        bad[0].1.contains("-20.000°") && bad[0].1.contains("-19.000°"),
+        "{}",
+        bad[0].1
+    );
+    // One of them moved takes the other along.
+    let (d, g) = built(&good);
+    let pose = crate::mechanism::solve_pose(&d, &g, &[(0, 0, 0.6)]);
+    assert!(
+        pose.reached() && (pose.coords[1][0] + 0.4).abs() < 1e-9,
+        "{pose:?}"
+    );
+}
+
+// Value: protects=an `at` that another `at` has a say in is held, not moved to a pose the writing order picks;
+// fails_when=every follower goes along with a set joint; why_new=new; seam=geometric_pose
+#[test]
+fn which_of_two_given_poses_gives_way_is_never_chosen_silently() {
+    let mut d = Design::default();
+    let joint = |at: Option<f64>| crate::ir::MechJoint {
+        kind: MechKind::Pivot,
+        range: Some((-1.0, 1.0)),
+        at,
+        fit: None,
+        span: crate::span::Span::new(0, 0),
+    };
+    d.mech_joints = vec![joint(None), joint(Some(0.0)), joint(Some(0.0))];
+    // One equation over three pivots; joint 0 is set, 1 and 2 have an `at`.
+    let row: &[(usize, i128)] = &[(0, 1), (1, 1), (2, 1)];
+    let (all, _) = settle(
+        &Order {
+            design: &d,
+            set: &[0],
+        },
+        &[row],
+        &[],
+    );
+    assert_eq!(all.len(), 1);
+    assert!(all[0].is_held(&d, &[0]), "{all:?}");
+    let (all, _) = settle(
+        &Order {
+            design: &d,
+            set: &[0, 1],
+        },
+        &[row],
+        &[],
+    );
+    assert!(all[0].pivot == 2 && !all[0].is_held(&d, &[0, 1]), "{all:?}");
+}
+
+// Value: protects=E0777 of a follower that is whole turns past its range; fails_when=its turn is read off the frames,
+// which look the same after a turn; why_new=ranges were asked of the wrapped angle; seam=range_diagnostics
+#[test]
+fn a_follower_a_whole_turn_past_its_range_is_out_of_it() {
+    let of = |a: &str| {
+        let a = format!(", 0deg, 180deg, {a}deg");
+        wheels(
+            &[
+                ("a", 32, 0.0, 0.0, &a),
+                ("b", 16, 11.25, 24.1, ", -30deg, 30deg"),
+            ],
+            "    gear_drive(a, b);",
+        )
+    };
+    assert_eq!(errors(&of("15")), []);
+    // 32 teeth on 16: twice as far. 16 deg is a little too far, 180 deg a whole turn, 172 deg ends at 16 deg.
+    for (at, says) in [
+        ("16", "-32.000°"),
+        ("172", "-344.000°"),
+        ("180", "-360.000°"),
+    ] {
+        let found = errors(&of(at));
+        assert_eq!(found.len(), 1, "{at}: {found:?}");
+        assert!(
+            found[0].0 == "E0777" && found[0].1.contains(says),
+            "{at}: {found:?}"
+        );
+    }
+}
+
+// Value: protects=a part that only a `connect` holds is no carrier: it turns freely; fails_when=every edge of the walk
+// that is no moving joint counts as rigid; why_new=new; seam=mesh
+#[test]
+fn a_connect_that_leaves_a_turn_open_carries_no_gear() {
+    let a = ("a", 16, 0.0, 0.0, "");
+    let found = errors(&wheels(
+        &[a, ("b", 24, 7.5, 20.1, "connect")],
+        "    gear_drive(a, b);",
+    ));
+    let of_gears: Vec<_> = found.iter().filter(|e| e.0 == "E0526").collect();
+    assert_eq!(of_gears.len(), 1, "{found:?}");
+    assert!(of_gears[0].1.contains("`connect`"), "{found:?}");
+}

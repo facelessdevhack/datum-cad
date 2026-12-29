@@ -16,8 +16,14 @@ use super::{EdgeMotion, FastWalk, TreeEdge};
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::{Diagnostic, Label};
 use crate::gear_drive::{GearDrive, MeshGeometry, ON_GEAR_MM};
-use crate::ir::{Design, MechKind};
+use crate::ir::{ConnectorKind, Design, MechKind};
 use crate::seating::GearSeat;
+
+/// How much farther than drawn (mm) the axes of two gears may get in a turn: each pivot up to [`ON_GEAR_MM`]
+/// beside the axis of its gear, drawn on the near side of it.
+const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
+/// Two turns (rad) no farther apart than this are one pose.
+const SAME_POSE: f64 = 1e-7;
 
 /// The coordinate of a pivot that others settle: `Σ by · (coordinate of joint) + Σ by · (roll of a rack)`.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,7 +70,7 @@ pub(crate) enum Fault {
     Locked(usize),
     /// The rolls of these racks (drive, rail, coefficient of the turn) have to cancel each other.
     Racks(Vec<Rolled>),
-    /// The pose of the pivot (its `at`) is settled by the others already.
+    /// The pose of the pivot (its `at`) is settled by the others already: it has to agree.
     Posed(usize),
     /// The numbers of the teeth multiply past what is counted exactly.
     TooLarge,
@@ -229,6 +235,14 @@ impl Coupling {
         self.sources().any(|j| j == joint)
     }
 
+    /// Whether the pivot has to stay at its `at` where the joints `set` are moved: another joint that is not
+    /// moved has a say in it, so which of the two gives way is not known. One that only moved joints and racks
+    /// turn goes along with them.
+    pub(crate) fn is_held(&self, design: &Design, set: &[usize]) -> bool {
+        let posed = (design.mech_joints.get(self.pivot)).is_some_and(|m| m.at.is_some());
+        posed && !set.contains(&self.pivot) && self.of.iter().any(|(j, _)| !set.contains(j))
+    }
+
     /// Its value where the joints stand at `q`.
     pub(crate) fn value(&self, design: &Design, q: &[Vec<f64>]) -> f64 {
         let at = |j: usize| q.get(j).and_then(|v| v.first().copied()).unwrap_or(0.0);
@@ -248,16 +262,22 @@ impl Coupling {
         all.fold(first, |sum, x| sum + x)
     }
 
-    /// How fast it can turn at most where joint `j` alone is driven: `(rad per mm or rad of it, rad per rad that
-    /// the frame of its path turns)`. `None`: it follows another joint, too.
-    pub(crate) fn rate(&self, design: &Design, j: usize) -> Option<(f64, f64)> {
-        if self.sources().any(|s| s != j) {
+    /// How fast it can turn at most where joint `j` is driven and the joints that are not `still` move in a way
+    /// nobody knows: `(rad per mm or rad of it, rad per rad that the frame of its path turns)`. `None`: one of
+    /// these turns it.
+    pub(crate) fn rate(
+        &self,
+        design: &Design,
+        j: usize,
+        still: &dyn Fn(usize) -> bool,
+    ) -> Option<(f64, f64)> {
+        if self.sources().any(|s| s != j && !still(s)) {
             return None;
         }
         // (Both pitch points ride on one frame: what it runs is common to them, what it swings is not.)
-        let mut run: f64 = self.of.iter().map(|s| s.1).sum();
+        let mut run: f64 = (self.of.iter().filter(|s| s.0 == j).map(|s| s.1)).sum();
         let mut bend = 0.0;
-        for r in &self.racks {
+        for r in self.racks.iter().filter(|r| r.rail == j) {
             let d = design.rack_drives.get(r.drive)?;
             let by = r.by / d.pitch_radius();
             let (x, y) = d.pitch_point;
@@ -291,6 +311,9 @@ pub(crate) fn mesh(
     let mut row: Vec<(usize, i128)> = Vec::new();
     let mut side = 0;
     for (edge, down) in way {
+        if let (EdgeMotion::Fixed(_), Some(why)) = (&edge.motion, not_rigid(design, edge)) {
+            return Err(wrong(why));
+        }
         let EdgeMotion::Joint {
             joint,
             from_is_a,
@@ -339,6 +362,28 @@ pub(crate) fn mesh(
         frames,
         row,
     })
+}
+
+/// Why the parts of an edge that the walk takes as fixed may still move past each other.
+fn not_rigid(design: &Design, edge: &TreeEdge) -> Option<String> {
+    let kind = design.connectors.get(edge.connector)?.kind;
+    if let Some(j) = kind.mech_joint() {
+        let form = design.mech_joints.get(j)?.kind.form();
+        return Some(format!(
+            "between the two gears lies a `{form}` whose frames cannot be read, so nobody knows how it moves them"
+        ));
+    }
+    let open = match kind {
+        ConnectorKind::Coaxial => "turn and to slide",
+        ConnectorKind::FaceMate => "shift and to turn",
+        ConnectorKind::GearMesh => "turn",
+        _ => return None,
+    };
+    Some(format!(
+        "between the two gears lies a `connect` ({}), which leaves the part free to {open}: nothing keeps their axes \
+         in place. Put a `pivot` there, or fasten the part (bolts, `glue`, a printed `screw`)",
+        kind.name()
+    ))
 }
 
 /// How far (mm) the farthest point of gear `side` stands off where it would be with its axis on that of `axis`.
@@ -500,7 +545,7 @@ pub(crate) fn diagnostics(
     }
     // (What the train does is asked of gears that mesh.)
     if out.is_empty() {
-        out.extend(train_diagnostics(design, &train));
+        out.extend(train_diagnostics(design, &train, solved));
     }
     out
 }
@@ -546,14 +591,15 @@ fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<(&'static str, String)>
             ),
         ));
     }
-    if g.contact_ratio < 1.0 {
+    let ratio = drive.contact_ratio(g.distance + RUN_OUT_MM);
+    if ratio < 1.0 {
         return Some((
             "E0526",
             format!(
                 "{distance}: the next pair of teeth meets only after the last one has let go (contact ratio \
-                 {:.3}, at least 1 is needed), so the gears do not turn each other evenly. Move the axes closer, \
-                 or take more teeth",
-                g.contact_ratio
+                 {ratio:.3} with the axes {RUN_OUT_MM}mm farther apart, which a pivot beside the axis of its gear \
+                 can do in a turn; at least 1 is needed), so the gears do not turn each other evenly. Move the \
+                 axes closer, or take more teeth"
             ),
         ));
     }
@@ -595,14 +641,20 @@ fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<(&'static str, String)>
 }
 
 /// `E0529`: what the equations of the whole train ask for cannot be.
-fn train_diagnostics(design: &Design, train: &Train) -> Vec<Diagnostic> {
+fn train_diagnostics(design: &Design, train: &Train, solved: &SolveResult) -> Vec<Diagnostic> {
     let order = Order { design, set: &[] };
     let all = train.rows();
+    // Where the train has the pivot, and its `at`.
+    let stands = |j: usize| {
+        let at = design.mech_joints.get(j)?.at?;
+        Some((*solved.coords.get(j)?.first()?, at))
+    };
     let faults_of = |rows: &[(usize, &[(usize, i128)])]| {
         let rows: Vec<_> = rows.iter().map(|r| r.1).collect();
         let (_, faults) = settle(&order, &rows, &train.pinions);
         let is_real = |f: &Fault| match f {
             Fault::Racks(racks) => slip(design, racks).is_some(),
+            Fault::Posed(j) => stands(*j).is_none_or(|(is, at)| (is - at).abs() > SAME_POSE),
             _ => true,
         };
         faults.into_iter().find(is_real)
@@ -632,9 +684,15 @@ fn train_diagnostics(design: &Design, train: &Train) -> Vec<Diagnostic> {
             left.len()
         ),
         Fault::Racks(racks) => slip(design, racks).unwrap_or_default(),
-        Fault::Posed(_) => "the pose of a `pivot` in this train is given (`at`), but the other poses and \
-             racks of the train settle it already: drop its `at`"
-            .into(),
+        Fault::Posed(j) => {
+            let (is, at) = stands(*j).unwrap_or((f64::NAN, f64::NAN));
+            format!(
+                "the other poses and racks of the train turn a `pivot` to {:.3}°, but its `at` says {:.3}°: drop that \
+                 `at`, or give it the angle of the train",
+                is.to_degrees(),
+                at.to_degrees()
+            )
+        }
         Fault::TooLarge => "the tooth counts of this train multiply past what is worked out exactly: use fewer \
              pairs"
             .into(),
@@ -697,9 +755,15 @@ fn slip(design: &Design, racks: &[Rolled]) -> Option<String> {
         return None;
     }
     Some(format!(
-        "two ways through the train ask one gear for different turns: rolled on their racks the pinions would drift \
-         up to {most:.4}mm apart over the way of the carriage, so it cannot move. Take one of the pairs apart, or \
-         choose the teeth so that both ways ask for the same turn"
+        "two ways through the train ask one gear for different turns: rolled on their racks the pinions drift \
+         {} Take one of the pairs apart, or choose the teeth so that both ways ask for the same turn",
+        match bend > 0.0 {
+            false => format!("{most:.4}mm apart over the way of the carriage, so it cannot move."),
+            true => format!(
+                "up to {most:.4}mm apart over the way of the carriage. That they agree is shown only where the \
+                 pitch points of the racks cancel as well, so it is not shown that the carriage can move."
+            ),
+        }
     ))
 }
 
@@ -725,4 +789,4 @@ pub(crate) fn split_diagnostics(design: &Design, graphs: &[AssemblyGraph]) -> Ve
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
