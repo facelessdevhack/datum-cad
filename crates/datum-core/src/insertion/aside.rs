@@ -226,18 +226,24 @@ impl<'a> Asked<'a> {
         };
         let near = so_far(sweep.travel.min(soon));
         // (Where it meets too much of it for one piece: by those that are there, and then the whole.)
-        let (pieces, stat, places) = match self.geom.piece_of(backend, &near) {
+        let (pieces, places, whole) = match self.geom.piece_of(backend, &near) {
             Some(None) => return false,
-            Some(Some(piece)) => (vec![piece], piece, 4),
-            None => (self.geom.pieces.known(backend, sweep.stat), sweep.stat, 1),
+            Some(Some(piece)) => (vec![piece], 4, None),
+            None => (
+                self.geom.pieces.known(backend, sweep.stat),
+                1,
+                Some(sweep.stat),
+            ),
         };
         if (pieces.iter()).any(|&stat| meet(backend, &SweepSpec { stat, ..near }) == Some(true)) {
             return true;
         }
         let places = (0..places).map(|k| STEP_MM * f64::from(1 << k));
-        places
-            .take_while(|at| *at <= near.travel)
-            .any(|at| self.shares_too_much(backend, &SweepSpec { stat, ..so_far(at) }))
+        let places: Vec<f64> = places.take_while(|at| *at <= near.travel).collect();
+        pieces.into_iter().chain(whole).any(|stat| {
+            let at = |&at: &f64| self.shares_too_much(backend, &SweepSpec { stat, ..so_far(at) });
+            places.iter().any(at)
+        })
     }
 
     /// Whether two bodies share more at the end of that sweep than they may ([`super::Shares`]).

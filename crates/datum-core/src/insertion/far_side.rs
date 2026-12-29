@@ -111,17 +111,57 @@ impl<'a> LocatedGeom<'a> {
         parents: &[Option<usize>],
         backend: &mut impl GeometryBackend,
     ) -> Vec<Vec<usize>> {
-        let there: Vec<usize> = self.the_place().collect();
-        if there.is_empty() {
+        if self.the_place().next().is_none() {
             return Vec::new();
         }
-        let riders = self.riders(parents, &self.through(&there, backend));
+        let (machine, there) = self.by_the_solids(backend);
+        machine.left_by(solved, parents, &there, backend)
+    }
+
+    /// This machine with every body of the place that has no mesh as a whole in its solids: most of those have
+    /// one, and their boxes say what is nowhere near. And what the place is then.
+    fn by_the_solids(&self, backend: &mut impl GeometryBackend) -> (LocatedGeom<'a>, Vec<usize>) {
+        let mut out = self.clone();
+        let mut there = Vec::new();
+        for o in self.the_place() {
+            let body = self.handles[o];
+            let seat = (0..self.graph.parts.len()).any(|m| self.coax.contains(m, o));
+            let whole = seat || backend.collision_mesh(body).is_some() || !backend.all_solid(body);
+            let solids = match whole {
+                true => Vec::new(),
+                false => backend.solids_of(body).unwrap_or_default(),
+            };
+            let boxed = solids.iter().map(|&h| Some((h, member_box(backend, h)?)));
+            match boxed.collect::<Option<Vec<_>>>() {
+                Some(solids) if solids.len() > 1 => {
+                    for (solid, bounds) in solids {
+                        there.push(out.handles.len());
+                        out.handles.push(solid);
+                        out.boxes.push(bounds);
+                        out.sboxes.push(Some(bounds));
+                    }
+                }
+                _ => there.push(o),
+            }
+        }
+        (out, there)
+    }
+
+    /// [`Self::left_behind`] past what is `there`.
+    fn left_by(
+        &self,
+        solved: &SolveResult,
+        parents: &[Option<usize>],
+        there: &[usize],
+        backend: &mut impl GeometryBackend,
+    ) -> Vec<Vec<usize>> {
+        let riders = self.riders(parents, &self.through(there, backend));
         if riders.is_empty() {
             return Vec::new();
         }
         let full = Purse::of(usize::MAX);
         let mut asked = |bodies: &[usize]| {
-            Asked::with_the_ground(self, backend, (bodies, &there), (&self.poses, &full))
+            Asked::with_the_ground(self, backend, (bodies, there), (&self.poses, &full))
         };
         let mut unit = Unit {
             ground: asked(&[0]),
@@ -156,7 +196,7 @@ impl<'a> LocatedGeom<'a> {
                 // (The ground part last: it lies on the place all the way, which takes long to judge.)
                 let bodies: Vec<usize> = load.chain([0]).collect();
                 let known = (&self.poses, &work);
-                let mut both = Asked::with_the_ground(self, backend, (&bodies, &there), known);
+                let mut both = Asked::with_the_ground(self, backend, (&bodies, there), known);
                 if !both.has_meshes(backend) {
                     continue;
                 }
