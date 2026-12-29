@@ -24,7 +24,7 @@ type V = [f64; 3];
 /// So much more than the volume that a way may share counts: between the poses that are measured it may be more.
 const MORE: f64 = 1.5;
 /// How often it is asked at most where a point lies: for one question about two bodies, and for all of them.
-const ASKED: usize = 150_000;
+const ASKED: usize = 250_000;
 const ASKED_IN_ALL: usize = 3_000_000;
 /// Squares along the longer side of a plane.
 const COARSE: usize = 96;
