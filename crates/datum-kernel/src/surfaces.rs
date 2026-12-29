@@ -67,16 +67,17 @@ fn lean_of(face: &Face, way: &Vec3) -> Answer<f64> {
     } else {
         1.0
     };
+    let (u0, u1, v0, v1) = uv_bounds(face)?;
     let lean = |u: f64, v: f64| {
         let d = surface.d1(u, v).ok()?;
-        let n = d.d1u.crossed(&d.d1v);
+        // (Over the whole range of the parameters: how fast they run says nothing of the surface.)
+        let n = d.d1u.crossed(&d.d1v) * ((u1 - u0) * (v1 - v0));
         // A pole has no direction of its own.
         let sine = side * n.dot(way) / n.magnitude();
         (n.magnitude() > 1e-12).then(|| sine.clamp(-1.0, 1.0).asin().to_degrees())
     };
     let class = FClass2d::new(face, 1e-9)?;
     let inside = |u: f64, v: f64| !matches!(class.perform(&Pnt2d::new(u, v), true), Ok(State::Out));
-    let (u0, u1, v0, v1) = uv_bounds(face)?;
     let part = |a: f64, b: f64, k: usize| a + (b - a) * k as f64 / STEPS as f64;
     let mut least = (90.0, u0, v0);
     let look = |least: &mut (f64, f64, f64), u: f64, v: f64| {
@@ -278,4 +279,31 @@ fn face_of(s: &Shape) -> Answer<Face> {
         fail!("needs a surface face");
     }
     Ok(Face::from_shape_unchecked(s.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat square that looks up, with parameters from 0 to `long`.
+    #[test]
+    fn a_face_leans_as_it_does_whatever_its_parameters_are() {
+        let corners = [[0.0, 0.0], [0.0, 10.0], [10.0, 0.0], [10.0, 10.0]];
+        let corners = corners.map(|[x, y]| Pnt::new(x, y, 0.0));
+        for long in [1e-6, 1.0, 1e8] {
+            let (ends, twice) = ([0.0, long], [2, 2]);
+            let s = BSplineSurface::new(
+                &corners, 2, &ends, &ends, &twice, &twice, 1, 1, false, false,
+            );
+            let s = Arc::new(Surface::BSpline(s.unwrap()));
+            let made = MakeFace::surface_bounds(&s, 0.0, long, 0.0, long, 1e-7).unwrap();
+            let face = made.face_result().unwrap();
+            for (z, lean) in [(1.0, 90.0), (-1.0, -90.0)] {
+                let Ok(is) = lean_of(face, &Vec3::new(0.0, 0.0, z)) else {
+                    panic!("no answer");
+                };
+                assert_eq!(is, lean, "{long} {z}");
+            }
+        }
+    }
 }
