@@ -286,8 +286,6 @@ fn run_semantic_phases(
     // --- Phase: Check ---
     // The checks read the machine; what the author wrote about its parts is asked of the source.
     let source = &eval.design;
-    let source_roots: Vec<crate::ir::ShapeId> =
-        result.emits.iter().filter_map(|e| e.shape).collect();
     let listed = crate::taken_apart::listed(source, &result.emits);
     let machine = listed.as_ref().filter(|listed| !listed.apart.is_empty());
     let (design, emits) = match machine {
@@ -363,8 +361,7 @@ fn run_semantic_phases(
         let unplaced = crate::stack_height::warnings(design, machines);
         result.diagnostics.extend(unplaced);
         // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
-        let known = if machine.is_some() { &[] } else { &checked[..] };
-        let [not_followed, on_one_part] = crate::seating::diagnostics(source, &source_roots, known);
+        let [not_followed, on_one_part] = crate::seating::diagnostics(design, &roots, &checked);
         for d in not_followed {
             if !result.diagnostics.contains(&d) {
                 result.diagnostics.push(d);
@@ -426,7 +423,7 @@ fn run_semantic_phases(
         // (`crate::unjoined`, E0368 / W0368). A connector whose own proof already rejected it
         // at the same call (a joint's E0723, a dovetail's E0794) keeps that more specific
         // error alone. The same for a connector with both sides on one part (E0339).
-        let orphans = crate::unjoined::unjoined(source, &source_roots).diagnostics;
+        let orphans = crate::unjoined::unjoined(design, &roots).diagnostics;
         for d in orphans.into_iter().chain(on_one_part) {
             let reported = result.diagnostics.iter().any(|e| {
                 (e.severity == crate::diag::Severity::Error || e.code == d.code) && e.span == d.span

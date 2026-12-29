@@ -824,7 +824,8 @@ panel_mount(plate.hole, stud.flange, hex_nut(M8));               // [E0506] no `
 Fires when (a) `glue`/`nest`/`panel_mount` names an interface with no locator — these joints are
 defined by their mating faces, so there is no `+Z` fallback; (b) any connector joins a located and an
 un-located interface; (c) a gear mesh is located (it is placed by its center distance); or (d) a part
-is held by both located and un-located connectors (no coherent pose or DOF frame).
+is held by both located and un-located connectors (no coherent pose or DOF frame), also inside of a
+group that is moved as a whole.
 ```
 provide(tray.pocket, Seat { d: 20.0mm });           // no locator
 nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no locator

@@ -1594,9 +1594,7 @@ pub(crate) fn connector_frame_diagnostics(
                 }
             }
         }
-        // (A glued group of plates that are bolted without locators is right, and each of its connectors places
-        // by itself. The source is asked this of the group.)
-        if let (true, Some(c), false) = (located, legacy, graph.stands.contains_key(&member)) {
+        if let (true, Some(c)) = (located, legacy) {
             diags.push(
                 Diagnostic::error(
                     format!(
