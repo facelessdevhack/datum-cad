@@ -3599,7 +3599,8 @@ under the grounded coil end or at the stop contact.
 The posed stock-tolerance envelope overlaps a member, fastener, nut or other spring.
 An overlap confined to a seat's terminal slice is checked against the exact ground coil
 and its verified local bearing allowance. An obstruction can also enter the verified guide's
-active-turn bow envelope.
+active-turn bow envelope. What a printed screw turns past the spring is taken at every angle of that and named so
+(`… (at some angle of its printed screw)`, LANGUAGE.md §9.5).
 
 **Fix:** remove the intrusion or increase clearance throughout the working travel.
 
