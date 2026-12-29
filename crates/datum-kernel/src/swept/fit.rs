@@ -1118,7 +1118,7 @@ mod tests {
 
     use super::super::mend::tests::slanted_box;
     use super::*;
-    use crate::context::empty_ctx;
+    use crate::context::{empty_ctx, private_copy};
     use crate::transforms::transformed;
     use crate::volumes::signed_volume;
 
@@ -1210,7 +1210,7 @@ mod tests {
         let high = c.cone(4.0, 3.0 + 4.0 * hair, 4.0).unwrap();
         let high = c.translate(high, 0.0, 0.0, 4.0).unwrap();
         let both = c.fuse(low, high).unwrap();
-        let both = c.shape(both).unwrap().clone();
+        let both = private_copy(c.shape(both).unwrap()).unwrap();
         let circle = Explorer::find(&both, ShapeEnum::Edge).find_map(|e| {
             let e = topods::edge(&e).unwrap();
             let (c, at, ..) = tool::curve(&e);

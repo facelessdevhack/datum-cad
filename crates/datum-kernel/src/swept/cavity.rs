@@ -197,6 +197,7 @@ pub(super) mod tests {
     use super::super::mend::polyhedron;
     use super::super::Sweep;
     use super::*;
+    use crate::context::private_copy;
 
     /// How loose an edge may be, and how many places are told.
     const TOLD: (f64, usize) = (1e-2, 40);
@@ -270,7 +271,7 @@ pub(super) mod tests {
             let step = c.translate(step, 0.0, 0.0, f64::from(i) - 0.1).unwrap();
             part = c.fuse(part, step).unwrap();
         }
-        let part = c.shape(part).unwrap().clone();
+        let part = private_copy(c.shape(part).unwrap()).unwrap();
         // Shorter than the part is high, just as long, longer, and longer than any block.
         for travel in [0.5, 2.0, 5.0, 6.0, 8.0, 12.0, 20.0, 300.0] {
             let (volume, around) = swept(&part, travel);
@@ -294,7 +295,7 @@ pub(super) mod tests {
         let (ball, post) = (c.sphere(10.0).unwrap(), c.cone(4.0, 1.0, 9.0).unwrap());
         let both = c.fuse(ball, post).unwrap();
         for part in [ball, post, both] {
-            let part = c.shape(part).unwrap().clone();
+            let part = private_copy(c.shape(part).unwrap()).unwrap();
             // After the shortest one the volume ends too near to the part for a block to end in between.
             for travel in [0.05, 1.0, 5.0, 10.0, 60.0] {
                 let (volume, around) = swept(&part, travel);
