@@ -369,37 +369,25 @@ fn a_screwed_part_the_views_cannot_turn_leaves_its_verdicts_indeterminate() {
         "the obligation is not passed at the drawn angle:\n{out}"
     );
 
-    // Grooves cut into the head: the envelope is the head's (a cut only removes), but the
-    // retention view's turn core is empty — the head cannot be shown to stop the link.
+    // Grooves cut into the head: what is left between them and the axis is there at every angle, and
+    // wider than the link's bore.
     let grooves = write(
         &dir,
         "grooves.datum",
         &KNURLED_SCREW.replace("HEAD", "cut(fuse(head, shoulder, thread), knurl)"),
     );
     let (code, out) = run(&["assembly", &grooves]);
-    // (1, not 3: its requirement is measured, and the bolt touches the link.)
+    // (Its requirement is measured, and the bolt touches the link.)
     assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("treat as NOT verified — exit 3"), "{out}");
     assert!(
         out.contains("FAIL: clearance(bolt, link) >= 0.1mm"),
         "{out}"
     );
-    assert!(
-        out.contains("[W0771]") && out.contains("the turn core of screwed part #1 `bolt` cannot be built (nothing of it is kept at every angle)"),
-        "W0771 is printed:\n{out}"
-    );
-    assert!(
-        out.contains("INDETERMINATE: part #2 on its pin / guide slide-off — screwed part #1 `bolt` stands at its modeled angle only (its turn core cannot be built"),
-        "the head is no proven stop:\n{out}"
-    );
-    assert!(
-        out.contains("RETAINED: part #2 on its pin / guide slide-off — stopped by part #0"),
-        "{out}"
-    );
-    assert!(
-        !out.contains("stopped by part #1") && !out.contains("no loose parts"),
-        "{out}"
-    );
+    for stop in ["#0", "#1"] {
+        let line = format!("RETAINED: part #2 on its pin / guide slide-off — stopped by part {stop}");
+        assert!(out.contains(&line), "{out}");
+    }
+    assert!(!out.contains("[W0771]"), "{out}");
 }
 
 /// A lid turning on a pin of the base (stopped on it by the plate and a roof) and set down
