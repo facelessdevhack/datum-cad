@@ -59,7 +59,7 @@ use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::Design;
-use crate::mechanism::turning::{swept_about, Standing};
+use crate::mechanism::turning::Standing;
 use crate::ride::{self, RideSetup};
 use crate::ride_assembly::Body;
 use crate::route::{
@@ -448,14 +448,15 @@ fn with_hardware(
     for p in crate::fitted::placed(design, (graph, solved), &handles, backend) {
         if p.fitted.piece.is_panel_nut() {
             let no_place = || format!("`{}` could not be placed or measured", p.fitted.name);
-            let axes = standing.axes(p.fitted.joins, None);
+            let rounds = standing.turns.rounds(p.fitted.joins, &[]);
             let solid = p.solid.map_err(|_| no_place())?;
-            let round = swept_about(&axes, solid, backend).map_err(|_| no_place())?;
+            let round = standing.piece(&rounds, solid, backend);
+            let round = round.map_err(|_| no_place())?.unwrap_or(solid);
             surely.push((p.fitted.joins.to_vec(), round));
         }
     }
     let mut room = Room::of(design, (graph, solved), &handles, backend);
-    room.turn(standing, backend);
+    room.turn(standing, &[], backend);
     let mut most = surely.clone();
     let mut is_open = false;
     for body in &room.bodies {

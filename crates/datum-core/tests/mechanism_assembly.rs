@@ -1105,7 +1105,7 @@ fn what_is_fixed_to_a_screwed_part_is_in_its_unit() {
         let named = |of: &[bool]| (0..of.len()).filter(|&m| of[m]).collect::<Vec<_>>();
         let turns = Turns::of(&d, &g, &solve(&d, &g));
         let each = turns
-            .0
+            .all
             .iter()
             .map(|t| (t.member, named(&t.round), named(&t.along)));
         each.collect::<Vec<_>>()

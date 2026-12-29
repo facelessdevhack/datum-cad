@@ -2,7 +2,7 @@
 //! its nut against the hardware beside it. (A thread overlaps what it is in, so the two parts that a bolt joins stay with the
 //! mounting order, which also judges a bolt without a locator in each of its places.)
 
-use super::{box_gap, finish_pair, member_box, PairCollision, Seen, Standing, APART_EPS};
+use super::{box_gap, finish_pair, member_box, PairCollision, Standing, APART_EPS};
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::fitted::room::{Body, Place, Room};
@@ -41,32 +41,36 @@ struct Task {
     places: Vec<Place>,
 }
 
-/// Those that are not clear. `placed`: the screws and washers. `members`: as they are drawn, and as they stand to one of them;
-/// `boxes`: of those; a pair of which one has none is measured in any case. `turned`: only what a printed screw turns, washers
-/// too, against all that does not turn with it; else everything as it is drawn against the others.
+type OfMembers<'a> = (
+    &'a [Option<Handle>],
+    &'a [Option<Handle>],
+    &'a [Option<BBox>],
+);
+
+/// Those that are not clear, of the pairs that go along with these `shared` turns both, and no others. `placed`: the screws and
+/// washers. `drawn`: the members as they are drawn; `placements`: as they are among those; `boxes`: of these; a pair of which one
+/// has none is measured in any case. What a printed screw turns against the other one is taken at every angle, washers, too.
 pub(super) fn check(
     placed: &[Placed],
     design: &Design,
     at: (&AssemblyGraph, &SolveResult),
-    (members, seen, boxes): (&[Option<Handle>], &Seen, &[Option<BBox>]),
-    (standing, turned): (&Standing, bool),
+    (drawn, placements, boxes): OfMembers,
+    (standing, shared): (&Standing, &[usize]),
     backend: &mut impl GeometryBackend,
 ) -> Vec<BoltCollision> {
-    let mut room = Room::with(placed, design, at, members, backend);
+    let mut room = Room::with(placed, design, at, drawn, backend);
     room.bodies.retain(|b| b.fitted.goes_with.fixed().is_some());
-    if turned {
-        room.turn(standing, backend);
-    }
-    let turns_past = |on: [usize; 2], m: usize| !standing.axes(on, Some(m)).is_empty();
+    room.turn(standing, shared, backend);
+    let is_here = |on, other| standing.turns.shared(on, other) == shared;
     let names = crate::assembly::member_display_names(design, at.0);
     let mut out = Vec::new();
     let mut tasks: Vec<Task> = Vec::new();
     for (k, body) in room.bodies.iter().enumerate() {
-        if turned != body.turned || (!turned && matches!(body.fitted.piece, Piece::Washer(_))) {
+        if !body.turned && matches!(body.fitted.piece, Piece::Washer(_)) {
             // (They are judged beside this, against everything.)
             continue;
         }
-        if let (true, Some(why)) = (body.places.is_empty(), &body.open) {
+        if let (true, true, Some(why)) = (shared.is_empty(), body.places.is_empty(), &body.open) {
             out.push(BoltCollision {
                 names: [told(body, &names), "the other parts".to_string()],
                 measured: None,
@@ -80,10 +84,11 @@ pub(super) fn check(
         let is_near = |other: Option<BBox>| own.iter().any(|own| box_gap(own, &other).is_none());
         let on = body.fitted.joins;
         let [into, clamped] = on;
-        for m in (0..members.len()).filter(|&m| turns_past(on, m) == turned) {
+        for m in (0..drawn.len()).filter(|&m| is_here(on, [m; 2])) {
             let is_its_own = m == into || (m == clamped && !is_nut(body));
             let bounds = boxes.get(m).copied().flatten();
-            if let Some(solid) = seen(into, m).filter(|_| !is_its_own && is_near(bounds)) {
+            let solid = standing.within(m, shared, placements[m]);
+            if let Some(solid) = solid.filter(|_| !is_its_own && is_near(bounds)) {
                 tasks.push(Task {
                     body: k,
                     other: Ok(m),
@@ -93,11 +98,12 @@ pub(super) fn check(
         }
         // (Two nuts are told once.)
         for (o, other) in room.bodies.iter().enumerate() {
-            let is_asked = match turned {
-                true => turns_past(on, other.fitted.joins[0]) && !(other.turned && o < k),
-                false => is_nut(body) && !(is_nut(other) && o < k),
+            let is_asked = match [body.turned, other.turned] {
+                [true, both] => !(both && o < k),
+                [false, turned] => !turned && is_nut(body) && !(is_nut(other) && o < k),
             };
             let is_asked = is_asked && other.fitted.edge != body.fitted.edge;
+            let is_asked = is_asked && is_here(on, other.fitted.joins);
             let mut each = other.places.iter();
             if is_asked
                 && other.open.is_none()
@@ -130,7 +136,7 @@ pub(super) fn check(
             out.extend(judge(&room, task, found, &names, &mut turns, backend));
         }
     }
-    out.extend(turns.none_found(&room, members, &names, backend));
+    out.extend(turns.none_found(&room, drawn, &names, backend));
     out
 }
 

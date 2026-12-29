@@ -1613,7 +1613,8 @@ fn solve_order_located_on(
     }
     let mut jobs = Vec::new();
     for &(e, _, region, deeper) in &exempt {
-        let hole = standing.to(e.a, e.b).unwrap_or(handles[e.a]);
+        let hole = standing.solid(e.a, [e.b; 2], Some(handles[e.a]));
+        let hole = hole.unwrap_or(handles[e.a]);
         jobs.push((crate::geom::BooleanOp::Cut, hole, region));
         if let Some(Some(r)) = deeper {
             jobs.push((crate::geom::BooleanOp::Cut, hole, r));
@@ -1703,7 +1704,10 @@ fn solve_order_located_on(
     }
     // The hardware, each piece an item with an index after the members' ([`hardware`]).
     let mut items = Vec::with_capacity(hardware.len());
-    let mut together = together::Together::of(&standing, n, backend);
+    let fixed_to: Vec<[usize; 2]> = ((0..n).map(|m| [m; 2]))
+        .chain(hardware.iter().map(|h| h.members))
+        .collect();
+    let mut together = together::Together::of(&standing, &fixed_to, &handles, backend);
     let on: Vec<Handle> = (0..n)
         .map(|m| of_members[m].unwrap_or(handles[m]))
         .collect();
@@ -1716,11 +1720,11 @@ fn solve_order_located_on(
         &aboard,
         backend,
     );
-    let all: Vec<[usize; 2]> = hardware.iter().map(|h| h.members).collect();
     for (h, built) in built.into_iter().enumerate() {
         let built = match built {
             Some((item, solid, ways)) => {
-                match together.take(&standing, (n, &all), h, solid, backend) {
+                let x = (n + h, fixed_to[n + h]);
+                match together.take(&standing, x, solid, backend) {
                     Ok(solid) => Some((item, solid, ways)),
                     Err(why) => return indeterminate(why),
                 }

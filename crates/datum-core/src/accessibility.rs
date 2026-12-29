@@ -496,7 +496,7 @@ pub fn check_accessibility_with(
     for f in &fasteners {
         let loose = settled.bolts.iter().find(|b| b.connector == f.connector);
         // (What a printed screw turns has its bolts put in where it is drawn: it can be turned there till it is tight.)
-        let to_the_bolt = standing.placements_to(f.b, graph, &placements);
+        let to_the_bolt = standing.placements_to([f.a, f.b], &placements);
         out.push(check_one_fastener(
             design,
             graph,
@@ -513,7 +513,11 @@ pub fn check_accessibility_with(
         let scanned: Vec<usize> = untraced
             .iter()
             .map(|u| u.member)
-            .filter(|&m| m != f.joined.0 && m != f.joined.1 && standing.are_apart(m, f.joined.0))
+            .filter(|&m| {
+                m != f.joined.0
+                    && m != f.joined.1
+                    && standing.turns.are_apart([m; 2], f.joined.into())
+            })
             .collect();
         if let Some(note) = crate::mechanism::untraced_note(&untraced, &scanned) {
             f.status = Status::Indeterminate;

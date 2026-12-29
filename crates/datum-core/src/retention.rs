@@ -703,7 +703,7 @@ fn measure<B: GeometryBackend>(
         let as_lowered = placements.clone();
         bend(&mut placements).map_err(|d| d.message)?;
         let mut wrong = None;
-        standing.redraw(graph, &as_lowered, &mut |own| wrong = bend(own).err());
+        standing.redraw(&as_lowered, &mut |own| wrong = bend(own).err());
         if let Some(d) = wrong {
             return Err(d.message);
         }
@@ -726,7 +726,7 @@ fn measure<B: GeometryBackend>(
                 backend,
                 [support, member].map(|m| {
                     let other = support + member - m;
-                    standing.to(m, other).or(handles.get(m).copied().flatten())
+                    standing.solid(m, [other; 2], handles.get(m).copied().flatten())
                 }),
                 (&untraced, &standing),
                 connector,
@@ -745,12 +745,16 @@ fn measure<B: GeometryBackend>(
     let mut views: BTreeMap<[usize; 2], View> = BTreeMap::new();
     let asked = claims.iter().map(|(m, claim)| [*m, claim.partner]);
     for of in asked.collect::<BTreeSet<_>>() {
-        let at = (design, graph, _solved);
         let Between {
             solids: handles,
             at_their_angle,
             thinned,
-        } = standing.between(at, of, (&handles, &untraced, &names), backend);
+        } = standing.between(
+            (design, graph, _solved),
+            of,
+            (&handles, &untraced, &names),
+            backend,
+        );
         let boxed = |h: &Option<Handle>| h.and_then(|h| backend.measure_bbox(h).ok());
         let bboxes = match standing.is_trivial() {
             true => bboxes.clone(),
@@ -1164,7 +1168,7 @@ fn rest_contact(
     let at_its_angle = standing.note(untraced, [support, member]);
     let is_real = |m: usize| {
         exact_in_view(design, graph, m)
-            && !(standing.is_round(m) && standing.are_apart(support, member))
+            && !(standing.turns.is_round(m) && standing.turns.are_apart([support; 2], [member; 2]))
     };
     if let (true, Some(note)) = (gap <= REST_CONTACT_MM, &at_its_angle) {
         out.detail =
@@ -1208,8 +1212,8 @@ fn confirm_rest_gaps(
     let placements = lowered.placements;
     let handle = |m: usize, other: usize| {
         let part = graph.parts.get(m)?;
-        let own = lowered.standing.to(m, other);
-        own.or_else(|| placement_of(&placements, part.shape))
+        let placed = placement_of(&placements, part.shape);
+        lowered.standing.solid(m, [other; 2], placed)
     };
     for r in rests.iter_mut().filter(|r| unsure(r)) {
         // A screwed part the view could not grow to its turn envelope (W0771) is no
@@ -2550,7 +2554,7 @@ const MAX_ROUND_SHAPES: usize = 10_000;
 
 /// Whether `shape` is round about `line` (a point and a direction, in the shape's own frame) by the way it is
 /// made: bodies that are round about that one line, joined with and cut from each other. `false`: not known.
-fn round_by_construction(
+pub(crate) fn round_by_construction(
     design: &Design,
     graph: &AssemblyGraph,
     shape: ShapeId,

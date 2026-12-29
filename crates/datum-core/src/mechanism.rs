@@ -3478,21 +3478,6 @@ fn build_turn_core(
     backend.cut(core, gone).map(Some)
 }
 
-/// What a printed screw or nut (`member`, its thread interface: [`screwed_members`]) has where it stands whatever
-/// angle it is turned to in the end. `None`: nothing, or that is not known.
-pub(crate) fn turn_core(
-    design: &Design,
-    graph: &crate::assembly::AssemblyGraph,
-    solved: &crate::assembly::SolveResult,
-    (member, iface): (usize, usize),
-    backend: &mut impl crate::geom::GeometryBackend,
-) -> Option<crate::geom::Handle> {
-    let shape = graph.parts.get(member)?.shape;
-    let frame = crate::assembly::interface_member_frame(design, iface, shape).ok()??;
-    let world = crate::assembly::world_interface_frame(design, graph, solved, iface, member)?;
-    build_turn_core(design, shape, (&frame, &world), backend).ok()?
-}
-
 /// Build envelope `bands` (in an axis frame) as one solid placed at `world`.
 pub fn build_bands(
     backend: &mut impl crate::geom::GeometryBackend,

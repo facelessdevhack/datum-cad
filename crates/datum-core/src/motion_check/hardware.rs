@@ -39,7 +39,8 @@ pub(super) struct Swept<'s> {
 
 pub(super) struct Hardware<'a> {
     room: Option<Room<'a>>,
-    standing: Option<&'a Standing>,
+    /// How the bodies stand to each other, and which turns of printed screws both of a pair here go along with.
+    past: Option<(&'a Standing, Vec<usize>)>,
 }
 
 /// The solids of the members, their boxes at the build pose, and those in their own frames.
@@ -132,36 +133,28 @@ enum Judged<'h> {
 
 impl<'a> Hardware<'a> {
     pub(super) fn none() -> Self {
-        let (room, standing) = (None, None);
-        Hardware { room, standing }
+        let (room, past) = (None, None);
+        Hardware { room, past }
     }
 
     fn turn(&mut self, backend: &mut impl GeometryBackend) {
-        if let Some((room, standing)) = self.room.as_mut().zip(self.standing) {
-            room.turn(standing, backend);
+        if let Some((room, (standing, shared))) = self.room.as_mut().zip(self.past.as_ref()) {
+            room.turn(standing, shared, backend);
         }
     }
 
-    /// The members that this body of a sweep is fixed to: itself, or the two that a piece of hardware holds together.
-    pub(super) fn on(&self, all: &All, k: usize) -> [usize; 2] {
-        let members = all.handles.len() - all.of.len();
-        let piece = k.checked_sub(members);
-        piece.map_or([k; 2], |k| self.bodies()[all.of[k].0].fitted.joins)
-    }
-
-    /// `members`: their solids at the build pose, as they are drawn. `standing`: what printed screws turn is there at every
-    /// angle.
+    /// `members`: their solids at the build pose, as they are drawn. `past`: for which pairs.
     pub(super) fn of(
         design: &'a Design,
         at: (&'a AssemblyGraph, &'a SolveResult),
         members: &[Option<Handle>],
-        standing: Option<&'a Standing>,
+        past: (&'a Standing, Vec<usize>),
         backend: &mut impl GeometryBackend,
     ) -> Self {
         let room = Room::of(design, at, members, backend);
         let mut own = Hardware {
             room: Some(room).filter(|r| !r.bodies.is_empty()),
-            standing,
+            past: Some(past),
         };
         own.turn(backend);
         own
@@ -222,11 +215,18 @@ impl<'a> Hardware<'a> {
         all
     }
 
-    /// Whether the bodies `a` and `b` are asked about: no piece against the two parts that it holds together, nor against one of
-    /// its own bolt.
+    /// Whether the bodies `a` and `b` are asked about here: no piece against the two parts that it holds together, nor against one
+    /// of its own bolt.
     pub(super) fn asks(&self, all: &All, a: usize, b: usize) -> bool {
         let members = all.handles.len() - all.of.len();
         let piece = |k: usize| Some(&self.bodies()[all.of[k.checked_sub(members)?].0].fitted);
+        let on = |k: usize| piece(k).map_or([k; 2], |p| p.joins);
+        let is_here = |(standing, shared): &(&Standing, Vec<usize>)| {
+            standing.is_trivial() || standing.turns.shared(on(a), on(b)) == *shared
+        };
+        if !self.past.as_ref().is_none_or(is_here) {
+            return false;
+        }
         match (piece(a), piece(b)) {
             (None, None) => true,
             (Some(p), None) => !p.joins.contains(&b),

@@ -4,7 +4,9 @@
 //! wide and 8 mm high, its axis at x = 40 mm.
 
 use datum_core::assembly::{build_graph_for, loose_parts, solve, AssemblyGraph, Transform};
-use datum_core::assembly_collision::{check_collisions_in_view, PairFilter};
+use datum_core::assembly_collision::{
+    check_collisions_in_view, measure_spring_collisions, PairFilter,
+};
 use datum_core::discharge::discharge_with_check_view;
 use datum_core::discharge::Status::{self, Fail, Indeterminate, Pass};
 use datum_core::geom::{lower_with_placements_with_warnings, placement_of, GeometryBackend};
@@ -137,8 +139,12 @@ fn volumes(tag: &str) -> [f64; 2] {
     let lowered = lower_with_placements_with_warnings(&design, backend).expect("it builds");
     assert!(lowered.untraced.is_empty(), "{:?}", lowered.untraced);
     let round = placement_of(&lowered.placements, graph.parts[2].shape).expect("the tag");
-    let [to_knob, to_base] = [1, 0].map(|m| lowered.standing.to(2, m));
-    assert_eq!(to_base, None, "to the base it is all that it takes up");
+    let [to_knob, to_base] = [1, 0].map(|m| lowered.standing.solid(2, [m; 2], Some(round)));
+    assert_eq!(
+        to_base,
+        Some(round),
+        "to the base it is all that it takes up"
+    );
     let drawn = to_knob.expect("to the knob it is as it is drawn");
     let own = backend.volume(drawn).expect("a volume");
     for turn in 0..23 {
@@ -586,4 +592,204 @@ fn a_wing_that_may_point_at_a_tag_proves_nothing_about_the_order() {
     let (backend, search) = (&mut OcctBackend::new(), OrderSearch::Exhaustive);
     let order = solve_order_with_search(&view, &machine.graph, &solved, backend, &[], search);
     assert!(order.proof().is_none(), "{}", order.detail);
+}
+
+/// A cap clamped to the knob by a bolt on the axis, its skirt round a ring of the base (or lying on that), with a wing out to 40 mm
+/// from the axis; a post of the base on the other side of the axis that comes to `gap` (mm) from it.
+fn capped_on_a_bearing(joint: &str, gap: f64) -> String {
+    let (post, lies) = (34.0 - gap, joint.starts_with("rest"));
+    let ring = "cut(bar(48mm, 40mm, 0mm, -1mm, 6mm), bar(32mm, 40mm, 0mm, 0mm, 7mm))";
+    let post = format!("move(box(6mm, 8mm, 21mm), {post:?}mm, -4mm, -1mm)");
+    let (room, inner) = if lies { (6, "31mm") } else { (8, "10mm") };
+    let own = format!(
+        "    let knob = cut(fuse(bar(30mm, 40mm, 0mm, 0mm, 8mm), thread), bar(2.5mm, 40mm, 0mm, 1mm, 9mm));
+    screw(hole, thread);
+    let cap = cut(bar(54mm, 40mm, 0mm, 1mm, 11mm), fuse(bar(48.6mm, 40mm, 0mm, 0mm, {room}mm), bar({inner}, 40mm, 0mm, 0mm, 8mm), bar(3.4mm, 40mm, 0mm, 7mm, 12mm)));
+    {joint};
+    let wing = move(box(20mm, 6mm, 4mm), 60mm, -3mm, 11mm);\n"
+    );
+    let on = [
+        bolted("knob", "cap", &[[40.0, 0.0]], 8.0, 8),
+        glued("cap", "wing", [63.0, 0.0, 11.0]),
+    ];
+    machine(
+        &[plate(&[ring, &post]), own, on.concat()],
+        "base, knob, cap, wing",
+    )
+}
+
+// Value: protects=a cap that a bolt on the axis clamps to a knob goes round with it, also where it runs on a bearing of the base or
+// lies on it: neither keeps it from turning; its wing meets a post on the other side, and the machine with room goes together;
+// fails_when=a joint that is free about the axis holds the unit because it is not on the part with the thread itself; why_new=such a
+// joint was looked for on that part alone; seam=none; no_claim=how far a bearing holds the cap on
+#[test]
+fn a_bearing_round_the_axis_holds_nothing_that_turns_with_the_screw() {
+    let bearing = "pivot(provide(base.ring, Pin { d: 48mm }, bar(48mm, 40mm, 0mm, 1mm, 6mm)), provide(cap.bore, Pin { d: 48.6mm }, bar(48.6mm, 40mm, 0mm, 1mm, 6mm)))";
+    let face = "rest(provide(base.up, Pin { d: 1mm }, bar(1mm, 63mm, 0mm, 6mm, 7mm)), provide(cap.down, Pin { d: 1mm }, bar(1mm, 63mm, 0mm, 6mm, 7mm)))";
+    for joint in [bearing, face] {
+        let hit = Machine::of(&capped_on_a_bearing(joint, 34.0));
+        meets(&hit.collisions(), &["#0 / #3"]);
+        passes(&capped_on_a_bearing(joint, 41.0));
+    }
+}
+
+// Value: protects=a finger on a knob that goes through a spring beside that at some angle, a ring round the coil it does not reach
+// at any; fails_when=the springs are measured beside the members as they are drawn; why_new=their check lowers the finished design
+// again, which knew no turns; seam=none; no_claim=a spring that is itself on a knob, past a part that moves
+#[test]
+fn a_finger_on_a_knob_meets_a_spring_beside_it_at_some_angle() {
+    // (The coil is 11 to 29 mm left of the axis of the knob, the rod in it 23.5 mm.)
+    let beside = |reach: f64| {
+        let own = format!(
+            "    let tag = fuse(bar(10mm, 40mm, 0mm, 8mm, 17mm), move(box({reach:?}mm, 6mm, 3mm), 40mm, -3mm, 14mm));
+    let lid = cut(move(box(42mm, 24mm, 4mm), -19mm, -12mm, 32mm), bar(13.6mm, 10mm, 0mm, 31mm, 37mm));
+    let low = provide(base.low, Pin {{ d: 18mm }}, bar(13mm, 10mm, 0mm, 0mm, 34mm));
+    let high = provide(lid.high, Pin {{ d: 18mm }}, bar(13.6mm, 10mm, 0mm, 32mm, 37mm));
+    let rod = provide(base.rod, Pin {{ d: 13mm }}, bar(13mm, 10mm, 0mm, 0mm, 34mm));
+    let bias = spring(low, high, compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(rod, 0.7mm));\n"
+        );
+        let post = "move(box(8mm, 24mm, 32.1mm), -19mm, -12mm, -0.1mm)";
+        let on = glued("knob", "tag", [40.0, 0.0, 8.0]) + &glued("base", "lid", [-15.0, 0.0, 32.0]);
+        let parts = [
+            plate(&[post, "bar(13mm, 10mm, 0mm, -0.1mm, 34mm)"]),
+            KNOB.into(),
+            own,
+            on,
+        ];
+        Machine::of(&machine(&parts, "base, lid, knob, tag"))
+    };
+    let springs = |machine: &Machine| {
+        let (view, backend) = (check_view(&machine.design), &mut OcctBackend::new());
+        let (design, all) = (&machine.design, PairFilter::BoundingBox);
+        let report = check_collisions_in_view(&view, design, &machine.graph, backend, all);
+        assert!(report.pairs.iter().all(|p| p.status == Pass));
+        let alone = measure_spring_collisions(design, &machine.graph, backend);
+        assert_eq!(report.springs, alone, "both ways to ask are one");
+        let told = alone.diagnostics.iter().map(|d| d.message.clone());
+        (alone.status(), told.collect::<Vec<_>>().join("; "))
+    };
+    let (status, told) = springs(&beside(22.5));
+    assert_eq!(status, Fail, "{told}");
+    assert!(
+        told.contains("`tag (at some angle of its printed screw)`"),
+        "{told}"
+    );
+    assert_eq!(springs(&beside(19.0)), (Pass, String::new()));
+}
+
+/// A knob with a small printed screw 9 mm beside its axis, more parts and lines before the machine is told.
+fn nested(more: &str, members: &str, asked: &str) -> String {
+    let own = "    let small = move(down(printed_thread_hole(6mm, 1.5mm, 6mm)), 49mm, 0mm, 8mm);
+    let knob = cut(fuse(bar(30mm, 40mm, 0mm, 0mm, 8mm), thread), small);
+    screw(hole, thread);
+    let own = move(down(printed_thread(6mm, 1.5mm, 5mm)), 49mm, 0mm, 8mm);
+    let grub = fuse(bar(9mm, 49mm, 0mm, 8mm, 11mm), own);
+    screw(small, own);\n";
+    let whole = machine(
+        &[plate(&[]), own.into(), more.into()],
+        &format!("base, knob, grub{members}"),
+    );
+    let asked = format!("    let machine = assembly($1);\n{asked}    return machine;");
+    let (before, after) = whole
+        .split_once("    return assembly(")
+        .expect("the machine");
+    let (all, end) = after.split_once(");").expect("its members");
+    format!("{before}{}{end}", asked.replace("$1", all))
+}
+
+// Value: protects=what the thread of a small screw in a knob shares with that is its own, also where `verify` measures the machine or
+// the two alone; a collar on the thread is not; fails_when=the two as they stand to each other are measured without what the thread
+// may engage; why_new=the turns came after the threads there and took their place; seam=none; no_claim=other metrics
+#[test]
+fn verify_leaves_a_screw_in_a_knob_its_thread() {
+    let asked = "    let all = union(base, knob, grub);
+    obligation(interference(all) <= 0.0, fdm);
+    obligation(interference(knob, grub) <= 0.0, fdm);
+    obligation(clearance(base, grub) >= 2.9mm, fdm);\n";
+    let results = |source: &str| {
+        let result = compile(source);
+        assert!(result.accepted(), "{:?}", result.diagnostics);
+        let design = result.design.expect("a design");
+        let report =
+            discharge_with_check_view(&design, &mut OcctBackend::new(), &Default::default());
+        let told = report.results.into_iter().map(|r| (r.status, r.detail));
+        told.collect::<Vec<_>>()
+    };
+    let right = results(&nested("", "", asked));
+    assert!(
+        right.len() == 3 && right.iter().all(|r| r.0 == Pass),
+        "{right:#?}"
+    );
+    let collar = nested("", "", asked).replace(
+        "9mm, 49mm, 0mm, 8mm, 11mm), own",
+        "9mm, 49mm, 0mm, 7mm, 11mm), own",
+    );
+    let wrong: Vec<Status> = results(&collar).into_iter().map(|r| r.0).collect();
+    assert_eq!(wrong[..2], [Fail, Fail]);
+}
+
+/// What the order search proves of a machine that does not go together, by straight ways alone. `None`: nothing.
+fn proven(source: &str) -> Option<String> {
+    let machine = Machine::of(source);
+    let view = check_view(&machine.design);
+    let solved = solve(&view, &machine.graph);
+    let (backend, search) = (&mut OcctBackend::new(), OrderSearch::Exhaustive);
+    let order = solve_order_with_search(&view, &machine.graph, &solved, backend, &[], search);
+    assert!(order.outcome != OrderOutcome::Ordered, "{}", order.detail);
+    let proof = order.detail.split_once("proven: ").map(|(_, said)| said);
+    assert_eq!(proof.is_some(), order.proof().is_some(), "{}", order.detail);
+    proof.map(str::to_string)
+}
+
+// Value: protects=a screw in a knob is somewhere on a circle round the axis of the knob: a bolt whose head stands in it as it is drawn
+// proves nothing about every finished machine; one that stands in a round cap on the axis of the knob does; fails_when=a proof reads what a part has at
+// every angle of its own thread only; why_new=the two turns were never taken one after the other there; seam=none; no_claim=that an
+// order is found
+#[test]
+fn a_bolt_in_a_screw_that_a_knob_takes_round_proves_nothing() {
+    // (The head of the bolt is 3 mm high, from 9 to 12 mm; the small screw and the cap are 11 mm high.)
+    let bridge = |x: f64| {
+        let own = format!(
+            "    let cap = bar(8mm, 40mm, 0mm, 8mm, 11mm);
+    let bridge = cut(fuse(move(box(90mm, 10mm, 8mm), -10mm, -5mm, 14mm), move(box(10mm, 10mm, 20mm), -10mm, -5mm, 0mm)), bar(2.5mm, {x:?}mm, 0mm, 12mm, 20mm));
+    let clip = cut(move(box(10mm, 10mm, 2mm), {:?}mm, -5mm, 12mm), bar(3.4mm, {x:?}mm, 0mm, 11mm, 30mm));
+    let up = down(bar(3mm, {x:?}mm, 0mm, -14mm, -13mm));
+    bolt(provide(bridge.up, Pin {{ d: 3mm }}, up), provide(clip.up, Pin {{ d: 3mm }}, up), cap_screw(M3, 6));\n",
+            x - 5.0
+        );
+        let on =
+            glued("knob", "cap", [40.0, 0.0, 8.0]) + &glued("base", "bridge", [-5.0, 0.0, 0.0]);
+        nested(&(own + &on), ", cap, bridge, clip", "")
+    };
+    assert_eq!(proven(&bridge(49.0)), None);
+    let proof = proven(&bridge(40.0)).unwrap_or_default();
+    assert!(proof.contains("`cap` (part #3)"), "{proof}");
+}
+
+// Value: protects=a ball on the axis of a knob is the same at every angle of that: it never gets out of a shell that is closed round
+// it, which is a proof; out of one with a wide mouth it does; fails_when=the proofs leave out every pair that a printed screw turns;
+// why_new=a body that turns was taken for one of which nothing is known; seam=none; no_claim=balls beside the axis
+#[test]
+fn a_ball_on_a_knob_never_gets_out_of_a_closed_shell() {
+    let in_a_shell = |mouth: u32| {
+        let own = format!(
+            "    let knob = fuse(bar(30mm, 40mm, 0mm, 0mm, 8mm), thread, bar(6mm, 40mm, 0mm, 7mm, 23mm));
+    screw(hole, thread);
+    let ball = cut(move(sphere(16mm), 40mm, 0mm, 30mm), bar(6mm, 40mm, 0mm, 20mm, 23mm));
+    let hollow = fuse(move(sphere(24mm), 40mm, 0mm, 30mm), bar({mouth}mm, 40mm, 0mm, 10mm, 30mm));
+    let foot = fuse(move(box(20mm, 8mm, 6mm), 52mm, -4mm, 27mm), move(box(6mm, 8mm, 33mm), 66mm, -4mm, 0mm));
+    let shell = fuse(cut(move(sphere(30mm), 40mm, 0mm, 30mm), hollow), foot);\n"
+        );
+        let on = [
+            glued("knob", "ball", [40.0, 0.0, 22.0]),
+            glued("base", "shell", [69.0, 0.0, 0.0]),
+        ];
+        machine(&[plate(&[]), own, on.concat()], "base, knob, ball, shell")
+    };
+    let proof = proven(&in_a_shell(7)).unwrap_or_default();
+    assert!(
+        proof.contains("`ball` (part #2) never gets out of `shell`"),
+        "{proof}"
+    );
+    passes(&in_a_shell(17));
 }

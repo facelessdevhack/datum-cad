@@ -13,7 +13,7 @@ use crate::insertion::spots::{
 };
 use crate::ir::Design;
 use crate::mechanism::place;
-use crate::mechanism::turning::{swept_about, Standing};
+use crate::mechanism::turning::Standing;
 use crate::stacked_bolt::Shank;
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_3;
@@ -496,17 +496,30 @@ impl<'a> Room<'a> {
         self.renew(backend);
     }
 
-    /// Makes of each body on what a printed screw turns all that it takes up in a turn.
-    pub(crate) fn turn(&mut self, standing: &Standing, backend: &mut impl GeometryBackend) {
+    /// Makes of each body on what a printed screw turns all that it takes up in a turn, for those that go along with only the
+    /// `shared` turns of it.
+    pub(crate) fn turn(
+        &mut self,
+        standing: &Standing,
+        shared: &[usize],
+        backend: &mut impl GeometryBackend,
+    ) {
         for body in self.bodies.iter_mut().filter(|b| !b.turned) {
-            let axes = standing.axes(body.fitted.joins, None);
-            body.turned = !axes.is_empty();
-            for place in body.places.iter_mut().filter(|_| body.turned) {
-                let mut round = |solid| swept_about(&axes, solid, backend);
-                let both = round(place.within)
-                    .and_then(|within| Ok((within, place.surely.map(round).transpose()?)));
+            let on = body.fitted.joins;
+            let rounds = standing.turns.rounds(on, shared);
+            if rounds.is_empty() {
+                continue;
+            }
+            body.turned = true;
+            for place in &mut body.places {
+                let mut round = |solid| standing.piece(&rounds, solid, backend);
+                let both = round(place.within).and_then(|within| {
+                    Ok((within, place.surely.map(round).transpose()?.flatten()))
+                });
                 match both {
-                    Ok(both) => (place.within, place.surely) = both,
+                    Ok((within, surely)) => {
+                        (place.within, place.surely) = (within.unwrap_or(place.within), surely);
+                    }
                     Err(e) => body.open = Some(format!("it could not be turned: {}", e.message)),
                 }
             }

@@ -1485,8 +1485,8 @@ fn turned(design: &Design, root: Option<ShapeId>) -> (BTreeSet<ShapeId>, Vec<[Sh
     if !design.screws.is_empty() {
         let solved = crate::assembly::solve(design, &graph);
         let turns = crate::mechanism::turning::Turns::of(design, &graph, &solved);
-        let is_round = |m: &usize| turns.0.iter().any(|t| t.round[*m]);
-        turned.extend((0..graph.parts.len()).filter(is_round).filter_map(part));
+        let members = (0..graph.parts.len()).filter(|&m| turns.is_round(m));
+        turned.extend(members.filter_map(part));
     }
     if !design.printed_leaves.is_empty() {
         let is_spring = |shape| design.printed_leaves.contains_key(&shape);

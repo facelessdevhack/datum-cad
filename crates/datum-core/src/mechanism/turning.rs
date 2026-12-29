@@ -3,29 +3,22 @@
 //! they are drawn; to every other body each of them is somewhere in its turn about the axis of the thread.
 
 use super::{build_bands, build_turn_core, screwed_members, turn_envelope_bands};
-use super::{EnvelopeBand, Transform, UntracedTurn};
+use super::{Transform, UntracedTurn};
 use crate::assembly::{
     interface_member_frame, world_interface_frame, AssemblyEdge, AssemblyGraph, SolveResult,
 };
-use crate::collide::{clip_polygon, MeshInstance};
 use crate::geom::{placement_of, GeometryBackend, GeometryResult, Handle, Placements};
 use crate::ir::{ConnectorKind, Design, ShapeId};
-use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod envelope;
+use envelope::{kept, swept};
 
 /// How far (mm) from the axis of a thread a joint may lie and still turn about it.
 const ON_AXIS_MM: f64 = 1e-4;
 
-/// Into how many pieces along the axis the outline of a turned body is cut, beside where it has a flat face.
-const SLICES: usize = 16;
-/// How many flat faces across the axis are told apart.
-const FLATS: usize = 64;
-/// Two of them this near to each other (mm) are one.
-const SAME_CUT: f64 = 1e-6;
-/// Of a ring that is narrower than this (mm) it is not asked whether it is in the body.
-const NARROW_MM: f64 = 0.02;
-/// So many pieces of the surface in a slice are held one by one at most.
-const MERGED: usize = 512;
+/// What a body goes with: a member (twice), or the two members that a piece of hardware or a spring is fixed to.
+pub type On = [usize; 2];
 
 /// One part that a `screw` turns, and what goes round with it.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +33,8 @@ pub struct Turn {
     pub round: Vec<bool>,
     /// Those that stand to each of these as they are drawn: also what hangs on them by a joint beside the axis.
     pub along: Vec<bool>,
+    /// Those that look the same at every angle: round about the axis by the way they are made.
+    same: Vec<bool>,
     /// The machine holds the part at a second place, so what is fixed to it does not turn. It is taken at every angle itself,
     /// for all others.
     pub held: bool,
@@ -47,7 +42,11 @@ pub struct Turn {
 
 /// All of a deliverable, in the order of its connectors.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Turns(pub Vec<Turn>);
+pub struct Turns {
+    pub all: Vec<Turn>,
+    /// Of each member, the turns that it goes along with.
+    with: Vec<Vec<usize>>,
+}
 
 /// The members that `from` is joined to over the edges that `count`, without going into those `not`.
 fn joined(
@@ -91,179 +90,6 @@ fn lets_turn(kind: ConnectorKind, at: &Transform, axis: &Transform) -> bool {
     }
 }
 
-/// All that the `solid` takes up in one turn about the `axis`, or a little more.
-pub(crate) fn swept(
-    backend: &mut impl GeometryBackend,
-    solid: Handle,
-    axis: &Transform,
-) -> GeometryResult<Handle> {
-    match backend.coarse_mesh(solid).map(|m| outlines(&m, axis)) {
-        Some([bands, _]) if !bands.is_empty() => build_bands(backend, &bands, axis),
-        _ => Err(crate::geom::GeometryError::new("it has no mesh")),
-    }
-}
-
-/// What the `solid` has at every angle about the `axis`, or a little less. `None`: nothing, or nobody knows.
-fn kept(
-    backend: &mut impl GeometryBackend,
-    solid: Handle,
-    axis: &Transform,
-) -> GeometryResult<Option<Handle>> {
-    let bands = backend.coarse_mesh(solid).map(|m| outlines(&m, axis));
-    match bands {
-        Some([_, bands]) if !bands.is_empty() => build_bands(backend, &bands, axis).map(Some),
-        _ => Ok(None),
-    }
-}
-
-/// How near the convex polygon comes to the origin, seen along the third coordinate.
-fn nearest(polygon: &[[f64; 3]]) -> f64 {
-    let edges = || (0..polygon.len()).map(|k| (polygon[k], polygon[(k + 1) % polygon.len()]));
-    let sides = edges().map(|(p, q)| p[0] * q[1] - p[1] * q[0]);
-    let (low, high) = sides.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), s| {
-        (low.min(s), high.max(s))
-    });
-    if low > 0.0 || high < 0.0 {
-        return 0.0;
-    }
-    let to_edge = |(p, q): ([f64; 3], [f64; 3])| {
-        let d = [q[0] - p[0], q[1] - p[1]];
-        let along = -(p[0] * d[0] + p[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-30);
-        let along = along.clamp(0.0, 1.0);
-        (p[0] + along * d[0]).hypot(p[1] + along * d[1])
-    };
-    edges().map(to_edge).fold(f64::INFINITY, f64::min)
-}
-
-/// What the body of the mesh takes up in one turn about the `axis`, and what it has there at every angle, both in slices across
-/// that. A ring in a slice that nothing of the surface comes into at any angle is all in the body, or all beside it.
-fn outlines(mesh: &MeshInstance, axis: &Transform) -> [Vec<EnvelopeBand>; 2] {
-    let faces = mesh.triangles(&axis.inverse());
-    let span = |f: &[[f64; 3]; 3]| {
-        let z = f.map(|p| p[2]);
-        [z[0].min(z[1]).min(z[2]), z[0].max(z[1]).max(z[2])]
-    };
-    let is_flat = |f: &[[f64; 3]; 3]| span(f)[1] - span(f)[0] <= SAME_CUT;
-    let mut flats: Vec<f64> = faces
-        .iter()
-        .filter(|f| is_flat(f))
-        .map(|f| span(f)[0])
-        .collect();
-    flats.sort_by(f64::total_cmp);
-    flats.dedup_by(|b, a| *b - *a <= SAME_CUT);
-    let ends = faces.iter().map(span);
-    let [low, high] = ends.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], [a, b]| {
-        [low.min(a), high.max(b)]
-    });
-    // (A flat face is where its triangles are, a round one up to the deviation beside them.)
-    let is_face = |z: f64| flats.iter().any(|f| (f - z).abs() <= SAME_CUT);
-    let off = mesh.mesh.farthest_reach();
-    let ends = [low, high].map(|z| if is_face(z) { 0.0 } else { off });
-    let mut cuts = if flats.len() > FLATS {
-        Vec::new()
-    } else {
-        flats
-    };
-    cuts.extend((0..=SLICES).map(|k| low + (high - low) * k as f64 / SLICES as f64));
-    cuts.sort_by(f64::total_cmp);
-    cuts.dedup_by(|b, a| *b - *a <= SAME_CUT);
-    // How far from the axis the surface is in each slice. (A flat face at the end of one is no wall of it.)
-    let mut walls: Vec<Vec<[f64; 2]>> = vec![Vec::new(); cuts.len().saturating_sub(1)];
-    for (t, face) in faces.iter().enumerate() {
-        let ([from, to], own) = (span(face), mesh.mesh.reach(t as u32));
-        let first = cuts
-            .partition_point(|&z| z <= from + SAME_CUT)
-            .saturating_sub(1);
-        for (k, slice) in walls.iter_mut().enumerate().skip(first) {
-            let (a, b) = (cuts[k], cuts[k + 1]);
-            if a >= to - SAME_CUT {
-                break;
-            }
-            let part = clip_polygon(&clip_polygon(face, |p| p[2] - a), |p| b - p[2]);
-            if !part.is_empty() {
-                let far = part.iter().map(|p| p[0].hypot(p[1])).fold(0.0, f64::max);
-                // (To a millionth, so that slices of one prism are the same.)
-                let [near, far] = [nearest(&part) - own, far + own].map(|r| r * 1e6);
-                slice.push([near.floor() / 1e6, far.ceil() / 1e6]);
-            }
-            if slice.len() > MERGED {
-                merge(slice);
-            }
-        }
-    }
-    let (mut most, mut least) = (Vec::new(), Vec::new());
-    for (k, mut walls) in walls.into_iter().enumerate().filter(|(_, w)| !w.is_empty()) {
-        let (z0, z1) = (cuts[k], cuts[k + 1]);
-        merge(&mut walls);
-        // The rings between the walls, from the axis on. (What is narrow counts as body for the one, as none for the other.)
-        let from = std::iter::once(0.0).chain(walls.iter().map(|w| w[1]));
-        let rings = from.zip(&walls).map(|(from, wall)| [from, wall[0]]);
-        let rings: Vec<[f64; 2]> = rings.filter(|r| r[1] > r[0]).collect();
-        let is_in = |[from, to]: &[f64; 2]| {
-            let middle = axis.apply([0.5 * (from + to), 0.0, 0.5 * (z0 + z1)]);
-            let is_asked = to - from > NARROW_MM;
-            is_asked.then(|| mesh.around(middle)).flatten().map(|m| m.2)
-        };
-        let known: Vec<Option<bool>> = rings.iter().map(is_in).collect();
-        let inside = |narrow: bool| {
-            let known = rings.iter().zip(&known);
-            let inside = known.filter(move |(_, is_in)| is_in.unwrap_or(narrow));
-            inside.map(|(ring, _)| *ring)
-        };
-        least.push((z0 + off, z1 - off, inside(false).collect()));
-        walls.extend(inside(true));
-        merge(&mut walls);
-        walls[0][0] = walls[0][0].max(0.0);
-        most.push((z0, z1, walls));
-    }
-    let mut most = stacked(most);
-    for b in &mut most {
-        b.z0 -= if (b.z0 - low).abs() <= SAME_CUT {
-            ends[0]
-        } else {
-            0.0
-        };
-        b.z1 += if (b.z1 - high).abs() <= SAME_CUT {
-            ends[1]
-        } else {
-            0.0
-        };
-    }
-    let mut least = stacked(least);
-    least.retain(|b| b.z1 - b.z0 > SAME_CUT);
-    [most, least]
-}
-
-/// Makes one of those that overlap or touch, in order.
-fn merge(all: &mut Vec<[f64; 2]>) {
-    all.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let mut out: Vec<[f64; 2]> = Vec::new();
-    for &[from, to] in all.iter() {
-        match out.last_mut() {
-            Some(last) if from <= last[1] => last[1] = last[1].max(to),
-            _ => out.push([from, to]),
-        }
-    }
-    *all = out;
-}
-
-/// The rings of the slices as bands: slices on each other with the same rings are one.
-fn stacked(slices: Vec<(f64, f64, Vec<[f64; 2]>)>) -> Vec<EnvelopeBand> {
-    let mut out: Vec<(f64, f64, Vec<[f64; 2]>)> = Vec::new();
-    for (z0, z1, rings) in slices {
-        match out.last_mut() {
-            Some((_, end, last)) if *end == z0 && *last == rings => *end = z1,
-            _ => out.push((z0, z1, rings)),
-        }
-    }
-    let bands = out.into_iter().flat_map(|(z0, z1, rings)| {
-        rings
-            .into_iter()
-            .map(move |[r_in, r]| EnvelopeBand { z0, z1, r, r_in })
-    });
-    bands.collect()
-}
-
 impl Turns {
     pub fn of(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> Turns {
         if design.screws.is_empty() {
@@ -271,11 +97,90 @@ impl Turns {
         }
         let turned = screwed_members(design, graph).into_iter();
         let turned = turned.filter(|t| t.0 < graph.parts.len());
-        Turns(
-            turned
-                .map(|t| Turn::of(design, (graph, solved), t))
-                .collect(),
-        )
+        let all: Vec<Turn> = turned
+            .map(|t| Turn::of(design, (graph, solved), t))
+            .collect();
+        let with = |m: usize| (0..all.len()).filter(|&k| all[k].along[m]).collect();
+        let with = (0..graph.parts.len()).map(with).collect();
+        Turns { all, with }
+    }
+
+    /// The turns that what is fixed to both `on` goes along with.
+    fn with(&self, on: On) -> Vec<usize> {
+        let [a, b] = on.map(|m| self.with.get(m).map_or(&[][..], |w| w));
+        a.iter().copied().filter(|k| b.contains(k)).collect()
+    }
+
+    /// THE QUESTION that every reader asks of two bodies: which positions to each other can they have? This is the half of
+    /// the answer that is the same for both: the turns that both go along with. As far as these go they stand to each other
+    /// as they are drawn; the rest are the [`Self::rounds`] of each beside the shared ones, at any angle of each.
+    pub fn shared(&self, a: On, b: On) -> Vec<usize> {
+        let b = self.with(b);
+        let mut both = self.with(a);
+        both.retain(|k| b.contains(k));
+        both
+    }
+
+    /// The other half: the turns beside the `shared` ones that take what is fixed to both `on` round, the inner one first; of
+    /// those about one axis the first, and none about which the body is the same at every angle. Of several threads of its own
+    /// one counts: the last, but one that is free to turn before one that is not.
+    pub fn rounds(&self, on: On, shared: &[usize]) -> Vec<usize> {
+        let is_apart = |k: &usize| {
+            let round = &self.all[*k].round;
+            !shared.contains(k) && round[on[0]] && round[on[1]]
+        };
+        let mut all: Vec<usize> = self.with(on).into_iter().filter(is_apart).collect();
+        let is_own = |k: usize| on == [self.all[k].member; 2];
+        let own = all.iter().copied().filter(|&k| is_own(k));
+        let own = own.max_by_key(|&k| (!self.all[k].held, k));
+        all.retain(|&k| !is_own(k) || Some(k) == own);
+        all.sort_by_key(|&k| self.all[k].along.iter().filter(|a| **a).count());
+        self.really(on, all)
+    }
+
+    /// Those of the turns `one` after the other that move what is fixed to both `on`.
+    fn really(&self, on: On, mut one: Vec<usize>) -> Vec<usize> {
+        one.dedup_by(|b, a| {
+            let both = self.all[*a].axis.zip(self.all[*b].axis);
+            both.is_some_and(|(a, b)| is_on_axis(&a.inverse().compose(&b), [0.0, 0.0, 1.0]))
+        });
+        let is_same = |k: &&usize| on[0] == on[1] && self.all[**k].same[on[0]];
+        let still = one.iter().take_while(is_same).count();
+        one.split_off(still)
+    }
+
+    /// All positions of what is fixed to both `on` to what is fixed to both `of`, brought onto the first: the turns that take it
+    /// round while the other one stays as it is drawn.
+    pub(crate) fn onto(&self, on: On, of: On) -> Vec<usize> {
+        let shared = self.shared(on, of);
+        let mut all = self.rounds(on, &shared);
+        all.extend(self.rounds(of, &shared).into_iter().rev());
+        self.really(on, all)
+    }
+
+    /// Whether the two may stand to each other in another way than they are drawn.
+    pub fn are_apart(&self, a: On, b: On) -> bool {
+        let shared = self.shared(a, b);
+        [a, b]
+            .iter()
+            .any(|&on| !self.rounds(on, &shared).is_empty())
+    }
+
+    /// Whether a printed screw takes member `m` round.
+    pub fn is_round(&self, m: usize) -> bool {
+        self.all.iter().any(|t| t.round[m])
+    }
+
+    /// All that two bodies can share, nothing first.
+    pub(crate) fn scopes(&self) -> Vec<Vec<usize>> {
+        let each: BTreeSet<&Vec<usize>> = self.with.iter().collect();
+        let mut scopes = BTreeSet::from([Vec::new()]);
+        for a in &each {
+            for b in &each {
+                scopes.insert(a.iter().copied().filter(|k| b.contains(k)).collect());
+            }
+        }
+        scopes.into_iter().collect()
     }
 }
 
@@ -300,35 +205,29 @@ impl Turn {
             })
             .map(|e| e.connector)
             .collect();
+        // (What lets a body turn about the axis holds it nowhere, whichever body of the unit it is on.)
+        let holds = |e: &AssemblyEdge| joins(e) && !turns.contains(&e.connector);
         let stands = |among: &[bool]| {
             let own = graph.edges.iter().find(|e| e.connector == connector);
             let other = own.map(|e| e.a + e.b - member);
             let is_place = |m: usize| design.is_place(graph.parts[m].shape);
             (0..n).any(|m| among[m] && (m == 0 || Some(m) == other || is_place(m)))
         };
-        let nobody = vec![false; n];
-        let mut along = joined(graph, member, &nobody, &|e| {
-            joins(e) && !turns.contains(&e.connector)
-        });
+        let is_fixed = |e: &AssemblyEdge| joins(e) && kind(e).is_some_and(stays_on);
+        let mut along = joined(graph, member, &vec![false; n], &holds);
         let held = axis.is_none() || stands(&along);
         // What is fixed over a thread or a clamp on the same axis goes along where nothing else holds it. (What turns there or
         // lies there stays while the screw turns.)
-        let mut more = !held;
-        while more {
-            let is_fixed = |e: &&AssemblyEdge| kind(e).is_some_and(stays_on);
-            let mut across = (graph.edges.iter())
-                .filter(|e| turns.contains(&e.connector))
-                .filter(is_fixed);
-            let next = across.find_map(|e| {
-                let to = match [along[e.a], along[e.b]] {
-                    [true, false] => e.b,
-                    [false, true] => e.a,
-                    _ => return None,
-                };
-                Some(joined(graph, to, &along, &joins)).filter(|beyond| !stands(beyond))
+        let across = |along: &[bool]| {
+            let mut across = (graph.edges.iter()).filter(|e| {
+                turns.contains(&e.connector) && is_fixed(e) && along[e.a] != along[e.b]
             });
-            more = next.is_some();
-            let beyond = next.unwrap_or_default();
+            across.find_map(|e| {
+                let to = if along[e.a] { e.b } else { e.a };
+                Some(joined(graph, to, along, &holds)).filter(|beyond| !stands(beyond))
+            })
+        };
+        while let Some(beyond) = across(&along).filter(|_| !held) {
             (along.iter_mut().zip(beyond)).for_each(|(a, b)| *a |= b);
         }
         let (round, along) = if held {
@@ -336,14 +235,25 @@ impl Turn {
             (alone.clone(), alone)
         } else {
             let out: Vec<bool> = along.iter().map(|a| !a).collect();
-            let is_fixed = |e: &AssemblyEdge| joins(e) && kind(e).is_some_and(stays_on);
             (joined(graph, member, &out, &is_fixed), along)
         };
+        let looks_the_same = |m: usize| {
+            let line = solved.placement(m)?.inverse().compose(&axis?);
+            let line = (line.trans, line.apply_dir([0.0, 0.0, 1.0]));
+            let shape = graph.parts[m].shape;
+            Some(crate::retention::round_by_construction(
+                design, graph, shape, line,
+            ))
+        };
+        // (Nobody else is asked where the part is alone. Its thread is not round: that is what its own bands are for.)
+        let is_asked = |m: usize| m != member && along.iter().filter(|a| **a).count() > 1;
+        let same = (0..n).map(|m| is_asked(m) && looks_the_same(m) == Some(true));
         Turn {
             member,
             iface,
             connector,
             axis,
+            same: same.collect(),
             round,
             along,
             held,
@@ -351,122 +261,36 @@ impl Turn {
     }
 }
 
-impl Turns {
-    /// The turns that take member `m` round for one that stands to `to` (`None`: to nobody that turns with it), the inner
-    /// one first; of those about one axis the first. Of several threads of its own one counts: the last, but one that is free
-    /// to turn before one that is not.
-    fn rounds(&self, m: usize, to: Option<usize>) -> Vec<usize> {
-        let is_apart = |t: &Turn| t.round[m] && !to.is_some_and(|to| t.along[to]);
-        let mut all: Vec<usize> = (0..self.0.len())
-            .filter(|&k| is_apart(&self.0[k]))
-            .collect();
-        let own = all.iter().copied().filter(|&k| self.0[k].member == m);
-        let own = own.max_by_key(|&k| (!self.0[k].held, k));
-        all.retain(|&k| self.0[k].member != m || Some(k) == own);
-        all.sort_by_key(|&k| self.0[k].along.iter().filter(|a| **a).count());
-        all.dedup_by(|b, a| {
-            let both = self.0[*a].axis.zip(self.0[*b].axis);
-            both.is_some_and(|(a, b)| is_on_axis(&a.inverse().compose(&b), [0.0, 0.0, 1.0]))
-        });
-        all
-    }
-
-    /// What member `m`, `drawn` like that, takes up on all of these `rounds`, or, on the view for retention, has at every
-    /// angle of them (`None`: nothing). `Err`: why that is not known.
-    fn body(
-        &self,
-        design: &Design,
-        (graph, solved): (&AssemblyGraph, &SolveResult),
-        (m, drawn): (usize, Handle),
-        rounds: &[usize],
-        backend: &mut impl GeometryBackend,
-    ) -> Result<Option<Handle>, String> {
-        let shape = graph.parts[m].shape;
-        let failed = |e: crate::geom::GeometryError| format!("the kernel failed: {}", e.message);
-        let mut body = None;
-        for &k in rounds {
-            let turn = &self.0[k];
-            let is_own = turn.member == m;
-            let own = is_own.then(|| interface_member_frame(design, turn.iface, shape).ok()?);
-            if own == Some(None) {
-                return Err("its thread frame cannot be derived".into());
-            }
-            let world = (turn.axis).ok_or("its thread's solved world frame cannot be derived")?;
-            let at = || Some(solved.placement(m)?.inverse().compose(&world));
-            let frame = own.flatten().or_else(at).ok_or("it has no place")?;
-            if design.view_subset {
-                let core = match (is_own, body) {
-                    (true, None) => build_turn_core(design, shape, (&frame, &world), backend),
-                    _ => kept(backend, body.unwrap_or(drawn), &world),
-                };
-                body = core.map_err(failed)?;
-                match body {
-                    Some(_) => continue,
-                    None => return Ok(None),
-                }
-            }
-            let swept = match (is_own, body) {
-                (true, None) => {
-                    let bands = turn_envelope_bands(design, shape, &frame)?;
-                    build_bands(backend, &bands, &world)
-                }
-                _ => swept(backend, body.unwrap_or(drawn), &world),
-            };
-            body = Some(swept.map_err(failed)?);
-        }
-        Ok(body)
-    }
-
-    /// Whether one of the two members may stand at another angle to the other one than it is drawn.
-    pub fn are_apart(&self, a: usize, b: usize) -> bool {
-        !self.rounds(a, Some(b)).is_empty() || !self.rounds(b, Some(a)).is_empty()
-    }
-
-    /// Those that take what is fixed to both `on` round for one that stands to `to`.
-    fn rounds_of_both(&self, on: [usize; 2], to: Option<usize>) -> Vec<usize> {
-        let mut all = self.rounds(on[0], to);
-        all.retain(|&k| self.0[k].round[on[1]]);
-        all
-    }
-}
-
-/// What `solid` takes up on turns about each of these `axes`, one after the other.
-pub(crate) fn swept_about(
-    axes: &[Transform],
-    solid: Handle,
-    backend: &mut impl GeometryBackend,
-) -> GeometryResult<Handle> {
-    axes.iter()
-        .try_fold(solid, |solid, axis| swept(backend, solid, axis))
-}
-
 /// Of a part that is no stop because of what turns it.
 const NOWHERE: &str = "nothing of it is shown to be there at every angle";
 
 /// The members of an assembly view with the turns of its printed screws. A body has more than one shape here: as it is
-/// drawn for what turns with it, and for any other all that it takes up in a turn (on the view for retention: what it has
-/// at every angle), which is the one among the placements.
+/// drawn for what turns with it, and for any other all that it takes up in a turn, or, among the `least` (the view for
+/// retention, the proofs), what it has at every angle. What it is for those that share no turn with it is among the placements.
 #[derive(Clone, Debug, Default)]
 pub struct Standing {
-    turns: Turns,
-    /// Of the members.
+    pub turns: Turns,
     shapes: Vec<ShapeId>,
-    /// By member, of those that turn.
+    least: bool,
+    /// The members of units of more than one, as they are drawn,
     drawn: BTreeMap<usize, Handle>,
-    /// By member and the turns that take it round.
-    bodies: BTreeMap<(usize, Vec<usize>), Handle>,
-    /// Those of which nothing is there at every angle: they stop nobody.
-    pub(crate) nowhere: Vec<UntracedTurn>,
+    /// and each member that turns on these turns. `None`: nothing, or nobody knows.
+    bodies: BTreeMap<(usize, Vec<usize>), Option<Handle>>,
+    /// Of the `least`: what turns with another part and is nowhere at every angle.
+    nowhere: Vec<UntracedTurn>,
 }
 
-/// [`Standing::between`].
+/// The machine for one claim between two members.
 pub(crate) struct Between {
     pub solids: Vec<Option<Handle>>,
-    /// Those that are there at their modeled angle only.
+    /// The parts that are there at their modeled angle only.
     pub at_their_angle: Vec<UntracedTurn>,
-    /// Those that are more than this at each angle, but not the same: what they do not hold may be held.
+    /// Those of which not all is there at every angle.
     pub thinned: Vec<UntracedTurn>,
 }
+
+/// A design and its members where they stand.
+pub(crate) type At<'a> = (&'a Design, &'a AssemblyGraph, &'a SolveResult);
 
 impl Standing {
     /// Puts into the `placements` what each member that turns takes up there (of a retention view: what it has at every
@@ -478,140 +302,225 @@ impl Standing {
     ) -> (Standing, Vec<UntracedTurn>) {
         let graph = crate::assembly::build_graph(design);
         let solved = crate::assembly::solve(design, &graph);
-        let names = crate::assembly::member_display_names(design, &graph);
-        let n = graph.parts.len();
+        let placed: Vec<_> = (graph.parts.iter())
+            .map(|p| placement_of(placements, p.shape))
+            .collect();
         let turns = Turns::of(design, &graph, &solved);
-        let mut standing = Standing::default();
-        let mut untraced = Vec::new();
-        let mut members: Vec<usize> = Vec::new();
-        let others = turns.0.iter().flat_map(|t| (0..n).filter(|&m| t.round[m]));
-        for m in turns.0.iter().map(|t| t.member).chain(others) {
-            if !members.contains(&m) {
-                members.push(m);
+        let mut standing = Standing {
+            least: design.view_subset,
+            ..Standing::of_members(turns, &graph, &placed)
+        };
+        let untraced = standing.fill((design, &graph, &solved), placements, backend);
+        for ((m, rounds), body) in &standing.bodies {
+            if let Some(body) = body.filter(|_| *rounds == standing.turns.rounds([*m; 2], &[])) {
+                let shape = standing.shapes[*m];
+                let slots = placements.iter_mut().filter(|(s, _)| *s == shape);
+                slots.for_each(|slot| slot.1 = body);
             }
         }
-        for m in members {
-            let shape = graph.parts[m].shape;
-            let Some(drawn) = placement_of(placements, shape) else {
-                continue;
-            };
-            let is_own = turns.0.iter().any(|t| t.member == m);
-            let mut each = vec![turns.rounds(m, None)];
-            let goes_along = |t: &Turn| t.round[m] && (0..n).any(|o| o != m && t.along[o]);
-            if turns.0.iter().any(goes_along) {
-                standing.drawn.insert(m, drawn);
-                for to in (0..n).filter(|&to| to != m) {
-                    let rounds = turns.rounds(m, Some(to));
-                    if !rounds.is_empty() && !each.contains(&rounds) {
-                        each.push(rounds);
-                    }
-                }
-            }
-            for (k, rounds) in each.into_iter().enumerate() {
-                let alone = rounds.len() == 1;
-                let round = turns.body(design, (&graph, &solved), (m, drawn), &rounds, backend);
-                let why = match round {
-                    Ok(Some(body)) => {
-                        if k == 0 {
-                            let slots = placements.iter_mut().filter(|(s, _)| *s == shape);
-                            slots.for_each(|slot| slot.1 = body);
-                        }
-                        standing.bodies.insert((m, rounds), body);
-                        continue;
-                    }
-                    Ok(None) if is_own && alone => "nothing of it is kept at every angle".into(),
-                    Ok(None) => NOWHERE.to_string(),
-                    Err(why) => why,
-                };
-                let one = UntracedTurn {
-                    member: m,
-                    shape,
-                    name: names[m].clone(),
-                    why,
-                    core: design.view_subset,
-                    own: is_own,
-                };
-                // (That nothing is left of what turns with another one is no fault: it stops nobody.)
-                let list = match is_own && alone || !design.view_subset {
-                    true => &mut untraced,
-                    false => &mut standing.nowhere,
-                };
-                if !list.iter().any(|u: &UntracedTurn| u.member == m) {
-                    list.push(one);
-                }
-            }
-        }
-        standing.turns = turns;
-        standing.shapes = graph.parts.iter().map(|p| p.shape).collect();
         (standing, untraced)
     }
 
-    /// Member `m` as it stands to member `to`, where that is not as it is among the placements.
-    pub fn to(&self, m: usize, to: usize) -> Option<Handle> {
-        let drawn = self.drawn.get(&m)?;
-        let rounds = self.turns.rounds(m, Some(to));
-        match rounds.is_empty() {
-            true => Some(*drawn),
-            false if rounds == self.turns.rounds(m, None) => None,
-            false => self.bodies.get(&(m, rounds)).copied(),
+    /// For members that are `placed` as they are drawn. No body is there yet ([`Self::turned`]).
+    pub(crate) fn of_members(
+        turns: Turns,
+        graph: &AssemblyGraph,
+        placed: &[Option<Handle>],
+    ) -> Standing {
+        let is_with_others =
+            |t: &Turn, m: usize| t.round[m] && t.along.iter().filter(|a| **a).count() > 1;
+        let is_one = |m: &usize| turns.all.iter().any(|t| is_with_others(t, *m));
+        let drawn = (0..placed.len()).filter(is_one);
+        Standing {
+            drawn: drawn.filter_map(|m| Some((m, placed[m]?))).collect(),
+            shapes: graph.parts.iter().map(|p| p.shape).collect(),
+            turns,
+            ..Default::default()
         }
     }
 
-    /// The same without what a member takes up in a turn: [`Self::to`] has only those that stand to each other as they are drawn.
-    pub(crate) fn for_certain(&self) -> Standing {
-        Standing {
+    /// The bodies of all members for whatever they may stand to. Those of which that is not known.
+    fn fill(
+        &mut self,
+        at: At,
+        placements: &Placements,
+        backend: &mut impl GeometryBackend,
+    ) -> Vec<UntracedTurn> {
+        let mut members: Vec<usize> = self.turns.all.iter().map(|t| t.member).collect();
+        members.extend((0..self.shapes.len()).filter(|&m| self.turns.is_round(m)));
+        let mut seen = BTreeSet::new();
+        members.retain(|m| seen.insert(*m));
+        let names = crate::assembly::member_display_names(at.0, at.1);
+        let scopes = self.turns.scopes();
+        let mut untraced = Vec::new();
+        for m in members {
+            let Some(placed) = placement_of(placements, self.shapes[m]) else {
+                continue;
+            };
+            let is_own = self.turns.all.iter().any(|t| t.member == m);
+            for scope in &scopes {
+                let rounds = self.turns.rounds([m; 2], scope);
+                if rounds.is_empty() || self.bodies.contains_key(&(m, rounds.clone())) {
+                    continue;
+                }
+                let alone = is_own && rounds.len() == 1;
+                let why = match self.turned(at, (m, placed), &rounds, backend) {
+                    Ok(Some(_)) => continue,
+                    Ok(None) if alone => "nothing of it is kept at every angle".into(),
+                    Ok(None) => NOWHERE.to_string(),
+                    Err(why) => why,
+                };
+                // (That nothing is left of what turns with another one is no fault: it stops nobody.)
+                let list = match alone || !self.least {
+                    true => &mut untraced,
+                    false => &mut self.nowhere,
+                };
+                if !list.iter().any(|u: &UntracedTurn| u.member == m) {
+                    list.push(UntracedTurn {
+                        member: m,
+                        shape: self.shapes[m],
+                        name: names[m].clone(),
+                        why,
+                        core: self.least,
+                        own: is_own,
+                    });
+                }
+            }
+        }
+        untraced
+    }
+
+    /// What member `m` takes up on all of these `rounds`, or, of the `least`, has at every angle of them (`None`: nothing).
+    /// `placed`: its solid where it does not turn with others. `Err`: why that is not known. Each is built once.
+    pub(crate) fn turned(
+        &mut self,
+        at: At,
+        (m, placed): (usize, Handle),
+        rounds: &[usize],
+        backend: &mut impl GeometryBackend,
+    ) -> Result<Option<Handle>, String> {
+        let Some((&last, inner)) = rounds.split_last() else {
+            return Ok(Some(self.drawn.get(&m).copied().unwrap_or(placed)));
+        };
+        let this = (m, rounds.to_vec());
+        if let Some(known) = self.bodies.get(&this) {
+            return Ok(*known);
+        }
+        self.bodies.insert(this.clone(), None);
+        let (design, graph, _) = at;
+        let failed = |e: crate::geom::GeometryError| format!("the kernel failed: {}", e.message);
+        let turn = &self.turns.all[last];
+        let (is_own, iface) = (turn.member == m && inner.is_empty(), turn.iface);
+        let world = (turn.axis).ok_or("its thread's solved world frame cannot be derived");
+        let body = if is_own {
+            let shape = graph.parts[m].shape;
+            let frame = interface_member_frame(design, iface, shape).ok().flatten();
+            let frame = frame.ok_or("its thread frame cannot be derived")?;
+            let world = world?;
+            if self.least {
+                build_turn_core(design, shape, (&frame, &world), backend).map_err(failed)?
+            } else {
+                let bands = turn_envelope_bands(design, shape, &frame)?;
+                Some(build_bands(backend, &bands, &world).map_err(failed)?)
+            }
+        } else {
+            let world = world?;
+            match self.turned(at, (m, placed), inner, backend)? {
+                Some(body) if self.least => kept(backend, body, &world).map_err(failed)?,
+                Some(body) => Some(swept(backend, body, &world).map_err(failed)?),
+                None => None,
+            }
+        };
+        self.bodies.insert(this, body);
+        Ok(body)
+    }
+
+    /// The same members with what they have at every angle, for a proof: `placements` are the members as they stand to those
+    /// that share no turn with them.
+    pub(crate) fn at_every_angle(
+        &self,
+        at: At,
+        placements: &Placements,
+        backend: &mut impl GeometryBackend,
+    ) -> Standing {
+        let mut least = Standing {
+            least: true,
             bodies: BTreeMap::new(),
             ..self.clone()
+        };
+        least.fill(at, placements, backend);
+        // (Of a part in two threads at once nobody knows which one turns it.)
+        for (m, body) in least.bodies.iter_mut().map(|((m, _), body)| (*m, body)) {
+            let own = least.turns.all.iter().filter(|t| t.member == m);
+            *body = body.filter(|_| own.count() < 2);
+        }
+        least
+    }
+
+    /// Member `m` as it is for a body that shares these turns with it; `placed`: as it is among the placements. `None`:
+    /// it has no solid, or (of the `least`) nobody knows what of it is there.
+    pub(crate) fn within(
+        &self,
+        m: usize,
+        shared: &[usize],
+        placed: Option<Handle>,
+    ) -> Option<Handle> {
+        if self.turns.all.is_empty() {
+            return placed;
+        }
+        let rounds = self.turns.rounds([m; 2], shared);
+        if rounds.is_empty() {
+            return self.drawn.get(&m).copied().or(placed);
+        }
+        match self.bodies.get(&(m, rounds)) {
+            Some(&known) if known.is_some() || self.least => known,
+            _ => placed,
         }
     }
 
-    /// [`Self::to`] of the members with these shapes, both ways. `None`: both are as they are among the placements.
-    pub(crate) fn both(&self, shapes: [ShapeId; 2]) -> Option<[Option<Handle>; 2]> {
-        let [a, b] = shapes.map(|shape| self.shapes.iter().position(|s| *s == shape));
-        let both = [self.to(a?, b?), self.to(b?, a?)];
-        both.iter().any(Option::is_some).then_some(both)
+    /// Member `m` as it stands to what is fixed to both `to`.
+    pub fn solid(&self, m: usize, to: On, placed: Option<Handle>) -> Option<Handle> {
+        match self.is_trivial() && !self.least {
+            true => placed,
+            false => self.within(m, &self.turns.shared([m; 2], to), placed),
+        }
     }
 
-    /// Whether some two members stand to each other in another way than the placements have them.
+    /// What the `solid` of a piece of hardware takes up on these [rounds](Turns::rounds), or, of the `least`, has at every angle
+    /// of them (`None`: nothing).
+    pub(crate) fn piece(
+        &self,
+        rounds: &[usize],
+        solid: Handle,
+        backend: &mut impl GeometryBackend,
+    ) -> GeometryResult<Option<Handle>> {
+        let mut axes = rounds.iter().filter_map(|&k| self.turns.all[k].axis);
+        axes.try_fold(Some(solid), |solid, axis| match solid {
+            Some(solid) if self.least => kept(backend, solid, &axis),
+            Some(solid) => swept(backend, solid, &axis).map(Some),
+            None => Ok(None),
+        })
+    }
+
+    /// Whether every two members stand to each other as the placements have them.
     pub fn is_trivial(&self) -> bool {
         self.drawn.is_empty()
     }
 
-    /// Whether what is fixed to both members of the one and to both of the other stand to each other as they are drawn, though
-    /// a printed screw turns them.
-    pub(crate) fn go_together(&self, on: [[usize; 2]; 2]) -> bool {
-        let turns = |k: usize, to: Option<usize>| !self.turns.rounds_of_both(on[k], to).is_empty();
-        !self.is_trivial()
-            && (turns(0, None) || turns(1, None))
-            && !turns(0, Some(on[1][0]))
-            && !turns(1, Some(on[0][0]))
+    /// The members with these shapes.
+    pub(crate) fn members(&self, shapes: [ShapeId; 2]) -> Option<On> {
+        let [a, b] = shapes.map(|shape| self.shapes.iter().position(|s| *s == shape));
+        Some([a?, b?])
     }
 
-    /// The `placements` with every member as it stands to member `to`.
-    pub(crate) fn placements_to<'p>(
-        &self,
-        to: usize,
-        graph: &AssemblyGraph,
-        placements: &'p Placements,
-    ) -> Cow<'p, Placements> {
-        let mut all = Cow::Borrowed(placements);
-        for (m, part) in graph.parts.iter().enumerate() {
-            if let Some(own) = self.to(m, to) {
-                let slots = all.to_mut().iter_mut().filter(|(s, _)| *s == part.shape);
-                slots.for_each(|slot| slot.1 = own);
-            }
+    /// The `placements` with every member as it stands to what is fixed to both `to`.
+    pub(crate) fn placements_to(&self, to: On, placements: &Placements) -> Placements {
+        let mut all = placements.clone();
+        for &m in self.drawn.keys() {
+            let slots = all.iter_mut().filter(|(s, _)| *s == self.shapes[m]);
+            slots.for_each(|slot| slot.1 = self.solid(m, to, Some(slot.1)).unwrap_or(slot.1));
         }
         all
-    }
-
-    /// [`Turns::are_apart`].
-    pub(crate) fn are_apart(&self, a: usize, b: usize) -> bool {
-        self.turns.are_apart(a, b)
-    }
-
-    /// Whether a printed screw takes member `m` round.
-    pub(crate) fn is_round(&self, m: usize) -> bool {
-        self.turns.0.iter().any(|t| t.round[m])
     }
 
     /// The solids of the members with those that turn together as they are drawn: a bolt has its head and its thread there.
@@ -625,9 +534,9 @@ impl Standing {
     /// Two that turn together are held by what turns with them as it is drawn, by anything else with what that has at every
     /// angle.
     pub(crate) fn between(
-        &self,
-        (design, graph, solved): (&Design, &AssemblyGraph, &SolveResult),
-        of: [usize; 2],
+        &mut self,
+        at: At,
+        of: On,
         (solids, untraced, names): (&[Option<Handle>], &[UntracedTurn], &[String]),
         backend: &mut impl GeometryBackend,
     ) -> Between {
@@ -640,30 +549,13 @@ impl Standing {
             return out;
         }
         out.at_their_angle.clear();
-        let turns = &self.turns.0;
-        let both = |of_turn: &[bool]| of.iter().all(|&m| of_turn[m]);
-        for (m, part) in graph.parts.iter().enumerate() {
-            let all = self.turns.rounds(m, None);
-            let rounds: Vec<usize> = (all.iter().copied())
-                .filter(|&k| !both(&turns[k].along))
-                .collect();
-            // (Of the others only what is there at every angle of these.)
-            let beside = turns.iter().filter(|t| both(&t.round) && !t.along[m]);
-            let mut known = untraced.iter().chain(&self.nowhere);
-            let known = known.find(|u| u.member == m).filter(|_| rounds == all);
-            let mut core = match self.drawn.get(&m) {
-                Some(&drawn) if rounds != all => {
-                    let at = (graph, solved);
-                    let body = self.turns.body(design, at, (m, drawn), &rounds, backend);
-                    body.ok().flatten().or(rounds.is_empty().then_some(drawn))
-                }
-                _ => solids[m].filter(|_| known.is_none()),
+        for (m, part) in at.1.parts.iter().enumerate() {
+            let rounds = self.turns.onto([m; 2], of);
+            let (Some(placed), false) = (solids[m], rounds.is_empty()) else {
+                out.solids[m] = self.within(m, &self.turns.with([m; 2]), solids[m]);
+                continue;
             };
-            let mut is_thinned = !rounds.is_empty() && !turns.iter().any(|t| t.member == m);
-            for axis in beside.filter_map(|t| t.axis) {
-                is_thinned = true;
-                core = core.and_then(|own| kept(backend, own, &axis).ok()?);
-            }
+            let is_own = rounds.len() == 1 && self.turns.all[rounds[0]].member == m;
             let told = |why: &str| UntracedTurn {
                 member: m,
                 shape: part.shape,
@@ -672,16 +564,21 @@ impl Standing {
                 core: true,
                 own: false,
             };
-            match core {
+            match self
+                .turned(at, (m, placed), &rounds, backend)
+                .ok()
+                .flatten()
+            {
                 None => {
-                    let known = known.cloned();
+                    let known = untraced.iter().find(|u| u.member == m && is_own);
+                    let known = known.or_else(|| self.nowhere.iter().find(|u| u.member == m));
                     out.at_their_angle
-                        .push(known.unwrap_or_else(|| told(NOWHERE)));
+                        .push(known.cloned().unwrap_or_else(|| told(NOWHERE)));
                     out.solids[m] = self.drawn.get(&m).copied().or(solids[m]);
                 }
                 Some(core) => {
                     out.solids[m] = Some(core);
-                    if is_thinned {
+                    if !is_own {
                         out.thinned
                             .push(told("not all of it is there at every angle"));
                     }
@@ -694,7 +591,6 @@ impl Standing {
     /// The bodies as they are drawn after `bend`, which is told all `placements`.
     pub(crate) fn redraw(
         &mut self,
-        graph: &AssemblyGraph,
         placements: &Placements,
         bend: &mut dyn FnMut(&mut Placements),
     ) {
@@ -703,30 +599,24 @@ impl Standing {
         }
         let mut own = placements.clone();
         for (m, drawn) in &self.drawn {
-            let slots = own.iter_mut().filter(|(s, _)| *s == graph.parts[*m].shape);
+            let slots = own.iter_mut().filter(|(s, _)| *s == self.shapes[*m]);
             slots.for_each(|slot| slot.1 = *drawn);
         }
         bend(&mut own);
         for (m, drawn) in &mut self.drawn {
-            *drawn = placement_of(&own, graph.parts[*m].shape).unwrap_or(*drawn);
+            *drawn = placement_of(&own, self.shapes[*m]).unwrap_or(*drawn);
         }
-    }
-
-    /// The axes that a `solid` fixed to both members `on` is taken round, the inner one first, for one that stands to `to`.
-    /// Empty: it stands there as it is drawn.
-    pub(crate) fn axes(&self, on: [usize; 2], to: Option<usize>) -> Vec<Transform> {
-        let rounds = self.turns.rounds_of_both(on, to).into_iter();
-        rounds.filter_map(|k| self.turns.0[k].axis).collect()
     }
 
     /// What is said behind a collision of the members `a` and `b`, where a part is in it that a printed screw turns with it.
     pub(crate) fn at_some_angle(&self, [a, b]: [usize; 2]) -> String {
-        let own = |m: usize, to: usize| {
-            let turns = self.turns.rounds(m, Some(to));
-            turns.iter().any(|&k| self.turns.0[k].member != m)
+        let shared = self.turns.shared([a; 2], [b; 2]);
+        let is_turned = |m: &usize| {
+            let rounds = self.turns.rounds([*m; 2], &shared);
+            rounds.iter().any(|&k| self.turns.all[k].member != *m)
         };
-        let turned = [(a, b), (b, a)].into_iter().filter(|&(m, to)| own(m, to));
-        let turned: Vec<String> = turned.map(|(m, _)| format!("part #{m}")).collect();
+        let turned = [a, b].into_iter().filter(is_turned);
+        let turned: Vec<String> = turned.map(|m| format!("part #{m}")).collect();
         match turned.is_empty() {
             true => String::new(),
             false => format!(
@@ -738,10 +628,11 @@ impl Standing {
 
     /// The first of the two members `a` and `b` that stands at its drawn angle only for the other one ([`UntracedTurn`]).
     pub fn note(&self, untraced: &[UntracedTurn], [a, b]: [usize; 2]) -> Option<String> {
-        let turns = |m: usize, to: usize| !self.turns.rounds(m, Some(to)).is_empty();
-        let is_it =
-            |u: &&UntracedTurn| (u.member == a && turns(a, b)) || (u.member == b && turns(b, a));
-        untraced.iter().find(is_it).map(UntracedTurn::note)
+        let shared = self.turns.shared([a; 2], [b; 2]);
+        let turns =
+            |m: usize| [a, b].contains(&m) && !self.turns.rounds([m; 2], &shared).is_empty();
+        let of_one = untraced.iter().find(|u| turns(u.member));
+        of_one.map(UntracedTurn::note)
     }
 }
 
