@@ -233,7 +233,7 @@ mod overlap;
 mod pieces;
 mod place;
 mod proof;
-mod reach;
+pub(crate) mod reach;
 mod rigid_path;
 mod shares;
 pub(crate) mod spots;
@@ -1317,7 +1317,7 @@ fn solve_order_located_on(
     // The bolts without a locator: where each may be, with the others in places of their own.
     let settled = match loose {
         Some(_) => spots::Settled::default(),
-        None => spots::settle(design, graph, solved, &of_members, backend),
+        None => spots::settle(design, graph, solved, &of_members, false, backend),
     };
     let loose_ones = loose.unwrap_or(&settled.bolts);
     let known = (&of_members[..], loose_ones);

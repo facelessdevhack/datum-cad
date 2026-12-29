@@ -16,7 +16,8 @@
 //! with no OCCT; the real-kernel collision tests live in `datum-occt`.
 //!
 //! A `panel_mount(hole, part, nut)`'s NUT is measured too: against every member
-//! except the part it is threaded onto (see [`NutCollision`] for the decision).
+//! except the part it is threaded onto (see [`NutCollision`] for the decision). So is every
+//! bolt with a locator, with its nut, against the parts that it does not join ([`BoltCollision`]).
 //!
 //! **Bounding-box prefilter (perf P1).** A boolean per pair is O(n²) kernel booleans
 //! (~11 000 for a ~150-member chain). Before the exact check, every member's
@@ -56,6 +57,9 @@ use crate::ir::Design;
 use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::spring_pose::{self, ElementPose};
+
+mod bolts;
+pub use bolts::BoltCollision;
 
 /// The intended press-fit allowance (mm³). A common volume at or below this is
 /// treated as an INTENDED interference (a press fit / tangent-face boolean fuzz),
@@ -157,6 +161,8 @@ pub struct CollisionReport {
     pub washers: Vec<HardwareCollision>,
     /// Each washer against the screw and washer at every other bolt station, once per pair.
     pub bolt_hardware: Vec<BoltHardwareCollision>,
+    /// The bolts and their nuts that are not clear of a part that they do not hold.
+    pub bolts: Vec<BoltCollision>,
     /// The screwed parts the check view could not turn (`W0771`): measured at their
     /// modeled angle only, so none of their pairs / nuts passes (INDETERMINATE).
     pub untraced: Vec<crate::mechanism::UntracedTurn>,
@@ -176,6 +182,7 @@ impl CollisionReport {
             .map(|p| p.status)
             .chain(self.nuts.iter().chain(&self.washers).map(|n| n.status))
             .chain(self.bolt_hardware.iter().map(|p| p.status))
+            .chain(self.bolts.iter().map(|p| p.status))
             .chain(self.springs.pairs.iter().map(|p| p.status))
             .chain(unpaired)
     }
@@ -274,8 +281,14 @@ pub fn check_collisions_in_view(
                 }
             }
             let nuts = unmeasured_nuts(design, graph, &detail);
-            let (washers, bolt_hardware) =
-                check_washers(design, graph, Err(&detail), &vec![None; n], backend);
+            let (washers, bolt_hardware) = check_washers(
+                design,
+                graph,
+                Err(&detail),
+                &vec![None; n],
+                &vec![None; n],
+                backend,
+            );
             return CollisionReport {
                 pairs,
                 nuts,
@@ -288,6 +301,7 @@ pub fn check_collisions_in_view(
                 ),
                 washers,
                 bolt_hardware,
+                bolts: Vec::new(),
                 untraced: Vec::new(),
                 warnings: Vec::new(),
             };
@@ -313,8 +327,17 @@ pub fn check_collisions_in_view(
     let mut pairs = judge_pairs(design, graph, found, (filter, false), &everyone, backend);
     let t_step = crate::profile::Stamp::now();
     let mut nuts = check_panel_nuts(design, graph, placements, &boxes, backend);
+    let solved = crate::assembly::solve(design, graph);
+    let members = fitted::solids(graph, placements);
+    let mut on_lines = fitted::list(design, graph, &[]);
+    // (Where a bolt without a locator is drawn takes long to find, and only washers are asked about it.)
+    let washers = (on_lines.iter()).any(|f| matches!(f.piece, Piece::Washer(_)));
+    let is_asked = |f: &Fitted| washers || f.goes_with.fixed().is_some();
+    on_lines.retain(|f| f.piece.is_on_a_line() && is_asked(f));
+    let placed = fitted::in_place(on_lines, design, (graph, &solved), &members, backend);
     let (mut washers, mut bolt_hardware) =
-        check_washers(design, graph, Ok(placements), &boxes, backend);
+        check_washers(design, graph, Ok(&placed), &members, &boxes, backend);
+    let bolts = bolts::check(&placed, design, (graph, &solved), &members, &boxes, backend);
     crate::ride_assembly::note("  collision: nuts + washers", t_step);
     // A screwed part the view could not turn stands at its modeled angle: clear there is
     // not clear at every angle (a FAIL stands — the part at that angle lies inside its turn
@@ -352,6 +375,7 @@ pub fn check_collisions_in_view(
         springs,
         washers,
         bolt_hardware,
+        bolts,
         untraced,
         warnings,
     }
@@ -696,6 +720,34 @@ impl SpringCollisionReport {
                 crate::joint::worst(st, p.status)
             })
     }
+
+    /// Tells `what` a spring meets, and what that says: of a piece of which only the room is known ([`Placed::is_room`]) nothing
+    /// for certain.
+    fn meets(
+        &mut self,
+        (what, is_room): (String, bool),
+        span: Option<Span>,
+        diagnostic: &dyn Fn(String, &'static str) -> Diagnostic,
+    ) -> Status {
+        let (status, d) = match is_room {
+            true => {
+                let what = format!("{what} if that is turned so (nobody knows how it lies)");
+                (Status::Indeterminate, diagnostic(what, "W0831"))
+            }
+            false => (Status::Fail, diagnostic(what, "E0839")),
+        };
+        self.diagnostics.push(match span {
+            Some(span) => d.with_label(Label::new(span, "obstacle")),
+            None => d,
+        });
+        status
+    }
+
+    /// Whether the last pair is a collision with the same one.
+    fn has_hit(&self, obstacle: &SpringObstacle) -> bool {
+        let last = self.pairs.last();
+        last.is_some_and(|p| p.status == Status::Fail && p.obstacle == *obstacle)
+    }
 }
 
 fn check_spring_collisions(
@@ -717,7 +769,7 @@ fn check_spring_collisions(
         };
     }
     let mark = backend.arena_mark();
-    let hardware = fitted::placed(design, (graph, &solved), &members, backend);
+    let hardware = fitted::room::placed_with_nuts(design, (graph, &solved), &members, backend);
     let mut out = spring_pairs_at(
         design,
         graph,
@@ -914,7 +966,7 @@ pub(crate) fn spring_pairs_traced(
         let bounds = member_box(backend, body);
         let band = active_bands.get(i).and_then(Option::as_ref);
         let mut probe = |obstacle,
-                         name: &str,
+                         (name, is_room): (&str, bool),
                          span,
                          other,
                          other_box,
@@ -978,7 +1030,8 @@ pub(crate) fn spring_pairs_traced(
             } else {
                 Ok(None)
             };
-            record_spring_pair(&mut out, design, pose, obstacle, name, span, (overlap, bow));
+            let other = (obstacle, name, is_room);
+            record_spring_pair(&mut out, design, pose, other, span, (overlap, bow));
         };
         for (j, (member, bound)) in members.iter().zip(&boxes).enumerate() {
             let seat = m
@@ -996,7 +1049,7 @@ pub(crate) fn spring_pairs_traced(
                 .map(|s| s.span);
             probe(
                 SpringObstacle::Member(j),
-                name,
+                (name, false),
                 span,
                 *member,
                 *bound,
@@ -1007,7 +1060,7 @@ pub(crate) fn spring_pairs_traced(
         for h in hardware {
             probe(
                 SpringObstacle::Hardware(h.fitted.name.clone()),
-                &h.fitted.name,
+                (&h.fitted.name, h.is_room),
                 Some(h.fitted.span),
                 h.solid.as_ref().ok().copied(),
                 None,
@@ -1023,7 +1076,7 @@ pub(crate) fn spring_pairs_traced(
                     .map_or((None, None), |&(h, b)| (Some(h), Some(b)));
                 probe(
                     SpringObstacle::Spring(other.site),
-                    &format!("spring #{}", other.site.0),
+                    (&format!("spring #{}", other.site.0), false),
                     span,
                     handle,
                     bbox,
@@ -1185,7 +1238,7 @@ pub(crate) fn spring_pairs_traced(
                     }
                 }
                 let mut measure = |obstacle,
-                                   name: &str,
+                                   (name, is_room): (&str, bool),
                                    span,
                                    other,
                                    other_box,
@@ -1196,17 +1249,13 @@ pub(crate) fn spring_pairs_traced(
                         Some(plan) => plan.answer(&answers),
                         None => spring_overlap(backend, body, body_box, other, other_box, None),
                     };
+                    if is_room && out.has_hit(&obstacle) {
+                        return;
+                    }
                     let status = match &exact {
                         Ok(v) if *v > SPRING_OVERLAP_EPS => {
-                            let mut d = diagnostic(
-                                format!("working spring overlaps `{name}` by {v:.6} mm³"),
-                                "E0839",
-                            );
-                            if let Some(span) = span {
-                                d = d.with_label(Label::new(span, "obstacle"));
-                            }
-                            out.diagnostics.push(d);
-                            Status::Fail
+                            let what = format!("working spring overlaps `{name}` by {v:.6} mm³");
+                            out.meets((what, is_room), span, &diagnostic)
                         }
                         Ok(_) => {
                             // A finished gland has already bounded service
@@ -1262,15 +1311,8 @@ pub(crate) fn spring_pairs_traced(
                                     match result {
                                         Ok(v) if v <= SPRING_OVERLAP_EPS => Status::Pass,
                                         Ok(v) => {
-                                            let mut d = diagnostic(
-                                                    format!("largest-stock wire overlaps `{name}` by {v:.6} mm³ outside its pin bearing"),
-                                                    "E0839",
-                                                );
-                                            if let Some(span) = span {
-                                                d = d.with_label(Label::new(span, "obstacle"));
-                                            }
-                                            out.diagnostics.push(d);
-                                            Status::Fail
+                                            let what = format!("largest-stock wire overlaps `{name}` by {v:.6} mm³ outside its pin bearing");
+                                            out.meets((what, is_room), span, &diagnostic)
                                         }
                                         Err(e) => {
                                             out.diagnostics.push(diagnostic(
@@ -1326,7 +1368,7 @@ pub(crate) fn spring_pairs_traced(
                         .map(|s| s.span);
                     measure(
                         SpringObstacle::Member(i),
-                        name,
+                        (name, false),
                         span,
                         other,
                         other_box,
@@ -1338,7 +1380,7 @@ pub(crate) fn spring_pairs_traced(
                 for hw in hardware {
                     measure(
                         SpringObstacle::Hardware(hw.fitted.name.clone()),
-                        &hw.fitted.name,
+                        (&hw.fitted.name, hw.is_room),
                         Some(hw.fitted.span),
                         hw.solid.as_ref().ok().copied(),
                         None,
@@ -1350,7 +1392,7 @@ pub(crate) fn spring_pairs_traced(
                 for (id, other, band, other_stock) in &additional {
                     measure(
                         SpringObstacle::Spring(*id),
-                        &format!("spring #{}", id.0),
+                        (&format!("spring #{}", id.0), false),
                         None,
                         Some(*other),
                         None,
@@ -1584,11 +1626,14 @@ fn record_spring_pair(
     out: &mut SpringCollisionReport,
     design: &Design,
     pose: &ElementPose,
-    obstacle: SpringObstacle,
-    name: &str,
+    (obstacle, name, is_room): (SpringObstacle, &str, bool),
     span: Option<Span>,
     (overlap, bow): (GeometryResult<f64>, GeometryResult<Option<f64>>),
 ) {
+    if is_room && out.has_hit(&obstacle) {
+        return;
+    }
+    let diagnostic = |message: String, code| pose.diagnostic(design, message, code);
     let overlap = match overlap {
         Ok(v) => Some(v),
         Err(e) => {
@@ -1602,32 +1647,16 @@ fn record_spring_pair(
     };
     let mut status = match overlap {
         Some(v) if v > SPRING_OVERLAP_EPS => {
-            let mut d = pose.diagnostic(
-                design,
-                format!("overlaps `{name}` by {v:.6} mm³ outside its bearing allowance"),
-                "E0839",
-            );
-            if let Some(span) = span {
-                d = d.with_label(Label::new(span, "obstacle"));
-            }
-            out.diagnostics.push(d);
-            Status::Fail
+            let what = format!("overlaps `{name}` by {v:.6} mm³ outside its bearing allowance");
+            out.meets((what, is_room), span, &diagnostic)
         }
         Some(_) => Status::Pass,
         None => Status::Indeterminate,
     };
     let bow_overlap = match bow {
         Ok(Some(v)) if v > SPRING_OVERLAP_EPS => {
-            status = Status::Fail;
-            let mut d = pose.diagnostic(
-                design,
-                format!("allowed guide bow overlaps `{name}` by {v:.6} mm³"),
-                "E0839",
-            );
-            if let Some(span) = span {
-                d = d.with_label(Label::new(span, "obstacle"));
-            }
-            out.diagnostics.push(d);
+            let what = format!("allowed guide bow overlaps `{name}` by {v:.6} mm³");
+            status = out.meets((what, is_room), span, &diagnostic);
             Some(v)
         }
         Ok(v) => v,
@@ -1761,35 +1790,36 @@ fn panel_nuts(design: &Design, graph: &AssemblyGraph) -> Vec<Fitted> {
     all
 }
 
+/// `placed`: the screws and washers, or why there are none.
 fn check_washers(
     design: &Design,
     graph: &AssemblyGraph,
-    placements: Result<&crate::geom::Placements, &str>,
+    placed: Result<&[Placed], &str>,
+    solids: &[Option<Handle>],
     boxes: &[Option<BBox>],
     backend: &mut impl GeometryBackend,
 ) -> (Vec<HardwareCollision>, Vec<BoltHardwareCollision>) {
-    let mut bolts = fitted::list(design, graph, &[]);
-    bolts.retain(|f| matches!(f.piece, Piece::Screw(_) | Piece::Washer(_)));
-    let is_washer = |f: &Fitted| matches!(f.piece, Piece::Washer(_));
-    if !bolts.iter().any(is_washer) {
-        return (Vec::new(), Vec::new());
-    }
-    let solids = match placements {
-        Ok(p) => fitted::solids(graph, p),
-        Err(_) => vec![None; graph.parts.len()],
-    };
-    let solved = placements.map(|_| crate::assembly::solve(design, graph));
-    let use_boxes = boxes.iter().any(Option::is_some);
-    let mut hardware = Vec::with_capacity(bolts.len());
-    for piece in bolts {
-        let placed = match &solved {
-            Ok(solved) => piece.placed(design, (graph, solved), &solids, backend),
-            Err(why) => Placed {
-                fitted: piece,
+    let bolts: Vec<Placed> = match placed {
+        Ok(placed) => placed.to_vec(),
+        Err(why) => {
+            let mut all = fitted::list(design, graph, &[]);
+            all.retain(|f| f.piece.is_on_a_line());
+            let unplaced = |fitted| Placed {
+                fitted,
                 pose: None,
                 solid: Err(why.to_string()),
-            },
-        };
+                is_room: false,
+            };
+            all.into_iter().map(unplaced).collect()
+        }
+    };
+    let is_washer = |f: &Fitted| matches!(f.piece, Piece::Washer(_));
+    if !bolts.iter().any(|p| is_washer(&p.fitted)) {
+        return (Vec::new(), Vec::new());
+    }
+    let use_boxes = boxes.iter().any(Option::is_some);
+    let mut hardware = Vec::with_capacity(bolts.len());
+    for placed in bolts {
         let bbox = match placed.solid {
             Ok(h) if use_boxes => member_box(backend, h),
             _ => None,

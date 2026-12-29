@@ -449,7 +449,7 @@ impl Line<'_> {
 
 /// Where a nut with a ring of these widths bears on the part `into`, for a bolt along `Z` at `at` with its head `up`
 /// over that: the face on the other side of it. `None`: there is none.
-pub(super) fn nut_face(
+pub(crate) fn nut_face(
     backend: &mut impl GeometryBackend,
     into: Handle,
     at: [f64; 2],

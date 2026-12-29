@@ -1,0 +1,39 @@
+// A lever on the post of its base sweeps over a lid that two M3 screws hold to that base. The top of the lid is at 9 mm, that of
+// the screw heads on it at 12 mm. The lever starts beside the lid; its underside is `lift` high.
+struct Post { d: Length }
+struct Hole { d: Length }
+
+fn main() {
+    process fdm;
+    emit rig(10.5mm);
+}
+
+fn drill(d: Length, x: Length, y: Length, from: Length, to: Length) -> Solid {
+    return move(cylinder(d, to - from, datum_z()), x, y, from);
+}
+
+fn both(d: Length, from: Length, to: Length) -> Solid {
+    return fuse(drill(d, 28mm, -8mm, from, to), drill(d, 28mm, 8mm, from, to));
+}
+
+fn rig(lift: Length) -> Part {
+    let post = drill(10mm, 0mm, 0mm, 5mm, lift + 9mm);
+    let base = cut(fuse(move(box(48mm, 30mm, 10mm), -10mm, -15mm, -5mm), post), both(2.5mm, -4mm, 6mm));
+    let lid = cut(move(box(16mm, 26mm, 4mm), 20mm, -13mm, 5mm), both(3.4mm, 4mm, 10mm));
+    let bore = drill(10.6mm, 0mm, 0mm, 0mm, 4mm);
+    let lever = cut(move(box(42mm, 14mm, 4mm), -8mm, -7mm, 0mm), bore);
+    pivot(provide(base.post, Post { d: 10mm }, drill(10mm, 0mm, 0mm, lift, lift + 3.5mm)),
+          provide(lever.bore, Post { d: 10.6mm }, bore), -90deg, 0deg, -90deg);
+    let one = drill(3mm, 28mm, -8mm, 5mm, 6mm);
+    let two = drill(3mm, 28mm, 8mm, 5mm, 6mm);
+    bolt(provide(base.one, Hole { d: 3mm }, one), provide(lid.one, Hole { d: 3mm }, one), cap_screw(M3, 10));
+    bolt(provide(base.two, Hole { d: 3mm }, two), provide(lid.two, Hole { d: 3mm }, two), cap_screw(M3, 10));
+    // What keeps the lever on the post.
+    let foot = drill(1mm, 0mm, 0mm, 5mm, 6mm);
+    let shoe = cut(drill(14mm, 0mm, 0mm, 5mm, lift - 0.2mm), drill(10mm, 0mm, 0mm, 4mm, lift));
+    glue(provide(base.foot, Hole { d: 1mm }, foot), provide(shoe.foot, Hole { d: 1mm }, foot));
+    let top = drill(1mm, 0mm, 0mm, lift + 9mm, lift + 10mm);
+    let cap = cut(drill(14mm, 0mm, 0mm, lift + 4.2mm, lift + 11mm), drill(10mm, 0mm, 0mm, lift + 4mm, lift + 9mm));
+    glue(provide(base.top, Hole { d: 1mm }, top), provide(cap.top, Hole { d: 1mm }, top));
+    return assembly(base, shoe, lever, cap, lid);
+}

@@ -2895,7 +2895,8 @@ resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap pat
 entry, a threaded clearance or joint range) could not be shown. A threaded ride also needs
 the circulation to certify at least 0.0002 mm of clearance between each link body and static
 structure. A smaller or unmeasured margin blocks `assembly` and geometry writes with exit 3.
-The diagnostic reports the margin. With `--allow-indeterminate`, the command can write and still exits 3.
+The diagnostic reports the margin. A pair may also be undecided for a bolt on one of its parts alone: its nut
+may be turned any way, or it has no locator (give both its interfaces one). With `--allow-indeterminate`, the command can write and still exits 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 a build with a kernel.
 
@@ -3800,8 +3801,10 @@ A measured gap that shifts the settled placement beyond the pose tolerance also 
 indeterminate. Align the bearing locators to the finished planes in that case.
 A printed leaf stays unmeasured, too, where solids of its host overlap and their volume is known only
 between two bounds (LANGUAGE.md §8.2) that leave open whether the leaf and the rest make up the host.
+A spring that is nearer to the nut of a bolt than its corners, but not nearer than its flats, is undecided too:
+how the nut is turned is not known.
 
-**Fix:** provide measurable finished solids and run with a geometry backend.
+**Fix:** provide measurable finished solids and run with a geometry backend; keep a spring clear of a nut's corners.
 
 #### W0832 — spring mounting path could not be certified
 

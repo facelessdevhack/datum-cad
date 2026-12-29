@@ -155,6 +155,17 @@ impl<'s> Others<'s> {
                 self.more
             ));
         }
+        let shown_of = match report::brief() {
+            true => NEAREST,
+            false => usize::MAX,
+        };
+        for g in sweep.fitted_gaps.iter().take(shown_of) {
+            let ([a, b], there) = (&g.names, at(shown, g.at));
+            report::line(format_args!(
+                "  gap: {a} / {b} — smallest gap seen {:.3}mm, with {drive} at {there}",
+                g.gap
+            ));
+        }
         for g in &self.wide {
             report::check("gap", Status::Pass, "  gap", text(g));
         }

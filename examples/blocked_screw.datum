@@ -7,19 +7,19 @@
 //   c  (z = 12..18)            top   plate, bolted DOWN onto b (heads at z = 18)
 //
 // Every plate is fully located by TWO separated bolts (no loose parts), and the
-// plates sit flush along the bolt axis (+Z), so nothing interpenetrates (no
-// collision). The assembly is geometrically sound — but it cannot be FASTENED.
+// plates sit flush along the bolt axis (+Z), so no two of them interpenetrate.
+// The stack is geometrically sound — but it cannot be FASTENED.
 //
 // The two screws joining `a` and `b` have their heads on the TOP face of `b`
 // (z = 12). The top plate `c` belongs directly on that face (z = 12..18). With `c`
 // on, no hex key reaches those heads. With the screws in first, `c` does not go on:
-// its 8 mm holes do not pass their 13 mm heads. `datum assembly` puts the screws
+// its 8 mm holes do not pass their 13 mm heads (the two collide with it, the report
+// says). `datum assembly` puts the screws
 // into the mounting order like the parts and finds none: the a–b screws are
-// OBSTRUCTED by part `c` (#2). (The b–c screws' heads are on top of `c`, with
-// nothing above them, so those two ARE reachable.)
+// OBSTRUCTED by part `c` (#2). (Those of the b–c screws are on top, so reachable.)
 //
 // This is the real engineering lesson the check encodes: an assembly can be fully
-// constrained and collision-free yet still IMPOSSIBLE to build. With counterbores
+// constrained, its parts clear of each other, but still IMPOSSIBLE to build. With counterbores
 // for the heads in `b` it could be: the screws go in before `c`, and `datum assembly`
 // only warns that `c` covers them (`W0369`), so they stay out of reach now.
 //

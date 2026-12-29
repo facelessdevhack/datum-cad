@@ -239,19 +239,75 @@ fn middle(both: [Option<BBox>; 2]) -> [f64; 2] {
     [0, 1].map(|k| 0.5 * (a.min[k].max(b.min[k]) + a.max[k].min(b.max[k])))
 }
 
-/// Where the bolts without a locator may be between the placed `solids` of the members, all together.
-pub(crate) fn settle(
+/// The last machine that a thread has looked at everywhere, and the kind of backend that it did it with. What was found is told in
+/// numbers and names, the same whichever backend of that kind measures it again.
+struct Memo {
+    backend: &'static str,
+    machine: (Design, AssemblyGraph, SolveResult),
+    /// Whether whoever asks about it asks that: another part comes near one of the bolts.
+    is_asked_by_all: bool,
+    settled: Settled,
+}
+
+thread_local! {
+    static MEMO: std::cell::RefCell<Option<Memo>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Where the bolts without a locator may be between the placed `solids` of the members, all together. `everywhere`: it is
+/// asked whether these are all, also where no other part comes near. (The motion check and the access to the screws ask the same
+/// of one machine, and it takes seconds.)
+pub(crate) fn settle<B: GeometryBackend>(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     solids: &[Option<Handle>],
-    backend: &mut impl GeometryBackend,
+    everywhere: bool,
+    backend: &mut B,
 ) -> Settled {
+    let kind = std::any::type_name::<B>();
+    // (A printed leaf may be there as it is or as it works: the design does not say which.)
+    let is_told_by_design = design.printed_leaves.is_empty();
+    let known = MEMO.with(|memo| {
+        let memo = memo.borrow();
+        let known = memo
+            .as_ref()
+            .filter(|m| m.backend == kind && is_told_by_design)?;
+        let (own, its_graph, its_places) = &known.machine;
+        let is_asked = everywhere || known.is_asked_by_all;
+        let is_same = is_asked && its_graph == graph && its_places == solved && own == design;
+        is_same.then(|| known.settled.clone())
+    });
+    if let Some(known) = known {
+        return known;
+    }
+    let (settled, is_asked_by_all) = look(design, (graph, solved), solids, everywhere, backend);
+    if (everywhere || is_asked_by_all) && is_told_by_design {
+        let machine = (design.clone(), graph.clone(), solved.clone());
+        MEMO.with(|memo| {
+            *memo.borrow_mut() = Some(Memo {
+                backend: kind,
+                machine,
+                is_asked_by_all,
+                settled: settled.clone(),
+            });
+        });
+    }
+    settled
+}
+
+/// [`settle`], and whether another part comes near one of the bolts.
+fn look(
+    design: &Design,
+    (graph, solved): (&AssemblyGraph, &SolveResult),
+    solids: &[Option<Handle>],
+    everywhere: bool,
+    backend: &mut impl GeometryBackend,
+) -> (Settled, bool) {
     let screws = fitted::list(design, graph, &[]).into_iter();
     let screws = screws.filter(|f| matches!(f.piece, Piece::Screw(_)));
     let (located, loose): (Vec<_>, Vec<_>) = screws.partition(|f| f.goes_with.fixed().is_some());
     if loose.is_empty() {
-        return Settled::default();
+        return (Settled::default(), false);
     }
     let boxes: Vec<Option<BBox>> = (solids.iter())
         .map(|h| h.and_then(|h| member_box(backend, h)))
@@ -311,7 +367,8 @@ pub(crate) fn settle(
         fixed.extend(rod.map(|rod| (rod, bolt.name)));
     }
     // Where another part comes near one of them, or there seem to be too few places, it is asked whether these are all.
-    let mut everywhere = out.iter().any(|b| !b.clear);
+    let is_near = out.iter().any(|b| !b.clear);
+    let mut everywhere = everywhere || is_near;
     loop {
         // (By kind: the same for all that are alike.)
         let mut faces: BTreeMap<usize, Vec<Option<f64>>> = BTreeMap::new();
@@ -354,7 +411,7 @@ pub(crate) fn settle(
                     bolt.spots.extend(spot);
                 }
             }
-            return found;
+            return (found, is_near);
         }
         everywhere = true;
     }
