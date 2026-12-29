@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use super::{box_gap, certify, interval_travel, Probe, Pt, Sampler, MAX_SAMPLES};
 use crate::assembly::{self, AssemblyEdge, AssemblyGraph, SolveResult, Transform};
+use crate::assembly_collision::beside::{beside, Beside};
 use crate::assembly_collision::{member_box, spring_pairs_traced, SpringReach, SPRING_OVERLAP_EPS};
 use crate::diag::{Diagnostic, Label, Severity};
 use crate::discharge::Status;
-use crate::fitted::{self, Placed};
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{ConnectorKind, Design, Dof, DofSet, MechKind};
 use crate::retention::{self, RetentionReport};
@@ -90,7 +90,7 @@ pub(super) struct Scene<'a> {
     finished_seats: spring_pose::FinishedSeats,
     members: &'a [Option<Handle>],
     boxes: Vec<Option<BBox>>,
-    hardware: Vec<Placed>,
+    hardware: Vec<Beside>,
     hardware_boxes: Vec<Option<BBox>>,
     retention: RetentionReport,
     rigid_clusters: Vec<usize>,
@@ -179,7 +179,7 @@ impl<'a> Scene<'a> {
             .iter()
             .map(|h| h.and_then(|h| member_box(backend, h)))
             .collect();
-        let hardware = fitted::room::placed_with_nuts(design, (graph, base), members, backend);
+        let hardware = beside(design, (graph, base), members, (&base_poses, true), backend);
         let hardware_boxes = hardware
             .iter()
             .map(|h| h.solid.as_ref().ok().and_then(|&h| member_box(backend, h)))
@@ -223,6 +223,12 @@ impl<'a> Scene<'a> {
             rigid_clusters: retention::bilateral_clusters(design, graph),
             measured: std::cell::RefCell::new(Vec::new()),
         })
+    }
+
+    /// What stands beside this spring but for the members, with its box.
+    fn beside(&self, site: SpringSiteId) -> impl Iterator<Item = (&Beside, &Option<BBox>)> {
+        let all = self.hardware.iter().zip(&self.hardware_boxes);
+        all.filter(move |(h, _)| h.is_for(site))
     }
 
     /// A kept measurement that holds for these finished poses (`key`) at `placements`,
@@ -1310,18 +1316,13 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             .iter()
             .map(|h| {
                 let solid = h.solid.clone().and_then(|handle| {
-                    let owner = h.owner().ok_or_else(|| {
+                    let owner = h.owner.ok_or_else(|| {
                         "fastener envelope has no traced moving frame".to_string()
                     })?;
                     move_handle(self.backend, self.scene.base, placements, owner, handle)
                         .ok_or_else(|| "hardware placement could not be measured".to_string())
                 });
-                Placed {
-                    fitted: h.fitted.clone(),
-                    pose: None,
-                    solid,
-                    is_room: h.is_room,
-                }
+                Beside { solid, ..h.clone() }
             })
             .collect();
         let mut finished = poses.clone();
@@ -1590,13 +1591,13 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             return None;
                         }
                     }
-                    for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                        match clear_passive(hw.owner()?, *bounds, None)? {
+                    for (hw, bounds) in self.scene.beside(a.site) {
+                        match clear_passive(hw.owner?, *bounds, None)? {
                             Passive::Clear => continue,
                             Passive::Near => return None,
                             Passive::Side => {}
                         }
-                        let d = deltas.get(hw.owner()?)?;
+                        let d = deltas.get(hw.owner?)?;
                         let relative = [0, 2].map(|k| d[k].compose(&frames[k]));
                         if !spring_pose::printed::leaf_clear(
                             self.backend,
@@ -1701,8 +1702,8 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             }
                         }
                     }
-                    for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                        let owner = hw.owner()?;
+                    for (hw, bounds) in self.scene.beside(a.site) {
+                        let owner = hw.owner?;
                         match clear_passive(owner, *bounds, None)? {
                             Passive::Clear => continue,
                             Passive::Near => {
@@ -1842,9 +1843,8 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             .map(|(i, h)| (Some(i), *h))
             .chain(
                 self.scene
-                    .hardware
-                    .iter()
-                    .map(|h| (h.owner(), h.solid.as_ref().ok().copied())),
+                    .beside(base.site)
+                    .map(|(h, _)| (h.owner, h.solid.as_ref().ok().copied())),
             )
             .map(|(member, handle)| {
                 let side = usize::from(motion.crosses(base.members.a, member?));
@@ -1991,8 +1991,8 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     return None;
                 }
             }
-            for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
-                let delta = deltas.get(hw.owner()?)?;
+            for (hw, bounds) in self.scene.beside(a.site) {
+                let delta = deltas.get(hw.owner?)?;
                 let relative = std::array::from_fn(|k| delta[k].compose(&frames[k]));
                 if !disc_clear(
                     self.backend,
@@ -2526,9 +2526,9 @@ impl Scene<'_> {
                     }
                 }
             }
-            for (h, bbox) in self.hardware.iter().zip(&self.hardware_boxes) {
-                let name = &h.fitted.name;
-                let owner = h.owner();
+            for (h, bbox) in self.beside(p.site) {
+                let name = &h.name;
+                let owner = h.owner;
                 let (Ok(handle), Some(bbox), Some(owner)) = (&h.solid, *bbox, owner) else {
                     return unknown(format!("the path of hardware `{name}` is unmeasured"));
                 };

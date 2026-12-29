@@ -59,6 +59,7 @@ use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use crate::ir::Design;
+use crate::mechanism::turning::Standing;
 use crate::ride::{self, RideSetup};
 use crate::ride_assembly::Body;
 use crate::route::{
@@ -356,13 +357,16 @@ pub fn check_rides(
             Err(_) => None,
             Ok(_) => {
                 let placements = lowered.get_or_insert_with(|| {
-                    crate::geom::lower_with_placements(design, backend)
+                    crate::geom::lower_with_placements_with_warnings(design, backend)
                         .map_err(|d| {
                             d.first()
                                 .map(|d| d.message.clone())
                                 .unwrap_or_else(|| "the geometry could not be built".into())
                         })
-                        .and_then(|(_, p)| with_hardware(design, graph, &solved, p, backend))
+                        .and_then(|l| {
+                            let stood = (l.placements, &l.standing);
+                            with_hardware(design, graph, &solved, stood, backend)
+                        })
                 });
                 Some(match placements {
                     Ok(fastened) => {
@@ -427,26 +431,32 @@ struct Fastened {
     surely: Option<crate::geom::Placements>,
 }
 
-/// `placements` with every bolt, washer and nut on the member that carries it. `Err`: one of them has no place at all, so nobody
+/// `placements` with every bolt, washer and nut on the member that carries it, where a printed screw turns that at every angle
+/// (`standing`). `Err`: one of them has no place at all, so nobody
 /// knows what it runs into.
 fn with_hardware(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
-    placements: crate::geom::Placements,
+    (placements, standing): (crate::geom::Placements, &Standing),
     backend: &mut impl GeometryBackend,
 ) -> Result<Fastened, String> {
     use crate::fitted::room::Room;
     use crate::insertion::hardware::on_members;
-    let handles = crate::fitted::solids(graph, &placements);
+    let handles = standing.as_drawn(&crate::fitted::solids(graph, &placements));
     let mut surely: Vec<(Vec<usize>, Handle)> = Vec::new();
     for p in crate::fitted::placed(design, (graph, solved), &handles, backend) {
         if p.fitted.piece.is_panel_nut() {
-            let no_place = |_| format!("`{}` could not be placed or measured", p.fitted.name);
-            surely.push((p.fitted.joins.to_vec(), p.solid.map_err(no_place)?));
+            let no_place = || format!("`{}` could not be placed or measured", p.fitted.name);
+            let rounds = standing.turns.rounds(p.fitted.joins, &[]);
+            let solid = p.solid.map_err(|_| no_place())?;
+            let round = standing.piece(&rounds, solid, backend);
+            let round = round.map_err(|_| no_place())?.unwrap_or(solid);
+            surely.push((p.fitted.joins.to_vec(), round));
         }
     }
-    let room = Room::of(design, (graph, solved), &handles, backend);
+    let mut room = Room::of(design, (graph, solved), &handles, backend);
+    room.turn(standing, &[], backend);
     let mut most = surely.clone();
     let mut is_open = false;
     for body in &room.bodies {

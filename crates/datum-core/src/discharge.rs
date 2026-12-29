@@ -44,6 +44,7 @@
 //! `Indeterminate` — exercising the soft-fail path without a kernel. `datum-core`
 //! therefore builds and tests this engine with NO OCCT dependency.
 
+use crate::assembly_collision::{box_separation, member_box};
 use crate::diag::Diagnostic;
 use crate::fem_run::{FemCaseRun, FemRunOptions, FemRunOutcome};
 use crate::geom::{
@@ -52,6 +53,7 @@ use crate::geom::{
     GeometryBackend, GeometryError, GeometryResult, Handle, Placements, SolidOverlap,
 };
 use crate::ir::{CompareOp, Design, FemCaseId, Metric, Obligation, ObligationPredicate, ShapeId};
+use crate::mechanism::turning::Standing;
 use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
@@ -894,6 +896,8 @@ struct Pose {
     /// The screwed parts that the pose's view could not turn (W0771): they stand at their modeled
     /// angle only.
     untraced: Vec<crate::mechanism::UntracedTurn>,
+    /// How its members stand to each other where printed screws turn them.
+    standing: Standing,
     /// The parts that have no place there ([`crate::stack_height`]): it was built without them.
     left_out: std::collections::BTreeSet<ShapeId>,
     /// The assembly graph and its solution, built on first use (the thread exemptions).
@@ -910,7 +914,7 @@ impl Pose {
         scoped: &Design,
         root: Option<ShapeId>,
         frames: Frames,
-        lowered: Result<(Placements, Vec<crate::mechanism::UntracedTurn>), String>,
+        lowered: Result<(Placements, Vec<crate::mechanism::UntracedTurn>, Standing), String>,
     ) -> Pose {
         let mut screws = Vec::new();
         if !scoped.screws.is_empty() {
@@ -928,7 +932,7 @@ impl Pose {
                 }
             }
         }
-        let ((placements, untraced), error) = match lowered {
+        let ((placements, untraced, standing), error) = match lowered {
             Ok(lowered) => (lowered, None),
             Err(e) => (Default::default(), Some(e)),
         };
@@ -938,6 +942,7 @@ impl Pose {
             frames,
             error,
             untraced,
+            standing,
             left_out: Default::default(),
             solved: None,
             screws,
@@ -1151,7 +1156,8 @@ impl Poses {
                             warnings.push(w);
                         }
                     }
-                    working_placements(view, l.placements, backend).map(|p| (p, l.untraced))
+                    let placed = working_placements(view, l.placements, backend);
+                    placed.map(|p| (p, l.untraced, l.standing))
                 }
                 Err(diags) => {
                     let why = diags.first().map(|d| d.message.clone());
@@ -1451,7 +1457,7 @@ impl Poses {
             return self.within(design, obligation, pred, told, backend);
         }
         if design.check_view {
-            if let Some(r) = self.screw_pair_result(design, obligation, pred, told, backend) {
+            if let Some(r) = self.by_pairs(design, obligation, pred, told, backend) {
                 return r;
             }
         }
@@ -1558,6 +1564,41 @@ impl Poses {
             .collect()
     }
 
+    /// Two parts of the deliverable that pose `i` is of, `placed` like that, as a check view measures them, for the collision
+    /// check and here alike: as they stand to each other where printed screws turn them, and the screwed part of a `screw`
+    /// without what its thread may engage of the hole part ([`crate::mechanism::thread_exemption`]; `zone`: without the whole
+    /// thread zone), which is the connector's own proof. Also why that is not shown to be all the thread's. `None`: they are
+    /// measured as they are placed.
+    fn pair(
+        &mut self,
+        design: &Design,
+        (i, zone): (usize, bool),
+        shapes: [ShapeId; 2],
+        placed: [Handle; 2],
+        backend: &mut impl GeometryBackend,
+    ) -> GeometryResult<Option<([Handle; 2], Option<String>)>> {
+        let pose = &mut self.poses[i];
+        let mut both = placed;
+        if let Some([a, b]) = pose.standing.members(shapes) {
+            let own = |m: usize, to: usize, placed| pose.standing.solid(m, [to; 2], Some(placed));
+            both = [
+                own(a, b, placed[0]).unwrap_or(placed[0]),
+                own(b, a, placed[1]).unwrap_or(placed[1]),
+            ];
+        }
+        let mut screws = pose.screws.iter().copied();
+        let screw = screws.find(|&(h, s, _)| shapes == [h, s] || shapes == [s, h]);
+        let Some((_, screwed, ci)) = screw else {
+            return Ok((both != placed).then_some((both, None)));
+        };
+        let ex = pose.exemption(design, ci, backend);
+        let ex = ex.ok_or_else(|| GeometryError::new(screw_zone_unbuilt(ci)))?;
+        let k = usize::from(shapes[1] == screwed);
+        both[k] = backend.cut(both[k], if zone { ex.zone } else { ex.region })?;
+        let open = ex.unbounded.filter(|_| !zone);
+        Ok(Some((both, open.map(|why| unbounded_screw(ci, &why)))))
+    }
+
     /// These pieces in one body: the only one, or the flat compound of all of them (built once).
     fn one_body(
         &mut self,
@@ -1620,41 +1661,23 @@ impl Poses {
             let Some(i) = self.pose_of(told.root).filter(|_| design.check_view) else {
                 return Ok((pairs, unproven));
             };
-            let screws = self.poses[i].screws.clone();
-            for (h, s, ci) in screws {
-                let (Some(li), Some(lj)) = (
-                    leaves.iter().position(|&l| l == h),
-                    leaves.iter().position(|&l| l == s),
-                ) else {
-                    continue;
+            let mut seen = std::collections::BTreeSet::new();
+            for p in pairs.iter_mut() {
+                let both = [&p.a, &p.b].map(|of| of.first().map(|&k| k as usize));
+                let [Some(a), Some(b)] = both else { continue };
+                let (shapes, placed) = ([leaves[a], leaves[b]], [handles[a], handles[b]]);
+                let own = self.pair(design, (i, false), shapes, placed, backend)?;
+                let Some(([x, y], why)) = own else { continue };
+                unproven = unproven.or(why);
+                // (All that the two share is told once.)
+                let [low, high] = match seen.insert([a.min(b), a.max(b)]) {
+                    true => match backend.common_volume(x, y) {
+                        Ok(v) => [v; 2],
+                        Err(e) => e.between.ok_or(e)?,
+                    },
+                    false => [0.0; 2],
                 };
-                let between = |p: &crate::geom::SolidOverlap| {
-                    let (a, b) = (p.a.first().copied(), p.b.first().copied());
-                    let (li, lj) = (Some(li as u32), Some(lj as u32));
-                    (a == li && b == lj) || (a == lj && b == li)
-                };
-                if !pairs.iter().any(between) {
-                    continue;
-                }
-                let ex = self.poses[i]
-                    .exemption(design, ci, backend)
-                    .ok_or_else(|| GeometryError::new(screw_zone_unbuilt(ci)))?;
-                let outside = backend.cut(handles[lj], ex.region)?;
-                let [low, high] = match backend.common_volume(outside, handles[li]) {
-                    Ok(v) => [v; 2],
-                    // (Of this pair alone.)
-                    Err(e) => e.between.ok_or(e)?,
-                };
-                let mut first = true;
-                for p in pairs.iter_mut().filter(|p| between(p)) {
-                    (p.volume, p.error) = match std::mem::take(&mut first) {
-                        true => (0.5 * (low + high), 0.5 * (high - low)),
-                        false => (0.0, 0.0),
-                    };
-                }
-                if let Some(why) = &ex.unbounded {
-                    unproven.get_or_insert_with(|| unbounded_screw(ci, why));
-                }
+                (p.volume, p.error) = (0.5 * (low + high), 0.5 * (high - low));
             }
             pairs.retain(|p| p.volume > 0.0);
             Ok((pairs, unproven))
@@ -1674,15 +1697,11 @@ impl Poses {
         }
     }
 
-    /// On an assembly check view, `clearance(a, b)` / `interference(a, b)` where one operand
-    /// holds a `screw`'s hole part and the other its screwed part (`None` when none does):
-    /// the screwed part is its turn envelope OUTSIDE the screw's thread zone (clearance) /
-    /// exemption region (interference, as the collision check) — inside it the screw's
-    /// envelope cylinder overlaps its hole by construction — and that inside piece is still
-    /// measured against every OTHER part of the hole's side. The thread inside the zone is
-    /// the connector's own proof; a clearance is also measured on the real parts
-    /// ([`discharge_with_check_view`]: the thread's own gap, at every angle alike).
-    fn screw_pair_result(
+    /// On an assembly check view, `clearance(a, b)` / `interference(a, b)` where a part of the one and a part of the other are
+    /// the two of a `screw`, or stand to each other in another way than the deliverable has them because printed screws turn
+    /// them: part by part, each two as [`Self::pair`] has them. `None`: there are no such two. A clearance is also measured on
+    /// the real parts ([`discharge_with_check_view`]: the thread's own gap, at every angle alike).
+    fn by_pairs(
         &mut self,
         design: &Design,
         obligation: &Obligation,
@@ -1694,127 +1713,85 @@ impl Poses {
             return None;
         }
         let i = self.pose_of(told.root)?;
-        let [pa, pb] = [pred.a, pred.b].map(|id| one_by_one(design, told.of(id)));
-        let [la, lb] = [&pa, &pb]
-            .map(|pieces| -> Vec<ShapeId> { pieces.iter().map(|piece| piece.shape).collect() });
-        let pairs: Vec<(crate::ir::ShapeId, crate::ir::ShapeId, usize)> = self.poses[i]
-            .screws
-            .iter()
-            .copied()
+        let [a, b] = [pred.a, pred.b].map(|id| one_by_one(design, told.of(id)));
+        let is_of = |pieces: &[Piece], shape| pieces.iter().any(|piece| piece.shape == shape);
+        let screws = (self.poses[i].screws.iter())
             .filter(|(h, s, _)| {
-                (la.contains(h) && lb.contains(s)) || (la.contains(s) && lb.contains(h))
+                (is_of(&a, *h) && is_of(&b, *s)) || (is_of(&a, *s) && is_of(&b, *h))
             })
-            .collect();
-        if pairs.is_empty() {
+            .count();
+        let standing = &self.poses[i].standing;
+        let turn_together = |x: &Piece, y: &Piece| {
+            let both = standing.members([x.shape, y.shape]);
+            both.is_some_and(|[a, b]| !standing.turns.shared([a; 2], [b; 2]).is_empty())
+        };
+        if screws == 0 && !a.iter().any(|x| b.iter().any(|y| turn_together(x, y))) {
             return None;
         }
         let clearance = pred.metric == Metric::Clearance;
-        let measured = (|| -> Result<(f64, Option<String>), String> {
-            let unresolved = || "could not resolve a referenced part to built geometry".to_string();
-            let mut ha = self
-                .handles(design, told.root, &pa, backend)
-                .ok_or_else(unresolved)?;
-            let mut hb = self
-                .handles(design, told.root, &pb, backend)
-                .ok_or_else(unresolved)?;
-            let (oa, ob) = (ha.clone(), hb.clone());
-            let mut pieces: Vec<(bool, usize, Handle)> = Vec::new();
-            let mut unproven = None;
-            for &(h, s, ci) in &pairs {
-                let ex = self.poses[i]
-                    .exemption(design, ci, backend)
-                    .ok_or_else(|| screw_zone_unbuilt(ci))?;
-                let keep_out = if clearance { ex.zone } else { ex.region };
-                if !clearance {
-                    if let Some(why) = &ex.unbounded {
-                        unproven.get_or_insert_with(|| unbounded_screw(ci, why));
-                    }
+        let mut unproven = None;
+        let measured = (|| -> GeometryResult<f64> {
+            let unresolved = || GeometryError::new(UNRESOLVED);
+            let mut each = [Vec::new(), Vec::new()];
+            for (pieces, out) in [&a, &b].into_iter().zip(&mut each) {
+                let handles = self.handles(design, told.root, pieces, backend);
+                for (piece, h) in pieces.iter().zip(handles.ok_or_else(unresolved)?) {
+                    out.push((piece.shape, h, member_box(backend, h)));
                 }
-                // The screwed part on its side, less the zone; its inside piece is measured
-                // against the hole side's other parts.
-                let s_on_a = la.contains(&s) && lb.contains(&h);
-                let (side, orig, leaves) = if s_on_a {
-                    (&mut ha, &oa, &la)
-                } else {
-                    (&mut hb, &ob, &lb)
+            }
+            // Those whose boxes are apart share nothing, and the nearest are asked first.
+            let mut pairs = Vec::new();
+            for x in &each[0] {
+                for y in &each[1] {
+                    let boxes = x.2.zip(y.2);
+                    let gap = boxes.and_then(|(a, b)| box_separation(&a, &b));
+                    pairs.push((gap.unwrap_or(0.0), [x.0, y.0], [x.1, y.1]));
+                }
+            }
+            pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut range = [if clearance { f64::INFINITY } else { 0.0 }; 2];
+            for (gap, shapes, placed) in pairs {
+                if gap > 0.0 && (!clearance || gap >= range[0]) {
+                    break;
+                }
+                let own = self.pair(design, (i, clearance), shapes, placed, backend)?;
+                let ([x, y], why) = own.unwrap_or((placed, None));
+                unproven = unproven.take().or(why);
+                let own = match measure(pred.metric, x, y, backend) {
+                    Ok(v) => [v; 2],
+                    Err(e) => e.between.ok_or(e)?,
                 };
-                let k = leaves.iter().position(|&l| l == s).ok_or_else(unresolved)?;
-                side[k] = backend.cut(side[k], keep_out).map_err(|e| e.message)?;
-                let inside = backend
-                    .intersect(orig[k], keep_out)
-                    .map_err(|e| e.message)?;
-                let hole_leaves = if s_on_a { &lb } else { &la };
-                let hk = hole_leaves
-                    .iter()
-                    .position(|&l| l == h)
-                    .ok_or_else(unresolved)?;
-                pieces.push((s_on_a, hk, inside));
-            }
-            let a = if ha.len() == 1 {
-                ha[0]
-            } else {
-                backend.compound(&ha).map_err(|e| e.message)?
-            };
-            let b = if hb.len() == 1 {
-                hb[0]
-            } else {
-                backend.compound(&hb).map_err(|e| e.message)?
-            };
-            let mut v = measure(pred.metric, a, b, backend).map_err(|e| e.message)?;
-            for (s_on_a, hk, inside) in pieces {
-                // Every part of the hole's side but the hole part itself.
-                let others: Vec<Handle> = if s_on_a { &hb } else { &ha }
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k != hk)
-                    .map(|(_, h)| *h)
-                    .collect();
-                if others.is_empty() {
-                    continue;
-                }
-                let o = backend.compound(&others).map_err(|e| e.message)?;
-                let w = measure(pred.metric, o, inside, backend).map_err(|e| e.message)?;
-                v = if clearance { v.min(w) } else { v + w };
-            }
-            Ok((v, unproven))
-        })();
-        Some(match measured {
-            Ok((v, unproven)) => {
-                let mut status = evaluate_predicate(v, pred);
-                let mut detail = format!(
-                    "{}; the screwed part of {} `screw` pair{} measured as its turn envelope \
-                     outside the screw's thread {} (the engaged thread is the connector's own \
-                     proof)",
-                    verdict_detail(status, [v; 2], pred),
-                    pairs.len(),
-                    if pairs.len() == 1 { "" } else { "s" },
-                    if clearance { "zone" } else { "exemption" },
-                );
-                if let (Status::Pass, Some(why)) = (status, unproven) {
-                    status = Status::Indeterminate;
-                    detail = format!("{detail}; but {why}: not proven, left indeterminate");
-                }
-                ObligationResult {
-                    status,
-                    description: obligation.description.clone(),
-                    target: obligation.target.clone(),
-                    measured: Some(v),
-                    threshold: Some(pred.threshold.value),
-                    metric: Some(pred.metric),
-                    detail,
-                    span: pred.span,
-                    code: None,
-                    placed: None,
+                for (all, own) in range.iter_mut().zip(own) {
+                    *all = if clearance { all.min(own) } else { *all + own };
                 }
             }
-            Err(e) => indeterminate_obligation(
-                obligation,
-                &format!(
-                    "could not measure {}: {e}; left indeterminate, not silently passed",
-                    pred.metric.name()
+            match range {
+                [low, high] if low == high => Ok(low),
+                _ => Err(
+                    GeometryError::new("no boolean could tell how much is shared")
+                        .with_between(range),
                 ),
-            ),
-        })
+            }
+        })();
+        let mut result = match decided(measured, |range| evaluate_between(range, pred)) {
+            Ok((range, status)) => decided_obligation(obligation, pred, range, status),
+            Err(e) => return Some(unmeasured_result(obligation, pred, e)),
+        };
+        if screws > 0 {
+            result.detail = format!(
+                "{}; the screwed part of {screws} `screw` pair{} measured as its turn envelope outside \
+                 the screw's thread {} (the engaged thread is the connector's own proof)",
+                result.detail,
+                if screws == 1 { "" } else { "s" },
+                if clearance { "zone" } else { "exemption" },
+            );
+            if let (Status::Pass, Some(why)) = (result.status, unproven) {
+                result.status = Status::Indeterminate;
+                let told = &result.detail;
+                result.detail = format!("{told}; but {why}: not proven, left indeterminate");
+            }
+        }
+        Some(result)
     }
 }
 
