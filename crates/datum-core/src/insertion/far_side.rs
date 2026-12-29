@@ -112,10 +112,10 @@ impl<'a> LocatedGeom<'a> {
         backend: &mut impl GeometryBackend,
     ) {
         let began = std::time::Instant::now();
-        let last = super::place::that_come_last(self.design, self.graph);
-        if !seats.iter().any(|m| last.contains(m)) && self.through(&last, backend).is_empty() {
-            self.out.last = last;
-        }
+        let is_needed = |body: &[usize]| {
+            seats.iter().any(|m| body.contains(m)) || !self.through(body, backend).is_empty()
+        };
+        self.out.last = super::place::that_come_last(self.design, self.graph, is_needed);
         let ways = self.ways_out((solved, parents), backend);
         self.out.ways = ways.len().min(MOST_WAYS);
         let Some((legs, left)) = ways.into_iter().nth(way) else {

@@ -553,6 +553,31 @@ fn a_place_that_nothing_goes_into_comes_last() {
     assert!(!order_of(&leg).detail.contains("last"));
 }
 
+// Value: protects=which of two loose places comes last is asked of each: a table that bolts go through is there first,
+// and the floor 13 mm under it, or a tray there with a rim round everything, comes last, though both of them are joined
+// to nothing but the foot; fails_when=none comes last because all are loose (the floor keeps the bolts out: a clamp that
+// anybody bolts together at the table and sets down with it is refused); why_new=one table had a part joined to it;
+// seam=none
+#[test]
+fn each_of_two_loose_places_is_asked_whether_it_comes_last() {
+    let thin = "cut(move(box(100mm, 100mm, 4mm), -35mm, -35mm, -4mm), holes)";
+    let floor = over_a_loose_floor(&clamped(thin), "-13mm");
+    let flat = "move(box(140mm, 140mm, 10mm), -55mm, -55mm, -13mm - 10mm)";
+    let rim = "cut(move(box(140mm, 140mm, 30mm), -55mm, -55mm, -23mm), move(box(130mm, 130mm, 20mm), -50mm, -50mm, -13mm))";
+    assert_eq!(floor.matches(flat).count(), 1, "{floor}");
+    let tray = floor
+        .replace(flat, rim)
+        .replace("-52mm, -52mm", "-48mm, -48mm");
+    for (what, src) in [("a floor", floor), ("a tray", tray)] {
+        for src in four_of(&src, ["plate, table, floor)", "floor, table, plate)"]) {
+            assert_goes(what, &src, &Then(&["plate"]));
+            let detail = order_of(&src).detail;
+            let last = "the machine is set into `floor` last, with all the rest";
+            assert!(detail.ends_with(last), "{what}: {detail}");
+        }
+    }
+}
+
 // Value: protects=a place that bolts go through does not come last, though only the ground part is joined to it: the
 // plate that they hold goes in behind the wall when the machine stands before that; fails_when=the machine gets that
 // plate outside and is set into the wall with it (a false pass); why_new=what a bolt goes through was no joint of the

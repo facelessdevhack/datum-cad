@@ -91,26 +91,42 @@ impl LocatedGeom<'_> {
 
 /// The members of the places that come last where something goes into another one from its far side
 /// ([`super::far_side`]): the machine is put together in that, and set into these with it. They are joined to
-/// nothing but the ground part, which only lies there. (Bodies of the place that are joined to each other are
-/// one.) Nothing where all of them are like that.
-pub(super) fn that_come_last(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
+/// nothing but the ground part, which only lies there, and nothing of the machine is kept in by them
+/// (`is_needed`). (Bodies of the place that are joined to each other are one.) Nothing where all of them are like
+/// that.
+pub(super) fn that_come_last(
+    design: &Design,
+    graph: &AssemblyGraph,
+    mut is_needed: impl FnMut(&[usize]) -> bool,
+) -> Vec<usize> {
     let stands = |m: usize| design.is_place(graph.parts[m].shape);
     let lies = |e: &crate::assembly::AssemblyEdge| {
         use ConnectorKind::{Attach, Glued, Rest};
         let kind = design.connectors.get(e.connector).map(|c| c.kind);
         matches!(kind, Some(Attach | Glued | Rest { .. })) && [e.a, e.b].contains(&0)
     };
-    let is_free = |m: usize| {
-        let body = super::threading::joined(graph, &[m], &stands, &|_, _| true);
+    let mut place: Vec<usize> = (0..graph.parts.len()).filter(|&m| stands(m)).collect();
+    let mut bodies = Vec::new();
+    while let Some(&m) = place.first() {
+        let of_it = super::threading::joined(graph, &[m], &stands, &|_, _| true);
+        let (body, others): (Vec<usize>, _) = place.into_iter().partition(|&o| of_it[o]);
         let mut edges = graph.edges.iter();
-        edges.all(|e| body[e.a] == body[e.b] || lies(e))
-    };
-    let place = (0..graph.parts.len()).filter(|&m| stands(m));
-    let (last, others): (Vec<usize>, Vec<usize>) = place.partition(|&m| is_free(m));
-    match others.is_empty() {
-        true => Vec::new(),
-        false => last,
+        let is_free = edges.all(|e| of_it[e.a] == of_it[e.b] || lies(e));
+        bodies.push((body, is_free));
+        place = others;
     }
+    if bodies.len() > 1 {
+        for (body, is_free) in &mut bodies {
+            *is_free = *is_free && !is_needed(body);
+        }
+    }
+    if bodies.iter().all(|(_, is_free)| *is_free) {
+        return Vec::new();
+    }
+    let last = bodies.into_iter().filter(|(_, is_free)| *is_free);
+    let mut last: Vec<usize> = last.flat_map(|(body, _)| body).collect();
+    last.sort_unstable();
+    last
 }
 
 /// The search in one state of a machine that stands in its place.
