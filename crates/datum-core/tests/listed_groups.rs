@@ -471,3 +471,30 @@ fn the_parts_of_a_group_are_made_as_those_of_a_list() {
     }
     assert!(accepted > 200 && refused > 60, "{accepted}, {refused}");
 }
+
+// Value: protects=a part of a group is asked for its own settings also where a connector puts another part of the group
+// somewhere else first; fails_when=the group is judged by the run that has not built that part in its seat yet, where it
+// looks like one that stays whole; why_new=an example was refused so (`E0804`, #556); seam=none; no_claim=the seat
+#[test]
+fn a_group_is_asked_when_its_parts_are_in_their_seats() {
+    let source = |group: &str| {
+        format!(
+            "struct S {{ d: Length }}
+fn at(x: Length, y: Length, z: Length) -> Solid {{ return move(cylinder(1mm, 1mm, datum_z()), x, y, z); }}
+fn main() {{
+    process fdm;
+    let t = printed_thread(6mm, 1mm, 10mm);
+    t.process = fdm;
+    let b = move(box(10mm, 10mm, 10mm), 20mm, 0mm, 0mm);
+    glue(provide(t.top, S {{ d: 1mm }}, at(0mm, 0mm, 10mm)), provide(b.low, S {{ d: 1mm }}, at(25mm, 5mm, 0mm)));
+    let g = {group};
+    g.process = cnc_mill;
+    emit assembly(g);
+}}
+"
+        )
+    };
+    let list = made(&source("assembly(t, b)"));
+    assert!(list.is_ok(), "{list:?}");
+    assert_eq!(made(&source("move(union(t, b), 1mm, 0mm, 0mm)")), list);
+}

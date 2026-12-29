@@ -1857,7 +1857,14 @@ impl<'a> Evaluator<'a> {
                 })
                 .collect();
         }
-        let mut listed = self.listed_where_asked();
+        let is_asked = self.is_asked_of_parts();
+        if is_asked && self.has_open_seats() {
+            // (Another run follows ([`settled`]). Until all parts of a group are in their seats it may look like one
+            // that stays whole.)
+            return;
+        }
+        let listed = is_asked.then(|| crate::taken_apart::listed(&self.design, &self.emits));
+        let mut listed = listed.flatten().filter(|listed| !listed.apart.is_empty());
         if let Some(listed) = &listed {
             // A part of a group is made so for whoever reads this design, too.
             let made = listed.design.manufacturing_resolver();
@@ -1923,9 +1930,9 @@ impl<'a> Evaluator<'a> {
         self.report_unmatched_overrides();
     }
 
-    /// The design with the parts of moved groups as members, where what is asked of each part can have another answer
-    /// for them than for the group.
-    fn listed_where_asked(&self) -> Option<crate::taken_apart::Listed> {
+    /// Whether a deliverable has a moved group, and what is asked of each part can have another answer for its parts
+    /// than for the group.
+    fn is_asked_of_parts(&self) -> bool {
         let design = &self.design;
         let is_text = |p: &crate::ir::Profile| matches!(p, crate::ir::Profile::Text(_));
         let is_attach = |c: &Connector| c.kind == ConnectorKind::Attach;
@@ -1934,11 +1941,18 @@ impl<'a> Evaluator<'a> {
             || design.connectors.iter().any(is_attach)
             || design.profiles.iter().any(is_text)
             || (self.calibration.is_some() && !design.threads.is_empty());
-        if self.has_errors() || !is_asked {
-            return None;
-        }
-        let listed = crate::taken_apart::listed(&self.design, &self.emits);
-        listed.filter(|listed| !listed.apart.is_empty())
+        let mut roots = self.emits.iter().filter_map(|e| e.shape);
+        let has_group = |root: ShapeId| {
+            let mut members = crate::assembly::leaf_members(design, root).into_iter();
+            members.any(|m| crate::taken_apart::is_group(design, m))
+        };
+        is_asked && !self.has_errors() && roots.any(has_group)
+    }
+
+    /// Whether the design is built once more, for the groups inside its parts.
+    fn has_open_seats(&mut self) -> bool {
+        let open = self.open_seats();
+        open.is_some_and(|(seats, _)| seats != self.design.seats)
     }
 
     /// Ask something of the parts that are made: with the `listed` design, where there is one, and what it emits.
