@@ -2967,6 +2967,7 @@ fn solve_spring_order(
                 Wanted::Order => Vec::new(),
             };
             let mut why_never = search.why_never_in(&never_in, carry.is_some());
+            let nobody = never_in.is_empty();
             let in_the_way = never_in.into_iter().flat_map(stuck::NeverIn::members);
             judged.in_the_way.borrow_mut().extend(in_the_way);
             let diagnostic = if let Some(carry) = carry {
@@ -3002,13 +3003,13 @@ fn solve_spring_order(
                     member_list(&stall.remaining)
                 ));
             }
+            let why_never = why_never.or_else(|| {
+                let there = |m: usize| m == 0 || search.fixed[m] || stall.remaining.contains(&m);
+                let there: Vec<bool> = (0..n).map(there).collect();
+                let collide = nobody.then(|| geom.colliding(backend, &there))?;
+                geom.who_collides(&collide, &stall.remaining)
+            });
             if let Some(why) = why_never {
-                result.detail.push_str(&format!("; {why}"));
-            }
-            let there = |m: usize| m == 0 || search.fixed[m] || stall.remaining.contains(&m);
-            let there: Vec<bool> = (0..n).map(there).collect();
-            let collide = geom.colliding(backend, &there);
-            if let Some(why) = geom.who_collides(&collide, &stall.remaining) {
                 result.detail.push_str(&format!("; {why}"));
             }
             if search.tilt_limited {

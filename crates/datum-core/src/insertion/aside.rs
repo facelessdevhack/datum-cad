@@ -530,8 +530,10 @@ fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
     out
 }
 
-/// What the parts of one state may spend together, in work limits of one search for a path with turns.
+/// What the parts of one state may spend together, in work limits of one search for a path with turns: so
+/// many, and one more for every so many parts of the machine. (The rest of the search grows with those, too.)
 const LIMITS: usize = 4;
+const PARTS_A_LIMIT: usize = 20;
 
 /// The limit of work of the parts that are asked in one state. Each may spend the same small share, then
 /// those that came to its end the same larger one: so the order of the parts does not decide which of them
@@ -547,8 +549,9 @@ struct Limit {
 }
 
 impl Limit {
-    fn of(parts: Vec<usize>) -> Limit {
-        let left = Budget::full_ones(LIMITS);
+    /// `parts` of a machine of so many `members`.
+    fn of(parts: Vec<usize>, members: usize) -> Limit {
+        let left = Budget::full_ones(LIMITS + members / PARTS_A_LIMIT);
         let share = left.left() / (2 * parts.len().max(1));
         Limit {
             left,
@@ -689,7 +692,7 @@ impl<'a> LocatedGeom<'a> {
         let hardware = self.hardware().filter(|&h| present[h]);
         let idle = hardware.filter(|&h| judge.status(self, backend, h, present) == Status::Pass);
         let idle: Vec<usize> = idle.collect();
-        let mut limit = Limit::of(parts);
+        let mut limit = Limit::of(parts, self.graph.parts.len());
         while let Some((m, work)) = limit.next() {
             let own = self.unfasten(m, present, &mut |x, state| {
                 judge.status(self, backend, x, state)
@@ -744,7 +747,7 @@ impl<'a> SpringSearch<'a> {
                 let stays = self.fixed[m] || self.scene.is_spring_seat(m);
                 left[m] && !stays && self.may_leave_alone(m, &left)
             });
-            let mut limit = Limit::of(asked.collect());
+            let mut limit = Limit::of(asked.collect(), geom.graph.parts.len());
             while let Some((m, work)) = limit.next() {
                 let began = std::time::Instant::now();
                 let ways = geom.ways_aside(backend, solved, (m, &left), (MOST_WAYS, &work));
@@ -804,9 +807,9 @@ mod tests {
     }
 
     // Value: protects=the parts of one state that are asked where they can turn share one limit: each gets the
-    // same in the first round, only those that needed more are asked again, each with the same again, and all
-    // together never spend more than four searches for a path; fails_when=each part has a limit of its own, or
-    // the first one uses up what the last one needs; why_new=#572; seam=none.
+    // same in the first round, only those that needed more are asked again, each with the same again, and in
+    // a machine of 19 parts all together never spend more than four searches for a path; fails_when=each part
+    // has a limit of its own, or the first one uses up what the last one needs; why_new=#572; seam=none.
     #[test]
     fn the_parts_of_a_state_share_one_limit_of_work() {
         for needs in [
@@ -814,7 +817,7 @@ mod tests {
             vec![10, usize::MAX, 10, 700_000],
             vec![1],
         ] {
-            let mut limit = Limit::of((0..needs.len()).collect());
+            let mut limit = Limit::of((0..needs.len()).collect(), 19);
             let mut given: Vec<Vec<usize>> = vec![Vec::new(); needs.len()];
             let (mut order, mut spent) = (Vec::new(), 0);
             while let Some((m, work)) = limit.next() {

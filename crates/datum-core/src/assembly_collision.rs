@@ -303,15 +303,15 @@ pub fn check_collisions_in_view(
     crate::ride_assembly::note("  collision: printed leaves' working members", t_step);
     let n = graph.parts.len();
     let t_step = crate::profile::Stamp::now();
+    let everyone = vec![true; n];
     // Each member's conservative box, measured ONCE (n box queries instead of n²
     // booleans). `None` — unmeasurable, or the exhaustive reference run — means the
     // member's pairs always take the exact path.
     let boxes: Vec<Option<BBox>> = match filter {
         PairFilter::Exhaustive => vec![None; n],
-        PairFilter::BoundingBox => member_boxes(graph, &placements, backend),
+        PairFilter::BoundingBox => member_boxes(graph, &placements, &everyone, backend),
     };
     crate::ride_assembly::note("  collision: boxes", t_step);
-    let everyone = vec![true; n];
     let found = (&placements, &boxes[..]);
     let mut pairs = judge_pairs(design, graph, found, filter, &everyone, backend);
     let t_step = crate::profile::Stamp::now();
@@ -532,7 +532,7 @@ pub(crate) fn colliding_pairs(
     if !design.printed_leaves.is_empty() {
         with_working_leaves(design, graph, &mut placements, backend);
     }
-    let boxes = member_boxes(graph, &placements, backend);
+    let boxes = member_boxes(graph, &placements, asked, backend);
     let found = (&placements, &boxes[..]);
     let filter = PairFilter::BoundingBox;
     let mut pairs = judge_pairs(design, graph, found, filter, asked, backend);
@@ -554,16 +554,16 @@ fn with_working_leaves(
     );
 }
 
-/// Each member's conservative box (`None`: not measured).
+/// The conservative box of each of the members `asked` (`None`: not measured).
 fn member_boxes(
     graph: &AssemblyGraph,
     placements: &crate::geom::Placements,
+    asked: &[bool],
     backend: &mut impl GeometryBackend,
 ) -> Vec<Option<BBox>> {
-    let boxed = |p: &crate::assembly::SubPart| {
-        placement_of(placements, p.shape).and_then(|h| member_box(backend, h))
-    };
-    graph.parts.iter().map(boxed).collect()
+    let parts = graph.parts.iter().zip(asked);
+    let bodies = parts.map(|(p, asked)| asked.then(|| placement_of(placements, p.shape))?);
+    bodies.map(|h| member_box(backend, h?)).collect()
 }
 
 fn check_spring_collisions_in_view(

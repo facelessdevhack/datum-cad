@@ -391,7 +391,8 @@ fn poses_judged(source: &str) -> (String, usize, usize) {
         .output()
         .unwrap();
     let [said, err] = [out.stdout, out.stderr].map(|s| String::from_utf8(s).unwrap());
-    let order = said.lines().rfind(|l| l.contains("insertion order"));
+    let verdict = |l: &&str| l.starts_with("ORDERED: ") || l.starts_with("NO-ORDER: ");
+    let order = said.lines().find(verdict);
     let order = order.unwrap_or_else(|| panic!("{said}{err}")).to_string();
     let counts = |l: &&str| l.contains("mesh judge: ") && l.contains(" apart, ");
     let counts = err.lines().rfind(counts).unwrap_or_else(|| panic!("{err}"));
@@ -427,6 +428,18 @@ fn main() {{
     )
 }
 
+/// A stand with a rod beside that base, and a cap on a coil over the rod.
+const BESIDE_A_POST: &str = "    let pin = move(cylinder(13mm, 34mm, z), -60mm, -50mm, 4mm);
+    let foot = move(box(78mm, 70mm, 4mm), -72mm, -62mm, 0mm);
+    let stand = fuse(foot, move(box(8mm, 24mm, 32mm), -32mm, -62mm, 4mm), pin);
+    let bore = move(cylinder(13.6mm, 5mm, z), -60mm, -50mm, 36mm);
+    let cap = cut(move(box(48mm, 24mm, 4mm), -72mm, -62mm, 36mm), bore);
+    glue(provide(base.stand, Seat { d: 1mm }, move(m, 2mm, 4mm, 0mm)), provide(stand.base, Seat { d: 1mm }, move(m, 2mm, 4mm, 4mm)));
+    glue(provide(stand.deck, Seat { d: 1mm }, move(m, -28mm, -50mm, 36mm)), provide(cap.deck, Seat { d: 1mm }, move(m, -28mm, -50mm, 36mm)));
+    spring(provide(stand.seat, Seat { d: 18mm }, pin), provide(cap.seat, Seat { d: 18mm }, bore),
+           compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(provide(stand.rod, Seat { d: 13mm }, pin), 0.7mm));
+";
+
 // Value: protects=a part that overlaps another one where it stands is told so, both by name, and no way with
 // turns or bends is looked for: one whose bore is 0.4 mm too small for its post is judged at no more poses
 // than its straight ways need; beside it a ring that is only caught under a head is still looked for, and
@@ -450,6 +463,11 @@ fn a_part_that_collides_where_it_stands_is_not_searched_for_a_way() {
     assert!(order.contains("parts #1, #2 are trapped"), "{order}");
     assert!(order.contains("a path with turns"), "{order}");
     assert!(order.ends_with(both), "{order}");
+
+    let (code, order, _) = assembly(&on_a_post(9.6, BESIDE_A_POST, ", stand, cap"), "lid");
+    assert_eq!(code, Some(1), "{order}");
+    let expected = format!("`lid` (part #1) finds no way in: {both}");
+    assert!(order.ends_with(&expected), "{order}");
 
     // (0.94 mm³ in common, of the 1 mm³ that is allowed.)
     let (order, ..) = poses_judged(&on_a_post(9.985, "", ""));
