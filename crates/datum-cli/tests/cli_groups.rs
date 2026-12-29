@@ -277,7 +277,7 @@ fn first_difference(list: &[Line], group: &[Line]) -> Option<String> {
     Some(format!("listed: {list}\n    group: {group}"))
 }
 
-// Value: protects=what `datum assembly` and `datum bom` say of an example does not change when all its parts are put
+// Value: protects=what `datum assembly`, `verify` and `bom` say of an example does not change when all its parts are put
 // into one group that is moved or turned as a whole, but for its places and directions, which go with the group;
 // fails_when=an example gets another answer as a group, or needs other screws, or an entry of [`OPEN`] is accepted; why_new=every check walked through groups by itself, and nothing held the two forms against each other;
 // seam=none; no_claim=turned groups with a connector that has no locator, groups beside other parts (the machines of cubes)
@@ -298,11 +298,12 @@ fn as_one_group(part: usize, parts: usize) {
         let below = |p: &Path| dir.join(in_parts::example_name(p));
         let (design, file) = (below(example), below(&cases[n].1));
         let list = datum("assembly", &design, &[]);
+        let is_long = LONG.contains(&name.as_str());
+        let list_verified = (!is_long).then(|| datum("verify", &design, &[]));
         let list_bill = bill(&design);
         let source = read(&file);
         let at = last_assembly(&source).expect("an assembly");
         let mut out = Vec::new();
-        let is_long = LONG.contains(&name.as_str());
         for stands in &STANDS[..STANDS.len() - usize::from(is_long)] {
             let Stands {
                 how, before, after, ..
@@ -340,20 +341,24 @@ fn as_one_group(part: usize, parts: usize) {
                 }
                 continue;
             }
-            let there: Vec<Line> = (verdict(&list).into_iter())
-                .map(|line| line.there(stands))
-                .collect();
-            let is: Vec<Line> = (verdict(&group).into_iter())
-                .map(|line| line.without(stands.words))
-                .collect();
-            let differs = first_difference(&there, &is);
-            if group.exit != list.exit || differs.is_some() {
-                out.push(format!(
-                    "{how}: exit {:?}, listed {:?}\n    {}",
-                    group.exit,
-                    list.exit,
-                    differs.unwrap_or_default()
-                ));
+            let verified = list_verified.as_ref();
+            let verified = verified.map(|list| (datum("verify", &design, &[]), list));
+            for (group, list) in [Some((group, &list)), verified].into_iter().flatten() {
+                let there: Vec<Line> = (verdict(list).into_iter())
+                    .map(|line| line.there(stands))
+                    .collect();
+                let is: Vec<Line> = (verdict(&group).into_iter())
+                    .map(|line| line.without(stands.words))
+                    .collect();
+                let differs = first_difference(&there, &is);
+                if group.exit != list.exit || differs.is_some() {
+                    out.push(format!(
+                        "{how}: exit {:?}, listed {:?}\n    {}",
+                        group.exit,
+                        list.exit,
+                        differs.unwrap_or_default()
+                    ));
+                }
             }
         }
         out

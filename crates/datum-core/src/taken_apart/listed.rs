@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{as_built, is_group, Group, Joint, Machine, Part};
 use crate::assembly::{
-    connector_is_located, leaf_members, member_display_names, path_transform, source_name,
-    AssemblyGraph, SolveResult, Stand, Transform,
+    connector_is_located, leaf_members, member_display_names, path_transform, AssemblyGraph,
+    SolveResult, Stand, Transform,
 };
 use crate::diag::Diagnostic;
 use crate::eval::EmittedDeliverable;
@@ -60,6 +60,7 @@ enum Why {
     Turned,
     NoLocator,
     Unclear,
+    Deep,
     Named,
     Differs,
 }
@@ -85,6 +86,10 @@ impl Why {
                 "a connector is on the group as a whole, and which of its parts is meant cannot be told",
                 "provide its interface on that part",
             ],
+            Why::Deep => [
+                "more than 64 groups are inside one another there",
+                "put the parts into fewer of them",
+            ],
             Why::Named => [
                 "the design takes it for one part somewhere else",
                 "list its parts in `assembly(…)`",
@@ -97,6 +102,11 @@ impl Why {
         }
     }
 }
+
+/// No assembly with more groups than this inside one another is taken apart.
+const MAX_DEEP: usize = 64;
+/// How often the design is made anew because a group does not stand in it as in the source, before all stay whole.
+const MAX_TRIES: usize = 4;
 
 /// The groups that stay whole, by the shape that moves them: in every deliverable, or in none.
 type Whole = BTreeMap<ShapeId, Why>;
@@ -117,6 +127,7 @@ pub(crate) fn listed(design: &Design, emits: &[EmittedDeliverable]) -> Option<Li
         return None;
     }
     let mut whole = Whole::new();
+    let mut tries = 0;
     loop {
         let before = whole.len();
         for assembly in &assemblies {
@@ -135,6 +146,13 @@ pub(crate) fn listed(design: &Design, emits: &[EmittedDeliverable]) -> Option<Li
             return tells.then_some(listed);
         }
         whole.extend(differs.into_iter().map(|group| (group, Why::Differs)));
+        tries += 1;
+        if tries == MAX_TRIES {
+            let all = assemblies.iter().flat_map(|a| &a.machine.groups);
+            for group in all.filter(|group| group.whole.group.is_none()) {
+                whole.entry(group.whole.shape).or_insert(Why::Differs);
+            }
+        }
     }
 }
 
@@ -146,6 +164,10 @@ pub(crate) fn moving_inside(
 ) -> Option<(String, &'static str, Span)> {
     let assembly = Assembly::new(design, root)?;
     let name = |member: usize| member_display_names(design, &assembly.graph)[member].clone();
+    if let Some(group) = assembly.machine.groups.first().filter(|_| assembly.is_deep) {
+        let span = design.shapes[group.whole.shape.0].span;
+        return Some((name(group.whole.member), "what moves", span));
+    }
     let bodies = &assembly.machine.bodies;
     let member = |side: &Vec<usize>| {
         let mut members = side.iter().map(|&b| bodies[b].member);
@@ -163,7 +185,10 @@ pub(crate) fn moving_inside(
     for site in &design.spring_sites {
         let crate::spring::SpringEnd::Located(a) = site.a;
         let on = |i: usize| design.interfaces.get(i).map(|i| i.face.shape);
-        let sides = [on(a.interface)?, on(site.b.interface)?];
+        let (Some(a), Some(b)) = (on(a.interface), on(site.b.interface)) else {
+            continue;
+        };
+        let sides = [a, b];
         let [a, b] = crate::seating::owners(design, &assembly.graph, &sides)[..] else {
             continue;
         };
@@ -185,6 +210,8 @@ struct Assembly {
     joints: Vec<Joint>,
     /// The interfaces on a moved group as a whole, each with the group and the bodies that may be meant.
     on_groups: BTreeMap<usize, (usize, Vec<usize>)>,
+    /// Beyond [`MAX_DEEP`]: nothing of the above is asked for.
+    is_deep: bool,
 }
 
 /// The coordinates `from` in the coordinates `to`, both told in the same third ones.
@@ -216,10 +243,23 @@ impl Assembly {
         if machine.too_many || machine.bodies.is_empty() {
             return None;
         }
-        let joints = machine.joints(design, &[root], &graph);
+        // (A group comes before those in it.)
+        let mut deep: Vec<usize> = Vec::new();
+        for group in &machine.groups {
+            deep.push(group.whole.group.map_or(1, |round| deep[round] + 1));
+        }
+        let is_deep = deep.iter().any(|&deep| deep > MAX_DEEP);
+        if is_deep && design.connectors.is_empty() {
+            return None;
+        }
+        let joints = match is_deep {
+            true => Vec::new(),
+            false => machine.joints(design, &[root], &graph),
+        };
         // (A group that is emitted by itself is one print, but not one whose parts are screwed to each other.)
         let joins = |j: &Joint| j.sides[0].iter().any(|b| !j.sides[1].contains(b));
-        if graph.parts.iter().any(|p| p.shape == root) && !joints.iter().any(joins) {
+        let is_print = graph.parts.iter().any(|p| p.shape == root);
+        if is_print && !is_deep && !joints.iter().any(joins) {
             return None;
         }
         let mut assembly = Assembly {
@@ -229,13 +269,18 @@ impl Assembly {
             joints,
             on_groups: BTreeMap::new(),
             machine,
+            is_deep,
         };
-        assembly.tell_the_part(design);
+        if !is_deep {
+            let mut whole = Whole::new();
+            assembly.keep_whole_by_shape(design, &mut whole);
+            assembly.tell_the_part(design, &assembly.listed(&whole));
+        }
         Some(assembly)
     }
 
-    /// Find the part that is meant by each interface on a moved group as a whole.
-    fn tell_the_part(&mut self, design: &Design) {
+    /// Find the part that is meant by each interface on one of these groups as a whole.
+    fn tell_the_part(&mut self, design: &Design, listed: &[bool]) {
         let machine = &self.machine;
         let mut stiff = Sets::new(machine.bodies.len());
         for joint in &self.joints {
@@ -245,36 +290,50 @@ impl Assembly {
                 }
             }
         }
+        // By shape that moves a group or is a `union` in it: the group, and the way to the member's coordinates.
+        let mut groups: BTreeMap<ShapeId, (usize, Transform)> = BTreeMap::new();
+        for (g, group) in machine
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(g, _)| listed[*g])
+        {
+            for (shape, way) in &machine.layouts[group.layout].shapes {
+                groups.insert(*shape, (g, group.whole.at.compose(way)));
+            }
+        }
         let mut on_groups = BTreeMap::new();
-        for (g, group) in machine.groups.iter().enumerate() {
-            let shapes = &machine.layouts[group.layout].shapes;
-            for (i, interface) in design.interfaces.iter().enumerate() {
-                let on = shapes.iter().find(|(s, _)| *s == interface.face.shape);
-                let Some((shape, way)) = on.filter(|_| interface.frame.is_some()) else {
-                    continue;
-                };
-                let mut bodies = machine.bodies_of_shape(design, g, *shape);
-                let at = group.whole.at.compose(way);
-                let point = interface.frame.map(|f| at.apply(f.origin));
-                if let (true, Some(point)) = (bodies.len() > 1, point) {
-                    let seen = |&b: &usize| {
-                        let body = &machine.bodies[b];
-                        (body.shape, body.at.inverse().apply(point))
-                    };
-                    let points: Vec<_> = bodies.iter().map(seen).collect();
-                    let near = crate::bodies::nearest_ones(design, &points);
-                    let near: Vec<usize> = near.into_iter().map(|n| bodies[n]).collect();
-                    let first = near.first().copied();
-                    // (On several that are one to each other it holds all of them. An `attach` to a group that is
-                    // all bought does so, too.)
-                    let is_one = |first| near.iter().all(|&b| stiff.are_one(first, b));
-                    if let Some(first) = first.filter(|&first| is_one(first)) {
-                        bodies = vec![first];
-                    } else if bodies.iter().all(|&b| machine.bodies[b].bought) {
-                        bodies = vec![first.unwrap_or(bodies[0])];
-                    }
-                }
-                on_groups.insert(i, (g, bodies));
+        let mut points = Vec::new();
+        for (i, interface) in design.interfaces.iter().enumerate() {
+            let shape = interface.face.shape;
+            if let (Some((g, at)), Some(frame)) = (groups.get(&shape), interface.frame) {
+                let bodies = machine.bodies_of_shape(design, *g, shape);
+                let point = at.apply(frame.origin);
+                points.extend(bodies.iter().filter(|_| bodies.len() > 1).map(|&b| {
+                    let body = &machine.bodies[b];
+                    (body.shape, body.at.inverse().apply(point))
+                }));
+                on_groups.insert(i, (*g, bodies));
+            }
+        }
+        let away = crate::bodies::measured_away(design, &points);
+        let mut away = &away[..];
+        for (_, bodies) in on_groups
+            .values_mut()
+            .filter(|(_, bodies)| bodies.len() > 1)
+        {
+            let (own, others) = away.split_at(bodies.len());
+            away = others;
+            let near = crate::bodies::all_nearest(own);
+            let near: Vec<usize> = near.into_iter().map(|n| bodies[n]).collect();
+            let first = near.first().copied();
+            // (On several that are one to each other it holds all of them. An `attach` to a group that is all
+            // bought does so, too.)
+            let is_one = |first: &usize| near.iter().all(|&b| stiff.are_one(*first, b));
+            if let Some(first) = first.filter(is_one) {
+                *bodies = vec![first];
+            } else if bodies.iter().all(|&b| machine.bodies[b].bought) {
+                *bodies = vec![first.unwrap_or(bodies[0])];
             }
         }
         for joint in &mut self.joints {
@@ -289,16 +348,15 @@ impl Assembly {
         self.on_groups = on_groups;
     }
 
-    /// Whether `group` and all round it are taken apart.
-    fn is_listed(&self, whole: &Whole, group: usize) -> bool {
-        let mut round = Some(group);
-        while let Some(group) = round.map(|g| &self.machine.groups[g].whole) {
-            if whole.contains_key(&group.shape) {
-                return false;
-            }
-            round = group.group;
+    /// By group whether it and all round it are taken apart.
+    fn listed(&self, whole: &Whole) -> Vec<bool> {
+        let mut listed: Vec<bool> = Vec::new();
+        for Group { whole: group, .. } in &self.machine.groups {
+            // (A group comes before those in it.)
+            let round = group.group.is_none_or(|round| listed[round]);
+            listed.push(round && !whole.contains_key(&group.shape));
         }
-        true
+        listed
     }
 
     /// The groups round `body`, the innermost first, by their numbers.
@@ -310,45 +368,12 @@ impl Assembly {
     /// Put the groups that this deliverable cannot list into `whole`.
     fn keep_whole(&self, design: &Design, whole: &mut Whole) {
         let machine = &self.machine;
-        let mut times: BTreeMap<ShapeId, usize> = BTreeMap::new();
-        let leaves = |shape| leaf_members(design, shape).into_iter();
-        for body in &machine.bodies {
-            for leaf in leaves(body.shape) {
-                *times.entry(as_built(design, leaf)).or_default() += 1;
-            }
+        if self.is_deep {
+            let outer =
+                (0..machine.groups.len()).filter(|&g| machine.groups[g].whole.group.is_none());
+            return self.keep(whole, outer, Why::Deep);
         }
-        for group in &machine.groups {
-            *times.entry(group.whole.shape).or_default() += 1;
-        }
-        let is_twice = |shape: ShapeId| {
-            let mut all = leaves(shape).map(|leaf| as_built(design, leaf));
-            times.get(&shape).is_some_and(|n| *n > 1)
-                || all.any(|leaf| times.get(&leaf).is_some_and(|n| *n > 1))
-        };
-        let named: BTreeSet<ShapeId> = named_as_parts(design).collect();
-        for (g, group) in machine.groups.iter().enumerate() {
-            let round = group.whole.group;
-            if round.is_some_and(|round| !self.is_listed(whole, round)) {
-                continue;
-            }
-            let layout = &machine.layouts[group.layout];
-            let own = machine.bodies[group.bodies.clone()].iter();
-            let own = own.filter(|b| b.group == Some(g)).map(|b| b.shape);
-            let inner = machine.groups.iter().filter(|i| i.whole.group == Some(g));
-            let mut parts = own.chain(inner.map(|i| i.whole.shape));
-            let is_named = || layout.shapes.iter().any(|(s, _)| named.contains(s));
-            let why = if !is_union(design, layout.of) || parts.any(is_twice) {
-                Why::Copied
-            } else if is_mirrored(&layout.moved) {
-                Why::Mirrored
-            } else if is_named() || !layout.unlisted.is_empty() || group.bodies.len() < 2 {
-                // (What is one part stays the member that it is.)
-                Why::Named
-            } else {
-                continue;
-            };
-            whole.entry(group.whole.shape).or_insert(why);
-        }
+        self.keep_whole_by_shape(design, whole);
         for joint in &self.joints {
             let connector = &design.connectors[joint.connector];
             let [a, b] = [0, 1].map(|side| -> BTreeSet<usize> {
@@ -368,19 +393,87 @@ impl Assembly {
                 };
                 let round_both = a.intersection(&b).last().copied();
                 self.keep(whole, round_both.filter(turned).into_iter(), Why::Turned);
-            } else if joint.is_open(design) {
-                self.keep(whole, round_one, Why::Unclear);
+            } else {
+                // (All of a group that is whole already is one part.)
+                let listed = self.listed(whole);
+                let part = |&body: &usize| {
+                    let whole = self.round(body).filter(|&g| !listed[g]).last();
+                    whole.map_or((false, body), |group| (true, group))
+                };
+                let parts = |side: usize| -> BTreeSet<(bool, usize)> {
+                    joint.sides[side].iter().map(part).collect()
+                };
+                if parts(0).len() > 1 || parts(1).len() > 1 && !joint.is_attach(design) {
+                    self.keep(whole, round_one, Why::Unclear);
+                }
             }
         }
         let open = self.on_groups.values().filter(|(_, on)| on.len() != 1);
         self.keep(whole, open.map(|(group, _)| *group), Why::Unclear);
     }
 
+    /// [`Self::keep_whole`], as far as the shapes say it.
+    fn keep_whole_by_shape(&self, design: &Design, whole: &mut Whole) {
+        let machine = &self.machine;
+        let mut times: BTreeMap<ShapeId, usize> = BTreeMap::new();
+        let leaves = |shape| leaf_members(design, shape).into_iter();
+        for body in &machine.bodies {
+            for leaf in leaves(body.shape) {
+                *times.entry(as_built(design, leaf)).or_default() += 1;
+            }
+        }
+        for group in &machine.groups {
+            *times.entry(group.whole.shape).or_default() += 1;
+        }
+        let is_twice = |shape: ShapeId| {
+            let mut all = leaves(shape).map(|leaf| as_built(design, leaf));
+            times.get(&shape).is_some_and(|n| *n > 1)
+                || all.any(|leaf| times.get(&leaf).is_some_and(|n| *n > 1))
+        };
+        let mut parts: Vec<Vec<ShapeId>> = vec![Vec::new(); machine.groups.len()];
+        let all = machine.groups.iter().map(|g| &g.whole);
+        for one in machine.bodies.iter().chain(all) {
+            if let Some(group) = one.group {
+                parts[group].push(one.shape);
+            }
+        }
+        let named: BTreeSet<ShapeId> = named_as_parts(design).collect();
+        let mut listed: Vec<bool> = Vec::new();
+        for (group, parts) in machine.groups.iter().zip(&parts) {
+            let round = group.whole.group.is_none_or(|round| listed[round]);
+            listed.push(round && !whole.contains_key(&group.whole.shape));
+            let Some(is_listed @ true) = listed.last_mut() else {
+                continue;
+            };
+            let layout = &machine.layouts[group.layout];
+            let is_named = || layout.shapes.iter().any(|(s, _)| named.contains(s));
+            let why = if !is_union(design, layout.of) || parts.iter().copied().any(is_twice) {
+                Why::Copied
+            } else if is_mirrored(&layout.moved) {
+                Why::Mirrored
+            } else if is_named() || !layout.unlisted.is_empty() || group.bodies.len() < 2 {
+                // (What is one part stays the member that it is.)
+                Why::Named
+            } else {
+                continue;
+            };
+            whole.insert(group.whole.shape, why);
+            *is_listed = false;
+        }
+    }
+
     /// (An outer group comes before those in it, and is enough.)
     fn keep(&self, whole: &mut Whole, groups: impl Iterator<Item = usize>, why: Why) {
+        let mut groups = groups.peekable();
+        if groups.peek().is_none() {
+            return;
+        }
+        let mut listed = self.listed(whole);
         for group in groups {
-            if self.is_listed(whole, group) {
-                whole.insert(self.machine.groups[group].whole.shape, why);
+            let one = &self.machine.groups[group].whole;
+            let round = one.group.is_none_or(|round| listed[round]);
+            if std::mem::replace(&mut listed[group], false) && round {
+                whole.insert(one.shape, why);
             }
         }
     }
@@ -388,12 +481,12 @@ impl Assembly {
     /// What is not looked into, by the group that is one member of the listed assembly, in words.
     fn unseen(&self, design: &Design, whole: &Whole) -> Vec<(ShapeId, String)> {
         let mut found = Vec::new();
+        let listed = self.listed(whole);
         for (g, group) in self.machine.groups.iter().enumerate() {
             let Some(why) = whole.get(&group.whole.shape) else {
                 continue;
             };
-            let round = group.whole.group;
-            if round.is_some_and(|round| !self.is_listed(whole, round)) {
+            if group.whole.group.is_some_and(|round| !listed[round]) {
                 continue;
             }
             let bodies = &self.machine.groups[g].bodies;
@@ -409,14 +502,17 @@ impl Assembly {
                     kinds.push(kind.name());
                 }
             }
-            if kinds.is_empty() {
+            if kinds.is_empty() && *why != Why::Deep {
                 continue;
             }
             let [why, what] = why.words();
+            let kinds = match kinds.is_empty() {
+                true => String::new(),
+                false => format!(" ({})", kinds.join(", ")),
+            };
             let words = format!(
-                "what its parts are joined by ({}) is not looked into, nor whether they fit and can be put \
-                 together: {why}. To have it checked, {what}",
-                kinds.join(", ")
+                "what its parts are joined by{kinds} is not looked into, nor whether they fit and can be put \
+                 together: {why}. To have it checked, {what}"
             );
             found.push((group.whole.shape, words));
         }
@@ -433,6 +529,19 @@ fn named_as_parts(design: &Design) -> impl Iterator<Item = ShapeId> + '_ {
         links.chain(wheels).chain(idler).chain([ride.track])
     });
     rides.chain(design.emitted_manufacturing.keys().copied())
+}
+
+/// What the source calls the members of its assemblies, and else those of its unions, by the last one that names it.
+fn called(design: &Design) -> BTreeMap<ShapeId, String> {
+    let mut called = BTreeMap::new();
+    for &union in design.union_names.keys() {
+        let names = design.union_member_names(union).unwrap_or_default();
+        // (Of a part that a union has twice the first name.)
+        let parts = design.shapes[union.0].inputs.iter().zip(names).rev();
+        called.extend(parts.filter_map(|(&part, name)| Some((part, name?))));
+    }
+    called.extend(design.member_names.iter().cloned());
+    called
 }
 
 /// Sets of bodies that are joined to each other.
@@ -480,12 +589,14 @@ struct Maker<'d> {
     on_the_way: BTreeMap<ShapeId, ShapeId>,
     /// By assembly.
     members: Vec<Vec<Member>>,
-    /// How many groups were taken apart.
+    /// How many groups the assemblies so far have.
     groups: usize,
     /// [`Listed::apart`].
     apart: Vec<(String, Span)>,
     /// What the parts of the groups are called so far.
     names: BTreeMap<ShapeId, String>,
+    /// What the source calls the members of its assemblies and unions ([`crate::assembly::source_name`]).
+    called: BTreeMap<ShapeId, String>,
 }
 
 impl<'d> Maker<'d> {
@@ -501,18 +612,15 @@ impl<'d> Maker<'d> {
             groups: 0,
             apart: Vec::new(),
             names: BTreeMap::new(),
+            called: called(source),
         }
     }
 
     /// The members that the groups of `assembly` are taken apart into.
-    fn members_of(&mut self, assembly: &Assembly) -> Vec<Member> {
+    fn members_of(&mut self, assembly: &Assembly, listed: &[bool]) -> Vec<Member> {
         let machine = &assembly.machine;
-        let listed: Vec<bool> = (0..machine.groups.len())
-            .map(|g| assembly.is_listed(self.whole, g))
-            .collect();
         let first = self.groups;
-        self.groups += listed.iter().filter(|l| **l).count();
-        let number = |g: usize| first + listed[..g].iter().filter(|l| **l).count();
+        self.groups += machine.groups.len();
         let mut members = Vec::new();
         let mut body = 0;
         while body < machine.bodies.len() {
@@ -534,7 +642,7 @@ impl<'d> Maker<'d> {
                 let shape = as_built(self.source, leaf);
                 let inside = path_transform(self.source, leaf, shape);
                 let at = one.at.compose(&inside.unwrap_or(Transform::IDENTITY));
-                let groups = round.iter().map(|&g| number(g)).collect();
+                let groups = round.iter().map(|&g| first + g).collect();
                 members.push(Member {
                     shape,
                     stand: Stand { at, groups },
@@ -548,10 +656,11 @@ impl<'d> Maker<'d> {
     /// Put the listed form of `assembly` into the design.
     fn list(&mut self, assembly: &Assembly) {
         let machine = &assembly.machine;
-        let members = self.members_of(assembly);
+        let listed = assembly.listed(self.whole);
+        let members = self.members_of(assembly, &listed);
         let root = match members.is_empty() {
             true => assembly.root,
-            false => self.taken_apart(assembly),
+            false => self.taken_apart(assembly, &listed),
         };
         let unseen = assembly.unseen(self.source, self.whole);
         if !unseen.is_empty() {
@@ -560,7 +669,7 @@ impl<'d> Maker<'d> {
         let names = member_display_names(self.source, &assembly.graph);
         for (g, group) in machine.groups.iter().enumerate() {
             let whole = &group.whole;
-            if whole.group.is_none() && assembly.is_listed(self.whole, g) {
+            if whole.group.is_none() && listed[g] {
                 let span = self.source.shapes[whole.shape.0].span;
                 self.apart.push((names[whole.member].clone(), span));
             }
@@ -582,10 +691,7 @@ impl<'d> Maker<'d> {
             }
         }
         for (&i, (group, on)) in &assembly.on_groups {
-            let Some(&body) = on
-                .first()
-                .filter(|_| assembly.is_listed(self.whole, *group))
-            else {
+            let Some(&body) = on.first().filter(|_| listed[*group]) else {
                 continue;
             };
             let Some(member) = members.iter().find(|m| m.bodies.contains(&body)) else {
@@ -632,7 +738,9 @@ impl<'d> Maker<'d> {
     }
 
     fn own_name(&self, shape: ShapeId, number: usize) -> String {
-        source_name(self.source, shape).unwrap_or_else(|| format!("part-{number}"))
+        let own = self.called.get(&shape).cloned();
+        own.or_else(|| self.source.part_name(shape).map(str::to_string))
+            .unwrap_or_else(|| format!("part-{number}"))
     }
 
     /// The bought parts of a group that nothing joins go with it: they are attached to the first made one.
@@ -645,18 +753,22 @@ impl<'d> Maker<'d> {
             let mut bodies = assembly.machine.bodies[m.bodies.clone()].iter();
             bodies.any(|b| !b.bought)
         };
+        // The first of each group.
+        let [mut made, mut held] = [(); 2].map(|()| BTreeMap::<usize, usize>::new());
         for (i, member) in members.iter().enumerate() {
-            if is_made(member) || is_joined(member) {
-                continue;
+            for &group in &member.stand.groups {
+                if is_made(member) {
+                    made.entry(group).or_insert(i);
+                } else if is_joined(member) {
+                    held.entry(group).or_insert(i);
+                }
             }
-            let beside = |wanted: &dyn Fn(&Member) -> bool| {
-                member.stand.groups.iter().find_map(|group| {
-                    let mut of_group = members.iter().enumerate();
-                    of_group
-                        .position(|(k, m)| k != i && m.stand.groups.contains(group) && wanted(m))
-                })
-            };
-            let Some(to) = beside(&is_made).or_else(|| beside(&is_joined)) else {
+        }
+        for member in members.iter().filter(|m| !is_made(m) && !is_joined(m)) {
+            let groups = &member.stand.groups;
+            let beside =
+                |of: &BTreeMap<usize, usize>| groups.iter().find_map(|g| of.get(g).copied());
+            let Some(to) = beside(&made).or_else(|| beside(&held)) else {
                 continue;
             };
             let span = self.source.shapes[member.shape.0].span;
@@ -689,11 +801,11 @@ impl<'d> Maker<'d> {
     }
 
     /// The `union` that stands for the emitted shape, with the parts of its listed groups in it.
-    fn taken_apart(&mut self, assembly: &Assembly) -> ShapeId {
+    fn taken_apart(&mut self, assembly: &Assembly, listed: &[bool]) -> ShapeId {
         let machine = &assembly.machine;
         let mut chains: BTreeMap<ShapeId, usize> = BTreeMap::new();
         for (g, group) in machine.groups.iter().enumerate() {
-            if assembly.is_listed(self.whole, g) {
+            if listed[g] {
                 chains.insert(group.whole.shape, g);
             }
         }
@@ -977,14 +1089,15 @@ impl Assembly {
             }
         }
         // The outermost listed groups of these parts. (Where it is about none in a group, it is about all.)
-        let outermost = |b: usize| self.round(b).last().filter(|&g| self.is_listed(whole, g));
+        let shape = |group: usize| machine.groups[group].whole.shape;
+        let outermost = |b: usize| self.round(b).last().map(shape);
         let groups_of = |wrong: &BTreeSet<ShapeId>| -> BTreeSet<ShapeId> {
             let bodies = (0..machine.bodies.len()).filter(|&b| {
                 let mut own = shapes[b].iter();
                 own.any(|s| wrong.contains(s))
             });
             let groups = bodies.filter_map(outermost);
-            groups.map(|g| machine.groups[g].whole.shape).collect()
+            groups.filter(|g| !whole.contains_key(g)).collect()
         };
         let found = groups_of(&wrong);
         match found.is_empty() && !wrong.is_empty() {

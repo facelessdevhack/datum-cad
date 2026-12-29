@@ -30,24 +30,26 @@ const NEARER_MM: f64 = 0.01;
 /// interface is on a group as a whole, whose bodies the source does not tell apart.
 pub type Nearest<'a> = dyn FnMut(&[(ShapeId, [f64; 3])]) -> Option<usize> + 'a;
 
-/// How far (mm) a point is from each of these bodies, given in the body's own coordinates (mm).
+/// How far (mm) each of these bodies is from its point, given in the body's own coordinates (mm).
 pub fn away(
     design: &Design,
     bodies: &[(ShapeId, [f64; 3])],
     backend: &mut impl GeometryBackend,
-) -> Option<Vec<f64>> {
-    let mut away = Vec::new();
-    for &(shape, [x, y, z]) in bodies {
+) -> Vec<Option<f64>> {
+    let mut one = |&(shape, [x, y, z]): &(ShapeId, [f64; 3])| {
         let (body, _) = crate::geom::lower_shape_to(design, backend, shape).ok()?;
         let point = backend.sphere(POINT_MM).ok()?;
         let point = backend.translate(point, x, y, z).ok()?;
-        away.push(backend.separation(body, point).ok()?.max(0.0));
-    }
-    Some(away)
+        Some(backend.separation(body, point).ok()?.max(0.0))
+    };
+    bodies.iter().map(&mut one).collect()
 }
 
-/// Those that are as near as the nearest one.
-fn all_nearest(away: &[f64]) -> Vec<usize> {
+/// Those that are as near as the nearest one; none where one of them is not measured.
+pub(crate) fn all_nearest(away: &[Option<f64>]) -> Vec<usize> {
+    let Some(away) = away.iter().copied().collect::<Option<Vec<f64>>>() else {
+        return Vec::new();
+    };
     let least = away.iter().copied().reduce(f64::min).unwrap_or(0.0);
     let is_near = |i: &usize| away[*i] - least <= NEARER_MM;
     (0..away.len()).filter(is_near).collect()
@@ -59,14 +61,14 @@ pub fn nearest(
     bodies: &[(ShapeId, [f64; 3])],
     backend: &mut impl GeometryBackend,
 ) -> Option<usize> {
-    match all_nearest(&away(design, bodies, backend)?)[..] {
+    match all_nearest(&away(design, bodies, backend))[..] {
         [one] => Some(one),
         _ => None,
     }
 }
 
 /// [`away`] with a kernel of its own.
-pub type Away = fn(&Design, &[(ShapeId, [f64; 3])]) -> Option<Vec<f64>>;
+pub type Away = fn(&Design, &[(ShapeId, [f64; 3])]) -> Vec<Option<f64>>;
 
 static AWAY: OnceLock<Away> = OnceLock::new();
 
@@ -76,11 +78,10 @@ pub fn measure_with(kernel: Away) {
     let _ = AWAY.set(kernel);
 }
 
-/// The bodies that are nearest to a point, as far as the kernel can tell ([`measure_with`]): several where
-/// it is on all of them.
-pub(crate) fn nearest_ones(design: &Design, bodies: &[(ShapeId, [f64; 3])]) -> Vec<usize> {
-    let away = AWAY.get().and_then(|away| away(design, bodies));
-    away.map_or(Vec::new(), |away| all_nearest(&away))
+/// [`away`] by the kernel that is named ([`measure_with`]).
+pub(crate) fn measured_away(design: &Design, bodies: &[(ShapeId, [f64; 3])]) -> Vec<Option<f64>> {
+    let kernel = AWAY.get().filter(|_| !bodies.is_empty());
+    kernel.map_or(vec![None; bodies.len()], |away| away(design, bodies))
 }
 
 /// `E0921`: a group of the deliverable `root` that is moved as a whole, with something in it that moves or springs, for

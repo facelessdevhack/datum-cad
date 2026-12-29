@@ -1108,32 +1108,30 @@ pub fn layout_warnings(
     // extends a chain by `+X`, so `dy = dz = 0`). Any lateral offset beyond float
     // noise is the downstream tilt of an even-tooth driven gear.
     const OFF_AXIS_TOL: f64 = 1e-6;
-    let n = graph.parts.len();
-    let mut is_mesh_member = vec![false; n];
-    for e in &graph.edges {
-        let is_mesh = design
-            .connectors
-            .get(e.connector)
-            .map(|c| c.kind == ConnectorKind::GearMesh)
-            .unwrap_or(false);
-        if is_mesh {
-            if e.a < n {
-                is_mesh_member[e.a] = true;
-            }
-            if e.b < n {
-                is_mesh_member[e.b] = true;
-            }
+    let is_mesh = |e: &&AssemblyEdge| {
+        let connector = design.connectors.get(e.connector);
+        connector.is_some_and(|c| c.kind == ConnectorKind::GearMesh)
+    };
+    let meshes: Vec<&AssemblyEdge> = graph.edges.iter().filter(is_mesh).collect();
+    // By gear the first one of its train: the axis starts there, wherever that one stands.
+    let gears = meshes.iter().flat_map(|e| [e.a, e.b]);
+    let mut first: BTreeMap<usize, usize> = gears.map(|gear| (gear, gear)).collect();
+    loop {
+        let before = first.clone();
+        for e in &meshes {
+            let least = first[&e.a].min(first[&e.b]);
+            first.extend([(e.a, least), (e.b, least)]);
+        }
+        if first == before {
+            break;
         }
     }
     let mut diags = Vec::new();
-    for (member, &is_mesh) in is_mesh_member.iter().enumerate() {
-        if !is_mesh {
-            continue;
-        }
-        let Some(tf) = solved.placement(member) else {
+    for (member, first) in first {
+        let (Some(tf), Some(from)) = (solved.placement(member), solved.placement(first)) else {
             continue;
         };
-        let [_dx, dy, dz] = tf.trans;
+        let [_dx, dy, dz] = from.inverse().compose(&tf).trans;
         if dy.abs() > OFF_AXIS_TOL || dz.abs() > OFF_AXIS_TOL {
             let shape = graph.parts[member].shape;
             let span = design

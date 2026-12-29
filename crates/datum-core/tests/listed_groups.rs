@@ -24,8 +24,8 @@ fn away(design: &Design, shape: ShapeId, p: [f64; 3]) -> Option<f64> {
 
 fn machine(body: &str) -> CompileResult {
     datum_core::bodies::measure_with(|design, bodies| {
-        let all = bodies.iter().map(|&(shape, p)| away(design, shape, p));
-        all.collect()
+        let all = bodies.iter();
+        all.map(|&(shape, p)| away(design, shape, p)).collect()
     });
     let source = format!(
         "struct S {{ d: Length }}\nfn at(x: Length, y: Length, z: Length) -> Solid {{ \
@@ -255,6 +255,29 @@ fn a_group_that_stays_one_part_says_why() {
     }
 }
 
+// Value: protects=a group round copies is taken apart although each copy stays one part and is held as a whole;
+// fails_when=a connector on a copy is taken for one that could mean several parts; why_new=the usual way to hold a
+// copy; seam=none; no_claim=the parts of a copy
+#[test]
+fn a_group_round_copies_is_taken_apart() {
+    let result = machine(&format!(
+        "{TWO}{NESTED}    let plate = move(box(60mm, 10mm, 5mm), 0mm, 0mm, -5mm);
+    let pair = union(a, b);
+    let one = move(pair, 0mm, 0mm, 0mm);
+    let two = move(pair, 40mm, 0mm, 0mm);
+    glue(provide(plate.p, S {{ d: 1mm }}, at(5mm, 5mm, 0mm)), provide(one.low, S {{ d: 1mm }}, at(5mm, 5mm, 0mm)));
+    glue(provide(plate.q, S {{ d: 1mm }}, at(45mm, 5mm, 0mm)), provide(two.low, S {{ d: 1mm }}, at(45mm, 5mm, 0mm)));
+    emit assembly(move(union(plate, one, two), 0mm, 0mm, 5mm));
+"
+    ));
+    assert_eq!(names(&result), ["move/plate", "move/one", "move/two"]);
+    assert_eq!(unseen(&result).matches("more than once").count(), 2);
+    let design = result.design.as_ref().expect("a design");
+    let root = result.emits[0].shape.expect("a shape");
+    let solved = solve(design, &build_graph_for(design, root));
+    assert!(solved.disconnected.is_empty(), "{solved:?}");
+}
+
 // Value: protects=the source is still there for a command that reads it, which has to say that it did not look into
 // the group; fails_when=the listed form is what every command gets; why_new=the viewer and `simulate` are not moved
 // yet; seam=none; no_claim=which commands say so (`cli_groups.rs`)
@@ -294,4 +317,27 @@ fn a_bought_part_goes_with_its_group() {
     let root = result.emits[0].shape.expect("a shape");
     let graph = build_graph_for(design, root);
     assert!(solve(design, &graph).disconnected.is_empty(), "{is:?}");
+}
+
+// Value: protects=many groups inside one another are neither walked for hours nor passed without a word; fails_when=
+// each of them looks through the design; why_new=20,000 of them took minutes in `datum check`; seam=none; no_claim=where
+// the bound is
+#[test]
+fn very_deep_groups_stay_one_part_and_say_so() {
+    let deep = |levels: usize| {
+        let mut body = format!("{TWO}{GLUED}    let g0 = union(a, b);\n");
+        for i in 1..=levels {
+            body += &format!("    let g{i} = move(union(g{}), 1mm, 0mm, 0mm);\n", i - 1);
+        }
+        machine(&format!("{body}    emit assembly(g{levels});\n"))
+    };
+    let few = deep(30);
+    assert_eq!((names(&few).len(), unseen(&few)), (2, String::new()));
+    let many = deep(3_000);
+    assert_eq!(names(&many), ["g3000"]);
+    assert!(
+        unseen(&many).contains("inside one another"),
+        "{}",
+        unseen(&many)
+    );
 }

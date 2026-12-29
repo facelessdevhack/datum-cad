@@ -1563,6 +1563,11 @@ impl Joined {
         graph
     }
 
+    /// Whether a connector joins two parts of the `union` with this `id`.
+    pub(crate) fn is_joined(&self, id: ShapeId) -> bool {
+        self.groups.contains_key(&id)
+    }
+
     pub(crate) fn new(design: &Design, roots: &[ShapeId]) -> Self {
         let shapes = connector_shapes(design);
         let groups = joined_groups(design, &shapes);
