@@ -417,6 +417,11 @@ fn the_messages_of_a_drag_survive_json() {
             },
         ],
         joints: vec![joint.clone()],
+        glide: vec![GlideLink {
+            parent: 2,
+            node: 3,
+            origin: [260., 0., 5.],
+        }],
     };
     let position = JointPin::Position("37deg".into());
     let answers = [

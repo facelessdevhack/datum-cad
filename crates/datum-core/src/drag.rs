@@ -230,6 +230,19 @@ impl Drag {
         &self.home
     }
 
+    /// Parent, child and the child's joint origin in scene coordinates (mm),
+    /// in parent-first order. A fixed child uses its own origin.
+    pub fn glide_tree(&self) -> impl Iterator<Item = (usize, usize, [f64; 3])> + '_ {
+        self.walk.tree.iter().filter_map(|edge| {
+            let home = self.home.members.get(edge.child)?.as_ref()?;
+            let origin = match &edge.motion {
+                crate::mechanism::EdgeMotion::Joint { f_to, .. } => home.apply(f_to.trans),
+                crate::mechanism::EdgeMotion::Fixed(_) => home.trans,
+            };
+            Some((edge.parent, edge.child, origin))
+        })
+    }
+
     /// The joints whose value can be set: first those a parameter sets, then in the order of the
     /// source.
     pub fn rows(&self) -> &[Row] {

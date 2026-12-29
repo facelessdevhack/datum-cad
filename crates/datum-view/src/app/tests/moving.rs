@@ -90,6 +90,7 @@ fn movable(s: &Scene) -> Movable {
             ],
             parts,
             joints: vec![],
+            glide: vec![],
         }],
     }
 }
