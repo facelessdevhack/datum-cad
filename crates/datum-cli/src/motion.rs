@@ -555,6 +555,14 @@ fn clearance_lines(
                     .with_code("E0759"),
                 );
             }
+            Status::Indeterminate if c.open.contains(&(p.a, p.b)) => {
+                let (a, b) = (member_name(names, p.a), member_name(names, p.b));
+                let why = "a nut may be turned any way, or a bolt is without a locator, and as far as that may reach they meet";
+                out.push_str(&format!("    UNDECIDED: {a} / {b} — {why}\n"));
+                let told =
+                    format!("the clearance of {a} / {b} over the circulation is not known: {why}");
+                diags.push(Diagnostic::warning(told, spec.span).with_code("W0750"));
+            }
             Status::Indeterminate => {
                 out.push_str(&format!(
                     "    UNDECIDED: {} / {} — sampled ≥ {} mm (phase {} mm), not certified \

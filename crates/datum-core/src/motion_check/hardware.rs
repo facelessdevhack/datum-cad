@@ -19,7 +19,7 @@ use crate::mechanism::{place, UntracedTurn};
 /// So many ways for two bodies to be beside each other are swept one by one at most.
 const MAX_WAYS: usize = 100;
 
-/// So many collisions of a pair are told one by one at most.
+/// So many pieces of hardware are told one by one for a pair at most.
 const TOLD: usize = 4;
 
 type PoseAt<'a> = dyn FnMut(f64) -> Option<Vec<Option<Transform>>> + 'a;
@@ -56,7 +56,7 @@ pub(super) struct All {
 
 /// What is told of a pair of which one is hardware.
 struct Verdict {
-    /// The parts it is told of.
+    /// The parts it is told of, the smaller index first.
     parts: [usize; 2],
     status: Status,
     at: Option<f64>,
@@ -193,43 +193,57 @@ impl<'a> Hardware<'a> {
                 asked.push((both, p));
             }
         }
+        // (Before any of them is looked for.)
+        let is_exact =
+            |k: &usize| (k.checked_sub(members)).is_none_or(|k| self.bodies()[k].is_exact());
+        let exact: Vec<bool> = asked
+            .iter()
+            .map(|(both, _)| both.iter().all(is_exact))
+            .collect();
         let mut told: Vec<Verdict> = Vec::new();
-        for (both, found) in asked {
-            told.extend(self.verdict(both, found, s, pose_at, backend));
+        for ((both, found), was_exact) in asked.into_iter().zip(exact) {
+            told.extend(self.verdict((both, found, was_exact), s, pose_at, backend));
         }
-        for v in told {
-            let [a, b] = [v.parts[0].min(v.parts[1]), v.parts[0].max(v.parts[1])];
-            let known = pairs.iter_mut().find(|p| (p.a, p.b) == (a, b));
-            let Some(p) = known else {
-                pairs.push(PairMotion {
-                    a,
-                    b,
-                    status: v.status,
-                    certified: false,
-                    min_separation: None,
-                    at: v.at,
-                    overlap: None,
-                    looked: Vec::new(),
-                    detail: v.detail,
-                });
-                continue;
+        while let Some(first) = told.first() {
+            let parts = first.parts;
+            let is_same = |v: &Verdict| v.parts == parts;
+            let (these, others): (Vec<_>, Vec<_>) = told.into_iter().partition(is_same);
+            told = others;
+            let worst = |status, v: &Verdict| crate::joint::worst(status, v.status);
+            let status = these.iter().fold(Status::Pass, worst);
+            let at_worst: Vec<&Verdict> = these.iter().filter(|v| v.status == status).collect();
+            let more = match at_worst.len().saturating_sub(TOLD) {
+                0 => String::new(),
+                more => format!("; and {more} more like that"),
             };
-            let worst = crate::joint::worst(p.status, v.status);
-            if p.status != worst {
-                (p.status, p.certified, p.at) = (worst, false, v.at);
-                p.detail = v.detail;
-            } else if p.status == v.status && p.detail.matches("; ").count() < TOLD {
-                p.detail = format!("{}; {}", p.detail, v.detail);
+            let details = at_worst.iter().take(TOLD).map(|v| v.detail.as_str());
+            let detail = details.collect::<Vec<_>>().join("; ") + &more;
+            let [a, b] = parts;
+            let own = PairMotion {
+                a,
+                b,
+                status,
+                certified: false,
+                min_separation: None,
+                at: at_worst.first().and_then(|v| v.at),
+                overlap: None,
+                looked: Vec::new(),
+                detail,
+            };
+            match pairs.iter_mut().find(|p| (p.a, p.b) == (a, b)) {
+                None => pairs.push(own),
+                Some(p) if p.status == status => p.detail = format!("{}; {}", p.detail, own.detail),
+                Some(p) if crate::joint::worst(p.status, status) == status => *p = own,
+                Some(_) => {}
             }
         }
     }
 
     /// What is so of two bodies (a member, or `members` and more into the bodies of the room), of which the sweep of where they are
-    /// at most `found` something. `None`: they are clear.
+    /// at most `found` something; `was_exact`: that was of the two as they are. `None`: they are clear.
     fn verdict<B: GeometryBackend>(
         &mut self,
-        both: [usize; 2],
-        found: PairMotion,
+        (both, found, was_exact): ([usize; 2], PairMotion, bool),
         s: &Swept<'_>,
         pose_at: &mut PoseAt<'_>,
         backend: &mut B,
@@ -238,8 +252,7 @@ impl<'a> Hardware<'a> {
         let room = self.room.as_mut()?;
         let is_loose = |b: &Body| matches!(b.fitted.goes_with, GoesWith::Somewhere(_));
         let own = both.iter().filter_map(|k| k.checked_sub(members));
-        let mut own = own.map(|k| &room.bodies[k]);
-        if own.any(is_loose) {
+        if own.map(|k| &room.bodies[k]).any(is_loose) {
             room.look(backend);
         }
         let room = &*room;
@@ -269,7 +282,7 @@ impl<'a> Hardware<'a> {
         let whole = |status: Status, why: String| {
             let [(x, _), (y, _)] = [&a, &b].map(|o| o.told(s.names, None));
             Some(Verdict {
-                parts: [x, y],
+                parts: [x.min(y), x.max(y)],
                 status,
                 at: None,
                 detail: format!("{why}; left indeterminate, not reported clear"),
@@ -292,7 +305,7 @@ impl<'a> Hardware<'a> {
             }
         }
         let is_exact = |o: &One| o.body.is_none_or(Body::is_exact);
-        if is_exact(&a) && is_exact(&b) {
+        if was_exact && is_exact(&a) && is_exact(&b) {
             return Some(match found.status {
                 Status::Fail => collision((&a, &b), (0, 0), &found, "", s, pose_at, backend),
                 _ => {
@@ -301,8 +314,9 @@ impl<'a> Hardware<'a> {
                     } else {
                         &names[1]
                     };
+                    let [x, y] = [&a, &b].map(|o| o.told(s.names, None).0);
                     Verdict {
-                        parts: [&a, &b].map(|o| o.told(s.names, None).0),
+                        parts: [x.min(y), x.max(y)],
                         status: found.status,
                         at: found.at,
                         detail: format!("{own}: {}", found.detail),
@@ -489,7 +503,7 @@ fn collision(
         .overlap
         .map_or(String::new(), |v| format!(" ({v:.4}mm³ overlap)"));
     Verdict {
-        parts: [x, y],
+        parts: [x.min(y), x.max(y)],
         status: Status::Fail,
         at: found.at,
         detail: format!("{first} and {second} collide at driver {at}{shared}{where_ever}"),

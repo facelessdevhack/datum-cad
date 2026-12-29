@@ -14,6 +14,7 @@
 //! sweep turns is listed ([`MotionReport::unswept_free`], a note each).
 //! A `panel_mount(hole, part, nut)`'s NUT is swept with its panel: the panel's body is the
 //! panel with its nuts (a nut that cannot be placed leaves the panel's pairs INDETERMINATE).
+//! The screws, washers and nuts of the BOLTS are bodies of their own beside it ([`hardware`]).
 //!
 //! ## Samples
 //!

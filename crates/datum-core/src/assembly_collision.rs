@@ -16,7 +16,8 @@
 //! with no OCCT; the real-kernel collision tests live in `datum-occt`.
 //!
 //! A `panel_mount(hole, part, nut)`'s NUT is measured too: against every member
-//! except the part it is threaded onto (see [`NutCollision`] for the decision).
+//! except the part it is threaded onto (see [`NutCollision`] for the decision). So is every
+//! bolt with a locator, with its nut, against the parts that it does not join ([`BoltCollision`]).
 //!
 //! **Bounding-box prefilter (perf P1).** A boolean per pair is O(n²) kernel booleans
 //! (~11 000 for a ~150-member chain). Before the exact check, every member's
