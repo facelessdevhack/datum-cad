@@ -2676,8 +2676,8 @@ impl<'a> Evaluator<'a> {
             let mut members = crate::assembly::leaf_members(&self.design, root);
             if has_panel_nuts && members != [root] {
                 let graph = crate::assembly::build_graph_for(&self.design, root);
-                let fitted = crate::fitted::list(&self.design, &graph, &[]);
-                members.extend(fitted.iter().filter_map(|f| f.piece.made()));
+                let fitted = crate::fitted::pieces(&self.design, &graph);
+                members.extend(fitted.filter_map(|(.., piece)| piece.made()));
             }
             let scoped = matches!(self.design.shapes[root.0].kind, ShapeKind::Union)
                 .then(|| self.design.emitted_assembly_resolver(root));
