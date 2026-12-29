@@ -11,11 +11,10 @@ use super::{
     SweepSpec, TwistSpec, MOTION_CLEARANCE_ALLOWANCE,
 };
 use crate::assembly::{member_display_names, member_in_words, AssemblyGraph};
-use crate::assembly_collision::{
-    colliding_as_judged, member_box, spring_hardware, PRESS_FIT_ALLOWANCE,
-};
+use crate::assembly_collision::{colliding_as_judged, member_box, PRESS_FIT_ALLOWANCE};
 use crate::diag::{Diagnostic, Severity};
 use crate::discharge::Status;
+use crate::fitted::{self, GoesWith, Piece};
 use crate::geom::{GeometryBackend, Handle, Placements};
 use crate::ir::{Design, ShapeId};
 use crate::mounting::fmt;
@@ -450,23 +449,27 @@ fn bolt_in_a_part(
     /// The core of a thread is at least so much of it wide.
     const CORE: f64 = 0.75;
     let (design, graph) = (finished.design, finished.graph);
-    let hardware = spring_hardware(design, graph, &finished.solved, &finished.solids(), backend);
-    if hardware.is_empty() {
+    let mut screws = fitted::bodies(design, graph, &[]);
+    screws.retain(|f| {
+        matches!(
+            (f.piece, f.goes_with),
+            (Piece::Screw(_), GoesWith::Thread(_))
+        )
+    });
+    if screws.is_empty() {
         return None;
     }
+    let solids = finished.solids();
     let there: Vec<_> = (0..graph.parts.len())
         .map(|m| finished.there(m, backend))
         .collect();
-    for bolt in hardware {
-        let connector = design.connectors.get(bolt.connector)?;
-        let located = crate::assembly::connector_is_located(design, connector);
-        let part = connector
-            .fastener()
-            .and_then(|i| design.standard_parts.get(i));
-        let (Some(part), Some(pose), Ok(body), true) = (part, bolt.pose, bolt.handle, located)
-        else {
+    for screw in screws {
+        let bolt = screw.placed(design, (graph, &finished.solved), &solids, backend);
+        let part = (bolt.fitted.piece.bought()).and_then(|i| design.standard_parts.get(i));
+        let (Some(part), Some(pose), Ok(body)) = (part, bolt.pose, bolt.solid) else {
             continue;
         };
+        let bolt = bolt.fitted;
         let size = |of: &str| part.dimensions.get(of).map(|q| q.value);
         let Some((wide, long)) = size("nominal").zip(size("length")) else {
             continue;
@@ -478,9 +481,9 @@ fn bolt_in_a_part(
         let (Some(shank), Some(core)) = (shank(wide), shank(CORE * wide)) else {
             continue;
         };
-        let put_in = is_put_in(design, graph, bolt.members);
+        let put_in = is_put_in(design, graph, bolt.joins);
         for (m, solid) in there.iter().enumerate() {
-            let apart = !bolt.members.contains(&m) && (put_in || !is_bought(design, graph, m));
+            let apart = !bolt.joins.contains(&m) && (put_in || !is_bought(design, graph, m));
             let Some(solid) = solid.filter(|_| apart) else {
                 continue;
             };
