@@ -232,24 +232,35 @@ fn a_bolt_its_own_parts_keep_out_is_rejected() {
     );
 }
 
-// Value: protects=a bolt that is too short is rejected with both lengths, and the closing line fits that;
-// fails_when=it is ordered, or the closing line blames the tool alone; why_new=the closing line was written
-// for the tool; seam=none; no_claim=how long it has to be
+// Value: protects=a bolt that is too short is rejected with both lengths, and the closing line fits that; where its head
+// stands in another part, too, both faults are told; fails_when=it is ordered, the closing line blames the tool alone, or one
+// fault hides the other; why_new=the closing line was written for the tool; seam=none; no_claim=how long it has to be, which
+// of two faults the closing line names
 #[test]
 fn a_bolt_that_is_too_short_is_rejected_for_its_length() {
-    // Counterbores only 1 mm deep: 7 mm of the plate are left under the heads.
-    let edits = [
+    // Counterbores only 1 mm deep: 7 mm of the plate are left under the heads, which stand out of it by 3 mm.
+    let short = [
         ("17.5mm", "21mm"),
         ("cap_screw(M4, 12)", "cap_screw(M4, 6)"),
     ];
-    let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &edits);
-    assert_eq!(code, Some(1), "{out}\n{err}");
     let why = "`ISO 4762 M4x6` does not reach its thread: it is 6 mm long, and its head comes to rest on \
                `plate` (part #1) 7 mm from where `base` (part #0) begins";
+    // (A cover with room for them: 3.5 mm.)
+    let cover = "let cover = move(box(60mm, 30mm, 4mm), -30mm, -15mm, 22mm);";
+    let with_room = "let room = move(cylinder(8mm, 4.5mm, z), 0mm, 0mm, 21mm);
+    let cover = cut(move(box(60mm, 30mm, 8mm), -30mm, -15mm, 22mm), fuse(move(room, -20mm, 0mm, 0mm), move(room, 20mm, 0mm, 0mm)));";
+    let edits = [&short[..], &[(cover, with_room)]].concat();
+    let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &edits);
+    assert_eq!(code, Some(1), "{out}\n{err}");
     assert!(out.contains(why), "{out}");
     let last = err.lines().last().unwrap_or_default();
     assert!(last.contains("OBSTRUCTED fastener(s)"), "{err}");
     assert!(last.contains("does not reach its thread"), "{err}");
+    // Under the flat cover the heads stand in that as well.
+    let (code, out, err) = hardware("recessed_bolt_under_cover.datum", &short);
+    assert_eq!(code, Some(1), "{out}\n{err}");
+    let stands = "FAIL: `ISO 4762 M4x6` on `plate` / `cover` (part #2) — ";
+    assert!(out.contains(stands) && out.contains(why), "{out}");
 }
 
 // Value: protects=a hole has to be there, and deep enough, for the bolt's shank;
