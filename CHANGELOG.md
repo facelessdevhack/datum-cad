@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.45.0] - 2026-12-29
+
+### Fixed
+
+- **A machine whose parts collide or are stuck is told so soon again.** Since v0.46.42.0 every such part was searched for a way out for up to minutes. A part
+  that overlaps another one where it stands is not searched at all now, and `datum assembly` names the two that collide in the line on the order. All stuck
+  parts of a machine share one limit of work, whatever stands beside them (#572).
+
 ## [0.46.44.0] - 2026-12-28
 
 ### Changed

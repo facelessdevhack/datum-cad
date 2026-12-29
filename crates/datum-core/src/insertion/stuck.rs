@@ -97,6 +97,8 @@ pub(super) struct NeverIn {
     past: Vec<usize>,
     /// Whether paths with turns were searched for it there and none was found.
     no_turns: bool,
+    /// Which parts it collides with where it stands: nothing else is said of it then.
+    collides: Option<String>,
 }
 
 impl NeverIn {
@@ -707,9 +709,12 @@ impl SpringSearch<'_> {
         let mut asked = 0;
         for (member, there) in self.stay_on_their_own(backend, whole) {
             let past = self.least_in_the_way(backend, member, &there);
+            let collide = self.geom.colliding(backend, &there);
+            let collides = self.geom.who_collides(&collide, &[member]);
             let mut no_turns = false;
             // (The search has no such paths for a part that takes a spring.)
-            if !past.is_empty() && asked < SAID && !self.scene.is_spring_seat(member) {
+            let asks = collides.is_none() && !self.scene.is_spring_seat(member);
+            if !past.is_empty() && asked < SAID && asks {
                 asked += 1;
                 no_turns = self.leaves_on_no_path(backend, &there);
                 if !no_turns && self.paths.found.is_some() {
@@ -720,6 +725,7 @@ impl SpringSearch<'_> {
                 member,
                 past,
                 no_turns,
+                collides,
             });
         }
         out
@@ -786,10 +792,15 @@ impl SpringSearch<'_> {
             return (left.len() > 1 && !with_a_carry)
                 .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
         }
-        let said = |n: &&NeverIn| !n.past.is_empty() && !(carried && of_a_carry(n.member));
+        let said = |n: &&NeverIn| {
+            (!n.past.is_empty() || n.collides.is_some()) && !(carried && of_a_carry(n.member))
+        };
         let kept: Vec<&NeverIn> = never_in.iter().filter(said).collect();
         let each = kept.iter().take(SAID).map(|n| {
             let [own, past] = [&[n.member][..], &n.past].map(list);
+            if let Some(why) = &n.collides {
+                return format!("{own} finds no way in: {why}");
+            }
             let turns = match n.no_turns {
                 true => "ways with turns were tried without finding one",
                 false => "ways with turns were not looked for",
