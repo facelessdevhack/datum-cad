@@ -141,7 +141,7 @@ fn order(source: &str, distance: Distance) -> InsertionOrder {
 }
 
 fn is(order: &InsertionOrder, outcome: Says, why: &str) {
-    assert_eq!(says(&order), outcome, "{}", order.detail);
+    assert_eq!(says(order), outcome, "{}", order.detail);
     assert!(order.detail.contains(why), "{}", order.detail);
 }
 

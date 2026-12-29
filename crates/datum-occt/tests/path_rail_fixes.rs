@@ -149,10 +149,10 @@ fn an_undecided_threading_counts_only_for_the_state_it_was_met_in() {
     assert_eq!(says(&order), APART, "{order:#?}");
     assert_eq!(order.blocked, [3], "{}", order.detail);
     assert!(order.detail.contains("are trapped"), "{}", order.detail);
-    // With a wall across the left end too the carriage is still undecided at the end: that one
-    // does explain the parts left, and the verdict stays INDETERMINATE.
+    // With a wall across the left end too the carriage is still undecided at the end, and told; the plug
+    // is shut in all the same, and that is proven.
     let order = mounted(&with_a_bolt_and_a_sealed_plug("0mm", "106mm"));
-    assert!(order.is_indeterminate(), "{order:#?}");
+    assert_eq!(says(&order), APART, "{order:#?}");
     assert_eq!(order.blocked, [1, 3], "{}", order.detail);
     assert!(
         order.detail.contains("the carriage #1") && order.detail.contains("part #0"),

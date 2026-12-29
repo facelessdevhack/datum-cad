@@ -432,7 +432,7 @@ fn name(outcome: Says) -> OutcomeName {
 }
 
 fn is(order: &InsertionOrder, outcome: Says, why: &str) {
-    assert_eq!(says(&order), outcome, "{why}: {}", order.detail);
+    assert_eq!(says(order), outcome, "{why}: {}", order.detail);
 }
 
 // Value: protects=a square hole at the bottom of a recess, and a bore wider than the head under a slot, are places

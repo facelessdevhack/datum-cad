@@ -524,7 +524,12 @@ fn a_cover_over_one_of_two_holes_refuses_no_bolt() {
         let over = |x: f64| block([1.5 * x - 8.0, 16.0], 40.0, [5.5, 9.0]);
         let covered = [x, -x].map(|x| ordered(&with(&base, &nut, &over(x))));
         for order in &covered {
-            assert_ne!(says(&order), BOLTS, "{}", order.detail);
+            let said = says(order);
+            assert!(
+                matches!(said, Says::Ordered | Says::NotMeasured),
+                "{}",
+                order.detail
+            );
         }
         assert!(covered[0].detail.contains("at one of its holes"));
     }
