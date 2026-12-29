@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 /// So many pairs are named at most.
-const NAMED: usize = 3;
+pub(super) const NAMED: usize = 3;
 
 /// What was asked so far of the members where they stand.
 #[derive(Clone, Default)]

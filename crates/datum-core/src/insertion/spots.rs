@@ -500,7 +500,7 @@ impl Loose {
 
 /// The bolts that have a known place, those that are alike in one group, then each of the `fixed` ones in one of its own;
 /// and which bolts are in each.
-fn groups(bolts: &[Loose], fixed: &[(Rod, String)]) -> (Vec<Group>, Vec<Vec<usize>>) {
+pub(super) fn groups(bolts: &[Loose], fixed: &[(Rod, String)]) -> (Vec<Group>, Vec<Vec<usize>>) {
     let mut of_group: Vec<Vec<usize>> = Vec::new();
     for (i, bolt) in bolts.iter().enumerate().filter(|(_, b)| !b.rods.is_empty()) {
         match of_group.iter_mut().find(|g| bolts[g[0]].like == bolt.like) {

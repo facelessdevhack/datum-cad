@@ -2730,9 +2730,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   parts share where they sit may stay shared until they are apart, but it does not grow: a film of up to
   0.004 mm over the cross-section of the one that moves, never more than 1 mm³, or the press fit of a
   coaxial seat. A bolt has no such film: a hole 0.05 mm too shallow for it is too shallow.
-  Finding no way leaves the verdict as it was (trapped: exit `1`); where a measurement failed on the
-  way, or a body the mesher cannot follow slides along another, it is not certified (exit `3`), and
-  the message names the two. Where no way can exist at all (two parts collide where they stand, a part is
+  Finding no way is exit `3`; so is a measurement that failed on the way, or a body the mesher cannot
+  follow that slides along another, and the message names the two. Where no way can exist at all (two parts collide where they stand, a part is
   wider than every opening round it), the line ends with `proven: …` and the reason; without that datum has
   found none.
 - **Bolts and nuts in the order** — every bolt with its washer, and every panel nut, goes in as soon as the

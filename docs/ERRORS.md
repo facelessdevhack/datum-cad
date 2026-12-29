@@ -5270,7 +5270,8 @@ measured failure — not a false alarm.
 - `tool-blocked`: a part that the bolt holds is over its head. Open that part above the bolt.
 - `joint-blocked`, `chain-blocked`: a snap or keyed joint, or a ride's chain, goes together in one way, and its own parts are in
   that. Free the way of the push.
-- `parts-collide`: two parts, or a bolt and a part, stand in each other in the finished machine. Move one, or cut room for it.
+- `parts-collide`: two parts, or a bolt with its washer and nut and a part, stand in each other in the finished machine; or
+  bolts need more holes than there are with nothing in their way. Move one, or cut room for it.
 - `spring-refused`: the spring itself is refused where it stands, with the code that is named.
 - `stroke-blocked`: a coil is pressed together between its two seats along its axis, and one of them is in the way of the
   coil on that stroke. Clear the room of the coil up to its free length.

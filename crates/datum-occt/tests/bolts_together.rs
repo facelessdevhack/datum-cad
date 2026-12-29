@@ -168,7 +168,9 @@ fn a_cover_is_looked_for_at_every_hole() {
     let both = machine(&[A, B], 1)
         .with("right", half(2.0))
         .with("left", half(-22.0));
-    is(&both, COLLIDE, &["`right` (part #2)", "`left` (part #3)"]);
+    let of_each = "proven: wherever `ISO 4762 M3x12` is in the finished assembly, it collides \
+                   with `left` (part #3) at (-12, 0) mm (x, y) and with `right` (part #2) at (12, 0) mm (x, y)";
+    is(&both, COLLIDE, &[of_each]);
 }
 
 // Value: protects=each bolt needs a hole of its own, and one that takes it for good: more bolts than holes are refused with
@@ -204,13 +206,21 @@ fn each_bolt_needs_a_hole_of_its_own() {
             BOLTS,
             &["cannot both be put in: there is only one place for them, at (12, 0) mm"],
         );
-        // (Where a cover is over one hole of two: neither bolt stands in it wherever it is.)
+        // (Where a cover is over one hole of two, one of the bolts stands in it, whichever that is.)
         let one_open = || cover(&[(A, 9.0)]);
-        is(
+        let proven = "proven: `ISO 4762 M3x12` and `ISO 4762 M3x12-2` cannot both be put in: there is only one \
+                      place for them, at (12, 0) mm (x, y), for in the finished assembly they collide with `cover` \
+                      (part #2) at (-12, 0) mm (x, y)";
+        let order = is(
             &made(&[A, B], 2).with("cover", one_open()),
-            NotFound,
-            &["only one place for them, at (12, 0) mm"],
+            COLLIDE,
+            &[proven],
         );
+        assert_eq!(order.hopeless_hardware.len(), 2);
+        // (And over one of three, both may be in the others.)
+        let three = made(&[A, B, [0.0, 12.0]], 2);
+        let two_open = cover(&[(A, 9.0), ([0.0, 12.0], 9.0)]);
+        is(&three.with("cover", two_open), NotMeasured, &[]);
     }
     // (A strip on the lid is bolted through one of the holes, with locators: the bolt of the lid is in the other one.)
     let strip = |holes: &[Point]| {
@@ -443,7 +453,7 @@ fn ways(open: &[bool], left: usize, taken: &mut Vec<usize>, found: &mut Vec<bool
 }
 
 // Value: protects=what is said of several bolts in several holes under a cover with openings is what trying all ways to put
-// them in says: an order when each way has one, none when no way has, else undecided; fails_when=bolts are judged one by one,
+// them in says: an order when each way has one, proven to be none when no way has, else undecided; fails_when=bolts are judged one by one,
 // or a hole is forgotten; why_new=#327 and #333 were found one design at a time; seam=the right answer is worked out here;
 // no_claim=heads that touch, slots
 #[test]
@@ -475,7 +485,7 @@ fn many_bolts_in_many_holes_are_as_all_ways_to_put_them_in() {
                 (true, false) => Ordered,
                 (true, true) => NotMeasured,
                 (false, _) if bolts > holes.len() => BOLTS,
-                (false, _) => NotFound,
+                (false, _) => COLLIDE,
             };
             *met.entry(format!("{right:?}")).or_insert(0) += 1;
             let along = random.below(3) == 0;
@@ -492,12 +502,7 @@ fn many_bolts_in_many_holes_are_as_all_ways_to_put_them_in() {
                     return;
                 };
                 let order = ordered(&made.body());
-                let said = match says(&order) {
-                    // (Some of them stand in the cover: no way for these either.)
-                    COLLIDE => NotFound,
-                    said => said,
-                };
-                assert_eq!(said, *right, "{}\n{}", made.body(), order.detail);
+                assert_eq!(says(&order), *right, "{}\n{}", made.body(), order.detail);
             });
         }
     });
@@ -612,6 +617,50 @@ fn the_nut_of_a_bolt_needs_room() {
         &["`back` (part #0) is in the way of its nut"],
     );
     is_told(&through(12.0), Ordered, &[]);
+}
+
+// Value: protects=the nut of a bolt with a locator that stands in a third part is a proof, too, where no order is found;
+// fails_when=only screws and washers are read; why_new=#600; seam=hand geometry, and a ring under a head that is stuck
+// without a proof; no_claim=a bolt without a locator (`the_nut_of_a_bolt_needs_room`), slots, an order that is found past
+// the nut (the collision check tells of that one).
+#[test]
+fn the_nut_of_a_bolt_with_a_locator_in_a_third_part_is_proven() {
+    let under = |wide: f64| {
+        const POST: Point = [45.0, 0.0];
+        let back = less(
+            "plate(120mm, -10mm, -4mm)".to_string(),
+            &[round(A, [wide, -11.0, -3.0])],
+        );
+        let [post, head] = [[10.0, -5.0, 26.0], [13.0, 26.0, 32.0]].map(|bar| round(POST, bar));
+        let clear = |from: f64| [round(A, [3.4, from - 1.0, from + 6.0])];
+        let hole = square(POST, [10.6, -5.0, 2.0]);
+        let parts = [
+            ("back", format!("fuse({back}, {post}, {head})")),
+            ("base", plate([-4.0, 0.0], &clear(-4.0))),
+            ("lid", plate([0.0, 5.0], &clear(0.0))),
+            ("ring", less(round(POST, [24.0, -4.0, 1.0]), &[hole])),
+        ];
+        let at = |[x, y]: Point, z: f64| round([x, y], [3.0, z, z + 1.0]);
+        let glued = |k: usize, by: &str, spot: Point, z: f64| {
+            let spot = at(spot, z);
+            format!("glue(provide(back.g{k}, Hole {{ d: 3mm }}, {spot}), provide({by}.f{k}, Hole {{ d: 3mm }}, {spot}));\n")
+        };
+        let bolt = format!(
+            "bolt(provide(base.h, Hole {{ d: 3mm }}, {0}), provide(lid.h, Hole {{ d: 3mm }}, {0}), cap_screw(M3, 12), hex_nut(M3));\n",
+            at(A, 0.0)
+        );
+        let glue = [
+            glued(0, "base", [25.0, 25.0], -4.0),
+            glued(1, "lid", [25.0, 25.0], 0.0),
+            glued(2, "ring", [55.0, 0.0], -4.0),
+        ];
+        built(&parts, &(glue.concat() + &bolt))
+    };
+    let proven =
+        "proven: the nut `ISO 4032 M3` on `base` and `back` (part #0) collide where they stand";
+    is_told(&under(4.0), COLLIDE, &[proven]);
+    let order = ordered(&under(12.0));
+    assert_eq!(says(&order), NotFound, "{}", order.detail);
 }
 
 // Value: protects=too few places are told also where nobody knows about other bolts, in either order of the source;

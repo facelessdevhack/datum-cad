@@ -5,8 +5,9 @@
 //! read of the machine is in one place: [`Finished`]. An [`super::OrderOutcome::Blocked`] cannot be made without one, and
 //! nothing outside of this file makes one.
 
-use super::overlap::{collide, in_words};
-use super::spots::seats::Rod;
+use super::overlap::{collide, in_words, NAMED};
+use super::spots::seats::{seats, Rod, Seats};
+use super::spots::{groups, told, too_few, Loose};
 use super::{
     along_the_mates, InsertionOrder, JointMotion, LocatedGeom, Shares, SweepFrom, SweepSpec,
     TwistSpec, MOTION_CLEARANCE_ALLOWANCE,
@@ -17,10 +18,11 @@ use crate::assembly_collision::{
 };
 use crate::diag::{Diagnostic, Severity};
 use crate::discharge::Status;
+use crate::fitted::room::Room;
 use crate::fitted::{self, Fitted, GoesWith, Piece};
 use crate::geom::{BBox, GeometryBackend, Handle, Placements};
 use crate::ir::{Design, ShapeId};
-use crate::mounting::fmt;
+use crate::mounting::{and_list, fmt};
 
 mod apart;
 mod finished;
@@ -419,10 +421,11 @@ pub(super) fn explained(
         let finished = Finished::of(design, graph, &placed.placements, backend);
         let stuck: BTreeSet<usize> = (order.stuck_hardware.iter().map(|s| s.connector)).collect();
         let inside = bolts_in_parts(&finished, &stuck, backend);
-        let hopeless = inside.iter().map(|(bolt, _)| bolt.connector);
+        let hopeless = inside.iter().flat_map(|i| &i.connectors);
         order.hopeless_hardware.extend(hopeless);
         if order.proof().is_none() {
-            proof = of_the_bodies(&finished, &order.blocked, inside.first(), backend);
+            let inside = inside.into_iter().next().map(|i| i.why);
+            proof = of_the_bodies(&finished, &order.blocked, inside, backend);
         }
     }
     crate::ride_assembly::note("insertion order: whether there can be one", started);
@@ -433,11 +436,11 @@ pub(super) fn explained(
     .told(design, graph)
 }
 
-/// `inside`: a bolt that stands in a part.
+/// `inside`: that a bolt stands in a part.
 fn of_the_bodies(
     finished: &Finished,
     stuck: &[usize],
-    inside: Option<&(Fitted, usize)>,
+    inside: Option<Why>,
     backend: &mut impl GeometryBackend,
 ) -> Option<Proof> {
     let (design, graph) = (finished.design, finished.graph);
@@ -453,12 +456,8 @@ fn of_the_bodies(
             return Some(proof);
         }
     }
-    if let Some((bolt, m)) = inside {
-        if bolt.joins.contains(m) {
-            return Some(Why::Bolts.into());
-        }
-        let said = collide(&format!("`{}` and {}", bolt.name, called(*m)));
-        return Some(Why::Overlap { said }.into());
+    if let Some(why) = inside {
+        return Some(why.into());
     }
     let solids = finished.solids();
     let rigid = finished.rigid();
@@ -541,17 +540,44 @@ const STANDS_IN: f64 = 2.0 * PRESS_FIT_ALLOWANCE;
 /// The core of a thread is at least so much of it wide.
 const CORE: f64 = 0.75;
 
-/// The bolts and the washers that stand in a part, each with the first such part: with the head, or with more of the
-/// shank than a thread is deep. In the two parts that a bolt holds itself that is asked of the `stuck` ones (their
-/// connectors): they have no hole for it, and in the one under its head there is no thread either.
+/// So many common volumes are measured at most of the bolts that have several places.
+const MAX_MEASURED: usize = 4000;
+
+/// Bolts of which one stands in a part in every finished machine.
+struct Inside {
+    /// Theirs.
+    connectors: Vec<usize>,
+    why: Why,
+}
+
+impl Inside {
+    /// One with a place of its own: `what` of it stands in the part `m`.
+    fn one(finished: &Finished, bolt: &Fitted, what: &str, m: usize) -> Inside {
+        let names = member_display_names(finished.design, finished.graph);
+        let why = match bolt.joins.contains(&m) {
+            true => Why::Bolts,
+            false => Why::Overlap {
+                said: collide(&format!("{what} and {}", member_in_words(&names, m))),
+            },
+        };
+        Inside {
+            connectors: vec![bolt.connector],
+            why,
+        }
+    }
+}
+
+/// The bolts with a washer or a nut that stand in a part: with the head, or with more of the shank than a thread is deep.
+/// In the two parts that a bolt holds itself that is asked of the `stuck` ones (their connectors): they have no hole for
+/// it, and in the one under its head there is no thread either.
 fn bolts_in_parts(
     finished: &Finished,
     stuck: &BTreeSet<usize>,
     backend: &mut impl GeometryBackend,
-) -> Vec<(Fitted, usize)> {
+) -> Vec<Inside> {
     let (design, graph) = (finished.design, finished.graph);
-    let mut pieces = fitted::bodies(design, graph, &[]);
-    pieces.retain(|f| matches!(f.piece, Piece::Screw(_) | Piece::Washer(_)));
+    let mut pieces = fitted::list(design, graph, &[]);
+    pieces.retain(|f| !f.piece.is_panel_nut());
     if pieces.is_empty() {
         return Vec::new();
     }
@@ -562,14 +588,16 @@ fn bolts_in_parts(
             Some((solid, member_box(backend, solid)))
         })
         .collect();
-    let mut found = with_a_place(finished, (&pieces, stuck), &solids, &there, backend);
+    let lines: Vec<Fitted> = (pieces.iter().filter(|f| f.piece.is_on_a_line()))
+        .cloned()
+        .collect();
+    let mut found = with_a_place(finished, (&lines, stuck), &solids, &there, backend);
+    found.extend(nuts(finished, &pieces, &solids, &there, backend));
     if pieces
         .iter()
         .any(|f| matches!(f.goes_with, GoesWith::Somewhere(_)))
     {
-        found.extend(wherever_they_are(
-            finished, &pieces, &solids, &there, backend,
-        ));
+        found.extend(wherever_they_are(finished, &solids, &there, backend));
     }
     found
 }
@@ -578,11 +606,15 @@ type Solid = (Handle, Option<BBox>);
 
 /// How much (mm³) of `body` stands in `part`. `None`: that could not be measured.
 fn shared(backend: &mut impl GeometryBackend, body: Solid, part: Solid) -> Option<f64> {
-    let boxes = body.1.zip(part.1);
-    if boxes.is_some_and(|(a, b)| box_separation(&a, &b).is_some()) {
+    if are_apart(body.1, part.1) {
         return Some(0.0);
     }
     backend.common_volume(body.0, part.0).ok()
+}
+
+fn are_apart(a: Option<BBox>, b: Option<BBox>) -> bool {
+    let boxes = a.zip(b);
+    boxes.is_some_and(|(a, b)| box_separation(&a, &b).is_some())
 }
 
 /// [`bolts_in_parts`] of those with a locator.
@@ -592,7 +624,7 @@ fn with_a_place(
     solids: &[Option<Handle>],
     there: &[Option<Solid>],
     backend: &mut impl GeometryBackend,
-) -> Vec<(Fitted, usize)> {
+) -> Vec<Inside> {
     let (design, graph) = (finished.design, finished.graph);
     let fits_nowhere = never_fit(design, graph, stuck.iter().copied());
     let mut found = Vec::new();
@@ -635,7 +667,8 @@ fn with_a_place(
                 Some(shank? - core?)
             });
             if thread.is_some_and(|thread| whole - thread > STANDS_IN) {
-                found.push((piece.clone(), m));
+                let what = format!("`{}`", piece.name);
+                found.push(Inside::one(finished, piece, &what, m));
                 break;
             }
         }
@@ -643,56 +676,177 @@ fn with_a_place(
     found
 }
 
-/// [`bolts_in_parts`] of those without a locator, in parts that they do not hold: each at every place that it may have,
-/// where these are all there are.
-fn wherever_they_are(
+/// [`bolts_in_parts`] of the nuts of those with a locator, in parts that they do not hold: as round as it is whatever way
+/// it is turned, on each face that it may bear on.
+fn nuts(
     finished: &Finished,
     pieces: &[Fitted],
     solids: &[Option<Handle>],
     there: &[Option<Solid>],
     backend: &mut impl GeometryBackend,
-) -> Vec<(Fitted, usize)> {
+) -> Vec<Inside> {
     let (design, graph) = (finished.design, finished.graph);
-    let settled = super::spots::settle(design, graph, &finished.solved, solids, false, backend);
+    let has_a_place = |f: &Fitted| {
+        matches!(f.piece, Piece::Holder(_))
+            && f.goes_with.fixed().is_some()
+            && is_put_in(design, graph, f.joins)
+    };
+    if !pieces.iter().any(has_a_place) {
+        return Vec::new();
+    }
+    let names = member_display_names(design, graph);
+    let room = Room::of(design, (graph, &finished.solved), solids, backend);
     let mut found = Vec::new();
-    for bolt in settled.bolts.iter().filter(|b| b.complete) {
-        let is_it =
-            |f: &&Fitted| f.connector == bolt.connector && matches!(f.piece, Piece::Screw(_));
-        let piece = pieces.iter().find(is_it);
-        // (Its places are read off both of its parts.)
-        let made = !never_fit(design, graph, [bolt.connector]).is_empty();
-        let Some(piece) = piece.filter(|_| made) else {
+    let nuts = room.bodies.iter().filter(|b| has_a_place(&b.fitted));
+    for nut in nuts.filter(|b| b.open.is_none()) {
+        let places: Option<Vec<Handle>> = nut.places.iter().map(|p| p.surely).collect();
+        let Some(places) = places.filter(|p| !p.is_empty()) else {
             continue;
         };
-        let mut in_a_part = |rod: &Rod| {
-            let [shank, others @ ..] = rod.pieces;
-            let [r, from, to] = shank;
-            let pieces = std::iter::once([CORE * r, from, to]).chain(others);
-            // (What of it is there wherever in its play it stands.)
-            let pieces = pieces.map(|[r, from, to]| [r - rod.play, from, to]);
-            let bodies: Vec<Solid> = pieces
-                .filter(|[r, from, to]| *r > 0.0 && to > from)
-                .filter_map(|[r, from, to]| {
-                    let body = backend.cylinder(2.0 * r, to - from).ok()?;
-                    let body = backend.translate(body, rod.at[0], rod.at[1], from).ok()?;
-                    Some((body, member_box(backend, body)))
-                })
-                .collect();
-            let mut others = there.iter().enumerate();
-            others.find_map(|(m, part)| {
-                let part = part.filter(|_| !bolt.members.contains(&m))?;
-                let mut bodies = bodies.iter();
-                let inside = |v: f64| v > STANDS_IN;
-                let stands = bodies.any(|&b| shared(backend, b, part).is_some_and(inside));
-                stands.then_some(m)
-            })
-        };
-        let mut parts = bolt.rods.iter().map(&mut in_a_part);
-        if let Some(Some(first)) = parts.next() {
-            if parts.all(|m| m.is_some()) {
-                found.push((piece.clone(), first));
-            }
+        let of: Vec<Solid> = (places.into_iter())
+            .map(|p| (p, member_box(backend, p)))
+            .collect();
+        let mut others = there.iter().enumerate();
+        let within = others.find_map(|(m, part)| {
+            let part = part.filter(|_| !nut.fitted.joins.contains(&m))?;
+            let stands = |b: &Solid| shared(backend, *b, part).is_some_and(|v| v > STANDS_IN);
+            of.iter().all(stands).then_some(m)
+        });
+        if let Some(m) = within {
+            let what = nut.told(None, &names[nut.part(None)]);
+            found.push(Inside::one(finished, &nut.fitted, &what, m));
         }
     }
     found
+}
+
+/// [`bolts_in_parts`] of those without a locator, in parts that they do not hold: at the places that each may have, where
+/// these are all there are. One that stands in a part at all of them, or several that have too few others.
+fn wherever_they_are(
+    finished: &Finished,
+    solids: &[Option<Handle>],
+    there: &[Option<Solid>],
+    backend: &mut impl GeometryBackend,
+) -> Vec<Inside> {
+    let (design, graph) = (finished.design, finished.graph);
+    let names = member_display_names(design, graph);
+    let settled = super::spots::settle(design, graph, &finished.solved, solids, false, backend);
+    let mut left = MAX_MEASURED;
+    let mut in_a_part = |bolt: &Loose, rod: &Rod| {
+        let [shank, others @ ..] = rod.pieces;
+        let [r, from, to] = shank;
+        let pieces = std::iter::once([CORE * r, from, to]).chain(others);
+        // (What of it is there wherever in its play it stands.)
+        let pieces = pieces.map(|[r, from, to]| [r - rod.play, from, to]);
+        let bodies: Vec<Solid> = pieces
+            .filter(|[r, from, to]| *r > 0.0 && to > from)
+            .filter_map(|[r, from, to]| {
+                let body = backend.cylinder(2.0 * r, to - from).ok()?;
+                let body = backend.translate(body, rod.at[0], rod.at[1], from).ok()?;
+                Some((body, member_box(backend, body)))
+            })
+            .collect();
+        let mut others = there.iter().enumerate();
+        others.find_map(|(m, part)| {
+            let part = part.filter(|_| !bolt.members.contains(&m))?;
+            let near = bodies.iter().filter(|b| !are_apart(b.1, part.1));
+            let mut near = near.take_while(|_| {
+                let may = left > 0;
+                left = left.saturating_sub(1);
+                may
+            });
+            let inside = |v: f64| v > STANDS_IN;
+            let stands = near.any(|&b| shared(backend, b, part).is_some_and(inside));
+            stands.then_some(m)
+        })
+    };
+    // (Their places are read off both of their parts.)
+    let made = never_fit(design, graph, settled.bolts.iter().map(|b| b.connector));
+    let known = |b: &&Loose| b.complete && !b.rods.is_empty() && made.contains(&b.connector);
+    let mut bolts: Vec<(Loose, Vec<Option<usize>>)> = Vec::new();
+    for bolt in settled.bolts.iter().filter(known) {
+        let is_same = |o: &&(Loose, _)| o.0.like == bolt.like && o.0.rods == bolt.rods;
+        let by = match bolts.iter().find(is_same) {
+            Some((_, by)) => by.clone(),
+            None => bolt.rods.iter().map(|rod| in_a_part(bolt, rod)).collect(),
+        };
+        bolts.push((bolt.clone(), by));
+    }
+    let what_is_there = |of: &[&(Loose, Vec<Option<usize>>)]| {
+        let mut by: Vec<(usize, Vec<[f64; 2]>)> = Vec::new();
+        let each = of.iter().flat_map(|(bolt, by)| bolt.rods.iter().zip(by));
+        for (rod, m) in each.filter_map(|(rod, m)| Some((rod, (*m)?))) {
+            match by.iter_mut().find(|(o, _)| *o == m) {
+                Some((_, at)) if at.contains(&rod.at) => {}
+                Some((_, at)) => at.push(rod.at),
+                None => by.push((m, vec![rod.at])),
+            }
+        }
+        by
+    };
+    let (nowhere, others): (Vec<_>, Vec<_>) =
+        (bolts.iter()).partition(|(_, by)| by.iter().all(|m| m.is_some()));
+    let mut found: Vec<Inside> = Vec::new();
+    for one in nowhere {
+        let bolt = format!("`{}`", one.0.name);
+        let by = what_is_there(&[one]);
+        let said = match &by[..] {
+            [(m, _)] => collide(&format!("{bolt} and {}", member_in_words(&names, *m))),
+            _ => format!(
+                "wherever {bolt} is in the finished assembly, it collides {}",
+                at_each(&names, &by)
+            ),
+        };
+        found.push(Inside {
+            connectors: vec![one.0.connector],
+            why: Why::Overlap { said },
+        });
+    }
+    let clear = others.iter().map(|(bolt, by)| {
+        let mut bolt = bolt.clone();
+        let mut by = by.iter();
+        bolt.rods.retain(|_| by.next().is_some_and(|m| m.is_none()));
+        bolt
+    });
+    let clear: Vec<Loose> = clear.collect();
+    let (groups, of_group) = groups(&clear, &[]);
+    if let Seats::TooFew {
+        groups: few,
+        places,
+        beside,
+    } = seats(&groups)
+    {
+        let of = few.iter().flat_map(|&g| of_group[g].iter().copied());
+        let of: Vec<&(Loose, _)> = of.map(|i| others[i]).collect();
+        let by = what_is_there(&of);
+        // (Else they are too many for the parts that they hold.)
+        if !by.is_empty() {
+            let of_them: Vec<String> = of.iter().map(|b| b.0.name.clone()).collect();
+            let places: Vec<[f64; 2]> = places.iter().map(|&(g, k)| groups[g].rods[k].at).collect();
+            let said = format!(
+                "{}, for in the finished assembly they collide {}",
+                too_few(&of_them, &places, beside),
+                at_each(&names, &by)
+            );
+            found.push(Inside {
+                connectors: of.iter().map(|b| b.0.connector).collect(),
+                why: Why::Overlap { said },
+            });
+        }
+    }
+    found
+}
+
+/// With which parts, each at which places.
+fn at_each(names: &[String], by: &[(usize, Vec<[f64; 2]>)]) -> String {
+    let with = |(m, at): &(usize, Vec<[f64; 2]>)| {
+        format!("with {} at {}", member_in_words(names, *m), told(at))
+    };
+    let mut all: Vec<String> = by.iter().take(NAMED).map(with).collect();
+    match by.len().saturating_sub(NAMED) {
+        0 => {}
+        1 => all.push("with one more part".to_string()),
+        more => all.push(format!("with {more} more parts")),
+    }
+    and_list(&all)
 }
