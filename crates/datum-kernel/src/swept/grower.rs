@@ -1,0 +1,1155 @@
+//! A solid grown by a distance on every side, face by face.
+//!
+//! A plane, a cylinder and their like have one of their own kind beside them. On a spline face every point goes out along
+//! its normal, and the new face is the spline through the moved points, with the same parameters, so its borders stay where
+//! they were on it. Along a sharp outer edge the faces part, and a rounding goes between them.
+//!
+//! Where two faces meet at a flat angle, the edge and its corners go out once, along one direction for all faces there, and
+//! the grown faces end in it (`bend.rs`). That direction is the mean of the normals, and so long that no face comes nearer
+//! than the distance. How far that is says whether an angle is flat ([`FARTHEST`]). A plane, a cylinder and their like stay
+//! what they are, and their neighbours end in their borders; where two of them meet at a flat angle something is left
+//! between them, as wide as the distance times the angle.
+//!
+//! In a crease tighter than the distance the grown faces run through each other, and along a sharp inner edge they do so
+//! everywhere. The faces are cut where they cross.
+//!
+//! This file reads the solid and says where each corner goes, `outward.rs` moves the edges and faces and makes the
+//! roundings, `bend.rs` brings faces to common borders, `assemble.rs` joins them to a solid, and `untangle.rs` cuts that
+//! where it runs through itself.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use occt_bndbase::uv_bounds::uv_bounds;
+use occt_geom::geom2d::{Curve2d, GeomCurve2d, HCurve2d};
+use occt_geom::{GeomCurve, GeomSurface, HCurve, HSurface, Surface};
+use occt_gp::{Pnt, Vec3};
+use occt_topo::brep::tool;
+use occt_topo::top_exp::{self, map_shapes};
+use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Vertex};
+
+use super::assemble::spline_2d;
+use super::bend::Bend;
+use super::creases::crossings;
+use super::grow::{room_round, Source, ROOM};
+use super::outward::{even, MovedEdge, Sides};
+use super::settle::loosest;
+use super::{each, Crossing};
+use crate::error::{fail, Answer};
+
+/// Above so many faces a part is fitted less exactly at first (what that leaves off is fitted again: `held.rs`), and only
+/// cut if it has sharp inner edges ([`Grower::grown`]).
+pub(super) const MANY: usize = 1000;
+/// mm between a grown face and where its points belong. Seen along a flat side, an edge and the outline beside it can be a
+/// billionth of a mm apart, and what the fit strays by puts them in the wrong order. With [`MANY`] faces more would take too
+/// long.
+const CLOSE: f64 = 1e-8;
+const CLOSE_MANY: f64 = 1e-6;
+/// Part of the distance: [`CLOSE`] for a large one.
+const CLOSE_OF_DISTANCE: f64 = 3e-8;
+/// Part of how far the part's own faces are from their edges, up to [`CLOSE_MANY`]: more poles would only follow how loose
+/// the part itself is.
+const CLOSE_PART: f64 = 1e-2;
+/// Two faces that meet at a flat angle get one common border, at a larger one the edge is a real one. The angle is flat as
+/// long as that border strays from the distance by no more than a part of it. This is the one place that says how far.
+///
+/// Between two spline faces it is too far out, by `distance * angle^2 / 8`: the part is only a little loose there. That may
+/// be this part, and no more than so many mm: 16.1 degrees up to 0.2 mm, 13.1 at 0.3, 7.2 at 1. A rounding there would be so
+/// narrow that its borders run into each other in a sweep. At a corner several flat angles add up. If its way strays by more
+/// mm than that, and by more than the part's own edges are loose, the part is not grown.
+const LOOSER: f64 = 1e-2;
+pub(super) const FARTHEST: f64 = 2e-3;
+/// Part of the distance. Beside an exact face the other one has to go all the way, and comes too near, by `distance *
+/// angle^2 / 2`. That is what a part gets stuck on, and to slide so far beside neighbours that do not, a patch needs a
+/// hundred poles each way. So the angle is smaller: 2.6 degrees.
+const NEARER: f64 = 1e-3;
+/// Two exact faces cannot follow a common border. At an outer edge they meet half way as long as a rounding would be
+/// narrower than this (mm) and they turn by less than this (degrees), at an inner one up to the last of these angles.
+const NARROW: f64 = 5e-3;
+const FLAT_OUTER: f64 = 5.0;
+const FLAT_INNER: f64 = 2.0;
+/// Beside an exact face the other one slides along itself by the distance times the angle. An edge that is not so many times
+/// as long has no room for that: then there is a rounding, if it would not be too narrow.
+const ROOM_TO_SLIDE: f64 = 10.0;
+/// mm. A face that is farther from a place of its edge has a gap there, and keeps it. Its border can also just run along the
+/// edge at another pace; so many steps find what lies side by side.
+const GAP: f64 = 1e-6;
+const PACES: usize = 6;
+/// mm. Faces whose points an edge or a corner takes farther from where their normals do have to be bent.
+pub(super) const BENT: f64 = 1e-7;
+
+/// mm that an edge of the grown part may be from its faces, if the part itself has none that is looser. More is a face in
+/// the wrong place.
+const LOOSE: f64 = 1e-2;
+
+pub(super) struct Use {
+    pub face: usize,
+    /// Against the edge, seen from outside.
+    pub reversed: bool,
+    pub at: HCurve2d,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Meeting {
+    /// The faces go on into each other.
+    Smooth,
+    /// The grown faces part.
+    Outer,
+    /// The grown faces run through each other.
+    Inner,
+}
+
+pub(super) struct Border {
+    pub curve: HCurve,
+    pub from: f64,
+    pub to: f64,
+    pub ends: [usize; 2],
+    pub uses: [Use; 2],
+    pub meeting: Meeting,
+    /// Whether the edge is off the borders of its two faces ([`GAP`]): beside it, or because a border runs along it at
+    /// another pace.
+    pub gaps: [bool; 2],
+    /// How far (mm) these two are from it.
+    pub off: [f64; 2],
+}
+
+impl Border {
+    /// Whether each of the two grown faces has an edge of its own here.
+    pub fn is_apart(&self) -> bool {
+        self.meeting != Meeting::Smooth
+    }
+    pub fn along(&self, part: f64) -> f64 {
+        self.from + (self.to - self.from) * part
+    }
+
+    /// `on(t)` is the place of a border of a face at `t`. Its place beside the one of the edge at `t`, or the edge's beside
+    /// the one of the border.
+    fn beside(&self, t: f64, on: &dyn Fn(f64) -> Answer<Pnt>, is_of_edge: bool) -> Answer<f64> {
+        let mut out = t;
+        for _ in 0..PACES {
+            let (of_edge, of_border) = if is_of_edge { (out, t) } else { (t, out) };
+            let edge = self.curve.d1(of_edge)?;
+            let speed = edge.d1.square_magnitude();
+            if speed < 1e-20 {
+                break;
+            }
+            let ahead = Vec3::from_points(&edge.p, &on(of_border)?).dot(&edge.d1) / speed;
+            out += if is_of_edge { ahead } else { -ahead };
+            out = out.max(self.from).min(self.to);
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Piece {
+    /// This edge, and which of its uses.
+    Edge(usize, usize),
+    Tip(usize),
+}
+
+pub(super) struct Side {
+    pub was: Face,
+    pub surface: HSurface,
+    /// 1 where the surface's own normal points out of the solid, else -1.
+    pub sign: f64,
+    pub u0: f64,
+    pub u1: f64,
+    pub v0: f64,
+    pub v1: f64,
+    pub wires: Vec<Vec<Piece>>,
+}
+
+impl Side {
+    /// `u` and `v` as parts (0 to 1) of its bounds.
+    pub fn place(&self, u: f64, v: f64) -> (f64, f64) {
+        (
+            self.u0 + (self.u1 - self.u0) * u,
+            self.v0 + (self.v1 - self.v0) * v,
+        )
+    }
+
+    /// Whether it is no spline: then it stays what it is.
+    pub fn is_exact(&self) -> bool {
+        !matches!(*self.surface, Surface::BSpline(_))
+    }
+
+    /// The direction out of the solid.
+    pub fn normal(&self, u: f64, v: f64) -> Answer<Vec3> {
+        occt_parallel::tick();
+        let (middle_u, middle_v) = ((self.u0 + self.u1) / 2.0, (self.v0 + self.v1) / 2.0);
+        let at = |inwards: f64| -> Answer<Option<Vec3>> {
+            let d = self
+                .surface
+                .d1(u + (middle_u - u) * inwards, v + (middle_v - v) * inwards)?;
+            let n = d.d1u.crossed(&d.d1v);
+            let m = n.magnitude();
+            let is_one = m > 1e-9 * (d.d1u.magnitude() + d.d1v.magnitude());
+            Ok(is_one.then(|| n * (self.sign / m)))
+        };
+        if let Some(n) = at(0.0)? {
+            return Ok(n);
+        }
+        // A pole, or a corner where two sides of a patch run on in one line, has no direction of its own: go on in a line
+        // from two places beside it.
+        let mut inwards = 1e-6;
+        while inwards < 1e-2 {
+            if let (Some(n), Some(further)) = (at(inwards)?, at(2.0 * inwards)?) {
+                return Ok((n * 2.0 - further).normalized()?);
+            }
+            inwards *= 10.0;
+        }
+        fail!("a face has a place without a direction")
+    }
+
+    pub fn away(&self, u: f64, v: f64, by: f64) -> Answer<Pnt> {
+        Ok(self
+            .surface
+            .d0(u, v)?
+            .translated(&(self.normal(u, v)? * by)))
+    }
+
+    pub fn bent_away(&self, u: f64, v: f64, by: f64, bend: &Bend) -> Answer<Pnt> {
+        let n = self.normal(u, v)?;
+        let to = n * by + bend.at(u, v, &n);
+        Ok(self.surface.d0(u, v)?.translated(&to))
+    }
+
+    /// Whether the grown face `moved` folds over itself: this one bends inwards more tightly than the distance.
+    fn turns_over(&self, moved: &HSurface) -> Answer<bool> {
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let part = |k: i32| (f64::from(k) + 0.02) / 12.04;
+                let (u, v) = self.place(part(i), part(j));
+                let d = moved.d1(u, v)?;
+                if d.d1u.crossed(&d.d1v).dot(&self.normal(u, v)?) * self.sign < 0.0 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn normals(&self) -> Answer<Vec<Vec3>> {
+        let part = |k: i32| (f64::from(k) + 0.02) / 4.04;
+        (0..25)
+            .map(|k| {
+                let (u, v) = self.place(part(k % 5), part(k / 5));
+                self.normal(u, v)
+            })
+            .collect()
+    }
+}
+
+/// Where a side of a face is a single point: the pole of a ball, which stays one, or the tip of a cone, which opens to a
+/// circle with a cap on it.
+pub(super) struct Tip {
+    pub face: usize,
+    pub corner: usize,
+    pub reversed: bool,
+    pub opens: bool,
+    pub from: f64,
+    pub to: f64,
+    pub at: HCurve2d,
+}
+
+/// The faces round a corner that go on smoothly into each other move it to one place: they are a group.
+#[derive(Default)]
+pub(super) struct Corner {
+    /// Per face.
+    pub group: BTreeMap<usize, usize>,
+    /// Per group: the direction it goes.
+    pub away: Vec<Vec3>,
+}
+
+pub(super) struct Grower {
+    pub solid: Shape,
+    pub by: f64,
+    /// The roundings are splines, also where they could be cylinders and tori.
+    pub splines: bool,
+    pub close: f64,
+    pub faces: Vec<Side>,
+    pub edges: Vec<Border>,
+    pub points: Vec<Pnt>,
+    pub tips: Vec<Tip>,
+    pub corners: Vec<Corner>,
+    /// Per face, where it does not end where its own normals take its border: how it gets there.
+    pub bends: Vec<Option<Bend>>,
+    /// How far (mm) the common borders are from the distance at most.
+    pub stray: f64,
+    /// Per face, where it is one whole patch: its edges.
+    pub sides: Vec<Option<Sides>>,
+    /// Per edge and per face: what it becomes.
+    pub moved_edges: Vec<MovedEdge>,
+    pub moved_faces: Vec<HSurface>,
+    /// Which of them are fitted a second time, closely: the first fit was too far off (`held.rs`).
+    pub close_edges: Vec<bool>,
+    pub close_faces: Vec<bool>,
+    /// The faces that lie in a crease tighter than the distance.
+    pub tight: Vec<bool>,
+}
+
+impl Grower {
+    /// Every edge and face of `solid` moved out by `by` (mm).
+    pub fn new(solid: &Shape, by: f64, splines: bool) -> Answer<Grower> {
+        let mut g = read(solid)?;
+        (g.by, g.splines) = (by, splines);
+        let off = g.lay_borders()?;
+        g.close = if g.faces.len() <= MANY {
+            let close = (off * CLOSE_PART).clamp(CLOSE, CLOSE_MANY);
+            close.max(by * CLOSE_OF_DISTANCE)
+        } else {
+            CLOSE_MANY
+        };
+        let shortest = g.shortest()?;
+        let meetings = each(g.edges.len(), |i| {
+            let e = &g.edges[i];
+            g.meeting(e, shortest[e.ends[0]].min(shortest[e.ends[1]]))
+        });
+        for (e, meeting) in g.edges.iter_mut().zip(meetings) {
+            e.meeting = meeting?;
+        }
+        g.corners = g.all_corners()?;
+        g.check_tips()?;
+        let (stray, at) = g.farthest_stray()?;
+        g.stray = stray;
+        if g.stray > FARTHEST.max(loosest(solid)) {
+            let edge = g.edges[at].curve.d0(g.edges[at].along(0.5))?;
+            fail!("the faces round a corner do not go one way{}", near(&edge));
+        }
+        let bends = each(g.faces.len(), |i| g.bend(i));
+        g.bends = bends.into_iter().collect::<Answer<_>>()?;
+        g.move_all()?;
+        let tight = each(g.faces.len(), |i| g.faces[i].turns_over(&g.moved_faces[i]));
+        g.tight = tight.into_iter().collect::<Answer<_>>()?;
+        Ok(g)
+    }
+
+    /// Whether its first fit is a rough one.
+    pub fn is_large(&self) -> bool {
+        self.faces.len() > MANY
+    }
+
+    /// How far (mm) from the distance anything that is grown may be: as far as a common border, or as a corner here goes.
+    pub fn may_stray(&self) -> f64 {
+        (self.by * LOOSER).min(FARTHEST).max(self.stray)
+    }
+
+    pub fn is_tight(&self) -> bool {
+        self.tight.contains(&true)
+    }
+
+    /// The grown solid, its faces cut where they run through each other. With `leave` they stay as they are; none where that
+    /// makes no difference, or where it has sharp inner edges: it is open along these before it is cut.
+    ///
+    /// A part with more than [`MANY`] faces is cut only if it has sharp inner edges. Else the sweep gets the lines in which
+    /// its faces cross, and with `leave` not even these. Other parts get them if they are left: the sweep of a cut part
+    /// comes out more often, and sooner.
+    pub fn grown(&self, leave: bool) -> Answer<Option<Source>> {
+        let shape = self.assembled()?;
+        // The kernel calls a solid valid however loose an edge says it is.
+        if loosest(&shape) > LOOSE.max(4.0 * loosest(&self.solid)) {
+            let off = |i: usize| self.moved_edges[i].loose.into_iter().fold(0.0, f64::max);
+            let most = (0..self.edges.len()).max_by(|a, b| off(*a).total_cmp(&off(*b)));
+            let place = most.map(|i| self.edges[i].curve.d0(self.edges[i].along(0.5)));
+            let place = place.transpose()?.map_or(String::new(), |p| near(&p));
+            fail!("an edge of the grown part does not lie on its faces{place}");
+        }
+        let with = |shape: Shape, crossings: Vec<Crossing>| {
+            Ok(Some(Source {
+                shape,
+                grown: true,
+                crossings,
+            }))
+        };
+        let is_tangled = self.edges.iter().any(|e| e.meeting == Meeting::Inner);
+        if self.is_large() && !is_tangled {
+            return match (self.is_tight(), leave) {
+                (false, true) => Ok(None),
+                (true, false) => {
+                    let room = room_round(&self.creases()?, self.by, ROOM)?;
+                    let crossings = crossings(self, &shape, &room)?;
+                    with(shape, crossings)
+                }
+                _ => with(shape, Vec::new()),
+            };
+        }
+        if leave && is_tangled {
+            return Ok(None);
+        }
+        let faces: Vec<Shape> = Explorer::find(&shape, ShapeEnum::Face).collect();
+        let tangle = self.tangle(&faces)?;
+        if !leave {
+            return with(self.untangled(&shape, &tangle)?, Vec::new());
+        }
+        if tangle.pairs.is_empty() {
+            return Ok(None);
+        }
+        let crossings = crossings(self, &shape, &tangle.rooms(&faces)?)?;
+        with(shape, crossings)
+    }
+
+    /// The faces of the creases that are tighter than the distance, with their normals.
+    pub fn creases(&self) -> Answer<Vec<(Face, Vec<Vec3>)>> {
+        (self.faces.iter().zip(&self.tight))
+            .filter(|(_, tight)| **tight)
+            .map(|(f, _)| Ok((f.was.clone(), f.normals()?)))
+            .collect()
+    }
+
+    /// The direction out of the solid at place `t` of an edge, on the face of its use `side`.
+    pub fn normal_at(&self, e: &Border, side: usize, t: f64) -> Answer<Vec3> {
+        let t = if e.gaps[side] {
+            e.beside(t, &|t| self.on_border(e, side, t), false)?
+        } else {
+            t
+        };
+        let q = e.uses[side].at.d0(t)?;
+        self.faces[e.uses[side].face].normal(q.x(), q.y())
+    }
+
+    pub fn on_border(&self, e: &Border, side: usize, t: f64) -> Answer<Pnt> {
+        let q = e.uses[side].at.d0(t)?;
+        Ok(self.faces[e.uses[side].face].surface.d0(q.x(), q.y())?)
+    }
+
+    /// The place of an edge beside place `t` of the border of a face, from end to end: at a corner the borders of the face
+    /// agree where that is, however far they are from their edges.
+    pub fn on_edge(&self, e: &Border, side: usize, t: f64) -> Answer<f64> {
+        if e.gaps[side] {
+            self.side_by_side(e, side, t, true)
+        } else {
+            Ok(t)
+        }
+    }
+
+    /// The place of the edge beside that of the border, or the border's beside that of the edge. The ends go to the ends.
+    fn side_by_side(&self, e: &Border, side: usize, t: f64, is_of_edge: bool) -> Answer<f64> {
+        let on = |t: f64| self.on_border(e, side, t);
+        let ahead = |t: f64| -> Answer<f64> { Ok(e.beside(t, &on, is_of_edge)? - t) };
+        let w = (t - e.from) / (e.to - e.from);
+        let at_ends = ahead(e.from)? * (1.0 - w) + ahead(e.to)? * w;
+        Ok((t + ahead(t)? - at_ends).max(e.from).min(e.to))
+    }
+
+    /// Finds the borders that are off their edges, and how far (mm) at most. One that runs along its edge at another pace is
+    /// laid at the pace of the edge: what is loose then is only how far the two are apart, and that is often nothing.
+    fn lay_borders(&mut self) -> Answer<f64> {
+        let found = each(
+            self.edges.len(),
+            |i| -> Answer<[(f64, Option<HCurve2d>); 2]> {
+                let e = &self.edges[i];
+                let mut found = [(0.0, None), (0.0, None)];
+                for (side, found) in found.iter_mut().enumerate() {
+                    let off = self.off_edge(e, &e.uses[side].at, side, 16)?;
+                    *found = (off, None);
+                    if off > GAP {
+                        let (at, left) = self.paced(e, side)?;
+                        if left < off / 2.0 {
+                            *found = (left, Some(at));
+                        }
+                    }
+                }
+                Ok(found)
+            },
+        );
+        let mut most: f64 = 0.0;
+        for (e, found) in self.edges.iter_mut().zip(found) {
+            for (side, (off, at)) in found?.into_iter().enumerate() {
+                (e.gaps[side], e.off[side]) = (off > GAP, off);
+                most = most.max(off);
+                if let Some(at) = at {
+                    e.uses[side].at = at;
+                }
+            }
+        }
+        Ok(most)
+    }
+
+    /// mm that the border `at` of a face is from its edge at the same parameter, at most.
+    fn off_edge(&self, e: &Border, at: &Curve2d, side: usize, count: usize) -> Answer<f64> {
+        let on = &self.faces[e.uses[side].face].surface;
+        let mut off: f64 = 0.0;
+        for t in even(e.from, e.to, count) {
+            let q = at.d0(t)?;
+            off = off.max(on.d0(q.x(), q.y())?.distance(&e.curve.d0(t)?));
+        }
+        Ok(off)
+    }
+
+    /// The border of a face at the pace of its edge, and how far (mm) it still is from that.
+    fn paced(&self, e: &Border, side: usize) -> Answer<(HCurve2d, f64)> {
+        let mut count = 64;
+        loop {
+            let p = even(e.from, e.to, count);
+            let places = (p.iter())
+                .map(|t| Ok(e.uses[side].at.d0(self.side_by_side(e, side, *t, false)?)?))
+                .collect::<Answer<Vec<_>>>()?;
+            let at = spline_2d(&p, &places)?;
+            let left = self.off_edge(e, &at, side, 3 * count + 1)?;
+            if left <= GAP || count >= 256 {
+                return Ok((at, left));
+            }
+            count *= 4;
+        }
+    }
+
+    /// Per corner the length (mm) of the shortest edge there, as good as.
+    fn shortest(&self) -> Answer<Vec<f64>> {
+        let mut out = vec![f64::INFINITY; self.points.len()];
+        for e in &self.edges {
+            occt_parallel::tick();
+            let places: Vec<Pnt> = (even(e.from, e.to, 8).into_iter())
+                .map(|t| Ok(e.curve.d0(t)?))
+                .collect::<Answer<_>>()?;
+            let long: f64 = places.windows(2).map(|p| p[0].distance(&p[1])).sum();
+            for v in e.ends {
+                out[v] = out[v].min(long);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn exact_sides(&self, e: &Border) -> [bool; 2] {
+        [0, 1].map(|s| self.faces[e.uses[s].face].is_exact())
+    }
+
+    /// `shortest` is the length (mm) of the shortest edge at its corners.
+    fn meeting(&self, e: &Border, shortest: f64) -> Answer<Meeting> {
+        let (mut most, mut outer) = (0.0, false);
+        for i in 0..=12 {
+            let t = e.along((f64::from(i) + 0.02) / 12.04);
+            let (a, b) = (self.normal_at(e, 0, t)?, self.normal_at(e, 1, t)?);
+            let turn = turn_between(&a, &b);
+            if turn <= most {
+                continue;
+            }
+            most = turn;
+            // Into the first face, square to the edge.
+            let along = e.curve.d1(t)?.d1;
+            outer = b.dot(&a.crossed(&if e.uses[0].reversed { -along } else { along })) < 0.0;
+        }
+        Ok(match outer {
+            _ if is_flat(self.by, most, outer, self.exact_sides(e), shortest) => Meeting::Smooth,
+            true => Meeting::Outer,
+            false => Meeting::Inner,
+        })
+    }
+
+    fn all_corners(&self) -> Answer<Vec<Corner>> {
+        let mut around = vec![Vec::new(); self.points.len()];
+        for (i, e) in self.edges.iter().enumerate() {
+            around[e.ends[0]].push((i, 0));
+            around[e.ends[1]].push((i, 1));
+        }
+        around.iter().map(|around| self.corner(around)).collect()
+    }
+
+    fn corner(&self, around: &[(usize, usize)]) -> Answer<Corner> {
+        let mut to: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut normals: BTreeMap<usize, Vec<Vec3>> = BTreeMap::new();
+        let mut is_sharp = false;
+        for &(edge, end) in around {
+            occt_parallel::tick();
+            let e = &self.edges[edge];
+            for (s, u) in e.uses.iter().enumerate() {
+                to.entry(u.face).or_insert(u.face);
+                let n = self.normal_at(e, s, [e.from, e.to][end])?;
+                normals.entry(u.face).or_default().push(n);
+            }
+            if e.is_apart() {
+                is_sharp = true;
+                continue;
+            }
+            let [a, b] = [0, 1].map(|s| first_of(&to, e.uses[s].face));
+            if a != b {
+                to.insert(a.max(b), a.min(b));
+            }
+        }
+        let mut out = Corner::default();
+        let mut number: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut all: Vec<Vec<(Vec3, bool)>> = Vec::new();
+        for (face, normals) in normals {
+            let n = *number.entry(first_of(&to, face)).or_insert_with(|| {
+                all.push(Vec::new());
+                all.len() - 1
+            });
+            out.group.insert(face, n);
+            let is_exact = self.faces[face].is_exact();
+            all[n].extend(normals.into_iter().map(|n| (n, is_exact)));
+        }
+        for normals in all {
+            let mut away = together(normals)?;
+            if is_sharp {
+                // The arcs and the ball there are at the distance from the corner itself.
+                away.normalize()?;
+            }
+            out.away.push(away);
+        }
+        out.join_close_groups(self.by)?;
+        Ok(out)
+    }
+}
+
+impl Corner {
+    pub fn away_of(&self, face: usize) -> Answer<Vec3> {
+        Ok(self.away[self.group_of(face)?])
+    }
+
+    pub fn group_of(&self, face: usize) -> Answer<usize> {
+        match self.group.get(&face) {
+            Some(group) => Ok(*group),
+            None => fail!("a face does not reach a corner of its edges"),
+        }
+    }
+
+    /// A sharp edge can run out smoothly into its end: what is left of its rounding there is narrower than anything, and the
+    /// faces go on into each other after all.
+    fn join_close_groups(&mut self, by: f64) -> Answer<()> {
+        let mut a = 0;
+        while a < self.away.len() {
+            for b in (a + 1..self.away.len()).rev() {
+                if (self.away[a] - self.away[b]).magnitude() * by > 1e-4 {
+                    continue;
+                }
+                self.away[a] = (self.away[a] + self.away[b]).normalized()?;
+                self.away.remove(b);
+                for g in self.group.values_mut() {
+                    match (*g).cmp(&b) {
+                        std::cmp::Ordering::Equal => *g = a,
+                        std::cmp::Ordering::Greater => *g -= 1,
+                        std::cmp::Ordering::Less => {}
+                    }
+                }
+            }
+            a += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Where something is, for a message.
+pub(super) fn near(p: &Pnt) -> String {
+    format!(", near {:.3} {:.3} {:.3}", p.x(), p.y(), p.z())
+}
+
+fn first_of(to: &BTreeMap<usize, usize>, mut f: usize) -> usize {
+    while let Some(&next) = to.get(&f).filter(|next| **next != f) {
+        f = next;
+    }
+    f
+}
+
+/// The one way for faces with these normals to go: their mean, so long that none of them comes nearer than the distance.
+/// Beside exact faces (marked) it is their way.
+pub(super) fn together(normals: impl IntoIterator<Item = (Vec3, bool)>) -> Answer<Vec3> {
+    let normals: Vec<(Vec3, bool)> = normals.into_iter().collect();
+    let has_exact = normals.iter().any(|n| n.1);
+    let mut mean = Vec3::new(0.0, 0.0, 0.0);
+    for (n, _) in normals.iter().filter(|n| n.1 == has_exact) {
+        mean += *n;
+    }
+    if mean.magnitude() < 1e-6 {
+        fail!("faces lie back to back along an edge");
+    }
+    mean.normalize()?;
+    if has_exact {
+        return Ok(mean);
+    }
+    let least = (normals.iter()).fold(1.0f64, |least, (n, _)| least.min(n.dot(&mean)));
+    // Normals that turn by more than a right angle have no such way.
+    Ok(if least > 0.5 {
+        mean * (1.0 / least)
+    } else {
+        mean
+    })
+}
+
+/// Whether faces that turn by `turn` (radians) at an edge have a common border when they are moved out `by` a distance.
+/// Which of them are exact ones says how; `shortest` (mm) is the length of the shortest edge at its corners.
+fn is_flat(by: f64, turn: f64, outer: bool, exact: [bool; 2], shortest: f64) -> bool {
+    let is_narrow = turn * by <= NARROW && turn.to_degrees() <= FLAT_OUTER;
+    if exact == [true, true] {
+        return if outer {
+            is_narrow
+        } else {
+            turn.to_degrees() <= FLAT_INNER
+        };
+    }
+    let has_exact = exact.contains(&true);
+    // What [`strays`] says of the way they go [`together`].
+    let (stray, most) = if has_exact {
+        (1.0 - turn.cos(), NEARER)
+    } else {
+        (1.0 / (turn / 2.0).cos() - 1.0, LOOSER)
+    };
+    let has_room = !has_exact || !outer || is_narrow || shortest > ROOM_TO_SLIDE * turn * by;
+    stray <= most.min(FARTHEST / by) && has_room
+}
+
+/// How far from the distance a point of an edge comes that goes along `way`, of a distance of 1: from the edge, or from the
+/// planes of its faces.
+pub(super) fn strays(way: &Vec3, normals: &[Vec3]) -> f64 {
+    let near = |n: &Vec3| 1.0 - way.dot(n);
+    (normals.iter()).fold((way.magnitude() - 1.0).max(0.0), |far, n| far.max(near(n)))
+}
+
+/// Radians.
+pub(super) fn turn_between(a: &Vec3, b: &Vec3) -> f64 {
+    a.crossed(b).magnitude().atan2(a.dot(b))
+}
+
+/// The direction at part `s` of the arc from `a` to `b`.
+pub(super) fn between(a: &Vec3, b: &Vec3, s: f64) -> Vec3 {
+    let turn = turn_between(a, b);
+    if turn < 1e-9 {
+        return *a;
+    }
+    (*a * ((1.0 - s) * turn).sin() + *b * (s * turn).sin()) * (1.0 / turn.sin())
+}
+
+#[derive(Default)]
+struct Points {
+    known: IndexedMapOfShape,
+    at: Vec<Pnt>,
+}
+
+impl Points {
+    fn number(&mut self, v: &Vertex) -> usize {
+        let n = self.known.add(v) - 1;
+        if n == self.at.len() {
+            self.at.push(tool::pnt(v));
+        }
+        n
+    }
+}
+
+struct Found {
+    curve: HCurve,
+    from: f64,
+    to: f64,
+    ends: [usize; 2],
+    uses: Vec<Use>,
+}
+
+fn read(solid: &Shape) -> Answer<Grower> {
+    let (mut shapes, mut known) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
+    map_shapes(solid, ShapeEnum::Face, &mut shapes);
+    let mut points = Points::default();
+    let (mut faces, mut tips) = (Vec::new(), Vec::new());
+    let mut found: Vec<Found> = Vec::new();
+    for (i, face) in shapes.iter().enumerate() {
+        let mut side = read_face(Face::from_shape_unchecked(face.clone()))?;
+        for wire in Explorer::find(face, ShapeEnum::Wire) {
+            let mut pieces = Vec::new();
+            for edge in Explorer::find(&wire, ShapeEnum::Edge) {
+                occt_parallel::tick();
+                let edge = Edge::from_shape_unchecked(edge);
+                if tool::degenerated(&edge) {
+                    pieces.push(Piece::Tip(tips.len()));
+                    tips.push(read_tip(i, &side, &edge, &mut points)?);
+                    continue;
+                }
+                let k = known.add(&edge) - 1;
+                if k == found.len() {
+                    found.push(read_edge(&edge, &mut points)?);
+                }
+                let Some(at) = tool::curve_on_surface(&edge, &side.was).0 else {
+                    fail!("an edge has no parameter curve");
+                };
+                let reversed = edge.orientation() == Orientation::Reversed;
+                pieces.push(Piece::Edge(k, found[k].uses.len()));
+                found[k].uses.push(Use {
+                    face: i,
+                    reversed,
+                    at,
+                });
+            }
+            side.wires.push(pieces);
+        }
+        faces.push(side);
+    }
+    let mut edges = Vec::new();
+    for Found {
+        curve,
+        from,
+        to,
+        ends,
+        uses,
+    } in found
+    {
+        let Ok(uses) = <[Use; 2]>::try_from(uses) else {
+            fail!("the part is not a closed manifold solid");
+        };
+        edges.push(Border {
+            curve,
+            from,
+            to,
+            ends,
+            uses,
+            meeting: Meeting::Smooth,
+            gaps: [false; 2],
+            off: [0.0; 2],
+        });
+    }
+    Ok(Grower {
+        solid: solid.clone(),
+        by: 0.0,
+        splines: false,
+        close: CLOSE,
+        faces,
+        edges,
+        points: points.at,
+        tips,
+        corners: Vec::new(),
+        bends: Vec::new(),
+        stray: 0.0,
+        sides: Vec::new(),
+        moved_edges: Vec::new(),
+        moved_faces: Vec::new(),
+        close_edges: Vec::new(),
+        close_faces: Vec::new(),
+        tight: Vec::new(),
+    })
+}
+
+fn read_face(was: Face) -> Answer<Side> {
+    let Some(mut surface) = tool::surface_transformed(&was)? else {
+        fail!("a face has no surface");
+    };
+    if let Surface::RectangularTrimmed(t) = &*surface {
+        surface = t.basis_surface().clone();
+    }
+    if let Surface::BSpline(s) = &*surface {
+        if s.is_u_periodic() || s.is_v_periodic() {
+            let mut open = s.clone();
+            if open.is_u_periodic() {
+                open.set_u_not_periodic();
+            }
+            if open.is_v_periodic() {
+                open.set_v_not_periodic();
+            }
+            surface = Arc::new(Surface::BSpline(open));
+        }
+    }
+    let sign = if was.orientation() == Orientation::Reversed {
+        -1.0
+    } else {
+        1.0
+    };
+    let (u0, u1, v0, v1) = uv_bounds(&was)?;
+    Ok(Side {
+        was,
+        surface,
+        sign,
+        u0,
+        u1,
+        v0,
+        v1,
+        wires: Vec::new(),
+    })
+}
+
+fn read_edge(edge: &Edge, points: &mut Points) -> Answer<Found> {
+    let was = edge.oriented(Orientation::Forward);
+    let (Some(curve), from, to) = tool::curve_transformed(&was)? else {
+        fail!("an edge has no curve");
+    };
+    let (a, b) = top_exp::vertices(&was, false);
+    if a.is_null() || b.is_null() {
+        fail!("an edge has no end points");
+    }
+    let ends = [points.number(&a), points.number(&b)];
+    Ok(Found {
+        curve,
+        from,
+        to,
+        ends,
+        uses: Vec::new(),
+    })
+}
+
+fn read_tip(face: usize, side: &Side, edge: &Edge, points: &mut Points) -> Answer<Tip> {
+    let (at, from, to, _) = tool::curve_on_surface(edge, &side.was);
+    let v = top_exp::first_vertex(edge, false);
+    let (Some(at), false) = (at, v.is_null()) else {
+        fail!("a face ends in a point that lies nowhere");
+    };
+    let normal = |part: f64| -> Answer<Vec3> {
+        let q = at.d0(from + (to - from) * part)?;
+        side.normal(q.x(), q.y())
+    };
+    let first = normal(0.0)?;
+    let mut opens = false;
+    for i in 1..=8 {
+        opens = opens || turn_between(&first, &normal(f64::from(i) / 8.0)?) > 1e-3;
+    }
+    let reversed = edge.orientation() == Orientation::Reversed;
+    Ok(Tip {
+        face,
+        corner: points.number(&v),
+        reversed,
+        opens,
+        from,
+        to,
+        at,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use occt_brepbuilder::make_solid::MakeSolid;
+    use occt_brepbuilder::MakeFace;
+    use occt_brepbuilder2::brep_lib::orient_closed_solid;
+    use occt_brepextrema::nearest::Body;
+    use occt_geom::BSplineSurface;
+    use occt_sewing::Sewing;
+    use occt_topo::Shell;
+
+    use super::*;
+    use crate::brep::is_valid;
+    use crate::context::empty_ctx;
+    use crate::swept::untangle::foot;
+
+    /// A ball (radius 10 mm) of 6 `n` `n` bicubic patches. Their borders are the same on both sides to the last digit, and
+    /// they meet there at about `kink` degrees, some outwards and some inwards.
+    fn ball(n: usize, kink: f64) -> Shape {
+        let step = 2.0 / n as f64;
+        let place = |side: usize, x: f64, y: f64| {
+            let turn = |x: f64| (x * std::f64::consts::FRAC_PI_4).tan();
+            let (x, y) = (turn(x), turn(y));
+            let v = match side {
+                0 => Vec3::new(1.0, x, y),
+                1 => Vec3::new(-1.0, y, x),
+                2 => Vec3::new(y, 1.0, x),
+                3 => Vec3::new(x, -1.0, y),
+                4 => Vec3::new(x, y, 1.0),
+                _ => Vec3::new(y, x, -1.0),
+            };
+            v * (10.0 / v.magnitude())
+        };
+        let mut sewing = Sewing::new(1e-6, true, true, true, false);
+        for k in 0..6 * n * n {
+            let (side, i, j) = (k / (n * n), k / n % n, k % n);
+            // Every corner of the patch gives the four poles next to it: it has the ball's own tangents there.
+            let mut poles = vec![Pnt::new(0.0, 0.0, 0.0); 16];
+            for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let e = 1e-4;
+                let (x, y) = (step * (i + a) as f64 - 1.0, step * (j + b) as f64 - 1.0);
+                let at = |p: f64, q: f64| place(side, x + p * e, y + q * e);
+                let third = step / 3.0 / (2.0 * e);
+                let (to_x, to_y) = ([1.0, -1.0][a] * third, [1.0, -1.0][b] * third);
+                let along_x = (at(1.0, 0.0) - at(-1.0, 0.0)) * to_x;
+                let along_y = (at(0.0, 1.0) - at(0.0, -1.0)) * to_y;
+                let twist =
+                    (at(1.0, 1.0) - at(1.0, -1.0) - at(-1.0, 1.0) + at(-1.0, -1.0)) * (to_x * to_y);
+                // An inner pole in or out turns the patch at both borders.
+                let out = [1.0, -1.0, 0.5][k % 3] * (kink / 2.0).to_radians().tan();
+                let lift = at(0.0, 0.0) * (0.1 * out * along_x.magnitude());
+                let (c, x, y) = (at(0.0, 0.0), 3 * a, 3 * b);
+                let (x1, y1) = (1 + a, 1 + b);
+                for (x, y, p) in [
+                    (x, y, c),
+                    (x1, y, c + along_x),
+                    (x, y1, c + along_y),
+                    (x1, y1, c + along_x + along_y + twist + lift),
+                ] {
+                    // The same number from every patch that has the pole.
+                    let round = |x: f64| (x * 1e6).round() / 1e6;
+                    poles[4 * x + y] = Pnt::new(round(p.x()), round(p.y()), round(p.z()));
+                }
+            }
+            let (knots, mults) = ([0.0, 1.0], [4, 4]);
+            let patch = BSplineSurface::new(
+                &poles, 4, &knots, &knots, &mults, &mults, 3, 3, false, false,
+            );
+            let patch: HSurface = Arc::new(Surface::BSpline(patch.unwrap()));
+            let face = MakeFace::surface(&patch, 1e-7).unwrap();
+            sewing
+                .add(&face.face_result().unwrap().clone().into())
+                .unwrap();
+        }
+        sewing.perform().unwrap();
+        let shells: Vec<Shell> = Explorer::find(sewing.sewed_shape(), ShapeEnum::Shell)
+            .map(Shell::from_shape_unchecked)
+            .collect();
+        let mut solid = MakeSolid::from_shells(&shells).unwrap().solid().clone();
+        assert!(orient_closed_solid(&mut solid).unwrap());
+        solid.into()
+    }
+
+    /// How far the two grown faces of an edge without a rounding are apart, and the two faces of the part.
+    fn gaps(g: &Grower) -> (f64, f64) {
+        let (mut now, mut was) = (0.0f64, 0.0f64);
+        for e in g.edges.iter().filter(|e| !e.is_apart()) {
+            for i in 0..=40 {
+                let t = e.along(f64::from(i) / 40.0);
+                let [a, b] = [0, 1].map(|s| {
+                    let q = e.uses[s].at.d0(t).unwrap();
+                    let face = e.uses[s].face;
+                    [&g.moved_faces[face], &g.faces[face].surface]
+                        .map(|on| on.d0(q.x(), q.y()).unwrap())
+                });
+                now = now.max(a[0].distance(&b[0]));
+                was = was.max(a[1].distance(&b[1]));
+            }
+        }
+        (now, was)
+    }
+
+    fn count(g: &Grower, meeting: Meeting) -> usize {
+        g.edges.iter().filter(|e| e.meeting == meeting).count()
+    }
+
+    #[test]
+    fn patches_with_flat_kinks_meet_again() {
+        for kink in [0.0, 0.1, 1.0, 3.0] {
+            let g = Grower::new(&ball(2, kink), 0.3, false).unwrap();
+            assert_eq!((g.faces.len(), count(&g, Meeting::Smooth)), (24, 48));
+            assert!(kink == 0.0 || g.bends.iter().all(Option::is_some));
+            let (now, was) = gaps(&g);
+            assert!(was < 1e-12 && now < 1e-8, "{kink}: {was:e} {now:e}");
+            assert!(g.stray < 1e-4, "{kink}: {}", g.stray);
+            assert!(is_valid(&g.grown(false).unwrap().unwrap().shape).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_patch_that_is_cut_meets_its_neighbours_too() {
+        let mut ctx = empty_ctx();
+        let mut ctx = ctx.pin_mut();
+        let bytes = occt_topo::exact::write(&ball(2, 2.0)).unwrap();
+        let ball = [b"DATUM-BREP 2\n".as_slice(), &bytes].concat();
+        let ball = ctx.brep_load(&ball, false).unwrap();
+        let block = ctx.box3(40.0, 40.0, 10.0).unwrap();
+        let block = ctx.translate(block, -20.0, -20.0, -13.0).unwrap();
+        let cut = ctx.cut(ball, block).unwrap();
+        let g = Grower::new(ctx.shape(cut).unwrap(), 0.3, false).unwrap();
+        let (now, was) = gaps(&g);
+        assert!(was < 1e-6 && now < 2e-6, "{was:e} {now:e}");
+        assert!(count(&g, Meeting::Outer) >= 8 && count(&g, Meeting::Inner) == 0);
+        let is_flat = |s: &&HSurface| matches!(***s, Surface::Plane(_));
+        assert_eq!(g.moved_faces.iter().filter(is_flat).count(), 1);
+        assert!(is_valid(&g.grown(false).unwrap().unwrap().shape).unwrap());
+    }
+
+    #[test]
+    fn a_border_that_runs_at_another_pace_is_laid_beside_its_edge() {
+        let mut g = read(&ball(2, 0.0)).unwrap();
+        let (from, to) = (g.edges[5].from, g.edges[5].to);
+        let was = g.edges[5].uses[1].at.clone();
+        let ahead = |t: f64| t + 0.05 * (t - from) * (to - t) / (to - from);
+        let p = even(from, to, 64);
+        let places: Vec<_> = p.iter().map(|t| was.d0(ahead(*t)).unwrap()).collect();
+        g.edges[5].uses[1].at = spline_2d(&p, &places).unwrap();
+        let off = |g: &Grower| {
+            let e = &g.edges[5];
+            g.off_edge(e, &e.uses[1].at, 1, 100).unwrap()
+        };
+        assert!(off(&g) > 0.05);
+        g.lay_borders().unwrap();
+        assert!(off(&g) <= GAP && g.edges[5].gaps == [false, false]);
+        // Where the face is beside its edge no pace closes that: it is a gap, and it is told.
+        let aside: Vec<_> = (p.iter())
+            .map(|t| was.d0(*t).unwrap())
+            .map(|q| occt_gp::Pnt2d::new(q.x() * 0.99 + 0.005, q.y() * 0.99 + 0.005))
+            .collect();
+        g.edges[5].uses[1].at = spline_2d(&p, &aside).unwrap();
+        g.lay_borders().unwrap();
+        assert_eq!(g.edges[5].gaps, [false, true]);
+    }
+
+    #[test]
+    fn what_is_flat() {
+        let flat = |by, degrees: f64, outer, exact, shortest| {
+            is_flat(by, degrees.to_radians(), outer, exact, shortest)
+        };
+        let (splines, mixed, exact) = ([false, false], [false, true], [true, true]);
+        for (by, most) in [(0.3, 13.1), (0.2, 16.1), (0.01, 16.1), (1.0, 7.2)] {
+            assert!(
+                flat(by, most, true, splines, 1.0) && !flat(by, most + 0.1, true, splines, 1.0)
+            );
+        }
+        for by in [0.05, 0.3, 1.0] {
+            assert!(flat(by, 2.5, true, mixed, 1.0) && !flat(by, 2.6, true, mixed, 1.0));
+        }
+        // At a short edge a spline face has no room to slide: a rounding, unless that would be too narrow.
+        assert!(!flat(0.3, 2.5, true, mixed, 0.1) && flat(0.3, 0.9, true, mixed, 0.01));
+        assert!(flat(0.3, 0.9, true, exact, 1.0) && !flat(0.3, 1.0, true, exact, 1.0));
+        assert!(flat(0.3, 1.9, false, exact, 1.0) && !flat(0.3, 2.1, false, exact, 1.0));
+        assert!(!flat(0.003, 90.0, true, exact, 1.0) && !flat(0.003, 90.0, true, splines, 1.0));
+    }
+
+    #[test]
+    fn patches_that_meet_at_twelve_degrees_keep_the_distance() {
+        // As edges of their own they would have roundings some hundredths of a mm wide.
+        let part = ball(1, 10.0);
+        let g = Grower::new(&part, 0.3, false).unwrap();
+        assert_eq!(count(&g, Meeting::Smooth), 12);
+        assert!(is_valid(&g.grown(false).unwrap().unwrap().shape).unwrap());
+        let body = Body::new(&part).unwrap();
+        let (mut least, mut most) = (f64::INFINITY, 0.0f64);
+        for (side, moved) in g.faces.iter().zip(&g.moved_faces) {
+            for i in 0..121 {
+                let along = |k: i32| f64::from(k) / 10.0;
+                let (u, v) = side.place(along(i % 11), along(i / 11));
+                let (far, _) = foot(&body, &moved.d0(u, v).unwrap()).unwrap();
+                (least, most) = (least.min(far), most.max(far));
+            }
+        }
+        assert!(
+            least > 0.3 - 1e-5 && (1e-3..FARTHEST).contains(&(most - 0.3)),
+            "{least} {most}"
+        );
+        let mut ctx = empty_ctx();
+        let mut ctx = ctx.pin_mut();
+        let bytes = occt_topo::exact::write(&part).unwrap();
+        let ball = [b"DATUM-BREP 2\n".as_slice(), &bytes].concat();
+        let ball = ctx.brep_load(&ball, false).unwrap();
+        let swept = ctx.swept_volume(ball, [0.0, 0.0, 1.0], 40.0, 0.3);
+        assert!(ctx.swept_mends(swept.unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_kink_that_is_not_flat_is_an_edge() {
+        let g = Grower::new(&ball(2, 16.0), 1.0, false).unwrap();
+        assert!(count(&g, Meeting::Outer) > 0 && count(&g, Meeting::Inner) > 0);
+        // What is flat depends on the distance: the same angle takes a point farther away.
+        let g = Grower::new(&ball(2, 16.0), 0.01, false).unwrap();
+        assert_eq!(count(&g, Meeting::Smooth), 48);
+    }
+
+    #[test]
+    fn an_arc_goes_evenly_from_one_direction_to_the_other() {
+        let (a, b) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let third = between(&a, &b, 1.0 / 3.0);
+        assert!((turn_between(&a, &third).to_degrees() - 30.0).abs() < 1e-9);
+        assert!((third.magnitude() - 1.0).abs() < 1e-12);
+        assert!((between(&a, &a, 0.5) - a).magnitude() < 1e-12);
+    }
+
+    #[test]
+    fn faces_at_a_flat_angle_go_one_way() {
+        let turned = |a: f64| Vec3::new(a.sin(), 0.0, a.cos());
+        let (a, b) = (turned(-0.03), turned(0.05));
+        let way = together([(a, false), (b, false)]).unwrap();
+        assert!((way.dot(&a) - 1.0).abs() < 1e-12 && (way.dot(&b) - 1.0).abs() < 1e-12);
+        // As far from the distance as an angle of 0.08 says, a fourth of what it is beside an exact face.
+        assert!((strays(&way, &[a, b]) - 0.08f64.powi(2) / 8.0).abs() < 1e-6);
+        let way = together([(a, true), (b, false)]).unwrap();
+        assert!((way - a).magnitude() < 1e-12);
+        assert!((strays(&way, &[a, b]) - 0.08f64.powi(2) / 2.0).abs() < 2e-6);
+    }
+
+    #[test]
+    fn groups_that_go_to_one_place_are_one() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let mut corner = Corner {
+            group: [(3, 0), (5, 1), (7, 2)].into(),
+            away: vec![up, Vec3::new(1.0, 0.0, 0.0), Vec3::new(1e-5, 0.0, 1.0)],
+        };
+        corner.join_close_groups(0.3).unwrap();
+        assert_eq!(corner.group, [(3, 0), (5, 1), (7, 0)].into());
+        assert_eq!(corner.away.len(), 2);
+    }
+}
