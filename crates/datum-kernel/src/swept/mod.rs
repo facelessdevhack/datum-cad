@@ -102,6 +102,7 @@ use occt_classify::fclass2d::FClass2d;
 use occt_geom::geom2d::HCurve2d;
 use occt_geom::{GeomSurface, HCurve, HSurface, SurfD1, SurfD2};
 use occt_gp::{Dir, Pnt, Pnt2d, Vec3};
+use occt_parallel::work::room;
 use occt_topo::{Edge, Face, Shape};
 
 use crate::context::OcctCtx;
@@ -529,16 +530,23 @@ impl Grid {
     }
     /// Puts each of `0..n` into the cells that `cells(i, emit)` names. `cells` is asked twice.
     pub fn build(&mut self, n: usize, cells: impl Fn(usize, &mut dyn FnMut(usize))) {
-        let mut st = vec![0usize; self.nx * self.ny + 1];
+        /// So many cells are named in one step of work.
+        const NAMED: usize = 32;
+        let mut st = vec![0usize; room::<usize>(self.nx * self.ny + 1)];
         for i in 0..n {
-            occt_parallel::tick();
-            cells(i, &mut |c| st[c + 1] += 1);
+            let mut count = 0;
+            cells(i, &mut |c| {
+                st[c + 1] += 1;
+                count += 1;
+            });
+            occt_parallel::ticks(1 + count / NAMED);
         }
         for c in 0..self.nx * self.ny {
             st[c + 1] += st[c];
         }
         let mut next = st.clone();
-        let mut it = vec![0u32; st[self.nx * self.ny]];
+        // Things that lie over all of the grid are in all of its cells, each of them.
+        let mut it = vec![0u32; room::<u32>(st[self.nx * self.ny])];
         for i in 0..n {
             cells(i, &mut |c| {
                 it[next[c]] = i as u32;

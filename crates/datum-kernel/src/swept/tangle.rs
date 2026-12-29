@@ -120,7 +120,8 @@ struct Common {
 
 impl Common {
     fn is_near(&self, p: XYZ, reach: f64) -> bool {
-        occt_parallel::tick();
+        let places = self.lines.iter().map(Vec::len).sum::<usize>() + self.corners.len();
+        occt_parallel::ticks(1 + places / 16);
         let lines = self.lines.iter().flat_map(|line| line.windows(2));
         let mut near = lines.map(|l| square_distance(p, &[l[0], l[1], l[1]]));
         near.any(|d| d < reach * reach) || self.corners.iter().any(|q| (p - *q).modulus() < reach)
@@ -283,6 +284,7 @@ pub(super) fn tangle(grower: &Grower, faces: &[Shape], inner: &[Pnt]) -> Answer<
             // What is nearer to a place inside than that one is deep is inside as well: the next step goes as far.
             let (long, mut at) = ((to - from).modulus(), 0.0);
             loop {
+                occt_parallel::tick();
                 let p = from + (to - from) * if long > 0.0 { at / long } else { 0.0 };
                 let deep = outside - part.distance(p, outside);
                 if deep <= 0.0 && says(p) {

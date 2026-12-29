@@ -2218,7 +2218,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     is open at its ends is not, right at the ends.
   - **What is refused.** A direction `(0, 0, 0)`, a travel that is not greater than 0 and a negative clearance are
     `E0966`. `E0967` is a part with a gap that the travel does not close, one that is open or touches itself along an
-    edge, one that cannot be grown by the clearance, and one of which no valid solid comes, with the places.
+    edge, one that cannot be grown by the clearance, and one of which no valid solid comes, with the places. A part that
+    takes too much work, one of extreme size for instance, can end in `E0519`.
   - **Limits.**
     - A part whose faces miss each other by more than about 0.00001 mm along an edge, as in some files of other
       programs, often does not come out.

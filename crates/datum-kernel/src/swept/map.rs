@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use occt_gp::Pnt;
+use occt_parallel::work::room;
 
 use super::borders::KNOWN;
 use super::locate::between;
@@ -142,39 +144,52 @@ fn mean_length(points: &[Vec2], segments: &[Segment]) -> f64 {
     all / segments.len().max(1) as f64
 }
 
-/// Sorts the segments, and makes those between the same two points one.
-fn merge_equal(mut segments: Vec<Segment>) -> Vec<Segment> {
-    for e in &mut segments {
-        if e.a > e.b {
-            std::mem::swap(&mut e.a, &mut e.b);
-            for t in &mut e.tags {
-                std::mem::swap(&mut t.t0, &mut t.t1);
-            }
+/// A stretch of one curve between two points.
+type Stretch = ([u32; 2], Tag);
+
+/// So many cuts of all segments still have [`room`], with more the search ends. Where many curves lie on one line each of them
+/// is cut at the points of all: 200 plates one over the other, each a little aside of the last, make half as many.
+const MOST_CUTS: usize = 1 << 26;
+
+impl Segment {
+    fn stretches(&self) -> impl Iterator<Item = Stretch> + '_ {
+        let ends = [self.a, self.b].map(|v| v as u32);
+        self.tags.iter().map(move |t| (ends, *t))
+    }
+}
+
+/// The segments of these stretches in order: all between the same two points are one.
+fn merge_equal(mut stretches: Vec<Stretch>) -> Vec<Segment> {
+    for ([a, b], t) in &mut stretches {
+        if a > b {
+            std::mem::swap(a, b);
+            std::mem::swap(&mut t.t0, &mut t.t1);
         }
     }
-    segments.sort_by_key(|e| (e.a, e.b));
-    let mut merged: Vec<Segment> = Vec::with_capacity(segments.len());
-    for e in segments {
-        match merged.last_mut() {
-            Some(last) if (last.a, last.b) == (e.a, e.b) => {
-                for t in e.tags {
-                    if last.tags.iter().all(|u| u.k != t.k) {
-                        last.tags.push(t);
-                    }
-                }
+    stretches.sort_by_key(|x| x.0);
+    let between = stretches.chunk_by(|x, y| x.0 == y.0).map(|same| {
+        let mut tags: Vec<Tag> = Vec::with_capacity(same.len());
+        for (_, t) in same {
+            occt_parallel::ticks(1 + tags.len() / 64);
+            if tags.iter().all(|u| u.k != t.k) {
+                tags.push(*t);
             }
-            _ => merged.push(e),
         }
-    }
-    merged
+        let [a, b] = same[0].0.map(|v| v as usize);
+        Segment { a, b, tags }
+    });
+    between.collect()
 }
 
 /// Cuts each segment at the points `at` has for it: which part of the way each is at, and which point.
-fn divided(segments: Vec<Segment>, at: Vec<Vec<(f64, usize)>>) -> Vec<Segment> {
-    let mut all = Vec::with_capacity(segments.len() + at.len());
+fn divided(segments: Vec<Segment>, at: Vec<Vec<(f64, usize)>>) -> Vec<Stretch> {
+    let pieces = |(e, at): (&Segment, &Vec<_>)| e.tags.len() * (at.len() + 1);
+    let count: usize = segments.iter().zip(&at).map(pieces).sum();
+    occt_parallel::ticks(count / 8);
+    let mut all = Vec::with_capacity(count);
     for (e, mut at) in segments.into_iter().zip(at) {
         if at.is_empty() {
-            all.push(e);
+            all.extend(e.stretches());
             continue;
         }
         at.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
@@ -183,19 +198,12 @@ fn divided(segments: Vec<Segment>, at: Vec<Vec<(f64, usize)>>) -> Vec<Segment> {
         let (mut from, mut w0) = (e.a, 0.);
         for (w1, to) in at {
             if to != from {
-                let tag = |t: &Tag| {
+                let ends = [from, to].map(|v| v as u32);
+                all.extend(e.tags.iter().map(|t| {
                     let d = t.t1 - t.t0;
-                    Tag {
-                        k: t.k,
-                        t0: t.t0 + d * w0,
-                        t1: t.t0 + d * w1,
-                    }
-                };
-                all.push(Segment {
-                    a: from,
-                    b: to,
-                    tags: e.tags.iter().map(tag).collect(),
-                });
+                    let (t0, t1) = (t.t0 + d * w0, t.t0 + d * w1);
+                    (ends, Tag { k: t.k, t0, t1 })
+                }));
                 from = to;
             }
             w0 = w1;
@@ -210,6 +218,14 @@ struct Cross {
     w1: f64,
     second: usize,
     w2: f64,
+}
+
+/// A segment that passes a point, and which part of its way that is at.
+#[derive(Clone, Copy)]
+struct Passed {
+    segment: u32,
+    point: u32,
+    w: f64,
 }
 
 /// A curve that simply passes a point of the map, at `t`: its two segments there, and which end of each.
@@ -410,7 +426,7 @@ impl Sweep {
                 }
             }
         }
-        merge_equal(segments)
+        merge_equal(segments.iter().flat_map(Segment::stretches).collect())
     }
 
     /// The places a curve is first cut at: parameters and points of the map.
@@ -459,7 +475,8 @@ impl Sweep {
         const MARGIN: f64 = 1.;
         let most = (48. * n as f64).clamp(2e5, 3e7);
         let [x, y] = [0, 1].map(|i| self.hi[i] - self.lo[i] + 2. * MARGIN);
-        while x / h * (y / h) > most {
+        // (One that is much longer than wide has a row of them at least.)
+        while x / h * (y / h) > most || (x / h + 1.) * (y / h + 1.) > 2. * most {
             h *= 1.3;
         }
         Grid {
@@ -498,12 +515,12 @@ impl Sweep {
         near: f64,
     ) -> Option<Tag> {
         let (passed, mut crossings) = self.find_cuts(points, segments, near);
-        if passed.is_empty() && crossings.is_empty() {
+        if passed.iter().all(Vec::is_empty) && crossings.is_empty() {
             return None;
         }
         let mut at = vec![Vec::new(); segments.len()];
-        for (e, w, v) in passed {
-            at[e].push((w, v));
+        for x in passed.into_iter().flatten() {
+            at[x.segment as usize].push((x.w, x.point as usize));
         }
         // In their order along the segments: it says which of two close crossings gives the point.
         crossings.sort_by(|x, y| {
@@ -529,13 +546,13 @@ impl Sweep {
         Some(along)
     }
 
-    /// Where segments pass a point closer than `near` (segment, part of its way, point), and where they cross.
+    /// Where segments pass a point closer than `near`, as several lists, and where they cross.
     fn find_cuts(
         &self,
         points: &[Vec2],
         segments: &[Segment],
         near: f64,
-    ) -> (Vec<(usize, f64, usize)>, Vec<Cross>) {
+    ) -> (Vec<Vec<Passed>>, Vec<Cross>) {
         let h = (mean_length(points, segments) * 1.5).max(1e-3);
         let g = self.grid_of(h, segments.len(), |i| {
             (
@@ -556,12 +573,19 @@ impl Sweep {
         });
 
         let near2 = near * near * 0.9999;
+        let count = AtomicUsize::new(0);
         let blocks = each_block(&g, |cells| {
             let (mut passed, mut crossings) = (Vec::new(), Vec::new());
-            for c in cells {
+            let mut told = 0;
+            'cells: for c in cells {
                 let here = g.of(c);
                 for (x, &i) in here.iter().enumerate() {
-                    occt_parallel::ticks(here.len());
+                    occt_parallel::ticks(here.len() + of_points.of(c).len() / 8);
+                    let found = passed.len() + crossings.len();
+                    if found > told && count.fetch_add(found - told, Relaxed) > MOST_CUTS {
+                        break 'cells;
+                    }
+                    told = found;
                     let i = i as usize;
                     let e = &segments[i];
                     let (a, d) = (points[e.a], way(points[e.a], points[e.b]));
@@ -575,7 +599,11 @@ impl Sweep {
                         let w = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2;
                         let off = [a[0] + d[0] * w - p[0], a[1] + d[1] * w - p[1]];
                         if w > 0. && w < 1. && off[0] * off[0] + off[1] * off[1] < near2 {
-                            passed.push((i, w, v));
+                            passed.push(Passed {
+                                segment: i as u32,
+                                point: v as u32,
+                                w,
+                            });
                         }
                     }
                     for &j in &here[x + 1..] {
@@ -619,11 +647,12 @@ impl Sweep {
             }
             (passed, crossings)
         });
-        let (passed, crossings): (Vec<_>, Vec<_>) = blocks.into_iter().unzip();
-        (
-            passed.into_iter().flatten().collect(),
-            crossings.into_iter().flatten().collect(),
-        )
+        let (passed, crossings): (Vec<Vec<_>>, Vec<Vec<_>>) = blocks.into_iter().unzip();
+        let lists = passed.iter().map(Vec::len);
+        let count: usize = lists.chain(crossings.iter().map(Vec::len)).sum();
+        // Ends it if there are more, however many of them were found by then.
+        room::<Passed>(count);
+        (passed, crossings.into_iter().flatten().collect())
     }
 
     /// The map of these segments: what follows what round the regions, and a place inside each.
@@ -1201,6 +1230,32 @@ mod tests {
             ..Sweep::default()
         }
     }
+    #[test]
+    fn a_grid_has_no_more_cells_than_its_things_ask_for() {
+        for hi in [[10.; 3], [1e16, 1., 1.], [1., 1e300, 1.], [1e16, 1e16, 1.]] {
+            let long = Sweep { hi, ..plane() };
+            let g = long.grid(1e-3, 6);
+            assert!(g.nx * g.ny <= 400_000, "{hi:?}: {} x {}", g.nx, g.ny);
+            assert!(g.cell(hi[0], hi[1]) < g.nx * g.ny);
+        }
+    }
+
+    #[test]
+    fn things_that_lie_all_over_a_grid_are_paid_for_before_there_is_room_for_them() {
+        use occt_parallel::work;
+        let frame = plane().grid(1e-3, 6);
+        let cells = frame.nx * frame.ny;
+        let filled = |n: usize| {
+            let mut g = frame.clone();
+            g.build(n, |_, emit| (0..cells).for_each(emit));
+            g.it.len()
+        };
+        let steps = 10 * cells as u64;
+        assert_eq!(work::limited(steps, || filled(3)), Ok(3 * cells));
+        // In 16 GB.
+        assert!(work::limited(steps, || filled(20_000)).is_err());
+    }
+
     /// A closed line through these points, on curve `k`: the points are numbered from `first` on.
     fn closed(k: usize, first: usize, n: usize) -> Vec<Segment> {
         let tag = |i: usize| Tag {
@@ -1282,7 +1337,7 @@ mod tests {
     #[test]
     fn segments_between_the_same_points_are_one_with_both_curves() {
         let tag = |k, t0, t1| Tag { k, t0, t1 };
-        let merged = merge_equal(vec![
+        let segments = [
             Segment {
                 a: 4,
                 b: 2,
@@ -1298,7 +1353,8 @@ mod tests {
                 b: 4,
                 tags: vec![tag(2, 5., 6.), tag(0, 7., 8.)],
             },
-        ]);
+        ];
+        let merged = merge_equal(segments.iter().flat_map(Segment::stretches).collect());
         assert_eq!(
             merged.iter().map(|e| (e.a, e.b)).collect::<Vec<_>>(),
             [(0, 1), (2, 4)]
@@ -1315,9 +1371,10 @@ mod tests {
             .iter()
             .flat_map(|&(x, y, side)| square(x, y, side))
             .collect();
-        let segments = (0..4).flat_map(|i| closed(i, 4 * i, 4)).collect();
+        let segments: Vec<Segment> = (0..4).flat_map(|i| closed(i, 4 * i, 4)).collect();
+        let stretches = segments.iter().flat_map(Segment::stretches).collect();
         let map = plane()
-            .trace_regions(points, merge_equal(segments))
+            .trace_regions(points, merge_equal(stretches))
             .unwrap();
         // The outside with two holes, the frame, what is left in it, and the two small squares.
         let mut holes: Vec<usize> = map.loops.iter().map(Vec::len).collect();

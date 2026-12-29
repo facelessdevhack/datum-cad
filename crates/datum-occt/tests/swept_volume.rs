@@ -279,6 +279,18 @@ fn a_round_gap_is_refused_with_the_travel_that_closes_all_of_it() {
     }
 }
 
+// Value: protects=a source of extreme size ends with a diagnostic, as every source must; fails_when=a table is asked for whose size comes from a ratio of lengths, which ends the whole process; why_new=no other part is a million times longer than wide; seam=E0967 or E0519; no_claim=that such a part cannot be swept.
+#[test]
+fn a_part_of_extreme_length_ends_with_a_diagnostic() {
+    let (code, message) = refused(
+        "fn main() { process fdm; emit swept_volume(box(10000000000000000.0mm, 1mm, 1mm), 0, 0, 1, 10mm); }",
+    );
+    assert!(
+        ["E0967", "E0519"].contains(&code.as_str()),
+        "{code} {message}"
+    );
+}
+
 // Value: protects=a part that is no closed solid, or cannot be grown, is refused with the reason; fails_when=two bodies that share only an edge give some shape, or a blind hole that ends in a point is grown wrongly; why_new=only the refusals of a gap and of the arguments were tested; seam=E0967; no_claim=which other parts can be grown
 #[test]
 fn what_cannot_be_swept_is_refused_with_the_reason() {
