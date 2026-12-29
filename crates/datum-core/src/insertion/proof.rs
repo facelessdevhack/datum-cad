@@ -301,6 +301,26 @@ impl LocatedGeom<'_> {
         &self,
         backend: &mut impl GeometryBackend,
     ) -> (Option<Proof>, BTreeSet<usize>) {
+        let (found, hopeless) = self.proof_of_bolts(backend);
+        let names = member_display_names(self.design, self.graph);
+        // (The links of a chain are snapped together in line, not as they stand in the closed chain.)
+        let setups = crate::ride::setups(self.design, self.graph);
+        let links: BTreeSet<usize> = setups
+            .iter()
+            .flatten()
+            .flat_map(|s| &s.links)
+            .copied()
+            .collect();
+        let mut others = (1..self.graph.parts.len()).filter(|m| !links.contains(m));
+        let joints = || others.find_map(|m| self.joint_proof(backend, m, &names));
+        (found.or_else(joints), hopeless)
+    }
+
+    /// The part of [`Self::proof`] about bolts.
+    pub(super) fn proof_of_bolts(
+        &self,
+        backend: &mut impl GeometryBackend,
+    ) -> (Option<Proof>, BTreeSet<usize>) {
         let (design, graph) = (self.design, self.graph);
         let bolts = || self.pieces().filter_map(|h| Some((h, self.item(h)?)));
         let short = bolts().filter(|(_, i)| i.short.is_some());
@@ -337,8 +357,7 @@ impl LocatedGeom<'_> {
                 }
             }
         }
-        let joints = || (1..graph.parts.len()).find_map(|m| self.joint_proof(backend, m, &names));
-        (found.or_else(joints), hopeless)
+        (found, hopeless)
     }
 
     /// The way that the joint of `m` prescribes, past the other part of the joint alone: the turn, and the push for as
@@ -666,6 +685,8 @@ fn wherever_they_are(
             let [shank, others @ ..] = rod.pieces;
             let [r, from, to] = shank;
             let pieces = std::iter::once([CORE * r, from, to]).chain(others);
+            // (What of it is there wherever in its play it stands.)
+            let pieces = pieces.map(|[r, from, to]| [r - rod.play, from, to]);
             let bodies: Vec<Solid> = pieces
                 .filter(|[r, from, to]| *r > 0.0 && to > from)
                 .filter_map(|[r, from, to]| {
@@ -683,9 +704,7 @@ fn wherever_they_are(
                 stands.then_some(m)
             })
         };
-        // (One with play may stand beside its line.)
-        let known = !bolt.rods.is_empty() && bolt.rods.iter().all(|rod| rod.play == 0.0);
-        let mut parts = bolt.rods.iter().filter(|_| known).map(&mut in_a_part);
+        let mut parts = bolt.rods.iter().map(&mut in_a_part);
         if let Some(Some(first)) = parts.next() {
             if parts.all(|m| m.is_some()) {
                 found.push((piece.clone(), first));

@@ -2062,6 +2062,12 @@ fn solve_order_located_on(
                     chain_proof = Some(proof);
                 }
             }
+            let mut hopeless_hardware = BTreeSet::new();
+            if blocked && maneuvers.is_empty() {
+                let (proof, hopeless) = geom.proof_of_bolts(backend);
+                chain_proof = chain_proof.or(proof);
+                hopeless_hardware = hopeless;
+            }
             let result = InsertionOrder {
                 blocked: if ordered { Vec::new() } else { chain.clone() },
                 outcome: match ordered {
@@ -2095,6 +2101,7 @@ fn solve_order_located_on(
                 subassemblies,
                 threadings,
                 hardware: if ordered { hardware_steps } else { Vec::new() },
+                hopeless_hardware,
                 stuck_hardware: (chain_stuck.into_iter().map(|(_, s)| s))
                     .chain(undecided)
                     .collect(),

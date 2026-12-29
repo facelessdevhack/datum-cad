@@ -7,8 +7,8 @@ use std::process::Command;
 
 mod designs;
 
-/// A snapped pair, and a sleeve on a post of its cup. The collar of the post is `wide`.
-fn machine(wide: &str) -> String {
+/// A snapped pair, and a sleeve on a post of its cup. The collar of the post is `wide`, and `more` is on the cup.
+fn machine((wide, more): (&str, &str)) -> String {
     format!(
         "struct Seat {{ d: Length }}
 
@@ -22,7 +22,7 @@ fn main() {{
     let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
     let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
     let top = 4mm + j.receiver_bottom + j.mover_top;
-    let cup = fuse(move(box(66mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, bar(12mm, 0mm, 60mm), bar({wide}, 57mm, 60mm));
+    let cup = fuse(move(box(66mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, bar(12mm, 0mm, 60mm), bar({wide}, 57mm, 60mm){more});
     cup.material = pla;
     let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
     let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, top), ball);
@@ -37,11 +37,16 @@ fn main() {{
     )
 }
 
-/// The hole of the sleeve is 12.6 mm square. No collar over that gets through; this one is narrower than the diagonal
-/// (17.8 mm), and no proof looks at that.
-const NOT_PROVEN: &str = "15mm";
-/// Wider than the diagonal.
-const PROVEN: &str = "20mm";
+/// The hole of the sleeve is 12.6 mm square. The collar over it does not get through, and no proof is asked about a part
+/// with a joint that bends.
+const NOT_PROVEN: (&str, &str) = ("15mm", "");
+/// And a roof of the cup itself, 8.5 mm over the hanger, whose ball needs 10 mm to leave its socket.
+const PROVEN: (&str, &str) = (
+    "15mm",
+    ", move(box(20mm, 40mm, 4mm), 0mm, -20mm, 0mm), move(box(20mm, 3mm, top + 9.5mm), 0mm, 17mm, 0mm), \
+     move(box(20mm, 3mm, top + 9.5mm), 0mm, -20mm, 0mm), move(box(20mm, 40mm, 1mm), 0mm, -20mm, top + 8.5mm)",
+);
+const FITS: (&str, &str) = ("12mm", "");
 
 struct Run {
     exit: Option<i32>,
@@ -121,7 +126,7 @@ fn a_part_without_a_way_is_named_with_what_it_meets() {
 fn no_command_takes_it_for_a_pass() {
     let dir = designs::scratch("no_way_commands");
     let write =
-        |wide: &str| std::fs::write(dir.join("m.datum"), machine(wide)).expect("write the design");
+        |wide| std::fs::write(dir.join("m.datum"), machine(wide)).expect("write the design");
     let commands: [(&[&str], Option<&str>); 5] = [
         (&["assembly", "m.datum"], None),
         (&["verify", "m.datum"], None),
@@ -134,7 +139,7 @@ fn no_command_takes_it_for_a_pass() {
         for _ in 0..2 {
             for (command, file) in commands {
                 let said = datum(&dir, command);
-                let all = format!("{wide} {command:?}\n{}{}", said.out, said.err);
+                let all = format!("{wide:?} {command:?}\n{}{}", said.out, said.err);
                 assert_eq!(said.exit, Some(exit), "{all}");
                 assert!(command == commands[0].0 || said.err.contains(code), "{all}");
                 assert!(file.is_none_or(|f| !dir.join(f).exists()), "{all}");
@@ -142,13 +147,15 @@ fn no_command_takes_it_for_a_pass() {
         }
         for (command, file) in commands.into_iter().filter_map(|(c, f)| Some((c, f?))) {
             let said = datum(&dir, &[command, &["--allow-indeterminate"]].concat());
-            let all = format!("{wide} {command:?}\n{}{}", said.out, said.err);
+            let all = format!("{wide:?} {command:?}\n{}{}", said.out, said.err);
             assert_eq!(said.exit, Some(exit), "{all}");
             assert_eq!(dir.join(file).exists(), exit == 3, "{all}");
+            let _ = std::fs::remove_file(dir.join(file));
+            let _ = std::fs::remove_dir_all(dir.join(file));
         }
     }
     // The same machine with a post that the sleeve fits.
-    write("12mm");
+    write(FITS);
     let said = datum(&dir, &["assembly", "m.datum"]);
     assert_eq!(said.exit, Some(0), "{}{}", said.out, said.err);
     let _ = std::fs::remove_dir_all(&dir);

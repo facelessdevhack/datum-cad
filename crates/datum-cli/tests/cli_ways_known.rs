@@ -1158,7 +1158,12 @@ fn beside_a_spring(k: &Known, first: &str) -> Known {
         .split_once("    emit assembly(")
         .expect("an assembly");
     let emitted = emitted.replacen(")", ", coil_stand, coil_cap)", 1);
-    let source = format!("{before}{more}    emit assembly({emitted}");
+    let seat = "struct Seat { d: Length }";
+    let first = match before.contains(seat) {
+        true => String::new(),
+        false => format!("{seat}\n"),
+    };
+    let source = format!("{first}{before}{more}    emit assembly({emitted}");
     known(format!("{}_beside_a_spring", k.name), k.right, source)
 }
 
