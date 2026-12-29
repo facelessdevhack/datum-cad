@@ -1841,7 +1841,9 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
-        if !self.captured_parts.is_empty() || self.emits_need_manufacturing_comparison() {
+        // Whether `main` changed a setting after an `emit`.
+        let has_changed = !self.captured_parts.is_empty();
+        if has_changed || self.emits_need_manufacturing_comparison() {
             if self.capture_emitted_parts(main.span).is_err() {
                 return;
             }
@@ -1855,23 +1857,43 @@ impl<'a> Evaluator<'a> {
                 })
                 .collect();
         }
-        self.check_material_process_compatibility();
+        let mut listed = self.listed_where_asked();
+        if let Some(listed) = &listed {
+            // A part of a group is made so for whoever reads this design, too.
+            let made = listed.design.manufacturing_resolver();
+            let made = listed
+                .parts
+                .iter()
+                .map(|&part| (part, made.observation(part)));
+            let resolver = self.design.manufacturing_resolver();
+            let others = made.filter(|(part, made)| resolver.observation(*part) != *made);
+            let others: Vec<_> = others.collect();
+            self.design.emitted_manufacturing.extend(others);
+        }
+        self.on_the_parts(&mut listed, Self::check_attached);
         if self.aborted {
             return;
         }
-        let roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
-        self.check_printed_thread_processes(&roots, false);
+        self.check_material_process_compatibility(listed.as_ref(), has_changed);
+        if self.aborted {
+            return;
+        }
+        self.on_the_parts(&mut listed, |ev, roots| {
+            ev.check_printed_thread_processes(roots, false);
+        });
         if self.aborted {
             return;
         }
         // Calibrated threads printed in another orientation than they were built for: the
         // whole evaluation runs again ([`settled`]); nothing more to check on this run.
-        self.settle_thread_orientations(&roots);
+        self.on_the_parts(&mut listed, Self::settle_thread_orientations);
         if self.aborted || self.thread_rerun.is_some() {
             return;
         }
-        self.diagnostics
-            .extend(crate::text::mirrored::warnings(&self.design, &roots));
+        self.on_the_parts(&mut listed, |ev, roots| {
+            let mirrored = crate::text::mirrored::warnings(&ev.design, roots);
+            ev.diagnostics.extend(mirrored);
+        });
         self.check_calibrated_pairs();
         if self.aborted {
             return;
@@ -1884,7 +1906,7 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
-        self.check_mass_obligations();
+        self.on_the_parts(&mut listed, |ev, _| ev.check_mass_obligations());
         if self.aborted {
             return;
         }
@@ -1899,6 +1921,42 @@ impl<'a> Evaluator<'a> {
             );
         }
         self.report_unmatched_overrides();
+    }
+
+    /// The design with the parts of moved groups as members, where what is asked of each part can have another answer
+    /// for them than for the group.
+    fn listed_where_asked(&self) -> Option<crate::taken_apart::Listed> {
+        let design = &self.design;
+        let is_text = |p: &crate::ir::Profile| matches!(p, crate::ir::Profile::Text(_));
+        let is_attach = |c: &Connector| c.kind == ConnectorKind::Attach;
+        let is_asked = !design.manufacturing.parts.is_empty()
+            || !design.emitted_with.is_empty()
+            || design.connectors.iter().any(is_attach)
+            || design.profiles.iter().any(is_text)
+            || (self.calibration.is_some() && !design.threads.is_empty());
+        if self.has_errors() || !is_asked {
+            return None;
+        }
+        let listed = crate::taken_apart::listed(&self.design, &self.emits);
+        listed.filter(|listed| !listed.apart.is_empty())
+    }
+
+    /// Ask something of the parts that are made: with the `listed` design, where there is one, and what it emits.
+    fn on_the_parts(
+        &mut self,
+        listed: &mut Option<crate::taken_apart::Listed>,
+        ask: impl FnOnce(&mut Self, &[ShapeId]),
+    ) {
+        let mut swap = |ev: &mut Self| {
+            if let Some(listed) = listed {
+                std::mem::swap(&mut ev.design, &mut listed.design);
+                std::mem::swap(&mut ev.emits, &mut listed.emits);
+            }
+        };
+        swap(self);
+        let roots: Vec<ShapeId> = self.emits.iter().filter_map(|e| e.shape).collect();
+        ask(self, &roots);
+        swap(self);
     }
 
     fn has_errors(&self) -> bool {
@@ -2663,7 +2721,10 @@ impl<'a> Evaluator<'a> {
         // Single-part emits only need their own manufacturing lookup.
         let compounds = roots
             .iter()
-            .filter(|(root, _)| matches!(self.design.shapes[root.0].kind, ShapeKind::Union))
+            .filter(|(root, _)| {
+                matches!(self.design.shapes[root.0].kind, ShapeKind::Union)
+                    || crate::taken_apart::is_group(&self.design, *root)
+            })
             .count();
         let scan = self
             .design
@@ -2674,6 +2735,16 @@ impl<'a> Evaluator<'a> {
         let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
         for (root, emit_span) in roots {
             let mut members = crate::assembly::leaf_members(&self.design, root);
+            let mut groups = members.iter();
+            if groups.any(|&m| crate::taken_apart::is_group(&self.design, m)) {
+                // (Which of them are taken apart is known when all connectors are.)
+                let here = crate::seating::construction_of(&self.design, &[root]);
+                let mut made = self.design.manufacturing.clone();
+                made.parts.retain(|part, _| here[part.0]);
+                made.assemblies.clear();
+                let emitted = self.design.emitted_with.entry(root);
+                emitted.or_insert_with(|| made.into());
+            }
             if has_panel_nuts && members != [root] {
                 let graph = crate::assembly::build_graph_for(&self.design, root);
                 let fitted = crate::fitted::pieces(&self.design, &graph);
@@ -3791,8 +3862,14 @@ impl<'a> Evaluator<'a> {
     ///  - every part that resolves to the `fdm` process must use an FDM filament
     ///    (`E0708`) — FEM and joint sizing would otherwise apply print settings to,
     ///    say, aluminium. Reported once per offending material assignment.
-    fn check_material_process_compatibility(&mut self) {
-        let resolver = self.design.manufacturing_resolver();
+    fn check_material_process_compatibility(
+        &mut self,
+        listed: Option<&crate::taken_apart::Listed>,
+        has_changed: bool,
+    ) {
+        let of_design = self.design.manufacturing_resolver();
+        let of_parts = listed.map(|listed| listed.design.resolver_without(&listed.replaced));
+        let resolver = &of_design;
         let mut out: Vec<Diagnostic> = Vec::new();
         out.extend(
             resolver
@@ -3800,6 +3877,23 @@ impl<'a> Evaluator<'a> {
                 .iter()
                 .map(|c| assembly_manufacturing_conflict(&self.design, c)),
         );
+        if let Some((listed, of_parts)) = listed.zip(of_parts.as_ref()) {
+            let conflicts = of_parts.conflicts().iter();
+            let conflicts = conflicts.map(|c| assembly_manufacturing_conflict(&listed.design, c));
+            // (As in [`Self::capture_emitted_parts`]: what holds at the end of `main` is told first, where nothing
+            // changed after an `emit`.)
+            let is_told = conflicts.len() > 0 && !has_changed;
+            if let Some(clash) = listed.clash.as_ref().filter(|_| !is_told) {
+                self.diagnostics.push(clash.clone());
+                self.aborted = true;
+                return;
+            }
+            for clash in conflicts {
+                if !out.contains(&clash) {
+                    out.push(clash);
+                }
+            }
+        }
         let m = &self.design.manufacturing;
         let mut has_parent = vec![false; self.design.shapes.len()];
         for a in &m.assemblies {
@@ -3814,9 +3908,14 @@ impl<'a> Evaluator<'a> {
         let mut reported: std::collections::BTreeSet<Span> = std::collections::BTreeSet::new();
         for (i, member) in has_parent.iter().enumerate() {
             let id = ShapeId(i);
-            if !(*member || m.parts.contains_key(&id)) || m.assemblies.contains(&id) {
+            let is_part = listed.is_some_and(|listed| listed.parts.contains(&id));
+            let is_taken_apart = listed.is_some_and(|listed| listed.replaced.contains(&id));
+            let is_asked = *member || is_part || m.parts.contains_key(&id);
+            if !is_asked || is_taken_apart || m.assemblies.contains(&id) {
                 continue;
             }
+            let of_part = of_parts.as_ref().filter(|_| is_part);
+            let resolver = of_part.unwrap_or(&of_design);
             let pm = resolver.part(id);
             // A part whose settings only clash once the declared block, its assemblies'
             // and its own `fdm { … }` fields layer (each literal alone was consistent).
@@ -13381,11 +13480,21 @@ impl<'a> Evaluator<'a> {
             roots.extend(crate::history::assembly_root(&self.design));
         }
         self.design.bought_by_group = crate::part_plan::bought_by_group(&self.design, &roots);
+    }
+
+    /// An `attach` whose part is bought only in a group (`E0782` where these `roots` have it by itself, too).
+    fn check_attached(&mut self, roots: &[ShapeId]) {
+        let mut roots = roots.to_vec();
+        if roots.is_empty() {
+            roots.extend(crate::history::assembly_root(&self.design));
+        }
         let design = &self.design;
         // (What is attached by its group's mark may be in another member there, as that group moved.)
         let by_group = |c: &Connector| {
             let on = design.interfaces.get(c.b).map(|i| i.face.shape);
-            c.kind == ConnectorKind::Attach && on.is_some_and(|on| !design.is_reference(on))
+            c.kind == ConnectorKind::Attach
+                && !design.is_made_for_a_group(c)
+                && on.is_some_and(|on| !design.is_reference(on))
         };
         if !design.connectors.iter().any(by_group) {
             return;

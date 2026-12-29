@@ -1,6 +1,8 @@
 //! What `CompileResult::into_machine` makes of a group that is moved as a whole: the design of the same parts in a
 //! list, standing somewhere else. Without a kernel: a point is on the box that it is nearest to.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use datum_core::assembly::{build_graph_for, leaf_members, member_display_names, solve, Transform};
 use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::pipeline::{compile, CompileResult};
@@ -54,7 +56,9 @@ fn names(result: &CompileResult) -> Vec<String> {
 /// What is not looked into in the last deliverable.
 fn unseen(result: &CompileResult) -> String {
     let design = result.design.as_ref().expect("a design");
-    let all = design.unseen.values().flatten();
+    let last = result.emits.last().and_then(|e| e.shape);
+    let of_it = last.and_then(|root| design.unseen.get(&root));
+    let all = of_it.into_iter().flatten();
     all.map(|(_, why)| why.as_str())
         .collect::<Vec<_>>()
         .join("\n")
@@ -243,6 +247,23 @@ fn a_group_that_stays_one_part_says_why() {
             "",
             2,
         ),
+        // (The bolt without a locator is between two parts beside the group.)
+        (
+            NESTED,
+            "let c = move(box(9mm, 9mm, 5mm), 0mm, 0mm, -5mm); let d = move(box(9mm, 9mm, 5mm), 20mm, 0mm, 0mm);
+             glue(provide(c.t, S { d: 1mm }, at(5mm, 5mm, 0mm)), provide(a.u, S { d: 1mm }, at(5mm, 5mm, 0mm)));
+             bolt(provide(c.v, S { d: 3mm }), provide(d.h, S { d: 3mm }), cap_screw(M3, 10));
+             emit assembly(c, move(union(a, b), 0mm, 0mm, 0mm), d);",
+            "",
+            4,
+        ),
+        // (The other deliverable has it twice.)
+        (
+            NESTED,
+            "let p = move(union(a, b), 0mm, 0mm, 0mm); emit assembly(p, move(p, 30mm, 0mm, 0mm)); emit assembly(p);",
+            "",
+            2,
+        ),
         (GLUED, "emit move(union(a, b), 1mm, 0mm, 0mm);", "", 2),
         ("", "emit move(union(a, b), 1mm, 0mm, 0mm);", "", 1),
     ];
@@ -340,4 +361,113 @@ fn very_deep_groups_stay_one_part_and_say_so() {
         "{}",
         unseen(&many)
     );
+}
+
+/// What is refused, else how each part of every deliverable is made.
+type Made = Result<Vec<BTreeMap<String, String>>, BTreeSet<String>>;
+
+fn made(source: &str) -> Made {
+    let result = compile(source);
+    if !result.accepted() {
+        let codes = result.diagnostics.iter().filter_map(|d| d.code.clone());
+        let codes: BTreeSet<String> = codes.collect();
+        // (What else is wrong with a part that is made in two ways is asked of one of them.)
+        let clash = codes
+            .get("E0707")
+            .cloned()
+            .map(|clash| BTreeSet::from([clash]));
+        return Err(clash.unwrap_or(codes));
+    }
+    let result = result.into_machine();
+    let design = result.design.as_ref().expect("a design");
+    let resolver = design.manufacturing_resolver();
+    let roots = result.emits.iter().map(|e| e.shape.expect("a shape"));
+    let of_root = |root| {
+        let graph = build_graph_for(design, root);
+        let names = member_display_names(design, &graph);
+        let parts = graph.parts.iter().zip(names);
+        parts
+            .map(|(part, name)| {
+                let own = name.rsplit('/').next().expect("a name").to_string();
+                (own, format!("{:?}", resolver.part(part.shape)))
+            })
+            .collect()
+    };
+    Ok(roots.map(of_root).collect())
+}
+
+/// How many random machines each test tries.
+fn how_many(usual: u64) -> u64 {
+    let given = std::env::var("DATUM_GROUPS_RANDOM").ok();
+    given.map_or(usual, |n| n.parse().expect("a number"))
+}
+
+/// The same parts in groups, each with settings that change on the way: with the groups as assemblies in the assembly,
+/// and moved.
+fn with_settings(seed: u64) -> [String; 2] {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1;
+    let mut pick = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % n
+    };
+    let other = pick(5);
+    let named = ["p0", "p1", "p2", "p3", "p4", "g0", "g1", "rig", "other"];
+    let emits = [
+        &["emit rig;"][..],
+        &["emit rig;", "emit other;"],
+        &["emit other;", "emit rig;"],
+    ];
+    let mut lines: Vec<String> = emits[pick(3)].iter().map(|l| l.to_string()).collect();
+    for _ in 0..pick(5) {
+        let what = match pick(8) {
+            0 => "process cnc_mill;".to_string(),
+            1 => "process fdm;".to_string(),
+            n => {
+                let settings = [
+                    "material = pla",
+                    "material = petg",
+                    "material = aluminium_6061",
+                    "process = cnc_mill",
+                    "process = fdm { infill: 0.5 }",
+                    "print_up = (1, 0, 0)",
+                ];
+                format!("{}.{};", named[pick(named.len())], settings[n - 2])
+            }
+        };
+        lines.insert(pick(lines.len() + 1), what);
+    }
+    [["assembly", ""], ["move(union", ", 1mm, 2mm, 3mm)"]].map(|[before, after]| {
+        let mut body = "fn main() {\n    process fdm;\n".to_string();
+        for i in 0..5 {
+            body += &format!("    let p{i} = box({}mm, 5mm, 5mm);\n", i + 5);
+        }
+        body += &format!(
+            "    let g0 = {before}(p0, p1){after};\n    let g1 = {before}(g0, p2){after};\n    \
+             let rig = assembly(g1, p3);\n    let other = assembly(p4, p{other});\n    {}\n}}\n",
+            lines.join("\n    ")
+        );
+        body
+    })
+}
+
+// Value: protects=each part of a moved group is made as the same part of a list, whatever is assigned to it, the groups
+// round it, the assembly or the design, before the `emit` and after it, and is refused for the same faults (also where
+// two deliverables make it in different ways); fails_when=a group is one print for the settings, or its parts get those
+// of the end of `main`; why_new=`E0499` and `E0707` were asked of the group; seam=none; no_claim=turned groups
+#[test]
+fn the_parts_of_a_group_are_made_as_those_of_a_list() {
+    let [mut accepted, mut refused] = [0, 0];
+    for seed in 0..how_many(600) {
+        let [list, group] = with_settings(seed);
+        let is = made(&group);
+        assert_eq!(is, made(&list), "seed {seed}:\n{group}");
+        *(if is.is_ok() {
+            &mut accepted
+        } else {
+            &mut refused
+        }) += 1;
+    }
+    assert!(accepted > 200 && refused > 60, "{accepted}, {refused}");
 }

@@ -2901,6 +2901,10 @@ pub struct Design {
     pub manufacturing: Manufacturing,
     /// Emitted members whose manufacturing changed later in `main`.
     pub emitted_manufacturing: BTreeMap<ShapeId, ObservedManufacturing>,
+    /// By deliverable with a moved group, what [`Self::manufacturing`] said of it at its `emit`, where `main` went on to
+    /// change that: the parts of the group are made so in the listed design ([`crate::taken_apart::listed`]).
+    /// Not rendered.
+    pub emitted_with: BTreeMap<ShapeId, std::sync::Arc<Manufacturing>>,
     /// RETAINED JOINTS (W5): every `ball_joint(...)` / `hinge_joint(...)` spec, in
     /// evaluation order. A [`ConnectorKind::Ball`] / [`ConnectorKind::Hinge`]
     /// connector indexes into it. See [`crate::joint`].
@@ -3240,6 +3244,8 @@ impl std::fmt::Debug for Design {
             fem_springs,
             spring_stops,
             positions,
+            // What is made otherwise than the end of `main` says is rendered.
+            emitted_with: _,
             emit_numbers,
             applied_loads,
             scope_root,
@@ -3972,9 +3978,12 @@ impl<'d> ManufacturingResolver<'d> {
     }
 
     pub(crate) fn observation(&self, part: ShapeId) -> ObservedManufacturing {
-        if let Some(&captured) = self.design.emitted_manufacturing.get(&part) {
-            return captured;
-        }
+        let captured = self.design.emitted_manufacturing.get(&part).copied();
+        captured.unwrap_or_else(|| self.in_force(part))
+    }
+
+    /// [`Self::observation`] by the assignments alone, whatever an `emit` found.
+    pub(crate) fn in_force(&self, part: ShapeId) -> ObservedManufacturing {
         let m = &self.design.manufacturing;
         match self.ctx.get(part.0).and_then(|cs| cs.first()) {
             Some(c) => ObservedManufacturing::from_context(m, c),
@@ -4045,6 +4054,16 @@ impl Design {
                 pending.extend(self.shapes[id.0].inputs.iter().copied());
             }
         }
+    /// [`Self::manufacturing_resolver`] as if nothing were a member of one of these.
+    pub(crate) fn resolver_without(
+        &self,
+        these: &std::collections::BTreeSet<ShapeId>,
+    ) -> ManufacturingResolver<'_> {
+        let included = self.shapes.iter().map(|s| !these.contains(&s.id));
+        let included: Vec<bool> = included.collect();
+        ManufacturingResolver::new(self, Some(&included))
+    }
+
         ManufacturingResolver::new(self, Some(&included))
     }
 

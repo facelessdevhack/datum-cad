@@ -15,11 +15,11 @@ use crate::assembly::{
     connector_is_located, leaf_members, member_display_names, path_transform, AssemblyGraph,
     SolveResult, Stand, Transform,
 };
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, Label};
 use crate::eval::EmittedDeliverable;
 use crate::ir::{
-    Connector, ConnectorKind, Design, FaceRef, Interface, Metric, Obligation, PartSpec, ShapeId,
-    ShapeKind, Signature,
+    Connector, ConnectorKind, Design, FaceRef, Interface, Manufacturing, Metric, Obligation,
+    ObservedManufacturing, PartSpec, ShapeId, ShapeKind, Signature,
 };
 use crate::seating::{apart, is_union};
 use crate::span::Span;
@@ -32,6 +32,12 @@ pub struct Listed {
     /// The names of the members of the source that were taken apart, and where they are made. (Without any
     /// the design only tells more of what is not looked into.)
     pub apart: Vec<(String, Span)>,
+    /// The parts of these groups, in all deliverables.
+    pub(crate) parts: BTreeSet<ShapeId>,
+    /// The groups of the source, and the assemblies with them, that no deliverable has any more: others stand for them.
+    pub(crate) replaced: BTreeSet<ShapeId>,
+    /// `E0707`: two deliverables make a part of these in different ways. How the parts are made is not told then.
+    pub(crate) clash: Option<Diagnostic>,
 }
 
 impl Listed {
@@ -202,8 +208,9 @@ pub(crate) fn listed(design: &Design, emits: &[EmittedDeliverable]) -> Option<Li
         for assembly in &assemblies {
             made.list(assembly);
         }
-        let (listed, differs) = made.finish(emits);
-        if differs.is_empty() {
+        let (mut listed, assigned, differs) = made.finish(emits, &whole);
+        if differs.iter().all(BTreeSet::is_empty) {
+            listed.make_the_parts(design, emits, &assigned);
             let tells = !listed.apart.is_empty() || !listed.design.unseen.is_empty();
             return tells.then_some(listed);
         }
@@ -584,23 +591,6 @@ impl Assembly {
     }
 }
 
-/// The shapes that the design takes for one part each, by itself and not by an interface on it.
-fn named_as_parts(design: &Design) -> impl Iterator<Item = ShapeId> + '_ {
-    let rides = design.rides.iter().flat_map(|ride| {
-        let idler = ride.tensioner.as_ref().and_then(|t| t.idler);
-        let wheels = ride.wheels.iter().map(|w| w.part);
-        let links = ride.links.iter().copied();
-        links.chain(wheels).chain(idler).chain([ride.track])
-    });
-    rides.chain(design.emitted_manufacturing.keys().copied())
-}
-
-/// What the source calls the members of its assemblies, and else those of its unions, by the last one that names it.
-fn called(design: &Design) -> BTreeMap<ShapeId, String> {
-    let mut called = BTreeMap::new();
-    for &union in design.union_names.keys() {
-        let names = design.union_member_names(union).unwrap_or_default();
-        // (Of a part that a union has twice the first name.)
 /// The interfaces that something asks for the part they are on.
 fn used_interfaces(design: &Design) -> BTreeSet<usize> {
     let connectors = design.connectors.iter().flat_map(|c| [c.a, c.b]);
@@ -715,6 +705,103 @@ impl<'d> Maker<'d> {
     /// The members that the groups of `assembly` are taken apart into.
     fn members_of(&mut self, assembly: &Assembly, listed: &[bool]) -> Vec<Member> {
         let machine = &assembly.machine;
+    assigned: Vec<Assigned>,
+    /// The shapes for which a new one stands somewhere.
+    replaced: BTreeSet<ShapeId>,
+    /// An interface is on a part in one deliverable, and in another one on a group with that part.
+    is_in_two_forms: bool,
+}
+
+/// What is assigned to a group of the source holds in the listed design for the `union` that stands for it.
+struct Assigned {
+    to: ShapeId,
+    from: ShapeId,
+    /// From the coordinates of the parts to those of the group.
+    turn: Transform,
+}
+
+impl Assigned {
+    fn spec(&self, source: &Manufacturing) -> Option<PartSpec> {
+        let spec = source.parts.get(&self.from)?;
+        let back = self.turn.inverse();
+        Some(PartSpec {
+            print_up: spec.print_up.map(|up| back.apply_dir(up)),
+            ..spec.clone()
+        })
+    }
+}
+
+impl Listed {
+    /// Let every part be made as its deliverable says, and the groups round it there, by what held at the `emit`;
+    /// and find those that two deliverables make in different ways.
+    fn make_the_parts(
+        &mut self,
+        source: &Design,
+        emits: &[EmittedDeliverable],
+        assigned: &[Assigned],
+    ) {
+        let is_plain = source.manufacturing.parts.is_empty()
+            && source.emitted_with.is_empty()
+            && source.emitted_manufacturing.is_empty();
+        if is_plain || self.apart.is_empty() {
+            return;
+        }
+        let of_source = source.manufacturing_resolver();
+        let mut first: BTreeMap<ShapeId, (ObservedManufacturing, Span)> = BTreeMap::new();
+        for (written, emit) in emits.iter().zip(&self.emits) {
+            let (Some(from), Some(root)) = (written.shape, emit.shape) else {
+                continue;
+            };
+            let graph = crate::assembly::build_graph_for(&self.design, root);
+            let nuts = crate::fitted::pieces(&self.design, &graph);
+            let nuts = nuts.filter_map(|(.., piece)| piece.made());
+            let made: Vec<ShapeId> = graph.parts.iter().map(|p| p.shape).chain(nuts).collect();
+            let made: Vec<(ShapeId, ObservedManufacturing)> = if graph.stands.is_empty() {
+                let made = made.into_iter();
+                made.map(|part| (part, of_source.observation(part)))
+                    .collect()
+            } else {
+                let then = source.emitted_with.get(&from).map(|then| {
+                    let mut then = Manufacturing::clone(then);
+                    let to = assigned.iter();
+                    let to = to.filter_map(|a| Some((a.to, a.spec(&then)?)));
+                    let to: Vec<(ShapeId, PartSpec)> = to.collect();
+                    then.parts.extend(to);
+                    then.assemblies = std::mem::take(&mut self.design.manufacturing.assemblies);
+                    std::mem::replace(&mut self.design.manufacturing, then)
+                });
+                let made = {
+                    let here = self.design.emitted_assembly_resolver(root);
+                    let made = made.into_iter();
+                    made.map(|part| (part, here.in_force(part))).collect()
+                };
+                if let Some(end) = then {
+                    let then = std::mem::replace(&mut self.design.manufacturing, end);
+                    self.design.manufacturing.assemblies = then.assemblies;
+                }
+                made
+            };
+            for (part, made) in made {
+                let (before, at) = *first.entry(part).or_insert((made, written.span));
+                if before.manufacturing != made.manufacturing {
+                    let clash = Diagnostic::error(
+                        "two emits make the same part with different manufacturing settings; build a separate \
+                         part for each",
+                        written.span,
+                    );
+                    let clash = clash.with_label(Label::new(at, "first emitted here"));
+                    self.clash = Some(clash.with_code("E0707"));
+                    return;
+                }
+            }
+        }
+        let resolver = self.design.manufacturing_resolver();
+        let made = first.into_iter().map(|(part, (made, _))| (part, made));
+        let others: Vec<(ShapeId, ObservedManufacturing)> = made
+            .filter(|(part, made)| resolver.observation(*part) != *made)
+            .collect();
+        self.design.emitted_manufacturing.extend(others);
+    }
         let first = self.groups;
         self.groups += machine.groups.len();
         let mut members = Vec::new();
@@ -730,6 +817,9 @@ impl<'d> Maker<'d> {
                 }
                 None => (&machine.bodies[body], body..body + 1, &round[..]),
             };
+            assigned: Vec::new(),
+            replaced: BTreeSet::new(),
+            is_in_two_forms: false,
             body = bodies.end.max(body + 1);
             if round.is_empty() {
                 continue;
@@ -988,13 +1078,15 @@ impl<'d> Maker<'d> {
                 if self.design.manufacturing.parts.contains_key(&made) {
                     made = self.design.add_shape(ShapeKind::Union, span, vec![made]);
                 }
-                let back = turn(shape).inverse();
-                let print_up = spec.print_up.map(|up| back.apply_dir(up));
-                let spec = PartSpec {
-                    print_up,
-                    ..spec.clone()
+                let assigned = Assigned {
+                    to: made,
+                    from: shape,
+                    turn: turn(shape),
                 };
-                self.design.manufacturing.parts.insert(made, spec);
+                let spec = assigned.spec(&source.manufacturing);
+                let parts = &mut self.design.manufacturing.parts;
+                parts.extend(spec.map(|spec| (made, spec)));
+                self.assigned.push(assigned);
             }
             let design = &mut self.design;
             if source.manufacturing.assemblies.contains(&shape) {
@@ -1024,7 +1116,11 @@ impl<'d> Maker<'d> {
     }
 
     /// The design, and the groups that do not stand or are not joined in it as in the source.
-    fn finish(mut self, emits: &[EmittedDeliverable]) -> (Listed, BTreeSet<ShapeId>) {
+    fn finish(
+        mut self,
+        emits: &[EmittedDeliverable],
+        whole: &[Whole],
+    ) -> (Listed, Vec<Assigned>, Vec<BTreeSet<ShapeId>>) {
         let mut emits = emits.to_vec();
         if !self.apart.is_empty() {
             let is_new = |(_, made): &(&ShapeId, &ShapeId)| made.0 >= self.source.shapes.len();
@@ -1048,6 +1144,7 @@ impl<'d> Maker<'d> {
             self.design.bought_by_group = crate::part_plan::bought_by_group(&self.design, &roots);
         }
         let mut differs = BTreeSet::new();
+        self.replaced.extend(chain);
         for (assembly, members) in self.assemblies.iter().zip(&self.members) {
             if members.is_empty() {
                 continue;
@@ -1055,20 +1152,24 @@ impl<'d> Maker<'d> {
             let root = self.made[&assembly.root];
             let graph = crate::assembly::build_graph_for(&self.design, root);
             crate::stack_height::settle(&mut self.design, vec![graph.clone()]);
-            differs.extend(assembly.differs(
-                self.source,
-                self.whole,
-                &self.design,
-                &graph,
-                members,
-            ));
+            differs.push(assembly.differs(self.source, whole, &self.design, &graph, members));
+        }
+        let parts = self.members.iter().flatten().map(|m| m.shape);
+        let mut replaced: BTreeSet<ShapeId> = self.replaced;
+        let mut open: Vec<ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(shape) = open.pop() {
+            replaced.remove(&shape);
+            if seen.insert(shape) && is_union(&self.design, shape) {
+                open.extend(&self.design.shapes[shape.0].inputs);
+            }
         }
         let listed = Listed {
             design: self.design,
             emits,
             apart: self.apart,
         };
-        (listed, differs)
+        (listed, self.assigned, differs)
     }
 }
 
@@ -1153,6 +1254,9 @@ impl Assembly {
         let is: BTreeSet<(usize, ShapeId, ShapeId)> = (graph.edges.iter().filter(own))
             .map(|e| (e.connector, graph.parts[e.a].shape, graph.parts[e.b].shape))
             .collect();
+            parts: parts.collect(),
+            replaced,
+            clash: None,
         let mut wrong: BTreeSet<ShapeId> = BTreeSet::new();
         for (_, a, b) in wanted.difference(&is) {
             wrong.extend([*a, *b]);
