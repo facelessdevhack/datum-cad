@@ -384,7 +384,8 @@ fn a_screwed_part_the_views_cannot_turn_leaves_its_verdicts_indeterminate() {
         "{out}"
     );
     for stop in ["#0", "#1"] {
-        let line = format!("RETAINED: part #2 on its pin / guide slide-off — stopped by part {stop}");
+        let line =
+            format!("RETAINED: part #2 on its pin / guide slide-off — stopped by part {stop}");
         assert!(out.contains(&line), "{out}");
     }
     assert!(!out.contains("[W0771]"), "{out}");
