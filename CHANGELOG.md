@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.48.0] - 2026-12-29
+
+### Fixed
+
+- **A moving part that meets a screw fails.** `datum assembly` sweeps every bolt with its washer and its nut as a body that moves with its part, and names what
+  is hit: `` `lever` and the head of `ISO 4762 M3x10` on `lid` collide at driver -22.15° ``. Before, a lever could go through the head of a bolt and the motion
+  passed (#512). A bolt without a locator collides where it is hit in every hole that it may be in, or where bolts that are alike cannot all keep out of the
+  way; else it is undecided. A screw or washer that something passes nearer than 1 mm has a `gap:` line, and `near_hardware` in the record of the motion.
+- **A bolt and its nut are measured against the parts that they do not hold.** A nut that stands inside another part, or in the nut beside it, is a collision
+  or undecided; it may be turned as it fits, so a hexagonal room or a wall beside its flats is right (#543). A cover that sits on the heads of screws is told
+  as a collision, too, beside `OBSTRUCTED`.
+- **Springs see the nuts of bolts**: a coil that stands in one has no clearance (#596). `datum simulate --motion` sees them on a chain and on what it passes.
+- Of several collisions of two parts in a motion the first one is told, in whatever order the design declares them.
+
 ## [0.46.47.0] - 2026-12-29
 
 ### Added

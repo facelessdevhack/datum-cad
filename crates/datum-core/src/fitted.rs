@@ -280,6 +280,8 @@ pub(crate) struct Placed {
     pub pose: Option<Transform>,
     /// Its solid there, or why there is none.
     pub solid: Result<Handle, String>,
+    /// That is only what it is within, somewhere: what meets it may miss the piece.
+    pub is_room: bool,
 }
 
 impl Placed {
@@ -417,6 +419,7 @@ impl Fitted {
             solid: built.and_then(|(local, pose)| {
                 crate::mechanism::place(backend, local, &pose).map_err(|e| e.message)
             }),
+            is_room: false,
         }
     }
 

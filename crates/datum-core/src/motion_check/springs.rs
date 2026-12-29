@@ -179,7 +179,7 @@ impl<'a> Scene<'a> {
             .iter()
             .map(|h| h.and_then(|h| member_box(backend, h)))
             .collect();
-        let hardware = fitted::placed(design, (graph, base), members, backend);
+        let hardware = fitted::room::placed_with_nuts(design, (graph, base), members, backend);
         let hardware_boxes = hardware
             .iter()
             .map(|h| h.solid.as_ref().ok().and_then(|&h| member_box(backend, h)))
@@ -1320,6 +1320,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     fitted: h.fitted.clone(),
                     pose: None,
                     solid,
+                    is_room: h.is_room,
                 }
             })
             .collect();

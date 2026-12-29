@@ -7,10 +7,14 @@ use crate::assembly_collision::member_box;
 use crate::bearing::{along as stretches, Footprint};
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::insertion::reach::nut_face;
-use crate::insertion::spots::{self, seats::Rod};
+use crate::insertion::spots::{
+    self,
+    seats::{seats, Group, Rod, Seats},
+};
 use crate::ir::Design;
 use crate::mechanism::place;
 use crate::stacked_bolt::Shank;
+use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_3;
 
 /// A regular hexagon is this much wider over its corners than over its flats.
@@ -63,6 +67,9 @@ pub(crate) struct Body {
     pub places: Vec<Place>,
     /// Why it may be somewhere else, too. `None`: it is in one of these places.
     pub open: Option<String>,
+    /// The first of the bodies that are alike and may be in the same places, which speaks for all of them. (Only of bolts
+    /// without a locator.)
+    pub like: usize,
 }
 
 impl Body {
@@ -80,17 +87,26 @@ impl Body {
         }
     }
 
+    /// Nobody knows where in its part it is.
+    pub(crate) fn is_loose(&self) -> bool {
+        self.fitted.goes_with.fixed().is_none()
+    }
+
     /// Its name, or that of one piece of it. `part`: [`Self::part`].
     pub(crate) fn told(&self, told: Option<Told>, part: &str) -> String {
-        let name = &self.fitted.name;
+        self.told_as(&format!("`{}`", self.fitted.name), told, part)
+    }
+
+    /// [`Self::told`] by another `name`.
+    pub(crate) fn told_as(&self, name: &str, told: Option<Told>, part: &str) -> String {
         let whole = matches!(self.fitted.piece, Piece::Screw(_));
         match self.or_nut(told) {
-            Some(Told::Head) => format!("the head of `{name}` on `{part}`"),
-            Some(Told::Shank) => format!("the shank of `{name}` in `{part}`"),
-            Some(Told::Washer) if whole => format!("the washer of `{name}` on `{part}`"),
-            Some(Told::Nut) if whole => format!("the nut of `{name}` on `{part}`"),
-            Some(Told::Nut) => format!("the nut `{name}` on `{part}`"),
-            Some(Told::Washer) | None => format!("`{name}` on `{part}`"),
+            Some(Told::Head) => format!("the head of {name} on `{part}`"),
+            Some(Told::Shank) => format!("the shank of {name} in `{part}`"),
+            Some(Told::Washer) if whole => format!("the washer of {name} on `{part}`"),
+            Some(Told::Nut) if whole => format!("the nut of {name} on `{part}`"),
+            Some(Told::Nut) => format!("the nut {name} on `{part}`"),
+            Some(Told::Washer) | None => format!("{name} on `{part}`"),
         }
     }
 
@@ -105,7 +121,8 @@ impl Body {
     }
 }
 
-/// A body of a bolt without a locator, and it in each place that it may be in, or why these are not known.
+/// The first of the bodies ([`Body::like`]) of bolts without a locator, and one of them in each place that it may be in, or why
+/// these are not known.
 type Known = (usize, Result<Vec<Rod>, String>);
 
 /// Everything that the bolts of an assembly take up.
@@ -116,6 +133,8 @@ pub(crate) struct Room<'a> {
     pub bodies: Vec<Body>,
     /// Where each bolt without a locator may be, by its body, or why that is not known. `None`: nobody has looked.
     known: Option<Vec<Known>>,
+    /// Whether all of them find a place of their own there.
+    all_fit: bool,
 }
 
 /// `[low, high]` along the `Z` axis of the `frame` of both boxes together.
@@ -155,6 +174,7 @@ impl<'a> Room<'a> {
             members: members.to_vec(),
             bodies: Vec::new(),
             known: None,
+            all_fit: false,
         };
         for fitted in super::list(design, at.0, &names) {
             let is_loose = fitted.goes_with.fixed().is_none();
@@ -191,7 +211,28 @@ impl<'a> Room<'a> {
             };
             room.bodies.push(body);
         }
+        for k in 0..room.bodies.len() {
+            let alike = (0..k).find(|&first| room.is_alike(first, k));
+            room.bodies[k].like = alike.unwrap_or(k);
+        }
         room
+    }
+
+    /// Whether these two are the same bolt between the same two parts, and nobody knows where.
+    fn is_alike(&self, a: usize, b: usize) -> bool {
+        let of = |k: usize| {
+            let fitted = &self.bodies[k].fitted;
+            let pieces = super::of(self.design.connectors.get(fitted.connector)?);
+            let bought = pieces.filter_map(|p| self.design.standard_parts.get(p.bought()?));
+            let bought: Vec<_> = bought.map(|p| (p.kind, &p.designation)).collect();
+            Some((fitted.joins, bought))
+        };
+        self.bodies[a].is_loose() && self.bodies[b].is_loose() && of(a) == of(b)
+    }
+
+    /// The bodies that this first one speaks for ([`Body::like`]).
+    pub(crate) fn alike(&self, first: usize) -> impl Iterator<Item = &Body> {
+        self.bodies.iter().filter(move |b| b.like == first)
     }
 
     fn located(
@@ -225,6 +266,7 @@ impl<'a> Room<'a> {
             fitted,
             places: vec![Place::exact(solid, made_of)],
             open: None,
+            like: 0,
         }
     }
 
@@ -242,6 +284,7 @@ impl<'a> Room<'a> {
                 fitted,
                 places,
                 open: None,
+                like: 0,
             },
             Err(why) => self.round_its_line(fitted, bolt, why, backend),
         }
@@ -377,6 +420,7 @@ impl<'a> Room<'a> {
             fitted,
             places: place.into_iter().collect(),
             open: Some(why),
+            like: 0,
         }
     }
 
@@ -429,8 +473,8 @@ impl<'a> Room<'a> {
             let own = |b: &&spots::Loose| {
                 (b.connector, b.members) == (body.fitted.connector, body.fitted.joins)
             };
-            let loose = body.fitted.goes_with.fixed().is_none();
-            let Some(bolt) = found.bolts.iter().find(own).filter(|_| loose) else {
+            let is_first = body.is_loose() && body.like == k;
+            let Some(bolt) = found.bolts.iter().find(own).filter(|_| is_first) else {
                 continue;
             };
             let why = bolt.open.clone();
@@ -439,7 +483,42 @@ impl<'a> Room<'a> {
             known.push((k, all.then(|| bolt.rods.clone()).ok_or_else(why)));
         }
         self.known = Some(known);
+        self.all_fit = found.wrong.is_none();
         self.renew(backend);
+    }
+
+    /// Whether anybody has [looked](Self::look).
+    pub(crate) fn is_known(&self) -> bool {
+        self.known.is_some()
+    }
+
+    /// The bolts without a locator, by their first body, that do not all find a place of their own in those that are `free`
+    /// (of each first body; of one that is not named all are): one of these bolts is in another one, however they are put in.
+    /// None where that is not shown.
+    pub(crate) fn crowded_out(&self, free: &BTreeMap<usize, &[bool]>) -> Vec<usize> {
+        let (mut of, mut groups) = (Vec::new(), Vec::new());
+        for (k, rods) in self.known.iter().flatten().filter(|_| self.all_fit) {
+            let Ok(rods) = rods else { continue };
+            let is_free = |place: usize| free.get(k).is_none_or(|f| f.get(place) == Some(&true));
+            let rods = rods.iter().enumerate().filter(|(place, _)| is_free(*place));
+            groups.push(Group {
+                count: self.alike(*k).count(),
+                rods: rods.map(|(_, rod)| rod.clone()).collect(),
+            });
+            of.push(*k);
+        }
+        let mut out = Vec::new();
+        // (It tells of some that are in each other's way at a time.)
+        while let Seats::TooFew { groups: few, .. } = seats(&groups) {
+            if few.is_empty() {
+                break;
+            }
+            for g in few.into_iter().rev() {
+                out.push(of.remove(g));
+                groups.remove(g);
+            }
+        }
+        out
     }
 
     /// Builds the solids of what [`Self::look`] found, which it does itself for the arena of that call.
@@ -457,6 +536,40 @@ impl<'a> Room<'a> {
             }
         }
     }
+}
+
+/// [`super::placed`], and the nuts of the bolts that have a locator: each as what it has for certain, then as what it is within
+/// ([`Placed::is_room`]).
+pub(crate) fn placed_with_nuts(
+    design: &Design,
+    at: (&AssemblyGraph, &SolveResult),
+    members: &[Option<Handle>],
+    backend: &mut impl GeometryBackend,
+) -> Vec<Placed> {
+    let mut all = super::placed(design, at, members, backend);
+    if !super::pieces(design, at.0).any(|(.., p)| matches!(p, Piece::Holder(_))) {
+        return all;
+    }
+    let bodies = Room::with(&all, design, at, members, backend).bodies;
+    for body in bodies {
+        if !matches!(body.fitted.piece, Piece::Holder(_)) {
+            continue;
+        }
+        let as_solid = |solid: Result<Handle, String>, is_room: bool| Placed {
+            fitted: body.fitted.clone(),
+            pose: None,
+            solid,
+            is_room,
+        };
+        if let ([one], None) = (&body.places[..], &body.open) {
+            all.extend(one.surely.map(|solid| as_solid(Ok(solid), false)));
+        }
+        all.extend(body.places.iter().map(|p| as_solid(Ok(p.within), true)));
+        if let (true, Some(why)) = (body.places.is_empty(), &body.open) {
+            all.push(as_solid(Err(why.clone()), true));
+        }
+    }
+    all
 }
 
 /// The cylinder of this radius from there to there (mm) along the `Z` axis of a `frame`.
