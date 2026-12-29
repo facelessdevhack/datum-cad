@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.47.0] - 2026-12-29
+
+### Added
+
+- **`NO-ORDER` says why there can be no order, where that is proven** ("proven: …"): a bolt is too short, has no hole or no room for its tool; a joint or a chain
+  runs into its own parts; two parts collide where they stand; a spring is refused for what it is; or no motion can part two bodies, because one is closed in or
+  threaded through the other. No verdict changes. Where nothing is proven, the way was only not found; the next step will say so (#517).
+
 ## [0.46.46.0] - 2026-12-29
 
 ### Changed
