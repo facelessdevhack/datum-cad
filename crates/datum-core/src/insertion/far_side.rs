@@ -23,12 +23,13 @@ use crate::assembly_collision::{box_separation, member_box};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::Design;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 /// What may be spent on ways round a corner for one part (judgements of a pose, about 10 µs).
 const MOST_WORK: usize = 100_000;
 
-/// So many ways out of the place are taken at most, one after the other.
+/// So many ways out of the place that differ in what stays there are searched for an order at most.
 const MOST_WAYS: usize = 4;
 
 /// A level of a place: an axis, and from where to where along that (mm).
@@ -40,8 +41,9 @@ pub(super) type Stays = (Vec<usize>, Vec<usize>);
 /// How the machine leaves its place where something does not come along.
 #[derive(Clone, Default)]
 pub(super) struct Out {
-    /// How many ways there are. (0: nothing is asked, or all of it comes along on one.)
-    pub(super) ways: usize,
+    /// How many ways there are that leave the least behind, and how many in all. (0: nothing is asked, or all of it
+    /// comes along on one.)
+    pub(super) ways: [usize; 2],
     /// What does not come along on the one that is taken, the last one that goes in first.
     pub(super) left: Vec<usize>,
     /// What lies in the place before the machine is set into it, over that, each with its way out of the place: the
@@ -52,9 +54,15 @@ pub(super) struct Out {
 }
 
 impl Out {
+    /// What stays, and what lies there first: all that an order depends on.
+    pub(super) fn stays(&self) -> Stays {
+        let first = self.first.iter().map(|(x, _)| *x);
+        (self.left.clone(), first.collect())
+    }
+
     /// The `order` with what it says of the place.
     pub(super) fn told(self, mut order: InsertionOrder) -> InsertionOrder {
-        if order.is_ordered() && self.ways > 0 {
+        if order.is_ordered() && self.ways[0] > 0 {
             // (Something may lie there first, and nothing go in after that.)
             order.in_place.get_or_insert(InPlace {
                 members: order.order.len(),
@@ -67,43 +75,132 @@ impl Out {
     }
 }
 
+/// A way of the machine out of its place.
+struct Way {
+    legs: Legs,
+    /// What does not come along: that is shown, or, where it is more than on another way, only as the meshes say.
+    left: Vec<usize>,
+    is_shown: bool,
+    /// What is only left because the rest of that carries it, but is in the closed room that the machine is in.
+    inside: Vec<usize>,
+}
+
+/// The first whole order that a search finds `on` one of these `ways`, as long as few enough are `tried`.
+pub(super) fn another(
+    mut ways: std::ops::Range<usize>,
+    tried: &RefCell<Vec<Stays>>,
+    mut on: impl FnMut(usize, Wanted) -> ([usize; 2], InsertionOrder),
+) -> Option<InsertionOrder> {
+    ways.find_map(|way| {
+        let may = tried.borrow().len() < MOST_WAYS;
+        let order = may.then(|| on(way, Wanted::Order).1);
+        order.filter(InsertionOrder::is_ordered)
+    })
+}
+
 /// The ground part and what may come along with it, asked for ways out of the place that all of it takes as one.
 struct Unit<'a> {
     ground: Asked<'a>,
     riders: Vec<(usize, Asked<'a>)>,
-    /// The ways that the ground part has, each with what does not come along.
-    found: Vec<(Legs, Vec<usize>)>,
+    /// Nothing gets out of a closed room. How far the ground part gets in that.
+    room: Option<BBox>,
+    /// The ways that the ground part has.
+    found: Vec<Way>,
 }
 
-impl Unit<'_> {
+impl<'a> Unit<'a> {
+    /// Whether something does not come along in a closed `room`: it cannot go a bit where it is in there with the
+    /// `ground` part, else not as far with that as it is long, for in a hole of a wall they are held before.
+    fn stays_in(
+        (room, ground): (&BBox, &mut Asked<'_>),
+        own: &mut Asked<'_>,
+        backend: &mut impl GeometryBackend,
+        ((_, axis), surely): (Legs, bool),
+    ) -> bool {
+        let there = own.its_box();
+        let is_in = |i: usize| {
+            there.min[i] >= room.min[i] - LONG_MM && there.max[i] <= room.max[i] + LONG_MM
+        };
+        if (0..3).all(is_in) {
+            return own.is_held(backend, (axis, LONG_MM), surely);
+        }
+        let leg = (axis, first_leg_length(&there, axis));
+        ground.is_held(backend, leg, surely) || own.is_held(backend, leg, surely)
+    }
+
     fn fewest(&self) -> Option<&Vec<usize>> {
-        let all = self.found.iter().map(|(_, left)| left);
+        let all = self.found.iter().map(|way| &way.left);
         all.min_by_key(|left| left.len())
     }
 
     /// Ask that way of the `machine`. What the meshes show to stay is counted first: that the rest comes along takes
     /// long to prove.
-    fn ask(&mut self, machine: &LocatedGeom<'_>, backend: &mut impl GeometryBackend, way: Legs) {
-        if !self.ground.gets_out(backend, way) {
+    fn ask(&mut self, machine: &LocatedGeom<'_>, backend: &mut impl GeometryBackend, legs: Legs) {
+        let room = self.room;
+        let goes = match room {
+            Some(_) => !self.ground.is_held(backend, (legs.1, LONG_MM), false),
+            None => self.ground.gets_out(backend, legs),
+        };
+        if !goes {
             return;
         }
-        let held = self.riders.iter_mut();
-        let held = held.filter_map(|(x, own)| own.runs_into_it(backend, way).then_some(*x));
-        let held = machine.with_what_it_holds(held.collect()).len();
+        let held = self.riders.iter_mut().filter_map(|(x, own)| {
+            let is_held = match &room {
+                Some(room) => Self::stays_in((room, &mut self.ground), own, backend, (legs, true)),
+                None => own.runs_into_it(backend, legs),
+            };
+            is_held.then_some(*x)
+        });
+        let left = machine.with_what_it_holds(held.collect());
         let fewest = self.fewest().map_or(usize::MAX, Vec::len);
-        if held > fewest {
-            return;
+        let way = Way {
+            legs,
+            left,
+            is_shown: false,
+            inside: Vec::new(),
+        };
+        let way = match way.left.len() > fewest {
+            true => way,
+            false => self.shown(machine, backend, way),
+        };
+        self.found.push(way);
+    }
+
+    /// That `way` with all that does not come along.
+    fn shown(
+        &mut self,
+        machine: &LocatedGeom<'_>,
+        backend: &mut impl GeometryBackend,
+        way: Way,
+    ) -> Way {
+        if way.is_shown {
+            return way;
         }
-        let left = self.riders.iter_mut();
-        let left = left.filter_map(|(x, own)| (!own.gets_out(backend, way)).then_some(*x));
-        let left = machine.with_what_it_holds(left.collect());
-        self.found.push((way, left));
+        let room = self.room;
+        let held = self.riders.iter_mut().filter_map(|(x, own)| {
+            let is_held = match &room {
+                Some(room) => {
+                    Self::stays_in((room, &mut self.ground), own, backend, (way.legs, false))
+                }
+                None => !own.gets_out(backend, way.legs),
+            };
+            is_held.then_some(*x)
+        });
+        let held: Vec<usize> = held.collect();
+        let left = machine.with_what_it_holds(held.clone());
+        let inside = left.iter().filter(|x| room.is_some() && !held.contains(x));
+        Way {
+            inside: inside.copied().collect(),
+            left,
+            is_shown: true,
+            ..way
+        }
     }
 }
 
 impl<'a> LocatedGeom<'a> {
-    /// Take the machine out of its place on that one of the ways that leave the least behind ([`Out`]). What bears on
-    /// a spring's `seats` does not come last, nor what a bolt goes through.
+    /// Take the machine out of its place on that one of its ways, by how much they leave behind ([`Out`]). What bears
+    /// on a spring's `seats` does not come last, nor what a bolt goes through.
     pub(super) fn leave_the_place(
         &mut self,
         way: usize,
@@ -116,9 +213,12 @@ impl<'a> LocatedGeom<'a> {
             seats.iter().any(|m| body.contains(m)) || !self.through(body, backend).is_empty()
         };
         self.out.last = super::place::that_come_last(self.design, self.graph, is_needed);
-        let ways = self.ways_out((solved, parents), backend);
-        self.out.ways = ways.len().min(MOST_WAYS);
-        let Some((legs, left)) = ways.into_iter().nth(way) else {
+        let (ways, taken) = self.ways_out(way, (solved, parents), backend);
+        self.out.ways = ways;
+        let Some(Way {
+            legs, left, inside, ..
+        }) = taken
+        else {
             // (Without that all of the place is there at once.)
             self.out.last.clear();
             return;
@@ -135,6 +235,7 @@ impl<'a> LocatedGeom<'a> {
         let mut left: Vec<usize> = steps.collect();
         left.sort_by_key(|&x| std::cmp::Reverse((self.aboard.depth(x), x)));
         self.out.left = left;
+        self.stay_in_the_room(&inside);
         self.come_round(legs, solved, backend);
         let Out { left, first, .. } = &self.out;
         let how =
@@ -142,13 +243,30 @@ impl<'a> LocatedGeom<'a> {
         crate::ride_assembly::note(&how, began);
     }
 
-    /// The ways out of the place that leave the least behind, each with that. None: nothing is asked, or all of it
-    /// comes along on one.
+    /// These parts are in the closed room of the machine, how is not asked, like of that: they come out of the machine,
+    /// and not through the walls.
+    fn stay_in_the_room(&mut self, inside: &[usize]) {
+        let machine = (0..self.boxes.len()).filter(|&x| !self.is_of_the_place(x));
+        let machine: Vec<BBox> = machine.map(|x| self.boxes[x]).collect();
+        for x in inside.iter().map(|&x| self.aboard.part(x).unwrap_or(x)) {
+            let own = box_union(&self.boxes, &self.with_load(&[x]));
+            for way in &mut self.cands[x] {
+                let from = way
+                    .pre
+                    .map_or(own, |(along, far)| shifted_box(&own, along, far));
+                way.retraction = retraction_along(&machine, &from, way.axis);
+            }
+        }
+    }
+
+    /// How many ways out of the place leave the least behind, and how many there are; the `nth` one of them, by how
+    /// much they leave there, with that. None: nothing is asked, or all of it comes along on one.
     fn ways_out(
         &self,
+        nth: usize,
         (solved, parents): (&SolveResult, &[Option<usize>]),
         backend: &mut impl GeometryBackend,
-    ) -> Vec<(Legs, Vec<usize>)> {
+    ) -> ([usize; 2], Option<Way>) {
         let there: Vec<usize> = self.the_place().collect();
         let stands = |m: usize| self.aboard.stands(m);
         let edges = self.graph.edges.iter();
@@ -157,7 +275,7 @@ impl<'a> LocatedGeom<'a> {
         let joined: BTreeSet<usize> = of_place.chain(self.through(&there, backend)).collect();
         let riders = self.riders(parents, &joined);
         if riders.is_empty() {
-            return Vec::new();
+            return Default::default();
         }
         // (Lifted first: of two ways that leave as little behind the first one counts.)
         let of_the_place = there.iter().flat_map(|&o| self.asides(solved, o));
@@ -169,11 +287,13 @@ impl<'a> LocatedGeom<'a> {
         let mut unit = Unit {
             ground: asked(&[0]),
             riders: riders.iter().map(|(x, own)| (*x, asked(own))).collect(),
+            room: None,
             found: Vec::new(),
         };
-        along
-            .iter()
-            .for_each(|&axis| unit.ask(self, backend, (None, axis)));
+        let straight = along.iter().map(|&axis| (None, axis));
+        straight
+            .clone()
+            .for_each(|way| unit.ask(self, backend, way));
         // Round a corner, off a hook: the ground part where it has no way straight out, else with each of those
         // that would be left behind.
         for alone in [true, false] {
@@ -194,21 +314,26 @@ impl<'a> LocatedGeom<'a> {
                     .for_each(|way| unit.ask(self, backend, (way.pre, way.axis)));
             }
         }
-        // Out of a closed room nothing gets: what cannot begin to move with the ground part is behind.
         if unit.found.is_empty() {
-            for axis in along {
-                if !unit.ground.is_held(backend, (axis, LONG_MM), false) {
-                    let held = unit.riders.iter_mut().filter_map(|(x, own)| {
-                        own.is_held(backend, (axis, LONG_MM), false).then_some(*x)
-                    });
-                    unit.found.push(((None, axis), held.collect()));
-                }
+            let mut room = unit.ground.its_box();
+            for axis in WORLD {
+                let far = unit.ground.room(backend, axis).unwrap_or(0.0);
+                room = box_union(&[room, shifted_box(&room, axis, far)], &[0, 1]);
             }
+            unit.room = Some(room);
+            straight.for_each(|way| unit.ask(self, backend, way));
         }
         let fewest = unit.fewest().map_or(0, Vec::len);
-        unit.found
-            .retain(|(_, left)| fewest > 0 && left.len() == fewest);
-        unit.found
+        if fewest == 0 {
+            return Default::default();
+        }
+        let mut found = std::mem::take(&mut unit.found);
+        found.sort_by_key(|way| way.left.len());
+        let least = found.iter().filter(|way| way.left.len() == fewest);
+        let ways = [least.count(), found.len()];
+        let taken = found.into_iter().nth(nth);
+        let taken = taken.map(|way| unit.shown(self, backend, way));
+        (ways, taken)
     }
 
     /// The parts that a bolt or a printed screw holds to each other through a hole of these bodies of the place: one
@@ -515,8 +640,8 @@ pub(crate) fn left_behind(
     let mut geom = super::bare_geom(design, graph, handles, boxes);
     geom.reload(|aboard| *aboard = Aboard::counted(design, graph, Count::Each));
     let known = (solved, &crate::assembly::parent_edges(graph)[..]);
-    let mut ways = geom.ways_out(known, backend).into_iter();
-    ways.next().map(|(_, left)| left).unwrap_or_default()
+    let (_, taken) = geom.ways_out(0, known, backend);
+    taken.map(|way| way.left).unwrap_or_default()
 }
 
 /// The order of a machine without locators that would leave these parts `behind`.

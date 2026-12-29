@@ -171,6 +171,10 @@ impl<'a> Asked<'a> {
         })
     }
 
+    pub(super) fn its_box(&self) -> BBox {
+        self.reach
+    }
+
     /// Whether something keeps it from going so `far` (mm) along `axis`: `surely`, by the meshes alone.
     pub(super) fn is_held(
         &mut self,
@@ -299,7 +303,11 @@ impl<'a> Asked<'a> {
     }
 
     /// How far (mm) it goes straight on along `axis` past everything. `None`: no way worth the name.
-    fn room(&mut self, backend: &mut impl GeometryBackend, axis: [f64; 3]) -> Option<f64> {
+    pub(super) fn room(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        axis: [f64; 3],
+    ) -> Option<f64> {
         let (far, _) = self.reach(backend, axis)?;
         (far > NEAR_MM).then_some(far)
     }
