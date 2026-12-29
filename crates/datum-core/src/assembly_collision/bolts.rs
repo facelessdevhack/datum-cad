@@ -42,7 +42,8 @@ impl Task<'_> {
     }
 }
 
-/// Those that are not clear. `placed`: the screws and washers. `boxes`: of the `members`; a pair of which one has none is measured in any case.
+/// Those that are not clear. `placed`: the screws and washers. `boxes`: of the `members`; a pair of which one has none is
+/// measured in any case.
 pub(super) fn check(
     placed: &[Placed],
     design: &Design,
@@ -54,11 +55,21 @@ pub(super) fn check(
     let mut room = Room::with(placed, design, at, members, backend);
     room.bodies.retain(|b| b.fitted.goes_with.fixed().is_some());
     let is_nut = |b: &Body| matches!(b.fitted.piece, Piece::Holder(_));
+    let names = crate::assembly::member_display_names(design, at.0);
+    let mut out = Vec::new();
     let mut tasks: Vec<Task> = Vec::new();
     for (k, body) in room.bodies.iter().enumerate() {
         if matches!(body.fitted.piece, Piece::Washer(_)) {
             // (They are judged beside this, against everything.)
             continue;
+        }
+        if let (true, Some(why)) = (body.places.is_empty(), &body.open) {
+            out.push(BoltCollision {
+                names: [told(body, &names), "the other parts".to_string()],
+                measured: None,
+                status: Status::Indeterminate,
+                detail: format!("{why}; left indeterminate"),
+            });
         }
         let own: Vec<Option<BBox>> = (body.places.iter())
             .map(|p| member_box(backend, p.within))
@@ -102,8 +113,6 @@ pub(super) fn check(
     let pairs: Vec<Vec<(Handle, Handle, bool)>> = tasks.iter().map(each).collect();
     let measured = backend.exact_pairs(&pairs.concat(), APART_EPS);
     let mut measured = measured.into_iter();
-    let names = crate::assembly::member_display_names(design, at.0);
-    let mut out = Vec::new();
     for (task, pairs) in tasks.iter().zip(&pairs) {
         let found = pairs
             .iter()
@@ -116,7 +125,13 @@ pub(super) fn check(
     out
 }
 
-/// What is so of a body that is not clear of the other one everywhere: `found` in each of its places. `None`: it is clear.
+/// The name of a piece with the part that it is on.
+fn told(body: &Body, names: &[String]) -> String {
+    body.told(None, &names[body.part(None)])
+}
+
+/// What is so of a body that is not clear of the other one everywhere: `found` in each of its places. `None`: it is
+/// clear.
 fn judge<B: GeometryBackend>(
     room: &Room,
     task: &Task,
@@ -125,10 +140,9 @@ fn judge<B: GeometryBackend>(
     backend: &mut B,
 ) -> Option<BoltCollision> {
     let body = task.body;
-    let part = |b: &Body| b.told(None, &names[b.part(None)]);
     let other = match task.other {
         Ok(m) => format!("`{}` (part #{m})", names[m]),
-        Err(other) => part(other),
+        Err(other) => told(other, names),
     };
     let with = |solid: Handle, backend: &mut B| {
         let measured = backend.exact_pairs(&[(solid, task.solid, true)], APART_EPS);
@@ -186,7 +200,7 @@ fn judge<B: GeometryBackend>(
         }
     };
     Some(BoltCollision {
-        names: [part(body), other],
+        names: [told(body, names), other],
         measured,
         status,
         detail,
