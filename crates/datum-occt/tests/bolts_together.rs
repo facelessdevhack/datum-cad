@@ -279,6 +279,8 @@ fn beside_a_spring_it_is_the_same() {
     assert_eq!(outcome(machine(&[A, B], 3)), BOLTS);
     let covered = machine(&[A, B], 1).with("cover", cover(&[([0.0; 2], 9.0)]));
     assert_ne!(outcome(covered), Ordered);
+    let one_open = machine(&[A, B], 2).with("cover", cover(&[(A, 9.0)]));
+    assert_eq!(outcome(one_open), COLLIDE);
 }
 
 // Value: protects=heads that are nearer to each other than they are wide do not both fit, in two holes or along a slot;

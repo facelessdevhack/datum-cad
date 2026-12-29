@@ -802,6 +802,9 @@ fn wherever_they_are(
             why: Why::Overlap { said },
         });
     }
+    if (others.iter()).all(|(_, by)| by.iter().all(|m| m.is_none())) {
+        return found;
+    }
     let clear = others.iter().map(|(bolt, by)| {
         let mut bolt = bolt.clone();
         let mut by = by.iter();
