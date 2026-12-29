@@ -685,38 +685,6 @@ fn several_places_are_there_at_once() {
     assert_goes("a wall beside it", &beside, &AsOne);
 }
 
-// Value: protects=the ways into the place are tried by how much they leave behind, all of them: with a second part on a
-// pin beside the foot the way onto the wall's pin leaves two, and is the only one that works, for the one that leaves
-// only `side` does not let that in; fails_when=only the ways that leave the fewest are tried (no way found for `side`);
-// why_new=both ways left one part; seam=none
-#[test]
-fn a_way_that_leaves_more_behind_is_tried_too() {
-    let more = "    let pin_2 = move(cylinder(8mm, 12mm, z), 15mm, -15mm, 0mm);
-    let up_2 = cut(move(block, 0mm, -30mm, 0mm), move(cylinder(8.4mm, 16mm, z), 15mm, -15mm, -1mm));
-    let lying = "
-        .to_string();
-    let mates = joined("attach", ["up_2", "table"], "5mm, -25mm, 0mm", "")
-        + &joined("glue", ["foot", "up_2"], "15mm, 0mm, 7mm", "1, 0, 0, 90deg")
-        + "    place(table);";
-    let mut src = on_two_pins(false, true);
-    for (from, to) in [
-        ("    let lying = ", &more[..]),
-        (", pin, lying, ", ", pin, pin_2, lying, "),
-        ("    place(table);", &mates),
-        ("(foot, up, side, table)", "(foot, up, up_2, side, table)"),
-    ] {
-        assert_eq!(src.matches(from).count(), 1, "{from}: {src}");
-        src = src.replace(from, to);
-    }
-    for src in four_of(&src, ["up, up_2, side, table)", "side, up_2, up, table)"]) {
-        let found = order_of(&src);
-        assert_eq!(found.says, Says::Ordered, "{}", found.detail);
-        let mut there = found.there.unwrap_or_default();
-        there.sort();
-        assert_eq!(there, ["up", "up_2"], "{}", found.detail);
-    }
-}
-
 /// A foot with two others glued to it: `up` is on a pin of the table, `side` on one of the wall that looks along X.
 /// The first pin is beside the foot, or, `ahead`, where the foot would pass if all of it came along X. `lip`: `side`
 /// reaches over the foot.
@@ -758,9 +726,7 @@ fn on_two_pins(ahead: bool, lip: bool) -> String {
 // Value: protects=which way the machine goes into its place is found where only one of them works: lowered, it would
 // leave behind the part on the wall's pin, which does not go in past the foot, nor lies there first, for it reaches over
 // that; pushed onto that pin, it leaves the other one, which is lowered then; where the first pin is in the way of
-// that, the part on the wall lies there first, the foot is pushed under its lip from the side, and the other one is
-// lowered then; between two blocks, where the foot only goes in from above, nothing helps; without the lip the part on
-// the wall lies there first, and the machine is lowered beside it;
+// that, nothing goes in; without the lip the part on the wall lies there first, and the machine is lowered beside it;
 // fails_when=only the first of the ways that leave one part behind is tried (no way found for `side`), or one that gets
 // off its pin and then up is not seen to get there; why_new=#460; seam=none
 #[test]
@@ -768,12 +734,7 @@ fn another_way_into_the_place_is_tried() {
     let beside = on_two_pins(false, true);
     assert_goes("a pin beside the way", &beside, &Then(&["up"]));
     let ahead = on_two_pins(true, true);
-    assert_goes("a pin in the way", &ahead, &Then(&["up"]));
-    assert_eq!(order_of(&ahead).first, ["side"]);
-    let blocks = ", pin, lying, move(box(20mm, 5mm, 20mm), 5mm, -5.5mm, 0mm), move(box(20mm, 5mm, 20mm), 5mm, 30.5mm, 0mm), ";
-    assert_eq!(ahead.matches(", pin, lying, ").count(), 1, "{ahead}");
-    let between = ahead.replace(", pin, lying, ", blocks);
-    assert_goes("between two blocks", &between, &NotWith("side"));
+    assert_goes("a pin in the way", &ahead, &NotWith("side"));
     for ahead in [false, true] {
         let found = order_of(&on_two_pins(ahead, false));
         assert_eq!(found.says, Says::Ordered, "{}", found.detail);

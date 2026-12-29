@@ -1229,30 +1229,21 @@ fn solve_order_located(
                     (&mut untraced, &judged),
                 );
                 let out = judged.out.take();
-                let mut tried = judged.tried.borrow_mut();
-                if !tried.contains(&out.stays()) {
-                    tried.push(out.stays());
-                }
                 (out.ways, out.told(order))
             };
-            judged.tried.take();
+            // Where the way out of the place that leaves the least behind finds no order, another one may: before
+            // the first one is searched for paths with turns, which takes long.
             judged.in_short.set(true);
-            let ([least, all], mut order) = on(0, wanted);
-            // Where the way out of the place that leaves the least behind finds no order, another one may that
-            // leaves as little: before the first one is searched for paths with turns, which takes long.
-            if !order.is_ordered() && least > 1 {
-                if let Some(order) = far_side::another(1..least, &judged.tried, &mut on) {
-                    return order;
-                }
-                judged.in_short.set(false);
-                order = on(0, wanted).1;
-                judged.in_short.set(true);
+            let (ways, first) = on(0, wanted);
+            if first.is_ordered() || ways < 2 {
+                return first;
             }
-            // Then those that leave more.
-            if !order.is_ordered() && !order.has_no_order() && all > least {
-                return far_side::another(least..all, &judged.tried, on).unwrap_or(order);
+            let ordered = |way| Some(on(way, Wanted::Order).1).filter(InsertionOrder::is_ordered);
+            if let Some(order) = (1..ways).find_map(ordered) {
+                return order;
             }
-            order
+            judged.in_short.set(false);
+            on(0, wanted).1
         };
         judged.whatever_is_bought.set(false);
         let mut order = solve(Count::Aboard, Wanted::Verdict);
@@ -1423,7 +1414,6 @@ fn solve_order_located_on(
                 let own = Judged::default();
                 own.way_out.set(judged.way_out.get());
                 own.in_short.set(judged.in_short.get());
-                own.tried.replace(judged.tried.borrow().clone());
                 let order = solve_order_located_on(
                     (design, as_written),
                     graph,
@@ -1830,9 +1820,6 @@ fn solve_order_located_on(
     let seats: Vec<usize> = springs.flat_map(|m| [m.a, m.b]).collect();
     geom.leave_the_place(judged.way_out.get(), (solved, &parents), &seats, backend);
     judged.out.replace(geom.out.clone());
-    if judged.way_out.get() > 0 && judged.tried.borrow().contains(&geom.out.stays()) {
-        return indeterminate("a way out of the place that leaves the same is tried".to_string());
-    }
     if with_springs {
         let scene = (spring_poses, hardware);
         return solve_spring_order(&mut geom, solved, scene, (wanted, judged), backend);
@@ -2008,8 +1995,7 @@ fn solve_order_located_on(
                 stands_there = still;
                 continue;
             }
-            let is_first = judged.way_out.get() == 0 && geom.out.ways[0] == 1;
-            if judged.in_short.get() && !is_first {
+            if judged.in_short.get() && geom.out.ways > 1 {
                 return indeterminate("another way out of the place comes first".to_string());
             }
             if chain.is_empty() && !all_may_leave {
@@ -8689,8 +8675,6 @@ struct Judged {
     way_out: std::cell::Cell<usize>,
     /// Whether a search gives up where another way may do.
     in_short: std::cell::Cell<bool>,
-    /// What stays there on the ways that are searched.
-    tried: std::cell::RefCell<Vec<far_side::Stays>>,
     out: std::cell::RefCell<far_side::Out>,
     /// The members that go in in no order, and those in their way, in the searches for the verdict.
     in_the_way: std::cell::RefCell<BTreeSet<usize>>,
