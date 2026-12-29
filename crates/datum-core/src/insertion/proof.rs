@@ -25,7 +25,7 @@ mod finished;
 mod pairs;
 
 use apart::{Apart, Body, Work};
-use finished::{is_put_in, Finished};
+use finished::{has_a_leaf, is_bought, is_put_in, is_stiff, Finished};
 use std::collections::BTreeMap;
 
 /// Why there is no order. The names are those of the report.
@@ -154,18 +154,30 @@ pub(super) fn of_a_fault(d: &Diagnostic) -> Option<Proof> {
     own.then_some(Proof::Fault { code })
 }
 
-/// The proof in bolts that do not fit the parts they hold, of these connectors: where one of them is put in at all.
+/// The proof in bolts that do not fit the parts they hold, of these connectors. Each was measured from where its head
+/// rests, so one of them has to have its head on a part that is there as it is drawn: not on the lid of a bought box,
+/// nor on a leaf that bends out of its way, nor on a printed screw, whose holes are filled at the angles between them.
 pub(super) fn of_the_bolts(
     design: &Design,
     graph: &AssemblyGraph,
     connectors: impl IntoIterator<Item = usize>,
 ) -> Option<Proof> {
     let mut connectors = connectors.into_iter();
-    let put_in = |c| {
+    let turned = crate::mechanism::screwed_members(design, graph);
+    let is_turned = |m: usize| turned.iter().any(|t| t.0 == m);
+    let rests = |c: usize| {
+        let connector = design.connectors.get(c);
+        // (Without a place of its own its head may be on either part.)
+        let located = connector.is_some_and(|c| crate::assembly::connector_is_located(design, c));
         let mut edges = graph.edges.iter().filter(|e| e.connector == c);
-        edges.any(|e| is_put_in(design, graph, [e.a, e.b]))
+        edges.any(|e| {
+            is_stiff(design, graph, e.b)
+                && !has_a_leaf(design, graph, e.a)
+                && ![e.a, e.b].into_iter().any(is_turned)
+                && (located || is_stiff(design, graph, e.a))
+        })
     };
-    connectors.any(put_in).then_some(Proof::Bolts)
+    connectors.any(rests).then_some(Proof::Bolts)
 }
 
 impl LocatedGeom<'_> {
@@ -173,11 +185,9 @@ impl LocatedGeom<'_> {
     /// that is on them.
     pub(super) fn proof_of_a_chain(
         &self,
-        backend: &mut impl GeometryBackend,
         checked: &[crate::ride_assembly::ChainAssembly],
     ) -> Option<Proof> {
         let setups = crate::ride::setups(self.design, self.graph);
-        let finished = Finished::of(self.design, self.graph, &self.seated, backend);
         let failed = checked.iter().any(|ca| {
             let (Some(t), Some(Ok(own))) = (&ca.thread, setups.get(ca.ride)) else {
                 return false;
@@ -185,7 +195,10 @@ impl LocatedGeom<'_> {
             let is_own = |m: &usize| *m == own.track_member || own.links.contains(m);
             let holds_one = |h: usize| self.item(h).is_none_or(|i| i.members.iter().any(is_own));
             let members = 0..self.graph.parts.len();
-            if self.pieces().any(holds_one) || !members.filter(is_own).all(|m| finished.is_stiff(m))
+            if self.pieces().any(holds_one)
+                || !members
+                    .filter(is_own)
+                    .all(|m| is_stiff(self.design, self.graph, m))
             {
                 return false;
             }
@@ -221,7 +234,11 @@ impl LocatedGeom<'_> {
             let Some(tool) = item.own_tool() else {
                 continue;
             };
-            for m in item.members.into_iter().filter(|&m| finished.is_made(m)) {
+            for m in item
+                .members
+                .into_iter()
+                .filter(|&m| !is_bought(design, graph, m))
+            {
                 let Some(there) = finished.there(m, backend) else {
                     continue;
                 };
@@ -239,7 +256,7 @@ impl LocatedGeom<'_> {
                 }
             }
         }
-        (1..graph.parts.len()).find_map(|m| self.joint_proof(backend, m, (&finished, &names)))
+        (1..graph.parts.len()).find_map(|m| self.joint_proof(backend, m, &names))
     }
 
     /// The way that the joint of `m` prescribes, past the other part of the joint alone: the turn, and the push for as
@@ -248,7 +265,7 @@ impl LocatedGeom<'_> {
         &self,
         backend: &mut impl GeometryBackend,
         m: usize,
-        (finished, names): (&Finished, &[String]),
+        names: &[String],
     ) -> Option<Proof> {
         if matches!(self.motions[m], JointMotion::Straight) {
             return None;
@@ -260,7 +277,8 @@ impl LocatedGeom<'_> {
         let joint = self.design.joints.get(kind.joint()?)?;
         let mover = self.mover(backend, m);
         let known = |m: usize| {
-            finished.is_stiff(m) && !has_a_thread(self.design, self.graph.parts[m].shape)
+            let shape = self.graph.parts[m].shape;
+            is_stiff(self.design, self.graph, m) && !has_a_thread(self.design, shape)
         };
         if mover.taint || ![m, other].into_iter().all(known) {
             return None;
@@ -351,11 +369,11 @@ fn of_the_bodies(
     }
     let solids = finished.solids();
     let rigid = finished.rigid();
-    let coaxial = crate::assembly_collision::CoaxialPairs::new(design, graph);
-    let work = Work::default();
     let boxes: Vec<_> = (rigid.iter().zip(&solids))
         .map(|(rigid, solid)| backend.measure_bbox((*solid).filter(|_| *rigid)?).ok())
         .collect();
+    let coaxial = crate::assembly_collision::CoaxialPairs::new(design, graph);
+    let work = Work::default();
     let mut bodies = Bodies::default();
     let mut asked = pairs::near(&boxes, stuck, &work);
     asked.find_map(|[a, b]| {
@@ -462,7 +480,7 @@ fn bolt_in_a_part(
         };
         let put_in = is_put_in(design, graph, bolt.members);
         for (m, solid) in there.iter().enumerate() {
-            let apart = !bolt.members.contains(&m) && (put_in || finished.is_made(m));
+            let apart = !bolt.members.contains(&m) && (put_in || !is_bought(design, graph, m));
             let Some(solid) = solid.filter(|_| apart) else {
                 continue;
             };

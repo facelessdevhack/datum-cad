@@ -1970,9 +1970,7 @@ fn solve_order_located_on(
                     }
                 }
                 let failed = checked.iter().any(|ca| ca.status() == Status::Fail);
-                chain_proof = failed
-                    .then(|| geom.proof_of_a_chain(backend, &checked))
-                    .flatten();
+                chain_proof = failed.then(|| geom.proof_of_a_chain(&checked)).flatten();
                 for ca in checked {
                     lines.push(ca.summary(&names));
                     chain_diagnostics.extend(ca.diagnostics(design, &names));

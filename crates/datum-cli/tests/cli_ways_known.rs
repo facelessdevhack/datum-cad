@@ -1038,6 +1038,27 @@ fn main() {
 }
 "#;
 
+/// The leaf is held aside while the screw goes in under it.
+const BOLT_UNDER_A_LEAF: &str = r#"struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let hole = move(cylinder(3.4mm, 9mm, z), 14mm, 0mm, -5mm);
+    let floor = cut(move(box(50mm, 14mm, 3mm), -14mm, -7mm, 0mm), hole);
+    let foot = move(box(4mm, 8mm, 16mm), -12mm, -4mm, 0mm);
+    let leaf = move(printed_leaf(30mm, 8mm, 1.2mm, 4mm, 1.5mm), -8mm, 0mm, 14.7mm);
+    let base = fuse(floor, foot, leaf);
+    base.material = petg;
+    base.print_up = (0, 0, 1);
+    let plate = cut(move(box(50mm, 14mm, 8mm), -14mm, -7mm, -8mm), move(cylinder(2.5mm, 9mm, z), 14mm, 0mm, -7mm));
+    let at = move(cylinder(3mm, 1mm, z), 14mm, 0mm, 0mm);
+    bolt(provide(plate.thread, Seat { d: 3mm }, at), provide(base.hole, Seat { d: 3mm }, at), cap_screw(M3, 8));
+    let pin = move(cylinder(1mm, 1mm, z), 30mm, 5mm, 0mm);
+    glue(provide(plate.pin, Seat { d: 1mm }, pin), provide(base.pin, Seat { d: 1mm }, pin));
+    emit assembly(plate, base);
+}
+"#;
+
 // Value: protects=a proof rests on what holds in every order: not on the screw inside of a bought unit that the search
 // has taken apart, on a lid that is drawn on its box, on a leaf as it is printed, nor on a wing screw at every angle at
 // once; fails_when=a proof reads the last state of the search, or the bodies as they are drawn; why_new=each of these
@@ -1058,6 +1079,7 @@ fn a_proof_reads_the_finished_machine() {
         ("wing", Way, WING),
         ("wing_and_bolt", Way, WING_AND_BOLT),
         ("bolt_over_a_leaf", AsOne, BOLT_OVER_A_LEAF),
+        ("bolt_under_a_leaf", AsOne, BOLT_UNDER_A_LEAF),
     ];
     let all = all.map(|(name, right, source)| known(name, right, source.to_string()));
     check(all.into(), &["supplied", "wing", "wing_and_bolt"], &[]);

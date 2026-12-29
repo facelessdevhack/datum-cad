@@ -778,8 +778,8 @@ impl SpringSearch<'_> {
         found.into_iter().min_by_key(into).unwrap_or_default()
     }
 
-    /// That in words, but for the collisions ([`NeverIn::collisions`]). Where no part stays by itself: which ones keep each other out. `carried`: why the
-    /// parts of a carry do not go in is said already.
+    /// That in words, but for the collisions ([`NeverIn::collisions`]). Where no part stays by itself: which ones
+    /// keep each other out. `carried`: why the parts of a carry do not go in is said already.
     pub(super) fn why_never_in(&self, never_in: &[NeverIn], carried: bool) -> Option<String> {
         const HOW: &str = "neither straight nor round a corner in any order";
         const PAST: &str = "the straight way out with the fewest parts in it does not get past";

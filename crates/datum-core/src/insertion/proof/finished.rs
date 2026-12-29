@@ -15,6 +15,7 @@ use crate::assembly_collision::{as_judged, colliding_as_judged};
 use crate::geom::{placement_of, GeometryBackend, Handle, Placements};
 use crate::ir::{ConnectorKind, Design};
 use crate::mechanism::{screwed_members, turn_core};
+use crate::spring::printed::leaves_in;
 use crate::spring_pose::general::Body;
 use std::collections::BTreeMap;
 
@@ -24,18 +25,26 @@ pub(super) struct Finished<'a> {
     pub(super) solved: SolveResult,
     /// The members as the collision check judges them.
     pub(super) judged: Placements,
-    /// Whether a member has a printed leaf.
-    leafed: Vec<bool>,
-    /// Whether nobody knows where one of its leaves is.
+    /// Whether nobody knows where one of a member's leaves is.
     adrift: Vec<bool>,
     /// The members that are turned in a printed thread, with its interface (`None`: in more than one).
     turned: BTreeMap<usize, Option<usize>>,
 }
 
 /// Whether member `m` is not made for this machine: bought, or of the place it stands in.
-fn is_bought(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
+pub(super) fn is_bought(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
     let shape = graph.parts[m].shape;
     design.is_environment(shape) || design.is_reference(shape)
+}
+
+/// Whether member `m` has a printed leaf.
+pub(super) fn has_a_leaf(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
+    !design.printed_leaves.is_empty() && leaves_in(design, graph.parts[m].shape) > 0
+}
+
+/// Whether member `m` is made for this machine and has no leaf: whenever it is there, it is there as it is drawn.
+pub(super) fn is_stiff(design: &Design, graph: &AssemblyGraph, m: usize) -> bool {
+    !is_bought(design, graph, m) && !has_a_leaf(design, graph, m)
 }
 
 /// Whether the two `members`, or a bolt between them, are put together when this machine is built, whatever comes ready
@@ -56,16 +65,15 @@ impl<'a> Finished<'a> {
         let solved = crate::assembly::solve(design, graph);
         let judged = as_judged(design, graph, placements, backend);
         let n = graph.parts.len();
-        let (mut leafed, mut adrift) = (vec![false; n], vec![false; n]);
+        let mut adrift = vec![false; n];
         if !design.printed_leaves.is_empty() {
             let poses = crate::spring_pose::resolve_poses(design, graph, &solved).general;
             for (m, part) in graph.parts.iter().enumerate() {
-                let leaves = crate::spring::printed::leaves_in(design, part.shape);
+                let leaves = leaves_in(design, part.shape);
                 let posed = poses.iter().filter(|p| p.members.a == m);
                 let posed = posed.filter(|p| matches!(p.body, Body::Leaf(_))).count();
                 let bent =
                     placement_of(&judged, part.shape) != placement_of(placements, part.shape);
-                leafed[m] = leaves > 0;
                 adrift[m] = leaves > 0 && !(bent && leaves == posed);
             }
         }
@@ -81,7 +89,6 @@ impl<'a> Finished<'a> {
             graph,
             solved,
             judged,
-            leafed,
             adrift,
             turned,
         }
@@ -109,21 +116,12 @@ impl<'a> Finished<'a> {
         }
     }
 
-    /// Whether member `m` is made for this machine: whenever it is there, it is there as it is drawn, but for what
-    /// bends.
-    pub(super) fn is_made(&self, m: usize) -> bool {
-        !is_bought(self.design, self.graph, m)
-    }
-
-    /// Whether member `m` is made, and has no leaf.
-    pub(super) fn is_stiff(&self, m: usize) -> bool {
-        self.is_made(m) && !self.leafed[m]
-    }
-
     /// Of each member, whether it is made for this machine as one rigid body, and stands in the view as it is made.
     pub(super) fn rigid(&self) -> Vec<bool> {
         let (design, graph) = (self.design, self.graph);
-        let mut rigid: Vec<bool> = (0..graph.parts.len()).map(|m| self.is_stiff(m)).collect();
+        let mut rigid: Vec<bool> = (0..graph.parts.len())
+            .map(|m| is_stiff(design, graph, m))
+            .collect();
         for e in &graph.edges {
             let kind = design.connectors.get(e.connector).map(|c| c.kind);
             let bends = kind.is_none_or(|k| {
