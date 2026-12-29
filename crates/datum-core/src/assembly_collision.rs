@@ -436,6 +436,9 @@ fn judge_pairs(
             // always takes the exact path (its verdict is the seat's, not the gap's).
             if !seated {
                 if let Some(gap) = box_gap(&boxes[i], &boxes[j]) {
+                    if which {
+                        continue;
+                    }
                     rows.push(PairRow::Done(PairCollision {
                         a: i,
                         b: j,

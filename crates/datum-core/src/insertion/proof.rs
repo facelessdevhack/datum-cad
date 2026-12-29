@@ -22,9 +22,11 @@ use crate::mounting::fmt;
 
 mod apart;
 mod finished;
+mod pairs;
 
 use apart::{Apart, Body, Work};
 use finished::{is_put_in, Finished};
+use std::collections::BTreeMap;
 
 /// Why there is no order. The names are those of the report.
 #[derive(Clone, Debug, PartialEq)]
@@ -350,27 +352,15 @@ fn of_the_bodies(
     let solids = finished.solids();
     let rigid = finished.rigid();
     let coaxial = crate::assembly_collision::CoaxialPairs::new(design, graph);
-    let mut pairs = Vec::new();
-    for &a in stuck.iter().filter(|&&m| rigid[m]) {
-        for b in (0..graph.parts.len()).filter(|&b| b != a && rigid[b]) {
-            // (Two that are both stuck are asked once.)
-            if !stuck.contains(&b) || a < b {
-                pairs.push([a, b]);
-            }
-        }
-    }
-    let mut boxed = |m: usize| backend.measure_bbox(solids[m]?).ok();
-    pairs.retain(|pair| {
-        let [Some(one), Some(other)] = pair.map(&mut boxed) else {
-            return false;
-        };
-        (0..3).all(|k| one.min[k] < other.max[k] && other.min[k] < one.max[k])
-    });
     let work = Work::default();
-    let mut asked = pairs.into_iter().take_while(|_| work.is_left());
+    let boxes: Vec<_> = (rigid.iter().zip(&solids))
+        .map(|(rigid, solid)| backend.measure_bbox((*solid).filter(|_| *rigid)?).ok())
+        .collect();
+    let mut bodies = Bodies::default();
+    let mut asked = pairs::near(&boxes, stuck, &work);
     asked.find_map(|[a, b]| {
-        let both = [solids[a]?, solids[b]?];
-        let (first, why) = never_apart(backend, both, coaxial.contains(a, b), &work)?;
+        let both = [(a, solids[a]?), (b, solids[b]?)];
+        let (first, why) = bodies.never_apart(backend, both, coaxial.contains(a, b), &work)?;
         let (one, other) = if first { (a, b) } else { (b, a) };
         Some(Proof::Never {
             one: called(one),
@@ -380,40 +370,50 @@ fn of_the_bodies(
     })
 }
 
-/// Two bodies of one solid each that no motion takes apart, and whether the first is the first of [`Apart`].
-/// `coaxial`: they have a seat in each other, and may share more on the way out of it.
-fn never_apart(
-    backend: &mut impl GeometryBackend,
-    solids: [Handle; 2],
-    coaxial: bool,
-    work: &Work,
-) -> Option<(bool, Apart)> {
-    let mut meshes = Vec::new();
-    for h in solids {
-        meshes.push(backend.collision_mesh(h)?);
-    }
-    let look = |shared: f64| {
-        let [one, other] = [0, 1].map(|i| Body::new(meshes[i].clone(), shared, work));
-        apart::never(&one, &other)
-    };
-    let allowed = if coaxial {
-        PRESS_FIT_ALLOWANCE
-    } else {
-        MOTION_CLEARANCE_ALLOWANCE
-    };
-    let found = look(allowed)?;
-    // (Asked only now: they take longer.)
-    for h in solids {
-        if !backend.valid_single_solid(h).ok()? {
-            return None;
+/// The bodies that were asked about, each read once for every volume that it may share on a way.
+#[derive(Default)]
+struct Bodies<'w>(BTreeMap<(usize, u64), Option<Body<'w>>>);
+
+impl<'w> Bodies<'w> {
+    /// Two bodies (their member, its solid) of one solid each that no motion takes apart, and whether the first is
+    /// the first of [`Apart`]. `coaxial`: they have a seat in each other, and may share more on the way out of it.
+    fn never_apart(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        both: [(usize, Handle); 2],
+        coaxial: bool,
+        work: &'w Work,
+    ) -> Option<(bool, Apart)> {
+        let mut look = |backend: &mut _, shared: f64| {
+            for (m, solid) in both {
+                let read = || {
+                    let mesh = GeometryBackend::collision_mesh(backend, solid)?;
+                    Some(Body::new(mesh, shared, work))
+                };
+                self.0.entry((m, shared.to_bits())).or_insert_with(read);
+            }
+            let [one, other] = both.map(|(m, _)| self.0.get(&(m, shared.to_bits())));
+            apart::never(one?.as_ref()?, other?.as_ref()?)
+        };
+        let allowed = if coaxial {
+            PRESS_FIT_ALLOWANCE
+        } else {
+            MOTION_CLEARANCE_ALLOWANCE
+        };
+        let found = look(backend, allowed)?;
+        // (Asked only now: they take longer.)
+        for (_, solid) in both {
+            if !backend.valid_single_solid(solid).ok()? {
+                return None;
+            }
         }
-    }
-    let shared = backend.common_volume(solids[0], solids[1]).ok()?;
-    match shared {
-        s if s <= 1e-6 => Some(found),
-        // (What they share at their places they may share on the way.)
-        s if s <= PRESS_FIT_ALLOWANCE => look(allowed + s),
-        _ => None,
+        let shared = backend.common_volume(both[0].1, both[1].1).ok()?;
+        match shared {
+            s if s <= 1e-6 => Some(found),
+            // (What they share at their places they may share on the way.)
+            s if s <= PRESS_FIT_ALLOWANCE => look(backend, allowed + s),
+            _ => None,
+        }
     }
 }
 

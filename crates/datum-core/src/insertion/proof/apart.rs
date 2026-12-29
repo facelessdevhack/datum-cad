@@ -16,7 +16,7 @@
 //! What cannot be measured is taken for empty: then nothing is proven.
 
 use crate::collide::{add, cross, dot, scale, sub, unit, MeshInstance};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 type V = [f64; 3];
@@ -271,6 +271,21 @@ impl Work {
         self.all.get() < ASKED_IN_ALL
     }
 
+    /// Other steps that are taken for the questions, each much less work than where a point lies.
+    pub(super) fn spend(&self, steps: usize) {
+        self.all.set(self.all.get() + steps);
+    }
+
+    #[cfg(test)]
+    pub(super) fn spent(&self) -> usize {
+        self.all.get()
+    }
+
+    /// Whether the question that is asked now was not cut short.
+    fn is_enough(&self) -> bool {
+        self.now.get() <= ASKED
+    }
+
     fn next_question(&self) {
         self.now.set(0);
     }
@@ -290,6 +305,9 @@ pub(super) struct Body<'a> {
     sure: f64,
     work: &'a Work,
     grains: Vec<Grain>,
+    /// What was found of it for the first question ([`Body::discs`], [`Body::deepest`]).
+    discs: OnceCell<Vec<Disc>>,
+    deepest: OnceCell<Option<V>>,
 }
 
 /// A flat disc in the core of a body.
@@ -314,6 +332,8 @@ impl<'a> Body<'a> {
             corners: triangles.into_iter().flatten().collect(),
             work,
             mesh,
+            discs: OnceCell::new(),
+            deepest: OnceCell::new(),
         };
         let grain = |frame: Frame| Grain {
             frame,
@@ -321,6 +341,8 @@ impl<'a> Body<'a> {
             levels: [0, 1, 2].map(|k| body.levels(frame.0[k])),
         };
         body.grains = frames.into_iter().map(grain).collect();
+        // (Eight triangles are read in about the time that it takes to ask where a point lies.)
+        work.spend(body.corners.len() / 24);
         body
     }
 
@@ -382,6 +404,11 @@ impl<'a> Body<'a> {
             }
         }
         false
+    }
+
+    /// A point deep in the core.
+    fn deepest(&self) -> Option<V> {
+        *self.deepest.get_or_init(|| deepest(self))
     }
 
     /// Its box in a frame.
@@ -475,7 +502,11 @@ impl<'a> Body<'a> {
     }
 
     /// The widest disc in each of its planes.
-    fn discs(&self) -> Vec<Disc> {
+    fn discs(&self) -> &[Disc] {
+        self.discs.get_or_init(|| self.look_for_discs())
+    }
+
+    fn look_for_discs(&self) -> Vec<Disc> {
         let mut out = Vec::new();
         for grain in &self.grains {
             for axis in 0..3 {
@@ -506,7 +537,7 @@ impl<'a> Body<'a> {
 
     /// How wide one of its discs is, looked at closer.
     fn wide(&self, disc: &Disc) -> f64 {
-        if disc.beside.get() > 0.0 {
+        if disc.beside.get() > 0.0 && self.work.is_enough() {
             let c = disc.plane.flat(disc.plane.frame.of(disc.middle.get()));
             let half = 0.5 * disc.wide.get() + disc.beside.get();
             let round = [-half, half].map(|off| c.map(|x| x + off));
@@ -515,7 +546,10 @@ impl<'a> Body<'a> {
                 disc.middle.set(disc.plane.at(c));
                 disc.wide.set(wide);
             }
-            disc.beside.set(0.0);
+            // (Cut short, it is looked at again for the next question.)
+            if self.work.is_enough() {
+                disc.beside.set(0.0);
+            }
         }
         disc.wide.get()
     }
@@ -570,7 +604,7 @@ fn frames(triangles: &[[V; 3]]) -> Vec<Frame> {
 pub(super) fn never(a: &Body, b: &Body) -> Option<(bool, Apart)> {
     for (one, other, first) in [(a, b, true), (b, a, false)] {
         a.work.next_question();
-        let ball = deepest(one).map(|p| (p, 2.0 * one.core(p)));
+        let ball = one.deepest().map(|p| (p, 2.0 * one.core(p)));
         if let Some(why) = ball.and_then(|b| closed_in(one, other, b)) {
             return Some((first, why));
         }
@@ -581,7 +615,7 @@ pub(super) fn never(a: &Body, b: &Body) -> Option<(bool, Apart)> {
     });
     for (one, other, first) in [(a, b, true), (b, a, false)] {
         a.work.next_question();
-        if let Some(why) = threaded(one, other, &discs[usize::from(first)]) {
+        if let Some(why) = threaded(one, other, discs[usize::from(first)]) {
             return Some((first, why));
         }
     }
@@ -803,7 +837,7 @@ fn filled(
         }
     }
     while let Some((_, c)) = todo.pop_first() {
-        if seen.len() > CELLS || case.work.now.get() > ASKED {
+        if seen.len() > CELLS || !case.work.is_enough() {
             return None;
         }
         if (0..3).any(|k| c[k] == 0 || c[k] + 1 == n[k]) {
