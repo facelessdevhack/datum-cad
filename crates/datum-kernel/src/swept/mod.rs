@@ -881,7 +881,10 @@ impl OcctCtx {
             if !post.is_none_or(|wide| wide.is_finite() && wide > 0.0) {
                 fail!("the width of a post must be positive");
             }
-            let [x, y, z] = direction;
+            // The square of a very large or a very small number is none. A power of two changes nothing else.
+            let most = direction.iter().fold(0.0f64, |most, x| most.max(x.abs()));
+            let by = 2f64.powi(-most.log2().clamp(-1000.0, 1000.0) as i32);
+            let [x, y, z] = direction.map(|x| x * by);
             let Ok(direction) = Dir::new(x, y, z) else {
                 fail!("the direction must be non-zero");
             };

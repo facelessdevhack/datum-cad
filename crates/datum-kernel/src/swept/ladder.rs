@@ -21,6 +21,7 @@ use occt_topo::{topods, Explorer, Shape, ShapeEnum};
 
 use super::cavity::no_cavity;
 use super::check::{differences, walls_too_near, Given, Near};
+use super::corners::NOTHING;
 use super::gaps::TOUCHING;
 use super::grow::{face_count, grown, ways, Source, Way};
 use super::mend::{gathered, Fault, Limits, Post};
@@ -139,7 +140,7 @@ pub(crate) fn swept_volume(
     limits: &Limits,
 ) -> Answer<(Shape, Vec<Mend>)> {
     let mut turn = Trsf::default();
-    if direction.z() < 1.0 - 1e-15 {
+    if !is_upwards(direction, travel) {
         turn.set_transformation_to(&Ax3::from_pnt_dir(ORIGIN, direction));
     }
     let faces = face_count(solid);
@@ -160,6 +161,11 @@ pub(crate) fn swept_volume(
         tried: Vec::new(),
     };
     ladder.run()
+}
+
+/// Whether a move so far (mm) along `direction` is one along +z: it ends no farther aside than is nothing to the kernel.
+fn is_upwards(direction: Dir, travel: f64) -> bool {
+    direction.z() > 0.0 && travel * direction.x().hypot(direction.y()) <= NOTHING
 }
 
 /// What is done with every way to grow the part before the next.
@@ -1165,6 +1171,23 @@ pub(super) mod tests {
                 .place(),
             Some(Place::Part(ORIGIN))
         );
+    }
+
+    #[test]
+    fn a_long_move_a_hair_beside_z_ends_beside_it() {
+        // Up to 4.5e-8 there is no telling from the z of the direction, which is 1.
+        for lean in [4e-8f64, -3e-9] {
+            let mut ctx = crate::context::empty_ctx();
+            let mut c = ctx.pin_mut();
+            let part = c.box3(10.0, 12.0, 3.0).unwrap();
+            let swept = c.swept_volume(part, [lean, 0.0, 1.0], 1e5, 0.0).unwrap();
+            let wide = c.bounding_extent(swept, 1.0, 0.0, 0.0).unwrap();
+            let aside = lean.abs() * 1e5;
+            assert!((wide - 10.0 - aside).abs() < 0.02 * aside, "{lean}: {wide}");
+        }
+        let lean = Dir::new(1e-9, 0.0, 1.0).unwrap();
+        assert!(is_upwards(lean, 100.0) && !is_upwards(lean, 1000.0));
+        assert!(!is_upwards(Dir::new(0.0, 0.0, -1.0).unwrap(), 1.0));
     }
 
     #[test]

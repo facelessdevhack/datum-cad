@@ -8983,8 +8983,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
         finite_param(travel, "swept_volume travel", span)?;
         finite_param(clearance, "swept_volume clearance", span)?;
-        let length2: f64 = direction.iter().map(|x| x * x).sum();
-        if length2 <= f64::EPSILON || !length2.is_finite() || travel <= 0.0 {
+        if direction == [0.0; 3] || travel <= 0.0 {
             return Err(Diagnostic::error(
                 "a swept_volume needs a direction (dx, dy, dz) other than (0, 0, 0) and a \
                  travel greater than 0mm",

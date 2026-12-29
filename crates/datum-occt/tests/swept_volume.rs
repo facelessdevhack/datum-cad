@@ -279,6 +279,22 @@ fn a_round_gap_is_refused_with_the_travel_that_closes_all_of_it() {
     }
 }
 
+// Value: protects=the direction can be of any length, as the manual says; fails_when=its square is 0 or endless and it is taken for none; why_new=all other directions are a few mm long; seam=swept_volume(solid, dx, dy, dz, travel); no_claim=nothing about its angle.
+#[test]
+fn a_direction_can_have_any_length() {
+    let mut b = OcctBackend::new();
+    let part = b.box3(10.0, 12.0, 3.0).unwrap();
+    for long in [1e-300, 1e-9, 1e160] {
+        let source = format!(
+            "fn main() {{ process fdm; emit swept_volume(box(10mm, 12mm, 3mm), 0, {long:.330}, 0, 5mm); }}"
+        );
+        let s = built(&mut b, &source);
+        assert!((b.volume(s).unwrap() - 510.0).abs() < 1e-6, "{long}");
+        let s = b.swept_volume(part, [0.0, long, 0.0], 5.0, 0.0).unwrap();
+        assert!((b.volume(s).unwrap() - 510.0).abs() < 1e-6, "{long}");
+    }
+}
+
 // Value: protects=a source of extreme size ends with a diagnostic, as every source must; fails_when=a table is asked for whose size comes from a ratio of lengths, which ends the whole process; why_new=no other part is a million times longer than wide; seam=E0967 or E0519; no_claim=that such a part cannot be swept.
 #[test]
 fn a_part_of_extreme_length_ends_with_a_diagnostic() {
