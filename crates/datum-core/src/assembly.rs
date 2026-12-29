@@ -1120,6 +1120,26 @@ pub fn layout_warnings(
         let before = first.clone();
         for e in &meshes {
             let least = first[&e.a].min(first[&e.b]);
+/// By gear the first one of all that `meshes` join it to, in one walk through each train.
+fn first_of_each_train(meshes: impl Iterator<Item = [usize; 2]>) -> BTreeMap<usize, usize> {
+    let mut meshes_with: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for [a, b] in meshes {
+        meshes_with.entry(a).or_default().push(b);
+        meshes_with.entry(b).or_default().push(a);
+    }
+    let mut first = BTreeMap::new();
+    for &start in meshes_with.keys() {
+        let mut open = vec![start];
+        while let Some(gear) = open.pop() {
+            if !first.contains_key(&gear) {
+                first.insert(gear, start);
+                open.extend(&meshes_with[&gear]);
+            }
+        }
+    }
+    first
+}
+
             first.extend([(e.a, least), (e.b, least)]);
         }
         if first == before {
@@ -1127,7 +1147,8 @@ pub fn layout_warnings(
         }
     }
     let mut diags = Vec::new();
-    for (member, first) in first {
+    // (The axis starts at the first gear of a train, wherever that one stands.)
+    for (member, first) in first_of_each_train(meshes) {
         let (Some(tf), Some(from)) = (solved.placement(member), solved.placement(first)) else {
             continue;
         };
@@ -3558,6 +3579,23 @@ mod tests {
         let d = design_of(BOLTED);
         let g = build_graph(&d);
         let s = solve(&d, &g);
+    // Value: protects=each gear is told from the first one of its own train, however long that is and in whatever order
+    // its meshes are written; fails_when=the first number wanders along the train one mesh at a time, or two trains are
+    // one; why_new=a train written from its end took a walk through all meshes for each gear; seam=first_of_each_train;
+    // no_claim=the time
+    #[test]
+    fn a_gear_train_starts_at_its_first_gear() {
+        let n = 200_000;
+        let of = |from: usize| (from..from + n - 1).rev().map(|i| [i, i + 1]);
+        let first = first_of_each_train(of(0).chain(of(n)));
+        assert_eq!(first.len(), 2 * n);
+        assert!(first.into_iter().all(|(gear, first)| first == gear / n * n));
+        let ring = [[7, 5], [5, 6], [6, 7], [2, 9]];
+        let first = first_of_each_train(ring.into_iter());
+        let want = [(2, 2), (5, 5), (6, 5), (7, 5), (9, 2)];
+        assert_eq!(first, BTreeMap::from(want));
+    }
+
         assert_eq!(s.placement(0), Some(Transform::IDENTITY));
         let t1 = s.placement(1).expect("plate 2 positioned");
         assert!(
