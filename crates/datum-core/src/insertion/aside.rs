@@ -919,13 +919,14 @@ impl<'a> LocatedGeom<'a> {
         backend: &mut impl GeometryBackend,
         parts: Vec<usize>,
         present: &[bool],
+        members: usize,
     ) -> Limit {
         let there = (0..self.graph.parts.len()).filter(|&m| present[m]);
         let meshes = there.filter_map(|m| backend.collision_mesh(self.handles[m]));
         let mut triangles: Vec<usize> = meshes.map(|b| b.mesh.triangle_count()).collect();
         triangles.sort_unstable_by(|a, b| b.cmp(a));
         let sweep = price(SLIDE_WORK, triangles.iter().take(2).sum());
-        Limit::of(parts, self.graph.parts.len(), sweep)
+        Limit::of(parts, members, sweep)
     }
 
     /// The directions `m` may turn aside to: along the world, along the frames of what joins it to
@@ -1017,7 +1018,12 @@ impl<'a> LocatedGeom<'a> {
         let hardware = self.hardware().filter(|&h| present[h]);
         let idle = hardware.filter(|&h| judge.status(self, backend, h, present) == Status::Pass);
         let idle: Vec<usize> = idle.collect();
-        let mut limit = self.limit(backend, parts, present);
+        // (Where only some are asked it goes by those.)
+        let members = match parts.len() < all.len() {
+            true => parts.len(),
+            false => self.graph.parts.len(),
+        };
+        let mut limit = self.limit(backend, parts, present, members);
         while let Some((m, work)) = limit.next() {
             let own = self.unfasten(m, present, &mut |x, state| {
                 judge.status(self, backend, x, state)
@@ -1073,7 +1079,7 @@ impl<'a> SpringSearch<'a> {
                 let stays = self.fixed[m] || self.scene.is_spring_seat(m);
                 left[m] && !stays && self.may_leave_alone(m, &left)
             });
-            let mut limit = geom.limit(backend, asked.collect(), &left);
+            let mut limit = geom.limit(backend, asked.collect(), &left, geom.graph.parts.len());
             while let Some((m, work)) = limit.next() {
                 let began = std::time::Instant::now();
                 let ways = geom.ways_aside(backend, solved, (m, &left), (MOST_WAYS, &work));

@@ -149,8 +149,8 @@ impl<'a> LocatedGeom<'a> {
             return Vec::new();
         }
         // (Lifted first: of two ways that leave as little behind the first one counts.)
-        let of_those = joined.iter().flat_map(|&m| self.asides(solved, m));
-        let along = each_once(WORLD.into_iter().chain(of_those));
+        let of_the_place = there.iter().flat_map(|&o| self.asides(solved, o));
+        let along = each_once(WORLD.into_iter().chain(of_the_place));
         let (known, enough) = (self.poses.clone(), Purse::of(usize::MAX));
         let mut asked = |bodies: &[usize]| {
             Asked::with_the_ground(self, backend, (bodies, &there), (&known, &enough))
