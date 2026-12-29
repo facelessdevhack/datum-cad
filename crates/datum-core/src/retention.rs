@@ -717,7 +717,8 @@ fn measure<B: GeometryBackend>(
                 backend,
                 [support, member].map(|m| {
                     let other = support + member - m;
-                    standing.solid(m, [other; 2], handles.get(m).copied().flatten())
+                    let placed = handles.get(m).copied().flatten();
+                    standing.solid(m, [other; 2], placed).or(placed)
                 }),
                 (&untraced, &standing),
                 connector,

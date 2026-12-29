@@ -845,3 +845,22 @@ fn a_screw_in_a_knob_turns_about_its_own_axis_for_what_is_on_the_knob() {
     );
     assert_eq!(Machine::of(&past_the_wing(8)).hits(), []);
 }
+
+// Value: protects=a slab that lies on a shelf glued to a knob, beside the axis: it is set down there wherever the shelf is, so the two
+// touch as they are drawn; fails_when=that nothing of the shelf is there at every angle is taken for a shelf that could not be built;
+// why_new=what is unknown of a turned part became no solid at all; seam=none; no_claim=what the slab meets at other angles
+#[test]
+fn a_slab_lies_on_a_shelf_on_a_knob() {
+    let more = "    let shelf = move(box(12mm, 12mm, 3mm), 44mm, -6mm, 8mm);
+    let slab = move(box(8mm, 8mm, 3mm), 46mm, -4mm, 11mm);
+    rest(provide(shelf.up, Pin { d: 1mm }, bar(1mm, 50mm, 0mm, 11mm, 12mm)), provide(slab.down, Pin { d: 1mm }, bar(1mm, 50mm, 0mm, 11mm, 12mm)));\n";
+    let glue = glued("knob", "shelf", [50.0, 0.0, 8.0]);
+    let parts = [plate(&[]), KNOB.into(), more.into(), glue];
+    let machine = Machine::of(&machine(&parts, "base, knob, shelf, slab"));
+    let (design, graph) = (&machine.design, &machine.graph);
+    let (view, solved) = (retention_view(design), solve(design, graph));
+    let claims = loose_parts(design, graph, &solved);
+    let report = prove_retention(&view, graph, &solved, &claims, &mut OcctBackend::new());
+    let told: Vec<_> = report.rests.iter().map(|r| (r.status, &r.detail)).collect();
+    assert!(matches!(told[..], [(Pass, _)]), "{told:#?}");
+}
