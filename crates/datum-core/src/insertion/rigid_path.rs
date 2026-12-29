@@ -124,8 +124,7 @@ impl Budget {
             .filter_map(|h| meshes.get(h))
             .map(|m| m.mesh.triangle_count())
             .sum();
-        // Measured: the time of a judgement grows with about the root of the triangles.
-        self.spend(work * (1 + triangles.isqrt() / 3))
+        self.spend(price(work, triangles))
     }
 
     pub(super) fn spend(&self, work: usize) -> bool {
@@ -133,6 +132,12 @@ impl Budget {
         self.0.set(left.unwrap_or(0));
         left.is_some()
     }
+}
+
+/// What `work` costs on two bodies with so many `triangles` together.
+pub(super) fn price(work: usize, triangles: usize) -> usize {
+    // Measured: the time of a judgement grows with about the root of the triangles.
+    work * (1 + triangles.isqrt() / 3)
 }
 
 pub(super) struct JointTrial<'a> {

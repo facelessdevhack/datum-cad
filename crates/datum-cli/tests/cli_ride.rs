@@ -381,17 +381,14 @@ fn an_idler_that_slides_into_an_end_stop_is_caught_by_simulate_motion() {
     );
 }
 
-/// A part pressed into TWO snap joints at once (a plate with two balls dropped onto a base
-/// with two sockets — no ride): their insertion forces add up; at an 80 N hand-press limit
-/// the pair needs ~126 N, so no order (review W6-3, kept outside rides).
-#[test]
-fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
-    let src = "fn main() {
+/// A plate with two balls dropped onto a base with two sockets, which also has what `more` says.
+fn double_snap(more: &str) -> String {
+    "fn main() {
         process fdm;
         let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
         let s1 = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
         let s2 = move(j.socket, 40mm, 0mm, 4mm + j.receiver_bottom);
-        let base = fuse(move(box(50mm, 12mm, 4mm), 0mm, -6mm, 0mm), s1, s2);
+        let base = fuse(move(box(50mm, 12mm, 4mm), 0mm, -6mm, 0mm), s1, s2MORE);
         base.material = pla;
         let b1 = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
         let b2 = move(j.ball, 40mm, 0mm, 4mm + j.receiver_bottom);
@@ -401,15 +398,63 @@ fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
         joint(s1, b1);
         joint(s2, b2);
         emit assembly(base, plate);
-    }";
-    let f = write("press2", src);
-    let (code, stdout, stderr) = run(&["assembly", &f]);
+    }"
+    .replace("MORE", more)
+}
+
+/// The line of the order, which fails.
+fn no_order(stem: &str, src: &str) -> String {
+    let (code, stdout, stderr) = run(&["assembly", &write(stem, src)]);
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
-    assert!(
-        stdout.contains("NO-ORDER")
-            && stdout.contains("through 2 snap joints at once, over the 80 N limit"),
-        "{stdout}"
-    );
+    let line = stdout.lines().find(|l| l.starts_with("NO-ORDER: "));
+    line.unwrap_or_else(|| panic!("{stdout}")).to_string()
+}
+
+const OVER_THE_LIMIT: &str = "through 2 snap joints at once, over the 80 N limit";
+
+/// A part pressed into TWO snap joints at once (no ride): their insertion forces add up; at an 80 N
+/// hand-press limit the pair needs ~126 N, so no order (review W6-3, kept outside rides).
+#[test]
+fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
+    let order = no_order("press2", &double_snap(""));
+    assert!(order.contains(OVER_THE_LIMIT), "{order}");
+}
+
+// Value: protects=what else keeps a part out is told beside its collision: a plate whose two snaps need more
+// than the hand gives and that a boss of the base reaches into, too, is told both, so that the force is not
+// news after the boss is gone; the same for a ball that its locked collar holds; fails_when=the line on the
+// order names the collision alone; why_new=#572 told it alone; seam=none; no_claim=what the collision check
+// says of its own.
+#[test]
+fn a_collision_does_not_hide_what_else_keeps_a_part_out() {
+    let boss = ", move(box(2mm, 2mm, j.receiver_bottom + j.mover_top + 1mm), 24mm, -1mm, 4mm)";
+    let order = no_order("press2_boss", &double_snap(boss));
+    let both = "`base` (part #0) and `plate` (part #1) collide where they stand";
+    assert!(order.contains(both), "{order}");
+    assert!(order.contains(OVER_THE_LIMIT), "{order}");
+
+    let locked = "fn main() {
+        process fdm;
+        let j = ball_joint(14mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N);
+        let at = 4mm + j.receiver_bottom;
+        let socket = move(j.socket, 0mm, 0mm, at);
+        let boss = move(box(2mm, 2mm, j.receiver_bottom + j.mover_top + 1mm), -1mm, 11.5mm, 4mm);
+        let cup = fuse(move(box(30mm, 30mm, 4mm), -15mm, -15mm, 0mm), socket, boss);
+        cup.material = pla;
+        let ball = move(j.ball, 0mm, 0mm, at);
+        let hanger = fuse(move(box(30mm, 30mm, 3mm), -15mm, -15mm, at + j.mover_top), ball);
+        hanger.material = pla;
+        let collar = move(j.lock, 0mm, 0mm, at);
+        collar.material = pla;
+        joint(socket, ball, collar);
+        emit assembly(cup, hanger, collar);
+    }";
+    let order = no_order("collar_boss", locked);
+    let both =
+        "`cup` (part #0) and `hanger` (part #1), `cup` (part #0) and `collar` (part #2) collide";
+    assert!(order.contains(both), "{order}");
+    let held = "#1 is held by the locked collar #2 of its joint";
+    assert!(order.contains(held), "{order}");
 }
 
 /// The stand-in with a ROOF over its top run (glued to the base): an enclosed stretch of
