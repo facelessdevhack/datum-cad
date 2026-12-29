@@ -529,14 +529,19 @@ struct BoltedFastener {
 /// checked. A self-bolting screw is nonsensical (it clamps a part to itself), so this
 /// is benign; it is recorded here so the coverage gap is explicit.
 fn bolted_fasteners(design: &Design, graph: &AssemblyGraph) -> Vec<BoltedFastener> {
-    let all = crate::fitted::list(design, graph, &[]).into_iter();
-    let screws = all.filter_map(|f| match f.piece {
-        Piece::Screw(fastener) => Some(BoltedFastener {
-            a: f.joins[0],
-            b: f.joins[1],
-            connector: f.connector,
-            fastener,
-        }),
+    let n = graph.parts.len();
+    let all = crate::fitted::pieces(design, graph);
+    let screws = all.filter_map(|(_, e, _, piece)| match piece {
+        Piece::Screw(fastener)
+            if e.a < n && e.b < n && design.standard_parts.get(fastener).is_some() =>
+        {
+            Some(BoltedFastener {
+                a: e.a,
+                b: e.b,
+                connector: e.connector,
+                fastener,
+            })
+        }
         _ => None,
     });
     screws.collect()
@@ -1171,6 +1176,17 @@ mod tests {
         let g = build_graph(&d);
         let s = solve(&d, &g);
         check_accessibility(&d, &g, &s, backend)
+    }
+
+    #[test]
+    fn an_edge_to_a_member_that_there_is_not_is_not_checked() {
+        let d = design_of(BOLTED);
+        let mut g = build_graph(&d);
+        let s = solve(&d, &g);
+        g.edges[0].b = g.parts.len();
+        let report = check_accessibility(&d, &g, &s, &mut StubBackend::new());
+        let checked = report.fasteners.iter().map(|f| f.connector);
+        assert_eq!(checked.collect::<Vec<_>>(), [g.edges[1].connector]);
     }
 
     // ---- tool-clearance modeling ------------------------------------------

@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::{
-    connector_is_located, member_display_names, world_interface_frame, AssemblyGraph, SolveResult,
-    Transform,
+    connector_is_located, member_display_names, world_interface_frame, AssemblyEdge, AssemblyGraph,
+    SolveResult, Transform,
 };
 use crate::geom::{
     lower_shape_to, lower_standard_part, placement_of, GeometryBackend, Handle, Placements,
@@ -163,17 +163,23 @@ impl Names {
     }
 }
 
+/// The pieces of [`list`] without their names, in the order of the edges, each with its edge (into
+/// [`AssemblyGraph::edges`]).
+pub(crate) fn pieces<'a>(
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+) -> impl Iterator<Item = (usize, &'a AssemblyEdge, &'a Connector, Piece)> {
+    let edges = graph.edges.iter().enumerate();
+    edges.flat_map(move |(edge, e)| {
+        let conn = design.connectors.get(e.connector).into_iter();
+        conn.flat_map(move |c| of(c).map(move |p| (edge, e, c, p)))
+    })
+}
+
 /// Everything that is fitted into the assembly: the screws, each with its washer, then the nuts of the panel mounts, then
 /// what the bolts are put into; each in the order of the connectors. None of them has one of the names in `taken`.
 pub fn list(design: &Design, graph: &AssemblyGraph, taken: &[String]) -> Vec<Fitted> {
-    let mut all = Vec::new();
-    for (edge, e) in graph.edges.iter().enumerate() {
-        let conn = design.connectors.get(e.connector);
-        all.extend(
-            conn.into_iter()
-                .flat_map(|c| of(c).map(move |p| (edge, e, c, p))),
-        );
-    }
+    let mut all: Vec<_> = pieces(design, graph).collect();
     all.sort_by_key(|(.., piece)| match piece {
         Piece::Screw(_) | Piece::Washer(_) => 0,
         Piece::PanelNut(_) => 1,
