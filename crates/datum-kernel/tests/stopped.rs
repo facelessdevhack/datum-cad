@@ -27,6 +27,9 @@ fn run(c: &mut UniquePtr<OcctCtx>, on: &[usize], op: usize) -> Result<Vec<u8>> {
         1 => c.pin_mut().cut(on[0], on[2])?,
         2 => c.pin_mut().fillet(on[0], 2.0)?,
         3 => c.pin_mut().chamfer(on[0], 2.0)?,
+        4 => c
+            .pin_mut()
+            .swept_volume(on[1], [1.0, 2.0, 3.0], 30.0, 0.5)?,
         _ => c
             .pin_mut()
             .shell(on[0], &[15.0, 15.0, 10.0, 0.0, 0.0, 1.0], 1.0)?,
@@ -41,7 +44,7 @@ fn run(c: &mut UniquePtr<OcctCtx>, on: &[usize], op: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-const OPERATIONS: usize = 5;
+const OPERATIONS: usize = 6;
 
 /// In a process of its own: nothing was stopped before. (One test in this file, so the limit is nobody else's.)
 #[test]

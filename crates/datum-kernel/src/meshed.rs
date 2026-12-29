@@ -371,8 +371,8 @@ impl Border {
     }
 }
 
-/// How many faces of `s` have no triangles and leave a hole.
-pub(crate) fn faces_missing(s: &Shape) -> Answer<usize> {
+/// The faces of `s` that have no triangles and leave a hole.
+pub(crate) fn faces_missing(s: &Shape) -> Answer<Vec<Shape>> {
     let mut bare = IndexedMapOfShape::default();
     for face in Explorer::find(s, ShapeEnum::Face) {
         work::tick();
@@ -381,7 +381,7 @@ pub(crate) fn faces_missing(s: &Shape) -> Answer<usize> {
         }
     }
     if bare.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let mut on = IndexedDataMapOfShapeListOfShape::default();
     map_shapes_and_unique_ancestors(s, ShapeEnum::Edge, ShapeEnum::Face, &mut on, false);
@@ -406,11 +406,11 @@ pub(crate) fn faces_missing(s: &Shape) -> Answer<usize> {
         work::tick();
         gaps.entry(*gap).or_default().push(face);
     }
-    let mut missing = 0;
+    let mut missing = Vec::new();
     for faces in gaps.values() {
         work::tick();
         if !closes_without(faces, &on)? {
-            missing += faces.len();
+            missing.extend(faces.iter().map(|face| (*face).clone()));
         }
     }
     Ok(missing)
