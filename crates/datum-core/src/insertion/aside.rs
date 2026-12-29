@@ -530,9 +530,10 @@ fn each_once(axes: impl IntoIterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
     out
 }
 
-/// What the parts of one state may spend together, in work limits of one search for a path with turns: so
-/// many, and one more for every so many parts of the machine. (The rest of the search grows with those, too.)
-const LIMITS: usize = 4;
+/// What the parts of one state may spend together, in work limits of one search for a path with turns: as
+/// many as that search has for all its groups, and one more for every so many parts of the machine. (The rest
+/// of the search grows with those, too.)
+const LIMITS: usize = 2;
 const PARTS_A_LIMIT: usize = 20;
 
 /// The limit of work of the parts that are asked in one state. Each may spend the same small share, then
@@ -808,7 +809,7 @@ mod tests {
 
     // Value: protects=the parts of one state that are asked where they can turn share one limit: each gets the
     // same in the first round, only those that needed more are asked again, each with the same again, and in
-    // a machine of 19 parts all together never spend more than four searches for a path; fails_when=each part
+    // a machine of 19 parts all together never spend more than two searches for a path; fails_when=each part
     // has a limit of its own, or the first one uses up what the last one needs; why_new=#572; seam=none.
     #[test]
     fn the_parts_of_a_state_share_one_limit_of_work() {
@@ -826,7 +827,7 @@ mod tests {
                 work.spend(needs[m]);
                 spent += limit.settle(m, &work);
             }
-            assert!(spent <= 1_600_000, "{needs:?}: {spent}");
+            assert!(spent <= 800_000, "{needs:?}: {spent}");
             let more: Vec<usize> = (0..needs.len()).filter(|&m| needs[m] > 200_000).collect();
             let expected: Vec<usize> = (0..needs.len()).chain(more).collect();
             assert_eq!(order, expected, "{needs:?}");
