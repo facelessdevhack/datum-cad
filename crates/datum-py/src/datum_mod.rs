@@ -721,6 +721,7 @@ impl PyDatumModule {
                 None,
             )
             .with_emitted_roots(emitted_roots)
+            .with_emits(res.emits)
             .with_module_cache(Arc::clone(&self.brep_cache)))
         })
         .map_err(PyValueError::new_err)

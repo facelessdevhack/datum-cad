@@ -54,6 +54,32 @@ from datum import (
 )
 
 
+def stl_triangles(stl: bytes) -> list[list[tuple[float, float, float]]]:
+    """The corners of each triangle of a binary STL."""
+    count = int.from_bytes(stl[80:84], "little")
+    return [
+        [struct.unpack_from("<3f", stl, 84 + 50 * t + 12 * corner) for corner in (1, 2, 3)]
+        for t in range(count)
+    ]
+
+
+def bounds(stl: bytes) -> list[tuple[float, float]]:
+    """Lowest and highest of X, Y and Z of a binary STL."""
+    points = [point for triangle in stl_triangles(stl) for point in triangle]
+    x, y, z = ((min(along), max(along)) for along in zip(*points))
+    # (The bed is at 0 and not only near it.)
+    return [*(tuple(round(end, 6) for end in ends) for ends in (x, y)), z]
+
+
+def stl_volume(stl: bytes) -> float:
+    return sum(
+        a[0] * (b[1] * c[2] - b[2] * c[1])
+        + a[1] * (b[2] * c[0] - b[0] * c[2])
+        + a[2] * (b[0] * c[1] - b[1] * c[0])
+        for a, b, c in stl_triangles(stl)
+    ) / 6
+
+
 class TestUnitsAndSymbolic(unittest.TestCase):
     def test_dimensional_algebra_and_rejection(self) -> None:
         a = 10 * mm
@@ -594,17 +620,6 @@ class TestT1Findings(unittest.TestCase):
                 self.assertEqual((p.stat().st_size - 84) % 50, 0)
 
     def test_a_print_stl_is_turned_by_print_up_and_stands_on_the_bed(self) -> None:
-        def bounds(stl: bytes) -> list[tuple[float, float]]:
-            count = int.from_bytes(stl[80:84], "little")
-            points = [
-                struct.unpack_from("<3f", stl, 84 + 50 * t + 12 * corner)
-                for t in range(count)
-                for corner in (1, 2, 3)
-            ]
-            x, y, z = ((min(along), max(along)) for along in zip(*points))
-            # (The bed is at 0 and not only near it.)
-            return [*(tuple(round(end, 6) for end in ends) for ends in (x, y)), z]
-
         # X (7 to 17) goes up, and Z (5 to 35) to -X: worked out by hand from the box.
         def bar(up="(1, 0, 0)", process="fdm") -> datum.Design:
             return datum.compile(f"""fn main() {{
@@ -664,14 +679,112 @@ class TestT1Findings(unittest.TestCase):
             over = [(0.0, 10.0), (-20.0, 0.0)]
             for on_bed, foot, cap in (
                 (True, (0.0, 4.0), (0.0, 3.0)),
-                (False, (-11.0, -7.0), (-14.0, -11.0)),
+                (False, (-11.0, -7.0), (-3.0, 0.0)),
             ):
                 files = stack.export_parts(str(out / "parts"), format="both", on_bed=on_bed)
                 self.assertEqual(bounds(Path(files["foot.stl"]).read_bytes()), [*over, foot])
-                self.assertEqual(bounds(Path(files["cap.stl"]).read_bytes()), [*over, cap])
+                # (`cap` is in its own frame, not on top of `foot`.)
+                *across_cap, height = bounds(Path(files["cap.stl"]).read_bytes())
+                self.assertEqual(across_cap, over)
+                self.assertEqual(tuple(round(end, 6) for end in height), cap)
                 self.assertIn("(0.,0.,7.)", Path(files["foot.step"]).read_text().replace(" ", ""))
                 whole = stack.to_stl_bytes(on_bed=on_bed)
                 self.assertEqual(bounds(whole), [(0.0, 10.0), (0.0, 20.0), (7.0, 14.0)])
+
+    def test_export_parts_writes_the_parts_of_the_command(self) -> None:
+        def parts(design, out: Path, **options) -> dict[str, bytes]:
+            files = design.export_parts(str(out), format="both", deflection=0.01, **options)
+            for name, path in files.items():
+                self.assertEqual(path, str(out / name))
+            self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(files))
+            return {name: Path(path).read_bytes() for name, path in files.items()}
+
+        def both(*stems: str) -> list[str]:
+            return sorted(f"{stem}.{ext}" for stem in stems for ext in ("step", "stl"))
+
+        def example(name: str) -> datum.Design:
+            return datum.load(str(REPO_ROOT / "examples" / f"{name}.datum"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # The nut of the panel mount is a part of its own. Each part is in its own frame: the
+            # socket hangs from z = -25 to 2.5, wherever the assembly has it.
+            files = parts(example("panel_mount_nut"), Path(tmp) / "nut")
+            self.assertEqual(sorted(files), both("block", "socket", "socket_nut"))
+            self.assertEqual(bounds(files["block.stl"]), [(-30.0, 50.0), (-30.0, 30.0), (0.0, 30.0)])
+            self.assertEqual(bounds(files["socket.stl"])[2], (0.0, 27.5))
+            self.assertEqual(bounds(files["socket_nut.stl"])[2], (0.0, 5.0))
+            # A hexagon 32 mm across the flats with a hole of 27.8 mm, 5 mm thick.
+            nut = (math.sqrt(3) / 2 * 32**2 - math.pi * 13.9**2) * 5
+            self.assertAlmostEqual(stl_volume(files["socket_nut.stl"]), nut, delta=5.0)
+
+            files = parts(example("printed_coil_spring"), Path(tmp) / "coil")
+            self.assertEqual(sorted(files), both("base", "lid", "printed-coil-1"))
+            self.assertEqual(bounds(files["lid.stl"]), [(0.0, 34.0), (0.0, 30.0), (0.0, 3.0)])
+            lid = 34 * 30 * 3 - math.pi * 8.5**2 * 3
+            self.assertAlmostEqual(stl_volume(files["lid.stl"]), lid, delta=2.0)
+
+            # The two halves of a living hinge and its web are one print: 24 + 12 + 22 mm long.
+            files = parts(example("printed_living_hinge"), Path(tmp) / "hinge")
+            self.assertEqual(sorted(files), both("base-lid-living-hinge"))
+            self.assertEqual(
+                bounds(files["base-lid-living-hinge.stl"]),
+                [(-24.0, 34.0), (-3.5, 5.5), (0.0, 8.0)],
+            )
+
+            # Both `emit`s of the gripper. It moves, so parts that are equal share a file.
+            files = parts(example("gripper"), Path(tmp) / "gripper")
+            self.assertEqual(
+                sorted(files),
+                both(
+                    "adapter", "cap", "cheek_left", "cheek_right", "crosshead", "finger_left",
+                    "finger_right", "housing", "inner_arm", "lid", "link", "outer_arm", "pad",
+                    "pinion_12_teeth",
+                ),
+            )
+
+            # The turn written on `right` is part of its own frame; where the assembly has a part is not.
+            pair = datum.compile("""
+                struct Pin { d: Length }
+                fn pin(x: Length, z: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), x, 3mm, z); }
+                fn main() {
+                    process fdm;
+                    let foot = box(30mm, 10mm, 4mm);
+                    let left = box(10mm, 6mm, 3mm);
+                    let right = box(10mm, 6mm, 3mm);
+                    glue(provide(foot.a, Pin { d: 2mm }, pin(5mm, 4mm)), provide(left.under, Pin { d: 2mm }, pin(5mm, 0mm)));
+                    glue(provide(foot.b, Pin { d: 2mm }, pin(25mm, 4mm)), provide(right.under, Pin { d: 2mm }, pin(5mm, 0mm)));
+                    emit assembly(foot, left, rotate(right, 0, 0, 1, 90deg));
+                }
+            """)
+            files = parts(pair, Path(tmp) / "pair")
+            self.assertEqual(sorted(files), both("foot", "left", "rotate"))
+            self.assertEqual(bounds(files["left.stl"]), [(0.0, 10.0), (0.0, 6.0), (0.0, 3.0)])
+            self.assertEqual(bounds(files["rotate.stl"]), [(-6.0, 0.0), (0.0, 10.0), (0.0, 3.0)])
+
+            # A single part has the name of its `emit`, and a second `emit` of what is bought none.
+            single = datum.compile("""
+                fn main() {
+                    process fdm;
+                    let tray = move(box(10mm, 20mm, 5mm), 1mm, 2mm, 3mm);
+                    emit tray;
+                    emit cap_screw(M3, 10);
+                }
+            """)
+            files = parts(single, Path(tmp) / "single", on_bed=False)
+            self.assertEqual(sorted(files), both("tray"))
+            self.assertEqual(bounds(files["tray.stl"]), [(1.0, 11.0), (2.0, 22.0), (3.0, 8.0)])
+
+            bought = datum.compile("fn main() { emit cap_screw(M3, 10); }")
+            with self.assertRaisesRegex(RuntimeError, r"\[E0509\] Error: nothing to export"):
+                bought.export_parts(str(Path(tmp) / "bought"))
+            self.assertFalse((Path(tmp) / "bought").exists())
+
+            # What the command refuses leaves nothing behind.
+            (Path(tmp) / "blocked").mkdir()
+            (Path(tmp) / "blocked" / "tray.stl").mkdir()
+            with self.assertRaisesRegex(RuntimeError, r"\[E0510\].*not a plain file"):
+                single.export_parts(str(Path(tmp) / "blocked"), format="both")
+            self.assertEqual([p.name for p in (Path(tmp) / "blocked").iterdir()], ["tray.stl"])
 
     def test_10_keepout_round_cylinder_clearance_passes_python_and_datum(self) -> None:
         # Python: round keep-out cylinder must NOT be INDETERMINATE!

@@ -20,6 +20,7 @@ use datum_core::ast::Program;
 use datum_core::diag::{render_all_mapped, Diagnostic, Severity, SourceMap, Style};
 use datum_core::discharge::{self, Status};
 use datum_core::eval::EmittedDeliverable;
+use datum_core::export_files::{cannot_make, in_export_dir, Staging};
 use datum_core::geom::display::FaceSurface;
 use datum_core::geom::{lower_shape_to_memoized, GeometryBackend, Handle, StlOptions};
 use datum_core::ir::{format_quantity, Design, ShapeId, ShapeKind};
@@ -34,12 +35,15 @@ use datum_core::param::{
     compile_parametric, coverage, ExprEval, GuardKind, ParamKind, ParamOrigin, ParametricCompile,
     Sym,
 };
+use datum_core::part_plan::{plan_parts, NOTHING_TO_EXPORT};
 use datum_core::pipeline::{
     check_evaluated_design, compile_path_up_to_with_overrides, compile_up_to_with_overrides,
-    CompileInput, Phase,
+    machine_form, CompileInput, Phase,
 };
+use datum_core::printed_thread::iso_step_view;
 use datum_core::retention;
 use datum_core::units::Quantity;
+use datum_occt::part_files::{build_parts, stage_parts, Folders, NotStaged};
 use datum_occt::{MemoryGeomCache, OcctBackend};
 use datum_param::lower::assembly::{lower_deliverable, plan_deliverable, DeliverableOptions};
 use datum_param::lower::cx::LowerCx;
@@ -58,8 +62,8 @@ use crate::checks::{
 };
 use crate::quantity::PyQuantity;
 use crate::session::{
-    extract_length_mm, extract_vec3_mm, lock_session, BodyEntry, DesignShared, LoweredSession,
-    PyBody, SharedSession,
+    extract_length_mm, extract_vec3_mm, lock_session, DesignShared, LoweredSession, PyBody,
+    SharedSession,
 };
 use crate::solid::PySolid;
 pub(crate) use crate::source::resolve_span;
@@ -664,6 +668,9 @@ pub struct PyDesign {
     /// (for multi-emit `.datum` files, `check()` must see every emitted root
     /// so connectors belonging to sibling deliverables do not trigger E0368).
     pub emitted_roots: Vec<ShapeId>,
+    /// The `emit`s of `fn main` with their names, for a design that came from `.datum` source.
+    /// Empty otherwise: the design is then one deliverable.
+    emits: Vec<EmittedDeliverable>,
     pub compile_diagnostics: Vec<Diagnostic>,
     /// Optional Python callback `re_eval(overrides: dict[str, Quantity]) -> Design`
     /// set by `@part` / `@assembly` so perturbation checks can re-run the Python model!
@@ -697,6 +704,7 @@ impl PyDesign {
         PyDesign {
             shared: Arc::new(shared),
             emitted_roots,
+            emits: Vec::new(),
             compile_diagnostics,
             re_eval,
             datum_origin,
@@ -731,6 +739,11 @@ impl PyDesign {
         if !roots.is_empty() {
             self.emitted_roots = roots;
         }
+        self
+    }
+
+    pub(crate) fn with_emits(mut self, emits: Vec<EmittedDeliverable>) -> Self {
+        self.emits = emits;
         self
     }
 
@@ -835,6 +848,89 @@ impl PyDesign {
                 Ok(f(&self.shared, &mut backend))
             }
         }
+    }
+
+    /// The files of [`Self::export_parts`], made from the part plan of `datum export` on a fresh
+    /// kernel, as the command does.
+    fn write_parts(
+        &self,
+        dir: &Path,
+        format: &str,
+        options: StlOptions,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let render =
+            |diags: &[Diagnostic]| render_all_mapped(diags, &self.shared.source_map, Style::Plain);
+        let emits = if self.emits.is_empty() {
+            self.emitted_deliverables()
+        } else {
+            self.emits.clone()
+        };
+        let mut diags = self.compile_diagnostics.clone();
+        check_evaluated_design(
+            &self.shared.design,
+            &emits,
+            &Program::default(),
+            None,
+            &mut diags,
+        );
+        if diags.iter().any(|d| d.severity == Severity::Error) {
+            return Err(render(&diags));
+        }
+        let (design, emits) = machine_form(&self.shared.design, &emits);
+        let plan = plan_parts(&design, &emits);
+        if plan.parts.is_empty() {
+            let (code, why) = NOTHING_TO_EXPORT;
+            return Err(format!("[{code}] Error: {why}"));
+        }
+        let iso = iso_step_view(&design).map_err(|ds| render(&ds))?;
+        let mut backend = OcctBackend::new();
+        let built = build_parts(&design, iso.as_ref(), &plan, &mut backend)
+            .map_err(|why| format!("{}{}", render(&why.diags), why.message))?;
+
+        let extensions: &[&str] = match format {
+            "stl" => &["stl"],
+            "step" => &["step"],
+            _ => &["stl", "step"],
+        };
+        let step_design = iso.as_ref().map_or(&design, |view| &view.design);
+        let failed = |why: String| format!("[E0510] Error: {why}");
+        in_export_dir(
+            dir,
+            |e| cannot_make(dir, &e),
+            || {
+                let staging = Staging::new(dir, &()).map_err(failed)?;
+                stage_parts(
+                    &mut backend,
+                    &design,
+                    &built.lowered,
+                    (format != "stl").then_some((step_design, &built.step_handles[..])),
+                    (format != "step").then_some(options),
+                    Folders {
+                        staged: &staging.new_dir,
+                        dir,
+                    },
+                    |_, _, _| Ok::<(), NotStaged>(()),
+                    |_, (), _, _| Ok(()),
+                )
+                .map_err(|not| format!("{}[E0510] Error: {}", render(&not.diags), not.why))?;
+                let mut written = BTreeMap::new();
+                let mut targets = Vec::new();
+                for (part, _) in &built.lowered {
+                    for &ext in extensions {
+                        let path = dir.join(format!("{}.{ext}", part.stem));
+                        let key = if format == "both" {
+                            format!("{}.{ext}", part.stem)
+                        } else {
+                            part.stem.clone()
+                        };
+                        written.insert(key, path.display().to_string());
+                        targets.push(path);
+                    }
+                }
+                staging.commit(&targets).map_err(failed)?;
+                Ok(written)
+            },
+        )
     }
 
     fn check_inner(&self) -> PyCheckReport {
@@ -2721,12 +2817,13 @@ impl PyDesign {
         Ok(pyo3::types::PyBytes::new(py, &bytes))
     }
 
-    /// Export each fabricated body of a part or assembly as its own file (`<part>.stl`
-    /// and/or `<part>.step`) in `out_dir`, excluding purchased fasteners and reference parts.
+    /// Write the parts that `datum export` writes for this design, one `<stem>.stl` and/or
+    /// `<stem>.step` for each of its parts in `out_dir`, under the command's names, each in the
+    /// part's own frame. Purchased and reference parts are left out.
     /// Each STL is turned so that the part's `print_up` points to +Z and, with `on_bed=True`,
     /// moved along Z until its lowest point is at z = 0 (3-D printed parts only; X and Y stay).
-    /// A STEP is never turned or moved.
-    /// Returns a mapping of `{part_name: written_path}` (or `{part_name.ext: path}` for `"both"`).
+    /// A STEP is never turned or moved. A design with nothing to fabricate raises `E0509`.
+    /// Returns a mapping of `{stem: written_path}` (or `{stem.ext: path}` for `"both"`).
     #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false, on_bed=true))]
     pub fn export_parts(
         &self,
@@ -2745,80 +2842,14 @@ impl PyDesign {
         if matches!(format, "stl" | "both") {
             crate::interop::check_deflection(deflection)?;
         }
-        let dir = Path::new(out_dir).to_path_buf();
-        let fmt = format.to_string();
-
-        py.detach(|| {
-            fs::create_dir_all(&dir)
-                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-
-            let (_, session) = self.get_or_init_session()?;
-            let mut sess = lock_session(&session)?;
-            let items: Vec<BodyEntry> = sess
-                .selected_bodies(false, false)
-                .into_iter()
-                .cloned()
-                .collect();
-
-            let mut written = BTreeMap::new();
-            let mut seen_names: BTreeMap<String, usize> = BTreeMap::new();
-            for body in items {
-                let handle = body.handle;
-                let safe: String = body
-                    .name
-                    .chars()
-                    .map(|c| {
-                        if c.is_alphanumeric() || c == '-' || c == '_' {
-                            c
-                        } else {
-                            '_'
-                        }
-                    })
-                    .collect();
-                let base = if safe.is_empty() {
-                    "part".to_string()
-                } else {
-                    safe
-                };
-                let count = seen_names.entry(base.clone()).or_insert(0);
-                *count += 1;
-                let stem = if *count == 1 {
-                    base
-                } else {
-                    format!("{base}-{count}")
-                };
-
-                if matches!(fmt.as_str(), "stl" | "both") {
-                    let p = dir.join(format!("{stem}.stl"));
-                    let turned = sess.turned_to_print(handle, body.print_up)?;
-                    let options = StlOptions {
-                        deflection,
-                        ascii,
-                        on_bed: on_bed && body.printed,
-                    };
-                    datum_occt::write_print_stl(&mut *sess.backend, turned, &p, options)
-                        .map_err(|e| e.message)?;
-                    let key = if fmt == "both" {
-                        format!("{stem}.stl")
-                    } else {
-                        stem.clone()
-                    };
-                    written.insert(key, p.display().to_string());
-                }
-                if matches!(fmt.as_str(), "step" | "both") {
-                    let p = dir.join(format!("{stem}.step"));
-                    sess.backend.write_step(handle, &p).map_err(|e| e.message)?;
-                    let key = if fmt == "both" {
-                        format!("{stem}.step")
-                    } else {
-                        stem.clone()
-                    };
-                    written.insert(key, p.display().to_string());
-                }
-            }
-            Ok::<BTreeMap<String, String>, String>(written)
-        })
-        .map_err(PyRuntimeError::new_err)
+        let dir = Path::new(out_dir);
+        let options = StlOptions {
+            deflection,
+            ascii,
+            on_bed,
+        };
+        py.detach(|| self.write_parts(dir, format, options))
+            .map_err(PyRuntimeError::new_err)
     }
 
     /// Export this design as a parametric Fusion 360 TypeScript script via `datum-param`,
@@ -3092,7 +3123,11 @@ pub fn compile_datum(
                     pc.diagnostics,
                     None,
                     None,
-                );
+                )
+                .with_emits(match target_fn {
+                    Some(_) => Vec::new(),
+                    None => pc.emits,
+                });
             }
         }
         let res = compile_up_to_with_overrides(source, Phase::Check, &ov);
@@ -3113,6 +3148,7 @@ pub fn compile_datum(
             None,
             None,
         )
+        .with_emits(res.emits)
     }))
 }
 
@@ -3154,7 +3190,11 @@ pub fn load_datum(
                     pc.diagnostics,
                     None,
                     None,
-                );
+                )
+                .with_emits(match target_fn {
+                    Some(_) => Vec::new(),
+                    None => pc.emits,
+                });
             }
         }
         let res = compile_path_up_to_with_overrides(p, Phase::Check, &ov);
@@ -3175,6 +3215,7 @@ pub fn load_datum(
             None,
             None,
         )
+        .with_emits(res.emits)
     }))
 }
 

@@ -1734,7 +1734,12 @@ class Design:
         deflection: float = 0.05,
         ascii: bool = False,
         on_bed: bool = True,
-    ) -> dict[str, str]: ...
+    ) -> dict[str, str]:
+        """Write the parts `datum export` writes, under its names (equal parts of a mechanism share
+        a file), each in its own frame. STL turned by `print_up` (and on the bed), STEP not turned. A design
+        with nothing to fabricate raises `E0509`. Returns `{stem: path}` (`{stem.ext: path}` for
+        "both")."""
+        ...
     def export_fusion(self, out_dir: str, stem: str | None = None) -> FusionExportResult: ...
     def face_origins(self) -> list[FaceOriginInfo]: ...
     def lookup(

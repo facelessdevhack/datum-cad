@@ -20,7 +20,7 @@ use datum_core::geom::{
     GeometryBackend, Handle, StlOptions,
 };
 use datum_core::ir::{Design, ShapeId, ShapeKind};
-use datum_core::part_plan::{single_part_pose, Printing};
+use datum_core::part_plan::single_part_pose;
 use datum_core::units::Dimension;
 use datum_occt::{MemoryGeomCache, OcctBackend};
 use pyo3::buffer::PyBuffer;
@@ -120,8 +120,6 @@ pub(crate) struct BodyEntry {
     pub density_kg_m3: Option<f64>,
     /// The part's build direction as the body stands in the design (a unit vector).
     pub print_up: [f64; 3],
-    /// Whether it is 3-D printed, so that its STL stands on the bed.
-    pub printed: bool,
     /// Stable semantic connector identifier for hardware bodies (e.g. `"base_p.top1--top_p.bot1"`),
     /// derived from the joined member names and interface tags so it never shifts when other
     /// fasteners are added or removed. `None` for non-hardware bodies.
@@ -218,7 +216,6 @@ impl LoweredSession {
         let mut backend = SendBackend(raw_backend);
         let is_assembly = shared.is_assembly();
         let mut bodies = Vec::new();
-        let printing = Printing::new(&shared.design, [shared.root].into_iter());
 
         if is_assembly || !shared.design.spring_sites.is_empty() {
             let scoped = shared.design.scoped_to(shared.root);
@@ -317,7 +314,6 @@ impl LoweredSession {
                         material,
                         density_kg_m3,
                         print_up,
-                        printed: printing.pose(sid).printed,
                         connector: None,
                         joins: Vec::new(),
                     });
@@ -346,7 +342,6 @@ impl LoweredSession {
                         material: Some("steel".to_string()),
                         density_kg_m3: Some(STEEL_DENSITY_KG_M3),
                         print_up: [0.0, 0.0, 1.0],
-                        printed: false,
                         connector,
                         joins,
                     });
@@ -387,7 +382,6 @@ impl LoweredSession {
                 material,
                 density_kg_m3,
                 print_up,
-                printed: printing.pose(sid).printed,
                 connector: None,
                 joins: Vec::new(),
             });

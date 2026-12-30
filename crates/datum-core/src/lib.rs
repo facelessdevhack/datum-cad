@@ -112,6 +112,7 @@ pub mod standard;
 pub mod check;
 pub mod configure;
 pub mod eval;
+pub mod export_files;
 /// The numbers of a whole design that can be tried out without editing it.
 pub mod tune;
 // Parametric export, Phase 1: the expression graph over a part function's parameters

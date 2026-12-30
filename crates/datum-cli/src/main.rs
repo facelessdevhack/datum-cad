@@ -132,16 +132,7 @@ pub(crate) fn step_thread_view(
     if printed_threads() {
         return Ok(None);
     }
-    datum_core::printed_thread::iso_export_view(design).map_err(|why| {
-        vec![datum_core::Diagnostic::error(
-            format!(
-                "cannot write the ISO 68-1 thread into the STEP: {why} — write the printed \
-                 thread with `--printed-threads`"
-            ),
-            datum_core::Span::new(0, 0),
-        )
-        .with_code("E0517")]
-    })
+    datum_core::printed_thread::iso_step_view(design)
 }
 
 /// `", ISO 68-1 threads"` / `", printed threads"` when the STEP of `root` (the whole design:
@@ -2561,11 +2552,8 @@ fn run_export(
         ));
     }
     if plan.parts.is_empty() {
-        report::refused(
-            "E0509",
-            "nothing to export: the design has no fabricated part (every \
-             emitted deliverable is a purchased standard part)",
-        );
+        let (code, why) = datum_core::part_plan::NOTHING_TO_EXPORT;
+        report::refused(code, why);
         return ExitCode::from(2);
     }
     emit_layout_warnings(design, &emit_roots(&result), &source);

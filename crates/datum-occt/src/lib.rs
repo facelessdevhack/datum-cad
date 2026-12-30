@@ -32,6 +32,7 @@ mod fem;
 mod geom_cache;
 mod measure_batch;
 mod pair_batch;
+pub mod part_files;
 pub mod shared_meshes;
 mod viewer;
 mod written;
