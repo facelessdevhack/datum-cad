@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.47.0.1] - 2026-12-30
+
+### Added
+
+- **Pull requests from outside are tested by themselves**, once a check that always comes from `main` (`guard`) has found the
+  files that decide how the tests run untouched. If one of them is changed, the tests wait for a maintainer.
+- [Contributing](CONTRIBUTING.md), a [security policy](SECURITY.md), a [code of conduct](CODE_OF_CONDUCT.md) and a template
+  for pull requests.
+
 ## [0.47.0.0] - 2026-12-29
 
 ### Added
