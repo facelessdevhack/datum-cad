@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.47.1.2] - 2026-12-30
+
+### Added
+
+- The check for pull requests from outside can be started by hand, with the number of the pull request (Actions > outside).
+
 ## [0.47.1.1] - 2026-12-30
 
 ### Added

@@ -3,6 +3,7 @@
 
     guard_outside.py BASE HEAD              two commits, with their history; needs `gh` with GH_TOKEN
     guard_outside.py --dry-run BASE HEAD    only says whether it would
+    guard_outside.py --pull-request NUMBER  looks the commits up, and puts the check `guard` on the pull request
 
 .github/workflows/outside.yml runs it from main. It asks git for the names of the changed files, because GitHub's
 list of them ends after 3000. A name is the pull request's word too: it is printed only through `quoted`, so that it
@@ -98,9 +99,36 @@ def reason(error):
     return quoted(getattr(error, "stderr", "") or str(error))
 
 
+def by_hand(number):
+    """`judge` for an open pull request to main. One from a branch of this repository needs no guard and passes."""
+    repository = os.environ["GITHUB_REPOSITORY"]
+    pull = json.loads(run("gh", "api", f"repos/{repository}/pulls/{int(number)}"))
+    if pull["state"] != "open" or pull["base"]["ref"] != "main":
+        print("::error::This is no open pull request to main.")
+        return 1
+    base, head = pull["base"]["sha"], pull["head"]["sha"]
+    if (pull["head"]["repo"] or {}).get("full_name") == repository:
+        print("This pull request comes from this repository: nothing to check.")
+        code = 0
+    else:
+        run("git", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "origin", base, head)
+        code = judge(base, head)
+    log = f"https://github.com/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    run("gh", "api", "-X", "POST", f"repos/{repository}/check-runs", "-f", "name=guard", "-f", f"head_sha={head}",
+        "-f", "status=completed", "-f", f"conclusion={'failure' if code else 'success'}", "-f", f"details_url={log}")
+    return code
+
+
 def main(args):
-    dry_run = args[:1] == ["--dry-run"]
-    base, head = args[1:] if dry_run else args
+    if args[0] == "--pull-request":
+        return by_hand(args[1])
+    if args[0] == "--dry-run":
+        return judge(*args[1:], dry_run=True)
+    return judge(*args)
+
+
+def judge(base, head, dry_run=False):
+    """0 when the pull request may be tested, and its tests are started unless `dry_run`."""
     try:
         found = tampered(base, head)
     except (subprocess.CalledProcessError, ValueError) as error:

@@ -150,6 +150,36 @@ class Guard(unittest.TestCase):
         same, other = self.tree(BEFORE), self.tree(BEFORE | {".github/workflows/ci.yml": "older"})
         self.assertEqual(self.guard(BEFORE, self.WAITS, starts=[same, other])[0], 1)
 
+    def by_hand(self, code=0, **other):
+        """Exit code, and what was done, for `--pull-request 5` when the files say `code`."""
+        pull = {"state": "open", "base": {"ref": "main", "sha": "b"}, "head": {"sha": "h", "repo": {"full_name": "fork/r"}}}
+        done = []
+
+        def answer(*command):
+            done.append(command)
+            return json.dumps(pull | other)
+
+        with mock.patch.object(g, "run", answer), mock.patch.object(g, "judge", return_value=code) as judge, \
+                mock.patch.dict(os.environ, GITHUB_RUN_ID="9"), contextlib.redirect_stdout(io.StringIO()):
+            result = g.main(["--pull-request", "5"])
+        checks = [dict(x.split("=", 1) for x in c if "=" in x) for c in done if "repos/o/r/check-runs" in c]
+        return result, judge.mock_calls, [(c["name"], c["head_sha"], c["conclusion"]) for c in checks]
+
+    def test_by_hand_the_check_goes_on_the_commit_of_the_pull_request(self):
+        self.assertEqual(self.by_hand(), (0, [mock.call("b", "h")], [("guard", "h", "success")]))
+        self.assertEqual(self.by_hand(code=1), (1, [mock.call("b", "h")], [("guard", "h", "failure")]))
+
+    def test_by_hand_a_deleted_fork_is_still_checked(self):
+        self.assertEqual(self.by_hand(code=1, head={"sha": "h", "repo": None})[2], [("guard", "h", "failure")])
+
+    def test_by_hand_a_branch_of_this_repository_passes(self):
+        own = {"sha": "h", "repo": {"full_name": "o/r"}}
+        self.assertEqual(self.by_hand(code=1, head=own), (0, [], [("guard", "h", "success")]))
+
+    def test_by_hand_only_open_pull_requests_to_main(self):
+        self.assertEqual(self.by_hand(state="closed"), (1, [], []))
+        self.assertEqual(self.by_hand(base={"ref": "other", "sha": "b"}), (1, [], []))
+
     def test_a_file_name_gives_the_runner_no_command(self):
         _, out, _ = self.guard(BEFORE | {".github/a\n::add-mask::x\u202e": "x", ".github/##[error]b": "x"})
         self.assertEqual([line for line in out.splitlines() if line.startswith("::")], [out.splitlines()[-1]])
