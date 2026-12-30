@@ -790,12 +790,63 @@ fn drawn_circle(seed: u64) -> Known {
     )
 }
 
+/// Of the blocks `p0`, `p1`, … in a plate `x`, 24 mm wide and 20 mm high: which way each leaves, where its foot is and
+/// what it is made of.
+fn blocks(
+    name: String,
+    right: &[Right],
+    (x, pockets): (Span, &str),
+    blocks: &[(&str, &str, &str)],
+    order: &[usize],
+) -> Known {
+    let plate = slab(x, (-12.0, 12.0), (0.0, 20.0));
+    let mut body = format!("    let plate = cut({plate}, fuse({pockets}));\n");
+    for (i, (turn, foot, solid)) in blocks.iter().enumerate() {
+        let at = format!("move(rotate(up(1mm, 0mm, 1mm), {turn}), {foot})");
+        body += &format!(
+            "    let p{i} = {solid};
+    nest(provide(plate.s{i}, Fit {{ d: 1mm }}, {at}), provide(p{i}.foot, Fit {{ d: 1mm }}, {at}));\n"
+        );
+    }
+    let right: Vec<Right> = order.iter().flat_map(|&i| [right[i], Held]).collect();
+    let members: Vec<String> = order.iter().map(|i| format!("p{i}")).collect();
+    let name = format!("{name}_{}", members.concat().replace('p', ""));
+    known(
+        name,
+        &right,
+        &body,
+        &format!("plate, {}", members.join(", ")),
+    )
+}
+
+const UP: &str = "1, 0, 0, 0deg";
+const DOWN: &str = "1, 0, 0, 180deg";
+
+/// Circles built by hand.
+fn built_circles() -> Vec<Known> {
+    let mut all = Vec::new();
+    // Two blocks that leave up, with arms over each other, and a cap over the first one that leaves down: it meets
+    // the cap and the other's arm at the same height.
+    let pockets = "slab(-4.2mm, 4.2mm, -4.2mm, 4.2mm, 12mm, 21mm), slab(9.8mm, 18.2mm, -4.2mm, 4.2mm, 12mm, 21mm), slab(-18.2mm, -9.8mm, -4.2mm, 4.2mm, -1mm, 8mm), slab(-15.3mm, 1.3mm, -2.65mm, -1.35mm, -1mm, 21mm)";
+    let level = [
+        (UP, "0mm, 0mm, 12mm", "fuse(slab(-4mm, 4mm, -4mm, 4mm, 12mm, 20mm), slab(-0.4mm, 0.4mm, -0.4mm, 0.4mm, 20mm, 21.8mm), slab(-1mm, 15mm, -0.4mm, 0.4mm, 21.5mm, 21.8mm))"),
+        (UP, "14mm, 0mm, 12mm", "fuse(slab(10mm, 18mm, -4mm, 4mm, 12mm, 20mm), slab(13.6mm, 14.4mm, 1.6mm, 2.4mm, 20mm, 20.8mm), slab(-1mm, 15mm, 1.6mm, 2.4mm, 20.5mm, 20.8mm))"),
+        (DOWN, "-14mm, 0mm, 8mm", "fuse(slab(-18mm, -10mm, -4mm, 4mm, 0mm, 8mm), slab(-14.4mm, -13.6mm, -2.4mm, -1.6mm, 8mm, 20.8mm), slab(-15mm, 1mm, -2.4mm, -1.6mm, 20.5mm, 20.8mm))"),
+    ];
+    let plate = ((-22.0, 22.0), pockets);
+    for order in [[0, 1, 2], [0, 2, 1], [1, 2, 0], [2, 0, 1]] {
+        all.push(blocks("level".into(), &[Held; 3], plate, &level, &order));
+    }
+    all
+}
+
 // Value: protects=parts that only hold each other are held where one leaves up and the other one down, and not
 // where they leave as one, glued arms and lids or not, in any order of the list; fails_when=what is fixed to a part
 // counts as held before that part does (#677), or a rivet of two halves is not decided any more
 #[test]
 fn parts_that_hold_each_other() {
-    check(seeds(12).map(drawn_circle).collect());
+    let drawn = seeds(12).map(drawn_circle);
+    check(built_circles().into_iter().chain(drawn).collect());
 }
 
 // ---- The designs of the issues ----

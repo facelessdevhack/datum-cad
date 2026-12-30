@@ -431,52 +431,59 @@ pub fn prove_retention(
         let backend = &mut **backend.borrow_mut();
         measure_memoized(design, graph, _solved, &rest_edges, asked, backend).map(|m| m.probes)
     };
-    let holds = |p: &Probe, proven: bool, held: &[bool]| {
-        (!proven && p.tainted) || p.held_by(|b| counts(p, b, proven, held)).is_some()
+    // Whether a claim holds with the parts `held` and with what else it may lean on.
+    let holds = |p: &Probe, proven: bool, held: &[bool], leans: Leans| {
+        let there = |b| counts(p, b, proven, held) || leans(p, b);
+        (!proven && p.tainted) || p.held_by(there).is_some()
     };
-    // A stop that does not count can hide one that does: a claim is asked without all of them.
-    let without = |p: &Probe, proven: bool, held: &[bool]| -> Vec<usize> {
+    let without = |p: &Probe, proven: bool, held: &[bool], leans: Leans| -> Vec<usize> {
         (0..n)
             .filter(|&b| b != p.member && reach_without[p.member][b])
-            .filter(|&b| !counts(p, b, proven, held))
+            .filter(|&b| !counts(p, b, proven, held) && !leans(p, b))
             .collect()
     };
-    // Whether there was anything to ask again of the parts `of`.
-    let ask_again = |probes: &mut [Probe], proven: bool, held: &[bool], of: &[bool]| {
-        let (which, asked): (Vec<usize>, Vec<Asked>) = (probes.iter().enumerate())
-            .filter(|(_, p)| of[p.member] && !p.ways.as_ref().is_none_or(Vec::is_empty))
-            .filter(|(_, p)| !holds(p, proven, held))
-            .map(|(k, p)| (k, (p.member, p.claim, without(p, proven, held))))
-            .filter(|(k, asked)| asked.2 != probes[*k].without)
-            .unzip();
-        if asked.is_empty() {
-            return Ok(false);
+    // From the parts `held` on, all that holds. A stop that does not count can hide one that does: a claim that
+    // does not hold is asked again without all of them.
+    let grow = |probes: &mut [Probe], proven: bool, held: &mut Vec<bool>, leans: Leans| {
+        // (Only one more part that holds changes what is asked.)
+        for _ in 0..n + 2 {
+            settle(probes, proven, held, leans);
+            let (which, asked): (Vec<usize>, Vec<Asked>) = (probes.iter().enumerate())
+                .filter(|(_, p)| !p.ways.as_ref().is_none_or(Vec::is_empty))
+                .filter(|(_, p)| !holds(p, proven, held, leans))
+                .map(|(k, p)| (k, (p.member, p.claim, without(p, proven, held, leans))))
+                .filter(|(k, asked)| asked.2 != probes[*k].without)
+                .unzip();
+            if asked.is_empty() {
+                break;
+            }
+            for (k, new) in which.into_iter().zip(measured(&asked)?) {
+                let mut ways = probes[k].ways.take().unwrap_or_default();
+                ways.extend(new.ways.iter().flatten().cloned());
+                probes[k] = Probe {
+                    ways: Some(ways),
+                    ..new
+                };
+            }
         }
-        for (k, new) in which.into_iter().zip(measured(&asked)?) {
-            let mut ways = probes[k].ways.take().unwrap_or_default();
-            ways.extend(new.ways.iter().flatten().cloned());
-            probes[k] = Probe {
-                ways: Some(ways),
-                ..new
-            };
-        }
-        Ok::<bool, String>(true)
+        Ok::<(), String>(())
     };
+    let alone: Leans = &|_, _| false;
     // Parts that hold only if they all do: the most of them of which each is held by the others.
-    let circle = |probes: &mut [Probe], proven: bool, held: &[bool]| {
+    let circle = |probes: &mut [Probe], proven: bool, held: &mut Vec<bool>| {
         let mut all: Vec<bool> = (0..n)
             .map(|m| !nowhere(proven)[m] && !is_loose(m))
             .collect();
         let open = (probes.iter()).filter(|p| all[p.member] && !held[p.member]);
         let (lifts, turns): (Vec<_>, Vec<_>) = open
-            .filter(|p| p.claim.kind == ClaimKind::Lift || !holds(p, proven, held))
+            .filter(|p| p.claim.kind == ClaimKind::Lift || !holds(p, proven, held, alone))
             .filter(|p| p.ways.as_ref().is_some_and(|ways| !ways.is_empty()))
-            .map(|p| (p.member, p.claim, without(p, proven, held)))
+            .map(|p| (p.member, p.claim, without(p, proven, held, alone)))
             .partition(|(_, c, _)| c.kind == ClaimKind::Lift);
         let as_one =
             |(_, a, _): &Asked| (lifts.iter()).all(|(_, b, _)| along(a.axis, b.axis) > 1.0 - 1e-9);
         if turns.is_empty() && lifts.iter().all(as_one) {
-            return Ok(held.to_vec());
+            return Ok(());
         }
         let back = |(m, c, without): Asked| {
             let axis = c.axis.map(|a| -a);
@@ -490,48 +497,21 @@ pub fn prove_retention(
         };
         let seated = |m: usize, connector: usize| {
             let seat = |p: &&Probe| p.member == m && p.claim.connector == connector;
-            (seats.iter().find(seat)).is_some_and(|p| holds(p, proven, held))
+            (seats.iter().find(seat)).is_some_and(|p| holds(p, proven, held, alone))
         };
         // (Each round but the last leaves out one more.)
         for _ in 0..=n {
-            ask_again(probes, proven, &all, &all)?;
-            let mut got = held.to_vec();
-            settle(probes, proven, &mut got, &|p, b| {
+            let mut got = held.clone();
+            grow(probes, proven, &mut got, &|p, b| {
                 counts(p, b, proven, &all) && presses(p, b, proven, &seated)
-            });
-            if got == all {
+            })?;
+            if (0..n).all(|m| got[m] || !all[m]) {
+                *held = got;
                 break;
             }
-            // Of the others those go that rest on none but themselves: they may hide what holds another one.
-            let rests_on = |m: usize| -> Vec<usize> {
-                let left = |b: &usize| all[*b] && !got[*b];
-                let its = probes.iter().filter(|p| p.member == m && !p.symmetric);
-                let open: Vec<&Probe> = its.filter(|p| !holds(p, proven, &got)).collect();
-                if open.iter().any(|p| !holds(p, proven, &all)) {
-                    return Vec::new();
-                }
-                let ways = (open.iter()).filter_map(|p| p.held_by(|b| counts(p, b, proven, &all)));
-                let on: Vec<usize> = ways.flatten().filter(left).collect();
-                if on.is_empty() {
-                    return joined[m].iter().copied().filter(left).collect();
-                }
-                on
-            };
-            let row = |m: usize| -> Vec<usize> {
-                let (mut row, mut k) = (vec![m], 0);
-                while let Some(&at) = row.get(k) {
-                    let new = rests_on(at).into_iter();
-                    row.extend(new.filter(|b| !row.contains(b)).collect::<BTreeSet<_>>());
-                    k += 1;
-                }
-                row
-            };
-            let rows: Vec<Vec<usize>> = (0..n).filter(|&m| all[m] && !got[m]).map(row).collect();
-            let fewest = rows.iter().map(Vec::len).min();
-            let go = rows.iter().filter(|row| Some(row.len()) == fewest);
-            go.flatten().for_each(|&m| all[m] = false);
+            (0..n).for_each(|m| all[m] &= got[m]);
         }
-        Ok::<Vec<bool>, String>(all)
+        Ok::<(), String>(())
     };
     // Twice the same, each from the ground up: what holds for certain, and what is not shown to come off.
     // What is in neither is loose however the rest comes out; a part that is in the second one only holds
@@ -539,18 +519,18 @@ pub fn prove_retention(
     let mut held: Vec<bool> = (0..n).map(|m| m == 0).collect();
     let mut retained = Vec::new();
     for proven in [true, false] {
-        // (Each round but the last asks something new or finds one more part that holds.)
-        for _ in 0..2 * n + 2 {
-            settle(&probes, proven, &mut held, &|_, _| false);
-            let more = match ask_again(&mut probes, proven, &held, &vec![true; n]) {
-                Ok(true) => continue,
-                Ok(false) => circle(&mut probes, proven, &held),
-                Err(why) => Err(why),
-            };
-            match more {
-                Ok(more) if more == held => break,
-                Ok(more) => held = more,
-                Err(why) => return indeterminate_all(&why),
+        // (Each round but the last finds one more part that holds.)
+        for _ in 0..=n {
+            let mut found = grow(&mut probes, proven, &mut held, alone);
+            let before = held.clone();
+            if found.is_ok() {
+                found = circle(&mut probes, proven, &mut held);
+            }
+            if let Err(why) = found {
+                return indeterminate_all(&why);
+            }
+            if held == before {
+                break;
             }
         }
         if proven {
