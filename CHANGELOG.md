@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   of the exact volume) and where. The geometry cache keeps the warning with the result.
 - Known limits: a part whose faces are more than about 0.00001 mm apart along their edges often does not come out; with a
   clearance some shapes cannot be grown (narrow tubes, sharp kinks); a part ten times as large comes out less often; a scan
-  does not come out in every direction with a clearance (15 of 19 tried).
+  does not come out in every direction with a clearance (11 of 19 tried).
 
 ### Fixed
 

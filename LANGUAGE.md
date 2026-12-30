@@ -2235,7 +2235,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       programs, often does not come out.
     - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
     - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
-    - A scan does not come out in every direction: the one above did in 15 of 19 with `0.3mm`. Try one a few
+    - A scan does not come out in every direction: the one above did in 11 of 19 with `0.3mm`. Try one a few
       degrees off.
     - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
       lies on a face of the volume. Make the block a little larger or smaller.
