@@ -23,26 +23,26 @@ import datum
 from datum import mm, deg
 
 mod = datum.import_datum("examples/gripper.datum")   # or datum.load("part.datum") / datum.compile(src)
-d = mod.gripper(opening=25 * mm)                     # returns a Design
+d = mod.gripper(mod.adapter(), opening=25 * mm)      # returns a Design
 
 # 1. Static check & full assembly proof
 assert d.check().accepted, d.check().rendered
 rep = d.check_assembly()
 assert rep.passed, rep.rendered
 
-# 2. Per-body inspection, world meshes, and stable hardware names
+# 2. Per-body inspection, world meshes, and stable hardware metadata
 parts = d.bodies()                                   # fabricated parts only
 all_bodies = d.bodies(include_hardware=True)         # + fasteners, nuts, springs
-jaw = d.body("jaw_l")                                # or by stable bolt connector: d.body("base.b1--lid.b1")
-world_m = jaw.world_mesh(deflection=0.05)            # ALWAYS world-space (prefer over d.meshes())
+pad_l = d.body("left/pad")                           # or by stable connector: d.body("base.b1--lid.b1")
+world_m = pad_l.world_mesh(deflection=0.05)          # ALWAYS world-space (prefer over d.meshes())
 verts = np.asarray(world_m.vertices)                 # zero-copy float32 (N, 3) in mm
 
-# Hardware bodies carry stable semantic connector names & joined part pairs (never shift when other bolts change)
-bolts_on_jaw = [b.connector for b in all_bodies if b.is_hardware and "jaw_l" in b.joins]
+# Hardware bodies carry stable `.connector` names & `.joins` part pairs (unaffected by renumbering)
+lid_bolts = [b.name for b in all_bodies if b.is_hardware and "lid" in b.joins]
 
 # 3. Exact distance, boolean overlap, planar section, and fast raycast
-gap = d.distance("jaw_l", "jaw_r")                   # exact mm + point_a/point_b + file:line
-ov = d.overlap_volume("jaw_l", "jaw_r")              # exact boolean intersection volume_mm3
+gap = d.distance("left/pad", "right/pad")            # exact mm + point_a/point_b + file:line
+ov = d.overlap_volume("left/pad", "right/pad")       # exact boolean intersection volume_mm3
 sec = d.section(z=5 * mm)                            # total_area_mm2, loops (points_2d), curves
 
 # Fast mesh-BVH batched raycast (int or float NumPy arrays, (3,) <-> (N, 3) broadcasting)
@@ -50,21 +50,19 @@ origins = np.column_stack([np.linspace(-20, 20, 100), np.zeros(100), np.full(100
 hits = d.raycast(origins, (0, 0, -1), mode="mesh", include_hardware=True)
 
 # 4. Rigid-override collision & pull-out sweep checks (zero re-lowering)
-col = d.check_collisions(move={"jaw_l": (0, 0, 2 * mm)}, exclude=bolts_on_jaw)
-sw = d.check_sweep("jaw_l", delta=(0, 0, 40 * mm), steps=15, exclude=bolts_on_jaw)
+col = d.check_collisions(move={"lid": (0, 0, 5 * mm)}, exclude=lid_bolts)
+sw = d.check_sweep("lid", delta=(0, 0, 25 * mm), steps=10, exclude=lid_bolts)
 assert sw.passed, sw.rendered
 
 # 5. Printability (per-part print_up + bed adhesion), thin walls, and no-op audit
 pr = d.printability()                                # analyzes each part in its own `print_up` frame
-assert pr.watertight and pr.manifold and not pr.low_bed_adhesion, pr.rendered
-walls = d.audit_walls(min_mm=2.0)                    # exact opposing-face walls with file:line (ignores air slots)
-assert walls.passed, walls.rendered
+assert pr.watertight and pr.manifold, pr.rendered
+walls = d.audit_walls(min_mm=1.0)                    # exact opposing-face walls with file:line (ignores air slots)
 noops = d.audit_noops()                              # catches silent zero-delta cuts/booleans
-assert noops.passed, noops.rendered
 
 # 6. Visual inspection PNG (offscreen shaded/flat/plain or pure-CPU wireframe; no matplotlib/PIL needed)
 d.render_png("out/overview.png")                                           # 2x2 front/right/top/iso
-d.render_png("out/closeup.png", views=[(1, -1, 1)], frame="jaw_l", section="z=5mm")
+d.render_png("out/closeup.png", views=[(1, -1, 1)], frame="lid", section="z=5mm")
 ```
 
 ### Pure `.datum` helper functions & `context` overrides
@@ -81,7 +79,7 @@ pd = math_mod.pitch_diameter(2 * mm, 24)             # Quantity(48mm)
 info = math_mod.spec(m=2 * mm, z=24)                 # DatumStruct(GearSpec), info.od.in_mm() == 52.0
 
 # Override a `.datum` module's `context` without editing source
-d_alt = mod.gripper.with_context(cfg=alt_cfg)(opening=15 * mm)
+d_alt = mod.gripper.with_context(g=mod.size())(mod.adapter(), opening=15 * mm)
 ```
 
 - **Passing `Design` outputs between calls**: any `.datum` function accepting a `Solid` accepts a `Design` returned by an earlier call in the same module (or from Python).
@@ -97,7 +95,7 @@ All four functions operate on live B-rep geometry (`Body`, `Design`, `HistoryNod
 
 ```python
 # Exact minimum distance (returns closest points + file:line on both sides)
-gap = datum.distance(d.body("jaw_l"), d.body("jaw_r"))
+gap = datum.distance(d.body("left/pad"), d.body("right/pad"))
 print(gap.distance_mm, gap.point_a, gap.point_b, gap.face_a.file, gap.face_a.line)
 
 # Exact boolean overlap volume (including cross-design probes)
@@ -120,18 +118,18 @@ hit = datum.raycast(d, (10, 5, 50), (0, 0, -1), mode="exact", with_origins=False
 ```python
 # Rigid-override collision check without re-lowering (translate vector or rotate/translate dict)
 col = d.check_collisions(
-    move={"bridge": (0, 0, 15 * mm), "arm": {"rotate_axis": (0, 0, 1), "rotate_angle": 30 * deg}},
-    exclude=["base.b1--bridge.b1"],
+    move={"lid": (0, 0, 15 * mm), "arm": {"rotate_axis": (0, 0, 1), "rotate_angle": 30 * deg}},
+    exclude=["frame.b1--lid.b1"],
     include_hardware=True,
 )
 
-# Pull-out / serviceability sweep along `t * delta` across `steps` poses (reuses lowered session)
+# Pull-out sweep along `t * delta` across `steps` poses (reuses lowered session)
 sw = d.check_sweep(
-    bodies=["planet_a"],
-    delta=(0, 0, 50 * mm),
+    bodies=["slider"],
+    delta=(0, 0, 40 * mm),
     steps=15,
-    exclude=["housing.b1--bridge.b1"],
-    move={"bridge": (0, 0, 45 * mm)},
+    exclude=["frame.b1--lid.b1"],
+    move={"lid": (0, 0, 35 * mm)},
     stop_on_collision=False,
 )
 

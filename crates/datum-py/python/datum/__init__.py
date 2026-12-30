@@ -1621,7 +1621,7 @@ def render_png(
         zoom: Positive zoom factor applied to camera framing (`> 1.0` zooms in, `< 1.0` zooms out;
             default `1.0`).
 
-    Example: `design.render_png("out/iso.png", views="iso", frame="knob", section="z=5mm")`
+    Example: `design.render_png("out/iso.png", views="iso", frame="lid", section="z=5mm")`
     """
     excl = list(exclude) if exclude is not None else None
     return _native.render_png(
@@ -1853,7 +1853,7 @@ _FALLBACK_DOCS: dict[str, str] = {
         "Load a `.datum` file or module directory and expose every top-level function as a\n"
         "callable Python attribute (`mod.my_fn(...)`). Functions returning `Solid` produce a\n"
         "`Design`; math/helper functions return `Quantity`, scalars, lists, tuples, or `DatumStruct`.\n\n"
-        "Example: `mod = datum.import_datum('examples/gripper.datum'); d = mod.gripper(opening=25*mm)`"
+        "Example: `mod = datum.import_datum('examples/gripper.datum'); d = mod.gripper(mod.adapter(), opening=25*mm)`"
     ),
     "module_from_source": (
         "module_from_source(source, name='<datum>') -> DatumModule\n\n"
