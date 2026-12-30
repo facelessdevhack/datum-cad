@@ -217,8 +217,8 @@ pub(super) struct Guide<'a> {
 pub(super) enum By {
     /// A pin in its bore, and nothing else.
     Pin(Bore),
-    /// The same joint, with all that lies beside its pin and bore.
-    BesidePin(Bore),
+    /// The same joint (its frame), with all that lies beside its pin and bore.
+    BesidePin(Bore, Transform),
     /// Whatever lies close to it.
     Near,
 }
@@ -849,25 +849,22 @@ pub(super) fn held(
     best
 }
 
-/// Takes over from `new` what says more than `best`: one reading as a whole, for a room that holds both ways is one.
+/// Takes over from `new` what says more than `best`: one reading as a whole where it holds both ways, for the room that
+/// does is one; and never one way each of two.
 pub(super) fn better(best: &mut [Held; 2], new: [Held; 2]) {
-    let count = |held: &[Held; 2]| {
-        let by = |least: u8| held.iter().filter(|h| h.shown() >= least).count();
-        (by(2), by(1))
-    };
-    let mut other = new;
-    if count(&other) > count(best) {
-        std::mem::swap(best, &mut other);
-        for (best, old) in best.iter_mut().zip(other) {
-            if matches!(best, Held::Unknown(_)) {
-                *best = old;
-            }
+    if new.iter().all(Held::is_held) {
+        if !best.iter().all(Held::is_held) {
+            *best = new;
         }
         return;
     }
-    for (best, new) in best.iter_mut().zip(other) {
-        if best.shown() == 0 && new.shown() < 2 && new != Held::Unknown(None) {
-            *best = new;
+    for (k, new) in new.into_iter().enumerate() {
+        let more = match new.shown() {
+            0 => best[k].shown() == 0 && new != Held::Unknown(None),
+            shown => shown > best[k].shown(),
+        };
+        if more && !(new.is_held() && best[1 - k].is_held()) {
+            best[k] = new;
         }
     }
 }
@@ -1268,15 +1265,36 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
     /// Whether the carriage is on its guide wherever it gets in the room of `cage`, for the first `at` mm of way `k`: the
     /// bore round its pin, or between walls that are as close to it as where it is drawn. In a room that is far wider
     /// it is held by what else is there.
-    fn is_on_its_guide(&self, cage: &mut Cage, (k, at): (usize, f64)) -> bool {
+    fn is_on_its_guide(&mut self, cage: &mut Cage, (k, at): (usize, f64)) -> bool {
         let play = cage.now.ways[k].most(at);
-        let pin = match self.guide.by {
+        let (pin, joint) = match self.guide.by {
             By::Pin(_) => return true,
-            By::BesidePin(pin) => pin,
+            By::BesidePin(pin, joint) => (pin, joint),
             By::Near => return cage.stays_near((k, at), self.wide()),
         };
         // (Where the bore does not hold, only what is as close to it is as good.)
         is_near(play, pin.close())
+            || (play < pin.pin && self.stays_in_its_bore((pin, &joint), (k, at)))
+    }
+
+    /// Whether the bore closes round the pin at every place of the first `at` mm of way `k`.
+    fn stays_in_its_bore(
+        &mut self,
+        (pin, joint): (Bore, &Transform),
+        (k, at): (usize, f64),
+    ) -> bool {
+        let up = joint.z_axis();
+        let along: f64 = (0..3).map(|i| up[i] * self.carriage.d[i]).sum();
+        let slid = Slid {
+            up: if (along > 0.0) == (k == 0) { 1.0 } else { -1.0 },
+            far: self.far[k],
+            back: 0.0,
+            play: 0.0,
+            turns: &[(0.0, 0.0)],
+        };
+        let near = 2.0 * pin.pin;
+        let pair = read(self.source, joint, self.guide.parts, slid).within([near; 2], pin);
+        (pair.places((0.0, at), 0.0).into_iter()).all(|s| pair.is_in_a_bore(s))
     }
 
     /// How wide (mm) the smaller one of the connector's two parts is across the way.

@@ -168,6 +168,7 @@ fn lifted(
                     turns: &[ANY],
                     measured: true,
                     pin: None,
+                    tied: None,
                 };
                 let mut source = Source {
                     scene,

@@ -389,19 +389,39 @@ impl Pair {
         meets.iter().filter_map(|m| self.outlines(m)).collect()
     }
 
-    /// Whether it is this pin that stands in this bore as it is drawn, whether or not that is open to a side: the pin
-    /// fills the circle just inside its radius, and the other body most of the one just outside the bore, but nothing
-    /// inside that.
+    /// Whether anything of the pin is beside the bore at `s`.
+    pub(super) fn is_in_a_bore(&self, s: f64) -> bool {
+        self.meets(s).iter().any(|meet| {
+            let pin = |(moving, still): (Rc<Outline>, Rc<Outline>)| {
+                let of = if self.bore.is_some_and(|of| of.still) {
+                    moving
+                } else {
+                    still
+                };
+                of.depth([0.0; 2]) > 0.0
+            };
+            self.is_in_its_bore(meet) && self.outlines(meet).is_some_and(pin)
+        })
+    }
+
+    /// Whether it is this pin that stands in this bore as it is drawn, whether or not that is open to a side: the one
+    /// body fills most of a circle inside the pin and little of one round it, the other one most of a circle round the
+    /// bore and nothing of one inside it. (A tenth of the radius off: a coarse mesh is that near to it.)
     pub(super) fn is_a_pin(&self, of: Bore) -> bool {
-        let round = |wall: &Outline, r: f64| -> f64 {
-            wall.arcs([0.0; 2], r, 0.0).iter().map(|a| a.1 - a.0).sum()
+        let part = |wall: &Outline, r: f64| -> f64 {
+            let arcs = wall.arcs([0.0; 2], r, 0.0);
+            arcs.iter().map(|a| a.1 - a.0).sum::<f64>() / TAU
         };
-        let by = 0.1 * of.close();
-        self.section(0.0).iter().any(|(part, stop)| {
-            let (pin, bore) = if of.still { (part, stop) } else { (stop, part) };
-            round(pin, of.pin - by) > 0.99 * TAU
-                && round(bore, of.bore + by) > 0.5 * TAU
-                && round(bore, of.bore - by) == 0.0
+        self.section(0.0).iter().any(|(moving, still)| {
+            let (pin, bore) = match of.still {
+                true => (moving, still),
+                false => (still, moving),
+            };
+            let rings = RINGS.map(|by| part(bore, of.bore + by * of.wider()));
+            part(pin, 0.8 * of.pin) > 0.5
+                && part(pin, 1.1 * of.pin) < 0.25
+                && rings.into_iter().any(|part| part > 0.5)
+                && part(bore, 0.9 * of.pin) == 0.0
         })
     }
 

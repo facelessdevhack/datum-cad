@@ -703,8 +703,8 @@ fn both_ways(
         bore: a.max(b),
     });
     // (A second guide of the same two bodies stops the turn, as far as both leave it.)
-    let tied = turns != [ANY] && is_tied(scene, ci);
-    let measured = rail || tied;
+    let tied = beside_it(scene, ci).filter(|_| turns != [ANY]);
+    let measured = rail || tied.is_some();
     let [mine, other] = if is_pin { pair } else { [pair[1], pair[0]] };
     let parts = |wide: bool| {
         let own = guiding(scene, mine, (pivot && is_pin, wide));
@@ -716,9 +716,10 @@ fn both_ways(
     let read = Read {
         parts: [parts(false), parts(true)],
         joint,
-        turns: if tied { &[ANY] } else { &turns },
+        turns: if tied.is_some() { &[ANY] } else { &turns },
         measured,
-        pin: pin.filter(|_| !tied),
+        pin,
+        tied,
     };
     let mut source = Source {
         scene,
@@ -728,24 +729,29 @@ fn both_ways(
     Some(rooms(&mut source, &carriage, &read))
 }
 
-/// Whether another `slide` or `rail` joins the two bodies of the `slide` that is connector `ci`.
-fn is_tied(scene: &Scene, ci: usize) -> bool {
+/// How far (mm) from the axis of the `slide` that is connector `ci` that of another `slide` or `rail` of the same two bodies
+/// is, if there is one: the farthest.
+fn beside_it(scene: &Scene, ci: usize) -> Option<f64> {
     let kind = |c: usize| scene.design.connectors.get(c).map(|c| c.kind);
-    let bodies = |e: &crate::assembly::AssemblyEdge| {
-        let (a, b) = (scene.cluster[e.a], scene.cluster[e.b]);
-        (a.min(b), a.max(b))
-    };
-    let own = scene.graph.edges.iter().find(|e| e.connector == ci);
-    let own = own.filter(|_| matches!(kind(ci), Some(ConnectorKind::Slide { .. })));
-    own.is_some_and(|own| {
-        scene.graph.edges.iter().any(|e| {
-            let guides = matches!(
-                kind(e.connector),
-                Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. })
-            );
-            guides && e.connector != ci && bodies(e) == bodies(own)
-        })
-    })
+    if !matches!(kind(ci), Some(ConnectorKind::Slide { .. })) {
+        return None;
+    }
+    let ([a, b], joint) = scene.joined(ci)?;
+    let home = joint.inverse();
+    let own = [scene.cluster[a], scene.cluster[b]];
+    let others = scene.graph.edges.iter().filter(|e| {
+        let guides = matches!(
+            kind(e.connector),
+            Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. })
+        );
+        let bodies = [scene.cluster[e.a], scene.cluster[e.b]];
+        guides && e.connector != ci && (bodies == own || bodies == [own[1], own[0]])
+    });
+    let far = others.filter_map(|e| {
+        let at = home.apply(scene.joined(e.connector)?.1.trans);
+        Some(at[0].hypot(at[1]))
+    });
+    far.reduce(f64::max)
 }
 
 /// What there is to read of a guide.
@@ -759,6 +765,8 @@ pub(super) struct Read<'a> {
     pub measured: bool,
     /// If its locators are a pin and its bore. (Which of a `rail`'s is what, and whether any is, they do not say.)
     pub pin: Option<Bore>,
+    /// How far (mm) away another guide of the same two bodies is that stops the turn ([`beside_it`]).
+    pub tied: Option<f64>,
 }
 
 /// What holds the `carriage` in the room that its guide leaves it, on the parts that carry the locators first.
@@ -774,7 +782,8 @@ pub(super) fn rooms(
             parts: (mine, other),
             about,
             turns: if about.is_some() { read.turns } else { &[ANY] },
-            measured: read.measured,
+            // (A round pin is asked at every angle.)
+            measured: read.measured && !matches!(by, By::Pin(_)),
             by,
         })
         .collect::<Vec<_>>()
@@ -784,8 +793,12 @@ pub(super) fn rooms(
         // About its pin, and only as far out as that reaches. (Else it may be held by something beside its pin.)
         Some(pin) if !read.measured => vec![
             guides(joint, By::Pin(pin)),
-            (guides(joint, By::BesidePin(pin)).pop().into_iter()).collect(),
+            (guides(joint, By::BesidePin(pin, read.joint))
+                .pop()
+                .into_iter())
+            .collect(),
         ],
+        Some(_) if read.tied.is_some() => vec![guides(None, By::Near), guides(joint, By::Near)],
         // About the middle of all that guides it. (One that turns far turns about its pin.) Where its locators are a
         // pin and its bore, whichever of the two has it, then as one that may get thinner.
         Some(pin) => {
@@ -797,9 +810,10 @@ pub(super) fn rooms(
                 .find(|of| is_a_pin(of))
             {
                 Some(of) => vec![
-                    guides(None, By::BesidePin(of)),
-                    guides(joint, By::BesidePin(of)),
-                    guides(joint, By::Pin(of)),
+                    guides(None, By::BesidePin(of, read.joint)),
+                    guides(joint, By::BesidePin(of, read.joint)),
+                    // (On all that is fixed to both at once: the rest of the ways says what the two alone do.)
+                    (guides(joint, By::Pin(of)).pop().into_iter()).collect(),
                 ],
                 None => vec![guides(None, By::Near), guides(joint, By::Near)],
             }
@@ -817,11 +831,26 @@ pub(super) fn rooms(
             Held::Turns => read.turns != [ANY],
             _ => false,
         };
+        // (And a rail on a pin that did not hold is asked as one.)
+        let as_a_pin = read.measured && guides.iter().all(|guide| matches!(guide.by, By::Pin(_)));
+        let open = |held: &Held| open(held) || (as_a_pin && !held.is_held());
         let mut asked = carriage.ways.iter().zip(&best);
         if !asked.any(|(way, held)| way.is_some() && open(held)) {
-            break;
+            continue;
         }
-        let new = cage::held(source, carriage, &guides, &mut left);
+        // (Another question: with work of its own.)
+        if as_a_pin {
+            left = cage::LEFT;
+        }
+        let mut new = cage::held(source, carriage, &guides, &mut left);
+        if as_a_pin {
+            // (Why it does not hold is said by the readings of a rail.)
+            new = new.map(|held| {
+                Some(held)
+                    .filter(Held::is_held)
+                    .unwrap_or(Held::Unknown(None))
+            });
+        }
         if crate::ride_assembly::profiling() {
             eprintln!(
                 "[assembly-profile]     its room, in {} readings: {new:?}, {left} left: {:.3} s",
@@ -830,6 +859,28 @@ pub(super) fn rooms(
             );
         }
         cage::better(&mut best, new);
+    }
+    // On two rods whose bores get wider: as long as neither rod gets as far to the side as it is thick from its middle,
+    // both let it turn no farther than that. (The other one is asked the same.)
+    if let (Some(pin), Some(apart), false) = (read.pin, read.tied, carriage.is_held(&best)) {
+        let turn = (2.0 * pin.pin / apart).min(1.0).asin();
+        let turns = [(-turn, turn)];
+        let (mine, other) = &read.parts[1];
+        let guide = Guide {
+            parts: (mine, other),
+            about: joint,
+            turns: &turns,
+            measured: false,
+            by: By::Pin(pin),
+        };
+        let new = cage::held(source, carriage, &[guide], &mut cage::LEFT.clone());
+        let stays = |held: &Held| match held {
+            Held::By(_, _, room, _) => room.play <= pin.pin,
+            _ => false,
+        };
+        if new.iter().all(stays) {
+            best = new;
+        }
     }
     best
 }

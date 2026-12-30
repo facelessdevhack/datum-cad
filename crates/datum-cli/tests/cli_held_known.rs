@@ -1003,7 +1003,8 @@ fn guides() -> Vec<Known> {
         known(name, &[Out, Held], &rods(&joint), "base, hub").by("base", off)
     };
     vec![
-        known("chamber", &[Held, Held], CHAMBER, "base, car"),
+        // (Past its slot and its portal it is in a chamber that leaves it 6 mm to either side.)
+        known("chamber", &[Off, Held], CHAMBER, "base, car"),
         boxed("rods_in_a_box", format!("rail({pin}, {bore}, 0mm, 1mm);")),
         boxed(
             "rods_in_a_box_named",
