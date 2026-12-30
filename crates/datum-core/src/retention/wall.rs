@@ -788,7 +788,7 @@ impl Look<'_> {
                     half: h,
                     open: open.clone(),
                 };
-                if h > play / 16.0 {
+                if h > play / 32.0 {
                     left.push_back(part);
                 } else {
                     left.push_front(part);
