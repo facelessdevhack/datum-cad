@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use datum_core::assembly::Transform;
 use datum_core::assembly_export;
@@ -25,9 +25,11 @@ use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySequence, PyString, PyTuple};
+use rayon::prelude::*;
 
+use crate::bvh::{inv_dir, ray_aabb_t_enter, BvhTriHit, MeshBvh};
 use crate::design::{PyDesign, PyFaceOrigin};
-use crate::interop::{transform_face_surface, PyArrayBuffer};
+use crate::interop::{check_deflection, transform_face_surface, PyArrayBuffer};
 use crate::session::{
     extract_length_mm, extract_vec3_mm, extract_vec3_scalar, lock_session, DesignShared,
     LoweredSession, PyBody, PyFaceRef, SharedSession, DEFAULT_DEFLECTION,
@@ -255,8 +257,67 @@ impl PySectionResult {
     }
 }
 
-/// One exact ray–B-rep surface intersection with outward surface normal and source-line
-/// provenance.
+struct LazyFaceOrigin {
+    session: SharedSession,
+    shared: Arc<DesignShared>,
+    body_name: String,
+    shape_id: Option<ShapeId>,
+    handle: Handle,
+    point: [f64; 3],
+    face_index: Option<usize>,
+    resolved: OnceLock<Option<PyFaceOrigin>>,
+}
+
+impl std::fmt::Debug for LazyFaceOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LazyFaceOrigin")
+            .field("body_name", &self.body_name)
+            .field("face_index", &self.face_index)
+            .field("resolved", &self.resolved.get())
+            .finish()
+    }
+}
+
+impl LazyFaceOrigin {
+    fn resolve(&self) -> Option<PyFaceOrigin> {
+        self.resolved
+            .get_or_init(|| {
+                let mut sess = lock_session(&self.session).ok()?;
+                if let Some(fidx) = self.face_index {
+                    if let Ok(origins) = sess.face_origins_for(
+                        &self.shared,
+                        &self.body_name,
+                        self.shape_id,
+                        self.handle,
+                    ) {
+                        if let Some(origin) = origins.get(fidx) {
+                            return Some(origin.clone());
+                        }
+                    }
+                }
+                sess.face_origin_at_point(
+                    &self.shared,
+                    &self.body_name,
+                    self.shape_id,
+                    self.handle,
+                    self.point,
+                )
+                .ok()
+                .flatten()
+                .map(|(_, o)| o)
+            })
+            .clone()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum FaceOriginSlot {
+    Eager(Option<Box<PyFaceOrigin>>),
+    Lazy(Arc<LazyFaceOrigin>),
+}
+
+/// One ray–surface intersection with outward surface normal and (optionally lazy)
+/// source-line provenance.
 #[pyclass(name = "RayHit", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyRayHit {
@@ -272,20 +333,57 @@ pub struct PyRayHit {
     pub body: String,
     #[pyo3(get)]
     pub face_index: Option<usize>,
-    #[pyo3(get)]
-    pub face_origin: Option<PyFaceOrigin>,
+    face_origin: FaceOriginSlot,
+}
+
+impl PyRayHit {
+    fn peek_face_origin(&self) -> Option<&PyFaceOrigin> {
+        match &self.face_origin {
+            FaceOriginSlot::Eager(opt) => opt.as_deref(),
+            FaceOriginSlot::Lazy(lazy) => lazy.resolved.get().and_then(|o| o.as_ref()),
+        }
+    }
+
+    #[cfg(test)]
+    fn is_face_origin_resolved(&self) -> bool {
+        match &self.face_origin {
+            FaceOriginSlot::Eager(_) => true,
+            FaceOriginSlot::Lazy(lazy) => lazy.resolved.get().is_some(),
+        }
+    }
+
+    #[cfg(test)]
+    fn resolve_face_origin(&self) -> Option<PyFaceOrigin> {
+        match &self.face_origin {
+            FaceOriginSlot::Eager(opt) => opt.as_deref().cloned(),
+            FaceOriginSlot::Lazy(lazy) => lazy.resolve(),
+        }
+    }
 }
 
 #[pymethods]
 impl PyRayHit {
+    #[getter]
+    fn face_origin(&self, py: Python<'_>) -> PyResult<Option<PyFaceOrigin>> {
+        match &self.face_origin {
+            FaceOriginSlot::Eager(opt) => Ok(opt.as_deref().cloned()),
+            FaceOriginSlot::Lazy(lazy) => {
+                if let Some(cached) = lazy.resolved.get() {
+                    return Ok(cached.clone());
+                }
+                let lazy_ref = Arc::clone(lazy);
+                Ok(py.detach(move || lazy_ref.resolve()))
+            }
+        }
+    }
+
     fn __float__(&self) -> f64 {
         self.distance_mm
     }
 
     fn __repr__(&self) -> String {
         let loc = self
-            .face_origin
-            .as_ref()
+            .peek_face_origin()
             .filter(|f| !f.file.is_empty() && f.line > 0)
             .map(|f| format!(" {}:{}", f.file, f.line))
             .unwrap_or_default();
@@ -2232,68 +2330,153 @@ pub fn section(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Exact Raycast Query
+// 4. Raycast Query (exact B-rep and cached mesh-BVH)
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RaycastMode {
+    Exact,
+    Mesh,
+}
+
+fn parse_raycast_mode(mode: &str) -> PyResult<RaycastMode> {
+    match mode {
+        "exact" => Ok(RaycastMode::Exact),
+        "mesh" => Ok(RaycastMode::Mesh),
+        other => Err(PyValueError::new_err(format!(
+            "raycast mode must be 'exact' or 'mesh', got {other:?}"
+        ))),
+    }
+}
+
+/// Fast PEP 3118 extraction for a typed numeric buffer of shape `(3,)` or `(N, 3)`.
+/// Returns `None` if `obj` does not match element type `T` or if `to_vec` fails on a
+/// non-contiguous layout (allowing fallback to sequence/iterable extraction).
+fn try_extract_buffer_vecs<T: pyo3::buffer::Element + Copy>(
+    obj: &Bound<'_, PyAny>,
+    what: &str,
+    to_f64: impl Fn(T) -> f64,
+) -> Option<PyResult<(bool, Vec<[f64; 3]>)>> {
+    let buf = PyBuffer::<T>::get(obj).ok()?;
+    let shape = buf.shape();
+    if shape == [3] {
+        let slice = buf.to_vec(obj.py()).ok()?;
+        return Some(Ok((
+            false,
+            vec![[to_f64(slice[0]), to_f64(slice[1]), to_f64(slice[2])]],
+        )));
+    }
+    if shape.len() == 2 && shape[1] == 3 {
+        let n = shape[0];
+        if n == 0 {
+            return Some(Ok((true, Vec::new())));
+        }
+        let slice = buf.to_vec(obj.py()).ok()?;
+        let (chunks, _) = slice.as_chunks::<3>();
+        let mut out = Vec::with_capacity(n);
+        for &chunk in chunks {
+            out.push([to_f64(chunk[0]), to_f64(chunk[1]), to_f64(chunk[2])]);
+        }
+        return Some(Ok((true, out)));
+    }
+    Some(Err(PyValueError::new_err(format!(
+        "{what} array must have shape (3,) or (N, 3), got {shape:?}"
+    ))))
+}
+
+fn is_nested_vec_item(item: &Bound<'_, PyAny>) -> bool {
+    !item.is_instance_of::<PyString>()
+        && !item.is_instance_of::<PyBytes>()
+        && !item.is_instance_of::<PyDict>()
+        && (item.is_instance_of::<PyTuple>()
+            || item.is_instance_of::<PyList>()
+            || item.cast::<PySequence>().is_ok()
+            || item.try_iter().is_ok())
+}
+
+fn extract_ray_row(
+    item: &Bound<'_, PyAny>,
+    index: usize,
+    is_length: bool,
+    what: &str,
+) -> PyResult<[f64; 3]> {
+    let fast = if is_length {
+        extract_vec3_mm(item, what)
+    } else {
+        extract_vec3_scalar(item, what)
+    };
+    if let Ok(v) = fast {
+        return Ok(v);
+    }
+    if item.is_instance_of::<PyString>()
+        || item.is_instance_of::<PyBytes>()
+        || item.is_instance_of::<PyDict>()
+    {
+        return Err(PyTypeError::new_err(format!(
+            "{what}[{index}] must be a 3-vector, got {}",
+            item.get_type().name()?
+        )));
+    }
+    let row: Vec<Bound<'_, PyAny>> = item.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    if row.len() != 3 {
+        return Err(PyValueError::new_err(format!(
+            "{what}[{index}] must have 3 elements, got {}",
+            row.len()
+        )));
+    }
+    if is_length {
+        Ok([
+            extract_length_mm(&row[0], what)?,
+            extract_length_mm(&row[1], what)?,
+            extract_length_mm(&row[2], what)?,
+        ])
+    } else {
+        Ok([
+            crate::session::extract_scalar(&row[0], what)?,
+            crate::session::extract_scalar(&row[1], what)?,
+            crate::session::extract_scalar(&row[2], what)?,
+        ])
+    }
+}
+
 /// Extract either a single 3-vector `(is_batch=false, len=1)` or a batch of N 3-vectors
-/// `(is_batch=true, len=N)` from tuples/lists, `Quantity` sequences, or NumPy /
-/// `ArrayBuffer` 1D `(3,)` / 2D `(N, 3)` buffers.
+/// `(is_batch=true, len=N)` from tuples/lists, `Quantity` sequences, NumPy arrays of any
+/// numeric dtype (including strided/non-contiguous views), or `ArrayBuffer`.
 fn extract_ray_vecs(
     obj: &Bound<'_, PyAny>,
     is_length: bool,
     what: &str,
 ) -> PyResult<(bool, Vec<[f64; 3]>)> {
-    // Fast path: PEP 3118 buffer protocol (NumPy float64/float32 arrays, PyArrayBuffer).
-    if let Ok(buf) = PyBuffer::<f64>::get(obj) {
-        let shape = buf.shape();
-        if shape == [3] {
-            let slice = buf
-                .to_vec(obj.py())
-                .map_err(|e| PyValueError::new_err(format!("{what}: {e}")))?;
-            return Ok((false, vec![[slice[0], slice[1], slice[2]]]));
-        }
-        if shape.len() == 2 && shape[1] == 3 {
-            let n = shape[0];
-            let slice = buf
-                .to_vec(obj.py())
-                .map_err(|e| PyValueError::new_err(format!("{what}: {e}")))?;
-            let (chunks, _) = slice.as_chunks::<3>();
-            let mut out = Vec::with_capacity(n);
-            for &chunk in chunks {
-                out.push(chunk);
-            }
-            return Ok((true, out));
-        }
-        return Err(PyValueError::new_err(format!(
-            "{what} array must have shape (3,) or (N, 3), got {shape:?}"
-        )));
+    // Fast path: PEP 3118 buffer protocol across all standard numeric primitive types.
+    if let Some(res) = try_extract_buffer_vecs::<f64>(obj, what, |v| v) {
+        return res;
     }
-    if let Ok(buf) = PyBuffer::<f32>::get(obj) {
-        let shape = buf.shape();
-        if shape == [3] {
-            let slice = buf
-                .to_vec(obj.py())
-                .map_err(|e| PyValueError::new_err(format!("{what}: {e}")))?;
-            return Ok((
-                false,
-                vec![[slice[0] as f64, slice[1] as f64, slice[2] as f64]],
-            ));
-        }
-        if shape.len() == 2 && shape[1] == 3 {
-            let n = shape[0];
-            let slice = buf
-                .to_vec(obj.py())
-                .map_err(|e| PyValueError::new_err(format!("{what}: {e}")))?;
-            let (chunks, _) = slice.as_chunks::<3>();
-            let mut out = Vec::with_capacity(n);
-            for &chunk in chunks {
-                out.push([chunk[0] as f64, chunk[1] as f64, chunk[2] as f64]);
-            }
-            return Ok((true, out));
-        }
-        return Err(PyValueError::new_err(format!(
-            "{what} array must have shape (3,) or (N, 3), got {shape:?}"
-        )));
+    if let Some(res) = try_extract_buffer_vecs::<f32>(obj, what, |v| v as f64) {
+        return res;
+    }
+    if let Some(res) = try_extract_buffer_vecs::<i64>(obj, what, |v| v as f64) {
+        return res;
+    }
+    if let Some(res) = try_extract_buffer_vecs::<i32>(obj, what, |v| v as f64) {
+        return res;
+    }
+    if let Some(res) = try_extract_buffer_vecs::<i16>(obj, what, |v| v as f64) {
+        return res;
+    }
+    if let Some(res) = try_extract_buffer_vecs::<i8>(obj, what, |v| v as f64) {
+        return res;
+    }
+    if let Some(res) = try_extract_buffer_vecs::<u64>(obj, what, |v| v as f64) {
+        return res;
+    }
+    if let Some(res) = try_extract_buffer_vecs::<u32>(obj, what, |v| v as f64) {
+        return res;
+    }
+    if let Some(res) = try_extract_buffer_vecs::<u16>(obj, what, |v| v as f64) {
+        return res;
+    }
+    if let Some(res) = try_extract_buffer_vecs::<u8>(obj, what, |v| v as f64) {
+        return res;
     }
 
     if obj.is_instance_of::<PyString>()
@@ -2305,58 +2488,18 @@ fn extract_ray_vecs(
         )));
     }
 
-    let extract_one = |item: &Bound<'_, PyAny>| -> PyResult<[f64; 3]> {
-        if is_length {
-            extract_vec3_mm(item, what)
-        } else {
-            extract_vec3_scalar(item, what)
-        }
-    };
-
-    // Python sequence (tuple/list or NumPy int/object array).
+    // Python sequence (tuple/list).
     if let Ok(seq) = obj.cast::<PySequence>() {
         let len = seq.len()?;
         if len == 0 {
             return Ok((true, Vec::new()));
         }
         let first = seq.get_item(0)?;
-        // If element 0 is itself a sequence (not str/bytes), treat as batch of N rays.
-        let first_is_nested = !first.is_instance_of::<PyString>()
-            && !first.is_instance_of::<PyBytes>()
-            && (first.is_instance_of::<PyTuple>()
-                || first.is_instance_of::<PyList>()
-                || first.cast::<PySequence>().is_ok()
-                || first.try_iter().is_ok());
-        if first_is_nested {
+        if is_nested_vec_item(&first) {
             let mut out = Vec::with_capacity(len);
             for i in 0..len {
                 let item = seq.get_item(i)?;
-                // Allow nested sequences of any iterable type (e.g. NumPy rows).
-                let vec3 = extract_one(&item).or_else(|_| {
-                    let row: Vec<Bound<'_, PyAny>> = item
-                        .try_iter()?
-                        .collect::<PyResult<Vec<_>>>()?;
-                    if row.len() != 3 {
-                        return Err(PyValueError::new_err(format!(
-                            "{what}[{i}] must have 3 elements, got {}",
-                            row.len()
-                        )));
-                    }
-                    if is_length {
-                        Ok([
-                            extract_length_mm(&row[0], what)?,
-                            extract_length_mm(&row[1], what)?,
-                            extract_length_mm(&row[2], what)?,
-                        ])
-                    } else {
-                        Ok([
-                            crate::session::extract_scalar(&row[0], what)?,
-                            crate::session::extract_scalar(&row[1], what)?,
-                            crate::session::extract_scalar(&row[2], what)?,
-                        ])
-                    }
-                })?;
-                out.push(vec3);
+                out.push(extract_ray_row(&item, i, is_length, what)?);
             }
             return Ok((true, out));
         }
@@ -2381,53 +2524,104 @@ fn extract_ray_vecs(
         )));
     }
 
+    // General iterable fallback: non-contiguous/strided/exotic-dtype NumPy arrays and generators.
+    if let Ok(iter) = obj.try_iter() {
+        let items: Vec<Bound<'_, PyAny>> = iter.collect::<PyResult<Vec<_>>>()?;
+        let len = items.len();
+        if len == 0 {
+            return Ok((true, Vec::new()));
+        }
+        if is_nested_vec_item(&items[0]) {
+            let mut out = Vec::with_capacity(len);
+            for (i, item) in items.iter().enumerate() {
+                out.push(extract_ray_row(item, i, is_length, what)?);
+            }
+            return Ok((true, out));
+        }
+        if len == 3 {
+            let v = if is_length {
+                [
+                    extract_length_mm(&items[0], what)?,
+                    extract_length_mm(&items[1], what)?,
+                    extract_length_mm(&items[2], what)?,
+                ]
+            } else {
+                [
+                    crate::session::extract_scalar(&items[0], what)?,
+                    crate::session::extract_scalar(&items[1], what)?,
+                    crate::session::extract_scalar(&items[2], what)?,
+                ]
+            };
+            return Ok((false, vec![v]));
+        }
+        return Err(PyValueError::new_err(format!(
+            "{what} must be a 3-vector or sequence of 3-vectors, got length {len}"
+        )));
+    }
+
     Err(PyTypeError::new_err(format!(
         "{what} must be a 3-vector or sequence/array of 3-vectors, got {}",
         obj.get_type().name()?
     )))
 }
 
-/// Slab test: returns `true` if ray `o + t * d` (`0 <= t <= max_t`) intersects the tight
-/// world AABB `[bmin, bmax]` (padded slightly for grazing rays).
-fn ray_intersects_aabb(
-    o: [f64; 3],
-    d: [f64; 3],
-    bmin: [f64; 3],
-    bmax: [f64; 3],
-    max_t: f64,
-) -> bool {
-    const EPS: f64 = 1e-5;
-    let mut tmin = 0.0_f64;
-    let mut tmax = max_t;
-    for k in 0..3 {
-        let lo = bmin[k] - EPS;
-        let hi = bmax[k] + EPS;
-        if d[k].abs() < 1e-15 {
-            if o[k] < lo || o[k] > hi {
-                return false;
-            }
-        } else {
-            let inv = 1.0 / d[k];
-            let mut t1 = (lo - o[k]) * inv;
-            let mut t2 = (hi - o[k]) * inv;
-            if t1 > t2 {
-                std::mem::swap(&mut t1, &mut t2);
-            }
-            tmin = tmin.max(t1);
-            tmax = tmax.min(t2);
-            if tmin > tmax {
-                return false;
-            }
+type RayPair = ([f64; 3], [f64; 3]);
+
+/// Broadcast validated `(origins, unit_dirs)` according to NumPy-style batch rules:
+/// - `(3,) + (3,)` -> single ray (`is_batch = false`)
+/// - `(3,) + (N, 3)` or `(N, 3) + (3,)` -> broadcast single vector to `N`, `is_batch = true`
+/// - `(1, 3) + (N, 3)` or `(N, 3) + (1, 3)` -> broadcast length-1 batch to `N`, `is_batch = true`
+/// - `(0, 3) + (3,)` or `(3,) + (0, 3)` -> empty batch `[]`, `is_batch = true`
+/// - `(N, 3) + (M, 3)` with `N != M` and neither 1 -> error.
+fn broadcast_ray_pairs(
+    orig_batch: bool,
+    orig_vecs: Vec<[f64; 3]>,
+    dir_batch: bool,
+    dir_vecs: Vec<[f64; 3]>,
+) -> Result<(bool, Vec<RayPair>), String> {
+    for (i, o) in orig_vecs.iter().enumerate() {
+        if !o.iter().all(|v| v.is_finite()) {
+            return Err(format!("raycast origin[{i}] must have finite coordinates"));
         }
     }
-    tmax >= 0.0
+    let mut unit_dirs = Vec::with_capacity(dir_vecs.len());
+    for (i, d) in dir_vecs.iter().enumerate() {
+        let u = normalize3(*d)
+            .ok_or_else(|| format!("raycast direction[{i}] must be finite and non-zero"))?;
+        unit_dirs.push(u);
+    }
+
+    let is_batch = orig_batch || dir_batch;
+    let no = orig_vecs.len();
+    let nd = unit_dirs.len();
+
+    let rays = if no == nd {
+        orig_vecs.into_iter().zip(unit_dirs).collect()
+    } else if no == 1 {
+        let o = orig_vecs[0];
+        unit_dirs.into_iter().map(|d| (o, d)).collect()
+    } else if nd == 1 {
+        let d = unit_dirs[0];
+        orig_vecs.into_iter().map(|o| (o, d)).collect()
+    } else {
+        return Err(format!(
+            "raycast origins length ({no}) does not match dirs length ({nd})"
+        ));
+    };
+
+    Ok((is_batch, rays))
 }
 
 /// Outward unit surface normal at world point `world_pt` on face `face_idx` of `placed`.
+/// Uses analytic surface normals for Plane/Cylinder/Sphere and O(1) smooth barycentric
+/// vertex-normal interpolation from `hit_tri = Some((tri_idx, u, v))` for general surfaces
+/// (Cone, Torus, BSpline), falling back to a face-wide triangle scan only if `hit_tri` is
+/// unavailable.
 fn outward_normal_on_face(
     placed: &PlacedMesh,
     face_idx: usize,
     world_pt: [f64; 3],
+    hit_tri: Option<(usize, f64, f64)>,
 ) -> Option<[f64; 3]> {
     if let Some(face) = placed.mesh.faces.get(face_idx) {
         let world_surf = transform_face_surface(&face.surface, &placed.at);
@@ -2480,8 +2674,49 @@ fn outward_normal_on_face(
         }
     }
 
-    // General fallback (Cone, Torus, BSpline, etc.): find the nearest triangle belonging to
-    // `face_idx` in local coordinates and transform its outward normal to world space.
+    if let Some((tri_idx, u, v)) = hit_tri {
+        let mesh = &placed.mesh;
+        if let Some(&[i0, i1, i2]) = mesh.tris.get(tri_idx) {
+            let (u0, u1, u2) = (i0 as usize, i1 as usize, i2 as usize);
+            let w = (1.0 - u - v).max(0.0);
+            let local_n = match (
+                mesh.normals.get(u0),
+                mesh.normals.get(u1),
+                mesh.normals.get(u2),
+            ) {
+                (Some(n0), Some(n1), Some(n2)) => {
+                    let interp = [
+                        w * n0[0] as f64 + u * n1[0] as f64 + v * n2[0] as f64,
+                        w * n0[1] as f64 + u * n1[1] as f64 + v * n2[1] as f64,
+                        w * n0[2] as f64 + u * n1[2] as f64 + v * n2[2] as f64,
+                    ];
+                    normalize3(interp)
+                }
+                _ => None,
+            }
+            .or_else(|| {
+                let p0 = mesh.positions.get(u0)?;
+                let p1 = mesh.positions.get(u1)?;
+                let p2 = mesh.positions.get(u2)?;
+                let e1 = [
+                    p1[0] as f64 - p0[0] as f64,
+                    p1[1] as f64 - p0[1] as f64,
+                    p1[2] as f64 - p0[2] as f64,
+                ];
+                let e2 = [
+                    p2[0] as f64 - p0[0] as f64,
+                    p2[1] as f64 - p0[1] as f64,
+                    p2[2] as f64 - p0[2] as f64,
+                ];
+                normalize3(cross3(e1, e2))
+            });
+            if let Some(ln) = local_n {
+                return normalize3(placed.at.apply_dir(ln));
+            }
+        }
+    }
+
+    // General fallback (Cone, Torus, BSpline, etc.) when no hit triangle is supplied.
     let local_pt = placed.at.inverse().apply(world_pt);
     let target_f = face_idx as u32;
     let mesh = &placed.mesh;
@@ -2507,7 +2742,6 @@ fn outward_normal_on_face(
         let d2 = dx * dx + dy * dy + dz * dz;
         if d2 < best_d2 {
             best_d2 = d2;
-            // Average exact vertex normals of the triangle; fall back to geometric cross product.
             let n0 = mesh.normals[tri[0] as usize];
             let n1 = mesh.normals[tri[1] as usize];
             let n2 = mesh.normals[tri[2] as usize];
@@ -2536,8 +2770,9 @@ fn outward_normal_on_face(
 }
 
 /// Cast one or many rays against a `Body`, `Design`, or `HistoryNode` target with AABB
-/// prefiltering, exact B-rep intersections, outward surface normals, and face-origin
-/// provenance.
+/// prefiltering, exact B-rep or cached mesh-BVH intersections, outward surface normals,
+/// and lazy (or eager) face-origin provenance.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn raycast_target(
     py: Python<'_>,
     target: QueryTarget,
@@ -2546,6 +2781,9 @@ pub(crate) fn raycast_target(
     include_hardware: bool,
     max_distance: Option<&Bound<'_, PyAny>>,
     all_hits: bool,
+    mode: &str,
+    with_origins: bool,
+    deflection: f64,
 ) -> PyResult<Py<PyAny>> {
     if matches!(
         target,
@@ -2556,20 +2794,13 @@ pub(crate) fn raycast_target(
         ));
     }
 
+    let ray_mode = parse_raycast_mode(mode)?;
+    check_deflection(deflection)?;
+
     let (orig_batch, orig_vecs) = extract_ray_vecs(origins, true, "raycast origins")?;
     let (dir_batch, dir_vecs) = extract_ray_vecs(dirs, false, "raycast dirs")?;
-    if orig_batch != dir_batch {
-        return Err(PyValueError::new_err(
-            "raycast origins and dirs must both be a single 3-vector or both be batches of N 3-vectors",
-        ));
-    }
-    if orig_vecs.len() != dir_vecs.len() {
-        return Err(PyValueError::new_err(format!(
-            "raycast origins length ({}) does not match dirs length ({})",
-            orig_vecs.len(),
-            dir_vecs.len()
-        )));
-    }
+    let (is_batch, rays) = broadcast_ray_pairs(orig_batch, orig_vecs, dir_batch, dir_vecs)
+        .map_err(PyValueError::new_err)?;
 
     let max_dist = match max_distance {
         Some(md) => {
@@ -2584,27 +2815,23 @@ pub(crate) fn raycast_target(
         None => None,
     };
 
-    let mut rays: Vec<([f64; 3], [f64; 3])> = Vec::with_capacity(orig_vecs.len());
-    for (i, (o, d)) in orig_vecs.into_iter().zip(dir_vecs).enumerate() {
-        if !o.iter().all(|v| v.is_finite()) {
-            return Err(PyValueError::new_err(format!(
-                "raycast origin[{i}] must have finite coordinates"
-            )));
-        }
-        let unit_d = normalize3(d).ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "raycast direction[{i}] must be finite and non-zero"
-            ))
-        })?;
-        rays.push((o, unit_d));
-    }
-
     let hits_per_ray = py
-        .detach(move || raycast_target_inner(&target, &rays, include_hardware, max_dist, all_hits))
+        .detach(move || {
+            raycast_target_inner(
+                &target,
+                &rays,
+                include_hardware,
+                max_dist,
+                all_hits,
+                ray_mode,
+                with_origins,
+                deflection,
+            )
+        })
         .map_err(PyRuntimeError::new_err)?;
 
     // Shape Python return value according to (is_batch, all_hits).
-    if !orig_batch {
+    if !is_batch {
         let mut single = hits_per_ray.into_iter().next().unwrap_or_default();
         if all_hits {
             Ok(single.into_pyobject(py)?.into_any().unbind())
@@ -2627,14 +2854,192 @@ pub(crate) fn raycast_target(
     }
 }
 
+struct PreparedMeshBody {
+    solid: SolidDescriptor,
+    placed: Arc<PlacedMesh>,
+    bvh: Arc<MeshBvh>,
+    inv_at: Transform,
+    eager_origins: Option<Arc<Vec<PyFaceOrigin>>>,
+}
+
+fn make_face_origin_slot(
+    solid: &SolidDescriptor,
+    pt: [f64; 3],
+    face_index: Option<usize>,
+    eager_origins: Option<&Arc<Vec<PyFaceOrigin>>>,
+) -> FaceOriginSlot {
+    if let Some(origins) = eager_origins {
+        let opt = face_index.and_then(|fidx| origins.get(fidx).cloned().map(Box::new));
+        FaceOriginSlot::Eager(opt)
+    } else {
+        FaceOriginSlot::Lazy(Arc::new(LazyFaceOrigin {
+            session: Arc::clone(&solid.session),
+            shared: Arc::clone(&solid.shared),
+            body_name: solid.name.clone(),
+            shape_id: solid.shape_id,
+            handle: solid.handle,
+            point: pt,
+            face_index,
+            resolved: OnceLock::new(),
+        }))
+    }
+}
+
+fn build_mesh_ray_hit(
+    ray_idx: usize,
+    world_o: [f64; 3],
+    world_d: [f64; 3],
+    body: &PreparedMeshBody,
+    hit: BvhTriHit,
+) -> PyRayHit {
+    let pt = [
+        world_o[0] + hit.t * world_d[0],
+        world_o[1] + hit.t * world_d[1],
+        world_o[2] + hit.t * world_d[2],
+    ];
+    let face_index = body.placed.mesh.tri_face.get(hit.tri_idx).map(|&f| f as usize);
+    let normal = face_index
+        .and_then(|fidx| {
+            outward_normal_on_face(&body.placed, fidx, pt, Some((hit.tri_idx, hit.u, hit.v)))
+        })
+        .map(|n| n.to_vec());
+    let face_origin = make_face_origin_slot(
+        &body.solid,
+        pt,
+        face_index,
+        body.eager_origins.as_ref(),
+    );
+    PyRayHit {
+        ray_index: ray_idx,
+        distance_mm: hit.t,
+        point_mm: pt.to_vec(),
+        normal,
+        body: body.solid.name.clone(),
+        face_index,
+        face_origin,
+    }
+}
+
+fn trace_ray_mesh(
+    ray_idx: usize,
+    world_o: [f64; 3],
+    world_d: [f64; 3],
+    bodies: &[PreparedMeshBody],
+    max_t: f64,
+    all_hits: bool,
+) -> Vec<PyRayHit> {
+    const DEDUP_TOL: f64 = 1e-5;
+    let world_inv_d = inv_dir(world_d);
+
+    if !all_hits {
+        let mut best_t = max_t;
+        let mut best: Option<(usize, BvhTriHit)> = None;
+
+        if bodies.len() == 1 {
+            let b = &bodies[0];
+            if ray_aabb_t_enter(world_o, world_inv_d, b.solid.bbox_min, b.solid.bbox_max, best_t)
+                .is_some()
+            {
+                let local_o = b.inv_at.apply(world_o);
+                let local_d = b.inv_at.apply_dir(world_d);
+                if let Some(hit) = b.bvh.ray_nearest(&b.placed.mesh, local_o, local_d, best_t) {
+                    best = Some((0, hit));
+                }
+            }
+        } else {
+            // Order candidate bodies front-to-back by world AABB entry distance so
+            // closer hits immediately prune farther bodies.
+            let mut candidates: Vec<(f64, usize)> = Vec::new();
+            for (bi, b) in bodies.iter().enumerate() {
+                if let Some(t_enter) = ray_aabb_t_enter(
+                    world_o,
+                    world_inv_d,
+                    b.solid.bbox_min,
+                    b.solid.bbox_max,
+                    best_t,
+                ) {
+                    candidates.push((t_enter, bi));
+                }
+            }
+            if candidates.len() > 1 {
+                candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            }
+            for (t_enter, bi) in candidates {
+                if t_enter > best_t {
+                    break;
+                }
+                let b = &bodies[bi];
+                let local_o = b.inv_at.apply(world_o);
+                let local_d = b.inv_at.apply_dir(world_d);
+                if let Some(hit) = b.bvh.ray_nearest(&b.placed.mesh, local_o, local_d, best_t) {
+                    let is_better = match best {
+                        None => true,
+                        Some((prev_bi, prev_hit)) => {
+                            hit.t < prev_hit.t || (hit.t == prev_hit.t && bi < prev_bi)
+                        }
+                    };
+                    if is_better {
+                        best_t = hit.t;
+                        best = Some((bi, hit));
+                    }
+                }
+            }
+        }
+
+        return match best {
+            Some((bi, hit)) => vec![build_mesh_ray_hit(ray_idx, world_o, world_d, &bodies[bi], hit)],
+            None => Vec::new(),
+        };
+    }
+
+    // `all_hits == true`: collect and deduplicate hits per body, then sort globally.
+    let mut combined: Vec<(usize, BvhTriHit)> = Vec::new();
+    let mut local_hits: Vec<BvhTriHit> = Vec::new();
+    for (bi, b) in bodies.iter().enumerate() {
+        if ray_aabb_t_enter(world_o, world_inv_d, b.solid.bbox_min, b.solid.bbox_max, max_t)
+            .is_none()
+        {
+            continue;
+        }
+        let local_o = b.inv_at.apply(world_o);
+        let local_d = b.inv_at.apply_dir(world_d);
+        local_hits.clear();
+        b.bvh
+            .ray_all(&b.placed.mesh, local_o, local_d, max_t, &mut local_hits);
+        if local_hits.is_empty() {
+            continue;
+        }
+        local_hits.sort_by(|a, b| a.t.total_cmp(&b.t).then_with(|| a.tri_idx.cmp(&b.tri_idx)));
+        let mut prev_t: Option<f64> = None;
+        for hit in local_hits.drain(..) {
+            if prev_t.is_some_and(|p| (hit.t - p).abs() <= DEDUP_TOL) {
+                continue;
+            }
+            prev_t = Some(hit.t);
+            combined.push((bi, hit));
+        }
+    }
+
+    combined.sort_by(|a, b| a.1.t.total_cmp(&b.1.t).then_with(|| a.0.cmp(&b.0)));
+    combined
+        .into_iter()
+        .map(|(bi, hit)| build_mesh_ray_hit(ray_idx, world_o, world_d, &bodies[bi], hit))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn raycast_target_inner(
     target: &QueryTarget,
     rays: &[([f64; 3], [f64; 3])],
     include_hardware: bool,
     max_dist: Option<f64>,
     all_hits: bool,
+    mode: RaycastMode,
+    with_origins: bool,
+    deflection: f64,
 ) -> Result<Vec<Vec<PyRayHit>>, String> {
     const DEDUP_TOL: f64 = 1e-5;
+    const PARALLEL_THRESHOLD: usize = 64;
 
     let n_rays = rays.len();
     if n_rays == 0 {
@@ -2649,16 +3054,65 @@ fn raycast_target_inner(
     let session = Arc::clone(&solids[0].session);
     let max_t = max_dist.unwrap_or(f64::INFINITY);
 
-    // Raw hits per ray: `(t, body_idx)`.
-    let mut raw_hits: Vec<Vec<(f64, usize)>> = vec![Vec::new(); n_rays];
+    if mode == RaycastMode::Mesh {
+        // Fetch cached meshes, BVHs (and optional eager face origins) under the session
+        // lock, then drop the lock before running parallel ray traversal.
+        let prepared: Vec<PreparedMeshBody> = {
+            let mut sess = lock_session(&session)?;
+            let mut out = Vec::with_capacity(solids.len());
+            for solid in solids {
+                let (placed, bvh) = sess.bvh_for(solid.handle, deflection)?;
+                let eager_origins = if with_origins {
+                    Some(Arc::new(sess.face_origins_for(
+                        &solid.shared,
+                        &solid.name,
+                        solid.shape_id,
+                        solid.handle,
+                    )?))
+                } else {
+                    None
+                };
+                let inv_at = placed.at.inverse();
+                out.push(PreparedMeshBody {
+                    solid,
+                    placed,
+                    bvh,
+                    inv_at,
+                    eager_origins,
+                });
+            }
+            out
+        };
 
+        let result: Vec<Vec<PyRayHit>> = if n_rays >= PARALLEL_THRESHOLD {
+            (0..n_rays)
+                .into_par_iter()
+                .map(|ray_idx| {
+                    let (o, d) = rays[ray_idx];
+                    trace_ray_mesh(ray_idx, o, d, &prepared, max_t, all_hits)
+                })
+                .collect()
+        } else {
+            (0..n_rays)
+                .map(|ray_idx| {
+                    let (o, d) = rays[ray_idx];
+                    trace_ray_mesh(ray_idx, o, d, &prepared, max_t, all_hits)
+                })
+                .collect()
+        };
+        return Ok(result);
+    }
+
+    // `RaycastMode::Exact`: exact B-rep `backend.ray_hits` per body.
+    let mut raw_hits: Vec<Vec<(f64, usize)>> = vec![Vec::new(); n_rays];
     let mut sess = lock_session(&session)?;
 
     for (body_idx, solid) in solids.iter().enumerate() {
         let mut active_indices: Vec<usize> = Vec::new();
         let mut batch_rays: Vec<[f64; 6]> = Vec::new();
         for (ray_idx, &(o, d)) in rays.iter().enumerate() {
-            if ray_intersects_aabb(o, d, solid.bbox_min, solid.bbox_max, max_t) {
+            let inv_d = inv_dir(d);
+            if ray_aabb_t_enter(o, inv_d, solid.bbox_min, solid.bbox_max, max_t).is_some() {
                 active_indices.push(ray_idx);
                 batch_rays.push([o[0], o[1], o[2], d[0], d[1], d[2]]);
             }
@@ -2687,32 +3141,111 @@ fn raycast_target_inner(
     }
 
     // Sort hits per ray; if `!all_hits`, keep only the nearest before face/normal lookup.
-    let mut result: Vec<Vec<PyRayHit>> = Vec::with_capacity(n_rays);
-    for (ray_idx, mut list) in raw_hits.into_iter().enumerate() {
+    for list in &mut raw_hits {
         list.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         if !all_hits && list.len() > 1 {
             list.truncate(1);
         }
+    }
+
+    if with_origins {
+        // Eager exact provenance path (`with_origins=True`): resolve via `face_origin_at_point`.
+        let mut result: Vec<Vec<PyRayHit>> = Vec::with_capacity(n_rays);
+        for (ray_idx, list) in raw_hits.into_iter().enumerate() {
+            let (o, d) = rays[ray_idx];
+            let mut ray_out = Vec::with_capacity(list.len());
+            for (t, body_idx) in list {
+                let solid = &solids[body_idx];
+                let pt = [o[0] + t * d[0], o[1] + t * d[1], o[2] + t * d[2]];
+                let resolved = sess
+                    .face_origin_at_point(&solid.shared, &solid.name, solid.shape_id, solid.handle, pt)
+                    .ok()
+                    .flatten();
+                let (face_index, face_origin, normal) = match resolved {
+                    Some((fidx, origin)) => {
+                        let n = sess
+                            .display_mesh_for(solid.handle, deflection)
+                            .ok()
+                            .and_then(|placed| outward_normal_on_face(&placed, fidx, pt, None))
+                            .map(|v| v.to_vec());
+                        (Some(fidx), Some(origin), n)
+                    }
+                    None => (None, None, None),
+                };
+                ray_out.push(PyRayHit {
+                    ray_index: ray_idx,
+                    distance_mm: t,
+                    point_mm: pt.to_vec(),
+                    normal,
+                    body: solid.name.clone(),
+                    face_index,
+                    face_origin: FaceOriginSlot::Eager(face_origin.map(Box::new)),
+                });
+            }
+            result.push(ray_out);
+        }
+        return Ok(result);
+    }
+
+    // Fast lazy path (`with_origins=False`): resolve `(face_index, normal)` via cached
+    // per-body `MeshBvh::nearest_triangle` with zero OCCT `closest_points` calls.
+    struct BodyMeshLookup {
+        placed: Arc<PlacedMesh>,
+        bvh: Arc<MeshBvh>,
+        inv_at: Transform,
+    }
+
+    let mut hit_bodies: Vec<bool> = vec![false; solids.len()];
+    for list in &raw_hits {
+        for &(_, bi) in list {
+            hit_bodies[bi] = true;
+        }
+    }
+    let mut mesh_lookup: Vec<Option<BodyMeshLookup>> = (0..solids.len()).map(|_| None).collect();
+    for (bi, solid) in solids.iter().enumerate() {
+        if hit_bodies[bi] {
+            if let Ok((placed, bvh)) = sess.bvh_for(solid.handle, deflection) {
+                let inv_at = placed.at.inverse();
+                mesh_lookup[bi] = Some(BodyMeshLookup {
+                    placed,
+                    bvh,
+                    inv_at,
+                });
+            }
+        }
+    }
+    drop(sess);
+
+    let resolve_ray = |ray_idx: usize, list: Vec<(f64, usize)>| -> Vec<PyRayHit> {
         let (o, d) = rays[ray_idx];
         let mut ray_out = Vec::with_capacity(list.len());
         for (t, body_idx) in list {
             let solid = &solids[body_idx];
             let pt = [o[0] + t * d[0], o[1] + t * d[1], o[2] + t * d[2]];
-            let resolved = sess
-                .face_origin_at_point(&solid.shared, &solid.name, solid.shape_id, solid.handle, pt)
-                .ok()
-                .flatten();
-            let (face_index, face_origin, normal) = match resolved {
-                Some((fidx, origin)) => {
-                    let n = sess
-                        .display_mesh_for(solid.handle, DEFAULT_DEFLECTION)
-                        .ok()
-                        .and_then(|placed| outward_normal_on_face(&placed, fidx, pt))
-                        .map(|v| v.to_vec());
-                    (Some(fidx), Some(origin), n)
+            let (face_index, normal) = match &mesh_lookup[body_idx] {
+                Some(lookup) => {
+                    let local_pt = lookup.inv_at.apply(pt);
+                    match lookup.bvh.nearest_triangle(&lookup.placed.mesh, local_pt) {
+                        Some((tri_idx, u, v)) => {
+                            let fidx = lookup.placed.mesh.tri_face.get(tri_idx).map(|&f| f as usize);
+                            let n = fidx
+                                .and_then(|fi| {
+                                    outward_normal_on_face(
+                                        &lookup.placed,
+                                        fi,
+                                        pt,
+                                        Some((tri_idx, u, v)),
+                                    )
+                                })
+                                .map(|v| v.to_vec());
+                            (fidx, n)
+                        }
+                        None => (None, None),
+                    }
                 }
-                None => (None, None, None),
+                None => (None, None),
             };
+            let face_origin = make_face_origin_slot(solid, pt, face_index, None);
             ray_out.push(PyRayHit {
                 ray_index: ray_idx,
                 distance_mm: t,
@@ -2723,15 +3256,30 @@ fn raycast_target_inner(
                 face_origin,
             });
         }
-        result.push(ray_out);
-    }
+        ray_out
+    };
+
+    let result: Vec<Vec<PyRayHit>> = if n_rays >= PARALLEL_THRESHOLD {
+        raw_hits
+            .into_par_iter()
+            .enumerate()
+            .map(|(ray_idx, list)| resolve_ray(ray_idx, list))
+            .collect()
+    } else {
+        raw_hits
+            .into_iter()
+            .enumerate()
+            .map(|(ray_idx, list)| resolve_ray(ray_idx, list))
+            .collect()
+    };
 
     Ok(result)
 }
 
 /// Cast one or many rays against a `Body`, `Design`, or `HistoryNode`.
 #[pyfunction]
-#[pyo3(signature = (target, origins, dirs, include_hardware=false, max_distance=None, all_hits=false))]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (target, origins, dirs, include_hardware=false, max_distance=None, all_hits=false, mode="exact", with_origins=false, deflection=DEFAULT_DEFLECTION))]
 pub fn raycast(
     py: Python<'_>,
     target: &Bound<'_, PyAny>,
@@ -2740,9 +3288,23 @@ pub fn raycast(
     include_hardware: bool,
     max_distance: Option<&Bound<'_, PyAny>>,
     all_hits: bool,
+    mode: &str,
+    with_origins: bool,
+    deflection: f64,
 ) -> PyResult<Py<PyAny>> {
     let t = extract_target(target, "raycast target")?;
-    raycast_target(py, t, origins, dirs, include_hardware, max_distance, all_hits)
+    raycast_target(
+        py,
+        t,
+        origins,
+        dirs,
+        include_hardware,
+        max_distance,
+        all_hits,
+        mode,
+        with_origins,
+        deflection,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -3016,7 +3578,17 @@ mod tests {
             ([10.0, 5.0, 3.0], [1.0, 0.0, 0.0]),
         ];
 
-        let all = raycast_target_inner(&target, &rays, false, None, true).expect("raycast all");
+        let all = raycast_target_inner(
+            &target,
+            &rays,
+            false,
+            None,
+            true,
+            RaycastMode::Exact,
+            false,
+            DEFAULT_DEFLECTION,
+        )
+        .expect("raycast all");
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].len(), 2, "{:?}", all[0]);
         assert!((all[0][0].distance_mm - 14.0).abs() < 1e-4);
@@ -3024,26 +3596,208 @@ mod tests {
         assert!((n0[2] - 1.0).abs() < 1e-4, "top normal should be +Z: {n0:?}");
         assert!(all[1].is_empty(), "ray through bore center should miss");
 
+        // Lazy face_origin is NOT resolved until accessed (and __repr__ does not resolve it).
+        assert!(!all[2][0].is_face_origin_resolved());
+        let repr_before = all[2][0].__repr__();
+        assert!(!repr_before.contains("test.datum"));
+        assert!(!all[2][0].is_face_origin_resolved());
+
         // Ray 2 hits bore cylinder at t=2 (normal points inward toward bore axis = -X) and outer X=20 wall at t=10
         assert_eq!(all[2].len(), 2, "{:?}", all[2]);
         assert!((all[2][0].distance_mm - 2.0).abs() < 1e-4);
         assert_eq!(
-            all[2][0].face_origin.as_ref().map(|f| f.line),
+            all[2][0].resolve_face_origin().as_ref().map(|f| f.line),
             Some(5),
             "{:?}",
             all[2][0]
         );
+        assert!(all[2][0].is_face_origin_resolved());
         let n_bore = all[2][0].normal.as_ref().expect("bore normal");
         assert!(
             (n_bore[0] - (-1.0)).abs() < 1e-4,
             "internal bore normal at +X should point -X: {n_bore:?}"
         );
 
-        // max_distance=5.0 clips ray 0 and second hit of ray 2
-        let clipped =
-            raycast_target_inner(&target, &rays, false, Some(5.0), true).expect("clipped");
-        assert!(clipped[0].is_empty());
-        assert_eq!(clipped[2].len(), 1);
+        // Eager `with_origins=true` resolves immediately.
+        let eager = raycast_target_inner(
+            &target,
+            &rays,
+            false,
+            None,
+            false,
+            RaycastMode::Exact,
+            true,
+            DEFAULT_DEFLECTION,
+        )
+        .expect("raycast eager");
+        assert!(eager[2][0].is_face_origin_resolved());
+        assert_eq!(
+            eager[2][0].resolve_face_origin().as_ref().map(|f| f.line),
+            Some(5)
+        );
+
+        // `mode="mesh"` matches exact distances, normals, face_index, and lazy provenance.
+        let mesh_all = raycast_target_inner(
+            &target,
+            &rays,
+            false,
+            None,
+            true,
+            RaycastMode::Mesh,
+            false,
+            DEFAULT_DEFLECTION,
+        )
+        .expect("raycast mesh all");
+        assert_eq!(mesh_all.len(), 3);
+        assert_eq!(mesh_all[0].len(), 2, "{:?}", mesh_all[0]);
+        assert!((mesh_all[0][0].distance_mm - 14.0).abs() < 1e-4);
+        assert!((mesh_all[0][1].distance_mm - 20.0).abs() < 1e-4);
+        assert!(mesh_all[1].is_empty(), "mesh ray through bore should miss");
+        assert_eq!(mesh_all[2].len(), 2, "{:?}", mesh_all[2]);
+        assert!((mesh_all[2][0].distance_mm - 2.0).abs() < 0.06);
+        assert!((mesh_all[2][1].distance_mm - 10.0).abs() < 1e-4);
+        assert!(!mesh_all[2][0].is_face_origin_resolved());
+        assert_eq!(mesh_all[2][0].face_index, all[2][0].face_index);
+        assert_eq!(
+            mesh_all[2][0].resolve_face_origin().as_ref().map(|f| f.line),
+            Some(5)
+        );
+        let mn_bore = mesh_all[2][0].normal.as_ref().expect("mesh bore normal");
+        assert!((mn_bore[0] - (-1.0)).abs() < 1e-2, "{mn_bore:?}");
+
+        // max_distance=5.0 clips ray 0 and second hit of ray 2 in both modes
+        for mode in [RaycastMode::Exact, RaycastMode::Mesh] {
+            let clipped = raycast_target_inner(
+                &target,
+                &rays,
+                false,
+                Some(5.0),
+                true,
+                mode,
+                false,
+                DEFAULT_DEFLECTION,
+            )
+            .expect("clipped");
+            assert!(clipped[0].is_empty(), "{mode:?}");
+            assert_eq!(clipped[2].len(), 1, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn raycast_broadcasting_rules_and_parallel_mesh_determinism() {
+        // (3,) + (3,) -> single ray
+        let (is_batch, r) =
+            broadcast_ray_pairs(false, vec![[0.0, 0.0, 10.0]], false, vec![[0.0, 0.0, -2.0]])
+                .unwrap();
+        assert!(!is_batch);
+        assert_eq!(r.len(), 1);
+        assert!((r[0].1[2] - (-1.0)).abs() < 1e-12);
+
+        // (3,) + (N, 3) -> broadcast origin
+        let (is_batch, r) = broadcast_ray_pairs(
+            false,
+            vec![[1.0, 2.0, 3.0]],
+            true,
+            vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        )
+        .unwrap();
+        assert!(is_batch);
+        assert_eq!(r.len(), 3);
+        assert!(r.iter().all(|(o, _)| *o == [1.0, 2.0, 3.0]));
+
+        // (N, 3) + (3,) -> broadcast dir
+        let (is_batch, r) = broadcast_ray_pairs(
+            true,
+            vec![[0.0, 0.0, 10.0], [5.0, 5.0, 10.0]],
+            false,
+            vec![[0.0, 0.0, -1.0]],
+        )
+        .unwrap();
+        assert!(is_batch);
+        assert_eq!(r.len(), 2);
+        assert!(r.iter().all(|(_, d)| *d == [0.0, 0.0, -1.0]));
+
+        // (1, 3) + (N, 3) and (N, 3) + (1, 3)
+        let (is_batch, r) = broadcast_ray_pairs(
+            true,
+            vec![[1.0, 1.0, 1.0]],
+            true,
+            vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        )
+        .unwrap();
+        assert!(is_batch);
+        assert_eq!(r.len(), 2);
+
+        // (0, 3) + (3,) and (3,) + (0, 3) -> empty batch
+        let (is_batch, r) =
+            broadcast_ray_pairs(true, Vec::new(), false, vec![[0.0, 0.0, -1.0]]).unwrap();
+        assert!(is_batch);
+        assert!(r.is_empty());
+        let (is_batch, r) =
+            broadcast_ray_pairs(false, vec![[0.0, 0.0, 10.0]], true, Vec::new()).unwrap();
+        assert!(is_batch);
+        assert!(r.is_empty());
+
+        // Mismatched (2, 3) + (3, 3) -> error
+        assert!(broadcast_ray_pairs(
+            true,
+            vec![[0.0; 3]; 2],
+            true,
+            vec![[0.0, 0.0, -1.0]; 3],
+        )
+        .is_err());
+
+        // Parallel mesh batch (>= 64 rays) determinism check
+        let (sh, sess) = build_session(
+            r#"
+            fn main() {
+                process fdm;
+                let b = box(20mm, 10mm, 6mm);
+                emit b;
+            }
+            "#,
+        );
+        let target = QueryTarget::Design {
+            shared: sh,
+            session: sess,
+        };
+        let rays: Vec<([f64; 3], [f64; 3])> = (0..128)
+            .map(|i| {
+                let x = (i as f64) * 0.2 - 2.0;
+                ([x, 5.0, 20.0], [0.0, 0.0, -1.0])
+            })
+            .collect();
+        let run1 = raycast_target_inner(
+            &target,
+            &rays,
+            false,
+            None,
+            false,
+            RaycastMode::Mesh,
+            false,
+            DEFAULT_DEFLECTION,
+        )
+        .unwrap();
+        let run2 = raycast_target_inner(
+            &target,
+            &rays,
+            false,
+            None,
+            false,
+            RaycastMode::Mesh,
+            false,
+            DEFAULT_DEFLECTION,
+        )
+        .unwrap();
+        assert_eq!(run1.len(), 128);
+        for (a, b) in run1.iter().zip(run2.iter()) {
+            assert_eq!(a.len(), b.len());
+            for (ha, hb) in a.iter().zip(b.iter()) {
+                assert_eq!(ha.ray_index, hb.ray_index);
+                assert_eq!(ha.distance_mm.to_bits(), hb.distance_mm.to_bits());
+                assert_eq!(ha.face_index, hb.face_index);
+            }
+        }
     }
 
     #[test]

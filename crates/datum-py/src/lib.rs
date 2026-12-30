@@ -3,6 +3,7 @@
 //! mapper, Rust B-rep geometry kernel, verification engines, and CAD/Fusion exporters.
 
 mod builder;
+mod bvh;
 mod checks;
 mod datum_mod;
 mod design;
@@ -12,6 +13,7 @@ mod param;
 mod printability;
 mod quantity;
 mod queries;
+mod render;
 mod session;
 mod solid;
 mod source;
@@ -69,6 +71,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<checks::PyCollisionPairInfo>()?;
     m.add_class::<checks::PyHardwareCollisionInfo>()?;
     m.add_class::<checks::PyCollisionCheckReport>()?;
+    m.add_class::<checks::PySweepCollisionInfo>()?;
+    m.add_class::<checks::PySweepCheckReport>()?;
     m.add_class::<checks::PyLoosePartInfo>()?;
     m.add_class::<checks::PyRetentionClaimInfo>()?;
     m.add_class::<checks::PyRestContactInfo>()?;
@@ -207,6 +211,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(queries::section, m)?)?;
     m.add_function(wrap_pyfunction!(queries::raycast, m)?)?;
 
+    // Offscreen & wireframe PNG rendering
+    m.add_function(wrap_pyfunction!(render::render_png, m)?)?;
+
     Ok(())
 }
 
@@ -238,6 +245,7 @@ expected_classes = [
     "SectionResult", "RayHit",
     "OverhangRegion", "PrintabilityReport",
     "CollisionPairInfo", "HardwareCollisionInfo", "CollisionCheckReport",
+    "SweepCollisionInfo", "SweepCheckReport",
     "LoosePartInfo", "RetentionClaimInfo", "RestContactInfo", "RetentionCheckReport",
     "InsertionStepInfo", "InsertionCheckReport",
     "FastenerAccessInfo", "AccessibilityCheckReport",

@@ -40,7 +40,7 @@ use datum_core::pipeline::{
 };
 use datum_core::retention;
 use datum_core::units::Quantity;
-use datum_occt::OcctBackend;
+use datum_occt::{MemoryGeomCache, OcctBackend};
 use datum_param::lower::assembly::{lower_deliverable, plan_deliverable, DeliverableOptions};
 use datum_param::lower::cx::LowerCx;
 use datum_param::target::{EmitOptions, ParamTarget, Scope};
@@ -50,14 +50,16 @@ use pyo3::prelude::*;
 
 use crate::builder::{pop_builder, push_builder};
 use crate::checks::{
-    check_accessibility_on, check_collisions_on, check_insertion_on, check_motion_on,
-    check_retention_on, run_accessibility, run_collisions, run_insertion, run_motion,
-    run_retention, PyAccessibilityCheckReport, PyCollisionCheckReport, PyInsertionCheckReport,
-    PyMotionCheckReport, PyRetentionCheckReport,
+    check_accessibility_on, check_collisions_on, check_collisions_override, check_insertion_on,
+    check_motion_on, check_retention_on, check_sweep_on, extract_body_name_list, extract_move_map,
+    run_accessibility, run_collisions, run_insertion, run_motion, run_retention, CheckError,
+    PyAccessibilityCheckReport, PyCollisionCheckReport, PyInsertionCheckReport,
+    PyMotionCheckReport, PyRetentionCheckReport, PySweepCheckReport,
 };
 use crate::quantity::PyQuantity;
 use crate::session::{
-    extract_length_mm, lock_session, DesignShared, LoweredSession, PyBody, SharedSession,
+    extract_length_mm, extract_vec3_mm, lock_session, DesignShared, LoweredSession, PyBody,
+    SharedSession,
 };
 use crate::solid::PySolid;
 pub(crate) use crate::source::resolve_span;
@@ -670,6 +672,9 @@ pub struct PyDesign {
     /// remembers its module & replayable call so it can be passed directly into
     /// another function on the same module (e.g. `mod.gripper(mod.adapter(), ...)`).
     pub datum_origin: Option<crate::datum_mod::DatumCallOrigin>,
+    /// Optional module-level in-memory B-rep cache shared across calls on the same
+    /// `.datum` module so unchanged parts reuse cached B-rep geometry.
+    module_cache: Option<Arc<MemoryGeomCache>>,
     /// Lazily initialized cached lowered geometry session (`OcctBackend` + placed bodies
     /// + display mesh / face-origin / intermediate caches).
     session: Mutex<Option<SharedSession>>,
@@ -695,6 +700,7 @@ impl PyDesign {
             compile_diagnostics,
             re_eval,
             datum_origin,
+            module_cache: None,
             session: Mutex::new(None),
         }
     }
@@ -728,6 +734,11 @@ impl PyDesign {
         self
     }
 
+    pub fn with_module_cache(mut self, cache: Arc<MemoryGeomCache>) -> Self {
+        self.module_cache = Some(cache);
+        self
+    }
+
     #[allow(dead_code)]
     pub(crate) fn shared_data(&self) -> Arc<DesignShared> {
         Arc::clone(&self.shared)
@@ -742,7 +753,7 @@ impl PyDesign {
         if let Some(ref existing) = *slot {
             return Ok((Arc::clone(&self.shared), Arc::clone(existing)));
         }
-        let built = LoweredSession::build(&self.shared)?;
+        let built = LoweredSession::build_with_cache(&self.shared, self.module_cache.as_ref())?;
         let shared_session = Arc::new(Mutex::new(built));
         *slot = Some(Arc::clone(&shared_session));
         Ok((Arc::clone(&self.shared), shared_session))
@@ -818,6 +829,9 @@ impl PyDesign {
             }
             Err(_) => {
                 let mut backend = OcctBackend::new();
+                if let Some(ref cache) = self.module_cache {
+                    backend.set_memory_cache(Some(Arc::clone(cache)));
+                }
                 Ok(f(&self.shared, &mut backend))
             }
         }
@@ -2126,7 +2140,8 @@ impl PyDesign {
     }
 
     /// Cast one or many rays against this design.
-    #[pyo3(signature = (origins, dirs, include_hardware=false, max_distance=None, all_hits=false))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (origins, dirs, include_hardware=false, max_distance=None, all_hits=false, mode="exact", with_origins=false, deflection=0.05))]
     pub fn raycast(
         &self,
         py: Python<'_>,
@@ -2135,6 +2150,9 @@ impl PyDesign {
         include_hardware: bool,
         max_distance: Option<&Bound<'_, PyAny>>,
         all_hits: bool,
+        mode: &str,
+        with_origins: bool,
+        deflection: f64,
     ) -> PyResult<Py<PyAny>> {
         let target = self.as_query_target(py)?;
         crate::queries::raycast_target(
@@ -2145,6 +2163,9 @@ impl PyDesign {
             include_hardware,
             max_distance,
             all_hits,
+            mode,
+            with_origins,
+            deflection,
         )
     }
 
@@ -2258,21 +2279,107 @@ impl PyDesign {
         })
     }
 
-    /// Run pairwise assembly collision detection (members, panel nuts, washers, bolt hardware,
-    /// and springs) reusing this design's cached kernel session. Set `exhaustive=True` to
-    /// disable bounding-box prefiltering and test every pair with exact booleans.
-    #[pyo3(signature = (exhaustive=false))]
+    /// Run pairwise assembly collision detection reusing this design's cached kernel session.
+    ///
+    /// When `move` and `exclude` are omitted (or empty) and `include_hardware=True`, runs the
+    /// full assembly collision check (members, panel nuts, washers, bolt hardware, springs,
+    /// and thread check-view).
+    ///
+    /// When `move` or `exclude` is non-empty or `include_hardware=False`, applies rigid
+    /// overrides directly to the already-lowered session bodies with zero re-lowering,
+    /// checking member-vs-member pairs and (when `include_hardware=True`) any hardware pair
+    /// where at least one body was moved.
+    #[pyo3(signature = (exhaustive=false, r#move=None, exclude=None, include_hardware=true))]
     pub fn check_collisions(
         &self,
         py: Python<'_>,
         exhaustive: bool,
+        r#move: Option<&Bound<'_, PyAny>>,
+        exclude: Option<&Bound<'_, PyAny>>,
+        include_hardware: bool,
     ) -> PyResult<PyCollisionCheckReport> {
-        py.detach(|| {
-            self.with_design_backend(|shared, backend| {
-                check_collisions_on(shared, backend, exhaustive)
-            })
-        })
-        .map_err(PyRuntimeError::new_err)
+        let move_map = extract_move_map(r#move)?;
+        let exclude_names = extract_body_name_list(exclude, "exclude", false)?;
+
+        if move_map.is_empty() && exclude_names.is_empty() && include_hardware {
+            return py
+                .detach(|| {
+                    self.with_design_backend(|shared, backend| {
+                        check_collisions_on(shared, backend, exhaustive)
+                    })
+                })
+                .map_err(PyRuntimeError::new_err);
+        }
+
+        let res = py.detach(|| {
+            let (_, session) = self
+                .get_or_init_session()
+                .map_err(CheckError::Runtime)?;
+            let mut sess = lock_session(&session).map_err(CheckError::Runtime)?;
+            check_collisions_override(
+                &mut sess,
+                exhaustive,
+                &move_map,
+                &exclude_names,
+                include_hardware,
+            )
+        });
+        res.map_err(PyErr::from)
+    }
+
+    /// Sweep one or more rigid bodies linearly by `delta = (dx, dy, dz)` across `steps`
+    /// fractions against all other non-excluded bodies in this design's cached session
+    /// (zero re-lowering).
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (bodies, delta, steps=10, exclude=None, r#move=None, include_hardware=true, stop_on_collision=false, include_start=false))]
+    pub fn check_sweep(
+        &self,
+        py: Python<'_>,
+        bodies: &Bound<'_, PyAny>,
+        delta: &Bound<'_, PyAny>,
+        steps: isize,
+        exclude: Option<&Bound<'_, PyAny>>,
+        r#move: Option<&Bound<'_, PyAny>>,
+        include_hardware: bool,
+        stop_on_collision: bool,
+        include_start: bool,
+    ) -> PyResult<PySweepCheckReport> {
+        if steps < 1 {
+            return Err(PyValueError::new_err(format!(
+                "`steps` must be >= 1, got {steps}"
+            )));
+        }
+        let swept_names = extract_body_name_list(Some(bodies), "bodies", true)?;
+        if swept_names.is_empty() {
+            return Err(PyValueError::new_err(
+                "`bodies` must contain at least one body name",
+            ));
+        }
+        let delta_vec = extract_vec3_mm(delta, "delta")?;
+        if !delta_vec.iter().all(|v| v.is_finite()) {
+            return Err(PyValueError::new_err("`delta` components must be finite"));
+        }
+        let exclude_names = extract_body_name_list(exclude, "exclude", false)?;
+        let move_map = extract_move_map(r#move)?;
+
+        let res = py.detach(|| {
+            let (_, session) = self
+                .get_or_init_session()
+                .map_err(CheckError::Runtime)?;
+            let mut sess = lock_session(&session).map_err(CheckError::Runtime)?;
+            check_sweep_on(
+                &mut sess,
+                &swept_names,
+                delta_vec,
+                steps as usize,
+                &exclude_names,
+                &move_map,
+                include_hardware,
+                stop_on_collision,
+                include_start,
+            )
+        });
+        res.map_err(PyErr::from)
     }
 
     /// Run connectivity, no-loose-parts (including multi-body groups), nest/joint retention,
@@ -2379,6 +2486,39 @@ impl PyDesign {
             Ok::<usize, String>(written.mesh.tris.len())
         })
         .map_err(PyRuntimeError::new_err)
+    }
+
+    /// Render this design (single part or multi-part assembly) to a PNG image reusing
+    /// datum's offscreen renderer (`color_by="body" | "flat" | "plain"`) or pure-CPU
+    /// engineering drawing sheet (`color_by="wireframe"`).
+    ///
+    /// Returns raw PNG `bytes` when `path` is `None`, or writes the PNG file (creating parent
+    /// directories as needed) and returns the resolved path `str`.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (path=None, views=None, section=None, color_by="body", include_hardware=true, width=1200, height=900, exclude=None))]
+    pub fn render_png(
+        &self,
+        py: Python<'_>,
+        path: Option<&Bound<'_, PyAny>>,
+        views: Option<&Bound<'_, PyAny>>,
+        section: Option<&Bound<'_, PyAny>>,
+        color_by: &str,
+        include_hardware: bool,
+        width: i64,
+        height: i64,
+        exclude: Option<Vec<String>>,
+    ) -> PyResult<Py<PyAny>> {
+        let opts = crate::render::parse_render_options(
+            path,
+            views,
+            section,
+            color_by,
+            include_hardware,
+            width,
+            height,
+            exclude,
+        )?;
+        crate::render::render_design_png(py, self, opts)
     }
 
     /// Tessellate this design into an in-memory world-space `Mesh` with zero-copy

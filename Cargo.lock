@@ -1364,7 +1364,10 @@ dependencies = [
  "datum-core",
  "datum-occt",
  "datum-param",
+ "datum-render",
+ "flate2",
  "pyo3",
+ "rayon",
 ]
 
 [[package]]

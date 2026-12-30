@@ -907,6 +907,36 @@ impl PyHistoryNode {
         crate::queries::overlap_volume_targets(py, a, b)
     }
 
+    /// Cast one or many rays against this intermediate solid (lazily lowered in its
+    /// modeling frame).
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (origins, dirs, max_distance=None, all_hits=false, mode="exact", with_origins=false, deflection=DEFAULT_DEFLECTION))]
+    pub fn raycast(
+        &self,
+        py: Python<'_>,
+        origins: &Bound<'_, PyAny>,
+        dirs: &Bound<'_, PyAny>,
+        max_distance: Option<&Bound<'_, PyAny>>,
+        all_hits: bool,
+        mode: &str,
+        with_origins: bool,
+        deflection: f64,
+    ) -> PyResult<Py<PyAny>> {
+        let target = crate::queries::QueryTarget::from_history_node(self);
+        crate::queries::raycast_target(
+            py,
+            target,
+            origins,
+            dirs,
+            false,
+            max_distance,
+            all_hits,
+            mode,
+            with_origins,
+            deflection,
+        )
+    }
+
     fn __repr__(&self) -> String {
         match (self.file.as_deref(), self.line) {
             (Some(f), Some(l)) => {

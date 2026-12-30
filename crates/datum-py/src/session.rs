@@ -20,11 +20,13 @@ use datum_core::geom::{
 };
 use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::units::Dimension;
-use datum_occt::OcctBackend;
+use datum_occt::{MemoryGeomCache, OcctBackend};
+use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyTuple};
 
+use crate::bvh::MeshBvh;
 use crate::design::{
     describe_surface, shape_kind_label, PyFaceOrigin, PyLookupHit, PyMeasurements, PyOriginStep,
 };
@@ -142,8 +144,10 @@ pub(crate) struct LoweredSession {
     pub bodies: Vec<BodyEntry>,
     pub is_assembly: bool,
     pub display_mesh_cache: BTreeMap<(usize, u64), Arc<PlacedMesh>>,
+    pub bvh_cache: BTreeMap<(usize, u64), Arc<MeshBvh>>,
     pub face_origins_cache: BTreeMap<(usize, usize), Vec<PyFaceOrigin>>,
     pub intermediate_handles: BTreeMap<ShapeId, Handle>,
+    pub painter: Option<datum_render::pictures::Painter>,
 }
 
 impl LoweredSession {
@@ -153,8 +157,22 @@ impl LoweredSession {
     /// [`assembly_export::plan_deliverable`] so every member, fastener, panel nut, and
     /// spring is placed at its solved pose. Single-part designs are lowered through
     /// [`lower_shape_to_memoized`].
+    #[allow(dead_code)]
     pub(crate) fn build(shared: &DesignShared) -> Result<Self, String> {
-        let mut backend = SendBackend(OcctBackend::new());
+        Self::build_with_cache(shared, None)
+    }
+
+    /// Build a lowered session for `shared`, optionally sharing an in-memory B-rep cache
+    /// (`MemoryGeomCache`) across repeated calls on the same `.datum` module.
+    pub(crate) fn build_with_cache(
+        shared: &DesignShared,
+        memory_cache: Option<&Arc<MemoryGeomCache>>,
+    ) -> Result<Self, String> {
+        let mut raw_backend = OcctBackend::new();
+        if let Some(cache) = memory_cache {
+            raw_backend.set_memory_cache(Some(Arc::clone(cache)));
+        }
+        let mut backend = SendBackend(raw_backend);
         let is_assembly = shared.is_assembly();
         let mut bodies = Vec::new();
 
@@ -270,8 +288,10 @@ impl LoweredSession {
             bodies,
             is_assembly,
             display_mesh_cache: BTreeMap::new(),
+            bvh_cache: BTreeMap::new(),
             face_origins_cache: BTreeMap::new(),
             intermediate_handles: BTreeMap::new(),
+            painter: None,
         })
     }
 
@@ -362,6 +382,23 @@ impl LoweredSession {
         let arc = Arc::new(placed);
         self.display_mesh_cache.insert(key, Arc::clone(&arc));
         Ok(arc)
+    }
+
+    /// Return the cached [`PlacedMesh`] and body-local [`MeshBvh`] for `handle` at
+    /// `deflection` (mm). Repeated queries reuse both with zero rebuild cost.
+    pub(crate) fn bvh_for(
+        &mut self,
+        handle: Handle,
+        deflection: f64,
+    ) -> Result<(Arc<PlacedMesh>, Arc<MeshBvh>), String> {
+        let placed = self.display_mesh_for(handle, deflection)?;
+        let key = (handle.0, deflection.to_bits());
+        if let Some(cached) = self.bvh_cache.get(&key) {
+            return Ok((placed, Arc::clone(cached)));
+        }
+        let bvh = Arc::new(MeshBvh::build(&placed.mesh));
+        self.bvh_cache.insert(key, Arc::clone(&bvh));
+        Ok((placed, bvh))
     }
 
     /// Return a world-space [`PyMesh`] for `handle` at `deflection` (mm), transforming
@@ -816,6 +853,22 @@ pub(crate) fn extract_angle_rad(v: &Bound<'_, PyAny>, what: &str) -> PyResult<f6
     }
 }
 
+/// Extract an angle in radians from a `Quantity(Angle)` (`deg`/`rad`) or bare float/int
+/// interpreted as **degrees**.
+pub(crate) fn extract_angle_deg_or_qty(v: &Bound<'_, PyAny>, what: &str) -> PyResult<f64> {
+    let q = PyQuantity::from_py(v)?;
+    if q.inner.dim == Dimension::Angle {
+        Ok(q.inner.value)
+    } else if q.inner.dim.is_scalar_like() {
+        Ok(q.inner.value.to_radians())
+    } else {
+        Err(PyValueError::new_err(format!(
+            "{what} must be an Angle quantity (e.g. `90 * deg`) or float (degrees), got {}",
+            q.inner.dim.type_name()
+        )))
+    }
+}
+
 /// Extract a dimensionless scalar float from a float/int or dimensionless `Quantity`.
 pub(crate) fn extract_scalar(v: &Bound<'_, PyAny>, what: &str) -> PyResult<f64> {
     let q = PyQuantity::from_py(v)?;
@@ -854,8 +907,47 @@ fn unpack_seq3<'py>(obj: &Bound<'py, PyAny>, what: &str) -> PyResult<[Bound<'py,
     )))
 }
 
-/// Extract a 3-element `(x, y, z)` vector in mm (each element `Length` Quantity or float mm).
+fn try_extract_buffer_vec3(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Option<[f64; 3]>> {
+    let py = obj.py();
+    macro_rules! try_buf {
+        ($ty:ty) => {
+            if let Ok(buf) = PyBuffer::<$ty>::get(obj) {
+                if buf.dimensions() != 1 {
+                    return Err(PyValueError::new_err(format!(
+                        "{what} buffer must be 1D with 3 elements, got {}D",
+                        buf.dimensions()
+                    )));
+                }
+                if buf.item_count() != 3 {
+                    return Err(PyValueError::new_err(format!(
+                        "{what} must have 3 elements, got {}",
+                        buf.item_count()
+                    )));
+                }
+                let vals = buf.to_vec(py)?;
+                let out = [vals[0] as f64, vals[1] as f64, vals[2] as f64];
+                if !out.iter().all(|v| v.is_finite()) {
+                    return Err(PyValueError::new_err(format!(
+                        "{what} elements must be finite"
+                    )));
+                }
+                return Ok(Some(out));
+            }
+        };
+    }
+    try_buf!(f64);
+    try_buf!(f32);
+    try_buf!(i64);
+    try_buf!(i32);
+    Ok(None)
+}
+
+/// Extract a 3-element `(x, y, z)` vector in mm (each element `Length` Quantity or float mm,
+/// or a 1D numeric buffer of length 3).
 pub(crate) fn extract_vec3_mm(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<[f64; 3]> {
+    if let Some(v) = try_extract_buffer_vec3(obj, what)? {
+        return Ok(v);
+    }
     let [x, y, z] = unpack_seq3(obj, what)?;
     Ok([
         extract_length_mm(&x, what)?,
@@ -864,8 +956,12 @@ pub(crate) fn extract_vec3_mm(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<[f
     ])
 }
 
-/// Extract a 3-element dimensionless direction/axis vector `(ax, ay, az)`.
+/// Extract a 3-element dimensionless direction/axis vector `(ax, ay, az)` (tuple, list,
+/// or 1D numeric buffer of length 3).
 pub(crate) fn extract_vec3_scalar(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<[f64; 3]> {
+    if let Some(v) = try_extract_buffer_vec3(obj, what)? {
+        return Ok(v);
+    }
     let [x, y, z] = unpack_seq3(obj, what)?;
     Ok([
         extract_scalar(&x, what)?,
@@ -1271,7 +1367,8 @@ impl PyBody {
     }
 
     /// Cast one or many rays against this body.
-    #[pyo3(signature = (origins, dirs, max_distance=None, all_hits=false))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (origins, dirs, max_distance=None, all_hits=false, mode="exact", with_origins=false, deflection=DEFAULT_DEFLECTION))]
     pub fn raycast(
         &self,
         py: Python<'_>,
@@ -1279,6 +1376,9 @@ impl PyBody {
         dirs: &Bound<'_, PyAny>,
         max_distance: Option<&Bound<'_, PyAny>>,
         all_hits: bool,
+        mode: &str,
+        with_origins: bool,
+        deflection: f64,
     ) -> PyResult<Py<PyAny>> {
         crate::queries::raycast_target(
             py,
@@ -1288,6 +1388,9 @@ impl PyBody {
             false,
             max_distance,
             all_hits,
+            mode,
+            with_origins,
+            deflection,
         )
     }
 
@@ -1326,6 +1429,35 @@ impl PyBody {
     ) -> PyResult<Vec<crate::printability::PyOverhangRegion>> {
         let dir = crate::printability::extract_build_dir(build_dir)?;
         crate::printability::overhangs_for_body(py, self, max_angle, dir, deflection, bed_tol_mm)
+    }
+
+    /// Render this body (including any `moved()` / `rotated()` transform) to a PNG image.
+    ///
+    /// Returns raw PNG `bytes` when `path` is `None`, or writes the PNG file (creating parent
+    /// directories as needed) and returns the resolved path `str`.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (path=None, views=None, section=None, color_by="body", width=1200, height=900))]
+    pub fn render_png(
+        &self,
+        py: Python<'_>,
+        path: Option<&Bound<'_, PyAny>>,
+        views: Option<&Bound<'_, PyAny>>,
+        section: Option<&Bound<'_, PyAny>>,
+        color_by: &str,
+        width: i64,
+        height: i64,
+    ) -> PyResult<Py<PyAny>> {
+        let opts = crate::render::parse_render_options(
+            path,
+            views,
+            section,
+            color_by,
+            true,
+            width,
+            height,
+            None,
+        )?;
+        crate::render::render_body_png(py, self, opts)
     }
 
     fn __repr__(&self) -> String {

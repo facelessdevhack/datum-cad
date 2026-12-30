@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import inspect
 import math
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -458,6 +459,271 @@ class TestExactGeometryQueries(unittest.TestCase):
             self.assertAlmostEqual(np_nearest[0].distance_mm, 14.0, delta=1e-3)
             self.assertIsNone(np_nearest[1])
             self.assertAlmostEqual(np_nearest[2].distance_mm, 5.0, delta=1e-3)
+
+    def test_raycast_numpy_dtypes_and_strided_arrays(self) -> None:
+        if np is None:
+            self.skipTest("NumPy not available")
+
+        plate, _, _ = self._plate_with_bore_datum()
+        origins_pos = [[3, 5, 20], [10, 5, 20], [17, 5, 20]]
+        dirs_down = np.tile([0, 0, -1], (3, 1))  # int64 (3, 3)
+
+        # Signed & floating dtypes (can represent negative direction -1)
+        for dtype in (np.int64, np.int32, np.int16, np.int8, np.float32, np.float64):
+            o_arr = np.array(origins_pos, dtype=dtype)
+            d_arr = dirs_down.astype(dtype)
+            hits = datum.raycast(plate, o_arr, d_arr, mode="mesh")
+            self.assertEqual(len(hits), 3, f"dtype={dtype}")
+            self.assertIsNotNone(hits[0], f"dtype={dtype}")
+            self.assertAlmostEqual(hits[0].distance_mm, 14.0, delta=1e-3)
+            self.assertIsNone(hits[1], f"dtype={dtype}")
+            self.assertIsNotNone(hits[2], f"dtype={dtype}")
+            self.assertAlmostEqual(hits[2].distance_mm, 14.0, delta=1e-3)
+
+        # Unsigned integer dtypes for non-negative origins + positive +Z direction from below
+        origins_below = [[3, 5, 0], [10, 5, 0], [17, 5, 0]]
+        dirs_up = [[0, 0, 1], [0, 0, 1], [0, 0, 1]]
+        for dtype in (np.uint64, np.uint32, np.uint16, np.uint8):
+            o_arr = np.array(origins_below, dtype=dtype)
+            d_arr = np.array(dirs_up, dtype=dtype)
+            hits = datum.raycast(plate, o_arr, d_arr, mode="mesh")
+            self.assertEqual(len(hits), 3, f"dtype={dtype}")
+            self.assertIsNotNone(hits[0], f"dtype={dtype}")
+            self.assertAlmostEqual(hits[0].distance_mm, 0.0, delta=1e-3)
+            self.assertIsNone(hits[1], f"dtype={dtype}")
+            self.assertIsNotNone(hits[2], f"dtype={dtype}")
+
+        # Non-contiguous / strided NumPy views:
+        # 1. Row-strided slice (::2)
+        padded = np.array(
+            [
+                [3, 5, 20],
+                [99, 99, 99],
+                [10, 5, 20],
+                [99, 99, 99],
+                [17, 5, 20],
+                [99, 99, 99],
+            ],
+            dtype=np.int64,
+        )
+        strided_o = padded[::2]
+        self.assertFalse(strided_o.flags.c_contiguous)
+        hits_strided = datum.raycast(plate, strided_o, dirs_down, mode="mesh")
+        self.assertEqual([h is not None for h in hits_strided], [True, False, True])
+        self.assertAlmostEqual(hits_strided[0].distance_mm, 14.0, delta=1e-3)
+
+        # 2. Transposed / Fortran-contiguous (N, 3) array
+        f_o = np.asfortranarray(np.array(origins_pos, dtype=np.float64))
+        t_d = np.array([[0, 0, 0], [0, 0, 0], [-1, -1, -1]], dtype=np.int32).T
+        self.assertFalse(f_o.flags.c_contiguous)
+        self.assertFalse(t_d.flags.c_contiguous)
+        hits_ft = datum.raycast(plate, f_o, t_d, mode="mesh")
+        self.assertEqual([h is not None for h in hits_ft], [True, False, True])
+        self.assertAlmostEqual(hits_ft[0].distance_mm, 14.0, delta=1e-3)
+
+        # 3. Negative column stride ([:, ::-1])
+        rev_o = np.array([[20, 5, 3], [20, 5, 10], [20, 5, 17]], dtype=np.int64)[:, ::-1]
+        rev_d = np.array([[-1, 0, 0], [-1, 0, 0], [-1, 0, 0]], dtype=np.int64)[:, ::-1]
+        hits_rev = datum.raycast(plate, rev_o, rev_d, mode="mesh")
+        self.assertEqual([h is not None for h in hits_rev], [True, False, True])
+        self.assertAlmostEqual(hits_rev[0].distance_mm, 14.0, delta=1e-3)
+
+        # 4. Zero-stride broadcast_to view + float16 (iterable fallback)
+        bcast_d = np.broadcast_to(np.array([0, 0, -1], dtype=np.int64), (3, 3))
+        f16_o = np.array(origins_pos, dtype=np.float16)
+        hits_f16 = datum.raycast(plate, f16_o, bcast_d, mode="mesh")
+        self.assertEqual([h is not None for h in hits_f16], [True, False, True])
+        self.assertAlmostEqual(hits_f16[0].distance_mm, 14.0, delta=1e-2)
+
+    def test_raycast_broadcasting(self) -> None:
+        plate, _, _ = self._plate_with_bore_datum()
+
+        # 1. (N, 3) origins + (3,) single dir -> batch of N
+        origins = [(3.0, 5.0, 20.0), (10.0, 5.0, 20.0), (17.0, 5.0, 20.0)]
+        hits_bdir = datum.raycast(plate, origins, (0, 0, -1), mode="mesh")
+        self.assertIsInstance(hits_bdir, list)
+        self.assertEqual([h is not None for h in hits_bdir], [True, False, True])
+        self.assertAlmostEqual(hits_bdir[0].distance_mm, 14.0, delta=1e-3)
+
+        # 2. (3,) single origin + (N, 3) dirs -> batch of N (from center of bore radially)
+        dirs = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        hits_borig = datum.raycast(plate, (10.0, 5.0, 3.0), dirs, mode="mesh")
+        self.assertIsInstance(hits_borig, list)
+        self.assertEqual([h is not None for h in hits_borig], [True, True, True, False])
+        for i in range(3):
+            self.assertAlmostEqual(hits_borig[i].distance_mm, 2.0, delta=0.06)
+
+        # 3. (1, 3) + (N, 3) and (N, 3) + (1, 3)
+        hits_1n = datum.raycast(plate, [(10.0, 5.0, 3.0)], dirs, mode="mesh")
+        self.assertEqual([h is not None for h in hits_1n], [True, True, True, False])
+        hits_n1 = datum.raycast(plate, origins, [(0, 0, -1)], mode="mesh")
+        self.assertEqual([h is not None for h in hits_n1], [True, False, True])
+
+        # 4. (0, 3) + (3,) and (3,) + (0, 3) -> empty batch []
+        self.assertEqual(datum.raycast(plate, [], (0, 0, -1), mode="mesh"), [])
+        self.assertEqual(datum.raycast(plate, (3.0, 5.0, 20.0), [], mode="mesh"), [])
+        self.assertEqual(datum.raycast(plate, [], (0, 0, -1), all_hits=True, mode="mesh"), [])
+
+        if np is not None:
+            empty = np.empty((0, 3), dtype=np.float64)
+            self.assertEqual(
+                datum.raycast(plate, empty, np.array([0, 0, -1], dtype=np.int64), mode="mesh"),
+                [],
+            )
+            self.assertEqual(
+                datum.raycast(plate, np.array([3, 5, 20], dtype=np.int64), empty, mode="mesh"),
+                [],
+            )
+            hits_np_b = datum.raycast(
+                plate,
+                np.array(origins, dtype=np.float64),
+                np.array([0, 0, -1], dtype=np.int64),
+                mode="exact",
+            )
+            self.assertEqual([h is not None for h in hits_np_b], [True, False, True])
+
+        # 5. Mismatched lengths (N != M, neither 1) -> ValueError
+        with self.assertRaises(ValueError):
+            datum.raycast(plate, origins[:2], dirs[:3], mode="mesh")
+
+        # 6. Single (3,) + (3,) preserves scalar return shape
+        single = datum.raycast(plate, (3.0, 5.0, 20.0), (0, 0, -1), mode="mesh")
+        self.assertIsInstance(single, RayHit)
+        single_all = datum.raycast(plate, (3.0, 5.0, 20.0), (0, 0, -1), all_hits=True, mode="mesh")
+        self.assertIsInstance(single_all, list)
+        self.assertEqual(len(single_all), 2)
+
+    def test_raycast_mesh_vs_exact_modes_lazy_origins_and_targets(self) -> None:
+        plate, box_line, bore_line = self._plate_with_bore_datum()
+
+        origins = [
+            (3.0, 5.0, 20.0),   # top + bottom planar faces
+            (10.0, 5.0, 20.0),  # through open bore -> miss
+            (10.0, 5.0, 3.0),   # bore cylinder wall + outer +X face
+            (-5.0, 5.0, 3.0),   # 4 hits across block & bore
+        ]
+        dirs = [
+            (0.0, 0.0, -1.0),
+            (0.0, 0.0, -1.0),
+            (1.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0),
+        ]
+
+        exact_all = datum.raycast(plate, origins, dirs, all_hits=True, mode="exact")
+        mesh_all = datum.raycast(plate, origins, dirs, all_hits=True, mode="mesh", deflection=0.05)
+
+        self.assertEqual(len(exact_all), len(mesh_all))
+        for i in range(len(origins)):
+            self.assertEqual(len(exact_all[i]), len(mesh_all[i]), f"ray {i} hit count mismatch")
+            for eh, mh in zip(exact_all[i], mesh_all[i]):
+                self.assertEqual(eh.ray_index, mh.ray_index)
+                self.assertEqual(eh.body, mh.body)
+                self.assertEqual(eh.face_index, mh.face_index)
+                self.assertAlmostEqual(eh.distance_mm, mh.distance_mm, delta=0.06)
+                self.assertIsNotNone(eh.normal)
+                self.assertIsNotNone(mh.normal)
+                for k in range(3):
+                    self.assertAlmostEqual(eh.normal[k], mh.normal[k], delta=1e-2)
+
+        # Lazy face_origin: repr() must NOT trigger resolution; reading .face_origin resolves it.
+        bore_hit_mesh = mesh_all[2][0]
+        self.assertNotIn("<datum>", repr(bore_hit_mesh))
+        fo_mesh = bore_hit_mesh.face_origin
+        self.assertIsNotNone(fo_mesh)
+        self.assertEqual(fo_mesh.line, bore_line)
+        self.assertIn(f":{bore_line}", repr(bore_hit_mesh))
+
+        top_hit_exact = exact_all[0][0]
+        self.assertNotIn("<datum>", repr(top_hit_exact))
+        fo_exact = top_hit_exact.face_origin
+        self.assertIsNotNone(fo_exact)
+        self.assertEqual(fo_exact.line, box_line)
+        self.assertIn(f":{box_line}", repr(top_hit_exact))
+
+        # Eager with_origins=True resolves immediately for both exact and mesh modes.
+        for mode in ("exact", "mesh"):
+            eager_hit = plate.raycast(
+                (10.0, 5.0, 3.0), (1.0, 0.0, 0.0), mode=mode, with_origins=True
+            )
+            self.assertIsNotNone(eager_hit)
+            self.assertIn(f":{bore_line}", repr(eager_hit))
+            self.assertEqual(eager_hit.face_origin.line, bore_line)
+
+        # max_distance clipping works identically in both modes
+        for mode in ("exact", "mesh"):
+            clipped = plate.raycast(
+                (10.0, 5.0, 3.0), (1.0, 0.0, 0.0), max_distance=5.0, all_hits=True, mode=mode
+            )
+            self.assertEqual(len(clipped), 1)
+            self.assertAlmostEqual(clipped[0].distance_mm, 2.0, delta=0.06)
+
+        # Body.raycast and HistoryNode.raycast accept mode, with_origins, deflection
+        body = plate.bodies()[0]
+        bh = body.raycast((3.0, 5.0, 20.0), (0, 0, -1), mode="mesh", deflection=0.05)
+        self.assertIsNotNone(bh)
+        self.assertAlmostEqual(bh.distance_mm, 14.0, delta=1e-3)
+
+        box_node = plate.history.by_kind("box")[0]
+        nh = box_node.raycast((10.0, 5.0, 20.0), (0, 0, -1), mode="mesh", with_origins=True)
+        # Before the bore cut, (10, 5, 20) hits the solid box at Z=6 (dist=14)!
+        self.assertIsNotNone(nh)
+        self.assertAlmostEqual(nh.distance_mm, 14.0, delta=1e-3)
+        self.assertIsNotNone(nh.face_origin)
+
+        # Invalid mode or deflection raises ValueError
+        with self.assertRaises(ValueError):
+            datum.raycast(plate, (3.0, 5.0, 20.0), (0, 0, -1), mode="invalid")
+        with self.assertRaises(ValueError):
+            datum.raycast(plate, (3.0, 5.0, 20.0), (0, 0, -1), mode="mesh", deflection=0.0)
+        with self.assertRaises(ValueError):
+            datum.raycast(plate, (3.0, 5.0, 20.0), (0, 0, -1), mode="mesh", deflection=-0.1)
+
+    def test_raycast_mesh_10000_rays_performance(self) -> None:
+        asm = datum.compile(BOLTED_ASM_SRC)
+        # 100x100 = 10,000 rays over the 36x24mm bolted multi-part assembly (with 2 through-holes)
+        if np is not None:
+            xs = np.linspace(-2.0, 38.0, 100)
+            ys = np.linspace(-2.0, 26.0, 100)
+            gx, gy = np.meshgrid(xs, ys)
+            origins = np.column_stack([gx.ravel(), gy.ravel(), np.full(10_000, 30.0)])
+            dirs = np.tile([0, 0, -1], (10_000, 1))  # int64 (10000, 3)
+        else:
+            origins = [
+                (-2.0 + 40.0 * (i / 99.0), -2.0 + 28.0 * (j / 99.0), 30.0)
+                for j in range(100)
+                for i in range(100)
+            ]
+            dirs = (0.0, 0.0, -1.0)
+
+        # First call (builds and caches meshes + BVHs)
+        t0 = time.perf_counter()
+        hits = asm.raycast(origins, dirs, include_hardware=True, mode="mesh")
+        elapsed_cold = time.perf_counter() - t0
+
+        # Second call (reuses cached BVHs; also tests broadcasting (N, 3) + (3,))
+        t1 = time.perf_counter()
+        hits_cached = asm.raycast(origins, (0, 0, -1), include_hardware=True, mode="mesh")
+        elapsed_cached = time.perf_counter() - t1
+
+        self.assertEqual(len(hits), 10_000)
+        self.assertEqual(len(hits_cached), 10_000)
+        hit_count = sum(1 for h in hits if h is not None)
+        self.assertGreater(hit_count, 5_000)
+        self.assertLess(hit_count, 9_500)  # rays outside the 36x24 plate miss
+        self.assertEqual(hit_count, sum(1 for h in hits_cached if h is not None))
+        # Spot-check that both fabricated bodies and hardware are hit across the sweep
+        hit_bodies = {h.body for h in hits if h is not None}
+        self.assertGreaterEqual(len(hit_bodies), 2)
+        self.assertLess(
+            elapsed_cold,
+            2.0,
+            f"10,000-ray cold mesh raycast took {elapsed_cold:.3f}s",
+        )
+        self.assertLess(
+            elapsed_cached,
+            1.0,
+            f"10,000-ray cached mesh raycast took {elapsed_cached:.3f}s (expected < 1.0s)",
+        )
 
 
 class TestStructuredAssemblyChecks(unittest.TestCase):
@@ -998,6 +1264,7 @@ class TestTypeStubParityAndHelp(unittest.TestCase):
             "DesignHistory",
             "PrintabilityReport",
             "check_collisions",
+            "check_sweep",
             "check_retention",
             "check_insertion",
             "check_accessibility",
@@ -1006,6 +1273,250 @@ class TestTypeStubParityAndHelp(unittest.TestCase):
             txt = datum.help(sym)
             self.assertNotIn("Unknown datum help topic", txt, f"help({sym!r}) failed: {txt}")
             self.assertIn(sym, txt)
+
+
+class TestRigidOverrideCollisionsAndSweep(unittest.TestCase):
+    """Tests for rigid-override check_collisions(move=..., exclude=...) and check_sweep(...)."""
+
+    @staticmethod
+    def _bolted_tapped_assembly() -> datum.Design:
+        # base_p has a 2.5mm tapped hole (smaller than M3 3.0mm shank);
+        # top_p has a 3.4mm clearance hole and sits on base_p (Z=8..12);
+        # M3x10 cap screw threads into base_p with head on top_p (Z=12..15).
+        return datum.compile(
+            """
+struct BoltSite { d: Length }
+fn main() {
+    process fdm;
+    let base = box(30mm, 30mm, 8mm);
+    let top = box(30mm, 30mm, 4mm);
+    let hb = move(cylinder(2.5mm, 12mm, datum_z()), 15mm, 15mm, -2mm);
+    let ht = move(cylinder(3.4mm, 8mm, datum_z()), 15mm, 15mm, -2mm);
+    let base_p = cut(base, hb);
+    let top_p = cut(top, ht);
+    base_p.material = pla;
+    top_p.material = pla;
+    let mb = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 8mm);
+    let mt = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 0mm);
+    let s = BoltSite { d: 3.4mm };
+    bolt(provide(base_p.top, s, mb), provide(top_p.bot, s, mt), cap_screw(M3, 10));
+    emit assembly(base_p, top_p);
+}
+"""
+        )
+
+    @staticmethod
+    def _three_tier_assembly() -> datum.Design:
+        # base (Z=0..8), mid (Z=8..14), cap (Z=18..24) — gap of 4mm between mid and cap.
+        return datum.compile(
+            """
+struct Pad { d: Length }
+fn main() {
+    process fdm;
+    let base = box(40mm, 40mm, 8mm);
+    let mid = box(20mm, 20mm, 6mm);
+    let cap = box(40mm, 40mm, 6mm);
+    let f = Pad { d: 1mm };
+    let mb_mid = move(cylinder(1mm, 1mm, datum_z()), 20mm, 20mm, 8mm);
+    let mm_bot = move(cylinder(1mm, 1mm, datum_z()), 10mm, 10mm, 0mm);
+    let mb_cap = move(cylinder(1mm, 1mm, datum_z()), 20mm, 20mm, 18mm);
+    let mc_bot = move(cylinder(1mm, 1mm, datum_z()), 20mm, 20mm, 0mm);
+    glue(provide(base.m1, f, mb_mid), provide(mid.b1, f, mm_bot));
+    glue(provide(base.m2, f, mb_cap), provide(cap.b2, f, mc_bot));
+    emit assembly(base, mid, cap);
+}
+"""
+        )
+
+    def test_rigid_override_move_exclude_and_hardware_rules(self) -> None:
+        from array import array
+
+        d = self._bolted_tapped_assembly()
+        hw = [b for b in d.bodies(include_hardware=True) if b.is_hardware]
+        self.assertEqual(len(hw), 1)
+        bolt_name = hw[0].name
+
+        # 1. Default check_collisions() still works unchanged
+        base_col = d.check_collisions()
+        self.assertTrue(base_col.passed)
+        self.assertFalse(base_col.has_collision)
+
+        # 2. Unmoved bolt vs tapped base_p is NOT flagged as a false collision
+        r_excl_top = d.check_collisions(exclude=["top_p"])
+        self.assertTrue(r_excl_top.passed)
+        self.assertFalse(r_excl_top.has_collision)
+
+        # Identity move (0, 0, 0) also treats bodies as unmoved
+        r_zero = d.check_collisions(move={"top_p": (0, 0, 0)})
+        self.assertTrue(r_zero.passed)
+
+        # 3. Moving top_p upward by +2mm collides with the unexcluded bolt head
+        r_bolt_hit = d.check_collisions(move={"top_p": (0, 0, 2 * datum.mm)})
+        self.assertFalse(r_bolt_hit.passed)
+        self.assertTrue(r_bolt_hit.has_collision)
+        self.assertEqual(len(r_bolt_hit.bolt_hardware), 1)
+        self.assertEqual(r_bolt_hit.bolt_hardware[0].status, "FAIL")
+        self.assertGreater(r_bolt_hit.bolt_hardware[0].overlap_mm3, 1.0)
+        self.assertIn(bolt_name, r_bolt_hit.rendered)
+
+        # 4. Excluding the bolt or setting include_hardware=False clears the bolt collision
+        r_excl_bolt = d.check_collisions(
+            move={"top_p": (0, 0, 2 * datum.mm)},
+            exclude=[bolt_name],
+        )
+        self.assertTrue(r_excl_bolt.passed)
+        self.assertFalse(r_excl_bolt.has_collision)
+
+        r_no_hw = d.check_collisions(
+            move={"top_p": array("d", [0.0, 0.0, 2.0])},
+            include_hardware=False,
+        )
+        self.assertTrue(r_no_hw.passed)
+
+        # 5. Moving top_p downward into base_p collides member-vs-member
+        r_down = d.check_collisions(
+            move={"top_p": (0, 0, -2 * datum.mm)},
+            include_hardware=False,
+        )
+        self.assertFalse(r_down.passed)
+        self.assertTrue(r_down.has_collision)
+        self.assertEqual(len(r_down.failed_pairs), 1)
+        self.assertGreater(r_down.failed_pairs[0].overlap_mm3, 100.0)
+
+        # 6. Dict transform with rotation + translation (both float degrees and Angle Quantity)
+        r_rot = d.check_collisions(
+            move={
+                "top_p": {
+                    "rotate_axis": (1, 0, 0),
+                    "rotate_angle": 180.0,
+                    "rotate_origin": (15 * datum.mm, 15 * datum.mm, 8 * datum.mm),
+                    "translate": (0, 0, 0),
+                }
+            },
+            include_hardware=False,
+        )
+        self.assertFalse(r_rot.passed)
+        self.assertEqual(len(r_rot.failed_pairs), 1)
+
+        r_rot_clear = d.check_collisions(
+            move={
+                "top_p": {
+                    "rotate_axis": (1, 0, 0),
+                    "rotate_angle": 180 * datum.deg,
+                    "rotate_origin": (15, 15, 8),
+                    "translate": (0, 0, 10 * datum.mm),
+                }
+            },
+            include_hardware=False,
+        )
+        self.assertTrue(r_rot_clear.passed)
+
+        # 7. Moving a colliding part out of collision & excluding it
+        colliding = datum.compile(
+            """
+struct Pad { d: Length }
+fn main() {
+    process fdm;
+    let base = box(40mm, 40mm, 10mm);
+    let lid = box(20mm, 20mm, 10mm);
+    let mb = move(cylinder(1mm, 1mm, datum_z()), 20mm, 20mm, 5mm);
+    let ml = move(cylinder(1mm, 1mm, datum_z()), 10mm, 10mm, 0mm);
+    let f = Pad { d: 1mm };
+    glue(provide(base.top, f, mb), provide(lid.bot, f, ml));
+    emit assembly(base, lid);
+}
+"""
+        )
+        self.assertTrue(colliding.check_collisions().has_collision)
+        self.assertTrue(colliding.check_collisions(move={"lid": (0, 0, 5 * datum.mm)}).passed)
+        self.assertTrue(colliding.check_collisions(exclude=["lid"]).passed)
+
+        # 8. Validation errors
+        with self.assertRaises(KeyError) as cm:
+            d.check_collisions(move={"unknown_body": (1, 0, 0)})
+        self.assertIn("base_p", str(cm.exception))
+
+        with self.assertRaises(KeyError):
+            d.check_collisions(exclude=["unknown_body"])
+
+        with self.assertRaises(ValueError):
+            d.check_collisions(move={"top_p": {"bad_key": 1}})
+
+    def test_check_sweep_clear_blocked_excluded_and_composed_move(self) -> None:
+        # 1. Bolted pull-out sweep: blocked by fastener until fastener is excluded
+        bolted = self._bolted_tapped_assembly()
+        bolt_name = [b for b in bolted.bodies(include_hardware=True) if b.is_hardware][0].name
+
+        sw_hit = bolted.check_sweep("top_p", (0, 0, 20 * datum.mm), steps=10)
+        self.assertIsInstance(sw_hit, datum.SweepCheckReport)
+        self.assertFalse(sw_hit.passed)
+        self.assertFalse(bool(sw_hit))
+        self.assertTrue(sw_hit.has_collision)
+        self.assertEqual(sw_hit.steps_checked, 10)
+        self.assertEqual(sw_hit.first_collision_step, 1)
+        self.assertAlmostEqual(sw_hit.first_collision_fraction, 0.1, places=9)
+        self.assertTrue(any(c.part_b == bolt_name and c.status == "FAIL" for c in sw_hit.collisions))
+        self.assertIsInstance(sw_hit.collisions[0], datum.SweepCollisionInfo)
+        self.assertIn(bolt_name, repr(sw_hit.collisions[0]))
+
+        # stop_on_collision=True stops immediately at step 1
+        sw_stop = bolted.check_sweep(
+            "top_p", (0, 0, 20 * datum.mm), steps=10, stop_on_collision=True
+        )
+        self.assertEqual(sw_stop.steps_checked, 1)
+        self.assertEqual(sw_stop.first_collision_step, 1)
+
+        # Excluding the bolt makes the pull-out clear
+        sw_clear = bolted.check_sweep(
+            "top_p", (0, 0, 20 * datum.mm), steps=10, exclude=[bolt_name]
+        )
+        self.assertTrue(sw_clear.passed)
+        self.assertTrue(bool(sw_clear))
+        self.assertFalse(sw_clear.has_collision)
+        self.assertEqual(sw_clear.steps_checked, 10)
+        self.assertIsNone(sw_clear.first_collision_step)
+        self.assertIsNone(sw_clear.first_collision_fraction)
+        self.assertEqual(sw_clear.collisions, [])
+
+        # 2. Three-tier serviceability: mid (Z=8..14) swept +20mm hits cap (Z=18..24) at step 3 (dz=6mm, Z=14..20)
+        tier = self._three_tier_assembly()
+        sw_mid_blocked = tier.check_sweep(["mid"], (0, 0, 20 * datum.mm), steps=10)
+        self.assertFalse(sw_mid_blocked.passed)
+        self.assertEqual(sw_mid_blocked.first_collision_step, 3)
+        self.assertAlmostEqual(sw_mid_blocked.first_collision_fraction, 0.3, places=9)
+        self.assertEqual(sw_mid_blocked.collisions[0].part_a, "mid")
+        self.assertEqual(sw_mid_blocked.collisions[0].part_b, "cap")
+
+        # Lifting cap statically via move={"cap": (0, 0, 40*mm)} clears mid's pull-out!
+        sw_mid_clear = tier.check_sweep(
+            ["mid"],
+            (0, 0, 20 * datum.mm),
+            steps=10,
+            move={"cap": (0, 0, 40 * datum.mm)},
+        )
+        self.assertTrue(sw_mid_clear.passed)
+        self.assertFalse(sw_mid_clear.has_collision)
+
+        # Composing static move + sweep on the SAME body: shift mid +2mm first, then sweep +20mm
+        # -> hits cap 1 step earlier (at step 2: 2 + 4 = 6mm -> Z=14..20 overlaps cap Z=18..24)
+        sw_composed = tier.check_sweep(
+            "mid",
+            (0, 0, 20 * datum.mm),
+            steps=10,
+            move={"mid": (0, 0, 2 * datum.mm)},
+            stop_on_collision=True,
+        )
+        self.assertFalse(sw_composed.passed)
+        self.assertEqual(sw_composed.first_collision_step, 2)
+        self.assertEqual(sw_composed.steps_checked, 2)
+
+        # Validation errors
+        with self.assertRaises(ValueError):
+            tier.check_sweep("mid", (0, 0, 10), steps=0)
+        with self.assertRaises(ValueError):
+            tier.check_sweep([], (0, 0, 10), steps=5)
+        with self.assertRaises(KeyError):
+            tier.check_sweep("nonexistent", (0, 0, 10), steps=5)
 
 
 if __name__ == "__main__":

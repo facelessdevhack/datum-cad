@@ -928,6 +928,70 @@ class TestApiErgonomicsAndHelp(unittest.TestCase):
                 )
         self.assertGreater(checked, 40)
 
+    def test_datum_module_brep_cache_across_poses(self) -> None:
+        import time
+
+        src = """
+struct Fit { d: Length }
+pub fn gearbox(theta: Angle = 0deg) -> Part {
+    let housing_raw = cut(
+        box(70mm, 70mm, 14mm),
+        move(cylinder(48mm, 18mm, datum_z()), 35mm, 35mm, -2mm)
+    );
+    let housing = cut(
+        housing_raw,
+        move(cylinder(6mm, 18mm, datum_z()), 8mm, 8mm, -2mm)
+    );
+    let gear_raw = spur_gear(1.5mm, 24, 20deg, 10mm);
+    let gear_bored = cut(gear_raw, move(cylinder(8mm, 14mm, datum_z()), 0mm, 0mm, -2mm));
+    let gear = move(rotate(gear_bored, 0, 0, 1, theta), 35mm, 35mm, 2mm);
+    let m1 = move(cylinder(1mm, 1mm, datum_z()), 35mm, 35mm, 2mm);
+    let m2 = move(cylinder(1mm, 1mm, datum_z()), 35mm, 35mm, 2mm);
+    let f = Fit { d: 8mm };
+    glue(provide(housing.ctr, f, m1), provide(gear.ctr, f, m2));
+    return assembly(housing, gear);
+}
+"""
+        mod = datum.module_from_source(src, "gearbox.datum")
+        mod.clear_cache()
+        s0 = mod.cache_stats()
+        self.assertEqual(s0["hits"], 0)
+        self.assertEqual(s0["entries"], 0)
+
+        t0 = time.perf_counter()
+        d0 = mod.gearbox(theta=0 * datum.deg)
+        m0 = d0.measure()
+        dt_cold = time.perf_counter() - t0
+        s1 = mod.cache_stats()
+        self.assertGreater(s1["entries"], 0)
+        self.assertGreater(s1["bytes"], 0)
+
+        t1 = time.perf_counter()
+        d30 = mod.gearbox(theta=30 * datum.deg)
+        m30 = d30.measure()
+        dt_warm = time.perf_counter() - t1
+        s2 = mod.cache_stats()
+
+        self.assertGreater(s2["hits"], s1["hits"])
+        self.assertAlmostEqual(m30.volume_mm3, m0.volume_mm3, places=2)
+        self.assertAlmostEqual(m30.bbox_min_mm[0], m0.bbox_min_mm[0], places=3)
+        self.assertAlmostEqual(m30.bbox_max_mm[0], m0.bbox_max_mm[0], places=3)
+
+        # Face counts and exact face-origin provenance are preserved across cached calls
+        fo0 = d0.body("gear").face_origins()
+        fo30 = d30.body("gear").face_origins()
+        self.assertEqual(len(fo30), len(fo0))
+        self.assertTrue(any(f.shape_kind == "gear" and f.exact for f in fo30))
+        self.assertTrue(any(f.shape_kind == "cylinder" and f.exact for f in fo30))
+
+        # Warm call is faster than cold build of the 24-tooth gear + housing
+        self.assertLess(dt_warm, dt_cold)
+
+        mod.clear_cache()
+        s_clear = mod.cache_stats()
+        self.assertEqual(s_clear["entries"], 0)
+        self.assertEqual(s_clear["hits"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

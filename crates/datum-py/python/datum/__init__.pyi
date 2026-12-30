@@ -17,6 +17,7 @@ Vec3Scalar: TypeAlias = tuple[ScalarLike, ScalarLike, ScalarLike] | list[ScalarL
 Point2D: TypeAlias = tuple[Quantity, Quantity]
 Point3D: TypeAlias = tuple[Quantity, Quantity, Quantity]
 Point3DLike: TypeAlias = tuple[ScalarLike, ScalarLike, ScalarLike] | list[ScalarLike]
+TransformSpec: TypeAlias = Point3DLike | Mapping[str, Any]
 SolidTargetLike: TypeAlias = Body | Design | HistoryNode
 QueryTargetLike: TypeAlias = (
     Body | Design | HistoryNode | FaceRef | Sequence[FaceRef] | Point3DLike
@@ -491,6 +492,9 @@ class Body:
         dirs: Any,
         max_distance: ScalarLike | None = None,
         all_hits: bool = False,
+        mode: Literal["exact", "mesh"] = "exact",
+        with_origins: bool = False,
+        deflection: float = 0.05,
     ) -> Any: ...
     def printability(
         self,
@@ -506,6 +510,35 @@ class Body:
         deflection: float = 0.05,
         bed_tol_mm: float = 0.05,
     ) -> list[OverhangRegion]: ...
+    @overload
+    def render_png(
+        self,
+        path: None = None,
+        views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+        section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+        color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+        width: int = 1200,
+        height: int = 900,
+    ) -> bytes: ...
+    @overload
+    def render_png(
+        self,
+        path: str | os.PathLike[str],
+        views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+        section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+        color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+        width: int = 1200,
+        height: int = 900,
+    ) -> str: ...
+    def render_png(
+        self,
+        path: str | os.PathLike[str] | None = None,
+        views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+        section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+        color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+        width: int = 1200,
+        height: int = 900,
+    ) -> str | bytes: ...
 
 class FaceRef:
     @property
@@ -564,6 +597,16 @@ class HistoryNode:
     def is_noop(self, tol_mm3: float = 1e-4) -> bool: ...
     def distance(self, other: QueryTargetLike) -> DistanceResult: ...
     def overlap_volume(self, other: SolidTargetLike) -> OverlapResult: ...
+    def raycast(
+        self,
+        origins: Any,
+        dirs: Any,
+        max_distance: ScalarLike | None = None,
+        all_hits: bool = False,
+        mode: Literal["exact", "mesh"] = "exact",
+        with_origins: bool = False,
+        deflection: float = 0.05,
+    ) -> Any: ...
 
 class DesignHistory:
     @property
@@ -828,6 +871,39 @@ class CollisionCheckReport:
     def rendered(self) -> str: ...
     def __bool__(self) -> bool: ...
 
+class SweepCollisionInfo:
+    @property
+    def step(self) -> int: ...
+    @property
+    def fraction(self) -> float: ...
+    @property
+    def part_a(self) -> str: ...
+    @property
+    def part_b(self) -> str: ...
+    @property
+    def overlap_mm3(self) -> float | None: ...
+    @property
+    def status(self) -> str: ...
+    @property
+    def detail(self) -> str: ...
+
+class SweepCheckReport:
+    @property
+    def passed(self) -> bool: ...
+    @property
+    def has_collision(self) -> bool: ...
+    @property
+    def steps_checked(self) -> int: ...
+    @property
+    def first_collision_step(self) -> int | None: ...
+    @property
+    def first_collision_fraction(self) -> float | None: ...
+    @property
+    def collisions(self) -> list[SweepCollisionInfo]: ...
+    @property
+    def rendered(self) -> str: ...
+    def __bool__(self) -> bool: ...
+
 class LoosePartInfo:
     @property
     def name(self) -> str: ...
@@ -935,6 +1011,39 @@ class AccessibilityCheckReport:
     def fasteners(self) -> list[FastenerAccessInfo]: ...
     @property
     def warnings(self) -> list[DiagnosticInfo]: ...
+    @property
+    def rendered(self) -> str: ...
+    def __bool__(self) -> bool: ...
+
+class SweepCollisionInfo:
+    @property
+    def step(self) -> int: ...
+    @property
+    def fraction(self) -> float: ...
+    @property
+    def part_a(self) -> str: ...
+    @property
+    def part_b(self) -> str: ...
+    @property
+    def overlap_mm3(self) -> float | None: ...
+    @property
+    def status(self) -> str: ...
+    @property
+    def detail(self) -> str: ...
+
+class SweepCheckReport:
+    @property
+    def passed(self) -> bool: ...
+    @property
+    def has_collision(self) -> bool: ...
+    @property
+    def steps_checked(self) -> int: ...
+    @property
+    def first_collision_step(self) -> int | None: ...
+    @property
+    def first_collision_fraction(self) -> float | None: ...
+    @property
+    def collisions(self) -> list[SweepCollisionInfo]: ...
     @property
     def rendered(self) -> str: ...
     def __bool__(self) -> bool: ...
@@ -1370,6 +1479,9 @@ class Design:
         include_hardware: bool = False,
         max_distance: ScalarLike | None = None,
         all_hits: bool = False,
+        mode: Literal["exact", "mesh"] = "exact",
+        with_origins: bool = False,
+        deflection: float = 0.05,
     ) -> Any: ...
     def printability(
         self,
@@ -1390,7 +1502,24 @@ class Design:
     def measure(self, include_hardware: bool = False) -> Measurements: ...
     def verify(self) -> VerifyReport: ...
     def check_assembly(self) -> AssemblyReport: ...
-    def check_collisions(self, exhaustive: bool = False) -> CollisionCheckReport: ...
+    def check_collisions(
+        self,
+        exhaustive: bool = False,
+        move: Mapping[str, TransformSpec] | None = None,
+        exclude: Sequence[str] | None = None,
+        include_hardware: bool = True,
+    ) -> CollisionCheckReport: ...
+    def check_sweep(
+        self,
+        bodies: str | Sequence[str],
+        delta: Point3DLike,
+        steps: int = 10,
+        exclude: Sequence[str] | None = None,
+        move: Mapping[str, TransformSpec] | None = None,
+        include_hardware: bool = True,
+        stop_on_collision: bool = False,
+        include_start: bool = False,
+    ) -> SweepCheckReport: ...
     def check_retention(self) -> RetentionCheckReport: ...
     def check_insertion(self) -> InsertionCheckReport: ...
     def check_accessibility(self, in_order: bool = True) -> AccessibilityCheckReport: ...
@@ -1405,6 +1534,41 @@ class Design:
     def to_stl_bytes(self, deflection: float = 0.05, ascii: bool = False) -> bytes: ...
     def export_step(self, path: str) -> str: ...
     def export_stl(self, path: str, deflection: float = 0.05, ascii: bool = False) -> int: ...
+    @overload
+    def render_png(
+        self,
+        path: None = None,
+        views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+        section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+        color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+        include_hardware: bool = True,
+        width: int = 1200,
+        height: int = 900,
+        exclude: Sequence[str] | None = None,
+    ) -> bytes: ...
+    @overload
+    def render_png(
+        self,
+        path: str | os.PathLike[str],
+        views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+        section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+        color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+        include_hardware: bool = True,
+        width: int = 1200,
+        height: int = 900,
+        exclude: Sequence[str] | None = None,
+    ) -> str: ...
+    def render_png(
+        self,
+        path: str | os.PathLike[str] | None = None,
+        views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+        section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+        color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+        include_hardware: bool = True,
+        width: int = 1200,
+        height: int = 900,
+        exclude: Sequence[str] | None = None,
+    ) -> str | bytes: ...
     def export_parts(
         self,
         out_dir: str,
@@ -1469,6 +1633,8 @@ class DatumModule:
         self,
         overrides: Mapping[str, ScalarLike] | None = None,
     ) -> Design: ...
+    def cache_stats(self) -> dict[str, int]: ...
+    def clear_cache(self) -> None: ...
     def __getattr__(self, name: str) -> DatumFunction: ...
     def __dir__(self) -> list[str]: ...
 
@@ -1914,7 +2080,45 @@ def raycast(
     include_hardware: bool = False,
     max_distance: ScalarLike | None = None,
     all_hits: bool = False,
+    mode: Literal["exact", "mesh"] = "exact",
+    with_origins: bool = False,
+    deflection: float = 0.05,
 ) -> Any: ...
+@overload
+def render_png(
+    target: Design | Body,
+    path: None = None,
+    views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+    section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+    color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+    include_hardware: bool = True,
+    width: int = 1200,
+    height: int = 900,
+    exclude: Sequence[str] | None = None,
+) -> bytes: ...
+@overload
+def render_png(
+    target: Design | Body,
+    path: str | os.PathLike[str],
+    views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+    section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+    color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+    include_hardware: bool = True,
+    width: int = 1200,
+    height: int = 900,
+    exclude: Sequence[str] | None = None,
+) -> str: ...
+def render_png(
+    target: Design | Body,
+    path: str | os.PathLike[str] | None = None,
+    views: str | Sequence[str | Vec3Scalar] | Vec3Scalar | None = None,
+    section: str | tuple[str | Vec3Scalar, ScalarLike] | None = None,
+    color_by: Literal["body", "flat", "plain", "wireframe"] = "body",
+    include_hardware: bool = True,
+    width: int = 1200,
+    height: int = 900,
+    exclude: Sequence[str] | None = None,
+) -> str | bytes: ...
 
 # ---------------------------------------------------------------------------
 # Native `.datum` compilation & interactive help

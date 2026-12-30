@@ -6,26 +6,33 @@
 //! `mechanism::retention_view` when printed threads are present) and runs with the
 //! Python GIL released (`py.detach`).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use datum_core::accessibility::{self, AccessibilityReport, Reach};
 use datum_core::assembly::{
     self, member_display_names, AssemblyGraph, ClaimKind, LooseReport, SolveResult,
 };
 use datum_core::assembly_collision::{
-    self, CollisionReport, PairFilter, SpringObstacle,
+    self, CollisionReport, PairFilter, SpringObstacle, PREFILTER_MARGIN_MM, PRESS_FIT_ALLOWANCE,
 };
 use datum_core::bodies;
 use datum_core::diag::{render_all_mapped, Diagnostic, Style};
-use datum_core::discharge::Status;
+use datum_core::discharge::{Status, NEAR_BOUNDARY_EPSILON};
+use datum_core::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use datum_core::insertion::{self, HardwareKind, InsertionOrder, OrderOutcome};
 use datum_core::ir::Design;
 use datum_core::mechanism;
 use datum_core::motion_check::{self, MotionReport, Nearest, Shown};
 use datum_core::retention::{self, RetentionReport};
 use datum_occt::OcctBackend;
+use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyMapping, PyString};
 
 use crate::design::PyDiagnostic;
-use crate::session::DesignShared;
+use crate::session::{
+    extract_angle_deg_or_qty, extract_vec3_mm, extract_vec3_scalar, DesignShared, LoweredSession,
+};
 
 // ---------------------------------------------------------------------------
 // 1. Collision check report types
@@ -139,6 +146,85 @@ impl PyCollisionCheckReport {
             self.nuts.len(),
             self.washers.len(),
             self.bolt_hardware.len()
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Rigid-sweep check report types
+// ---------------------------------------------------------------------------
+
+#[pyclass(name = "SweepCollisionInfo", module = "datum._native", from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PySweepCollisionInfo {
+    /// Step index (`1..=steps`, or `0..=steps` when `include_start=True`).
+    #[pyo3(get)]
+    pub step: usize,
+    /// Sweep fraction `step / steps` in `[0.0, 1.0]`.
+    #[pyo3(get)]
+    pub fraction: f64,
+    #[pyo3(get)]
+    pub part_a: String,
+    #[pyo3(get)]
+    pub part_b: String,
+    /// Measured common volume in mm³, when obtained.
+    #[pyo3(get)]
+    pub overlap_mm3: Option<f64>,
+    #[pyo3(get)]
+    pub status: String,
+    #[pyo3(get)]
+    pub detail: String,
+}
+
+#[pymethods]
+impl PySweepCollisionInfo {
+    fn __repr__(&self) -> String {
+        match self.overlap_mm3 {
+            Some(v) => format!(
+                "SweepCollisionInfo(step={}, t={:.3}, {} / {}: {}, overlap={:.4} mm³)",
+                self.step, self.fraction, self.part_a, self.part_b, self.status, v
+            ),
+            None => format!(
+                "SweepCollisionInfo(step={}, t={:.3}, {} / {}: {})",
+                self.step, self.fraction, self.part_a, self.part_b, self.status
+            ),
+        }
+    }
+}
+
+#[pyclass(name = "SweepCheckReport", module = "datum._native", from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PySweepCheckReport {
+    #[pyo3(get)]
+    pub passed: bool,
+    #[pyo3(get)]
+    pub has_collision: bool,
+    #[pyo3(get)]
+    pub steps_checked: usize,
+    #[pyo3(get)]
+    pub first_collision_step: Option<usize>,
+    #[pyo3(get)]
+    pub first_collision_fraction: Option<f64>,
+    #[pyo3(get)]
+    pub collisions: Vec<PySweepCollisionInfo>,
+    #[pyo3(get)]
+    pub rendered: String,
+}
+
+#[pymethods]
+impl PySweepCheckReport {
+    fn __bool__(&self) -> bool {
+        self.passed
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "SweepCheckReport(passed={}, has_collision={}, steps_checked={}, first_collision_step={:?}, collisions={})",
+            self.passed,
+            self.has_collision,
+            self.steps_checked,
+            self.first_collision_step,
+            self.collisions.len()
         )
     }
 }
@@ -1340,6 +1426,687 @@ pub(crate) fn check_motion_on(
 }
 
 // ---------------------------------------------------------------------------
+// Rigid-override collision & pull-out sweep checks (zero re-lowering)
+// ---------------------------------------------------------------------------
+
+/// Error returned by rigid-override collision / sweep checks so unknown body names
+/// surface as `KeyError` (matching `Design.body(name)`) and kernel failures as `RuntimeError`.
+pub(crate) enum CheckError {
+    Key(String),
+    Runtime(String),
+}
+
+impl From<CheckError> for PyErr {
+    fn from(err: CheckError) -> Self {
+        match err {
+            CheckError::Key(msg) => PyKeyError::new_err(msg),
+            CheckError::Runtime(msg) => PyRuntimeError::new_err(msg),
+        }
+    }
+}
+
+/// Rigid override applied to a single body in `check_collisions(move=...)` or
+/// `check_sweep(move=...)`. Rotation (if any) is applied first, then translation.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RigidTransformSpec {
+    pub translate: [f64; 3],
+    pub rotate_axis: Option<[f64; 3]>,
+    pub rotate_angle_rad: f64,
+    pub rotate_origin: Option<[f64; 3]>,
+}
+
+impl RigidTransformSpec {
+    pub(crate) fn is_identity(&self) -> bool {
+        self.translate == [0.0, 0.0, 0.0] && self.rotate_angle_rad == 0.0
+    }
+}
+
+/// Parse `move: Mapping[str, TransformSpec] | None` from Python.
+pub(crate) fn extract_move_map(
+    obj: Option<&Bound<'_, PyAny>>,
+) -> PyResult<BTreeMap<String, RigidTransformSpec>> {
+    let Some(any) = obj else {
+        return Ok(BTreeMap::new());
+    };
+    let mapping = any
+        .cast::<PyMapping>()
+        .map_err(|_| PyTypeError::new_err("`move` must be a mapping of body name to transform"))?;
+    let mut out = BTreeMap::new();
+    for item in mapping.items()?.iter() {
+        let (k, v): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item.extract()?;
+        if !k.is_instance_of::<PyString>() {
+            return Err(PyTypeError::new_err("`move` keys must be body name strings"));
+        }
+        let body_name: String = k.extract()?;
+        let spec = extract_transform_spec(&v, &body_name)?;
+        out.insert(body_name, spec);
+    }
+    Ok(out)
+}
+
+fn extract_transform_spec(
+    obj: &Bound<'_, PyAny>,
+    body_name: &str,
+) -> PyResult<RigidTransformSpec> {
+    if let Ok(mapping) = obj.cast::<PyMapping>() {
+        let mut translate: Option<[f64; 3]> = None;
+        let mut seen_translate_key = false;
+        let mut rotate_axis: Option<[f64; 3]> = None;
+        let mut rotate_angle_rad: f64 = 0.0;
+        let mut rotate_origin: Option<[f64; 3]> = None;
+
+        for item in mapping.items()?.iter() {
+            let (k, v): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item.extract()?;
+            if !k.is_instance_of::<PyString>() {
+                return Err(PyTypeError::new_err(format!(
+                    "move[{body_name:?}] dict keys must be strings"
+                )));
+            }
+            let key: String = k.extract()?;
+            if v.is_none() {
+                continue;
+            }
+            match key.as_str() {
+                "translate" | "move" => {
+                    if seen_translate_key {
+                        return Err(PyValueError::new_err(format!(
+                            "move[{body_name:?}] cannot specify both 'translate' and 'move'"
+                        )));
+                    }
+                    seen_translate_key = true;
+                    translate = Some(extract_vec3_mm(
+                        &v,
+                        &format!("move[{body_name:?}][{key:?}]"),
+                    )?);
+                }
+                "rotate_axis" => {
+                    let ax = extract_vec3_scalar(
+                        &v,
+                        &format!("move[{body_name:?}]['rotate_axis']"),
+                    )?;
+                    let norm = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
+                    if !norm.is_finite() || norm <= 1e-12 {
+                        return Err(PyValueError::new_err(format!(
+                            "move[{body_name:?}]['rotate_axis'] must be a finite non-zero 3-vector"
+                        )));
+                    }
+                    rotate_axis = Some(ax);
+                }
+                "rotate_angle" => {
+                    rotate_angle_rad = extract_angle_deg_or_qty(
+                        &v,
+                        &format!("move[{body_name:?}]['rotate_angle']"),
+                    )?;
+                }
+                "rotate_origin" => {
+                    rotate_origin = Some(extract_vec3_mm(
+                        &v,
+                        &format!("move[{body_name:?}]['rotate_origin']"),
+                    )?);
+                }
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "move[{body_name:?}] has unknown key {other:?}; allowed keys: \
+                         'translate', 'move', 'rotate_axis', 'rotate_angle', 'rotate_origin'"
+                    )));
+                }
+            }
+        }
+
+        if rotate_angle_rad != 0.0 && rotate_axis.is_none() {
+            rotate_axis = Some([0.0, 0.0, 1.0]);
+        }
+
+        return Ok(RigidTransformSpec {
+            translate: translate.unwrap_or([0.0, 0.0, 0.0]),
+            rotate_axis,
+            rotate_angle_rad,
+            rotate_origin,
+        });
+    }
+
+    let translate = extract_vec3_mm(obj, &format!("move[{body_name:?}]"))?;
+    Ok(RigidTransformSpec {
+        translate,
+        rotate_axis: None,
+        rotate_angle_rad: 0.0,
+        rotate_origin: None,
+    })
+}
+
+/// Extract a list of body names from Python. When `allow_single_str` is `true`, a bare
+/// `str` is accepted as a single-element list; otherwise a bare `str` raises `TypeError`
+/// to prevent accidentally iterating characters.
+pub(crate) fn extract_body_name_list(
+    obj: Option<&Bound<'_, PyAny>>,
+    arg_name: &str,
+    allow_single_str: bool,
+) -> PyResult<Vec<String>> {
+    let Some(any) = obj else {
+        return Ok(Vec::new());
+    };
+    if any.is_instance_of::<PyString>() {
+        if allow_single_str {
+            return Ok(vec![any.extract::<String>()?]);
+        }
+        return Err(PyTypeError::new_err(format!(
+            "`{arg_name}` must be a sequence of body names, not a bare str"
+        )));
+    }
+    let iter = any.try_iter().map_err(|_| {
+        PyTypeError::new_err(format!(
+            "`{arg_name}` must be a sequence of body name strings"
+        ))
+    })?;
+    let mut names = Vec::new();
+    for item_res in iter {
+        let item = item_res?;
+        if !item.is_instance_of::<PyString>() {
+            return Err(PyTypeError::new_err(format!(
+                "every entry in `{arg_name}` must be a str"
+            )));
+        }
+        names.push(item.extract::<String>()?);
+    }
+    Ok(names)
+}
+
+fn validate_body_names<'a>(
+    sess: &LoweredSession,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<(), CheckError> {
+    for wanted in names {
+        if !sess.bodies.iter().any(|b| b.name == wanted) {
+            let avail: Vec<String> = sess.bodies.iter().map(|b| format!("{:?}", b.name)).collect();
+            return Err(CheckError::Key(format!(
+                "no body named {wanted:?}; available: [{}]",
+                avail.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn apply_rigid_spec(
+    sess: &mut LoweredSession,
+    handle: Handle,
+    spec: &RigidTransformSpec,
+) -> Result<Handle, String> {
+    let mut h = handle;
+    if spec.rotate_angle_rad != 0.0 {
+        let axis = spec.rotate_axis.unwrap_or([0.0, 0.0, 1.0]);
+        h = sess.locate_rotated(h, axis, spec.rotate_angle_rad, spec.rotate_origin)?;
+    }
+    if spec.translate != [0.0, 0.0, 0.0] {
+        h = sess.locate_translated(h, spec.translate[0], spec.translate[1], spec.translate[2])?;
+    }
+    Ok(h)
+}
+
+fn conservative_bbox(backend: &mut OcctBackend, handle: Handle) -> Option<BBox> {
+    let b = backend.measure_bbox(handle).ok()?;
+    let sane = (0..3).all(|k| b.min[k].is_finite() && b.max[k].is_finite() && b.min[k] <= b.max[k]);
+    sane.then_some(b)
+}
+
+fn shift_bbox(b: BBox, shift: [f64; 3]) -> BBox {
+    BBox {
+        min: [
+            b.min[0] + shift[0],
+            b.min[1] + shift[1],
+            b.min[2] + shift[2],
+        ],
+        max: [
+            b.max[0] + shift[0],
+            b.max[1] + shift[1],
+            b.max[2] + shift[2],
+        ],
+    }
+}
+
+fn bbox_prefilter_gap(a: Option<BBox>, b: Option<BBox>) -> Option<f64> {
+    let (a, b) = (a?, b?);
+    let gap = (0..3)
+        .map(|k| (a.min[k] - b.max[k]).max(b.min[k] - a.max[k]))
+        .fold(f64::NEG_INFINITY, f64::max);
+    (gap.is_finite() && gap > PREFILTER_MARGIN_MM).then_some(gap)
+}
+
+fn judge_common_volume(res: GeometryResult<f64>) -> (Option<f64>, Status, String) {
+    match res {
+        Ok(vol) if vol.is_finite() => {
+            let status = if (vol - PRESS_FIT_ALLOWANCE).abs() <= NEAR_BOUNDARY_EPSILON {
+                Status::Indeterminate
+            } else if vol <= PRESS_FIT_ALLOWANCE {
+                Status::Pass
+            } else {
+                Status::Fail
+            };
+            let detail = match status {
+                Status::Pass => format!(
+                    "common volume {vol:.4} mm³ within allowance ({PRESS_FIT_ALLOWANCE:.1} mm³): no collision"
+                ),
+                Status::Fail => format!(
+                    "common volume {vol:.4} mm³ exceeds allowance ({PRESS_FIT_ALLOWANCE:.1} mm³): parts collide"
+                ),
+                Status::Indeterminate => format!(
+                    "common volume {vol:.4} mm³ is within the determinism band of the {PRESS_FIT_ALLOWANCE:.1} mm³ allowance (indeterminate)"
+                ),
+            };
+            (Some(vol), status, detail)
+        }
+        Ok(vol) => (
+            None,
+            Status::Indeterminate,
+            format!("non-finite common volume ({vol}); left indeterminate"),
+        ),
+        Err(e) => (
+            None,
+            Status::Indeterminate,
+            format!(
+                "could not measure common volume: {}; left indeterminate",
+                e.message
+            ),
+        ),
+    }
+}
+
+fn prefilter_apart_detail(gap: f64) -> String {
+    format!(
+        "bounding boxes {gap:.4} mm apart (prefilter margin {PREFILTER_MARGIN_MM:.1} mm): \
+         common volume provably 0 mm³: no collision"
+    )
+}
+
+/// Evaluate pairwise collisions directly against `sess.bodies` with rigid overrides and
+/// exclusions, reclaiming all temporary displaced handles via `arena_mark`/`arena_truncate`.
+pub(crate) fn check_collisions_override(
+    sess: &mut LoweredSession,
+    exhaustive: bool,
+    move_map: &BTreeMap<String, RigidTransformSpec>,
+    exclude: &[String],
+    include_hardware: bool,
+) -> Result<PyCollisionCheckReport, CheckError> {
+    validate_body_names(
+        sess,
+        move_map
+            .keys()
+            .map(String::as_str)
+            .chain(exclude.iter().map(String::as_str)),
+    )?;
+
+    let mark = sess.backend.arena_mark();
+    let res = check_collisions_override_inner(sess, exhaustive, move_map, exclude, include_hardware);
+    let _ = sess.backend.arena_truncate(mark);
+    res
+}
+
+fn check_collisions_override_inner(
+    sess: &mut LoweredSession,
+    exhaustive: bool,
+    move_map: &BTreeMap<String, RigidTransformSpec>,
+    exclude: &[String],
+    include_hardware: bool,
+) -> Result<PyCollisionCheckReport, CheckError> {
+    struct ActiveBody {
+        name: String,
+        kind: String,
+        is_hardware: bool,
+        handle: Handle,
+        bbox: Option<BBox>,
+        moved: bool,
+    }
+
+    let exclude_set: BTreeSet<&str> = exclude.iter().map(String::as_str).collect();
+    let body_snapshots: Vec<_> = sess
+        .bodies
+        .iter()
+        .filter(|b| !exclude_set.contains(b.name.as_str()) && (!b.is_hardware || include_hardware))
+        .map(|b| (b.name.clone(), b.kind.clone(), b.is_hardware, b.handle))
+        .collect();
+
+    let mut active = Vec::with_capacity(body_snapshots.len());
+    for (name, kind, is_hardware, base_handle) in body_snapshots {
+        let (handle, moved) = match move_map.get(&name) {
+            Some(spec) if !spec.is_identity() => {
+                let h = apply_rigid_spec(sess, base_handle, spec).map_err(CheckError::Runtime)?;
+                (h, true)
+            }
+            _ => (base_handle, false),
+        };
+        let bbox = if exhaustive {
+            None
+        } else {
+            conservative_bbox(&mut sess.backend, handle)
+        };
+        active.push(ActiveBody {
+            name,
+            kind,
+            is_hardware,
+            handle,
+            bbox,
+            moved,
+        });
+    }
+
+    let mut pairs = Vec::new();
+    let mut failed_pairs = Vec::new();
+    let mut nuts = Vec::new();
+    let mut washers = Vec::new();
+    let mut bolt_hardware = Vec::new();
+    let mut springs = Vec::new();
+    let mut lines = Vec::new();
+    let mut has_collision = false;
+    let mut has_indeterminate = false;
+
+    for i in 0..active.len() {
+        for j in (i + 1)..active.len() {
+            let a = &active[i];
+            let b = &active[j];
+
+            if !a.is_hardware && !b.is_hardware {
+                let (overlap_mm3, status, detail) =
+                    if let Some(gap) = bbox_prefilter_gap(a.bbox, b.bbox) {
+                        (Some(0.0), Status::Pass, prefilter_apart_detail(gap))
+                    } else {
+                        judge_common_volume(sess.backend.common_volume(a.handle, b.handle))
+                    };
+                let status_str = status.tag().to_string();
+                if status == Status::Fail {
+                    has_collision = true;
+                } else if status == Status::Indeterminate {
+                    has_indeterminate = true;
+                }
+                if status != Status::Pass {
+                    lines.push(format!(
+                        "collision {}: `{}` and `{}` — {}",
+                        status_str, a.name, b.name, detail
+                    ));
+                }
+                let info = PyCollisionPairInfo {
+                    part_a: a.name.clone(),
+                    part_b: b.name.clone(),
+                    overlap_mm3,
+                    status: status_str,
+                    detail,
+                };
+                if status == Status::Fail {
+                    failed_pairs.push(info.clone());
+                }
+                pairs.push(info);
+            } else {
+                // Only check hardware pairs when at least one of the two bodies was displaced;
+                // an unmoved fastener threaded into its unmoved tapped hole is intentional.
+                if !(a.moved || b.moved) {
+                    continue;
+                }
+                let (overlap_mm3, status, detail) =
+                    if let Some(gap) = bbox_prefilter_gap(a.bbox, b.bbox) {
+                        (Some(0.0), Status::Pass, prefilter_apart_detail(gap))
+                    } else {
+                        judge_common_volume(sess.backend.common_volume(a.handle, b.handle))
+                    };
+                let status_str = status.tag().to_string();
+                if status == Status::Fail {
+                    has_collision = true;
+                } else if status == Status::Indeterminate {
+                    has_indeterminate = true;
+                }
+
+                let (hw, other) = if a.is_hardware { (a, b) } else { (b, a) };
+                let hw_kind = match hw.kind.as_str() {
+                    "nut" => "nut",
+                    "washer" => "washer",
+                    "spring" => "spring",
+                    _ => "bolt_hardware",
+                };
+                if status != Status::Pass {
+                    lines.push(format!(
+                        "{hw_kind} collision {status_str}: `{}` vs `{}` — {detail}",
+                        hw.name, other.name
+                    ));
+                }
+                let hw_info = PyHardwareCollisionInfo {
+                    kind: hw_kind.to_string(),
+                    part: hw.name.clone(),
+                    other: other.name.clone(),
+                    overlap_mm3,
+                    status: status_str,
+                    detail,
+                };
+                match hw_kind {
+                    "nut" => nuts.push(hw_info),
+                    "washer" => washers.push(hw_info),
+                    "spring" => springs.push(hw_info),
+                    _ => bolt_hardware.push(hw_info),
+                }
+            }
+        }
+    }
+
+    let passed = !has_collision && !has_indeterminate;
+    let rendered = lines.join("\n");
+
+    Ok(PyCollisionCheckReport {
+        passed,
+        has_collision,
+        pairs,
+        failed_pairs,
+        nuts,
+        washers,
+        bolt_hardware,
+        springs,
+        warnings: Vec::new(),
+        rendered,
+    })
+}
+
+/// Sweep `swept_names` linearly by `delta` across `steps` steps against all non-excluded
+/// non-swept bodies in `sess`, reclaiming temporary handles after every step.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_sweep_on(
+    sess: &mut LoweredSession,
+    swept_names: &[String],
+    delta: [f64; 3],
+    steps: usize,
+    exclude: &[String],
+    move_map: &BTreeMap<String, RigidTransformSpec>,
+    include_hardware: bool,
+    stop_on_collision: bool,
+    include_start: bool,
+) -> Result<PySweepCheckReport, CheckError> {
+    validate_body_names(
+        sess,
+        swept_names
+            .iter()
+            .map(String::as_str)
+            .chain(exclude.iter().map(String::as_str))
+            .chain(move_map.keys().map(String::as_str)),
+    )?;
+
+    let outer_mark = sess.backend.arena_mark();
+    let res = check_sweep_on_inner(
+        sess,
+        swept_names,
+        delta,
+        steps,
+        exclude,
+        move_map,
+        include_hardware,
+        stop_on_collision,
+        include_start,
+    );
+    let _ = sess.backend.arena_truncate(outer_mark);
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_sweep_on_inner(
+    sess: &mut LoweredSession,
+    swept_names: &[String],
+    delta: [f64; 3],
+    steps: usize,
+    exclude: &[String],
+    move_map: &BTreeMap<String, RigidTransformSpec>,
+    include_hardware: bool,
+    stop_on_collision: bool,
+    include_start: bool,
+) -> Result<PySweepCheckReport, CheckError> {
+    struct PreparedBody {
+        name: String,
+        is_hardware: bool,
+        handle: Handle,
+        bbox: Option<BBox>,
+        static_moved: bool,
+    }
+
+    let swept_set: BTreeSet<&str> = swept_names.iter().map(String::as_str).collect();
+    let exclude_set: BTreeSet<&str> = exclude.iter().map(String::as_str).collect();
+
+    let body_snapshots: Vec<_> = sess
+        .bodies
+        .iter()
+        .filter(|b| !exclude_set.contains(b.name.as_str()))
+        .map(|b| (b.name.clone(), b.is_hardware, b.handle))
+        .collect();
+
+    let mut swept = Vec::new();
+    let mut obstacles = Vec::new();
+
+    for (name, is_hardware, orig_handle) in body_snapshots {
+        let is_swept = swept_set.contains(name.as_str());
+        if !is_swept && is_hardware && !include_hardware {
+            continue;
+        }
+        let (handle, static_moved) = match move_map.get(&name) {
+            Some(spec) if !spec.is_identity() => {
+                let h = apply_rigid_spec(sess, orig_handle, spec).map_err(CheckError::Runtime)?;
+                (h, true)
+            }
+            _ => (orig_handle, false),
+        };
+        let bbox = conservative_bbox(&mut sess.backend, handle);
+        let prepared = PreparedBody {
+            name,
+            is_hardware,
+            handle,
+            bbox,
+            static_moved,
+        };
+        if is_swept {
+            swept.push(prepared);
+        } else {
+            obstacles.push(prepared);
+        }
+    }
+
+    let start_step = if include_start { 0 } else { 1 };
+    let mut collisions = Vec::new();
+    let mut lines = Vec::new();
+    let mut steps_checked = 0usize;
+    let mut first_collision_step: Option<usize> = None;
+    let mut first_collision_fraction: Option<f64> = None;
+    let mut has_collision = false;
+    let mut has_indeterminate = false;
+
+    for step_idx in start_step..=steps {
+        let fraction = step_idx as f64 / steps as f64;
+        let shift = [
+            delta[0] * fraction,
+            delta[1] * fraction,
+            delta[2] * fraction,
+        ];
+        let step_moved = shift[0] != 0.0 || shift[1] != 0.0 || shift[2] != 0.0;
+
+        let step_mark = sess.backend.arena_mark();
+        let mut step_had_fail = false;
+
+        let step_res: Result<(), CheckError> = (|| {
+            for s in &swept {
+                let s_moved = s.static_moved || step_moved;
+                let s_bbox = s.bbox.map(|b| shift_bbox(b, shift));
+                let mut displaced_handle: Option<Handle> = None;
+
+                for o in &obstacles {
+                    // At t == 0 with no static pre-displacement, skip unmoved hardware pairs
+                    // (e.g. a bolt threaded into an unmoved part's tapped hole).
+                    if (s.is_hardware || o.is_hardware) && !(s_moved || o.static_moved) {
+                        continue;
+                    }
+                    if bbox_prefilter_gap(s_bbox, o.bbox).is_some() {
+                        continue;
+                    }
+                    let h_s = match displaced_handle {
+                        Some(h) => h,
+                        None => {
+                            let h = if step_moved {
+                                sess.locate_translated(s.handle, shift[0], shift[1], shift[2])
+                                    .map_err(CheckError::Runtime)?
+                            } else {
+                                s.handle
+                            };
+                            displaced_handle = Some(h);
+                            h
+                        }
+                    };
+                    let (overlap_mm3, status, detail) =
+                        judge_common_volume(sess.backend.common_volume(h_s, o.handle));
+                    if status != Status::Pass {
+                        let status_str = status.tag().to_string();
+                        if status == Status::Fail {
+                            has_collision = true;
+                            step_had_fail = true;
+                            if first_collision_step.is_none() {
+                                first_collision_step = Some(step_idx);
+                                first_collision_fraction = Some(fraction);
+                            }
+                        } else if status == Status::Indeterminate {
+                            has_indeterminate = true;
+                        }
+                        lines.push(format!(
+                            "sweep step {step_idx}/{steps} (t={fraction:.3}) {status_str}: \
+                             `{}` and `{}` — {detail}",
+                            s.name, o.name
+                        ));
+                        collisions.push(PySweepCollisionInfo {
+                            step: step_idx,
+                            fraction,
+                            part_a: s.name.clone(),
+                            part_b: o.name.clone(),
+                            overlap_mm3,
+                            status: status_str,
+                            detail,
+                        });
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        let _ = sess.backend.arena_truncate(step_mark);
+        step_res?;
+
+        steps_checked += 1;
+        if stop_on_collision && step_had_fail {
+            break;
+        }
+    }
+
+    let passed = !has_collision && !has_indeterminate;
+    let rendered = lines.join("\n");
+
+    Ok(PySweepCheckReport {
+        passed,
+        has_collision,
+        steps_checked,
+        first_collision_step,
+        first_collision_fraction,
+        collisions,
+        rendered,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -1571,6 +2338,254 @@ with ThreadPoolExecutor(max_workers=4) as ex:
 assert len(vols) == 4
 for a, b in zip(vols, vols[1:]):
     assert b > a
+"#,
+            )
+            .unwrap();
+            py.run(&script, Some(&locals), Some(&locals)).unwrap();
+        });
+    }
+
+    #[test]
+    fn rigid_override_collisions_sweep_and_arena_stability() {
+        Python::initialize();
+        Python::attach(|py| {
+            // Bolted assembly: base has a tapped 2.5mm hole (smaller than M3 3.0mm shank),
+            // top has a 3.4mm clearance hole, M3x10 cap screw sits on top of `top` and
+            // threads into `base`.
+            let bolted_src = r#"
+struct BoltSite { d: Length }
+fn main() {
+    process fdm;
+    let base = box(30mm, 30mm, 8mm);
+    let top = box(30mm, 30mm, 4mm);
+    let hb = move(cylinder(2.5mm, 12mm, datum_z()), 15mm, 15mm, -2mm);
+    let ht = move(cylinder(3.4mm, 8mm, datum_z()), 15mm, 15mm, -2mm);
+    let base_p = cut(base, hb);
+    let top_p = cut(top, ht);
+    base_p.material = pla;
+    top_p.material = pla;
+    let mb = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 8mm);
+    let mt = move(cylinder(1mm, 1mm, datum_z()), 15mm, 15mm, 0mm);
+    let s = BoltSite { d: 3.4mm };
+    bolt(provide(base_p.top, s, mb), provide(top_p.bot, s, mt), cap_screw(M3, 10));
+    emit assembly(base_p, top_p);
+}
+"#;
+            let colliding_src = r#"
+struct Pad { d: Length }
+fn main() {
+    process fdm;
+    let base = box(40mm, 40mm, 10mm);
+    let lid = box(20mm, 20mm, 10mm);
+    let m_base = move(cylinder(1mm, 1mm, datum_z()), 20mm, 20mm, 5mm);
+    let m_lid = move(cylinder(1mm, 1mm, datum_z()), 10mm, 10mm, 0mm);
+    let fit = Pad { d: 1mm };
+    glue(provide(base.top, fit, m_base), provide(lid.bot, fit, m_lid));
+    emit assembly(base, lid);
+}
+"#;
+            let bolted = compile_datum(py, bolted_src, None, false, None).unwrap();
+            let colliding = compile_datum(py, colliding_src, None, false, None).unwrap();
+
+            // Capture baseline arena length after initial lowering
+            let (_, session) = bolted.get_or_init_session().unwrap();
+            let arena_before = {
+                let sess = crate::session::lock_session(&session).unwrap();
+                datum_core::geom::GeometryBackend::arena_len(&*sess.backend)
+            };
+
+            let py_bolted = Py::new(py, bolted).unwrap();
+            let py_colliding = Py::new(py, colliding).unwrap();
+            let locals = PyDict::new(py);
+            locals.set_item("bolted", py_bolted.clone_ref(py)).unwrap();
+            locals.set_item("colliding", py_colliding).unwrap();
+            locals
+                .set_item(
+                    "unit",
+                    pyo3::wrap_pyfunction!(crate::quantity::unit, py).unwrap(),
+                )
+                .unwrap();
+
+            let script = CString::new(
+                r#"
+from array import array
+mm = unit(1.0, "mm")
+deg = unit(1.0, "deg")
+
+# Identify hardware body name in bolted assembly
+hw_bodies = [b for b in bolted.bodies(include_hardware=True) if b.is_hardware]
+assert len(hw_bodies) == 1
+bolt_name = hw_bodies[0].name
+
+# 1. Unmoved bolt vs tapped base_p must NOT report a false collision when excluding top_p
+#    or applying an identity move.
+r_excl_top = bolted.check_collisions(exclude=["top_p"])
+assert r_excl_top.passed is True
+assert r_excl_top.has_collision is False
+
+r_zero_move = bolted.check_collisions(move={"top_p": (0.0, 0.0, 0.0)})
+assert r_zero_move.passed is True
+
+# 2. Moving top_p upward by +2mm hits the cap screw head (bolt_hardware collision)
+r_hit_bolt = bolted.check_collisions(move={"top_p": (0, 0, 2 * mm)})
+assert r_hit_bolt.passed is False
+assert r_hit_bolt.has_collision is True
+assert len(r_hit_bolt.bolt_hardware) == 1
+assert r_hit_bolt.bolt_hardware[0].status == "FAIL"
+assert r_hit_bolt.bolt_hardware[0].overlap_mm3 > 1.0
+
+# 3. Same move with bolt excluded OR include_hardware=False passes cleanly
+r_excl_bolt = bolted.check_collisions(move={"top_p": (0, 0, 2 * mm)}, exclude=[bolt_name])
+assert r_excl_bolt.passed is True
+r_no_hw = bolted.check_collisions(move={"top_p": (0, 0, 2 * mm)}, include_hardware=False)
+assert r_no_hw.passed is True
+
+# 4. Moving a colliding part out of collision & excluding it
+assert colliding.check_collisions().has_collision is True
+r_fixed = colliding.check_collisions(move={"lid": array("d", [0.0, 0.0, 5.0])})
+assert r_fixed.passed is True and r_fixed.has_collision is False
+r_excluded = colliding.check_collisions(exclude=["lid"])
+assert r_excluded.passed is True
+
+# 5. Moving a clean part INTO collision using dict rotation + translation
+r_rot_hit = bolted.check_collisions(
+    move={
+        "top_p": {
+            "rotate_axis": (1, 0, 0),
+            "rotate_angle": 180.0,  # float degrees
+            "rotate_origin": (15 * mm, 15 * mm, 8 * mm),
+            "translate": (0, 0, 0),
+        }
+    },
+    include_hardware=False,
+)
+assert r_rot_hit.passed is False
+assert r_rot_hit.has_collision is True
+assert len(r_rot_hit.failed_pairs) == 1
+
+# Same using Angle Quantity for rotate_angle
+r_rot_qty = bolted.check_collisions(
+    move={
+        "top_p": {
+            "rotate_axis": (1, 0, 0),
+            "rotate_angle": 180 * deg,
+            "rotate_origin": (15, 15, 8),
+        }
+    },
+    include_hardware=False,
+)
+assert r_rot_qty.has_collision is True
+
+# 6. Unknown body name raises KeyError listing available names
+try:
+    bolted.check_collisions(move={"no_such_part": (1, 0, 0)})
+    assert False, "expected KeyError"
+except KeyError as e:
+    assert "no_such_part" in str(e) and "base_p" in str(e)
+
+try:
+    bolted.check_collisions(exclude=["no_such_part"])
+    assert False, "expected KeyError"
+except KeyError as e:
+    assert "no_such_part" in str(e)
+
+# 7. Sweep: pulling top_p straight up (+Z) hits the bolt at step 1
+sw_blocked = bolted.check_sweep("top_p", (0, 0, 20 * mm), steps=10)
+assert sw_blocked.passed is False
+assert bool(sw_blocked) is False
+assert sw_blocked.has_collision is True
+assert sw_blocked.steps_checked == 10
+assert sw_blocked.first_collision_step == 1
+assert abs(sw_blocked.first_collision_fraction - 0.1) < 1e-9
+assert any(c.part_b == bolt_name and c.status == "FAIL" for c in sw_blocked.collisions)
+
+# stop_on_collision=True stops at first colliding step
+sw_stop = bolted.check_sweep("top_p", (0, 0, 20), steps=10, stop_on_collision=True)
+assert sw_stop.passed is False
+assert sw_stop.steps_checked == 1
+assert sw_stop.first_collision_step == 1
+
+# Removing the blocking bolt makes the pull-out sweep pass
+sw_clear = bolted.check_sweep("top_p", (0, 0, 20 * mm), steps=10, exclude=[bolt_name])
+assert sw_clear.passed is True
+assert bool(sw_clear) is True
+assert sw_clear.has_collision is False
+assert sw_clear.steps_checked == 10
+assert sw_clear.first_collision_step is None
+assert sw_clear.first_collision_fraction is None
+assert sw_clear.collisions == []
+
+# Sweeping multiple times in a loop to verify arena stability
+for k in range(15):
+    r = bolted.check_collisions(move={"top_p": (0, 0, float(k + 1))}, exclude=[bolt_name])
+    assert r.passed is True
+    s = bolted.check_sweep(["top_p"], (0, 0, 10), steps=5, exclude=[bolt_name])
+    assert s.passed is True
+"#,
+            )
+            .unwrap();
+            py.run(&script, Some(&locals), Some(&locals)).unwrap();
+
+            let arena_after = {
+                let sess = crate::session::lock_session(&session).unwrap();
+                datum_core::geom::GeometryBackend::arena_len(&*sess.backend)
+            };
+            assert_eq!(
+                arena_before, arena_after,
+                "temporary handles leaked in kernel arena: before={arena_before:?}, after={arena_after:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn datum_module_memory_brep_cache_reuses_unchanged_parts() {
+        Python::initialize();
+        Python::attach(|py| {
+            let src = r#"
+pub fn gear_widget(theta: Angle = 0deg) -> Solid {
+    let gear = spur_gear(2mm, 16, 20deg, 6mm);
+    let bore = move(cylinder(6mm, 10mm, datum_z()), 0mm, 0mm, -2mm);
+    let bored = cut(gear, bore);
+    return rotate(bored, 0, 0, 1, theta);
+}
+"#;
+            let module = module_from_source(py, src, "gear_widget.datum").unwrap();
+            let locals = PyDict::new(py);
+            locals.set_item("mod", Py::new(py, module).unwrap()).unwrap();
+            locals
+                .set_item(
+                    "unit",
+                    pyo3::wrap_pyfunction!(crate::quantity::unit, py).unwrap(),
+                )
+                .unwrap();
+
+            let script = CString::new(
+                r#"
+deg = unit(1.0, "deg")
+mod.clear_cache()
+s0 = mod.cache_stats()
+assert s0["hits"] == 0 and s0["entries"] == 0
+
+d0 = mod.gear_widget(theta=0 * deg)
+m0 = d0.measure()
+f0 = d0.face_origins()
+s1 = mod.cache_stats()
+assert s1["entries"] > 0
+
+d30 = mod.gear_widget(theta=30 * deg)
+m30 = d30.measure()
+f30 = d30.face_origins()
+s2 = mod.cache_stats()
+assert s2["hits"] > s1["hits"], f"expected cache hits on second angle: {s1} -> {s2}"
+
+# Exact geometry, face count, and face origins must match across cache hit
+assert abs(m30.volume_mm3 - m0.volume_mm3) < 1e-4
+assert len(f30) == len(f0)
+assert any(f.shape_kind == "cylinder" and f.exact for f in f30)
+assert any(f.shape_kind == "gear" and f.exact for f in f30)
+
+mod.clear_cache()
+assert mod.cache_stats()["entries"] == 0
 "#,
             )
             .unwrap();

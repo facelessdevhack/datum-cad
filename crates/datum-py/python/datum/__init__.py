@@ -83,6 +83,8 @@ from ._native import (
     SlotBinding,
     Solid,
     StandardPart,
+    SweepCheckReport,
+    SweepCollisionInfo,
     ThroughHole,
     VerifyReport,
     import_datum,
@@ -1525,20 +1527,31 @@ def raycast(
     include_hardware: bool = False,
     max_distance: Quantity | float | None = None,
     all_hits: bool = False,
+    mode: str = "exact",
+    with_origins: bool = False,
+    deflection: float = 0.05,
 ) -> Any:
     """Cast one or many rays against a :class:`Body`, :class:`Design`, or :class:`HistoryNode`.
 
     Args:
         target: Solid target (`Body`, `Design`, or `HistoryNode`).
         origins: Single 3D point `(x, y, z)` or batch `(N, 3)` list/NumPy/`ArrayBuffer` (mm).
+            Broadcasts `(3,)` or `(1, 3)` against `(N, 3)` `dirs`.
         dirs: Single direction `(dx, dy, dz)` or batch `(N, 3)` directions (normalized automatically).
+            Broadcasts `(3,)` or `(1, 3)` against `(N, 3)` `origins`.
         include_hardware: Include placed fasteners, nuts, and springs when `target` is a `Design`.
         max_distance: Optional maximum hit distance in mm (or `Length` `Quantity`).
         all_hits: When `False` (default), return nearest hit (`RayHit | None` for single ray,
             `list[RayHit | None]` for batch). When `True`, return all sorted hits (`list[RayHit]`
             or `list[list[RayHit]]`).
+        mode: `"exact"` (default, exact B-rep intersections) or `"mesh"` (cached parallel
+            triangle-BVH traversal at `deflection` mm).
+        with_origins: When `False` (default), `hit.face_origin` is resolved lazily on first
+            attribute access. When `True`, resolve face-origin provenance eagerly.
+        deflection: Tessellation deflection in mm (used for mesh-BVH traversal and normal/face
+            lookup; default `0.05`).
 
-    Example: `hit = datum.raycast(design, (10, 5, 50), (0, 0, -1))`
+    Example: `hit = datum.raycast(design, (10, 5, 50), (0, 0, -1), mode="mesh")`
     """
     return _native.raycast(
         target,
@@ -1547,6 +1560,68 @@ def raycast(
         include_hardware=include_hardware,
         max_distance=max_distance,
         all_hits=all_hits,
+        mode=mode,
+        with_origins=with_origins,
+        deflection=deflection,
+    )
+
+
+def render_png(
+    target: Design | Body,
+    path: str | os.PathLike[str] | None = None,
+    views: str | Sequence[str | tuple[float, float, float]] | tuple[float, float, float] | None = None,
+    section: str | tuple[str | tuple[float, float, float], float | Quantity] | None = None,
+    color_by: str = "body",
+    include_hardware: bool = True,
+    width: int = 1200,
+    height: int = 900,
+    exclude: Sequence[str] | None = None,
+) -> str | bytes:
+    """Render a :class:`Design` or :class:`Body` to a deterministic PNG image.
+
+    Reuses datum's offscreen renderer (`color_by="body" | "flat" | "plain"`) or pure-CPU
+    4-view engineering drawing pipeline (`color_by="wireframe"`).
+
+    Args:
+        target: A :class:`Design` (single part or assembly) or :class:`Body` (including
+            `Body.moved(...)` / `Body.rotated(...)`).
+        path: Output file path (`str` or `os.PathLike`). When `None`, returns raw PNG `bytes`.
+            When provided, creates parent directories as needed, writes atomically, and returns
+            the resolved path `str`.
+        views: Camera view specification:
+            - `None` (default): 2x2 grid `["front", "right", "top", "iso"]` with view titles.
+            - Named view string: `"front"`, `"back"`, `"left"`, `"right"`, `"top"`, `"bottom"`,
+              `"iso"`, or `"iso_back"` / `"iso-back"`.
+            - Custom 3-vector `(dx, dy, dz)` looking FROM `(dx, dy, dz)` toward the origin.
+            - Sequence of 1..9 named views and/or custom 3-vectors tiled into a clean grid.
+        section: Optional clipping plane removing material on the positive side (with filled
+            cut caps in shaded/flat modes):
+            - String spec such as `"x=0"`, `"y=5"`, `"z=10mm"`, `"-z=10"` (leading `-` flips
+              the cut normal to inspect the opposite side).
+            - 2-tuple `(axis_or_normal, offset)` such as `("z", 10 * mm)`, `("-y", 0.0)`, or
+              `((1.0, 1.0, 0.0), 5.0)`.
+        color_by: `"body"` (shaded per-body palette with black edges, default), `"flat"`
+            (unshaded per-body colors), `"plain"` (shaded monochrome grey with black edges), or
+            `"wireframe"` (pure-CPU 4-view orthographic + iso engineering drawing sheet).
+        include_hardware: Include placed fasteners, nuts, and springs on `Design` (default `True`).
+        width: Output image width in pixels (`1..=8192`, default `1200`).
+        height: Output image height in pixels (`1..=8192`, default `900`).
+        exclude: Optional sequence of body names to omit when rendering a `Design` (`KeyError`
+            on unknown names).
+
+    Example: `design.render_png("out/iso.png", views="iso", section="z=5mm")`
+    """
+    excl = list(exclude) if exclude is not None else None
+    return _native.render_png(
+        target,
+        path=path,
+        views=views,
+        section=section,
+        color_by=color_by,
+        include_hardware=include_hardware,
+        width=width,
+        height=height,
+        exclude=excl,
     )
 
 
@@ -1649,16 +1724,17 @@ _HELP_CATEGORIES: list[tuple[str, str]] = [
     (
         "assembly_checks",
         "Composable Structured Assembly Checks (share cached kernel session, GIL-free):\n"
-        "  Design.check_collisions(exhaustive=False) -> CollisionCheckReport\n"
+        "  Design.check_collisions(exhaustive=False, move=None, exclude=None, include_hardware=True) -> CollisionCheckReport\n"
+        "  Design.check_sweep(bodies, delta, steps=10, exclude=None, move=None, ...) -> SweepCheckReport\n"
         "  Design.check_retention()                  -> RetentionCheckReport\n"
         "  Design.check_insertion()                  -> InsertionCheckReport\n"
         "  Design.check_accessibility(in_order=True) -> AccessibilityCheckReport\n"
         "  Design.check_motion(steps=0)              -> MotionCheckReport\n"
         "  AssemblyReport sub-reports: .collisions_report, .retention_report,\n"
         "    .insertion_report, .accessibility_report, .motion_report\n"
-        "  Types: CollisionPairInfo, HardwareCollisionInfo, LoosePartInfo, RetentionClaimInfo,\n"
-        "         RestContactInfo, InsertionStepInfo, FastenerAccessInfo,\n"
-        "         MotionPairInfo, MotionGapInfo, MotionSweepInfo",
+        "  Types: CollisionPairInfo, HardwareCollisionInfo, SweepCollisionInfo, SweepCheckReport,\n"
+        "         LoosePartInfo, RetentionClaimInfo, RestContactInfo, InsertionStepInfo,\n"
+        "         FastenerAccessInfo, MotionPairInfo, MotionGapInfo, MotionSweepInfo",
     ),
     (
         "interop",
@@ -1670,12 +1746,14 @@ _HELP_CATEGORIES: list[tuple[str, str]] = [
         "  Design.meshes(deflection=0.05, include_hardware=False) -> list[PlacedMesh] (.world_mesh())\n"
         "  Design.brep() -> Brep (exact analytic + NURBS B-rep topology)\n"
         "  Design.to_step_bytes() / .to_step_str() / .to_stl_bytes()\n"
-        "  Design.export_step() / .export_stl() / .export_parts() / .export_fusion()",
+        "  Design.export_step() / .export_stl() / .export_parts() / .export_fusion()\n"
+        "  Design.render_png() / Body.render_png() / render_png(target, ...)",
     ),
 ]
 
 _METHOD_HELP_ALIASES: dict[str, str] = {
     "check_collisions": "Design.check_collisions",
+    "check_sweep": "Design.check_sweep",
     "check_retention": "Design.check_retention",
     "check_insertion": "Design.check_insertion",
     "check_accessibility": "Design.check_accessibility",
@@ -1898,6 +1976,7 @@ __all__ = [
     "overlap_volume",
     "section",
     "raycast",
+    "render_png",
     # Printability & overhang analysis types
     "OverhangRegion",
     "PrintabilityReport",
@@ -1905,6 +1984,8 @@ __all__ = [
     "CollisionPairInfo",
     "HardwareCollisionInfo",
     "CollisionCheckReport",
+    "SweepCollisionInfo",
+    "SweepCheckReport",
     "LoosePartInfo",
     "RetentionClaimInfo",
     "RestContactInfo",

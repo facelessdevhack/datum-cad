@@ -35,7 +35,9 @@ mod viewer;
 mod written;
 
 pub use display_meshes::DisplayMeshStats;
-pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
+pub use geom_cache::{
+    geom_source_hash, GeomCacheStats, MemoryGeomCache, MemoryGeomCacheStats, GEOM_CACHE_ENTRY_DIR,
+};
 pub use written::{not_written, stl_bytes, write_print_stl, PrintStl, STL_HEADER};
 
 /// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
@@ -1380,6 +1382,9 @@ pub struct OcctBackend {
     /// The P4 persistent geometry cache (`src/geom_cache.rs`): on unless
     /// `DATUM_GEOM_CACHE=off` when the backend is created.
     geom_cache: geom_cache::GeomCache,
+    /// Optional shared in-memory geometry cache consulted before the disk cache and
+    /// inherited by parallel lowering workers.
+    memory_cache: Option<std::sync::Arc<geom_cache::MemoryGeomCache>>,
     /// The shortest build the geometry cache stores (`GEOM_CACHE_MIN_BUILD` unless a test
     /// lowers it).
     geom_cache_min_build: std::time::Duration,
@@ -1912,6 +1917,7 @@ impl OcctBackend {
             fem: fem::FemState::default(),
             memo: GeomMemo::from_env(),
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
+            memory_cache: None,
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
             moves: std::collections::BTreeMap::new(),
@@ -2653,6 +2659,12 @@ impl OcctBackend {
     /// The persistent geometry cache's counters so far (hits, misses, stores).
     pub fn geom_cache_stats(&self) -> GeomCacheStats {
         self.geom_cache.stats()
+    }
+
+    /// Attach or clear an in-memory B-rep cache shared across multiple `OcctBackend`
+    /// instances (and inherited by parallel lowering workers).
+    pub fn set_memory_cache(&mut self, cache: Option<std::sync::Arc<MemoryGeomCache>>) {
+        self.memory_cache = cache;
     }
 
     /// Switch the P2 geometry memo on or off for later lowerings (overrides the
@@ -4315,10 +4327,12 @@ impl GeometryBackend for OcctBackend {
         let (dir, max_bytes) = self.geom_cache.settings();
         let min_build = self.geom_cache_min_build;
         let memo = self.memo.enabled();
+        let memory_cache = self.memory_cache.clone();
         Some(Box::new(move || {
             let mut worker = OcctBackend::new();
             worker.geom_cache =
                 geom_cache::GeomCache::new(dir.clone(), max_bytes, &ffi::occt_version());
+            worker.memory_cache = memory_cache.clone();
             worker.geom_cache_min_build = min_build;
             worker.memo.set_enabled(memo);
             worker
@@ -4467,14 +4481,38 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_enabled(&self) -> bool {
-        self.geom_cache.enabled()
+        self.memory_cache.is_some() || self.geom_cache.enabled()
     }
 
     fn geom_cache_min_build(&self) -> std::time::Duration {
-        self.geom_cache_min_build
+        if self.memory_cache.is_some() {
+            std::time::Duration::ZERO
+        } else {
+            self.geom_cache_min_build
+        }
     }
 
     fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<Handle> {
+        if let Some(mem) = self.memory_cache.clone() {
+            if let Some(entry) = mem.load(key) {
+                let loaded = self
+                    .ctx
+                    .pin_mut()
+                    .brep_load(&entry.brep, !entry.verified)
+                    .ok()
+                    .map(Handle);
+                if let Some(h) = loaded {
+                    if !entry.verified {
+                        mem.mark_verified(key);
+                    }
+                    if let Some(table) = OriginTable::from_bytes(&entry.origins) {
+                        self.give_origins(h, std::sync::Arc::new(table));
+                    }
+                    return Some(h);
+                }
+                mem.invalidate(key);
+            }
+        }
         let mut entry = self.geom_cache.load_shape(key)?;
         let loaded = geom_cache::unpack_shape(&entry.payload).and_then(|(brep, origins)| {
             // The first time an entry is read, the shape has to write the same bytes again.
@@ -4484,6 +4522,9 @@ impl GeometryBackend for OcctBackend {
                 .map(Handle)?;
             if let Some(table) = OriginTable::from_bytes(origins) {
                 self.give_origins(h, std::sync::Arc::new(table));
+            }
+            if let Some(mem) = &self.memory_cache {
+                mem.store(key, brep.to_vec(), origins.to_vec(), true);
             }
             Some(h)
         });
@@ -4495,7 +4536,10 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_contains(&self, key: &GeomDigest) -> bool {
-        self.geom_cache.contains(key)
+        self.memory_cache
+            .as_ref()
+            .is_some_and(|m| m.contains(key))
+            || self.geom_cache.contains(key)
     }
 
     fn compound_children(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
@@ -4508,6 +4552,22 @@ impl GeometryBackend for OcctBackend {
         // (`geom_cache_load`): most of what a changed value builds never is. The bytes hold no
         // triangles, so a shape that carries some (a STEP file can bring them) is not stored.
         if self.ctx.has_mesh(h.0).unwrap_or(true) {
+            return;
+        }
+        if let Some(mem) = &self.memory_cache {
+            // Trivial rigid transforms (`translate`, `rotate`, `locate`) are cheap to reapply
+            // on top of their already-cached unplaced child; skip serializing a copy per pose.
+            if self.moves.contains_key(&h.0) {
+                return;
+            }
+            if let Ok(bytes) = self.ctx.brep_write(h.0) {
+                let origins = self
+                    .origins
+                    .current(h)
+                    .map(|table| table.to_bytes())
+                    .unwrap_or_default();
+                mem.store(key, bytes, origins, false);
+            }
             return;
         }
         if let Ok(bytes) = self.ctx.brep_write(h.0) {

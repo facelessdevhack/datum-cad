@@ -55,6 +55,7 @@ use datum_core::eval::{CallArg, CallReplay, EvalValue};
 use datum_core::ir::{format_quantity, Design, ShapeId};
 use datum_core::pipeline::{FnMeta, LoadedModule};
 use datum_core::units::Quantity;
+use datum_occt::MemoryGeomCache;
 use pyo3::exceptions::{
     PyAttributeError, PyFileNotFoundError, PyKeyError, PyTypeError, PyValueError,
 };
@@ -143,6 +144,7 @@ struct EvalDesignContext {
     design: Design,
     source_map: SourceMap,
     diagnostics: Vec<Diagnostic>,
+    brep_cache: Arc<MemoryGeomCache>,
 }
 
 // ---------------------------------------------------------------------------
@@ -270,14 +272,16 @@ pub struct PyDatumFunction {
     module: Arc<LoadedModule>,
     meta: FnMeta,
     bound_context: BTreeMap<String, CallArg>,
+    brep_cache: Arc<MemoryGeomCache>,
 }
 
 impl PyDatumFunction {
-    fn new(module: Arc<LoadedModule>, meta: FnMeta) -> Self {
+    fn new(module: Arc<LoadedModule>, meta: FnMeta, brep_cache: Arc<MemoryGeomCache>) -> Self {
         PyDatumFunction {
             module,
             meta,
             bound_context: BTreeMap::new(),
+            brep_cache,
         }
     }
 
@@ -401,6 +405,7 @@ impl PyDatumFunction {
             module: Arc::clone(&self.module),
             meta: self.meta.clone(),
             bound_context: ctx,
+            brep_cache: Arc::clone(&self.brep_cache),
         })
     }
 
@@ -483,7 +488,8 @@ impl PyDatumFunction {
                     source_map,
                     res.diagnostics,
                     Some(origin),
-                );
+                )
+                .with_module_cache(Arc::clone(&self.brep_cache));
                 return Ok(Py::new(py, py_design)?.into_any());
             }
             EvalValue::Part { shape, .. } => {
@@ -499,7 +505,8 @@ impl PyDatumFunction {
                     source_map,
                     res.diagnostics,
                     Some(origin),
-                );
+                )
+                .with_module_cache(Arc::clone(&self.brep_cache));
                 return Ok(Py::new(py, py_design)?.into_any());
             }
             _ => {}
@@ -510,6 +517,7 @@ impl PyDatumFunction {
                 design: res.design,
                 source_map,
                 diagnostics: res.diagnostics,
+                brep_cache: Arc::clone(&self.brep_cache),
             })
         });
         eval_value_to_py_shared(py, &val, &self.meta.name, ctx.as_ref(), Some(origin))
@@ -546,18 +554,24 @@ impl PyDatumFunction {
 #[pyclass(name = "DatumModule", module = "datum._native")]
 pub struct PyDatumModule {
     inner: Arc<LoadedModule>,
+    brep_cache: Arc<MemoryGeomCache>,
 }
 
 impl PyDatumModule {
     fn from_loaded(loaded: LoadedModule) -> Self {
         PyDatumModule {
             inner: Arc::new(loaded),
+            brep_cache: Arc::new(MemoryGeomCache::new()),
         }
     }
 
     fn lookup_fn(&self, name: &str) -> PyResult<PyDatumFunction> {
         match self.inner.function(name) {
-            Some(meta) => Ok(PyDatumFunction::new(Arc::clone(&self.inner), meta.clone())),
+            Some(meta) => Ok(PyDatumFunction::new(
+                Arc::clone(&self.inner),
+                meta.clone(),
+                Arc::clone(&self.brep_cache),
+            )),
             None => Err(PyAttributeError::new_err(format!(
                 "DatumModule `{}` has no function `{name}`",
                 self.inner.name
@@ -592,6 +606,8 @@ impl PyDatumModule {
             "check",
             "eval_main",
             "get",
+            "cache_stats",
+            "clear_cache",
         ] {
             if !names.iter().any(|n| n == attr) {
                 names.push(attr.to_string());
@@ -704,9 +720,27 @@ impl PyDatumModule {
                 res.diagnostics,
                 None,
             )
-            .with_emitted_roots(emitted_roots))
+            .with_emitted_roots(emitted_roots)
+            .with_module_cache(Arc::clone(&self.brep_cache)))
         })
         .map_err(PyValueError::new_err)
+    }
+
+    /// Return in-memory B-rep cache counters (`hits`, `misses`, `stores`, `entries`, `bytes`).
+    pub fn cache_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let stats = self.brep_cache.stats();
+        let d = PyDict::new(py);
+        d.set_item("hits", stats.hits)?;
+        d.set_item("misses", stats.misses)?;
+        d.set_item("stores", stats.stores)?;
+        d.set_item("entries", stats.entries)?;
+        d.set_item("bytes", stats.bytes)?;
+        Ok(d)
+    }
+
+    /// Clear this module's in-memory B-rep cache and reset its counters.
+    pub fn clear_cache(&self) {
+        self.brep_cache.clear();
     }
 
     fn __repr__(&self) -> String {
@@ -984,7 +1018,8 @@ fn wrap_shape_design(
         ctx.source_map.clone(),
         ctx.diagnostics.clone(),
         origin,
-    );
+    )
+    .with_module_cache(Arc::clone(&ctx.brep_cache));
     Ok(Py::new(py, py_design)?.into_any())
 }
 
