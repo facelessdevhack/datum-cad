@@ -238,10 +238,7 @@ pub fn strip_rigid_transforms(design: &Design, id: ShapeId) -> ShapeId {
 /// A `union` or a `linear_pattern`/`circular_pattern` on the walk has no single
 /// frame (its members/copies sit at different poses) → `Err` with the reason, which
 /// the caller reports as `E0356`. Iterative, BOUNDED by `design.shapes.len() + 1`.
-pub fn construction_frame(
-    design: &Design,
-    id: ShapeId,
-) -> Result<crate::ir::MateFrame, String> {
+pub fn construction_frame(design: &Design, id: ShapeId) -> Result<crate::ir::MateFrame, String> {
     use crate::assembly::Transform;
     let mut acc = Transform::IDENTITY;
     let mut cur = id;

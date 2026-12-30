@@ -16886,9 +16886,10 @@ impl<'a> Evaluator<'a> {
             } else {
                 // Allow passing a valid module-level context to a function that does not
                 // read it (e.g. a shared module context), but reject unknown names.
-                let declared_in_module = self.program.iter().any(|item| {
-                    matches!(item, Item::Context(c) if c.name.node == *ctx_name)
-                });
+                let declared_in_module = self
+                    .program
+                    .iter()
+                    .any(|item| matches!(item, Item::Context(c) if c.name.node == *ctx_name));
                 if !declared_in_module {
                     self.fatal(
                         format!(
@@ -17008,10 +17009,7 @@ impl<'a> Evaluator<'a> {
                     },
                     other => {
                         self.fatal(
-                            format!(
-                                "cannot access field `{field}` on {}",
-                                other.kind_name()
-                            ),
+                            format!("cannot access field `{field}` on {}", other.kind_name()),
                             span,
                             "E0308",
                         );
@@ -17027,10 +17025,7 @@ impl<'a> Evaluator<'a> {
                             xs.swap_remove(*index)
                         } else {
                             self.fatal(
-                                format!(
-                                    "index {index} out of bounds for length {}",
-                                    xs.len()
-                                ),
+                                format!("index {index} out of bounds for length {}", xs.len()),
                                 span,
                                 "E0308",
                             );
@@ -17038,11 +17033,7 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                     other => {
-                        self.fatal(
-                            format!("cannot index {}", other.kind_name()),
-                            span,
-                            "E0308",
-                        );
+                        self.fatal(format!("cannot index {}", other.kind_name()), span, "E0308");
                         return Err(Abort);
                     }
                 }
@@ -17066,10 +17057,7 @@ impl<'a> Evaluator<'a> {
                     }
                     Some(other) => {
                         self.fatal(
-                            format!(
-                                "expected `{}`, got tuple",
-                                crate::context::type_text(other)
-                            ),
+                            format!("expected `{}`, got tuple", crate::context::type_text(other)),
                             span,
                             "E0305",
                         );
@@ -17089,10 +17077,7 @@ impl<'a> Evaluator<'a> {
                     Some(crate::ast::TypeExpr::List { elem, .. }) => Some(elem.as_ref()),
                     Some(other) => {
                         self.fatal(
-                            format!(
-                                "expected `{}`, got list",
-                                crate::context::type_text(other)
-                            ),
+                            format!("expected `{}`, got list", crate::context::type_text(other)),
                             span,
                             "E0305",
                         );

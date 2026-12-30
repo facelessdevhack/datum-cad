@@ -461,7 +461,10 @@ impl ParamTracker {
                 let sym = self.combine(TrackOp::Add, &[a, b], q);
                 (q, sym)
             }
-            Err(_) => (Quantity::new(a.0.value + b.0.value, Dimension::Length), Sym::Untracked),
+            Err(_) => (
+                Quantity::new(a.0.value + b.0.value, Dimension::Length),
+                Sym::Untracked,
+            ),
         }
     }
 

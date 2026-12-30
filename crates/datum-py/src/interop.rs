@@ -1973,7 +1973,9 @@ pub(crate) fn placed_to_world_mesh(placed: &PlacedMesh) -> Result<PyMesh, String
 }
 
 /// Merge and transform a slice of [`PlacedMesh`]es into a single world-space [`PyMesh`].
-pub(crate) fn placed_meshes_to_world_mesh(placed_list: &[Arc<PlacedMesh>]) -> Result<PyMesh, String> {
+pub(crate) fn placed_meshes_to_world_mesh(
+    placed_list: &[Arc<PlacedMesh>],
+) -> Result<PyMesh, String> {
     if placed_list.is_empty() {
         return Ok(PyMesh::empty());
     }
@@ -2009,7 +2011,11 @@ pub fn design_mesh(design: &Design, root: ShapeId, deflection: f64) -> PyResult<
 /// Returns per-body instanced [`PyPlacedMesh`]es with part names, body-local meshes, 4×4
 /// row-major rigid placement transforms, and world-space bounding boxes.
 #[allow(dead_code)]
-pub fn design_meshes(design: &Design, root: ShapeId, deflection: f64) -> PyResult<Vec<PyPlacedMesh>> {
+pub fn design_meshes(
+    design: &Design,
+    root: ShapeId,
+    deflection: f64,
+) -> PyResult<Vec<PyPlacedMesh>> {
     check_deflection(deflection)?;
     let mut backend = OcctBackend::new();
     let bodies = lower_fabricated_bodies(design, root, &mut backend)?;
@@ -2069,9 +2075,11 @@ pub(crate) fn session_to_step_bytes(
     } else {
         let h = match sess.bodies.first() {
             Some(b) if b.shape_id == Some(shared.root) => b.handle,
-            _ => lower_shape_to_memoized(&shared.design, &mut *sess.backend, shared.root)
-                .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?
-                .handle,
+            _ => {
+                lower_shape_to_memoized(&shared.design, &mut *sess.backend, shared.root)
+                    .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?
+                    .handle
+            }
         };
         match step_names::named_tree(&shared.design, shared.root, &label) {
             Some(tree) => sess
@@ -2150,9 +2158,7 @@ pub fn design_to_step_bytes(design: &Design, root: ShapeId, name: &str) -> PyRes
     } else {
         let (h, _) = lower_shape_to(design, &mut backend, root).map_err(|ds| diags_err(&ds))?;
         match step_names::named_tree(design, root, &label) {
-            Some(tree) => backend
-                .step_named_bytes(h, &tree, &label)
-                .map_err(geom_err),
+            Some(tree) => backend.step_named_bytes(h, &tree, &label).map_err(geom_err),
             None => backend.step_bytes(h, &label).map_err(geom_err),
         }
     }
@@ -2243,9 +2249,7 @@ pub fn design_to_stl_bytes(
 #[cfg(all(test, not(feature = "extension-module")))]
 mod tests {
     use super::*;
-    use datum_core::geom::brep::{
-        BSplineCurve2, BSplineCurve3, BSplineSurface, BrepPcurve,
-    };
+    use datum_core::geom::brep::{BSplineCurve2, BSplineCurve3, BSplineSurface, BrepPcurve};
     use datum_core::pipeline::compile;
     use std::ffi::CString;
 
@@ -2274,10 +2278,7 @@ mod tests {
             locals
                 .set_item(
                     "a_f64_3d",
-                    PyArrayBuffer::from_f64(
-                        (0..18).map(|i| i as f64 * 0.5).collect(),
-                        &[2, 3, 3],
-                    ),
+                    PyArrayBuffer::from_f64((0..18).map(|i| i as f64 * 0.5).collect(), &[2, 3, 3]),
                 )
                 .unwrap();
             locals
@@ -2406,11 +2407,31 @@ mv_e.release()
         assert!(mesh.num_vertices() > 0);
         assert!(mesh.num_triangles() > 0);
         assert_eq!(mesh.num_faces(), 7);
-        assert!((mesh.bbox_min[0] - 100.0).abs() < 1e-4, "{:?}", mesh.bbox_min);
-        assert!((mesh.bbox_min[1] - 50.0).abs() < 1e-4, "{:?}", mesh.bbox_min);
-        assert!((mesh.bbox_max[0] - 120.0).abs() < 1e-4, "{:?}", mesh.bbox_max);
-        assert!((mesh.bbox_max[1] - 70.0).abs() < 1e-4, "{:?}", mesh.bbox_max);
-        assert!((mesh.bbox_max[2] - 10.0).abs() < 1e-4, "{:?}", mesh.bbox_max);
+        assert!(
+            (mesh.bbox_min[0] - 100.0).abs() < 1e-4,
+            "{:?}",
+            mesh.bbox_min
+        );
+        assert!(
+            (mesh.bbox_min[1] - 50.0).abs() < 1e-4,
+            "{:?}",
+            mesh.bbox_min
+        );
+        assert!(
+            (mesh.bbox_max[0] - 120.0).abs() < 1e-4,
+            "{:?}",
+            mesh.bbox_max
+        );
+        assert!(
+            (mesh.bbox_max[1] - 70.0).abs() < 1e-4,
+            "{:?}",
+            mesh.bbox_max
+        );
+        assert!(
+            (mesh.bbox_max[2] - 10.0).abs() < 1e-4,
+            "{:?}",
+            mesh.bbox_max
+        );
 
         let placed = design_meshes(&design, root, 0.1).expect("design_meshes");
         assert_eq!(placed.len(), 1);
@@ -2655,4 +2676,3 @@ assert abs(min(zs) - 10.0) < 1e-3 and abs(max(zs) - 15.0) < 1e-3
         assert!(stl.starts_with(datum_occt::STL_HEADER));
     }
 }
-

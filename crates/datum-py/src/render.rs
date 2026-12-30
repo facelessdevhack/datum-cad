@@ -20,9 +20,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyList, PyString, PyTuple};
 
 use crate::design::PyDesign;
-use crate::session::{GeometryError, 
+use crate::session::{
     extract_length_mm, extract_scalar, extract_vec3_scalar, lock_session, DesignShared,
-    LoweredSession, PyBody, SharedSession, Target,
+    GeometryError, LoweredSession, PyBody, SharedSession, Target,
 };
 
 /// Maximum image dimension supported by `datum-render` (`offscreen::LARGEST`).
@@ -251,9 +251,7 @@ fn parse_views(views: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<ViewSpec>> {
     };
 
     if items.is_empty() {
-        return Err(PyValueError::new_err(
-            "views must contain at least 1 view",
-        ));
+        return Err(PyValueError::new_err("views must contain at least 1 view"));
     }
 
     // Distinguish a single 3-vector `(dx, dy, dz)` from a list of 3 views `["front", "top", "iso"]`.
@@ -464,11 +462,9 @@ fn extract_output_path(path: Option<&Bound<'_, PyAny>>) -> PyResult<Option<PathB
     let Some(obj) = path else {
         return Ok(None);
     };
-    let pb: PathBuf = obj.extract().map_err(|_| {
-        PyTypeError::new_err(
-            "path must be a str, os.PathLike, or None",
-        )
-    })?;
+    let pb: PathBuf = obj
+        .extract()
+        .map_err(|_| PyTypeError::new_err("path must be a str, os.PathLike, or None"))?;
     if pb.as_os_str().is_empty() {
         return Err(PyValueError::new_err("path must not be empty"));
     }
@@ -493,9 +489,9 @@ fn parse_frame_names(frame: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> 
     let mut out = Vec::new();
     for item in iter {
         let item = item?;
-        let s = item.cast::<PyString>().map_err(|_| {
-            PyTypeError::new_err("frame entries must be body name str values")
-        })?;
+        let s = item
+            .cast::<PyString>()
+            .map_err(|_| PyTypeError::new_err("frame entries must be body name str values"))?;
         out.push(s.to_str()?.to_string());
     }
     if out.is_empty() {
@@ -769,12 +765,7 @@ type BBox3 = ([f64; 3], [f64; 3]);
 /// Clip axis-aligned bounding box `(bmin, bmax)` against the section plane
 /// `dot(normal, p) <= offset`, returning the kept portion's bounding box (matching
 /// `datum-cli`'s post-section camera framing).
-fn kept_bbox(
-    bmin: [f64; 3],
-    bmax: [f64; 3],
-    normal: [f64; 3],
-    offset: f64,
-) -> Option<BBox3> {
+fn kept_bbox(bmin: [f64; 3], bmax: [f64; 3], normal: [f64; 3], offset: f64) -> Option<BBox3> {
     let corner = |i: usize| -> [f64; 3] {
         std::array::from_fn(|k| if (i >> k) & 1 == 0 { bmin[k] } else { bmax[k] })
     };
@@ -869,7 +860,9 @@ fn render_handles_to_png(
     opts: &RenderOptions,
 ) -> Result<Vec<u8>, RenderError> {
     if handles.is_empty() {
-        return Err(RenderError::Value("no bodies remaining to render".to_string()));
+        return Err(RenderError::Value(
+            "no bodies remaining to render".to_string(),
+        ));
     }
 
     if opts.color_by == ColorMode::Wireframe {
@@ -1135,16 +1128,7 @@ pub fn render_png(
             ));
         }
         let opts = parse_render_options(
-            path,
-            views,
-            section,
-            color_by,
-            true,
-            width,
-            height,
-            None,
-            None,
-            zoom,
+            path, views, section, color_by, true, width, height, None, None, zoom,
         )?;
         return render_body_png(py, &body.borrow(), opts);
     }

@@ -329,7 +329,9 @@ impl PyQuantity {
 
     fn __pow__(&self, exp: i32, modulo: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         if modulo.is_some() {
-            return Err(PyTypeError::new_err("3-argument pow() is not supported on Quantity"));
+            return Err(PyTypeError::new_err(
+                "3-argument pow() is not supported on Quantity",
+            ));
         }
         if exp == 0 {
             return Ok(PyQuantity::constant(Quantity::count(1.0)));
@@ -392,9 +394,9 @@ impl PyQuantity {
                 let sa = self.sym_for(bid);
                 let sb = rhs.sym_for(bid);
                 let raw_outcome = if negate { !holds } else { holds };
-                let sym = bldr
-                    .tracker
-                    .condition(cmp_op, (self.inner, sa), (rhs.inner, sb), raw_outcome);
+                let sym =
+                    bldr.tracker
+                        .condition(cmp_op, (self.inner, sa), (rhs.inner, sb), raw_outcome);
                 TrackedCond {
                     builder_id: bid,
                     sym,

@@ -453,9 +453,7 @@ pub(crate) fn extract_target(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Que
     if let Ok(design) = obj.cast::<PyDesign>() {
         let d_ref = design.borrow();
         let design_ref: &PyDesign = &d_ref;
-        let (shared, session) = obj
-            .py()
-            .detach(|| design_ref.get_or_init_session())?;
+        let (shared, session) = obj.py().detach(|| design_ref.get_or_init_session())?;
         return Ok(QueryTarget::Design { shared, session });
     }
     if let Ok(node) = obj.extract::<crate::history::PyHistoryNode>() {
@@ -962,7 +960,9 @@ fn import_solid_handle(
                 .display_meshes(&[raw_h], &|_| DEFAULT_DEFLECTION)
                 .into_iter()
                 .next()
-                .ok_or_else(|| "display_meshes returned no result during cross-design import".to_string())?
+                .ok_or_else(|| {
+                    "display_meshes returned no result during cross-design import".to_string()
+                })?
                 .map_err(|e| e.message)?;
             let delta = home_at.compose(&raw_placed.at.inverse());
             locate_transform(&mut *sess.backend, raw_h, &delta)?
@@ -981,7 +981,10 @@ fn import_solid_handle(
             .and_then(|i| dplan.plan.items.get(i))
             .or_else(|| {
                 dplan.plan.items.iter().find(|it| {
-                    let clean = it.name.split_once('\t').map_or(it.name.as_str(), |(_, inst)| inst);
+                    let clean = it
+                        .name
+                        .split_once('\t')
+                        .map_or(it.name.as_str(), |(_, inst)| inst);
                     clean == solid.name
                 })
             })
@@ -1109,8 +1112,12 @@ fn distance_targets_inner(a: &QueryTarget, b: &QueryTarget) -> Result<PyDistance
                 }
                 ResolvedItem::Face {
                     solid, face_index, ..
-                } => match import_solid_handle(&mut sess, &primary_session, solid, &mut foreign_cache)
-                {
+                } => match import_solid_handle(
+                    &mut sess,
+                    &primary_session,
+                    solid,
+                    &mut foreign_cache,
+                ) {
                     Ok(h) => SubShape::Face(h, *face_index as u32),
                     Err(e) => {
                         query_err = Some(e);
@@ -1132,8 +1139,12 @@ fn distance_targets_inner(a: &QueryTarget, b: &QueryTarget) -> Result<PyDistance
                 }
                 ResolvedItem::Face {
                     solid, face_index, ..
-                } => match import_solid_handle(&mut sess, &primary_session, solid, &mut foreign_cache)
-                {
+                } => match import_solid_handle(
+                    &mut sess,
+                    &primary_session,
+                    solid,
+                    &mut foreign_cache,
+                ) {
                     Ok(h) => SubShape::Face(h, *face_index as u32),
                     Err(e) => {
                         query_err = Some(e);
@@ -1305,7 +1316,10 @@ pub(crate) fn overlap_volume_targets(
     b: QueryTarget,
 ) -> PyResult<PyOverlapResult> {
     // Reject non-solid targets with TypeError before detaching.
-    for (t, label) in [(&a, "overlap_volume target a"), (&b, "overlap_volume target b")] {
+    for (t, label) in [
+        (&a, "overlap_volume target a"),
+        (&b, "overlap_volume target b"),
+    ] {
         if matches!(
             t,
             QueryTarget::Face(_) | QueryTarget::Faces(_) | QueryTarget::Point(_)
@@ -1700,8 +1714,9 @@ fn parse_section_plane(
     } else {
         [0.0, 1.0, 0.0]
     };
-    let u = normalize3(cross3(ref_v, n))
-        .ok_or_else(|| PyValueError::new_err("failed to construct orthonormal basis for section"))?;
+    let u = normalize3(cross3(ref_v, n)).ok_or_else(|| {
+        PyValueError::new_err("failed to construct orthonormal basis for section")
+    })?;
     let v = cross3(n, u);
 
     Ok(SectionPlaneSpec {
@@ -1746,7 +1761,12 @@ fn polyline_length_2d(pts: &[[f64; 2]]) -> f64 {
     pts.windows(2).map(|w| dist2(w[0], w[1])).sum()
 }
 
-fn discretize_circle_2d(center: [f64; 2], radius: f64, start_angle: f64, segments: usize) -> Vec<[f64; 2]> {
+fn discretize_circle_2d(
+    center: [f64; 2],
+    radius: f64,
+    start_angle: f64,
+    segments: usize,
+) -> Vec<[f64; 2]> {
     let mut pts = Vec::with_capacity(segments);
     for i in 0..segments {
         let theta = start_angle + 2.0 * PI * (i as f64) / (segments as f64);
@@ -1861,10 +1881,14 @@ fn stitch_body_loops(
                 .first()
                 .map(|p| (p[1] - c.circle_center[1]).atan2(p[0] - c.circle_center[0]))
                 .unwrap_or(0.0);
-            let poly = discretize_circle_2d(c.circle_center, c.circle_radius, start_ang, CIRCLE_SEGMENTS);
+            let poly =
+                discretize_circle_2d(c.circle_center, c.circle_radius, start_ang, CIRCLE_SEGMENTS);
             let area = PI * c.circle_radius * c.circle_radius;
             let perim = 2.0 * PI * c.circle_radius;
-            let pts_3d: Vec<[f64; 3]> = poly.iter().map(|&p| plane.plane_2d_to_world_3d(p)).collect();
+            let pts_3d: Vec<[f64; 3]> = poly
+                .iter()
+                .map(|&p| plane.plane_2d_to_world_3d(p))
+                .collect();
             let flat_2d: Vec<f64> = poly.iter().flat_map(|p| *p).collect();
             let flat_3d: Vec<f64> = pts_3d.iter().flat_map(|p| *p).collect();
             built.push(BuiltLoop {
@@ -1896,7 +1920,10 @@ fn stitch_body_loops(
             if let (Some(&f), Some(&l)) = (poly.first(), poly.last()) {
                 perim += dist2(l, f);
             }
-            let pts_3d: Vec<[f64; 3]> = poly.iter().map(|&p| plane.plane_2d_to_world_3d(p)).collect();
+            let pts_3d: Vec<[f64; 3]> = poly
+                .iter()
+                .map(|&p| plane.plane_2d_to_world_3d(p))
+                .collect();
             let flat_2d: Vec<f64> = poly.iter().flat_map(|p| *p).collect();
             let flat_3d: Vec<f64> = pts_3d.iter().flat_map(|p| *p).collect();
             built.push(BuiltLoop {
@@ -1998,8 +2025,7 @@ fn stitch_body_loops(
             }
         }
 
-        let is_closed =
-            chain.len() >= 3 && dist2(chain[0], *chain.last().unwrap()) <= STITCH_TOL;
+        let is_closed = chain.len() >= 3 && dist2(chain[0], *chain.last().unwrap()) <= STITCH_TOL;
         if is_closed {
             chain.pop(); // remove duplicate closing vertex
             let (area, centroid) = shoelace_area_and_centroid(&chain);
@@ -2148,7 +2174,10 @@ fn section_target_inner(
                 let mark = sess.backend.arena_mark();
                 let located = locate_transform(&mut *sess.backend, solid.handle, &plane_from_world);
                 let cs = match located {
-                    Ok(lh) => sess.backend.section_curves(lh, 2, 0.0).map_err(|e| e.message),
+                    Ok(lh) => sess
+                        .backend
+                        .section_curves(lh, 2, 0.0)
+                        .map_err(|e| e.message),
                     Err(e) => Err(e),
                 };
                 let _ = sess.backend.arena_truncate(mark);
@@ -2264,7 +2293,13 @@ fn section_target_inner(
             };
 
             let face_origin = sess
-                .face_origin_at_point(&solid.shared, &solid.name, solid.shape_id, solid.handle, mid_3d)
+                .face_origin_at_point(
+                    &solid.shared,
+                    &solid.name,
+                    solid.shape_id,
+                    solid.handle,
+                    mid_3d,
+                )
                 .ok()
                 .flatten()
                 .map(|(_, o)| o);
@@ -2857,7 +2892,13 @@ pub(crate) fn raycast_target(
     } else {
         let nearest: Vec<Option<PyRayHit>> = hits_per_ray
             .into_iter()
-            .map(|mut v| if v.is_empty() { None } else { Some(v.remove(0)) })
+            .map(|mut v| {
+                if v.is_empty() {
+                    None
+                } else {
+                    Some(v.remove(0))
+                }
+            })
             .collect();
         Ok(nearest.into_pyobject(py)?.into_any().unbind())
     }
@@ -2906,18 +2947,19 @@ fn build_mesh_ray_hit(
         world_o[1] + hit.t * world_d[1],
         world_o[2] + hit.t * world_d[2],
     ];
-    let face_index = body.placed.mesh.tri_face.get(hit.tri_idx).map(|&f| f as usize);
+    let face_index = body
+        .placed
+        .mesh
+        .tri_face
+        .get(hit.tri_idx)
+        .map(|&f| f as usize);
     let normal = face_index
         .and_then(|fidx| {
             outward_normal_on_face(&body.placed, fidx, pt, Some((hit.tri_idx, hit.u, hit.v)))
         })
         .map(|n| n.to_vec());
-    let face_origin = make_face_origin_slot(
-        &body.solid,
-        pt,
-        face_index,
-        body.eager_origins.as_ref(),
-    );
+    let face_origin =
+        make_face_origin_slot(&body.solid, pt, face_index, body.eager_origins.as_ref());
     PyRayHit {
         ray_index: ray_idx,
         distance_mm: hit.t,
@@ -2946,8 +2988,14 @@ fn trace_ray_mesh(
 
         if bodies.len() == 1 {
             let b = &bodies[0];
-            if ray_aabb_t_enter(world_o, world_inv_d, b.solid.bbox_min, b.solid.bbox_max, best_t)
-                .is_some()
+            if ray_aabb_t_enter(
+                world_o,
+                world_inv_d,
+                b.solid.bbox_min,
+                b.solid.bbox_max,
+                best_t,
+            )
+            .is_some()
             {
                 let local_o = b.inv_at.apply(world_o);
                 let local_d = b.inv_at.apply_dir(world_d);
@@ -2996,7 +3044,13 @@ fn trace_ray_mesh(
         }
 
         return match best {
-            Some((bi, hit)) => vec![build_mesh_ray_hit(ray_idx, world_o, world_d, &bodies[bi], hit)],
+            Some((bi, hit)) => vec![build_mesh_ray_hit(
+                ray_idx,
+                world_o,
+                world_d,
+                &bodies[bi],
+                hit,
+            )],
             None => Vec::new(),
         };
     }
@@ -3005,8 +3059,14 @@ fn trace_ray_mesh(
     let mut combined: Vec<(usize, BvhTriHit)> = Vec::new();
     let mut local_hits: Vec<BvhTriHit> = Vec::new();
     for (bi, b) in bodies.iter().enumerate() {
-        if ray_aabb_t_enter(world_o, world_inv_d, b.solid.bbox_min, b.solid.bbox_max, max_t)
-            .is_none()
+        if ray_aabb_t_enter(
+            world_o,
+            world_inv_d,
+            b.solid.bbox_min,
+            b.solid.bbox_max,
+            max_t,
+        )
+        .is_none()
         {
             continue;
         }
@@ -3167,7 +3227,13 @@ fn raycast_target_inner(
                 let solid = &solids[body_idx];
                 let pt = [o[0] + t * d[0], o[1] + t * d[1], o[2] + t * d[2]];
                 let resolved = sess
-                    .face_origin_at_point(&solid.shared, &solid.name, solid.shape_id, solid.handle, pt)
+                    .face_origin_at_point(
+                        &solid.shared,
+                        &solid.name,
+                        solid.shape_id,
+                        solid.handle,
+                        pt,
+                    )
                     .ok()
                     .flatten();
                 let (face_index, face_origin, normal) = match resolved {
@@ -3236,7 +3302,12 @@ fn raycast_target_inner(
                     let local_pt = lookup.inv_at.apply(pt);
                     match lookup.bvh.nearest_triangle(&lookup.placed.mesh, local_pt) {
                         Some((tri_idx, u, v)) => {
-                            let fidx = lookup.placed.mesh.tri_face.get(tri_idx).map(|&f| f as usize);
+                            let fidx = lookup
+                                .placed
+                                .mesh
+                                .tri_face
+                                .get(tri_idx)
+                                .map(|&f| f as usize);
                             let n = fidx
                                 .and_then(|fi| {
                                     outward_normal_on_face(
@@ -3385,8 +3456,11 @@ mod tests {
         };
 
         // Cross-design distance: gap along X is 15 - 10 = 5.0 mm
-        let res = distance_targets_inner(&QueryTarget::Body(body_a.clone()), &QueryTarget::Body(moved_b.clone()))
-            .expect("cross-design distance");
+        let res = distance_targets_inner(
+            &QueryTarget::Body(body_a.clone()),
+            &QueryTarget::Body(moved_b.clone()),
+        )
+        .expect("cross-design distance");
         assert!((res.distance_mm - 5.0).abs() < 1e-4, "{res:?}");
         assert!(res.face_a.as_ref().is_some_and(|f| f.line == 4), "{res:?}");
         assert!(res.face_b.as_ref().is_some_and(|f| f.line == 4), "{res:?}");
@@ -3471,7 +3545,9 @@ mod tests {
         assert!(ov.overlaps);
         assert!((ov.volume_mm3 - 400.0).abs() < 1e-2, "{ov:?}");
         let c = ov.centroid_mm.expect("centroid");
-        assert!((c[0] - 8.0).abs() < 1e-2 && (c[1] - 5.0).abs() < 1e-2 && (c[2] - 5.0).abs() < 1e-2);
+        assert!(
+            (c[0] - 8.0).abs() < 1e-2 && (c[1] - 5.0).abs() < 1e-2 && (c[2] - 5.0).abs() < 1e-2
+        );
         assert!(ov.face_a.as_ref().is_some_and(|f| f.line == 4));
         assert!(ov.face_b.as_ref().is_some_and(|f| f.line == 4));
 
@@ -3521,7 +3597,12 @@ mod tests {
         };
         let sec = section_target_inner(&target, &z_spec, false).expect("z section");
         assert_eq!(sec.bodies.len(), 1);
-        assert_eq!(sec.loops.len(), 2, "expected outer + hole loop: {:?}", sec.loops);
+        assert_eq!(
+            sec.loops.len(),
+            2,
+            "expected outer + hole loop: {:?}",
+            sec.loops
+        );
         let expected_net = 20.0 * 10.0 - PI * 4.0;
         assert!(
             (sec.total_area_mm2 - expected_net).abs() < 0.2,
@@ -3529,8 +3610,14 @@ mod tests {
             sec.total_area_mm2,
             expected_net
         );
-        assert!(sec.curves.iter().any(|c| c.kind == "circle" && c.face_origin.as_ref().is_some_and(|f| f.line == 5)));
-        assert!(sec.curves.iter().any(|c| c.kind == "line" && c.face_origin.as_ref().is_some_and(|f| f.line == 4)));
+        assert!(sec
+            .curves
+            .iter()
+            .any(|c| c.kind == "circle" && c.face_origin.as_ref().is_some_and(|f| f.line == 5)));
+        assert!(sec
+            .curves
+            .iter()
+            .any(|c| c.kind == "line" && c.face_origin.as_ref().is_some_and(|f| f.line == 4)));
 
         // Arbitrary tilted plane (45° normal in XZ through (10, 5, 3))
         let n = normalize3([1.0, 0.0, 1.0]).unwrap();
@@ -3603,7 +3690,10 @@ mod tests {
         assert_eq!(all[0].len(), 2, "{:?}", all[0]);
         assert!((all[0][0].distance_mm - 14.0).abs() < 1e-4);
         let n0 = all[0][0].normal.as_ref().expect("normal");
-        assert!((n0[2] - 1.0).abs() < 1e-4, "top normal should be +Z: {n0:?}");
+        assert!(
+            (n0[2] - 1.0).abs() < 1e-4,
+            "top normal should be +Z: {n0:?}"
+        );
         assert!(all[1].is_empty(), "ray through bore center should miss");
 
         // Lazy face_origin is NOT resolved until accessed (and __repr__ does not resolve it).
@@ -3669,7 +3759,10 @@ mod tests {
         assert!(!mesh_all[2][0].is_face_origin_resolved());
         assert_eq!(mesh_all[2][0].face_index, all[2][0].face_index);
         assert_eq!(
-            mesh_all[2][0].resolve_face_origin().as_ref().map(|f| f.line),
+            mesh_all[2][0]
+                .resolve_face_origin()
+                .as_ref()
+                .map(|f| f.line),
             Some(5)
         );
         let mn_bore = mesh_all[2][0].normal.as_ref().expect("mesh bore normal");
@@ -3749,13 +3842,9 @@ mod tests {
         assert!(r.is_empty());
 
         // Mismatched (2, 3) + (3, 3) -> error
-        assert!(broadcast_ray_pairs(
-            true,
-            vec![[0.0; 3]; 2],
-            true,
-            vec![[0.0, 0.0, -1.0]; 3],
-        )
-        .is_err());
+        assert!(
+            broadcast_ray_pairs(true, vec![[0.0; 3]; 2], true, vec![[0.0, 0.0, -1.0]; 3],).is_err()
+        );
 
         // Parallel mesh batch (>= 64 rays) determinism check
         let (sh, sess) = build_session(
@@ -3901,7 +3990,10 @@ mod tests {
                 .set_item("distance", wrap_pyfunction!(distance, py).unwrap())
                 .unwrap();
             locals
-                .set_item("overlap_volume", wrap_pyfunction!(overlap_volume, py).unwrap())
+                .set_item(
+                    "overlap_volume",
+                    wrap_pyfunction!(overlap_volume, py).unwrap(),
+                )
                 .unwrap();
             locals
                 .set_item("section", wrap_pyfunction!(section, py).unwrap())
@@ -3965,7 +4057,8 @@ assert batch[1] is None
 "#,
             )
             .unwrap();
-            py.run(&script, None, Some(&locals)).expect("python query script");
+            py.run(&script, None, Some(&locals))
+                .expect("python query script");
         });
     }
 }

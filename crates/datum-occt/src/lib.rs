@@ -3043,8 +3043,9 @@ impl OcctBackend {
                     .step_assembly_bytes(&handles, &names.join("\n"), &rgb, top_name)
                     .map_err(err)?;
                 Ok(match String::from_utf8(bytes) {
-                    Ok(text) => datum_core::assembly_export::canonicalize_step_styles(&text)
-                        .into_bytes(),
+                    Ok(text) => {
+                        datum_core::assembly_export::canonicalize_step_styles(&text).into_bytes()
+                    }
                     Err(e) => e.into_bytes(),
                 })
             })
@@ -4582,10 +4583,7 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_contains(&self, key: &GeomDigest) -> bool {
-        self.memory_cache
-            .as_ref()
-            .is_some_and(|m| m.contains(key))
-            || self.geom_cache.contains(key)
+        self.memory_cache.as_ref().is_some_and(|m| m.contains(key)) || self.geom_cache.contains(key)
     }
 
     fn compound_children(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {

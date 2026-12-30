@@ -818,8 +818,8 @@ fn resolve_cut_tool(
             ));
         }
         let span = hole.span;
-        let (z_min, z_max) = datum_core::history::bore_span(&b.design, base_id)
-            .unwrap_or((-10_000.0, 10_000.0));
+        let (z_min, z_max) =
+            datum_core::history::bore_span(&b.design, base_id).unwrap_or((-10_000.0, 10_000.0));
         let margin = 1.0_f64;
         let h_val = (z_max - z_min) + 2.0 * margin;
         let z0_val = z_min - margin;
@@ -1219,7 +1219,8 @@ pub fn make_linear_pattern(
     spacing: &Bound<'_, PyAny>,
 ) -> PyResult<PySolid> {
     let qc = PyQuantity::from_py(count)?.expect_dim(Dimension::Count, "linear_pattern count")?;
-    let qs = PyQuantity::from_py(spacing)?.expect_dim(Dimension::Length, "linear_pattern spacing")?;
+    let qs =
+        PyQuantity::from_py(spacing)?.expect_dim(Dimension::Length, "linear_pattern spacing")?;
     with_active_builder(|b| {
         let sid = check_solid_builder(solid, b)?;
         let span = b.capture_span(py);
@@ -1246,7 +1247,8 @@ pub fn make_circular_pattern(
     radius: &Bound<'_, PyAny>,
 ) -> PyResult<PySolid> {
     let qc = PyQuantity::from_py(count)?.expect_dim(Dimension::Count, "circular_pattern count")?;
-    let qr = PyQuantity::from_py(radius)?.expect_dim(Dimension::Length, "circular_pattern radius")?;
+    let qr =
+        PyQuantity::from_py(radius)?.expect_dim(Dimension::Length, "circular_pattern radius")?;
     with_active_builder(|b| {
         let sid = check_solid_builder(solid, b)?;
         let span = b.capture_span(py);
@@ -1641,7 +1643,12 @@ fn add_mech_joint(
         }
     };
     let at_val = match at {
-        Some(v) => Some(PyQuantity::from_py(v)?.expect_dim(dim, "joint at")?.inner.value),
+        Some(v) => Some(
+            PyQuantity::from_py(v)?
+                .expect_dim(dim, "joint at")?
+                .inner
+                .value,
+        ),
         None => None,
     };
 

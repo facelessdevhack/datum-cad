@@ -320,11 +320,7 @@ impl PyMetricExpr {
         ))
     }
 
-    fn __richcmp__(
-        &self,
-        other: &Bound<'_, PyAny>,
-        op: PyCompareOp,
-    ) -> PyResult<PyObligationSpec> {
+    fn __richcmp__(&self, other: &Bound<'_, PyAny>, op: PyCompareOp) -> PyResult<PyObligationSpec> {
         let cmp = py_cmp_to_compare_op(op)?;
         let raw = PyQuantity::from_py(other)?;
         let expected = self.expected_dim();

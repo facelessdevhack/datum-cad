@@ -458,10 +458,7 @@ fn analyze_one_part(
 ) -> Result<(PyPartPrintability, bool), String> {
     let unit_build_dir = normalize_unit_dir(item.build_dir)?;
     let survey = sess.backend.survey(item.handle).map_err(|e| e.message)?;
-    let has_open = sess
-        .backend
-        .has_open_surface(item.handle)
-        .unwrap_or(false);
+    let has_open = sess.backend.has_open_surface(item.handle).unwrap_or(false);
     let pieces = sess
         .backend
         .connected_pieces(item.handle)
@@ -518,8 +515,7 @@ fn analyze_one_part(
             let n_len = dot3(normal, normal).sqrt();
             if n_len > 1e-12 {
                 let un = [normal[0] / n_len, normal[1] / n_len, normal[2] / n_len];
-                if dot3(un, neg_u) > 0.999
-                    && dot3(origin, unit_build_dir) <= bed_z_mm + bed_tol_mm
+                if dot3(un, neg_u) > 0.999 && dot3(origin, unit_build_dir) <= bed_z_mm + bed_tol_mm
                 {
                     bed_contact_mm2 += face.area;
                     exact_bed_faces.insert(face_idx);
@@ -694,8 +690,7 @@ fn analyze_one_part(
 
     let hull = convex_hull_2d(bed_footprint_pts);
     let cg_2d = [dot3(survey.centroid, e1), dot3(survey.centroid, e2)];
-    let cg_over_footprint =
-        point_in_convex_hull_2d(&hull, cg_2d, bed_tol_mm.max(1e-3));
+    let cg_over_footprint = point_in_convex_hull_2d(&hull, cg_2d, bed_tol_mm.max(1e-3));
 
     let stability_ratio = if bed_contact_mm2 > 1e-9 {
         height_mm / bed_contact_mm2.sqrt()
@@ -1371,10 +1366,7 @@ mod tests {
         )
         .expect("analyze 40");
         assert_eq!(rep_40.overhangs.len(), 1, "{rep_40:?}");
-        assert!(
-            (rep_40.worst_overhang_deg - 45.0).abs() < 1.0,
-            "{rep_40:?}"
-        );
+        assert!((rep_40.worst_overhang_deg - 45.0).abs() < 1.0, "{rep_40:?}");
         assert!(rep_40.overhang_area_mm2 > 100.0);
         assert_eq!(
             rep_40.overhangs[0].face_origin.as_ref().map(|f| f.line),

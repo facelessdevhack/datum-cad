@@ -175,10 +175,8 @@ impl PyDatumStruct {
     }
 
     fn needs_replay(&self) -> bool {
-        matches!(
-            self.type_name.as_str(),
-            "Profile" | "Path" | "StandardPart"
-        ) || self.fields.values().any(EvalValue::contains_ir_handle)
+        matches!(self.type_name.as_str(), "Profile" | "Path" | "StandardPart")
+            || self.fields.values().any(EvalValue::contains_ir_handle)
     }
 }
 
@@ -712,11 +710,7 @@ impl PyDatumModule {
                 let rendered = render_all_mapped(&res.diagnostics, &source_map, Style::Plain);
                 return Err(rendered);
             }
-            let emitted_roots: Vec<ShapeId> = res
-                .emits
-                .iter()
-                .filter_map(|e| e.shape)
-                .collect();
+            let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
             let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
             let name = res.part_name().unwrap_or(&self.inner.name).to_string();
             let design = res.design.unwrap_or_default();
@@ -790,11 +784,7 @@ pub fn import_datum(py: Python<'_>, path: PathBuf) -> PyResult<PyDatumModule> {
 /// Load and typecheck in-memory `.datum` source text as a callable [`DatumModule`].
 #[pyfunction]
 #[pyo3(signature = (source, name="<datum>"))]
-pub fn module_from_source(
-    py: Python<'_>,
-    source: &str,
-    name: &str,
-) -> PyResult<PyDatumModule> {
+pub fn module_from_source(py: Python<'_>, source: &str, name: &str) -> PyResult<PyDatumModule> {
     Ok(py.detach(|| PyDatumModule::from_loaded(LoadedModule::from_source(source, name))))
 }
 
@@ -897,9 +887,9 @@ fn py_to_call_arg(
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut fields = BTreeMap::new();
         for (k, v) in dict.iter() {
-            let key: String = k.extract().map_err(|_| {
-                PyTypeError::new_err("struct dict keys must be strings")
-            })?;
+            let key: String = k
+                .extract()
+                .map_err(|_| PyTypeError::new_err("struct dict keys must be strings"))?;
             fields.insert(key, py_to_call_arg(&v, target_module, fn_name)?);
         }
         return Ok(CallArg::Struct {
@@ -984,7 +974,10 @@ fn eval_value_to_py_shared(
         }
         EvalValue::Profile(id) => {
             let mut fields = BTreeMap::new();
-            fields.insert("id".to_string(), EvalValue::Number(Quantity::count(id.0 as f64)));
+            fields.insert(
+                "id".to_string(),
+                EvalValue::Number(Quantity::count(id.0 as f64)),
+            );
             let st = PyDatumStruct {
                 type_name: "Profile".to_string(),
                 fields,
@@ -995,7 +988,10 @@ fn eval_value_to_py_shared(
         }
         EvalValue::Path(id) => {
             let mut fields = BTreeMap::new();
-            fields.insert("id".to_string(), EvalValue::Number(Quantity::count(id.0 as f64)));
+            fields.insert(
+                "id".to_string(),
+                EvalValue::Number(Quantity::count(id.0 as f64)),
+            );
             let st = PyDatumStruct {
                 type_name: "Path".to_string(),
                 fields,

@@ -179,12 +179,14 @@ impl MeshBvh {
             } else {
                 let left_idx = node.left_or_first;
                 let right_idx = node.right;
-                let t_left = self.nodes.get(left_idx as usize).and_then(|c| {
-                    ray_aabb_t_enter(local_o, inv_d, c.bmin, c.bmax, best_t)
-                });
-                let t_right = self.nodes.get(right_idx as usize).and_then(|c| {
-                    ray_aabb_t_enter(local_o, inv_d, c.bmin, c.bmax, best_t)
-                });
+                let t_left = self
+                    .nodes
+                    .get(left_idx as usize)
+                    .and_then(|c| ray_aabb_t_enter(local_o, inv_d, c.bmin, c.bmax, best_t));
+                let t_right = self
+                    .nodes
+                    .get(right_idx as usize)
+                    .and_then(|c| ray_aabb_t_enter(local_o, inv_d, c.bmin, c.bmax, best_t));
                 match (t_left, t_right) {
                     (Some(tl), Some(tr)) => {
                         if tl <= tr {
@@ -664,7 +666,12 @@ fn dist_sq(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 #[inline]
-fn push_pair(stack: &mut [(u32, f64); 64], sp: &mut usize, spill: &mut Vec<(u32, f64)>, val: (u32, f64)) {
+fn push_pair(
+    stack: &mut [(u32, f64); 64],
+    sp: &mut usize,
+    spill: &mut Vec<(u32, f64)>,
+    val: (u32, f64),
+) {
     if *sp < stack.len() {
         stack[*sp] = val;
         *sp += 1;
@@ -674,7 +681,11 @@ fn push_pair(stack: &mut [(u32, f64); 64], sp: &mut usize, spill: &mut Vec<(u32,
 }
 
 #[inline]
-fn pop_pair(stack: &mut [(u32, f64); 64], sp: &mut usize, spill: &mut Vec<(u32, f64)>) -> Option<(u32, f64)> {
+fn pop_pair(
+    stack: &mut [(u32, f64); 64],
+    sp: &mut usize,
+    spill: &mut Vec<(u32, f64)>,
+) -> Option<(u32, f64)> {
     if let Some(v) = spill.pop() {
         return Some(v);
     }
@@ -716,22 +727,28 @@ mod tests {
     fn unit_cube_mesh() -> DisplayMesh {
         // 8 corners of [0, 10]^3, 12 triangles (2 per face), face IDs 0..6.
         let positions = vec![
-            [0.0, 0.0, 0.0],   // 0
-            [10.0, 0.0, 0.0],  // 1
-            [10.0, 10.0, 0.0], // 2
-            [0.0, 10.0, 0.0],  // 3
-            [0.0, 0.0, 10.0],  // 4
-            [10.0, 0.0, 10.0], // 5
+            [0.0, 0.0, 0.0],    // 0
+            [10.0, 0.0, 0.0],   // 1
+            [10.0, 10.0, 0.0],  // 2
+            [0.0, 10.0, 0.0],   // 3
+            [0.0, 0.0, 10.0],   // 4
+            [10.0, 0.0, 10.0],  // 5
             [10.0, 10.0, 10.0], // 6
-            [0.0, 10.0, 10.0], // 7
+            [0.0, 10.0, 10.0],  // 7
         ];
         let tris = vec![
-            [0, 2, 1], [0, 3, 2], // -Z (face 0)
-            [4, 5, 6], [4, 6, 7], // +Z (face 1)
-            [0, 1, 5], [0, 5, 4], // -Y (face 2)
-            [3, 6, 2], [3, 7, 6], // +Y (face 3)
-            [0, 4, 7], [0, 7, 3], // -X (face 4)
-            [1, 2, 6], [1, 6, 5], // +X (face 5)
+            [0, 2, 1],
+            [0, 3, 2], // -Z (face 0)
+            [4, 5, 6],
+            [4, 6, 7], // +Z (face 1)
+            [0, 1, 5],
+            [0, 5, 4], // -Y (face 2)
+            [3, 6, 2],
+            [3, 7, 6], // +Y (face 3)
+            [0, 4, 7],
+            [0, 7, 3], // -X (face 4)
+            [1, 2, 6],
+            [1, 6, 5], // +X (face 5)
         ];
         let tri_face = vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5];
         DisplayMesh {
@@ -757,9 +774,19 @@ mod tests {
         assert_eq!(mesh.tri_face[near.tri_idx], 1);
 
         let mut all = Vec::new();
-        bvh.ray_all(&mesh, [5.0, 5.0, 20.0], [0.0, 0.0, -1.0], f64::INFINITY, &mut all);
-        assert!(all.iter().any(|h| (h.t - 10.0).abs() < 1e-9 && mesh.tri_face[h.tri_idx] == 1));
-        assert!(all.iter().any(|h| (h.t - 20.0).abs() < 1e-9 && mesh.tri_face[h.tri_idx] == 0));
+        bvh.ray_all(
+            &mesh,
+            [5.0, 5.0, 20.0],
+            [0.0, 0.0, -1.0],
+            f64::INFINITY,
+            &mut all,
+        );
+        assert!(all
+            .iter()
+            .any(|h| (h.t - 10.0).abs() < 1e-9 && mesh.tri_face[h.tri_idx] == 1));
+        assert!(all
+            .iter()
+            .any(|h| (h.t - 20.0).abs() < 1e-9 && mesh.tri_face[h.tri_idx] == 0));
 
         // Miss
         assert!(bvh

@@ -988,13 +988,7 @@ mod tests {
             b"mend1".to_vec(),
             false,
         );
-        cache.store(
-            &k2,
-            b"brep2".to_vec(),
-            b"orig2".to_vec(),
-            Vec::new(),
-            true,
-        );
+        cache.store(&k2, b"brep2".to_vec(), b"orig2".to_vec(), Vec::new(), true);
 
         let e1 = cache.load(&k1).expect("hit k1");
         assert_eq!(&*e1.brep, b"brep1");

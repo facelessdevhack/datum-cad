@@ -2338,9 +2338,7 @@ impl Checker {
             }
         }
 
-        let has_spread = args
-            .iter()
-            .any(|a| matches!(a.value, Expr::Spread { .. }));
+        let has_spread = args.iter().any(|a| matches!(a.value, Expr::Spread { .. }));
         let arity_ok = match (b.variadic_min, b.required) {
             (Some(_), _) if has_spread => true,
             (Some(min), _) => args.len() >= min,

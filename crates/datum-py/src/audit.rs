@@ -38,9 +38,21 @@ const OPPOSING_COS: f64 = -0.5;
 /// Three irrational-ratio unit directions used for majority-vote ray-parity point-in-solid
 /// classification on the cached triangle BVH.
 const PARITY_DIRS: [[f64; 3]; 3] = [
-    [0.371_390_676_354_103_7, 0.557_086_014_531_155_6, 0.742_781_352_708_207_4],
-    [0.801_783_725_737_273_2, -0.534_522_483_824_848_8, 0.267_261_241_912_424_4],
-    [-0.294_883_912_309_794_3, 0.442_325_868_464_691_4, -0.847_392_399_133_952],
+    [
+        0.371_390_676_354_103_7,
+        0.557_086_014_531_155_6,
+        0.742_781_352_708_207_4,
+    ],
+    [
+        0.801_783_725_737_273_2,
+        -0.534_522_483_824_848_8,
+        0.267_261_241_912_424_4,
+    ],
+    [
+        -0.294_883_912_309_794_3,
+        0.442_325_868_464_691_4,
+        -0.847_392_399_133_952,
+    ],
 ];
 
 // ---------------------------------------------------------------------------
@@ -496,10 +508,10 @@ fn analyze_body_thin_walls(
             let (Ok(fi), Ok(fj)) = (u32::try_from(i), u32::try_from(j)) else {
                 continue;
             };
-            let Ok(cp) = sess
-                .backend
-                .closest_points(SubShape::Face(item.handle, fi), SubShape::Face(item.handle, fj))
-            else {
+            let Ok(cp) = sess.backend.closest_points(
+                SubShape::Face(item.handle, fi),
+                SubShape::Face(item.handle, fj),
+            ) else {
                 continue;
             };
             let d = cp.distance;
@@ -653,10 +665,7 @@ fn render_noop_report(
 // Core no-op detector (GIL-free)
 // ---------------------------------------------------------------------------
 
-fn audit_noops_nodes(
-    nodes: &[PyHistoryNode],
-    tol_mm3: f64,
-) -> Result<PyNoopAuditReport, String> {
+fn audit_noops_nodes(nodes: &[PyHistoryNode], tol_mm3: f64) -> Result<PyNoopAuditReport, String> {
     let mut checked_count = 0usize;
     let mut findings = Vec::new();
 
@@ -840,8 +849,7 @@ pub(crate) fn audit_noops_for_design(
     tol_mm3: f64,
 ) -> PyResult<PyNoopAuditReport> {
     let tol_mm3 = validate_tol_mm3(tol_mm3)?;
-    let (shared, session) = py
-        .detach(|| design.get_or_init_session())?;
+    let (shared, session) = py.detach(|| design.get_or_init_session())?;
     let history = PyDesignHistory::for_design(shared, session);
     audit_noops_for_history(py, &history, tol_mm3)
 }
@@ -1038,13 +1046,11 @@ mod tests {
             shape_id: bsess.bodies[0].shape_id,
             handle: bsess.bodies[0].handle,
         };
-        let b_pass =
-            analyze_body_thin_walls(&bored, &mut bsess, &bitem, 2.5, DEFAULT_DEFLECTION)
-                .expect("bored 2.5");
+        let b_pass = analyze_body_thin_walls(&bored, &mut bsess, &bitem, 2.5, DEFAULT_DEFLECTION)
+            .expect("bored 2.5");
         assert!(b_pass.is_empty(), "{b_pass:?}");
-        let b_fail =
-            analyze_body_thin_walls(&bored, &mut bsess, &bitem, 3.5, DEFAULT_DEFLECTION)
-                .expect("bored 3.5");
+        let b_fail = analyze_body_thin_walls(&bored, &mut bsess, &bitem, 3.5, DEFAULT_DEFLECTION)
+            .expect("bored 3.5");
         assert!(!b_fail.is_empty(), "expected 3.0 mm bore wall to be caught");
         assert!(
             (b_fail[0].thickness_mm - 3.0).abs() < 1e-2,

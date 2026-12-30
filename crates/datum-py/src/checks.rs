@@ -30,8 +30,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyMapping, PyString};
 
 use crate::design::PyDiagnostic;
-use crate::session::{GeometryError, 
-    extract_angle_deg_or_qty, extract_vec3_mm, extract_vec3_scalar, DesignShared, LoweredSession,
+use crate::session::{
+    extract_angle_deg_or_qty, extract_vec3_mm, extract_vec3_scalar, DesignShared, GeometryError,
+    LoweredSession,
 };
 
 // ---------------------------------------------------------------------------
@@ -71,7 +72,11 @@ impl PyCollisionPairInfo {
     }
 }
 
-#[pyclass(name = "HardwareCollisionInfo", module = "datum._native", from_py_object)]
+#[pyclass(
+    name = "HardwareCollisionInfo",
+    module = "datum._native",
+    from_py_object
+)]
 #[derive(Clone, Debug)]
 pub struct PyHardwareCollisionInfo {
     /// Hardware kind: `"nut"`, `"washer"`, `"bolt_hardware"`, or `"spring"`.
@@ -106,7 +111,11 @@ impl PyHardwareCollisionInfo {
     }
 }
 
-#[pyclass(name = "CollisionCheckReport", module = "datum._native", from_py_object)]
+#[pyclass(
+    name = "CollisionCheckReport",
+    module = "datum._native",
+    from_py_object
+)]
 #[derive(Clone, Debug)]
 pub struct PyCollisionCheckReport {
     /// `False` also where something could not be measured.
@@ -316,7 +325,11 @@ impl PyRestContactInfo {
     }
 }
 
-#[pyclass(name = "RetentionCheckReport", module = "datum._native", from_py_object)]
+#[pyclass(
+    name = "RetentionCheckReport",
+    module = "datum._native",
+    from_py_object
+)]
 #[derive(Clone, Debug)]
 pub struct PyRetentionCheckReport {
     /// `False` also where something could not be measured.
@@ -389,7 +402,11 @@ impl PyInsertionStepInfo {
     }
 }
 
-#[pyclass(name = "InsertionCheckReport", module = "datum._native", from_py_object)]
+#[pyclass(
+    name = "InsertionCheckReport",
+    module = "datum._native",
+    from_py_object
+)]
 #[derive(Clone, Debug)]
 pub struct PyInsertionCheckReport {
     /// An order was found. `False` also where none was found and none ruled out.
@@ -471,7 +488,11 @@ impl PyFastenerAccessInfo {
     }
 }
 
-#[pyclass(name = "AccessibilityCheckReport", module = "datum._native", from_py_object)]
+#[pyclass(
+    name = "AccessibilityCheckReport",
+    module = "datum._native",
+    from_py_object
+)]
 #[derive(Clone, Debug)]
 pub struct PyAccessibilityCheckReport {
     /// `False` also where something could not be measured.
@@ -882,10 +903,9 @@ pub(crate) fn run_retention(
     backend: &mut OcctBackend,
 ) -> (PyRetentionCheckReport, LooseReport, RetentionReport) {
     let mut loose = assembly::loose_parts(scoped, graph, solved);
-    let body_loose =
-        bodies::loose_bodies(scoped, graph, solved, &[], &loose, &mut |pts| {
-            bodies::nearest(scoped, pts, backend)
-        });
+    let body_loose = bodies::loose_bodies(scoped, graph, solved, &[], &loose, &mut |pts| {
+        bodies::nearest(scoped, pts, backend)
+    });
     let ret = if !scoped.threads.is_empty() {
         let view = mechanism::retention_view(scoped);
         retention::prove_retention(&view, graph, solved, &loose, backend)
@@ -905,7 +925,9 @@ pub(crate) fn run_retention(
 
     let mut lines = Vec::new();
     for name in &disconnected {
-        lines.push(format!("FAIL: part `{name}` is disconnected from the assembly"));
+        lines.push(format!(
+            "FAIL: part `{name}` is disconnected from the assembly"
+        ));
     }
 
     let mut loose_infos = Vec::with_capacity(loose.loose.len());
@@ -929,11 +951,7 @@ pub(crate) fn run_retention(
         let part = member_name(names, c.member);
         let kind = claim_kind_label(c.claim.kind).to_string();
         let status = c.status.tag().to_string();
-        let blockers: Vec<String> = c
-            .blockers
-            .iter()
-            .map(|&b| member_name(names, b))
-            .collect();
+        let blockers: Vec<String> = c.blockers.iter().map(|&b| member_name(names, b)).collect();
         let holder = c.holder.map(|h| member_name(names, h));
         match &holder {
             Some(h) => lines.push(format!(
@@ -1062,7 +1080,11 @@ pub(crate) fn run_insertion(
                 HardwareKind::PanelNut => format!("panel nut (connector #{})", sh.connector),
             };
             match sh.blocker {
-                Some(b) => format!("{hw_label} blocked by `{}`: {}", member_name(names, b), sh.why),
+                Some(b) => format!(
+                    "{hw_label} blocked by `{}`: {}",
+                    member_name(names, b),
+                    sh.why
+                ),
                 None => format!("{hw_label}: {}", sh.why),
             }
         })
@@ -1112,7 +1134,11 @@ pub(crate) fn run_accessibility(
     backend: &mut OcctBackend,
     existing_order: Option<&InsertionOrder>,
     in_order: bool,
-) -> (PyAccessibilityCheckReport, AccessibilityReport, Vec<Diagnostic>) {
+) -> (
+    PyAccessibilityCheckReport,
+    AccessibilityReport,
+    Vec<Diagnostic>,
+) {
     let view = (!scoped.threads.is_empty()).then(|| mechanism::check_view(scoped));
     let active = view.as_ref().unwrap_or(scoped);
     let mut access = accessibility::check_accessibility(active, graph, solved, backend);
@@ -1445,7 +1471,10 @@ pub(crate) fn check_accessibility_on(
     let graph = assembly::build_graph_for(&scoped, shared.root);
     let solved = assembly::solve(&scoped, &graph);
     let names = member_display_names(&scoped, &graph);
-    run_accessibility(shared, &scoped, &graph, &solved, &names, backend, None, in_order).0
+    run_accessibility(
+        shared, &scoped, &graph, &solved, &names, backend, None, in_order,
+    )
+    .0
 }
 
 pub(crate) fn check_motion_on(
@@ -1517,7 +1546,9 @@ pub(crate) fn extract_move_map(
     for item in mapping.items()?.iter() {
         let (k, v): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item.extract()?;
         if !k.is_instance_of::<PyString>() {
-            return Err(PyTypeError::new_err("`move` keys must be body name strings"));
+            return Err(PyTypeError::new_err(
+                "`move` keys must be body name strings",
+            ));
         }
         let body_name: String = k.extract()?;
         let spec = extract_transform_spec(&v, &body_name)?;
@@ -1526,10 +1557,7 @@ pub(crate) fn extract_move_map(
     Ok(out)
 }
 
-fn extract_transform_spec(
-    obj: &Bound<'_, PyAny>,
-    body_name: &str,
-) -> PyResult<RigidTransformSpec> {
+fn extract_transform_spec(obj: &Bound<'_, PyAny>, body_name: &str) -> PyResult<RigidTransformSpec> {
     if let Ok(mapping) = obj.cast::<PyMapping>() {
         let mut translate: Option<[f64; 3]> = None;
         let mut seen_translate_key = false;
@@ -1562,10 +1590,8 @@ fn extract_transform_spec(
                     )?);
                 }
                 "rotate_axis" => {
-                    let ax = extract_vec3_scalar(
-                        &v,
-                        &format!("move[{body_name:?}]['rotate_axis']"),
-                    )?;
+                    let ax =
+                        extract_vec3_scalar(&v, &format!("move[{body_name:?}]['rotate_axis']"))?;
                     let norm = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
                     if !norm.is_finite() || norm <= 1e-12 {
                         return Err(PyValueError::new_err(format!(
@@ -1653,10 +1679,7 @@ pub(crate) fn extract_body_name_list(
     Ok(names)
 }
 
-fn resolve_name_list(
-    sess: &LoweredSession,
-    names: &[String],
-) -> Result<Vec<String>, CheckError> {
+fn resolve_name_list(sess: &LoweredSession, names: &[String]) -> Result<Vec<String>, CheckError> {
     names
         .iter()
         .map(|w| sess.resolve_body_name(w).map_err(CheckError::Key))
@@ -2231,10 +2254,18 @@ fn main() {
             let loose_asm = compile_datum(py, loose_src, None, false, None).unwrap();
 
             let locals = PyDict::new(py);
-            locals.set_item("clean", Py::new(py, clean).unwrap()).unwrap();
-            locals.set_item("colliding", Py::new(py, colliding).unwrap()).unwrap();
-            locals.set_item("sliding", Py::new(py, sliding).unwrap()).unwrap();
-            locals.set_item("loose_asm", Py::new(py, loose_asm).unwrap()).unwrap();
+            locals
+                .set_item("clean", Py::new(py, clean).unwrap())
+                .unwrap();
+            locals
+                .set_item("colliding", Py::new(py, colliding).unwrap())
+                .unwrap();
+            locals
+                .set_item("sliding", Py::new(py, sliding).unwrap())
+                .unwrap();
+            locals
+                .set_item("loose_asm", Py::new(py, loose_asm).unwrap())
+                .unwrap();
 
             let script = CString::new(
                 r#"
@@ -2347,7 +2378,9 @@ pub fn plate(w: Length = 20mm) -> Solid {
 "#;
             let module = module_from_source(py, src, "plate.datum").unwrap();
             let locals = PyDict::new(py);
-            locals.set_item("mod", Py::new(py, module).unwrap()).unwrap();
+            locals
+                .set_item("mod", Py::new(py, module).unwrap())
+                .unwrap();
             locals
                 .set_item(
                     "unit",
@@ -2595,7 +2628,9 @@ pub fn gear_widget(theta: Angle = 0deg) -> Solid {
 "#;
             let module = module_from_source(py, src, "gear_widget.datum").unwrap();
             let locals = PyDict::new(py);
-            locals.set_item("mod", Py::new(py, module).unwrap()).unwrap();
+            locals
+                .set_item("mod", Py::new(py, module).unwrap())
+                .unwrap();
             locals
                 .set_item(
                     "unit",

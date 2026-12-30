@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use datum_core::assembly::{self, member_display_names};
 use datum_core::assembly_export;
-use datum_core::calibration::discover;
 use datum_core::ast::Program;
+use datum_core::calibration::discover;
 use datum_core::diag::{render_all_mapped, Diagnostic, Severity, SourceMap, Style};
 use datum_core::discharge::{self, Status};
 use datum_core::eval::EmittedDeliverable;
@@ -34,8 +34,8 @@ use datum_core::param::check::{
 };
 use datum_core::param::slots::{ir_numbers, skeleton, Slot};
 use datum_core::param::{
-    compile_parametric, compile_parametric_calibrated, coverage, ExprEval, GuardKind, ParamKind, ParamOrigin, ParametricCompile,
-    Sym,
+    compile_parametric, compile_parametric_calibrated, coverage, ExprEval, GuardKind, ParamKind,
+    ParamOrigin, ParametricCompile, Sym,
 };
 use datum_core::part_plan::{plan_parts, NOTHING_TO_EXPORT};
 use datum_core::pipeline::{
@@ -789,7 +789,6 @@ pub struct PyDesign {
     session: Mutex<Option<SharedSession>>,
 }
 
-
 impl PyDesign {
     fn new_internal(
         shared: DesignShared,
@@ -928,8 +927,7 @@ impl PyDesign {
     }
 
     fn as_query_target(&self, py: Python<'_>) -> PyResult<crate::queries::QueryTarget> {
-        let (shared, session) = py
-            .detach(|| self.get_or_init_session())?;
+        let (shared, session) = py.detach(|| self.get_or_init_session())?;
         Ok(crate::queries::QueryTarget::Design { shared, session })
     }
 
@@ -1417,8 +1415,7 @@ impl PyDesign {
         }
 
         // 5. Full-range mechanism motion sweep
-        let (motion_report, motion) =
-            run_motion(&self.shared, &scoped, &graph, &names, backend, 0);
+        let (motion_report, motion) = run_motion(&self.shared, &scoped, &graph, &names, backend, 0);
         let motion_status = motion.status().tag().to_string();
         let motion_ok = motion.status() == Status::Pass;
         let mut motion_details = Vec::new();
@@ -1774,8 +1771,7 @@ impl PyDesign {
             None
         };
 
-        let passed =
-            report.is_all_pass() && assembly_report.as_ref().is_none_or(|a| a.passed);
+        let passed = report.is_all_pass() && assembly_report.as_ref().is_none_or(|a| a.passed);
 
         let diagnostics = all_diags
             .iter()
@@ -1918,7 +1914,9 @@ impl PyDesign {
 
                     // 4. Compare every IR slot against its symbolic prediction!
                     let moved_nums: BTreeMap<Slot, Quantity> =
-                        ir_numbers(&moved_design_ref.shared.design).into_iter().collect();
+                        ir_numbers(&moved_design_ref.shared.design)
+                            .into_iter()
+                            .collect();
                     let mut eval = ExprEval::new(&rec.arena, &moved_point);
 
                     for (slot, base_q) in &base_nums {
@@ -2133,7 +2131,8 @@ impl PyDesign {
         let Some(rec) = self.shared.design.param.as_ref() else {
             return Vec::new();
         };
-        let values: BTreeMap<Slot, Quantity> = ir_numbers(&self.shared.design).into_iter().collect();
+        let values: BTreeMap<Slot, Quantity> =
+            ir_numbers(&self.shared.design).into_iter().collect();
         rec.bindings
             .iter()
             .map(|b| {
@@ -2621,9 +2620,7 @@ impl PyDesign {
         }
 
         let res = py.detach(|| {
-            let (_, session) = self
-                .get_or_init_session()
-                .map_err(CheckError::from)?;
+            let (_, session) = self.get_or_init_session().map_err(CheckError::from)?;
             let mut sess = lock_session(&session).map_err(CheckError::Runtime)?;
             check_collisions_override(
                 &mut sess,
@@ -2672,9 +2669,7 @@ impl PyDesign {
         let move_map = extract_move_map(r#move)?;
 
         let res = py.detach(|| {
-            let (_, session) = self
-                .get_or_init_session()
-                .map_err(CheckError::from)?;
+            let (_, session) = self.get_or_init_session().map_err(CheckError::from)?;
             let mut sess = lock_session(&session).map_err(CheckError::Runtime)?;
             check_sweep_on(
                 &mut sess,
@@ -2725,11 +2720,7 @@ impl PyDesign {
     /// Sweep every declared mechanism motion range reusing this design's cached kernel
     /// session, returning structured pair collisions, gaps, and range diagnostics.
     #[pyo3(signature = (steps=0))]
-    pub fn check_motion(
-        &self,
-        py: Python<'_>,
-        steps: usize,
-    ) -> PyResult<PyMotionCheckReport> {
+    pub fn check_motion(&self, py: Python<'_>, steps: usize) -> PyResult<PyMotionCheckReport> {
         py.detach(|| {
             self.with_design_backend(|shared, backend| check_motion_on(shared, backend, steps))
         })
@@ -2760,9 +2751,11 @@ impl PyDesign {
             } else {
                 let h = match sess.bodies.first() {
                     Some(b) if b.shape_id == Some(shared.root) => b.handle,
-                    _ => lower_shape_to_memoized(&shared.design, &mut *sess.backend, shared.root)
-                        .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?
-                        .handle,
+                    _ => {
+                        lower_shape_to_memoized(&shared.design, &mut *sess.backend, shared.root)
+                            .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?
+                            .handle
+                    }
                 };
                 target.keep()?;
                 sess.backend
@@ -2929,7 +2922,9 @@ impl PyDesign {
             .detach(|| -> Result<_, GeometryError> {
                 let (shared, session) = self.get_or_init_session()?;
                 let mut sess = lock_session(&session)?;
-                Ok(crate::interop::session_to_step_bytes(&shared, &mut sess, &top)?)
+                Ok(crate::interop::session_to_step_bytes(
+                    &shared, &mut sess, &top,
+                )?)
             })
             .map_err(PyErr::from)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
@@ -2969,7 +2964,9 @@ impl PyDesign {
                     ascii,
                     on_bed,
                 };
-                Ok(crate::interop::session_to_stl_bytes(&shared, &mut sess, options)?)
+                Ok(crate::interop::session_to_stl_bytes(
+                    &shared, &mut sess, options,
+                )?)
             })
             .map_err(PyErr::from)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
@@ -3108,8 +3105,7 @@ impl PyDesign {
             let written_paths = targets.iter().map(|p| p.display().to_string()).collect();
 
             let parameters = model.params.iter().map(|p| p.name.clone()).collect();
-            let structural_parameters =
-                report.structural.iter().map(|s| s.name.clone()).collect();
+            let structural_parameters = report.structural.iter().map(|s| s.name.clone()).collect();
             let diagnostics = lower_diags
                 .iter()
                 .map(|d| PyDiagnostic::from_core(d, &self.shared.source_map))
@@ -3239,7 +3235,11 @@ pub(crate) fn require_readable(path: &Path) -> PyResult<()> {
     };
     read().map_err(|e| {
         let why = e.to_string();
-        let why = why.split(" (os error").next().unwrap_or_default().to_string();
+        let why = why
+            .split(" (os error")
+            .next()
+            .unwrap_or_default()
+            .to_string();
         PyOSError::new_err((e.raw_os_error(), why, path.display().to_string()))
     })
 }

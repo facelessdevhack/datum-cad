@@ -34,8 +34,8 @@ use crate::design::{
     describe_surface, shape_kind_label, PyFaceOrigin, PyLookupHit, PyMeasurements, PyOriginStep,
 };
 use crate::interop::{
-    check_deflection, placed_to_world_mesh, transform_bbox_corners, transform_face_surface,
-    PyMesh, PyPlacedMesh,
+    check_deflection, placed_to_world_mesh, transform_bbox_corners, transform_face_surface, PyMesh,
+    PyPlacedMesh,
 };
 use crate::quantity::PyQuantity;
 use crate::source::resolve_span;
@@ -233,7 +233,9 @@ impl From<GeometryError> for PyErr {
     }
 }
 
-pub(crate) fn lock_session(session: &SharedSession) -> Result<MutexGuard<'_, LoweredSession>, String> {
+pub(crate) fn lock_session(
+    session: &SharedSession,
+) -> Result<MutexGuard<'_, LoweredSession>, String> {
     session
         .lock()
         .map_err(|_| "geometry session lock poisoned".to_string())
@@ -490,7 +492,11 @@ impl LoweredSession {
         {
             return Ok(b.name.clone());
         }
-        let avail: Vec<String> = self.bodies.iter().map(|b| format!("{:?}", b.name)).collect();
+        let avail: Vec<String> = self
+            .bodies
+            .iter()
+            .map(|b| format!("{:?}", b.name))
+            .collect();
         Err(format!(
             "no body named {wanted:?}; available: [{}]",
             avail.join(", ")
@@ -1543,21 +1549,19 @@ impl PyBody {
             true
         };
 
-        let filtered = all
-            .into_iter()
-            .filter(|face| {
-                matches_candidate(
-                    &face.origin.file,
-                    face.origin.line,
-                    &face.origin.shape_kind,
-                    face.origin.shape_id,
-                ) || face
-                    .origin
-                    .path
-                    .iter()
-                    .any(|step| matches_candidate(&step.file, step.line, &step.kind, step.shape_id))
-            })
-            .collect();
+        let filtered =
+            all.into_iter()
+                .filter(|face| {
+                    matches_candidate(
+                        &face.origin.file,
+                        face.origin.line,
+                        &face.origin.shape_kind,
+                        face.origin.shape_id,
+                    ) || face.origin.path.iter().any(|step| {
+                        matches_candidate(&step.file, step.line, &step.kind, step.shape_id)
+                    })
+                })
+                .collect();
         Ok(filtered)
     }
 
@@ -1728,16 +1732,7 @@ impl PyBody {
         zoom: f64,
     ) -> PyResult<Py<PyAny>> {
         let opts = crate::render::parse_render_options(
-            path,
-            views,
-            section,
-            color_by,
-            true,
-            width,
-            height,
-            None,
-            None,
-            zoom,
+            path, views, section, color_by, true, width, height, None, None, zoom,
         )?;
         crate::render::render_body_png(py, self, opts)
     }
@@ -1947,7 +1942,13 @@ mod tests {
             .expect("face_origins");
         assert_eq!(origins.len(), 7);
         let (bore_idx, bore_origin) = sess
-            .face_origin_at_point(&shared, &body.name, body.shape_id, body.handle, [12.0, 5.0, 2.5])
+            .face_origin_at_point(
+                &shared,
+                &body.name,
+                body.shape_id,
+                body.handle,
+                [12.0, 5.0, 2.5],
+            )
             .expect("lookup")
             .expect("hit");
         assert_eq!(bore_origin.surface_kind, "cylinder");
@@ -1972,7 +1973,10 @@ mod tests {
             )
             .expect("rotate");
         let (rmin, rmax) = sess.bbox_for(rot_h).expect("rot bbox");
-        assert!((rmin[0] - 5.0).abs() < 1e-3 && (rmax[0] - 15.0).abs() < 1e-3, "{rmin:?}..{rmax:?}");
+        assert!(
+            (rmin[0] - 5.0).abs() < 1e-3 && (rmax[0] - 15.0).abs() < 1e-3,
+            "{rmin:?}..{rmax:?}"
+        );
         assert!(
             (rmin[1] - (-5.0)).abs() < 1e-3 && (rmax[1] - 15.0).abs() < 1e-3,
             "{rmin:?}..{rmax:?}"
@@ -1986,8 +1990,12 @@ mod tests {
             .enumerate()
             .find_map(|(i, s)| matches!(s.kind, ShapeKind::Box { .. }).then_some(ShapeId(i)))
             .expect("box shape");
-        let h_box_1 = sess.lower_intermediate(&shared, box_sid).expect("lower box");
-        let h_box_2 = sess.lower_intermediate(&shared, box_sid).expect("cached box");
+        let h_box_1 = sess
+            .lower_intermediate(&shared, box_sid)
+            .expect("lower box");
+        let h_box_2 = sess
+            .lower_intermediate(&shared, box_sid)
+            .expect("cached box");
         assert_eq!(h_box_1, h_box_2);
         let m_box = sess.measure_handle(h_box_1, None).expect("measure box");
         assert!((m_box.volume_mm3 - 1000.0).abs() < 1e-2);
@@ -2047,15 +2055,23 @@ mod tests {
             .face_origins_for(&shared, &hw.name, hw.shape_id, hw.handle)
             .expect("hw face_origins");
         assert!(!hw_faces.is_empty());
-        assert!(hw_faces.iter().all(|f| f.shape_kind == "hardware" && !f.exact));
+        assert!(hw_faces
+            .iter()
+            .all(|f| f.shape_kind == "hardware" && !f.exact));
 
         // PlacedMesh.world_mesh matches Body.world_mesh
         let placed = sess.display_mesh_for(top.handle, 0.1).expect("top placed");
         let py_placed = PyPlacedMesh::from_placed(top.name.clone(), placed);
         let world_from_placed = py_placed.world_mesh().expect("placed.world_mesh");
         let world_from_sess = sess.world_mesh_for(top.handle, 0.1).expect("sess world");
-        assert_eq!(world_from_placed.num_vertices(), world_from_sess.num_vertices());
-        assert_eq!(world_from_placed.num_triangles(), world_from_sess.num_triangles());
+        assert_eq!(
+            world_from_placed.num_vertices(),
+            world_from_sess.num_vertices()
+        );
+        assert_eq!(
+            world_from_placed.num_triangles(),
+            world_from_sess.num_triangles()
+        );
         assert!((world_from_placed.bbox_min[2] - 8.0).abs() < 1e-3);
         assert!((world_from_placed.bbox_max[2] - 12.0).abs() < 1e-3);
     }
@@ -2063,8 +2079,8 @@ mod tests {
     #[cfg(not(feature = "extension-module"))]
     #[test]
     fn python_body_faceref_and_pathlike_import_datum() {
-        use std::ffi::CString;
         use pyo3::types::PyDict;
+        use std::ffi::CString;
 
         let shared = compile_shared(
             r#"
@@ -2098,13 +2114,18 @@ mod tests {
         );
 
         let tmp = std::env::temp_dir().join("datum_py_stage1_pathlike_test.datum");
-        std::fs::write(&tmp, "pub fn cube() -> Solid { return box(10mm, 10mm, 10mm); }\n")
-            .expect("write tmp");
+        std::fs::write(
+            &tmp,
+            "pub fn cube() -> Solid { return box(10mm, 10mm, 10mm); }\n",
+        )
+        .expect("write tmp");
 
         Python::initialize();
         Python::attach(|py| {
             let locals = PyDict::new(py);
-            locals.set_item("d", Py::new(py, py_design).unwrap()).unwrap();
+            locals
+                .set_item("d", Py::new(py, py_design).unwrap())
+                .unwrap();
             locals
                 .set_item("mm", crate::quantity::unit(1.0, "mm").unwrap())
                 .unwrap();

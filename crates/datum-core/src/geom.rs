@@ -7754,7 +7754,9 @@ pub fn part_measurement_digests(design: &Design) -> Vec<Option<memo::GeomDigest>
 /// whose inputs are unplaced and referenced by no connector, obligation, seat, FEM case, thread,
 /// ride, or assembly metadata has identical modeling-frame geometry across poses and may be
 /// cached as a unit (letting the enclosing part skip its whole subtree on a cache hit).
-fn cacheable_compound_set(design: &Design) -> (bool, std::collections::BTreeSet<ShapeId>, Vec<bool>) {
+fn cacheable_compound_set(
+    design: &Design,
+) -> (bool, std::collections::BTreeSet<ShapeId>, Vec<bool>) {
     if design_is_unplaced(design) {
         let mut pinned = std::collections::BTreeSet::new();
         for o in &design.obligations {

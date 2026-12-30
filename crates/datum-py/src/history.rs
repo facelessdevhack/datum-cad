@@ -370,7 +370,10 @@ pub(crate) fn extract_params(kind: &ShapeKind) -> BTreeMap<String, ParamVal> {
 fn enrich_profile_params(out: &mut BTreeMap<String, ParamVal>, profile: &Profile) {
     match profile {
         Profile::Rect { w, h } => {
-            out.insert("profile_kind".to_string(), ParamVal::Str("rect".to_string()));
+            out.insert(
+                "profile_kind".to_string(),
+                ParamVal::Str("rect".to_string()),
+            );
             out.insert("profile_width_mm".to_string(), ParamVal::Float(w.value));
             out.insert("profile_height_mm".to_string(), ParamVal::Float(h.value));
         }
@@ -456,7 +459,10 @@ fn enrich_profile_params(out: &mut BTreeMap<String, ParamVal>, profile: &Profile
             );
         }
         Profile::Text(_) => {
-            out.insert("profile_kind".to_string(), ParamVal::Str("text".to_string()));
+            out.insert(
+                "profile_kind".to_string(),
+                ParamVal::Str("text".to_string()),
+            );
         }
     }
 }
@@ -483,7 +489,10 @@ fn enrich_path_params(out: &mut BTreeMap<String, ParamVal>, path: &IrPath) {
         }
         IrPath::Points { points, closed, .. } => {
             out.insert("path_kind".to_string(), ParamVal::Str("points".to_string()));
-            out.insert("path_points".to_string(), ParamVal::Int(points.len() as i64));
+            out.insert(
+                "path_points".to_string(),
+                ParamVal::Int(points.len() as i64),
+            );
             out.insert("path_closed".to_string(), ParamVal::Bool(*closed));
         }
         IrPath::Segments { segments, .. } => {
@@ -1113,7 +1122,8 @@ impl PyDesignHistory {
 
         let mut nodes = Vec::with_capacity(order.len());
         for sid in order {
-            if let Some(node) = PyHistoryNode::from_shape(&body.shared, &body.session, sid, ctx.clone())
+            if let Some(node) =
+                PyHistoryNode::from_shape(&body.shared, &body.session, sid, ctx.clone())
             {
                 nodes.push(node);
             }
@@ -1156,7 +1166,9 @@ impl PyDesignHistory {
             .iter()
             .find(|n| n.shape_id.0 == shape_id)
             .cloned()
-            .ok_or_else(|| PyKeyError::new_err(format!("no history node with shape_id #{shape_id}")))
+            .ok_or_else(|| {
+                PyKeyError::new_err(format!("no history node with shape_id #{shape_id}"))
+            })
     }
 
     /// Return a filtered [`DesignHistory`] matching all supplied criteria.
@@ -1272,10 +1284,7 @@ impl PyDesignHistory {
 
         let mut out = format!("DesignHistory: {} node(s)", self.nodes.len());
         if !by_kind.is_empty() {
-            let parts: Vec<String> = by_kind
-                .iter()
-                .map(|(k, c)| format!("{c} {k}"))
-                .collect();
+            let parts: Vec<String> = by_kind.iter().map(|(k, c)| format!("{c} {k}")).collect();
             let _ = write!(out, " ({})", parts.join(", "));
         }
         if !lines.is_empty() {
@@ -1326,8 +1335,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    use datum_core::pipeline::compile;
     use crate::session::LoweredSession;
+    use datum_core::pipeline::compile;
 
     fn assert_send<T: Send>() {}
     fn assert_sync<T: Sync>() {}
@@ -1390,9 +1399,18 @@ mod tests {
 
         // Extracted params for box, cylinder, translate
         let box_node = hist.by_kind("box").into_iter().next().expect("box node");
-        assert_eq!(box_node.params.get("width_mm"), Some(&ParamVal::Float(20.0)));
-        assert_eq!(box_node.params.get("depth_mm"), Some(&ParamVal::Float(10.0)));
-        assert_eq!(box_node.params.get("height_mm"), Some(&ParamVal::Float(5.0)));
+        assert_eq!(
+            box_node.params.get("width_mm"),
+            Some(&ParamVal::Float(20.0))
+        );
+        assert_eq!(
+            box_node.params.get("depth_mm"),
+            Some(&ParamVal::Float(10.0))
+        );
+        assert_eq!(
+            box_node.params.get("height_mm"),
+            Some(&ParamVal::Float(5.0))
+        );
 
         let trans_nodes = hist.by_kind("translate");
         let move_nodes = hist.by_kind("move");
@@ -1420,13 +1438,19 @@ mod tests {
             .compute_volume_delta()
             .expect("cut_opt delta")
             .expect("some delta");
-        assert!(noop_delta.abs() < 1e-4, "expected 0 delta, got {noop_delta}");
+        assert!(
+            noop_delta.abs() < 1e-4,
+            "expected 0 delta, got {noop_delta}"
+        );
 
         // Leaf box, cylinder (whose only input is Axis), and translate all return None
         assert_eq!(box_node.compute_volume_delta().expect("box delta"), None);
         let cyl_node = hist.by_kind("cylinder").into_iter().next().expect("cyl");
         assert_eq!(cyl_node.compute_volume_delta().expect("cyl delta"), None);
-        assert_eq!(trans_nodes[0].compute_volume_delta().expect("move delta"), None);
+        assert_eq!(
+            trans_nodes[0].compute_volume_delta().expect("move delta"),
+            None
+        );
 
         // Booleans / cuts helpers & summary
         assert_eq!(hist.booleans().len(), 2);
@@ -1522,9 +1546,7 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let locals = PyDict::new(py);
-            locals
-                .set_item("hist", Py::new(py, hist).unwrap())
-                .unwrap();
+            locals.set_item("hist", Py::new(py, hist).unwrap()).unwrap();
 
             let script = CString::new(
                 r#"
