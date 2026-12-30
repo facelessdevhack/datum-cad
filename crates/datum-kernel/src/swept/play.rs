@@ -34,6 +34,10 @@ const STEPS: usize = 32;
 /// Parts of the way along a wall at which a line is held against the part. (Along a face that stands upright it takes a
 /// hundred times as long as a place.)
 const PASSED: [f64; 3] = [0.17, 0.5, 0.83];
+/// The upper border of a wall is cut into so many stretches, and the nearest one so often by a third, to find how high it
+/// is.
+const STRETCHES: u32 = 32;
+const THIRDS: usize = 25;
 /// Of so many places that are too near it is looked how near they are.
 const TOLD: usize = 40;
 
@@ -259,34 +263,54 @@ impl Sweep {
         let mut out: Vec<Line> = low.iter().chain(&high).map(place).collect();
         let (from, to) = (self.lo[2] - 1.0, self.hi[2] + 1.0);
         for part in PASSED {
-            let p = low.get((part * low.len() as f64) as usize);
             // Of what is seen from one side only the part has something on the other side of the wall.
-            out.extend(p.map(|p| match (c.kind, c.m) {
-                (Kind::Outline, _) => line(p, from, to),
-                (_, 0) => line(p, from, p.z().max(height_beside(&high, p))),
-                _ => line(p, p.z().min(height_beside(&high, p)), to),
+            out.extend(self.ends_of_wall(c, part)?.map(|[p, q]| {
+                let (a, b) = (p.z().min(q.z()), p.z().max(q.z()));
+                match (c.kind, c.m) {
+                    (Kind::Outline, _) => line(&p, from, to),
+                    (_, 0) => line(&p, from, b),
+                    _ => line(&p, a, to),
+                }
             }));
         }
         Ok(out)
     }
-}
 
-/// How high the border is that goes through these places, beside `p`: no farther from `p` than it is there.
-fn height_beside(border: &[Pnt], p: &Pnt) -> f64 {
-    occt_parallel::ticks(1 + border.len() / 16);
-    let mut nearest = (f64::INFINITY, p.z());
-    for ends in border.windows(2) {
-        let (a, b) = (&ends[0], &ends[1]);
-        let (x, y) = (b.x() - a.x(), b.y() - a.y());
-        let (to_x, to_y) = (p.x() - a.x(), p.y() - a.y());
-        let along = ((to_x * x + to_y * y) / (x * x + y * y).max(1e-300)).clamp(0.0, 1.0);
-        let off = (to_x - along * x).hypot(to_y - along * y);
-        if off < nearest.0 {
-            let is_first = (a.z() - p.z()).abs() < (b.z() - p.z()).abs();
-            nearest = (off, if is_first { a.z() } else { b.z() });
+    /// The place at this part of the way along the one border of a wall, and that of the other border over it or under it.
+    fn ends_of_wall(&self, c: &Chain, along: f64) -> Step<Option<[Pnt; 2]>> {
+        let place = |g: &Fitted, along: f64| -> Step<Option<Pnt>> {
+            occt_parallel::tick();
+            let Some(line) = &g.c else { return Ok(None) };
+            Ok(Some(line.d0(g.t0 + (g.t1 - g.t0) * along)?))
+        };
+        let Some(p) = place(&c.lo, along)? else {
+            return Ok(None);
+        };
+        // The upper border has parameters of its own.
+        let far = |along: f64| -> Step<f64> {
+            let q = place(&c.hi, along)?;
+            Ok(q.map_or(f64::INFINITY, |q| (q.x() - p.x()).hypot(q.y() - p.y())))
+        };
+        let mut nearest = (f64::INFINITY, 0.0);
+        for i in 0..=STRETCHES {
+            let along = f64::from(i) / f64::from(STRETCHES);
+            let d = far(along)?;
+            if d < nearest.0 {
+                nearest = (d, along);
+            }
         }
+        let step = 1.0 / f64::from(STRETCHES);
+        let (mut a, mut b) = ((nearest.1 - step).max(0.0), (nearest.1 + step).min(1.0));
+        for _ in 0..THIRDS {
+            let (x, y) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+            if far(x)? < far(y)? {
+                b = y;
+            } else {
+                a = x;
+            }
+        }
+        Ok(place(&c.hi, (a + b) / 2.0)?.map(|q| [p, q]))
     }
-    nearest.1
 }
 
 #[cfg(test)]
@@ -463,6 +487,45 @@ mod tests {
             wrong == 0 && (3.7e-4..3.9e-4).contains(&lacks),
             "{wrong} {lacks}"
         );
+    }
+
+    #[test]
+    fn the_line_of_a_wall_ends_at_its_borders() {
+        // Both borders climb by 1 mm in 2, the upper one 0.05 mm over the lower one.
+        let border = |z: f64| {
+            let way = Dir::new(2.0, 0.0, 1.0).unwrap();
+            let line = occt_geom::Line::from_pnt_dir(Pnt::new(0.0, 0.0, z), way);
+            Fitted {
+                c: Some(std::sync::Arc::new(line.into())),
+                t1: 10.0,
+                ..Fitted::default()
+            }
+        };
+        let sweep = Sweep {
+            travel: 0.2,
+            lo: [0.0, 0.0, -5.0],
+            hi: [100.0, 100.0, 20.0],
+            ..Sweep::default()
+        };
+        for m in 0..2 {
+            let wall = Chain {
+                kind: Kind::Wall,
+                m,
+                lo: border(3.0),
+                hi: border(3.05),
+                ..Chain::default()
+            };
+            let lines = sweep.lines_of_border(&wall, 0.1).unwrap();
+            let long: Vec<&Line> = lines.iter().filter(|l| l.high.z() > l.low.z()).collect();
+            assert_eq!(long.len(), PASSED.len());
+            for l in long {
+                // What is seen from below has the part come from below, and the other way round.
+                let lower = 3.0 + l.low.x() / 2.0;
+                let right = [[-6.0, lower + 0.05], [lower, 21.0]][m];
+                let off = (l.low.z() - right[0]).abs() + (l.high.z() - right[1]).abs();
+                assert!(off < 1e-6, "{m}: {} to {}", l.low.z(), l.high.z());
+            }
+        }
     }
 
     #[test]
