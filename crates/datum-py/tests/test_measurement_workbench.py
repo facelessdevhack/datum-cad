@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import inspect
 import math
+import re
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -1716,8 +1717,14 @@ fn main() {
         with self.assertRaises(KeyError):
             d.check_collisions(exclude=["unknown_body"])
 
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as wrong:
             d.check_collisions(move={"top_p": {"bad_key": 1}})
+
+        # 9. The help names every key that is accepted ("move" is a second name of "translate").
+        accepted = re.findall(r"'(\w+)'", str(wrong.exception).split("allowed keys:")[1])
+        self.assertIn("rotate_angle", accepted)
+        for key in set(accepted) - {"move"}:
+            self.assertIn(f'"{key}"', datum.help("check_collisions"))
 
     def test_check_sweep_clear_blocked_excluded_and_composed_move(self) -> None:
         # 1. Bolted pull-out sweep: blocked by fastener until fastener is excluded

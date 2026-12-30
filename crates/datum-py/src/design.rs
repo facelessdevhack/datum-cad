@@ -2597,6 +2597,14 @@ impl PyDesign {
     /// overrides directly to the already-lowered session bodies with zero re-lowering,
     /// checking member-vs-member pairs and (when `include_hardware=True`) any hardware pair
     /// where at least one body was moved.
+    ///
+    /// `move` maps a body name to `(dx, dy, dz)`, or to a dict that turns the body and then
+    /// moves it: `{"rotate_axis": (0, 0, 1), "rotate_angle": 30 * deg, "rotate_origin": (x, y, z),
+    /// "translate": (dx, dy, dz)}`. Each key may be left out: the axis is then Z, through the
+    /// origin. Bare numbers are mm and degrees. Give all bodies of one position in one `move`.
+    ///
+    /// `.passed` counts every hit. `.failed_pairs` holds member pairs only; hits on screws, nuts
+    /// and washers are in `.bolt_hardware`, `.nuts` and `.washers`.
     #[pyo3(signature = (exhaustive=false, r#move=None, exclude=None, include_hardware=true))]
     pub fn check_collisions(
         &self,
@@ -2635,7 +2643,8 @@ impl PyDesign {
 
     /// Sweep one or more rigid bodies linearly by `delta = (dx, dy, dz)` across `steps`
     /// fractions against all other non-excluded bodies in this design's cached session
-    /// (zero re-lowering).
+    /// (zero re-lowering). `move` places or turns other bodies for the whole sweep, as in
+    /// `check_collisions`.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (bodies, delta, steps=10, exclude=None, r#move=None, include_hardware=true, stop_on_collision=false, include_start=false))]
     pub fn check_sweep(
