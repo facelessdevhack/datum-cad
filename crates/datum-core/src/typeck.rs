@@ -4376,7 +4376,7 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
-        // width [, backlash]); helical: + a helix angle. Both yield a Solid.
+        // width [, backlash]); helical: + a helix angle before the backlash. Both yield a Solid.
         "spur_gear" => Builtin {
             required: Some(4),
             ..b(
@@ -4415,16 +4415,36 @@ fn builtin(name: &str) -> Option<Builtin> {
         "reference" => b(vec![Type::Solid], Type::Solid),
         // `place(x)`: the machine stands in `x`, a bought member of the assembly or a group of them.
         "place" => b(vec![Type::Part], Type::Unit),
-        "helical_gear" => b(
-            vec![
-                Type::length(),
-                Type::count(),
-                Type::angle(),
-                Type::length(),
-                Type::angle(),
-            ],
-            Type::Solid,
-        ),
+        "helical_gear" => Builtin {
+            required: Some(5),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::count(),
+                    Type::angle(),
+                    Type::length(),
+                    Type::angle(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
+        // `ring_gear(module, teeth, pressure_angle, width, outer_d [, helix_angle [, backlash]])`
+        "ring_gear" => Builtin {
+            required: Some(5),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::count(),
+                    Type::angle(),
+                    Type::length(),
+                    Type::length(),
+                    Type::angle(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
         "union" => Builtin {
             params: vec![Type::Solid],
             ret: Type::Solid,

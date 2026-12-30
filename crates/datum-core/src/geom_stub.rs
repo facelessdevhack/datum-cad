@@ -660,6 +660,45 @@ pub fn gear(
     )
 }
 
+/// Build a ring gear (`ring_gear`): a disc of `outer_diameter` with teeth inside ([`ShapeKind::RingGear`]).
+#[allow(clippy::too_many_arguments)]
+pub fn ring_gear(
+    design: &mut Design,
+    module: Quantity,
+    teeth: Quantity,
+    pressure_angle: Quantity,
+    width: Quantity,
+    outer_diameter: Quantity,
+    helix_angle: Quantity,
+    backlash: Option<Quantity>,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::RingGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            outer_diameter,
+            helix_angle,
+            backlash,
+        },
+        span,
+        Vec::new(),
+    )
+}
+
+/// The pitch circle that a shape rolls on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PitchCircle {
+    /// The one of an outer gear or a pitch cylinder: the largest diameter in its history.
+    Outside(Quantity),
+    /// The one of the only toothed thing in its history, a ring gear: what meshes with it stands inside.
+    Ring(Quantity),
+    /// A ring gear and other gears: which one is meant is not known.
+    Several,
+}
+
 /// The outer (pitch) diameter a shape presents, read from the parametric IR.
 /// A cylinder reports its own diameter; a bore_hole reports the diameter of the
 /// blank it was drilled into (its construction-history parent); a union reports
@@ -676,9 +715,19 @@ pub fn gear(
 /// a cycle must not be able to make it stack-overflow. On a revisit we simply
 /// stop descending that branch.
 pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
+    match pitch_circle(design, shape)? {
+        PitchCircle::Outside(diameter) | PitchCircle::Ring(diameter) => Some(diameter),
+        PitchCircle::Several => None,
+    }
+}
+
+/// [`pitch_diameter`], and whether it is the one of a ring gear.
+pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
     let mut visited = vec![false; design.shapes.len()];
     let mut worklist = vec![shape];
     let mut best: Option<Quantity> = None;
+    let mut ring: Option<Quantity> = None;
+    let mut gears = 0_u32;
 
     while let Some(id) = worklist.pop() {
         let Some(s) = design.shapes.get(id.0) else {
@@ -696,7 +745,12 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
                     _ => *diameter,
                 });
             }
+            ShapeKind::RingGear { module, teeth, .. } => {
+                ring = Some(Quantity::new(module.value * teeth.value, Dimension::Length));
+                gears += 1;
+            }
             ShapeKind::Gear { module, teeth, .. } => {
+                gears += 1;
                 // A gear's PITCH diameter is module * teeth (what meshing center
                 // distance is derived from — not the larger tip diameter).
                 let pd = module.value * teeth.value;
@@ -798,25 +852,44 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
             | ShapeKind::Opaque => {}
         }
     }
-    best
+    match ring {
+        Some(_) if gears > 1 => Some(PitchCircle::Several),
+        Some(diameter) => Some(PitchCircle::Ring(diameter)),
+        None => best.map(PitchCircle::Outside),
+    }
 }
 
 /// The derived center distance between two gear-like shapes, read from the
 /// parametric IR. For two pitch cylinders the nominal center distance is the sum
-/// of their pitch radii: `(d_a + d_b) / 2`. This is statically derivable, so it
+/// of their pitch radii: `(d_a + d_b) / 2`; for a ring gear and what stands inside it
+/// their difference. This is statically derivable, so it
 /// is a known dimensioned value — used by `ensure(center_distance == ...)`.
 ///
-/// Returns `None` if either shape has no readable pitch diameter (then
-/// `center_distance` is undefined and the caller reports a localized error;
-/// in M0 the reference pitch cylinders always have a readable diameter).
-pub fn center_distance(design: &Design, a: ShapeId, b: ShapeId) -> Option<Quantity> {
-    let da = pitch_diameter(design, a)?;
-    let db = pitch_diameter(design, b)?;
-    // Radii sum; both diameters are Lengths so the result is a Length.
-    Some(Quantity::new(
-        (da.value + db.value) / 2.0,
-        Dimension::Length,
-    ))
+/// The error says why the two have none, as when either shape has no readable pitch
+/// diameter.
+pub fn center_distance(design: &Design, a: ShapeId, b: ShapeId) -> Result<Quantity, &'static str> {
+    use PitchCircle::{Outside, Ring, Several};
+    let (Some(a), Some(b)) = (pitch_circle(design, a), pitch_circle(design, b)) else {
+        return Err("the parts have no derivable pitch diameter");
+    };
+    let twice = match (a, b) {
+        (Several, _) | (_, Several) => {
+            return Err(
+                "a part holds several gears, a ring gear among them: pass the ones that mesh",
+            )
+        }
+        (Ring(_), Ring(_)) => return Err("two ring gears do not mesh"),
+        (Outside(a), Outside(b)) => a.value + b.value,
+        (Ring(ring), Outside(gear)) | (Outside(gear), Ring(ring)) => {
+            if gear.value >= ring.value {
+                return Err(
+                    "the gear does not stand inside the ring: its pitch diameter is not the smaller one",
+                );
+            }
+            ring.value - gear.value
+        }
+    };
+    Ok(Quantity::new(twice / 2.0, Dimension::Length))
 }
 
 #[cfg(test)]

@@ -1554,7 +1554,8 @@ All take **positional arguments only**.
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `swept_volume(solid, dx, dy, dz, travel[, clearance])` | `(Solid, n, n, n, Length[, Length])` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width[, backlash])` | `(Length, Count, Angle, Length[, Length])` | `Solid` |
-| `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
+| `helical_gear(module, teeth, pressure_angle, width, helix_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
+| `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` | `(Length, Count, Angle, Length, Length[, Angle[, Length]])` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_iso(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2249,6 +2250,17 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   the pitch circle and taken half from each flank; the pitch circle, the tips and the roots stay. Two gears at
   `center_distance` have the `backlash` of both as play (`rack_along` counts its own the same way). It is `0` …
   `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most).
+- `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` is an internal gear: a disc of the
+  diameter `outer_d` from `z = 0` to `width` with teeth that point inward, their tips 1 module inside the pitch circle
+  (in a small ring on the base circle, inside which a tooth has no involute flank), their roots 1.25 modules outside.
+  `outer_d` must be more than `module · (teeth + 2.5)`. Use it, and not a `cut` with a `spur_gear`: that leaves no room
+  between the tips of one gear and the roots of the other.
+  - A **space** of the ring is on its `+X`, where a `spur_gear` has a tooth: `move(spur_gear(…), center_distance(ring,
+    planet), 0mm, 0mm)` stands in the ring's teeth without being turned. `center_distance` is the difference of the pitch
+    radii here.
+  - A helical planet has the **same** `helix_angle` as its ring (two outer gears: the opposite one).
+  - The gear in it needs fewer teeth than the ring, at a pressure angle of 20° about 8 fewer, or their tips meet beside
+    the mesh.
 - `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
   (FDM) metric thread pair** with clearances taken from tested printable threads (M5×0.8 … M12×1.75).
   Both are the ISO 68-1 external profile (crest flat P/8, root radius H/6, minor d3) scaled
@@ -2325,7 +2337,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | Builtin | Signature | Returns | Notes |
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
-| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
+| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | the sum of the pitch radii, for a `ring_gear` and the gear inside it their difference; `E0312` if there is none |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: of that `datum assembly` proves that nothing collides, and the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
@@ -2615,7 +2627,7 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
 | `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`, or where a part is: `point_distance`, `frame_angle`, `backtrack`, §9.8) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
-| `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces: a gear mesh, a shaft in a bore (stays free to turn and to slide) or face on face (stays free to shift and to turn), so by itself it leaves the part loose; 3rd arg overrides the nominal gear-mesh center distance |
+| `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces: a gear mesh, a shaft in a bore (stays free to turn and to slide) or face on face (stays free to shift and to turn), so by itself it leaves the part loose; 3rd arg overrides the nominal gear-mesh center distance. Two outer gears stand beside each other along `X`, a gear stands inside its `ring_gear`, and a sun that meshes with that gear on the ring's axis |
 | `bolt(a, b, fastener[, washer][, nut])` | 3–5 | `Face`, `Face`, `StandardPart`[, `StandardPart`[, `StandardPart`]] | joins two provided interfaces. After a cap screw, in any order: a `plain_washer` under its head, and a `hex_nut` or a `thread_insert` that it is put into, of the same size. One bolt leaves the spin about its axis free: a part is held by two. |
 | `bayonet(a, b, angle)` | 3 | `Face`, `Face`, `Angle` | joins two **provided** interfaces with a coaxial seat LOCKED by a twist of `angle`; `angle` must be in `(0, 2π]` (else `E0354`) |
 | `joint(receiver, mover)` | 2 | `Solid`, `Solid` (the PLACED features of one `ball_joint` / `hinge_joint` / `tongue_joint`; a locked joint's collar as a third — or a `dovetail_joint`'s / `lap_dovetail`'s `socket` and `tail`) | a RETAINED JOINT (§9.3): a ball held in its socket / a pin in its barrel, free to move inside its operating range and PROVEN unable to come apart (`E0723` for bad operands); a DOVETAIL: a split part's tail slid into its socket onto a 45° stop, or a `lap_dovetail`'s tail onto its floor in the lap plane (§9.3, `E0794`) |

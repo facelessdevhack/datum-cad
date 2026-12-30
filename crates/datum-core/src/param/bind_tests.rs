@@ -220,6 +220,19 @@ fn probe(play: Length = 0.1mm) -> Solid {
 ";
     let r = report(thinned, "probe");
     assert_eq!((frozen(&r), r.tracked), (vec![], 1));
+    for (gear, tracked) in [
+        ("helical_gear(2mm, 17, 20deg, 5mm, 10deg, play)", 1),
+        ("ring_gear(2mm, 40, 20deg, play * 50, 100mm)", 1),
+        (
+            "ring_gear(2mm, 40, 20deg, 5mm, play * 1000, play / 1mm * 1rad)",
+            2,
+        ),
+        ("ring_gear(2mm, 40, 20deg, 5mm, 100mm, 10deg, play)", 1),
+    ] {
+        let src = format!("fn probe(play: Length = 0.1mm) -> Solid {{ return {gear}; }}");
+        let r = report(&src, "probe");
+        assert_eq!((frozen(&r), r.tracked), (vec![], tracked), "{gear}");
+    }
 
     // `atan2` has no node: the rotation angle it computes is frozen.
     let angle = "
