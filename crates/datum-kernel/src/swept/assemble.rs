@@ -282,7 +282,7 @@ impl Assembly<'_> {
         self.make_piece(
             t.corner,
             &[(edge.clone(), t.reversed != (f.sign < 0.0))],
-            &middle,
+            &[middle],
         )
     }
 
@@ -468,8 +468,8 @@ impl Assembly<'_> {
             let mut forward = !runs;
             let start = |key: &ArcAt, forward: bool| arcs[key[1]].groups[usize::from(!forward)];
             let first = start(&key, forward);
-            let mut middle = Vec3::new(0.0, 0.0, 0.0);
-            let mut between = middle;
+            let none = Vec3::new(0.0, 0.0, 0.0);
+            let [mut of_ends, mut of_arcs] = [none; 2];
             let mut border = Vec::new();
             loop {
                 occt_parallel::tick();
@@ -478,8 +478,8 @@ impl Assembly<'_> {
                 };
                 border.push((arc.clone(), forward));
                 let arc = &arcs[key[1]];
-                middle += away[arc.groups[0]] + away[arc.groups[1]];
-                between += arc.bow(away).at(0.5);
+                of_ends += away[arc.groups[0]] + away[arc.groups[1]];
+                of_arcs += arc.bow(away).at(0.5);
                 let to = start(&key, !forward);
                 if to == first {
                     break;
@@ -490,39 +490,46 @@ impl Assembly<'_> {
                 let (next, runs) = left.remove(next);
                 (key, forward) = (next, !runs);
             }
-            if border.len() == 2 {
-                // Its two ends lie to either side, and say nothing of where it is.
-                middle = between;
-            }
-            if border.len() < 2 || middle.magnitude() < 1e-6 {
+            // Where the piece is: the ends of two arcs lie to either side of it, and say nothing of that. Nor do those of more
+            // always, where they lie nearly back to back.
+            let mut middles = if border.len() > 2 {
+                vec![of_ends, of_arcs]
+            } else {
+                vec![of_arcs]
+            };
+            middles.retain(|m| m.magnitude() >= 1e-6);
+            if border.len() < 2 || middles.is_empty() {
                 fail!("{open}");
             }
-            self.make_piece(v, &border, &middle)?;
+            self.make_piece(v, &border, &middles)?;
         }
         Ok(())
     }
 
-    /// The piece of the ball round corner `v` inside a border of edges on it, each forward or not.
-    fn make_piece(&self, v: usize, border: &[(Edge, bool)], middle: &Vec3) -> Answer<()> {
+    /// The piece of the ball round corner `v` inside a border of edges on it, each forward or not. It lies about one of the
+    /// `middles`.
+    fn make_piece(&self, v: usize, border: &[(Edge, bool)], middles: &[Vec3]) -> Answer<()> {
         let g = self.grower;
-        let x = Dir::from_vec(-*middle)?;
-        let any = if x.z().abs() < 0.9 {
-            Vec3::new(0.0, 0.0, 1.0)
-        } else {
-            Vec3::new(1.0, 0.0, 0.0)
-        };
         // The poles and the seam of the ball lie far from the piece. One between two arcs reaches a quarter round the ball
         // either way: that has to be along the equator.
         let mut best: Option<(f64, SphericalSurface)> = None;
-        for beside in [any, farthest_from(middle, &g.points[v], border)?] {
-            let z = Dir::from_vec(beside.crossed(&Vec3::from_dir(&x)))?;
-            let ball = SphericalSurface::new(Ax3::new(g.points[v], z, x)?, g.by)?;
-            let high = highest(&ball, border)?;
-            if best.as_ref().is_none_or(|(least, _)| high < *least) {
-                best = Some((high, ball));
-            }
-            if high < FAR_FROM_POLE {
-                break;
+        'found: for middle in middles {
+            let x = Dir::from_vec(-*middle)?;
+            let any = if x.z().abs() < 0.9 {
+                Vec3::new(0.0, 0.0, 1.0)
+            } else {
+                Vec3::new(1.0, 0.0, 0.0)
+            };
+            for beside in [any, farthest_from(middle, &g.points[v], border)?] {
+                let z = Dir::from_vec(beside.crossed(&Vec3::from_dir(&x)))?;
+                let ball = SphericalSurface::new(Ax3::new(g.points[v], z, x)?, g.by)?;
+                let high = highest(&ball, border)?;
+                if best.as_ref().is_none_or(|(least, _)| high < *least) {
+                    best = Some((high, ball));
+                }
+                if high < FAR_FROM_POLE {
+                    break 'found;
+                }
             }
         }
         let Some((_, ball)) = best.filter(|(high, _)| *high <= NEXT_TO_POLE) else {

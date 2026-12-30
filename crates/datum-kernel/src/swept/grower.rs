@@ -1389,6 +1389,22 @@ mod tests {
     }
 
     #[test]
+    fn a_thin_corner_whose_faces_are_apart_is_not_too_wide() {
+        // Two directions lie close together above it and one below: their sum says nothing of where the piece of the ball is.
+        for (corners, high) in [(3, 0.1), (4, 0.2), (5, 0.4)] {
+            let (part, right) = pyramid(&even_foot(corners), high, 0.3);
+            let g = Grower::new(&part, 0.3, false).unwrap();
+            assert_eq!(count(&g, Meeting::Outer), 2 * corners);
+            let grown = g.grown(false).unwrap().unwrap().shape;
+            let off = volume_of(&grown).unwrap() / right - 1.0;
+            assert!(
+                is_valid(&grown).unwrap() && off.abs() < 1e-7,
+                "{corners}: {off:e}"
+            );
+        }
+    }
+
+    #[test]
     fn a_rim_that_hardly_turns_goes_round_in_one_arc() {
         // Half way between two edges the cosine of half the angle is left: 0.55 % of the distance are missing where the rim turns
         // by 12 degrees, and 0.86 % would be by 15. 0.002 mm may be, that is 0.67 %.
