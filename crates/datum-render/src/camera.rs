@@ -3,7 +3,7 @@
 //! The view is kept as its three axes plus the point looked at and the picture height, all
 //! in `f64`. Screen positions are in points from the top left corner of the view.
 
-use datum_view_proto::{Camera, NamedView, Pose};
+use datum_view_proto::{upright, Camera, NamedView, Pose};
 
 use super::math::*;
 
@@ -100,12 +100,15 @@ fn axes(yaw: f64, pitch: f64) -> (Vec3, Vec3, Vec3) {
 
 /// Yaw and pitch to look from direction `from` (need not be unit) with Z up.
 fn angles_from(from: Vec3) -> (f64, f64) {
-    let flat = from[0].hypot(from[1]);
-    if flat < 1e-9 {
+    // Where the pictures call it straight up or down, the camera does.
+    if upright(from)[2] == 0.0 {
         // Straight from above or below: +X to the right.
         return (0.0, std::f64::consts::FRAC_PI_2.copysign(from[2]));
     }
-    (from[0].atan2(-from[1]), from[2].atan2(flat))
+    (
+        from[0].atan2(-from[1]),
+        from[2].atan2(from[0].hypot(from[1])),
+    )
 }
 
 /// The standard view that looks from `from`, if one does.

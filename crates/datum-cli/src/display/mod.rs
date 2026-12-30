@@ -56,12 +56,14 @@ pub(crate) enum ColorByArg {
     Part,
     /// Every construction step (a bore, a fillet) in its own colour.
     Feature,
+    /// As the viewer shows it: shaded, its muted colour per part, no legend of colours.
+    Viewer,
 }
 
 impl From<ColorByArg> for datum_view_proto::ColorBy {
     fn from(c: ColorByArg) -> Self {
         match c {
-            ColorByArg::Part => datum_view_proto::ColorBy::Part,
+            ColorByArg::Part | ColorByArg::Viewer => datum_view_proto::ColorBy::Part,
             ColorByArg::Feature => datum_view_proto::ColorBy::Feature,
         }
     }

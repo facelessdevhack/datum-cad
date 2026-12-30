@@ -1,7 +1,7 @@
 //! What the tools take. The field docs are the descriptions the agent reads in the JSON
 //! schema, so they are written for it.
 
-use crate::display::protocol::{cut_towards, side_given, Aim};
+use crate::display::protocol::{cut_towards, side_given, usable, Aim};
 use datum_view_proto::{upright, Camera, ColorBy, NamedView, SectionPlane};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -140,6 +140,13 @@ impl RenderArgs {
         }
         if let Some(camera) = &self.camera {
             let camera = camera.camera()?;
+            if camera.perspective && !matches!(self.color_by, RenderColor::Viewer) {
+                return Err(
+                    "camera: a picture with a colour per part or step has no perspective: \
+                     leave `perspective` out, or draw with `color_by: \"viewer\"`"
+                        .to_string(),
+                );
+            }
             return Ok(vec![Aim::Exact { camera }]);
         }
         let side = match (self.view, self.camera_from) {
@@ -214,31 +221,36 @@ impl CameraArgs {
     }
 
     pub fn camera(&self) -> Result<Camera, String> {
-        let up = self.up.unwrap_or_else(|| upright(self.side()));
-        let dir = [0, 1, 2].map(|i| self.target[i] - self.eye[i]);
-        let finite = [self.eye, self.target, up]
-            .iter()
-            .flatten()
-            .all(|x| x.is_finite());
-        if !finite || !(self.height.is_finite() && self.height > 0.0) {
-            return Err(
-                "camera: every number must be finite and height greater than 0 mm".to_string(),
-            );
+        // Further out, a picture has no precision left.
+        const FARTHEST: f64 = 1e9;
+        let near = |v: &[f64; 3]| v.iter().all(|x| x.is_finite() && x.abs() <= FARTHEST);
+        if !near(&self.target) || !(self.height > 0.0 && self.height <= FARTHEST) {
+            return Err(format!(
+                "camera: `target` and `height` must be finite and at most {FARTHEST:e} mm, \
+                 with a height greater than 0 mm"
+            ));
         }
+        let degenerate = || {
+            "camera: every number must be finite, eye and target must differ, and `up` must \
+             not point along the line between them (leave `up` out)"
+                .to_string()
+        };
+        let back = usable(self.side()).ok_or_else(degenerate)?;
+        let up = usable(self.up.unwrap_or_else(|| upright(back))).ok_or_else(degenerate)?;
         let cross = [
-            dir[1] * up[2] - dir[2] * up[1],
-            dir[2] * up[0] - dir[0] * up[2],
-            dir[0] * up[1] - dir[1] * up[0],
+            back[1] * up[2] - back[2] * up[1],
+            back[2] * up[0] - back[0] * up[2],
+            back[0] * up[1] - back[1] * up[0],
         ];
-        if norm(cross) <= 1e-9 * norm(dir).max(1.0) {
-            return Err(
-                "camera: eye and target must differ, and `up` must not point along the line \
-                 between them (leave `up` out)"
-                    .to_string(),
-            );
+        if norm(cross) <= 1e-9 * norm(back) * norm(up) {
+            return Err(degenerate());
         }
+        let eye = match near(&self.eye) {
+            true => self.eye,
+            false => [0, 1, 2].map(|i| self.target[i] + back[i] / norm(back) * self.height),
+        };
         Ok(Camera {
-            eye: self.eye,
+            eye,
             target: self.target,
             up,
             height: self.height,
@@ -358,13 +370,15 @@ pub struct RenderArgs {
     /// One view from this side, fitted to the picture: [1, 1, -1] looks from +X, +Y and below.
     #[serde(default)]
     pub camera_from: Option<[f64; 3]>,
-    /// One view from an exact camera, as in `layout`; the user's camera stays.
+    /// One view from an exact camera, as in `layout`; the user's camera stays. A parallel
+    /// picture shows also what is behind the eye; `perspective` only with `viewer`.
     #[serde(default)]
     pub camera: Option<CameraArgs>,
     /// Fill the picture with these (names as in `layout`) instead of with all; not with `camera`.
     #[serde(default)]
     pub frame: Option<Vec<String>>,
-    /// What has a colour of its own; `part` when left out.
+    /// What has a colour of its own; `part` when left out. `viewer`: as the user sees it,
+    /// shaded, without the loud colours.
     #[serde(default)]
     pub color_by: RenderColor,
     /// Draw only these parts; empty: all, also those the user has hidden.
@@ -383,6 +397,8 @@ pub enum RenderColor {
     Part,
     /// Every construction step (each bore, each block of a part).
     Feature,
+    /// The look of the viewer.
+    Viewer,
 }
 
 /// One of: a part name (`2101_kopf`), a construction step's name (`bore_hole`), a source

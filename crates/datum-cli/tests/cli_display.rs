@@ -2010,6 +2010,7 @@ fn main() {
             Vec::new(),
         ),
         color_by: ColorBy::Part,
+        as_viewer: false,
         section: None,
         hidden: vec![s.node("pegs 7")],
     };
@@ -2915,6 +2916,21 @@ fn a_picture_from_a_chosen_side_and_one_filled_with_a_named_thing() {
     assert!(share(&cut, "plate") > 0, "{:?}", cut.entries);
     assert_eq!(share(&kept, "plate"), 0, "{:?}", kept.entries);
     assert!(share(&kept, "clip") > 0, "{:?}", kept.entries);
+
+    // As the viewer shows it: the parts by name, no colour stands for one; the same bytes.
+    let viewer = |name: &str| {
+        let (png, legend) = (dir.join(name), dir.join("viewer.json"));
+        let (out, at) = (png.to_string_lossy(), legend.to_string_lossy());
+        let mut args = vec!["draw", &design, "-o", &out, "--color-by", "viewer"];
+        args.extend(["--from", "1,1,-1", "--legend", &at]);
+        ok(&args);
+        let legend: Legend = serde_json::from_slice(&std::fs::read(legend).unwrap()).unwrap();
+        (std::fs::read(png).unwrap(), legend)
+    };
+    let (first, legend) = viewer("viewer.png");
+    assert!(legend.as_viewer && !legend.entries.is_empty());
+    assert!(legend.entries.iter().all(|e| e.color.is_empty()));
+    assert_eq!(first, viewer("viewer_again.png").0);
 
     let png = dir.join("no.png");
     let refused = |more: &[&str], why: &str| {

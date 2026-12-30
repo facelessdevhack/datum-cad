@@ -965,3 +965,46 @@ fn a_cut_and_measurements_are_not_drawn_on_displaced_parts() {
     s.view.set_arrangement(&Arrangement::default());
     assert!(s.shoot(&look).rgba != s.shoot(&Look::default()).rgba);
 }
+
+/// `render` with `color_by: viewer` is what the viewer shows from the same camera. The viewer
+/// puts its picture through the window's compositing, which may round a shade by one.
+#[test]
+fn a_picture_as_the_viewer_is_what_the_viewport_shows() {
+    use datum_render::model::Model;
+    use datum_render::palette::node_colors;
+    use datum_render::pictures::{Painter, RenderView};
+
+    let mut stage = Stage::new(demo::machine(), NamedView::Iso, false);
+    let look = Look {
+        no_cube: true,
+        ..Look::default()
+    };
+    let shown = stage.shoot(&look);
+    let camera = stage.view.camera().unwrap();
+    let view = RenderView {
+        direction: std::array::from_fn(|k| camera.target[k] - camera.eye[k]),
+        up: camera.up,
+        frame: Some((camera.target, camera.height)),
+        clip: None,
+        flat: false,
+    };
+    let model = Model::new(stage.scene.clone());
+    let colors = node_colors(&stage.scene, ColorBy::Part);
+    let [w, h] = SIZE;
+    let drawn = Painter::new()
+        .and_then(|mut p| {
+            let none = BTreeSet::new();
+            p.scene_picture(&model, &none, &colors, &view, camera.perspective, w, h)
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    let apart: Vec<u8> = (shown.rgba.chunks(4).zip(drawn.chunks(3)))
+        .map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0))
+        .collect();
+    let much = apart.iter().filter(|d| **d > 1).count();
+    let some = apart.iter().filter(|d| **d > 0).count();
+    println!(
+        "pixels that differ: {some}, by more than one: {much}, of {}",
+        apart.len()
+    );
+    assert!(much * 1000 < apart.len(), "{much} pixels are other ones");
+}

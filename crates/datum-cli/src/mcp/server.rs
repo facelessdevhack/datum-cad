@@ -204,7 +204,8 @@ fn tool_list() -> Vec<Tool> {
             "A picture for you, not for the user: every part (or construction step) in one flat, \
              named colour without light or shadow, and a legend that says what each colour is, \
              with source lines and ids for measure. You choose the view (view, camera_from, camera, \
-             frame); the user's camera stays. Use it for an overview of an unknown design \
+             frame); the user's camera stays. `color_by: viewer`: the look the user has at the viewer \
+             instead. Use it for an overview of an unknown design \
              or to see how parts lie to each other. Sizes and gaps are not to be read off it: \
              use measure, lookup and section.",
             true,

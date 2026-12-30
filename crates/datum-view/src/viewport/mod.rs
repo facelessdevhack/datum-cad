@@ -1102,7 +1102,8 @@ impl Viewport {
         let Some(model) = &self.model else {
             return Vec::new();
         };
-        let shown = shown(model, &look.hidden, None, &self.arrangement);
+        let cut = look.section.as_ref();
+        let shown = shown(model, &look.hidden, cut, &self.arrangement);
         if !nodes.is_empty() {
             let wanted = model.at_or_below(|n| nodes.contains(&n));
             let c = corners(model, Some(&shown), Some(&wanted));
@@ -1644,8 +1645,13 @@ fn corners(model: &Model, shown: Option<&Shown>, wanted: Option<&[bool]>) -> Vec
                 && wanted.is_none_or(|w| w.get(f.node as usize) == Some(&true))
                 && !model.face_box[*i].is_empty()
         })
-        .flat_map(|(i, _)| {
-            let corners = model.face_box[i].corners();
+        .filter_map(|(i, _)| {
+            let cut = shown.and_then(|s| s.cut);
+            let left = model.kept_box(i, model.face_box[i], cut.as_ref());
+            (!left.is_empty()).then_some((i, left))
+        })
+        .flat_map(|(i, left)| {
+            let corners = left.corners();
             let apart = shown.and_then(|s| s.apart.as_ref());
             match apart.map(|a| &a.bodies[model.face_slot[i] as usize]) {
                 Some(stood) => corners.map(|c| stood.seen(c)),

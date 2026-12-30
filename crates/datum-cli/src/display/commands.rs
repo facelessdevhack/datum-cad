@@ -533,6 +533,7 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
         height: PICTURE.1,
         cameras: Aim::from_side(from, fit),
         color_by: ColorBy::from(a.by),
+        as_viewer: a.by == super::ColorByArg::Viewer,
         section,
         hidden: Vec::new(),
     };
@@ -547,17 +548,23 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
     let mut files = vec![(a.output.clone(), png.as_ref())];
     files.extend((a.legend.clone()).zip(legend_json.as_deref()));
     write(&inputs, &files)?;
+    let colors = match legend.as_viewer {
+        true => "as the viewer shows it".to_string(),
+        false => format!(
+            "{} colours{}",
+            legend.entries.len().min(picture::colors()),
+            if legend.ambiguous {
+                ", some used more than once"
+            } else {
+                ""
+            }
+        ),
+    };
     let mut text = format!(
-        "OK: wrote {} (PNG, {}x{}, {} colours{})\n",
+        "OK: wrote {} (PNG, {}x{}, {colors})\n",
         a.output.display(),
         spec.width,
         spec.height,
-        legend.entries.len().min(picture::colors()),
-        if legend.ambiguous {
-            ", some used more than once"
-        } else {
-            ""
-        }
     );
     match &a.legend {
         Some(path) => {
@@ -566,7 +573,11 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
         // Without its legend the picture says nothing.
         None => {
             for e in legend.entries.iter().take(LISTED) {
-                text.push_str(&format!("  {:<8} {}\n", e.color, e.path.join(" > ")));
+                let color = match legend.as_viewer {
+                    true => String::new(),
+                    false => format!("{:<8} ", e.color),
+                };
+                text.push_str(&format!("  {color}{}\n", e.path.join(" > ")));
             }
             let more = legend.entries.len().saturating_sub(LISTED);
             if more > 0 {
