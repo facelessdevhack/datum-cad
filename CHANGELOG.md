@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **Parts that only hold each other are not held** (#677). Two nested parts whose glued arms reach over each other lift out together, and were told as held,
   exit 0. What counts as a stop is built up from the ground now: a part counts where all its own claims hold. A rivet of two halves or a strap over a peg,
-  which hold each other and cannot leave as one, stay held.
+  which hold each other and cannot leave as one, stay held. The answer is the same in every order of the parts.
 - A stop that is only undecided no longer lets a part "come off" (E0366): the answer is `INDETERMINATE`. A part whose own spin fails is no stop.
 
 ## [0.47.2.0] - 2026-12-30
