@@ -1078,10 +1078,11 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.
-- ``it is off its pin / guide after …mm, but part #… stops it after …mm, and until there it can move by at
-  most …mm to the side``: something else, a sleeve or a housing, still guides the part there, more loosely than
-  its pin. Make the pin reach the stop. ``… but it is not shown to be on its pin / guide all that way``: the
-  same, where it is not shown to be off the pin either.
+- ``part #… stops it after …mm, and until there it can move by up to …mm to the side, so it is not shown to be on
+  its pin / guide all that way``: something wider than its guide, a housing or a chamber, keeps the part in the
+  machine there. Make the pin, the groove or the keepers reach the stop, the slot of a hub narrower than its pin, or
+  the housing as close to the part as its guide. ``it is off its pin / guide after …mm, but …``: the same, and where
+  the pin has left the bore.
 - ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
   the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
   guides it; for a `rail` the play of its carriage in the groove, on the bar or under the keepers, and how

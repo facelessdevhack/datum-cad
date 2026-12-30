@@ -20,7 +20,7 @@
 
 use super::body::Body;
 use super::plan_view::{self, Arc, Extent, Solid};
-use super::wall::{Pair, Place, Proof, Slid, MAX_WORK, PLACE_WORK};
+use super::wall::{Bore, Pair, Place, Proof, Slid, CLOSE_MM, MAX_WORK, PLACE_WORK};
 use super::{merge_spans, project, spans_of};
 use crate::assembly::Transform;
 use crate::collide::MeshInstance;
@@ -130,6 +130,14 @@ impl Size {
     }
 }
 
+/// Whether all round a room of so much `play` (mm) there are walls that are so `close` (mm): the one that is tried next
+/// is the first that shows them.
+fn is_near(play: f64, close: f64) -> bool {
+    plays()
+        .find(|p| *p >= close)
+        .is_none_or(|first| play <= first)
+}
+
 /// The place (mm) of a way just before it runs into something after `at`: there it needs its guide.
 fn before(at: f64) -> (f64, f64) {
     let place = (at - BEFORE_MM).max(0.0);
@@ -201,9 +209,18 @@ pub(super) struct Guide<'a> {
     pub turns: &'a [Arc],
     /// Whether the guide may bound the turn itself, by less than those.
     pub measured: bool,
-    /// A pin and its bore: whether the pin is what slides, and the radius (mm) of the wider of the two. Only
-    /// what lies that near to the axis is pin.
-    pub pin: Option<(bool, f64)>,
+    pub by: By,
+}
+
+/// What a claimant is on, and what is read for it.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum By {
+    /// A pin in its bore, and nothing else.
+    Pin(Bore),
+    /// The same joint, with all that lies beside its pin and bore.
+    BesidePin(Bore),
+    /// Whatever lies close to it.
+    Near,
 }
 
 /// Where a part gets out of a room, or may.
@@ -221,9 +238,9 @@ pub(super) enum Gap {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Held {
     /// These parts, after so much (mm), wherever its guide lets it be: it stays in that [`Room`], for which
-    /// it takes all of the last ones.
+    /// it takes all of the last ones, and is on its guide wherever it gets in it ([`Walls::is_on_its_guide`]).
     By(Vec<usize>, f64, Room, Vec<usize>),
-    /// The same, but somewhere on the way that room is larger than where it stands: it may be off its guide there.
+    /// The same, but it is not shown to be on its guide everywhere in that room.
     Beside(Vec<usize>, f64, Room, Vec<usize>),
     /// The same, but no one room holds it both ways: it may go back, and come on elsewhere.
     Apart(Vec<usize>, f64),
@@ -247,8 +264,18 @@ impl Carriage<'_> {
 }
 
 impl Held {
+    /// Whether it is, on its guide.
     pub(super) fn is_held(&self) -> bool {
-        matches!(self, Held::By(..) | Held::Beside(..))
+        matches!(self, Held::By(..))
+    }
+
+    /// How much is shown: 2 on its guide, 1 in the machine.
+    fn shown(&self) -> u8 {
+        match self {
+            Held::By(..) => 2,
+            Held::Beside(..) => 1,
+            _ => 0,
+        }
     }
 }
 
@@ -766,6 +793,29 @@ impl<'a> Cage<'a> {
         Some(axes.iter().find(near).copied().unwrap_or(middle))
     }
 
+    /// Whether the claimant, a part `wide` mm wide, is between walls that are close to it wherever it gets in the room
+    /// `now` over the first `at` mm of way `k`: as close as those are where it is drawn. Else it is on no guide there.
+    fn stays_near(&mut self, (k, at): (usize, f64), wide: f64) -> bool {
+        self.pair.face(if k == 0 { self.up } else { -self.up });
+        let [close, most] = CLOSE_MM.map(|close| close.min(wide / 3.0));
+        let walls = self.pair.stands_between(close / 4.0, 2.0 * most);
+        if !walls.is_any() || is_near(self.now.ways[k].most(at), close) {
+            return walls.is_any();
+        }
+        let turns = self.turns();
+        let mut work = 0;
+        let mut known = Vec::new();
+        (self.pair.places((0.0, at), 0.0).into_iter()).all(|s| {
+            let this = (self.now.ways[k].play(s), self.pair.section(s));
+            if known.contains(&this) {
+                return true;
+            }
+            let on = (self.pair).stays_between(s, (&turns, this.0), (&walls, close), &mut work);
+            known.push(this);
+            on && work < 2 * MAX_WORK
+        })
+    }
+
     /// Whether all that was asked is shown, if only each way by itself.
     fn done(&self) -> bool {
         let shown = |k: usize| self.goal[k].is_none() || self.single[k].is_some();
@@ -801,7 +851,10 @@ pub(super) fn held(
 
 /// Takes over from `new` what says more than `best`: one reading as a whole, for a room that holds both ways is one.
 pub(super) fn better(best: &mut [Held; 2], new: [Held; 2]) {
-    let count = |held: &[Held; 2]| held.iter().filter(|h| h.is_held()).count();
+    let count = |held: &[Held; 2]| {
+        let by = |least: u8| held.iter().filter(|h| h.shown() >= least).count();
+        (by(2), by(1))
+    };
     let mut other = new;
     if count(&other) > count(best) {
         std::mem::swap(best, &mut other);
@@ -813,7 +866,7 @@ pub(super) fn better(best: &mut [Held; 2], new: [Held; 2]) {
         return;
     }
     for (best, new) in best.iter_mut().zip(other) {
-        if !best.is_held() && !new.is_held() && new != Held::Unknown(None) {
+        if best.shown() == 0 && new.shown() < 2 && new != Held::Unknown(None) {
             *best = new;
         }
     }
@@ -831,7 +884,7 @@ pub(super) fn turn(
         about: None,
         turns: &[],
         measured: true,
-        pin: None,
+        by: By::Near,
     };
     let mut left = LEFT;
     let mut room = Reading::new(source, carriage, &guide, false)?;
@@ -942,9 +995,10 @@ impl<'a> Reading<'a> {
             turns: &turns,
         };
         let mut pair = read(source, &self.frame, guide.parts, slid);
-        if let Some((slides, radius)) = guide.pin {
-            let (pin, bore) = (radius + PIN_MM, radius + 2.0 * size.most() + 1.0);
-            pair = pair.within(if slides { [pin, bore] } else { [bore, pin] });
+        if let By::Pin(of) = guide.by {
+            let wide = of.pin.max(of.bore);
+            let (pin, bore) = (wide + PIN_MM, wide + 2.0 * size.most() + 1.0);
+            pair = pair.within(if of.still { [pin, bore] } else { [bore, pin] }, of);
         }
         if size.plays.0 > 0 && play(size.plays.0) > pair.keep() {
             return;
@@ -1002,7 +1056,7 @@ impl<'a> Reading<'a> {
             true => bounded.all(source, left),
             false => bounded.all(source, &mut few),
         };
-        let count = |held: &[Held; 2]| held.iter().filter(|h| h.is_held()).count();
+        let count = |held: &[Held; 2]| held.iter().map(Held::shown).sum::<u8>();
         if count(&bounded) < count(&found) {
             return found;
         }
@@ -1058,7 +1112,7 @@ impl<'a> Reading<'a> {
         if let Some(room) = &both {
             out = walls.snug(cage, room, [true; 2]);
         }
-        let ok = |out: &[Held; 2], k: usize| carriage.ways[k].is_none() || out[k].is_held();
+        let ok = |out: &[Held; 2], k: usize| carriage.ways[k].is_none() || out[k].shown() > 0;
         if ok(&out, 0) && ok(&out, 1) {
             *left = cage.left;
             return (out, false);
@@ -1082,13 +1136,13 @@ impl<'a> Reading<'a> {
             };
             let [on, back] = walls.snug(cage, &room, [k == 0, k == 1]);
             let alone = if k == 0 { on } else { back };
-            apart[k] = alone.is_held();
+            apart[k] = alone.shown() > 0;
             if apart[k] || both.is_none() {
                 out[k] = alone;
             }
         }
         // (One way each: that is a proof only where the other one is open.)
-        if (apart[0] || apart[1]) && out[0].is_held() && out[1].is_held() {
+        if (apart[0] || apart[1]) && out.iter().all(|held| held.shown() > 0) {
             out = out.map(|held| match held {
                 Held::By(by, at, ..) | Held::Beside(by, at, ..) => Held::Apart(by, at),
                 other => other,
@@ -1142,7 +1196,7 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
         };
         let new = held(cage, &snug);
         let mut both = new.iter().zip(&found);
-        match both.all(|(new, old)| new.is_held() || !old.is_held()) {
+        match both.all(|(new, old)| new.shown() >= old.shown()) {
             true => new,
             false => found,
         }
@@ -1191,8 +1245,7 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
             play,
             turn: room.turn,
         };
-        // (Only what is near the axis was read of a pin: what it holds is on it.)
-        let grows = self.guide.pin.is_none() && play > 1.01 * LARGER * cage.smallest();
+        let on = self.is_on_its_guide(cage, (k, at));
         proofs.push((at, std::mem::take(&mut self.rests)));
         let still = [self.guide.parts.1, stops.parts].concat();
         let up = if k == 0 { self.up } else { -self.up };
@@ -1202,14 +1255,39 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
                 let rests = proofs.iter().flat_map(|p| p.1.iter().map(|p| p.member));
                 let rests: BTreeSet<usize> = rests.collect();
                 let rests = rests.into_iter().collect();
-                match grows {
-                    true => Held::Beside(by, at, size, rests),
-                    false => Held::By(by, at, size, rests),
+                match on {
+                    true => Held::By(by, at, size, rests),
+                    false => Held::Beside(by, at, size, rests),
                 }
             }
             Some(over) if over < stops.from => Held::Ends(over),
             _ => Held::Unknown(None),
         }
+    }
+
+    /// Whether the carriage is on its guide wherever it gets in the room of `cage`, for the first `at` mm of way `k`: the
+    /// bore round its pin, or between walls that are as close to it as where it is drawn. In a room that is far wider
+    /// it is held by what else is there.
+    fn is_on_its_guide(&self, cage: &mut Cage, (k, at): (usize, f64)) -> bool {
+        let play = cage.now.ways[k].most(at);
+        let pin = match self.guide.by {
+            By::Pin(_) => return true,
+            By::BesidePin(pin) => pin,
+            By::Near => return cage.stays_near((k, at), self.wide()),
+        };
+        // (Where the bore does not hold, only what is as close to it is as good.)
+        is_near(play, pin.close())
+    }
+
+    /// How wide (mm) the smaller one of the connector's two parts is across the way.
+    fn wide(&self) -> f64 {
+        let home = self.frame.inverse();
+        let (own, other) = self.carriage.parts;
+        let wide = [own, other].into_iter().filter_map(|m| {
+            let b = self.source.scene.bboxes.get(m).copied().flatten()?;
+            Some(Extent::of(&b, &home).plan.wide())
+        });
+        wide.fold(f64::INFINITY, f64::min)
     }
 
     /// The parts of the carriage and `stops` that may meet on way `k`.
@@ -1453,6 +1531,23 @@ fn across(
     let [a, b] = close(source, &frame, guided)?;
     frame.trans = frame.apply([a, b, 0.0]).map(plan_view::steady);
     Some(frame)
+}
+
+/// Whether it is this pin about the `z` axis of `frame` that stands in this bore ([`Pair::is_a_pin`]).
+pub(super) fn is_a_pin(
+    from: &mut Source<impl GeometryBackend>,
+    frame: &Transform,
+    parts: (&[usize], &[usize]),
+    of: Bore,
+) -> bool {
+    let slid = Slid {
+        up: 1.0,
+        far: 0.0,
+        back: 0.0,
+        play: SIZES[0].most(),
+        turns: &[(0.0, 0.0)],
+    };
+    read(from, frame, parts, slid).is_a_pin(of)
 }
 
 /// The middle, across the `z` axis of `frame`, of where the parts `moving` and `still` lie close to each

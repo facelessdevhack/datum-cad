@@ -700,6 +700,7 @@ fn sweep(
         trouble: vec![None; 2],
         carried: Vec::new(),
         moved_with: both.map(|(_, m)| m).to_vec(),
+        samples: super::SUBDIVISION_BUDGET,
     };
     let found = check_pairs(
         backend,

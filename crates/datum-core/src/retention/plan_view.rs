@@ -312,6 +312,11 @@ impl Bounds {
         out
     }
 
+    /// How wide it is at most along its sides.
+    pub(super) fn wide(&self) -> f64 {
+        (self.1[0] - self.0[0]).max(self.1[1] - self.0[1])
+    }
+
     /// No point of both has more than this (mm) of both round it; 0 or less where they are apart.
     pub(super) fn common(&self, other: &Bounds) -> f64 {
         let wide = |i: usize| self.1[i].min(other.1[i]) - self.0[i].max(other.0[i]);
@@ -381,6 +386,7 @@ fn upright(facets: impl Iterator<Item = [[f64; 3]; 3]> + Clone) -> (Vec<f64>, Ve
 
 /// A piece of a part's surface at one level: within `off` (mm) of the stretch `a..b`. `cut`: where
 /// it crosses the level itself.
+#[derive(PartialEq)]
 struct Wall {
     a: Point,
     b: Point,
@@ -569,6 +575,13 @@ pub(super) struct Outline {
     /// How far it reaches from the axis, and how far out it is read.
     pub reach: f64,
     keep: f64,
+}
+
+/// (The rest of it is made of these.)
+impl PartialEq for Outline {
+    fn eq(&self, other: &Outline) -> bool {
+        self.keep == other.keep && self.walls == other.walls && self.roofs == other.roofs
+    }
 }
 
 impl Outline {

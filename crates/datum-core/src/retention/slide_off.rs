@@ -19,13 +19,14 @@
 
 use super::body::Body;
 use super::bore::Rod;
-use super::cage::{self, Carriage, Gap, Guide, Held, Seen, Source, Stops};
+use super::cage::{self, By, Carriage, Gap, Guide, Held, Seen, Source, Stops};
 use super::plan_view::{steady, Arc};
 use super::turns::{self, ANY};
+use super::wall::Bore;
 use super::way_round::WayRound;
 use super::{
     boxes_overlap, decide_block, mesh_lift_sweep, project, rest_overlap, ClearWindow, Passes,
-    Probe, Room, Slid, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
+    Probe, Slid, Sweep, CLEAR_MARGIN_MM, LIFT_EPSILON_MM,
 };
 use crate::assembly::{
     world_interface_frame, AssemblyGraph, RetentionClaim, SolveResult, Transform,
@@ -534,10 +535,21 @@ fn in_its_room(
     if let Held::By(by, at, room, _) | Held::Beside(by, at, room, _) = held {
         let stop = asked.named(by)?;
         if matches!(held, Held::Beside(..)) {
-            let beside = off_its_guide(scene, backend, shared, asked.claim, (stop, *at, *room));
-            if let Some(why) = beside {
-                return undecided(probe, why?);
+            let off = on_pin(scene, backend, shared, asked.claim, 0.0).and_then(|pin| pin.off);
+            let off = off.filter(|off| off < at);
+            // (Off it by the shape of both, and as far to the side as the pin is thick: whether it comes off is asked.)
+            let wide = crate::mechanism::interface_diameter(scene.design, conn.a);
+            if off.is_some() && wide.is_some_and(|wide| room.play >= wide / 2.0) {
+                return None;
             }
+            let off = off.map(|off| format!("it is off its pin / guide after {off:.2}mm, but "));
+            let why = format!(
+                "{}part #{stop} stops it after {at:.2}mm, and until there it can move by up to {:.2}mm to the \
+                 side, so it is not shown to be on its pin / guide all that way",
+                off.unwrap_or_default(),
+                room.play
+            );
+            return undecided(probe, why);
         }
         let word = room.turn.is_none() && on_a_rail;
         let word = word && turns_of(scene, backend, shared, claim.connector) == [ANY];
@@ -685,7 +697,14 @@ fn both_ways(
         false => turns,
     };
     let radius = |i| Some(crate::mechanism::interface_diameter(scene.design, i)? / 2.0);
-    let radius = radius(conn.a).zip(radius(conn.b)).map(|(a, b)| a.max(b));
+    let pin = radius(conn.a).zip(radius(conn.b)).map(|(a, b)| Bore {
+        still: is_pin,
+        pin: a.min(b),
+        bore: a.max(b),
+    });
+    // (A second guide of the same two bodies stops the turn, as far as both leave it.)
+    let tied = turns != [ANY] && is_tied(scene, ci);
+    let measured = rail || tied;
     let [mine, other] = if is_pin { pair } else { [pair[1], pair[0]] };
     let parts = |wide: bool| {
         let own = guiding(scene, mine, (pivot && is_pin, wide));
@@ -697,9 +716,9 @@ fn both_ways(
     let read = Read {
         parts: [parts(false), parts(true)],
         joint,
-        turns: &turns,
-        measured: rail,
-        pin: radius.map(|r| (is_pin, r)).filter(|_| !rail),
+        turns: if tied { &[ANY] } else { &turns },
+        measured,
+        pin: pin.filter(|_| !tied),
     };
     let mut source = Source {
         scene,
@@ -707,6 +726,26 @@ fn both_ways(
         seen: &mut shared.seen,
     };
     Some(rooms(&mut source, &carriage, &read))
+}
+
+/// Whether another `slide` or `rail` joins the two bodies of the `slide` that is connector `ci`.
+fn is_tied(scene: &Scene, ci: usize) -> bool {
+    let kind = |c: usize| scene.design.connectors.get(c).map(|c| c.kind);
+    let bodies = |e: &crate::assembly::AssemblyEdge| {
+        let (a, b) = (scene.cluster[e.a], scene.cluster[e.b]);
+        (a.min(b), a.max(b))
+    };
+    let own = scene.graph.edges.iter().find(|e| e.connector == ci);
+    let own = own.filter(|_| matches!(kind(ci), Some(ConnectorKind::Slide { .. })));
+    own.is_some_and(|own| {
+        scene.graph.edges.iter().any(|e| {
+            let guides = matches!(
+                kind(e.connector),
+                Some(ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. })
+            );
+            guides && e.connector != ci && bodies(e) == bodies(own)
+        })
+    })
 }
 
 /// What there is to read of a guide.
@@ -718,8 +757,8 @@ pub(super) struct Read<'a> {
     /// leave it less.
     pub turns: &'a [Arc],
     pub measured: bool,
-    /// [`Guide::pin`].
-    pub pin: Option<(bool, f64)>,
+    /// If its locators are a pin and its bore. (Which of a `rail`'s is what, and whether any is, they do not say.)
+    pub pin: Option<Bore>,
 }
 
 /// What holds the `carriage` in the room that its guide leaves it, on the parts that carry the locators first.
@@ -729,33 +768,48 @@ pub(super) fn rooms(
     read: &Read,
 ) -> [Held; 2] {
     let t0 = std::time::Instant::now();
-    let guides = |about: Option<Transform>, pin: Option<(bool, f64)>| {
+    let guides = |about: Option<Transform>, by: By| {
         let wide = (read.parts.iter()).skip(usize::from(read.parts[0] == read.parts[1]));
         wide.map(|(mine, other)| Guide {
             parts: (mine, other),
             about,
             turns: if about.is_some() { read.turns } else { &[ANY] },
             measured: read.measured,
-            pin,
+            by,
         })
         .collect::<Vec<_>>()
     };
+    let joint = Some(read.joint);
     let ways = match read.pin {
         // About its pin, and only as far out as that reaches. (Else it may be held by something beside its pin.)
-        Some(_) => vec![
-            guides(Some(read.joint), read.pin),
-            guides(Some(read.joint), None).pop().into_iter().collect(),
+        Some(pin) if !read.measured => vec![
+            guides(joint, By::Pin(pin)),
+            (guides(joint, By::BesidePin(pin)).pop().into_iter()).collect(),
         ],
-        // About the middle of all that guides it. (One that turns far turns about its pin.)
-        None if read.measured => vec![guides(None, None), guides(Some(read.joint), None)],
-        None => vec![guides(Some(read.joint), None)],
+        // About the middle of all that guides it. (One that turns far turns about its pin.) Then as a pin that may
+        // get thinner in its bore, whichever of the two has it.
+        Some(pin) => {
+            let still = !pin.still;
+            let pins = [pin, Bore { still, ..pin }];
+            let (mine, other) = &read.parts[1];
+            let mut is_a_pin = |of: &Bore| cage::is_a_pin(source, &read.joint, (mine, other), *of);
+            let near = match pins.into_iter().find(|of| is_a_pin(of)) {
+                Some(of) => By::BesidePin(of),
+                None => By::Near,
+            };
+            let ways = [guides(None, near), guides(joint, near)].into_iter();
+            ways.chain(pins.map(|of| guides(joint, By::Pin(of))))
+                .collect()
+        }
+        None if read.measured => vec![guides(None, By::Near), guides(joint, By::Near)],
+        None => vec![guides(joint, By::Near)],
     };
     let mut best = [Held::Unknown(None), Held::Unknown(None)];
     let mut left = cage::LEFT;
     for guides in ways {
         // What another reading of the same guide may still say.
         let open = |held: &Held| match held {
-            Held::Unknown(_) => true,
+            Held::Unknown(_) | Held::Beside(..) => true,
             Held::Ends(_) => !read.measured,
             Held::Turns => read.turns != [ANY],
             _ => false,
@@ -775,37 +829,6 @@ pub(super) fn rooms(
         cage::better(&mut best, new);
     }
     best
-}
-
-/// Whether the claimant is off its pin / guide where it runs into `stop` after `at` (mm), though a `room` larger
-/// than the one on its guide keeps it in the machine: `None`: not seen; else why that is not decided, or
-/// nothing where the way off is to be asked.
-fn off_its_guide(
-    scene: &Scene,
-    backend: &mut impl GeometryBackend,
-    shared: &mut AxialShared,
-    (member, claim): (usize, &RetentionClaim),
-    (stop, at, room): (usize, f64, Room),
-) -> Option<Option<String>> {
-    let conn = scene.design.connectors.get(claim.connector)?;
-    let off = on_pin(scene, backend, shared, (member, claim), 0.0).and_then(|pin| pin.off);
-    let until = format!(
-        "part #{stop} stops it after {at:.2}mm, and until there it can move by at most {:.2}mm to the \
-         side",
-        room.play
-    );
-    match off {
-        Some(off) if off < at => {
-            let radius = crate::mechanism::interface_diameter(scene.design, conn.a)? / 2.0;
-            let guided = format!("it is off its pin / guide after {off:.2}mm, but {until}");
-            Some((room.play < radius).then_some(guided))
-        }
-        _ if matches!(conn.kind, ConnectorKind::Rail { .. }) => None,
-        Some(_) => None,
-        None => Some(Some(format!(
-            "{until}, but it is not shown to be on its pin / guide all that way"
-        ))),
-    }
 }
 
 /// The `stops`, the one that is `met` first first: it is the one to name.

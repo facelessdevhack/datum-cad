@@ -46,7 +46,11 @@ const PLACES: usize = 48;
 const FIRST: usize = 8;
 const APART_MM: f64 = 1.0;
 /// How near (mm) to each other two bodies are close; the second where nothing is as near as the first.
-const CLOSE_MM: [f64; 2] = [1.0, 4.0];
+pub(super) const CLOSE_MM: [f64; 2] = [1.0, 4.0];
+/// How far beside a bore's own radius it is looked for its wall (parts of what is close to it), for one may be thin.
+const RINGS: [f64; 5] = [0.05, 0.15, 0.4, 0.7, 1.0];
+/// In how many directions a wall on both sides is looked for.
+const AXES: usize = 8;
 /// Where more faces than this pass each other on a way, it is cut in its middle ([`Pair::halfway`]) and looked
 /// at in equal steps ([`Pair::places`]).
 const CHANGES: usize = 30_000;
@@ -54,11 +58,15 @@ const CHANGES: usize = 30_000;
 const PASSING: usize = 500_000;
 /// In how many pieces the rim of a play is looked at first.
 const RIM: usize = 8;
+/// At how many distances to the side a room is asked for what is round the part there.
+const PLAYS: usize = 8;
 /// The most outlines kept at once.
 const KEPT: usize = 1000;
 /// The most pieces of outline looked at for one slide, and for one place of it.
 pub(super) const MAX_WORK: usize = 50_000_000;
 pub(super) const PLACE_WORK: usize = MAX_WORK / 8;
+/// And at one side of it, for a place where the part gets there.
+const PIECE_WORK: usize = MAX_WORK / 512;
 
 /// A part of the still body (`true`) or of the moving one, and the levels (their bits) it is cut at.
 type Cut = (bool, usize, [u64; 2]);
@@ -77,9 +85,28 @@ pub(super) struct Pair {
     keep: [f64; 2],
     /// Which part of the still and which of the moving body come as near to the axis as each other.
     near: Vec<(usize, usize)>,
+    /// Only where this bore closes round the axis material of the body that has it counts.
+    bore: Option<Bore>,
+    /// The levels (their bits) of that body that were asked for it.
+    closed: RefCell<BTreeMap<[u64; 2], bool>>,
     cuts: RefCell<BTreeMap<Cut, Option<Rc<Outline>>>>,
     /// What the last answer rests on.
     proofs: RefCell<Vec<Proof>>,
+}
+
+/// The bore of a pin about the axis: whether the still body has it, and its radius and that of the pin (mm).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Bore {
+    pub still: bool,
+    pub bore: f64,
+    pub pin: f64,
+}
+
+impl Bore {
+    /// How near (mm) to the bore a wall has to be to belong to it.
+    pub(super) fn close(&self) -> f64 {
+        CLOSE_MM[0].min(2.0 / 3.0 * self.pin)
+    }
 }
 
 /// A point of the still and the one of the moving part that lies on it at some place and turn, each
@@ -89,6 +116,19 @@ pub(super) struct Proof {
     pub member: usize,
     pub still: (Point, Band),
     pub moving: (Point, Band),
+}
+
+/// The walls that a part stands between ([`Pair::stands_between`]), in steps of so much (mm).
+#[derive(Clone, Debug)]
+pub(super) struct Between {
+    step: f64,
+    axes: [Option<usize>; AXES],
+}
+
+impl Between {
+    pub(super) fn is_any(&self) -> bool {
+        self.axes.iter().any(Option::is_some)
+    }
 }
 
 /// What a place of the slide is.
@@ -215,6 +255,8 @@ impl Pair {
             up: slid.up,
             keep,
             near,
+            bore: None,
+            closed: RefCell::default(),
             cuts: RefCell::default(),
             proofs: RefCell::default(),
         }
@@ -242,9 +284,119 @@ impl Pair {
     }
 
     /// The same bodies, but only what lies so near (mm) to the axis in the moving and in the still one.
-    pub(super) fn within(mut self, near: [f64; 2]) -> Pair {
+    /// And of the one with the `bore` only what is as high as that is.
+    pub(super) fn within(mut self, near: [f64; 2], bore: Bore) -> Pair {
         self.keep = [0, 1].map(|k| self.keep[k].min(near[k]));
+        self.bore = Some(bore);
         self
+    }
+
+    /// Whether the bore closes round the pin at the levels of `meet`: its wall begins close to its radius, and the pin
+    /// is thicker than any opening in it.
+    fn is_in_its_bore(&self, meet: &Meet) -> bool {
+        let Some(own @ Bore { still, bore, pin }) = self.bore else {
+            return true;
+        };
+        let (levels, body) = match still {
+            true => (meet.all.1, &self.still),
+            false => (meet.all.0, &self.moving),
+        };
+        if let Some(known) = self.closed.borrow().get(&bits(levels)) {
+            return *known;
+        }
+        let walls = body.iter().enumerate().filter_map(|(k, solid)| {
+            let same = match levels.0 == levels.1 {
+                true => one(solid.same_as(levels.0)),
+                false => solid.same_over(levels),
+            };
+            self.cut(still, k, same)
+        });
+        let walls: Vec<Rc<Outline>> = walls.collect();
+        let closes = |part: f64| {
+            let r = bore + part * own.close();
+            let arcs = walls.iter().flat_map(|wall| wall.arcs([0.0; 2], r, 0.0));
+            let open = arcs.fold(vec![(0.0, TAU)], |open, arc| without(&open, arc));
+            // (What is open over the start of the circle is one opening.)
+            let over = |a: &Arc| a.0 == 0.0 || a.1 == TAU;
+            let start: f64 = open.iter().filter(|a| over(a)).map(|a| a.1 - a.0).sum();
+            let rest = open.iter().filter(|a| !over(a)).map(|a| a.1 - a.0);
+            let widest = rest.fold(start, f64::max);
+            widest < std::f64::consts::PI && r * (0.5 * widest).sin() < pin
+        };
+        let closed = RINGS.into_iter().any(closes);
+        self.closed.borrow_mut().insert(bits(levels), closed);
+        closed
+    }
+
+    /// The walls that the part stands between as it is drawn: in each of the [`AXES`] how far (mm) it gets from the one
+    /// to the other, where those are no more than so much `apart` (mm). Read in steps of `step` mm.
+    pub(super) fn stands_between(&self, step: f64, apart: f64) -> Between {
+        let mut work = 0;
+        let mut look = self.look(self.meets(0.0), (&mut work, PLACE_WORK));
+        let most = (apart / step).ceil() as usize + 2;
+        let axes = std::array::from_fn(|axis| look.between((0.0, [0.0; 2]), axis, (step, most)));
+        Between { step, axes }
+    }
+
+    /// Whether it stands between two of those `walls` wherever it is seen to get at `s` at one of `turns` in a room of
+    /// `play` mm to the side ([`Look::is_between`]). (Less than so `close`, mm, to the side it stands as it is drawn.)
+    pub(super) fn stays_between(
+        &self,
+        s: f64,
+        (turns, play): (&[Arc], f64),
+        (walls, close): (&Between, f64),
+        work: &mut usize,
+    ) -> bool {
+        let mut look = self.look(self.meets(s), (work, PLACE_WORK));
+        let mut axis = 0;
+        if !look.is_between((0.0, [0.0; 2]), (walls, close), &mut axis) {
+            return false;
+        }
+        for k in 0..PLAYS {
+            let r = close + (play - close) * k as f64 / PLAYS as f64;
+            let mut shut = true;
+            for piece in 0..RIM {
+                look.most = *look.work + PIECE_WORK;
+                match look.rim_of(turns, r, piece..piece + 1) {
+                    Place::Free(turn, at) => {
+                        look.most = *look.work + PLACE_WORK;
+                        if !look.is_between((turn, at), (walls, close), &mut axis) {
+                            return false;
+                        }
+                        shut = false;
+                    }
+                    Place::Shut(_) => {}
+                    Place::Open => shut = false,
+                }
+            }
+            // (Beyond it does not get here.)
+            if shut {
+                break;
+            }
+        }
+        true
+    }
+
+    /// The outlines of the parts beside each other at `s`: where those are the same, all is.
+    pub(super) fn section(&self, s: f64) -> Vec<(Rc<Outline>, Rc<Outline>)> {
+        let meets = self.meets(s);
+        meets.iter().filter_map(|m| self.outlines(m)).collect()
+    }
+
+    /// Whether it is this pin that stands in this bore as it is drawn, whether or not that is open to a side: the pin
+    /// fills the circle just inside its radius, and the other body most of the one just outside the bore, but nothing
+    /// inside that.
+    pub(super) fn is_a_pin(&self, of: Bore) -> bool {
+        let round = |wall: &Outline, r: f64| -> f64 {
+            wall.arcs([0.0; 2], r, 0.0).iter().map(|a| a.1 - a.0).sum()
+        };
+        let by = 0.1 * of.close();
+        self.section(0.0).iter().any(|(part, stop)| {
+            let (pin, bore) = if of.still { (part, stop) } else { (stop, part) };
+            round(pin, of.pin - by) > 0.99 * TAU
+                && round(bore, of.bore + by) > 0.5 * TAU
+                && round(bore, of.bore - by) == 0.0
+        })
     }
 
     /// From now on it slides along `+z` (1) or against it (-1).
@@ -610,6 +762,8 @@ impl Pair {
     fn look<'a>(&'a self, meets: Vec<Meet>, (work, most): (&'a mut usize, usize)) -> Look<'a> {
         *work += self.near.len();
         self.proofs.take();
+        let mut meets = meets;
+        meets.retain(|meet| self.is_in_its_bore(meet));
         Look {
             pair: self,
             shapes: meets.iter().map(|_| OnceCell::new()).collect(),
@@ -802,9 +956,62 @@ impl Look<'_> {
 
     /// [`Self::shut`] for the places just `play` to the side.
     fn rim(&mut self, turns: &[Arc], play: f64) -> Place {
+        self.rim_of(turns, play, 0..RIM)
+    }
+
+    /// In how many steps (of so much, mm) the part, turned and moved to the side like this, gets from one wall to another
+    /// in that axis, if in no more than so many.
+    fn between(
+        &mut self,
+        (turn, aside): (f64, Point),
+        axis: usize,
+        (step, most): (f64, usize),
+    ) -> Option<usize> {
+        let (y, x) = (std::f64::consts::PI * axis as f64 / AXES as f64).sin_cos();
+        // (In steps that get longer: 1, 2, 3, 4, 5, 7, 9, 13, …)
+        let next = |k: &usize| Some(k + 1.max(k.next_power_of_two() / 4));
+        let mut far = |way: f64, most: usize| {
+            let steps = std::iter::successors(Some(1), next).take_while(|k| *k < most);
+            for k in steps {
+                let by = way * step * k as f64;
+                match self.common(turn, [aside[0] + by * x, aside[1] + by * y], LEAST_MM) {
+                    Seen::Point(_) => return Some(k),
+                    Seen::Nothing => {}
+                    Seen::Short => return None,
+                }
+            }
+            None
+        };
+        let on = far(1.0, most)?;
+        Some(on + far(-1.0, most + 1 - on)?)
+    }
+
+    /// Whether it stands so between walls in one of the axes in which it does where it is drawn, or in one of them that
+    /// turned with it: as close as there, or `close` (mm) at both sides. `first`: the axis to ask first, and the one found.
+    fn is_between(
+        &mut self,
+        (turn, aside): (f64, Point),
+        (walls, close): (&Between, f64),
+        first: &mut usize,
+    ) -> bool {
+        let least = (2.0 * close / walls.step).round() as usize;
+        let by = (turn / std::f64::consts::PI * AXES as f64).round() as i64;
+        let start = *first;
+        let found = (0..AXES).map(|k| (start + k) % AXES).find(|&k| {
+            let with_it = (k as i64 - by).rem_euclid(AXES as i64) as usize;
+            let drawn = walls.axes[k].max(walls.axes[with_it]);
+            let most = drawn.map(|drawn| drawn.max(least) + 2.max(drawn / 4));
+            most.is_some_and(|most| self.between((turn, aside), k, (walls.step, most)).is_some())
+        });
+        *first = found.unwrap_or(start);
+        found.is_some()
+    }
+
+    /// [`Self::rim`] for some of the [`RIM`] pieces of it.
+    fn rim_of(&mut self, turns: &[Arc], play: f64, pieces: std::ops::Range<usize>) -> Place {
         // (Pieces of the circle: where the middle of each lies on it, and half as long as it is.)
         let half = std::f64::consts::PI / RIM as f64;
-        let mut left: VecDeque<(f64, f64, Vec<Arc>)> = (0..RIM)
+        let mut left: VecDeque<(f64, f64, Vec<Arc>)> = pieces
             .map(|k| (2.0 * half * k as f64, half, turns.to_vec()))
             .collect();
         let mut by = Vec::new();
