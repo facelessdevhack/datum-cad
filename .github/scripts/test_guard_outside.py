@@ -103,6 +103,20 @@ class Guard(unittest.TestCase):
         self.assertEqual((code, approved), (0, []))
         self.assertIn("No run waits", out)
 
+    def test_it_waits_for_a_run_that_comes_a_moment_later(self):
+        asked, answers = [], [[], [{"id": 7, "head_sha": "abc", "conclusion": "action_required"}]]
+
+        def answer(*command):
+            asked.append(command)
+            return json.dumps({"workflow_runs": answers.pop(0)}) if "GET" in command else ""
+
+        with mock.patch.object(g, "run", answer), mock.patch.object(g.time, "sleep") as slept:
+            self.assertEqual(g.start_tests("abc"), [7])
+        slept.assert_called_once()
+        look = ("gh", "api", "-X", "GET", "repos/o/r/actions/workflows/ci.yml/runs", "-f", "head_sha=abc",
+                "-f", "event=pull_request", "-f", "per_page=100")
+        self.assertEqual(asked, [look, look, ("gh", "api", "-X", "POST", "repos/o/r/actions/runs/7/approve")])
+
     def test_several_waiting_runs_are_left_to_a_maintainer(self):
         code, _, approved = self.guard(BEFORE | {"README.md": "b"}, self.WAITS + [(8, "head", "action_required")])
         self.assertEqual((code, approved), (1, []))
