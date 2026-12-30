@@ -2005,10 +2005,10 @@ fn main() {
     let spec = RenderSpec {
         width: 400,
         height: 300,
-        cameras: vec![datum_view_proto::CameraSpec::Named {
-            name: datum_view_proto::NamedView::Front,
-            fit: Vec::new(),
-        }],
+        cameras: protocol::Aim::from_side(
+            Some(datum_view_proto::NamedView::Front.side()),
+            Vec::new(),
+        ),
         color_by: ColorBy::Part,
         section: None,
         hidden: vec![s.node("pegs 7")],
@@ -2843,4 +2843,96 @@ fn every_corner_of_a_printed_leaf_is_on_its_face() {
         let astray = astray(&shown.scene);
         assert!(astray.is_empty(), "{name}: {} {}", astray.len(), astray[0]);
     }
+}
+
+/// #659: a plate with a pin and a cheek under it.
+const CLIP: &str = "\
+fn main() {
+    process fdm;
+    let plate = box(40mm, 30mm, 5mm);
+    let pin = move(cylinder(6mm, 12mm, datum_z()), 20mm, 15mm, -12mm);
+    let cheek = move(box(4mm, 30mm, 20mm), 0mm, 0mm, -20mm);
+    let clip = fuse(plate, pin, cheek);
+    emit clip;
+}
+";
+
+#[test]
+fn a_picture_from_a_chosen_side_and_one_filled_with_a_named_thing() {
+    let dir = Dir::new("own-camera");
+    let design = dir.write("clip.datum", CLIP);
+    let design = design.to_string_lossy().into_owned();
+    let draw = |name: &str, more: &[&str]| {
+        let (png, legend) = (dir.join(name), dir.join("legend.json"));
+        let (out, at) = (png.to_string_lossy(), legend.to_string_lossy());
+        let mut args = vec!["draw", &design, "-o", &out, "--color-by", "feature"];
+        args.extend(["--legend", &at]);
+        args.extend(more);
+        ok(&args);
+        let legend: Legend = serde_json::from_slice(&std::fs::read(legend).unwrap()).unwrap();
+        (png, legend)
+    };
+    let share = |legend: &Legend, step: &str| -> u64 {
+        let of_step = legend.entries.iter().filter(|e| e.name.starts_with(step));
+        of_step.map(|e| e.pixels).sum()
+    };
+
+    // From above the plate hides what is under it.
+    let (_, above) = draw("above.png", &["--from", "0,0,1"]);
+    assert_eq!(above.views.len(), 1);
+    assert_eq!(
+        (share(&above, "pin"), above.views[0].name.as_str()),
+        (0, "top")
+    );
+
+    // From a slant below the pin, the cheek and the underside are there.
+    let (png, below) = draw("below.png", &["--from", "1,1,-1"]);
+    assert_eq!(
+        (below.views.len(), below.views[0].name.as_str()),
+        (1, "given")
+    );
+    assert!(share(&below, "pin") > 1000, "{:?}", below.entries);
+    let (again, _) = draw("again.png", &["--from", "1,1,-1"]);
+    assert_eq!(std::fs::read(&png).unwrap(), std::fs::read(again).unwrap());
+
+    // Straight from below, and a direction that starts with a minus.
+    let (_, under) = draw("under.png", &["--from", "0,0,-1"]);
+    assert!(share(&under, "pin") > 1000);
+    let (_, minus) = draw("minus.png", &["--from", "-1,0,0"]);
+    assert_eq!(minus.views[0].name, "left");
+
+    // Filled with the pin it takes much more of the picture.
+    let (_, near) = draw("near.png", &["--from", "1,1,-1", "--frame", "pin"]);
+    assert!(share(&near, "pin") > 4 * share(&below, "pin"));
+    // Without `--from` the four views are filled with it.
+    let (_, four) = draw("four.png", &["--frame", "pin"]);
+    assert_eq!(four.views.len(), 4);
+
+    // What is on the side of `--from` is cut away: from below, what is under the plane.
+    let (_, cut) = draw("cut.png", &["--from", "0,0,-1", "--section", "z=-6"]);
+    let (_, kept) = draw("kept.png", &["--from", "0,0,1", "--section", "z=-6"]);
+    assert!(
+        share(&cut, "plate") > share(&kept, "pin"),
+        "{:?}",
+        cut.entries
+    );
+    assert!(share(&kept, "pin") > 0, "{:?}", kept.entries);
+
+    let png = dir.join("no.png");
+    let refused = |more: &[&str], why: &str| {
+        let png = png.to_string_lossy();
+        let mut args = vec!["draw", &design, "-o", &png];
+        args.extend(more);
+        let r = run(&args);
+        assert_eq!(r.status.code(), Some(2), "{more:?}");
+        assert!(text(&r.stderr).contains(why), "{}", text(&r.stderr));
+    };
+    let colored = |more: [&'static str; 2]| ["--color-by", "part", more[0], more[1]];
+    refused(&colored(["--from", "0,0,0"]), "not all zero");
+    refused(&colored(["--from", "1,nan,0"]), "x,y,z");
+    refused(&colored(["--frame", "nobody"]), "frame: `nobody`");
+    refused(&colored(["--frame", ""]), "frame: ``");
+    refused(&["--from", "1,1,1"], "--color-by");
+    refused(&["--exploded", "--from=1,1,1"], "cannot be used with");
+    assert!(!png.exists());
 }

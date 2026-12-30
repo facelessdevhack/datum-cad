@@ -1,7 +1,8 @@
 //! What the tools take. The field docs are the descriptions the agent reads in the JSON
 //! schema, so they are written for it.
 
-use datum_view_proto::{Camera, ColorBy, NamedView, SectionPlane};
+use crate::display::protocol::{cut_towards, side_given, Aim};
+use datum_view_proto::{upright, Camera, ColorBy, NamedView, SectionPlane};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
@@ -99,39 +100,59 @@ pub enum View {
     Bottom,
 }
 
-/// Where the iso view stands, seen from the model: in front, right and above.
-const ISO: [f64; 3] = [1.0, -1.0, 1.0];
-
-impl View {
-    /// Where the camera stands, seen from the model.
-    fn side(self) -> [f64; 3] {
-        match self {
-            View::Iso => ISO,
-            View::Front => [0.0, -1.0, 0.0],
-            View::Back => [0.0, 1.0, 0.0],
-            View::Left => [-1.0, 0.0, 0.0],
-            View::Right => [1.0, 0.0, 0.0],
-            View::Top => [0.0, 0.0, 1.0],
-            View::Bottom => [0.0, 0.0, -1.0],
-        }
-    }
-}
-
 impl LayoutArgs {
     pub fn cut(&self) -> Result<Option<SectionPlane>, String> {
-        let side = match (&self.camera, self.view) {
-            (Some(c), _) => [0, 1, 2].map(|i| c.eye[i] - c.target[i]),
-            (None, view) => view.unwrap_or(View::Iso).side(),
+        let side = match &self.camera {
+            Some(c) => c.side(),
+            None => named(self.view).side(),
         };
         self.section.as_ref().map(|s| s.plane(side)).transpose()
     }
 }
 
 impl RenderArgs {
+    /// Where the camera of the picture stands, seen from the model.
+    pub fn side(&self) -> [f64; 3] {
+        match (&self.camera, self.camera_from) {
+            (Some(c), _) => c.side(),
+            (None, Some(side)) => side,
+            (None, None) => named(self.view).side(),
+        }
+    }
+
     pub fn cut(&self) -> Result<Option<SectionPlane>, String> {
-        let side = self.view.unwrap_or(View::Iso).side();
+        let side = self.side();
         self.section.as_ref().map(|s| s.plane(side)).transpose()
     }
+
+    /// The pictures to draw; `fit` are the nodes of `frame`.
+    pub fn aims(&self, fit: Vec<u32>) -> Result<Vec<Aim>, String> {
+        let ways = [
+            self.view.is_some(),
+            self.camera_from.is_some(),
+            self.camera.is_some(),
+        ];
+        if ways.iter().filter(|w| **w).count() > 1 {
+            return Err("give one of `view`, `camera_from` and `camera`".to_string());
+        }
+        if self.camera.is_some() && self.frame.is_some() {
+            return Err("give `camera`, or `frame`, not both".to_string());
+        }
+        if let Some(camera) = &self.camera {
+            let camera = camera.camera()?;
+            return Ok(vec![Aim::Exact { camera }]);
+        }
+        let side = match (self.view, self.camera_from) {
+            (Some(view), _) => Some(NamedView::from(view).side()),
+            (None, Some(side)) => Some(side_given(side).map_err(|e| format!("camera_from: {e}"))?),
+            (None, None) => None,
+        };
+        Ok(Aim::from_side(side, fit))
+    }
+}
+
+fn named(view: Option<View>) -> NamedView {
+    view.map_or(NamedView::Iso, NamedView::from)
 }
 
 impl From<View> for NamedView {
@@ -176,7 +197,7 @@ pub struct CameraArgs {
     pub eye: [f64; 3],
     /// What it looks at, mm.
     pub target: [f64; 3],
-    /// Which direction is up in the picture; +Z when left out.
+    /// Which direction is up in the picture; when left out +Z, or ±Y looking straight down or up.
     #[serde(default)]
     pub up: Option<[f64; 3]>,
     /// The height of the picture at the target, mm.
@@ -187,8 +208,13 @@ pub struct CameraArgs {
 }
 
 impl CameraArgs {
+    /// Where it stands, seen from what it looks at.
+    fn side(&self) -> [f64; 3] {
+        [0, 1, 2].map(|i| self.eye[i] - self.target[i])
+    }
+
     pub fn camera(&self) -> Result<Camera, String> {
-        let up = self.up.unwrap_or([0.0, 0.0, 1.0]);
+        let up = self.up.unwrap_or_else(|| upright(self.side()));
         let dir = [0, 1, 2].map(|i| self.target[i] - self.eye[i]);
         let finite = [self.eye, self.target, up]
             .iter()
@@ -207,7 +233,7 @@ impl CameraArgs {
         if norm(cross) <= 1e-9 * norm(dir).max(1.0) {
             return Err(
                 "camera: eye and target must differ, and `up` must not point along the line \
-                 between them (looking straight down, give up = [0, 1, 0])"
+                 between them (leave `up` out)"
                     .to_string(),
             );
         }
@@ -245,21 +271,7 @@ impl PlaneArg {
                          {{\"normal\": [nx, ny, nz], \"offset\": d}}"
                     )
                 })?;
-                use datum_core::draw::SectionAxis::{X, Y, Z};
-                let i = match spec.axis {
-                    X => 0,
-                    Y => 1,
-                    Z => 2,
-                };
-                // A camera looking along the plane sees neither side better.
-                let along = side[i].abs() <= 1e-6 * norm(side);
-                let sign = if along { ISO[i] } else { side[i].signum() };
-                let mut normal = [0.0; 3];
-                normal[i] = sign;
-                Ok(SectionPlane {
-                    normal,
-                    offset: sign * spec.offset,
-                })
+                Ok(cut_towards(spec, side))
             }
             PlaneArg::Exact { normal, offset } => {
                 let n = norm(*normal);
@@ -340,9 +352,18 @@ pub struct SectionArgs {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderArgs {
-    /// One view; left out: top, iso, front and right together in one picture.
+    /// One view; with no `view`, `camera_from` or `camera`: top, iso, front and right together.
     #[serde(default)]
     pub view: Option<View>,
+    /// One view from this side, fitted to the picture: [1, 1, -1] looks from +X, +Y and below.
+    #[serde(default)]
+    pub camera_from: Option<[f64; 3]>,
+    /// One view from an exact camera, as in `layout`; the user's camera stays.
+    #[serde(default)]
+    pub camera: Option<CameraArgs>,
+    /// Fill the picture with these (names as in `layout`) instead of with all; not with `camera`.
+    #[serde(default)]
+    pub frame: Option<Vec<String>>,
     /// What has a colour of its own; `part` when left out.
     #[serde(default)]
     pub color_by: RenderColor,
@@ -412,20 +433,24 @@ mod tests {
 
     #[test]
     fn a_plane_is_an_axis_or_a_normal_of_any_length() {
-        let axis = PlaneArg::Axis("z=12.5mm".into()).plane(ISO).unwrap();
+        let axis = PlaneArg::Axis("z=12.5mm".into())
+            .plane(NamedView::Iso.side())
+            .unwrap();
         assert_eq!((axis.normal, axis.offset), ([0.0, 0.0, 1.0], 12.5));
         // 2z = 25 is the same plane.
         let scaled = PlaneArg::Exact {
             normal: [0.0, 0.0, 2.0],
             offset: 25.0,
         };
-        assert_eq!(scaled.plane(ISO).unwrap(), axis);
-        assert!(PlaneArg::Axis("5".into()).plane(ISO).is_err());
+        assert_eq!(scaled.plane(NamedView::Iso.side()).unwrap(), axis);
+        assert!(PlaneArg::Axis("5".into())
+            .plane(NamedView::Iso.side())
+            .is_err());
         let zero = PlaneArg::Exact {
             normal: [0.0; 3],
             offset: 1.0,
         };
-        assert!(zero.plane(ISO).is_err());
+        assert!(zero.plane(NamedView::Iso.side()).is_err());
     }
 
     /// Cutting away the far side would show nothing of the cut.
@@ -460,8 +485,10 @@ mod tests {
             .camera()
         };
         assert!(camera([0.0, -100.0, 0.0], None, 50.0).is_ok());
-        // Straight down needs another `up` than +Z.
-        assert!(camera([0.0, 0.0, 100.0], None, 50.0).is_err());
+        // Straight down or up with no `up` given; +Z given along the line says nothing.
+        assert!(camera([0.0, 0.0, 100.0], None, 50.0).is_ok());
+        assert!(camera([0.0, 0.0, -100.0], None, 50.0).is_ok());
+        assert!(camera([0.0, 0.0, 100.0], Some([0.0, 0.0, 1.0]), 50.0).is_err());
         assert!(camera([0.0, 0.0, 100.0], Some([0.0, 1.0, 0.0]), 50.0).is_ok());
         assert!(camera([0.0; 3], None, 50.0).is_err());
         assert!(camera([0.0, -100.0, 0.0], None, 0.0).is_err());

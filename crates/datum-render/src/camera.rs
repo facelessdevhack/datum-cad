@@ -108,32 +108,19 @@ fn angles_from(from: Vec3) -> (f64, f64) {
     (from[0].atan2(-from[1]), from[2].atan2(flat))
 }
 
-/// Where a standard view looks from.
-pub fn direction(view: NamedView) -> Vec3 {
-    match view {
-        NamedView::Iso => [1.0, -1.0, 1.0],
-        NamedView::Front => [0.0, -1.0, 0.0],
-        NamedView::Back => [0.0, 1.0, 0.0],
-        NamedView::Left => [-1.0, 0.0, 0.0],
-        NamedView::Right => [1.0, 0.0, 0.0],
-        NamedView::Top => [0.0, 0.0, 1.0],
-        NamedView::Bottom => [0.0, 0.0, -1.0],
-    }
-}
-
 /// The standard view that looks from `from`, if one does.
 pub fn side(from: Vec3) -> Option<NamedView> {
     use NamedView::*;
     let from = unit(from)?;
     [Top, Front, Right, Bottom, Back, Left]
         .into_iter()
-        .find(|v| dot(direction(*v), from) > 1.0 - 1e-9)
+        .find(|v| dot(v.side(), from) > 1.0 - 1e-9)
 }
 
 impl Default for View {
     fn default() -> Self {
         let (right, up, back) = {
-            let (y, p) = angles_from(direction(NamedView::Iso));
+            let (y, p) = angles_from(NamedView::Iso.side());
             axes(y, p)
         };
         View {
@@ -638,7 +625,7 @@ mod tests {
     #[test]
     fn standard_views_have_the_drawing_conventions() {
         let check = |v, right, up| {
-            let view = View::default().looking_from(direction(v));
+            let view = View::default().looking_from(v.side());
             assert!(near(view.right, right), "{v:?} right {:?}", view.right);
             assert!(near(view.up, up), "{v:?} up {:?}", view.up);
         };
@@ -648,7 +635,7 @@ mod tests {
         check(NamedView::Left, [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]);
         check(NamedView::Top, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         check(NamedView::Bottom, [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]);
-        let iso = View::default().looking_from(direction(NamedView::Iso));
+        let iso = View::default().looking_from(NamedView::Iso.side());
         assert!(near(
             iso.back,
             scale([1.0, -1.0, 1.0], 1.0 / 3.0_f64.sqrt())

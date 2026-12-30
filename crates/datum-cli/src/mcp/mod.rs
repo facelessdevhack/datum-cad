@@ -13,7 +13,7 @@
 
 mod apart;
 mod args;
-mod names;
+pub(crate) mod names;
 mod push;
 #[cfg(test)]
 mod sample;

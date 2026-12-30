@@ -9,9 +9,8 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use datum_view_proto::{
-    Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, Mesh, MessageRecord,
-    MessageState, NodeRole, ParamChange, Query, QueryError, Scene, SectionCurve, SectionPlane,
-    Target,
+    Answer, BuildState, BuildStatus, ColorBy, Curve, Diagnostic, Mesh, MessageRecord, MessageState,
+    NodeRole, ParamChange, Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
 };
 use rmcp::model::{ClientCapabilities, RequestId};
 use rmcp::service::{Peer, RoleServer};
@@ -807,6 +806,7 @@ impl Tools {
 
     pub async fn render(&self, args: RenderArgs) -> Result<Reply, Refused> {
         let section = args.cut()?;
+        args.aims(Vec::new())?;
         let session = self.session().await?;
         let Current { scene, tried } = current_scene(&session).await?;
         let mut hidden = Vec::new();
@@ -820,14 +820,18 @@ impl Tools {
             }
             hidden = others;
         }
+        let fit = match &args.frame {
+            Some(frame) => names::framed(&scene, frame, &hidden)
+                .map_err(|why| format!("nothing was drawn: {why}"))?,
+            None => Vec::new(),
+        };
+        // A camera or a frame may look at where nothing is.
+        let aimed = args.camera.is_some() || !fit.is_empty();
+        let cameras = args.aims(fit)?;
         // Four views share the larger one; a vision model takes both sizes whole.
-        let (width, height, cameras) = match args.view {
-            None => (1600, 1200, Vec::new()),
-            Some(view) => {
-                let name = view.into();
-                let fit = Vec::new();
-                (1200, 900, vec![CameraSpec::Named { name, fit }])
-            }
+        let (width, height) = match cameras.len() {
+            1 => (1200, 900),
+            _ => (1600, 1200),
         };
         let spec = RenderSpec {
             width,
@@ -846,6 +850,13 @@ impl Tools {
         };
         if drawn.generation != scene.generation {
             return Err(rebuilt("render"));
+        }
+        if aimed && drawn.legend.entries.is_empty() {
+            return Err(
+                "nothing was drawn: nothing of the design is in this picture. Check \
+                        `camera` (eye, target, height), `frame` and `section`"
+                    .to_string(),
+            );
         }
         let (mut text, data) = legend_text(&drawn.legend, drawn.generation);
         if let Some(p) = &section {

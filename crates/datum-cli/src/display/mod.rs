@@ -145,6 +145,8 @@ pub(crate) struct ColorDrawArgs {
     pub by: ColorByArg,
     pub legend: Option<PathBuf>,
     pub sections: Vec<String>,
+    pub from: Option<[f64; 3]>,
+    pub frame: Vec<String>,
 }
 
 /// `datum draw --exploded`.
@@ -167,7 +169,7 @@ pub(crate) enum DisplayCommand {
     Sheet(SheetArgs),
 }
 
-fn parse_point(s: &str) -> Result<[f64; 3], String> {
+pub(crate) fn parse_point(s: &str) -> Result<[f64; 3], String> {
     let numbers: Option<Vec<f64>> = s
         .split(',')
         .map(|t| {

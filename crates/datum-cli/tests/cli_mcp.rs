@@ -3483,3 +3483,70 @@ async fn the_small_machine_is_dragged_and_built() {
     // The strap is built for its height, the spring for its length.
     dragged_and_built(design, &["strap", "spring-1"], &drags).await;
 }
+
+/// #659: the agent looks from where it wants, at what it wants.
+#[tokio::test(flavor = "multi_thread")]
+async fn render_takes_a_camera_of_the_agents_own() {
+    let agent = Agent::with(false, false).await;
+    agent.put(
+        "pair.datum",
+        "\
+fn main() {
+    process fdm;
+    let track = box(40mm, 30mm, 5mm);
+    let saddle = move(box(6mm, 6mm, 6mm), 17mm, 12mm, -12mm);
+    emit union(track, saddle);
+}
+",
+    );
+    agent.ok("open", json!({"design": "pair.datum"})).await;
+    let seen = |args: Value| {
+        let agent = &agent;
+        async move {
+            let result = agent.call("render", args.clone()).await;
+            let said = text(&result);
+            assert_ne!(result.is_error, Some(true), "{args}: {said}");
+            assert!(result.content[1].as_image().is_some());
+            said
+        }
+    };
+    let camera = json!({"eye": [60, 80, -60], "target": [20, 15, -5], "height": 50});
+    let said = seen(json!({ "camera": camera })).await;
+    assert!(said.contains("saddle") && said.contains("track"), "{said}");
+    let call =
+        json!({"parts": ["track", "saddle"], "frame": ["saddle"], "camera_from": [1, 1, -1]});
+    let said = seen(call).await;
+    assert!(said.contains("saddle"), "{said}");
+    // The track covers the saddle from above, unless it is cut away.
+    let above = json!({"camera": {"eye": [20, 15, 90], "target": [20, 15, 0], "height": 50}});
+    let said = seen(above).await;
+    assert!(said.contains("Not to be seen: saddle"), "{said}");
+    let said = seen(json!({"camera_from": [0, 0, 1], "section": "z=-3"})).await;
+    assert!(said.contains("Not to be seen: track"), "{said}");
+
+    let camera = |height: Value, target: [i32; 3]| json!({"camera": {"eye": [0, -100, 0], "target": target, "height": height}});
+    for (args, why) in [
+        (
+            json!({"camera_from": [0, 0, 0]}),
+            "camera_from: three finite",
+        ),
+        (camera(json!(0), [0, 0, 0]), "height greater than 0"),
+        (camera(json!("x"), [0, 0, 0]), "do not fit"),
+        (camera(json!(10), [900, 0, 0]), "nothing of the design"),
+        (json!({"frame": []}), "frame: it names nothing"),
+        (json!({"frame": ["sadle"]}), "frame: `sadle`"),
+        (json!({"frame": [""]}), "frame: ``"),
+        (
+            json!({"parts": ["track"], "frame": ["saddle"]}),
+            "not among `parts`",
+        ),
+        (
+            json!({"view": "top", "camera_from": [1, 0, 0]}),
+            "give one of",
+        ),
+    ] {
+        let said = agent.refused("render", args.clone()).await;
+        assert!(said.contains(why), "{args}: {said}");
+    }
+    agent.close().await;
+}

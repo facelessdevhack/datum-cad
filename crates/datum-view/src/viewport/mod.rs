@@ -959,7 +959,7 @@ impl Viewport {
     /// Look from a standard direction at the box of `nodes` (empty: everything that is not
     /// in `look.hidden`).
     pub fn look_from(&mut self, view: NamedView, nodes: &[u32], look: &Look) {
-        let mut to = self.goal().looking_from(camera::direction(view));
+        let mut to = self.goal().looking_from(view.side());
         let points = self.corners_shown(nodes, look);
         match self.size {
             Some(size) if matches!(self.framing, Framing::Done) => {

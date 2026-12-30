@@ -11,11 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use datum_core::draw_png::font_glyph;
 use datum_core::geom::{GeometryError, GeometryResult};
 use datum_render::pictures::{IdColored, Painter, RenderView};
-use datum_view_proto::{BBox, CameraSpec, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
+use datum_view_proto::{upright, BBox, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
 
 use super::math::{cross, dot, norm};
 use super::paint::{hex, Canvas, Rgb, BACKGROUND, LINE, NOTHING, PALETTE};
-use super::protocol::{Legend, LegendEntry, LegendView, Missing, RenderSpec};
+use super::protocol::{Aim, Legend, LegendEntry, LegendView, Missing, RenderSpec};
 use super::query::{Exact, Solid};
 
 /// How many different colours a picture has.
@@ -270,31 +270,16 @@ fn legend(
 /// One view's place in the picture.
 struct Tile {
     name: &'static str,
-    camera: CameraSpec,
+    camera: Aim,
     x: u32,
     y: u32,
     width: u32,
     height: u32,
 }
 
-/// The four views of `datum draw`, laid out as it does: the front view with the top view
-/// above it and the right view beside it.
-const SHEET: [NamedView; 4] = [
-    NamedView::Top,
-    NamedView::Iso,
-    NamedView::Front,
-    NamedView::Right,
-];
-
 fn tiles(spec: &RenderSpec) -> Vec<Tile> {
-    let cameras: Vec<CameraSpec> = if spec.cameras.is_empty() {
-        SHEET
-            .iter()
-            .map(|name| CameraSpec::Named {
-                name: *name,
-                fit: Vec::new(),
-            })
-            .collect()
+    let cameras = if spec.cameras.is_empty() {
+        Aim::from_side(None, Vec::new())
     } else {
         spec.cameras.clone()
     };
@@ -309,8 +294,11 @@ fn tiles(spec: &RenderSpec) -> Vec<Tile> {
         .enumerate()
         .map(|(i, camera)| Tile {
             name: match &camera {
-                CameraSpec::Named { name, .. } => view_name(*name),
-                CameraSpec::Exact { .. } => "given",
+                Aim::Side { side, .. } => NamedView::ALL
+                    .into_iter()
+                    .find(|v| v.side() == *side)
+                    .map_or("given", NamedView::name),
+                Aim::Exact { .. } => "given",
             },
             camera,
             x: (i % columns) as u32 * width,
@@ -321,49 +309,24 @@ fn tiles(spec: &RenderSpec) -> Vec<Tile> {
         .collect()
 }
 
-fn view_name(v: NamedView) -> &'static str {
-    match v {
-        NamedView::Iso => "iso",
-        NamedView::Front => "front",
-        NamedView::Back => "back",
-        NamedView::Left => "left",
-        NamedView::Right => "right",
-        NamedView::Top => "top",
-        NamedView::Bottom => "bottom",
-    }
-}
-
-/// The direction a named view looks along, and its page-up.
-fn look(v: NamedView) -> ([f64; 3], [f64; 3]) {
-    let z = [0.0, 0.0, 1.0];
-    match v {
-        NamedView::Iso => ([-1.0, 1.0, -1.0], z),
-        NamedView::Front => ([0.0, 1.0, 0.0], z),
-        NamedView::Back => ([0.0, -1.0, 0.0], z),
-        NamedView::Left => ([1.0, 0.0, 0.0], z),
-        NamedView::Right => ([-1.0, 0.0, 0.0], z),
-        NamedView::Top => ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
-        NamedView::Bottom => ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
-    }
-}
-
 /// The kernel's view for one tile. Pictures are always parallel projections, so lengths can
 /// be compared across them; a perspective camera keeps its direction and framing.
 fn camera(
     scene: &Scene,
-    spec: &CameraSpec,
+    spec: &Aim,
     all: Option<BBox>,
     tile: &Tile,
     render: &RenderSpec,
 ) -> GeometryResult<RenderView> {
     let aspect = f64::from(tile.width) / f64::from(tile.height);
     let (direction, up, frame) = match spec {
-        CameraSpec::Exact { camera } => {
+        Aim::Exact { camera } => {
             let direction = std::array::from_fn(|i| camera.target[i] - camera.eye[i]);
             (direction, camera.up, Some((camera.target, camera.height)))
         }
-        CameraSpec::Named { name, fit } => {
-            let (direction, up) = look(*name);
+        Aim::Side { side, fit } => {
+            // (Not `-x`: the named views look along +0, not -0.)
+            let (direction, up) = (side.map(|x| 0.0 - x), upright(*side));
             let mut wanted = None;
             for node in fit {
                 let n = scene.nodes.get(*node as usize).ok_or_else(|| {
@@ -374,6 +337,7 @@ fn camera(
                     .map(|b| wanted.map_or(b, |a| BBox::joined(a, b)))
                     .or(wanted);
             }
+            let wanted = wanted.map(|b| render.section.map_or(b, |plane| kept(b, plane)));
             let frame = wanted.or(all).map(|b| frame(b, direction, up, aspect));
             (direction, up, frame)
         }
