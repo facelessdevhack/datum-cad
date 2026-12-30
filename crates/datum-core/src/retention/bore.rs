@@ -8,12 +8,9 @@
 //! A pin with a slit is as thick as it is as a whole: what is wider than the hub's opening does not
 //! leave through it, unless the wall beside that opening is so narrow that it fits into the slit.
 //!
-//! **How loosely.** The same two numbers bound how far the pin can move sideways in the hub
-//! ([`Rod::room`]): never less than it really can. A stop must be in the way in all of it.
-//!
-//! **A lower bound.** Between the rings and past the last ray nothing is known, so past
-//! [`Rod::reach`] the hub is not proven to be held, and not proven to be off either. That is
-//! [`Rod::off`]'s question.
+//! That a finished hub stays on its pin is not decided here but by [`super::cage`]: rays see only what they
+//! meet. While a machine is mounted this lower bound is what counts ([`Rod::reach_in_bore`]), and where a hub is
+//! OFF its pin is [`Rod::off`]'s question.
 //!
 //! Only sideways moves are judged, not a hub that tilts on its pin.
 
@@ -362,16 +359,15 @@ impl Rod {
         })
     }
 
-    /// How far (mm) the hub may move `(against, along)` the pin frame's `+Z` and is held sideways
-    /// all the way: a lower bound. It goes on from one pair of stretches to the next only where both
-    /// hold: a pin that leaves its bore at the very place where it meets the lid is held by neither.
-    /// `None`: it is not held where it stands.
-    pub(super) fn reach(&self) -> Option<(f64, f64)> {
-        reach_of_holds(self.holds())
+    /// How far (mm) at most the pin can move sideways in the hub where it stands. `None`: it is not held there.
+    pub(super) fn play_here(&self) -> Option<f64> {
+        let there = self.holds().filter(|h| h.0 < 0.0 && 0.0 < h.1);
+        there.map(|h| h.2).reduce(f64::min)
     }
 
-    /// [`Self::reach`] with a round bore alone: the wall next to it, whole but for a slit. A
-    /// counterbore does not hold here, nor a square hole, nor a pin only as thick as it is as a whole.
+    /// How far (mm) the hub may move `(against, along)` the pin frame's `+Z` and is held sideways all the way: a
+    /// lower bound. It goes on from one pair of stretches to the next only where both hold. `None`: it is not
+    /// held where it stands. Only a round bore holds: the wall next to it, whole but for a slit. A counterbore does not hold here, nor a square hole, nor a pin only as thick as it is as a whole.
     pub(super) fn reach_in_bore(&self) -> Option<(f64, f64)> {
         let mut bore = self.clone();
         bore.wall.truncate(1);
@@ -381,33 +377,6 @@ impl Rod {
             open.retain(|w| w.half <= slit);
         }
         reach_of_holds(bore.holds())
-    }
-
-    /// How far (mm) at most the pin can move sideways in the hub once that has moved by `t` along
-    /// `+Z`. `None`: not held there.
-    pub(super) fn room(&self, t: f64) -> Option<f64> {
-        // (The ends of a hold are a hair inside those of the stretches.)
-        let there = |h: &(f64, f64, f64)| h.0 - 2.0 * OVERLAP_MM < t && t < h.1 + 2.0 * OVERLAP_MM;
-        let least = self.holds().filter(there).map(|h| h.2);
-        least.reduce(f64::min)
-    }
-
-    /// The most [`Self::room`] between the moves `from` and `to`.
-    pub(super) fn most_room(&self, (from, to): (f64, f64)) -> f64 {
-        let holds: Vec<(f64, f64, f64)> = (self.holds())
-            .filter(|h| h.0 <= to && from <= h.1)
-            .collect();
-        // (It changes only where a hold begins or ends.)
-        let mut at: Vec<f64> = holds.iter().flat_map(|h| [h.0, h.1]).collect();
-        at.extend([from, to]);
-        at.retain(|t| (from..=to).contains(t));
-        at.sort_by(f64::total_cmp);
-        at.dedup();
-        let least = |w: &[f64]| {
-            let there = holds.iter().filter(|h| h.0 <= w[0] && w[1] <= h.1);
-            there.map(|h| h.2).reduce(f64::min)
-        };
-        at.windows(2).filter_map(least).fold(0.0, f64::max)
     }
 
     /// The pin's frame in the world.

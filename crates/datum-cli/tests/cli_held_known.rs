@@ -18,7 +18,7 @@ use std::sync::Mutex;
 mod designs;
 
 /// Held, but not shown to be; ` refused`: said to come off.
-const UNDECIDED: &[&str] = &["prongs_511", "sleeve_469 refused", "slot_510", "tunnel_566"];
+const UNDECIDED: &[&str] = &["walls_beyond_its_bar", "walls_beyond_its_bar_listed"];
 /// A part gets out, and it is called held: with the issue it waits for.
 const UNSEEN: &[(&str, &str)] = &[
     ("arm_0", "#409"),
@@ -28,9 +28,6 @@ const UNSEEN: &[(&str, &str)] = &[
     ("no_floor", "the way into a pocket is not asked"),
     ("no_floor_listed", "the way into a pocket is not asked"),
     ("path_545", "#545"),
-    ("prongs_479", "#479"),
-    ("prongs_508", "#508"),
-    ("prongs_509", "#509"),
     ("tilt_409", "#409"),
 ];
 /// Asked by hand only: half a minute for its mounting order.
@@ -41,8 +38,10 @@ enum Right {
     Held,
     /// There is a way out.
     Out,
+    /// It is kept in the machine, but not by its guide: that is not to be called held.
+    Off,
 }
-use Right::{Held, Out};
+use Right::{Held, Off, Out};
 
 struct Known {
     name: String,
@@ -203,7 +202,7 @@ fn check(all: Vec<Known>) {
         } else if of(Held, &[None]) {
             undecided.push(k.name.clone());
         }
-        if of(Out, &[Some(Held)]) {
+        if of(Out, &[Some(Held)]) || of(Off, &[Some(Held)]) {
             unseen.push(k.name.as_str());
         }
     }
@@ -388,7 +387,7 @@ fn arm(seed: u64) -> Known {
     let most = most.last().expect("some tilt");
     let sinks = 20.0 - tilted(most, 0.0)[6][2].1;
     let caught = match right {
-        Out => r.within(0.3, 0.9) * sinks,
+        Out | Off => r.within(0.3, 0.9) * sinks,
         Held => 1.6 * (2.0 * p * far / len + p) + 0.3,
     };
     let stop = (far + gap, far + gap + 4.0);
@@ -723,9 +722,482 @@ fn issues() -> Vec<Known> {
         on("tunnel_566", [Held, Held], both(tunnel.into(), car("slab(-15mm, 15mm, -5mm, 5mm, -5mm, 5mm)"))),
         // (Open to -X. To +X it tilts past the stop: poses on its way.)
         on("tilt_409", [Out, Out], TILTS.into()).by("base", TILTED),
+        // (It is 2.2 mm wide, moves 18 mm to the side and stays under the cap with its far side.)
+        known("ring_478", &[Held, Held], RING, "base, hub"),
+        // (The same without its cap: straight up off its pin.)
+        of("slot_510_open", [Out, Held], both(frame("up(8mm, -1mm, 18mm)"), hub(slot)))
+            .by("base", "cut(up(20mm, 2mm, 24.1mm), fuse(up(8.4mm, 1mm, 25mm), slab(0mm, 9.5mm, 0.25mm, 1.15mm, 1mm, 25mm), slab(0mm, 9.5mm, -1.15mm, -0.25mm, 1mm, 25mm)))"),
+        known("slot_578", &[Out, Out], SLOT, "plate, bar")
+            .by("plate", "fuse(up(8mm, 0mm, 60mm), slab(-6mm, 6mm, -30mm, 30mm, 10.2mm, 60mm))"),
         known("path_545", &[Out, Held], PATH, "track, car").by("track", "fuse(slab(14mm, 116mm, -5.15mm, 4.85mm, 5mm, 8mm), along(4mm, 17mm, 113mm, -0.15mm), slab(17mm, 113mm, -1.35mm, 1.05mm, 0mm, 6mm))"),
         cone,
     ]
+}
+
+/// A narrow ring on a thin pin, off the foot that it is drawn on, under a cap with a hole of 40.6 mm.
+const RING: &str = "    let floor = fuse(slab(-50mm, 70mm, -50mm, 50mm, -5mm, 0mm), slab(65mm, 70mm, -50mm, 50mm, -1mm, 50mm), up(40mm, -1mm, 4mm), up(5mm, 3mm, 13.6mm));
+    let base = fuse(floor, cut(slab(-50mm, 70mm, -50mm, 50mm, 14mm, 16mm), up(40.6mm, 0mm, 60mm)));
+    let hub = cut(up(45.4mm, 2mm, 8mm), up(41mm, 1mm, 9mm));
+    pivot(provide(base.pin, Fit { d: 40mm }, up(40mm, 2mm, 8mm)), provide(hub.bore, Fit { d: 41mm }, up(41mm, 2mm, 8mm)));";
+
+/// A plate with a slot that is open at the top, and a pin in it on a bar that lies over the plate.
+const SLOT: &str = "    let plate = cut(slab(-20mm, 60mm, -20mm, 20mm, 0mm, 10mm), slab(-4.2mm, 44.2mm, -4.2mm, 4.2mm, -1mm, 11mm));
+    let bar = fuse(up(8mm, 0mm, 12mm), slab(-6mm, 6mm, -30mm, 30mm, 10.2mm, 15.2mm));
+    rail(provide(plate.slot, Fit { d: 8.4mm }, move(along(8.4mm, -4mm, 6mm, 0mm), 0mm, 0mm, 5mm)), provide(bar.pin, Fit { d: 8mm }, move(along(8mm, -4mm, 6mm, 0mm), 0mm, 0mm, 5mm)), 0mm, 38mm, 0mm);";
+
+/// A tenon under two lips; behind a portal its guide is a closed chamber, 6 mm wider than the carriage all round.
+const CHAMBER: &str = "    let slot = cut(slab(-25mm, 30mm, -24mm, 24mm, -20mm, 3.8mm), fuse(slab(-20mm, 31mm, -5.3mm, 5.3mm, -1.8mm, 1.8mm), slab(-20mm, 31mm, -2.3mm, 2.3mm, 1mm, 5mm)));
+    let portal = cut(slab(26mm, 30mm, -24mm, 24mm, 3mm, 26mm), slab(25mm, 31mm, -8.4mm, 8.4mm, 2mm, 10.4mm));
+    let chamber = cut(slab(29mm, 64mm, -24mm, 24mm, -20mm, 26mm), slab(28mm, 60mm, -14mm, 14mm, -8mm, 16mm));
+    let base = fuse(slot, portal, chamber);
+    let car = fuse(slab(0mm, 15mm, -5mm, 5mm, -1.5mm, 1.5mm), slab(0mm, 15mm, -2mm, 2mm, 1mm, 9mm), slab(0mm, 15mm, -8mm, 8mm, 7mm, 10mm));
+    rail(provide(base.way, Fit { d: 3mm }, along(3mm, 0mm, 15mm, 0mm)), provide(car.body, Fit { d: 3.2mm }, along(3.2mm, 0mm, 15mm, 0mm)), 0mm, 1mm);";
+
+/// Two short rods in a closed box that leaves the hub 5 mm all round.
+fn rods(joint: &str) -> String {
+    let bores =
+        |to: &str| format!("up(8.4mm, 0mm, {to}), move(up(8.4mm, 0mm, {to}), 20mm, 0mm, 0mm)");
+    format!("    let box = cut(slab(-25mm, 45mm, -25mm, 25mm, -5mm, 40mm), slab(-18mm, 38mm, -15mm, 15mm, 0mm, 35mm));
+    let base = fuse(box, up(8mm, -1mm, 6mm), move(up(8mm, -1mm, 6mm), 20mm, 0mm, 0mm));
+    let hub = cut(slab(-13mm, 33mm, -10mm, 10mm, 1mm, 9mm), fuse({}));
+    {joint}", bores("10mm"))
+}
+
+/// A guide that ends, or that was never one, in a box that keeps its part in the machine; and beside each one that lasts.
+fn boxes() -> Vec<Known> {
+    let glued = |at: &str| {
+        format!("glue(provide(base.gcap, Fit {{ d: 4mm }}, move(up(4mm, 0mm, 1mm), {at})), provide(cap.gbase, Fit {{ d: 4mm }}, move(up(4mm, 0mm, 1mm), {at})));")
+    };
+    let of = |kind: &str, (part, d, bore): (&str, &str, &str), z: &str, more: &str| {
+        format!("{kind}(provide(base.pin, Fit {{ d: {d} }}, up({d}, {z})), provide({part}.bore, Fit {{ d: {bore} }}, up({bore}, {z})){more});")
+    };
+    let floor = "slab(-40mm, 40mm, -40mm, 40mm, -5mm, 0mm)";
+    let mut all = Vec::new();
+    let mut add = |name: &str, right: [Right; 2], body: String, part: &str| {
+        let one = known(name, &right, &body, &format!("base, cap, {part}"));
+        // (With the part first it is the base that comes off it: the ways change places.)
+        let mut other = one.listed(&format!("{part}, base, cap"));
+        other.right.reverse();
+        all.extend([one, other]);
+    };
+    // Its bore is open to one side by 8.2 mm and more: the pin leaves it there, and the box keeps it. By 7.8 mm it does not.
+    let slotted = |kind: &str, half: f64, more: &str| {
+        let hub = format!("cut(up(20mm, 1mm, 7mm), fuse(up(8.4mm, 0mm, 8mm), slab(0mm, 12mm, {:?}mm, {half:?}mm, 0mm, 8mm)))", -half);
+        format!(
+            "    let base = fuse({floor}, up(8mm, -1mm, 50mm));
+    let cap = cut(slab(-40mm, 40mm, -40mm, 40mm, 0mm, 55mm), up(50mm, -1mm, 50mm));
+    let hub = {hub};
+    {}
+    {}",
+            of(kind, ("hub", "8mm", "8.4mm"), "1mm, 7mm", more),
+            glued("36mm, 36mm, 0mm")
+        )
+    };
+    add("open_bore", [Off; 2], slotted("pivot", 4.5, ""), "hub");
+    add(
+        "open_bore_rail",
+        [Off; 2],
+        slotted("rail", 4.1, ", 0mm, 5mm"),
+        "hub",
+    );
+    add("narrow_slot", [Held; 2], slotted("pivot", 3.9, ""), "hub");
+    let clip = "cut(up(16mm, 0.5mm, 7mm), fuse(up(8.4mm, 0mm, 8mm), slab(0mm, 12mm, -4.1mm, 4.1mm, 0mm, 8mm)))";
+    let clip = format!(
+        "    let base = fuse({floor}, up(8mm, -1mm, 7.5mm));
+    let cap = cut(slab(-40mm, 40mm, -40mm, 40mm, 0mm, 12mm), up(34mm, -1mm, 7.5mm));
+    let hub = {clip};
+    {}
+    {}",
+        of("pivot", ("hub", "8mm", "8.4mm"), "1mm, 7mm", ""),
+        glued("36mm, 36mm, 0mm")
+    );
+    add("clip", [Off; 2], clip, "hub");
+    // Past 12 mm the pin is thinner than the slot in the bore, or it is not.
+    let stepped = |kind: &str, thin: &str, slot: f64, more: &str| {
+        let hub = format!("cut(up(20mm, 1mm, 7mm), fuse(up(8.4mm, 0mm, 8mm), slab(0mm, 12mm, {:?}mm, {slot:?}mm, 0mm, 8mm)))", -slot);
+        format!(
+            "    let base = fuse({floor}, up(8mm, -1mm, 12mm), up({thin}, 11mm, 50mm));
+    let cap = cut(slab(-40mm, 40mm, -40mm, 40mm, 0mm, 55mm), up(46mm, -1mm, 50mm));
+    let hub = {hub};
+    {}
+    {}",
+            of(kind, ("hub", "8mm", "8.4mm"), "1mm, 7mm", more),
+            glued("36mm, 36mm, 0mm")
+        )
+    };
+    add(
+        "thin_pin",
+        [Off, Held],
+        stepped("pivot", "2mm", 1.5, ""),
+        "hub",
+    );
+    add(
+        "thinner_pin",
+        [Held; 2],
+        stepped("pivot", "5mm", 1.5, ""),
+        "hub",
+    );
+    add(
+        "thinner_rod",
+        [Held; 2],
+        stepped("rail", "5mm", 1.5, ", 0mm, 5mm"),
+        "hub",
+    );
+    // Out of its bore a pin is in a chamber; or its stop is before that.
+    let chamber = |wide: &str, end: &str| {
+        format!("    let base = cut(slab(-40mm, 40mm, -40mm, 40mm, -5mm, 10mm), up(8.4mm, 0mm, 11mm));
+    let cap = cut(slab(-40mm, 40mm, -40mm, 40mm, 10mm, 45mm), up({wide}, 9mm, {end}));
+    let arm = up(8mm, 0.5mm, 10.5mm);
+    pivot(provide(arm.pin, Fit {{ d: 8mm }}, up(8mm, 2mm, 8mm)), provide(base.bore, Fit {{ d: 8.4mm }}, up(8.4mm, 2mm, 8mm)));
+    {}", glued("36mm, 36mm, 10mm"))
+    };
+    add(
+        "pin_in_a_chamber",
+        [Off, Held],
+        chamber("24mm", "40mm"),
+        "arm",
+    );
+    add("pin_in_a_hall", [Off, Held], chamber("68mm", "40mm"), "arm");
+    add(
+        "chamber_not_reached",
+        [Held; 2],
+        chamber("24mm", "18mm"),
+        "arm",
+    );
+    // The same for a flat carriage under keepers, and for a tenon in its groove.
+    let keeper = |cavity: &str| {
+        format!("    let base = cut(slab(-30mm, 30mm, -20mm, 20mm, -5mm, 20mm), fuse(slab(-10.2mm, 10.2mm, -3.2mm, 3.2mm, 0mm, 21mm), slab(-6mm, 6mm, 0mm, 30mm, 0mm, 21mm)));
+    let cap = cut(slab(-30mm, 30mm, -20mm, 30mm, 20mm, 70mm), {cavity});
+    let sled = slab(-10mm, 10mm, -3mm, 3mm, 1mm, 11mm);
+    {}
+    {}", of("rail", ("sled", "6mm", "6mm"), "1mm, 11mm", ", 0mm, 5mm"), glued("-26mm, -16mm, 20mm"))
+    };
+    add(
+        "past_its_keepers",
+        [Off, Held],
+        keeper("slab(-12mm, 12mm, -5mm, 5mm, 19mm, 60mm)"),
+        "sled",
+    );
+    add(
+        "keepers_all_along",
+        [Held; 2],
+        keeper("slab(-10.2mm, 10.2mm, -3.2mm, 3.2mm, 19mm, 60mm)"),
+        "sled",
+    );
+    let tee = |cavity: &str| {
+        format!("    let base = cut(slab(-30mm, 30mm, -20mm, 20mm, -5mm, 20mm), fuse(slab(-4mm, 4mm, -4mm, 4mm, 0mm, 21mm), slab(-2mm, 2mm, 0mm, 30mm, 0mm, 21mm)));
+    let cap = cut(slab(-30mm, 30mm, -20mm, 30mm, 20mm, 70mm), {cavity});
+    let sled = fuse(slab(-3.8mm, 3.8mm, -3.8mm, 3.8mm, 1mm, 11mm), slab(-1.8mm, 1.8mm, 0mm, 14mm, 1mm, 11mm));
+    {}
+    {}", of("rail", ("sled", "8mm", "8mm"), "1mm, 11mm", ", 0mm, 5mm"), glued("-26mm, -16mm, 20mm"))
+    };
+    add(
+        "past_its_groove",
+        [Off, Held],
+        tee("slab(-6.8mm, 6.8mm, -6.8mm, 17mm, 19mm, 60mm)"),
+        "sled",
+    );
+    add(
+        "far_past_its_groove",
+        [Off, Held],
+        tee("slab(-11.8mm, 11.8mm, -11.8mm, 22mm, 19mm, 60mm)"),
+        "sled",
+    );
+    add(
+        "groove_all_along",
+        [Held; 2],
+        tee("slab(-4.4mm, 4.4mm, -4.4mm, 15mm, 19mm, 60mm)"),
+        "sled",
+    );
+    // How wide its locators are says nothing of a square one.
+    for d in ["8mm", "2mm"] {
+        let body = format!("    let base = cut(slab(-30mm, 30mm, -20mm, 20mm, -5mm, 20mm), fuse(slab(-4mm, 4mm, -4mm, 4mm, 0mm, 21mm), slab(-2mm, 2mm, 0mm, 30mm, 0mm, 21mm)));
+    let cap = cut(slab(-30mm, 30mm, -20mm, 30mm, 20mm, 70mm), slab(-6.8mm, 6.8mm, -6.8mm, 6.8mm, 19mm, 60mm));
+    let sled = slab(-3.8mm, 3.8mm, -3.8mm, 3.8mm, 1mm, 11mm);
+    {}
+    {}", of("rail", ("sled", d, d), "1mm, 11mm", ", 0mm, 5mm"), glued("-26mm, -16mm, 20mm"));
+        add(
+            &format!("square_past_its_groove_{d}"),
+            [Off, Held],
+            body,
+            "sled",
+        );
+    }
+    // A stub that never was a guide in a wide box, and a box that is the guide.
+    let stub = |gap: f64| {
+        format!("    let base = fuse({floor}, up(4mm, -1mm, 1mm));
+    let cap = cut(slab(-40mm, 40mm, -40mm, 40mm, 0mm, 60mm), slab({:?}mm, {:?}mm, {:?}mm, {:?}mm, -1mm, 50mm));
+    let part = slab(-10mm, 10mm, -6mm, 6mm, 1.5mm, 12mm);
+    {}
+    {}", -10.0 - gap, 10.0 + gap, -6.0 - gap, 6.0 + gap, of("rail", ("part", "4mm", "4mm"), "0mm, 1mm", ", 0mm, 5mm"), glued("37mm, 37mm, 0mm"))
+    };
+    add("no_guide", [Off; 2], stub(12.0), "part");
+    add("box_is_the_guide", [Held; 2], stub(3.0), "part");
+    // Two rods leave the sled a turn of 0.7 degrees, and its tongue 100 mm farther out more than a stop there takes hold.
+    let rods = |hold: &str| {
+        format!("    let base = fuse(slab(-30mm, 30mm, -10mm, 120mm, -5mm, 0mm), move(up(8mm, -1mm, 40mm), -15mm, 0mm, 0mm), move(up(8mm, -1mm, 40mm), 15mm, 0mm, 0mm));
+    let cap = fuse(slab(20mm, 30mm, 95mm, 120mm, 0mm, 40mm), slab({hold}, 30mm, 95mm, 120mm, 20mm, 25mm));
+    let sled = cut(fuse(slab(-22mm, 22mm, -8mm, 8mm, 1mm, 11mm), slab(-2mm, 2mm, 7mm, 100mm, 1mm, 11mm)), fuse(move(up(8.4mm, 0mm, 12mm), -15mm, 0mm, 0mm), move(up(8.4mm, 0mm, 12mm), 15mm, 0mm, 0mm)));
+    {}
+    {}", ["p, -15mm", "q, 15mm"].map(|rod| {
+            let (name, x) = rod.split_once(", ").expect("a rod");
+            format!("slide(provide(base.{name}, Fit {{ d: 8mm }}, move(up(8mm, 1mm, 11mm), {x}, 0mm, 0mm)), provide(sled.{name}, Fit {{ d: 8.4mm }}, move(up(8.4mm, 1mm, 11mm), {x}, 0mm, 0mm)), 0mm, 5mm);")
+        }).join("\n    "), glued("25mm, 110mm, 0mm"))
+    };
+    for (name, hold, right) in [
+        ("tongue_on_two_rods", "1mm", Off),
+        ("tongue_well_held", "-1mm", Held),
+    ] {
+        let one = known(
+            name,
+            &[right, Held, right, Held],
+            &rods(hold),
+            "base, cap, sled",
+        );
+        all.push(one);
+    }
+    // A puck in a hall is in no pocket.
+    let puck = |wide: &str| {
+        format!(
+            "    let base = {floor};
+    let cap = cut(slab(-40mm, 40mm, -40mm, 40mm, 0mm, 30mm), up({wide}, -1mm, 8mm));
+    let puck = up(20mm, 0mm, 4mm);
+    {}
+    {}",
+            of("nest", ("puck", "8mm", "8mm"), "0mm, 1mm", ""),
+            glued("37mm, 37mm, 0mm")
+        )
+    };
+    all.push(known(
+        "puck_in_a_hall",
+        &[Off, Held],
+        &puck("36mm"),
+        "base, cap, puck",
+    ));
+    all.push(known(
+        "puck_in_a_pocket",
+        &[Held; 2],
+        &puck("21mm"),
+        "base, cap, puck",
+    ));
+    all
+}
+
+// Value: protects=a part counts as held on its guide only where it is on it at every place it can get to: past the end
+// of its bore, groove or keepers, off a pin through the slot of its bore, or in a box beside a stub it is not, though
+// the box keeps it in the machine; and one whose guide lasts is held; fails_when=the walls that shut a room are
+// taken for the guide, whatever they are, or a guide that gets thinner in its bore for one that ends;
+// why_new=ten such machines passed (review of the one room); seam=none; no_claim=how such a part comes off
+#[test]
+fn a_part_that_is_kept_but_not_on_its_guide() {
+    check(boxes());
+}
+
+/// Machines whose part gets off its guide to one side, while others of its sides, or another part of the machine, stay
+/// near; and beside each one whose guide lasts.
+fn sides() -> Vec<Known> {
+    let mut all = Vec::new();
+    let mut add = |name: &str, right: &[Right], body: String, members: &str| {
+        let one = known(name, right, &body, members);
+        let (rest, part) = members.rsplit_once(", ").expect("the part comes last");
+        let mut other = one.listed(&format!("{part}, {rest}"));
+        // (Listed first, a carriage has the base come off it: the ways change places. A nest's do not.)
+        if !one.source.contains("nest(") {
+            other.right.reverse();
+        }
+        all.extend([one, other]);
+    };
+    let joint = |kind: &str, part: &str, (y, z): (&str, &str), more: &str| {
+        let at = |of: &str| {
+            format!("provide({of}, Fit {{ d: 4mm }}, move(up(4mm, {z}), 0mm, {y}, 0mm))")
+        };
+        let (own, other) = (at("base.g"), at(&format!("{part}.t")));
+        format!("{kind}({own}, {other}{more});")
+    };
+    let glued = |other: &str, at: &str| {
+        let [a, b] = [format!("base.g{other}"), format!("{other}.gbase")]
+            .map(|of| format!("provide({of}, Fit {{ d: 4mm }}, move(up(4mm, 0mm, 1mm), {at}))"));
+        format!("glue({a}, {b});")
+    };
+    // The keepers over a flat sled end: it is still between its side walls.
+    for (name, end, right) in [
+        ("keepers_end_early", 30.0, Off),
+        ("keepers_to_the_end", 70.0, Held),
+    ] {
+        let body = format!("    let base = fuse(cut(slab(-25mm, 25mm, -6mm, 10mm, -5mm, 75mm), slab(-15.2mm, 15.2mm, 0mm, 11mm, 0mm, 70mm)), fuse(slab(-25mm, -10mm, 5.2mm, 10mm, 0mm, {end:?}mm), slab(10mm, 25mm, 5.2mm, 10mm, 0mm, {end:?}mm)));
+    let cover = slab(-25mm, 25mm, 10mm, 13mm, -5mm, 75mm);
+    let sled = slab(-15mm, 15mm, 0.1mm, 5mm, 1mm, 15mm);
+    {}
+    {}", joint("rail", "sled", ("2.5mm", "2mm, 12mm"), ", 0mm, 10mm"), glued("cover", "21mm, 10mm, 0mm"));
+        add(name, &[right, Held], body, "base, cover, sled");
+    }
+    // The lips of a groove end: its tenon is still between the two sides.
+    for (name, lips, right) in [
+        ("lips_end_early", 20.0, Off),
+        ("lips_to_the_end", 60.0, Held),
+    ] {
+        let wide = |y: &str| {
+            if lips < 60.0 {
+                format!(", slab(-10.2mm, 10.2mm, {y}, {lips:?}mm, 60mm)")
+            } else {
+                String::new()
+            }
+        };
+        let body = format!("    let base = cut(slab(-20mm, 20mm, -12mm, 6mm, -5mm, 70mm), union(slab(-10.2mm, 10.2mm, -2.2mm, 2.2mm, 0mm, {lips:?}mm), slab(-4.2mm, 4.2mm, -2.2mm, 7mm, 0mm, {lips:?}mm){}));
+    let rear = cut(slab(-20mm, 20mm, 6mm, 40mm, -5mm, 70mm), union(slab(-4.2mm, 4.2mm, 5mm, 12mm, 0mm, {lips:?}mm){}));
+    let sled = fuse(slab(-10mm, 10mm, -2mm, 2mm, 1mm, 11mm), slab(-4mm, 4mm, 1.5mm, 5.8mm, 1mm, 11mm));
+    {}
+    {}", wide("-2.2mm, 7mm"), wide("5mm, 16.2mm"), joint("rail", "sled", ("0mm", "1mm, 9mm"), ", 0mm, 5mm"), glued("rear", "15mm, 6mm, 0mm"));
+        add(name, &[right, Held], body, "base, rear, sled");
+    }
+    // Above its pocket the lid is as near as that on two sides, and far away on the others.
+    for (name, half, right) in [
+        ("lid_longer_than_its_pocket", 22.2, Off),
+        ("lid_as_its_pocket", 10.6, Held),
+    ] {
+        let body = format!("    let base = cut(slab(-60mm, 60mm, -20mm, 20mm, -5mm, 6mm), slab(-10.2mm, 10.2mm, -3.2mm, 3.2mm, 0mm, 7mm));
+    let lid = cut(slab(-60mm, 60mm, -20mm, 20mm, 6mm, 23mm), slab({:?}mm, {half:?}mm, -3.2mm, 3.2mm, 5mm, 20mm));
+    let part = slab(-10mm, 10mm, -3mm, 3mm, 0mm, 10mm);
+    {}
+    {}", -half, joint("nest", "part", ("0mm", "0mm, 5mm"), ""), glued("lid", "-40mm, 0mm, 6mm"));
+        add(name, &[right, Held], body, "base, lid, part");
+    }
+    // Tight one way, a pocket opens the other way: along the axes of the machine, and askew to them.
+    let block = "slab(-10mm, 10mm, -6mm, 6mm, 0mm, 10mm)";
+    let round = "up(12mm, 0mm, 10mm)";
+    for (name, part, [from, to, end], turn, right) in [
+        (
+            "pocket_that_opens_one_way",
+            block,
+            [10.1, 12.1, 14.0],
+            0.0,
+            Off,
+        ),
+        (
+            "pocket_that_opens_askew",
+            block,
+            [10.1, 12.1, 14.0],
+            11.0,
+            Off,
+        ),
+        (
+            "pocket_that_goes_on_askew",
+            block,
+            [10.1, 12.1, 12.7],
+            11.0,
+            Held,
+        ),
+        ("round_part_askew", round, [6.1, 8.1, 10.0], 11.0, Off),
+        ("round_part_that_stays", round, [6.1, 8.1, 8.7], 11.0, Held),
+    ] {
+        let body = format!("    let base = rotate(cut(slab(-60mm, 60mm, -30mm, 30mm, -5mm, 6mm), slab(-{from:?}mm, {to:?}mm, -6.1mm, 6.1mm, 0mm, 7mm)), 0, 0, 1, {turn:?}deg);
+    let lid = rotate(cut(slab(-60mm, 60mm, -30mm, 30mm, 6mm, 23mm), slab(-{from:?}mm, {end:?}mm, -6.1mm, 6.1mm, 5mm, 20mm)), 0, 0, 1, {turn:?}deg);
+    let part = rotate({part}, 0, 0, 1, {turn:?}deg);
+    {}
+    {}", joint("nest", "part", ("0mm", "0mm, 5mm"), ""), glued("lid", "0mm, 25mm, 6mm"));
+        add(name, &[right, Held], body, "base, lid, part");
+    }
+    // A clip open to one side gets off its bar there, and stays between two walls that are as near as the bar. A block in a
+    // passage goes round nothing: high above it that is open, too.
+    for (name, side, right) in [
+        ("clip_off_its_bar", 30.0, Off),
+        ("clip_that_stays_on_it", 18.3, Held),
+    ] {
+        let body = format!("    let base = fuse(slab(-60mm, 40mm, -40mm, 40mm, -5mm, 0mm), slab(-4mm, 4mm, -4mm, 4mm, -1mm, 60mm));
+    let cap = cut(slab(-60mm, 40mm, -40mm, 40mm, 0mm, 65mm), slab({:?}mm, 14.2mm, -10.2mm, 10.2mm, -1mm, 60mm));
+    let clip = cut(slab(-10mm, 14mm, -10mm, 10mm, 1mm, 9mm), slab(-4.2mm, 16mm, -4.2mm, 4.2mm, 0mm, 10mm));
+    {}
+    {}", -side, joint("rail", "clip", ("0mm", "1mm, 8mm"), ", 0mm, 10mm"), glued("cap", "30mm, 30mm, 0mm"));
+        add(name, &[right; 2], body, "base, cap, clip");
+    }
+    let body = format!("    let base = fuse(slab(-20mm, 20mm, -25mm, 25mm, -5mm, 0mm), cut(slab(-20mm, 20mm, -25mm, 25mm, -1mm, 60mm), slab(-7mm, 7mm, -15mm, 15mm, -2mm, 61mm)), slab(-20mm, 20mm, -25mm, 25mm, 60mm, 65mm));
+    let far = slab(30mm, 35mm, 0mm, 5mm, 0mm, 5mm);
+    let block = slab(-5mm, 5mm, -5mm, 5mm, 1mm, 11mm);
+    {}
+    glue(provide(base.gfar, Fit {{ d: 4mm }}, move(up(4mm, 0mm, 1mm), 20mm, 0mm, 0mm)), provide(far.gbase, Fit {{ d: 4mm }}, move(up(4mm, 0mm, 1mm), 20mm, 0mm, 0mm)));", joint("rail", "block", ("0mm", "2mm, 10mm"), ", 0mm, 5mm"));
+    add(
+        "block_in_a_high_passage",
+        &[Held; 2],
+        body,
+        "base, far, block",
+    );
+    // Past a groove that leaves it 3.5 mm there is room of 5.8 mm and 7 mm, but less across its corners.
+    for (name, room, right) in [
+        (
+            "room_wider_both_ways",
+            "slab(-11.65mm, 13.95mm, -6.6mm, 11.25mm, 4mm, 9mm)",
+            Off,
+        ),
+        (
+            "groove_that_goes_on",
+            "union(slab(-11.65mm, 11.65mm, -3.1mm, 3.1mm, 4mm, 9mm), slab(-6.4mm, 6.4mm, 0mm, 11.25mm, 4mm, 9mm))",
+            Held,
+        ),
+    ] {
+        let body = format!("    let base = fuse(slab(-50mm, 50mm, -50mm, 50mm, -5mm, 0mm), cut(slab(-50mm, 50mm, -50mm, 50mm, 0mm, 4.45mm), union(slab(-11.65mm, 11.65mm, -3.1mm, 3.1mm, -0.5mm, 5mm), slab(-6.4mm, 6.4mm, 0mm, 5.15mm, -0.5mm, 5mm), slab(-11.65mm, 10.55mm, 4.65mm, 21.9mm, -0.5mm, 5mm))));
+    let cap = cut(slab(-50mm, 50mm, -50mm, 50mm, 4.45mm, 14mm), {room});
+    let sled = fuse(slab(-9.9mm, 9.9mm, -1.35mm, 1.35mm, 0.5mm, 3.5mm), slab(-4.65mm, 4.65mm, 0.85mm, 9.5mm, 0.5mm, 3.5mm));
+    {}
+    {}", joint("rail", "sled", ("0mm", "0.5mm, 3.5mm"), ", 0mm, 0.3mm"), glued("cap", "45mm, 45mm, 4.45mm"));
+        add(name, &[right, Held], body, "base, cap, sled");
+    }
+    // Off a thin pin a housing takes its place that is as near as a third of the pin is thick: 0.67 mm.
+    for (name, gap, right) in [("thin_pin_near", 0.6, Held), ("thin_pin_far", 0.8, Off)] {
+        let body = format!("    let base = fuse(slab(-20mm, 20mm, -20mm, 20mm, -5mm, 0mm), up(2mm, -1mm, 4mm));
+    let cap = cut(slab(-20mm, 20mm, -20mm, 20mm, 0mm, 20mm), up({:?}mm, -1mm, 12mm));
+    let hub = cut(up(10mm, 1mm, 4mm), up(2.2mm, 0mm, 5mm));
+    pivot(provide(base.g, Fit {{ d: 2mm }}, up(2mm, 1mm, 4mm)), provide(hub.t, Fit {{ d: 2.2mm }}, up(2.2mm, 1mm, 4mm)));
+    {}", 10.0 + 2.0 * gap, glued("cap", "17mm, 17mm, 0mm"));
+        add(name, &[right, Held], body, "base, cap, hub");
+    }
+    // Off its bar it is beside two walls as near as that, and far from others: neither held nor loose (`UNDECIDED`).
+    let body = format!("    let base = fuse(slab(-50mm, 50mm, -50mm, 50mm, -5mm, 0mm), cut(slab(-50mm, 50mm, -50mm, 50mm, 0mm, 11.2mm), slab(-4.9mm, 4.9mm, -6.15mm, 6.15mm, -0.5mm, 12mm)), slab(-3.25mm, 3.25mm, -2.45mm, 2.45mm, -1mm, 11.2mm));
+    let cap = cut(slab(-50mm, 50mm, -50mm, 50mm, 11.2mm, 23mm), fuse(slab(-16.85mm, 4.9mm, -6.8mm, 24.45mm, 10.7mm, 16.85mm), slab(-4.9mm, 20.6mm, -6.15mm, 6.15mm, 16.35mm, 21.3mm)));
+    let hub = cut(slab(-4.85mm, 4.85mm, -6.1mm, 6.1mm, 0.5mm, 6.5mm), slab(-3.3mm, 3.3mm, -2.5mm, 2.5mm, 0mm, 7mm));
+    {}
+    {}", joint("rail", "hub", ("0mm", "0.5mm, 3.5mm"), ", 0mm, 0.3mm"), glued("cap", "45mm, 45mm, 11.2mm"));
+    add("walls_beyond_its_bar", &[Held; 2], body, "base, cap, hub");
+    all
+}
+
+// Value: protects=whatever holds a part to a side where it is drawn has to hold it there at every place it can get to:
+// not once keepers or lips have ended, above a pocket that was shorter one way, also askew to the machine, off a bar
+// through the open side of a clip, or in a room that is wider both ways and only near across its corners; and what goes
+// on, or was open to that side from the start, holds; fails_when=one pair of near walls in any direction is enough, or a
+// direction is not asked; why_new=such machines passed (second review of the one room); seam=none; no_claim=how such a
+// part comes off
+#[test]
+fn a_part_that_is_off_its_guide_to_one_side() {
+    check(sides());
+}
+
+/// Machines whose guide is not the same all along the way.
+fn guides() -> Vec<Known> {
+    let pin = "provide(base.pin, Fit { d: 8mm }, up(8mm, 1mm, 6mm))";
+    let bore = "provide(hub.bore, Fit { d: 8.4mm }, up(8.4mm, 1mm, 6mm))";
+    // (Off its rods it stays in the box, but on no guide.)
+    let off = "cut(slab(-13mm, 33mm, -10mm, 10mm, 1mm, 14.1mm), fuse(up(8.4mm, 0mm, 15mm), move(up(8.4mm, 0mm, 15mm), 20mm, 0mm, 0mm)))";
+    let boxed = |name: &str, joint: String| {
+        known(name, &[Out, Held], &rods(&joint), "base, hub").by("base", off)
+    };
+    vec![
+        // (Past its slot and its portal it is in a chamber that leaves it 6 mm to either side.)
+        known("chamber", &[Off, Held], CHAMBER, "base, car"),
+        boxed("rods_in_a_box", format!("rail({pin}, {bore}, 0mm, 1mm);")),
+        boxed(
+            "rods_in_a_box_named",
+            format!("rail({bore}, {pin}, 0mm, 1mm);"),
+        ),
+        boxed("rods_in_a_box_pivot", format!("pivot({pin}, {bore});")),
+    ]
+}
+
+// Value: protects=a part is held as long as it is on its guide, also where that gets wider, and no longer: off its
+// rods it is loose though a box keeps it in the machine; fails_when=only one size of play is asked for all along
+// the way, or whatever keeps a part in the machine counts as its guide
+#[test]
+fn a_guide_that_changes() {
+    check(guides());
 }
 
 fn prongs_one_slot() -> String {
@@ -776,6 +1248,9 @@ fn the_lists_name_machines_that_there_are() {
     all.extend((0..8).flat_map(drawn_nest));
     all.extend(nests());
     all.extend(issues());
+    all.extend(guides());
+    all.extend(boxes());
+    all.extend(sides());
     let listed = UNDECIDED.iter().copied().chain(UNSEEN.iter().map(|u| u.0));
     for name in listed {
         assert!(

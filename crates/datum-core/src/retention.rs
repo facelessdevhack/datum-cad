@@ -60,13 +60,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod body;
 mod bore;
-mod everywhere;
+mod cage;
 mod follow;
 mod groove;
-mod kept;
 mod nest;
 mod plan_view;
-mod rail;
 mod slid;
 mod slide_off;
 mod travel;
@@ -75,7 +73,7 @@ mod wall;
 mod way_round;
 
 use body::Body;
-pub use slid::{Passes, Slid};
+pub use slid::{Passes, Room, Slid};
 
 /// The lift-off before the first sample (mm): moves the part off its pocket floor so
 /// the seat contact itself is never read as a block.
@@ -916,7 +914,6 @@ fn measure<B: GeometryBackend>(
         }
         probes.push(probe);
     }
-    slide_off::held_both_ways(&scene_of, backend, &mut shared, &mut probes);
     if crate::ride_assembly::profiling() {
         use std::sync::atomic::Ordering::Relaxed;
         eprintln!(

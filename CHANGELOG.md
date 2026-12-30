@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.47.2.0] - 2026-12-30
+
+### Changed
+
+- **What holds a part on its pin, slide or rail or in its pocket is one question now.** The checks looked at the finished geometry with several readers, each
+  with samples of its own. Now there is one room: all places to which the play lets the part move, shifted and turned, from stop to stop. The part is held if
+  the edge of that room is shut everywhere.
+- The answer names the side on which a part can leave ("moved up (+Z) … nothing of `rail` is seen in its way", #578). `--json` has `room_mm`, `room_deg` and
+  `open_towards` for each claim.
+
+### Fixed
+
+- A part is held only while it is still on its guide: what is caught by the walls of a housing after it has left its pin, its groove or its pocket is
+  undecided, as LANGUAGE.md says.
+- Held parts that were refused or undecided: #469, #478, #510, #511, #566.
+- Parts that count as held and are not: two rings of thin prongs (#479), #508, #509.
+- A guide and a carriage with thousands of ribs take a third of the time and a quarter less memory (#567).
+- With many loose parts over a nested one, the answer no longer depends on the order of the list (#668). By @facelessdevhack (#674).
+- STEP units: a conversion is followed through further units to the SI unit (a foot of twelve inches), a length defined by an angle and two lengths in one
+  context are errors, and a damaged unit that no product uses does not stop an import (#636 to #639). By @facelessdevhack (#680).
+
 ## [0.47.1.2] - 2026-12-30
 
 ### Added

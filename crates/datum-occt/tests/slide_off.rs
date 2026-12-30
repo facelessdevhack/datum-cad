@@ -812,6 +812,47 @@ fn a_guide_counts_whole_however_many_parts_it_is_made_of() {
     assert_eq!(ahead, Fail, "{why}");
 }
 
+// Value: protects=a part that is off its pin before a stop that does not hold it is loose, whatever wall is near: a plate
+// that a key still stands in, a ring in a housing whose lid it may pass; fails_when=a stop that comes after the end of the
+// pin takes the certified way off it away (undecided); why_new=the stop came last, and the room was asked alone;
+// seam=none; no_claim=a rail on a bar beside walls as near (cli_held_known's walls_beyond_its_bar)
+#[test]
+fn a_part_that_is_off_its_pin_before_its_stop_is_loose() {
+    const UP: &str = "fn up(d: Length, x: Length, z0: Length, z1: Length) -> Solid { return move(cylinder(d, z1 - z0, datum_z()), x, 0mm, z0); }\n";
+    let joint = |kind: &str, pin: &str, bore: &str, range: &str| {
+        format!("    {kind}(provide(base.way, Fit {{ d: {pin} }}, up({pin}, 0mm, 2mm, 4mm)), provide(part.way, Fit {{ d: {bore} }}, up({bore}, 0mm, 2mm, 4mm)){range});\n")
+    };
+    let plate = |pin: &str| {
+        "    let base = fuse(slab(-20mm, 40mm, -12mm, 12mm, -5mm, 0mm), up(12mm, 0mm, -1mm, PIN), slab(25mm, 31mm, -3mm, 3mm, -1mm, 20mm));
+    let part = cut(slab(-15mm, 35mm, -10mm, 10mm, 1mm, 5mm), fuse(up(12.6mm, 0mm, 0mm, 6mm), slab(24.5mm, 31.5mm, -3.5mm, 3.5mm, 0mm, 6mm)));
+    let lid = slab(20mm, 36mm, -8mm, 8mm, 20mm, 24mm);\n"
+            .replace("PIN", pin)
+            + &joint("rail", "12mm", "12.6mm", ", 0mm, 10mm")
+            + &glued("base", "lid", 1, "28mm, 0mm, 20mm")
+    };
+    let ring = "    let base = fuse(slab(-20mm, 20mm, -20mm, 20mm, -5mm, 0mm), up(4.5mm, 0mm, -1mm, 9.8mm), cut(slab(-20mm, 20mm, -20mm, 20mm, -1mm, 14.85mm), up(17.5mm, 0mm, -2mm, 16mm)));
+    let part = cut(up(15.7mm, 0mm, 0.5mm, 4.5mm), up(6.4mm, 0mm, 0mm, 5mm));
+    let lid = cut(slab(-20mm, 20mm, -20mm, 20mm, 14.85mm, 18mm), move(up(16.5mm, -0.8mm, 14mm, 19mm), 0mm, 0.6mm, 0mm));\n"
+            .to_string()
+            + &joint("pivot", "4.5mm", "6.4mm", "")
+            + &glued("base", "lid", 1, "17mm, 17mm, 14.85mm");
+    for (body, right, says) in [
+        (
+            plate("15.5mm"),
+            Fail,
+            "is off part #0 (`base`) after 14.50mm",
+        ),
+        (plate("20mm"), Pass, "stopped by part #2"),
+        (ring, Fail, "is off part #0 (`base`) after 9.30mm"),
+    ] {
+        let source =
+            machine(&body, "base, part, lid").replacen("fn mark(", &format!("{UP}fn mark("), 1);
+        let [(up, why), _] = slides_off(&source, 2);
+        assert_eq!(up, right, "{why}");
+        assert!(why.contains(says), "{why}");
+    }
+}
+
 // Value: protects=what hangs on the guide by a joint that moves is no part of it; fails_when=the
 // lips on a sliding gate hold the carriage (RETAINED: the gate slides off and the carriage lifts
 // out); why_new=guides are read over rigid bodies; seam=none; no_claim=none

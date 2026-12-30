@@ -2515,6 +2515,7 @@ fn check_pairs(
         base,
         names,
         carried: &bodies.carried,
+        samples: bodies.samples,
         path,
         shown,
     };
@@ -3036,6 +3037,8 @@ struct PairContext<'a> {
     names: &'a [String],
     /// Whether a member is swept with its panel nuts ([`Bodies::carried`]).
     carried: &'a [bool],
+    /// [`Bodies::samples`].
+    samples: usize,
     /// What the sweep's paths say of the motion between two driver values.
     path: &'a PathSweep<'a>,
     /// How a detail writes a driver value.
@@ -3051,6 +3054,8 @@ struct Bodies {
     carried: Vec<bool>,
     /// The member that each of the others moves with.
     moved_with: Vec<usize>,
+    /// How many samples the subdivision of one pair may add ([`certify`]).
+    samples: usize,
 }
 
 impl Bodies {
@@ -3059,6 +3064,7 @@ impl Bodies {
             trouble: vec![None; n],
             carried: vec![false; n],
             moved_with: Vec::new(),
+            samples: SUBDIVISION_BUDGET,
         }
     }
 
@@ -3863,7 +3869,7 @@ fn resolve_pair<B: GeometryBackend>(
             &pts,
             &t.mbox,
             lb,
-            SUBDIVISION_BUDGET,
+            ctx.samples,
             MOTION_ALLOWANCE_MM3,
             &mut sampler,
         )
@@ -4495,7 +4501,7 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
                     &pts,
                     &t.mbox,
                     lb,
-                    SUBDIVISION_BUDGET,
+                    self.ctx.samples,
                     part_allowance,
                     &mut sampler,
                 );
@@ -5681,6 +5687,7 @@ fn main() {
                 base: &[Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
                 names: &names,
                 carried: &[false, false],
+                samples: SUBDIVISION_BUDGET,
                 path: &PathSweep::default(),
                 shown: Shown::default(),
             };
@@ -5987,6 +5994,7 @@ fn main() {
             base: &[Some(Transform::IDENTITY), Some(Transform::IDENTITY)],
             names: &names,
             carried: &[false, false],
+            samples: SUBDIVISION_BUDGET,
             path: &PathSweep::default(),
             shown: Shown::default(),
         };
