@@ -616,10 +616,8 @@ fn kind_atoms(
             clearance,
         } => {
             k.push(Atom::Tag("swept_volume"));
-            for x in direction {
-                k.push(Atom::Int(x.to_bits()));
-            }
-            quantities(k, &[travel]);
+            let [dx, dy, dz] = direction;
+            quantities(k, &[dx, dy, dz, travel]);
             if let Some(clearance) = clearance {
                 quantities(k, &[clearance]);
             }

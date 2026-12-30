@@ -456,7 +456,7 @@ pub fn insertion_bevel(
 pub fn swept_volume(
     design: &mut Design,
     solid: ShapeId,
-    direction: [f64; 3],
+    direction: [Quantity; 3],
     travel: Quantity,
     clearance: Option<Quantity>,
     span: Span,

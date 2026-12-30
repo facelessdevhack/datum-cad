@@ -8334,8 +8334,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 travel,
                 clearance,
             } => {
+                let direction = direction.map(|x| x.value);
                 let clearance = clearance.map_or(0.0, |c| c.value);
-                self.lower_swept_volume(shape, *direction, travel.value, clearance, span)?
+                self.lower_swept_volume(shape, direction, travel.value, clearance, span)?
             }
             ShapeKind::Extrude { profile, height } => {
                 self.lower_extrude(shape, *profile, height.value, span)?

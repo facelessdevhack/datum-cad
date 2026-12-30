@@ -6892,9 +6892,9 @@ impl<'a> Evaluator<'a> {
             "swept_volume" => {
                 let solid = self.arg_shape(name, argv, 0, span)?;
                 let direction = [
-                    self.arg_number(name, argv, 1, span)?.value,
-                    self.arg_number(name, argv, 2, span)?.value,
-                    self.arg_number(name, argv, 3, span)?.value,
+                    self.arg_number(name, argv, 1, span)?,
+                    self.arg_number(name, argv, 2, span)?,
+                    self.arg_number(name, argv, 3, span)?,
                 ];
                 let travel = self.arg_number(name, argv, 4, span)?;
                 let clearance = match argv.get(5) {
@@ -6909,7 +6909,8 @@ impl<'a> Evaluator<'a> {
                     clearance,
                     span,
                 );
-                let args: &[usize] = if clearance.is_some() { &[4, 5] } else { &[4] };
+                let args = [1, 2, 3, 4, 5];
+                let args = &args[..if clearance.is_some() { 5 } else { 4 }];
                 self.bind_args(IrObject::Shape(id), argv, args, span);
                 Ok(Some(Value::Shape(id)))
             }

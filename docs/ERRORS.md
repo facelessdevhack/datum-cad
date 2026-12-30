@@ -2997,8 +2997,8 @@ parameters is stated, never dropped.
 
 #### W0910 — a subtree is exported as a frozen body (warning)
 A shape (and everything it is built from) has no parametric feature form — a gear, an imported
-solid, a `pocket_to_fit`, an insertion bevel or channel, a joint's generated geometry, or a
-construct the target cannot express — so it is exported as its EXACT geometry at export (a
+solid, a `pocket_to_fit`, an insertion bevel or channel, a `swept_volume`, a joint's generated
+geometry, or a construct the target cannot express — so it is exported as its EXACT geometry at export (a
 frozen B-rep body). It does not follow the named parameters: changing one in the target CAD
 program leaves the body as it was. Message: ``gear #4 is exported as a FROZEN body (its exact
 geometry at export): it does not follow parameters `m`, `w` — a change of them needs a

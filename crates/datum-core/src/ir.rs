@@ -883,8 +883,8 @@ pub enum ShapeKind {
     /// The volume `inputs[0]` passes through on a straight move, grown by the clearance on every
     /// side.
     SweptVolume {
-        /// Any length.
-        direction: [f64; 3],
+        /// Plain numbers. The direction may have any length.
+        direction: [Quantity; 3],
         travel: Quantity,
         /// How much larger the solid is taken on every side; `None` where none was asked for.
         clearance: Option<Quantity>,
