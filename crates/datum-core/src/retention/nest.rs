@@ -146,7 +146,7 @@ fn lift(
         probe.slid = Slid::into(stop, at, None);
         probe.hits = vec![stop];
     }
-    let why = match kept {
+    match kept {
         Ok(kept) => {
             probe.hits = vec![kept.stop.0];
             probe.slid.held = Some(kept.stop.1);
@@ -158,28 +158,30 @@ fn lift(
             (probe.slid.passes, probe.slid.held) = (passes, over);
             return undecided(probe, why);
         }
-        Err(Off::Turns) => "its pocket leaves it free to turn, and turned it may pass".to_string(),
-        Err(Off::Unknown) => String::new(),
+        Err(Off::Turns | Off::Unknown) => {}
+    }
+    // Lets it go: `to` mm along `d` nothing that is held is in its way. (What is, but is not held itself or not
+    // shown at every angle, holds nothing.)
+    let others = (0..scene.cluster.len()).filter(|m| !own.contains(m) && !nest.theirs.contains(m));
+    let others: Vec<usize> = others.collect();
+    let goes = |mut probe: Probe, backend: &mut _, shared: &mut _, d: [f64; 3], to: f64| {
+        let sampled = axial_sweep(scene, backend, shared, (own, &others), d, to);
+        probe.hits = sampled.hits.iter().map(|h| h.0).collect();
+        probe.tainted = sampled.tainted;
+        probe.slid = Slid {
+            tested: Some(to),
+            ..Slid::default()
+        };
+        probe
     };
     let met = match met {
         Way::Clear => {
             let to = clear_of(scene, (own, nest.theirs), claim.axis);
-            probe.slid.tested = Some(to);
-            // (What is in its way, but not held itself or not shown at every angle, holds nothing.)
-            let others: Vec<usize> = (0..scene.cluster.len())
-                .filter(|m| !own.contains(m) && !nest.theirs.contains(m))
-                .collect();
-            let sampled = axial_sweep(scene, backend, shared, (own, &others), claim.axis, to);
-            probe.hits = sampled.hits.iter().map(|h| h.0).collect();
-            probe.tainted = sampled.tainted;
-            return probe;
+            return goes(probe, backend, shared, claim.axis, to);
         }
         Way::Open(why) => return undecided(probe, why),
         Way::Stop(stop, at) => format!("it runs into part #{stop} after {at:.2}mm, but "),
     };
-    if !why.is_empty() {
-        return undecided(probe, format!("{met}{why}"));
-    }
     let partner = scene.name(claim.partner);
     // A way out to the side, where it stands.
     let sides = (0..SIDES).filter(|_| !dovetail && traced.len() == own.len());
@@ -190,17 +192,14 @@ fn lift(
         let d = rail::direction(frame.apply_dir([x, y, 0.0]));
         let to = steady(clear_of(scene, (own, nest.theirs), d));
         if way(scene, backend, shared, (own, nest.theirs), d, to) == Way::Clear {
-            probe.hits.clear();
-            probe.slid = Slid {
-                aside: Some(d),
-                off: Some(to),
-                tested: Some(to),
-                ..Slid::default()
-            };
-            probe.unproven = Some(format!(
-                "nothing of {partner} holds it to the side: nothing is in its way over {to:.2}mm, \
-                 until it is clear of all that is beside it"
-            ));
+            probe = goes(probe, backend, shared, d, to);
+            if probe.hits.is_empty() && !probe.tainted {
+                (probe.slid.aside, probe.slid.off) = (Some(d), Some(to));
+                probe.unproven = Some(format!(
+                    "nothing of {partner} holds it to the side: nothing is in its way over {to:.2}mm, \
+                     until it is clear of all that is beside it"
+                ));
+            }
             return probe;
         }
     }
@@ -208,7 +207,8 @@ fn lift(
     undecided(
         probe,
         format!(
-            "{met}it is not shown that the {holds} of {partner} holds it to the side until there"
+            "{met}it is not shown that the {holds} of {partner} holds it to the side until there, \
+             however it turns"
         ),
     )
 }
@@ -387,7 +387,8 @@ fn spin(
             .into_iter()
             .any(|turn| all.is_free_to(&mut source, turn))
     });
-    if free && round.contains(&Some(false)) && traced.len() == own.len() {
+    let known = round.iter().all(|round| *round == Some(false));
+    if free && known && traced.len() == own.len() {
         probe.slid.turned = Some(FREE_TURN);
         return probe;
     }

@@ -190,20 +190,14 @@ impl Probe {
         }
     }
 
-    /// The first part of those that may hold it that does not (`holds`).
-    fn unheld(&self, holds: impl Fn(usize) -> bool) -> Option<usize> {
-        let ways = self.ways.iter().flatten().flatten();
-        let mut all = ways.chain(&self.hits).copied();
-        all.find(|&b| !holds(b))
-    }
-
     /// The first of [`Self::ways`] of which `holds` says that every part does.
-    fn held_by(&self, holds: impl Fn(usize) -> bool) -> Option<usize> {
+    fn held_by(&self, holds: impl Fn(usize) -> bool) -> Option<Vec<usize>> {
         let Some(ways) = &self.ways else {
-            return self.hits.iter().copied().find(|&b| holds(b));
+            let hit = self.hits.iter().copied().find(|&b| holds(b));
+            return hit.map(|b| vec![b]);
         };
         let whole = |way: &&Vec<usize>| way.iter().all(|&b| holds(b));
-        ways.iter().find(whole)?.first().copied()
+        ways.iter().find(whole).cloned()
     }
 }
 
@@ -454,11 +448,10 @@ pub fn prove_retention(
     let results = probes
         .iter()
         .map(|p| {
-            let holding = p.held_by(|b| qualifies(p, b, &retained));
+            let holding = p.held_by(|b| qualifies(p, b, &retained)).and_then(|way| way.first().copied());
             // A part in the way that is not proven retained, but not loose either.
-            let unproven_stop = p
-                .held_by(|b| may_hold(p, b, &possible))
-                .and_then(|_| p.unheld(|b| qualifies(p, b, &retained)));
+            let may = p.held_by(|b| may_hold(p, b, &possible)).unwrap_or_default();
+            let unproven_stop = may.into_iter().find(|&b| !qualifies(p, b, &retained));
             let (status, detail) = if let (true, Some(why)) = (p.symmetric, &p.held) {
                 (Status::Pass, why.clone())
             } else if p.symmetric {

@@ -218,7 +218,7 @@ fn main() {
     let pocket = move(cylinder(20mm, 10mm, datum_z()), 25mm, 20mm, 7mm);
     let tray = cut(box(50mm, 40mm, 10mm), move(box(20mm, 20mm, 10mm), 15mm, 10mm, 7mm));
     provide(tray.pocket, Seat { d: 20mm }, pocket);
-    let disc = cylinder(19mm, 2mm, datum_z());
+    let disc = cylinder(19mm, 2.5mm, datum_z());
     provide(disc.seat, Seat { d: 20mm }, disc);
     nest(tray.pocket, disc.seat);
     provide(tray.left, Bond { w: 4mm }, move(box(1mm, 1mm, 1mm), 0mm, 0mm, 10mm));
