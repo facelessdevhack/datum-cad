@@ -173,10 +173,10 @@ fn turned_down_tips_pass_while_the_teeth_hold_and_not_below() {
         let got = of().with(side, &turned_down(10.6)).passes();
         let want = by_the_book([20.0; 2], [10.6, 11.0], distance);
         assert!((got - want).abs() < 0.01, "{got}, by the book {want}");
-        // (A pivot may stand 0.004 mm beside the axis of its gear.)
+        // A pivot may stand 0.004 mm beside the axis of its gear: that alone asks for tips 0.0046 mm higher.
         let least = tip_for(1.0, 0.004);
-        of().with(side, &turned_down(least + 0.01)).passes();
-        of().with(side, &turned_down(least - 0.01))
+        of().with(side, &turned_down(least + 0.002)).passes();
+        of().with(side, &turned_down(least - 0.002))
             .fails(&["let go of each other"]);
     }
 }
@@ -286,6 +286,35 @@ fn a_tooth_turned_down_on_each_gear_leaves_a_gap_that_no_average_shows() {
     };
     over(18.0).fails(&["over 0.1"]);
     over(-18.0).passes();
+}
+
+// Value: protects=each flank of a tooth is asked for on its own side, also of a gear that lies upside down; fails_when=the
+// two flanks of the second gear change places; why_new=a tooth turned down loses both alike; seam=GearDrive::hold
+#[test]
+fn a_flank_counts_on_the_side_where_it_is_pushed() {
+    // As above: the first gear's tooth 0 lets go too early, and the next one below it finds the second gear's tooth 0,
+    // half a pitch below the line, from below. That tooth points to -X, so its own +Y side looks down.
+    let short = tip_for(by_the_book([20.0; 2], [11.0; 2], PLAIN.1) - 0.3, 0.0);
+    let halved = |y: f64, over: bool| {
+        let cut = format!(
+            "cut(t, intersect(ring(40mm, {}mm), move(box(9mm, 1.5mm, 8mm), 6mm, {y}mm, -2mm)))",
+            2.0 * short
+        );
+        let second = match over {
+            false => format!("return {cut};"),
+            // (About X: the tooth stays, its sides change places.)
+            true => format!("return move(rotate({cut}, 1, 0, 0, 180deg), 0mm, 0mm, 4mm);"),
+        };
+        Pair::new(PLAIN.0, PLAIN.1)
+            .over(-9.0, 9.0)
+            .with(0, &tooth_down(0.0, short))
+            .with(1, &second)
+    };
+    let (above, below) = (0.0, -1.5);
+    halved(above, false).fails(&["over 0.1"]);
+    halved(below, false).passes();
+    halved(below, true).fails(&["over 0.1"]);
+    halved(above, true).passes();
 }
 
 #[test]
