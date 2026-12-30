@@ -159,6 +159,74 @@ fn volumes(tag: &str) -> [f64; 2] {
     [own, backend.volume(round).expect("a volume")]
 }
 
+/// What a screw with this head has at every angle, for the proofs about the finished machine: its volume (mm³). It is in the
+/// screw however that is turned.
+fn core(head: &str) -> f64 {
+    let source = format!(
+        "fn main() {{
+    process fdm;
+    let z = datum_z();
+    let hole = rotate(printed_thread_hole(10mm, 2mm, 9mm), 1, 0, 0, 180deg);
+    let base = cut(move(box(90mm, 90mm, 12mm), -45mm, -45mm, -12mm), hole);
+    let thread = rotate(printed_thread(10mm, 2mm, 8mm), 1, 0, 0, 180deg);
+    let screwed = fuse(thread, cylinder(7mm, 1mm, z), {head});
+    screw(hole, thread);
+    emit assembly(base, screwed);
+}}
+"
+    );
+    let Machine { design, graph } = Machine::of(&source);
+    let (view, backend) = (check_view(&design), &mut OcctBackend::new());
+    let mut lower =
+        |design| lower_with_placements_with_warnings(design, backend).expect("it builds");
+    let [drawn, lowered] = [&design, &view].map(&mut lower);
+    let drawn = placement_of(&drawn.placements, graph.parts[1].shape).expect("the screw");
+    let solved = solve(&view, &graph);
+    let least =
+        lowered
+            .standing
+            .at_every_angle((&view, &graph, &solved), &lowered.placements, backend);
+    let core = least.solid(1, [0; 2], None).expect("a core");
+    let own = backend.volume(core).expect("a volume");
+    for turn in 0..23 {
+        let turn = Transform::rotation(0.0, 0.0, 1.0, 0.7 + 2.0 * PI * f64::from(turn) / 23.0);
+        let turned = place(backend, drawn, &turn.expect("a turn")).expect("a pose");
+        let inside = backend.common_volume(turned, core).expect("a volume");
+        assert!(
+            (inside - own).abs() < 1e-3 * own,
+            "{head}: {inside} of {own} mm³ are in it"
+        );
+    }
+    own
+}
+
+// Value: protects=for a proof a screwed part has at every angle what is round about its axis, and no more: a wing the disc between
+// its sides, a head with grooves what is left between them, a cone nearly all of itself; fails_when=the core is read off what the
+// part takes up in a turn (its wing is all round it, and the post beside it `collides` with it) or a head that cannot be traced is
+// lost; why_new=#628 read the core off the body among the placements, which is the swept one where it turns by itself; seam=none;
+// no_claim=a part in two threads at once
+#[test]
+fn a_screwed_part_has_at_every_angle_only_what_is_round_about_its_axis() {
+    let disc = |d: f64, high: f64| {
+        core(&format!(
+            "move(cylinder({d}mm, {high}mm, z), 0mm, 0mm, 1mm)"
+        ))
+    };
+    let wing = core("move(box(6mm, 40mm, 5mm), -3mm, -20mm, 1mm)");
+    let grooves = core(
+        "cut(move(cylinder(30mm, 6mm, z), 0mm, 0mm, 1mm), circular_pattern(move(box(4mm, 3mm, 8mm), 0mm, -1.5mm, 0mm), 6, 13mm, z))",
+    );
+    let cone = core("move(cone(30mm, 26mm, 5mm, z), 0mm, 0mm, 1mm)");
+    for (told, by_hand) in [(wing, disc(6.0, 5.0)), (grooves, disc(26.0, 6.0))] {
+        assert!(
+            (told - by_hand).abs() < 0.02 * by_hand,
+            "{told} mm³, by hand {by_hand}"
+        );
+    }
+    let (narrow, wide) = (disc(26.0, 5.0), disc(30.0, 5.0));
+    assert!(narrow < cone && cone < wide, "{narrow} {cone} {wide}");
+}
+
 // Value: protects=what a tag takes up is the ring between its nearest and its farthest point: that of a box and of a disc beside the
 // axis exactly, with a bore on the axis and a room under a lid kept empty, and never less than the tag at any angle; of round,
 // slanted and patterned bodies not much more than that; fails_when=a slice misses a face, a hollow is filled or a solid one emptied;

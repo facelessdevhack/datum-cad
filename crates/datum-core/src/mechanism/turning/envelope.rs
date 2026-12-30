@@ -39,11 +39,20 @@ pub(crate) fn kept(
     solid: Handle,
     axis: &Transform,
 ) -> GeometryResult<Option<Handle>> {
-    let bands = backend.coarse_mesh(solid).map(|m| outlines(&m, axis));
-    match bands {
-        Some([_, bands]) if !bands.is_empty() => build_bands(backend, &bands, axis).map(Some),
-        _ => Ok(None),
+    match kept_bands(backend, solid, axis)[..] {
+        [] => Ok(None),
+        ref bands => build_bands(backend, bands, axis).map(Some),
     }
+}
+
+/// [`kept`], as bands about the `axis`.
+pub(crate) fn kept_bands(
+    backend: &mut impl GeometryBackend,
+    solid: Handle,
+    axis: &Transform,
+) -> Vec<EnvelopeBand> {
+    let bands = backend.coarse_mesh(solid).map(|m| outlines(&m, axis));
+    bands.map_or(Vec::new(), |[_, kept]| kept)
 }
 
 /// How near the convex polygon comes to the origin, seen along the third coordinate.
