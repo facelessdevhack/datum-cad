@@ -152,7 +152,8 @@ impl UnitContext {
 
     /// Each measure must agree with the unit it defines. The writer also emits bare numbers in typed measures.
     fn same_measure(kind: ClassId, name: &str, length: bool) -> bool {
-        let generic = kind == MeasureWithUnit::CLASS || kind == ReprItemAndMeasureWithUnit::CLASS;
+        let generic = matches!(kind, MeasureWithUnit::CLASS | UncertaintyMeasureWithUnit::CLASS
+            | ReprItemAndMeasureWithUnit::CLASS);
         if length {
             let typed = matches!(kind, LengthMeasureWithUnit::CLASS | ReprItemAndLengthMeasureWithUnit::CLASS
                 | ReprItemAndLengthMeasureWithUnitAndQRI::CLASS);
@@ -226,6 +227,12 @@ impl UnitContext {
             }
             scale
         } else if let Some(si) = model.get::<SiUnit>(unit) {
+            match model.class_of(unit) {
+                SiUnitAndLengthUnit::CLASS if si.name != SiUnitName::Metre => return Ok(11),
+                SiUnitAndPlaneAngleUnit::CLASS if si.name != SiUnitName::Radian => return Ok(12),
+                SiUnitAndSolidAngleUnit::CLASS if si.name != SiUnitName::Steradian => return Ok(13),
+                _ => {}
+            }
             let name_factor = Self::si_unit_name_factor(si);
             if name_factor.is_none() {
                 status = 11;

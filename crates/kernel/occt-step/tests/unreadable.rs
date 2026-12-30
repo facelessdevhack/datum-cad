@@ -54,20 +54,24 @@ fn rewritten(text: &str) -> String {
     String::from_utf8(writer.finish().0).unwrap()
 }
 
-#[test]
-fn converted_degrees_can_have_derived_dimensions() {
+fn degrees() -> String {
     let text = text();
     let radian = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )";
     assert!(text.contains(radian));
     let degrees = text.replace(radian, "(CONVERSION_BASED_UNIT('DEGREE',#9002)NAMED_UNIT(*)PLANE_ANGLE_UNIT())");
-    let degrees = degrees.replacen(
+    degrees.replacen(
         "DATA;",
         &format!(
             "DATA;\n#9001 = {radian};\n\
              #9002 = PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(1.745329251994E-2),#9001);"
         ),
         1,
-    );
+    )
+}
+
+#[test]
+fn converted_degrees_can_have_derived_dimensions() {
+    let degrees = degrees();
     check_volume(&degrees, VOLUME);
     check_volume(&rewritten(&degrees), VOLUME);
     let explicit = degrees.replace("#9002)NAMED_UNIT(*)", "#9002)NAMED_UNIT(#9003)")
@@ -265,14 +269,70 @@ fn damage_one_in(n: usize) {
 }
 
 #[test]
-fn a_product_does_not_use_the_unit_of_an_unrelated_placement() {
+fn a_complex_measure_keeps_the_reference_to_its_unit() {
+    let inch = inches().replace(
+        "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001)",
+        "(LENGTH_MEASURE_WITH_UNIT() MEASURE_REPRESENTATION_ITEM() \
+         MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001) REPRESENTATION_ITEM(''))",
+    );
+    let degree = degrees().replace(
+        "PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(1.745329251994E-2),#9001)",
+        "(MEASURE_REPRESENTATION_ITEM() MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(1.745329251994E-2),#9001) \
+         PLANE_ANGLE_MEASURE_WITH_UNIT() REPRESENTATION_ITEM(''))",
+    );
+    for (file, expected, from, to) in [
+        (inch, VOLUME * 25.4_f64.powi(3), ".MILLI.", ".BOGUS."),
+        (degree, VOLUME, "$,.RADIAN.", ".BOGUS.,.RADIAN."),
+    ] {
+        let qualified = file.replace(" REPRESENTATION_ITEM(''))", " QUALIFIED_REPRESENTATION_ITEM((#9006)) REPRESENTATION_ITEM(''))")
+            .replacen("DATA;", "DATA;\n#9006 = PRECISION_QUALIFIER(3);", 1);
+        for complex in [file, qualified] {
+            check_volume(&complex, expected);
+            let damaged = complex.replace(from, to);
+            let Err(e) = import_step("main.stp", damaged.clone().into(), &mut as_it_is) else {
+                panic!("missed the damaged unit behind the measure")
+            };
+            assert!(e.to_string().contains("#9001"), "{e}");
+            assert_eq!(read(&damaged), [None, None]);
+        }
+    }
+}
+
+#[test]
+fn an_uncertainty_measure_can_define_an_inch() {
+    let inch = inches().replace(
+        "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001)",
+        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001,'distance_accuracy_value','')",
+    );
+    check_volume(&inch, VOLUME * 25.4_f64.powi(3));
+    assert_eq!(read(&inch.replace("LENGTH_MEASURE(25.4)", "PLANE_ANGLE_MEASURE(25.4)")), [None, None]);
+}
+
+#[test]
+fn the_si_name_agrees_with_the_kind_of_the_context_unit() {
+    let original = text();
+    for (from, to) in [
+        (".MILLI.,.METRE.", "$,.RADIAN."),
+        ("$,.RADIAN.", "$,.METRE."),
+        ("$,.STERADIAN.", "$,.RADIAN."),
+    ] {
+        let wrong = original.replace(from, to);
+        assert_ne!(wrong, original);
+        assert_eq!(read(&wrong), [None, None], "{from} as {to}");
+    }
+}
+
+fn plate() -> String {
     let block: Shape = occt_prim::api::MakeBox::new(10., 20., 5.).solid().unwrap().into();
     let assembly: Shape = Builder.make_compound().into();
     Builder.add(&assembly, &block).unwrap();
     let names = ["machine".into(), "plate".into()];
     let bytes = occt_step::for_datum::write_step_named(&assembly, &[1, 0], &names, "main.stp").unwrap();
-    let plate = String::from_utf8(bytes).unwrap();
-    let text = plate.replacen(
+    String::from_utf8(bytes).unwrap()
+}
+
+fn with_placement(plate: &str) -> String {
+    plate.replacen(
         "DATA;",
         "DATA;\n\
          #9001 = (LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.BOGUS.,.METRE.));\n\
@@ -282,27 +342,74 @@ fn a_product_does_not_use_the_unit_of_an_unrelated_placement() {
          #9004 = AXIS2_PLACEMENT_3D('',#9003,$,$);\n\
          #9005 = SHAPE_REPRESENTATION('',(#9004),#9002);",
         1,
-    );
+    )
+}
+
+/// The id, arguments and context of the plate's B-rep.
+fn brep(text: &str) -> (&str, &str, &str) {
+    let (before, shape) = text.split_once(" = ADVANCED_BREP_SHAPE_REPRESENTATION").unwrap();
+    let rep = before.split_whitespace().next_back().unwrap();
+    let (record, _) = shape.split_once(';').unwrap();
+    let (_, context) = record.rsplit_once(',').unwrap();
+    (rep, record, context.trim_end_matches(')'))
+}
+
+#[test]
+fn a_product_does_not_use_the_unit_of_an_unrelated_placement() {
+    let plate = plate();
+    let text = with_placement(&plate);
     let find = |text: &str| StepTree::new("main.stp", text.into(), None).unwrap().find("plate");
     assert!((volume(&find(&plate).unwrap().unwrap()) - 1000.).abs() < 1e-6);
     assert!((volume(&find(&text).unwrap().unwrap()) - 1000.).abs() < 1e-6);
     check_volume(&text, 1000.);
 
-    let (before, shape) = text.split_once(" = ADVANCED_BREP_SHAPE_REPRESENTATION").unwrap();
-    let rep = before.split_whitespace().next_back().unwrap();
-    let (record, _) = shape.split_once(';').unwrap();
-    let (items, _) = record.rsplit_once(',').unwrap();
+    let (rep, record, context) = brep(&text);
     let rejects = |text: &str| {
         let Err(e) = find(text) else { panic!("missed the unit of the plate") };
         assert!(e.to_string().contains("#9001"), "{e}");
         assert_eq!(read(text), [None, None]);
     };
-    rejects(&text.replacen(record, &format!("{items},#9002)"), 1));
+    rejects(&text.replacen(record, &record.replace(context, "#9002"), 1));
     for link in [
         format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',{rep},#9005)"),
         format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#9005,{rep})"),
         format!("MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',{rep},#9005)"),
+        format!("MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',#9005,{rep})"),
     ] {
         rejects(&text.replacen("DATA;", &format!("DATA;\n#9006 = {link};"), 1));
     }
+}
+
+#[test]
+fn a_drawing_has_its_own_units() {
+    let drawing = with_placement(&plate()).replace("SHAPE_REPRESENTATION('',(#9004)", "DRAUGHTING_MODEL('',(#9003)");
+    let (rep, _, _) = brep(&drawing);
+    for pair in [format!("{rep},#9005"), format!("#9005,{rep}")] {
+        let link = format!("DATA;\n#9006 = MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',{pair});");
+        let file = drawing.replacen("DATA;", &link, 1);
+        check_volume(&file, 1000.);
+        check_volume(&file.replace(".BOGUS.", ".MILLI."), 1000.);
+    }
+}
+
+#[test]
+fn an_occurrence_can_get_its_body_from_a_later_relationship() {
+    let plate = with_placement(&plate());
+    let (rep, record, context) = brep(&plate);
+    let definition = plate.split_inclusive(';').find(|s| {
+        s.contains(" = SHAPE_DEFINITION_REPRESENTATION(") && s.ends_with(&format!(",{rep});"))
+    }).unwrap();
+    // Give the occurrence a placement in the right units. Only the later relationship leads to the body.
+    let placement = plate.replace(definition, "")
+        .replace(&format!("REPRESENTATION_RELATIONSHIP('','',{rep},"), "REPRESENTATION_RELATIONSHIP('','',#9005,")
+        .replace("(#9004),#9002", &format!("(#9004),{context}"));
+    let (before, after) = placement.rsplit_once("ENDSEC;").unwrap();
+    let file = format!(
+        "{before}#9006 = (REPRESENTATION_RELATIONSHIP('','',{rep},#9005) \
+         REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#9007) SHAPE_REPRESENTATION_RELATIONSHIP());\n\
+         #9007 = ITEM_DEFINED_TRANSFORMATION('','',#9004,#9004);\nENDSEC;{after}"
+    );
+    check_volume(&file, 1000.);
+    let wrong = file.replacen(record, &record.replace(context, "#9002"), 1);
+    assert_eq!(read(&wrong), [None, None]);
 }

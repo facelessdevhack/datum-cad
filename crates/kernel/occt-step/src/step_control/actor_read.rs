@@ -775,27 +775,17 @@ impl ActorRead {
         &mut self,
         model: &StepModel,
         mdadr: Ref<MechanicalDesignAndDraughtingRelationship>,
+        origin: Handle<ShapeRepresentation>,
         tp: &mut TransientProcess,
         factors: &StepFactors,
     ) -> Result<Option<Binder>> {
-        let old = self.sr_context;
-        let mut local = *factors;
-        let mut reset = false;
+        // The caller has already added the design. A drawing on the other side contributes no shape.
+        let link = &model[mdadr];
+        let other = if link.rep1.to_any() == origin.to_any() { link.rep2 } else { link.rep1 };
+        let binder = self.representation(model, model.cast(other), tp, factors, false)?;
+        let Some(shape) = shape_of(binder.as_ref()) else { return Ok(None) };
         let all = Builder.make_compound();
-        for rep in [model[mdadr].rep1, model[mdadr].rep2].into_iter().flatten() {
-            if self.has_other_units(model, rep) {
-                self.prepare_units(model, Some(rep), tp, &mut local)?;
-                reset = true;
-            }
-            let binder = self.representation(model, model.cast(rep), tp, factors, false)?;
-            if let Some(shape) = shape_of(binder.as_ref()) {
-                Builder.add(&all, &shape)?;
-            }
-        }
-        self.sr_context = old;
-        if old.is_none() || reset {
-            self.prepare_units(model, old, tp, &mut local)?;
-        }
+        Builder.add(&all, &shape)?;
         keep(tp, mdadr, Some(all.into_shape()))
     }
 
@@ -1170,7 +1160,7 @@ impl ActorRead {
                 self.transfer_srr(model, srr, tp, factors, other, use_trsf)?
             } else if class == MechanicalDesignAndDraughtingRelationship::CLASS {
                 let Some(mdadr) = model.cast(user) else { continue };
-                self.transfer_mdadr(model, mdadr, tp, factors)?
+                self.transfer_mdadr(model, mdadr, rep, tp, factors)?
             } else if read_constructive_geom_rr && class == ConstructiveGeometryRepresentationRelationship::CLASS {
                 let Some(cgrr) = model.cast(user) else { continue };
                 self.transfer_cgrr(model, cgrr, tp, factors)?

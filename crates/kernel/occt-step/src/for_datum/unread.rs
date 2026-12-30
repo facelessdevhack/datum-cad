@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use crate::entities::step_basic::{
     ConversionBasedUnitAndLengthUnit, ConversionBasedUnitAndPlaneAngleUnit, ProductDefinition, SiUnit, SiUnitAndLengthUnit,
+    SiUnitAndPlaneAngleUnit, SiUnitAndSolidAngleUnit,
 };
 use crate::entities::step_repr::{
     MechanicalDesignAndDraughtingRelationship, NextAssemblyUsageOccurrence, ProductDefinitionShape,
@@ -75,6 +76,10 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
             todo.extend(cdsr.representation_relation.map(Ref::any));
         }
         let Some(rep) = model.get::<ss::ShapeRepresentation>(r) else { continue };
+        // An occurrence can get a body through a relationship without a shape definition of its own.
+        if tp.is_bound(r) {
+            todo.push(r);
+        }
         for item in rep.items.iter().copied().flatten() {
             // Of the bodies that OCCT cannot translate, as a cone given by its measures, nobody hears either.
             let is_body = BODIES.iter().any(|&class| model.is_kind(item, class));
@@ -88,7 +93,14 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
         occt_parallel::tick();
         if !std::mem::replace(&mut seen[r.index()], true) {
             used.push(r);
-            todo.extend(graph.shareds(model, r));
+            if let Some(link) = model.get::<MechanicalDesignAndDraughtingRelationship>(r) {
+                // Only shapes from a design and drawing pair are transferred.
+                for end in [link.rep1, link.rep2] {
+                    todo.extend(model.cast::<ss::ShapeRepresentation>(end).map(Ref::any));
+                }
+            } else {
+                todo.extend(graph.shareds(model, r));
+            }
             // Another representation of the same product can stand on either side of the relationship.
             if model.is_kind(r, ss::ShapeRepresentation::CLASS) {
                 for &user in graph.sharings(r) {
@@ -125,12 +137,15 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
                 continue;
             }
         }
-        // A conversion must lead to an SI unit of the same kind.
-        let converted = [ConversionBasedUnitAndLengthUnit::CLASS, ConversionBasedUnitAndPlaneAngleUnit::CLASS];
-        if converted.iter().any(|&class| model.is_kind(r, class)) {
+        let checked = [
+            ConversionBasedUnitAndLengthUnit::CLASS, ConversionBasedUnitAndPlaneAngleUnit::CLASS,
+            SiUnitAndLengthUnit::CLASS, SiUnitAndPlaneAngleUnit::CLASS, SiUnitAndSolidAngleUnit::CLASS,
+        ];
+        if checked.iter().any(|&class| model.is_kind(r, class)) {
             let status = UnitContext::default().compute_factors_of_unit(model, model.cast(r), &StepFactors::default());
             if !matches!(status, Ok(0)) {
-                out.push(unread(ws, r, "the conversion factor of a unit cannot be read"));
+                let why = if si { "the SI name does not match the unit" } else { "the conversion factor of a unit cannot be read" };
+                out.push(unread(ws, r, why));
                 continue;
             }
         }
