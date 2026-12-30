@@ -30,7 +30,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyMapping, PyString};
 
 use crate::design::PyDiagnostic;
-use crate::session::{
+use crate::session::{GeometryError, 
     extract_angle_deg_or_qty, extract_vec3_mm, extract_vec3_scalar, DesignShared, LoweredSession,
 };
 
@@ -1468,6 +1468,13 @@ pub(crate) fn check_motion_on(
 pub(crate) enum CheckError {
     Key(String),
     Runtime(String),
+    Geometry(GeometryError),
+}
+
+impl From<GeometryError> for CheckError {
+    fn from(error: GeometryError) -> Self {
+        CheckError::Geometry(error)
+    }
 }
 
 impl From<CheckError> for PyErr {
@@ -1475,6 +1482,7 @@ impl From<CheckError> for PyErr {
         match err {
             CheckError::Key(msg) => PyKeyError::new_err(msg),
             CheckError::Runtime(msg) => PyRuntimeError::new_err(msg),
+            CheckError::Geometry(error) => error.into(),
         }
     }
 }

@@ -50,21 +50,19 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use datum_core::calibration::discover;
 use datum_core::diag::{render_all_mapped, Diagnostic, SourceMap, Style};
 use datum_core::eval::{CallArg, CallReplay, EvalValue};
 use datum_core::ir::{format_quantity, Design, ShapeId};
 use datum_core::pipeline::{FnMeta, LoadedModule};
 use datum_core::units::Quantity;
 use datum_occt::MemoryGeomCache;
-use pyo3::exceptions::{
-    PyAttributeError, PyFileNotFoundError, PyKeyError, PyTypeError, PyValueError,
-};
+use pyo3::exceptions::{PyAttributeError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple};
 
-use crate::design::{PyCheckReport, PyDesign, PyDiagnostic};
+use crate::design::{require_readable, PyCheckReport, PyDesign, PyDiagnostic};
 use crate::quantity::PyQuantity;
-use crate::source::resolve_span;
 
 // ---------------------------------------------------------------------------
 // Call origin & shared evaluation context
@@ -676,7 +674,7 @@ impl PyDatumModule {
                 .inner
                 .diagnostics
                 .iter()
-                .map(|d| diagnostic_to_py(d, &self.inner.source_map))
+                .map(|d| PyDiagnostic::from_core(d, &self.inner.source_map))
                 .collect();
             PyCheckReport {
                 accepted,
@@ -766,16 +764,20 @@ impl PyDatumModule {
 /// Load and typecheck a `.datum` file or module directory as a callable [`DatumModule`].
 #[pyfunction]
 pub fn import_datum(py: Python<'_>, path: PathBuf) -> PyResult<PyDatumModule> {
-    let loaded = py.detach(|| {
-        if !path.exists() {
-            return Err(format!(
-                "no such .datum file or module directory: `{}`",
-                path.display()
-            ));
+    require_readable(&path)?;
+    Ok(py.detach(|| {
+        let mut module = LoadedModule::from_path(&path);
+        // As `datum` does: the printer file of the project, and nothing but its errors where
+        // it is broken.
+        let printers = discover::load(&path, None);
+        if printers.has_errors() {
+            module.source_map = printers.source_map();
+            module.diagnostics = printers.diagnostics;
+        } else {
+            module.calibration = printers.calibration;
         }
-        Ok(PyDatumModule::from_loaded(LoadedModule::from_path(&path)))
-    });
-    loaded.map_err(PyFileNotFoundError::new_err)
+        PyDatumModule::from_loaded(module)
+    }))
 }
 
 /// Load and typecheck in-memory `.datum` source text as a callable [`DatumModule`].
@@ -1026,19 +1028,6 @@ fn wrap_shape_design(
     )
     .with_module_cache(Arc::clone(&ctx.brep_cache));
     Ok(Py::new(py, py_design)?.into_any())
-}
-
-fn diagnostic_to_py(d: &Diagnostic, map: &SourceMap) -> PyDiagnostic {
-    let (file, line, column, source_line) = resolve_span(map, d.span);
-    PyDiagnostic {
-        severity: d.severity.name().to_lowercase(),
-        code: d.code.clone(),
-        message: d.message.clone(),
-        file,
-        line,
-        column,
-        source_line,
-    }
 }
 
 fn format_eval_value_short(val: &EvalValue) -> String {

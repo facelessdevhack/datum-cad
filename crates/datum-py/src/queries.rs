@@ -455,8 +455,7 @@ pub(crate) fn extract_target(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<Que
         let design_ref: &PyDesign = &d_ref;
         let (shared, session) = obj
             .py()
-            .detach(|| design_ref.get_or_init_session())
-            .map_err(PyRuntimeError::new_err)?;
+            .detach(|| design_ref.get_or_init_session())?;
         return Ok(QueryTarget::Design { shared, session });
     }
     if let Ok(node) = obj.extract::<crate::history::PyHistoryNode>() {

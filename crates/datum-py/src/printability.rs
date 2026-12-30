@@ -14,7 +14,9 @@ use pyo3::prelude::*;
 
 use crate::design::{PyDesign, PyFaceOrigin};
 use crate::interop::{check_deflection, transform_face_surface};
-use crate::session::{extract_vec3_scalar, lock_session, DesignShared, PyBody, SharedSession};
+use crate::session::{
+    extract_vec3_scalar, lock_session, DesignShared, GeometryError, PyBody, SharedSession,
+};
 
 /// Default bed-adhesion slenderness threshold (`height_mm / sqrt(bed_contact_mm2)`).
 ///
@@ -1102,7 +1104,7 @@ pub(crate) fn printability_for_design(
         bed_tol_mm,
         max_stability_ratio,
     )?;
-    py.detach(move || {
+    py.detach(move || -> Result<_, GeometryError> {
         let (shared, session) = design.get_or_init_session()?;
         let items: Vec<BodyWorkItem> = {
             let sess = lock_session(&session)?;
@@ -1116,7 +1118,7 @@ pub(crate) fn printability_for_design(
                 })
                 .collect()
         };
-        analyze_bodies(
+        Ok(analyze_bodies(
             &shared,
             &session,
             &items,
@@ -1125,9 +1127,9 @@ pub(crate) fn printability_for_design(
             deflection,
             bed_tol_mm,
             max_stability_ratio,
-        )
+        )?)
     })
-    .map_err(PyRuntimeError::new_err)
+    .map_err(PyErr::from)
 }
 
 /// Convenience wrapper returning only the grouped unsupported [`PyOverhangRegion`]s for a

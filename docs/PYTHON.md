@@ -86,7 +86,8 @@ table / lamp: 1.50 mm, rail #0 at 33
 - **As built, or on the way.** `distance`, `section` and `check_collisions` see the machine as drawn. Only `check_assembly` and
   `check_motion` move its joints. `check_sweep` looks at its steps, not between them.
 - **Errors.** Calling a function of a file with an error raises `ValueError` with the compiler's message. `load` and `compile`
-  raise nothing: ask `d.check()` first.
+  still give a `Design`: ask `d.check()` (`.labels`: other places of a message); all that needs geometry raises that error.
+- **Printer.** `load` and `import_datum` use the project's `datum-printer.toml`, as `datum` does.
 - **Who counts.** `bodies()`, `measure()` and `mesh()` leave out keep-outs and screws (`include_hardware=True` adds these).
   `mass_g` is `None` if a part has no `material`.
 - **Export proves nothing.** `export_parts` runs only the checks of `d.check()` and also writes a machine that `datum export`

@@ -41,6 +41,7 @@ from ._native import (
     Design,
     DesignHistory,
     DiagnosticInfo,
+    DiagnosticLabel,
     DisplayEdgeInfo,
     DisplayFaceInfo,
     DistanceResult,
@@ -1428,6 +1429,10 @@ def compile(
         parametric: Track symbolic expressions for Fusion export / inspection (default `True`).
         target_fn: Optional function name to target for parametric compilation.
 
+    A rejected source still gives a `Design`: `check()` lists the errors, and whatever needs
+    the geometry raises `ValueError` with them. The text belongs to no project, so no
+    `datum-printer.toml` is read.
+
     Example: `d = datum.compile(src, overrides={"w": 50 * mm})`
     """
     ov = dict(overrides) if overrides is not None else None
@@ -1447,6 +1452,11 @@ def load(
         overrides: Optional dict of `{param_name: Quantity}` parameter overrides.
         parametric: Track symbolic expressions (default `True`).
         target_fn: Optional function name to target for parametric compilation.
+
+    The project's `datum-printer.toml` applies, as for the `datum` command. Raises `OSError`
+    (such as `FileNotFoundError`) if the path cannot be read. A rejected source still gives a
+    `Design`: `check()` lists the errors, and whatever needs the geometry raises `ValueError`
+    with them.
 
     Example: `d = datum.load("examples/gripper.datum", overrides={"opening": 25 * mm})`
     """
@@ -2075,6 +2085,7 @@ __all__ = [
     "ObligationSpec",
     "Design",
     "DiagnosticInfo",
+    "DiagnosticLabel",
     "CheckReport",
     "ObligationOutcome",
     "Measurements",

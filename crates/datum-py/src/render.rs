@@ -20,7 +20,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyList, PyString, PyTuple};
 
 use crate::design::PyDesign;
-use crate::session::{
+use crate::session::{GeometryError, 
     extract_length_mm, extract_scalar, extract_vec3_scalar, lock_session, DesignShared,
     LoweredSession, PyBody, SharedSession,
 };
@@ -102,6 +102,7 @@ pub(crate) enum RenderError {
     Key(String),
     Value(String),
     Runtime(String),
+    Geometry(GeometryError),
 }
 
 impl RenderError {
@@ -110,6 +111,7 @@ impl RenderError {
             RenderError::Key(msg) => PyKeyError::new_err(msg),
             RenderError::Value(msg) => PyValueError::new_err(msg),
             RenderError::Runtime(msg) => PyRuntimeError::new_err(msg),
+            RenderError::Geometry(error) => error.into(),
         }
     }
 }
@@ -1011,7 +1013,7 @@ pub(crate) fn render_design_png(
         .detach(move || -> Result<Vec<u8>, RenderError> {
             let (shared, session): (Arc<DesignShared>, SharedSession) = design
                 .get_or_init_session()
-                .map_err(RenderError::Runtime)?;
+                .map_err(RenderError::Geometry)?;
             let mut sess = lock_session(&session).map_err(RenderError::Runtime)?;
 
             let mut excluded: BTreeSet<String> = BTreeSet::new();

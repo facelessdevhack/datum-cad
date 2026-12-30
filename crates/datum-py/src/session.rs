@@ -170,6 +170,39 @@ fn clean_item_name(raw: &str) -> String {
 
 pub(crate) type SharedSession = Arc<Mutex<LoweredSession>>;
 
+/// Why a design gives no geometry.
+#[derive(Clone, Debug)]
+pub(crate) enum GeometryError {
+    /// The compiler rejected the source: its message, a `ValueError` as for a module's function.
+    Rejected(String),
+    Failed(String),
+}
+
+impl From<String> for GeometryError {
+    fn from(message: String) -> Self {
+        GeometryError::Failed(message)
+    }
+}
+
+impl std::fmt::Display for GeometryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GeometryError::Rejected(message) | GeometryError::Failed(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl From<GeometryError> for PyErr {
+    fn from(error: GeometryError) -> Self {
+        match error {
+            GeometryError::Rejected(message) => PyValueError::new_err(message),
+            GeometryError::Failed(message) => PyRuntimeError::new_err(message),
+        }
+    }
+}
+
 pub(crate) fn lock_session(session: &SharedSession) -> Result<MutexGuard<'_, LoweredSession>, String> {
     session
         .lock()

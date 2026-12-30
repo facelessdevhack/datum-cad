@@ -133,6 +133,20 @@ class ObligationSpec:
 # Diagnostics, reports & provenance types
 # ---------------------------------------------------------------------------
 
+class DiagnosticLabel:
+    """Another place a message points to, with a text of its own."""
+
+    @property
+    def message(self) -> str: ...
+    @property
+    def file(self) -> str: ...
+    @property
+    def line(self) -> int: ...
+    @property
+    def column(self) -> int: ...
+    @property
+    def source_line(self) -> str: ...
+
 class DiagnosticInfo:
     @property
     def severity(self) -> str: ...
@@ -148,6 +162,10 @@ class DiagnosticInfo:
     def column(self) -> int: ...
     @property
     def source_line(self) -> str: ...
+    @property
+    def labels(self) -> list[DiagnosticLabel]:
+        """The other places the message points to; empty when there are none."""
+        ...
 
 class CheckReport:
     @property
@@ -1802,7 +1820,12 @@ class DatumModule:
     def __getattr__(self, name: str) -> DatumFunction: ...
     def __dir__(self) -> list[str]: ...
 
-def import_datum(path: str | os.PathLike[str]) -> DatumModule: ...
+def import_datum(path: str | os.PathLike[str]) -> DatumModule:
+    """Load a `.datum` file or module directory, with the project's `datum-printer.toml`.
+
+    Raises `OSError` (such as `FileNotFoundError`) if the path cannot be read.
+    """
+    ...
 def module_from_source(source: str, name: str = "<datum>") -> DatumModule: ...
 
 # ---------------------------------------------------------------------------
@@ -2317,13 +2340,26 @@ def compile(
     overrides: Mapping[str, ScalarLike] | None = None,
     parametric: bool = True,
     target_fn: str | None = None,
-) -> Design: ...
+) -> Design:
+    """The `Design` of `fn main`. No printer file: the text belongs to no project.
+
+    A rejected source still gives a `Design`: `check()` lists the errors, and whatever needs
+    the geometry raises `ValueError` with them.
+    """
+    ...
 def load(
     path: str | os.PathLike[str],
     overrides: Mapping[str, ScalarLike] | None = None,
     parametric: bool = True,
     target_fn: str | None = None,
-) -> Design: ...
+) -> Design:
+    """The `Design` of `fn main` of a file, with the project's `datum-printer.toml`.
+
+    Raises `OSError` (such as `FileNotFoundError`) if the path cannot be read. A rejected
+    source still gives a `Design`: `check()` lists the errors, and whatever needs the geometry
+    raises `ValueError` with them.
+    """
+    ...
 def help(topic: str | Any | None = None) -> str: ...
 
 __all__: list[str]

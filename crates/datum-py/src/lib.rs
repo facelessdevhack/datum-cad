@@ -36,6 +36,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<solid::PyObligationSpec>()?;
     m.add_class::<design::PyDesign>()?;
     m.add_class::<design::PyDiagnostic>()?;
+    m.add_class::<design::PyDiagnosticLabel>()?;
     m.add_class::<design::PyCheckReport>()?;
     m.add_class::<design::PyObligationOutcome>()?;
     m.add_class::<design::PyMeasurements>()?;

@@ -752,13 +752,14 @@ pub(crate) fn audit_walls_for_design(
     enum AuditErr {
         Key(String),
         Runtime(String),
+        Geometry(PyErr),
     }
 
     let report = py
         .detach(move || -> Result<PyWallAuditReport, AuditErr> {
             let (shared, session): (Arc<DesignShared>, SharedSession) = design
                 .get_or_init_session()
-                .map_err(AuditErr::Runtime)?;
+                .map_err(|e| AuditErr::Geometry(e.into()))?;
             let mut sess = lock_session(&session).map_err(AuditErr::Runtime)?;
 
             let mut excluded: BTreeSet<String> = BTreeSet::new();
@@ -807,6 +808,7 @@ pub(crate) fn audit_walls_for_design(
         .map_err(|e| match e {
             AuditErr::Key(msg) => PyKeyError::new_err(msg),
             AuditErr::Runtime(msg) => PyRuntimeError::new_err(msg),
+            AuditErr::Geometry(error) => error,
         })?;
 
     Ok(report)
@@ -839,8 +841,7 @@ pub(crate) fn audit_noops_for_design(
 ) -> PyResult<PyNoopAuditReport> {
     let tol_mm3 = validate_tol_mm3(tol_mm3)?;
     let (shared, session) = py
-        .detach(|| design.get_or_init_session())
-        .map_err(PyRuntimeError::new_err)?;
+        .detach(|| design.get_or_init_session())?;
     let history = PyDesignHistory::for_design(shared, session);
     audit_noops_for_history(py, &history, tol_mm3)
 }

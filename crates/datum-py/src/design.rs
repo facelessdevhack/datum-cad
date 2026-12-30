@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use datum_core::assembly::{self, member_display_names};
 use datum_core::assembly_export;
+use datum_core::calibration::discover;
 use datum_core::ast::Program;
 use datum_core::diag::{render_all_mapped, Diagnostic, Severity, SourceMap, Style};
 use datum_core::discharge::{self, Status};
@@ -32,12 +33,12 @@ use datum_core::param::check::{
 };
 use datum_core::param::slots::{ir_numbers, skeleton, Slot};
 use datum_core::param::{
-    compile_parametric, coverage, ExprEval, GuardKind, ParamKind, ParamOrigin, ParametricCompile,
+    compile_parametric, compile_parametric_calibrated, coverage, ExprEval, GuardKind, ParamKind, ParamOrigin, ParametricCompile,
     Sym,
 };
 use datum_core::part_plan::{plan_parts, NOTHING_TO_EXPORT};
 use datum_core::pipeline::{
-    check_evaluated_design, compile_path_up_to_with_overrides, compile_up_to_with_overrides,
+    check_evaluated_design, compile_path_up_to_calibrated, compile_up_to_with_overrides,
     machine_form, CompileInput, Phase,
 };
 use datum_core::printed_thread::iso_step_view;
@@ -49,7 +50,7 @@ use datum_param::lower::assembly::{lower_deliverable, plan_deliverable, Delivera
 use datum_param::lower::cx::LowerCx;
 use datum_param::target::{EmitOptions, ParamTarget, Scope};
 use datum_param::targets::fusion::FusionTarget;
-use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyKeyError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::builder::{pop_builder, push_builder};
@@ -62,8 +63,8 @@ use crate::checks::{
 };
 use crate::quantity::PyQuantity;
 use crate::session::{
-    extract_length_mm, extract_vec3_mm, lock_session, DesignShared, LoweredSession, PyBody,
-    SharedSession,
+    extract_length_mm, extract_vec3_mm, lock_session, DesignShared, GeometryError, LoweredSession,
+    PyBody, SharedSession,
 };
 use crate::solid::PySolid;
 pub(crate) use crate::source::resolve_span;
@@ -71,6 +72,29 @@ pub(crate) use crate::source::resolve_span;
 // ---------------------------------------------------------------------------
 // Python-facing report & introspection classes
 // ---------------------------------------------------------------------------
+
+/// Another place a message points to, with a text of its own.
+#[pyclass(name = "DiagnosticLabel", module = "datum._native", from_py_object)]
+#[derive(Clone, Debug)]
+pub struct PyDiagnosticLabel {
+    #[pyo3(get)]
+    pub message: String,
+    #[pyo3(get)]
+    pub file: String,
+    #[pyo3(get)]
+    pub line: usize,
+    #[pyo3(get)]
+    pub column: usize,
+    #[pyo3(get)]
+    pub source_line: String,
+}
+
+#[pymethods]
+impl PyDiagnosticLabel {
+    fn __repr__(&self) -> String {
+        format!("{}:{}: {}", self.file, self.line, self.message)
+    }
+}
 
 #[pyclass(name = "DiagnosticInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
@@ -91,6 +115,9 @@ pub struct PyDiagnostic {
     pub column: usize,
     #[pyo3(get)]
     pub source_line: String,
+    /// The other places the message points to; empty when there are none.
+    #[pyo3(get)]
+    pub labels: Vec<PyDiagnosticLabel>,
 }
 
 impl PyDiagnostic {
@@ -104,6 +131,20 @@ impl PyDiagnostic {
             line,
             column,
             source_line,
+            labels: d
+                .labels
+                .iter()
+                .map(|l| {
+                    let (file, line, column, source_line) = resolve_span(map, l.span);
+                    PyDiagnosticLabel {
+                        message: l.message.clone(),
+                        file,
+                        line,
+                        column,
+                        source_line,
+                    }
+                })
+                .collect(),
         }
     }
 }
@@ -813,7 +854,10 @@ impl PyDesign {
     }
 
     /// Return this design's cached [`SharedSession`], lowering the geometry once on first use.
-    pub(crate) fn get_or_init_session(&self) -> Result<(Arc<DesignShared>, SharedSession), String> {
+    pub(crate) fn get_or_init_session(
+        &self,
+    ) -> Result<(Arc<DesignShared>, SharedSession), GeometryError> {
+        self.require_built()?;
         let mut slot = self
             .session
             .lock()
@@ -825,6 +869,23 @@ impl PyDesign {
         let shared_session = Arc::new(Mutex::new(built));
         *slot = Some(Arc::clone(&shared_session));
         Ok((Arc::clone(&self.shared), shared_session))
+    }
+
+    /// The compiler's message as the error, where it rejected the source and so left no shape.
+    fn require_built(&self) -> Result<(), GeometryError> {
+        let built = self.shared.design.shapes.get(self.shared.root.0).is_some();
+        let rejected = self
+            .compile_diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+        if built || !rejected {
+            return Ok(());
+        }
+        Err(GeometryError::Rejected(render_all_mapped(
+            &self.compile_diagnostics,
+            &self.shared.source_map,
+            Style::Plain,
+        )))
     }
 
     fn emitted_deliverables(&self) -> Vec<EmittedDeliverable> {
@@ -860,8 +921,7 @@ impl PyDesign {
 
     fn as_query_target(&self, py: Python<'_>) -> PyResult<crate::queries::QueryTarget> {
         let (shared, session) = py
-            .detach(|| self.get_or_init_session())
-            .map_err(PyRuntimeError::new_err)?;
+            .detach(|| self.get_or_init_session())?;
         Ok(crate::queries::QueryTarget::Design { shared, session })
     }
 
@@ -883,19 +943,20 @@ impl PyDesign {
     }
 
     /// Run `f` against this design's cached [`OcctBackend`] (initializing the session on
-    /// first use). If the deliverable session itself cannot be lowered (for example, a
+    /// first use). A rejected source is an error. If the deliverable session itself cannot be lowered (for example, a
     /// broken or disconnected assembly), falls back to a fresh backend so diagnostic checks
     /// can still report structured failures.
     pub(crate) fn with_design_backend<R>(
         &self,
         f: impl FnOnce(&DesignShared, &mut OcctBackend) -> R,
-    ) -> Result<R, String> {
+    ) -> Result<R, GeometryError> {
         match self.get_or_init_session() {
             Ok((shared, session)) => {
                 let mut sess = lock_session(&session)?;
                 Ok(f(&shared, &mut sess.backend))
             }
-            Err(_) => {
+            Err(rejected @ GeometryError::Rejected(_)) => Err(rejected),
+            Err(GeometryError::Failed(_)) => {
                 let mut backend = OcctBackend::new();
                 if let Some(ref cache) = self.module_cache {
                     backend.set_memory_cache(Some(Arc::clone(cache)));
@@ -1576,7 +1637,7 @@ impl PyDesign {
             };
         }
 
-        let (shared, session) = match self.get_or_init_session() {
+        let (shared, session) = match self.get_or_init_session().map_err(|e| e.to_string()) {
             Ok(pair) => pair,
             Err(err_msg) => {
                 let diag = PyDiagnostic {
@@ -1587,6 +1648,7 @@ impl PyDesign {
                     line: 0,
                     column: 0,
                     source_line: String::new(),
+                    labels: Vec::new(),
                 };
                 return PyVerifyReport {
                     passed: false,
@@ -1707,6 +1769,7 @@ impl PyDesign {
     /// Build a [`DependencyReport`] by running perturbation checks when `re_eval` is
     /// present, or coverage-only checks otherwise.
     fn build_dependency_report(&self, py: Python<'_>) -> PyResult<DependencyReport> {
+        self.require_built()?;
         let Some(rec) = self.shared.design.param.as_ref() else {
             return Err(PyRuntimeError::new_err(
                 "design has no parametric record (was not built with parameter tracking)",
@@ -2154,17 +2217,17 @@ impl PyDesign {
         include_hardware: bool,
         include_environment: bool,
     ) -> PyResult<Vec<PyBody>> {
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (shared, session) = self.get_or_init_session()?;
             let sess = lock_session(&session)?;
-            Ok::<Vec<PyBody>, String>(
+            Ok::<Vec<PyBody>, GeometryError>(
                 sess.selected_bodies(include_hardware, include_environment)
                     .into_iter()
                     .map(|entry| PyBody::from_entry(&shared, &session, entry))
                     .collect(),
             )
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Look up one lowered [`Body`] by name (raises `KeyError` if not found, listing available names).
@@ -2179,7 +2242,7 @@ impl PyDesign {
         let wanted = name.to_string();
         let res = py.detach(|| {
             let (shared, session) = self.get_or_init_session().map_err(Err)?;
-            let sess = lock_session(&session).map_err(Err)?;
+            let sess = lock_session(&session).map_err(|e| Err(e.into()))?;
             let selected = sess.selected_bodies(include_hardware, include_environment);
             if let Some(entry) = selected
                 .iter()
@@ -2196,20 +2259,20 @@ impl PyDesign {
         match res {
             Ok(body) => Ok(body),
             Err(Ok(key_msg)) => Err(PyKeyError::new_err(key_msg)),
-            Err(Err(runtime_msg)) => Err(PyRuntimeError::new_err(runtime_msg)),
+            Err(Err(no_geometry)) => Err(no_geometry.into()),
         }
     }
 
     /// Construction history DAG for this design (lazy geometry lowering per node).
     #[getter]
     pub fn history(&self, py: Python<'_>) -> PyResult<crate::history::PyDesignHistory> {
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (shared, session) = self.get_or_init_session()?;
-            Ok::<crate::history::PyDesignHistory, String>(
+            Ok::<crate::history::PyDesignHistory, GeometryError>(
                 crate::history::PyDesignHistory::for_design(shared, session),
             )
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Exact minimum distance.
@@ -2433,29 +2496,32 @@ impl PyDesign {
     /// and springs in the measurement.
     #[pyo3(signature = (include_hardware=false))]
     pub fn measure(&self, py: Python<'_>, include_hardware: bool) -> PyResult<PyMeasurements> {
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (shared, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
-            Self::measure_session(&shared, &mut sess, include_hardware)
+            Ok::<_, GeometryError>(Self::measure_session(&shared, &mut sess, include_hardware)?)
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Run static checks, build/reuse cached geometry, discharge all obligations, compute
     /// physical measurements, and — for assemblies — run full assembly verification
     /// (collisions, retention, insertion order, tool accessibility, and motion sweeps) so a
     /// colliding or broken machine never reports `passed = True`.
-    pub fn verify(&self, py: Python<'_>) -> PyVerifyReport {
-        py.detach(|| self.verify_inner())
+    pub fn verify(&self, py: Python<'_>) -> PyResult<PyVerifyReport> {
+        self.require_built()?;
+        Ok(py.detach(|| self.verify_inner()))
     }
 
     /// Run full assembly verification matching `datum assembly`: static checks, connector
     /// solve, no-loose-parts & retention proofs, pairwise collision detection, collision-free
     /// mounting order, tool access judged IN MOUNTING ORDER (`judge_in_order`), grip warnings
     /// (`W0560`), full-range mechanism motion sweep, and obligation discharge.
-    pub fn check_assembly(&self, py: Python<'_>) -> PyAssemblyReport {
-        py.detach(|| {
+    pub fn check_assembly(&self, py: Python<'_>) -> PyResult<PyAssemblyReport> {
+        self.require_built()?;
+        Ok(py.detach(|| {
             self.with_design_backend(|_, backend| self.check_assembly_with_backend(backend).0)
+                .map_err(|e| e.to_string())
                 .unwrap_or_else(|err_msg| PyAssemblyReport {
                     passed: false,
                     member_names: Vec::new(),
@@ -2487,7 +2553,7 @@ impl PyDesign {
                     accessibility_report: None,
                     motion_report: None,
                 })
-        })
+        }))
     }
 
     /// Run pairwise assembly collision detection reusing this design's cached kernel session.
@@ -2519,13 +2585,13 @@ impl PyDesign {
                         check_collisions_on(shared, backend, exhaustive)
                     })
                 })
-                .map_err(PyRuntimeError::new_err);
+                .map_err(PyErr::from);
         }
 
         let res = py.detach(|| {
             let (_, session) = self
                 .get_or_init_session()
-                .map_err(CheckError::Runtime)?;
+                .map_err(CheckError::from)?;
             let mut sess = lock_session(&session).map_err(CheckError::Runtime)?;
             check_collisions_override(
                 &mut sess,
@@ -2576,7 +2642,7 @@ impl PyDesign {
         let res = py.detach(|| {
             let (_, session) = self
                 .get_or_init_session()
-                .map_err(CheckError::Runtime)?;
+                .map_err(CheckError::from)?;
             let mut sess = lock_session(&session).map_err(CheckError::Runtime)?;
             check_sweep_on(
                 &mut sess,
@@ -2597,14 +2663,14 @@ impl PyDesign {
     /// and `rest` contact proofs reusing this design's cached kernel session.
     pub fn check_retention(&self, py: Python<'_>) -> PyResult<PyRetentionCheckReport> {
         py.detach(|| self.with_design_backend(check_retention_on))
-            .map_err(PyRuntimeError::new_err)
+            .map_err(PyErr::from)
     }
 
     /// Solve a collision-free mounting / disassembly order reusing this design's cached
     /// kernel session.
     pub fn check_insertion(&self, py: Python<'_>) -> PyResult<PyInsertionCheckReport> {
         py.detach(|| self.with_design_backend(check_insertion_on))
-            .map_err(PyRuntimeError::new_err)
+            .map_err(PyErr::from)
     }
 
     /// Check tool accessibility for every bolted fastener reusing this design's cached kernel
@@ -2621,7 +2687,7 @@ impl PyDesign {
                 check_accessibility_on(shared, backend, in_order)
             })
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Sweep every declared mechanism motion range reusing this design's cached kernel
@@ -2635,13 +2701,13 @@ impl PyDesign {
         py.detach(|| {
             self.with_design_backend(|shared, backend| check_motion_on(shared, backend, steps))
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Export this design (single part or multi-part assembly) to a STEP file.
     pub fn export_step(&self, py: Python<'_>, path: &str) -> PyResult<String> {
         let out_path = Path::new(path).to_path_buf();
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (shared, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
             if shared.is_assembly() {
@@ -2669,9 +2735,9 @@ impl PyDesign {
                     .write_step(h, &out_path)
                     .map_err(|e| e.message)?;
             }
-            Ok::<String, String>(out_path.display().to_string())
+            Ok::<String, GeometryError>(out_path.display().to_string())
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Export this design to an STL mesh file (binary STL by default, matching `datum build`;
@@ -2690,7 +2756,7 @@ impl PyDesign {
     ) -> PyResult<usize> {
         crate::interop::check_deflection(deflection)?;
         let out_path = Path::new(path).to_path_buf();
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (shared, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
             let options = StlOptions {
@@ -2701,9 +2767,9 @@ impl PyDesign {
             let (h, options) = sess.stl_of_design(&shared, options)?;
             let written = datum_occt::write_print_stl(&mut *sess.backend, h, &out_path, options)
                 .map_err(|e| e.message)?;
-            Ok::<usize, String>(written.mesh.tris.len())
+            Ok::<usize, GeometryError>(written.mesh.tris.len())
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Render this design (single part or multi-part assembly) to a PNG image reusing
@@ -2755,7 +2821,7 @@ impl PyDesign {
         include_hardware: bool,
     ) -> PyResult<crate::interop::PyMesh> {
         crate::interop::check_deflection(deflection)?;
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (_, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
             let handles: Vec<Handle> = sess
@@ -2770,9 +2836,9 @@ impl PyDesign {
             for h in handles {
                 placed_list.push(sess.display_mesh_for(h, deflection)?);
             }
-            crate::interop::placed_meshes_to_world_mesh(&placed_list)
+            Ok(crate::interop::placed_meshes_to_world_mesh(&placed_list)?)
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Tessellate each body of this design into an in-memory `PlacedMesh` carrying its part
@@ -2786,7 +2852,7 @@ impl PyDesign {
         include_hardware: bool,
     ) -> PyResult<Vec<crate::interop::PyPlacedMesh>> {
         crate::interop::check_deflection(deflection)?;
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (_, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
             let items: Vec<(String, Handle)> = sess
@@ -2799,20 +2865,20 @@ impl PyDesign {
                 let placed = sess.display_mesh_for(h, deflection)?;
                 out.push(crate::interop::PyPlacedMesh::from_placed(name, placed));
             }
-            Ok::<Vec<crate::interop::PyPlacedMesh>, String>(out)
+            Ok::<Vec<crate::interop::PyPlacedMesh>, GeometryError>(out)
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Extract the exact, kernel-neutral boundary representation (`Brep`) of this design
     /// in memory: analytic & NURBS surfaces, 3D curves, 2D pcurves, and full topology.
     pub fn brep(&self, py: Python<'_>) -> PyResult<crate::interop::PyBrep> {
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (_, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
-            crate::interop::session_brep(&mut sess)
+            Ok(crate::interop::session_brep(&mut sess)?)
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Serialize this design to STEP (ISO 10303-21) bytes in memory without touching disk.
@@ -2822,26 +2888,26 @@ impl PyDesign {
     ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
         let top = self.effective_name();
         let bytes = py
-            .detach(|| {
+            .detach(|| -> Result<_, GeometryError> {
                 let (shared, session) = self.get_or_init_session()?;
                 let mut sess = lock_session(&session)?;
-                crate::interop::session_to_step_bytes(&shared, &mut sess, &top)
+                Ok(crate::interop::session_to_step_bytes(&shared, &mut sess, &top)?)
             })
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(PyErr::from)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
     }
 
     /// Serialize this design to a UTF-8 STEP string in memory without touching disk.
     pub fn to_step_str(&self, py: Python<'_>) -> PyResult<String> {
         let top = self.effective_name();
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (shared, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
             let bytes = crate::interop::session_to_step_bytes(&shared, &mut sess, &top)?;
-            String::from_utf8(bytes)
-                .map_err(|e| format!("STEP output is not valid UTF-8: {e}"))
+            Ok(String::from_utf8(bytes)
+                .map_err(|e| format!("STEP output is not valid UTF-8: {e}"))?)
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Serialize this design to STL bytes in memory (binary STL by default; `ascii=True`
@@ -2857,7 +2923,7 @@ impl PyDesign {
     ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
         crate::interop::check_deflection(deflection)?;
         let bytes = py
-            .detach(|| {
+            .detach(|| -> Result<_, GeometryError> {
                 let (shared, session) = self.get_or_init_session()?;
                 let mut sess = lock_session(&session)?;
                 let options = StlOptions {
@@ -2865,9 +2931,9 @@ impl PyDesign {
                     ascii,
                     on_bed,
                 };
-                crate::interop::session_to_stl_bytes(&shared, &mut sess, options)
+                Ok(crate::interop::session_to_stl_bytes(&shared, &mut sess, options)?)
             })
-            .map_err(PyRuntimeError::new_err)?;
+            .map_err(PyErr::from)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
     }
 
@@ -2896,6 +2962,7 @@ impl PyDesign {
         if matches!(format, "stl" | "both") {
             crate::interop::check_deflection(deflection)?;
         }
+        self.require_built()?;
         let dir = Path::new(out_dir);
         let options = StlOptions {
             deflection,
@@ -2919,11 +2986,11 @@ impl PyDesign {
         let report = self.build_dependency_report(py)?;
         let dir = Path::new(out_dir).to_path_buf();
 
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             if report.has_internal_errors() {
                 let rendered =
                     render_all_mapped(&report.diagnostics, &self.shared.source_map, Style::Plain);
-                return Err(format!("parametric verification failed:\n{rendered}"));
+                return Err(format!("parametric verification failed:\n{rendered}").into());
             }
 
             let model_name = self.effective_name();
@@ -2987,7 +3054,7 @@ impl PyDesign {
                 .map(|d| PyDiagnostic::from_core(d, &self.shared.source_map))
                 .collect();
 
-            Ok::<PyFusionExportResult, String>(PyFusionExportResult {
+            Ok(PyFusionExportResult {
                 files: written_paths,
                 parameters,
                 structural_parameters,
@@ -2995,13 +3062,13 @@ impl PyDesign {
                 diagnostics,
             })
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Map every face of the built B-rep back through construction history to the exact
     /// Python source file and line that created it.
     pub fn face_origins(&self, py: Python<'_>) -> PyResult<Vec<PyFaceOrigin>> {
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (shared, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
             let bodies: Vec<(String, Option<ShapeId>, Handle)> = sess
@@ -3013,9 +3080,9 @@ impl PyDesign {
             for (name, sid, handle) in bodies {
                 all.extend(sess.face_origins_for(&shared, &name, sid, handle)?);
             }
-            Ok::<Vec<PyFaceOrigin>, String>(all)
+            Ok::<Vec<PyFaceOrigin>, GeometryError>(all)
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Find the face(s) at or nearest to `(x, y, z)` (in mm, or `Quantity` Lengths) on the
@@ -3034,7 +3101,7 @@ impl PyDesign {
             extract_length_mm(y, "lookup y")?,
             extract_length_mm(z, "lookup z")?,
         ];
-        py.detach(|| {
+        py.detach(|| -> Result<_, GeometryError> {
             let (shared, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
             let bodies: Vec<(String, Option<ShapeId>, Handle)> = sess
@@ -3057,9 +3124,9 @@ impl PyDesign {
                 )?;
             }
             hits.sort_by(|a, b| a.distance_mm.total_cmp(&b.distance_mm));
-            Ok::<Vec<PyLookupHit>, String>(hits)
+            Ok::<Vec<PyLookupHit>, GeometryError>(hits)
         })
-        .map_err(PyRuntimeError::new_err)
+        .map_err(PyErr::from)
     }
 
     /// Bill of Materials of all purchased standard parts in this design.
@@ -3097,6 +3164,23 @@ impl PyDesign {
             self.shared.design.obligations.len(),
         )
     }
+}
+
+/// The `OSError` of a `.datum` file or module directory that cannot be read, with its path.
+pub(crate) fn require_readable(path: &Path) -> PyResult<()> {
+    let read = || -> std::io::Result<()> {
+        if fs::metadata(path)?.is_dir() {
+            fs::read_dir(path)?;
+        } else {
+            fs::File::open(path)?;
+        }
+        Ok(())
+    };
+    read().map_err(|e| {
+        let why = e.to_string();
+        let why = why.split(" (os error").next().unwrap_or_default().to_string();
+        PyOSError::new_err((e.raw_os_error(), why, path.display().to_string()))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3222,10 +3306,34 @@ pub fn load_datum(
             ov.insert(k, PyQuantity::from_py(v.bind(py))?.inner);
         }
     }
+    let p = Path::new(path);
+    require_readable(p)?;
     Ok(py.detach(|| {
-        let p = Path::new(path);
+        // As `datum` does: the printer file of the project, and no design where it is broken.
+        let printers = discover::load(p, None);
+        if printers.has_errors() {
+            return PyDesign::new_internal(
+                DesignShared {
+                    name: path.to_string(),
+                    design: Design::default(),
+                    root: ShapeId(0),
+                    source_map: printers.source_map(),
+                },
+                Vec::new(),
+                printers.diagnostics,
+                None,
+                None,
+            );
+        }
+        let calibration = printers.calibration;
         if parametric {
-            let pc = compile_parametric(CompileInput::Path(p), target_fn, &ov);
+            let pc = compile_parametric_calibrated(
+                CompileInput::Path(p),
+                target_fn,
+                &ov,
+                None,
+                &calibration,
+            );
             if let (Some(design), Some(root)) = (pc.design, pc.root) {
                 let name = design
                     .part_name(root)
@@ -3251,7 +3359,7 @@ pub fn load_datum(
                 });
             }
         }
-        let res = compile_path_up_to_with_overrides(p, Phase::Check, &ov);
+        let res = compile_path_up_to_calibrated(p, Phase::Check, &ov, &calibration);
         let source_map = res.source_map(path);
         let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
         let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));
