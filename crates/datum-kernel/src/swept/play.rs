@@ -11,25 +11,27 @@
 //! ([`least`]). This is the one place that says how much play a result has.
 //!
 //! What is wrong ends at an edge or a corner nearly always: two faces that were not cut are nearest to the part where they end,
-//! and so is a rounding that stands askew. So the places are all along the borders, closer and closer to both ends of each
+//! and so is a rounding that stands askew. So the places are all along the edges, closer and closer to both ends of each
 //! ([`along`]): the piece of a ball at a corner can be a small part of the clearance wide. And there are some on every face.
+//! It is the edges of the solid that count, not the borders the sweep has drawn: where corners became one the solid has edges
+//! between them that no border says anything of.
 
 use std::sync::OnceLock;
 
 use occt_brepbuilder::{MakeEdge, MakeVertex};
 use occt_brepextrema::nearest::{nearest, within, Body};
-use occt_geom::GeomCurve;
+use occt_geom::{GeomCurve, HCurve};
 use occt_gp::{Pnt, Pnt2d, Trsf};
 use occt_topo::Shape;
 
 use super::check::{APART, PLACES, SHARED};
 use super::grower::may_stray;
-use super::{each, only, Chain, Fitted, Kind, Life, Options, Step, Sweep};
+use super::{each, only, Chain, Fitted, Kind, Life, Options, SrcEdge, Step, Sweep};
 use crate::error::Answer;
 
-/// Part of the clearance: so far from the end of a border is the place next to it. The next one is twice as far, and so on.
+/// Part of the clearance: so far from the end of an edge is the place next to it. The next one is twice as far, and so on.
 const CLOSEST: f64 = 1.0 / 16.0;
-/// A border is measured in so many steps.
+/// An edge is measured in so many steps.
 const STEPS: usize = 32;
 /// Parts of the way along a wall at which a line is held against the part. (Along a face that stands upright it takes a
 /// hundred times as long as a place.)
@@ -116,14 +118,19 @@ pub(super) fn too_near(part: &Sweep, result: &Sweep, given: &Given) -> Step<(Vec
     let reach = least(by);
     let body = given.body()?;
     let borders: Vec<&Chain> = (part.chains.iter().zip(&part.life))
-        .filter(|(_, life)| **life == Life::Alive)
+        .filter(|(c, life)| **life == Life::Alive && c.kind != Kind::Shared)
         .map(|(c, _)| c)
         .collect();
     let mut lines = Vec::new();
-    for of_border in each(borders.len(), |i| part.lines_of_border(borders[i], by)) {
-        lines.extend(of_border?);
+    for of_edge in each(result.edges.len(), |i| {
+        part.beside_edge(result, &result.edges[i], by)
+    }) {
+        lines.extend(of_edge?);
     }
     lines.extend(inside_faces(result, part.travel));
+    for of_wall in each(borders.len(), |i| part.lines_of_wall(borders[i])) {
+        lines.extend(of_wall?);
+    }
     let all = lines.len();
     let is_near = each(all, |i| -> Step<bool> {
         let line = lines[i].body()?;
@@ -190,13 +197,10 @@ fn inside_faces(result: &Sweep, travel: f64) -> Vec<Line> {
     out
 }
 
-/// Places all along a border: its two ends, then ever farther from them from [`CLOSEST`] on, and no farther apart than
+/// Places all along a curve: its two ends, then ever farther from them from [`CLOSEST`] on, and no farther apart than
 /// `longest`.
-fn along(border: &Fitted, clearance: f64, longest: f64) -> Step<Vec<Pnt>> {
-    let Some(line) = &border.c else {
-        return Ok(Vec::new());
-    };
-    let at = |w: f64| line.d0(border.t0 + (border.t1 - border.t0) * w);
+fn along(line: &HCurve, [from, to]: [f64; 2], clearance: f64, longest: f64) -> Step<Vec<Pnt>> {
+    let at = |w: f64| line.d0(from + (to - from) * w);
     let mut ends = Vec::with_capacity(STEPS + 1);
     for i in 0..=STEPS {
         occt_parallel::tick();
@@ -233,34 +237,51 @@ fn along(border: &Fitted, clearance: f64, longest: f64) -> Step<Vec<Pnt>> {
 }
 
 impl Sweep {
-    /// The places of a border of the result, and of a wall the lines.
-    fn lines_of_border(&self, c: &Chain, clearance: f64) -> Step<Vec<Line>> {
-        let longest = APART * f64::hypot(self.hi[0] - self.lo[0], self.hi[1] - self.lo[1]);
+    /// The places along an edge of `result`, where this part stands before the move and where it stands after it.
+    fn beside_edge(&self, result: &Sweep, e: &SrcEdge, clearance: f64) -> Step<Vec<Line>> {
+        let mut faces = e.ce.iter().map(|c| &result.faces[result.coedges[*c].face]);
+        let has_wall = faces.any(|f| f.side);
+        let width = f64::hypot(self.hi[0] - self.lo[0], self.hi[1] - self.lo[1]);
+        let longest = APART * width * if has_wall { 1.0 } else { SHARED };
+        let mut places = along(&e.c, [e.f, e.l], clearance, longest)?;
+        // Of an upright edge its ends are where something of the part ends. Beside the rest the part goes by.
+        let fit = Options::default().fit;
+        if let [first, .., last] = places[..] {
+            let aside = |p: &Pnt| f64::hypot(p.x() - first.x(), p.y() - first.y());
+            if places.iter().all(|p| aside(p) <= fit) {
+                places = vec![first, last];
+            }
+        }
+        // An edge that is off its faces by so much says nothing of them.
+        let on_face = !has_wall && e.tol <= may_stray(clearance);
+        let mut out = Vec::new();
+        for (p, m) in places.iter().flat_map(|p| [(p, 0), (p, 1)]) {
+            let at = Pnt::new(p.x(), p.y(), p.z() - self.travel * m as f64);
+            // Else all of the part is farther away.
+            if at.z() >= self.lo[2] - clearance && at.z() <= self.hi[2] + clearance {
+                out.push(Line {
+                    low: at,
+                    high: at,
+                    seen: only(m),
+                    on_face,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The lines of a wall, at some places of its way.
+    fn lines_of_wall(&self, c: &Chain) -> Step<Vec<Line>> {
         let line = |p: &Pnt, low: f64, high: f64| Line {
-            low: Pnt::new(p.x(), p.y(), low.min(high)),
-            high: Pnt::new(p.x(), p.y(), low.max(high)),
+            low: Pnt::new(p.x(), p.y(), low),
+            high: Pnt::new(p.x(), p.y(), high),
             seen: match c.kind {
                 Kind::Outline => [true; 2],
                 _ => only(c.m),
             },
-            on_face: c.kind == Kind::Shared,
+            on_face: false,
         };
-        let place = |p: &Pnt| line(p, p.z(), p.z());
-        if c.kind == Kind::Shared {
-            let places = along(&c.lo, clearance, longest * SHARED)?;
-            return Ok(places.iter().map(place).collect());
-        }
-        let low = along(&c.lo, clearance, longest)?;
-        // The upper border of the outline is where the part ends after the move.
-        let up = match c.kind {
-            Kind::Outline => self.travel,
-            _ => 0.0,
-        };
-        let mut high = along(&c.hi, clearance, longest)?;
-        for p in &mut high {
-            *p = Pnt::new(p.x(), p.y(), p.z() - up);
-        }
-        let mut out: Vec<Line> = low.iter().chain(&high).map(place).collect();
+        let mut out = Vec::new();
         let (from, to) = (self.lo[2] - 1.0, self.hi[2] + 1.0);
         for part in PASSED {
             // Of what is seen from one side only the part has something on the other side of the wall.
@@ -319,9 +340,12 @@ mod tests {
     use occt_brepbuilder2::brep_lib::orient_closed_solid;
     use occt_brepbuilder2::find_surface::make_face_wire;
     use occt_brepbuilder2::make_wire::MakeWire;
+    use occt_geom::Curve;
     use occt_gp::{Ax1, Dir};
+    use occt_prim::api::MakeBox;
     use occt_sewing::Sewing;
-    use occt_topo::Shell;
+    use occt_topo::brep::tool;
+    use occt_topo::{topods, Builder, Explorer, Location, ShapeEnum, Shell};
 
     use super::super::check::tests::balls;
     use super::super::check::{differences, located};
@@ -354,7 +378,7 @@ mod tests {
             near.retain(|x| !x.on_face);
             for x in near.iter().filter(|x| x.gap < least(0.3)) {
                 let radius = x.at.x().hypot(x.at.y());
-                assert_eq!(x.seen, [true, radius > 5.0]);
+                assert!(x.seen[0] || radius > 5.0);
                 assert!((0.09..0.2).contains(&x.gap), "{}", x.gap);
             }
             for radius in radii {
@@ -490,6 +514,48 @@ mod tests {
     }
 
     #[test]
+    fn an_edge_that_cuts_a_rounding_short_is_seen_though_its_faces_are_right() {
+        let part = MakeBox::new(10.0, 8.0, 6.0).solid().unwrap().into_shape();
+        let source = grown(&part, 0.3, Way::Exact).unwrap().unwrap();
+        let mut sweep = Sweep::default();
+        sweep.options.grown = true;
+        let result = sweep.run(&source.shape, 20.0).unwrap();
+        let given = Given::new(&part, 0.3, Trsf::default());
+        let near = |result: &Shape| {
+            let is = located(&sweep, result).unwrap();
+            too_near(&sweep, &is, &given).unwrap().0
+        };
+        assert!(near(&result).is_empty());
+        // Straight from one end of a quarter of a circle to the other.
+        let of_rounding = |e: &Shape| match tool::curve_transformed(&topods::edge(e).unwrap()) {
+            Ok((Some(c), from, to)) => match &*c {
+                Curve::Circle(k) if (k.radius() - 0.3).abs() < 1e-9 => {
+                    Some([from, to].map(|t| c.d0(t).unwrap()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let edge = Explorer::find(&result, ShapeEnum::Edge).find(|e| of_rounding(e).is_some());
+        let edge = edge.unwrap();
+        let [a, b] = of_rounding(&edge).unwrap();
+        let line = MakeEdge::from_points(&a, &b).unwrap();
+        let (line, ..) = tool::curve_transformed(line.edge().unwrap()).unwrap();
+        let edge = topods::edge(&edge).unwrap();
+        (Builder.update_edge_curve(&edge, line, &Location::default(), 0.1)).unwrap();
+        Builder.range(&edge, 0.0, a.distance(&b), true).unwrap();
+        let near = near(&result);
+        let half = a.distance(&b) / 2.0;
+        let least = (0.09 - half * half).sqrt();
+        assert!(!near.is_empty() && near.iter().all(|x| !x.on_face));
+        assert!(
+            (near[0].gap - least).abs() < 1e-6,
+            "{} {least}",
+            near[0].gap
+        );
+    }
+
+    #[test]
     fn the_line_of_a_wall_ends_at_its_borders() {
         // Both borders climb by 1 mm in 2, the upper one 0.05 mm over the lower one.
         let border = |z: f64| {
@@ -515,10 +581,9 @@ mod tests {
                 hi: border(3.05),
                 ..Chain::default()
             };
-            let lines = sweep.lines_of_border(&wall, 0.1).unwrap();
-            let long: Vec<&Line> = lines.iter().filter(|l| l.high.z() > l.low.z()).collect();
-            assert_eq!(long.len(), PASSED.len());
-            for l in long {
+            let lines = sweep.lines_of_wall(&wall).unwrap();
+            assert_eq!(lines.len(), PASSED.len());
+            for l in lines {
                 // What is seen from below has the part come from below, and the other way round.
                 let lower = 3.0 + l.low.x() / 2.0;
                 let right = [[-6.0, lower + 0.05], [lower, 21.0]][m];
@@ -529,17 +594,11 @@ mod tests {
     }
 
     #[test]
-    fn the_places_of_a_border_are_closer_together_at_its_ends() {
-        let line = |long: f64| Fitted {
-            c: Some(std::sync::Arc::new(
-                occt_geom::Line::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), occt_gp::gp::DX).into(),
-            )),
-            t0: 0.0,
-            t1: long,
-            ..Fitted::default()
-        };
+    fn the_places_of_an_edge_are_closer_together_at_its_ends() {
+        let line = occt_geom::Line::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), occt_gp::gp::DX);
+        let line: HCurve = std::sync::Arc::new(line.into());
         let ways = |long: f64| -> Vec<f64> {
-            let places = along(&line(long), 0.3, 3.0).unwrap();
+            let places = along(&line, [0.0, long], 0.3, 3.0).unwrap();
             places.iter().map(Pnt::x).collect()
         };
         let long = ways(20.0);
