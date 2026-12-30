@@ -136,21 +136,30 @@ jobs:
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST" -c clippy -c rustfmt -t wasm32-unknown-unknown
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
       - *which-sources
-      # Only main saves, and pull requests read that: a cache that one of them saves is no use to another.
       # Pinned to a commit: this is not GitHub's, and what it does decides what the tests are compiled from.
-      - &compiler-cache
-        name: Compiler cache
+      - &kache
+        name: kache
         if: ${{ !env.NOTHING_TO_DO }}
         uses: kunobi-ninja/kache-action@a4e048218bb20d769640f2620a28987cc2361edd  # v1 of 2026-12-27
         with:
+          # An immutable release: GitHub lets nobody change its files. Look for that when you take another one
+          # (gh release verify <version> -R kunobi-ninja/kache).
           version: v2.6.1
           cache-executables: true  # the test programs, the macros and the kernel's shared library
           cache-c-cpp: true
-          cache-key-prefix: kache-${{ github.job }}
-          cache-key-salt: ${{ github.job == 'kernel' && steps.sources.outputs.kernel || steps.sources.outputs.all }}
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
           max-size: 16GiB  # a build leaves up to 9, a quarter of that when packed
+          github-cache: false  # it would save after a failure too
           pr-comment: false
+      # (Without kache, if it could not be downloaded, there is no folder.)
+      - &restore-cache
+        name: Compiler cache
+        id: compiled
+        if: ${{ env.KACHE_CACHE_DIR }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.KACHE_CACHE_DIR }}
+          key: kache-${{ github.job }}-${{ env.KACHE_VERSION }}-${{ github.job == 'kernel' && steps.sources.outputs.kernel || steps.sources.outputs.all }}
+          restore-keys: kache-${{ github.job }}-${{ env.KACHE_VERSION }}-
       - name: Format
         run: cargo fmt --all --check
       - name: The shard runner's own tests
@@ -183,14 +192,25 @@ jobs:
       - name: Clippy, C++ kernel
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets --features datum-occt/opencascade -- -D warnings
-      # The cache came with what earlier commits needed. (kache counts in hours: what the last hour used stays.)
+      # Only main saves, and pull requests read that: a cache that one of them saves is no use to another. And only
+      # when all went well: `proven` takes a cache for a job that passed. It came with what earlier commits needed.
+      # (kache counts in hours: what the last hour used stays.)
       - &trim-cache
         name: Keep what this build used
-        if: ${{ github.ref == 'refs/heads/main' && env.KACHE_CACHE_DIR }}
+        id: trimmed
+        if: ${{ github.ref == 'refs/heads/main' && env.KACHE_CACHE_DIR && steps.compiled.outputs.cache-hit != 'true' }}
         run: |
           rm -rf target
           kache gc --max-age 1h
+          kache daemon stop  # it writes to the store
           du -sh "$KACHE_CACHE_DIR"
+      - &save-cache
+        name: Save the compiler cache
+        if: ${{ steps.trimmed.outcome == 'success' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.KACHE_CACHE_DIR }}
+          key: ${{ steps.compiled.outputs.cache-primary-key }}
 
   build:
     needs: proven
@@ -212,7 +232,8 @@ jobs:
       - *delete-unread
       - *rust
       - *which-sources
-      - *compiler-cache
+      - *kache
+      - *restore-cache
       # A shared library in this job only, as OpenCASCADE was one: each of the 200 test programs would
       # else link the whole kernel into itself (10 GB instead of 2.6, and minutes of linking).
       - name: Link the kernel once
@@ -248,6 +269,7 @@ jobs:
       - name: Doc tests
         run: cargo --config "$OPTIMISED_CORE" test --workspace --doc
       - *trim-cache
+      - *save-cache
 
   test:
     needs: [proven, build]
@@ -332,7 +354,8 @@ jobs:
         run: |
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST" -c clippy
           echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
-      - *compiler-cache
+      - *kache
+      - *restore-cache
       - if: ${{ !env.NOTHING_TO_DO }}
         name: Clippy
         run: cargo clippy --all-targets -- -D warnings
@@ -343,6 +366,7 @@ jobs:
         name: Tests
         run: python3 -I test_all.py  # -I: no file beside it can stand in for a module of Python
       - *trim-cache
+      - *save-cache
 
   # One name for "all of it passed": the check a branch rule or a script asks for.
   passed:
@@ -398,10 +422,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          old=$(gh cache list --key kache- --ref refs/heads/main --limit 100 --json id,key,createdAt --jq '
-            group_by(.key | split("-")[1])[] | sort_by(.createdAt)[:-1][] | "\(.id) \(.key)"')
+          caches() { gh cache list --key kache- --ref refs/heads/main --limit 100 --json id,key,createdAt --jq "$1"; }
+          old=$(caches 'group_by(.key | split("-")[1])[] | sort_by(.createdAt)[:-1][] | "\(.id) \(.key)"')
           [ -n "$old" ] || exit 0
           sleep 90  # a job that has just found one of them loads it to the end
-          while read -r id key; do
-            gh cache delete "$id" && echo "Deleted $key" || echo "Already gone: $key"
-          done <<< "$old"
+          while read -r id key; do gh cache delete "$id" && echo "Deleted $key" || true; done <<< "$old"
+          # (Another run may have been faster. What is still there now could not be deleted.)
+          left=$(caches '.[].id' | grep -Fx "$(cut -d' ' -f1 <<< "$old")" || true)
+          [ -z "$left" ] || { echo "::error::Not deleted: $left"; exit 1; }
