@@ -1136,6 +1136,8 @@ mod tests {
     // motion check; why_new=`measure_roots`, the per-root order lane; seam=the per-thread
     // check backend; no_claim=the printed text (`RootCheck::report` prints it from exactly
     // these values).
+    // Without the kernel no root has an order or a retention to compare.
+    #[cfg(feature = "occt")]
     #[test]
     fn roots_measured_concurrently_equal_roots_measured_in_turn() {
         let source = include_str!("../../../examples/spring_plunger.datum");
