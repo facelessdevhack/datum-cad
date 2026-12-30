@@ -4229,7 +4229,16 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   screw) goes in when the machine stands there, past all of the place (and until then nothing moves a
   body of the place, on a rail or otherwise): last, if a tool reaches it with
   everything on. A part that covers it goes in after it, so that part has to pass the place as well: a lid over
-  the bolt does not go through the roof of the case, and then no order is found. The mounting
+  the bolt does not go through the roof of the case, and then no order is found. What a
+  connector joins to the place, or a bolt or a printed screw through a hole of it holds, may be on its far
+  side, like a disc under the table: it does not come out of the place as one with the ground part. It goes in
+  when the machine stands there, too, with what goes in after it, and with what only it holds; what does not
+  get there any more by then, like a washer over a low shelf or a nut in a slot under the foot, lies there first,
+  and the bolts into that go in when the machine stands. (Without locators, and beside a
+  living hinge, that is INDETERMINATE.) A part that nothing joins to the place is not asked, like the second half of
+  a ring round a tower. Several places (those that no connector joins to each other) are there at once. But
+  where such a part goes in, a place that nothing but the ground part is joined to, and that nothing goes
+  into, comes last: the machine is screwed to its plate, and set with that onto the field. The mounting
   instructions say when the machine is set into its place. A bolt that the chain of a `ride` covers is
   INDETERMINATE (chains are laid in outside); a machine with a spring that bears on the place is put
   together there from the start.

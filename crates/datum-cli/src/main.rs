@@ -4072,6 +4072,7 @@ fn report_checks(
             || !order.spring_steps.is_empty()
             || !order.hardware.is_empty()
             || !design.dovetails.is_empty()
+            || order.in_place.is_some()
         {
             let m = datum_core::mounting::instructions(design, graph, solved, &order);
             report::steps("Mounting instructions (verified order)", &m.render());

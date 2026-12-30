@@ -1,0 +1,30 @@
+// A foot on a table, held by a disc and a printed screw from under it. The floor is 24 mm below the table: the screw
+// is 21 mm long and goes up 8 mm, so it only goes in before the table stands there.
+struct Seat { d: Length }
+struct Panel { d: Length, t: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let tap = move(printed_thread_hole(6mm, 1mm, 9mm), 15mm, 15mm, 0mm);
+    let foot = cut(box(30mm, 30mm, 14mm), tap);
+    let slot = move(cylinder(12.4mm, 6mm, z), 15mm, 15mm, -5mm);
+    let table = reference(cut(move(box(60mm, 60mm, 4mm), -15mm, -15mm, -4mm), slot));
+    let neck = move(cylinder(12mm, 3.6mm, z), 15mm, 15mm, -4mm);
+    let flange = move(cylinder(24mm, 3mm, z), 15mm, 15mm, -7mm);
+    let disc = cut(fuse(neck, flange), move(cylinder(6.6mm, 9mm, z), 15mm, 15mm, -8mm));
+    let thread = printed_thread(6mm, 1mm, 8mm);
+    let shank = move(cylinder(5.2mm, 7.1mm, z), 0mm, 0mm, -7mm);
+    let s = fuse(thread, shank, move(cylinder(11mm, 6mm, z), 0mm, 0mm, -13mm));
+    screw(tap, thread);
+    let at = move(rotate(m, 1, 0, 0, 180deg), 15mm, 15mm, -4mm);
+    panel_mount(provide(table.slot, Panel { d: 12mm, t: 4mm }, at), provide(disc.neck, Panel { d: 12mm, t: 4mm }, at));
+    let on = move(m, 25mm, 25mm, 0mm);
+    glue(provide(table.top, Seat { d: 1mm }, on), provide(foot.table, Seat { d: 1mm }, on));
+    let floor = reference(move(box(60mm, 60mm, 5mm), -15mm, -15mm, -33mm));
+    let below = move(m, 5mm, 5mm, -28mm);
+    attach(provide(foot.floor, Seat { d: 1mm }, below), provide(floor.foot, Seat { d: 1mm }, below));
+    place(table);
+    place(floor);
+    emit assembly(foot, disc, s, table, floor);
+}

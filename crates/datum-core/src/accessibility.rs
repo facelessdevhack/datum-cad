@@ -934,7 +934,7 @@ pub(crate) fn tool_clearance_dims(part: &StandardPart) -> Option<(f64, f64)> {
 /// along the unit `axis` — the working volume over the head. Built on `+Z`, turned onto
 /// `axis`, then moved to the origin. An error string (→ indeterminate) on a non-finite input
 /// (a NaN/Inf can FAULT OCCT) or a kernel failure — never a panic.
-fn build_tool_volume(
+pub(crate) fn build_tool_volume(
     backend: &mut impl GeometryBackend,
     diameter: f64,
     length: f64,
