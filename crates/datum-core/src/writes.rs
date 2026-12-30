@@ -1,8 +1,9 @@
-//! The one way a command writes a file of the user's: a file that the design was made from stays
-//! as it is (E0510).
+//! The one way a command, or a call from Python, writes a file of the user's: a file that the design
+//! was made from stays as it is (E0510).
 //!
-//! A command takes [`Inputs`] once, right after its compile. Who replaces a file by a rename asks
-//! [`keep`] right before; who puts bytes into a file calls [`write`].
+//! A command takes [`Inputs`] once, right after its compile. Who keeps a design and writes later keeps
+//! [`MadeFrom`] and takes them then. Who replaces a file by a rename asks [`keep`] right before; who puts
+//! bytes into a file calls [`write`].
 
 use std::collections::BTreeSet;
 use std::fs::{File, Metadata, OpenOptions};
@@ -10,12 +11,15 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datum_core::module::{canonicalize_existing_prefix, AssetPath};
-use datum_core::pipeline::CompileResult;
+use crate::imported_files::follow;
+use crate::ir::Design;
+use crate::module::{canonicalize_existing_prefix, AssetPath};
+use crate::naming::{find_project, parse_project, registry_path};
+use crate::pipeline::CompileResult;
 
 /// The files that this run made its design from, as they were when it had read them.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Inputs {
+pub struct Inputs {
     files: Vec<Input>,
     /// The symbolic links on the way to them, the files' own names included.
     links: BTreeSet<PathBuf>,
@@ -106,7 +110,7 @@ fn entry(path: &Path) -> PathBuf {
 
 /// Whether bytes written into `file` get into what a rename puts at `target`, or into the file that
 /// is there now: also through a link to a file that is not there yet.
-pub(crate) fn leads_to(file: &Path, target: &Path) -> bool {
+pub fn leads_to(file: &Path, target: &Path) -> bool {
     let target_at = entry(target);
     let mut at = entry(file);
     // (As many links as Linux follows.)
@@ -127,38 +131,40 @@ pub(crate) fn leads_to(file: &Path, target: &Path) -> bool {
 
 impl Inputs {
     /// Those of `compiled`, the compile of `design`.
-    pub(crate) fn of(design: &Path, compiled: &CompileResult) -> Self {
-        let project = compiled.project.iter();
-        let project = project.flat_map(|p| [p.path.clone(), p.registry_path.clone()]);
-        let files = compiled.module_paths.iter().cloned().chain(project);
+    pub fn of(design: &Path, compiled: &CompileResult) -> Self {
+        let files = compiled.module_paths.iter().cloned();
         Self::new(design, files, &compiled.asset_paths)
     }
 
-    /// `design`, the `files` read for it and the `assets` it imports. The project file and the
-    /// printer calibration that govern `design` are added.
-    pub(crate) fn new(
+    /// `design`, the `files` read for it and the `assets` it imports. The project file with its name
+    /// registry and the printer calibration that govern `design` are added.
+    pub fn new(
         design: &Path,
         files: impl IntoIterator<Item = PathBuf>,
         assets: &[AssetPath],
     ) -> Self {
         let mut all = vec![design.to_path_buf()];
         all.extend(files);
-        all.extend(datum_core::naming::find_project(design));
-        all.extend(datum_core::calibration::discover::find_file(design));
+        if let Some(project) = find_project(design) {
+            let text = std::fs::read_to_string(&project).unwrap_or_default();
+            all.push(registry_path(&project, parse_project(&text, 0).0.as_ref()));
+            all.push(project);
+        }
+        all.extend(crate::calibration::discover::find_file(design));
+        Self::those(all, assets)
+    }
+
+    /// `files` and `assets`, with whatever the kernel reads along with a STEP of these.
+    fn those(files: Vec<PathBuf>, assets: &[AssetPath]) -> Self {
+        let mut all = files;
         all.extend(assets.iter().map(|a| a.written.clone()));
         let assets = assets.iter().map(|a| a.file.clone());
-        #[cfg(feature = "occt")]
-        {
-            let (step, other): (Vec<_>, Vec<_>) = assets.partition(|file| {
-                let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
-                ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp")
-            });
-            let loads = crate::sources::Source::imported(step);
-            all.extend(loads.into_iter().map(|s| s.path));
-            all.extend(other);
-        }
-        #[cfg(not(feature = "occt"))]
-        all.extend(assets);
+        let (step, other): (Vec<_>, Vec<_>) = assets.partition(|file| {
+            let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+            ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp")
+        });
+        all.extend(follow(step, |_| ()).into_iter().map(|file| file.path));
+        all.extend(other);
 
         let mut inputs = Inputs::default();
         let most = held_at_most();
@@ -194,7 +200,7 @@ impl Inputs {
     }
 
     /// Whether writing or replacing `target` would harm one of the files.
-    pub(crate) fn hit(&self, target: &Path) -> bool {
+    pub fn hit(&self, target: &Path) -> bool {
         if self.links.contains(&entry(target)) {
             return true;
         }
@@ -205,7 +211,7 @@ impl Inputs {
     }
 
     /// Whether what a rename has just moved from `target` to `aside` is one of the files.
-    pub(crate) fn moved(&self, target: &Path, aside: &Path) -> bool {
+    pub fn moved(&self, target: &Path, aside: &Path) -> bool {
         let was = entry(target);
         if self.links.contains(&was) || self.files.iter().any(|i| i.path == was) {
             return true;
@@ -219,9 +225,62 @@ impl Inputs {
     }
 }
 
+/// The files that a design was made from, for who keeps the design and writes later. The paths are
+/// absolute: they lead to the same files from another working folder.
+#[derive(Clone, Debug, Default)]
+pub struct MadeFrom {
+    /// The `.datum` file or the folder it was loaded from.
+    entry: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    assets: Vec<AssetPath>,
+}
+
+impl MadeFrom {
+    /// The design at `entry`, with the `files` that were read for it and the `assets` it imports.
+    pub fn entry(entry: &Path, files: &[PathBuf], assets: &[AssetPath]) -> Self {
+        let assets = assets.iter().map(|asset| AssetPath {
+            written: absolute(&asset.written),
+            file: absolute(&asset.file),
+        });
+        MadeFrom {
+            entry: Some(absolute(entry)),
+            assets: assets.collect(),
+            ..Self::files(files.iter().cloned())
+        }
+    }
+
+    /// Files of which none is a `.datum` design.
+    pub fn files(files: impl IntoIterator<Item = PathBuf>) -> Self {
+        MadeFrom {
+            files: files.into_iter().map(|file| absolute(&file)).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Those files as they are now, with what `design` imports.
+    pub fn inputs(&self, design: &Design) -> Inputs {
+        let imported = design.imported_assets.iter().map(|asset| AssetPath {
+            written: PathBuf::from(&asset.path),
+            file: PathBuf::from(&asset.path),
+        });
+        let known = |file: &Path| self.assets.iter().any(|asset| asset.file == file);
+        let others = imported.filter(|asset| !known(&asset.file));
+        let assets: Vec<AssetPath> = self.assets.iter().cloned().chain(others).collect();
+        let files = self.files.iter().cloned();
+        match &self.entry {
+            Some(entry) => Inputs::new(entry, files, &assets),
+            None => Inputs::those(files.collect(), &assets),
+        }
+    }
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The E0510 reason for `hit`, as the caller spells them, saying to name another `instead`
 /// (`file`, `folder`).
-pub(crate) fn refusal(hit: &[&Path], instead: &str) -> String {
+pub fn refusal(hit: &[&Path], instead: &str) -> String {
     let names: Vec<String> = hit.iter().map(|p| format!("`{}`", p.display())).collect();
     let (is, it) = if hit.len() == 1 {
         ("is", "it")
@@ -237,7 +296,7 @@ pub(crate) fn refusal(hit: &[&Path], instead: &str) -> String {
 /// For all `targets` of a command at once, before the first is written or removed, and as late as
 /// that can be done. `Err` is the E0510 reason and names every one that is hit. A folder, a pipe or
 /// a device in the place of a target is left to the writer.
-pub(crate) fn keep(inputs: &Inputs, targets: &[PathBuf], instead: &str) -> Result<(), String> {
+pub fn keep(inputs: &Inputs, targets: &[PathBuf], instead: &str) -> Result<(), String> {
     let hit: Vec<&Path> = (targets.iter())
         .map(PathBuf::as_path)
         .filter(|target| inputs.hit(target))
@@ -250,7 +309,7 @@ pub(crate) fn keep(inputs: &Inputs, targets: &[PathBuf], instead: &str) -> Resul
 
 /// Why [`write`] wrote nothing, or not all.
 #[derive(Debug)]
-pub(crate) enum NotWritten {
+pub enum NotWritten {
     /// The E0510 reason: nothing was written.
     Source(String),
     Failed(PathBuf, std::io::Error),
@@ -261,11 +320,7 @@ pub(crate) enum NotWritten {
 ///
 /// Every file is opened without being emptied, and what was opened is compared with `inputs`
 /// before the first is changed.
-pub(crate) fn write(
-    inputs: &Inputs,
-    files: &[(PathBuf, &[u8])],
-    instead: &str,
-) -> Result<(), NotWritten> {
+pub fn write(inputs: &Inputs, files: &[(PathBuf, &[u8])], instead: &str) -> Result<(), NotWritten> {
     let targets: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
     keep(inputs, &targets, instead).map_err(NotWritten::Source)?;
     // The files that are new here, to take away again when nothing is to be written.
@@ -367,6 +422,43 @@ mod tests {
         std::fs::remove_file(design).unwrap();
         let held = inputs.files[0]._held.as_ref().unwrap().metadata().unwrap();
         assert_eq!((held.nlink(), disk(&held)), (0, inputs.files[0].disk));
+    }
+
+    /// A design that is kept: what it was loaded from, what governs it, and what its imports lead to.
+    #[test]
+    fn the_files_of_a_kept_design_are_known_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let import = "import_geometry tray \"tray.stl\";\npub fn one() -> Solid { return tray; }\n";
+        std::fs::write(at("d.datum"), import).unwrap();
+        for name in ["store.stl", "datum.toml", "datum-names.toml"] {
+            std::fs::write(at(name), "").unwrap();
+        }
+        std::os::unix::fs::symlink("store.stl", at("tray.stl")).unwrap();
+        let module = crate::pipeline::LoadedModule::from_path(&at("d.datum"));
+        let inputs = module.made_from.inputs(&Design::default());
+        for (name, hit) in [
+            ("d.datum", true),
+            ("store.stl", true),
+            ("tray.stl", true),
+            ("datum.toml", true),
+            ("datum-names.toml", true),
+            ("other.stl", false),
+        ] {
+            assert_eq!(inputs.hit(&at(name)), hit, "{name}");
+        }
+        // One that no file was loaded for has what the design itself imports.
+        let mut design = Design::default();
+        design.imported_assets.push(crate::ir::ImportedAsset {
+            path: at("tray.stl").display().to_string(),
+            format: crate::ir::AssetFormat::Stl,
+            content_hash: None,
+            root: None,
+            span: crate::Span::new(0, 0),
+        });
+        let inputs = MadeFrom::default().inputs(&design);
+        assert!(inputs.hit(&at("store.stl")) && inputs.hit(&at("tray.stl")));
+        assert!(!inputs.hit(&at("d.datum")));
     }
 
     #[test]

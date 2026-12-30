@@ -7,23 +7,24 @@
 //! nobody can say for certain which they are, nothing is proven about the scene either
 //! ([`Named::unsure`]).
 
-#[cfg(feature = "occt")]
 mod references;
 
+use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{self, Read};
-use std::path::Path;
-#[cfg(feature = "occt")]
-use std::{collections::BTreeSet, io::BufReader, path::PathBuf};
+use std::io::{self, BufReader, Read};
+use std::path::{Path, PathBuf};
 
-use datum_core::geom::asset::{guarded, FileStamp};
-use datum_core::ir::Design;
 use sha2::{Digest, Sha256};
 
-use crate::gate_cache::hex;
+use crate::geom::asset::{guarded, FileStamp};
+use crate::ir::Design;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// What is in a file, read in pieces: it may be larger than the memory.
-pub(crate) struct Contents {
+pub struct Contents {
     /// The SHA-256, in hex.
     pub sha: String,
     /// Whether it may load another file when it is read as STEP ([`names_other_files`]).
@@ -31,6 +32,7 @@ pub(crate) struct Contents {
 }
 
 impl Contents {
+    /// `Err` also for what is no regular file.
     pub fn of(path: &Path) -> io::Result<Self> {
         // A pipe would wait for somebody to write into it.
         if !std::fs::metadata(path)?.is_file() {
@@ -66,7 +68,7 @@ impl Contents {
 
 /// The imported files of a design: what the key of a cached verdict holds of them.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Fingerprints {
+pub struct Fingerprints {
     /// The path of each and the SHA-256 of what is in it.
     pub contents: Vec<(String, String)>,
     /// Each file as it was then: a verdict is not stored when one changed since
@@ -76,7 +78,7 @@ pub(crate) struct Fingerprints {
 
 /// `Err` (which file, and why) when one cannot be fingerprinted whole ([`asset_digest`]): no
 /// verdict about this design may be stored or reused.
-pub(crate) fn fingerprints(design: &Design) -> Result<Fingerprints, String> {
+pub fn fingerprints(design: &Design) -> Result<Fingerprints, String> {
     let mut all = Fingerprints::default();
     for a in &design.imported_assets {
         let (content, stamp) =
@@ -92,21 +94,21 @@ pub(crate) fn fingerprints(design: &Design) -> Result<Fingerprints, String> {
 /// read, it changed while it was read, or it is a STEP file that names other files
 /// ([`names_other_files`]: the kernel's import reads those too, and no key holds their bytes).
 /// With the digest, the file's [`FileStamp`] from before the read.
-fn asset_digest(asset: &datum_core::ir::ImportedAsset) -> Result<(String, FileStamp), String> {
+fn asset_digest(asset: &crate::ir::ImportedAsset) -> Result<(String, FileStamp), String> {
     let path = Path::new(&asset.path);
     let stamp = guarded(asset)?;
     let contents = Contents::of(path).map_err(|e| format!("cannot be read: {e}"))?;
     if FileStamp::now(path).as_ref() != Some(&stamp) {
         return Err("changed while it was read".into());
     }
-    if asset.format == datum_core::ir::AssetFormat::Step && contents.names_others {
+    if asset.format == crate::ir::AssetFormat::Step && contents.names_others {
         return Err("references other files (STEP external references)".into());
     }
     Ok((contents.sha, stamp))
 }
 
 /// The first asset of `stamps` whose file is no longer as it was fingerprinted.
-pub(crate) fn changed_asset(stamps: &[(String, FileStamp)]) -> Option<&str> {
+pub fn changed_asset(stamps: &[(String, FileStamp)]) -> Option<&str> {
     stamps
         .iter()
         .find(|(path, stamp)| FileStamp::now(Path::new(path)).as_ref() != Some(stamp))
@@ -155,9 +157,8 @@ fn names_other_files(bytes: &[u8]) -> bool {
 }
 
 /// The files that a STEP file names for the kernel to read along with it.
-#[cfg(feature = "occt")]
 #[derive(Debug, Default)]
-pub(crate) struct Named {
+pub struct Named {
     /// Those that are not there too, whatever they are called: the kernel leaves such a component
     /// out for as long.
     pub files: BTreeSet<PathBuf>,
@@ -168,8 +169,7 @@ pub(crate) struct Named {
 /// The files the kernel may read along with the STEP file `path`, absolute as it gets it; not what
 /// those name in turn. Only what the entities say that refer to files ([`references`]), wherever
 /// that lies: the kernel follows an absolute path and one out of the project like any other.
-#[cfg(feature = "occt")]
-pub(crate) fn other_files(path: &Path) -> Named {
+pub fn other_files(path: &Path) -> Named {
     let read = File::open(path).and_then(|f| references::References::read(BufReader::new(f)));
     let references = match read {
         Ok(references) => references,
@@ -202,11 +202,47 @@ pub(crate) fn other_files(path: &Path) -> Named {
     named
 }
 
+/// A file that the kernel reads for an import.
+pub struct Followed<S> {
+    pub path: PathBuf,
+    /// What was asked about it before it was read.
+    pub before: S,
+    /// The SHA-256 of what is in it, in hex; `None`: it cannot be read.
+    pub sha: Option<String>,
+    /// Why nobody knows all that the kernel reads along with it, as the rest of a sentence about it.
+    pub unsure: Option<String>,
+}
+
+/// `files`, which the kernel will read, and all that it may read along with them, each once.
+/// `before` is asked about each file before it is read.
+pub fn follow<S>(files: Vec<PathBuf>, before: impl Fn(&Path) -> S) -> Vec<Followed<S>> {
+    let mut all: Vec<Followed<S>> = Vec::new();
+    let mut open = files;
+    while let Some(path) = open.pop() {
+        if all.iter().any(|f| f.path == path) {
+            continue;
+        }
+        let before = before(&path);
+        let contents = Contents::of(&path).ok();
+        let mut unsure = None;
+        if contents.as_ref().is_some_and(|c| c.names_others) {
+            let named = other_files(&path);
+            open.extend(named.files);
+            unsure = named.unsure;
+        }
+        all.push(Followed {
+            path,
+            before,
+            sha: contents.map(|c| c.sha),
+            unsure,
+        });
+    }
+    all
+}
+
 /// Where the kernel looks for a component, as it writes that down (`OSD_Path::AbsolutePath`).
-#[cfg(feature = "occt")]
 struct Place(PathBuf);
 
-#[cfg(feature = "occt")]
 impl Place {
     /// `None`: it would not look where the name says.
     fn of(main: &Path, name: &str) -> Option<Self> {
@@ -234,7 +270,7 @@ impl Place {
     }
 
     fn file(&self) -> PathBuf {
-        crate::display::source::clean(&self.0)
+        crate::module::clean(&self.0)
     }
 
     /// Whether the path goes back or stays on its way to `file`, and that may lead elsewhere: over
@@ -250,16 +286,19 @@ impl Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate_cache::sha_hex;
+
+    fn sha_hex(bytes: &[u8]) -> String {
+        hex(&Sha256::digest(bytes))
+    }
 
     /// An imported asset at `path` (a descriptor as the rooted loader leaves it).
-    fn asset(path: &std::path::Path, root: &std::path::Path) -> datum_core::ir::ImportedAsset {
-        datum_core::ir::ImportedAsset {
+    fn asset(path: &std::path::Path, root: &std::path::Path) -> crate::ir::ImportedAsset {
+        crate::ir::ImportedAsset {
             path: path.to_string_lossy().into_owned(),
-            format: datum_core::ir::AssetFormat::Step,
+            format: crate::ir::AssetFormat::Step,
             content_hash: None,
             root: Some(root.to_string_lossy().into_owned()),
-            span: datum_core::Span::new(0, 1),
+            span: crate::Span::new(0, 1),
         }
     }
 
@@ -418,7 +457,6 @@ mod tests {
     }
 
     /// Whichever entity the kernel takes the name from, and however that is written.
-    #[cfg(feature = "occt")]
     #[test]
     fn every_way_to_name_another_file_finds_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -466,7 +504,6 @@ mod tests {
     }
 
     /// Any string of the file could be the path of something large.
-    #[cfg(feature = "occt")]
     #[test]
     fn a_file_that_is_only_mentioned_is_not_loaded() {
         let dir = tempfile::tempdir().unwrap();
@@ -483,7 +520,7 @@ mod tests {
     }
 
     /// The kernel takes away one part of the path for each `../` of the next name, also a `.`.
-    #[cfg(all(feature = "occt", unix))]
+    #[cfg(unix)]
     #[test]
     fn a_path_that_may_lead_elsewhere_is_said() {
         let dir = tempfile::tempdir().unwrap();

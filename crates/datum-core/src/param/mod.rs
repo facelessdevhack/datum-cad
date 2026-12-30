@@ -869,6 +869,8 @@ pub struct ParametricCompile {
     /// The printer calibration it was built with (LANGUAGE.md §11.4; [`Self::at_pins`] and
     /// the reference build use it again).
     pub calibration: crate::calibration::Calibration,
+    /// The files it was loaded from.
+    pub made_from: crate::writes::MadeFrom,
 }
 
 /// The emitted call a parametric compile exports ([`ParametricCompile::entry`]).
@@ -1035,6 +1037,8 @@ pub fn compile_parametric_calibrated(
         // The calibration of a parametric compile is its own argument.
         CompileInput::Path(path) | CompileInput::CalibratedPath(path, _) => {
             let loaded = crate::module::load(path);
+            out.made_from =
+                crate::writes::MadeFrom::entry(path, &loaded.module_paths, &loaded.asset_paths);
             out.source = loaded.source;
             out.files = loaded.files;
             out.diagnostics = loaded.diagnostics;

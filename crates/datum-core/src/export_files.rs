@@ -3,29 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The files that no export writes over or removes: those the design was made from. `()` knows none.
-pub trait KeptFiles {
-    /// `Err`: the reason, when one of `touched` would harm one of them.
-    fn keep(&self, touched: &[PathBuf]) -> Result<(), String>;
-    /// Whether what a rename has just moved from `target` to `aside` is one of them.
-    fn moved(&self, target: &Path, aside: &Path) -> bool;
-    /// The reason for having found `target` to be one.
-    fn refusal(&self, target: &Path) -> String;
-}
-
-impl KeptFiles for () {
-    fn keep(&self, _: &[PathBuf]) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn moved(&self, _: &Path, _: &Path) -> bool {
-        false
-    }
-
-    fn refusal(&self, target: &Path) -> String {
-        format!("`{}` is read by the design", target.display())
-    }
-}
+use crate::writes::{keep, refusal, Inputs};
 
 /// The paths of one part's two files in `dir`.
 pub fn part_paths(dir: &Path, stem: &str) -> (PathBuf, PathBuf) {
@@ -78,7 +56,7 @@ pub fn export_profile(what: &str, t0: std::time::Instant) {
 pub struct Staging<'a> {
     dir: PathBuf,
     /// What no commit writes over or removes.
-    inputs: &'a dyn KeptFiles,
+    inputs: &'a Inputs,
     staging: tempfile::TempDir,
     /// Where the files are staged.
     pub new_dir: PathBuf,
@@ -87,7 +65,7 @@ pub struct Staging<'a> {
 
 impl<'a> Staging<'a> {
     /// A staging directory in `dir` (which must exist). `Err`: the E0510 reason.
-    pub fn new(dir: &Path, inputs: &'a dyn KeptFiles) -> Result<Self, String> {
+    pub fn new(dir: &Path, inputs: &'a Inputs) -> Result<Self, String> {
         let staging = tempfile::Builder::new()
             .prefix(".datum-export-")
             .tempdir_in(dir)
@@ -125,11 +103,12 @@ impl<'a> Staging<'a> {
     pub fn commit_removing(self, targets: &[PathBuf], removed: &[PathBuf]) -> Result<(), String> {
         let untouched = || format!("nothing was written to `{}`", self.dir.display());
         let touched: Vec<PathBuf> = targets.iter().chain(removed).cloned().collect();
-        (self.inputs.keep(&touched)).map_err(|why| format!("{why} — {}", untouched()))?;
+        keep(self.inputs, &touched, "folder").map_err(|why| format!("{why} — {}", untouched()))?;
         let source = |target: &Path, aside: &Path| self.inputs.moved(target, aside);
         match commit_staged(&self.new_dir, &self.old_dir, (targets, removed), &source) {
             Err(CommitError::Source(path)) => {
-                Err(format!("{} — {}", self.inputs.refusal(&path), untouched()))
+                let why = refusal(&[&path], "folder");
+                Err(format!("{why} — {}", untouched()))
             }
             Ok(()) => Ok(()),
             Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),

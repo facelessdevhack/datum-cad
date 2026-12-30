@@ -3342,6 +3342,7 @@ mod tests {
             design: res.design.expect("design"),
             root,
             source_map,
+            made_from: Default::default(),
         });
         let sess = LoweredSession::build(&shared).expect("build session");
         (shared, Arc::new(Mutex::new(sess)))
@@ -3885,6 +3886,7 @@ mod tests {
             sh.source_map.clone(),
             Vec::new(),
             None,
+            Default::default(),
         );
 
         Python::initialize();

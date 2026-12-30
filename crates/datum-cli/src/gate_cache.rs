@@ -27,7 +27,7 @@
 //! - the CONTENT (SHA-256) of every imported asset file the IR references. With a file that
 //!   cannot be fingerprinted whole (a STEP that names other files, which the kernel reads too)
 //!   nothing is stored or reused, nor is a verdict stored when a file changed during the run
-//!   ([`crate::imported_files`]);
+//!   ([`datum_core::imported_files`]);
 //! - the deliverable roots (the `emit`s' shapes, in order);
 //! - every switch the proofs read: `DATUM_JOINT_KERNEL`, `DATUM_JOINT_MEMO`,
 //!   `DATUM_INSERTION_EXHAUSTIVE`, `DATUM_GEOM_MEMO`, `DATUM_MESH_COLLISION`,
@@ -66,11 +66,11 @@ use std::time::SystemTime;
 
 use datum_core::discharge::Status;
 use datum_core::geom::asset::FileStamp;
+use datum_core::imported_files::{changed_asset, fingerprints};
 use datum_core::ir::{Design, ShapeId};
 use datum_core::joint::{KernelProof, ProofLine};
 use sha2::{Digest, Sha256};
 
-use crate::imported_files::{changed_asset, fingerprints};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).

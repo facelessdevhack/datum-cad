@@ -113,8 +113,12 @@ pub mod check;
 pub mod configure;
 pub mod eval;
 pub mod export_files;
+/// What the kernel reads for the imports of a design.
+pub mod imported_files;
 /// The numbers of a whole design that can be tried out without editing it.
 pub mod tune;
+/// The files of the user's that no command and no call writes over.
+pub mod writes;
 // Parametric export, Phase 1: the expression graph over a part function's parameters
 // and the evaluator's symbolic shadow of every number (`Design::param`). Pure, no OCCT.
 pub mod fit;

@@ -19,6 +19,7 @@ use crate::ast::Program;
 use crate::diag::Diagnostic;
 use crate::joints::JointRequest;
 use crate::units::Quantity;
+use crate::writes::MadeFrom;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -837,6 +838,8 @@ pub struct LoadedModule {
     pub contexts: Vec<ContextMeta>,
     /// Printer calibration applied during evaluation (defaults to `None`).
     pub calibration: crate::calibration::Calibration,
+    /// The files it was loaded from.
+    pub made_from: MadeFrom,
 }
 
 impl LoadedModule {
@@ -865,6 +868,7 @@ impl LoadedModule {
             functions,
             contexts,
             calibration: None,
+            made_from: MadeFrom::entry(entry, &raw.module_paths, &raw.asset_paths),
         }
     }
 
@@ -909,6 +913,7 @@ impl LoadedModule {
             functions,
             contexts,
             calibration: None,
+            made_from: MadeFrom::default(),
         }
     }
 

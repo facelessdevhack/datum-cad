@@ -71,10 +71,10 @@
 
 #[cfg(feature = "occt")]
 use datum_core::assembly::build_graph_for;
-use datum_core::export_files::{cannot_make, in_export_dir, KeptFiles, Staging};
 pub use datum_core::export_files::export_profile;
 #[cfg(feature = "occt")]
 use datum_core::export_files::part_paths;
+use datum_core::export_files::{cannot_make, in_export_dir, Staging};
 #[cfg(feature = "occt")]
 use datum_core::geom::GeometryError;
 use datum_core::geom::StlOptions;
@@ -88,20 +88,6 @@ use datum_occt::part_files::{
     build_parts, stage_parts as stage_files, BuiltParts, Folders, NotStaged,
 };
 use std::path::{Path, PathBuf};
-
-impl KeptFiles for crate::writes::Inputs {
-    fn keep(&self, touched: &[PathBuf]) -> Result<(), String> {
-        crate::writes::keep(self, touched, "folder")
-    }
-
-    fn moved(&self, target: &Path, aside: &Path) -> bool {
-        self.moved(target, aside)
-    }
-
-    fn refusal(&self, target: &Path) -> String {
-        crate::writes::refusal(&[target], "folder")
-    }
-}
 
 /// A refused / failed export: what to print and the exit code.
 pub struct ExportError {

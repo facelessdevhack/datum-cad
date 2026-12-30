@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -22,7 +22,7 @@ use pyo3::types::{PyBool, PyBytes, PyList, PyString, PyTuple};
 use crate::design::PyDesign;
 use crate::session::{
     extract_length_mm, extract_scalar, extract_vec3_scalar, lock_session, DesignShared,
-    LoweredSession, PyBody, SharedSession,
+    LoweredSession, PyBody, SharedSession, Target,
 };
 
 /// Maximum image dimension supported by `datum-render` (`offscreen::LARGEST`).
@@ -721,7 +721,9 @@ pub(crate) fn encode_png_rgb(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<
     Ok(out)
 }
 
-fn write_png_atomic(path: &Path, bytes: &[u8]) -> Result<String, String> {
+fn write_png_atomic(target: &Target, bytes: &[u8]) -> Result<String, String> {
+    target.keep()?;
+    let path = target.path.as_path();
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| {
@@ -986,18 +988,31 @@ fn render_handles_to_png(
 
 fn finish_render_result(
     py: Python<'_>,
-    path: Option<PathBuf>,
+    target: Option<Target>,
     png_bytes: Vec<u8>,
 ) -> PyResult<Py<PyAny>> {
-    match path {
-        Some(out_path) => {
+    match target {
+        Some(target) => {
             let written = py
-                .detach(move || write_png_atomic(&out_path, &png_bytes))
+                .detach(move || write_png_atomic(&target, &png_bytes))
                 .map_err(PyRuntimeError::new_err)?;
             Ok(PyString::new(py, &written).into_any().unbind())
         }
         None => Ok(PyBytes::new(py, &png_bytes).into_any().unbind()),
     }
+}
+
+/// The file that `opts` asks for, if any.
+fn target_of(
+    py: Python<'_>,
+    shared: &DesignShared,
+    opts: &RenderOptions,
+) -> PyResult<Option<Target>> {
+    let Some(path) = opts.path.as_deref() else {
+        return Ok(None);
+    };
+    let target = py.detach(|| shared.target(path));
+    target.map(Some).map_err(PyRuntimeError::new_err)
 }
 
 /// Render a `Design` (reusing its cached `LoweredSession`).
@@ -1006,7 +1021,7 @@ pub(crate) fn render_design_png(
     design: &PyDesign,
     opts: RenderOptions,
 ) -> PyResult<Py<PyAny>> {
-    let out_path = opts.path.clone();
+    let target = target_of(py, &design.shared, &opts)?;
     let png_bytes = py
         .detach(move || -> Result<Vec<u8>, RenderError> {
             let (shared, session): (Arc<DesignShared>, SharedSession) = design
@@ -1050,7 +1065,7 @@ pub(crate) fn render_design_png(
         })
         .map_err(RenderError::into_py_err)?;
 
-    finish_render_result(py, out_path, png_bytes)
+    finish_render_result(py, target, png_bytes)
 }
 
 /// Render a single `Body` (including `Body.moved(...)` / `Body.rotated(...)` handles).
@@ -1059,7 +1074,7 @@ pub(crate) fn render_body_png(
     body: &PyBody,
     opts: RenderOptions,
 ) -> PyResult<Py<PyAny>> {
-    let out_path = opts.path.clone();
+    let target = target_of(py, &body.shared, &opts)?;
     let session = Arc::clone(&body.session);
     let handle = body.handle;
     let title = body.name.clone();
@@ -1070,7 +1085,7 @@ pub(crate) fn render_body_png(
         })
         .map_err(RenderError::into_py_err)?;
 
-    finish_render_result(py, out_path, png_bytes)
+    finish_render_result(py, target, png_bytes)
 }
 
 /// Top-level `datum.render_png(target, ...)` dispatching on `Design` or `Body`.
@@ -1170,6 +1185,7 @@ mod tests {
             design: res.design.expect("design"),
             root,
             source_map,
+            made_from: Default::default(),
         })
     }
 

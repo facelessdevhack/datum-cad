@@ -63,7 +63,6 @@ mod fusion_sync;
 mod gaps;
 mod gate_cache;
 mod help;
-mod imported_files;
 mod inspect;
 mod laser;
 mod machine;
@@ -87,8 +86,8 @@ mod spring_report;
 mod threemf;
 mod verdict_cache;
 mod web_assets;
-mod writes;
 
+pub(crate) use datum_core::writes;
 use requirements::Within;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the

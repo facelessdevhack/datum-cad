@@ -25,12 +25,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use datum_core::imported_files::Contents;
+#[cfg(feature = "occt")]
+use datum_core::imported_files::{follow, Followed};
 use datum_core::module::{canonicalize_existing_prefix, resolve_entry};
 use datum_core::naming::find_up;
 use serde::{Deserialize, Serialize};
 
 use crate::gate_cache::{sha_hex, DATUM_VERSION, SOURCE_HASH, SWITCHES};
-use crate::imported_files::Contents;
 
 /// What one build was made from, each file as the build read it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -298,29 +300,15 @@ impl Source {
     /// These files, which the kernel will read, and all that it may read along with them.
     #[cfg(feature = "occt")]
     pub fn imported(files: Vec<PathBuf>) -> Vec<Self> {
-        let mut listed: Vec<Source> = Vec::new();
-        let mut open = files;
-        while let Some(path) = open.pop() {
-            if listed.iter().any(|s| s.path == path) {
-                continue;
-            }
-            let stamp = Stamp::of(&path).ok();
-            let contents = Contents::of(&path).ok();
-            let mut unfollowed = None;
-            if contents.as_ref().is_some_and(|c| c.names_others) {
-                let named = crate::imported_files::other_files(&path);
-                open.extend(named.files);
-                unfollowed = named.unsure;
-            }
-            listed.push(Source {
-                content: contents.map(|c| c.sha),
-                path,
-                stamp,
-                by_kernel: true,
-                unfollowed,
-            });
-        }
-        listed
+        let followed = follow(files, |path| Stamp::of(path).ok()).into_iter();
+        let source = |file: Followed<Option<Stamp>>| Source {
+            path: file.path,
+            stamp: file.before,
+            content: file.sha,
+            by_kernel: true,
+            unfollowed: file.unsure,
+        };
+        followed.map(source).collect()
     }
 
     /// It was not there for the build, which did without it.

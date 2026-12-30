@@ -25,6 +25,9 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     gear.rs                  involute gear geometry helpers
     module.rs                Go-style module loader (import, pub visibility)
     naming.rs                part names (`part.name = "…"`): plain-name rule, distinct-part checks, the project file `datum.toml` (convention; `[tree]` folder rules, E0950), the name registry (E0200–E0210, W0200–W0202)
+    writes.rs                the files that a design was made from, which no command and no call from Python writes over (E0510): `Inputs` of a run, `MadeFrom` of a design that is kept
+    imported_files.rs        what the kernel reads for an import: the STEP files that a STEP file names, and what is in them for the key of a cached verdict
+    export_files.rs          the files of an export: staged, then moved into place all at once
     partlist.rs              the part list `datum names csv`: `[partlist]` columns of datum.toml (E0965), rows, CSV for Excel, registry dates (W0965, W0966)
     part_list.rs             the part list of the exploded sheet: what every body of one assembly is called and which are the same thing, by the names and rules of the bill of materials and the print plan
     context.rs               module `context` parameters: lowered to leading fn parameters + passing at calls (E0122–E0128, N0002)
@@ -323,7 +326,7 @@ deliverable roots, the imported assets' contents, every proof switch (`DATUM_JOI
 of the compiler sources (`datum-core/src`, the `datum-occt` shim, `datum-cli/src`, plus the
 workspace `Cargo.lock` and the crates' manifests — `crates/datum-cli/build.rs`), the version of the kernel (with a hash of its sources) and the datum version; anything else
 is a miss. For a design that imports a STEP which names other files it is off, as the verdict
-cache below is (`crates/datum-cli/src/imported_files.rs`). FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
+cache below is (`crates/datum-core/src/imported_files.rs`). FAIL and INDETERMINATE verdicts are cached too (`--allow-indeterminate` only
 changes the write decision). A threaded ride also uses this cache for the circulation verdict
 of the emitted assembly, including its certified link-to-structure clearance, motion report
 and diagnostics. The same verdict is required when `verify` uses the ride's insertion order

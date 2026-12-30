@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use datum_core::assembly::Transform;
@@ -22,6 +22,7 @@ use datum_core::geom::{
 use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::part_plan::single_part_pose;
 use datum_core::units::Dimension;
+use datum_core::writes::{self, Inputs, MadeFrom};
 use datum_occt::{MemoryGeomCache, OcctBackend};
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
@@ -87,9 +88,38 @@ pub(crate) struct DesignShared {
     pub design: Design,
     pub root: ShapeId,
     pub source_map: SourceMap,
+    /// The files that no write of this design may harm.
+    pub made_from: MadeFrom,
+}
+
+/// A file to write, and the files of the design that it must not be.
+pub(crate) struct Target {
+    pub path: PathBuf,
+    inputs: Inputs,
+}
+
+impl Target {
+    /// Ask right before the write. `Err`: the `E0510` of the command, for a file of the design.
+    pub(crate) fn keep(&self) -> Result<(), String> {
+        writes::keep(&self.inputs, std::slice::from_ref(&self.path), "file")
+            .map_err(|why| format!("[E0510] Error: {why} — nothing was written"))
+    }
 }
 
 impl DesignShared {
+    pub(crate) fn inputs(&self) -> Inputs {
+        self.made_from.inputs(&self.design)
+    }
+
+    /// `path` as a target of this design, asked about ([`Target::keep`]) before the work begins.
+    pub(crate) fn target(&self, path: &Path) -> Result<Target, String> {
+        let target = Target {
+            path: path.to_path_buf(),
+            inputs: self.inputs(),
+        };
+        target.keep().map(|()| target)
+    }
+
     pub(crate) fn effective_name(&self) -> String {
         self.design
             .part_name(self.root)
@@ -1649,7 +1679,8 @@ impl PyBody {
     /// Render this body (including any `moved()` / `rotated()` transform) to a PNG image.
     ///
     /// Returns raw PNG `bytes` when `path` is `None`, or writes the PNG file (creating parent
-    /// directories as needed) and returns the resolved path `str`.
+    /// directories as needed; `E0510` for a file that the design was made from) and returns the
+    /// resolved path `str`.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (path=None, views=None, section=None, color_by="body", width=1200, height=900, zoom=1.0))]
     pub fn render_png(
@@ -1820,6 +1851,7 @@ mod tests {
             design: res.design.expect("design"),
             root,
             source_map,
+            made_from: Default::default(),
         })
     }
 
@@ -2029,6 +2061,7 @@ mod tests {
             shared.source_map.clone(),
             Vec::new(),
             None,
+            Default::default(),
         );
 
         let tmp = std::env::temp_dir().join("datum_py_stage1_pathlike_test.datum");

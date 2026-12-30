@@ -978,6 +978,7 @@ mod tests {
             design: res.design.expect("design"),
             root,
             source_map,
+            made_from: Default::default(),
         })
     }
 
