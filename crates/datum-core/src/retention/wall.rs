@@ -1245,7 +1245,7 @@ pub(super) mod tests {
         Pair::new(moving, still, slid)
     }
 
-    fn ring(r: f64) -> Vec<Point> {
+    pub(in crate::retention) fn ring(r: f64) -> Vec<Point> {
         (0..96)
             .map(|k| turned([r, 0.0], TAU * f64::from(k) / 96.0))
             .collect()

@@ -1533,7 +1533,7 @@ fn mesh_of(backend: &mut impl GeometryBackend, h: Handle) -> Option<MeshInstance
 #[cfg(test)]
 mod tests {
     use super::super::turns::ANY;
-    use super::super::wall::tests::{pair, random, tube};
+    use super::super::wall::tests::{pair, random, ring, tube};
     use super::*;
 
     /// The corners of a box `wide` by `high` from its middle on.
@@ -1661,5 +1661,30 @@ mod tests {
             }
         }
         assert!(cuts > 20, "{cuts}");
+    }
+
+    // Value: protects=a room gets another size only where nothing is free between the two: a pin in the narrow end of
+    // a hollow sled comes out of it, moves over and goes back beside it, where the first room has no place for
+    // it; fails_when=only the edges of the two rooms are asked where they meet; why_new=on bars that
+    // get thinner all between two rooms is shut anyway; seam=none
+    #[test]
+    fn a_room_is_cut_only_where_all_between_its_sizes_is_shut() {
+        for (wall, cut) in [(2.0, false), (4.6, true)] {
+            // (The pin is in the narrow end for the first 10 mm, and in the wide hollow behind it all the way.)
+            let narrow = tube(&ring(wall), &ring(0.8), (0.0, 5.0));
+            let hollow = tube(&ring(7.0), &ring(4.5), (-20.0, 5.0));
+            let pin = tube(&ring(0.5), &ring(1e-3), (-1.0, 10.0));
+            let both = pair(
+                vec![narrow, hollow],
+                vec![pin],
+                SIZES[1].most(),
+                &[(-PI, PI)],
+            );
+            let mut cage = Cage::new(both, 1.0, &[ANY], [Some(15.0), None]);
+            cage.longest[0] = Some(cage.now.clone());
+            cage.cut_up(false);
+            let plays = cage.both.map(|room| room.ways[0].plays.clone());
+            assert_eq!(plays.is_some(), cut, "{wall}: {plays:?}");
+        }
     }
 }
