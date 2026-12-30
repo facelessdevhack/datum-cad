@@ -7,7 +7,7 @@ geometry: collisions, motion over its whole range, mounting order, strength.
 | You want to | Read |
 | --- | --- |
 | **write `.datum` source** (the common case) | **[`docs/QUICKSTART.md`](docs/QUICKSTART.md)**, 5 KB. Parts that move, or are screwed or sprung: [`docs/MECHANISMS.md`](docs/MECHANISMS.md) too. Then write. |
-| **test, measure or export a design from Python**: many sizes, numbers, a test suite | [`docs/PYTHON.md`](docs/PYTHON.md), 6 KB |
+| **test, measure or export a design from Python**: many sizes, numbers, a test suite | [`docs/PYTHON.md`](docs/PYTHON.md), 7 KB |
 | **show the design to your user** and hear what they say about it | [`docs/VIEWER_AGENT.md`](docs/VIEWER_AGENT.md) |
 | **change the compiler** (Rust) | [`docs/COMPILER.md`](docs/COMPILER.md), and the gates and invariants below |
 | **report a bug** or ask for a feature | [`docs/FILING_ISSUES.md`](docs/FILING_ISSUES.md) |

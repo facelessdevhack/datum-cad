@@ -84,6 +84,7 @@ class TestGuides(unittest.TestCase):
         namespace = {
             "datum": datum,
             "mm": datum.mm,
+            "deg": datum.deg,
             "module": module,
             "d": design,
             "b": design.body("table"),
