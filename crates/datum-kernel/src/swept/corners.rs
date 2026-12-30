@@ -521,9 +521,6 @@ impl Sweep {
             if t < c.ta + 1e-6 * most || t > c.tb - 1e-6 * most {
                 continue;
             }
-            if distance(self.curve_xy(c.curve, c.ta), self.curve_xy(c.curve, c.tb)) < 2e-4 {
-                continue;
-            }
             // One part would be a corner and no border.
             if self.is_within_corners(i, c.ta, t) || self.is_within_corners(i, t, c.tb) {
                 continue;
@@ -1146,6 +1143,32 @@ mod tests {
         let mut s = beside_an_outline(Kind::Outline, 1e-9);
         assert!(!s.drop_empty());
         assert_eq!(s.life, [Life::Alive; 2]);
+    }
+
+    #[test]
+    fn a_short_wall_is_split_only_outside_its_corners() {
+        let wall = |off| {
+            let mut s = beside_an_outline(Kind::Outline, 1.0);
+            let line = Line::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), gp::DX);
+            s.curves.push(Curve {
+                c: Some(Arc::new(line.into())),
+                tb: 1e-4,
+                ..Curve::default()
+            });
+            s.node_xy = vec![[0.0, 0.0], [1e-4, 0.0]];
+            s.map.points = s.node_xy.clone();
+            s.chains[1].tb = 1e-4;
+            s.chains[1].split = Some(4e-5);
+            s.fill_table();
+            s.table.corners.iter_mut().for_each(|c| c.off = off);
+            s
+        };
+        let mut s = wall(1e-7);
+        assert!(s.divide_crossed());
+        assert_eq!(s.node_xy[2], [4e-5, 0.0]);
+        assert_eq!((s.chains[1].vb, s.chains[2].va), (2, 2));
+        assert_eq!(s.around[0][&2], [3, 4]);
+        assert!(!wall(4e-5).divide_crossed());
     }
 
     #[test]
