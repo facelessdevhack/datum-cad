@@ -215,8 +215,10 @@ claude mcp add datum -- /abs/path/target/release/datum mcp --bind 0.0.0.0:8123
 a full domain name (`mypc.example.org`) the page only says why it is refused.
 
 A browser lets every website the user visits connect to the viewer, wherever it is served. So the
-viewer refuses what the browser says another website asked for, and full domain names, since a website
-can point its own name at this machine. Programs that are no browser are not checked.
+viewer accepts a page only if it came from the very address and port that it connects to (`Origin` and
+`Host`), and none under a full domain name, which a website can point at this machine. A connection to
+`/ws` without an `Origin`, as programs that are no browser make it, is accepted under any name.
+
 `--any-origin` for `datum mcp` and `datum configure`, or `DATUM_VIEWER_ANY_ORIGIN=1` in the environment
 of either, lets in every website and every host name: any website the user visits can then see the
 design and write to you in their name.

@@ -27,7 +27,8 @@ pub(super) async fn own_page_only(request: Request, next: Next) -> Response {
             .collect()
     };
     // `?` escapes control characters.
-    tracing::warn!(host = ?said(header::HOST), origin = ?said(header::ORIGIN), why, "connection refused");
+    let (host, origin) = (said(header::HOST), said(header::ORIGIN));
+    tracing::warn!(?host, ?origin, why, "connection refused");
     let page = format!(
         "The datum viewer refused this: {why}.\n\n\
          Open the viewer by an IP address, as localhost, or by a computer name that has no dot \

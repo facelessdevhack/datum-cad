@@ -10,10 +10,10 @@ pub async fn connects(url: &str, origin: &str) -> u16 {
     let mut request = socket.into_client_request().unwrap();
     let origin = HeaderValue::from_bytes(origin.as_bytes()).unwrap();
     request.headers_mut().insert("Origin", origin);
-    let answer = match tokio_tungstenite::connect_async(request).await {
-        Ok((_, answer)) => answer.map(|_| None),
-        Err(Error::Http(answer)) => *answer,
+    let status = match tokio_tungstenite::connect_async(request).await {
+        Ok((_, answer)) => answer.status(),
+        Err(Error::Http(answer)) => answer.status(),
         Err(e) => panic!("{e}"),
     };
-    answer.status().as_u16()
+    status.as_u16()
 }
