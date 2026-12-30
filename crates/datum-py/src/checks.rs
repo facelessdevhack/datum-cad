@@ -1611,20 +1611,26 @@ pub(crate) fn extract_body_name_list(
     Ok(names)
 }
 
-fn validate_body_names<'a>(
+fn resolve_name_list(
     sess: &LoweredSession,
-    names: impl IntoIterator<Item = &'a str>,
-) -> Result<(), CheckError> {
-    for wanted in names {
-        if !sess.bodies.iter().any(|b| b.name == wanted) {
-            let avail: Vec<String> = sess.bodies.iter().map(|b| format!("{:?}", b.name)).collect();
-            return Err(CheckError::Key(format!(
-                "no body named {wanted:?}; available: [{}]",
-                avail.join(", ")
-            )));
-        }
+    names: &[String],
+) -> Result<Vec<String>, CheckError> {
+    names
+        .iter()
+        .map(|w| sess.resolve_body_name(w).map_err(CheckError::Key))
+        .collect()
+}
+
+fn resolve_move_map(
+    sess: &LoweredSession,
+    move_map: &BTreeMap<String, RigidTransformSpec>,
+) -> Result<BTreeMap<String, RigidTransformSpec>, CheckError> {
+    let mut resolved = BTreeMap::new();
+    for (k, v) in move_map {
+        let canonical = sess.resolve_body_name(k).map_err(CheckError::Key)?;
+        resolved.insert(canonical, v.clone());
     }
-    Ok(())
+    Ok(resolved)
 }
 
 fn apply_rigid_spec(
@@ -1727,16 +1733,17 @@ pub(crate) fn check_collisions_override(
     exclude: &[String],
     include_hardware: bool,
 ) -> Result<PyCollisionCheckReport, CheckError> {
-    validate_body_names(
-        sess,
-        move_map
-            .keys()
-            .map(String::as_str)
-            .chain(exclude.iter().map(String::as_str)),
-    )?;
+    let resolved_moves = resolve_move_map(sess, move_map)?;
+    let resolved_exclude = resolve_name_list(sess, exclude)?;
 
     let mark = sess.backend.arena_mark();
-    let res = check_collisions_override_inner(sess, exhaustive, move_map, exclude, include_hardware);
+    let res = check_collisions_override_inner(
+        sess,
+        exhaustive,
+        &resolved_moves,
+        &resolved_exclude,
+        include_hardware,
+    );
     let _ = sess.backend.arena_truncate(mark);
     res
 }
@@ -1915,23 +1922,18 @@ pub(crate) fn check_sweep_on(
     stop_on_collision: bool,
     include_start: bool,
 ) -> Result<PySweepCheckReport, CheckError> {
-    validate_body_names(
-        sess,
-        swept_names
-            .iter()
-            .map(String::as_str)
-            .chain(exclude.iter().map(String::as_str))
-            .chain(move_map.keys().map(String::as_str)),
-    )?;
+    let resolved_swept = resolve_name_list(sess, swept_names)?;
+    let resolved_exclude = resolve_name_list(sess, exclude)?;
+    let resolved_moves = resolve_move_map(sess, move_map)?;
 
     let outer_mark = sess.backend.arena_mark();
     let res = check_sweep_on_inner(
         sess,
-        swept_names,
+        &resolved_swept,
         delta,
         steps,
-        exclude,
-        move_map,
+        &resolved_exclude,
+        &resolved_moves,
         include_hardware,
         stop_on_collision,
         include_start,

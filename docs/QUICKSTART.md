@@ -43,8 +43,15 @@ fn main() {
 - Most builtin names cannot be your function's name (`E0100`, "shadows the builtin"): not `fixture`, `box`, `cut`, `move`,
   `joint`, `mesh` or `bolt`. `datum check` tells you.
 - Lists `[T]` hold one type and are never empty; tuples `(a, b)` have two or more parts. `..xs` stands only in the argument list
-  of `union`, `fuse`, `assembly` and `label`.
+  of `union`, `fuse`, `assembly` and `label` (including `fuse(..[f(i) for i in 0..n])`).
 - `clearance(a, b)` and `interference(a, b)` stand only inside `obligation(…)`.
+
+## Per-part settings, modules & multi-variant `context`
+
+- **Per-part properties** (set on a final part binding before `assembly(…)` or `emit`): `p.material = pla;` (`petg`, `abs`, `steel_1018`, `al_6061`, …), `p.process = fdm;`, `p.print_up = (0, 1, 0);` (direction pointing away from the build plate in `p`'s modeling frame).
+- **Norm hardware** inside `bolt(a, b, …)`: `cap_screw(M3, 10)`, `hex_nut(M3)`, `plain_washer(M3)`, `ball_bearing(608)`. Designation arguments are static tokens (`M3`, `10`), not struct fields.
+- **Sibling modules**: `import "parts.datum";` (or `import "parts";`) loads `parts.datum` in the same folder; call its `pub fn` items as `parts::gear(…)`. Each file has its own scope (`pub struct` / `pub fn` to share).
+- **Multi-variant `context` pattern**: declare `context cfg: Cfg = Cfg { ratio: 4, … };` in a shared module, read `cfg.ratio` in any function, and override from a variant file or `fn main` with `with cfg = Cfg { ratio: 5, … } { emit machine(); }` (or from Python via `mod.machine.with_context(cfg=...)`).
 
 ## Commands
 

@@ -1346,6 +1346,94 @@ class TestDesignHistoryAndWallThickness(unittest.TestCase):
         self.assertTrue(clean.audit_walls(min_mm=2.5).passed)
         self.assertFalse(clean.audit_walls(min_mm=3.5).passed)
 
+    def test_fuse_spread_list_and_stable_bolt_connector_names(self) -> None:
+        # 1. `fuse(..list)` compiles and lowers cleanly (both literal and list comprehension)
+        spread_src = """
+        fn rib(i: Count) -> Solid {
+            return move(box(6mm, 6mm, 6mm), i * 4mm, 0mm, 0mm);
+        }
+        fn main() {
+            process fdm;
+            let ribs: [Solid] = [rib(i) for i in 0..3];
+            let welded = fuse(..ribs);
+            welded.material = pla;
+            emit welded;
+        }
+        """
+        d_fuse = datum.compile(spread_src)
+        self.assertTrue(d_fuse.check().accepted, d_fuse.check().rendered)
+        # 3 overlapping 6x6x6 cubes spaced by 4 mm in X => total X span 14 mm => 14 * 6 * 6 = 504 mm³
+        self.assertAlmostEqual(d_fuse.measure().volume_mm3, 504.0, delta=0.5)
+
+        # 2. Stable semantic bolt connector names (`body.connector`, `body.joins`) survive
+        #    removing an unrelated bolt and work directly in body(), check_collisions(),
+        #    check_sweep(), and render_png().
+        def bolted_src(include_first_bolt: bool) -> str:
+            b1 = (
+                "    bolt(provide(base_p.top1, s, mb1), provide(top_p.bot1, s, mt1), cap_screw(M3, 10));\n"
+                if include_first_bolt
+                else ""
+            )
+            return (
+                "struct BoltSite { d: Length }\n"
+                "fn main() {\n"
+                "    process fdm;\n"
+                "    let base = box(36mm, 24mm, 8mm);\n"
+                "    let top = box(36mm, 24mm, 4mm);\n"
+                "    let hb1 = move(cylinder(3.4mm, 12mm, datum_z()), 9mm, 12mm, -2mm);\n"
+                "    let hb2 = move(cylinder(3.4mm, 12mm, datum_z()), 27mm, 12mm, -2mm);\n"
+                "    let ht1 = move(cylinder(3.4mm, 8mm, datum_z()), 9mm, 12mm, -2mm);\n"
+                "    let ht2 = move(cylinder(3.4mm, 8mm, datum_z()), 27mm, 12mm, -2mm);\n"
+                "    let base_p = cut(cut(base, hb1), hb2);\n"
+                "    let top_p = cut(cut(top, ht1), ht2);\n"
+                "    base_p.material = pla;\n"
+                "    top_p.material = pla;\n"
+                "    let mb1 = move(cylinder(1mm, 1mm, datum_z()), 9mm, 12mm, 8mm);\n"
+                "    let mt1 = move(cylinder(1mm, 1mm, datum_z()), 9mm, 12mm, 0mm);\n"
+                "    let mb2 = move(cylinder(1mm, 1mm, datum_z()), 27mm, 12mm, 8mm);\n"
+                "    let mt2 = move(cylinder(1mm, 1mm, datum_z()), 27mm, 12mm, 0mm);\n"
+                "    let s = BoltSite { d: 3.4mm };\n"
+                f"{b1}"
+                "    bolt(provide(base_p.top2, s, mb2), provide(top_p.bot2, s, mt2), cap_screw(M3, 10));\n"
+                "    emit assembly(base_p, top_p);\n"
+                "}\n"
+            )
+
+        d_two = datum.compile(bolted_src(True))
+        d_one = datum.compile(bolted_src(False))
+
+        hw_two = [b for b in d_two.bodies(include_hardware=True) if b.is_hardware]
+        hw_one = [b for b in d_one.bodies(include_hardware=True) if b.is_hardware]
+        self.assertEqual(len(hw_two), 2)
+        self.assertEqual(len(hw_one), 1)
+
+        # Canonical numbered name of the 2nd bolt shifted from `ISO 4762 M3x10-2` -> `ISO 4762 M3x10`,
+        # while its semantic `.connector` stays `"base_p.top2--top_p.bot2"` in BOTH designs!
+        self.assertEqual(hw_two[0].connector, "base_p.top1--top_p.bot1")
+        self.assertEqual(hw_two[1].connector, "base_p.top2--top_p.bot2")
+        self.assertEqual(hw_one[0].connector, "base_p.top2--top_p.bot2")
+        self.assertEqual(hw_two[1].joins, ["base_p", "top_p"])
+        self.assertIsNone(d_two.body("base_p").connector)
+        self.assertEqual(d_two.body("base_p").joins, [])
+
+        # Semantic connector names work directly in body(), check_collisions(), check_sweep(), render_png()
+        b2 = d_two.body("base_p.top2--top_p.bot2")
+        self.assertEqual(b2.name, hw_two[1].name)
+        sw = d_two.check_sweep(
+            "top_p",
+            delta=(0, 0, 15 * mm),
+            steps=5,
+            exclude=["base_p.top1--top_p.bot1", "base_p.top2--top_p.bot2"],
+        )
+        self.assertTrue(sw.passed, sw.rendered)
+        png = d_two.render_png(
+            views="front",
+            exclude=["base_p.top1--top_p.bot1"],
+            width=200,
+            height=150,
+        )
+        self.assertTrue(png.startswith(b"\x89PNG"))
+
 
 class TestTypeStubParityAndHelp(unittest.TestCase):
     """Verify `__init__.pyi` matches live runtime `datum` / `datum._native` 100%, and check help topics."""

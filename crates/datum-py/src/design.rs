@@ -2031,7 +2031,10 @@ impl PyDesign {
             let (shared, session) = self.get_or_init_session().map_err(Err)?;
             let sess = lock_session(&session).map_err(Err)?;
             let selected = sess.selected_bodies(include_hardware, include_environment);
-            if let Some(entry) = selected.iter().find(|b| b.name == wanted) {
+            if let Some(entry) = selected
+                .iter()
+                .find(|b| b.name == wanted || b.connector.as_deref() == Some(wanted.as_str()))
+            {
                 return Ok(PyBody::from_entry(&shared, &session, entry));
             }
             let avail: Vec<String> = selected.iter().map(|b| format!("{:?}", b.name)).collect();

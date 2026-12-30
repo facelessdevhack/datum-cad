@@ -117,6 +117,12 @@ pub(crate) struct BodyEntry {
     pub material: Option<String>,
     pub density_kg_m3: Option<f64>,
     pub print_up: [f64; 3],
+    /// Stable semantic connector identifier for hardware bodies (e.g. `"base_p.top1--top_p.bot1"`),
+    /// derived from the joined member names and interface tags so it never shifts when other
+    /// fasteners are added or removed. `None` for non-hardware bodies.
+    pub connector: Option<String>,
+    /// Display names of the assembly members joined by this hardware item (empty for parts).
+    pub joins: Vec<String>,
 }
 
 fn normalize_print_up(v: [f64; 3]) -> [f64; 3] {
@@ -217,6 +223,45 @@ impl LoweredSession {
             let fasteners_end = (members_end + plan.fasteners).min(plan.items.len());
             let nuts_end = (fasteners_end + plan.nuts).min(plan.items.len());
 
+            // Precompute stable semantic connector names and joined member pairs for all
+            // fitted hardware items (`fitted::bodies` is in exact item order with `plan.items`).
+            let member_names = datum_core::assembly::member_display_names(&scoped, &dplan.graph);
+            let fitted_pieces = datum_core::fitted::bodies(&scoped, &dplan.graph, &member_names);
+            let mut fitted_meta: BTreeMap<String, (Option<String>, Vec<String>)> = BTreeMap::new();
+            for fp in &fitted_pieces {
+                let part_a = member_names
+                    .get(fp.joins[0])
+                    .cloned()
+                    .unwrap_or_else(|| format!("#{}", fp.joins[0]));
+                let part_b = member_names
+                    .get(fp.joins[1])
+                    .cloned()
+                    .unwrap_or_else(|| format!("#{}", fp.joins[1]));
+                let conn_label = scoped.connectors.get(fp.connector).map(|conn| {
+                    let tag_a = scoped
+                        .interfaces
+                        .get(conn.a)
+                        .map(|i| i.face.name.as_str())
+                        .unwrap_or("");
+                    let tag_b = scoped
+                        .interfaces
+                        .get(conn.b)
+                        .map(|i| i.face.name.as_str())
+                        .unwrap_or("");
+                    let base = if !tag_a.is_empty() && !tag_b.is_empty() {
+                        format!("{part_a}.{tag_a}--{part_b}.{tag_b}")
+                    } else {
+                        format!("{part_a}--{part_b}")
+                    };
+                    match fp.piece {
+                        datum_core::fitted::Piece::Washer(_) => format!("{base}:washer"),
+                        datum_core::fitted::Piece::PanelNut(_) => format!("{base}:nut"),
+                        _ => base,
+                    }
+                });
+                fitted_meta.insert(fp.name.clone(), (conn_label, vec![part_a, part_b]));
+            }
+
             bodies.reserve(plan.items.len());
             for (idx, item) in plan.items.iter().enumerate() {
                 let name = clean_item_name(&item.name);
@@ -264,6 +309,8 @@ impl LoweredSession {
                         material,
                         density_kg_m3,
                         print_up,
+                        connector: None,
+                        joins: Vec::new(),
                     });
                 } else {
                     let kind = if idx < fasteners_end {
@@ -274,6 +321,10 @@ impl LoweredSession {
                         "spring"
                     }
                     .to_string();
+                    let (connector, joins) = fitted_meta
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_else(|| (None, Vec::new()));
                     bodies.push(BodyEntry {
                         name,
                         kind,
@@ -286,6 +337,8 @@ impl LoweredSession {
                         material: Some("steel".to_string()),
                         density_kg_m3: Some(STEEL_DENSITY_KG_M3),
                         print_up: [0.0, 0.0, 1.0],
+                        connector,
+                        joins,
                     });
                 }
             }
@@ -324,6 +377,8 @@ impl LoweredSession {
                 material,
                 density_kg_m3,
                 print_up,
+                connector: None,
+                joins: Vec::new(),
             });
         }
 
@@ -351,6 +406,26 @@ impl LoweredSession {
                 (!b.is_hardware || include_hardware) && (!b.is_environment || include_environment)
             })
             .collect()
+    }
+
+    /// Resolve a user-supplied body name (matching either canonical `b.name` or stable
+    /// semantic hardware connector name `b.connector`) to its canonical `b.name`.
+    pub(crate) fn resolve_body_name(&self, wanted: &str) -> Result<String, String> {
+        if let Some(b) = self.bodies.iter().find(|b| b.name == wanted) {
+            return Ok(b.name.clone());
+        }
+        if let Some(b) = self
+            .bodies
+            .iter()
+            .find(|b| b.connector.as_deref() == Some(wanted))
+        {
+            return Ok(b.name.clone());
+        }
+        let avail: Vec<String> = self.bodies.iter().map(|b| format!("{:?}", b.name)).collect();
+        Err(format!(
+            "no body named {wanted:?}; available: [{}]",
+            avail.join(", ")
+        ))
     }
 
     /// Tight world-space bounding box `(min, max)` in mm for `handle`.
@@ -1048,6 +1123,8 @@ pub struct PyBody {
     pub(crate) material: Option<String>,
     pub(crate) density_kg_m3: Option<f64>,
     pub(crate) print_up: [f64; 3],
+    pub(crate) connector: Option<String>,
+    pub(crate) joins: Vec<String>,
 }
 
 impl PyBody {
@@ -1068,6 +1145,8 @@ impl PyBody {
             material: entry.material.clone(),
             density_kg_m3: entry.density_kg_m3,
             print_up: entry.print_up,
+            connector: entry.connector.clone(),
+            joins: entry.joins.clone(),
         }
     }
 }
@@ -1108,6 +1187,19 @@ impl PyBody {
     #[getter]
     pub fn print_up(&self) -> Vec<f64> {
         self.print_up.to_vec()
+    }
+
+    /// Stable semantic connector identifier for hardware bodies (e.g. `"base_p.top1--top_p.bot1"`),
+    /// unaffected when other bolts are added or removed. `None` for non-hardware bodies.
+    #[getter]
+    pub fn connector(&self) -> Option<&str> {
+        self.connector.as_deref()
+    }
+
+    /// Names of the assembly members joined by this hardware item (empty for non-hardware bodies).
+    #[getter]
+    pub fn joins(&self) -> Vec<String> {
+        self.joins.clone()
     }
 
     #[getter]

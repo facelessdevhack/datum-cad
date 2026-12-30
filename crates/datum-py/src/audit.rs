@@ -758,25 +758,14 @@ pub(crate) fn audit_walls_for_design(
                 .map_err(AuditErr::Runtime)?;
             let mut sess = lock_session(&session).map_err(AuditErr::Runtime)?;
 
-            if !exclude_list.is_empty() {
-                let all_names: BTreeSet<&str> =
-                    sess.bodies.iter().map(|b| b.name.as_str()).collect();
-                for name in &exclude_list {
-                    if !all_names.contains(name.as_str()) {
-                        let avail: Vec<String> =
-                            all_names.iter().map(|n| format!("{n:?}")).collect();
-                        return Err(AuditErr::Key(format!(
-                            "unknown body {name:?} in exclude; available: [{}]",
-                            avail.join(", ")
-                        )));
-                    }
-                }
+            let mut excluded: BTreeSet<String> = BTreeSet::new();
+            for name in &exclude_list {
+                excluded.insert(sess.resolve_body_name(name).map_err(AuditErr::Key)?);
             }
-            let excluded: BTreeSet<&str> = exclude_list.iter().map(String::as_str).collect();
             let items: Vec<WallBodyItem> = sess
                 .selected_bodies(include_hardware, false)
                 .into_iter()
-                .filter(|b| !excluded.contains(b.name.as_str()))
+                .filter(|b| !excluded.contains(&b.name))
                 .map(|b| WallBodyItem {
                     name: b.name.clone(),
                     shape_id: b.shape_id,

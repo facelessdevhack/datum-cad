@@ -1014,39 +1014,18 @@ pub(crate) fn render_design_png(
                 .map_err(RenderError::Runtime)?;
             let mut sess = lock_session(&session).map_err(RenderError::Runtime)?;
 
-            let all_names: BTreeSet<&str> =
-                sess.bodies.iter().map(|b| b.name.as_str()).collect();
-            if !opts.exclude.is_empty() {
-                for name in &opts.exclude {
-                    if !all_names.contains(name.as_str()) {
-                        let avail: Vec<String> =
-                            all_names.iter().map(|n| format!("{n:?}")).collect();
-                        return Err(RenderError::Key(format!(
-                            "unknown body {name:?} in exclude; available: [{}]",
-                            avail.join(", ")
-                        )));
-                    }
-                }
+            let mut excluded: BTreeSet<String> = BTreeSet::new();
+            for name in &opts.exclude {
+                excluded.insert(sess.resolve_body_name(name).map_err(RenderError::Key)?);
             }
-            if !opts.frame.is_empty() {
-                for name in &opts.frame {
-                    if !all_names.contains(name.as_str()) {
-                        let avail: Vec<String> =
-                            all_names.iter().map(|n| format!("{n:?}")).collect();
-                        return Err(RenderError::Key(format!(
-                            "unknown body {name:?} in frame; available: [{}]",
-                            avail.join(", ")
-                        )));
-                    }
-                }
+            let mut frame_set: BTreeSet<String> = BTreeSet::new();
+            for name in &opts.frame {
+                frame_set.insert(sess.resolve_body_name(name).map_err(RenderError::Key)?);
             }
-
-            let excluded: BTreeSet<&str> = opts.exclude.iter().map(String::as_str).collect();
-            let frame_set: BTreeSet<&str> = opts.frame.iter().map(String::as_str).collect();
             let selected = sess.selected_bodies(opts.include_hardware, true);
             let handles: Vec<Handle> = selected
                 .iter()
-                .filter(|b| !excluded.contains(b.name.as_str()))
+                .filter(|b| !excluded.contains(&b.name))
                 .map(|b| b.handle)
                 .collect();
             let frame_handles: Option<Vec<Handle>> = if frame_set.is_empty() {
@@ -1054,9 +1033,7 @@ pub(crate) fn render_design_png(
             } else {
                 let fh: Vec<Handle> = selected
                     .iter()
-                    .filter(|b| {
-                        !excluded.contains(b.name.as_str()) && frame_set.contains(b.name.as_str())
-                    })
+                    .filter(|b| !excluded.contains(&b.name) && frame_set.contains(&b.name))
                     .map(|b| b.handle)
                     .collect();
                 if fh.is_empty() {
