@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.56.0] - 2026-12-30
+
+### Fixed
+
+- **The words `rail` and `nest` no longer prove that a part is held; the finished geometry has to show it.** A carriage on a round rail was taken as kept from
+  turning, so a stop held it that it passes turned (#546, #564, #565). Now a stop has to hold at every angle that the guide and the rest of the machine leave
+  the carriage. A nested part was held by a lid that catches it by less than its play (#653), by one far above a shallow pocket (#654), and without any pocket
+  (#655). Now it is held only where its pocket keeps it until its stop. Otherwise the answer is `INDETERMINATE` or, where a way out is shown, E0366.
+- **A printed screw with a conical head holds what is under it** (#628).
+- A nested part is held whichever of the two parts is named first.
+
+### Changed
+
+- A held carriage on a rail whose guide does not stop its turn says so: "nothing shows that its guide stops its turn".
+
 ## [0.46.55.0] - 2026-12-30
 
 ### Fixed

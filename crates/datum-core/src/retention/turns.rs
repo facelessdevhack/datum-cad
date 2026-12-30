@@ -1,13 +1,14 @@
 //! The angles (rad) a part can turn to on its pin / guide, of the hub / carriage against the pin /
 //! guide from where they are drawn, about the pin frame's `+Z`.
 //!
-//! A `rail` holds the turn. A `pivot` with a range turns over it, one without a range and the
-//! carriage of a round `slide` to any angle. Where the rest of the machine ties the turn to its
+//! A `pivot` with a range turns over it, one without a range and the carriage of a `slide` or `rail`
+//! to any angle: that something holds the turn of a `rail` is its word alone. Where the rest of the machine ties the turn to its
 //! drives (a link of a four-bar, a carriage on two rods, a pinion on its rack) it takes only the
 //! angles those give it: the drives are moved over their ranges and the turn is followed.
 //!
 //! Tied is what every connector together leaves no freedom to: with the drives held still, a turn
-//! about the axis breaks one of them. A `rest` holds by weight only, so it ties nothing.
+//! about the axis breaks one of them. A `rest` holds by weight only, so it ties nothing, and a `rail`
+//! ties a turn only as far as its finished guide stops it ([`Scene::guided`]).
 
 use super::plan_view::Arc;
 use super::slide_off::Scene;
@@ -43,11 +44,41 @@ pub(super) fn of(scene: &Scene, ci: usize) -> Vec<Arc> {
     let Some((from, to)) = driven(scene, ci) else {
         return declared;
     };
+    let slack = slack(scene, ci).unwrap_or(0.0);
+    let (from, to) = (from - slack, to + slack);
+    if declared == [ANY] && to - from >= TAU {
+        return declared;
+    }
     if declared == [ANY] {
         return vec![(from, to)];
     }
     let cut = declared.iter().map(|b| (from.max(b.0), to.min(b.1)));
     cut.filter(|c| c.0 <= c.1).collect()
+}
+
+/// The `rail`s that may tie the turn of connector `ci`: what their guides leave has to be known first.
+pub(super) fn rails_beside(scene: &Scene, ci: usize) -> Vec<usize> {
+    let (loops, _) = loops_of(scene, ci);
+    let connectors = loops.iter().map(|&e| scene.graph.edges[e].connector);
+    let rail = |c: &usize| {
+        let kind = scene.design.connectors.get(*c).map(|c| c.kind);
+        *c != ci && matches!(kind, Some(ConnectorKind::Rail { .. }))
+    };
+    connectors.filter(rail).collect()
+}
+
+/// How far (rad) connector `ci` may turn, either way, in the play of the `rail`s that tie its turn.
+fn slack(scene: &Scene, ci: usize) -> Option<f64> {
+    let ties = Ties::read(scene, &loops_of(scene, ci).0, ci)?;
+    let keys = ties.keys.iter().map(|k| k.0).collect::<Vec<_>>();
+    let rest = ties.held.into_iter().enumerate();
+    let rest = rest.filter(|(k, _)| !keys.contains(k)).map(|r| r.1);
+    let tied = depends(rest.collect(), ties.asked?);
+    Some(if tied {
+        0.0
+    } else {
+        ties.keys.iter().map(|k| k.1).sum()
+    })
 }
 
 /// The angles connector `ci` allows by itself.
@@ -56,7 +87,7 @@ fn declared(scene: &Scene, ci: usize) -> Vec<Arc> {
     let joint = connector.and_then(|c| Some((c.kind, c.kind.mech_joint()?)));
     let Some((ConnectorKind::Pivot { .. }, j)) = joint else {
         return match joint {
-            Some((ConnectorKind::Slide { .. }, _)) => vec![ANY],
+            Some((ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }, _)) => vec![ANY],
             _ => vec![(0.0, 0.0)],
         };
     };
@@ -70,6 +101,13 @@ fn declared(scene: &Scene, ci: usize) -> Vec<Arc> {
     }
     let at = crate::mechanism::near_range(spec, stands_at(scene, j));
     vec![((lo - at).min(0.0), (hi - at).max(0.0))]
+}
+
+/// How far (mm) joint `j` travels from where it is drawn, back (negative) and on.
+pub(super) fn travel(scene: &Scene, j: usize) -> Option<(f64, f64)> {
+    let (lo, hi) = scene.design.mech_joints.get(j)?.range?;
+    let at = stands_at(scene, j);
+    Some(((lo - at).min(0.0), (hi - at).max(0.0)))
 }
 
 /// Where joint `j` stands as it is drawn.
@@ -373,6 +411,8 @@ fn blocks(scene: &Scene) -> Vec<Option<usize>> {
 /// each direction they hold, one for each joint's own.
 struct Ties {
     held: Vec<Vec<f64>>,
+    /// Which of these are the turn of a `rail`, and how far (rad) its guide lets it turn.
+    keys: Vec<(usize, f64)>,
     joints: Vec<(usize, Vec<f64>)>,
     /// The turn that is asked about.
     asked: Option<Vec<f64>>,
@@ -381,7 +421,8 @@ struct Ties {
 }
 
 impl Ties {
-    /// The connectors of the `edges` of the assembly; asked is the turn of connector `ci`.
+    /// The connectors of the `edges` of the assembly; asked is the turn of connector `ci`. `None` also
+    /// where a `rail` among them may turn that nothing here ties: the poses are not those that are solved.
     fn read(scene: &Scene, edges: &[usize], ci: usize) -> Option<Ties> {
         let (design, graph) = (scene.design, scene.graph);
         let mut bodies: Vec<usize> = Vec::new();
@@ -417,10 +458,12 @@ impl Ties {
         };
         let mut ties = Ties {
             held: Vec::new(),
+            keys: Vec::new(),
             joints: Vec::new(),
             asked: None,
             straight: true,
         };
+        let mut loose: Vec<Vec<f64>> = Vec::new();
         let mut along: Option<[f64; 3]> = None;
         for &e in edges {
             let e = &graph.edges[e];
@@ -467,12 +510,40 @@ impl Ties {
                 (1, Dof::Ry, true),
                 (2, Dof::Rz, true),
             ] {
-                if removed.contains(dof) {
-                    ties.held.push(row(&w, axis, about, (e.a, e.b))?);
+                if !removed.contains(dof) {
+                    continue;
                 }
+                let row = row(&w, axis, about, (e.a, e.b))?;
+                if dof == Dof::Rz && matches!(conn.kind, ConnectorKind::Rail { .. }) {
+                    if e.connector == ci {
+                        continue;
+                    }
+                    let Some(by) = scene.guided.get(&e.connector).copied().flatten() else {
+                        loose.push(row);
+                        continue;
+                    };
+                    ties.keys.push((ties.held.len(), by));
+                }
+                ties.held.push(row);
             }
         }
-        Some(ties)
+        let own = design.connectors.get(ci)?.kind.mech_joint();
+        let mut all = ties.held.clone();
+        // (What a joint without a range does is not known either.)
+        let known = |j: usize| {
+            let ranged = design.mech_joints.get(j).is_some_and(|s| s.range.is_some());
+            Some(j) != own && (ranged || design.rack_drives.iter().any(|d| d.pivot_joint == j))
+        };
+        all.extend(
+            ties.joints
+                .iter()
+                .filter(|j| known(j.0))
+                .map(|j| j.1.clone()),
+        );
+        loose
+            .into_iter()
+            .all(|row| depends(all.clone(), row))
+            .then_some(ties)
     }
 }
 
