@@ -3392,6 +3392,7 @@ pub fn load_datum(
                     design: Design::default(),
                     root: ShapeId(0),
                     source_map: printers.source_map(),
+                    made_from: MadeFrom::entry(p, &[], &[], Arc::default()),
                 },
                 Vec::new(),
                 printers.diagnostics,
