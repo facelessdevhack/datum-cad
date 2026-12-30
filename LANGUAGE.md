@@ -4008,11 +4008,12 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   say where the joint is; how long they are decides nothing where the guide can be measured.
   Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
   opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
-  counterbore at most 1 mm wider (to the side) still does. **On its guide** a part (one in a `nest`, too) has to be at
-  every place it can get to: between walls, and those as close to it as where it is drawn, or within 1 mm of it. What
-  is more than 4 mm away from it where it is drawn is no guide. A part that has left its bore, its groove or its
-  keepers, and that only a wider box keeps in the machine, is INDETERMINATE ("not shown to be on its pin / guide all
-  that way"). The stop must be in the way at every angle the part can turn to (any for a
+  counterbore still does, as long as the pin can move less far to the side in it than its own radius.
+  **On its guide** a part (one in a `nest`, too) has to be at every place it can get to: between walls as
+  close to it as where it is drawn, or within 1 mm of it. What is more than 4 mm away from it where it is
+  drawn is no guide. A part that has left its bore, its groove or its keepers, or that slips off its pin
+  through a slot, and that only a wider box keeps in the machine, is INDETERMINATE ("not shown to be on its
+  pin / guide all that way"). The stop must be in the way at every angle the part can turn to (any for a
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
   The play of a `rail`'s guide lets its carriage move sideways and turn a little about the way: a stop

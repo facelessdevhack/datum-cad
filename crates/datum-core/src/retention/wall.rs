@@ -47,8 +47,8 @@ const FIRST: usize = 8;
 const APART_MM: f64 = 1.0;
 /// How near (mm) to each other two bodies are close; the second where nothing is as near as the first.
 pub(super) const CLOSE_MM: [f64; 2] = [1.0, 4.0];
-/// How far beside a bore's own radius it is looked for its wall (parts of what is close to it), for one may be thin.
-const RINGS: [f64; 5] = [0.05, 0.15, 0.4, 0.7, 1.0];
+/// How far beside a bore's own radius it is looked for its wall (parts of [`Bore::wider`]), for one may be thin.
+const RINGS: [f64; 7] = [0.02, 0.05, 0.12, 0.25, 0.45, 0.7, 1.0];
 /// In how many directions a wall on both sides is looked for.
 const AXES: usize = 8;
 /// Where more faces than this pass each other on a way, it is cut in its middle ([`Pair::halfway`]) and looked
@@ -103,9 +103,15 @@ pub(super) struct Bore {
 }
 
 impl Bore {
-    /// How near (mm) to the bore a wall has to be to belong to it.
+    /// How near (mm) to the pin something beside its bore has to be to hold it as the bore would.
     pub(super) fn close(&self) -> f64 {
         CLOSE_MM[0].min(2.0 / 3.0 * self.pin)
+    }
+
+    /// How far (mm) beyond the bore its wall may begin, where that is wider (a counterbore): the pin that gets to it
+    /// does not leave the place it is drawn at.
+    fn wider(&self) -> f64 {
+        (2.0 * self.pin - self.bore).max(self.close())
     }
 }
 
@@ -313,7 +319,7 @@ impl Pair {
         });
         let walls: Vec<Rc<Outline>> = walls.collect();
         let closes = |part: f64| {
-            let r = bore + part * own.close();
+            let r = bore + part * own.wider();
             let arcs = walls.iter().flat_map(|wall| wall.arcs([0.0; 2], r, 0.0));
             let open = arcs.fold(vec![(0.0, TAU)], |open, arc| without(&open, arc));
             // (What is open over the start of the circle is one opening.)
