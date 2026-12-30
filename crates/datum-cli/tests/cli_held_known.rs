@@ -192,12 +192,6 @@ fn check(all: Vec<Known>) {
     let said = said.into_inner().expect("the answers");
     let (mut undecided, mut unseen) = (Vec::new(), Vec::new());
     for (k, said) in all.iter().zip(said.values()) {
-        if let Ok(dir) = std::env::var("LS_DUMP") {
-            let _ = std::fs::write(
-                format!("{dir}/{}.datum", k.name),
-                format!("// right {:?}\n// said {:?}\n{}", k.right, said, k.source),
-            );
-        } // LS_DUMP
         let of = |right, answer: &[Option<Right>]| {
             let both = k.right.iter().zip(said);
             both.into_iter()

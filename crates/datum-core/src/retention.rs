@@ -19,8 +19,10 @@
 //!    modeled interference would otherwise read as "blocked" all along the way);
 //!  - only a member that is the GROUND or still reaches ground through the connector graph with the
 //!    claimant REMOVED (a cover bolted only to the part itself moves with it), and is itself
-//!    constrained — not loose, or a pending part proven retained in an earlier round of the
-//!    deterministic fixpoint. Without those that are not, the claim is asked again.
+//!    constrained — a pending part has every claim of its own proven, and what is fixed to it stands
+//!    only then. Without those that are not, the claim is asked again;
+//!  - parts that only hold each other hold only where they do not leave as one: a stop that leaves the
+//!    other way or across, and has a seat that the claimant presses it into (a rivet of two halves).
 //!
 //! **A track on its carriage.** A `rail_along`'s track that travels over a carriage holding without
 //! it ([`travel`]) hangs on that carriage alone: the stop and the capture hold the two together,
@@ -30,7 +32,7 @@
 //! is not proven to hold it, a part that hangs on one) counts as no blocker, but the claim it
 //! alone would hold is INDETERMINATE with it, not a FAIL: the fixpoint is run a second time with
 //! every unproven measurement decided in the parts' favour, and only what no member of THAT set
-//! blocks is loose. Two parts that only block each other are in neither set.
+//! blocks is loose. Two parts that only block each other and leave the same way are in neither set.
 //!
 //! **Lattice.** Every measurement is decided on [`Status`]; any unmeasured sample
 //! (the dependency-free stub has no kernel, a near-boundary value, a failed
@@ -354,6 +356,7 @@ pub fn prove_retention(
     let unrested_stop = |probe: &Probe, b: usize| {
         !matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) && unrested[b]
     };
+    let nowhere = |proven: bool| if proven { &unrested } else { &floating };
     let is_flagged = |m: usize| loose.loose.iter().any(|l| l.member == m);
     let is_loose = |m: usize| is_flagged(m) && !pending.iter().any(|l| l.member == m);
     // The parts that part `m` is joined to. One without a claim of its own hangs on those that fix it: not
@@ -378,7 +381,6 @@ pub fn prove_retention(
     let joined: Vec<Vec<usize>> = (0..n).map(joined).collect();
     // What stands, from the parts `held` on: what is joined to one of them, where its own claims hold.
     let settle = |probes: &[Probe], proven: bool, held: &mut Vec<bool>, leans: Leans| {
-        let nowhere = if proven { &unrested } else { &floating };
         let probes: Vec<Probe> = (probes.iter().cloned())
             .map(|p| Probe {
                 symmetric: p.symmetric || (!proven && p.tainted),
@@ -387,7 +389,7 @@ pub fn prove_retention(
             .collect();
         loop {
             let before = held.clone();
-            let next = (0..n).filter(|&m| !held[m] && !nowhere[m] && !is_loose(m));
+            let next = (0..n).filter(|&m| !held[m] && !nowhere(proven)[m] && !is_loose(m));
             let next = next.filter(|&m| joined[m].iter().any(|&b| held[b]));
             let (open, fixed): (Vec<usize>, Vec<usize>) = next.partition(|&m| is_flagged(m));
             fixed.into_iter().for_each(|m| held[m] = true);
@@ -422,11 +424,7 @@ pub fn prove_retention(
             }
             k += 1;
         }
-        if straight {
-            sits
-        } else {
-            !proven
-        }
+        (straight && sits) || (!straight && !proven)
     };
     let backend = std::cell::RefCell::new(backend);
     let measured = |asked: &[Asked]| {
@@ -466,11 +464,13 @@ pub fn prove_retention(
     };
     // Parts that hold only if they all do: the most of them of which each is held by the others.
     let circle = |probes: &mut [Probe], proven: bool, held: &[bool]| {
-        let nowhere = if proven { &unrested } else { &floating };
-        let mut all: Vec<bool> = (0..n).map(|m| !nowhere[m] && !is_loose(m)).collect();
+        let mut all: Vec<bool> = (0..n)
+            .map(|m| !nowhere(proven)[m] && !is_loose(m))
+            .collect();
         let open = (probes.iter()).filter(|p| all[p.member] && !held[p.member]);
         let (lifts, turns): (Vec<_>, Vec<_>) = open
-            .filter(|p| p.claim.kind != ClaimKind::Spin || !holds(p, proven, held))
+            .filter(|p| p.claim.kind == ClaimKind::Lift || !holds(p, proven, held))
+            .filter(|p| p.ways.as_ref().is_some_and(|ways| !ways.is_empty()))
             .map(|p| (p.member, p.claim, without(p, proven, held)))
             .partition(|(_, c, _)| c.kind == ClaimKind::Lift);
         let as_one =

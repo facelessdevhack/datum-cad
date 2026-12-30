@@ -79,6 +79,7 @@ fn held(body: &str, members: &str, of: [&str; 2]) -> [[Status; 2]; 2] {
         "struct Fit {{ d: Length }}
         fn slab(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {{ return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0); }}
         fn at(d: Length, x: Length, z: Length, h: Length) -> Solid {{ return move(cylinder(d, h, datum_z()), x, 0mm, z); }}
+        fn side(d: Length, x: Length, z: Length) -> Solid {{ return move(rotate(cylinder(d, 1mm, datum_z()), 0, 1, 0, 90deg), x, 0mm, z); }}
         fn ring(o: Length, i: Length, z: Length) -> Solid {{ return move(cut(cylinder(o, 0.6mm, datum_z()), cylinder(i, 3mm, datum_z())), 0mm, 0mm, z); }}
         fn main() {{ process fdm; {body} let demo = assembly({members}); emit demo; }}"
     ));
@@ -169,9 +170,9 @@ fn a_part_under_a_wheel_that_spins_is_loose() {
 }
 
 // Value: protects=two parts that only hold each other are held where the one leaves up and the other one down (a rivet
-// of two halves), and not where they leave as one; fails_when=what is glued to a part counts as held before that part
-// does (#677), or parts of a circle never hold; why_new=arms glued to nested parts; seam=prove_retention; no_claim=parts
-// that leave across each other
+// of two halves) or across it (a strap over a peg), and not where they leave as one; fails_when=what is glued to a part counts as held before that part
+// does (#677), or parts of a circle never hold; why_new=arms glued to nested parts; seam=prove_retention; no_claim=a
+// strap that slides off the peg before it is stopped
 #[test]
 fn two_parts_that_hold_each_other() {
     const ARMS: &str = r"
@@ -202,6 +203,42 @@ fn two_parts_that_hold_each_other() {
     let stem = fuse(slab(-2mm, 2mm, -2mm, 2mm, 3mm, 11mm), slab(-4mm, 4mm, -4mm, 4mm, 10.2mm, 12mm));
     glue(provide(foot.top, Fit {d: 1mm}, at(1mm, 0mm, 3mm, 1mm)), provide(stem.foot, Fit {d: 1mm}, at(1mm, 0mm, 3mm, 1mm)));
     ";
+    // The strap on the plug that goes in from the side has a hole for the peg's finger.
+    const STRAP: &str = r"
+    let block = cut(slab(-10mm, 20mm, -10mm, 10mm, 0mm, 20mm), fuse(slab(-4.2mm, 4.2mm, -4.2mm, 4.2mm, 12mm, 21mm), slab(12mm, 21mm, -4.2mm, 4.2mm, 5.8mm, 14.2mm)));
+    let peg = slab(-4mm, 4mm, -4mm, 4mm, 12mm, 20mm);
+    let plug = slab(12mm, 20mm, -4mm, 4mm, 6mm, 14mm);
+    let finger = at(3mm, 0mm, 20mm, 4mm);
+    let strap = cut(fuse(slab(20mm, 22mm, -4mm, 4mm, 6mm, 22mm), slab(-3mm, 22mm, -4mm, 4mm, 20.3mm, 22mm)), at(3.4mm, 0mm, 19mm, 5mm));
+    nest(provide(block.top, Fit {d: 1mm}, at(1mm, 0mm, 12mm, 1mm)), provide(peg.foot, Fit {d: 1mm}, at(1mm, 0mm, 12mm, 1mm)));
+    nest(provide(block.side, Fit {d: 1mm}, side(1mm, 12mm, 10mm)), provide(plug.foot, Fit {d: 1mm}, side(1mm, 12mm, 10mm)));
+    glue(provide(peg.head, Fit {d: 1mm}, at(1mm, 0mm, 20mm, 1mm)), provide(finger.foot, Fit {d: 1mm}, at(1mm, 0mm, 20mm, 1mm)));
+    glue(provide(plug.face, Fit {d: 1mm}, side(1mm, 20mm, 10mm)), provide(strap.foot, Fit {d: 1mm}, side(1mm, 20mm, 10mm)));
+    ";
+    // As ARMS, but the arms turn on pins.
+    const TURNING: &str = r"
+    let b1 = slab(-13.2mm, -6.8mm, -3.2mm, 3.2mm, 2mm, 8mm);
+    let b2 = slab(6.8mm, 13.2mm, -3.2mm, 3.2mm, 2mm, 8mm);
+    let tray = cut(cut(slab(-22mm, 22mm, -14mm, 14mm, 0mm, 8mm), b1), b2);
+    let d1 = fuse(slab(-13mm, -7mm, -3mm, 3mm, 2mm, 8mm), at(2mm, -10mm, 7mm, 4mm), at(4mm, -10mm, 9.4mm, 1mm));
+    let d2 = fuse(slab(7mm, 13mm, -3mm, 3mm, 2mm, 8mm), at(2mm, 10mm, 7mm, 7mm), at(4mm, 10mm, 12.4mm, 1mm));
+    nest(provide(tray.p1, Fit {d: 1mm}, b1), provide(d1.seat, Fit {d: 1mm}, d1));
+    nest(provide(tray.p2, Fit {d: 1mm}, b2), provide(d2.seat, Fit {d: 1mm}, d2));
+    let arm1 = cut(slab(-12mm, 13mm, -2.5mm, 2.5mm, 8.2mm, 9.2mm), fuse(at(2.2mm, -10mm, 8mm, 2mm), at(5mm, 10mm, 8mm, 2mm), slab(3mm, 9mm, -0.2mm, 0.2mm, 8mm, 10mm)));
+    let arm2 = cut(slab(-13mm, 12mm, -2.5mm, 2.5mm, 11.2mm, 12.2mm), at(2.2mm, 10mm, 11mm, 2mm));
+    pivot(provide(d1.pin, Fit {d: 2mm}, at(2mm, -10mm, 8.2mm, 1mm)), provide(arm1.hub, Fit {d: 2.2mm}, at(2.2mm, -10mm, 8.2mm, 1mm)), -1deg, 1deg);
+    pivot(provide(d2.pin, Fit {d: 2mm}, at(2mm, 10mm, 11.2mm, 1mm)), provide(arm2.hub, Fit {d: 2.2mm}, at(2.2mm, 10mm, 11.2mm, 1mm)), -1deg, 1deg);
+    ";
+    for members in [
+        "block, peg, plug, finger, strap",
+        "block, strap, plug, peg, finger",
+    ] {
+        assert_eq!(held(STRAP, members, ["peg", "plug"]), [[PASS, PASS]; 2]);
+    }
+    assert_eq!(
+        held(TURNING, "tray, d1, d2, arm1, arm2", ["d1", "d2"]),
+        [[FAIL, PASS]; 2]
+    );
     let covered = format!("{ARMS}{LID}");
     for [arms, lid] in [
         ["tray, d1, d2, arm1, arm2", "tray, d1, d2, arm1, arm2, lid"],
