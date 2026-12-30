@@ -181,7 +181,7 @@ crates/datum-occt/    the geometry backend: over the kernel in Rust, or (feature
   src/carriers.cpp           how far apart the whole surfaces are that two faces or edges lie on, by formula, where they run about one axis or along one direction: a disc in its ring has the same gap everywhere, and the search of crossings.cpp could leave no pair of pieces out
   src/chords.cpp             a curve as Bezier spans (an offset curve by the spline of step_file.cpp), and how far it lies beside its chords at most, by the hull of its poles and never by a few places on it: where a face ends in the parameters of its surface (sheet.cpp), and whether an edge leaves a region (tests/chords.rs)
   src/lost_lines.cpp         the lines a boolean lost: places where faces cross and no line cuts both of them, or the pieces on both sides of it go the same way, and pieces missing from a face; and the edges drawn there (or the poles of a ball turned away) before the boolean is made again
-  src/written/stl.rs         binary print STL for both kernels, rounding checks and full-precision ASCII fallback (W0517)
+  src/written/stl.rs         binary print STL for both kernels, on the bed where asked for, rounding checks and full-precision ASCII fallback (W0517)
   src/written.rs             the one way a STEP or STL is written: staged, counted against the shape (`step_count`; triangles), then named (E0518)
   src/step_file.cpp          splines in the place of what the kernel's STEP writer has no word for (offset curves and what is swept from them), measured within 1e-4 mm
   src/meshed.cpp             the triangles of an STL or 3MF: a face without any is an error, not a hole, unless its edges fall together

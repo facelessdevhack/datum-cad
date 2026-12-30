@@ -6,10 +6,12 @@ use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
-use datum_core::geom::{GeometryBackend, GeometryError, GeometryResult, Handle, TriMesh};
+use datum_core::geom::{
+    GeometryBackend, GeometryError, GeometryResult, Handle, StlOptions, TriMesh,
+};
 
 use super::{not_written, read_again, triangles_in, unread};
-use crate::{path_str, write_atomically};
+use crate::{message_err, path_str, write_atomically};
 
 /// Result of writing a print STL. A reason means the binary representation lost detail.
 pub struct PrintStl {
@@ -18,20 +20,22 @@ pub struct PrintStl {
 }
 
 /// Write a compact STL where possible. Stage and verify the whole file before replacing the destination.
+/// The mesh that is returned is the written one, on the bed if it was put there.
 pub fn write_print_stl(
     backend: &mut impl GeometryBackend,
     handle: Handle,
     path: &Path,
-    deflection: f64,
-    ascii_requested: bool,
+    options: StlOptions,
 ) -> GeometryResult<PrintStl> {
     path_str(path)?;
-    let mesh = backend
+    let deflection = options.deflection;
+    let mut mesh = backend
         .triangulate(handle, deflection)
         .map_err(not_written)?;
+    let moved = options.on_bed && mesh.stand_on_bed().map_err(not_written)?;
     // Explicit ASCII is the compatibility path. Preserve the kernel's original
     // formatting byte for byte. Automatic fallback uses round-trip decimals.
-    if ascii_requested {
+    if options.ascii && !moved {
         backend.write_stl(handle, path, deflection)?;
         return Ok(PrintStl {
             mesh,
@@ -41,13 +45,21 @@ pub fn write_print_stl(
     let count = u32::try_from(mesh.tris.len())
         .map_err(|_| not_written(GeometryError::new("too many triangles for binary STL")))?;
     validate(&mesh).map_err(not_written)?;
-    let fallback = precision_loss(&mesh, deflection);
+    let fallback = (!options.ascii)
+        .then(|| precision_loss(&mesh, deflection))
+        .flatten();
+    let as_text = options.ascii || fallback.is_some();
     write_atomically(path, |staged| {
-        let ascii = fallback.is_some();
-        let file = File::create(staged).map_err(write_error)?;
-        encode(&mesh, count, ascii, file).map_err(write_error)?;
+        if options.ascii {
+            // The kernel would write the shape where it is drawn.
+            datum_kernel::write_stl_of(&mesh.positions, &mesh.tris, path_str(staged)?)
+                .map_err(|e| message_err(e.what()))?;
+        } else {
+            let file = File::create(staged).map_err(write_error)?;
+            encode(&mesh, count, as_text, file).map_err(write_error)?;
+        }
         let file = read_again(staged)?;
-        if ascii {
+        if as_text {
             let held = triangles_in(file)?;
             if held != mesh.tris.len() {
                 return Err(GeometryError::new(format!(

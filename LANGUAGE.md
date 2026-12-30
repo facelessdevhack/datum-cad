@@ -1192,8 +1192,9 @@ expr_or_assign := expr ( '=' expr )? ';'
   depends on the layers: the FEM print model (§9.2), the snap joints' across-layer strain
   (§9.3) — and every exported STL is WRITTEN IN PRINT ORIENTATION: `datum export` (and
   `build -o part.stl` of a single part) turns the part by the smallest rotation about its
-  origin that brings `print_up` to `+Z` (`(0, 0, -1)`: half a turn about `+X`), so the STL
-  needs no rotating in the slicer (which only drops it onto the bed). The STEP stays in the
+  origin that brings `print_up` to `+Z` (`(0, 0, -1)`: half a turn about `+X`), and moves a 3-D
+  printed one along Z until its lowest point is at `z = 0`, on the bed (`--no-bed`: not), so the
+  STL needs no rotating and no dropping in the slicer. The STEP stays in the
   modeling frame — it is the B-rep CAD deliverable (`build -o part.step` writes the same
   file), not a print file.
 - `part.process`, `part.material`, `part.print_up` and `part.name`
@@ -5708,10 +5709,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
   where a part is (`point_distance`, `frame_angle`, `backtrack`, §9.8) and exits `1` where one is broken; all other
   obligations wait for `verify` / `build`.
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
-  (An `.stl` of a single part is written in its print orientation, §7.4.) A STEP or STL that would not
+  (An `.stl` of a single part is written in its print orientation, on the bed, §7.4.) A STEP or STL that would not
   hold the whole part is not written: `E0518` (`export`: below an `E0510`; `assembly -o`: `E0502`).
 - `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
-  ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part, plus ONE
+  ORIENTATION: turned so the part's `print_up` points `+Z`, and on the bed, §7.4) per fabricated part, plus ONE
   `<deliverable>.3mf` per deliverable with 3-D printed parts: every printed part of it (not a
   laser-cut plate, a `cnc_mill` / `turning` / `casting` part or `reference(…)` geometry; no
   process named counts as printed) as one object in print orientation, resting on the bed, with

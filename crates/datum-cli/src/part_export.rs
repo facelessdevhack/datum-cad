@@ -24,10 +24,14 @@
 //! **Print orientation (W7 B7).** Every STL is written ALREADY IN PRINT ORIENTATION: a
 //! part whose resolved `print_up` (`part.print_up = (0, 0, -1);`, or inherited from an
 //! enclosing assembly) is not its `+Z` is turned by the smallest rotation about its
-//! origin that brings that direction to `+Z` ([`datum_core::process::print_rotation`]) —
-//! the slicer only drops it onto the bed. The STEP stays in the modeling frame (the B-rep
-//! CAD deliverable, byte-identical to `datum build -o <stem>.step`). A part printed in its
-//! own `+Z` is written exactly as before.
+//! origin that brings that direction to `+Z` ([`datum_core::process::print_rotation`]).
+//! The STEP stays in the modeling frame (the B-rep CAD deliverable, byte-identical to
+//! `datum build -o <stem>.step`).
+//!
+//! **On the bed.** The STL of a 3-D printed part ([`PlannedPart::printed`]) is then moved along
+//! Z alone until its lowest point is at `z = 0`
+//! ([`datum_core::geom::TriMesh::stand_on_bed`]), unless `--no-bed`. A laser-cut plate, a
+//! milled, turned or cast part and environment geometry stay at the height they are drawn.
 //!
 //! **File names** ([`datum_core::part_plan::file_stems`]): the part name with every character outside
 //! `[A-Za-z0-9_-]` replaced by `_` (`br/a` → `br_a`), capped at [`datum_core::part_plan::MAX_STEM`] bytes, a
@@ -67,8 +71,9 @@
 
 #[cfg(feature = "occt")]
 use datum_core::assembly::build_graph_for;
+use datum_core::geom::StlOptions;
 #[cfg(feature = "occt")]
-use datum_core::geom::GeometryError;
+use datum_core::geom::{turned_to_print, GeometryError};
 use datum_core::ir::{Design, ShapeId};
 pub use datum_core::part_plan::plan_parts;
 use datum_core::part_plan::PartPlan;
@@ -180,7 +185,7 @@ pub fn export_parts(
     source: &datum_core::diag::SourceMap,
     plan: &PartPlan,
     (dir, inputs): (&Path, &crate::writes::Inputs),
-    options: crate::StlOptions,
+    options: StlOptions,
     checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
     use datum_core::geom::lower_shape_to_with_warnings;
@@ -360,7 +365,7 @@ pub fn export_parts(
     _source: &datum_core::diag::SourceMap,
     _plan: &PartPlan,
     _to: (&Path, &crate::writes::Inputs),
-    _options: crate::StlOptions,
+    _options: StlOptions,
     _checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
     Err(ExportError {
@@ -419,7 +424,7 @@ fn write_part_files(
         ExportChecks,
     ),
     (dir, inputs): (&Path, &crate::writes::Inputs),
-    options: crate::StlOptions,
+    options: StlOptions,
 ) -> Result<(Written, Vec<crate::gaps::Way>), ExportError> {
     // Told before the work; the commit asks again.
     let parts = lowered.iter().flat_map(|(part, _)| {
@@ -545,7 +550,7 @@ fn stage_and_commit(
     (design, step_design, step_handles): StepSource<'_>,
     (lowered, assemblies, print_sets): (&[LoweredPart<'_>], &[PlannedAssembly], &[PlannedPrintSet]),
     (dir, inputs): (&Path, &crate::writes::Inputs),
-    options: crate::StlOptions,
+    options: StlOptions,
 ) -> Result<Written, StageError> {
     // A 3MF in the way that datum did not write — a slicer saves its project (supports,
     // modifiers, plates) into the 3MF it opened — is never replaced: refused before anything
@@ -631,7 +636,7 @@ fn stage_parts(
     lowered: &[LoweredPart<'_>],
     staging: &Staging<'_>,
     dir: &Path,
-    options: crate::StlOptions,
+    options: StlOptions,
     warnings: &mut Vec<datum_core::Diagnostic>,
 ) -> Result<(Vec<WrittenPart>, Vec<Option<crate::threemf::PrintMesh>>), StageError> {
     let new_dir = staging.new_dir.clone();
@@ -671,20 +676,14 @@ fn stage_parts(
     for (part, handle) in lowered {
         let (_, stl) = part_paths(&new_dir, &part.stem);
         // The STL is the PRINT file: turned into the part's print orientation.
-        let rotation = datum_core::process::print_rotation(part.print_up);
-        let mesh = match rotation {
-            Some((axis, angle)) => backend
-                .rotate(*handle, axis[0], axis[1], axis[2], angle)
-                .map_err(|e| {
-                    format!(
-                        "could not turn part `{}` into its print orientation: {} — {}",
-                        part.name,
-                        e.message,
-                        untouched()
-                    )
-                })?,
-            None => *handle,
-        };
+        let mesh = turned_to_print(backend, *handle, part.print_up).map_err(|e| {
+            format!(
+                "could not turn part `{}` into its print orientation: {} — {}",
+                part.name,
+                e.message,
+                untouched()
+            )
+        })?;
         let cut = if let Some(kerf) = part.laser_kerf_mm {
             let profile = backend.laser_profile(mesh, kerf).map_err(|e| StageError {
                 code: "E0512",
@@ -704,8 +703,12 @@ fn stage_parts(
             None
         };
         let t0 = std::time::Instant::now();
-        let written =
-            datum_occt::write_print_stl(backend, mesh, &stl, options.deflection, options.ascii_stl);
+        // (What is no 3-D print, a laser-cut plate say, stays at the height it is drawn.)
+        let options = StlOptions {
+            on_bed: options.on_bed && part.printed,
+            ..options
+        };
+        let written = datum_occt::write_print_stl(backend, mesh, &stl, options);
         export_profile(&format!("STL `{}`", part.name), t0);
         let written = written.map_err(|e| failed("write the STL of", part, e))?;
         let triangles = written.mesh.tris.len();
@@ -736,7 +739,7 @@ fn stage_parts(
             stl,
             triangles,
             cut,
-            print_up: rotation.map(|_| part.print_up),
+            print_up: (mesh != *handle).then_some(part.print_up),
             count: part.count,
             member: part.member.clone(),
             threads: crate::thread_note(design, Some(part.shape)),

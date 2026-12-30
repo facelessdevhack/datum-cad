@@ -1760,10 +1760,8 @@ impl PartMeasures {
         up: [f64; 3],
     ) -> Option<BBox> {
         let mut measure = || {
-            let (mut h, _) = crate::geom::lower_shape_to(design, backend, shape).ok()?;
-            if let Some((axis, angle)) = crate::process::print_rotation(up) {
-                h = backend.rotate(h, axis[0], axis[1], axis[2], angle).ok()?;
-            }
+            let (h, _) = crate::geom::lower_shape_to(design, backend, shape).ok()?;
+            let h = crate::geom::turned_to_print(backend, h, up).ok()?;
             backend.measure_bbox_tight(h).ok()
         };
         if !self.keep {

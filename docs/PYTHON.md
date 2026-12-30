@@ -196,8 +196,8 @@ step_text = d.to_step_str()
 step_bytes = d.to_step_bytes()
 stl_bytes = d.to_stl_bytes(deflection=0.02)
 d.export_step("part.step")
-d.export_stl("part.stl", deflection=0.02)
-d.export_parts("out_parts/", format="both")
+d.export_stl("part.stl", deflection=0.02)     # one printed part: `print_up` to +Z, lowest point at z = 0
+d.export_parts("out_parts/", format="both")   # the same for each part's STL; on_bed=False leaves the height
 d.export_fusion("out_fusion/")
 ```
 

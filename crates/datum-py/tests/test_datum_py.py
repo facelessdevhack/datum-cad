@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -591,6 +592,86 @@ class TestT1Findings(unittest.TestCase):
                 p = Path(p_str)
                 self.assertTrue(p.exists() and p.stat().st_size > 84)
                 self.assertEqual((p.stat().st_size - 84) % 50, 0)
+
+    def test_a_print_stl_is_turned_by_print_up_and_stands_on_the_bed(self) -> None:
+        def bounds(stl: bytes) -> list[tuple[float, float]]:
+            count = int.from_bytes(stl[80:84], "little")
+            points = [
+                struct.unpack_from("<3f", stl, 84 + 50 * t + 12 * corner)
+                for t in range(count)
+                for corner in (1, 2, 3)
+            ]
+            x, y, z = ((min(along), max(along)) for along in zip(*points))
+            # (The bed is at 0 and not only near it.)
+            return [*(tuple(round(end, 6) for end in ends) for ends in (x, y)), z]
+
+        # X (7 to 17) goes up, and Z (5 to 35) to -X: worked out by hand from the box.
+        def bar(up="(1, 0, 0)", process="fdm") -> datum.Design:
+            return datum.compile(f"""fn main() {{
+                process {process};
+                let bar = move(box(10mm, 20mm, 30mm), 7mm, 2mm, 5mm);
+                bar.print_up = {up};
+                emit bar;
+            }}""")
+
+        across = [(-35.0, -5.0), (2.0, 22.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+
+            def written(d, **options) -> list[bytes]:
+                """The one part, by each of the three ways to write it."""
+                d.export_stl(str(out / "whole.stl"), **options)
+                (one,) = d.export_parts(str(out), **options).values()
+                return [
+                    d.to_stl_bytes(**options),
+                    (out / "whole.stl").read_bytes(),
+                    Path(one).read_bytes(),
+                ]
+
+            for stl in written(bar()):
+                self.assertEqual(bounds(stl), [*across, (0.0, 10.0)])
+            for stl in written(bar(), on_bed=False):
+                self.assertEqual(bounds(stl), [*across, (7.0, 17.0)])
+            upright = [(7.0, 17.0), (2.0, 22.0)]
+            for stl in written(bar(up="(0, 0, 1)")):
+                self.assertEqual(bounds(stl), [*upright, (0.0, 30.0)])
+            # What is milled has no bed.
+            for stl in written(bar(up="(0, 0, 1)", process="cnc_mill")):
+                self.assertEqual(bounds(stl), [*upright, (5.0, 35.0)])
+
+            # As text, too.
+            bar().export_stl(str(out / "text.stl"), ascii=True)
+            texts = [bar().to_stl_bytes(ascii=True), (out / "text.stl").read_bytes()]
+            for text in texts:
+                corners = [line.split()[1:] for line in text.decode().splitlines() if "vertex" in line]
+                self.assertEqual(min(float(z) for _, _, z in corners), 0.0)
+
+            # The assembly says which way up its parts are printed. By half a turn about X, Y and Z
+            # change their signs. The STL of the whole assembly and the STEPs stay as they are.
+            stack = datum.compile("""
+                struct Pin { d: Length }
+                fn pin(z: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), 5mm, 5mm, z); }
+                fn stack() -> Part {
+                    let foot = move(box(10mm, 20mm, 4mm), 0mm, 0mm, 7mm);
+                    let cap = box(10mm, 20mm, 3mm);
+                    glue(provide(foot.top, Pin { d: 2mm }, pin(11mm)), provide(cap.under, Pin { d: 2mm }, pin(0mm)));
+                    let both = assembly(foot, cap);
+                    both.print_up = (0, 0, -1);
+                    return both;
+                }
+                fn main() { process fdm; emit stack(); }
+            """)
+            over = [(0.0, 10.0), (-20.0, 0.0)]
+            for on_bed, foot, cap in (
+                (True, (0.0, 4.0), (0.0, 3.0)),
+                (False, (-11.0, -7.0), (-14.0, -11.0)),
+            ):
+                files = stack.export_parts(str(out / "parts"), format="both", on_bed=on_bed)
+                self.assertEqual(bounds(Path(files["foot.stl"]).read_bytes()), [*over, foot])
+                self.assertEqual(bounds(Path(files["cap.stl"]).read_bytes()), [*over, cap])
+                self.assertIn("(0.,0.,7.)", Path(files["foot.step"]).read_text().replace(" ", ""))
+                whole = stack.to_stl_bytes(on_bed=on_bed)
+                self.assertEqual(bounds(whole), [(0.0, 10.0), (0.0, 20.0), (7.0, 14.0)])
 
     def test_10_keepout_round_cylinder_clearance_passes_python_and_datum(self) -> None:
         # Python: round keep-out cylinder must NOT be INDETERMINATE!

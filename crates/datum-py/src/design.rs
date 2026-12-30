@@ -21,7 +21,7 @@ use datum_core::diag::{render_all_mapped, Diagnostic, Severity, SourceMap, Style
 use datum_core::discharge::{self, Status};
 use datum_core::eval::EmittedDeliverable;
 use datum_core::geom::display::FaceSurface;
-use datum_core::geom::{lower_shape_to_memoized, GeometryBackend, Handle};
+use datum_core::geom::{lower_shape_to_memoized, GeometryBackend, Handle, StlOptions};
 use datum_core::ir::{format_quantity, Design, ShapeId, ShapeKind};
 use datum_core::material::Material;
 use datum_core::motion_check::{Nearest, Shown};
@@ -58,8 +58,8 @@ use crate::checks::{
 };
 use crate::quantity::PyQuantity;
 use crate::session::{
-    extract_length_mm, extract_vec3_mm, lock_session, DesignShared, LoweredSession, PyBody,
-    SharedSession,
+    extract_length_mm, extract_vec3_mm, lock_session, BodyEntry, DesignShared, LoweredSession,
+    PyBody, SharedSession,
 };
 use crate::solid::PySolid;
 pub(crate) use crate::source::resolve_span;
@@ -2546,25 +2546,32 @@ impl PyDesign {
     }
 
     /// Export this design to an STL mesh file (binary STL by default, matching `datum build`;
-    /// pass `ascii=True` for ASCII STL). For assemblies, exports only fabricated parts
-    /// (excluding purchased fasteners).
-    #[pyo3(signature = (path, deflection=0.05, ascii=false))]
+    /// pass `ascii=True` for ASCII STL) and return its triangle count. A single part is written
+    /// as it is printed: its `print_up` points to +Z and, with `on_bed=True`, its lowest point is
+    /// at z = 0 (3-D printed parts; X and Y stay). An assembly is written as it stands, with its
+    /// fabricated parts only (no purchased fasteners), and is never moved.
+    #[pyo3(signature = (path, deflection=0.05, ascii=false, on_bed=true))]
     pub fn export_stl(
         &self,
         py: Python<'_>,
         path: &str,
         deflection: f64,
         ascii: bool,
+        on_bed: bool,
     ) -> PyResult<usize> {
         crate::interop::check_deflection(deflection)?;
         let out_path = Path::new(path).to_path_buf();
         py.detach(|| {
-            let (_, session) = self.get_or_init_session()?;
+            let (shared, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
-            let h = sess.compound_handle(false, false)?;
-            let written =
-                datum_occt::write_print_stl(&mut *sess.backend, h, &out_path, deflection, ascii)
-                    .map_err(|e| e.message)?;
+            let options = StlOptions {
+                deflection,
+                ascii,
+                on_bed,
+            };
+            let (h, options) = sess.stl_of_design(&shared, options)?;
+            let written = datum_occt::write_print_stl(&mut *sess.backend, h, &out_path, options)
+                .map_err(|e| e.message)?;
             Ok::<usize, String>(written.mesh.tris.len())
         })
         .map_err(PyRuntimeError::new_err)
@@ -2709,20 +2716,27 @@ impl PyDesign {
     }
 
     /// Serialize this design to STL bytes in memory (binary STL by default; `ascii=True`
-    /// for ASCII STL) without touching disk.
-    #[pyo3(signature = (deflection=0.05, ascii=false))]
+    /// for ASCII STL) without touching disk. A single part is turned and put on the bed as by
+    /// `export_stl` (`on_bed=False` leaves it at its height); an assembly is written as it stands.
+    #[pyo3(signature = (deflection=0.05, ascii=false, on_bed=true))]
     pub fn to_stl_bytes<'py>(
         &self,
         py: Python<'py>,
         deflection: f64,
         ascii: bool,
+        on_bed: bool,
     ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
         crate::interop::check_deflection(deflection)?;
         let bytes = py
             .detach(|| {
-                let (_, session) = self.get_or_init_session()?;
+                let (shared, session) = self.get_or_init_session()?;
                 let mut sess = lock_session(&session)?;
-                crate::interop::session_to_stl_bytes(&mut sess, deflection, ascii)
+                let options = StlOptions {
+                    deflection,
+                    ascii,
+                    on_bed,
+                };
+                crate::interop::session_to_stl_bytes(&shared, &mut sess, options)
             })
             .map_err(PyRuntimeError::new_err)?;
         Ok(pyo3::types::PyBytes::new(py, &bytes))
@@ -2730,8 +2744,11 @@ impl PyDesign {
 
     /// Export each fabricated body of a part or assembly as its own file (`<part>.stl`
     /// and/or `<part>.step`) in `out_dir`, excluding purchased fasteners and reference parts.
+    /// Each STL is turned so that the part's `print_up` points to +Z and, with `on_bed=True`,
+    /// moved along Z until its lowest point is at z = 0 (3-D printed parts only; X and Y stay).
+    /// A STEP is never turned or moved.
     /// Returns a mapping of `{part_name: written_path}` (or `{part_name.ext: path}` for `"both"`).
-    #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false))]
+    #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false, on_bed=true))]
     pub fn export_parts(
         &self,
         py: Python<'_>,
@@ -2739,6 +2756,7 @@ impl PyDesign {
         format: &str,
         deflection: f64,
         ascii: bool,
+        on_bed: bool,
     ) -> PyResult<BTreeMap<String, String>> {
         if !matches!(format, "stl" | "step" | "both") {
             return Err(PyValueError::new_err(format!(
@@ -2757,16 +2775,18 @@ impl PyDesign {
 
             let (_, session) = self.get_or_init_session()?;
             let mut sess = lock_session(&session)?;
-            let items: Vec<(String, Handle)> = sess
+            let items: Vec<BodyEntry> = sess
                 .selected_bodies(false, false)
                 .into_iter()
-                .map(|b| (b.name.clone(), b.handle))
+                .cloned()
                 .collect();
 
             let mut written = BTreeMap::new();
             let mut seen_names: BTreeMap<String, usize> = BTreeMap::new();
-            for (raw_name, handle) in items {
-                let safe: String = raw_name
+            for body in items {
+                let handle = body.handle;
+                let safe: String = body
+                    .name
                     .chars()
                     .map(|c| {
                         if c.is_alphanumeric() || c == '-' || c == '_' {
@@ -2791,14 +2811,14 @@ impl PyDesign {
 
                 if matches!(fmt.as_str(), "stl" | "both") {
                     let p = dir.join(format!("{stem}.stl"));
-                    datum_occt::write_print_stl(
-                        &mut *sess.backend,
-                        handle,
-                        &p,
+                    let turned = sess.turned_to_print(handle, body.print_up)?;
+                    let options = StlOptions {
                         deflection,
                         ascii,
-                    )
-                    .map_err(|e| e.message)?;
+                        on_bed: on_bed && body.printed,
+                    };
+                    datum_occt::write_print_stl(&mut *sess.backend, turned, &p, options)
+                        .map_err(|e| e.message)?;
                     let key = if fmt == "both" {
                         format!("{stem}.stl")
                     } else {
