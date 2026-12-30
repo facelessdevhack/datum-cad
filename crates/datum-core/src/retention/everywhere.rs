@@ -404,6 +404,20 @@ impl<'a> Everywhere<'a> {
         Some(Solids { handles, boxes })
     }
 
+    /// [`Self::turns_to`], once both bodies are read; a part that cannot be read is in the way.
+    pub(super) fn is_free_to(
+        &mut self,
+        source: &mut Source<impl GeometryBackend>,
+        turn: f64,
+    ) -> bool {
+        if self.pair.is_none() {
+            self.pair = Some(self.read(source, self.slide.stops));
+        }
+        let read = |m: &usize| !matches!(source.seen.parts.get(m), Some(None));
+        let all = self.slide.moving.iter().chain(self.slide.stops);
+        all.into_iter().all(read) && self.turns_to(turn).is_ok()
+    }
+
     /// Whether the claimant can turn to `turn` where it stands without running into anything, looked
     /// at in small steps. The part in the way, if not; `None` for one where the steps are too many.
     pub(super) fn turns_to(&self, turn: f64) -> Result<(), Option<usize>> {

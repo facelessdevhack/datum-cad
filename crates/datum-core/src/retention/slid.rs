@@ -25,6 +25,8 @@ pub struct Slid {
     /// How far a spin claim turned it to either side (radians).
     pub turned: Option<f64>,
     pub passes: Option<Passes>,
+    /// The way that is free is not the claim's own one, but this one, to the side.
+    pub aside: Option<[f64; 3]>,
 }
 
 impl Slid {

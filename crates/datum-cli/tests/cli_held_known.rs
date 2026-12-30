@@ -18,41 +18,20 @@ use std::sync::Mutex;
 mod designs;
 
 /// Held, but not shown to be; ` refused`: said to come off.
-const UNDECIDED: &[&str] = &[
-    "block_under_lid_4_listed refused",
-    "disc_below_lid_2_listed refused",
-    "disc_beside_lid_1_listed refused",
-    "disc_on_a_face_listed refused",
-    "disc_open_wall_3_listed refused",
-    "disc_under_lid_0_listed refused",
-    "flat_in_a_flat_listed refused",
-    "prongs_511",
-    "sleeve_469 refused",
-    "slot_510",
-    "tunnel_566",
-    "wheel_24_listed refused",
-    "wheel_36_listed refused",
-    "wheel_6_listed refused",
-];
+const UNDECIDED: &[&str] = &["prongs_511", "sleeve_469 refused", "slot_510", "tunnel_566"];
 /// A part gets out, and it is called held: with the issue it waits for.
 const UNSEEN: &[(&str, &str)] = &[
     ("arm_0", "#409"),
     ("arm_2", "#409"),
     ("arm_4", "#409"),
     ("arm_6", "#409"),
-    ("block_below_lid_6", "#654"),
-    ("block_beside_lid_5", "#653"),
-    ("block_open_wall_7", "#655"),
-    ("disc_below_lid_2", "#654"),
-    ("disc_beside_lid_1", "#653"),
-    ("disc_on_a_face", "#655"),
-    ("disc_open_wall_3", "#655"),
+    ("no_floor", "the way into a pocket is not asked"),
+    ("no_floor_listed", "the way into a pocket is not asked"),
     ("path_545", "#545"),
     ("prongs_479", "#479"),
     ("prongs_508", "#508"),
     ("prongs_509", "#509"),
     ("tilt_409", "#409"),
-    ("wheel_36", "a wheel with 36 teeth in a round pocket"),
 ];
 /// Asked by hand only: half a minute for its mounting order.
 const SLOW: &[&str] = &["prongs_509"];
@@ -135,7 +114,15 @@ fn assert_way(k: &Known) {
     };
     let (body, _) = k.source.split_once("    emit ").expect("a machine");
     let base = body.lines().filter(|l| {
-        let joins = ["rail(", "slide(", "pivot(", "nest(", "glue(", "rail_along("];
+        let joins = [
+            "rail(",
+            "slide(",
+            "pivot(",
+            "nest(",
+            "glue(",
+            "bolt(",
+            "rail_along(",
+        ];
         !joins.iter().any(|j| l.trim_start().starts_with(j))
     });
     let base = base.collect::<Vec<_>>().join("\n");
@@ -531,7 +518,9 @@ fn drawn_nest(seed: u64) -> Vec<Known> {
         }
     };
     let lid = lid(half - caught, top + gap);
-    let right = [if kind == 0 { Held } else { Out }, Held];
+    // (A block that has left its pocket turns, too.)
+    let turns = if kind == 3 && !round { Out } else { Held };
+    let right = [if kind == 0 { Held } else { Out }, turns];
     let name = format!("{shape}_{name}_{seed}");
     let both = nested(&name, right, deep, [&pocket, &part, &lid]);
     both.into_iter()
@@ -552,11 +541,19 @@ fn nests() -> Vec<Known> {
     let way = format!("union({disc}, {goes})");
     let flat = nested("disc_on_a_face", [Out, Held], 5.0, [&plain, &disc, &full]);
     all.extend(flat.map(|k| k.by("fuse(base, lid)", way.clone())));
-    // Wheels with flats: nothing stops their turn in a round pocket.
+    // In a hole through the plate, which nobody asks for a floor.
+    let hole = slab((-10.2, 10.2), (-10.2, 10.2), (-1.0, 40.0));
+    let block = slab((-10.0, 10.0), (-10.0, 10.0), (5.0, 12.0));
+    let falls = slab((-10.0, 10.0), (-10.0, 10.0), (-60.0, 12.0));
+    let through = nested("no_floor", [Out, Held], 5.0, [&hole, &block, &full]);
+    all.extend(through.map(|k| k.by("fuse(base, lid)", falls.clone())));
+    // Wheels with flats that stand in a disc of 20 mm: nothing stops their turn in a round pocket.
     let round = up(20.4, (5.0, 40.0));
     for n in [6, 24, 36] {
-        let wheel =
-            format!("move(extrude(regular_profile({n}, 20mm), 7mm, datum_z()), 0mm, 0mm, 5mm)");
+        let flats = 20.0 * (std::f64::consts::PI / f64::from(n)).cos();
+        let wheel = format!(
+            "move(extrude(regular_profile({n}, {flats:.4}mm), 7mm, datum_z()), 0mm, 0mm, 5mm)"
+        );
         let turning = nested(
             &format!("wheel_{n}"),
             [Held, Out],
@@ -564,6 +561,35 @@ fn nests() -> Vec<Known> {
             [&round, &wheel, &full],
         );
         all.extend(turning.map(|k| k.by("fuse(base, lid)", disc.clone())));
+    }
+    // A cap that is bolted on a stud beside a wall: the bolt lets it turn, and the wall does not stop that. Flats do.
+    let turned = "cut(up(34mm, 10mm, 18mm), up(6.2mm, 9mm, 16mm))".to_string();
+    for (name, right, stud, socket) in [
+        (
+            "cap_on_a_stud",
+            Out,
+            up(6.0, (9.0, 15.0)),
+            up(6.4, (9.0, 16.0)),
+        ),
+        (
+            "cap_on_flats",
+            Held,
+            slab((-3.0, 3.0), (-2.2, 2.2), (9.0, 15.0)),
+            slab((-3.1, 3.1), (-2.3, 2.3), (9.0, 16.0)),
+        ),
+    ] {
+        let body = format!(
+            "    let base = cut(fuse(slab(-30mm, 30mm, -30mm, 30mm, 0mm, 10mm), slab(18mm, 30mm, -30mm, 30mm, 9mm, 40mm), {stud}), up(2.5mm, 4mm, 20mm));
+    let cap = cut(slab(-12mm, 12mm, -12mm, 12mm, 10mm, 18mm), fuse({socket}, up(3.4mm, 9mm, 19mm)));
+    nest(provide(base.stud, Fit {{ d: 6mm }}, up(6mm, 10mm, 15mm)), provide(cap.socket, Fit {{ d: 6mm }}, up(6mm, 10mm, 15mm)));
+    bolt(provide(base.thread, Fit {{ d: 3mm }}, up(3mm, 16mm, 17mm)), provide(cap.hole, Fit {{ d: 3mm }}, up(3mm, 16mm, 17mm)), cap_screw(M3, 12));"
+        );
+        let k = known(name, &[right], &body, "base, cap");
+        all.push(if right == Out {
+            k.by("base", turned.clone())
+        } else {
+            k
+        });
     }
     // A disc with a flat, in a pocket with one.
     let flat = |r: f64| {

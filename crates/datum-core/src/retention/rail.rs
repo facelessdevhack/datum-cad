@@ -9,6 +9,7 @@ use super::{merge_spans, project, spans_of};
 use crate::assembly::Transform;
 use crate::geom::GeometryBackend;
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
 /// How many steps a unit of a direction has: what is less comes from the way a locator is turned.
@@ -46,8 +47,9 @@ pub(super) struct Room {
 /// What holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Held {
-    /// These parts, after so much (mm), wherever its play lets it be: it stays in that [`Room`].
-    By(Vec<usize>, f64, Room),
+    /// These parts, after so much (mm), wherever its play lets it be: it stays in that [`Room`], for which
+    /// it takes all of the last ones.
+    By(Vec<usize>, f64, Room, Vec<usize>),
     /// It may pass them there: how.
     Passes(Gap),
     /// Its guide holds it over so much of its way (mm) only, and what it meets lies past that.
@@ -80,14 +82,14 @@ pub(super) fn held(
 }
 
 /// How far (rad) the guide of the `carriage` lets it turn over the first `from` mm of its way, if that
-/// bounds it at all.
+/// bounds it at all; and all parts that shows it.
 pub(super) fn turn(
     source: &mut Source<impl GeometryBackend>,
     carriage: &Carriage,
     wide: bool,
-) -> Option<f64> {
+) -> Option<(f64, Vec<usize>)> {
     match in_room(source, carriage, (wide, None), Sought::Bounded) {
-        Held::By(_, _, room) => Some(room.size.1),
+        Held::By(_, _, room, rests) => Some((room.size.1, rests)),
         _ => None,
     }
 }
@@ -130,14 +132,15 @@ fn in_room(
     match wall {
         Ok((by, at)) => {
             let bodies = (own, [guided.1, carriage.stops].concat());
-            match exact(
-                source,
-                &frame,
-                (bodies.0, &bodies.1),
-                slide.up(),
-                &all.rests_on(at),
-            ) {
-                Some(over) if over >= at => Held::By(by, at, Room { wide, about, size }),
+            let proofs = all.rests_on(at);
+            let up = slide.up();
+            match exact(source, &frame, (bodies.0, &bodies.1), up, &proofs) {
+                Some(over) if over >= at => {
+                    let rests = proofs.iter().flat_map(|p| p.1.iter().map(|p| p.member));
+                    let rests: BTreeSet<usize> = rests.collect();
+                    let room = Room { wide, about, size };
+                    Held::By(by, at, room, rests.into_iter().collect())
+                }
                 Some(over) if over < carriage.from => Held::Ends(over),
                 _ => Held::Unknown,
             }
