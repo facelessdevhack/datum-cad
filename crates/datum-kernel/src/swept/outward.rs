@@ -12,11 +12,10 @@ use occt_gp::{Ax2, Ax3, Dir, Pnt, Pnt2d, Vec2d, Vec3};
 
 use super::basis::{joints, Basis, Joint, DEGREE};
 use super::bend::{pulled, Bend, Pull};
+use super::bow::Bow;
 use super::each;
 use super::fit::{interpolated, Through};
-use super::grower::{
-    between, strays, together, turn_between, Border, Grower, Meeting, Piece, Side, Use, BENT,
-};
+use super::grower::{strays, together, Border, Grower, Meeting, Piece, Side, Use, BENT};
 use crate::error::{fail, Answer};
 
 /// Two places of a spline's parameter closer than this are one.
@@ -507,6 +506,8 @@ pub(super) struct Directions<'a> {
     edge: &'a Border,
     /// Per side and end: how far the corner there is from the edge's own direction, square to that and along it.
     change: [[(Vec3, f64); 2]; 2],
+    /// Per end: how far what the arc there goes through is from the direction straight out from the edge.
+    turned: [Vec3; 2],
 }
 
 impl<'a> Directions<'a> {
@@ -516,6 +517,7 @@ impl<'a> Directions<'a> {
             grower,
             edge,
             change: [[(none, 0.0); 2]; 2],
+            turned: [none; 2],
         };
         for side in 0..2 {
             for (end, t) in [edge.from, edge.to].into_iter().enumerate() {
@@ -524,6 +526,17 @@ impl<'a> Directions<'a> {
                 let change = corner.away_of(edge.uses[side].face)? - plain;
                 let along = change.dot(&plain) / plain.square_magnitude();
                 out.change[side][end] = (change - plain * along, along);
+            }
+        }
+        if edge.meeting == Meeting::Outer {
+            for (end, t) in [edge.from, edge.to].into_iter().enumerate() {
+                let corner = &grower.corners[edge.ends[end]];
+                let to = match edge.arcs[end] {
+                    Some(arc) => corner.arcs[arc].out,
+                    // It runs out: its two sides are one there.
+                    None => corner.away_of(edge.uses[0].face)?,
+                };
+                out.turned[end] = to - grower.out_of(edge, t)?.1;
             }
         }
         Ok(out)
@@ -562,12 +575,19 @@ impl<'a> Directions<'a> {
     /// The faces round a corner agree on where it goes. The edge gets there: all along it leaves its own way more and more,
     /// so evenly that a spline with few places follows it.
     fn at(&self, side: usize, t: f64) -> Answer<Vec3> {
-        let plain = self.plain(side, t)?;
-        let mut n = plain;
+        self.led(side, t, self.plain(side, t)?)
+    }
+
+    /// How much what the corner at either end asks for counts at `t`.
+    fn parts(&self, t: f64) -> [f64; 2] {
         let w = (t - self.edge.from) / (self.edge.to - self.edge.from);
-        for (end, far) in [w, 1.0 - w].into_iter().enumerate() {
-            let x = 1.0 - far;
-            let part = x.powi(4) * (35.0 - (84.0 - (70.0 - 20.0 * x) * x) * x);
+        [1.0 - w, w].map(|x| x.powi(4) * (35.0 - (84.0 - (70.0 - 20.0 * x) * x) * x))
+    }
+
+    /// `plain` as the corners turn it.
+    fn led(&self, side: usize, t: f64, plain: Vec3) -> Answer<Vec3> {
+        let mut n = plain;
+        for (end, part) in self.parts(t).into_iter().enumerate() {
             // The edge may turn on its way: what goes along the faces at the corner does so here too.
             let (across, along) = self.change[side][end];
             let across = across - plain * (across.dot(&plain) / plain.square_magnitude());
@@ -588,8 +608,18 @@ impl<'a> Directions<'a> {
             .translated(&(self.at(side, t)? * self.grower.by)))
     }
 
+    /// The arc of the rounding at `t`.
+    fn bow(&self, t: f64) -> Answer<Bow> {
+        let ([a, b], mut out) = self.grower.out_of(self.edge, t)?;
+        for (turned, part) in self.turned.iter().zip(self.parts(t)) {
+            out += *turned * part;
+        }
+        let (a, b) = (self.led(0, t, a)?, self.led(1, t, b)?);
+        Ok(Bow::new(&a, &out.normalized()?, &b))
+    }
+
     pub fn arc_point(&self, t: f64, s: f64) -> Answer<Pnt> {
-        let n = between(&self.at(0, t)?, &self.at(1, t)?, s);
+        let n = self.bow(t)?.at(s);
         Ok(self.edge.curve.d0(t)?.translated(&(n * self.grower.by)))
     }
 }
@@ -1086,8 +1116,7 @@ impl Grower {
     fn round_of_spline(&self, e: &Border, to: &Directions, along: &Along) -> Answer<Round> {
         let mut turn: f64 = 0.0;
         for i in 0..=8 {
-            let t = e.along(f64::from(i) / 8.0);
-            turn = turn.max(self.normal_at(e, 0, t)?.angle(&self.normal_at(e, 1, t)?)?);
+            turn = turn.max(to.bow(e.along(f64::from(i) / 8.0))?.turn);
         }
         if turn < WIDEST_ARC {
             if let Some(round) = self.round_of_arcs(e, to, along)? {
@@ -1112,14 +1141,14 @@ impl Grower {
 
     /// The rounding along a straight edge is a cylinder, along a round one a torus.
     fn round_exactly(&self, e: &Border, to: &Directions) -> Answer<Option<Round>> {
-        let (a, b) = (to.at(0, e.from)?, to.at(1, e.from)?);
-        let turn = turn_between(&a, &b);
+        let bow = to.bow(e.from)?;
+        let (a, turn) = (bow.at(0.0), bow.turn);
         if turn < 1e-6 {
             return Ok(None);
         }
         let round = match &*e.curve {
             Curve::Line(l) => {
-                let up = Dir::from_vec(a.crossed(&b))?;
+                let up = Dir::from_vec(bow.up)?;
                 let with = up.dot(l.position().direction()) > 0.0;
                 let place = Ax3::new(*l.position().location(), up, Dir::from_vec(a)?)?;
                 Round {
@@ -1138,8 +1167,9 @@ impl Grower {
                 let out = Vec3::from_points(c.location(), &e.curve.d0(e.from)?);
                 let angle = |v: &Vec3| v.dot(&up).atan2(v.dot(&out) / out.magnitude());
                 let from = angle(&a);
-                let mut across = angle(&b) - from;
-                across -= 2.0 * PI * (across / (2.0 * PI)).round();
+                let mut half = angle(&bow.at(0.5)) - from;
+                half -= 2.0 * PI * (half / (2.0 * PI)).round();
+                let across = 2.0 * half;
                 let below = from < 0.0 && from + across < 0.0;
                 let place = Ax3::from_ax2(c.position());
                 Round {
@@ -1174,14 +1204,12 @@ impl Grower {
         };
         let mut rows = Vec::with_capacity(10 * places.len());
         for &t in places {
-            let (a, b) = (to.at(0, t)?, to.at(1, t)?);
-            let w = ((1.0 + a.dot(&b).clamp(-1.0, 1.0)) / 2.0).sqrt();
+            let bow = to.bow(t)?;
+            let w = (bow.turn / 2.0).cos();
             let c = Vec3::from_points(&Pnt::new(0.0, 0.0, 0.0), &e.curve.d0(t)?);
-            for q in [
-                c + a * self.by,
-                c * w + (a + b) * (self.by / (2.0 * w)),
-                c + b * self.by,
-            ] {
+            let (a, b) = (bow.at(0.0), bow.at(1.0));
+            let between = (a + b - bow.middle * 2.0) * (1.0 / (2.0 * w)) + bow.middle * w;
+            for q in [c + a * self.by, c * w + between * self.by, c + b * self.by] {
                 rows.extend([q.x(), q.y(), q.z()]);
             }
             rows.push(w);

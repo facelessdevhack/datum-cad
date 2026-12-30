@@ -1,6 +1,7 @@
 //! The moved faces, the roundings between them and the pieces of balls at the corners, joined to one solid.
 
 use std::collections::BTreeMap;
+use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use occt_geom::geom2d::{BSplineCurve2d, Curve2d, GeomCurve2d, HCurve2d, Line2d};
@@ -9,7 +10,8 @@ use occt_gp::{elslib, Ax2, Ax3, Dir, Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_topo::brep::tool;
 use occt_topo::{Builder, Edge, Face, Location, Orientation, Shape, Shell, Vertex, Wire};
 
-use super::grower::{between, near, turn_between, Border, Grower, Meeting, Piece, Tip};
+use super::bow::Bow;
+use super::grower::{near, Border, Corner, CornerArc, Grower, Meeting, Piece, Tip};
 use super::outward::{curve_through, even, spline, Round};
 use crate::error::{fail, Answer, Failure};
 
@@ -19,9 +21,15 @@ const REVERSED: Orientation = Orientation::Reversed;
 /// mm: the least tolerance of an edge or a corner here, and that of a face.
 const TOLERANCE: f64 = 1e-7;
 const FACE_TOLERANCE: f64 = 1e-6;
+/// Radians from the equator: up to the second a piece of a ball can go, and up to the first there is no need for another
+/// equator.
+const FAR_FROM_POLE: f64 = 1.1;
+const NEXT_TO_POLE: f64 = 1.45;
+/// The border of such a piece goes through so many places of each arc.
+const PLACES: usize = 32;
 
-/// An arc between two groups of faces at a corner: the corner and the two groups, the smaller one first.
-type Arc3 = [usize; 3];
+/// An arc round a corner: the corner, and which of its arcs.
+type ArcAt = [usize; 2];
 
 fn way(reversed: bool) -> Orientation {
     if reversed {
@@ -75,9 +83,9 @@ struct Assembly<'a> {
     corners: Vec<Vec<Vertex>>,
     /// Per edge: one for both faces, or one for each.
     edges: Vec<Vec<Edge>>,
-    arcs: BTreeMap<Arc3, Edge>,
+    arcs: BTreeMap<ArcAt, Edge>,
     /// How the roundings run along each arc: whether forward, seen from outside.
-    runs: BTreeMap<Arc3, Vec<bool>>,
+    runs: BTreeMap<ArcAt, Vec<bool>>,
 }
 
 impl Grower {
@@ -290,32 +298,25 @@ impl Assembly<'_> {
         let g = self.grower;
         let (v, t) = (e.ends[s], [e.from, e.to][s]);
         let corner = &g.corners[v];
-        let (first, second) = (
-            corner.group_of(e.uses[0].face)?,
-            corner.group_of(e.uses[1].face)?,
-        );
-        if first == second {
+        let Some(at) = e.arcs[s] else {
             return Ok(None);
-        }
-        let key = [v, first.min(second), first.max(second)];
-        let turned = first != key[1];
-        let (a, b) = (corner.away[key[1]], corner.away[key[2]]);
-        let turn = turn_between(&a, &b);
+        };
+        let key = [v, at];
+        let CornerArc { groups, out, .. } = &corner.arcs[at];
+        let turned = corner.group_of(e.uses[0].face)? != groups[0];
+        let bow = Bow::new(&corner.away[groups[0]], out, &corner.away[groups[1]]);
+        let turn = bow.turn;
         if !self.arcs.contains_key(&key) {
             let plane = Ax2::new(
-                g.points[v],
-                Dir::from_vec(a.crossed(&b))?,
-                Dir::from_vec(a)?,
+                g.points[v].translated(&(bow.middle * g.by)),
+                Dir::from_vec(bow.up)?,
+                Dir::from_vec(bow.from)?,
             )?;
-            let circle: HCurve = Arc::new(Curve::Circle(Circle::new(plane, g.by)?));
+            let circle = Circle::new(plane, g.by * bow.from.magnitude())?;
+            let circle: HCurve = Arc::new(Curve::Circle(circle));
             let x = B.make_edge(Some(circle), 2e-6);
-            end(
-                &x,
-                &self.corners[v][key[1]],
-                &self.corners[v][key[2]],
-                0.0,
-                turn,
-            )?;
+            let [a, b] = groups.map(|group| &self.corners[v][group]);
+            end(&x, a, b, 0.0, turn)?;
             self.arcs.insert(key, x);
         }
         let Some(arc) = self.arcs.get(&key).cloned() else {
@@ -343,11 +344,11 @@ impl Assembly<'_> {
         let mut off: f64 = 0.0;
         for i in 0..=100 {
             let w = f64::from(i) / 100.0;
-            let x = g.points[v].translated(&(between(&a, &b, w) * g.by));
+            let x = g.points[v].translated(&(bow.at(w) * g.by));
             let q = line.d0(turn * w)?;
             off = off.max(x.distance(&round.surface.d0(q.x(), q.y())?));
         }
-        for k in [key[1], key[2]] {
+        for k in *groups {
             if tool::tolerance_vertex(&self.corners[v][k]) < off * 1.05 {
                 B.update_vertex_tol(&self.corners[v][k], off * 1.05)?;
             }
@@ -426,26 +427,18 @@ impl Assembly<'_> {
         B.add(&new, &outline)?;
         B.add(&self.shell, &new.oriented(way(back != mirrored)))?;
         for (s, end) in [(0, &start), (1, &stop)] {
-            if let Some((end, ..)) = end {
-                let corner = &self.grower.corners[e.ends[s]];
-                let (a, b) = (
-                    corner.group_of(e.uses[0].face)?,
-                    corner.group_of(e.uses[1].face)?,
-                );
-                let runs = self
-                    .runs
-                    .entry([e.ends[s], a.min(b), a.max(b)])
-                    .or_default();
+            if let (Some((end, ..)), Some(at)) = (end, e.arcs[s]) {
+                let runs = self.runs.entry([e.ends[s], at]).or_default();
                 runs.push(((s == 1) != end.turned) != back);
             }
         }
         Ok(())
     }
 
-    /// Where three or more roundings meet, a piece of a ball closes the corner.
+    /// Where three or more roundings meet, or two that turn from one to the other, a piece of a ball closes the corner.
     fn make_balls(&self) -> Answer<()> {
         let g = self.grower;
-        let mut open: BTreeMap<usize, Vec<(Arc3, bool)>> = BTreeMap::new();
+        let mut open: BTreeMap<usize, Vec<(ArcAt, bool)>> = BTreeMap::new();
         for (key, runs) in &self.runs {
             if let [runs] = runs[..] {
                 open.entry(key[0]).or_default().push((*key, runs));
@@ -466,14 +459,14 @@ impl Assembly<'_> {
     }
 
     /// The pieces of the ball round corner `v` inside these arcs, which each have a rounding on one side only.
-    fn make_ball(&self, v: usize, mut left: Vec<(Arc3, bool)>) -> Answer<()> {
-        let away = &self.grower.corners[v].away;
+    fn make_ball(&self, v: usize, mut left: Vec<(ArcAt, bool)>) -> Answer<()> {
+        let Corner { away, arcs, .. } = &self.grower.corners[v];
         let place = near(&self.grower.points[v]);
         let open = format!("the roundings round a corner do not close{place}");
         while let Some((mut key, runs)) = left.pop() {
             // The piece runs along each arc against the rounding.
             let mut forward = !runs;
-            let start = |key: &Arc3, forward: bool| if forward { key[1] } else { key[2] };
+            let start = |key: &ArcAt, forward: bool| arcs[key[1]].groups[usize::from(!forward)];
             let first = start(&key, forward);
             let mut middle = Vec3::new(0.0, 0.0, 0.0);
             let mut border = Vec::new();
@@ -483,7 +476,8 @@ impl Assembly<'_> {
                     fail!("{open}")
                 };
                 border.push((arc.clone(), forward));
-                middle += away[key[1]] + away[key[2]];
+                let CornerArc { groups, out, .. } = &arcs[key[1]];
+                middle += away[groups[0]] + *out + away[groups[1]];
                 let to = start(&key, !forward);
                 if to == first {
                     break;
@@ -494,7 +488,7 @@ impl Assembly<'_> {
                 let (next, runs) = left.remove(next);
                 (key, forward) = (next, !runs);
             }
-            if border.len() < 3 || middle.magnitude() < 1e-6 {
+            if border.len() < 2 || middle.magnitude() < 1e-6 {
                 fail!("{open}");
             }
             self.make_piece(v, &border, &middle)?;
@@ -504,39 +498,36 @@ impl Assembly<'_> {
 
     /// The piece of the ball round corner `v` inside a border of edges on it, each forward or not.
     fn make_piece(&self, v: usize, border: &[(Edge, bool)], middle: &Vec3) -> Answer<()> {
-        // The poles and the seam of the ball lie far from the piece.
+        let g = self.grower;
         let x = Dir::from_vec(-*middle)?;
-        let beside = if x.z().abs() < 0.9 {
+        let any = if x.z().abs() < 0.9 {
             Vec3::new(0.0, 0.0, 1.0)
         } else {
             Vec3::new(1.0, 0.0, 0.0)
         };
-        let z = Dir::from_vec(beside.crossed(&Vec3::from_dir(&x)))?;
-        let axes = Ax3::new(self.grower.points[v], z, x)?;
-        let sphere = SphericalSurface::new(axes, self.grower.by)?;
-        let surface = Arc::new(Surface::Sphere(sphere));
+        // The poles and the seam of the ball lie far from the piece. One between two arcs reaches a quarter round the ball
+        // either way: that has to be along the equator.
+        let mut best: Option<(f64, SphericalSurface)> = None;
+        for beside in [any, farthest_from(middle, &g.points[v], border)?] {
+            let z = Dir::from_vec(beside.crossed(&Vec3::from_dir(&x)))?;
+            let ball = SphericalSurface::new(Ax3::new(g.points[v], z, x)?, g.by)?;
+            let high = highest(&ball, border)?;
+            if best.as_ref().is_none_or(|(least, _)| high < *least) {
+                best = Some((high, ball));
+            }
+            if high < FAR_FROM_POLE {
+                break;
+            }
+        }
+        let Some((_, ball)) = best.filter(|(high, _)| *high <= NEXT_TO_POLE) else {
+            fail!("a corner is too wide to be rounded{}", near(&g.points[v]));
+        };
+        let lines = (border.iter())
+            .map(|(edge, _)| line_on(&ball, edge))
+            .collect::<Answer<Vec<_>>>()?;
+        let surface = Arc::new(Surface::Sphere(ball));
         let (here, wire) = (Location::default(), B.make_wire());
-        for (edge, forward) in border {
-            let (Some(c), a, b) = tool::curve_transformed(edge)? else {
-                fail!("an edge has no curve");
-            };
-            let p = even(a, b, 32);
-            let mut places = Vec::new();
-            for t in &p {
-                let (u, w) =
-                    elslib::sphere_parameters(sphere.position(), sphere.radius(), &c.d0(*t)?);
-                if w.abs() > 1.45 || !(0.1..=6.18).contains(&u) {
-                    let place = near(&self.grower.points[v]);
-                    fail!("a corner is too wide to be rounded{place}");
-                }
-                places.push(Pnt2d::new(u, w));
-            }
-            let line = spline_2d(&p, &places)?;
-            let mut off: f64 = 0.0;
-            for t in even(a, b, 40) {
-                let q = line.d0(t)?;
-                off = off.max(surface.d0(q.x(), q.y())?.distance(&c.d0(t)?));
-            }
+        for ((edge, forward), (line, off)) in border.iter().zip(lines) {
             let tol = tool::tolerance_edge(edge).max(off * 1.05);
             B.update_edge_pcurve(edge, Some(line), Some(&surface), &here, tol)?;
             B.add(&wire, &edge.oriented(way(!forward)))?;
@@ -547,4 +538,61 @@ impl Assembly<'_> {
         B.add(&self.shell, &new)?;
         Ok(())
     }
+}
+
+/// The way from the corner to the place of the border that turns farthest from `middle`.
+fn farthest_from(middle: &Vec3, corner: &Pnt, border: &[(Edge, bool)]) -> Answer<Vec3> {
+    let mut out = (f64::INFINITY, *middle);
+    for (edge, _) in border {
+        let (Some(c), a, b) = tool::curve_transformed(edge)? else {
+            fail!("an edge has no curve");
+        };
+        for t in even(a, b, 4) {
+            let way = Vec3::from_points(corner, &c.d0(t)?);
+            let ahead = way.dot(middle);
+            if ahead < out.0 {
+                out = (ahead, way);
+            }
+        }
+    }
+    Ok(out.1)
+}
+
+/// How far (radians) from the equator the border goes. As far as can be where it comes near the seam.
+fn highest(ball: &SphericalSurface, border: &[(Edge, bool)]) -> Answer<f64> {
+    let mut high: f64 = 0.0;
+    for (edge, _) in border {
+        let (Some(c), a, b) = tool::curve_transformed(edge)? else {
+            fail!("an edge has no curve");
+        };
+        for t in even(a, b, PLACES) {
+            let (u, w) = elslib::sphere_parameters(ball.position(), ball.radius(), &c.d0(t)?);
+            high = if (0.1..=6.18).contains(&u) {
+                high.max(w.abs())
+            } else {
+                FRAC_PI_2
+            };
+        }
+    }
+    Ok(high)
+}
+
+/// The edge as a curve on the ball, and how far (mm) it is off it.
+fn line_on(ball: &SphericalSurface, edge: &Edge) -> Answer<(HCurve2d, f64)> {
+    let (Some(c), a, b) = tool::curve_transformed(edge)? else {
+        fail!("an edge has no curve");
+    };
+    let p = even(a, b, PLACES);
+    let mut places = Vec::new();
+    for t in &p {
+        let (u, w) = elslib::sphere_parameters(ball.position(), ball.radius(), &c.d0(*t)?);
+        places.push(Pnt2d::new(u, w));
+    }
+    let line = spline_2d(&p, &places)?;
+    let mut off: f64 = 0.0;
+    for t in even(a, b, 4 * PLACES) {
+        let q = line.d0(t)?;
+        off = off.max(ball.d0(q.x(), q.y())?.distance(&c.d0(t)?));
+    }
+    Ok((line, off))
 }

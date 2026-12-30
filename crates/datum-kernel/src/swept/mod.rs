@@ -33,7 +33,7 @@
 //! | `ladder.rs` | The attempts, one after the other, the mending of what they leave wrong, and the limit of work. |
 //! | `spots.rs`, `mend.rs` | Where a result is wrong; one sheet carried on over the others there. |
 //! | `grow.rs` | With a clearance the part is grown first: a sweep of a larger part, nothing else. |
-//! | `grower.rs`, `outward.rs`, `basis.rs`, `bend.rs`, `assemble.rs` | That face by face. |
+//! | `grower.rs`, `outward.rs`, `bow.rs`, `basis.rs`, `bend.rs`, `assemble.rs` | That face by face. |
 //! | `held.rs` | Each grown face held against the distance. |
 //! | `tangle.rs`, `untangle.rs` | Where the grown faces run through each other: which do, and cut there. |
 //! | `creases.rs` | Or left as they are, with the lines in which they cross. |
@@ -68,6 +68,7 @@ mod assemble;
 mod basis;
 mod bend;
 mod borders;
+mod bow;
 mod cavity;
 mod chains;
 mod check;
