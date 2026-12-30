@@ -1,14 +1,19 @@
 use super::*;
+use crate::gear::involute_profile;
 use crate::mechanism::rot_z_transform;
+use std::f64::consts::PI;
 
 fn pair(module: f64, angle: f64, teeth: [u32; 2]) -> GearDrive {
-    GearDrive {
-        gears: [ShapeId(0), ShapeId(1)],
-        operands: [ShapeId(0), ShapeId(1)],
+    let gear = |side: usize| Gear {
+        shape: ShapeId(side),
+        operand: ShapeId(side),
         module,
         pressure_angle: angle.to_radians(),
-        teeth,
-        widths: [4.0, 6.0],
+        teeth: teeth[side],
+        width: [4.0, 6.0][side],
+    };
+    GearDrive {
+        gears: [gear(0), gear(1)],
         span: Span::new(0, 0),
     }
 }
@@ -19,13 +24,18 @@ fn outlines_cross(of: &GearDrive, distance: f64, turns: [f64; 2]) -> bool {
     let outline = |side: usize| -> Vec<[f64; 2]> {
         let (s, c) = turns[side].sin_cos();
         let x = [0.0, distance][side];
-        involute_profile(of.module, of.teeth[side], of.pressure_angle)
-            .into_iter()
-            .map(|(px, py)| [x + c * px - s * py, s * px + c * py])
-            .collect()
+        involute_profile(
+            of.gears[side].module,
+            of.gears[side].teeth,
+            of.gears[side].pressure_angle,
+        )
+        .into_iter()
+        .map(|(px, py)| [x + c * px - s * py, s * px + c * py])
+        .collect()
     };
-    let far = |side: usize| of.pitch_radius(side) + of.module;
-    let near = |p: &[f64; 2], x: f64, r: f64| (p[0] - x).hypot(p[1]) <= r + 0.5 * of.module;
+    let module = of.gears[0].module;
+    let far = |side: usize| of.gears[side].pitch_radius() + module;
+    let near = |p: &[f64; 2], x: f64, r: f64| (p[0] - x).hypot(p[1]) <= r + 0.5 * module;
     let segments = |side: usize| -> Vec<[[f64; 2]; 2]> {
         let points = outline(side);
         let (x, r) = ([distance, 0.0][side], far(1 - side));
@@ -154,4 +164,70 @@ fn what_is_read_does_not_depend_on_where_the_pair_stands_or_which_way_an_axis_po
     }
     let beside = of.geometry(&[a, Transform::translation(distance, 0.0, 4.5)]);
     assert!((beside.overlap + 0.5).abs() < 1e-9);
+}
+
+// Value: protects=one rule says which way every kind of pair turns; fails_when=a kind needs a sign of its own, or a
+// gear is counted about the axis of the other one; why_new=the sign of outer gears was written into the train;
+// seam=Pitch::senses
+// Expected: the speed of the teeth at the pitch point, worked out by hand for each pair.
+#[test]
+fn one_rule_says_which_way_every_kind_of_pair_turns() {
+    let at = |x: f64, y: f64, z: f64| Transform::translation(x, y, z);
+    // Its own axis along +X: a quarter turn about +Y.
+    let along_x =
+        |t: Transform| t.compose(&Transform::rotation(0.0, 1.0, 0.0, 0.5 * PI).expect("an axis"));
+    let over = Transform::rotation(1.0, 0.0, 0.0, PI).expect("an axis");
+    let of = |point: [f64; 3], normal: [f64; 3], frames: [Transform; 2]| {
+        let [a, b] = Pitch { point, normal }.senses(&frames);
+        a * b
+    };
+    let y = [0.0, 1.0, 0.0];
+    // Outer gears beside each other turn against each other; one of them upside down: the same way about its own axis.
+    assert_eq!(
+        of([10.0, 0.0, 0.0], y, [at(0.0, 0.0, 0.0), at(25.0, 0.0, 0.0)]),
+        -1
+    );
+    assert_eq!(
+        of(
+            [10.0, 0.0, 0.0],
+            y,
+            [at(0.0, 0.0, 0.0), at(25.0, 0.0, 0.0).compose(&over)]
+        ),
+        1
+    );
+    // A pinion inside a ring turns the ring the same way.
+    assert_eq!(
+        of(
+            [10.0, 0.0, 0.0],
+            y,
+            [at(0.0, 0.0, 0.0), at(-20.0, 0.0, 0.0)]
+        ),
+        1
+    );
+    // Bevels on +Z and +X, tips of their cones together: at (1, 0, 1) the one goes to +Y, the other to -Y.
+    let origin = at(0.0, 0.0, 0.0);
+    assert_eq!(of([1.0, 0.0, 1.0], y, [origin, along_x(origin)]), -1);
+    // A worm on +Z, its wheel on +X above it (+Y). Turned to the left a right-hand thread goes down where the
+    // wheel touches it: the lowest point of the wheel goes down when it turns to the left. A left-hand one goes up.
+    let wheel = along_x(at(0.0, 5.0 + 20.0, 0.0));
+    let (radius, lead) = (5.0, 0.5);
+    assert_eq!(
+        of([0.0, 5.0, 0.0], [-lead, 0.0, -radius], [origin, wheel]),
+        1
+    );
+    assert_eq!(
+        of([0.0, 5.0, 0.0], [-lead, 0.0, radius], [origin, wheel]),
+        -1
+    );
+}
+
+#[test]
+fn a_pair_on_one_axis_touches_nowhere() {
+    let of = pair(1.0, 20.0, [20, 30]);
+    let at = |x: f64| [Transform::IDENTITY, Transform::translation(x, 0.0, 2.0)];
+    assert_eq!(of.pitch(&at(0.0)), None);
+    assert_eq!(
+        of.pitch(&at(25.0)).expect("a pitch point").point,
+        [10.0, 0.0, 0.0]
+    );
 }

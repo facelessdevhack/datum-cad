@@ -3,25 +3,25 @@
 //! Every `gear_drive` gives one equation between the coordinates (rad) of the pivots on the way from
 //! the one gear to the other, every `rack_drive` one between its pinion's pivot and the way its
 //! carriage goes. The body that holds both axes of a mesh is its CARRIER; the gears are counted against it,
-//! wherever it goes itself:
+//! each about its own `+Z`, wherever it goes itself:
 //!
 //! ```text
-//!     z0 · (turn of gear 0 against the carrier) + z1 · (turn of gear 1 against it) = 0
+//!     z0 · s0 · (turn of gear 0 against the carrier) = z1 · s1 · (turn of gear 1 against it)
 //! ```
+//!
+//! with the senses `s` of [`crate::gear_drive::Pitch::senses`], whatever kind of gears they are.
 //!
 //! All coefficients are integers and are kept so ([`reduce`]). The pivots that the equations settle
 //! follow the others and the racks ([`Coupling`]); what they leave open is free.
 
 use super::{EdgeMotion, FastWalk, TreeEdge};
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
+use crate::collide::dot;
 use crate::diag::{Diagnostic, Label};
-use crate::gear_drive::{GearDrive, MeshGeometry, ON_GEAR_MM};
+use crate::gear_drive::{GearDrive, ON_GEAR_MM};
 use crate::ir::{ConnectorKind, Design, MechKind};
 use crate::seating::GearSeat;
 
-/// How much farther than drawn (mm) the axes of two gears may get in a turn: each pivot up to [`ON_GEAR_MM`]
-/// beside the axis of its gear, drawn on the near side of it.
-const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
 /// Two turns (rad) no farther apart than this are one pose.
 const SAME_POSE: f64 = 1e-7;
 
@@ -306,7 +306,10 @@ pub(crate) fn mesh(
     }
     let way = way_between(tree, members)
         .ok_or_else(|| wrong("nothing in the assembly joins the two gears".into()))?;
-    let n = frames[0].z_axis();
+    let senses = drive.pitch(&frames).map(|p| p.senses(&frames));
+    let senses = senses.ok_or_else(|| {
+        wrong("both gears turn about one axis, so their teeth meet nowhere: put them beside each other".into())
+    })?;
     // Along the way first pivots on the axis of gear 0, then on that of gear 1.
     let mut row: Vec<(usize, i128)> = Vec::new();
     let mut side = 0;
@@ -337,17 +340,15 @@ pub(crate) fn mesh(
         if !is_on(side) {
             side = 1;
         }
-        // The hub turns by `+θ` about the axle's `+Z`; the way goes from gear 0 to gear 1. Counted is the
-        // turn of the member that is nearer to the gear of the run.
-        let z = axis.z_axis();
-        let along = if z[0] * n[0] + z[1] * n[1] + z[2] * n[2] < 0.0 {
-            -1
-        } else {
-            1
-        };
+        // The hub turns by `+θ` about the axle's `+Z`. The way goes from gear 0 to the carrier and on to gear 1:
+        // on the first run it is passed from the gear, on the second one towards it.
+        let gear = &frames[side];
+        let mut turn = senses[side] * i128::from(drive.gears[side].teeth);
+        if dot(axis.z_axis(), gear.z_axis()) < 0.0 {
+            turn = -turn;
+        }
         let to_hub = *from_is_a == down;
-        let sense = if to_hub == (side == 1) { along } else { -along };
-        row.push((*joint, sense * i128::from(drive.teeth[side])));
+        row.push((*joint, if to_hub { -turn } else { turn }));
     }
     if row.is_empty() {
         return Err(wrong(
@@ -391,7 +392,7 @@ fn off_axis(drive: &GearDrive, side: usize, gear: &Transform, axis: &Transform) 
     let own = axis.inverse().compose(gear);
     let z = own.z_axis();
     let tilt = z[0].hypot(z[1]).atan2(z[2].abs());
-    own.trans[0].hypot(own.trans[1]) + tilt * drive.reach(side)
+    own.trans[0].hypot(own.trans[1]) + tilt * drive.gears[side].reach()
 }
 
 fn no_carrier(
@@ -537,7 +538,7 @@ pub(crate) fn diagnostics(
                          key), or put both gears on the screwed part"
                             .into(),
                     ));
-                } else if let Some((code, why)) = misfit(drive, &drive.geometry(&mesh.frames)) {
+                } else if let Some((code, why)) = drive.misfit(&mesh.frames) {
                     out.push(say(code, why));
                 }
             }
@@ -548,96 +549,6 @@ pub(crate) fn diagnostics(
         out.extend(train_diagnostics(design, &train, solved));
     }
     out
-}
-
-/// The first thing that keeps two gears from meshing.
-fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<(&'static str, String)> {
-    let (m, nominal) = (drive.module, drive.nominal_distance());
-    let tilted = g.tilt * drive.reach(0).max(drive.reach(1));
-    if tilted > ON_GEAR_MM {
-        return Some((
-            "E0526",
-            format!(
-                "the axes of the two gears are {:.4}° apart, {tilted:.4}mm at the teeth: spur gears mesh on \
-                 parallel axes (within {ON_GEAR_MM}mm)",
-                g.tilt.to_degrees()
-            ),
-        ));
-    }
-    let distance = format!(
-        "the axes are {:.4}mm apart, {:.4}mm {} than the two pitch radii ({:.4}mm + {:.4}mm = {nominal:.4}mm)",
-        g.distance,
-        (g.distance - nominal).abs(),
-        if g.distance < nominal { "less" } else { "more" },
-        drive.pitch_radius(0),
-        drive.pitch_radius(1),
-    );
-    if g.play < -2.0 * ON_GEAR_MM || g.root_gap < -ON_GEAR_MM {
-        return Some((
-            "E0526",
-            format!(
-                "{distance}: the teeth are pressed into each other. Move the axes apart to {nominal:.4}mm and a \
-                 little more for the play"
-            ),
-        ));
-    }
-    if g.distance - nominal > 0.5 * m + 1e-9 {
-        return Some((
-            "E0526",
-            format!(
-                "{distance}: the gears do not mesh. At most {:.4}mm (half a module) more is left as play: move \
-                 them to {nominal:.4}mm and a little more",
-                0.5 * m
-            ),
-        ));
-    }
-    let ratio = drive.contact_ratio(g.distance + RUN_OUT_MM);
-    if ratio < 1.0 {
-        return Some((
-            "E0526",
-            format!(
-                "{distance}: the next pair of teeth meets only after the last one has let go (contact ratio \
-                 {ratio:.3} with the axes {RUN_OUT_MM}mm farther apart, which a pivot beside the axis of its gear \
-                 can do in a turn; at least 1 is needed), so the gears do not turn each other evenly. Move the \
-                 axes closer, or take more teeth"
-            ),
-        ));
-    }
-    let least = drive.least_overlap();
-    if g.overlap < least - ON_GEAR_MM {
-        return Some((
-            "E0526",
-            match g.overlap > 0.0 {
-                true => format!(
-                    "the faces of the gears overlap by {:.4}mm along the axis, less than the {least:.4}mm that \
-                     they need (a module, or the narrower face): move one gear along its axis",
-                    g.overlap
-                ),
-                false => format!(
-                    "the faces of the gears are {:.4}mm apart along the axis, so no tooth meets another: move one \
-                     gear along its axis",
-                    -g.overlap
-                ),
-            },
-        ));
-    }
-    let play = 0.5 * g.play.max(0.0);
-    if g.phase.abs() > play + ON_GEAR_MM {
-        let pitch = std::f64::consts::TAU * g.distance / f64::from(drive.teeth[0] + drive.teeth[1]);
-        return Some((
-            "E0527",
-            format!(
-                "a tooth stands {:.4}mm ({:.3} of a tooth pitch) off the middle of the other gear's gap, more \
-                 than the {play:.4}mm that the play leaves{}. Turn the second gear by {:.4}° about its own axis \
-                 (`rotate(gear, 0, 0, 1, …)` before it is moved)",
-                g.phase.abs(),
-                g.phase.abs() / pitch,
-                if g.phase.abs() > 0.35 * pitch { ": a tooth on a tooth" } else { "" },
-                g.repair.to_degrees()
-            ),
-        ));
-    }
-    None
 }
 
 /// `E0529`: what the equations of the whole train ask for cannot be.

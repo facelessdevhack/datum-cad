@@ -262,13 +262,16 @@ fn a_connect_that_leaves_a_turn_open_carries_no_gear() {
 #[test]
 fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
     // Two gears of 24 teeth, module 2, 30 degrees, 48.9243 mm apart: 1.0001 drawn, below 1 from 48.925 mm on.
-    let drive = GearDrive {
-        gears: [crate::ir::ShapeId(0); 2],
-        operands: [crate::ir::ShapeId(0); 2],
+    let gear = crate::gear_drive::Gear {
+        shape: crate::ir::ShapeId(0),
+        operand: crate::ir::ShapeId(0),
         module: 2.0,
         pressure_angle: 30f64.to_radians(),
-        teeth: [24, 24],
-        widths: [6.0, 6.0],
+        teeth: 24,
+        width: 6.0,
+    };
+    let drive = GearDrive {
+        gears: [gear; 2],
         span: crate::span::Span::new(0, 0),
     };
     let at = |distance: f64| {
@@ -276,10 +279,9 @@ fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
             Transform::IDENTITY,
             Transform::translation(distance, 0.0, 0.0),
         ];
-        let g = drive.geometry(&frames);
         (
-            g.contact_ratio,
-            misfit(&drive, &g).map_or(String::new(), |m| m.1),
+            drive.geometry(&frames).contact_ratio,
+            drive.misfit(&frames).map_or(String::new(), |m| m.1),
         )
     };
     let (ratio, why) = at(48.9243);
@@ -305,4 +307,44 @@ fn racks_that_agree_on_the_straight_only_are_not_shown_to_agree() {
         "{why}"
     );
     assert_eq!(slip(&d, &[on(0, 1.0), on(0, -1.0)]), None);
+}
+
+// Value: protects=a gear that lies upside down on its pin turns as its teeth push it; fails_when=its turn is counted
+// about its own +Z in the sense and about the pin's in the equation; why_new=each gear is counted about its own axis;
+// seam=mesh
+#[test]
+fn a_gear_upside_down_turns_as_the_one_that_is_not() {
+    let source = |turned: &str| {
+        let plain = "rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, 7.5deg)";
+        let of = wheels(
+            &[
+                ("a", 16, 0.0, 0.0, ", -90deg, 90deg"),
+                ("b", 24, 7.5, 20.1, ""),
+            ],
+            "    gear_drive(a, b);",
+        );
+        assert!(of.contains(plain));
+        of.replace(plain, turned)
+    };
+    for turned in [
+        "rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, 7.5deg)",
+        "move(rotate(rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, 7.5deg), 1, 0, 0, 180deg), 0mm, 0mm, 6mm)",
+    ] {
+        let source = source(turned);
+        assert_eq!(errors(&source), []);
+        let (d, g) = built(&source);
+        let pose = crate::mechanism::solve_pose(&d, &g, &[(0, 0, 0.3)]);
+        assert!(pose.reached() && (pose.coords[1][0] + 0.2).abs() < 1e-9, "{pose:?}");
+    }
+}
+
+#[test]
+fn two_gears_on_one_axis_are_refused() {
+    let found = errors(&wheels(
+        &[("a", 16, 0.0, 0.0, ""), ("b", 24, 7.5, 0.0, "")],
+        "    gear_drive(a, b);",
+    ));
+    let of_gears: Vec<_> = found.iter().filter(|e| e.0 == "E0526").collect();
+    assert_eq!(of_gears.len(), 1, "{found:?}");
+    assert!(of_gears[0].1.contains("about one axis"), "{found:?}");
 }

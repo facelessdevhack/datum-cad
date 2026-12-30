@@ -380,7 +380,7 @@ pub(crate) fn gear_seats(design: &Design, graph: &AssemblyGraph) -> Vec<GearSeat
     let drives = design.gear_drives.iter().enumerate();
     let all = drives.map(|(drive, d)| GearSeat {
         drive,
-        on: [0, 1].map(|k| seat(d.operands[k], d.gears[k])),
+        on: d.gears.map(|gear| seat(gear.operand, gear.shape)),
     });
     all.filter(|s| s.on.iter().any(Option::is_some)).collect()
 }

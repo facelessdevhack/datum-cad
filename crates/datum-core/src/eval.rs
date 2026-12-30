@@ -13541,37 +13541,36 @@ impl<'a> Evaluator<'a> {
             if !(count >= 1.0 && count <= f64::from(u32::MAX)) {
                 return bad(self, "this gear has no teeth".into(), at);
             }
-            let form = (module.value, pressure_angle.value);
-            sides.push((operand, gear, form, count as u32, width.value));
+            sides.push(crate::gear_drive::Gear {
+                shape: gear,
+                operand,
+                module: module.value,
+                pressure_angle: pressure_angle.value,
+                teeth: count as u32,
+                width: width.value,
+            });
         }
-        let [a, b] = [sides[0], sides[1]];
-        let apart = [(a.2 .0, b.2 .0), (a.2 .1, b.2 .1)].map(|(x, y)| (x - y).abs() > 1e-9);
-        if apart != [false; 2] {
-            let show = |(m, angle): (f64, f64)| {
+        let gears = [sides[0], sides[1]];
+        let [form_a, form_b] = gears.map(|g| [g.module, g.pressure_angle]);
+        if (0..2).any(|k| (form_a[k] - form_b[k]).abs() > 1e-9) {
+            let show = |[m, angle]: [f64; 2]| {
                 format!("module {}mm, {:.3}°", fmt_mm(m), angle.to_degrees())
             };
             let msg = format!(
                 "the first gear has {}, the second {}: gears that mesh have the same module and \
                  pressure angle",
-                show(a.2),
-                show(b.2)
+                show(form_a),
+                show(form_b)
             );
             return bad(self, msg, span);
         }
         if self.param_live {
-            for (side, at) in [(a, *at_a), (b, *at_b)] {
-                self.pin_tooth_phase(side.0, side.1, at, span)?;
+            for (gear, at) in gears.iter().zip([*at_a, *at_b]) {
+                self.pin_tooth_phase(gear.operand, gear.shape, at, span)?;
             }
         }
-        self.design.gear_drives.push(crate::gear_drive::GearDrive {
-            gears: [a.1, b.1],
-            operands: [a.0, b.0],
-            module: a.2 .0,
-            pressure_angle: a.2 .1,
-            teeth: [a.3, b.3],
-            widths: [a.4, b.4],
-            span,
-        });
+        let drive = crate::gear_drive::GearDrive { gears, span };
+        self.design.gear_drives.push(drive);
         Ok(Value::Unit)
     }
 
