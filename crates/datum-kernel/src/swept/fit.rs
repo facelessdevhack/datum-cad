@@ -75,7 +75,7 @@ pub(super) fn step_towards(at: &SurfD1, p: &Pnt) -> Option<([f64; 2], f64)> {
     let r = Vec3::from_points(&at.p, p);
     let (aa, ab, bb) = (a.dot(&a), a.dot(&b), b.dot(&b));
     let det = aa * bb - ab * ab;
-    if det.is_nan() || det < 1e-14 * aa * bb {
+    if det.is_nan() || det <= 1e-14 * aa * bb {
         return None;
     }
     let du = (r.dot(&a) * bb - r.dot(&b) * ab) / det;
@@ -1164,6 +1164,7 @@ mod tests {
     use occt_gp::{Ax1, Trsf};
     use occt_topo::{brep::tool, topods, Builder, Explorer, Shape, ShapeEnum};
 
+    use super::super::locate::tests::patch as patch_of;
     use super::super::mend::tests::slanted_box;
     use super::*;
     use crate::context::{empty_ctx, private_copy};
@@ -1184,6 +1185,29 @@ mod tests {
             pc: vec![None, Some(Arc::new(c.into()))],
             ..Fitted::default()
         }
+    }
+
+    #[test]
+    fn the_search_on_a_patch_stops_where_it_stands_still() {
+        // (u, v * v, 0): along v = 0 the patch does not go on in v.
+        let poles = [0.0, 1.0].map(|x| [0.0, 0.0, 1.0].map(|y| Pnt::new(x, y, 0.0)));
+        let ends = [0.0, 1.0];
+        let patch = BSplineSurface::new(
+            poles.as_flattened(),
+            3,
+            &ends,
+            &ends,
+            &[2, 2],
+            &[3, 3],
+            1,
+            2,
+            false,
+            false,
+        );
+        let s = patch_of(patch.unwrap().into(), [0.0, 1.0, 0.0, 1.0], false);
+        assert_eq!(foot(&s, Pnt::new(0.3, 0.0, 0.0), (0.2, 0.0)), (0.2, 0.0));
+        let (u, v) = foot(&s, Pnt::new(0.3, 0.25, 0.0), (0.2, 0.7));
+        assert!((u - 0.3).hypot(v - 0.5) < 1e-9, "{u} {v}");
     }
 
     #[test]
