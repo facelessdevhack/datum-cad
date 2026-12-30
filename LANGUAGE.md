@@ -1552,6 +1552,7 @@ All take **positional arguments only**.
 | `insertion_channel(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `insertion_channel_fit(base, insert, entry_face, depth, fit)` | `(Solid, Solid, FaceSet, Length, FitClass)` | `Solid` |
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
+| `swept_volume(solid, dx, dy, dz, travel[, clearance])` | `(Solid, n, n, n, Length[, Length])` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2171,6 +2172,76 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       emit assembly(carved);   // datum assembly sweeps + verifies the channel clears the spool
   }
   ```
+- `swept_volume(solid, dx, dy, dz, travel[, clearance])` is the **volume `solid` passes through** on a straight
+  move of `travel` along the direction `(dx, dy, dz)` (plain numbers of any length). Cut it from a block
+  and the part slides in along that line and fits, undercuts and all.
+  ```datum
+  import_geometry camera "camera.step";
+  fn main() {
+      process fdm;
+      let block = box(160.0mm, 180.0mm, 80.0mm);
+      emit cut(block, swept_volume(camera, 0, 0, 1, 120.0mm, 0.3mm));   // from above, 0.3 mm of play
+  }
+  ```
+  - **It keeps the part's own surfaces.** What is seen of the part against the move stays where it is, what
+    is seen along the move is moved by `travel`, and upright walls join the two. A spline face stays that spline
+    face with a new border, a sphere a sphere; nothing becomes a mesh (an STL import stays the one it is).
+  - **`clearance` is play on every side** (`0.3mm` for a printed cavity): the part is grown by it before it
+    moves. A flat face moves out, a spline face becomes the spline face beside it, a sharp outer edge gets a
+    rounding of that radius, and a corner a piece of a ball. Where faces meet at a flat angle they end in one common
+    edge instead, without a rounding: two spline faces (at `0.3mm` up to 12.8 degrees), a spline face and a flat or round
+    one (up to 2.5 degrees, less beside a very short edge), and two flat or round ones, up to 5 degrees outwards as long as
+    the rounding would be narrower than 0.005 mm (at `0.3mm` that is 1 degree), and up to 2 degrees inwards. Where such
+    angles add up round a corner so far that more play would be missing than may be (next point), the edges there get
+    roundings after all. Without a clearance the part fits without play. In a crease of the part tighter than the
+    clearance the block does not reach in as far.
+  - **What the clearance is exact to.** No place of the result may be nearer to the part than the clearance less 1 % of
+    it, or less 0.002 mm where that is less: 0.298 mm at `0.3mm`, 0.0495 mm at `0.05mm`. (0.00002 mm more are allowed,
+    for so much a new curve may be off.) This is measured on every result, against the part as it was given, and what is
+    nearer is refused. The places are all along the edges of the result: at both ends of each, 1/16 of the clearance from
+    there and then always twice as far, no farther apart than 1/25 of the part's width, and along the upright walls 1/100.
+    At three places of each wall all of the part goes by. On the faces there are up to about 20,000 places more. What is
+    too near between these places, in the middle of a face above all, is not seen. Too much play is not measured on the result.
+    The grown faces and roundings are held one by one against the same 1 % and 0.002 mm, and what would stay empty by no
+    more than 0.002 mm is filled. Measured on a scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to
+    0.3016 mm on the faces, at least 0.2997 mm beside the walls.
+  - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
+    the part begins, end where the part ends plus the travel, and be solid in between, and there the travel must have
+    closed every gap of the part. The places are the middles of up
+    to 20,000 triangles of each of the two, and 0.003 mm to either side of the upright walls and the edges, all along
+    them: at least four on a wall, no farther apart than 1/100 of the part's width. So a wall that stands more than
+    0.003 mm beside its place over more than that is found. What is wrong in the middle of a face and falls between
+    the places is not. Where the faces of the part miss each other along an edge, nobody can tell where it ends: what
+    is no wider than one and a half times that gap and 0.003 mm more is let pass there. Then a block is cut with it
+    once: a valid solid has to be left, with all faces of the cavity. What does not pass is refused.
+  - **`W0967`: single places are mended.** Where several faces that stand nearly upright to the move meet, their
+    borders can fail to come together, mostly in scans of thousands of faces. One face is carried on over the others
+    there, over some hundredths of a mm and at most 0.002 mm outside of the exact volume. The warning says at how many
+    places, how far and where.
+  - **A gap of the part must be closed by the travel**: a void in it, a groove or a hole across the move, the way from
+    one body to the next one over it or beside it. With a shorter travel something in the middle would stay empty, and a
+    volume with a hollow in it is not built: that is `E0967`. The gap is measured where it is widest, and the message
+    names the travel that closes it. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
+    volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. Where
+    two bodies, or two parts of one, only touch beside each other, seen along the move, the travel has to close the gap
+    wholly, or the volume would hang together in a line there. With a clearance the gaps of the grown part count: a void
+    in it is narrower by at least twice the clearance, a groove that is open at its ends is not, right at the ends.
+  - **What is refused.** A direction `(0, 0, 0)`, a travel that is not greater than 0 and a negative clearance are
+    `E0966`. `E0967` is a part with a gap that the travel does not close, one that is open or touches itself along an
+    edge, one that cannot be grown by the clearance, and one of which no valid solid comes, with the places. A part that
+    takes too much work, one of extreme size for instance, can end in `E0519`.
+  - **Limits.**
+    - A part whose faces miss each other by more than about 0.00001 mm along an edge, as in some files of other
+      programs, often does not come out.
+    - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
+    - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
+    - A scan does not come out in every direction: the one above did in 11 of 19 with `0.3mm`. Try one a few
+      degrees off.
+    - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
+      lies on a face of the volume. Make the block a little larger or smaller.
+    - `datum assembly` does not check the fit of such a cavity.
+  - **Time.** Most parts take seconds. The scan took 5 to 18 minutes of processor time and more than 5 GB of memory
+    along those four directions. The geometry cache keeps the result, with its warning.
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
@@ -5555,6 +5626,8 @@ face tag naming no base face / a non-box base, `E0462` an `insertion_channel` fa
 without `insertion_channel_through`, `E0463` an `insertion_channel` STL insert / an
 `insertion_channel_fit` interference fit with no positive clearance, `E0464` a `rotate` whose axis
 direction `(ax, ay, az)` is zero (no rotation axis).
+A `swept_volume` whose direction is zero, whose travel is not positive or whose clearance is negative is `E0966`; one that cannot be
+built, or whose travel leaves a gap of the part open, is `E0967`. `W0967` is one that is up to 0.002 mm too large at single places.
 
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.

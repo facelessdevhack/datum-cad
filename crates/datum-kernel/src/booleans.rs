@@ -7,14 +7,14 @@ use occt_brepbuilder::MakeSolid;
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
 use occt_classify::brep_class3d::{outer_shell, SolidClassifier};
 use occt_classify::fclass2d::FClass2d;
-use occt_geom::SurfaceType;
+use occt_geom::{GeomCurve, SurfaceType};
 use occt_gp::precision::confusion;
-use occt_gp::{Pnt2d, Vec3};
+use occt_gp::{Pnt, Pnt2d, Vec3};
 use occt_parallel::work;
 use occt_prim::prism::MakePrism;
-use occt_topo::brep::tool::pnt;
+use occt_topo::brep::tool::{curve_transformed, pnt};
 use occt_topo::top_exp::map_shapes;
-use occt_topo::topods::Iterator as Children;
+use occt_topo::topods::{edge, vertex, Iterator as Children};
 use occt_topo::{
     Builder, Explorer, Face, IndexedMapOfShape, Orientation, Shape, ShapeEnum, Solid, State, Vertex,
 };
@@ -62,19 +62,39 @@ pub(crate) fn boolean(kind: Operation, operands: &[Shape]) -> Answer<Made> {
 /// and where it does the lines in which they cross are not certain.
 const AS_ONE: f64 = 1e-5;
 
-/// What the kernel finds wrong itself: it looks at its own pieces, and for every line in which two faces cross.
-fn what_is_wrong(op: &BooleanOperation) -> Option<String> {
+/// What the kernel finds wrong itself, and where, if it says so.
+pub(crate) struct Wrong {
+    what: String,
+    pub at: Option<Pnt>,
+}
+
+pub(crate) fn what_is_wrong(op: &BooleanOperation) -> Option<Wrong> {
     let errors = op.report().errors();
     errors.iter().find_map(|e| match e.kind {
-        BopAlertKind::WrongPieces => {
-            Some("the pieces of its faces do not fit together".to_string())
-        }
+        BopAlertKind::WrongPieces => Some(Wrong {
+            what: "the pieces of its faces do not fit together".to_string(),
+            at: e.shape.as_ref().and_then(middle_of),
+        }),
         BopAlertKind::IntersectionOfPairOfShapesFailed => {
             let why = e.why.as_deref().unwrap_or("it does not say why");
-            Some(format!("where two faces cross is not known ({why})"))
+            Some(Wrong {
+                what: format!("where two faces cross is not known ({why})"),
+                at: None,
+            })
         }
         _ => None,
     })
+}
+
+/// The middle of the first edge of `s`, or a corner where it has none.
+fn middle_of(s: &Shape) -> Option<Pnt> {
+    let of_edge = |e: Shape| {
+        let (curve, from, to) = curve_transformed(&edge(&e).ok()?).ok()?;
+        curve?.d0((from + to) / 2.0).ok()
+    };
+    let corner = |v: Shape| Some(pnt(&vertex(&v).ok()?));
+    (Explorer::find(s, ShapeEnum::Edge).find_map(of_edge))
+        .or_else(|| Explorer::find(s, ShapeEnum::Vertex).find_map(corner))
 }
 
 /// The boolean of all `objects` with all `tools`, at once.
@@ -83,8 +103,14 @@ pub(crate) fn boolean_of_groups(
     objects: Vec<Shape>,
     tools: Vec<Shape>,
 ) -> Answer<BooleanOperation> {
-    let build = |objects, tools, as_one: Option<f64>| {
-        let mut op = BooleanOperation::with_multi(objects, tools, kind);
+    let op = built(kind, &objects, &tools);
+    sound(op, &objects, &tools)
+}
+
+/// Right or not: see [`what_is_wrong`] and [`sound`].
+pub(crate) fn built(kind: Operation, objects: &[Shape], tools: &[Shape]) -> BooleanOperation {
+    let build = |as_one: Option<f64>| {
+        let mut op = BooleanOperation::with_multi(objects.to_vec(), tools.to_vec(), kind);
         op.set_non_destructive(true);
         if let Some(near) = as_one {
             op.set_fuzzy_value(near);
@@ -92,15 +118,23 @@ pub(crate) fn boolean_of_groups(
         op.build();
         op
     };
-    let mut op = build(objects.clone(), tools.clone(), None);
+    let op = build(None);
     if what_is_wrong(&op).is_some() {
-        let again = build(objects.clone(), tools.clone(), Some(AS_ONE));
+        let again = build(Some(AS_ONE));
         if again.is_done() {
-            op = again;
+            return again;
         }
     }
-    if let Some(what) = what_is_wrong(&op) {
-        let operands: Vec<&Shape> = objects.iter().chain(&tools).collect();
+    op
+}
+
+pub(crate) fn sound(
+    op: BooleanOperation,
+    objects: &[Shape],
+    tools: &[Shape],
+) -> Answer<BooleanOperation> {
+    if let Some(Wrong { what, .. }) = what_is_wrong(&op) {
+        let operands: Vec<&Shape> = objects.iter().chain(tools).collect();
         fail!(
             code "E0417",
             "the geometry kernel returned a wrong solid: {what}{}",
@@ -115,7 +149,7 @@ pub(crate) fn boolean_of_groups(
                 Explorer::find(s, ShapeEnum::Solid).more()
                     && !Explorer::new(s, ShapeEnum::Face, ShapeEnum::Solid).more()
             };
-            let given = || objects.iter().chain(&tools);
+            let given = || objects.iter().chain(tools);
             let (surfaces, all) = (given().filter(|s| !is_solid(s)).count(), given().count());
             fail!(
                 code "E0446",

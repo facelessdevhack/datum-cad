@@ -83,6 +83,7 @@ impl Coord {
 /// | `CircularPattern` | `Count`, `Radius` |
 /// | `InsertionBevel` | `Clearance`, `LeadIn` |
 /// | `InsertionChannel` | `Depth`, then `Clearance` for a length clearance |
+/// | `SweptVolume` | `Dx`, `Dy`, `Dz` (its direction), `Travel`, then `Clearance` where one is given |
 ///
 /// Every other kind (`Axis`, the booleans, `Sweep`, `PocketToFit`, imports, …) has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -130,6 +131,8 @@ pub enum ShapeField {
     Clearance,
     LeadIn,
     Depth,
+    /// The way a `swept_volume` moves its solid.
+    Travel,
 }
 
 /// A number of a profile, in the order each variant yields them: `Rect` `W`, `H`;
@@ -541,6 +544,19 @@ fn visit_shape(kind: &mut ShapeKind, f: &mut dyn FnMut(ShapeField, &mut Quantity
         } => {
             f(F::Clearance, clearance);
             f(F::LeadIn, lead_in);
+        }
+        ShapeKind::SweptVolume {
+            direction: [dx, dy, dz],
+            travel,
+            clearance,
+        } => {
+            f(F::Dx, dx);
+            f(F::Dy, dy);
+            f(F::Dz, dz);
+            f(F::Travel, travel);
+            if let Some(clearance) = clearance {
+                f(F::Clearance, clearance);
+            }
         }
         ShapeKind::InsertionChannel {
             depth, clearance, ..

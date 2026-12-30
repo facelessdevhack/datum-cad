@@ -27,6 +27,7 @@ use crate::curve::Curve3d;
 use crate::error::Result;
 use crate::face_face::{mbspc_curve2d, mbspc_curve3d};
 use super::nodes::NODE;
+use super::wall::line_on_plane;
 
 /// Two points of a line whose directions have a smaller cosine (0.2 rad) get one between them, unless they are this near (mm).
 const BENT: f64 = 0.98;
@@ -34,8 +35,8 @@ const SHORT: f64 = 1e-5;
 /// Along more points than this no curve is laid, and it does not get more so many times.
 const MOST_POINTS: usize = 4000;
 const ROUNDS: usize = 16;
-/// A wall of many spans (a banked rail) bends its line at every one of them, and each point more helps little. From so many
-/// points on the curve is good where it is no farther off than OCCT's own curves may be (mm).
+/// A wall of many spans (a banked rail) bends its line at every one of them, and each point more helps little. (On a plane
+/// that line has a closed form: `wall.rs`.) From so many points on the curve is good where it is no farther off than OCCT's own curves may be (mm).
 const MANY_POINTS: usize = 1000;
 /// A known curve that is farther than this from one of the faces is made anew.
 pub(crate) const ASTRAY: f64 = 1e-6;
@@ -112,6 +113,12 @@ pub(crate) fn curve_through(two: &Two<'_>, at: &[Uv], tol: f64) -> Result<Option
         let Some(g) = two.ders(&a.x) else { return Ok(None) };
         tol = tol.max(1.1 * length(sub(g.p, g.q)));
         speed = g.d.iter().map(|d| length(*d)).fold(speed, f64::max);
+    }
+    if let Some(mut curve) = line_on_plane([s1, s2], at)? {
+        if let Some(worst) = off(&curve, [s1, s2])?.filter(|worst| *worst <= tol) {
+            curve.set_tolerance(worst);
+            return Ok(Some(curve));
+        }
     }
     let mut app = WLApprox::new();
     for _ in 0..ROUNDS {

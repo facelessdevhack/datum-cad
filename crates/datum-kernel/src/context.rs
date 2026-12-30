@@ -9,6 +9,7 @@
 //! without further ado. Batches still read it only through `&self`. What a shape holds can be written
 //! through any copy of it, which nobody may do to a shape of the arena: see [`private_copy`].
 
+use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,6 +25,7 @@ use crate::history::FaceHist;
 use crate::integral::Integral;
 use crate::meshed::Triangles;
 use crate::operands::Operands;
+use crate::swept::Mend;
 
 const SLOT_BITS: u32 = 32;
 const SLOT_MASK: usize = 0xFFFF_FFFF;
@@ -104,6 +106,8 @@ pub struct OcctCtx {
     pub(crate) digests: Digests,
     /// What is known of the shapes whose distances and overlaps were asked for.
     pub(crate) operands: Operands,
+    /// By swept volume: the places where it is not the exact one.
+    pub(crate) mends: BTreeMap<usize, Vec<Mend>>,
 }
 
 /// Shapes moved out of the arena of one context, on their way into another one, with their histories,
@@ -126,6 +130,7 @@ pub fn new_ctx(digests: Digests) -> UniquePtr<OcctCtx> {
         kept: Vec::new(),
         digests,
         operands: Operands::default(),
+        mends: BTreeMap::new(),
     })
 }
 
@@ -290,6 +295,7 @@ impl OcctCtx {
             fail!("the arena generation counter is exhausted");
         };
         self.epoch = next;
+        self.mends.retain(|handle, _| handle & SLOT_MASK < len);
         let slots = self.slots.split_off(len);
         written_into(&slots);
         Ok(slots)

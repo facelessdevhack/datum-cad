@@ -360,6 +360,8 @@ impl Context {
         if !matches!(self.face_proj_map.change_from_index(idx), FaceProjCache::General(_)) || self.grids.0.last() == Some(&idx) {
             return;
         }
+        // Which grids a thread has depends on the items that it was given.
+        let _aside = occt_parallel::work::Aside::begin();
         self.grids.0.retain(|i| *i != idx);
         while self.grids.1 > MOST_OF_GRIDS && !self.grids.0.is_empty() {
             occt_parallel::tick();

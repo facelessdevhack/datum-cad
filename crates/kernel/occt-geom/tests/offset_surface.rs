@@ -146,3 +146,39 @@ fn parameters_that_are_no_numbers() {
         assert!(s.d3(u, v).is_err());
     }
 }
+
+/// The parallel of a plane, a cylinder and their like lies along their normal, also where their frame is left-handed and
+/// where the way goes beyond an axis.
+#[test]
+fn the_parallel_of_an_elementary_surface_lies_along_its_normal() {
+    use occt_geom::{ConicalSurface, CylindricalSurface, OffsetSurface, Plane, SphericalSurface, ToroidalSurface};
+    use occt_gp::{Ax3, Dir, Pnt};
+    let right = Ax3::from_pnt_dir(Pnt::new(1.0, -2.0, 3.0), Dir::new(0.2, 0.5, 1.0).unwrap());
+    let mut left = right;
+    left.y_reverse();
+    for frame in [right, left] {
+        let surfaces: [Surface; 5] = [
+            Plane::new(frame).into(),
+            CylindricalSurface::new(frame, 2.0).unwrap().into(),
+            ConicalSurface::new(frame, 0.3, 2.0).unwrap().into(),
+            SphericalSurface::new(frame, 2.0).unwrap().into(),
+            ToroidalSurface::new(frame, 5.0, 2.0).unwrap().into(),
+        ];
+        for s in surfaces {
+            let s = std::sync::Arc::new(s);
+            for by in [0.5, -0.5, 3.5, -3.5] {
+                let beside = OffsetSurface::new(s.clone(), by, false).unwrap();
+                for (u, v) in [(0.3, 0.2), (2.0, -0.4), (4.5, 0.9)] {
+                    let d = s.d1(u, v).unwrap();
+                    let n = d.d1u.crossed(&d.d1v);
+                    let want = d.p.translated(&(n * (by / n.magnitude())));
+                    let is = beside.d0(u, v).unwrap();
+                    assert!(is.distance(&want) < 1e-12, "{s:?} by {by} at {u} {v}: {is:?}, not {want:?}");
+                    if let Some(like) = beside.surface().unwrap() {
+                        assert!(like.d0(u, v).unwrap().distance(&want) < 1e-12, "{s:?} by {by}: {like:?}");
+                    }
+                }
+            }
+        }
+    }
+}

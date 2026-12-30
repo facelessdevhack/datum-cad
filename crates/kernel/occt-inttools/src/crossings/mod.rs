@@ -15,6 +15,7 @@ mod nodes;
 mod pair;
 mod same;
 mod twins;
+mod wall;
 
 use std::collections::VecDeque;
 
@@ -39,6 +40,7 @@ use pair::{apart, judge, Verdict};
 pub(crate) use same::in_one_place;
 use twins::Rect;
 pub(crate) use twins::Twins;
+pub(crate) use wall::wall_and_plane;
 
 /// So many pairs of pieces are looked at. Faces that nearly touch along all of a face have no end of them.
 const MOST_PAIRS: usize = 200_000;
