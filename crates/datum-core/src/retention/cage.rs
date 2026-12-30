@@ -7,14 +7,16 @@
 //! it, however it moves: it cannot get out but through the edge. The room is a cage.
 //!
 //! It is measured, and never smaller than the play: a larger one takes nothing from a stop, for the
-//! guide stands beside the stop there and is in the way, too. Where one size does not last all along
+//! guide stands beside the stop there and is in the way, too. So the first one is taken that is quick to show, and
+//! a smaller one is looked for where it matters: whether the claimant is still on its guide ([`Held::Beside`]),
+//! and whether a stop catches it by little. Where one size does not last all along
 //! the way (a pin gets thinner), the way is cut: from there on the room has another size, and what lies in only
 //! one of the two is shut there as well.
 //!
-//! Sizes are tried from the smallest on. What the edge rests on is read from meshes ([`super::wall`]) and held
-//! against exact rays at the end.
+//! What the edge rests on is read from meshes ([`super::wall`]) and held against exact rays at the end.
 //!
-//! A part that tilts along its way is not judged.
+//! Not judged: a part that tilts along its way. Not found: a room between two of the sizes that are tried, which
+//! the walls of a thin housing may ask for. That is undecided, never held.
 
 use super::body::Body;
 use super::plan_view::{self, Arc, Extent, Solid};
@@ -69,21 +71,14 @@ struct Patience {
     all: usize,
 }
 
-/// The smallest room that is shut is the hardest one to show: one that is a little larger and quick to show comes
-/// before it, and one that is shown over the whole way at once before one that is shown in pieces.
-const LADDER: [Patience; 3] = [
-    Patience {
-        pieces: 8,
-        side: MAX_WORK / 512,
-        all: MAX_WORK / 32,
-    },
-    Patience {
-        pieces: 1,
-        side: MAX_WORK / 64,
-        all: MAX_WORK / 8,
-    },
-    PATIENT,
-];
+/// The smallest room that is shut is the hardest one to show: one that is a little larger and quick to show over the
+/// whole way at once comes before it.
+const LADDER: [Patience; 2] = [QUICK, PATIENT];
+const QUICK: Patience = Patience {
+    pieces: 1,
+    side: MAX_WORK / 100,
+    all: MAX_WORK / 8,
+};
 const PATIENT: Patience = Patience {
     pieces: 64,
     side: MAX_WORK / 8,
@@ -496,7 +491,7 @@ impl<'a> Cage<'a> {
         false
     }
 
-    /// Tries one room after the other, the smallest first, until one lasts over all that is asked.
+    /// Tries one room after the other, the smallest first, until one is shown to last over all that is asked.
     /// `any`: also those that do not bound the turn.
     fn look(&mut self, size: Size, (measured, any): (bool, bool)) {
         let turns = TURNS[..size.turns].iter().filter(|_| measured);
@@ -505,7 +500,23 @@ impl<'a> Cage<'a> {
         let here = (0.0, 0.0);
         let mut least = 0;
         self.again();
+        // (One that is not turned by its guide is asked for its whole way at once.)
+        let at_once = !measured && self.patience.pieces == 1;
         for play in (size.plays.0..size.plays.1).map(play) {
+            if at_once {
+                self.now = Tried {
+                    turn: None,
+                    ways: [Shown::new(play), Shown::new(play)],
+                };
+                if self.lasts() {
+                    (self.least, self.both) = (self.least.min(play), Some(self.now.clone()));
+                    return;
+                }
+                if self.is_tired() {
+                    return;
+                }
+                continue;
+            }
             if !self.side(0, here, (&[here], play, true)) {
                 continue;
             }
@@ -547,6 +558,24 @@ impl<'a> Cage<'a> {
         }
     }
 
+    /// Whether the room is shut just before the end of way `k`: most of those that do not last are not. (One that is
+    /// asked at once needs no such look.)
+    fn may_last(&mut self, k: usize, goal: f64) -> bool {
+        if self.patience.pieces == 1 {
+            return true;
+        }
+        let (turns, play) = (self.turns(), self.now.ways[k].last().0);
+        let this = (k, play.to_bits(), self.now.turn.map(f64::to_bits));
+        if self.open.contains(&this) {
+            return false;
+        }
+        let place = self.place(k, before(goal), (&turns, play, true));
+        if let Place::Free(..) = place {
+            self.open.insert(this);
+        }
+        matches!(place, Place::Shut(_))
+    }
+
     /// Whether the room lasts over all that is asked; what lasts over one way of it is noted, else the first
     /// one that does not.
     fn lasts(&mut self) -> bool {
@@ -554,20 +583,7 @@ impl<'a> Cage<'a> {
         let mut all = true;
         for k in [first, 1 - first] {
             let Some(goal) = self.goal[k] else { continue };
-            // (Most of those that do not last are open at the end of the way.)
-            let (turns, play) = (self.turns(), self.now.ways[k].last().0);
-            let open = self
-                .open
-                .contains(&(k, play.to_bits(), self.now.turn.map(f64::to_bits)));
-            let ends = match open {
-                true => Place::Open,
-                false => self.place(k, before(goal), (&turns, play, true)),
-            };
-            if let Place::Free(..) = ends {
-                let this = (k, play.to_bits(), self.now.turn.map(f64::to_bits));
-                self.open.insert(this);
-            }
-            if matches!(ends, Place::Shut(_)) && self.reaches(k, goal) {
+            if self.may_last(k, goal) && self.reaches(k, goal) {
                 if self.single[k].is_none() {
                     self.single[k] = Some(self.now.clone());
                 }
@@ -904,14 +920,6 @@ impl<'a> Reading<'a> {
             }
             return;
         };
-        // (Where the turn is given a larger one is not tried, and small rooms were.)
-        let size = match (guide.measured, size.plays) {
-            (false, (0, 12)) => Size {
-                plays: (SIZES[0].plays.1, 12),
-                ..size
-            },
-            _ => size,
-        };
         // (A carriage that a room as wide as a hand's breadth holds is not on its rail there.)
         let known = self.cage.as_ref().map_or(f64::INFINITY, |cage| cage.least);
         if guide.measured && known.is_finite() && size.plays.0 > 0 {
@@ -1067,7 +1075,9 @@ impl<'a> Reading<'a> {
                 both.as_ref()
                     .is_some_and(|b| b.turn == r.turn && plays(b) == plays(r))
             };
-            let Some(room) = room.filter(|r| !known(r)) else {
+            // (None is shut where it stands: the open side says all.)
+            let shut = cage.least.is_finite();
+            let Some(room) = room.filter(|r| shut && !known(r)) else {
                 continue;
             };
             let [on, back] = walls.snug(cage, &room, [k == 0, k == 1]);
