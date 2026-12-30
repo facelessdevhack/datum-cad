@@ -15,6 +15,7 @@
 //! Only what is shown counts: the outlines are under-read, and what takes too long stays open.
 
 use super::plan_view::{spread, Arc, Extent, Outline, Point, Solid};
+use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::TAU;
@@ -42,8 +43,11 @@ const FIRST: usize = 8;
 const APART_MM: f64 = 1.0;
 /// How near (mm) to each other two bodies are close; the second where nothing is as near as the first.
 const CLOSE_MM: [f64; 2] = [1.0, 4.0];
-/// Where more faces than this pass each other on a way, it is cut in its middle ([`Pair::halfway`]).
+/// Where more faces than this pass each other on a way, it is cut in its middle ([`Pair::halfway`]) and looked
+/// at in equal steps ([`Pair::places`]).
 const CHANGES: usize = 30_000;
+/// The most stretches of two bodies that are listed as passing each other ([`Pair::passing`]).
+const PASSING: usize = 500_000;
 /// In how many pieces the rim of a play is looked at first.
 const RIM: usize = 8;
 /// The most outlines kept at once.
@@ -64,8 +68,9 @@ pub(super) struct Pair {
     moving: Vec<Rc<Solid>>,
     still: Vec<Rc<Solid>>,
     up: f64,
-    /// How far (mm) from the axis the two can meet: what lies farther out in either is not read.
-    keep: f64,
+    /// How far (mm) from the axis the moving and the still body are read: what lies farther out in one of them
+    /// is no material of it.
+    keep: [f64; 2],
     /// Which part of the still and which of the moving body come as near to the axis as each other.
     near: Vec<(usize, usize)>,
     cuts: RefCell<BTreeMap<Cut, Option<Rc<Outline>>>>,
@@ -74,9 +79,10 @@ pub(super) struct Pair {
 }
 
 /// A point of the still and the one of the moving part that lies on it at some place and turn, each
-/// with the levels at which it is material.
+/// with the levels at which it is material. The still one is of that member.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Proof {
+    pub member: usize,
     pub still: (Point, Band),
     pub moving: (Point, Band),
 }
@@ -101,11 +107,19 @@ pub(super) struct Meet {
     pub levels: (Band, Band),
     /// The levels that these stand for ([`Solid::same_over`]).
     pub all: (Band, Band),
+    /// How far (mm) from its rim a point has to lie in both, for what they share round it to be more than a way
+    /// may share.
+    pub least: f64,
 }
 
 pub(super) fn turned([x, y]: Point, by: f64) -> Point {
     let (s, c) = by.sin_cos();
     [x * c - y * s, x * s + y * c]
+}
+
+/// The radius (mm) of a disc `high` mm thick that is as much as a way may share.
+fn least(high: f64) -> f64 {
+    (MOTION_CLEARANCE_ALLOWANCE / (std::f64::consts::PI * high.max(LEVEL_MM))).sqrt()
 }
 
 /// `open` without the angles `(from, to)`, a full turn on or back.
@@ -140,12 +154,13 @@ pub(super) fn without(open: &[Arc], (from, to): Arc) -> Vec<Arc> {
     left
 }
 
-/// How a body slides: along `+z` (`up` = 1) or against it (-1), `far` mm, moved to the side by `play` at
-/// most, turned by any of `turns` (the moving body's own).
+/// How a body slides: along `+z` (`up` = 1) or against it (-1), `far` mm on and `back` mm the other way, moved
+/// to the side by `play` at most, turned by any of `turns` (the moving body's own).
 #[derive(Clone, Copy)]
 pub(super) struct Slid<'a> {
     pub up: f64,
     pub far: f64,
+    pub back: f64,
     pub play: f64,
     pub turns: &'a [Arc],
 }
@@ -153,9 +168,9 @@ pub(super) struct Slid<'a> {
 impl Slid<'_> {
     /// Whether the moving `part` may come to the `stop` at all.
     pub(super) fn meet(&self, part: &Extent, stop: &Extent) -> bool {
-        let by = self.up * self.far;
-        let along =
-            part.span.0 + by.min(0.0) <= stop.span.1 && stop.span.0 <= part.span.1 + by.max(0.0);
+        let ends = [self.up * self.far, -self.up * self.back];
+        let (down, on) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        let along = part.span.0 + down <= stop.span.1 && stop.span.0 <= part.span.1 + on;
         let play = self.play;
         let round = part.radii.0 <= stop.radii.1 + play && stop.radii.0 <= part.radii.1 + play;
         // (A turn moves no point of the part that comes to the stop farther than this.)
@@ -178,7 +193,7 @@ impl Slid<'_> {
 impl Pair {
     pub(super) fn new(moving: Vec<Rc<Solid>>, still: Vec<Rc<Solid>>, slid: Slid) -> Pair {
         let reach = |side: &[Rc<Solid>]| side.iter().map(|s| s.extent.radii.1).fold(0.0, f64::max);
-        let keep = reach(&moving).min(reach(&still)) + 4.0 * slid.play + 1.0;
+        let keep = [reach(&moving).min(reach(&still)) + 4.0 * slid.play + 1.0; 2];
         let mut near = Vec::new();
         for (j, stop) in still.iter().enumerate() {
             for (i, part) in moving.iter().enumerate() {
@@ -216,7 +231,37 @@ impl Pair {
 
     /// How far out (mm) from the axis the two bodies can meet.
     pub(super) fn keep(&self) -> f64 {
-        self.keep
+        self.keep[0].min(self.keep[1])
+    }
+
+    /// The same bodies, but only what lies so near (mm) to the axis in the moving and in the still one.
+    pub(super) fn within(mut self, near: [f64; 2]) -> Pair {
+        self.keep = [0, 1].map(|k| self.keep[k].min(near[k]));
+        self
+    }
+
+    /// From now on it slides along `+z` (1) or against it (-1).
+    pub(super) fn face(&mut self, up: f64) {
+        self.up = up;
+    }
+
+    /// Whether one of `proofs` rests on what already lies in the other body where the part stands: that is no
+    /// wall.
+    pub(super) fn at_rest(&self, proofs: &[Proof]) -> bool {
+        let here = (&[(0.0, 0.0)][..], 0.0);
+        let stands = self.at(0.0, here, (&mut 0, PLACE_WORK));
+        self.proofs.take();
+        if !matches!(stands, Place::Shut(_)) {
+            return false;
+        }
+        let lies = |proof: &Proof, &(j, i): &(usize, usize)| {
+            let (point, (lo, hi)) = proof.moving;
+            let level = one(0.5 * (lo + hi));
+            let of = |still, k| self.cut(still, k, level).map_or(0.0, |o| o.depth(point));
+            of(false, i) > 0.0 && of(true, j) > 0.0
+        };
+        let old = |proof: &Proof| self.near.iter().any(|pair| lies(proof, pair));
+        proofs.iter().any(old)
     }
 
     /// Both outlines of `meet`, the moving one first.
@@ -235,7 +280,9 @@ impl Pair {
         } else {
             &self.moving[k]
         };
-        let new = solid.over(levels, self.keep).map(Rc::new);
+        let new = solid
+            .over(levels, self.keep[usize::from(still)])
+            .map(Rc::new);
         let mut cuts = self.cuts.borrow_mut();
         if cuts.len() >= KEPT {
             cuts.clear();
@@ -245,13 +292,17 @@ impl Pair {
     }
 
     /// The parts that come beside each other between `from` and `to` (mm) of the slide, with every
-    /// two stretches between their level faces that do.
-    pub(super) fn passing(&self, (from, to): (f64, f64)) -> Vec<Meet> {
+    /// two stretches between their level faces that do; `None`: they are too many.
+    pub(super) fn passing(&self, (from, to): (f64, f64)) -> Option<Vec<Meet>> {
         let mut out = Vec::new();
         for &(j, i) in &self.near {
             let (stop, part) = (&self.still[j], &self.moving[i]);
-            for own in stretches(part) {
-                for other in stretches(stop) {
+            let (owns, others) = (stretches(part), stretches(stop));
+            if out.len() + owns.len() * others.len() > PASSING {
+                return None;
+            }
+            for &own in &owns {
+                for &other in &others {
                     // Where on the slide the two are beside each other, and a level there.
                     let ways = [(other.0 - own.1) * self.up, (other.1 - own.0) * self.up];
                     let (a, b) = (ways[0].min(ways[1]), ways[0].max(ways[1]));
@@ -268,19 +319,26 @@ impl Pair {
                             moving: i,
                             levels: (one(part.same_as(u - by)), one(stop.same_as(u))),
                             all: (one(u - by), one(u)),
+                            least: 0.0,
                         });
                     }
                 }
             }
         }
-        out
+        Some(out)
     }
 
     /// The places of the slide `from..=to` (mm) worth looking at, those from `met` on first: between
     /// two of them where faces of the two pass each other nothing changes for bodies of straight walls.
     pub(super) fn places(&self, (from, to): (f64, f64), met: f64) -> Vec<f64> {
-        let mut at = self.changes((from, to));
+        // (Of too many faces none is asked where it passes: places as far from each other then.)
+        let even = |k: usize| from + (to - from) * k as f64 / PLACES as f64;
+        let mut at = match self.many() {
+            true => (0..=PLACES).map(even).chain([met]).collect(),
+            false => self.changes((from, to)),
+        };
         at.extend([from, to]);
+        at.retain(|s| (from..=to).contains(s));
         at.sort_by(f64::total_cmp);
         at.dedup_by(|b, a| *b - *a <= 1e-6);
         let mut out = within(&at, PLACES, Some(met));
@@ -296,6 +354,14 @@ impl Pair {
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         });
         out
+    }
+
+    /// Whether more faces of the two bodies pass each other than are listed ([`CHANGES`]).
+    fn many(&self) -> bool {
+        let faces = |of: &Solid| of.levels.len() + 2;
+        let pairs = self.near.iter();
+        let most = pairs.map(|&(j, i)| faces(&self.still[j]) * faces(&self.moving[i]));
+        most.sum::<usize>() > CHANGES
     }
 
     /// Where between `from` and `to` (mm) of the slide faces of the two bodies pass each other.
@@ -317,7 +383,7 @@ impl Pair {
         for (part, stop) in (self.meets(0.0).iter()).filter_map(|m| self.outlines(m)) {
             for (of, other) in [(&part, &stop), (&stop, &part)] {
                 // (Near the rim of what is read nothing is known of what lies beyond.)
-                let known = |p: &&Point| p[0].hypot(p[1]) + CLOSE_MM[1] < self.keep;
+                let known = |p: &&Point| p[0].hypot(p[1]) + CLOSE_MM[1] < self.keep();
                 let marks = of.marks.iter().filter(known);
                 gaps.extend(marks.map(|p| (other.depth(*p).abs(), *p)));
             }
@@ -358,11 +424,13 @@ impl Pair {
             for u in levels.chain(within(&at, LEVELS, None)) {
                 let levels = (one(part.same_as(u - by)), one(stop.same_as(u)));
                 if !known.contains(&levels) {
+                    let all = (one(u - by), one(u));
                     let meet = Meet {
                         still: j,
                         moving: i,
                         levels,
-                        all: (one(u - by), one(u)),
+                        all,
+                        least: least(high(part, stop, all, (by, by))),
                     };
                     out.push((known.len(), meet));
                     known.push(levels);
@@ -423,6 +491,7 @@ impl Pair {
                                 moving: i,
                                 levels,
                                 all,
+                                least: least(high(part, stop, all, by)),
                             };
                             out.push((known.len(), meet));
                             known.push(levels);
@@ -445,6 +514,17 @@ impl Pair {
         out.into_iter().map(|m| m.1).collect()
     }
 
+    /// Whether every place between `inner` and `outer` (mm) to the side is shut at `s` at each of `turns`.
+    pub(super) fn between(
+        &self,
+        s: f64,
+        (turns, inner, outer): (&[Arc], f64, f64),
+        (work, most): (&mut usize, usize),
+    ) -> Place {
+        let mut look = self.look(self.meets(s), (work, most));
+        look.shut(turns, (inner, outer))
+    }
+
     /// Whether every place at most `play` to the side is shut all the way from `from` to `to` (mm) of
     /// the slide at each of `turns`: `rim`: only those just so far to the side.
     pub(super) fn all_along(
@@ -457,7 +537,7 @@ impl Pair {
         if rim {
             look.rim(turns, play)
         } else {
-            look.shut(turns, play)
+            look.shut(turns, (0.0, play))
         }
     }
 
@@ -465,10 +545,7 @@ impl Pair {
     /// faces of the bodies pass each other, as near to the middle as can be.
     pub(super) fn halfway(&self, (from, to): (f64, f64)) -> f64 {
         let middle = 0.5 * (from + to);
-        let faces = |of: &Solid| of.levels.len() + 2;
-        let pairs = self.near.iter();
-        let most = pairs.map(|&(j, i)| faces(&self.still[j]) * faces(&self.moving[i]));
-        if most.sum::<usize>() > CHANGES {
+        if self.many() {
             return middle;
         }
         let mut at = self.changes((from, to));
@@ -498,6 +575,13 @@ impl Pair {
         self.shut_by(self.meets(s), (turns, play), (work, most))
     }
 
+    /// Whether nothing is seen in the way at `s` of a part that is moved by `aside`, as it is turned.
+    pub(super) fn is_free(&self, s: f64, aside: Point) -> bool {
+        let mut work = 0;
+        let mut look = self.look(self.meets(s), (&mut work, PLACE_WORK));
+        matches!(look.common(0.0, aside, LEAST_MM), Seen::Nothing)
+    }
+
     /// Whether the part `stop` alone is in the way at `s` at each of `turns` of a part that is not
     /// moved to the side.
     pub(super) fn alone(&self, stop: usize, s: f64, turns: &[Arc], work: &mut usize) -> bool {
@@ -513,7 +597,7 @@ impl Pair {
         (turns, play): (&[Arc], f64),
         work: (&mut usize, usize),
     ) -> Place {
-        self.look(meets, work).shut(turns, play)
+        self.look(meets, work).shut(turns, (0.0, play))
     }
 
     fn look<'a>(&'a self, meets: Vec<Meet>, (work, most): (&'a mut usize, usize)) -> Look<'a> {
@@ -529,6 +613,24 @@ impl Pair {
             work,
         }
     }
+}
+
+/// How high (mm) at least both parts go on without a level face round the levels `all` of theirs, the first one
+/// moved up by any of `by`.
+fn high(part: &Solid, stop: &Solid, all: (Band, Band), by: (f64, f64)) -> f64 {
+    let (own, other) = (round_it(part, all.0), round_it(stop, all.1));
+    let both = |by: f64| (own.1 + by).min(other.1) - (own.0 + by).max(other.0);
+    both(by.0).min(both(by.1))
+}
+
+/// From which to which of its level faces a part goes on without one round the `levels`.
+fn round_it(part: &Solid, levels: Band) -> Band {
+    let below = part.levels.partition_point(|u| *u <= levels.0);
+    let above = part.levels.partition_point(|u| *u < levels.1);
+    let span = part.extent.span;
+    let below = below.checked_sub(1).map_or(span.0, |k| part.levels[k]);
+    let above = part.levels.get(above).copied().unwrap_or(span.1);
+    (below.max(span.0), above.min(span.1))
 }
 
 /// One level by itself.
@@ -598,6 +700,7 @@ fn within(ends: &[f64], most: usize, from: Option<f64>) -> Vec<f64> {
 struct Common {
     meet: usize,
     at: Point,
+    /// Beyond [`Meet::least`].
     depth: f64,
 }
 
@@ -635,7 +738,8 @@ struct Square {
 }
 
 impl Look<'_> {
-    fn shut(&mut self, turns: &[Arc], play: f64) -> Place {
+    /// Whether all places from `inner` to `play` (mm) to the side are shut.
+    fn shut(&mut self, turns: &[Arc], (inner, play): (f64, f64)) -> Place {
         let mut by: Vec<usize> = Vec::new();
         // (The largest first: a way through is seen before its edge is searched.)
         let mut left = VecDeque::from([Square {
@@ -648,13 +752,14 @@ impl Look<'_> {
             let round = half * std::f64::consts::SQRT_2;
             // (Its nearest place to the middle.)
             let off = middle.map(|v| (v.abs() - half).max(0.0));
-            if off[0].hypot(off[1]) > play {
+            let end = middle.map(|v| v.abs() + half);
+            if off[0].hypot(off[1]) > play || end[0].hypot(end[1]) < inner {
                 continue;
             }
             let mut found = Vec::new();
             let (open, free) = self.settle(middle, round, open, &mut found);
             // (A free angle seen beside the play is none of the part's.)
-            if let Some(turn) = free.filter(|_| far <= play) {
+            if let Some(turn) = free.filter(|_| (inner..=play).contains(&far)) {
                 return Place::Free(turn, middle);
             }
             if off == [0.0; 2] {
@@ -668,11 +773,16 @@ impl Look<'_> {
             }
             let h = 0.5 * half;
             for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
-                left.push_back(Square {
+                let part = Square {
                     middle: [middle[0] + x * h, middle[1] + y * h],
                     half: h,
                     open: open.clone(),
-                });
+                };
+                if h > play / 16.0 {
+                    left.push_back(part);
+                } else {
+                    left.push_front(part);
+                }
             }
         }
         by.sort_unstable();
@@ -702,7 +812,15 @@ impl Look<'_> {
                 return Place::Open;
             }
             let half = 0.5 * half;
-            left.extend([at - half, at + half].map(|at| (at, half, open.clone())));
+            for at in [at + half, at - half] {
+                // (The large ones all round first: a way through is seen before its edge is searched. Then one
+                // after the other: what shuts a small one often shuts the next.)
+                if half > std::f64::consts::PI / (4 * RIM) as f64 {
+                    left.push_back((at, half, open.clone()));
+                } else {
+                    left.push_front((at, half, open.clone()));
+                }
+            }
         }
         by.sort_unstable();
         by.dedup();
@@ -782,7 +900,8 @@ impl Look<'_> {
             return false;
         };
         let from = [common.at[0] - aside[0], common.at[1] - aside[1]];
-        let margin = 0.5 * round.max(LEAST_MM);
+        let least = self.meets[common.meet].least;
+        let margin = (0.5 * round + least).max(0.5 * LEAST_MM);
         let before = open.clone();
         if open.iter().all(|a| a.0 == a.1) {
             // (One angle needs no circle.)
@@ -840,6 +959,7 @@ impl Look<'_> {
     fn rests_on(&self, k: usize, still: Point, own: Point) {
         let (own_at, still_at) = self.meets[k].all;
         let proof = Proof {
+            member: self.pair.member(self.meets[k].still),
             still: (still, still_at),
             moving: (own, own_at),
         };
@@ -865,7 +985,8 @@ impl Look<'_> {
         for known in self.known.clone() {
             if let Some((part, stop)) = self.shapes(known.meet) {
                 *self.work += part.few() + stop.few();
-                near.push((part.depth(back(known.at)).min(stop.depth(known.at)), known));
+                let deep = part.depth(back(known.at)).min(stop.depth(known.at));
+                near.push((deep - self.meets[known.meet].least, known));
             }
         }
         near.sort_by(|p, q| q.0.total_cmp(&p.0));
@@ -873,7 +994,8 @@ impl Look<'_> {
             let Some((part, stop)) = self.shapes(known.meet) else {
                 continue;
             };
-            let both = |p: Point| part.depth(back(p)).min(stop.depth(p));
+            let least = self.meets[known.meet].least;
+            let both = |p: Point| part.depth(back(p)).min(stop.depth(p)) - least;
             let (depth, at, looks) = climb(&both, known.at, enough, enough);
             *self.work += looks * (part.few() + stop.few());
             if depth > best.map_or(0.0, |b| b.depth) {
@@ -891,7 +1013,8 @@ impl Look<'_> {
         let meets = self.meets.iter().enumerate();
         let boxes = meets.map(|(k, m)| {
             let part = self.pair.moving[m.moving].extent.plan.moved(turn, aside);
-            (part.common(&self.pair.still[m.still].extent.plan), k)
+            let deep = part.common(&self.pair.still[m.still].extent.plan);
+            (deep - m.least, k)
         });
         let boxes: Vec<(f64, usize)> = boxes.filter(|b| b.0 > 0.0).collect();
         *self.work += self.meets.len();
@@ -907,10 +1030,16 @@ impl Look<'_> {
             let Some((part, stop)) = self.shapes(k) else {
                 continue;
             };
-            if part.plan.moved(turn, aside).common(&stop.plan) <= known {
+            let least = self.meets[k].least;
+            if part.plan.moved(turn, aside).common(&stop.plan) - least <= known {
                 continue;
             }
-            let (work, better) = scan((&part, &stop), (turn, aside), (enough, good));
+            let (work, better) = scan(
+                (&part, &stop),
+                (turn, aside),
+                (enough + least, good + least),
+            );
+            let better = better.map(|(depth, at)| (depth - least, at));
             *self.work += work;
             if let Some((depth, at)) = better.filter(|b| b.0 > known) {
                 let found = Common { meet: k, at, depth };
@@ -1077,6 +1206,7 @@ pub(super) mod tests {
         let slid = Slid {
             up: 1.0,
             far: 40.0,
+            back: 0.0,
             play,
             turns,
         };
@@ -1179,6 +1309,65 @@ pub(super) mod tests {
             assert!(!held || over > play - 0.02, "falsely held: {what}");
             assert!(held || over < play + 0.1, "not held: {what}");
         }
+    }
+
+    // Value: protects=what is no wall for a way out is none for a room: a collar that catches a thin shim all round
+    // holds it only where the two share more than a way may, however wide the collar is; fails_when=any touch
+    // counts (a part is held that a certified way takes out); why_new=only the depth was asked;
+    // seam=insertion::MOTION_CLEARANCE_ALLOWANCE; no_claim=what is caught by 0.15 mm more than that takes
+    #[test]
+    fn a_shim_holds_only_by_more_than_a_way_may_share() {
+        let mut seed = 3u64;
+        let (mut held, mut free) = (0, 0);
+        for _ in 0..80 {
+            let high = 10.0_f64.powf(random(&mut seed, -2.3, 0.3));
+            let over = random(&mut seed, 0.0, 0.8);
+            let pair = pair(
+                vec![tube(&ring(10.0), &ring(4.0), (0.0, 5.0))],
+                vec![tube(&ring(14.0), &ring(10.0 - over), (7.0, 7.0 + high))],
+                0.0,
+                &[(0.0, 0.0)],
+            );
+            let place = pair.at(4.0, (&[(0.0, 0.0)], 0.0), (&mut 0, MAX_WORK));
+            let shut = matches!(place, Place::Shut(_));
+            let shared = std::f64::consts::PI * (100.0 - (10.0 - over).powi(2)) * high;
+            let what = format!("{over} of a shim of {high}: {shared} mm³");
+            assert!(!shut || shared > MOTION_CLEARANCE_ALLOWANCE, "{what}");
+            let enough = 2.0 * (MOTION_CLEARANCE_ALLOWANCE / high).sqrt() + 0.15;
+            assert!(shut || over < enough, "{what}");
+            (held, free) = (held + i32::from(shut), free + i32::from(!shut));
+        }
+        assert!(held > 10 && free > 10, "{held} {free}");
+    }
+
+    // Value: protects=the places of a slide past thousands of faces are few and lie all over it: a bar and a
+    // sleeve with hundreds of ribs each; fails_when=every two faces that pass each other are listed (gigabytes,
+    // #567), or only the first ones are; why_new=the list was cut after it was made; seam=none; no_claim=time
+    #[test]
+    fn many_ribs_are_asked_at_even_places() {
+        let ribs = |n: u32, wide: f64, from: f64| -> Vec<Solid> {
+            let at = |k: u32| from + 0.2 * f64::from(k);
+            let rib = |k| tube(&ring(wide), &ring(2.0), (at(k), at(k) + 0.1));
+            (0..n).map(rib).collect()
+        };
+        let pair = pair(
+            ribs(150, 9.0, 0.0),
+            ribs(150, 10.0, 8.0),
+            0.0,
+            &[(0.0, 0.0)],
+        );
+        assert!(pair.many());
+        let places = pair.places((0.0, 38.0), 5.0);
+        assert!(
+            (20..=5 * PLACES).contains(&places.len()),
+            "{}",
+            places.len()
+        );
+        assert!(places[0] >= 5.0, "{places:?}");
+        let mut sorted = places;
+        sorted.sort_by(f64::total_cmp);
+        let widest = sorted.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+        assert!(widest < 2.0 && sorted[0] < 1.0 && sorted[sorted.len() - 1] > 37.0);
     }
 
     // Value: protects=a part whose turn is asked for is held only if every one of those angles is

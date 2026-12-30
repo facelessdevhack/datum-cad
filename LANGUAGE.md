@@ -3994,8 +3994,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   below the process `running_clearance` is `W0770`.
 - **Held (no loose parts).** A pivot's hub and a slide's / rail's carriage must be STOPPED along
   ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
-  (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
-  LENGTH is measured on the finished geometry: a pin inside the hub's bore, a rod inside the
+  (screwed, glued, attached) and only its partner's rigid body counts as a stop. What keeps it
+  on its guide until then is measured on the finished geometry, for all three alike: a pin inside the hub's bore, a rod inside the
   carriage's bore, or whatever holds a `rail`'s carriage sideways: a tenon in a groove that is
   wider than the groove's neck (e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck), a sled that
   goes round a bar, a flat carriage between two walls under two keepers. For a `rail` neither the
@@ -4015,8 +4015,10 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   one round rod, unless a feather, a flat or a second rod stops the turn. Where it holds at every angle and
   nothing stops the turn, the line adds "nothing shows that its guide stops its turn". Beside other joints,
   too, a `rail` ties a turn only as far as its finished guide stops it.
-  Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
-  beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
+  Where some angle is free, `E0366` names it. The line of a part that is held says how far it can move to the side at most until its stop, and turn, where
+  its guide stops that: ``stopped by part #0 after at most 15.50mm; until there it can move by at most 0.51mm to the side
+  and turn by at most 4.0deg`` (never less than the play, often more). A stop met where the guide is not shown to hold the part any more, before
+  the part is off it by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
   when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
   its path: driven on from the end of its range along the path (and past its end, straight on,

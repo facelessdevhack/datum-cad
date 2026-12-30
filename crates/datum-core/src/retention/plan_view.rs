@@ -689,10 +689,18 @@ impl Outline {
     /// The arcs of the circle of radius `r` round `centre` on which there is material for `margin`
     /// mm round every point.
     pub(super) fn arcs(&self, centre: Point, r: f64, margin: f64) -> Vec<Arc> {
-        if centre[0].hypot(centre[1]) + r + margin > self.keep {
-            return Vec::new();
-        }
         let mut shut: Vec<Arc> = Vec::new();
+        // (Farther out than it is read nothing is known.)
+        let (off, known) = (centre[0].hypot(centre[1]), self.keep - margin);
+        if off + r > known {
+            if (off - r).abs() >= known {
+                return Vec::new();
+            }
+            let half = ((known * known - off * off - r * r) / (2.0 * off * r)).acos();
+            let from = (centre[1].atan2(centre[0]) - half).rem_euclid(TAU);
+            shut.push((from, (from + 2.0 * half).min(TAU)));
+            shut.extend((from + 2.0 * half > TAU).then_some((0.0, from + 2.0 * half - TAU)));
+        }
         for w in &self.walls {
             let from = |p: Point| [p[0] - centre[0], p[1] - centre[1]];
             near_stretch(from(w.a), from(w.b), w.off + margin, r, &mut shut);

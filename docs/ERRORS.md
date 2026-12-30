@@ -1052,15 +1052,15 @@ not judged.
 
 What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts with `UNPROVEN:`, not
 `LOOSE:`), and its line says which case it is:
-- ``it runs into part #… , but the finished geometry does not show …``: the guide cannot be measured
-  (a groove the carriage can lift out of, a pin that is not on the locator's axis). Give the guide a shape
-  that holds the part sideways, or put the locator on the axis of the pin.
-- ``… but its locators declare only …mm of guide`` (a `pivot` or a `slide`): the same, and the stop lies
-  past the locator. Make the locator as long as the guide.
+- ``it runs into part #… , but the finished geometry does not show …``: nothing is shown to hold the part to
+  the side (a groove the carriage can lift out of, a pin that is not on the locator's axis). Where a side
+  is open, the line names it: ``(moved up (+Z) from where it stands nothing of part #0 (`plate`) is seen in
+  its way)``. Close the guide on that side, or put the locator on the axis of the pin. How long the locators are,
+  and which side of a `rail` is named first, changes nothing.
 - ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the guide
   of a `rail` is no longer shown to hold the carriage. Move the stop nearer or make the guide longer.
 - ``… its guide may leave it more room where it goes back, and from there it may come on past that stop``:
-  both ends of a `rail` stop the carriage, but behind it the guide is so wide that it may come back beside
+  something stops the part at both ends, but behind it the guide is so wide that it may come back beside
   its own way. Close that room, or let the stop reach across all of it.
 - ``… its guide leaves it free to turn, and turned it may pass what is in its way``: a `rail` on a round
   guide only. Key it, give it a second guide, or make the stop round about the axis.
@@ -1070,6 +1070,10 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.
+- ``it is off its pin / guide after …mm, but part #… stops it after …mm, and until there it can move by at
+  most …mm to the side``: something else, a sleeve or a housing, still guides the part there, more loosely than
+  its pin. Make the pin reach the stop. ``… but it is not shown to be on its pin / guide all that way``: the
+  same, where it is not shown to be off the pin either.
 - ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
   the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
   guides it; for a `rail` the play of its carriage in the groove, on the bar or under the keepers, and how
@@ -1087,10 +1091,6 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
   on the way. Give them play, or make the stop a real face.
-- ``… the finished geometry does not show the `rail`'s guide inside its carriage's bore nor its carriage's
-  tenon held in a groove of its guide …``: name first the side of the `rail` that goes round the other (the
-  groove, the sleeve, the bore). For a sled that grips the bar of its base that is `rail(sled, base, -65mm, 0mm)`,
-  not `rail(base, sled, 0mm, 65mm)`. Longer locators do not help there.
 - ``part #… is in the way, but its own retention is not proven``: hold that part first.
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of

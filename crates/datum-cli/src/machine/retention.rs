@@ -69,6 +69,9 @@ impl Machine<'_> {
             "passes_aside": aside,
             "on_guide_for_mm": mm(r.slid.held),
             "off_after_mm": mm(r.slid.off.filter(|_| r.status == Status::Fail)),
+            "room_mm": mm(r.slid.room.map(|room| room.play)),
+            "room_deg": mm(r.slid.room.and_then(|room| room.turn).map(f64::to_degrees)),
+            "open_towards": r.slid.open.map(exact_all),
             "tested_mm": mm(r.slid.tested),
             "tested_deg": mm(r.slid.turned.map(f64::to_degrees)),
         });

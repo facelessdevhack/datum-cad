@@ -27,9 +27,7 @@ const UNDECIDED: &[&str] = &[
     "disc_under_lid_0_listed refused",
     "flat_in_a_flat_listed refused",
     "prongs_511",
-    "sleeve_469 refused",
-    "slot_510",
-    "tunnel_566",
+    "sleeve_469",
     "wheel_24_listed refused",
     "wheel_36_listed refused",
     "wheel_6_listed refused",
@@ -48,9 +46,6 @@ const UNSEEN: &[(&str, &str)] = &[
     ("disc_on_a_face", "#655"),
     ("disc_open_wall_3", "#655"),
     ("path_545", "#545"),
-    ("prongs_479", "#479"),
-    ("prongs_508", "#508"),
-    ("prongs_509", "#509"),
     ("tilt_409", "#409"),
     ("wheel_36", "a wheel with 36 teeth in a round pocket"),
 ];
@@ -697,9 +692,65 @@ fn issues() -> Vec<Known> {
         on("tunnel_566", [Held, Held], both(tunnel.into(), car("slab(-15mm, 15mm, -5mm, 5mm, -5mm, 5mm)"))),
         // (Open to -X. To +X it tilts past the stop: poses on its way.)
         on("tilt_409", [Out, Out], TILTS.into()).by("base", TILTED),
+        // (The same without its cap: straight up off its pin.)
+        of("slot_510_open", [Out, Held], both(frame("up(8mm, -1mm, 18mm)"), hub(slot)))
+            .by("base", "cut(up(20mm, 2mm, 24.1mm), fuse(up(8.4mm, 1mm, 25mm), slab(0mm, 9.5mm, 0.25mm, 1.15mm, 1mm, 25mm), slab(0mm, 9.5mm, -1.15mm, -0.25mm, 1mm, 25mm)))"),
+        known("slot_578", &[Out, Out], SLOT, "plate, bar")
+            .by("plate", "fuse(up(8mm, 0mm, 60mm), slab(-6mm, 6mm, -30mm, 30mm, 10.2mm, 60mm))"),
         known("path_545", &[Out, Held], PATH, "track, car").by("track", "fuse(slab(14mm, 116mm, -5.15mm, 4.85mm, 5mm, 8mm), along(4mm, 17mm, 113mm, -0.15mm), slab(17mm, 113mm, -1.35mm, 1.05mm, 0mm, 6mm))"),
         cone,
     ]
+}
+
+/// A plate with a slot that is open at the top, and a pin in it on a bar that lies over the plate.
+const SLOT: &str = "    let plate = cut(slab(-20mm, 60mm, -20mm, 20mm, 0mm, 10mm), slab(-4.2mm, 44.2mm, -4.2mm, 4.2mm, -1mm, 11mm));
+    let bar = fuse(up(8mm, 0mm, 12mm), slab(-6mm, 6mm, -30mm, 30mm, 10.2mm, 15.2mm));
+    rail(provide(plate.slot, Fit { d: 8.4mm }, move(along(8.4mm, -4mm, 6mm, 0mm), 0mm, 0mm, 5mm)), provide(bar.pin, Fit { d: 8mm }, move(along(8mm, -4mm, 6mm, 0mm), 0mm, 0mm, 5mm)), 0mm, 38mm, 0mm);";
+
+/// A tenon under two lips; behind a portal its guide is a closed chamber, 6 mm wider than the carriage all round.
+const CHAMBER: &str = "    let slot = cut(slab(-25mm, 30mm, -16mm, 16mm, -12mm, 3.8mm), fuse(slab(-20mm, 31mm, -5.3mm, 5.3mm, -1.8mm, 1.8mm), slab(-20mm, 31mm, -2.3mm, 2.3mm, 1mm, 5mm)));
+    let portal = cut(slab(26mm, 30mm, -16mm, 16mm, 3mm, 18mm), slab(25mm, 31mm, -8.4mm, 8.4mm, 2mm, 10.4mm));
+    let chamber = cut(slab(29mm, 64mm, -16mm, 16mm, -12mm, 18mm), slab(28mm, 60mm, -14mm, 14mm, -8mm, 16mm));
+    let base = fuse(slot, portal, chamber);
+    let car = fuse(slab(0mm, 15mm, -5mm, 5mm, -1.5mm, 1.5mm), slab(0mm, 15mm, -2mm, 2mm, 1mm, 9mm), slab(0mm, 15mm, -8mm, 8mm, 7mm, 10mm));
+    rail(provide(base.way, Fit { d: 3mm }, along(3mm, 0mm, 15mm, 0mm)), provide(car.body, Fit { d: 3.2mm }, along(3.2mm, 0mm, 15mm, 0mm)), 0mm, 1mm);";
+
+/// Two short rods in a closed box that leaves the hub 5 mm all round.
+fn rods(joint: &str) -> String {
+    let bores =
+        |to: &str| format!("up(8.4mm, 0mm, {to}), move(up(8.4mm, 0mm, {to}), 20mm, 0mm, 0mm)");
+    format!("    let box = cut(slab(-25mm, 45mm, -25mm, 25mm, -5mm, 40mm), slab(-18mm, 38mm, -15mm, 15mm, 0mm, 35mm));
+    let base = fuse(box, up(8mm, -1mm, 6mm), move(up(8mm, -1mm, 6mm), 20mm, 0mm, 0mm));
+    let hub = cut(slab(-13mm, 33mm, -10mm, 10mm, 1mm, 9mm), fuse({}));
+    {joint}", bores("10mm"))
+}
+
+/// Machines whose guide is not the same all along the way.
+fn guides() -> Vec<Known> {
+    let pin = "provide(base.pin, Fit { d: 8mm }, up(8mm, 1mm, 6mm))";
+    let bore = "provide(hub.bore, Fit { d: 8.4mm }, up(8.4mm, 1mm, 6mm))";
+    // (Off its rods it stays in the box, but on no guide.)
+    let off = "cut(slab(-13mm, 33mm, -10mm, 10mm, 1mm, 14.1mm), fuse(up(8.4mm, 0mm, 15mm), move(up(8.4mm, 0mm, 15mm), 20mm, 0mm, 0mm)))";
+    let boxed = |name: &str, joint: String| {
+        known(name, &[Out, Held], &rods(&joint), "base, hub").by("base", off)
+    };
+    vec![
+        known("chamber", &[Held, Held], CHAMBER, "base, car"),
+        boxed("rods_in_a_box", format!("rail({pin}, {bore}, 0mm, 1mm);")),
+        boxed(
+            "rods_in_a_box_named",
+            format!("rail({bore}, {pin}, 0mm, 1mm);"),
+        ),
+        boxed("rods_in_a_box_pivot", format!("pivot({pin}, {bore});")),
+    ]
+}
+
+// Value: protects=a part is held as long as it is on its guide, also where that gets wider, and no longer: off its
+// rods it is loose though a box keeps it in the machine; fails_when=only one size of play is asked for all along
+// the way, or whatever keeps a part in the machine counts as its guide
+#[test]
+fn a_guide_that_changes() {
+    check(guides());
 }
 
 fn prongs_one_slot() -> String {
@@ -750,6 +801,7 @@ fn the_lists_name_machines_that_there_are() {
     all.extend((0..8).flat_map(drawn_nest));
     all.extend(nests());
     all.extend(issues());
+    all.extend(guides());
     let listed = UNDECIDED.iter().copied().chain(UNSEEN.iter().map(|u| u.0));
     for name in listed {
         assert!(
