@@ -374,6 +374,13 @@ pub(crate) fn gear_seats(design: &Design, graph: &AssemblyGraph) -> Vec<GearSeat
         } else {
             crate::assembly::path_transform(design, shape, of)
                 .and_then(|on| Ok(on.compose(&crate::assembly::path_transform(design, of, gear)?)))
+                .map_err(|why| {
+                    format!(
+                        "where the teeth of a gear stand in its part cannot be told: {why}. (Turned copies of a gear, \
+                         cut to one another, stand at two places, and their teeth are thinner than the drawn ones: \
+                         take one gear.)"
+                    )
+                })
         };
         Some((member, frame))
     };

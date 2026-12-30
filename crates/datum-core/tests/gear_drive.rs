@@ -236,6 +236,25 @@ fn what_has_no_teeth_or_other_teeth_is_refused() {
     // Cut out of a disc the gear is a hole, not teeth; mirrored it has no frame.
     let hole = "cut(cylinder(40mm, 6mm, datum_z()), rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, 7.5deg))";
     refused(&with(&at(hole), drive), "E0526", &["not its teeth"]);
+    let turned = |by: &str| format!("rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, {by}deg)");
+    refused(
+        &with(&at(&format!("mirror({}, 1, 0, 0)", turned("7.5"))), drive),
+        "E0526",
+        &["mirror image"],
+    );
+    // Two turned copies cut to one another have thinner teeth than any gear that was drawn.
+    let source = with(&at("thin()"), drive).replace(
+        "fn main()",
+        "fn thin() -> Solid { let g = spur_gear(1mm, 24, 20deg, 6mm); \
+         return intersect(rotate(g, 0, 0, 1, 7.4deg), rotate(g, 0, 0, 1, 7.6deg)); }\nfn main()",
+    );
+    refused(&source, "E0526", &["two places", "thinner"]);
+    // Two gears on one hub: which one meshes has to be said.
+    let both = format!(
+        "fuse({}, move(spur_gear(1mm, 12, 20deg, 4mm), 0mm, 0mm, 5mm))",
+        turned("7.5")
+    );
+    refused(&with(&at(&both), drive), "E0526", &["holds 2 gears"]);
     refused(
         &with(&at("spur_gear(1mm, 24, 20deg, 6mm)"), "gear_drive(a);"),
         "E0100",
