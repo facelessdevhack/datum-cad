@@ -1012,16 +1012,26 @@ nothing keeps its own `E0723` / `E0794`.
 **Fix:** provide the interface on the other part, or leave the connector out.
 
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
-`nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
-`datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
-member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
-must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
-What a part made of bodies round about that one axis is; else the part turned by 10° must fill its own
-place, but for a millionth of it and never more than 0.01 mm³. Where more is missing, but no more than
-that millionth or than lies within 0.00001 mm of its surface (nearer than that the kernel takes two faces
-for one), the claim is `INDETERMINATE`.
-The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
-is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+`nest(pocket, part)` says that a part lies in a pocket; `datum assembly` shows on the finished geometry that it
+stays there. Lifted along the nest axis, it must run into something while the pocket still holds it to the
+side, wherever its play lets it be; and it must be round about the axis or stopped in its turn by the pocket.
+The pocket and what it runs into must be ground or held to ground WITHOUT the part. Two parts that only hold
+each other are held where one leaves the other way or across (a rivet of two halves) and each stays in its seat
+wherever the other gets to, back to its floor and out to its stop; not where they leave as one.
+What a part made of bodies round about that one axis is; else the part turned by 10° and by 6.18° must fill
+its own place, but for a millionth of it and never more than 0.01 mm³.
+The diagnostic names a motion that is shown free, e.g. `part #1 is not retained in its nest: it
+is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`, or ``… it is free
+to move to the side along (0.000, -1.000, 0.000) — nothing of part #0 (`base`) holds it to the side``: give the
+pocket a wall there. It is free to spin where it can turn by 45° from where it stands.
+What is neither is `INDETERMINATE` (exit `3`):
+- ``… there its pocket leaves it room to move sideways, and moved to the side it may pass that stop``: let the
+  lid reach farther over the part than its play, or make the pocket closer.
+- ``… beyond the length its pocket is proven to hold it to the side …``: the part is out of its pocket before it
+  meets the lid. Bring the lid down, or make the pocket deeper.
+- ``… it is not shown that its pocket stops its turn``: a part with many teeth or flats in a round pocket. Give
+  both a flat, or make the part round.
+
 A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
 holds nothing, but does not leave the nested part loose either: that claim is `INDETERMINATE`,
 naming the part, until the other one is decided.
@@ -1052,24 +1062,30 @@ not judged.
 
 What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts with `UNPROVEN:`, not
 `LOOSE:`), and its line says which case it is:
-- ``it runs into part #… , but the finished geometry does not show …``: the guide cannot be measured
-  (a groove the carriage can lift out of, a pin that is not on the locator's axis). Give the guide a shape
-  that holds the part sideways, or put the locator on the axis of the pin.
-- ``… but its locators declare only …mm of guide`` (a `pivot` or a `slide`): the same, and the stop lies
-  past the locator. Make the locator as long as the guide.
+- ``it runs into part #… , but the finished geometry does not show …``: nothing is shown to hold the part to
+  the side (a groove the carriage can lift out of, a pin that is not on the locator's axis). Where a side
+  is open, the line names it: ``(moved up (+Z) from where it stands nothing of part #0 (`plate`) is seen in
+  its way)``. Close the guide on that side, or put the locator on the axis of the pin. How long the locators are,
+  and which side of a `rail` is named first, changes nothing.
 - ``… beyond the length its tenon is proven held in a groove …``: the stop is met only where the guide
   of a `rail` is no longer shown to hold the carriage. Move the stop nearer or make the guide longer.
 - ``… its guide may leave it more room where it goes back, and from there it may come on past that stop``:
-  both ends of a `rail` stop the carriage, but behind it the guide is so wide that it may come back beside
+  something stops the part at both ends, but behind it the guide is so wide that it may come back beside
   its own way. Close that room, or let the stop reach across all of it.
 - ``… its guide leaves it free to turn, and turned it may pass what is in its way``: a `rail` on a round
   guide only. Key it, give it a second guide, or make the stop round about the axis.
-- ``… its guide is neither shown to hold its turn nor to leave it free all the way round …``: a `rail`
-  whose guide, or something else of the frame, stops the turn only far from where the carriage is drawn.
-  Give it a guide with less play in the turn, or make the stop round about the axis.
+- ``… with its `rail` turned by …deg nothing is seen in its way, and nothing shows that its guide stops its
+  turn``: the same, with an angle at which it passes the stop. That something not drawn (a cord, a belt)
+  holds the turn does not count for a stop.
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.
+- ``part #… stops it after …mm, and until there it can move by up to …mm to the side, so it is not shown to be on
+  its pin / guide all that way``: something wider than its guide, a housing or a chamber, keeps the part in the
+  machine there; near on some sides is not enough (keepers that end, while the side walls go on). Make the pin, the
+  groove or the keepers reach the stop, the slot of a hub narrower than its pin, or the housing as close to the part
+  as its guide on every side. ``it is off its pin / guide after …mm, but …``: the same, and where
+  the pin has left the bore.
 - ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
   the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
   guides it; for a `rail` the play of its carriage in the groove, on the bar or under the keepers, and how
@@ -1087,10 +1103,6 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
   on the way. Give them play, or make the stop a real face.
-- ``… the finished geometry does not show the `rail`'s guide inside its carriage's bore nor its carriage's
-  tenon held in a groove of its guide …``: name first the side of the `rail` that goes round the other (the
-  groove, the sleeve, the bore). For a sled that grips the bar of its base that is `rail(sled, base, -65mm, 0mm)`,
-  not `rail(base, sled, 0mm, 65mm)`. Longer locators do not help there.
 - ``part #… is in the way, but its own retention is not proven``: hold that part first.
 
 A `rail_along` carriage must be stopped before it runs off EITHER end of its path: from the end of
@@ -2997,8 +3009,8 @@ parameters is stated, never dropped.
 
 #### W0910 — a subtree is exported as a frozen body (warning)
 A shape (and everything it is built from) has no parametric feature form — a gear, an imported
-solid, a `pocket_to_fit`, an insertion bevel or channel, a joint's generated geometry, or a
-construct the target cannot express — so it is exported as its EXACT geometry at export (a
+solid, a `pocket_to_fit`, an insertion bevel or channel, a `swept_volume`, a joint's generated
+geometry, or a construct the target cannot express — so it is exported as its EXACT geometry at export (a
 frozen B-rep body). It does not follow the named parameters: changing one in the target CAD
 program leaves the body as it was. Message: ``gear #4 is exported as a FROZEN body (its exact
 geometry at export): it does not follow parameters `m`, `w` — a change of them needs a
@@ -3455,6 +3467,51 @@ missing project is made in the active hub — only by a push that writes: `--pro
 have (`` the active hub has no project `X` — --into names a folder of an existing project (a lookup
 never makes one) ``) — a lookup never makes the project. Nothing changed, exit 1. **Fix:** the
 project's exact name, or make it in Fusion first.
+
+### Swept volumes — `E0966`, `E0967`, `W0967` (`swept_volume`, LANGUAGE.md §8.1)
+
+#### E0966 — a swept volume without a direction or a travel (geom)
+`swept_volume(solid, dx, dy, dz, travel[, clearance])` got the direction `(0, 0, 0)`, a travel that is not
+greater than 0 mm, or a negative clearance. **Fix:** name the way the part moves (`0, 0, 1` for up; any
+length will do) and how far, and leave the clearance out if there is to be none.
+
+#### E0967 — the swept volume cannot be built (geom)
+The message says which of these it is:
+- `the part has a gap of 10 mm along the move; it must travel at least that far`: with a shorter travel the space it passes
+  through has a hollow inside, which `swept_volume` does not build. The gap is a void, a groove or a hole across the move, or
+  lies between two bodies one over the other or side by side, and is measured where it is widest (what would stay empty by no
+  more than 0.002 mm, up or sideways, is filled). Where two bodies, or two parts of one, only touch beside each other, seen
+  along the move, the travel has to close it wholly. **Fix:** let it travel at least as far as the message says. For a cavity
+  that a part goes into from outside, the depth of the cavity is more than enough.
+- `the part is not a closed manifold solid`: it has an open side, or it touches itself along an edge, as two boxes that share
+  only an edge do. **Fix:** close it, or let the bodies overlap or stay apart.
+- `the clearance cannot be added to this part`: the part could not be grown. It has an inner tip (a blind hole that ends in a
+  point), or a face turns so tightly that the one beside it cannot be made, as in narrow tubes and at sharp kinks, or the grown
+  faces could not be cut where they run through each other. The message says why, and near which place. **Fix:** round it,
+  make the clearance a little larger or smaller, or leave it out.
+- `the swept volume could not be built exactly: …`: no attempt gave a valid solid that is the volume of the part and that a
+  block can be cut with (`a block cannot be cut with it: …`). The message says what was wrong and near which place, and for
+  places that could not be mended (`W0967`) how wide a flat post would have to be that covers them; no program can ask for
+  such a post yet. `the result differs from the part at 3 of 35641 places` is one of these reasons: a wall or a face of it is
+  not where the part ends (what this comparison finds, and what not: LANGUAGE.md §8.1). `the grown part is 0.2962 mm from the
+  part, less than the clearance, at 142 of 3521 places` is another, or `a wall is …`: with a clearance the result is held against
+  the part as well, and may be nearer to it than the clearance by 1 % of that and at most 0.002 mm. Mostly an edge is to blame that is
+  a ridge at one end and a valley at the other, or a valley about as tight as the clearance beside faces that meet at a flat
+  angle. **Fix:** a direction a few degrees off, and for the clearance another one, a little larger or smaller. If the part comes
+  out of a file, look at how well its faces meet: where they are more than about 0.00001 mm apart along an edge, the volume often
+  does not come out.
+- The same with `the steps of work for a part of this size ran out after 1 attempt(s), while it was mended`: the work for one
+  part has a limit, which grows with its faces. It counts steps, not time. **Fix:** as above. A part that is stopped before
+  anything was found wrong with it is `E0519`.
+
+With the C++ kernel there is no `swept_volume`, and every one is this error.
+
+#### W0967 — a swept volume is a hair larger than the exact one (warning)
+At single places, where several faces that stand nearly upright to the move meet, their borders did not come together, and one
+face was carried on over the others, over some hundredths of a millimetre. A mended place lies at most 0.002 mm outside of the
+exact volume. The warning says at how many places, how far and where the widest is. A result out of the geometry cache gives
+the warning again. What the rest is exact to: LANGUAGE.md §8.1. **Fix:** none is needed. A direction a few degrees off may
+have no such places.
 
 ### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
 

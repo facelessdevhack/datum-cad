@@ -4522,6 +4522,22 @@ fn builtin(name: &str) -> Option<Builtin> {
             ],
             Type::Solid,
         ),
+        // The direction is three plain numbers of any length. A direction, travel or clearance that
+        // is not usable is E0966, a sweep the kernel cannot build is E0967.
+        "swept_volume" => Builtin {
+            required: Some(5),
+            ..b(
+                vec![
+                    Type::Solid,
+                    Type::dimensionless(),
+                    Type::dimensionless(),
+                    Type::dimensionless(),
+                    Type::length(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
         // --- M1 headline: insertion_channel (swept clearance channel) ------------
         // `insertion_channel(base, insert, entry_face, depth, clearance)` -> a Solid:
         // carve a straight SWEPT clearance channel in `base` so the foreign `insert`

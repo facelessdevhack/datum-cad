@@ -262,6 +262,11 @@ press/running class. Use **`insertion_channel`** when the part is **non-round or
 the goal is to **slide it past path-blocking material** in a straight line — the channel clears
 the swept envelope a pocket would trap. (See `examples/insertion_channel.datum`.)
 
+**`swept_volume` for a freeform or scanned part.** `insertion_channel` carves the part's *outline*, as
+wide everywhere as the part is anywhere. `cut(block, swept_volume(part, dx, dy, dz, travel, clearance))` leaves the
+cavity the part really needs, on its own surfaces: where the part is narrower further in, the block
+supports it there. The clearance is the play all round (LANGUAGE.md §8.1). `datum assembly` does not check it.
+
 ### Importing a MULTI-BODY assembly (`import_assembly`) + inferring its motion
 
 `import_assembly <name> "path.step";` is the **multi-body sibling of `import_geometry`**: it
@@ -1443,8 +1448,9 @@ to a union layout.
   0.025 mm off its support is loose (`E0786`);
 - several identical seats on one part: keep the interface `provide` returns;
 - the field, the table: `reference(…)`, `attach`ed to the ground part, and `place(field);`: the machine is
-  put together outside of it, then come the bolts into it. (A part that covers such a bolt goes on after it,
-  and has to pass the field.) A bought part, a plug's room: `reference(…)`, fixed to its part with
+  put together outside of it, then come the bolts into it, and what you join to it from its far side (a disc
+  under the table: `panel_mount(table, disc)`). (A part that covers such a bolt goes on after it, and has to
+  pass the field.) A bought part, a plug's room: `reference(…)`, fixed to its part with
   `attach`, `glue`, `nest` or bolts: it goes in with that part, and every way is kept clear of it. What is
   set down with `rest` (a workpiece, a battery) goes in like a part;
 - poses: write the machine as a function of its drivers (`fn maschine(hub: Length)` with

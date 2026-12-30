@@ -749,9 +749,15 @@ impl Moving {
 
     fn arrangement(&self, now: f64) -> Arrangement {
         match &self.glide {
-            Some(g) => g
-                .from
-                .toward(&self.goal, ((now - g.start) / g.over).max(0.0)),
+            Some(g) => {
+                let links = self
+                    .movable
+                    .iter()
+                    .flat_map(|m| &m.machines)
+                    .flat_map(|m| &m.glide);
+                g.from
+                    .toward_linked(&self.goal, ((now - g.start) / g.over).max(0.0), links)
+            }
             None => self.goal.clone(),
         }
     }

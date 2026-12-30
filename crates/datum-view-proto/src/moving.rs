@@ -76,6 +76,17 @@ pub struct Machine {
     /// the joint rows of the panel from this ([`crate::Params::joints`]).
     #[serde(default)]
     pub joints: Vec<Joint>,
+    /// Parent before child, with origins in the displayed build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glide: Vec<GlideLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GlideLink {
+    pub parent: u32,
+    pub node: u32,
+    /// Joint origin in scene coordinates, mm.
+    pub origin: [f64; 3],
 }
 
 /// A value a drag changes and a slider sets.

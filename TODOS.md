@@ -799,13 +799,23 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #151, #153 to
 #155, #157, #172, #178, #179, #184 to #186, #195, #196, #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266,
 #271, #295, #318, #319, #324, #328, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377, #379,
-#382 to #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #437, #441, #450,
-#454 to #458, #460, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #505, #506, #508 to #511, #513 to #516,
-#520 to #523, #525 to #528, #530 to #532, #534 to #536, #538 to #540, #544 to #548, #552 to #555, #557 to #559, #562, #564 to #567, #569 to #571,
-#573, #578 to #582, #585 to #589, #591, #593, #595, #598 to #603, #605, #606, #608 to #614, #617, #618, #620 to #628, #630 to #640. Worst first (label
-`P1`): #460, #618.
+#382 to #385, #389 to #391, #393 to #397, #399, #400, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #437, #441, #450, #454
+to #458, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #505, #506, #508 to #511, #513 to #516, #520 to #523,
+#525 to #528, #530 to #532, #534 to #536, #538 to #540, #544, #545, #547, #548, #552 to #555, #557 to #559, #562, #566, #567, #569 to #571, #578 to
+#582, #585 to #589, #591, #593, #595, #598 to #603, #605, #606, #608 to #614, #617, #620 to #627, #630 to #635, #640 to #642, #645 to #651, #656 to
+#658, #660, #661, #663 to #667, #670 to #672, #675, #676, #682 to #687.
 
 ## Completed
+
+- **[P2] Parts that only hold each other count as held (#677)** — **Completed:** v0.47.2.1 (2026-12-30). One question, `counts`, in `retention.rs`: a part is a stop where all its own claims hold, built up from the ground.
+
+- **[P2] Many readers for what holds a part (#469, #478, #479, #508 to #511, #566, #567, #578)** — **Completed:** v0.47.2.0 (2026-12-30). `retention/cage.rs`: one room of places, asked by pivots, slides, rails and nests; `everywhere.rs`, `kept.rs` and `rail.rs` are gone. Stage 2 of the work on what holds a part.
+
+- **[P1] No picture from a direction of the agent's choice (#659)** — **Completed:** v0.46.57.0 (2026-12-30). `render` takes `camera_from`, `camera` and `frame`, `datum draw --color-by` takes `--from` and `--frame`; named directions and the rule for `up` stand in one place, `datum-view-proto`.
+
+- **[P2] The words `rail` and `nest` count as proof (#546, #564, #565, #653, #654, #655); a conical screw head holds nothing (#628)** — **Completed:** v0.46.56.0 (2026-12-30). A stop is asked at every angle that the machine leaves; rails, nests and dovetails ask one function; `cli_held_known.rs` holds machines whose right answer is known. Stage 1 of the work on what holds a part.
+
+- **[P1] What is fastened from the far side of the machine's place counts as put together outside of it (#460, #618)** — **Completed:** v0.46.55.0 (2026-12-30). `insertion/far_side.rs`: what does not come out of the place as one with the ground part goes in when the machine stands there, or lies there first.
 
 - **[P2] What is fixed to a printed screw is checked as drawn (#597, false pass), and a cap bolted to a knob is refused (#592)** — **Completed:** v0.46.52.0 (2026-12-29). `mechanism/turning.rs`: one function says which positions two bodies can have to each other; every check asks it.
 

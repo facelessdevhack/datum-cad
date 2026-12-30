@@ -313,6 +313,22 @@ fn probe(t: Length = 3mm, x: Length = 40mm, a: Angle = 30deg) -> Solid {
     assert!((v - 1.0).abs() < 1e-15, "{v}");
 }
 
+// Value: protects=the direction of a `swept_volume` is bound like its travel and its clearance; fails_when=a parameter in the direction is taken for one that changes the structure of the design, or for none at all; why_new=the direction was stored as bare numbers without a slot; seam=slots::visit_shape; no_claim=what an export says of it (datum-param)
+#[test]
+fn all_arguments_of_a_swept_volume_are_tracked() {
+    let src = "
+fn probe(dx: Count = 0, up: Count = 1, l: Length = 5mm, c: Length = 1mm) -> Solid {
+    return swept_volume(sphere(6mm), dx, dx / 2, up, l, c);
+}
+";
+    let r = report(src, "probe");
+    assert!(r.frozen.is_empty(), "{:?}", r.frozen);
+    assert!(r.structural.is_empty(), "{:?}", r.structural);
+    assert!(r.params.iter().all(|p| p.step.is_some()));
+    // The sphere's diameter is the constant one.
+    assert_eq!((r.slots, r.tracked, r.constant, r.untracked), (6, 5, 1, 0));
+}
+
 #[test]
 fn a_bound_argument_is_tracked_not_frozen() {
     let src = "

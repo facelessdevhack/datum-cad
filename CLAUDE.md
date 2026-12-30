@@ -26,6 +26,7 @@ what you changed, push, and wait for the check `passed`.
   compile error `E0300`, never a hang. This is the untrusted-AI sandbox property.
 - **No silent failures** — every error is a localized E-code with a source span,
   never a panic / `unwrap` on a production path.
+- **DRY code** — the same logic never exists twice.
 
 See [`docs/COMPILER.md`](docs/COMPILER.md#project-invariants) for the rest (including the same-IR invariant and how to
 build the on-demand Rust API docs).

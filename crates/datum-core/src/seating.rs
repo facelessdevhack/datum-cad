@@ -121,6 +121,8 @@ pub(crate) fn step(design: &Design, shape: &Shape, operand: usize) -> Step {
         | ShapeKind::Thicken { .. }
         // Nothing is known of this one.
         | ShapeKind::Opaque => Step::Made,
+        // The space that the operand moves through. The part itself is somewhere else.
+        ShapeKind::SweptVolume { .. } => Step::Tool,
         // Made from numbers and profiles; an operand is the axis they stand on.
         ShapeKind::Axis
         | ShapeKind::SurfacePatch { .. }

@@ -62,7 +62,7 @@ pub(crate) fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> 
         strayed = for_faces(&faces, |face| face.split_to(deflection))?
             .into_iter()
             .fold(0.0, f64::max);
-        let missing = faces_missing(&own)?;
+        let missing = faces_missing(&own)?.len();
         let mut open = None;
         if strayed <= deflection && (missing == 0 || round >= 4) {
             let out;
@@ -435,7 +435,7 @@ pub fn missing_without_small_faces(
                 Builder.update_face_triangulation(&Face::from_shape_unchecked(face), None, true)?;
             }
         }
-        faces_missing(&own)
+        Ok(faces_missing(&own)?.len())
     })
 }
 

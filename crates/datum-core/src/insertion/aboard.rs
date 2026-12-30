@@ -184,6 +184,11 @@ impl Aboard {
         read
     }
 
+    /// How many connectors `x` is away from the ground (hardware: as far as can be).
+    pub(super) fn depth(&self, x: usize) -> usize {
+        self.depth.get(x).copied().unwrap_or(usize::MAX)
+    }
+
     /// The one of `members` nearest to the ground.
     fn nearest(&self, members: impl IntoIterator<Item = usize>) -> Option<usize> {
         let members = members.into_iter();
@@ -214,7 +219,7 @@ impl Aboard {
     }
 
     /// What is aboard, by the bodies that go along together.
-    fn clusters(&self, design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
+    pub(super) fn clusters(&self, design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
         let mut out = Vec::new();
         let mut seen = vec![false; self.on.len()];
         for m in 0..self.on.len() {
@@ -352,7 +357,7 @@ impl Aboard {
 
     /// Take the bodies of a cluster for a part like the others: the one nearest to the ground, and
     /// the others go along with that. Or, with `each`, every one of them. Which ones have a step then.
-    fn set_apart(&mut self, cluster: &[usize], each: bool) -> Vec<usize> {
+    pub(super) fn set_apart(&mut self, cluster: &[usize], each: bool) -> Vec<usize> {
         let Some(first) = self.nearest(cluster.iter().copied()) else {
             return Vec::new();
         };
@@ -571,22 +576,41 @@ impl InsertionOrder {
             .collect();
         if self.is_ordered() && !place.is_empty() {
             let names = crate::assembly::member_display_names(design, graph);
-            let place: Vec<String> = place.iter().map(|&m| format!("`{}`", names[m])).collect();
+            let named = |all: &[usize]| {
+                let all: Vec<String> = all.iter().map(|&m| format!("`{}`", names[m])).collect();
+                crate::mounting::and_list(&all)
+            };
             self.detail.push_str(&format!(
                 "; the machine is put together outside {}, where it stands in the end (`place`), and how \
                  it gets in there is not searched",
-                crate::mounting::and_list(&place)
+                named(&place)
             ));
             let there = self.in_place.map_or(&[][..], |p| &self.order[p.members..]);
-            let there: Vec<String> = there
-                .iter()
-                .map(|&m| crate::assembly::member_in_words(&names, m))
-                .collect();
+            let in_words = |all: &[usize]| -> Vec<String> {
+                let all = all.iter();
+                all.map(|&m| crate::assembly::member_in_words(&names, m))
+                    .collect()
+            };
+            let there = in_words(there);
             if !there.is_empty() {
                 self.detail.push_str(&format!(
                     "; it stands there when {} {} in, past all of that",
                     crate::mounting::and_list(&there),
                     if there.len() == 1 { "goes" } else { "go" }
+                ));
+            }
+            let first = in_words(&self.there_first);
+            if !first.is_empty() {
+                self.detail.push_str(&format!(
+                    "; before that {} {} there: the machine is set into its place over it",
+                    crate::mounting::and_list(&first),
+                    if first.len() == 1 { "lies" } else { "lie" }
+                ));
+            }
+            if !self.there_last.is_empty() {
+                self.detail.push_str(&format!(
+                    "; the machine is set into {} last, with all the rest",
+                    named(&self.there_last)
                 ));
             }
         }
@@ -677,11 +701,11 @@ impl LocatedGeom<'_> {
     }
 
     /// The members in the state `present` that have a step of their own: not the ground, nor the place
-    /// the machine stands in.
+    /// the machine stands in, and what lies there before it.
     pub(super) fn steps(&self, present: &[bool]) -> Vec<usize> {
         let members = 1..self.graph.parts.len();
         let steps = members.filter(|&m| present[m] && self.aboard.has_a_step(m));
-        steps.collect()
+        steps.filter(|&m| !self.lies_there_first(m)).collect()
     }
 
     /// Whether `m` is a bought part with a step of its own. Those are tried first, so that they go

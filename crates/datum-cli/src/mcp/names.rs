@@ -154,6 +154,32 @@ pub fn find(scene: &Scene, word: &str) -> Vec<u32> {
     serve::select(without_column(word), scene)
 }
 
+/// The nodes a picture is framed on for the names in `frame`; `hidden`: what it leaves out.
+pub fn framed(scene: &Scene, frame: &[String], hidden: &[u32]) -> Result<Vec<u32>, String> {
+    if frame.is_empty() {
+        return Err("frame: it names nothing; give at least one part, or leave it out".to_string());
+    }
+    let mut nodes = Vec::new();
+    for word in frame {
+        let found = find(scene, word);
+        if found.is_empty() {
+            return Err(format!("frame: `{word}`: {}", hint(scene, word)));
+        }
+        let drawn = |n: &u32| !scene.path(*n).iter().any(|p| hidden.contains(p));
+        let there = |n: &u32| scene.nodes[*n as usize].bbox.is_some();
+        if !found.iter().any(drawn) {
+            return Err(format!(
+                "frame: `{word}` is not among `parts`, so it is not drawn"
+            ));
+        }
+        if !found.iter().any(there) {
+            return Err(format!("frame: `{word}` has no shape to frame"));
+        }
+        nodes.extend(found.into_iter().filter(drawn));
+    }
+    Ok(nodes)
+}
+
 /// `plate.datum:42:7` as `plate.datum:42`: a step is named by its line, and diagnostics print
 /// the column too.
 pub fn without_column(word: &str) -> &str {

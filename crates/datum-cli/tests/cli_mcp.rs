@@ -7,6 +7,7 @@
 mod apart;
 #[path = "../../datum-view/examples/viewport/demo.rs"]
 mod demo;
+mod other_website;
 #[path = "../src/mcp/sample.rs"]
 mod sample;
 
@@ -131,6 +132,7 @@ fn spawn(dir: &Path, fake: bool, options: &[&str]) -> Child {
         .current_dir(dir)
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("TMPDIR", dir.join("tmp"))
+        .env_remove("DATUM_VIEWER_ANY_ORIGIN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2485,6 +2487,33 @@ async fn a_viewer_that_cannot_start_says_what_is_missing() {
     agent.close().await;
 }
 
+/// The log says who was refused, in one line whatever they call themselves.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_websites_reach_the_agent_only_when_that_is_switched_on() {
+    let website = "http://evil.example\t\u{9b}31m";
+    for (options, status) in [(&[][..], 403), (&["--any-origin"], 101)] {
+        let agent = Agent::started(true, false, options).await;
+        let (_, data) = agent.open().await;
+        let url = data["url"].as_str().unwrap();
+        assert_eq!(other_website::connects(url, website).await, status);
+        let log = log(agent.dir.path());
+        let refused: Vec<_> = log
+            .lines()
+            .filter(|l| l.contains("connection refused"))
+            .collect();
+        if status == 403 {
+            assert_eq!(refused.len(), 1, "{log}");
+            let host = url.trim_start_matches("http://").trim_end_matches('/');
+            for said in ["WARN", host, r"http://evil.example\t\u{9b}31m"] {
+                assert!(refused[0].contains(said), "`{said}` is missing in {log}");
+            }
+        } else {
+            assert!(refused.is_empty(), "{log}");
+        }
+        agent.close().await;
+    }
+}
+
 /// A build that prints, and a print in this process, must not reach the protocol.
 #[tokio::test(flavor = "multi_thread")]
 async fn stdout_carries_the_protocol_and_nothing_else() {
@@ -3482,4 +3511,154 @@ async fn the_small_machine_is_dragged_and_built() {
     ];
     // The strap is built for its height, the spring for its length.
     dragged_and_built(design, &["strap", "spring-1"], &drags).await;
+}
+
+/// What comes with a picture, as the last text.
+fn legend_data(result: &rmcp::model::CallToolResult) -> Value {
+    let last = result.content.last().and_then(|c| c.as_text());
+    serde_json::from_str(&last.unwrap().text).unwrap()
+}
+
+/// #659: the agent looks from where it wants, at what it wants.
+#[tokio::test(flavor = "multi_thread")]
+async fn render_takes_a_camera_of_the_agents_own() {
+    let agent = Agent::with(false, false).await;
+    agent.put(
+        "pair.datum",
+        "\
+fn main() {
+    process fdm;
+    let track = box(40mm, 30mm, 5mm);
+    let saddle = move(box(6mm, 6mm, 6mm), 17mm, 12mm, -12mm);
+    emit union(track, saddle);
+}
+",
+    );
+    agent.ok("open", json!({"design": "pair.datum"})).await;
+    let seen = |args: Value| {
+        let agent = &agent;
+        async move {
+            let result = agent.call("render", args.clone()).await;
+            let said = text(&result);
+            assert_ne!(result.is_error, Some(true), "{args}: {said}");
+            assert!(result.content[1].as_image().is_some());
+            said
+        }
+    };
+    let camera = json!({"eye": [60, 80, -60], "target": [20, 15, -5], "height": 50});
+    let said = seen(json!({ "camera": camera })).await;
+    assert!(said.contains("saddle") && said.contains("track"), "{said}");
+    // Filling the picture with the saddle gives it more of the picture, by the legend.
+    let share = |args: Value| {
+        let agent = &agent;
+        async move {
+            let result = agent.call("render", args.clone()).await;
+            assert_ne!(result.is_error, Some(true), "{args}: {}", text(&result));
+            let data = legend_data(&result);
+            let entries = data["legend"].as_array().unwrap();
+            let saddle = entries.iter().find(|e| e["name"] == "saddle");
+            saddle.and_then(|e| e["percent"].as_f64()).unwrap_or(0.0)
+        }
+    };
+    let whole = share(json!({"camera_from": [1, 1, -1]})).await;
+    let near = share(json!({"camera_from": [1, 1, -1], "frame": ["saddle"]})).await;
+    assert!(whole > 0.0 && near > 2.0 * whole, "{whole} then {near}");
+    // The track covers the saddle from above, unless it is cut away.
+    let above = json!({"camera": {"eye": [20, 15, 90], "target": [20, 15, 0], "height": 50}});
+    let said = seen(above).await;
+    assert!(said.contains("Not to be seen: saddle"), "{said}");
+    let said = seen(json!({"camera_from": [0, 0, 1], "section": "z=-3"})).await;
+    assert!(said.contains("Not to be seen: track"), "{said}");
+
+    let camera = |height: Value, target: [i32; 3]| json!({"camera": {"eye": [0, -100, 0], "target": target, "height": height}});
+    for (args, why) in [
+        (
+            json!({"camera_from": [0, 0, 0]}),
+            "camera_from: three finite",
+        ),
+        (camera(json!(0), [0, 0, 0]), "a height greater than 0"),
+        (camera(json!("x"), [0, 0, 0]), "do not fit"),
+        (camera(json!(10), [900, 0, 0]), "nothing of the design"),
+        (json!({"frame": []}), "frame: it names nothing"),
+        (json!({"frame": ["sadle"]}), "frame: `sadle`"),
+        (json!({"frame": [""]}), "frame: ``"),
+        (
+            json!({"parts": ["track"], "frame": ["saddle"]}),
+            "not among `parts`",
+        ),
+        (
+            json!({"view": "top", "camera_from": [1, 0, 0]}),
+            "give one of",
+        ),
+    ] {
+        let said = agent.refused("render", args.clone()).await;
+        assert!(said.contains(why), "{args}: {said}");
+    }
+
+    // As the user sees it: names without colours, shaded, also in perspective.
+    let png = |args: Value| {
+        let agent = &agent;
+        async move {
+            let result = agent.call("render", args.clone()).await;
+            assert_ne!(result.is_error, Some(true), "{args}: {}", text(&result));
+            let png = result.content[1].as_image().unwrap().data.clone();
+            (text(&result), legend_data(&result), png)
+        }
+    };
+    let eye = json!({"eye": [60, 80, -60], "target": [20, 15, -5], "height": 50});
+    let (said, data, viewer) = png(json!({"camera": eye, "color_by": "viewer"})).await;
+    assert!(said.contains("As the viewer shows it"), "{said}");
+    let entry = &data["legend"].as_array().unwrap()[0];
+    assert!(
+        entry["name"].is_string() && entry.get("color").is_none(),
+        "{data}"
+    );
+    assert_ne!(viewer, png(json!({"camera": eye})).await.2);
+    let mut perspective = eye.clone();
+    perspective["perspective"] = json!(true);
+    let call = json!({"camera": perspective, "color_by": "viewer"});
+    assert_ne!(viewer, png(call).await.2);
+    let said = agent
+        .refused("render", json!({"camera": perspective}))
+        .await;
+    assert!(said.contains("has no perspective"), "{said}");
+
+    // A direction is one whatever its length.
+    let top = png(json!({"camera_from": [0, 0, 1]})).await.2;
+    for long in [1e-10, 1e155] {
+        assert_eq!(png(json!({"camera_from": [0, 0, long]})).await.2, top);
+    }
+    let huge = [1e155, 1e155, 1e155];
+    let flat = json!({"camera": {"eye": huge, "up": huge, "target": [0, 0, 0], "height": 10}});
+    let said = agent.refused("render", flat).await;
+    assert!(said.contains("must not point along"), "{said}");
+    let cut = json!({"camera_from": [0, 0, 1], "section": "z=-100"});
+    let said = agent.refused("render", cut).await;
+    assert!(said.contains("nothing of the design"), "{said}");
+
+    // A frame is filled with what is drawn of it: not with a hidden or a cut-off child.
+    agent.put(
+        "far.datum",
+        "\
+fn main() {
+    process fdm;
+    let a = box(1mm, 1mm, 1mm);
+    let b = move(box(1mm, 1mm, 1mm), 5000mm, 0mm, 10mm);
+    let pair = union(a, b);
+    emit pair;
+}
+",
+    );
+    agent.ok("open", json!({"design": "far.datum"})).await;
+    let hidden = json!({"view": "top", "parts": ["a"], "frame": ["pair"]});
+    let below = json!({"view": "top", "frame": ["pair"], "section": "z=0.5"});
+    for args in [hidden, below] {
+        let data = png(args.clone()).await.1;
+        assert_eq!(data["legend"][0]["name"], "a", "{args}: {data}");
+        assert_eq!(data["legend"][0]["percent"], 100.0, "{args}: {data}");
+    }
+    let gone = json!({"view": "top", "frame": ["b"], "section": "z=0.5"});
+    let said = agent.refused("render", gone).await;
+    assert!(said.contains("takes away everything"), "{said}");
+    agent.close().await;
 }

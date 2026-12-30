@@ -162,7 +162,7 @@ fn edge_on(p: XYZ, q: XYZ, t: &Corners, least: f64) -> Option<Line> {
 }
 
 /// The square of the distance from a point to a triangle.
-fn square_distance(p: XYZ, &[a, b, c]: &Corners) -> f64 {
+pub(crate) fn square_distance(p: XYZ, &[a, b, c]: &Corners) -> f64 {
     let to_edge = |from: XYZ, to: XYZ| {
         let side = to - from;
         let at = (p - from).dot(side) / side.square_modulus();

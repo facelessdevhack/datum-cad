@@ -1552,6 +1552,7 @@ All take **positional arguments only**.
 | `insertion_channel(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `insertion_channel_fit(base, insert, entry_face, depth, fit)` | `(Solid, Solid, FaceSet, Length, FitClass)` | `Solid` |
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
+| `swept_volume(solid, dx, dy, dz, travel[, clearance])` | `(Solid, n, n, n, Length[, Length])` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2171,6 +2172,76 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       emit assembly(carved);   // datum assembly sweeps + verifies the channel clears the spool
   }
   ```
+- `swept_volume(solid, dx, dy, dz, travel[, clearance])` is the **volume `solid` passes through** on a straight
+  move of `travel` along the direction `(dx, dy, dz)` (plain numbers of any length). Cut it from a block
+  and the part slides in along that line and fits, undercuts and all.
+  ```datum
+  import_geometry camera "camera.step";
+  fn main() {
+      process fdm;
+      let block = box(160.0mm, 180.0mm, 80.0mm);
+      emit cut(block, swept_volume(camera, 0, 0, 1, 120.0mm, 0.3mm));   // from above, 0.3 mm of play
+  }
+  ```
+  - **It keeps the part's own surfaces.** What is seen of the part against the move stays where it is, what
+    is seen along the move is moved by `travel`, and upright walls join the two. A spline face stays that spline
+    face with a new border, a sphere a sphere; nothing becomes a mesh (an STL import stays the one it is).
+  - **`clearance` is play on every side** (`0.3mm` for a printed cavity): the part is grown by it before it
+    moves. A flat face moves out, a spline face becomes the spline face beside it, a sharp outer edge gets a
+    rounding of that radius, and a corner a piece of a ball. Where faces meet at a flat angle they end in one common
+    edge instead, without a rounding: two spline faces (at `0.3mm` up to 12.8 degrees), a spline face and a flat or round
+    one (up to 2.5 degrees, less beside a very short edge), and two flat or round ones, up to 5 degrees outwards as long as
+    the rounding would be narrower than 0.005 mm (at `0.3mm` that is 1 degree), and up to 2 degrees inwards. Where such
+    angles add up round a corner so far that more play would be missing than may be (next point), the edges there get
+    roundings after all. Without a clearance the part fits without play. In a crease of the part tighter than the
+    clearance the block does not reach in as far.
+  - **What the clearance is exact to.** No place of the result may be nearer to the part than the clearance less 1 % of
+    it, or less 0.002 mm where that is less: 0.298 mm at `0.3mm`, 0.0495 mm at `0.05mm`. (0.00002 mm more are allowed,
+    for so much a new curve may be off.) This is measured on every result, against the part as it was given, and what is
+    nearer is refused. The places are all along the edges of the result: at both ends of each, 1/16 of the clearance from
+    there and then always twice as far, no farther apart than 1/25 of the part's width, and along the upright walls 1/100.
+    At three places of each wall all of the part goes by. On the faces there are up to about 20,000 places more. What is
+    too near between these places, in the middle of a face above all, is not seen. Too much play is not measured on the result.
+    The grown faces and roundings are held one by one against the same 1 % and 0.002 mm, and what would stay empty by no
+    more than 0.002 mm is filled. Measured on a scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to
+    0.3016 mm on the faces, at least 0.2997 mm beside the walls.
+  - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
+    the part begins, end where the part ends plus the travel, and be solid in between, and there the travel must have
+    closed every gap of the part. The places are the middles of up
+    to 20,000 triangles of each of the two, and 0.003 mm to either side of the upright walls and the edges, all along
+    them: at least four on a wall, no farther apart than 1/100 of the part's width. So a wall that stands more than
+    0.003 mm beside its place over more than that is found. What is wrong in the middle of a face and falls between
+    the places is not. Where the faces of the part miss each other along an edge, nobody can tell where it ends: what
+    is no wider than one and a half times that gap and 0.003 mm more is let pass there. Then a block is cut with it
+    once: a valid solid has to be left, with all faces of the cavity. What does not pass is refused.
+  - **`W0967`: single places are mended.** Where several faces that stand nearly upright to the move meet, their
+    borders can fail to come together, mostly in scans of thousands of faces. One face is carried on over the others
+    there, over some hundredths of a mm and at most 0.002 mm outside of the exact volume. The warning says at how many
+    places, how far and where.
+  - **A gap of the part must be closed by the travel**: a void in it, a groove or a hole across the move, the way from
+    one body to the next one over it or beside it. With a shorter travel something in the middle would stay empty, and a
+    volume with a hollow in it is not built: that is `E0967`. The gap is measured where it is widest, and the message
+    names the travel that closes it. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
+    volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. Where
+    two bodies, or two parts of one, only touch beside each other, seen along the move, the travel has to close the gap
+    wholly, or the volume would hang together in a line there. With a clearance the gaps of the grown part count: a void
+    in it is narrower by at least twice the clearance, a groove that is open at its ends is not, right at the ends.
+  - **What is refused.** A direction `(0, 0, 0)`, a travel that is not greater than 0 and a negative clearance are
+    `E0966`. `E0967` is a part with a gap that the travel does not close, one that is open or touches itself along an
+    edge, one that cannot be grown by the clearance, and one of which no valid solid comes, with the places. A part that
+    takes too much work, one of extreme size for instance, can end in `E0519`.
+  - **Limits.**
+    - A part whose faces miss each other by more than about 0.00001 mm along an edge, as in some files of other
+      programs, often does not come out.
+    - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
+    - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
+    - A scan does not come out in every direction: the one above did in 34 of 37 with `0.3mm`. Try one a few
+      degrees off.
+    - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
+      lies on a face of the volume. Make the block a little larger or smaller.
+    - `datum assembly` does not check the fit of such a cavity.
+  - **Time.** Most parts take seconds. The scan took 5 to 18 minutes of processor time and more than 5 GB of memory
+    along those four directions. The geometry cache keeps the result, with its warning.
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
@@ -2699,12 +2770,17 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   listed first (a bought one that only an `attach` is on is passed over, and so is one of a group that no
   connector is on), and what it does not reach is named. A `fuse` is one body, and
   so is a group that is bought as a whole.
-- **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
-  direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
-  part swept out along the nest axis must hit a member anchored to ground without it (never the
-  pocket's own body); and it must be axisymmetric about the axis (a round coil — turning it changes
-  nothing) or form-locked by its pocket (a square board jams when turned ±10°). A disproven claim is
-  LOOSE with `E0366` naming the free direction; an unmeasured one (no kernel) is indeterminate, exit 3.
+- **`nest` retention.** The word says that a part lies in a pocket and how it is turned there; that it stays
+  is what `datum assembly` shows on the finished geometry, as two claims. **Lift-out:** the part must run
+  into something while its pocket still holds it to the side, wherever its play lets it be: a lid that
+  catches it by less than the play, or that it meets only above its pocket, holds nothing (INDETERMINATE, exit
+  3). **Spin:** it is round about the axis (turning it changes nothing), or the pocket stops its turn. The
+  pocket and the lid must both be held to ground without the part, against every way of their own; what is fixed
+  to a nested part is held only where that part is. Two parts that only hold each other are held where one leaves the
+  other way or across (a rivet of two halves) and each stays in its seat wherever the other gets to, back to its
+  floor and out to its stop; not where they leave as one. A way out that is shown free (up, or
+  straight to the side where the pocket has no wall) is LOOSE with `E0366` naming the direction. The slide back
+  out of a dovetail is asked like the lift-out.
 - **`panel_mount`** — the flange + the part's own panel nut clamp the panel; the spin about the part's
   own axis is preload-held and does not move an axisymmetric (or keyed) body, so it removes all 6 DOF.
   It is distinct from `bolt`, whose 3rd arg is an ISO fastener through both parts.
@@ -3994,8 +4070,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   below the process `running_clearance` is `W0770`.
 - **Held (no loose parts).** A pivot's hub and a slide's / rail's carriage must be STOPPED along
   ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
-  (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
-  LENGTH is measured on the finished geometry: a pin inside the hub's bore, a rod inside the
+  (screwed, glued, attached) and only its partner's rigid body counts as a stop. What keeps it
+  on its guide until then is measured on the finished geometry, for all three alike: a pin inside the hub's bore, a rod inside the
   carriage's bore, or whatever holds a `rail`'s carriage sideways: a tenon in a groove that is
   wider than the groove's neck (e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck), a sled that
   goes round a bar, a flat carriage between two walls under two keepers. For a `rail` neither the
@@ -4006,16 +4082,30 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   say where the joint is; how long they are decides nothing where the guide can be measured.
   Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
   opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
-  counterbore still does. The stop must be in the way at every angle the part can turn to (any for a
+  counterbore still does, as long as the pin can move less far to the side in it than its own radius.
+  **On its guide** a part (one in a `nest`, too) has to be at every place it can get to. On a pin that is: in the
+  bore, or within 1 mm of what is round it (a third of the pin's thickness, where that is less). Anywhere else: in every
+  direction in which it stands between two walls where it is drawn, it still stands between two, at most 1 mm farther
+  apart than there or each within 1 mm of it (a third of its width, where that is less). One direction that opens is
+  enough to be off: keepers or lips that end, a pocket it has risen out of. What is more than 4 mm away from it where it
+  is drawn is no guide: there it may be open all the way, like a passage that is much higher than the carriage. But a
+  part that goes round something there, like a clip open to one side round its bar, has to go round it everywhere.
+  A part that has left its bore, its groove or its keepers, or that slips off its pin or its bar through an open
+  side, and that only a wider box keeps in the machine, is INDETERMINATE ("not shown to be on its
+  pin / guide all that way"). Where nothing is shown to keep it, a part that is off its pin with nothing in
+  its way is loose (`E0366`), whatever stop comes later. The stop must be in the way at every angle the part can turn to (any for a
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
   The play of a `rail`'s guide lets its carriage move sideways and turn a little about the way: a stop
-  that catches it by less than that is INDETERMINATE. A guide that leaves the turn free all the way round
-  up to the stop (one round rod, with the locators on its axis and nothing of the frame in the way at any
-  angle) is taken at the `rail`'s word that something else holds it. One that stops the turn anywhere is
-  not: how far it lets the carriage turn has to be shown, else a stop is INDETERMINATE.
-  Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
-  beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
+  that catches it by less than that is INDETERMINATE. That a `rail` does not turn is what
+  its author says; a stop has to hold at every angle that the finished guide leaves the carriage: at any on
+  one round rod, unless a feather, a flat or a second rod stops the turn. Two `slide`s of the same two bodies stop it
+  so, too: as far as the play of both leaves it. Where it holds at every angle and
+  nothing stops the turn, the line adds "nothing shows that its guide stops its turn". Beside other joints,
+  too, a `rail` ties a turn only as far as its finished guide stops it.
+  Where some angle is free, `E0366` names it. How far a held part can move to the side and turn until its
+  stop is in its `--json` record (`room_mm`, `room_deg`). A stop met where the guide is not shown to hold the part any more, before
+  the part is off it by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
   when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
   its path: driven on from the end of its range along the path (and past its end, straight on,
@@ -4229,7 +4319,16 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   screw) goes in when the machine stands there, past all of the place (and until then nothing moves a
   body of the place, on a rail or otherwise): last, if a tool reaches it with
   everything on. A part that covers it goes in after it, so that part has to pass the place as well: a lid over
-  the bolt does not go through the roof of the case, and then no order is found. The mounting
+  the bolt does not go through the roof of the case, and then no order is found. What a
+  connector joins to the place, or a bolt or a printed screw through a hole of it holds, may be on its far
+  side, like a disc under the table: it does not come out of the place as one with the ground part. It goes in
+  when the machine stands there, too, with what goes in after it, and with what only it holds; what does not
+  get there any more by then, like a washer over a low shelf or a nut in a slot under the foot, lies there first,
+  and the bolts into that go in when the machine stands. (Without locators, and beside a
+  living hinge, that is INDETERMINATE.) A part that nothing joins to the place is not asked, like the second half of
+  a ring round a tower. Several places (those that no connector joins to each other) are there at once. But
+  where such a part goes in, a place that nothing but the ground part is joined to, and that nothing goes
+  into, comes last: the machine is screwed to its plate, and set with that onto the field. The mounting
   instructions say when the machine is set into its place. A bolt that the chain of a `ride` covers is
   INDETERMINATE (chains are laid in outside); a machine with a spring that bears on the place is put
   together there from the start.
@@ -5536,6 +5635,8 @@ face tag naming no base face / a non-box base, `E0462` an `insertion_channel` fa
 without `insertion_channel_through`, `E0463` an `insertion_channel` STL insert / an
 `insertion_channel_fit` interference fit with no positive clearance, `E0464` a `rotate` whose axis
 direction `(ax, ay, az)` is zero (no rotation axis).
+A `swept_volume` whose direction is zero, whose travel is not positive or whose clearance is negative is `E0966`; one that cannot be
+built, or whose travel leaves a gap of the part open, is `E0967`. `W0967` is one that is up to 0.002 mm too large at single places.
 
 **Buildability / DFM (`E05xx`)** — a hard manufacturability rejection in the `check` phase (see
 §11.1): `E0500` minimum wall below the declared process `min_wall`.

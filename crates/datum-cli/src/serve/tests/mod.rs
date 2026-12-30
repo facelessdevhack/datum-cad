@@ -7,6 +7,7 @@ mod builds;
 mod messages;
 mod mounting;
 mod moving;
+mod origins;
 mod params;
 mod queries;
 mod render;

@@ -226,15 +226,21 @@ fn a_carriage_that_goes_back_or_turns_in_a_thin_place_is_held_only_where_it_cann
 
 // Value: protects=a plate in one of two flat slots that are one room behind it is not held by the end of
 // its own slot: it goes back, up, and out through the other one; it is held where that one ends too, and
-// where the room behind does not reach it; fails_when=each way is asked by itself, from where the plate is
+// where the room behind does not reach it; but not where it moves 2 mm out of its slot to get to the other
+// one, for then it is off its guide; fails_when=each way is asked by itself, from where the plate is
 // drawn, though it comes back from the other one beside it (a false pass); why_new=the room that holds it
 // was looked for one way at a time; seam=none; no_claim=none
 #[test]
 fn a_carriage_that_comes_back_beside_its_own_way_is_not_held_by_a_stop_in_it() {
-    for (other, room, held) in [(61.0, 2.6, false), (30.0, 2.6, true), (61.0, 0.6, true)] {
-        let slot = "-11.2mm, 11.2mm";
+    for (other, [from, to], room, held) in [
+        (61.0, [0.9, 2.1], 2.1, false),
+        (30.0, [0.9, 2.1], 2.1, true),
+        (61.0, [0.9, 2.1], 0.6, true),
+        (30.0, [1.4, 2.6], 2.6, false),
+    ] {
+        let slot = "-10.2mm, 10.2mm";
         let body = format!(
-            "    let base = cut(slab(-64mm, 60mm, -15.2mm, 15.2mm, -4.6mm, 6.6mm), fuse(slab(-24.5mm, 30mm, {slot}, -0.6mm, 0.6mm), slab(-24.5mm, {other}mm, {slot}, 1.4mm, 2.6mm), slab(-60mm, -24mm, {slot}, -0.6mm, {room}mm)));
+            "    let base = cut(slab(-64mm, 60mm, -15.2mm, 15.2mm, -4.6mm, 6.6mm), fuse(slab(-24.5mm, 30mm, {slot}, -0.6mm, 0.6mm), slab(-24.5mm, {other}mm, {slot}, {from}mm, {to}mm), slab(-60mm, -24mm, {slot}, -0.6mm, {room}mm)));
     let car = slab(-20mm, 0mm, -10mm, 10mm, -0.4mm, 0.4mm);
 "
         );
@@ -486,30 +492,25 @@ fn a_free_turn_behind_a_rib_is_none() {
     }
 }
 
-// Value: protects=a ring on one round rod is told that nothing of its guide stops its turn only where that
-// is so: up to the block it comes to nothing is beside it, or a bar is, 100 degrees from its finger, and
-// then the block does not hold it; fails_when=what stands beside the ring is overlooked (a false pass), or
-// the stop itself counts as in the way of the turn; why_new=a round guide was one that is free at two
-// angles; seam=none; no_claim=what is said of the ring that nothing keeps from turning
+// Value: protects=a ring on one round rod is not held by a block that its finger runs into only as it is
+// drawn, also where a bar beside it stops the turn far from there; fails_when=the word `rail` stands for a turn
+// that nothing stops (#546: a false pass); why_new=it was taken at its word where nothing was in the way of a
+// full turn; seam=none; no_claim=none
 #[test]
-fn a_bar_beside_a_round_rod_ends_the_turn_and_the_stop_itself_does_not() {
+fn a_block_before_the_finger_of_a_ring_on_a_round_rod_holds_nothing() {
     let ways = [8.0, 8.4].map(|d| {
         let of = if d == 8.0 { "base.way" } else { "car.bore" };
         format!("provide({of}, Fit {{ d: {d}mm }}, alongx({d}mm, 15mm, 0mm, 0mm, 0mm))")
     });
-    for (bar, barred) in [
-        ("", false),
-        (", slab(-20mm, 40mm, 10mm, 14mm, -4mm, -1mm)", true),
-    ] {
+    for bar in ["", ", slab(-20mm, 40mm, 10mm, 14mm, -4mm, -1mm)"] {
         let body = format!(
             "    let base = fuse(alongx(8mm, 110mm, -20mm, 0mm, 0mm), slab(-22mm, -18mm, -20mm, 20mm, -20mm, 30mm), slab(-20mm, 55mm, -5mm, 5mm, 25mm, 30mm), slab(50mm, 55mm, -5mm, 5mm, 12mm, 27mm){bar});
     let car = cut(fuse(alongx(16mm, 15mm, 0mm, 0mm, 0mm), slab(0mm, 15mm, -2mm, 2mm, 0mm, 16mm)), alongx(8.4mm, 40mm, -10mm, 0mm, 0mm));
 "
         );
         for [on, _] in either_way(&body, [&ways[0], &ways[1]], "base, car") {
-            let beside = on.1.contains("nor to leave it free all the way round");
-            assert_eq!(beside, barred, "{}", on.1);
-            assert!(!barred || on.0 == Indeterminate, "{}", on.1);
+            let why = "nothing shows that its guide stops its turn";
+            assert!(on.0 == Indeterminate && on.1.contains(why), "{}", on.1);
         }
     }
 }

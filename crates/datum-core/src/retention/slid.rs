@@ -25,6 +25,21 @@ pub struct Slid {
     /// How far a spin claim turned it to either side (radians).
     pub turned: Option<f64>,
     pub passes: Option<Passes>,
+    /// The way that is free is not the claim's own one, but this one, to the side.
+    pub aside: Option<[f64; 3]>,
+    /// It is proven to stay in this room on its way to what holds it.
+    pub room: Option<Room>,
+    /// Moved to the side in this direction (a unit vector of the world), where it stands, nothing of its guide is
+    /// seen in its way.
+    pub open: Option<[f64; 3]>,
+}
+
+/// The room a guide leaves a part, whatever it does but tilt: how far (mm) at most it gets to the side of where it
+/// is drawn, and how far (rad) it turns either way, if the guide is shown to stop that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub play: f64,
+    pub turn: Option<f64>,
 }
 
 impl Slid {

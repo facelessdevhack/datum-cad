@@ -6,6 +6,10 @@ use super::{check_pairs, Bodies, PairMotion, PathSweep, Shown, MAX_SAMPLES, MOTI
 use crate::assembly::Transform;
 use crate::geom::{BBox, GeometryBackend, Handle};
 
+/// How many samples may be added for one pair: a slide is one of many questions about what holds a part, and one that
+/// grazes a wall all along the way would take minutes.
+const SAMPLES: usize = 500;
+
 /// Every pair of a part of `moving` and one of `still`, with `moving` slid from `s0` to `s1` mm
 /// along the unit `d` from where it is built. A pair whose boxes stay apart is not listed. A
 /// pair's `at` is how far the body has slid.
@@ -47,7 +51,10 @@ pub(crate) fn slide_pairs(
         &poses.iter().collect::<Vec<_>>(),
         &qs,
         names,
-        &Bodies::of_members(n),
+        &Bodies {
+            samples: SAMPLES,
+            ..Bodies::of_members(n)
+        },
         &[],
         &mut |s| Some(at(s)),
         &PathSweep::default(),

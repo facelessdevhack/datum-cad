@@ -110,6 +110,13 @@ fn plan(
         .map(|p| placement_of(&lowered.placements, p.shape))
         .collect::<Option<_>>()
         .ok_or_else(|| unsupported("a finished mounting body is missing"))?;
+    let bodies = handles.clone();
+    let behind = crate::insertion::far_side::left_behind(design, graph, solved, bodies, backend);
+    if !behind.is_empty() {
+        return Err(unsupported(
+            "pre-joined insertion does not prove what goes in when the machine stands in its place, from the far side of that",
+        ));
+    }
     let mark = backend.arena_mark();
     let result = (|| {
         let mut group_at = vec![None; n];

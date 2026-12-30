@@ -1679,7 +1679,7 @@ fn main() {
         let g = build_graph(&d);
         let solved = crate::assembly::solve(&d, &g);
         let mut boxes = crate::spring_mount::Boxes::default();
-        let geom = crate::insertion::tests::bare_geom(&d, &g, Vec::new(), Vec::new());
+        let geom = crate::insertion::bare_geom(&d, &g, Vec::new(), Vec::new());
         let mut out = |aside: &[usize]| {
             let lift = |&k: &usize| Maneuver {
                 members: vec![k],
@@ -1724,7 +1724,7 @@ fn main() {
             let d = design_of(&src.replace("MORE", more));
             let g = build_graph(&d);
             let solved = crate::assembly::solve(&d, &g);
-            let geom = crate::insertion::tests::bare_geom(&d, &g, Vec::new(), Vec::new());
+            let geom = crate::insertion::bare_geom(&d, &g, Vec::new(), Vec::new());
             let mut boxes = crate::spring_mount::Boxes::default();
             let on = [true, true, false, true, true];
             let judge = &mut Judge::new(&geom, OrderSearch::Pruned);

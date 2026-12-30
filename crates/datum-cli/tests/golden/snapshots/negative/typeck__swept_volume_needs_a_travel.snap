@@ -1,0 +1,14 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__swept_volume_needs_a_travel.datum
+exit: 1
+stdout: 0 bytes
+stderr: 324 bytes, sha256 a6cfb8e69e290a521094fb685e8d703758afb855b46ce3c78b463f7dd08cbc61
+----- stdout -----
+----- stderr -----
+[E0100] Error: `swept_volume` takes 5 or 6 argument(s), found 4
+  at crates/datum-cli/tests/golden/negative/typeck__swept_volume_needs_a_travel.datum:3:10-45
+    3 |     emit swept_volume(sphere(10mm), 0, 0, 1);
+error: `crates/datum-cli/tests/golden/negative/typeck__swept_volume_needs_a_travel.datum` rejected with 1 error
+----- end -----

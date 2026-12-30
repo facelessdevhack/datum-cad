@@ -173,8 +173,9 @@ impl OffsetSurface {
         };
         let result: Option<Surface> = match base {
             Surface::Plane(p) => {
+                // Not in OCCT 8: the normal of a plane with a left-handed frame points against its axis.
                 let mut t = Vec3::from_dir(p.position().direction());
-                t.multiply(off);
+                t.multiply(if p.position().direct() { off } else { -off });
                 let mut q = *p;
                 q.translate(&t)?;
                 Some(Surface::Plane(q))
@@ -186,7 +187,9 @@ impl OffsetSurface {
                 if radius >= tol {
                     Some(CylindricalSurface::new(axis, radius)?.into())
                 } else if radius <= -tol {
+                    // Beyond the axis each point lies opposite. OCCT turns X alone, which mirrors them.
                     axis.x_reverse();
+                    axis.y_reverse();
                     Some(CylindricalSurface::new(axis, -radius)?.into())
                 } else {
                     None
@@ -216,6 +219,7 @@ impl OffsetSurface {
                     Some(SphericalSurface::new(axis, radius)?.into())
                 } else if radius <= -tol {
                     axis.x_reverse();
+                    axis.y_reverse();
                     axis.z_reverse();
                     Some(SphericalSurface::new(axis, -radius)?.into())
                 } else {
@@ -224,14 +228,13 @@ impl OffsetSurface {
             }
             Surface::Torus(to) => {
                 let major = to.major_radius();
-                let mut axis = *to.position();
+                let axis = *to.position();
                 let sign = if axis.direct() { 1.0 } else { -1.0 };
                 let minor = to.minor_radius() + sign * off;
+                // Beyond its middle line it is a torus too, but not one with these parameters. OCCT takes one that lies
+                // elsewhere.
                 if minor >= tol && minor <= major {
                     Some(ToroidalSurface::new(axis, major, minor)?.into())
-                } else if minor <= -tol && -minor <= major {
-                    axis.x_reverse();
-                    Some(ToroidalSurface::new(axis, major, -minor)?.into())
                 } else {
                     None
                 }

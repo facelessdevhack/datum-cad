@@ -23,7 +23,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 # They draw without a window.
-datum-render = { path = "../datum-render", features = ["offscreen"] }
+datum-render = { path = "../datum-render", features = ["offscreen", "pictures"] }
 # The tests make the scenes they show.
 datum-view-proto = { path = "../datum-view-proto", features = ["pack"] }
 # The example opens a window; the app's own native features are the packaging's business.

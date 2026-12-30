@@ -36,9 +36,15 @@ The client starts it and ends it with the session. One server shows one design a
 | a gap, diameter, angle, length | `measure` | `datum inspect <PATH> --ray …` |
 | wall thickness, depth, what is inside | `section` | `datum inspect <PATH> --section x=0` |
 | an overview of a design you do not know | `render` | `datum draw <PATH> -o x.png --color-by part` |
-| what the user saw when they clicked | `user_view` | |
+| a slanted view, a view from below, a close-up | `render` (`camera_from`, `frame`, or `camera`); the user's camera stays | `datum draw <PATH> -o x.png --color-by part --from 1,1,-1 --frame <name>` |
+| the design as the user sees it at the viewer | `render` with `color_by: viewer` (any camera, `frame`, `parts`, `section`); no browser, the user's page stays | `datum draw <PATH> -o x.png --color-by viewer [--from 1,1,-1]` |
+| what the user saw when they clicked (in colours that tell the parts apart) | `user_view` | |
 | the user to look at something | `layout` (hide, highlight, camera, cut) | |
 | to show how it goes together | `layout` (`explode`, `step`) | `datum assembly <PATH>` prints the verified order, with the steps of a mechanism, bolts or springs; `datum draw <PATH> -o x.pdf --exploded` is a sheet of it |
+
+`viewer` draws the viewer's light theme, shading, edges and colour per part. It does not follow
+what the user chose at their page (dark theme, colours per step, grid, hidden parts, an exploded
+view).
 
 Measure instead of judging a picture. `render` gives every part one flat colour and a legend with
 names and source lines; sizes and gaps are not to be read off it.
@@ -185,6 +191,8 @@ arrive, and from then on every message comes in full by itself.
 | "The server sent something this page could not read" | The page has asked for it once more already, in vain. The next build brings what is missing. If the note comes again, the log says what was wrong. |
 | "This page is out of date" | The page is from another version of datum than the server. Reload it. |
 | "Connection lost", "datum does not answer" | The agent's session has ended and the server with it. `open` in a new session gives a new link. |
+| "The datum viewer refused this" | The page was opened under a full domain name. Open it by IP address or by the computer's short name, or see `--any-origin` [below](#from-another-machine). |
+| The page opens, but says "datum does not answer" while the server runs | Look for `connection refused` in the log: it names the `Host` and the `Origin` that the browser sent. A proxy in between must pass on `Host` as it is. |
 | "cannot listen on …" | Another viewer has that `--bind` port. Take another one, or leave `--bind` out: it then takes a free port. |
 | "cannot make a folder for the builds' files" | `$TMPDIR` (or `/tmp`) is missing, full or not writable. |
 | You built datum again | A running server stays the old version. Start a new session. |
@@ -194,9 +202,23 @@ The log is `~/.local/state/datum/mcp-<pid>.log` (`$XDG_STATE_HOME/datum/` when t
 it. Every start deletes the logs there that nobody has written to for 7 days and whose server has
 ended.
 
-**From another machine:** register the server with an address others can reach, and open
-`http://<this machine>:8123/` there. There is no password, whoever reaches the port can use it.
+## From another machine
+
+Register the server with an address others can reach, and open `http://<this machine>:8123/` there.
+There is no password, whoever reaches the port can use it.
 
 ```sh
 claude mcp add datum -- /abs/path/target/release/datum mcp --bind 0.0.0.0:8123
 ```
+
+`<this machine>` is its IP address, or its name if that has no dot (`mypc`) or ends in `.local`. Under
+a full domain name (`mypc.example.org`) the page only says why it is refused.
+
+A browser lets every website the user visits connect to the viewer, wherever it is served. So the
+viewer accepts a page only if it came from the very address and port that it connects to (`Origin` and
+`Host`), and none under a full domain name, which a website can point at this machine. A connection to
+`/ws` without an `Origin`, as programs that are no browser make it, is accepted under any name.
+
+`--any-origin` for `datum mcp` and `datum configure`, or `DATUM_VIEWER_ANY_ORIGIN=1` in the environment
+of either, lets in every website and every host name: any website the user visits can then see the
+design and write to you in their name.

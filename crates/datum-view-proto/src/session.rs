@@ -361,6 +361,53 @@ pub enum NamedView {
     Bottom,
 }
 
+impl NamedView {
+    pub const ALL: [NamedView; 7] = [
+        NamedView::Iso,
+        NamedView::Front,
+        NamedView::Back,
+        NamedView::Left,
+        NamedView::Right,
+        NamedView::Top,
+        NamedView::Bottom,
+    ];
+
+    /// Where the camera of this view stands, seen from the model. Need not be a unit vector.
+    pub fn side(self) -> [f64; 3] {
+        match self {
+            NamedView::Iso => [1.0, -1.0, 1.0],
+            NamedView::Front => [0.0, -1.0, 0.0],
+            NamedView::Back => [0.0, 1.0, 0.0],
+            NamedView::Left => [-1.0, 0.0, 0.0],
+            NamedView::Right => [1.0, 0.0, 0.0],
+            NamedView::Top => [0.0, 0.0, 1.0],
+            NamedView::Bottom => [0.0, 0.0, -1.0],
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            NamedView::Iso => "iso",
+            NamedView::Front => "front",
+            NamedView::Back => "back",
+            NamedView::Left => "left",
+            NamedView::Right => "right",
+            NamedView::Top => "top",
+            NamedView::Bottom => "bottom",
+        }
+    }
+}
+
+/// Which direction is up in the picture of a camera that stands at `side` of what it looks at:
+/// +Z, and from straight above or below the one that leaves +X to the right.
+pub fn upright(side: [f64; 3]) -> [f64; 3] {
+    if side[0].hypot(side[1]) <= 1e-9 * side[2].abs() {
+        [0.0, 1.0_f64.copysign(side[2]), 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Server to viewer
 // ---------------------------------------------------------------------------

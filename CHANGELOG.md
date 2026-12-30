@@ -4,6 +4,147 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.47.2.2] - 2026-12-30
+
+### Fixed
+
+- **`swept_volume` of a scan with clearance comes out in more directions**: with `0.3mm` a scan of 15,917 faces did in 34 of 37 directions tried. Borders
+  no longer cross beside a loosely cut flat face, a border does not run past its corner and back, and the two borders of a wall are compared at the same
+  place of it.
+- A patch that does not go on at one of its corners no longer refuses the volume with a fault near "NaN NaN NaN".
+
+## [0.47.2.1] - 2026-12-30
+
+### Fixed
+
+- **Parts that only hold each other are not held** (#677). Two nested parts whose glued arms reach over each other lift out together, and were told as held,
+  exit 0. What counts as a stop is built up from the ground now: a part counts where all its own claims hold. A rivet of two halves or a strap over a peg,
+  which hold each other and cannot leave as one, stay held. The answer is the same in every order of the parts.
+- A stop that is only undecided no longer lets a part "come off" (E0366): the answer is `INDETERMINATE`. A part whose own spin fails is no stop.
+
+## [0.47.2.0] - 2026-12-30
+
+### Changed
+
+- **What holds a part on its pin, slide or rail or in its pocket is one question now.** The checks looked at the finished geometry with several readers, each
+  with samples of its own. Now there is one room: all places to which the play lets the part move, shifted and turned, from stop to stop. The part is held if
+  the edge of that room is shut everywhere.
+- The answer names the side on which a part can leave ("moved up (+Z) … nothing of `rail` is seen in its way", #578). `--json` has `room_mm`, `room_deg` and
+  `open_towards` for each claim.
+
+### Fixed
+
+- A part is held only while it is still on its guide: what is caught by the walls of a housing after it has left its pin, its groove or its pocket is
+  undecided, as LANGUAGE.md says.
+- Held parts that were refused or undecided: #469, #478, #510, #511, #566.
+- Parts that count as held and are not: two rings of thin prongs (#479), #508, #509.
+- A guide and a carriage with thousands of ribs take a third of the time and a quarter less memory (#567).
+- With many loose parts over a nested one, the answer no longer depends on the order of the list (#668). By @facelessdevhack (#674).
+- STEP units: a conversion is followed through further units to the SI unit (a foot of twelve inches), a length defined by an angle and two lengths in one
+  context are errors, and a damaged unit that no product uses does not stop an import (#636 to #639). By @facelessdevhack (#680).
+
+## [0.47.1.2] - 2026-12-30
+
+### Added
+
+- The check for pull requests from outside can be started by hand, with the number of the pull request (Actions > outside).
+
+## [0.47.1.1] - 2026-12-30
+
+### Added
+
+- **Pull requests from outside are tested by themselves**, once a check that always comes from `main` (`guard`) has found the
+  files that decide how the tests run untouched. If one of them is changed, the tests wait for a maintainer.
+- [Contributing](CONTRIBUTING.md), a [security policy](SECURITY.md), a [code of conduct](CODE_OF_CONDUCT.md) and a template
+  for pull requests.
+
+## [0.47.1.0] - 2026-12-30
+
+### Fixed
+
+- **The viewer refuses connections that another website opens in the user's browser.** Until now any website the user visited
+  could connect to the viewer of `datum mcp` and `datum configure`, see the design and write to the agent in the user's name.
+  Now the page must come from the address and port it connects to. The link works as before by IP address, as `localhost`, and
+  by a computer name that has no dot or ends in `.local`; under a full domain name the page says why it is refused. Programs
+  that are no browser connect as before. What is refused is in the server's log.
+
+### Added
+
+- **`--any-origin`** for `datum mcp` and `datum configure`, or `DATUM_VIEWER_ANY_ORIGIN=1`, lets in every website and every
+  host name, for example behind a proxy with a domain name of its own.
+
+## [0.47.0.0] - 2026-12-29
+
+### Added
+
+- **`swept_volume(solid, dx, dy, dz, travel[, clearance])`** is the volume a part passes through on a straight move. Cut it
+  from a block, and the part slides in along that line and fits, undercuts and all. It keeps the part's own surfaces: a spline
+  face stays that spline face, nothing becomes a mesh. With a `clearance` the part gets that much play on every side. Every
+  result is held against the part, and a block is cut with it once, before it is returned. What does not pass, or leaves a
+  gap of the part open, is refused with the reason and the place (`E0967`).
+- **Single places that do not come out are mended, and told** (`W0967`): at how many places, how far (at most 0.002 mm outside
+  of the exact volume) and where. The geometry cache keeps the warning with the result.
+- Known limits: a part whose faces are more than about 0.00001 mm apart along their edges often does not come out; with a
+  clearance some shapes cannot be grown (narrow tubes, sharp kinks); a part ten times as large comes out less often; a scan
+  does not come out in every direction with a clearance (11 of 19 tried).
+
+### Fixed
+
+- **A wall over a spline curve is cut by a plane in closed form.** For a wall of some hundred spans that was cut askew the
+  boolean was refused.
+- The parallel of a plane, a cylinder and their like with a left-handed frame lies on the right side.
+- A cut is no longer refused (E0417) where two faces of the tool cross a wall in one and the same edge, in and out again.
+- A face could stay whole though a line goes across it, where an edge leaves its corner slowly.
+
+## [0.46.57.0] - 2026-12-30
+
+### Added
+
+- **Pictures from a direction of one's own choice** (#659). The tool `render` of the MCP server takes `camera_from: [1, 1, -1]`, or a whole `camera` as `layout`
+  does, and `frame: ["saddle"]`, which fills the picture with the named parts. `datum draw --color-by` takes `--from 1,1,-1` and `--frame saddle`. So an agent
+  can look at an underside, a groove or a hook without turning the view of the person at the viewer.
+
+- **Pictures as the person at the viewer sees them**: `render` with `"color_by": "viewer"`, `datum draw --color-by viewer`. Soft colours, shading and edges of
+  the viewer in place of one loud colour for each part, from any direction, also in perspective. The coloured pictures stay the default.
+
+### Changed
+
+- `layout` and `render` accept a camera that looks straight up or down without an `up`.
+- With a section, the framing of `render`, of `datum draw` and of the viewer goes by what is left after the cut.
+
+## [0.46.56.0] - 2026-12-30
+
+### Fixed
+
+- **The words `rail` and `nest` no longer prove that a part is held; the finished geometry has to show it.** A carriage on a round rail was taken as kept from
+  turning, so a stop held it that it passes turned (#546, #564, #565). Now a stop has to hold at every angle that the guide and the rest of the machine leave
+  the carriage. A nested part was held by a lid that catches it by less than its play (#653), by one far above a shallow pocket (#654), and without any pocket
+  (#655). Now it is held only where its pocket keeps it until its stop. Otherwise the answer is `INDETERMINATE` or, where a way out is shown, E0366.
+- **A printed screw with a conical head holds what is under it** (#628).
+- A nested part is held whichever of the two parts is named first.
+
+### Changed
+
+- A held carriage on a rail whose guide does not stop its turn says so: "nothing shows that its guide stops its turn".
+
+## [0.46.55.0] - 2026-12-30
+
+### Fixed
+
+- **What is fastened to the machine's place from its far side goes in when the machine stands there.** With `place(table)` the whole machine was taken as put
+  together outside of the table and then set into it. A disc under a closed table, held by a screw from below, was ORDERED although nobody gets it there
+  (#460), and so was a plate that only bolts through the table hold (#618). Now `datum assembly` asks what comes out of the place as one with the machine. The
+  rest has steps of its own: the machine is set into its place, then the disc and its screw go in from below; a washer that no longer gets there by then lies
+  there first. Where there is no way, the answer is `INDETERMINATE: no way found`. A place that nothing goes into (a field, a tower) comes last.
+
+## [0.46.54.0] - 2026-12-29
+
+### Fixed
+
+- **A gear stays on its shaft while its carriage is dragged in the viewer** (#573). Between two answers of the server every body was interpolated on
+  its own, and a pinion on a moving carriage jumped off its shaft: 31.8 mm in the middle of a 6 mm drag. A body now glides in the frame of the part it
+  is jointed to, and a coil spring goes with the part its first seat is on.
+
 ## [0.46.52.0] - 2026-12-29
 
 ### Fixed

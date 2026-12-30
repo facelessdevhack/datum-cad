@@ -3,6 +3,7 @@
 
 use occt_parallel::work::{limited, used, TooMuchWork};
 use occt_bop::{Bop, Operation};
+use occt_brepbuilder2::modifier::nurbs_convert::NurbsConvert;
 use occt_gp::{Ax2, Dir, Pnt};
 use occt_gprop::volume_properties;
 use occt_prim::api::{MakeBox, MakeOneAxis};
@@ -58,9 +59,28 @@ fn plate_with_holes() -> Vec<u64> {
     run(Operation::Cut, &plate, &tools, true)
 }
 
+/// A block with a ball at every corner, each a spline face with poles: three edges go into each. What a thread
+/// keeps of such a face takes megabytes, so it gives some back for the next one. Which edges it gets is left to chance.
+fn balls_at_the_corners() -> Vec<u64> {
+    let block = block([0.0, 0.0, 0.0], [30.0, 20.0, 15.0]);
+    let ball = |i: usize| {
+        let [x, y, z] = [(1, 30.0), (2, 20.0), (4, 15.0)].map(|(bit, long)| if i & bit == 0 { 0.0 } else { long });
+        let axes = Ax2::from_pnt_dir(Pnt::new(x, y, z), Dir::new(1.0, -0.8, 0.1).unwrap());
+        let ball = MakeOneAxis::sphere_axes(axes, 4.0).solid().unwrap().into_shape();
+        NurbsConvert::new(&ball).unwrap().shape().clone()
+    };
+    run(Operation::Cut, &block, &(0..8).map(ball).collect::<Vec<_>>(), true)
+}
+
 /// One test, because the number of threads belongs to the whole program.
 #[test]
 fn the_limit_is_the_same_with_any_number_of_threads() {
+    occt_parallel::set_threads(1);
+    let (balls, work) = limited(u64::MAX, || (balls_at_the_corners(), used())).unwrap();
+    for threads in [2, 4, 24] {
+        occt_parallel::set_threads(threads);
+        assert_eq!(limited(u64::MAX, || (balls_at_the_corners(), used())), Ok((balls.clone(), work)), "{threads} threads");
+    }
     occt_parallel::set_threads(1);
     let (right, work) = limited(u64::MAX, || (plate_with_holes(), used())).unwrap();
     assert!(work > 10_000, "{work}");
