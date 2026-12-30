@@ -369,6 +369,27 @@ impl PyAssemblyReport {
     }
 }
 
+/// What a report says: its diagnostics, and its own lines under them.
+struct Said {
+    diagnostics: Vec<Diagnostic>,
+    lines: Vec<String>,
+}
+
+impl Said {
+    fn rendered(&self, map: &SourceMap) -> String {
+        render_all_mapped(&self.diagnostics, map, Style::Plain) + &self.lines.join("\n")
+    }
+}
+
+/// Adds those of `found` that are not in `all`.
+fn add_new(all: &mut Vec<Diagnostic>, found: Vec<Diagnostic>) {
+    for d in found {
+        if !all.contains(&d) {
+            all.push(d);
+        }
+    }
+}
+
 #[pyclass(name = "ParamInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyParamInfo {
@@ -837,7 +858,8 @@ impl PyDesign {
         }
     }
 
-    fn check_inner(&self) -> PyCheckReport {
+    /// Every diagnostic of the static checks once, and how many obligations they leave open.
+    fn check_diagnostics(&self) -> (Vec<Diagnostic>, usize) {
         let mut all_diags = self.compile_diagnostics.clone();
         let emits = self.emitted_deliverables();
         let mut phase_diags = Vec::new();
@@ -848,14 +870,18 @@ impl PyDesign {
             None,
             &mut phase_diags,
         );
-        for d in phase_diags {
-            if !all_diags.contains(&d) {
-                all_diags.push(d);
-            }
-        }
+        add_new(&mut all_diags, phase_diags);
+        (all_diags, deferred_obligations)
+    }
 
+    fn check_inner(&self) -> PyCheckReport {
+        let (all_diags, deferred_obligations) = self.check_diagnostics();
+        self.check_report(&all_diags, deferred_obligations)
+    }
+
+    fn check_report(&self, all_diags: &[Diagnostic], deferred_obligations: usize) -> PyCheckReport {
         let accepted = !all_diags.iter().any(|d| d.severity == Severity::Error);
-        let rendered = render_all_mapped(&all_diags, &self.shared.source_map, Style::Plain);
+        let rendered = render_all_mapped(all_diags, &self.shared.source_map, Style::Plain);
         let diagnostics = all_diags
             .iter()
             .map(|d| PyDiagnostic::from_core(d, &self.shared.source_map))
@@ -912,8 +938,9 @@ impl PyDesign {
         Ok(meas)
     }
 
-    fn check_assembly_with_backend(&self, backend: &mut OcctBackend) -> PyAssemblyReport {
-        let check = self.check_inner();
+    fn check_assembly_with_backend(&self, backend: &mut OcctBackend) -> (PyAssemblyReport, Said) {
+        let (checked, deferred_obligations) = self.check_diagnostics();
+        let check = self.check_report(&checked, deferred_obligations);
         let scoped = self.shared.design.scoped_to(self.shared.root);
         let graph = assembly::build_graph_for(&scoped, self.shared.root);
         let names = member_display_names(&scoped, &graph);
@@ -930,7 +957,7 @@ impl PyDesign {
                 .into_iter()
                 .map(|e| format!("{}:{}: {}", e.file, e.line, e.message))
                 .collect();
-            return PyAssemblyReport {
+            let report = PyAssemblyReport {
                 passed: false,
                 member_names: names,
                 disconnected: Vec::new(),
@@ -961,6 +988,11 @@ impl PyDesign {
                 accessibility_report: None,
                 motion_report: None,
             };
+            let said = Said {
+                diagnostics: checked,
+                lines: Vec::new(),
+            };
+            return (report, said);
         }
 
         let solved = assembly::solve(&scoped, &graph);
@@ -1350,19 +1382,18 @@ impl PyDesign {
             && oblig_report.is_all_pass()
             && !all_diags.iter().any(|d| d.severity == Severity::Error);
 
-        let mut rendered = render_all_mapped(&all_diags, &self.shared.source_map, Style::Plain);
-        if !report_lines.is_empty() {
-            if !rendered.is_empty() && !rendered.ends_with('\n') {
-                rendered.push('\n');
-            }
-            rendered.push_str(&report_lines.join("\n"));
-        }
-        let diagnostics = all_diags
+        let said = Said {
+            diagnostics: all_diags,
+            lines: report_lines,
+        };
+        let rendered = said.rendered(&self.shared.source_map);
+        let diagnostics = said
+            .diagnostics
             .iter()
             .map(|d| PyDiagnostic::from_core(d, &self.shared.source_map))
             .collect();
 
-        PyAssemblyReport {
+        let report = PyAssemblyReport {
             passed,
             member_names: names,
             disconnected,
@@ -1392,7 +1423,8 @@ impl PyDesign {
             insertion_report: Some(insertion_report),
             accessibility_report: Some(accessibility_report),
             motion_report: Some(motion_report),
-        }
+        };
+        (report, said)
     }
 
     fn verify_inner(&self) -> PyVerifyReport {
@@ -1500,8 +1532,12 @@ impl PyDesign {
 
         // For an assembly, also verify collisions, loose parts, mounting order, tool access,
         // and motion sweeps on the same cached backend.
+        let mut report_lines = Vec::new();
         let assembly_report = if self.is_assembly() {
-            let asm = self.check_assembly_with_backend(&mut sess.backend);
+            let (asm, said) = self.check_assembly_with_backend(&mut sess.backend);
+            // It looks at the obligations and at much of what the compiler did, too.
+            add_new(&mut all_diags, said.diagnostics);
+            report_lines = said.lines;
             if !asm.passed {
                 for f in &asm.failures {
                     if !failures.contains(f) {
@@ -1517,30 +1553,15 @@ impl PyDesign {
         let passed =
             report.is_all_pass() && assembly_report.as_ref().is_none_or(|a| a.passed);
 
-        let mut diagnostics: Vec<PyDiagnostic> = all_diags
+        let diagnostics = all_diags
             .iter()
             .map(|d| PyDiagnostic::from_core(d, &shared.source_map))
             .collect();
-        if let Some(ref asm) = assembly_report {
-            for d in &asm.diagnostics {
-                if !diagnostics
-                    .iter()
-                    .any(|x| x.message == d.message && x.line == d.line && x.file == d.file)
-                {
-                    diagnostics.push(d.clone());
-                }
-            }
-        }
-
-        let mut rendered = render_all_mapped(&all_diags, &shared.source_map, Style::Plain);
-        if let Some(ref asm) = assembly_report {
-            if !asm.rendered.is_empty() {
-                if !rendered.is_empty() && !rendered.ends_with('\n') {
-                    rendered.push('\n');
-                }
-                rendered.push_str(&asm.rendered);
-            }
-        }
+        let said = Said {
+            diagnostics: all_diags,
+            lines: report_lines,
+        };
+        let rendered = said.rendered(&shared.source_map);
 
         PyVerifyReport {
             passed,
@@ -2305,7 +2326,7 @@ impl PyDesign {
     /// (`W0560`), full-range mechanism motion sweep, and obligation discharge.
     pub fn check_assembly(&self, py: Python<'_>) -> PyAssemblyReport {
         py.detach(|| {
-            self.with_design_backend(|_, backend| self.check_assembly_with_backend(backend))
+            self.with_design_backend(|_, backend| self.check_assembly_with_backend(backend).0)
                 .unwrap_or_else(|err_msg| PyAssemblyReport {
                     passed: false,
                     member_names: Vec::new(),

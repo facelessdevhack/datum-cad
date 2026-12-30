@@ -175,6 +175,8 @@ mot = d.check_motion(steps=0)                 # .passed, .status, .independent_d
 | `d.face_origins()` / `d.lookup(x, y, z)` | Maps B-rep faces / 3D points back to exact `file:line` provenance | `FaceOriginInfo`, `LookupHit` |
 | `d.bom()` | Bill of materials for all purchased `StandardPart`s | `list[BomItem]` |
 
+`.rendered` is text in the form of the command line ([CLI.md](CLI.md#what-a-command-prints)): a message that comes at several places is written once, with every place. `.diagnostics` has each of them in full.
+
 ### World-space meshes (NumPy / Trimesh / PyVista), exact B-rep & in-memory STEP/STL
 
 Prefer `body.world_mesh(deflection=0.05)` (per body) or `d.mesh(deflection=0.05)` (merged world-space `Mesh`) — both are already in world coordinates with zero-copy PEP 3118 `ArrayBuffer`s (`vertices` `(N, 3) float32`, `normals` `(N, 3) float32`, `triangles` `(M, 3) uint32`, `triangle_face_ids` `(M,) uint32`). If you use `d.meshes()` (`list[PlacedMesh]`), call `pm.world_mesh()` instead of multiplying `pm.transform` manually.

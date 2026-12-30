@@ -48,6 +48,19 @@ error: `two.datum` rejected with 1 error
 `4:43-70` is line 4 from column 43 up to, not including, column 70; `4:43-6:2` would end on line 6. Every further place has an `at` line
 of its own, with its text behind it.
 
+Messages that say the same about several places, apart from numbers and quoted names, stand together. The first one is written in
+full. Each further one is a line with its place and, where they are not all alike, its own numbers and names. An error shows its
+source line each time.
+
+```text
+[W0486] Warning: polygon_profile has 12 consecutive vertices on a circle (centre (0.000000, 0.000000) mm, radius 20.000000 mm, span 360.000deg). Use circle_profile(diameter) for an exact curve
+  at feet.datum:4:16-96
+    4 |     let wide = polygon_profile([(20mm * cos(i * 30deg), 20mm * sin(i * 30deg)) for i in 0..12]);
+[W0486] Warning again at feet.datum:5:16-99: has 8, radius 12.500000 mm
+```
+
+The drawing at a terminal and `--json` have every message in full.
+
 **`--brief`** (`check`, `build`, `verify`, `assembly`, `export`) is for a reader who wants to know what is wrong. datum's own checks
 that passed (collisions, washers, access to screws, retention, the tables of joints) are counted instead of listed; the assembly and mounting
 instructions and the diagnostics that are only advice (`N…`, `D0003`) are left out. Everything else stays: every failure, every INDETERMINATE result, every

@@ -4,17 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum
 exit: 1
 stdout: 0 bytes
-stderr: 730 bytes, sha256 a60c8d214481d622a794d4ddae884d7aba2e90cf86af80a2046b3826a8fb27a0
+stderr: 658 bytes, sha256 78820d3240fd17c643e62329b22f0232a550d876c9bd6965d95ceeda24507c12
 ----- stdout -----
 ----- stderr -----
 [E0100] Error: argument 1 of `box` expects `Length`, found `Area`
   at crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum:10:16-17
     10 |     return box(x, x, x);
-[E0100] Error: argument 2 of `box` expects `Length`, found `Area`
-  at crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum:10:19-20
+[E0100] Error again at crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum:10:19-20: argument 2
     10 |     return box(x, x, x);
-[E0100] Error: argument 3 of `box` expects `Length`, found `Area`
-  at crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum:10:22-23
+[E0100] Error again at crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum:10:22-23: argument 3
     10 |     return box(x, x, x);
 error: `crates/datum-cli/tests/golden/negative/units__length_times_length_has_no_dimension.datum` rejected with 3 errors
 ----- end -----

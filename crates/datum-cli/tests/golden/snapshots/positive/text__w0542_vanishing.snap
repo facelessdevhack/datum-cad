@@ -4,7 +4,7 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum
 exit: 0
 stdout: 133 bytes, sha256 bbe1438aef4249c6510669aacb0d8a4724eb26b3139bc7a367197f92fd07230c
-stderr: 2254 bytes, sha256 eb81d10b1678f35d4e9ebe13508b25571457bcee2ba38b2a17863ef5f88b9fe0
+stderr: 1710 bytes, sha256 cfb207ea00d662b6c6c7798edaaa63c507b24712b97f5eeb5498cbf76bc26ce9
 ----- stdout -----
 OK: box [fdm] compiled; 0 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for box (fdm)
@@ -12,27 +12,19 @@ DFM: manufacturability checks passed for box (fdm)
 [W0542] Warning: 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a smaller unit, `label(a / 1mm * 1000, "µm")`
   at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:7:28-29
     7 |     let short = label("A", a);
-[W0542] Warning: 2e-7mm is not zero, but a label shows it as `0mm` (three decimals): print it in a smaller unit, `label((a / 1000 - 0mm) / 1mm * 1000000, "nm")`
-  at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:8:22-36
-    8 |     let tiny = label(a / 1000 - 0mm);
+[W0542] Warning again at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:8:22-36: 2e-7mm, `label((a / 1000 - 0mm) / 1mm * 1000000, "nm")`
+[W0542] Warning again at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:12:23-24: 0.0002mm, `label(x / 1mm * 1000, "µm")`
+[W0542] Warning again at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:13:24-34: 0.0002mm, `label(x / 1mm * 1000, "µm")`
 [W0542] Warning: 0.0001° is not zero, but a label shows it as `0°` (three decimals): print it in a smaller unit, `label(w / 1deg * 3600, "arcsec")`
   at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:9:23-24
     9 |     let angle = label(w);
 [W0542] Warning: 0.0001 is not zero, but a label shows it as `0` (three decimals): print it in a smaller unit, `label(1 / 10000 * 1000000, "ppm")`
   at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:10:23-32
     10 |     let ratio = label(1 / 10000, " and ", a / 1mm);
-[W0542] Warning: 0.0002 is not zero, but a label shows it as `0` (three decimals): print it in a smaller unit, `label(a / 1mm * 1000, "µm")`
-  at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:10:43-50
-    10 |     let ratio = label(1 / 10000, " and ", a / 1mm);
+[W0542] Warning again at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:10:43-50: 0.0002 is, `label(a / 1mm * 1000, "µm")`
 [W0542] Warning: 5.55112e-17mm is not zero, but a label shows it as `0mm` (three decimals): no unit is small enough for it (a sum that should be zero leaves such a rest)
   at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:11:22-43
     11 |     let rest = label(0.1mm + 0.2mm - 0.3mm);
-[W0542] Warning: 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a smaller unit, `label(x / 1mm * 1000, "µm")`
-  at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:12:23-24
-    12 |     let list = [label(x) for x in [a, 2 * a, 1mm]];
-[W0542] Warning: 0.0002mm is not zero, but a label shows it as `0mm` (three decimals): print it in a smaller unit, `label(x / 1mm * 1000, "µm")`
-  at crates/datum-cli/tests/golden/positive/text__w0542_vanishing.datum:13:24-34
-    13 |     let spread = label(..[a, 1mm]);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 0

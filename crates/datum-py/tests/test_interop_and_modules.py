@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 import struct
 import tempfile
 import unittest
@@ -337,6 +338,29 @@ class TestDatumModuleBridge(unittest.TestCase):
         self.assertGreater(asm_design.mesh().num_triangles, 0)
         self.assertEqual(asm_design.brep().num_solids, 2)
         self.assertTrue(asm_design.to_step_bytes().startswith(b"ISO-10303-21;"))
+
+    def test_verify_of_an_assembly_says_each_diagnostic_once(self) -> None:
+        src = """
+struct Seat { d: Length }
+pub fn pair(least: Length) -> Part {
+    let mark = cylinder(2mm, 1mm, datum_z());
+    let a = box(20mm, 20mm, 5mm);
+    let b = box(20mm, 20mm, 5mm);
+    glue(provide(a.top, Seat { d: 1mm }, move(mark, 10mm, 10mm, 5mm)),
+         provide(b.bottom, Seat { d: 1mm }, move(mark, 10mm, 10mm, 0mm)));
+    obligation(clearance(a, b) >= least, fdm);
+    return assembly(a, b);
+}
+"""
+        # The blocks touch, so the requirement fails.
+        rep = datum.module_from_source(src, name="pair.datum").pair(1 * mm).verify()
+        self.assertFalse(rep.passed)
+        said = [line for line in rep.rendered.splitlines() if re.match(r"(\[\w+\] )?(Error|Warning|Advice)\b", line)]
+        self.assertEqual(said.count("[N0001] Advice: 1 obligation deferred to post-build"), 1, rep.rendered)
+        self.assertEqual(sum("clearance(a, b) >= least" in line for line in said), 1, rep.rendered)
+        self.assertEqual(len(said), len(rep.diagnostics), rep.rendered)
+        self.assertEqual(rep.rendered.count("\nobligation FAIL: "), 1, rep.rendered)
+        self.assertIn(rep.rendered.splitlines()[-1], rep.assembly.rendered)
 
     def test_module_error_handling(self) -> None:
         mod = datum.module_from_source("pub fn ok() -> Length { return 5mm; }", name="ok.datum")

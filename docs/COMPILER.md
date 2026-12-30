@@ -103,7 +103,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     optimize/mass.rs         the value of a range at which that weighs least or most
     standard.rs norms.rs     ISO/DIN norm parts
     material.rs fit.rs       material library + fit-class arithmetic
-    check.rs diag.rs         static checks; diagnostics and their three styles (coloured, drawn by ariadne, plain)
+    check.rs diag.rs         static checks; diagnostics and their three styles (coloured, drawn by ariadne, plain); diag/repeated.rs: in the plain one a message that comes again, told by its place and what differs
     dfm.rs                   design-for-manufacture checks (min wall) — buildability pillar
     pipeline.rs process.rs   end-to-end driver + process annotations
     step_count.rs            what a STEP file holds, counted in its text (solids, shells, faces, outlines; every placed copy): each STEP is checked by it before it gets its name
