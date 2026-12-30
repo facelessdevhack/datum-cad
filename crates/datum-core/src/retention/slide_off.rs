@@ -539,8 +539,11 @@ fn in_its_room(
             let off = off.filter(|off| off < at);
             // (Off it by the shape of both, and as far to the side as the pin is thick: whether it comes off is asked.)
             let wide = crate::mechanism::interface_diameter(scene.design, conn.a);
-            if off.is_some() && wide.is_some_and(|wide| room.play >= wide / 2.0) {
-                return None;
+            let far = wide.is_some_and(|wide| room.play >= wide / 2.0);
+            if let Some(off) = off.filter(|_| far) {
+                if !(on_a_rail && is_by_its_guide(scene, backend, shared, asked.claim, off)) {
+                    return None;
+                }
             }
             let off = off.map(|off| format!("it is off its pin / guide after {off:.2}mm, but "));
             let why = format!(
@@ -589,6 +592,7 @@ fn in_its_room(
     let pin = over.and_then(|over| on_pin(scene, backend, shared, asked.claim, over));
     let bodies = (asked.own, theirs);
     let off = pin.and_then(|pin| clear_off(scene, backend, shared, bodies, claim, pin.off));
+    let off = off.filter(|&off| !is_by_its_guide(scene, backend, shared, asked.claim, off));
     if let Some(off) = off {
         return Some(probe.slid_off(&scene.name(member), &scene.name(claim.partner), off));
     }
@@ -720,6 +724,7 @@ fn both_ways(
         measured,
         pin,
         tied,
+        near: By::Near,
     };
     let mut source = Source {
         scene,
@@ -727,6 +732,31 @@ fn both_ways(
         seen: &mut shared.seen,
     };
     Some(rooms(&mut source, &carriage, &read))
+}
+
+/// Whether a claimant that is off its guide after `at` mm by the shape of its locators is still by a wall as close as that
+/// guide ([`cage::is_by_its_guide`]): then it is not shown to be loose.
+fn is_by_its_guide(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    (member, claim): (usize, &RetentionClaim),
+    at: f64,
+) -> bool {
+    let Some((pair, joint)) = scene.joined(claim.connector) else {
+        return false;
+    };
+    let is_first = scene.cluster[member] == scene.cluster[pair[0]];
+    let [mine, other] = if is_first { pair } else { [pair[1], pair[0]] };
+    let [own, theirs] = [mine, other].map(|m| guiding(scene, m, (false, true)));
+    let mut source = Source {
+        scene,
+        backend,
+        seen: &mut shared.seen,
+    };
+    let d = cage::direction(claim.axis);
+    let of = ((member, claim.partner), &joint, d);
+    cage::is_by_its_guide(&mut source, (&own, &theirs), of, at)
 }
 
 /// How far (mm) from the axis of the `slide` that is connector `ci` that of another `slide` or `rail` of the same two bodies
@@ -767,6 +797,8 @@ pub(super) struct Read<'a> {
     pub pin: Option<Bore>,
     /// How far (mm) away another guide of the same two bodies is that stops the turn ([`beside_it`]).
     pub tied: Option<f64>,
+    /// How it is held where it is not on a pin.
+    pub near: By,
 }
 
 /// What holds the `carriage` in the room that its guide leaves it, on the parts that carry the locators first.
@@ -798,7 +830,7 @@ pub(super) fn rooms(
                 .into_iter())
             .collect(),
         ],
-        Some(_) if read.tied.is_some() => vec![guides(None, By::Near), guides(joint, By::Near)],
+        Some(_) if read.tied.is_some() => vec![guides(None, read.near), guides(joint, read.near)],
         // About the middle of all that guides it. (One that turns far turns about its pin.) Where its locators are a
         // pin and its bore, whichever of the two has it, then as one that may get thinner.
         Some(pin) => {
@@ -815,11 +847,11 @@ pub(super) fn rooms(
                     // (On all that is fixed to both at once: the rest of the ways says what the two alone do.)
                     (guides(joint, By::Pin(of)).pop().into_iter()).collect(),
                 ],
-                None => vec![guides(None, By::Near), guides(joint, By::Near)],
+                None => vec![guides(None, read.near), guides(joint, read.near)],
             }
         }
-        None if read.measured => vec![guides(None, By::Near), guides(joint, By::Near)],
-        None => vec![guides(joint, By::Near)],
+        None if read.measured => vec![guides(None, read.near), guides(joint, read.near)],
+        None => vec![guides(joint, read.near)],
     };
     let mut best = [Held::Unknown(None), Held::Unknown(None)];
     let mut left = cage::LEFT;

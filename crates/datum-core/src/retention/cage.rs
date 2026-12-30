@@ -20,7 +20,7 @@
 
 use super::body::Body;
 use super::plan_view::{self, Arc, Extent, Solid};
-use super::wall::{Bore, Pair, Place, Proof, Slid, CLOSE_MM, MAX_WORK, PLACE_WORK};
+use super::wall::{Between, Bore, Pair, Place, Proof, Slid, CLOSE_MM, MAX_WORK, PLACE_WORK};
 use super::{merge_spans, project, spans_of};
 use crate::assembly::Transform;
 use crate::collide::MeshInstance;
@@ -130,6 +130,51 @@ impl Size {
     }
 }
 
+/// How wide (mm) the smaller one of two parts is across the `z` axis of `frame`.
+fn wide(source: &Source<impl GeometryBackend>, frame: &Transform, parts: (usize, usize)) -> f64 {
+    let home = frame.inverse();
+    let wide = [parts.0, parts.1].into_iter().filter_map(|m| {
+        let b = source.scene.bboxes.get(m).copied().flatten()?;
+        Some(Extent::of(&b, &home).plan.wide())
+    });
+    wide.fold(f64::INFINITY, f64::min)
+}
+
+/// [`CLOSE_MM`] for a part `wide` mm wide: no more than a third of that.
+fn close_to(wide: f64) -> [f64; 2] {
+    CLOSE_MM.map(|close| close.min(wide / 3.0))
+}
+
+/// The walls that are the guide of a part `wide` mm wide where it is drawn. `all_round`: only if they leave it open to no
+/// side.
+fn guide_of(pair: &Pair, wide: f64, all_round: bool) -> Option<Between> {
+    let [close, most] = close_to(wide);
+    pair.stands_between((0.0, [0.0; 2]), (close / 16.0, 2.0 * most), all_round)
+}
+
+/// Whether the `carriage` is by a wall of its guide after `at` mm of its way along `d`, straight on: as close as where it is
+/// drawn, or as good as that.
+pub(super) fn is_by_its_guide(
+    source: &mut Source<impl GeometryBackend>,
+    (own, theirs): (&[usize], &[usize]),
+    (parts, frame, d): ((usize, usize), &Transform, [f64; 3]),
+    at: f64,
+) -> bool {
+    let up = frame.z_axis();
+    let along: f64 = (0..3).map(|i| up[i] * d[i]).sum();
+    let slid = Slid {
+        up: if along > 0.0 { 1.0 } else { -1.0 },
+        far: at,
+        back: 0.0,
+        play: 2.0 * CLOSE_MM[1],
+        turns: &[(0.0, 0.0)],
+    };
+    let pair = read(source, frame, (own, theirs), slid);
+    let wide = wide(source, frame, parts);
+    let walls = guide_of(&pair, wide, false);
+    walls.is_some_and(|walls| pair.is_by_a_wall(at, (&walls, close_to(wide)[0])))
+}
+
 /// Whether all round a room of so much `play` (mm) there are walls that are so `close` (mm): the one that is tried next
 /// is the first that shows them.
 fn is_near(play: f64, close: f64) -> bool {
@@ -219,8 +264,10 @@ pub(super) enum By {
     Pin(Bore),
     /// The same joint (its frame), with all that lies beside its pin and bore.
     BesidePin(Bore, Transform),
-    /// Whatever lies close to it.
+    /// Whatever lies close to it all round.
     Near,
+    /// The same, but it may be open to a side.
+    Pocket,
 }
 
 /// Where a part gets out of a room, or may.
@@ -347,6 +394,8 @@ struct Cage<'a> {
     single: [Option<Tried>; 2],
     /// The smallest room that is shut where the claimant stands, and how far it lasts if no other does.
     longest: [Option<Tried>; 2],
+    /// The walls of its guide ([`guide_of`]), once they were looked up.
+    guide: Option<Option<Between>>,
 }
 
 impl<'a> Cage<'a> {
@@ -366,6 +415,7 @@ impl<'a> Cage<'a> {
             least: f64::INFINITY,
             open: BTreeSet::new(),
             both: None,
+            guide: None,
             single: [None, None],
             longest: [None, None],
         }
@@ -764,7 +814,7 @@ impl<'a> Cage<'a> {
         let far: Vec<f64> = (0..).map(play).take_while(|p| *p < keep).collect();
         let is_free = |d: [f64; 2]| {
             let mut far = far.iter().rev();
-            far.all(|r| self.pair.is_free(0.0, d.map(|v| r * v)))
+            far.all(|r| self.pair.is_free(0.0, (0.0, d.map(|v| r * v))))
         };
         let way = |k: f64| {
             let (s, c) = (TAU * k / SIDES as f64).sin_cos();
@@ -793,15 +843,21 @@ impl<'a> Cage<'a> {
         Some(axes.iter().find(near).copied().unwrap_or(middle))
     }
 
-    /// Whether the claimant, a part `wide` mm wide, is between walls that are close to it wherever it gets in the room
-    /// `now` over the first `at` mm of way `k`: as close as those are where it is drawn. Else it is on no guide there.
-    fn stays_near(&mut self, (k, at): (usize, f64), wide: f64) -> bool {
-        self.pair.face(if k == 0 { self.up } else { -self.up });
-        let [close, most] = CLOSE_MM.map(|close| close.min(wide / 3.0));
-        let walls = self.pair.stands_between(close / 4.0, 2.0 * most);
-        if !walls.is_any() || is_near(self.now.ways[k].most(at), close) {
-            return walls.is_any();
+    /// Whether the claimant, a part `wide` mm wide, is still between the walls of its guide ([`guide_of`]) wherever it gets
+    /// in the room `now` over the first `at` mm of way `k`; `all_round`: which leave it open to no side.
+    fn stays_near(&mut self, (k, at): (usize, f64), wide: f64, all_round: bool) -> bool {
+        let close = close_to(wide)[0];
+        // (All round it, wherever it is.)
+        if is_near(self.now.ways[k].most(at), close) {
+            return true;
         }
+        self.pair.face(if k == 0 { self.up } else { -self.up });
+        if self.guide.is_none() {
+            self.guide = Some(guide_of(&self.pair, wide, all_round));
+        }
+        let Some(Some(walls)) = self.guide.clone() else {
+            return false;
+        };
         let turns = self.turns();
         let mut work = 0;
         let mut known = Vec::new();
@@ -1263,14 +1319,15 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
     }
 
     /// Whether the carriage is on its guide wherever it gets in the room of `cage`, for the first `at` mm of way `k`: the
-    /// bore round its pin, or between walls that are as close to it as where it is drawn. In a room that is far wider
-    /// it is held by what else is there.
+    /// bore round its pin, or walls as close to it as its guide on every side on which that holds it where it is drawn. In
+    /// a room that is far wider it is held by what else is there.
     fn is_on_its_guide(&mut self, cage: &mut Cage, (k, at): (usize, f64)) -> bool {
         let play = cage.now.ways[k].most(at);
         let (pin, joint) = match self.guide.by {
             By::Pin(_) => return true,
             By::BesidePin(pin, joint) => (pin, joint),
-            By::Near => return cage.stays_near((k, at), self.wide()),
+            By::Near => return cage.stays_near((k, at), self.wide(), true),
+            By::Pocket => return cage.stays_near((k, at), self.wide(), false),
         };
         // (Where the bore does not hold, only what is as close to it is as good.)
         is_near(play, pin.close())
@@ -1297,15 +1354,9 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
         (pair.places((0.0, at), 0.0).into_iter()).all(|s| pair.is_in_a_bore(s))
     }
 
-    /// How wide (mm) the smaller one of the connector's two parts is across the way.
+    /// [`wide`] of the connector's two parts.
     fn wide(&self) -> f64 {
-        let home = self.frame.inverse();
-        let (own, other) = self.carriage.parts;
-        let wide = [own, other].into_iter().filter_map(|m| {
-            let b = self.source.scene.bboxes.get(m).copied().flatten()?;
-            Some(Extent::of(&b, &home).plan.wide())
-        });
-        wide.fold(f64::INFINITY, f64::min)
+        wide(self.source, self.frame, self.carriage.parts)
     }
 
     /// The parts of the carriage and `stops` that may meet on way `k`.
@@ -1423,7 +1474,7 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
                     return Ok((met.map_or(by, |m| vec![m]), s));
                 }
                 // (Where nothing is in its way as it is drawn it is not at its stop.)
-                Place::Free(..) if pair.is_free(s, [0.0; 2]) => {}
+                Place::Free(..) if pair.is_free(s, (0.0, [0.0; 2])) => {}
                 Place::Free(turn, [x, y]) => {
                     let to = self.frame.apply_dir([x, y, 0.0]);
                     gap.get_or_insert(match [x, y] {

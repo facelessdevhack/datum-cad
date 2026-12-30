@@ -4080,10 +4080,14 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
   opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
   counterbore still does, as long as the pin can move less far to the side in it than its own radius.
-  **On its guide** a part (one in a `nest`, too) has to be at every place it can get to: between walls as
-  close to it as where it is drawn, or within 1 mm of it. What is more than 4 mm away from it where it is
-  drawn is no guide. A part that has left its bore, its groove or its keepers, or that slips off its pin
-  through a slot, and that only a wider box keeps in the machine, is INDETERMINATE ("not shown to be on its
+  **On its guide** a part (one in a `nest`, too) has to be at every place it can get to. On a pin that is: in the
+  bore, or within 1 mm of what is round it (a third of the pin's thickness, where that is less). Anywhere else: in every
+  direction in which it stands between two walls where it is drawn, it still stands between two, at most 1 mm farther
+  apart than there or each within 1 mm of it (a third of its width, where that is less). One direction that opens is
+  enough to be off: keepers or lips that end, a pocket it has risen out of. What is more than 4 mm away from it where it
+  is drawn is no guide: a `rail`'s carriage needs one on every side, a part in a `nest` may lie in a longer pocket.
+  A part that has left its bore, its groove or its keepers, or that slips off its pin or its bar through an open
+  side, and that only a wider box keeps in the machine, is INDETERMINATE ("not shown to be on its
   pin / guide all that way"). The stop must be in the way at every angle the part can turn to (any for a
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.

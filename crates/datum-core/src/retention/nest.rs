@@ -4,7 +4,7 @@
 //! Both are asked of one room ([`super::cage`]): how far the finished pocket, with all else that is
 //! held without the part, lets it move to the side and turn while it lifts, up to what is in its way there.
 
-use super::cage::{self, Carriage, Held, Source, Stops};
+use super::cage::{self, By, Carriage, Held, Source, Stops};
 use super::slide_off::{
     axial_sweep, beyond, clear_of, drawn, in_order, past, rooms, way, AxialShared, Read, Scene, Way,
 };
@@ -169,6 +169,7 @@ fn lifted(
                     measured: true,
                     pin: None,
                     tied: None,
+                    near: By::Pocket,
                 };
                 let mut source = Source {
                     scene,

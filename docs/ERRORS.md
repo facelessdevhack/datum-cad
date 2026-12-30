@@ -1080,8 +1080,9 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   than the slot in the hub.
 - ``part #… stops it after …mm, and until there it can move by up to …mm to the side, so it is not shown to be on
   its pin / guide all that way``: something wider than its guide, a housing or a chamber, keeps the part in the
-  machine there. Make the pin, the groove or the keepers reach the stop, the slot of a hub narrower than its pin, or
-  the housing as close to the part as its guide. ``it is off its pin / guide after …mm, but …``: the same, and where
+  machine there; near on some sides is not enough (keepers that end, while the side walls go on). Make the pin, the
+  groove or the keepers reach the stop, the slot of a hub narrower than its pin, or the housing as close to the part
+  as its guide on every side. ``it is off its pin / guide after …mm, but …``: the same, and where
   the pin has left the bore.
 - ``… its pin / guide leaves it room to move sideways …``: the stop reaches less far over the part than
   the part can move aside (the play of its fit, more where only a thin end of the pin or a counterbore
