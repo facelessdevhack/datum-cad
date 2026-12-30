@@ -1,0 +1,288 @@
+//! The flanks of a gear as the finished part has them.
+//!
+//! A flank is read in the plane of its radius and its height in the gear's own frame `(r, z)` (mm): what of
+//! the drawn flank is still a face of the part. Whatever is cut off, drilled away or covered is not there.
+
+use super::{Gear, ON_GEAR_MM};
+use crate::assembly::Transform;
+use crate::collide::{cross, dot, sub};
+use crate::geom::TriMesh;
+use std::f64::consts::TAU;
+
+/// How often a piece of a flank that is there in part is halved, along the radius and along the height.
+const HALVINGS: [u32; 2] = [4, 6];
+
+/// A stretch of a flank along the radius, with the heights at which all of it is there.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Strip {
+    pub(crate) r: [f64; 2],
+    /// In ascending order, apart from each other.
+    pub(crate) z: Vec<[f64; 2]>,
+}
+
+/// One flank, root to tip; a radius that no strip has is not there at any height.
+pub(crate) type Flank = Vec<Strip>;
+
+/// All flanks of a gear, equal ones once.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Flanks {
+    pub(crate) kinds: Vec<Flank>,
+    /// Per tooth, counted the way the gear turns from the one on its `+X`: which of `kinds` the flank is that
+    /// looks that way, and the one that looks back.
+    pub(crate) of: Vec<[usize; 2]>,
+}
+
+/// A triangle of a flank in `(r, z)`.
+type Piece = [[f64; 2]; 3];
+
+impl Gear {
+    /// The drawn flank of the tooth on `+X` that looks to `+Y`, tip to root, as far as it is an involute.
+    pub(crate) fn flank(&self) -> Vec<[f64; 2]> {
+        let radii = self.radii();
+        let from = radii.base.max(radii.dedendum) - 1e-9;
+        let outline = self.profile();
+        let tooth = &outline[..outline.len() / self.teeth.max(1) as usize];
+        let r = |p: &(f64, f64)| p.0.hypot(p.1);
+        let mut flank: Vec<[f64; 2]> = Vec::new();
+        for [p, q] in tooth.array_windows() {
+            if p.1 > 0.0 && r(p) - r(q) > 1e-9 && r(q) >= from {
+                if flank.is_empty() {
+                    flank.push([p.0, p.1]);
+                }
+                flank.push([q.0, q.1]);
+            }
+        }
+        flank
+    }
+}
+
+impl Flanks {
+    /// Read off the finished part's `mesh`, in which the gear's own frame is `at`.
+    pub(crate) fn of(gear: &Gear, mesh: &TriMesh, at: &Transform) -> Flanks {
+        let own = at.inverse();
+        let points: Vec<[f64; 3]> = mesh.positions.iter().map(|p| own.apply(*p)).collect();
+        let drawn = gear.flank();
+        let teeth = gear.teeth.max(1) as usize;
+        let pitch = TAU / teeth as f64;
+        let mut pieces: Vec<[Vec<Piece>; 2]> = vec![Default::default(); teeth];
+        for tri in &mesh.tris {
+            let [a, b, c] = tri.map(|i| points[i as usize]);
+            let normal = cross(sub(b, a), sub(c, a));
+            let middle: [f64; 2] = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0);
+            let angle = middle[1].atan2(middle[0]);
+            let tooth = (angle / pitch).round();
+            // To the tooth on +X, and what looks back mirrored to what looks ahead.
+            let back = angle < tooth * pitch;
+            let (sin, cos) = (tooth * pitch).sin_cos();
+            let ahead = |[x, y]: [f64; 2]| {
+                let y_there = cos * y - sin * x;
+                [cos * x + sin * y, if back { -y_there } else { y_there }]
+            };
+            if let Some(piece) = piece_of(&drawn, [a, b, c].map(|p| (ahead([p[0], p[1]]), p[2]))) {
+                // (Outside is where the flank looks.)
+                let out = ahead([normal[0], normal[1]]);
+                let of = drawn_normal(&drawn);
+                if dot(normal, normal) > 0.0 && out[0] * of[0] + out[1] * of[1] > 0.0 {
+                    let tooth = (tooth as i64).rem_euclid(teeth as i64) as usize;
+                    pieces[tooth][usize::from(back)].push(piece);
+                }
+            }
+        }
+        let r = |p: Option<&[f64; 2]>| p.map_or(0.0, |p| p[0].hypot(p[1]));
+        let whole = [[r(drawn.last()), r(drawn.first())], [0.0, gear.width]];
+        let mut kinds: Vec<Flank> = Vec::new();
+        let of = pieces.iter().map(|sides| {
+            sides.each_ref().map(|pieces| {
+                let flank = strips(pieces, whole);
+                let known = kinds.iter().position(|k| is_like(k, &flank));
+                known.unwrap_or_else(|| {
+                    kinds.push(flank);
+                    kinds.len() - 1
+                })
+            })
+        });
+        let of = of.collect();
+        Flanks { kinds, of }
+    }
+
+    /// As drawn, nothing taken away.
+    pub(crate) fn drawn(gear: &Gear) -> Flanks {
+        let flank = gear.flank();
+        let r = |p: Option<&[f64; 2]>| p.map_or(0.0, |p| p[0].hypot(p[1]));
+        let strip = Strip {
+            r: [r(flank.last()), r(flank.first())],
+            z: vec![[0.0, gear.width]],
+        };
+        Flanks {
+            kinds: vec![vec![strip]],
+            of: vec![[0, 0]; gear.teeth.max(1) as usize],
+        }
+    }
+}
+
+/// The way that the drawn flank looks, on the whole (any length).
+fn drawn_normal(drawn: &[[f64; 2]]) -> [f64; 2] {
+    match (drawn.first(), drawn.last()) {
+        (Some(tip), Some(root)) => [tip[1] - root[1], root[0] - tip[0]].map(|x| -x),
+        _ => [0.0, 0.0],
+    }
+}
+
+/// A triangle in `(r, z)` where all of it lies on one of the plane faces of the drawn flank.
+fn piece_of(drawn: &[[f64; 2]], corners: [([f64; 2], f64); 3]) -> Option<Piece> {
+    let on = |[p, q]: &[[f64; 2]; 2]| {
+        let along = [q[0] - p[0], q[1] - p[1]];
+        let length = along[0].hypot(along[1]);
+        corners.iter().all(|([x, y], _)| {
+            let from = [x - p[0], y - p[1]];
+            let there = (from[0] * along[0] + from[1] * along[1]) / length;
+            let off = (from[0] * along[1] - from[1] * along[0]) / length;
+            off.abs() <= ON_GEAR_MM && there >= -ON_GEAR_MM && there <= length + ON_GEAR_MM
+        })
+    };
+    let found = drawn.array_windows().any(on);
+    found.then(|| corners.map(|([x, y], z)| [x.hypot(y), z]))
+}
+
+/// The area (mm²) of a triangle inside `r[0]..r[1]`, `z[0]..z[1]`.
+fn area_in(piece: &Piece, r: [f64; 2], z: [f64; 2]) -> f64 {
+    let mut shape = piece.to_vec();
+    for (axis, bound, keep) in [
+        (0, r[0], 1.0),
+        (0, r[1], -1.0),
+        (1, z[0], 1.0),
+        (1, z[1], -1.0),
+    ] {
+        let depth = |p: &[f64; 2]| keep * (p[axis] - bound);
+        let mut kept = Vec::with_capacity(shape.len() + 1);
+        for (k, p) in shape.iter().enumerate() {
+            let q = &shape[(k + 1) % shape.len()];
+            let (at_p, at_q) = (depth(p), depth(q));
+            if at_p >= 0.0 {
+                kept.push(*p);
+            }
+            if (at_p > 0.0 && at_q < 0.0) || (at_p < 0.0 && at_q > 0.0) {
+                let t = at_p / (at_p - at_q);
+                kept.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+            }
+        }
+        shape = kept;
+        if shape.is_empty() {
+            return 0.0;
+        }
+    }
+    let twice: f64 = (0..shape.len())
+        .map(|k| {
+            let (p, q) = (shape[k], shape[(k + 1) % shape.len()]);
+            p[0] * q[1] - p[1] * q[0]
+        })
+        .sum();
+    0.5 * twice.abs()
+}
+
+/// How much of a rectangle the pieces cover: all of it, nothing or a part.
+fn covered(pieces: &[&Piece], r: [f64; 2], z: [f64; 2]) -> Option<bool> {
+    let sides = [r[1] - r[0], z[1] - z[0]];
+    let whole = sides[0] * sides[1];
+    let there: f64 = pieces.iter().map(|p| area_in(p, r, z)).sum();
+    // (Corners are where the kernel has them, some 1e-7 mm beside the drawn ones.)
+    let nothing = 1e-3 * whole + 1e-6 * (sides[0] + sides[1]);
+    match (whole - there <= nothing, there <= nothing) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// `values` inside `range` in order, its ends with them, equal ones once.
+fn stops(values: impl Iterator<Item = f64>, range: [f64; 2]) -> Vec<f64> {
+    let mut all: Vec<f64> = values
+        .filter(|v| *v > range[0] + 1e-6 && *v < range[1] - 1e-6)
+        .chain(range)
+        .collect();
+    all.sort_by(f64::total_cmp);
+    all.dedup_by(|b, a| *b - *a < 1e-6);
+    all
+}
+
+/// What the pieces of a flank leave of it, `whole` as it is drawn.
+fn strips(pieces: &[Piece], [r, z]: [[f64; 2]; 2]) -> Flank {
+    let all: Vec<&Piece> = pieces.iter().collect();
+    match covered(&all, r, z) {
+        Some(true) => return vec![Strip { r, z: vec![z] }],
+        Some(false) => return Vec::new(),
+        None => {}
+    }
+    let mut out: Flank = Vec::new();
+    let radii = stops(pieces.iter().flatten().map(|p| p[0]), r);
+    for part in radii.array_windows() {
+        strip(&all, *part, z, HALVINGS[0], &mut out);
+    }
+    out
+}
+
+/// The strips of the radii `r`, halved while a height is there in part.
+fn strip(pieces: &[&Piece], r: [f64; 2], z: [f64; 2], halvings: u32, out: &mut Flank) {
+    let near: Vec<&Piece> = (pieces.iter().copied())
+        .filter(|p| p.iter().any(|c| c[0] > r[0]) && p.iter().any(|c| c[0] < r[1]))
+        .collect();
+    let heights = stops(near.iter().flat_map(|p| p.iter().map(|c| c[1])), z);
+    let mut there = Vec::new();
+    let mut in_part = false;
+    for part in heights.array_windows() {
+        in_part |= heights_of(&near, r, *part, HALVINGS[1], &mut there);
+    }
+    if in_part && halvings > 0 {
+        let middle = 0.5 * (r[0] + r[1]);
+        strip(&near, [r[0], middle], z, halvings - 1, out);
+        strip(&near, [middle, r[1]], z, halvings - 1, out);
+        return;
+    }
+    if there.is_empty() {
+        return;
+    }
+    match out.last_mut() {
+        Some(last) if last.r[1] == r[0] && last.z == there => last.r[1] = r[1],
+        _ => out.push(Strip { r, z: there }),
+    }
+}
+
+/// Adds the heights inside `z` at which all radii `r` are there. Whether some height is there in part.
+fn heights_of(
+    pieces: &[&Piece],
+    r: [f64; 2],
+    z: [f64; 2],
+    halvings: u32,
+    out: &mut Vec<[f64; 2]>,
+) -> bool {
+    match covered(pieces, r, z) {
+        Some(true) => {
+            match out.last_mut() {
+                Some(last) if last[1] == z[0] => last[1] = z[1],
+                _ => out.push(z),
+            }
+            false
+        }
+        Some(false) => false,
+        None if halvings == 0 => true,
+        None => {
+            let middle = 0.5 * (z[0] + z[1]);
+            let low = heights_of(pieces, r, [z[0], middle], halvings - 1, out);
+            heights_of(pieces, r, [middle, z[1]], halvings - 1, out) || low
+        }
+    }
+}
+
+/// Whether two flanks are one, the kernel's rounding aside.
+fn is_like(a: &Flank, b: &Flank) -> bool {
+    let near = |p: &[f64; 2], q: &[f64; 2]| p.iter().zip(q).all(|(x, y)| (x - y).abs() < 1e-5);
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(s, t)| {
+            near(&s.r, &t.r)
+                && s.z.len() == t.z.len()
+                && s.z.iter().zip(&t.z).all(|(x, y)| near(x, y))
+        })
+}
+
+#[cfg(test)]
+mod tests;

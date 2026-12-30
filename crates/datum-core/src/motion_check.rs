@@ -256,6 +256,8 @@ pub struct MotionReport {
     /// Spring checks that could not be assigned to a ranged driver.
     pub spring_diagnostics: Vec<crate::diag::Diagnostic>,
     pub statics: crate::spring_statics::StaticsProof,
+    /// Per `gear_drive`, whether its teeth are on the finished parts.
+    pub teeth: Vec<crate::gear_drive::meshing::Teeth>,
 }
 
 impl MotionReport {
@@ -267,8 +269,9 @@ impl MotionReport {
             self.statics.status(),
             crate::spring_pose::status(&self.spring_diagnostics),
         );
-        for s in &self.sweeps {
-            match s.status() {
+        let sweeps = self.sweeps.iter().map(Sweep::status);
+        for s in sweeps.chain(self.teeth.iter().map(|t| t.status)) {
+            match s {
                 Status::Fail => return Status::Fail,
                 Status::Indeterminate => st = Status::Indeterminate,
                 Status::Pass => {}
@@ -1070,6 +1073,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
+    let placed = (&handles[..], &base_solved.placements[..]);
+    report.teeth = crate::gear_drive::meshing::check(design, graph, placed, backend);
     if crate::ride_assembly::profiling() {
         eprintln!(
             "[assembly-profile]   motion: the check view lowered: {}",

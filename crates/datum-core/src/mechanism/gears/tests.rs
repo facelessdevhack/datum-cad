@@ -349,3 +349,82 @@ fn two_gears_on_one_axis_are_refused() {
     assert_eq!(of_gears.len(), 1, "{found:?}");
     assert!(of_gears[0].1.contains("about one axis"), "{found:?}");
 }
+
+// Value: protects=how far the gears of a train turn against what carries them, from the ranges of the pivots and the
+// racks; fails_when=a carrier's own turn, a sign or a bound of the other gear is left out; why_new=it says which teeth
+// have to be there; seam=ways
+#[test]
+fn the_way_of_a_pair_is_what_the_ranges_leave_it() {
+    let of = |a: &str, b: &str| {
+        let (d, g) = built(&wheels(
+            &[("a", 16, 0.0, 0.0, a), ("b", 24, 7.5, 20.1, b)],
+            "    gear_drive(a, b);",
+        ));
+        let all = ways(&d, &g);
+        assert_eq!(all.len(), 1);
+        all[0].turn.map(|t| t.map(f64::to_degrees))
+    };
+    let near = |got: Option<[f64; 2]>, want: [f64; 2]| {
+        let got = got.expect("a way");
+        assert!(
+            (got[0] - want[0]).abs() < 1e-9 && (got[1] - want[1]).abs() < 1e-9,
+            "{got:?}, {want:?}"
+        );
+    };
+    near(of(", -30deg, 90deg", ""), [-30.0, 90.0]);
+    // 24 teeth from -20 deg to 40 deg are 16 teeth from -60 deg to 30 deg, the other way round.
+    near(of("", ", -20deg, 40deg"), [-60.0, 30.0]);
+    near(of(", -30deg, 90deg", ", -20deg, 40deg"), [-30.0, 30.0]);
+    assert_eq!(of("", ""), None);
+}
+
+#[test]
+fn the_way_of_a_differential_holds_every_pose_of_it() {
+    let source = include_str!("../../../tests/fixtures/gear_differential.datum");
+    let d = crate::motion_check::tests::design_of(source);
+    let g = crate::assembly::build_graph(&d);
+    let all = ways(&d, &g);
+    assert_eq!(all.len(), d.gear_drives.len());
+    for k in 0..=20 {
+        let s = 5.0 * f64::from(k);
+        let pose = crate::mechanism::solve_pose(&d, &g, &[(0, 0, s)]);
+        assert!(pose.reached());
+        // Joints: 1 and 2 the suns, 3 the carrier, 4 and 5 the planets on it (tests/gear_drive.rs has them by hand).
+        // The first gears: the sun on joint 1, the planet on 4, the planet on 5.
+        let at = |j: usize| pose.coords[j][0];
+        for (way, turn) in all.iter().zip([at(1) - at(3), at(4), at(5)]) {
+            let [lo, hi] = way.turn.expect("a way");
+            assert!(
+                turn > lo - 1e-9 && turn < hi + 1e-9,
+                "{s}: {turn} in {lo}..{hi}"
+            );
+        }
+    }
+}
+
+// Value: protects=teeth that nobody could look at are never a pass; fails_when=a backend without a mesh is taken for a
+// whole gear; why_new=new; seam=check_motion
+#[test]
+fn teeth_that_cannot_be_read_are_indeterminate() {
+    let (d, g) = built(&wheels(
+        &[
+            ("a", 16, 0.0, 0.0, ", -30deg, 30deg"),
+            ("b", 24, 7.5, 20.1, ""),
+        ],
+        "    gear_drive(a, b);",
+    ));
+    let report = crate::motion_check::check_motion(&d, &g, &mut crate::geom::StubBackend::new());
+    assert_eq!(report.teeth.len(), 1);
+    let teeth = &report.teeth[0];
+    assert_eq!(
+        teeth.status,
+        crate::discharge::Status::Indeterminate,
+        "{teeth:?}"
+    );
+    assert!(
+        teeth.detail.contains("could not be read"),
+        "{}",
+        teeth.detail
+    );
+    assert_eq!(teeth.error(&d), None);
+}

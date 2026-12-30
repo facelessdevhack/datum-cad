@@ -4969,7 +4969,7 @@ on it (`0 <= lo < hi <= path_length(path)`). **Fix:** place the carriage's locat
 keep the range on the path. (A range with `lo >= hi`, an `at` outside it, or a modeled `s`
 outside it without `at` is `E0773`.)
 
-### E0526 — a `rack_drive` that does not resolve, or a pinion not on the rack's pitch line
+### E0526 — a `rack_drive` or `gear_drive` that does not resolve, or teeth that do not mesh
 
 `rack_drive(rack, pinion)`: the rack must hold exactly one `rack_along` rack, the pinion exactly
 one `spur_gear` (a helical gear is refused) with the rack's module and pressure angle; exactly
@@ -5001,7 +5001,19 @@ whole number of tooth pitches a lap, or give the mesh more backlash; emit the tr
 `assembly(..)`; for a misplaced pinion, place it with `on_path` at the carriage's `s`, its centre at
 `(x, y) + (r + offset)·(dx, dy)` of the rack's pitch point, its axis across the rack.
 
-### E0527 — the pinion meshes the rack out of phase (a tooth on a tooth)
+`gear_drive(a, b)`: each of the two solids must hold exactly one `spur_gear`, both with the same module and
+pressure angle. On the assembled pose the axes are parallel, as far apart as the two pitch radii or up to half
+a module more, the faces share at least a module of width (or the narrower face), and each gear sits on the
+axis of its own `pivot`, both pivots on one part. The message has the number that is off and the one to write.
+
+`datum assembly` asks the FINISHED parts as well: `the teeth on the finished parts let go of each other`. On
+the whole way that the ranges of the train allow, some pair of teeth has to touch, with both flanks there over
+a module of their width. Tips that were turned down on purpose are fine as long as that holds, and so is a
+sector of a gear that has every tooth it needs. The message names the turn where the first gap is, the teeth
+that are missing there and how far their flanks go. **Fix:** keep the bore, the relief or the cut away from
+these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.
+
+### E0527 — teeth out of phase (a tooth on a tooth)
 
 On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the
 pinion's gap than half the backlash (`2 · offset · tan α` from the centre offset plus
@@ -5011,6 +5023,9 @@ pinion's by its pitch; the message gives the error along the pitch line, as a fr
 the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by the stated angle
 (a half-tooth turn is `180° / teeth`), or put the carriage's home at a tooth station
 (`rolling_stations(path, (x, y, z), π·module, s0, s1)`) with a gap of the pinion facing the rack.
+
+Of a `gear_drive` the same is asked: a tooth of the one gear stands in the middle of a gap of the other, give
+or take half the play. The message has the turn of the second gear about its own axis that brings it there.
 
 ### E0528 — invalid segment path
 

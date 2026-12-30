@@ -4028,6 +4028,7 @@ fn report_checks(
         has_motion.then(|| unsettled_motion.unwrap_or_else(unsettled))
     });
     if let Some(r) = &motion {
+        print_teeth(design, graph, r, source);
         ways.extend(print_motion(design, graph, r, asked.number));
     }
     machine.report(motion.as_ref(), &loose);
@@ -4321,10 +4322,16 @@ fn report_checks(
         .as_ref()
         .is_some_and(|m| m.status() == datum_core::discharge::Status::Fail)
     {
-        report::error(
-            "the mechanism's motion fails (parts collide along it, a joint leaves its \
-             range, or a loop does not close)",
-        );
+        let of_teeth = |m: &datum_core::motion_check::MotionReport| {
+            (m.teeth.iter()).any(|t| t.status == datum_core::discharge::Status::Fail)
+        };
+        report::error(match motion.as_ref().is_some_and(of_teeth) {
+            true => "a `gear_drive` lacks teeth where its gears need them",
+            false => {
+                "the mechanism's motion fails (parts collide along it, a joint leaves its \
+                 range, or a loop does not close)"
+            }
+        });
         ExitCode::FAILURE
     } else if access.has_obstruction() {
         report::error(
@@ -6194,6 +6201,34 @@ fn accessibility_check(
     let access = accessibility_report(check, graph, solved);
     datum_core::ride_assembly::note("assembly: accessibility", t_phase);
     access
+}
+
+/// Whether the gears of every `gear_drive` have their teeth on the finished parts: a line for each that has or that
+/// nobody could look at, the error (`E0526`) where they are missing.
+fn print_teeth(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    r: &datum_core::motion_check::MotionReport,
+    source: &SourceMap,
+) {
+    if r.teeth.is_empty() {
+        return;
+    }
+    let names = datum_core::assembly::member_display_names(design, graph);
+    for t in &r.teeth {
+        match t.error(design) {
+            Some(error) => report::diagnostics(&[error], source),
+            None => {
+                let [a, b] = t.members.map(|m| names.get(m).map_or("?", String::as_str));
+                report::finding(
+                    "gears",
+                    t.status,
+                    t.status.tag(),
+                    format_args!("gears `{a}` / `{b}` — {}", t.detail),
+                );
+            }
+        }
+    }
 }
 
 /// Print the motion report: one line per swept motion, then every pair that collides or

@@ -1,0 +1,168 @@
+//! Whether the gears of a `gear_drive` have their teeth on the finished parts, wherever they are needed.
+
+use super::flanks::Flanks;
+use super::parallel::{Gap, Hold};
+use super::GearDrive;
+use crate::assembly::{AssemblyGraph, Transform};
+use crate::diag::Diagnostic;
+use crate::discharge::Status;
+use crate::geom::{GeometryBackend, Handle, TriMesh};
+use crate::ir::Design;
+use crate::mechanism::gears::{ways, Way};
+use std::collections::BTreeMap;
+
+/// How far (mm) the triangles of a finished part may lie from it. Its teeth have plane faces, which they meet.
+const DEFLECTION_MM: f64 = 5e-3;
+
+/// What the finished parts say of one `gear_drive`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Teeth {
+    /// Index into [`Design::gear_drives`].
+    pub drive: usize,
+    /// The parts that have the two gears.
+    pub members: [usize; 2],
+    pub status: Status,
+    /// How many pairs of teeth touch on average, where they hold each other all the way.
+    pub contact_ratio: Option<f64>,
+    pub detail: String,
+}
+
+impl Teeth {
+    /// `E0526` where the teeth are missing.
+    pub fn error(&self, design: &Design) -> Option<Diagnostic> {
+        let span = design.gear_drives.get(self.drive)?.span;
+        let error = Diagnostic::error(format!("`gear_drive`: {}", self.detail), span);
+        (self.status == Status::Fail).then(|| error.with_code("E0526"))
+    }
+}
+
+/// The [`Teeth`] of every `gear_drive` of `graph` that fits. `handles`: its members where `placements` has them.
+pub(crate) fn check(
+    design: &Design,
+    graph: &AssemblyGraph,
+    (handles, placements): (&[Option<Handle>], &[Option<Transform>]),
+    backend: &mut impl GeometryBackend,
+) -> Vec<Teeth> {
+    let mut meshes: BTreeMap<usize, Result<TriMesh, String>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for way in ways(design, graph) {
+        let Some(drive) = design.gear_drives.get(way.drive) else {
+            continue;
+        };
+        for m in way.members {
+            meshes.entry(m).or_insert_with(|| {
+                let handle = handles.get(m).copied().flatten().ok_or("it is not built")?;
+                match backend.connected_pieces(handle).map_err(|e| e.message)? {
+                    1 => {}
+                    n => return Err(format!("it is in {n} pieces, which need not turn together")),
+                }
+                let mesh = backend.triangulate(handle, DEFLECTION_MM);
+                mesh.map_err(|e| e.message)
+            });
+        }
+        out.push(teeth_of(drive, &way, &meshes, placements));
+    }
+    out
+}
+
+fn teeth_of(
+    drive: &GearDrive,
+    way: &Way,
+    meshes: &BTreeMap<usize, Result<TriMesh, String>>,
+    placements: &[Option<Transform>],
+) -> Teeth {
+    let said = |status, contact_ratio, detail| Teeth {
+        drive: way.drive,
+        members: way.members,
+        status,
+        contact_ratio,
+        detail,
+    };
+    let unknown = |why: String| said(Status::Indeterminate, None, why);
+    let mut flanks = Vec::new();
+    for side in [0, 1] {
+        let m = way.members[side];
+        let at = placements.get(m).copied().flatten();
+        match (meshes.get(&m), at) {
+            (Some(Ok(mesh)), Some(at)) => {
+                let own = at.compose(&way.on[side]);
+                flanks.push(Flanks::of(&drive.gears[side], mesh, &own));
+            }
+            (Some(Err(why)), _) => {
+                return unknown(format!(
+                    "the finished part of the {} gear could not be read ({why}), so nobody knows whether its \
+                     teeth are there",
+                    ["first", "second"][side]
+                ));
+            }
+            _ => return unknown("a gear has no place in the assembly".into()),
+        }
+    }
+    match drive.hold(&way.frames, [&flanks[0], &flanks[1]], way.turn) {
+        Hold::Whole { ratio } => {
+            let how = match way.turn {
+                Some([lo, hi]) => format!(
+                    "over the whole way ({:.2}° to {:.2}° of the first gear)",
+                    shown(lo),
+                    shown(hi)
+                ),
+                None => "at every angle".into(),
+            };
+            let said_of = format!(
+                "the finished teeth hold each other {how}: contact ratio {ratio:.2}, {} teeth on {}",
+                drive.gears[0].teeth, drive.gears[1].teeth
+            );
+            said(Status::Pass, Some(ratio), said_of)
+        }
+        Hold::TooMany => unknown(
+            "more than a million pairs of teeth meet on the way: give the pivots of the train a range".into(),
+        ),
+        Hold::Gap(gap) => said(Status::Fail, None, why_not(drive, way, &gap)),
+    }
+}
+
+/// An angle in degrees as it is written (no `-0.00`).
+fn shown(angle: f64) -> f64 {
+    (angle.to_degrees() * 100.0).round() / 100.0 + 0.0
+}
+
+/// What the message says of teeth that let go of each other.
+fn why_not(drive: &GearDrive, way: &Way, gap: &Gap) -> String {
+    let name = |side: usize| ["first", "second"][side];
+    let mut teeth: Vec<String> = Vec::new();
+    for short in &gap.short {
+        let gear = &drive.gears[short.side];
+        let angle = 360.0 * short.tooth as f64 / f64::from(gear.teeth);
+        let there = match short.there {
+            None => "its flank is not there as it is drawn".to_string(),
+            Some([lo, hi]) => format!("its drawn flank is there from {lo:.3}mm to {hi:.3}mm"),
+        };
+        teeth.push(format!(
+            "the tooth of the {} gear at {angle:.2}° (from the first one that `spur_gear` draws) would be touched \
+             at a radius of {:.3}mm, and {there}",
+            name(short.side),
+            short.at
+        ));
+        if teeth.len() == 2 {
+            break;
+        }
+    }
+    let which = match teeth.is_empty() {
+        true => String::new(),
+        false => format!(": {}", teeth.join("; ")),
+    };
+    let ranged = match way.turn {
+        Some(_) => "",
+        None => {
+            " No pivot of the train has a range, so every tooth is needed: give the driving one the range that it has"
+        }
+    };
+    format!(
+        "the teeth on the finished parts let go of each other: with the first gear turned by {:.2}° from where it \
+         is drawn no pair of teeth touches over {:.2} of a tooth pitch{which}. A pair counts where both flanks are \
+         there over at least {:.3}mm of their width.{ranged}",
+        shown(gap.turn),
+        gap.pitches,
+        drive.least_overlap()
+    )
+}

@@ -21,6 +21,7 @@ use crate::diag::{Diagnostic, Label};
 use crate::gear_drive::{GearDrive, ON_GEAR_MM};
 use crate::ir::{ConnectorKind, Design, MechKind};
 use crate::seating::GearSeat;
+use std::collections::BTreeMap;
 
 /// Two turns (rad) no farther apart than this are one pose.
 const SAME_POSE: f64 = 1e-7;
@@ -50,8 +51,10 @@ pub(crate) struct Mesh {
     pub(crate) members: [usize; 2],
     /// The frames of the gears in the world.
     pub(crate) frames: [Transform; 2],
-    /// Its equation: the pivots and their coefficients.
+    /// Its equation: the pivots and their coefficients, those on the axis of gear 0 first.
     row: Vec<(usize, i128)>,
+    /// How many of them are on the axis of gear 0.
+    first: usize,
 }
 
 /// Why the equation of a `gear_drive` cannot be set up.
@@ -106,7 +109,7 @@ impl Order<'_> {
 }
 
 /// (`0` of two zeros.)
-fn gcd(mut a: i128, mut b: i128) -> i128 {
+pub(crate) fn gcd(mut a: i128, mut b: i128) -> i128 {
     while b != 0 {
         (a, b) = (b, a % b);
     }
@@ -312,7 +315,7 @@ pub(crate) fn mesh(
     })?;
     // Along the way first pivots on the axis of gear 0, then on that of gear 1.
     let mut row: Vec<(usize, i128)> = Vec::new();
-    let mut side = 0;
+    let (mut first, mut side) = (0, 0);
     for (edge, down) in way {
         if let (EdgeMotion::Fixed(_), Some(why)) = (&edge.motion, not_rigid(design, edge)) {
             return Err(wrong(why));
@@ -349,6 +352,7 @@ pub(crate) fn mesh(
         }
         let to_hub = *from_is_a == down;
         row.push((*joint, if to_hub { -turn } else { turn }));
+        first += usize::from(side == 0);
     }
     if row.is_empty() {
         return Err(wrong(
@@ -362,6 +366,7 @@ pub(crate) fn mesh(
         members,
         frames,
         row,
+        first,
     })
 }
 
@@ -449,6 +454,116 @@ fn way_between(tree: &[TreeEdge], [a, b]: [usize; 2]) -> Option<Vec<(&TreeEdge, 
     }
     let down = to.into_iter().rev().map(|e| (e, true));
     Some(from.into_iter().map(|e| (e, false)).chain(down).collect())
+}
+
+/// How far a `gear_drive` is turned by its train.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Way {
+    pub(crate) drive: usize,
+    pub(crate) members: [usize; 2],
+    /// The frames of the gears on their members.
+    pub(crate) on: [Transform; 2],
+    /// The same in the world, as the machine is drawn.
+    pub(crate) frames: [Transform; 2],
+    /// The turns of the first gear about its own `+Z` against the part that carries both, from where it is
+    /// drawn (rad), that the ranges of the train allow. `None`: any.
+    pub(crate) turn: Option<[f64; 2]>,
+}
+
+/// The [`Way`] of every `gear_drive` of `graph` whose equation can be set up, all drives of the train taken
+/// together.
+pub(crate) fn ways(design: &Design, graph: &AssemblyGraph) -> Vec<Way> {
+    if graph.gears.is_empty() {
+        return Vec::new();
+    }
+    let drawn: Vec<Vec<f64>> = (design.mech_joints.iter())
+        .map(|m| vec![0.0; super::coordinate_count(m.kind)])
+        .collect();
+    let (solved, _) = crate::assembly::walk_with(design, graph, &drawn);
+    let tree = FastWalk::build(design, graph, &drawn).tree;
+    let train = Train::of(design, graph, &tree, &solved);
+    let couplings = train.couplings(&Order { design, set: &[] });
+    let way = |mesh: &Mesh| {
+        let [own, other] = [&mesh.row[..mesh.first], &mesh.row[mesh.first..]];
+        // The same teeth pass on both gears, so whatever bounds the one bounds the other.
+        let mut teeth: Option<[f64; 2]> = None;
+        for (row, sign) in [(own, 1.0), (other, -1.0)] {
+            for of in [&couplings[..], &[]] {
+                let Some(ends) = reached(design, row, of) else {
+                    continue;
+                };
+                let ends = [sign * ends[0], sign * ends[1]];
+                let [lo, hi] = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+                teeth = Some(match teeth {
+                    Some([a, b]) if a.max(lo) <= b.min(hi) => [a.max(lo), b.min(hi)],
+                    // (Ranges that never agree are told elsewhere: E0777.)
+                    Some(known) => known,
+                    None => [lo, hi],
+                });
+            }
+        }
+        let gear = design.gear_drives.get(mesh.drive)?;
+        let sense = gear.pitch(&mesh.frames)?.senses(&mesh.frames)[0];
+        let count = sense as f64 * f64::from(gear.gears[0].teeth);
+        let seat = graph.gears.iter().find(|s| s.drive == mesh.drive)?;
+        let on = |side: usize| Some(*seat.on[side].as_ref()?.1.as_ref().ok()?);
+        Some(Way {
+            drive: mesh.drive,
+            members: mesh.members,
+            on: [on(0)?, on(1)?],
+            frames: mesh.frames,
+            turn: teeth
+                .map(|t| t.map(|x| x / count))
+                .map(|[a, b]| [a.min(b), a.max(b)]),
+        })
+    };
+    let meshes = train.meshes.iter();
+    meshes.filter_map(|(_, m)| way(m.as_ref().ok()?)).collect()
+}
+
+/// The least and the greatest value of `Σ by · coordinate` over `row`, each pivot in `couplings` going as the
+/// others turn it and every other one anywhere in its range. `None`: one that has none is among them.
+fn reached(design: &Design, row: &[(usize, i128)], couplings: &[Coupling]) -> Option<[f64; 2]> {
+    let mut leads: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut sum = [0.0; 2];
+    let mut add = |[a, b]: [f64; 2]| sum = [sum[0] + a.min(b), sum[1] + a.max(b)];
+    for &(joint, by) in row {
+        let by = by as f64;
+        let Some(c) = couplings.iter().find(|c| c.pivot == joint) else {
+            *leads.entry(joint).or_default() += by;
+            continue;
+        };
+        for (lead, of) in &c.of {
+            *leads.entry(*lead).or_default() += by * of;
+        }
+        for r in &c.racks {
+            // (A rack rolls its pinion one way all along.)
+            let of = Coupling {
+                pivot: joint,
+                of: Vec::new(),
+                racks: vec![Rolled {
+                    by: by * r.by,
+                    ..*r
+                }],
+            };
+            let (lo, hi) = design.mech_joints.get(r.rail)?.range?;
+            let at = |v: f64| {
+                let mut q = vec![Vec::new(); r.rail + 1];
+                q[r.rail] = vec![v];
+                of.value(design, &q)
+            };
+            add([at(lo), at(hi)]);
+        }
+    }
+    for (joint, by) in leads {
+        // (Rounding leaves nothing of a pivot whose turns cancel.)
+        if by.abs() < 1e-9 {
+            continue;
+        }
+        let (lo, hi) = design.mech_joints.get(joint)?.range?;
+        add([by * lo, by * hi]);
+    }
+    sum.iter().all(|x| x.is_finite()).then_some(sum)
 }
 
 /// The gears and pinions of one assembly.

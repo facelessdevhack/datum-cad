@@ -13,6 +13,8 @@ use crate::gear::{gear_radii, involute_profile, GearRadii};
 use crate::ir::ShapeId;
 use crate::span::Span;
 
+pub(crate) mod flanks;
+pub mod meshing;
 pub(crate) mod parallel;
 
 /// How far (mm) a gear may sit off its axis or its teeth off the middle of the play. An angle counts
