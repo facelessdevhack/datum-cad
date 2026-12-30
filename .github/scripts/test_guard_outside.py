@@ -83,6 +83,9 @@ class Guard(unittest.TestCase):
             "cargo's settings": BEFORE | {".cargo/config.toml": "runner = 'true'"},
             "cargo's settings deeper": BEFORE | {"crates/kernel/.cargo/config.toml": "runner = 'true'"},
             "toolchain": BEFORE | {"rust-toolchain.toml": "x"},
+            "lint rules": BEFORE | {"crates/kernel/clippy.toml": "x"},
+            "how git checks files out": BEFORE | {".gitattributes": "* working-tree-encoding=UTF-16"},
+            "a list of tests in place of the built one": BEFORE | {"target/ci-tests.json": "[]"},
             "other case": BEFORE | {".GitHub/workflows/ci.yml": "x"},
             "a file in place of the folder": {"README.md": "a", ".github": "elsewhere"},
         }.items():
@@ -134,9 +137,10 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.guard(BEFORE, self.WAITS, starts=[same, other])[0], 1)
 
     def test_a_file_name_gives_the_runner_no_command(self):
-        _, out, _ = self.guard(BEFORE | {".github/a\n::add-mask::x\u202e": "x"})
+        _, out, _ = self.guard(BEFORE | {".github/a\n::add-mask::x\u202e": "x", ".github/##[error]b": "x"})
         self.assertEqual([line for line in out.splitlines() if line.startswith("::")], [out.splitlines()[-1]])
         self.assertNotIn("\u202e", out)
+        self.assertNotIn("##[", out)
 
 
 if __name__ == "__main__":

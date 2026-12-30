@@ -5,8 +5,10 @@
     guard_outside.py --dry-run BASE HEAD    only says whether it would
 
 .github/workflows/outside.yml runs it from main. It asks git for the names of the changed files, because GitHub's
-list of them ends after 3000. A name is the pull request's word too: it is printed only in quotes, with everything
-but plain ASCII escaped, so that it cannot give the runner a command.
+list of them ends after 3000. A name is the pull request's word too: it is printed only through `quoted`, so that it
+cannot give the runner a command.
+
+It does not judge the code: a pull request that weakens a test passes here, and whoever merges it has to see that.
 """
 import json
 import os
@@ -16,10 +18,11 @@ import time
 
 WORKFLOW = "ci.yml"
 # Files and folders, from the root of the repository: the workflows, their scripts, what says which run counts as a test.
-PROTECTED = (".github", ".gstack", "crates/kernel/test_all.py", "crates/kernel/bench/run.py",
-             "crates/kernel/bench/determinism.py")
-# In any folder: cargo and rustup obey them, for example a program that runs in place of every test.
-PROTECTED_NAMES = (".cargo", "rust-toolchain", "rust-toolchain.toml")
+# `target` is no part of the repository: a file there could stand in for the list of tests that the build writes.
+PROTECTED = (".github", ".gstack", "crates/kernel/test_all.py", "crates/kernel/bench", "target")
+# In any folder: git, cargo and rustup obey them, for example a program that runs in place of every test.
+PROTECTED_NAMES = (".cargo", ".clippy.toml", ".gitattributes", ".rustfmt.toml", "clippy.toml", "rust-toolchain",
+                   "rust-toolchain.toml", "rustfmt.toml")
 WAIT_S = 60  # GitHub creates the run of `ci` beside this one, so it may come a moment later
 
 
@@ -86,8 +89,13 @@ def start_tests(head):
     return waiting
 
 
+def quoted(text):
+    """Plain ASCII on one line. The runner takes `::` at the start of a line as a command, and `##[` anywhere."""
+    return ascii(text).replace("##[", "##\\x5b")
+
+
 def reason(error):
-    return ascii(getattr(error, "stderr", "") or str(error))
+    return quoted(getattr(error, "stderr", "") or str(error))
 
 
 def main(args):
@@ -101,7 +109,7 @@ def main(args):
     if found:
         print("This pull request changes files that decide how the tests run:")
         for path in found:
-            print(f"- {ascii(path)}")
+            print(f"- {quoted(path)}")
         print("::error::The tests do not start by themselves: this pull request changes files that decide how they run "
               "(listed in the log). A maintainer has to check these changes first and can then start the tests by hand.")
         return 1
