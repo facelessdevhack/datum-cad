@@ -382,18 +382,21 @@ fn past_its_room(
     };
     // (What holds a carriage on a rail is no pin, unless it turns or slides off it.)
     let as_a_pin = !on_a_rail || matches!(held, Held::Turns | Held::Beside(..));
-    let mut pin = None;
-    if as_a_pin {
-        pin = on_pin(scene, backend, shared, asked.claim, over.unwrap_or(0.0));
-        // (A room that is passed at its stop may be another one than that of the pin.)
-        if over.is_some() && pin.as_ref().is_some_and(|pin| pin.off.is_none()) {
-            pin = on_pin(scene, backend, shared, asked.claim, 0.0);
-        }
-    }
+    let mut pin: Option<OnPin> = None;
     probe.slid.held = over;
-    let off = pin.as_ref().and_then(|pin| pin.off);
-    if let Some(off) = clear_off(scene, backend, shared, bodies, claim, off) {
-        return probe.slid_off(&me, &other, off);
+    // (A room that is passed at its stop may be another one than that of the pin: then it is off that before.)
+    for from in over.into_iter().chain([0.0]).filter(|_| as_a_pin) {
+        let on = on_pin(scene, backend, shared, asked.claim, from);
+        let off = on.as_ref().and_then(|pin| pin.off);
+        if let Some(off) = clear_off(scene, backend, shared, bodies, claim, off) {
+            return probe.slid_off(&me, &other, off);
+        }
+        if pin.as_ref().is_none_or(|pin| pin.off.is_none()) {
+            pin = on;
+        }
+        if off.is_some() && matches!(held, Held::Ends(_)) {
+            break;
+        }
     }
     // (What moves with it, but stands at its modeled angle only, stops it at no angle.)
     let rider = |m: &usize| *m != member && scene.is_untraced(*m);
@@ -700,12 +703,7 @@ fn both_ways(
         true => turns.iter().map(|&(a, b)| (-b, -a)).collect(),
         false => turns,
     };
-    let radius = |i| Some(crate::mechanism::interface_diameter(scene.design, i)? / 2.0);
-    let pin = radius(conn.a).zip(radius(conn.b)).map(|(a, b)| Bore {
-        still: is_pin,
-        pin: a.min(b),
-        bore: a.max(b),
-    });
+    let pin = bore_of(scene, conn, is_pin);
     // (A second guide of the same two bodies stops the turn, as far as both leave it.)
     let tied = beside_it(scene, ci).filter(|_| turns != [ANY]);
     let measured = rail || tied.is_some();
@@ -733,8 +731,16 @@ fn both_ways(
     Some(rooms(&mut source, &carriage, &read))
 }
 
+/// The pin and the bore that the locators of `conn` are, if they are round ones. `still`: it is the pin that moves.
+fn bore_of(scene: &Scene, conn: &crate::ir::Connector, still: bool) -> Option<Bore> {
+    let radius = |i| Some(crate::mechanism::interface_diameter(scene.design, i)? / 2.0);
+    let (a, b) = radius(conn.a).zip(radius(conn.b))?;
+    let (pin, bore) = (a.min(b), a.max(b));
+    Some(Bore { still, pin, bore })
+}
+
 /// Whether a claimant that is off its guide after `at` mm by the shape of its locators is still by a wall as close as that
-/// guide ([`cage::is_by_its_guide`]): then it is not shown to be loose.
+/// guide ([`cage::is_by_its_guide`]): then it is not shown to be loose. Off a pin it is off its guide, whatever else is near.
 fn is_by_its_guide(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
@@ -753,6 +759,11 @@ fn is_by_its_guide(
         backend,
         seen: &mut shared.seen,
     };
+    let conn = scene.design.connectors.get(claim.connector);
+    let pin = conn.and_then(|conn| bore_of(scene, conn, is_first));
+    if pin.is_some_and(|pin| cage::pin_of(&mut source, &joint, (&own, &theirs), pin).is_some()) {
+        return false;
+    }
     let d = cage::direction(claim.axis);
     let of = ((member, claim.partner), &joint, d);
     cage::is_by_its_guide(&mut source, (&own, &theirs), of, at)
@@ -831,13 +842,8 @@ pub(super) fn rooms(
         // About the middle of all that guides it. (One that turns far turns about its pin.) Where its locators are a
         // pin and its bore, whichever of the two has it, then as one that may get thinner.
         Some(pin) => {
-            let still = !pin.still;
             let (mine, other) = &read.parts[1];
-            let mut is_a_pin = |of: &Bore| cage::is_a_pin(source, &read.joint, (mine, other), *of);
-            match [pin, Bore { still, ..pin }]
-                .into_iter()
-                .find(|of| is_a_pin(of))
-            {
+            match cage::pin_of(source, &read.joint, (mine, other), pin) {
                 Some(of) => vec![
                     guides(None, By::BesidePin(of, read.joint)),
                     guides(joint, By::BesidePin(of, read.joint)),

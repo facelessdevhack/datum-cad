@@ -4089,7 +4089,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   part that goes round something there, like a clip open to one side round its bar, has to go round it everywhere.
   A part that has left its bore, its groove or its keepers, or that slips off its pin or its bar through an open
   side, and that only a wider box keeps in the machine, is INDETERMINATE ("not shown to be on its
-  pin / guide all that way"). The stop must be in the way at every angle the part can turn to (any for a
+  pin / guide all that way"). Where nothing is shown to keep it, a part that is off its pin with nothing in
+  its way is loose (`E0366`), whatever stop comes later. The stop must be in the way at every angle the part can turn to (any for a
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
   The play of a `rail`'s guide lets its carriage move sideways and turn a little about the way: a stop
