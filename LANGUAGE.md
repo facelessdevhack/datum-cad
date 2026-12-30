@@ -2191,11 +2191,16 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     rounding of that radius. Where faces meet at a flat angle they end in one common edge instead: between two spline
     faces (at `0.3mm` up to 13 degrees), beside a flat or round face up to 2.5 degrees. Without a clearance the part
     fits without play. In a crease of the part tighter than the clearance the block does not reach in as far.
-  - **What the clearance is exact to.** On the faces to 1 % of it and at most 0.002 mm, and next to a flat or
-    round face never more than 0.1 % too little. The upright walls stand on the outline, which is a new curve: none is
-    nearer to the part than the clearance less 0.003 mm (less a quarter of a clearance below 0.012 mm). Measured on a
-    scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to 0.3016 mm on the faces, at least 0.2997 mm
-    beside the walls.
+  - **What the clearance is exact to.** No place of the result may be nearer to the part than the clearance less 1 % of
+    it, or less 0.002 mm where that is less: 0.298 mm at `0.3mm`, 0.0495 mm at `0.05mm`. (0.00002 mm more are allowed,
+    for so much a new curve may be off.) This is measured on every result, against the part as it was given, and what is
+    nearer is refused. The places are all along the edges of the result: at both ends of each, 1/16 of the clearance from
+    there and then always twice as far, no farther apart than 1/25 of the part's width, and along the upright walls 1/100.
+    At three places of each wall all of the part goes by. On the faces there are up to about 20,000 places more. What is
+    too near between these places, in the middle of a face above all, is not seen. Too much play is not measured on the result.
+    The grown faces and roundings are held one by one against the same 1 % and 0.002 mm, and what would stay empty by no
+    more than 0.002 mm is filled. Measured on a scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to
+    0.3016 mm on the faces, at least 0.2997 mm beside the walls.
   - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
     the part begins, end where the part ends plus the travel, and be solid in between, and there the travel must have
     closed every gap of the part. The places are the middles of up

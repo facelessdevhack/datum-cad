@@ -166,8 +166,9 @@ The C++ side has none, and says so (`E0967`). With a clearance the part is grown
 kernel's offset: that one can come out valid and still lack a piece, or run through itself.
 
 Several attempts are made (`swept/ladder.rs`), and none passes unchecked: the volume has to be a valid solid seen from both sides, is
-held against the part in the middles of triangles and 0.003 mm beside its walls and edges (`swept/check.rs`), and a block is cut with it once,
-by the boolean of a `cut` (`swept/cavity.rs`). A border that cannot be drawn does not end an attempt: it is noted with its place, so that
+held against the part in the middles of triangles and 0.003 mm beside its walls and edges (`swept/check.rs`), with a clearance its
+distance from the part as it was given is measured all along its edges and on its faces (`swept/play.rs`: the grown part is not taken for
+right), and a block is cut with it once, by the boolean of a `cut` (`swept/cavity.rs`). A border that cannot be drawn does not end an attempt: it is noted with its place, so that
 the mending gets all places at once. A part with more than 5,000 faces is mended after its first attempt (`swept/mend.rs`) and refused if
 that does not do, any other after all of them. The lowering tells the user where, and the geometry cache keeps that beside the shape
 (`datum-core/src/geom/mends.rs`). All of it has a limit of work of its own, which grows with the faces of the part.
@@ -183,7 +184,8 @@ with two numbers contradict each other at some part, and the borders there do no
 | Is a narrow region there at all? | `is_a_line` in `borders.rs` |
 | Where does a fold end? | `straight_on` in `curves.rs` |
 | One layer of a face over a place, or two? | `Search::from` in `locate.rs` |
-| How far from the clearance may something grown be? | `may_stray` in `grower.rs`. `held.rs` holds every grown edge and face against it and fits again what is off. |
+| How far from the clearance may something grown be? | `may_stray` in `grower.rs`: 1 %, and at most 0.002 mm. `held.rs` holds every grown edge and face against it and fits again what is off. |
+| How near to the part may a result be? | `least` in `play.rs`: the clearance less that, and less the 0.00002 mm that a curve of the sweep may be off. |
 
 Open:
 

@@ -332,7 +332,7 @@ impl Grower {
 
     /// How far (mm) from the distance anything that is grown may be: as far as a common border, or as a corner here goes.
     pub fn may_stray(&self) -> f64 {
-        (self.by * LOOSER).min(FARTHEST).max(self.stray)
+        may_stray(self.by).max(self.stray)
     }
 
     pub fn is_tight(&self) -> bool {
@@ -663,6 +663,11 @@ pub(super) fn together(normals: impl IntoIterator<Item = (Vec3, bool)>) -> Answe
     } else {
         mean
     })
+}
+
+/// mm nearer than the distance or farther that something may be that is grown `by` that.
+pub(super) fn may_stray(by: f64) -> f64 {
+    (by * LOOSER).min(FARTHEST)
 }
 
 /// Whether faces that turn by `turn` (radians) at an edge have a common border when they are moved out `by` a distance.

@@ -1195,7 +1195,7 @@ pub(in crate::swept) mod tests {
     use occt_gp::{Ax1, Trsf};
     use occt_prim::api::{MakeBox, MakeOneAxis};
 
-    use super::super::check::differences;
+    use super::super::check::{differences, located};
     use super::super::settle::settle;
     use super::super::Options;
     use super::*;
@@ -1232,7 +1232,7 @@ pub(in crate::swept) mod tests {
             .unwrap()
             .is_valid_shape()
             .unwrap());
-        let (wrong, all) = differences(&sweep, &result, TRAVEL).unwrap();
+        let (wrong, all) = differences(&sweep, &located(&sweep, &result).unwrap(), TRAVEL).unwrap();
         assert!(wrong.is_empty(), "{} of {all} places differ", wrong.len());
         let more = signed_volume(&result).unwrap() - signed_volume(&exact).unwrap();
         (post, result, more)
@@ -1420,7 +1420,12 @@ pub(in crate::swept) mod tests {
         };
         let result = sweep.run(&s, TRAVEL).unwrap();
         assert!(settle(&result).unwrap());
-        assert!(differences(&sweep, &result, TRAVEL).unwrap().0.is_empty());
+        assert!(
+            differences(&sweep, &located(&sweep, &result).unwrap(), TRAVEL)
+                .unwrap()
+                .0
+                .is_empty()
+        );
         let more = signed_volume(&result).unwrap() - signed_volume(&exact).unwrap();
         assert!(more > 0.0 && more < 0.05f64.powi(3), "{more:e}");
     }

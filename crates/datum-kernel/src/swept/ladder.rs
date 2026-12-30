@@ -20,11 +20,12 @@ use occt_topo::brep::tool;
 use occt_topo::{topods, Explorer, Shape, ShapeEnum};
 
 use super::cavity::no_cavity;
-use super::check::{differences, walls_too_near, Given, Near};
+use super::check::{differences, located};
 use super::corners::NOTHING;
 use super::gaps::TOUCHING;
 use super::grow::{face_count, grown, ways, Source, Way};
 use super::mend::{gathered, Fault, Limits, Post};
+use super::play::{too_near, Given, Near};
 use super::settle::{loosest, settle};
 use super::spots::{spots, without_extent, Spot};
 use super::{Options, Place, Step, Stop, Sweep, SCAN};
@@ -588,7 +589,8 @@ impl Trial {
             }
             return Err(Stop::Wrong(why.into(), None));
         }
-        let (places, all) = differences(sweep, &result, travel)?;
+        let is = located(sweep, &result)?;
+        let (places, all) = differences(sweep, &is, travel)?;
         if !places.is_empty() {
             let wrong = places.len();
             faults.extend(
@@ -599,15 +601,26 @@ impl Trial {
             return Err(Stop::Wrong(why, None));
         }
         if let Some(given) = &self.given {
-            let (near, all) = walls_too_near(sweep, given)?;
-            let least = near.iter().map(|x| x.gap).fold(f64::INFINITY, f64::min);
-            if !near.is_empty() {
+            let (near, all) = too_near(sweep, &is, given)?;
+            if let Some(nearest) = near.first() {
+                let what = if nearest.on_face {
+                    "the grown part"
+                } else {
+                    "a wall"
+                };
                 let why = format!(
-                    "a wall is {least:.4} mm from the part, less than the clearance, at {} of {all} places",
+                    "{what} is {:.4} mm from the part, less than the clearance, at {} of {all} places",
+                    nearest.gap,
                     near.len()
                 );
-                let fault =
-                    |x: Near| Fault::new(x.at, x.seen, "a wall too near to the part".into());
+                // Another attempt has the same grown part.
+                if let Some(wrong) = near.iter().find(|x| x.on_face) {
+                    return Err(Stop::Unusable(why, Some(Place::Part(wrong.at))));
+                }
+                let fault = |x: Near| {
+                    let at = [x.at.x(), x.at.y()];
+                    Fault::new(at, x.seen, "a wall too near to the part".into())
+                };
                 faults.extend(near.into_iter().take(SPOTS).map(fault));
                 return Err(Stop::Wrong(why, None));
             }
@@ -1039,6 +1052,33 @@ pub(super) mod tests {
             .unwrap());
         assert!(!mends[0].is_flat && mends[0].outside < 1.1e-3 && mends[0].width < 0.02);
         assert!((mends[0].at[0] - 4.0).abs() < 0.01 && (mends[0].at[1] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_grown_part_that_is_too_near_is_not_tried_again() {
+        let sized = |more: f64| -> Shape {
+            let made = occt_prim::api::MakeBox::new(10.0, 8.0, 6.0 + more).solid();
+            made.unwrap().into_shape()
+        };
+        let with = |more: f64| {
+            let source = grown(&sized(0.0), 0.3, Way::Exact).unwrap().unwrap();
+            let mut trial = Trial::new(source, Way::Exact, u64::MAX);
+            trial.given = Some(Given::new(&sized(more), 0.3, Trsf::default()));
+            let now = trial.left.pop_front().unwrap();
+            (trial.attempt(now, 20.0).unwrap(), trial)
+        };
+        // 0.3 mm less 1 % is too far off, 0.002 mm are the most.
+        assert!(matches!(with(1.9e-3).0, Outcome::Done(_)));
+        let (Outcome::Failed(why), trial) = with(5e-3) else {
+            panic!("it was handed out");
+        };
+        assert!(
+            why.starts_with("the grown part is 0.2950 mm from the part, less than the clearance"),
+            "{why}"
+        );
+        assert!(trial.left.is_empty());
+        let (at, _) = trial.place(&Trsf::default()).unwrap();
+        assert!((at.z() - 6.3).abs() < 1e-3, "{}", at.z());
     }
 
     #[test]

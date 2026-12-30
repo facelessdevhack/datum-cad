@@ -1,0 +1,490 @@
+//! Whether a swept volume has its clearance: held against the part as it was given.
+//!
+//! `check.rs` says that a result is the volume of the grown part. Whether that one was grown right it cannot say: where a
+//! rounding stands too near, or two faces were not cut against each other, both have the same fault. And it lets 0.003 mm of
+//! height pass, which is much beside a small clearance. So nothing of the growing is taken for granted here. Only the part as
+//! it was given counts, and how far that is from the result.
+//!
+//! A place of the result is held against the part where that stands at its end of the move: there the two would touch. A wall
+//! has the part go by, so at some places of each an upright line counts as well, along all that passes there. All of that
+//! has to be at the clearance from the part, less what the growing may stray and what the sweep fits its curves to
+//! ([`least`]). This is the one place that says how much play a result has.
+//!
+//! What is wrong ends at an edge or a corner nearly always: two faces that were not cut are nearest to the part where they end,
+//! and so is a rounding that stands askew. So the places are all along the borders, closer and closer to both ends of each
+//! ([`along`]): the piece of a ball at a corner can be a small part of the clearance wide. And there are some on every face.
+
+use std::sync::OnceLock;
+
+use occt_brepbuilder::{MakeEdge, MakeVertex};
+use occt_brepextrema::nearest::{nearest, within, Body};
+use occt_geom::GeomCurve;
+use occt_gp::{Pnt, Pnt2d, Trsf};
+use occt_topo::Shape;
+
+use super::check::{APART, PLACES, SHARED};
+use super::grower::may_stray;
+use super::{each, only, Chain, Fitted, Kind, Life, Options, Step, Sweep};
+use crate::error::Answer;
+
+/// Part of the clearance: so far from the end of a border is the place next to it. The next one is twice as far, and so on.
+const CLOSEST: f64 = 1.0 / 16.0;
+/// A border is measured in so many steps.
+const STEPS: usize = 32;
+/// Parts of the way along a wall at which a line is held against the part. (Along a face that stands upright it takes a
+/// hundred times as long as a place.)
+const PASSED: [f64; 3] = [0.17, 0.5, 0.83];
+/// Of so many places that are too near it is looked how near they are.
+const TOLD: usize = 40;
+
+/// mm that every place of a result is from the part at least.
+pub(super) fn least(clearance: f64) -> f64 {
+    clearance - may_stray(clearance) - Options::default().fit
+}
+
+/// The part as it was given, with the clearance (mm) that it was grown by.
+pub(super) struct Given {
+    solid: Shape,
+    clearance: f64,
+    /// Turns what is seen along the move back to where that part is.
+    back: Trsf,
+    /// Made when it is asked for: most attempts that fail never get so far.
+    body: OnceLock<Body>,
+}
+
+impl Given {
+    pub fn new(solid: &Shape, clearance: f64, back: Trsf) -> Given {
+        Given {
+            solid: solid.clone(),
+            clearance,
+            back,
+            body: OnceLock::new(),
+        }
+    }
+
+    fn body(&self) -> Answer<&Body> {
+        if self.body.get().is_none() {
+            let _ = self.body.set(Body::new(&self.solid)?);
+        }
+        match self.body.get() {
+            Some(body) => Ok(body),
+            None => crate::error::fail!("the part has no body to measure against"),
+        }
+    }
+}
+
+/// An upright line, or only a place, that has to keep the clearance. It stands beside the part before that moves.
+struct Line {
+    low: Pnt,
+    high: Pnt,
+    seen: [bool; 2],
+    on_face: bool,
+}
+
+impl Line {
+    fn body(&self) -> Step<Body> {
+        let (a, b) = (&self.low, &self.high);
+        let shape: Shape = if a.distance(b) < 1e-7 {
+            MakeVertex::new(a).into()
+        } else {
+            MakeEdge::from_points(a, b)?.edge()?.clone().into()
+        };
+        Ok(Body::new(&shape)?)
+    }
+}
+
+/// A place of the result that is too near to the part.
+pub(super) struct Near {
+    /// Beside the part before it moves.
+    pub at: Pnt,
+    /// From where it is seen.
+    pub seen: [bool; 2],
+    /// mm from the part.
+    pub gap: f64,
+    /// It is on a face of the grown part, or on an edge between two: that was grown wrong. Else it is on a wall.
+    pub on_face: bool,
+}
+
+/// The places of the result that are nearer to the part than [`least`], the nearest first, and at how many that was
+/// measured. `part` is the sweep that made the result, and `result` that with its mesh.
+pub(super) fn too_near(part: &Sweep, result: &Sweep, given: &Given) -> Step<(Vec<Near>, usize)> {
+    let (by, back) = (given.clearance, &given.back);
+    let reach = least(by);
+    let body = given.body()?;
+    let borders: Vec<&Chain> = (part.chains.iter().zip(&part.life))
+        .filter(|(_, life)| **life == Life::Alive)
+        .map(|(c, _)| c)
+        .collect();
+    let mut lines = Vec::new();
+    for of_border in each(borders.len(), |i| part.lines_of_border(borders[i], by)) {
+        lines.extend(of_border?);
+    }
+    lines.extend(inside_faces(result, part.travel));
+    let all = lines.len();
+    let is_near = each(all, |i| -> Step<bool> {
+        let line = lines[i].body()?;
+        // Where all of the line is just as far from the part as `reach`, `within` cannot tell and fails. How far it is can be
+        // told.
+        Ok(match within(body, &line, back, reach) {
+            Ok(place) => place.is_some(),
+            Err(_) => nearest(body, &line, back)?.is_some_and(|p| p.distance <= reach),
+        })
+    });
+    let mut near = Vec::new();
+    for (line, is_near) in lines.into_iter().zip(is_near) {
+        if is_near? {
+            near.push(line);
+        }
+    }
+    let gaps = each(near.len(), |i| -> Step<f64> {
+        if i >= TOLD {
+            return Ok(reach);
+        }
+        let place = nearest(body, &near[i].body()?, back)?;
+        Ok(place.map_or(reach, |p| p.distance))
+    });
+    let mut out = Vec::new();
+    for (line, gap) in near.into_iter().zip(gaps) {
+        out.push(Near {
+            at: line.low,
+            seen: line.seen,
+            gap: gap?,
+            on_face: line.on_face,
+        });
+    }
+    out.sort_by(|a, b| a.gap.total_cmp(&b.gap));
+    Ok((out, all))
+}
+
+/// Some places inside of every face of the result that does not stand upright.
+fn inside_faces(result: &Sweep, travel: f64) -> Vec<Line> {
+    let faces = || result.faces.iter().enumerate().filter(|(_, f)| !f.side);
+    let every = faces().map(|(_, f)| f.t0.len()).sum::<usize>() / PLACES + 1;
+    let mut out = Vec::new();
+    for (i, f) in faces() {
+        for t in f.t0.iter().step_by(every) {
+            occt_parallel::tick();
+            let sum = |of: fn(&Pnt2d) -> f64| t.iter().map(|k| of(&f.uv[*k])).sum::<f64>();
+            let middle = Pnt2d::new(sum(|q| q.x()) / 3.0, sum(|q| q.y()) / 3.0);
+            let p = f.at(middle);
+            let is_known = (p.x() + p.y() + p.z()).is_finite();
+            // A triangle can reach over the outline of its face, where that is round.
+            if !is_known || !result.inside(i, middle.x(), middle.y()) {
+                continue;
+            }
+            let m = usize::from(f.normal_z(middle.x(), middle.y()) > 0.0);
+            let up = if m == 1 { travel } else { 0.0 };
+            let at = Pnt::new(p.x(), p.y(), p.z() - up);
+            out.push(Line {
+                low: at,
+                high: at,
+                seen: only(m),
+                on_face: true,
+            });
+        }
+    }
+    out
+}
+
+/// Places all along a border: its two ends, then ever farther from them from [`CLOSEST`] on, and no farther apart than
+/// `longest`.
+fn along(border: &Fitted, clearance: f64, longest: f64) -> Step<Vec<Pnt>> {
+    let Some(line) = &border.c else {
+        return Ok(Vec::new());
+    };
+    let at = |w: f64| line.d0(border.t0 + (border.t1 - border.t0) * w);
+    let mut ends = Vec::with_capacity(STEPS + 1);
+    for i in 0..=STEPS {
+        occt_parallel::tick();
+        ends.push(at(i as f64 / STEPS as f64)?);
+    }
+    let long: Vec<f64> = ends.windows(2).map(|p| p[0].distance(&p[1])).collect();
+    let whole: f64 = long.iter().sum();
+    if !whole.is_finite() || whole <= 0.0 {
+        return Ok(Vec::new());
+    }
+    let mut ways = vec![0.0, whole / 2.0, whole];
+    let mut far = clearance * CLOSEST;
+    while far < whole / 2.0 {
+        ways.extend([far, whole - far]);
+        far *= 2.0;
+    }
+    let count = (whole / longest).ceil().min(1e6) as usize;
+    ways.extend((1..count).map(|i| whole * i as f64 / count as f64));
+    ways.sort_by(f64::total_cmp);
+    // Two of them can be as good as one.
+    ways.dedup_by(|b, a| *b - *a < clearance * CLOSEST / 2.0 && *b < whole);
+    let (mut step, mut before) = (0, 0.0);
+    let mut places = Vec::with_capacity(ways.len());
+    for to in ways {
+        occt_parallel::tick();
+        while step + 1 < STEPS && before + long[step] < to {
+            before += long[step];
+            step += 1;
+        }
+        let part = ((to - before) / long[step].max(1e-300)).clamp(0.0, 1.0);
+        places.push(at((step as f64 + part) / STEPS as f64)?);
+    }
+    Ok(places)
+}
+
+impl Sweep {
+    /// The places of a border of the result, and of a wall the lines.
+    fn lines_of_border(&self, c: &Chain, clearance: f64) -> Step<Vec<Line>> {
+        let longest = APART * f64::hypot(self.hi[0] - self.lo[0], self.hi[1] - self.lo[1]);
+        let line = |p: &Pnt, low: f64, high: f64| Line {
+            low: Pnt::new(p.x(), p.y(), low.min(high)),
+            high: Pnt::new(p.x(), p.y(), low.max(high)),
+            seen: match c.kind {
+                Kind::Outline => [true; 2],
+                _ => only(c.m),
+            },
+            on_face: c.kind == Kind::Shared,
+        };
+        let place = |p: &Pnt| line(p, p.z(), p.z());
+        if c.kind == Kind::Shared {
+            let places = along(&c.lo, clearance, longest * SHARED)?;
+            return Ok(places.iter().map(place).collect());
+        }
+        let low = along(&c.lo, clearance, longest)?;
+        // The upper border of the outline is where the part ends after the move.
+        let up = match c.kind {
+            Kind::Outline => self.travel,
+            _ => 0.0,
+        };
+        let mut high = along(&c.hi, clearance, longest)?;
+        for p in &mut high {
+            *p = Pnt::new(p.x(), p.y(), p.z() - up);
+        }
+        let mut out: Vec<Line> = low.iter().chain(&high).map(place).collect();
+        let (from, to) = (self.lo[2] - 1.0, self.hi[2] + 1.0);
+        for part in PASSED {
+            let p = low.get((part * low.len() as f64) as usize);
+            // Of what is seen from one side only the part has something on the other side of the wall.
+            out.extend(p.map(|p| match (c.kind, c.m) {
+                (Kind::Outline, _) => line(p, from, to),
+                (_, 0) => line(p, from, p.z().max(height_beside(&high, p))),
+                _ => line(p, p.z().min(height_beside(&high, p)), to),
+            }));
+        }
+        Ok(out)
+    }
+}
+
+/// How high the border is that goes through these places, beside `p`: no farther from `p` than it is there.
+fn height_beside(border: &[Pnt], p: &Pnt) -> f64 {
+    occt_parallel::ticks(1 + border.len() / 16);
+    let mut nearest = (f64::INFINITY, p.z());
+    for ends in border.windows(2) {
+        let (a, b) = (&ends[0], &ends[1]);
+        let (x, y) = (b.x() - a.x(), b.y() - a.y());
+        let (to_x, to_y) = (p.x() - a.x(), p.y() - a.y());
+        let along = ((to_x * x + to_y * y) / (x * x + y * y).max(1e-300)).clamp(0.0, 1.0);
+        let off = (to_x - along * x).hypot(to_y - along * y);
+        if off < nearest.0 {
+            let is_first = (a.z() - p.z()).abs() < (b.z() - p.z()).abs();
+            nearest = (off, if is_first { a.z() } else { b.z() });
+        }
+    }
+    nearest.1
+}
+
+#[cfg(test)]
+mod tests {
+    use occt_brepbuilder::make_solid::MakeSolid;
+    use occt_brepbuilder2::brep_lib::orient_closed_solid;
+    use occt_brepbuilder2::find_surface::make_face_wire;
+    use occt_brepbuilder2::make_wire::MakeWire;
+    use occt_gp::{Ax1, Dir};
+    use occt_sewing::Sewing;
+    use occt_topo::Shell;
+
+    use super::super::check::tests::balls;
+    use super::super::check::{differences, located};
+    use super::super::grow::{grown, Way};
+    use super::*;
+    use crate::brep::is_valid;
+    use crate::transforms::transformed;
+
+    #[test]
+    fn a_wall_is_no_nearer_to_the_part_than_the_clearance() {
+        let mut grown = Sweep::default();
+        let result = grown.run(&balls(10.3, 4.3), 30.0).unwrap();
+        let is = located(&grown, &result).unwrap();
+        let near = |given: &Shape| {
+            let given = Given::new(given, 0.3, Trsf::default());
+            too_near(&grown, &is, &given).unwrap()
+        };
+        let (none, all) = near(&balls(10.0, 4.0));
+        assert!(none.is_empty() && all > 100, "{} of {all}", none.len());
+        assert!(near(&balls(10.0019, 4.0019)).0.is_empty());
+        assert!(!near(&balls(10.0021, 4.0)).0.is_empty());
+        // The wall beside the small ball is seen from below only. That of the outline is seen from both sides, and the one
+        // beside the small ball ends at the large one.
+        for (part, radii) in [
+            (balls(10.0, 4.2), vec![4.3]),
+            (balls(10.2, 4.0), vec![4.3, 10.3]),
+        ] {
+            let mut near = near(&part).0;
+            // Of the others it is not looked how near they are.
+            near.retain(|x| !x.on_face);
+            for x in near.iter().filter(|x| x.gap < least(0.3)) {
+                let radius = x.at.x().hypot(x.at.y());
+                assert_eq!(x.seen, [true, radius > 5.0]);
+                assert!((0.09..0.2).contains(&x.gap), "{}", x.gap);
+            }
+            for radius in radii {
+                let is_there = |x: &Near| (x.at.x().hypot(x.at.y()) - radius).abs() < 1e-4;
+                assert!(near.iter().any(is_there), "{radius}");
+            }
+        }
+    }
+
+    /// A block with its foot in the plane, `wide` mm along y. Its sides are spline faces, and its top is two patches that meet
+    /// over `x = middle`: of each the heights of the poles, along x and then along y.
+    fn block(ends: [f64; 2], middle: f64, wide: f64, tops: [[[f64; 4]; 4]; 2]) -> Shape {
+        let mut ctx = crate::context::empty_ctx();
+        let mut ctx = ctx.pin_mut();
+        let mut faces: Vec<Shape> = Vec::new();
+        let mut add = |poles: Vec<[f64; 3]>| {
+            let patch = ctx.surface_patch(4, poles.as_flattened()).unwrap();
+            faces.push(ctx.shape(patch).unwrap().clone());
+        };
+        let side = |line: [[f64; 3]; 4]| [line.map(|[x, y, _]| [x, y, 0.0]), line].concat();
+        let all = [0, 1, 2, 3];
+        let halves = [[ends[0], middle], [middle, ends[1]]];
+        let nets = [0, 1].map(|k| {
+            let at = |i: usize, from: f64, to: f64| from + (to - from) * i as f64 / 3.0;
+            let [a, b] = halves[k];
+            all.map(|i| all.map(|j| [at(i, a, b), at(j, 0.0, wide), tops[k][i][j]]))
+        });
+        for net in &nets {
+            add(net.concat());
+            add(side(all.map(|i| net[i][0])));
+            add(side(all.map(|i| net[i][3])));
+        }
+        add(side(nets[0][0]));
+        add(side(nets[1][3]));
+        let [a, b] = ends;
+        let foot = [
+            [a, 0.0],
+            [middle, 0.0],
+            [b, 0.0],
+            [b, wide],
+            [middle, wide],
+            [a, wide],
+        ];
+        let mut wire = MakeWire::new();
+        for (i, [x, y]) in foot.into_iter().enumerate() {
+            let [p, q] = foot[(i + 1) % foot.len()];
+            let edge = MakeEdge::from_points(&Pnt::new(x, y, 0.0), &Pnt::new(p, q, 0.0));
+            wire.add_edge(edge.unwrap().edge().unwrap()).unwrap();
+        }
+        let foot = make_face_wire(wire.wire().unwrap(), true).unwrap().1;
+        faces.push(foot.unwrap().into_shape());
+        let mut sewing = Sewing::new(1e-6, true, true, true, false);
+        for face in &faces {
+            sewing.add(face).unwrap();
+        }
+        sewing.perform().unwrap();
+        let shells = [Shell::from_shape_unchecked(sewing.sewed_shape().clone())];
+        let mut solid = MakeSolid::from_shells(&shells).unwrap().solid().clone();
+        assert!(orient_closed_solid(&mut solid).unwrap());
+        solid.into()
+    }
+
+    /// The part moved up by 10 mm with this clearance. It is grown as it lies when it is `turned` (radians): whether the kernel
+    /// can mesh a piece of a ball that lies askew depends on that. At how many places the volume differs from that of the
+    /// grown part, and how much play it lacks (mm).
+    fn lacks(part: &Shape, clearance: f64, turned: f64, way: Way) -> (usize, f64) {
+        let mut turn = Trsf::default();
+        let axis = Dir::new(0.3, -0.8, 0.52).unwrap();
+        turn.set_rotation(&Ax1::new(Pnt::new(0.0, 0.0, 0.0), axis), turned);
+        let part = transformed(part, &turn).unwrap();
+        let source = grown(&part, clearance, way).unwrap().unwrap();
+        let source = source.turned(&turn.inverted().unwrap()).unwrap();
+        let mut sweep = Sweep {
+            options: Options {
+                snap: 1e-9,
+                spread: true,
+                grown: true,
+                folded: !source.crossings.is_empty(),
+                crossings: source.crossings,
+                ..Options::default()
+            },
+            ..Sweep::default()
+        };
+        let result = sweep.run(&source.shape, 10.0).unwrap();
+        assert!(is_valid(&result).unwrap());
+        let is = located(&sweep, &result).unwrap();
+        let (wrong, _) = differences(&sweep, &is, 10.0).unwrap();
+        let (near, _) = too_near(&sweep, &is, &Given::new(&part, clearance, turn)).unwrap();
+        (wrong.len(), near.first().map_or(0.0, |x| clearance - x.gap))
+    }
+
+    #[test]
+    fn an_edge_that_turns_from_a_ridge_to_a_valley_lacks_play() {
+        // The two bilinear patches turn by 40 degrees at `y = 0`, and by 20 the other way at `y = 5`.
+        let [ridge, valley] = [20.0f64, 10.0].map(|a| 3.0 * a.to_radians().tan());
+        let height = |away: usize, j: usize| {
+            let far = j as f64 / 3.0;
+            9.0 + (valley * far - ridge * (1.0 - far)) * away as f64 / 3.0
+        };
+        let all = [0, 1, 2, 3];
+        let tops = [
+            all.map(|i| all.map(|j| height(3 - i, j))),
+            all.map(|i| all.map(|j| height(i, j))),
+        ];
+        let part = block([-3.0, 3.0], 0.0, 5.0, tops);
+        // Over the valley the two grown patches run through each other, next to the edges of the rounding.
+        let (wrong, lacks) = lacks(&part, 0.05, 1.1, Way::Left);
+        assert!(
+            wrong == 0 && (0.003..0.0031).contains(&lacks),
+            "{wrong} {lacks}"
+        );
+    }
+
+    #[test]
+    fn a_tight_valley_beside_a_flat_angle_lacks_play() {
+        // Level up to `x = 2`, from there 4.8 degrees up and round with half the clearance.
+        let (x, radius, up) = (0.011, 0.005, 4.8416f64.to_radians().tan());
+        let level = [[4.0; 4]; 4];
+        let mut round = level;
+        for j in 0..4 {
+            let bent = x * x / (6.0 * radius * [1.0, 1.0, 1.1, 1.0][j]);
+            let first = 4.0 + up * x / 3.0;
+            round[1][j] = first;
+            round[2][j] = 2.0 * first - 4.0 + bent;
+            round[3][j] = 3.0 * first - 8.0 + 2.2 * bent;
+        }
+        let part = block([0.0, 2.0 + x], 2.0, 3.0, [level, round]);
+        let (wrong, lacks) = lacks(&part, 0.01, 0.0, Way::Exact);
+        assert!(
+            wrong == 0 && (3.7e-4..3.9e-4).contains(&lacks),
+            "{wrong} {lacks}"
+        );
+    }
+
+    #[test]
+    fn the_places_of_a_border_are_closer_together_at_its_ends() {
+        let line = |long: f64| Fitted {
+            c: Some(std::sync::Arc::new(
+                occt_geom::Line::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), occt_gp::gp::DX).into(),
+            )),
+            t0: 0.0,
+            t1: long,
+            ..Fitted::default()
+        };
+        let ways = |long: f64| -> Vec<f64> {
+            let places = along(&line(long), 0.3, 3.0).unwrap();
+            places.iter().map(Pnt::x).collect()
+        };
+        let long = ways(20.0);
+        assert_eq!((long[0], long[long.len() - 1]), (0.0, 20.0));
+        for x in [0.3 / 16.0, 0.3 / 8.0, 0.3, 10.0, 19.7, 20.0 - 0.3 / 16.0] {
+            assert!(long.iter().any(|y| (x - y).abs() < 1e-9), "{x} {long:?}");
+        }
+        assert!(long.windows(2).all(|x| x[1] - x[0] < 3.0 + 1e-9));
+        assert_eq!(ways(0.01), [0.0, 0.01]);
+    }
+}

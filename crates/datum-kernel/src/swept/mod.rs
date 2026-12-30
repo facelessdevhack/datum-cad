@@ -28,6 +28,7 @@
 //! | `fit.rs` | For each chain, from corner to corner, the exact points on the surfaces beside it, and curves through them. |
 //! | `faces.rs`, `settle.rs` | Faces, walls and their edges, each shared by two faces, as a solid. |
 //! | `check.rs` | The result against the part, at places all over both and beside every border. |
+//! | `play.rs` | With a clearance: the result against the part as it was given, which has to be that far from it. |
 //! | `cavity.rs` | A block that the result is cut out of: whether a cavity comes of it. |
 //! | `ladder.rs` | The attempts, one after the other, the mending of what they leave wrong, and the limit of work. |
 //! | `spots.rs`, `mend.rs` | Where a result is wrong; one sheet carried on over the others there. |
@@ -50,8 +51,9 @@
 //! **How exact it is.** The curves between the corners are exact to [`Options::fit`]. Where two of them run closer
 //! to each other than that, no solid may come of them; there one face is carried on over the others ([`Mend`]). The
 //! check of the result looks beside every border, at places all along it: a wall that stands more than 0.003 mm beside
-//! its place there is refused, and with a clearance one that is nearer to the part than the clearance less as much. A gap
-//! that the travel leaves open by more than that is refused there, too, should `gaps.rs` have missed it.
+//! its place there is refused. A gap that the travel leaves open by more than that is refused there, too, should `gaps.rs`
+//! have missed it. With a clearance the result is held against the part as it was given as well: a place that is nearer to it
+//! than the clearance less 1 % of that, or 0.002 mm if that is less, and less [`Options::fit`], is refused ([`play::least`]).
 //!
 //! What depends on the number of faces or curves, each for the time it takes:
 //!
@@ -84,6 +86,7 @@ mod locate;
 mod map;
 mod mend;
 mod outward;
+mod play;
 mod refine;
 mod settle;
 mod source;
