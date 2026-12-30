@@ -2747,6 +2747,7 @@ impl<'a> Evaluator<'a> {
             .saturating_add(self.design.connectors.len());
         self.spend_n(scan.saturating_mul(1 + compounds) as u64, span)?;
         let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
+        let settings = crate::part_settings::PartSettings::new(&self.design);
         for (root, emit_span) in roots {
             let mut members = crate::assembly::leaf_members(&self.design, root);
             let mut groups = members.iter();
@@ -2775,7 +2776,7 @@ impl<'a> Evaluator<'a> {
             for member in members {
                 let made = match &scoped {
                     Some(resolver) => resolver.observation(member),
-                    None => self.design.emitted_leaf_manufacturing(member),
+                    None => self.design.emitted_leaf_manufacturing(&settings, member),
                 };
                 let (prior, first) = self
                     .captured_parts
@@ -3033,32 +3034,48 @@ impl<'a> Evaluator<'a> {
         s
     }
 
+    /// Pay for the walk through the earlier states of `part` that finds what it keeps of their settings
+    /// ([`crate::part_settings`]).
+    fn spend_on_states(&mut self, part: ShapeId, span: Span) -> EvalOut<()> {
+        if self.design.manufacturing.parts.is_empty() {
+            return Ok(());
+        }
+        let states = self.design.states_of(part).count();
+        self.spend_n(states as u64, span)
+    }
+
     /// A part value consumed (emitted / joined into an assembly) must agree with the
     /// manufacturing record of its geometry: two names bound to ONE part that were
     /// given different processes cannot both hold (`E0707`) — the record is keyed by
-    /// the geometry, so it would silently follow the last assignment.
+    /// the geometry, so it would silently follow the last assignment. The process that it
+    /// has without the build default: its `own`, else the one it keeps of its earlier states.
     fn check_part_process_consistent(
         &mut self,
         shape: ShapeId,
-        own: Option<&str>,
+        own: Option<String>,
         span: Span,
-    ) -> EvalOut<()> {
+    ) -> EvalOut<Option<String>> {
+        self.spend_on_states(shape, span)?;
         let recorded = self
             .design
             .manufacturing
             .parts
             .get(&shape)
             .and_then(|p| p.process.clone());
+        let kept = self.design.settings_kept_by(shape).and_then(|s| s.process);
         if let Some(recorded) = recorded {
-            // A name that assigned nothing makes the part by the BUILD DEFAULT — which
-            // agrees with a recorded assignment of that very process (W2 review: `process
-            // fdm; let b = a; b.process = fdm; emit a;` is one fdm part, not a conflict).
-            let effective = own.or(self.default_process.as_deref());
+            // A name that assigned nothing makes the part as it was before (`let b = move(a,
+            // …);`), else by the BUILD DEFAULT — which agrees with a recorded assignment of
+            // that very process (W2 review: `process fdm; let b = a; b.process = fdm; emit a;`
+            // is one fdm part, not a conflict).
+            let own = own.as_deref();
+            let effective = own.or(kept.as_deref()).or(self.default_process.as_deref());
             if effective != Some(recorded.as_str()) {
-                let here = match (own, &self.default_process) {
-                    (Some(p), _) => format!("`{p}`"),
-                    (None, Some(d)) => format!("the build default `{d}`"),
-                    (None, None) => "unassigned (no build default)".to_string(),
+                let here = match (own, &kept, &self.default_process) {
+                    (Some(p), ..) => format!("`{p}`"),
+                    (None, Some(p), _) => format!("`{p}`, as that of the part it is made from"),
+                    (None, None, Some(d)) => format!("the build default `{d}`"),
+                    (None, None, None) => "unassigned (no build default)".to_string(),
                 };
                 self.fatal(
                     format!(
@@ -3073,7 +3090,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         }
-        Ok(())
+        Ok(own.or(kept))
     }
 
     /// The checks after a DIRECT run of one function (`datum configure`, a parametric export
@@ -3991,26 +4008,17 @@ impl<'a> Evaluator<'a> {
         // emitted geometry's `ShapeId` (`None` for a pure purchased part, which has
         // no made solid) so `build -o` exports EXACTLY this deliverable, not the
         // design's last unconsumed shape.
-        match &v {
+        let process = match &v {
             Value::Part { process, shape, .. } => {
-                let own = process.clone();
-                self.check_part_process_consistent(*shape, own.as_deref(), value.span())?;
+                self.check_part_process_consistent(*shape, process.clone(), value.span())?
             }
             Value::Shape(id) => self.check_part_process_consistent(*id, None, value.span())?,
-            _ => {}
-        }
+            _ => None,
+        };
+        let process = process.or_else(|| self.default_process.clone());
         let (process, part, shape, standard_part) = match &v {
-            Value::Part {
-                process,
-                part,
-                shape,
-            } => (
-                process.clone().or_else(|| self.default_process.clone()),
-                *part,
-                Some(*shape),
-                None,
-            ),
-            Value::Shape(id) => (self.default_process.clone(), None, Some(*id), None),
+            Value::Part { part, shape, .. } => (process, *part, Some(*shape), None),
+            Value::Shape(id) => (process, None, Some(*id), None),
             Value::StandardPart(idx) => (Some("purchased".to_string()), None, None, Some(*idx)),
             other => {
                 self.fatal(
@@ -4873,10 +4881,14 @@ impl<'a> Evaluator<'a> {
                         None => Ok(Value::Unit),
                     }
                 }
-                Value::Shape(_) => match self.default_process.clone() {
-                    Some(p) => Ok(Value::Target(p)),
-                    None => Ok(Value::Unit),
-                },
+                Value::Shape(id) => {
+                    self.spend_on_states(*id, span)?;
+                    let kept = self.design.settings_kept_by(*id).and_then(|s| s.process);
+                    match kept.or_else(|| self.default_process.clone()) {
+                        Some(p) => Ok(Value::Target(p)),
+                        None => Ok(Value::Unit),
+                    }
+                }
                 other => {
                     self.fatal(
                         format!("cannot read `.process` of a {}", other.kind_name()),
@@ -4887,16 +4899,13 @@ impl<'a> Evaluator<'a> {
                 }
             };
         }
-        // W2: `part.material` reads the part's OWN material (an enclosing assembly's
-        // is only known once it is assembled — see `Design::part_manufacturing`).
+        // W2: `part.material` reads the part's OWN material, or the one it keeps of its
+        // earlier states (an enclosing assembly's is only known once it is assembled — see
+        // `Design::part_manufacturing`).
         if field == "material" {
             if let Some(shape) = base_v.as_shape() {
-                let ident = self
-                    .design
-                    .manufacturing
-                    .parts
-                    .get(&shape)
-                    .and_then(|p| p.material.clone());
+                self.spend_on_states(shape, span)?;
+                let ident = self.design.settings_of(shape).and_then(|s| s.material);
                 return match ident
                     .as_deref()
                     .and_then(crate::material::material_by_ident)
@@ -7358,17 +7367,18 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 self.design.member_names.extend(new_names);
+                let mut made_by = Vec::with_capacity(argv.len());
                 for (v, vspan) in argv.iter() {
-                    match v {
+                    made_by.push(match v {
                         Value::Part { process, shape, .. } => {
-                            let own = process.clone();
-                            self.check_part_process_consistent(*shape, own.as_deref(), *vspan)?;
+                            self.check_part_process_consistent(*shape, process.clone(), *vspan)?
                         }
                         Value::Shape(s) => self.check_part_process_consistent(*s, None, *vspan)?,
-                        _ => {}
-                    }
+                        _ => None,
+                    });
                 }
-                for (i, (v, vspan)) in argv.iter().enumerate() {
+                for (i, ((v, vspan), process)) in argv.iter().zip(made_by).enumerate() {
+                    let process = process.map(|target| Process::Fabricated { target });
                     let (sid, child) = match v {
                         // A composite-Part member: a NESTED assembly. Its union shape
                         // becomes an input of this assembly's union (the solver's
@@ -7380,24 +7390,14 @@ impl<'a> Evaluator<'a> {
                             shape,
                             ..
                         } => (*shape, *pid),
-                        // A solid-with-process leaf: record it as a leaf made part,
-                        // carrying any per-part process override it acquired.
+                        // A solid: record it as a leaf made part, with the process it has
+                        // or keeps, if any.
                         Value::Part {
-                            shape,
-                            process,
-                            part: None,
-                        } => {
-                            let p = process
-                                .as_ref()
-                                .map(|t| Process::Fabricated { target: t.clone() });
-                            (
-                                *shape,
-                                self.design.add_part(PartKind::Solid(*shape), p, *vspan),
-                            )
+                            shape, part: None, ..
                         }
-                        // A bare solid: record it as a leaf made part.
-                        Value::Shape(s) => {
-                            (*s, self.design.add_part(PartKind::Solid(*s), None, *vspan))
+                        | Value::Shape(shape) => {
+                            let kind = PartKind::Solid(*shape);
+                            (*shape, self.design.add_part(kind, process, *vspan))
                         }
                         // A purchased part joins through a connector, not as a member.
                         Value::StandardPart(_) => {
@@ -16782,9 +16782,10 @@ impl<'a> Evaluator<'a> {
     fn collect_direct_emits(&mut self, val: &Value, name: &str, span: Span) {
         match val {
             Value::Shape(id) => {
+                let kept = self.design.settings_of(*id).and_then(|s| s.process);
                 self.emits.push(EmittedDeliverable {
                     name: name.to_string(),
-                    process: self.default_process.clone(),
+                    process: kept.or_else(|| self.default_process.clone()),
                     part: None,
                     shape: Some(*id),
                     standard_part: None,

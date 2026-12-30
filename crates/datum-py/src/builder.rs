@@ -111,14 +111,11 @@ impl DesignBuilder {
         seen
     }
 
-    /// Carry part metadata (`material`, `process`, `name`) forward from a base solid
-    /// onto a modified solid (`cut`, `fillet`, `chamfer`, `move`, `bore_hole`, etc.)
-    /// so `plate.material = "pla"; plate.name = "plate"; plate -= hole(...)` works
-    /// naturally in Python without leaving duplicate names on intermediate blanks.
-    pub fn inherit_part_meta(&mut self, from: ShapeId, to: ShapeId) {
-        if let Some(spec) = self.design.manufacturing.parts.get(&from).cloned() {
-            self.design.manufacturing.parts.entry(to).or_insert(spec);
-        }
+    /// Carry the `name` forward from a base solid onto a modified solid (`cut`, `fillet`, `chamfer`,
+    /// `move`, `bore_hole`, etc.) so `plate.name = "plate"; plate -= hole(...)` works naturally in
+    /// Python without leaving duplicate names on intermediate blanks. (Its material and process are
+    /// kept by the design itself, as in `.datum`.)
+    pub fn carry_name(&mut self, from: ShapeId, to: ShapeId) {
         if let Some(name) = self.design.part_names.remove(&from) {
             self.design.part_names.entry(to).or_insert(name);
         }
@@ -915,7 +912,7 @@ pub fn make_cut(py: Python<'_>, base: &PySolid, tool: &Bound<'_, PyAny>) -> PyRe
         let id = b
             .design
             .add_shape(ShapeKind::Cut, span, vec![base_id, tool_id]);
-        b.inherit_part_meta(base_id, id);
+        b.carry_name(base_id, id);
         Ok(PySolid::new(b.id, id))
     })
 }
@@ -929,7 +926,7 @@ pub fn make_cut_opt(py: Python<'_>, base: &PySolid, tool: &Bound<'_, PyAny>) -> 
         let id = b
             .design
             .add_shape(ShapeKind::CutOpt, span, vec![base_id, tool_id]);
-        b.inherit_part_meta(base_id, id);
+        b.carry_name(base_id, id);
         Ok(PySolid::new(b.id, id))
     })
 }
@@ -1005,7 +1002,7 @@ pub fn make_move(
         b.bind_shape(id, ShapeField::Dx, &qx, span);
         b.bind_shape(id, ShapeField::Dy, &qy, span);
         b.bind_shape(id, ShapeField::Dz, &qz, span);
-        b.inherit_part_meta(sid, id);
+        b.carry_name(sid, id);
         Ok(PySolid::new(b.id, id))
     })
 }
@@ -1040,7 +1037,7 @@ pub fn make_rotate(
         b.bind_shape(id, ShapeField::Ay, &qy, span);
         b.bind_shape(id, ShapeField::Az, &qz, span);
         b.bind_shape(id, ShapeField::Angle, &qa, span);
-        b.inherit_part_meta(sid, id);
+        b.carry_name(sid, id);
         Ok(PySolid::new(b.id, id))
     })
 }
@@ -1092,7 +1089,7 @@ pub fn make_bore_hole(
             vec![sid, axis],
         );
         b.bind_shape(id, ShapeField::Bore, &qd, span);
-        b.inherit_part_meta(sid, id);
+        b.carry_name(sid, id);
         Ok(PySolid::new(b.id, id))
     })
 }
@@ -1111,7 +1108,7 @@ pub fn make_fillet(
             .design
             .add_shape(ShapeKind::Fillet { radius: qr.inner }, span, vec![sid]);
         b.bind_shape(id, ShapeField::Radius, &qr, span);
-        b.inherit_part_meta(sid, id);
+        b.carry_name(sid, id);
         Ok(PySolid::new(b.id, id))
     })
 }
@@ -1130,7 +1127,7 @@ pub fn make_chamfer(
             .design
             .add_shape(ShapeKind::Chamfer { distance: qd.inner }, span, vec![sid]);
         b.bind_shape(id, ShapeField::Distance, &qd, span);
-        b.inherit_part_meta(sid, id);
+        b.carry_name(sid, id);
         Ok(PySolid::new(b.id, id))
     })
 }
@@ -1207,7 +1204,7 @@ pub fn make_shell(
             vec![sid],
         );
         b.bind_shape(id, ShapeField::Thickness, &qt, span);
-        b.inherit_part_meta(sid, id);
+        b.carry_name(sid, id);
         Ok(PySolid::new(b.id, id))
     })
 }

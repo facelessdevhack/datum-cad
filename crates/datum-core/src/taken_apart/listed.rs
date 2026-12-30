@@ -712,7 +712,8 @@ struct Maker<'d> {
     is_in_two_forms: bool,
 }
 
-/// What is assigned to a group of the source holds in the listed design for the `union` that stands for it.
+/// How a group of the source is made ([`Design::settings_of`]) holds in the listed design for the `union` that stands
+/// for it.
 struct Assigned {
     to: ShapeId,
     from: ShapeId,
@@ -721,13 +722,10 @@ struct Assigned {
 }
 
 impl Assigned {
-    fn spec(&self, source: &Manufacturing) -> Option<PartSpec> {
-        let spec = source.parts.get(&self.from)?;
-        let back = self.turn.inverse();
-        Some(PartSpec {
-            print_up: spec.print_up.map(|up| back.apply_dir(up)),
-            ..spec.clone()
-        })
+    /// By what is assigned in this design, which has all shapes of the source.
+    fn spec(&self, design: &Design) -> Option<PartSpec> {
+        let settings = design.settings_of(self.from)?;
+        Some(settings.turned(&self.turn.inverse()))
     }
 }
 
@@ -763,12 +761,13 @@ impl Listed {
             } else {
                 let then = source.emitted_with.get(&from).map(|then| {
                     let mut then = Manufacturing::clone(then);
-                    let to = assigned.iter();
-                    let to = to.filter_map(|a| Some((a.to, a.spec(&then)?)));
-                    let to: Vec<(ShapeId, PartSpec)> = to.collect();
-                    then.parts.extend(to);
                     then.assemblies = std::mem::take(&mut self.design.manufacturing.assemblies);
-                    std::mem::replace(&mut self.design.manufacturing, then)
+                    let end = std::mem::replace(&mut self.design.manufacturing, then);
+                    let to = assigned.iter();
+                    let to = to.filter_map(|a| Some((a.to, a.spec(&self.design)?)));
+                    let to: Vec<(ShapeId, PartSpec)> = to.collect();
+                    self.design.manufacturing.parts.extend(to);
+                    end
                 });
                 let made = {
                     let here = self.design.emitted_assembly_resolver(root);
@@ -1093,14 +1092,13 @@ impl<'d> Maker<'d> {
             }
             let stands_for = match group {
                 None if parts == inputs => shape,
-                None => self.stand_for(&[shape], parts, |_| Transform::IDENTITY),
+                None => self.stand_for(&[shape], parts, Transform::IDENTITY),
                 Some(group) => {
                     let layout = &machine.layouts[group.layout];
                     let chain: Vec<ShapeId> = self.chain(shape, union);
-                    let turn = |s: ShapeId| {
-                        let way = layout.shapes.iter().find(|(x, _)| *x == s);
-                        way.map_or(Transform::IDENTITY, |(_, way)| from_to(&layout.moved, way))
-                    };
+                    let way = layout.shapes.iter().find(|(x, _)| *x == shape);
+                    let turn =
+                        way.map_or(Transform::IDENTITY, |(_, way)| from_to(&layout.moved, way));
                     let made = self.stand_for(&chain, parts, turn);
                     for &shape in chain.iter().filter(|&&s| s != union) {
                         self.on_the_way.entry(shape).or_insert(made);
@@ -1127,35 +1125,25 @@ impl<'d> Maker<'d> {
     }
 
     /// A new `union` of `parts` in the place of the shapes of a `chain`, each a move of the next one, with all that
-    /// the design keeps by their ids. `turn`: from the coordinates of the parts to those of a shape of the chain.
-    fn stand_for(
-        &mut self,
-        chain: &[ShapeId],
-        parts: Vec<ShapeId>,
-        turn: impl Fn(ShapeId) -> Transform,
-    ) -> ShapeId {
+    /// the design keeps by their ids. `turn`: from the coordinates of the parts to those of the first of the chain.
+    fn stand_for(&mut self, chain: &[ShapeId], parts: Vec<ShapeId>, turn: Transform) -> ShapeId {
         let span = chain
             .first()
             .map_or(Span::new(0, 0), |s| self.source.shapes[s.0].span);
-        let mut made = self.design.add_shape(ShapeKind::Union, span, parts);
+        let made = self.design.add_shape(ShapeKind::Union, span, parts);
         self.replaced.extend(chain);
+        // (How a group is made holds for its parts where they have nothing of their own.)
+        let assigned = chain.first().map(|&outer| Assigned {
+            to: made,
+            from: outer,
+            turn,
+        });
+        if let Some((assigned, spec)) = assigned.and_then(|a| a.spec(self.source).map(|s| (a, s))) {
+            self.design.manufacturing.parts.insert(made, spec);
+            self.assigned.push(assigned);
+        }
         for &shape in chain.iter().rev() {
             let source = self.source;
-            // (What a group is assigned holds for its parts where they have nothing of their own.)
-            if source.manufacturing.parts.contains_key(&shape) {
-                if self.design.manufacturing.parts.contains_key(&made) {
-                    made = self.design.add_shape(ShapeKind::Union, span, vec![made]);
-                }
-                let assigned = Assigned {
-                    to: made,
-                    from: shape,
-                    turn: turn(shape),
-                };
-                let spec = assigned.spec(&source.manufacturing);
-                let parts = &mut self.design.manufacturing.parts;
-                parts.extend(spec.map(|spec| (made, spec)));
-                self.assigned.push(assigned);
-            }
             let design = &mut self.design;
             if source.manufacturing.assemblies.contains(&shape) {
                 design.manufacturing.assemblies.insert(made);

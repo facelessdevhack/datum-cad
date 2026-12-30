@@ -140,6 +140,8 @@ pub mod geom_stub;
 /// The per-part naming and distinct-print rules shared by `datum export` and the
 /// parametric export (file stems, print keys, print names).
 pub mod part_plan;
+/// What a part keeps of its process, material and print orientation when it is moved, cut, rounded, ….
+mod part_settings;
 mod places;
 /// What a STEP file holds, counted in its text (every STEP datum writes is checked by it).
 pub mod step_count;
