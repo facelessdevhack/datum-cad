@@ -36,6 +36,7 @@ The client starts it and ends it with the session. One server shows one design a
 | a gap, diameter, angle, length | `measure` | `datum inspect <PATH> --ray …` |
 | wall thickness, depth, what is inside | `section` | `datum inspect <PATH> --section x=0` |
 | an overview of a design you do not know | `render` | `datum draw <PATH> -o x.png --color-by part` |
+| a slanted view, a view from below, a close-up | `render` (`camera_from`, `frame`, or `camera`); the user's camera stays | `datum draw <PATH> -o x.png --color-by part --from 1,1,-1 --frame <name>` |
 | what the user saw when they clicked | `user_view` | |
 | the user to look at something | `layout` (hide, highlight, camera, cut) | |
 | to show how it goes together | `layout` (`explode`, `step`) | `datum assembly <PATH>` prints the verified order, with the steps of a mechanism, bolts or springs; `datum draw <PATH> -o x.pdf --exploded` is a sheet of it |

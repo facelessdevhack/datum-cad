@@ -622,9 +622,32 @@ mod tests {
         out
     }
 
+    /// The viewer's named views, the pictures' and the drawing's are the same directions.
+    #[test]
+    fn a_named_side_is_upright_the_same_way_everywhere() {
+        use datum_core::draw::ViewDir;
+        for v in NamedView::ALL {
+            let turned = View::default().looking_from(v.side());
+            let up = datum_view_proto::upright(v.side());
+            assert!(dot(turned.up, up) > 0.5, "{v:?}: {:?}", turned.up);
+        }
+        for (drawn, named) in [
+            (ViewDir::Front, NamedView::Front),
+            (ViewDir::Top, NamedView::Top),
+            (ViewDir::Right, NamedView::Right),
+            (ViewDir::Iso, NamedView::Iso),
+        ] {
+            assert_eq!(<[f64; 3]>::from(drawn.dir()), named.side());
+            assert_eq!(
+                <[f64; 3]>::from(drawn.up()),
+                datum_view_proto::upright(named.side())
+            );
+        }
+    }
+
     #[test]
     fn standard_views_have_the_drawing_conventions() {
-        let check = |v, right, up| {
+        let check = |v: NamedView, right, up| {
             let view = View::default().looking_from(v.side());
             assert!(near(view.right, right), "{v:?} right {:?}", view.right);
             assert!(near(view.up, up), "{v:?} up {:?}", view.up);

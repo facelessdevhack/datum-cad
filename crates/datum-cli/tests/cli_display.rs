@@ -2911,12 +2911,10 @@ fn a_picture_from_a_chosen_side_and_one_filled_with_a_named_thing() {
     // What is on the side of `--from` is cut away: from below, what is under the plane.
     let (_, cut) = draw("cut.png", &["--from", "0,0,-1", "--section", "z=-6"]);
     let (_, kept) = draw("kept.png", &["--from", "0,0,1", "--section", "z=-6"]);
-    assert!(
-        share(&cut, "plate") > share(&kept, "pin"),
-        "{:?}",
-        cut.entries
-    );
-    assert!(share(&kept, "pin") > 0, "{:?}", kept.entries);
+    // Seen from below the plate is left; seen from above it is gone, and only cuts are there.
+    assert!(share(&cut, "plate") > 0, "{:?}", cut.entries);
+    assert_eq!(share(&kept, "plate"), 0, "{:?}", kept.entries);
+    assert!(share(&kept, "clip") > 0, "{:?}", kept.entries);
 
     let png = dir.join("no.png");
     let refused = |more: &[&str], why: &str| {
