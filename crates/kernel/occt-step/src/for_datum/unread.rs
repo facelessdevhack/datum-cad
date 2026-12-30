@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use crate::entities::step_basic::{
-    ConversionBasedUnitAndLengthUnit, ConversionBasedUnitAndPlaneAngleUnit, ProductDefinition, SiUnit,
+    ConversionBasedUnitAndLengthUnit, ConversionBasedUnitAndPlaneAngleUnit, ProductDefinition, SiUnit, SiUnitAndLengthUnit,
 };
 use crate::entities::step_repr::{
     MappedItem, NextAssemblyUsageOccurrence, ProductDefinitionShape, RepresentationRelationship,
@@ -105,7 +105,16 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
             out.push(unread(ws, r, fail));
             continue;
         }
-        // The factor of a converted unit is a reference to any entity. It must give a measure in an SI unit.
+        if let Some(units) = UnitContext::units(model, model.cast(r)) {
+            let mut lengths = units.iter().filter(|&&u| {
+                model.is_kind(u, SiUnitAndLengthUnit::CLASS) || model.is_kind(u, ConversionBasedUnitAndLengthUnit::CLASS)
+            });
+            if lengths.nth(1).is_some() {
+                out.push(unread(ws, r, "more than one unit of length in a context"));
+                continue;
+            }
+        }
+        // A conversion must lead to an SI unit of the same kind.
         let converted = [ConversionBasedUnitAndLengthUnit::CLASS, ConversionBasedUnitAndPlaneAngleUnit::CLASS];
         if converted.iter().any(|&class| model.is_kind(r, class)) {
             let status = UnitContext::default().compute_factors_of_unit(model, model.cast(r), &StepFactors::default());
