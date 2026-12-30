@@ -737,6 +737,7 @@ For a pull request from a fork `ci.yml` waits for an approval. `.github/workflow
 from main, gives it when the pull request leaves alone what decides how the tests run (`PROTECTED` in
 `.github/scripts/guard_outside.py`; a new script that `ci.yml` runs belongs there or into `.github/`). Else its
 check `guard` is red: check those files, then start the tests with "Approve and run" on the pull request.
+As main requires `guard`, bring such a change in from a branch of this repository, with its author's commits.
 A check that loops
 over every example belongs in parts (`check_in_parts!`, `crates/datum-cli/tests/in_parts/mod.rs`),
 so that it can be spread too; `DATUM_TEST_ONLY=<part of a path>` runs only those designs of it.

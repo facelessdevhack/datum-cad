@@ -40,14 +40,17 @@ class Guard(unittest.TestCase):
             subprocess.run(["git", "update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}"], check=True)
         return g.run("git", "write-tree").strip()
 
-    def guard(self, after, runs=(), starts=None):
-        """Exit code, output and approved runs for a pull request that turns BEFORE into `after`."""
-        old, new = self.tree(BEFORE), self.tree(after)
+    def guard(self, after, runs=(), starts=None, before=BEFORE, main=None):
+        """Exit code, output and approved runs for a pull request that turns `before` into `after`, on a main that
+        has turned it into `main` since."""
+        old, new, tip = self.tree(before), self.tree(after), self.tree(main or before)
         approved, real = [], g.run
 
         def answer(*command):
-            if command[:2] == ("git", "merge-base"):
+            if command == ("git", "merge-base", "--all", tip, new):
                 return "\n".join([old] if starts is None else starts)
+            if command[:2] == ("git", "merge-tree"):  # it finds the common commit itself, but these are only trees
+                return real(*command[:-2], f"--merge-base={old}", *command[-2:])
             if command[0] == "git":
                 return real(*command)
             if "POST" in command:
@@ -58,7 +61,7 @@ class Guard(unittest.TestCase):
 
         out = io.StringIO()
         with mock.patch.object(g, "run", answer), mock.patch.object(g, "WAIT_S", 0), contextlib.redirect_stdout(out):
-            code = g.main(["base", new])
+            code = g.main([tip, new])
         return code, out.getvalue(), approved
 
     WAITS = [(7, "head", "action_required")]
@@ -76,6 +79,7 @@ class Guard(unittest.TestCase):
             "deleted": without,
             "moved away": without | {"old.yml": "tests"},
             "kernel tests": BEFORE | {"crates/kernel/test_all.py": "pass"},
+            "kernel bench": BEFORE | {"crates/kernel/bench/run.py": "pass"},
             "cargo's settings": BEFORE | {".cargo/config.toml": "runner = 'true'"},
             "cargo's settings deeper": BEFORE | {"crates/kernel/.cargo/config.toml": "runner = 'true'"},
             "toolchain": BEFORE | {"rust-toolchain.toml": "x"},
@@ -91,10 +95,35 @@ class Guard(unittest.TestCase):
         runs = [(1, "head", "success"), (2, "other", "action_required"), (3, "head", None), (4, "head", "action_required")]
         self.assertEqual(self.guard(BEFORE | {"README.md": "b"}, runs)[2], ["repos/o/r/actions/runs/4/approve"])
 
-    def test_nothing_waits(self):
-        code, out, approved = self.guard(BEFORE | {"README.md": "b"})
+    def test_tests_that_run_already_are_left_alone(self):
+        code, out, approved = self.guard(BEFORE | {"README.md": "b"}, [(1, "head", None)])
         self.assertEqual((code, approved), (0, []))
         self.assertIn("No run waits", out)
+
+    def test_several_waiting_runs_are_left_to_a_maintainer(self):
+        code, _, approved = self.guard(BEFORE | {"README.md": "b"}, self.WAITS + [(8, "head", "action_required")])
+        self.assertEqual((code, approved), (1, []))
+
+    def test_without_a_run_of_the_tests_the_guard_is_red(self):
+        self.assertEqual(self.guard(BEFORE | {"README.md": "b"}, [(1, "other", "action_required")])[0], 1)
+
+    def test_a_change_that_the_merge_carries_into_a_protected_file(self):
+        script = "".join(f"line {i}\n" for i in range(50))
+        before = BEFORE | {"tools/run.py": script}
+        moved = BEFORE | {".github/scripts/run.py": script}
+        code, out, approved = self.guard(BEFORE | {"tools/run.py": script + "exit()\n"}, self.WAITS, before=before, main=moved)
+        self.assertEqual((code, approved), (1, []))
+        self.assertIn("'.github/scripts/run.py'", out)
+
+    def test_what_main_changed_since_is_not_blamed_on_the_pull_request(self):
+        main = BEFORE | {".github/workflows/ci.yml": "newer"}
+        self.assertEqual(self.guard(BEFORE | {"README.md": "b"}, self.WAITS, main=main)[::2],
+                         (0, ["repos/o/r/actions/runs/7/approve"]))
+
+    def test_a_conflict_starts_nothing_and_says_so(self):
+        code, out, approved = self.guard(BEFORE | {"README.md": "b"}, self.WAITS, main=BEFORE | {"README.md": "c"})
+        self.assertEqual((code, approved), (1, []))
+        self.assertIn("conflicts with its base", out)
 
     def test_without_a_common_commit_nothing_starts(self):
         code, _, approved = self.guard(BEFORE | {"README.md": "b"}, self.WAITS, starts=[])

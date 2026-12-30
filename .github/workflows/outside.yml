@@ -8,6 +8,8 @@ on:
   pull_request_target:
     # `edited`: the pull request may have a new base. No condition on it below: a skipped job counts as passed.
     types: [opened, synchronize, reopened, edited]
+    # Only main: with another base the same commit could pass here and start its run against main.
+    branches: [main]
 permissions: {}
 concurrency:
   group: outside-${{ github.event.pull_request.number }}

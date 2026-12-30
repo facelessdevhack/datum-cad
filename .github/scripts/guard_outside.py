@@ -16,7 +16,8 @@ import time
 
 WORKFLOW = "ci.yml"
 # Files and folders, from the root of the repository: the workflows, their scripts, what says which run counts as a test.
-PROTECTED = (".github", ".gstack", "crates/kernel/test_all.py")
+PROTECTED = (".github", ".gstack", "crates/kernel/test_all.py", "crates/kernel/bench/run.py",
+             "crates/kernel/bench/determinism.py")
 # In any folder: cargo and rustup obey them, for example a program that runs in place of every test.
 PROTECTED_NAMES = (".cargo", "rust-toolchain", "rust-toolchain.toml")
 WAIT_S = 60  # GitHub creates the run of `ci` beside this one, so it may come a moment later
@@ -38,30 +39,55 @@ def changed(old, new):
     return [name for name in names.split("\0") if name]
 
 
+def merged(base, head):
+    """The tree that `ci` tests: the pull request merged into its base."""
+    try:
+        return run("git", "merge-tree", "--write-tree", "--no-messages", base, head).split()[0]
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            raise ValueError("it conflicts with its base, resolve that and push again") from error
+        raise
+
+
 def tampered(base, head):
-    """The protected files that the pull request itself changes, whatever happened on main since it began."""
+    """The protected files that the pull request changes itself, or that its merge changes: where main has moved a
+    file into a protected folder, git carries a change of the old file over to the new one."""
     starts = run("git", "merge-base", "--all", base, head).split()
     if not starts:
         raise ValueError("no common commit")
-    return sorted({path for start in starts for path in changed(start, head) if is_protected(path)})
+    pairs = [(start, head) for start in starts] + [(base, merged(base, head))]
+    return sorted({path for old, new in pairs for path in changed(old, new) if is_protected(path)})
 
 
-def waiting_runs(head):
-    """The runs of the tests for exactly this commit that wait for an approval."""
+def runs_of(head):
+    """The runs of the tests for exactly this commit."""
     reply = json.loads(run(
         "gh", "api", "-X", "GET", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/workflows/{WORKFLOW}/runs",
         "-f", f"head_sha={head}", "-f", "event=pull_request", "-f", "per_page=100"))
-    return [r["id"] for r in reply["workflow_runs"] if r["head_sha"] == head and r["conclusion"] == "action_required"]
+    return [r for r in reply["workflow_runs"] if r["head_sha"] == head]
 
 
 def start_tests(head):
-    """The runs it approved; none when nothing waits."""
+    """The numbers of the runs it approved, none when all of them run already. ValueError without any run, and when
+    several wait: GitHub does not say which pull request a run is for, and one may have another base."""
     end = time.monotonic() + WAIT_S
-    while not (runs := waiting_runs(head)) and time.monotonic() < end:
+    while True:
+        runs = runs_of(head)
+        waiting = [r["id"] for r in runs if r["conclusion"] == "action_required"]
+        if waiting or time.monotonic() >= end:
+            break
         time.sleep(5)
-    for number in runs:
+    if not runs:
+        raise ValueError("GitHub has not created their run yet, repeat this check")
+    if len(waiting) > 1:
+        raise ValueError("several runs wait for this commit")
+    for number in waiting:
         run("gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{number}/approve")
-    return runs
+    return waiting
+
+
+def reason(error):
+    return ascii(getattr(error, "stderr", "") or str(error))
 
 
 def main(args):
@@ -70,7 +96,7 @@ def main(args):
     try:
         found = tampered(base, head)
     except (subprocess.CalledProcessError, ValueError) as error:
-        print(f"::error::Cannot tell what this pull request changes ({ascii(getattr(error, 'stderr', '') or str(error))}). The tests do not start.")
+        print(f"::error::Cannot tell what this pull request changes ({reason(error)}). The tests do not start.")
         return 1
     if found:
         print("This pull request changes files that decide how the tests run:")
@@ -84,13 +110,13 @@ def main(args):
         return 0
     try:
         runs = start_tests(head)
-    except subprocess.CalledProcessError as error:
-        print(f"::error::The tests could not be started, a maintainer has to do it by hand: {ascii(error.stderr)}")
+    except (subprocess.CalledProcessError, ValueError) as error:
+        print(f"::error::The tests could not be started, a maintainer has to do it by hand: {reason(error)}")
         return 1
     for number in runs:
         print(f"Started the tests: https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{number}")
     if not runs:
-        print("No run waits for an approval: they run already, or the pull request conflicts with its base.")
+        print("No run waits for an approval: the tests run already.")
     return 0
 
 
