@@ -8,11 +8,11 @@
 use std::collections::BTreeSet;
 
 use crate::entities::step_basic::{
-    ConversionBasedUnitAndLengthUnit, ConversionBasedUnitAndPlaneAngleUnit, ProductDefinition, SiUnit,
+    ConversionBasedUnitAndLengthUnit, ConversionBasedUnitAndPlaneAngleUnit, ProductDefinition, SiUnit, SiUnitAndLengthUnit,
 };
 use crate::entities::step_repr::{
-    MappedItem, NextAssemblyUsageOccurrence, ProductDefinitionShape, RepresentationRelationship,
-    RepresentationRelationshipWithTransformation, ShapeRepresentationRelationship,
+    MechanicalDesignAndDraughtingRelationship, NextAssemblyUsageOccurrence, ProductDefinitionShape,
+    RepresentationRelationship, RepresentationRelationshipWithTransformation, ShapeRepresentationRelationship,
 };
 use crate::entities::step_shape as ss;
 use crate::entities::step_visual::{TessellatedFace, TessellatedSolid, TessellatedStructuredItem};
@@ -33,9 +33,6 @@ pub struct Unread {
 /// What stands wrong in an entity without a consequence for its shape: a name that is no text, a word about the kind of a
 /// spline.
 const HARMLESS: [&str; 6] = ["quoted String", "numeration", "allowed value", "Logical", "was rounded", "SELF-REFERENCE"];
-
-/// The shapes of products with their units, and where they lie in one another: all that these use counts.
-const SHAPES: [ClassId; 3] = [ss::ShapeRepresentation::CLASS, ShapeRepresentationRelationship::CLASS, MappedItem::CLASS];
 
 /// What says which shape a product has, and what it is a part of. What else these use are names, dates and people.
 const LINKS: [ClassId; 5] = [
@@ -68,11 +65,14 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
     }
     let (mut todo, mut used): (Vec<Ref<Any>>, Vec<Ref<Any>>) = (Vec::new(), Vec::new());
     for r in model.entities() {
-        let is_one_of = |classes: &[ClassId]| classes.iter().any(|&class| model.is_kind(r, class));
-        if is_one_of(&SHAPES) {
-            todo.push(r);
-        } else if is_one_of(&LINKS) {
+        if LINKS.iter().any(|&class| model.is_kind(r, class)) {
             used.push(r);
+        }
+        // Start at the shapes of products and their placements. An unrelated representation can have a unit of its own.
+        if let Some(sdr) = model.get::<ss::ShapeDefinitionRepresentation>(r) {
+            todo.extend(model.cast::<ss::ShapeRepresentation>(sdr.used_representation).map(Ref::any));
+        } else if let Some(cdsr) = model.get::<ss::ContextDependentShapeRepresentation>(r) {
+            todo.extend(cdsr.representation_relation.map(Ref::any));
         }
         let Some(rep) = model.get::<ss::ShapeRepresentation>(r) else { continue };
         for item in rep.items.iter().copied().flatten() {
@@ -89,6 +89,17 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
         if !std::mem::replace(&mut seen[r.index()], true) {
             used.push(r);
             todo.extend(graph.shareds(model, r));
+            // Another representation of the same product can stand on either side of the relationship.
+            if model.is_kind(r, ss::ShapeRepresentation::CLASS) {
+                for &user in graph.sharings(r) {
+                    let class = model.class_of(user);
+                    if class == ShapeRepresentationRelationship::CLASS
+                        || class == MechanicalDesignAndDraughtingRelationship::CLASS
+                    {
+                        todo.push(user);
+                    }
+                }
+            }
         }
     }
     used.sort_by_key(|&r| model.number(r));
@@ -105,7 +116,16 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
             out.push(unread(ws, r, fail));
             continue;
         }
-        // The factor of a converted unit is a reference to any entity. It must give a measure in an SI unit.
+        if let Some(units) = UnitContext::units(model, model.cast(r)) {
+            let mut lengths = units.iter().filter(|&&u| {
+                model.is_kind(u, SiUnitAndLengthUnit::CLASS) || model.is_kind(u, ConversionBasedUnitAndLengthUnit::CLASS)
+            });
+            if lengths.nth(1).is_some() {
+                out.push(unread(ws, r, "more than one unit of length in a context"));
+                continue;
+            }
+        }
+        // A conversion must lead to an SI unit of the same kind.
         let converted = [ConversionBasedUnitAndLengthUnit::CLASS, ConversionBasedUnitAndPlaneAngleUnit::CLASS];
         if converted.iter().any(|&class| model.is_kind(r, class)) {
             let status = UnitContext::default().compute_factors_of_unit(model, model.cast(r), &StepFactors::default());

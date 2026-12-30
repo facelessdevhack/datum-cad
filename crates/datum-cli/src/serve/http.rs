@@ -10,6 +10,7 @@ use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderName, StatusCode, Uri};
+use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::serve::ListenerExt;
@@ -25,6 +26,7 @@ use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use super::handle::{SessionError, SessionHandle};
 use super::joints::JointEdits;
+use super::origin::own_page_only;
 use super::outbox::Frame;
 use super::session::{hello, Tab};
 use crate::web_assets;
@@ -48,13 +50,16 @@ pub(super) struct HttpServer {
 }
 
 impl HttpServer {
-    pub fn start(listener: TcpListener, session: SessionHandle) -> Self {
+    pub fn start(listener: TcpListener, session: SessionHandle, any_origin: bool) -> Self {
         let (stop, stopped) = oneshot::channel::<()>();
         let (alive, tabs) = mpsc::channel(1);
-        let app = Router::new()
+        let mut app = Router::new()
             .route("/ws", get(upgrade))
             .fallback(asset)
             .with_state((session, alive));
+        if !any_origin {
+            app = app.layer(from_fn(own_page_only));
+        }
         // A scene is many frames in a row, most of them small. Each would wait for the browser's
         // system to confirm the one before.
         let listener = listener.tap_io(|tcp| {

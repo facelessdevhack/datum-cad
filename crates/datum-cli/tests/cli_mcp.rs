@@ -7,6 +7,7 @@
 mod apart;
 #[path = "../../datum-view/examples/viewport/demo.rs"]
 mod demo;
+mod other_website;
 #[path = "../src/mcp/sample.rs"]
 mod sample;
 
@@ -131,6 +132,7 @@ fn spawn(dir: &Path, fake: bool, options: &[&str]) -> Child {
         .current_dir(dir)
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("TMPDIR", dir.join("tmp"))
+        .env_remove("DATUM_VIEWER_ANY_ORIGIN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2483,6 +2485,33 @@ async fn a_viewer_that_cannot_start_says_what_is_missing() {
     let (_, data) = agent.ok("open", open).await;
     assert_eq!(data["url"], format!("http://{address}/"));
     agent.close().await;
+}
+
+/// The log says who was refused, in one line whatever they call themselves.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_websites_reach_the_agent_only_when_that_is_switched_on() {
+    let website = "http://evil.example\t\u{9b}31m";
+    for (options, status) in [(&[][..], 403), (&["--any-origin"], 101)] {
+        let agent = Agent::started(true, false, options).await;
+        let (_, data) = agent.open().await;
+        let url = data["url"].as_str().unwrap();
+        assert_eq!(other_website::connects(url, website).await, status);
+        let log = log(agent.dir.path());
+        let refused: Vec<_> = log
+            .lines()
+            .filter(|l| l.contains("connection refused"))
+            .collect();
+        if status == 403 {
+            assert_eq!(refused.len(), 1, "{log}");
+            let host = url.trim_start_matches("http://").trim_end_matches('/');
+            for said in ["WARN", host, r"http://evil.example\t\u{9b}31m"] {
+                assert!(refused[0].contains(said), "`{said}` is missing in {log}");
+            }
+        } else {
+            assert!(refused.is_empty(), "{log}");
+        }
+        agent.close().await;
+    }
 }
 
 /// A build that prints, and a print in this process, must not reach the protocol.

@@ -6,8 +6,11 @@ use crate::entities::step_basic::*;
 use crate::entities::step_geom::{
     GeomRepContextAndGlobUnitAssCtxAndGlobUncertaintyAssCtx, GeometricRepresentationContextAndGlobalUnitAssignedContext,
 };
-use crate::entities::step_repr::{ReprItemAndMeasureWithUnit, RepresentationContext};
-use crate::entities::{text, EntityClass, Handle, Ref, ToAny};
+use crate::entities::step_repr::{
+    ReprItemAndLengthMeasureWithUnit, ReprItemAndLengthMeasureWithUnitAndQRI, ReprItemAndMeasureWithUnit,
+    ReprItemAndPlaneAngleMeasureWithUnit, ReprItemAndPlaneAngleMeasureWithUnitAndQRI, RepresentationContext,
+};
+use crate::entities::{text, ClassId, EntityClass, Handle, Ref, ToAny};
 use crate::error::{OrNull, Result};
 use crate::step_data::{MemberClass, SelectMember, StepFactors, StepModel};
 
@@ -147,24 +150,81 @@ impl UnitContext {
         Ok(status)
     }
 
-    /// `ComputeFactors` for one unit.
-    pub fn compute_factors_of_unit(&mut self, model: &StepModel, unit: Handle<NamedUnit>, factors: &StepFactors) -> Result<i32> {
-        let Some(unit) = unit else { return Ok(-1) };
-        let mut status = 0;
-        let parameter = if let Some(cbu) = model.get::<ConversionBasedUnit>(unit) {
+    /// Each measure must agree with the unit it defines. The writer also emits bare numbers in typed measures.
+    fn same_measure(kind: ClassId, name: &str, length: bool) -> bool {
+        let generic = kind == MeasureWithUnit::CLASS || kind == ReprItemAndMeasureWithUnit::CLASS;
+        if length {
+            let typed = matches!(kind, LengthMeasureWithUnit::CLASS | ReprItemAndLengthMeasureWithUnit::CLASS
+                | ReprItemAndLengthMeasureWithUnitAndQRI::CLASS);
+            (typed || generic) && matches!(name, "" | "LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE")
+        } else {
+            let typed = matches!(kind, PlaneAngleMeasureWithUnit::CLASS | ReprItemAndPlaneAngleMeasureWithUnit::CLASS
+                | ReprItemAndPlaneAngleMeasureWithUnitAndQRI::CLASS);
+            (typed || generic) && matches!(name, "" | "PLANE_ANGLE_MEASURE" | "POSITIVE_PLANE_ANGLE_MEASURE")
+        }
+    }
+
+    /// Follow measures in the same dimension to their SI unit. The caller converts metres to model units once.
+    fn conversion(model: &StepModel, mut unit: Ref<NamedUnit>) -> Result<(f64, i32)> {
+        let length = model.is_kind(unit, ConversionBasedUnitAndLengthUnit::CLASS);
+        let angle = model.is_kind(unit, ConversionBasedUnitAndPlaneAngleUnit::CLASS);
+        let mut scale = 1.;
+        // Bound the work even when the measures lead back to a unit already visited.
+        const MAX_CONVERSIONS: usize = 64;
+        for _ in 0..MAX_CONVERSIONS {
+            let Some(cbu) = model.get::<ConversionBasedUnit>(unit) else { return Ok((0., 3)) };
             let factor = cbu.conversion_factor.or_null("the conversion factor of a unit")?;
             let (value, target) = if let Some(m) = model.get::<MeasureWithUnit>(factor) {
                 (m.value_component, m.unit_component)
             } else if let Some(m) = model.get::<ReprItemAndMeasureWithUnit>(factor) {
                 (m.value_component, m.unit_component)
             } else {
-                return Ok(-1);
+                return Ok((0., -1));
             };
-            let Some(target) = model.get::<SiUnit>(target) else { return Ok(3) };
-            if Self::si_unit_name_factor(target).is_none() {
-                status = 11;
+            let Some(value) = value else { return Ok((0., -1)) };
+            let measure = &model[value];
+            if (length || angle) && !Self::same_measure(model.class_of(factor), measure.name(), length) {
+                return Ok((0., if length { 2 } else { 4 }));
             }
-            target.prefix.map_or(1., Self::convert_si_prefix) * value.map_or(0., |v| model[v].real())
+            if !measure.real().is_finite() || measure.real() <= 0. {
+                return Ok((0., -1));
+            }
+            scale *= measure.real();
+            if let Some(r) = model.cast::<SiUnit>(target) {
+                let si = &model[r];
+                let kind = model.class_of(r);
+                let known = if length {
+                    si.name == SiUnitName::Metre && matches!(kind, SiUnit::CLASS | SiUnitAndLengthUnit::CLASS)
+                } else if angle {
+                    si.name == SiUnitName::Radian && matches!(kind, SiUnit::CLASS | SiUnitAndPlaneAngleUnit::CLASS)
+                } else {
+                    Self::si_unit_name_factor(si).is_some()
+                };
+                if !known {
+                    return Ok((0., if angle { 12 } else { 11 }));
+                }
+                scale *= si.prefix.map_or(1., Self::convert_si_prefix);
+                return Ok((scale, if scale.is_finite() && scale > 0. { 0 } else { -1 }));
+            }
+            if !(length && model.is_kind(target, ConversionBasedUnitAndLengthUnit::CLASS)
+                || angle && model.is_kind(target, ConversionBasedUnitAndPlaneAngleUnit::CLASS)) {
+                return Ok((0., 3));
+            }
+            unit = model.cast(target).or_null("the unit of a conversion factor")?;
+        }
+        Ok((0., -1))
+    }
+
+    /// `ComputeFactors` for one unit.
+    pub fn compute_factors_of_unit(&mut self, model: &StepModel, unit: Handle<NamedUnit>, factors: &StepFactors) -> Result<i32> {
+        let Some(unit) = unit else { return Ok(-1) };
+        let mut status = 0;
+        let parameter = if model.is_kind(unit, ConversionBasedUnit::CLASS) {
+            let (scale, code) = Self::conversion(model, unit)?;
+            if code != 0 {
+                return Ok(code);
+            }
+            scale
         } else if let Some(si) = model.get::<SiUnit>(unit) {
             let name_factor = Self::si_unit_name_factor(si);
             if name_factor.is_none() {

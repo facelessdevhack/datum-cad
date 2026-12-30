@@ -2,6 +2,8 @@
 //! a browser's end of the socket.
 #![cfg(unix)]
 
+mod other_website;
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -36,6 +38,11 @@ impl Viewer {
 
     /// Of `plate.datum` among `files`, with `more` options.
     fn of(files: &[(&str, &str)], more: &[&str]) -> Self {
+        Self::with(files, more, &[])
+    }
+
+    /// The same with `variables` in its environment.
+    fn with(files: &[(&str, &str)], more: &[&str], variables: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for folder in ["design", "tmp", "state"] {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
@@ -49,6 +56,7 @@ impl Viewer {
             .arg(dir.path().join("design/plate.datum"))
             .arg("-o")
             .arg(dir.path().join("design/tuned.gen.datum"))
+            .envs(variables.iter().copied())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -96,6 +104,7 @@ fn datum(dir: &Path) -> Command {
     c.env("TMPDIR", dir.join("tmp"))
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env_remove("DATUM_VIEWER_ANY_ORIGIN")
         .env("PATH", "/nowhere");
     c
 }
@@ -455,6 +464,25 @@ async fn closed_pipes_do_not_end_the_viewer() {
     // SAFETY: a plain system call on a child this test started and has not reaped.
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     assert!(child.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn other_websites_reach_configure_only_when_that_is_switched_on() {
+    let files = [("datum.toml", ""), ("plate.datum", DESIGN)];
+    let variable = "DATUM_VIEWER_ANY_ORIGIN";
+    for (options, variables, status) in [
+        (&[][..], &[][..], 403),
+        (&["--any-origin"], &[], 101),
+        (&[], &[(variable, "1")], 101),
+        (&[], &[(variable, "0")], 403),
+        (&["--any-origin"], &[(variable, "0")], 101),
+    ] {
+        let viewer = Viewer::with(&files, options, variables);
+        let got = other_website::connects(&viewer.url, "https://evil.example").await;
+        assert_eq!(got, status, "{options:?} {variables:?}");
+        let own = viewer.url.trim_end_matches('/');
+        assert_eq!(other_website::connects(&viewer.url, own).await, 101);
+    }
 }
 
 /// `--bind` on a port that something else has.

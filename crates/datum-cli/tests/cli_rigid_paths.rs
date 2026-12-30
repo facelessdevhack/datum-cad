@@ -59,8 +59,8 @@ fn turns_an_assembled_cartridge_to_pass_a_narrow_slot() {
 
 #[test]
 fn opens_and_restores_a_pivoting_gate_to_mount_the_key() {
-    // The independent slide-off check for the tiny pin remains indeterminate.
-    let out = assemble(&fixture("latched_gate.datum"), 3);
+    // (The wing stays on its tiny pin: the key over it and the floor under it stop it at every angle.)
+    let out = assemble(&fixture("latched_gate.datum"), 0);
     assert!(
         out.contains("ORDERED: a collision-free insertion order"),
         "{out}"

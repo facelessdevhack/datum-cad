@@ -312,6 +312,11 @@ impl Bounds {
         out
     }
 
+    /// How wide it is at most along its sides.
+    pub(super) fn wide(&self) -> f64 {
+        (self.1[0] - self.0[0]).max(self.1[1] - self.0[1])
+    }
+
     /// No point of both has more than this (mm) of both round it; 0 or less where they are apart.
     pub(super) fn common(&self, other: &Bounds) -> f64 {
         let wide = |i: usize| self.1[i].min(other.1[i]) - self.0[i].max(other.0[i]);
@@ -381,6 +386,7 @@ fn upright(facets: impl Iterator<Item = [[f64; 3]; 3]> + Clone) -> (Vec<f64>, Ve
 
 /// A piece of a part's surface at one level: within `off` (mm) of the stretch `a..b`. `cut`: where
 /// it crosses the level itself.
+#[derive(PartialEq)]
 struct Wall {
     a: Point,
     b: Point,
@@ -571,7 +577,29 @@ pub(super) struct Outline {
     keep: f64,
 }
 
+/// (The rest of it is made of these.)
+impl PartialEq for Outline {
+    fn eq(&self, other: &Outline) -> bool {
+        self.keep == other.keep && self.walls == other.walls && self.roofs == other.roofs
+    }
+}
+
 impl Outline {
+    /// The longest straight piece of it that comes within so much (mm) of that box: how long it is (mm), and where it
+    /// points (rad).
+    pub(super) fn longest(&self, by: &Bounds, near: f64) -> Option<(f64, f64)> {
+        let cuts = self.walls.iter().filter_map(|wall| wall.cut);
+        let cuts = cuts.filter(|&(a, b)| {
+            let mut of = Bounds::NONE;
+            of.add(a);
+            of.add(b);
+            of.common(by) > -0.5 * near
+        });
+        let cuts = cuts.map(|(a, b)| [b[0] - a[0], b[1] - a[1]]);
+        let cuts = cuts.map(|[x, y]| (x.hypot(y), y.atan2(x)));
+        cuts.max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
     /// How many pieces of surface it is made of: what [`Self::arcs`] costs.
     pub(super) fn size(&self) -> usize {
         self.walls.len()
@@ -689,10 +717,18 @@ impl Outline {
     /// The arcs of the circle of radius `r` round `centre` on which there is material for `margin`
     /// mm round every point.
     pub(super) fn arcs(&self, centre: Point, r: f64, margin: f64) -> Vec<Arc> {
-        if centre[0].hypot(centre[1]) + r + margin > self.keep {
-            return Vec::new();
-        }
         let mut shut: Vec<Arc> = Vec::new();
+        // (Farther out than it is read nothing is known.)
+        let (off, known) = (centre[0].hypot(centre[1]), self.keep - margin);
+        if off + r > known {
+            if (off - r).abs() >= known {
+                return Vec::new();
+            }
+            let half = ((known * known - off * off - r * r) / (2.0 * off * r)).acos();
+            let from = (centre[1].atan2(centre[0]) - half).rem_euclid(TAU);
+            shut.push((from, (from + 2.0 * half).min(TAU)));
+            shut.extend((from + 2.0 * half > TAU).then_some((0.0, from + 2.0 * half - TAU)));
+        }
         for w in &self.walls {
             let from = |p: Point| [p[0] - centre[0], p[1] - centre[1]];
             near_stretch(from(w.a), from(w.b), w.off + margin, r, &mut shut);

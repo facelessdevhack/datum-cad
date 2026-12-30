@@ -2,9 +2,11 @@
 //! this crate, in which one record after the other is made unreadable. Whatever is read then has the volume it had.
 
 use occt_step::destep::Parameters;
+use occt_step::entities::step_repr::RepresentationContext;
 use occt_step::for_datum::{import_step, write_step, StepTree};
+use occt_step::step_construct::UnitContext;
 use occt_step::step_control::WorkSession;
-use occt_step::step_data::{StepModel, StepWriter};
+use occt_step::step_data::{StepFactors, StepModel, StepWriter};
 use occt_step::step_file::step_file_read;
 use occt_step::Result;
 use occt_topo::{Builder, Shape};
@@ -91,12 +93,10 @@ fn the_solid_angle_can_precede_the_si_unit() {
     assert_eq!(read(&reordered.replace(".STERADIAN.", ".BAD.")), [None, None]);
 }
 
-#[test]
-fn a_bad_length_unit_must_not_change_the_scale() {
-    let text = text();
+fn inches() -> String {
     let mm = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )";
-    let inches = text.replace(mm, "(CONVERSION_BASED_UNIT('INCH',#9002)LENGTH_UNIT()NAMED_UNIT(#9003))");
-    let inches = inches.replacen(
+    let inches = text().replace(mm, "(CONVERSION_BASED_UNIT('INCH',#9002)LENGTH_UNIT()NAMED_UNIT(#9003))");
+    inches.replacen(
         "DATA;",
         &format!(
             "DATA;\n#9001 = {mm};\n\
@@ -104,12 +104,106 @@ fn a_bad_length_unit_must_not_change_the_scale() {
              #9003 = DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);"
         ),
         1,
-    );
+    )
+}
+
+#[test]
+fn a_bad_length_unit_must_not_change_the_scale() {
+    let text = text();
+    let inches = inches();
     check_volume(&inches, VOLUME * 25.4_f64.powi(3));
     assert_eq!(read(&inches.replace("'INCH',#9002", "'INCH',#9001")), [None, None]);
     assert_eq!(read(&inches.replace(".MILLI.", ".BAD.")), [None, None]);
     assert_eq!(read(&text.replace(".MILLI.,.METRE.", ".METRE.")), [None, None]);
     assert_eq!(read(&text.replace(".MILLI.", ".BAD.")), [None, None]);
+}
+
+#[test]
+fn a_conversion_agrees_with_its_measure_and_unit() {
+    let radian = "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))";
+    let inch = inches().replacen("DATA;", &format!("DATA;\n#9004 = {radian};"), 1);
+    let replace = |measure| inch.replace("LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001)", measure);
+    let mm = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )";
+    check_volume(&inch.replace(mm, "SI_UNIT(*,.MILLI.,.METRE.)"), VOLUME * 25.4_f64.powi(3));
+    let angle = "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT(.MILLI.,.METRE.))";
+    assert_eq!(read(&inch.replace(mm, angle)), [None, None]);
+    assert_eq!(read(&inch.replace(".METRE.", ".RADIAN.")), [None, None]);
+    for wrong in [
+        "PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(1.),#9004)",
+        "PLANE_ANGLE_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9001)",
+        "LENGTH_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(25.4),#9001)",
+        "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9004)",
+    ] {
+        assert_eq!(read(&replace(wrong)), [None, None], "{wrong}");
+    }
+    for right in [
+        "LENGTH_MEASURE_WITH_UNIT(25.4,#9001)",
+        "MEASURE_WITH_UNIT(POSITIVE_LENGTH_MEASURE(25.4),#9001)",
+    ] {
+        check_volume(&replace(right), VOLUME * 25.4_f64.powi(3));
+    }
+}
+
+#[test]
+fn two_lengths_in_one_context_are_an_error_in_either_order() {
+    let inch = inches();
+    let (head, context) = inch.split_once("GLOBAL_UNIT_ASSIGNED_CONTEXT").unwrap();
+    let (start, list) = context.split_once('#').unwrap();
+    let (length, tail) = list.split_once(',').unwrap();
+    for pair in [format!("#9001,#{length}"), format!("#{length},#9001")] {
+        let both = format!("{head}GLOBAL_UNIT_ASSIGNED_CONTEXT{start}{pair},{tail}");
+        assert_ne!(both, inch);
+        assert_eq!(read(&both), [None, None]);
+        assert_eq!(read(&both.replace("LENGTH_MEASURE(25.4)", "LENGTH_MEASURE(0.)")), [None, None]);
+    }
+}
+
+#[test]
+fn a_foot_is_twelve_inches() {
+    let foot = inches().replace("'INCH',#9002", "'FOOT',#9004").replacen(
+        "DATA;",
+        "DATA;\n#9004 = LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.),#9005);\n\
+         #9005 = (CONVERSION_BASED_UNIT('INCH',#9002)LENGTH_UNIT()NAMED_UNIT(#9003));",
+        1,
+    );
+    check_volume(&foot, VOLUME * 304.8_f64.powi(3));
+    check_volume(&rewritten(&foot), VOLUME * 304.8_f64.powi(3));
+    let cycle = foot.replace("25.4),#9001", "25.4),#9005");
+    assert_eq!(read(&cycle), [None, None]);
+    let negative = foot.replace("25.4)", "-25.4)").replace("12.),#9005", "-12.),#9005");
+    assert_eq!(read(&negative), [None, None]);
+}
+
+#[test]
+fn a_degree_can_be_measured_in_arcminutes() {
+    let radian = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )";
+    let degrees = text().replace(radian, "(CONVERSION_BASED_UNIT('DEGREE',#9002)NAMED_UNIT(#9003)PLANE_ANGLE_UNIT())");
+    let degrees = degrees.replacen(
+        "DATA;",
+        &format!(
+            "DATA;\n#9001 = {radian};\n\
+             #9002 = PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(60.),#9004);\n\
+             #9003 = DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n\
+             #9004 = (CONVERSION_BASED_UNIT('ARCMINUTE',#9005)NAMED_UNIT(#9003)PLANE_ANGLE_UNIT());\n\
+             #9005 = PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(2.908882086657216E-4),#9001);"
+        ),
+        1,
+    );
+    check_volume(&degrees, VOLUME);
+    for (count, expected) in [("60.", 180.), ("30.", 360.)] {
+        let mut model = StepModel::new(Parameters::from_static());
+        let file = degrees.replace("60.),#9004", &format!("{count}),#9004"));
+        step_file_read(file.into(), &mut model).unwrap();
+        let mut unit = UnitContext::default();
+        let units = model.entities_of::<RepresentationContext>()
+            .find_map(|r| UnitContext::units(&model, Some(r))).unwrap();
+        assert_eq!(unit.compute_factors(&model, Some(units), &StepFactors::default()).unwrap(), 0);
+        assert!(unit.plane_angle_done);
+        assert!((unit.plane_angle_factor - std::f64::consts::PI / expected).abs() < 1e-14);
+    }
+    let wrong = degrees.replace("PLANE_ANGLE_MEASURE(60.)", "LENGTH_MEASURE(60.)");
+    assert_eq!(read(&wrong), [None, None]);
+    assert_eq!(read(&degrees.replace(".RADIAN.", ".METRE.")), [None, None]);
 }
 
 #[test]
@@ -168,4 +262,47 @@ fn damage_one_in(n: usize) {
     println!("{errors} errors, {harmless} without a consequence, {} wrong", wrong.len());
     assert!(errors > 3000 / n && harmless > 50 / n);
     assert!(wrong.is_empty(), "{} are read wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn a_product_does_not_use_the_unit_of_an_unrelated_placement() {
+    let block: Shape = occt_prim::api::MakeBox::new(10., 20., 5.).solid().unwrap().into();
+    let assembly: Shape = Builder.make_compound().into();
+    Builder.add(&assembly, &block).unwrap();
+    let names = ["machine".into(), "plate".into()];
+    let bytes = occt_step::for_datum::write_step_named(&assembly, &[1, 0], &names, "main.stp").unwrap();
+    let plate = String::from_utf8(bytes).unwrap();
+    let text = plate.replacen(
+        "DATA;",
+        "DATA;\n\
+         #9001 = (LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.BOGUS.,.METRE.));\n\
+         #9002 = (GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#9001))\n\
+         REPRESENTATION_CONTEXT('',''));\n\
+         #9003 = CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #9004 = AXIS2_PLACEMENT_3D('',#9003,$,$);\n\
+         #9005 = SHAPE_REPRESENTATION('',(#9004),#9002);",
+        1,
+    );
+    let find = |text: &str| StepTree::new("main.stp", text.into(), None).unwrap().find("plate");
+    assert!((volume(&find(&plate).unwrap().unwrap()) - 1000.).abs() < 1e-6);
+    assert!((volume(&find(&text).unwrap().unwrap()) - 1000.).abs() < 1e-6);
+    check_volume(&text, 1000.);
+
+    let (before, shape) = text.split_once(" = ADVANCED_BREP_SHAPE_REPRESENTATION").unwrap();
+    let rep = before.split_whitespace().next_back().unwrap();
+    let (record, _) = shape.split_once(';').unwrap();
+    let (items, _) = record.rsplit_once(',').unwrap();
+    let rejects = |text: &str| {
+        let Err(e) = find(text) else { panic!("missed the unit of the plate") };
+        assert!(e.to_string().contains("#9001"), "{e}");
+        assert_eq!(read(text), [None, None]);
+    };
+    rejects(&text.replacen(record, &format!("{items},#9002)"), 1));
+    for link in [
+        format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',{rep},#9005)"),
+        format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#9005,{rep})"),
+        format!("MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',{rep},#9005)"),
+    ] {
+        rejects(&text.replacen("DATA;", &format!("DATA;\n#9006 = {link};"), 1));
+    }
 }
