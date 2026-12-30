@@ -2,9 +2,11 @@
 # datum's geometry kernel is in Rust (crates/kernel): no gate needs OpenCASCADE. Only `lint` installs it,
 # to compile the C++ side (the feature `opencascade`) too.
 # The container brings Ubuntu 26.04, which packages OCCT 7.9.
+# For a pull request from a fork this waits until outside.yml has found this file and its scripts untouched.
 name: ci
 on:
   pull_request:
+    branches: [main]  # as outside.yml: its approval counts for a commit, whatever base the run is for
   push:
     branches: [main]
   workflow_dispatch:
@@ -25,7 +27,8 @@ env:
   # No gate reads these: every job that runs one deletes them first. A push to main that changes
   # only them is proven by the run before it.
   UNREAD: >-
-    AGENTS.md CHANGELOG.md CLAUDE.md NIGHT_LOG.md README.md TODOS.md VISION.md
+    AGENTS.md CHANGELOG.md CLAUDE.md CODE_OF_CONDUCT.md CONTRIBUTING.md NIGHT_LOG.md README.md
+    SECURITY.md TODOS.md VISION.md
     docs/COMPILER.md docs/FILING_ISSUES.md docs/VIEWER_AGENT.md
 
 jobs:
@@ -149,6 +152,9 @@ jobs:
       - name: The issue sorter's own tests
         if: ${{ !cancelled() }}
         run: python3 -B .github/scripts/test_sort_issue.py
+      - name: The own tests of the guard for pull requests from outside
+        if: ${{ !cancelled() }}
+        run: python3 -B .github/scripts/test_guard_outside.py
       - name: Clippy, browser viewer
         if: ${{ !cancelled() }}
         run: cargo clippy -p datum-view --target wasm32-unknown-unknown -- -D warnings
@@ -357,7 +363,7 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - if: ${{ steps.changed.outputs.yes }}
         name: Tests
-        run: python3 test_all.py
+        run: python3 -I test_all.py  # -I: no file beside it can stand in for a module of Python
 
   # One name for "all of it passed": the check a branch rule or a script asks for.
   passed:
