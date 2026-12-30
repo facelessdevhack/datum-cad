@@ -1223,8 +1223,9 @@ impl Look<'_> {
         let to = moved([0.0; 2], axis, 1.0);
         let middle: f64 = (0..2).map(|i| (walls.middle[i] - aside[i]) * to[i]).sum();
         // Any two that are no farther apart do: where those of its guide are, or at one of them, or in their middle.
-        for on in [middle + 0.5 * most, STEP_MM, most - STEP_MM, 0.5 * most] {
-            let on = on.clamp(STEP_MM, most - STEP_MM);
+        let step = STEP_MM.min(0.25 * most);
+        for on in [middle + 0.5 * most, step, most - step, 0.5 * most] {
+            let on = on.max(step).min(most - step);
             let mut is_met = |by: f64| self.is_met(turn, moved(aside, axis, by));
             if is_met(on) == Ok(true) && is_met(on - most) == Ok(true) {
                 return true;
