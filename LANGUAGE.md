@@ -2192,8 +2192,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     edge instead, without a rounding: two spline faces (at `0.3mm` up to 12.8 degrees), a spline face and a flat or round
     one (up to 2.5 degrees, less beside a very short edge), and two flat or round ones, up to 5 degrees outwards as long as
     the rounding would be narrower than 0.005 mm (at `0.3mm` that is 1 degree), and up to 2 degrees inwards. Where such
-    angles add up round a corner, the edges there get roundings after all. Without a clearance the part
-    fits without play. In a crease of the part tighter than the clearance the block does not reach in as far.
+    angles add up round a corner so far that more play would be missing than may be (next point), the edges there get
+    roundings after all. Without a clearance the part fits without play. In a crease of the part tighter than the
+    clearance the block does not reach in as far.
   - **What the clearance is exact to.** No place of the result may be nearer to the part than the clearance less 1 % of
     it, or less 0.002 mm where that is less: 0.298 mm at `0.3mm`, 0.0495 mm at `0.05mm`. (0.00002 mm more are allowed,
     for so much a new curve may be off.) This is measured on every result, against the part as it was given, and what is
