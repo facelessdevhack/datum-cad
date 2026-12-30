@@ -643,6 +643,7 @@ pub fn gear(
     pressure_angle: Quantity,
     width: Quantity,
     helix_angle: Quantity,
+    backlash: Option<Quantity>,
     span: Span,
 ) -> ShapeId {
     design.add_shape(
@@ -652,6 +653,7 @@ pub fn gear(
             pressure_angle,
             width,
             helix_angle,
+            backlash,
         },
         span,
         Vec::new(),

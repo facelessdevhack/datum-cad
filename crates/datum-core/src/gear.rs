@@ -23,6 +23,10 @@
 //! circle — a true trochoidal root fillet is deferred.
 //!
 //! Proportions are ISO 53 full-depth: addendum = `module`, dedendum = `1.25·module`.
+//!
+//! `backlash` (mm, along the pitch circle) makes every tooth that much thinner, half of it on each flank:
+//! `ψ(r)` is smaller by `backlash / (2·r_p)`. Two gears at the sum of their pitch radii then have the
+//! backlash of both as play.
 
 use std::f64::consts::PI;
 
@@ -53,15 +57,57 @@ pub fn gear_radii(module: f64, teeth: u32, pressure_angle: f64) -> GearRadii {
     }
 }
 
+/// How wide (mm) the tip of a tooth stays that `backlash` thins.
+const TIP_LAND_MM: f64 = 1e-3;
+
+/// Whether every tooth can be `backlash` (mm, along the pitch circle) thinner: by half of it at most, as in a
+/// rack, and only as far as it keeps a tip. The error says what is wrong with it.
+pub fn check_backlash(
+    module: f64,
+    teeth: u32,
+    pressure_angle: f64,
+    backlash: f64,
+) -> Result<(), String> {
+    let half = PI * module / 4.0;
+    if backlash == 0.0 {
+        return Ok(());
+    }
+    let r = gear_radii(module, teeth, pressure_angle);
+    let at_tip =
+        PI / (2.0 * teeth.max(1) as f64) + inv(pressure_angle) - inv((r.base / r.addendum).acos());
+    let to_a_point = 2.0 * r.pitch * at_tip - TIP_LAND_MM * r.pitch / r.addendum;
+    let most = half.min(to_a_point);
+    if backlash > 0.0 && backlash <= most {
+        return Ok(());
+    }
+    let why = if to_a_point < half {
+        "past that they end in a point"
+    } else {
+        "half of the tooth"
+    };
+    Err(format!(
+        "a gear's backlash (how much thinner each tooth is, along the pitch circle) must be 0 to \
+         {:.4}mm for {teeth} teeth of module {module}mm ({why}), found {backlash}mm",
+        (most.max(0.0) * 1e4).floor() / 1e4
+    ))
+}
+
 /// Generate the closed CCW cross-section polygon (XY, millimetres) of a standard
-/// involute gear: `teeth` teeth, `module` mm, `pressure_angle` rad. Returns the
+/// involute gear: `teeth` teeth, `module` mm, `pressure_angle` rad, each tooth
+/// `backlash` mm thinner along the pitch circle. Returns the
 /// `(x, y)` vertices in counter-clockwise order; the caller closes the loop. The
 /// loop is a simple (non-self-intersecting) polygon for standard proportions.
-pub fn involute_profile(module: f64, teeth: u32, pressure_angle: f64) -> Vec<(f64, f64)> {
+pub fn involute_profile(
+    module: f64,
+    teeth: u32,
+    pressure_angle: f64,
+    backlash: f64,
+) -> Vec<(f64, f64)> {
     let teeth = teeth.max(1);
     let z = teeth as f64;
     let r = gear_radii(module, teeth, pressure_angle);
-    let half_pitch = PI / (2.0 * z); // half tooth-thickness angle at the pitch circle
+    // Half tooth-thickness angle at the pitch circle.
+    let half_pitch = PI / (2.0 * z) - backlash / (2.0 * r.pitch);
     let inv_a = inv(pressure_angle);
 
     // Half-angle from a tooth centreline to its flank at radius `rad` (>= base).
@@ -160,7 +206,7 @@ mod tests {
 
     #[test]
     fn profile_is_finite_and_bounded_by_the_root_and_tip_radii() {
-        let pts = involute_profile(2.0, 17, PA);
+        let pts = involute_profile(2.0, 17, PA, 0.0);
         assert!(pts.len() > 17 * 4, "a toothed profile has many points");
         let r = gear_radii(2.0, 17, PA);
         for (x, y) in &pts {
@@ -180,7 +226,7 @@ mod tests {
         // Each tooth contributes one tip (a local maximum in radius). Counting the
         // radial maxima of the closed loop must equal the tooth count.
         let teeth = 17u32;
-        let pts = involute_profile(2.0, teeth, PA);
+        let pts = involute_profile(2.0, teeth, PA, 0.0);
         let n = pts.len();
         let rad = |i: usize| {
             let (x, y) = pts[i % n];
@@ -218,7 +264,7 @@ mod tests {
     fn a_finer_module_still_produces_a_valid_bounded_profile() {
         // Guard against blow-ups at small/large parameters.
         for (m, z) in [(1.0, 12u32), (3.0, 40), (0.5, 8), (5.0, 100)] {
-            let pts = involute_profile(m, z, PA);
+            let pts = involute_profile(m, z, PA, 0.0);
             let r = gear_radii(m, z, PA);
             assert!(!pts.is_empty());
             for (x, y) in &pts {
@@ -232,8 +278,8 @@ mod tests {
     fn zero_teeth_silently_clamps_to_one_tooth_profile() {
         // The pure-math layer clamps teeth=0 to 1 (the upper layer rejects it with
         // E0404 before reaching here). Documenting the silent clamp explicitly.
-        let pts_zero = involute_profile(2.0, 0, PA);
-        let pts_one = involute_profile(2.0, 1, PA);
+        let pts_zero = involute_profile(2.0, 0, PA, 0.0);
+        let pts_one = involute_profile(2.0, 1, PA, 0.0);
         assert_eq!(
             pts_zero.len(),
             pts_one.len(),

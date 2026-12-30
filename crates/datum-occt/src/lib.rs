@@ -5794,7 +5794,7 @@ mod tests {
         // with positive volume; a helical (twisted) extrude of the same profile is
         // also a valid solid. Determinism caveat: assert structure, never bytes.
         use datum_core::gear::involute_profile;
-        let profile = involute_profile(2.0, 12, 20.0_f64.to_radians());
+        let profile = involute_profile(2.0, 12, 20.0_f64.to_radians(), 0.0);
 
         let mut b = OcctBackend::new();
         let spur = b.gear_prism(&profile, 6.0, 0.0).expect("spur prism");
@@ -5826,7 +5826,7 @@ mod tests {
     /// a chord, so the section there is the profile times cos(turn / 2) (Simpson's rule is exact for the volume).
     #[test]
     fn a_twisted_gear_with_many_teeth_has_the_volume_of_its_sections() {
-        let profile = datum_core::gear::involute_profile(1.0, 40, 20.0_f64.to_radians());
+        let profile = datum_core::gear::involute_profile(1.0, 40, 20.0_f64.to_radians(), 0.0);
         let next = profile.iter().skip(1).chain(&profile[..1]);
         let area = profile
             .iter()

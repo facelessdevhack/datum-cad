@@ -458,6 +458,7 @@ mod tests {
                 pressure_angle: Quantity::rad(0.349),
                 helix_angle: Quantity::rad(0.0),
                 width: Quantity::mm(8.0),
+                backlash: None,
             },
             sp(),
             vec![],

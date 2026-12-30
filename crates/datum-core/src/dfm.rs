@@ -352,6 +352,7 @@ mod tests {
             Quantity::new(20.0_f64.to_radians(), crate::units::Dimension::Angle),
             Quantity::mm(6.0),                                  // width
             Quantity::new(0.0, crate::units::Dimension::Angle), // spur => zero helix
+            None,
             span(),
         );
         // A huge bore that would be a "thin wall" if we (wrongly) used the pitch

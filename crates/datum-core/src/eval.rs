@@ -7039,11 +7039,17 @@ impl<'a> Evaluator<'a> {
                 let pa = self.arg_number(name, argv, 2, span)?;
                 let width = self.arg_number(name, argv, 3, span)?;
                 let helix = Quantity::new(0.0, crate::units::Dimension::Angle);
-                let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                let backlash = match argv.len() {
+                    5.. => Some(self.arg_number(name, argv, 4, span)?),
+                    _ => None,
+                };
+                let design = &mut self.design;
+                let id = geom_stub::gear(design, module, teeth, pa, width, helix, backlash, span);
                 // A spur gear's helix angle is the constant zero.
                 if self.param.is_some() {
                     let mut src = arg_nums(argv, &[0, 1, 2, 3]);
                     src.push(Some((helix, Sym::Const)));
+                    src.extend(arg_nums(argv, &[4]));
                     self.bind_obj(IrObject::Shape(id), &src, span);
                 }
                 Ok(Some(Value::Shape(id)))
@@ -7183,7 +7189,8 @@ impl<'a> Evaluator<'a> {
                 let pa = self.arg_number(name, argv, 2, span)?;
                 let width = self.arg_number(name, argv, 3, span)?;
                 let helix = self.arg_number(name, argv, 4, span)?;
-                let id = geom_stub::gear(&mut self.design, module, teeth, pa, width, helix, span);
+                let design = &mut self.design;
+                let id = geom_stub::gear(design, module, teeth, pa, width, helix, None, span);
                 self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4], span);
                 Ok(Some(Value::Shape(id)))
             }
@@ -13252,6 +13259,7 @@ impl<'a> Evaluator<'a> {
             pressure_angle,
             width,
             helix_angle,
+            backlash,
         }) = self.design.shapes.get(gear.0).map(|s| s.kind.clone())
         else {
             return Err(Abort);
@@ -13456,6 +13464,7 @@ impl<'a> Evaluator<'a> {
             rack_backlash: spec.backlash,
             teeth,
             gear_width: width.value,
+            gear_backlash: backlash.map_or(0.0, |b| b.value),
             locus: crate::path_rail::LocusCache(std::sync::Arc::new(table)),
             span,
         });

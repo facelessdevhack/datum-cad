@@ -253,6 +253,8 @@ pub struct RackDrive {
     /// The gear's teeth and face width.
     pub teeth: u32,
     pub gear_width: f64,
+    /// The gear's own backlash (`spur_gear`'s `backlash`, mm along the pitch circle).
+    pub gear_backlash: f64,
     /// The pitch point's rolling-advance table over one whole path (lap), for the turn.
     pub locus: LocusCache,
     /// The `rack_drive` call.
@@ -497,7 +499,7 @@ pub struct DriveGeometry {
     /// The phase error (mm along the pitch line): `0` = a rack tooth centred in a pinion
     /// gap, `±π·m/2` = a tooth on a tooth.
     pub phase: f64,
-    /// The backlash the centre offset and the rack's own allowance leave (mm along the pitch
+    /// The backlash the centre offset, the rack's and the gear's own allowance leave (mm along the pitch
     /// line, both flanks); negative = the pinion is pressed in and the flanks overlap by that.
     pub backlash: f64,
     /// The arc length `s` this was read at.
@@ -614,7 +616,8 @@ pub fn drive_geometry(
     let sense = dot(cross(a, [-d[0], -d[1], -d[2]]), z).signum();
     let e_p = r * beta * sense;
     let phase = wrap(e_p + e_r - pitch / 2.0, pitch);
-    let backlash = 2.0 * offset * drive.pressure_angle.tan() + drive.rack_backlash;
+    let own = drive.rack_backlash + drive.gear_backlash;
+    let backlash = 2.0 * offset * drive.pressure_angle.tan() + own;
     Some(DriveGeometry {
         sign,
         offset,
@@ -782,6 +785,7 @@ mod tests {
             rack_backlash: 0.0,
             teeth: 10,
             gear_width: 4.0,
+            gear_backlash: 0.0,
             locus: LocusCache(Arc::new(r.rolling([0.0; 3], 0.0, r.length()).unwrap())),
             span: Span::new(0, 0),
         }

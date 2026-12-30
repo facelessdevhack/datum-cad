@@ -718,7 +718,7 @@ pub enum ShapeKind {
     Thicken { distance: Quantity },
     /// A through-sections solid in independently placed section planes.
     PlacedLoft { sections: Vec<LoftSection> },
-    /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
+    /// An involute gear blank: `spur_gear(module, teeth, pa, width [, backlash])` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
     /// involute tooth profile (straight, or twisted for a non-zero helix angle).
     /// The pitch diameter is `module * teeth` (what `center_distance` reads).
@@ -729,6 +729,9 @@ pub enum ShapeKind {
         width: Quantity,
         /// The helix angle (zero for a spur gear).
         helix_angle: Quantity,
+        /// How much thinner than half the pitch every tooth is (a length along the pitch
+        /// circle, both flanks together); `None`: not given, 0.
+        backlash: Option<Quantity>,
     },
     /// `union(a, b, ...)`.
     Union,

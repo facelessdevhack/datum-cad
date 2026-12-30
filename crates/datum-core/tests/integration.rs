@@ -1088,6 +1088,29 @@ fn cone_with_both_diameters_zero_is_rejected_e0469() {
     );
 }
 
+// Value: protects=a gear is thinned only as far as its teeth keep a tip, and the error says how far that
+// is; fails_when=a tooth thinned past its tip is built with a lower tip than its numbers say, or the limit
+// is counted wrong; why_new=`backlash` is new; seam=none; no_claim=gears without `backlash`, whose tips may
+// end in a point
+#[test]
+fn a_tooth_thinned_to_a_point_names_the_most_that_it_can_lose() {
+    let gear = |backlash: &str| {
+        compile(&format!(
+            "fn main() {{ process fdm; emit spur_gear(1mm, 18, 20deg, 6mm, {backlash}); }}"
+        ))
+    };
+    // d · (π / 2z + inv 20° − inv(acos(d · cos 20° / (d + 2)))) with d = z = 18 is 0.6135 mm, and
+    // 0.001 mm of tip stays.
+    let refused = gear("0.6130mm");
+    let said = &refused.diagnostics[0].message;
+    assert!(said.contains("0.6125mm"), "{said}");
+    assert!(gear("0.6125mm").accepted());
+    // Never more than half of the tooth, however many teeth: π · 2 / 4.
+    let wide = compile("fn main() { process fdm; emit spur_gear(2mm, 400, 20deg, 6mm, 1.58mm); }");
+    let said = &wide.diagnostics[0].message;
+    assert!(said.contains("1.5707mm"), "{said}");
+}
+
 // Value: protects=the static check and the lowering reject a primitive no kernel can build
 // alike: the same code, message and call span, for each primitive and each of its rules;
 // fails_when=a rule is held by only one of the two (`datum check` said OK to a cylinder of
@@ -1109,6 +1132,9 @@ fn a_degenerate_primitive_is_rejected_alike_by_check_and_lowering() {
         ("revolve(-3mm, 2mm, 360deg, z)", "E0427"),
         ("revolve(3mm, 2mm, 400deg, z)", "E0428"),
         ("spur_gear(-2mm, 17, 20deg, 6mm)", "E0404"),
+        ("spur_gear(2mm, 17, 20deg, 6mm, -0.1mm)", "E0404"),
+        ("spur_gear(2mm, 400, 20deg, 6mm, 1.58mm)", "E0404"),
+        ("spur_gear(1mm, 18, 20deg, 6mm, 0.62mm)", "E0404"),
         ("helical_gear(2mm, 17, 20deg, 6mm, 60deg)", "E0421"),
     ] {
         let src = format!("fn main() {{ process fdm; let z = datum_z(); emit {call}; }}");

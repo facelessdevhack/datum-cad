@@ -219,6 +219,7 @@ design: Design {
                     value: 0.3490658503988659,
                     dim: Angle,
                 },
+                backlash: None,
             },
             span: 1537..1581,
             inputs: [],
