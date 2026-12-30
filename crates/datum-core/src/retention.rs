@@ -502,16 +502,34 @@ pub fn prove_retention(
             if got == all {
                 break;
             }
-            // First go those that nothing holds: they may hide what holds another one.
-            let free = |m: usize| {
-                let mut its = probes.iter().filter(|p| p.member == m && !p.symmetric);
-                its.any(|p| !holds(p, proven, &all))
+            // Of the others those go that rest on none but themselves: they may hide what holds another one.
+            let rests_on = |m: usize| -> Vec<usize> {
+                let left = |b: &usize| all[*b] && !got[*b];
+                let its = probes.iter().filter(|p| p.member == m && !p.symmetric);
+                let open: Vec<&Probe> = its.filter(|p| !holds(p, proven, &got)).collect();
+                if open.iter().any(|p| !holds(p, proven, &all)) {
+                    return Vec::new();
+                }
+                let ways = (open.iter()).filter_map(|p| p.held_by(|b| counts(p, b, proven, &all)));
+                let on: Vec<usize> = ways.flatten().filter(left).collect();
+                if on.is_empty() {
+                    return joined[m].iter().copied().filter(left).collect();
+                }
+                on
             };
-            let left = (0..n).filter(|&m| all[m] && !got[m]);
-            let (free, bound): (Vec<usize>, Vec<usize>) = left.partition(|&m| free(m));
-            for m in if free.is_empty() { bound } else { free } {
-                all[m] = false;
-            }
+            let row = |m: usize| -> Vec<usize> {
+                let (mut row, mut k) = (vec![m], 0);
+                while let Some(&at) = row.get(k) {
+                    let new = rests_on(at).into_iter();
+                    row.extend(new.filter(|b| !row.contains(b)).collect::<BTreeSet<_>>());
+                    k += 1;
+                }
+                row
+            };
+            let rows: Vec<Vec<usize>> = (0..n).filter(|&m| all[m] && !got[m]).map(row).collect();
+            let fewest = rows.iter().map(Vec::len).min();
+            let go = rows.iter().filter(|row| Some(row.len()) == fewest);
+            go.flatten().for_each(|&m| all[m] = false);
         }
         Ok::<Vec<bool>, String>(all)
     };
