@@ -273,7 +273,7 @@ impl SpringSearch<'_> {
                 let judge = self.judge.get_or_insert_with(|| spring_judge(geom));
                 if place::waiting(geom, judge, backend, &left).is_empty() {
                     out.extend(geom.the_place());
-                    geom.the_place().for_each(|p| left[p] = false);
+                    left = geom.outside(&left);
                 }
             }
             // (What costs more is only asked of what is still in then.)
@@ -588,7 +588,11 @@ impl SpringSearch<'_> {
     /// `whole`.
     fn what_is_always_there(&self, whole: &[bool]) -> Vec<bool> {
         let geom = &*self.geom.clone();
-        let comes_later = |x: usize| geom.is_of_the_place(x) && !self.stays_there;
+        let of_the_place = |x: usize| {
+            let lies = |part: usize| geom.lies_there_first(part);
+            geom.is_of_the_place(x) || lies(geom.aboard.part(x).unwrap_or(x))
+        };
+        let comes_later = |x: usize| of_the_place(x) && !self.stays_there;
         let members = geom.graph.parts.len();
         (0..whole.len())
             .map(|x| {

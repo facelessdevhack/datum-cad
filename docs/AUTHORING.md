@@ -1448,8 +1448,9 @@ to a union layout.
   0.025 mm off its support is loose (`E0786`);
 - several identical seats on one part: keep the interface `provide` returns;
 - the field, the table: `reference(…)`, `attach`ed to the ground part, and `place(field);`: the machine is
-  put together outside of it, then come the bolts into it. (A part that covers such a bolt goes on after it,
-  and has to pass the field.) A bought part, a plug's room: `reference(…)`, fixed to its part with
+  put together outside of it, then come the bolts into it, and what you join to it from its far side (a disc
+  under the table: `panel_mount(table, disc)`). (A part that covers such a bolt goes on after it, and has to
+  pass the field.) A bought part, a plug's room: `reference(…)`, fixed to its part with
   `attach`, `glue`, `nest` or bolts: it goes in with that part, and every way is kept clear of it. What is
   set down with `rest` (a workpiece, a battery) goes in like a part;
 - poses: write the machine as a function of its drivers (`fn maschine(hub: Length)` with

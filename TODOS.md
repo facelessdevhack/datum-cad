@@ -800,12 +800,13 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 #155, #157, #172, #178, #179, #184 to #186, #195, #196, #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266,
 #271, #295, #318, #319, #324, #328, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377, #379,
 #382 to #385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #437, #441, #450,
-#454 to #458, #460, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #505, #506, #508 to #511, #513 to #516,
-#520 to #523, #525 to #528, #530 to #532, #534 to #536, #538 to #540, #544 to #548, #552 to #555, #557 to #559, #562, #564 to #567, #569 to #571,
-#573, #578 to #582, #585 to #589, #591, #593, #595, #598 to #603, #605, #606, #608 to #614, #617, #618, #620 to #628, #630 to #640. Worst first (label
-`P1`): #460, #618.
+#454 to #458, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #505, #506, #508 to #511, #513 to #516, #520 to
+#523, #525 to #528, #530 to #532, #534 to #536, #538 to #540, #544 to #548, #552 to #555, #557 to #559, #562, #564 to #567, #569 to #571, #578 to
+#582, #585 to #589, #591, #593, #595, #598 to #603, #605, #606, #608 to #614, #617, #620 to #628, #630 to #642, #645 to #651, #653 to #656.
 
 ## Completed
+
+- **[P1] What is fastened from the far side of the machine's place counts as put together outside of it (#460, #618)** — **Completed:** v0.46.55.0 (2026-12-30). `insertion/far_side.rs`: what does not come out of the place as one with the ground part goes in when the machine stands there, or lies there first.
 
 - **[P2] What is fixed to a printed screw is checked as drawn (#597, false pass), and a cap bolted to a knob is refused (#592)** — **Completed:** v0.46.52.0 (2026-12-29). `mechanism/turning.rs`: one function says which positions two bodies can have to each other; every check asks it.
 
