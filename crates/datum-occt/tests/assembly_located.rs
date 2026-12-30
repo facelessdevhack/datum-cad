@@ -73,6 +73,154 @@ fn a_round_disc_is_retained_and_one_within_the_kernels_doubt_is_undecided() {
     assert_eq!(spin("0.02mm"), Status::Fail);
 }
 
+/// What holds the parts of `demo`, listed as they are given: of each of `of` its lift-out and its spin.
+fn held(body: &str, members: &str, of: [&str; 2]) -> [[Status; 2]; 2] {
+    let d = design_of(&format!(
+        "struct Fit {{ d: Length }}
+        fn slab(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {{ return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0); }}
+        fn at(d: Length, x: Length, z: Length, h: Length) -> Solid {{ return move(cylinder(d, h, datum_z()), x, 0mm, z); }}
+        fn ring(o: Length, i: Length, z: Length) -> Solid {{ return move(cut(cylinder(o, 0.6mm, datum_z()), cylinder(i, 3mm, datum_z())), 0mm, 0mm, z); }}
+        fn main() {{ process fdm; {body} let demo = assembly({members}); emit demo; }}"
+    ));
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let loose = loose_parts(&d, &g, &s);
+    let report = prove_retention(&d, &g, &s, &loose, &mut OcctBackend::new());
+    of.map(|name| {
+        let member = members.split(", ").position(|m| m == name);
+        [ClaimKind::Lift, ClaimKind::Spin].map(|kind| {
+            let mut claims = report.results.iter();
+            let claim = claims.find(|r| Some(r.member) == member && r.claim.kind == kind);
+            claim.expect("a claim").status
+        })
+    })
+}
+
+const PASS: Status = Status::Pass;
+const FAIL: Status = Status::Fail;
+const OPEN: Status = Status::Indeterminate;
+
+// Value: protects=a part whose own spin is not decided leaves what it stops undecided, also where a loose lip is in the
+// way before it, and one that comes off leaves it loose; fails_when=a claim asked again without the loose stops leaves
+// out the undecided ones, too, and calls the part loose; why_new=a disc under a floating lip under an undecided disc;
+// seam=prove_retention; no_claim=what the undecided disc's own claim says
+#[test]
+fn a_part_under_an_undecided_one_is_undecided() {
+    const LIP: &str = r"
+    let low = move(cylinder(11mm, 34mm, datum_z()), 0mm, 0mm, 2mm);
+    let high = move(cylinder(21mm, 24mm, datum_z()), 0mm, 0mm, 14mm);
+    let tray = cut(cut(move(box(40mm, 40mm, 32mm), -20mm, -20mm, 0mm), low), high);
+    let disc = cylinder(10mm, 6mm, datum_z());
+    let plain = cylinder(20mm, 6mm, datum_z());
+    let upper = cut(plain, move(sphere(5mm), 0.002mm, 0mm, 6mm));
+    nest(provide(tray.seat, Fit {d: 1mm}, low), provide(disc.seat, Fit {d: 1mm}, disc));
+    nest(provide(tray.rim, Fit {d: 1mm}, high), provide(upper.seat, Fit {d: 1mm}, plain));
+    let lip = move(box(4mm, 4mm, 0.6mm), -5mm, -2mm, 9mm);
+    rest(provide(tray.s1, Fit {d: 1mm}, at(1mm, -3mm, 9mm, 1mm)), provide(lip.foot, Fit {d: 1mm}, at(1mm, -3mm, 9mm, 1mm)));
+    let cover = move(box(10mm, 4mm, 0.6mm), 6mm, -2mm, 23mm);
+    glue(provide(tray.anchor, Fit {d: 1mm}, at(1mm, 12mm, 23mm, 1mm)), provide(cover.foot, Fit {d: 1mm}, at(1mm, 12mm, 23mm, 1mm)));
+    ";
+    let sound = LIP.replace("cut(plain, move(sphere(5mm), 0.002mm, 0mm, 6mm))", "plain");
+    for members in [
+        "tray, disc, lip, upper, cover",
+        "tray, disc, upper, lip, cover",
+    ] {
+        let held = |body: &str| held(body, members, ["disc", "upper"]);
+        assert_eq!(held(LIP), [[OPEN, PASS], [PASS, OPEN]]);
+        assert_eq!(held(&sound), [[PASS, PASS], [PASS, PASS]]);
+    }
+}
+
+// Value: protects=a stop holds in ALL of its own claims, and what a claim is asked without is still there; fails_when=a
+// wheel that may turn passes for round while the key beside it is left out, and holds what it covers; why_new=a disc
+// under a wheel with flats and a floating key; seam=prove_retention, nest::spin; no_claim=what a wheel does alone in a
+// round pocket
+#[test]
+fn a_part_under_a_wheel_that_spins_is_loose() {
+    const SPIN: &str = r"
+    let low = move(cylinder(11mm, 34mm, datum_z()), 0mm, 0mm, 2mm);
+    let mid = move(cylinder(21mm, 26mm, datum_z()), 0mm, 0mm, 14mm);
+    let top = move(cylinder(31mm, 24mm, datum_z()), 0mm, 0mm, 20.5mm);
+    let tray = cut(cut(cut(move(cylinder(40mm, 34mm, datum_z()), 0mm, 0mm, 0mm), low), mid), top);
+    let small = cylinder(10mm, 6mm, datum_z());
+    let wheel = extrude(regular_profile(6, 17.3205mm), 5mm, datum_z());
+    let big = cut(cylinder(30mm, 4mm, datum_z()), cylinder(14mm, 10mm, datum_z()));
+    nest(provide(tray.seat, Fit {d: 1mm}, low), provide(small.seat, Fit {d: 1mm}, small));
+    nest(provide(tray.rim, Fit {d: 1mm}, mid), provide(wheel.seat, Fit {d: 1mm}, cylinder(20mm, 5mm, datum_z())));
+    nest(provide(tray.brim, Fit {d: 1mm}, top), provide(big.seat, Fit {d: 1mm}, big));
+    let ring1 = ring(30.9mm, 16mm, 21mm);
+    glue(provide(tray.a1, Fit {d: 1mm}, at(1mm, 12mm, 21mm, 1mm)), provide(ring1.foot, Fit {d: 1mm}, at(1mm, 12mm, 21mm, 1mm)));
+    let ring2 = ring(30.9mm, 24mm, 30mm);
+    glue(provide(tray.a2, Fit {d: 1mm}, at(1mm, 14mm, 30mm, 1mm)), provide(ring2.foot, Fit {d: 1mm}, at(1mm, 14mm, 30mm, 1mm)));
+    let key = move(cylinder(1mm, 3mm, datum_z()), 9.5mm, 0mm, 15mm);
+    rest(provide(tray.s1, Fit {d: 1mm}, at(1mm, 9.5mm, 15mm, 1mm)), provide(key.foot, Fit {d: 1mm}, at(1mm, 9.5mm, 15mm, 1mm)));
+    let lip = move(box(4mm, 3mm, 0.4mm), -15mm, -1.5mm, 28mm);
+    rest(provide(tray.s2, Fit {d: 1mm}, at(1mm, -13mm, 28mm, 1mm)), provide(lip.foot, Fit {d: 1mm}, at(1mm, -13mm, 28mm, 1mm)));
+    ";
+    let fixed = SPIN.replace("rest(provide(", "glue(provide(");
+    for members in [
+        "tray, small, wheel, big, key, lip, ring1, ring2",
+        "tray, wheel, small, big, key, lip, ring1, ring2",
+    ] {
+        let held = |body: &str| held(body, members, ["small", "wheel"]);
+        assert_eq!(held(SPIN), [[FAIL, PASS], [PASS, FAIL]]);
+        assert_eq!(held(&fixed), [[PASS, PASS], [PASS, PASS]]);
+    }
+}
+
+// Value: protects=two parts that only hold each other are held where the one leaves up and the other one down (a rivet
+// of two halves), and not where they leave as one; fails_when=what is glued to a part counts as held before that part
+// does (#677), or parts of a circle never hold; why_new=arms glued to nested parts; seam=prove_retention; no_claim=parts
+// that leave across each other
+#[test]
+fn two_parts_that_hold_each_other() {
+    const ARMS: &str = r"
+    let b1 = slab(-13.2mm, -6.8mm, -3.2mm, 3.2mm, 2mm, 8mm);
+    let b2 = slab(6.8mm, 13.2mm, -3.2mm, 3.2mm, 2mm, 8mm);
+    let tray = cut(cut(slab(-22mm, 22mm, -14mm, 14mm, 0mm, 8mm), b1), b2);
+    let d1 = slab(-13mm, -7mm, -3mm, 3mm, 2mm, 8mm);
+    let d2 = slab(7mm, 13mm, -3mm, 3mm, 2mm, 8mm);
+    nest(provide(tray.p1, Fit {d: 1mm}, b1), provide(d1.seat, Fit {d: 1mm}, d1));
+    nest(provide(tray.p2, Fit {d: 1mm}, b2), provide(d2.seat, Fit {d: 1mm}, d2));
+    let arm1 = fuse(slab(-11mm, -9mm, 1mm, 3mm, 8mm, 11mm), slab(-11mm, 13mm, 1mm, 3mm, 10mm, 11mm));
+    let arm2 = fuse(slab(9mm, 11mm, -3mm, -1mm, 8mm, 14mm), slab(-13mm, 11mm, -3mm, -1mm, 13mm, 14mm));
+    glue(provide(d1.top, Fit {d: 1mm}, at(1mm, -10mm, 8mm, 1mm)), provide(arm1.foot, Fit {d: 1mm}, at(1mm, -10mm, 8mm, 1mm)));
+    glue(provide(d2.top, Fit {d: 1mm}, at(1mm, 10mm, 8mm, 1mm)), provide(arm2.foot, Fit {d: 1mm}, at(1mm, 10mm, 8mm, 1mm)));
+    ";
+    const LID: &str = r"
+    let lid = fuse(slab(-22mm, 22mm, -14mm, 14mm, 15mm, 17mm), slab(-22mm, -18mm, -14mm, 14mm, 8mm, 16mm));
+    glue(provide(tray.side, Fit {d: 1mm}, at(1mm, -20mm, 8mm, 1mm)), provide(lid.foot, Fit {d: 1mm}, at(1mm, -20mm, 8mm, 1mm)));
+    ";
+    const RIVET: &str = r"
+    let above = slab(-6.2mm, 6.2mm, -6.2mm, 6.2mm, 6mm, 12mm);
+    let below = slab(-6.2mm, 6.2mm, -6.2mm, 6.2mm, -1mm, 3mm);
+    let wall = cut(cut(cut(slab(-20mm, 20mm, -20mm, 20mm, 0mm, 10mm), above), below), slab(-4.5mm, 4.5mm, -4.5mm, 4.5mm, -1mm, 12mm));
+    let knob = cut(slab(-6mm, 6mm, -6mm, 6mm, 6mm, 10mm), slab(-2.4mm, 2.4mm, -2.4mm, 2.4mm, 5mm, 12mm));
+    let foot = slab(-6mm, 6mm, -6mm, 6mm, -1mm, 3mm);
+    nest(provide(wall.top, Fit {d: 1mm}, above), provide(knob.seat, Fit {d: 1mm}, slab(-6mm, 6mm, -6mm, 6mm, 6mm, 12mm)));
+    nest(provide(wall.bottom, Fit {d: 1mm}, rotate(slab(-6.2mm, 6.2mm, -6.2mm, 6.2mm, -3mm, 1mm), 1, 0, 0, 180deg)), provide(foot.seat, Fit {d: 1mm}, rotate(slab(-6mm, 6mm, -6mm, 6mm, -3mm, 1mm), 1, 0, 0, 180deg)));
+    let stem = fuse(slab(-2mm, 2mm, -2mm, 2mm, 3mm, 11mm), slab(-4mm, 4mm, -4mm, 4mm, 10.2mm, 12mm));
+    glue(provide(foot.top, Fit {d: 1mm}, at(1mm, 0mm, 3mm, 1mm)), provide(stem.foot, Fit {d: 1mm}, at(1mm, 0mm, 3mm, 1mm)));
+    ";
+    let covered = format!("{ARMS}{LID}");
+    for [arms, lid] in [
+        ["tray, d1, d2, arm1, arm2", "tray, d1, d2, arm1, arm2, lid"],
+        ["tray, d2, d1, arm2, arm1", "tray, lid, arm2, d2, arm1, d1"],
+    ] {
+        assert_eq!(held(ARMS, arms, ["d1", "d2"]), [[FAIL, PASS]; 2]);
+        assert_eq!(held(&covered, lid, ["d1", "d2"]), [[PASS, PASS]; 2]);
+    }
+    // (The same in a hole that goes through: the two halves fall out of it as one.)
+    let pockets = "cut(cut(cut(slab(-20mm, 20mm, -20mm, 20mm, 0mm, 10mm), above), below), slab(-4.5mm, 4.5mm, -4.5mm, 4.5mm, -1mm, 12mm))";
+    let hole = "cut(slab(-20mm, 20mm, -20mm, 20mm, 0mm, 10mm), slab(-6.2mm, 6.2mm, -6.2mm, 6.2mm, -1mm, 12mm))";
+    let through = RIVET.replace(pockets, hole);
+    assert_ne!(through, RIVET);
+    for members in ["wall, knob, foot, stem", "wall, stem, foot, knob"] {
+        assert_eq!(held(RIVET, members, ["knob", "foot"]), [[PASS, PASS]; 2]);
+        assert_eq!(held(&through, members, ["knob", "foot"]), [[FAIL, PASS]; 2]);
+    }
+}
+
 // Value: protects=a nest held by a fixed cover even when loose parts obscure it;
 // fails_when=the search gives up after removing sixteen stops, so the order of the
 // last two changes the answer (#668); why_new=seventeen loose lips along the lift;

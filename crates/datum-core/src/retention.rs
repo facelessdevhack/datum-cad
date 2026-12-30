@@ -43,8 +43,8 @@
 //! fixpoint in member order; everything is a `Vec`.
 
 use crate::assembly::{
-    reach_avoiding, AssemblyGraph, ClaimKind, LoosePart, LooseReason, LooseReport, RetentionClaim,
-    SolveResult, Transform,
+    reach_avoiding, AssemblyEdge, AssemblyGraph, ClaimKind, LoosePart, LooseReason, LooseReport,
+    RetentionClaim, SolveResult, Transform,
 };
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::diag::Diagnostic;
@@ -53,7 +53,7 @@ use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle,
 };
 use crate::insertion::MOTION_CLEARANCE_ALLOWANCE;
-use crate::ir::{Design, ShapeId, ShapeKind};
+use crate::ir::{ConnectorKind as Kind, Design, ShapeId, ShapeKind};
 use crate::mechanism::turning::{Between, Standing};
 use crate::span::Span;
 use std::collections::{BTreeMap, BTreeSet};
@@ -188,14 +188,14 @@ impl Probe {
         }
     }
 
-    /// The first of [`Self::ways`] of which `holds` says that every part does.
+    /// The last of [`Self::ways`] of which `holds` says that every part does (the one its proof came to).
     fn held_by(&self, holds: impl Fn(usize) -> bool) -> Option<Vec<usize>> {
         let Some(ways) = &self.ways else {
             let hit = self.hits.iter().copied().find(|&b| holds(b));
             return hit.map(|b| vec![b]);
         };
         let whole = |way: &&Vec<usize>| way.iter().all(|&b| holds(b));
-        ways.iter().find(whole).cloned()
+        ways.iter().rev().find(whole).cloned()
     }
 }
 
@@ -297,12 +297,8 @@ pub fn prove_retention(
     // hold a slide) — never by a part that merely moves with the mechanism.
     let cluster = rigid_clusters(design, graph);
 
-    // The constrained base set: ground + every member not flagged at all — but never a
-    // part set down on a `rest` it is not shown to touch.
-    // Such a part (a hinged lid on a pivot plus a floating rest) stays out of the set for
-    // good: its slide-off claims holding does not show where it is, so it holds nothing.
-    let flagged: Vec<usize> = loose.loose.iter().map(|l| l.member).collect();
-    let mut retained: Vec<bool> = (0..n).map(|m| m == 0 || !flagged.contains(&m)).collect();
+    // A part set down on a `rest` that it is not shown to touch (a hinged lid on a pivot plus a
+    // floating rest) never holds anything: that its slide-off claims hold does not show where it is.
     // A part fixed to an unrested one is not shown where it stands either — unless that
     // body is fixed to ground, which is.
     let mut unrested = vec![false; n];
@@ -314,7 +310,6 @@ pub fn prove_retention(
         let grounded = cluster.first() == Some(&c);
         for m in 0..n {
             if m == r.member || (!grounded && cluster.get(m) == Some(&c)) {
-                retained[m] = false;
                 unrested[m] = true;
                 floating[m] |= r.status == Status::Fail;
             }
@@ -339,68 +334,110 @@ pub fn prove_retention(
         }
         (0..n).find(|&m| cluster[m] == body && !held.get(m).copied().unwrap_or(false))
     };
-    let qualifies_at_its_angle = |probe: &Probe, b: usize, retained: &[bool]| {
-        // An axial (travel) claim's hits are its partner's cluster by construction.
+    let counts_at_its_angle = |probe: &Probe, b: usize, held: &[bool]| {
+        // An axial (travel) claim's hits are its partner's cluster by construction, and hold it
+        // wherever that partner stands.
         if matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) {
-            return b != probe.member && unheld_carriage(probe, retained).is_none();
+            return b != probe.member && unheld_carriage(probe, held).is_none();
         }
         b != probe.member
-            && retained.get(b).copied().unwrap_or(false)
+            && held.get(b).copied().unwrap_or(false)
             && reach_without[probe.member].get(b).copied().unwrap_or(false)
     };
-    // A screwed part the view could not turn (W0771) is at its modeled angle only: it
-    // stops nothing, and nothing is proven to stop it (at another angle it may pass).
-    let untraced_member =
-        |probe: &Probe, m: usize| probe.at_their_angle.iter().any(|u| u.member == m);
-    // A part whose rest contact is not proven is not shown where it stands: it stops
-    // nothing, and the fixpoint never admits it. An axial claim is the exception: it asks
-    // whether a hub leaves its partner's pin, which holds wherever that partner stands.
-    let unrested_member = |m: usize| unrested.get(m).copied().unwrap_or(false);
+    // Whether part `b` counts for a claim, where the parts `held` are held: for certain (`proven`), or
+    // because they are not shown to come off. A screwed part the view could not turn (W0771) is at its
+    // modeled angle only: for certain it stops nothing, and nothing stops it.
+    let counts = |probe: &Probe, b: usize, proven: bool, held: &[bool]| {
+        let turns = |m: usize| probe.at_their_angle.iter().any(|u| u.member == m);
+        !(proven && (turns(b) || turns(probe.member))) && counts_at_its_angle(probe, b, held)
+    };
     let unrested_stop = |probe: &Probe, b: usize| {
-        !matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) && unrested_member(b)
+        !matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) && unrested[b]
     };
-    let qualifies = |probe: &Probe, b: usize, retained: &[bool]| {
-        !untraced_member(probe, b)
-            && !untraced_member(probe, probe.member)
-            && !unrested_stop(probe, b)
-            && qualifies_at_its_angle(probe, b, retained)
+    let is_flagged = |m: usize| loose.loose.iter().any(|l| l.member == m);
+    let is_loose = |m: usize| is_flagged(m) && !pending.iter().any(|l| l.member == m);
+    // Whether a connector fixes part `to` to the other one: not a nest, but where there is nothing else
+    // (then a spring keeps it closed), and not what a part is set down with.
+    let is_nest = |e: &AssemblyEdge| {
+        let kind = design.connectors.get(e.connector).map(|c| c.kind);
+        kind.is_none_or(|kind| matches!(kind, Kind::Nested | Kind::Dovetail { .. }))
     };
-    // Deterministic fixpoint: at most n rounds, each admitting newly-retained members.
-    let pending_members: Vec<usize> = pending
-        .iter()
-        .map(|l| l.member)
-        .filter(|&m| !unrested_member(m))
-        .collect();
-    retention_fixpoint(&pending_members, &probes, &mut retained, qualifies);
-    // A loose stop can hide a sound one. Ask without all the loose stops at once, including
-    // those the first measurement never reached. After that the question changes only when
-    // another member is retained: let it count again, even if we left it out last time.
-    // At most one initial retry and one per newly retained member (ground already holds).
-    for _ in 0..n {
-        let mut again: Vec<(usize, Asked)> = Vec::new();
-        for (k, p) in probes.iter().enumerate() {
-            if p.ways.as_ref().is_none_or(Vec::is_empty)
-                || p.held_by(|b| qualifies(p, b, &retained)).is_some()
-            {
-                continue;
+    let fixes = |e: &AssemblyEdge, to: usize| {
+        let rests = rest_edges.iter().find(|r| r.0 == e.connector);
+        let mut its = graph.edges.iter().filter(|e| e.a == to || e.b == to);
+        rests.is_none_or(|r| r.2 == to) && (!is_nest(e) || its.all(is_nest))
+    };
+    // What stands, from the parts `held` on: what is fixed to one of them, and what they hold.
+    let settle = |probes: &[Probe], proven: bool, held: &mut Vec<bool>, leans: Leans| {
+        let nowhere = if proven { &unrested } else { &floating };
+        let open: Vec<usize> = (pending.iter().map(|l| l.member))
+            .filter(|&m| !nowhere[m])
+            .collect();
+        let probes: Vec<Probe> = (probes.iter().cloned())
+            .map(|p| Probe {
+                symmetric: p.symmetric || (!proven && p.tainted),
+                ..p
+            })
+            .collect();
+        loop {
+            let before = held.clone();
+            for e in graph.edges.iter().filter(|e| e.a < n && e.b < n) {
+                for (from, to) in [(e.a, e.b), (e.b, e.a)] {
+                    held[to] |= held[from] && !nowhere[to] && !is_flagged(to) && fixes(e, to);
+                }
             }
-            let without: Vec<usize> = (0..n)
-                .filter(|&b| b != p.member && reach_without[p.member][b])
-                .filter(|&b| !qualifies(p, b, &retained))
-                .collect();
-            if without != p.without {
-                again.push((k, (p.member, p.claim, without)));
+            retention_fixpoint(&open, &probes, held, |p, b, held| {
+                counts(p, b, proven, held) || leans(p, b)
+            });
+            if *held == before {
+                return;
             }
         }
-        if again.is_empty() {
-            break;
+    };
+    let along = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+    // Whether part `b`, which only holds if the claimant does, stops it all the same: not where the two
+    // leave as one, but where `b` leaves the other way only, and the claimant presses it into its seat.
+    let presses = |p: &Probe, b: usize, proven: bool, seated: &dyn Fn(usize, usize) -> bool| {
+        let body = (pending.iter().filter(|l| cluster[l.member] == cluster[b]))
+            .flat_map(|l| l.claims.iter().map(|c| (l.member, c)))
+            .filter(|(_, c)| c.kind != ClaimKind::Spin)
+            .map(|(m, c)| (m, c, along(c.axis, p.claim.axis)));
+        let body: Vec<(usize, &RetentionClaim, f64)> = body.collect();
+        let straight = p.claim.kind == ClaimKind::Lift
+            && !body.is_empty()
+            && (body.iter()).all(|(_, c, to)| c.kind == ClaimKind::Lift && to.abs() > 1.0 - 1e-9);
+        match straight {
+            true => (body.iter()).any(|(m, c, to)| *to < 0.0 && seated(*m, c.connector)),
+            false => !proven,
         }
-        let asked: Vec<Asked> = again.iter().map(|a| a.1.clone()).collect();
-        let found = match measure_memoized(design, graph, _solved, &rest_edges, &asked, backend) {
-            Ok(found) => found.probes,
-            Err(why) => return indeterminate_all(&why),
-        };
-        for ((k, _), new) in again.into_iter().zip(found) {
+    };
+    let backend = std::cell::RefCell::new(backend);
+    let measured = |asked: &[Asked]| {
+        let backend = &mut **backend.borrow_mut();
+        measure_memoized(design, graph, _solved, &rest_edges, asked, backend).map(|m| m.probes)
+    };
+    let holds = |p: &Probe, proven: bool, held: &[bool]| {
+        (!proven && p.tainted) || p.held_by(|b| counts(p, b, proven, held)).is_some()
+    };
+    // A stop that does not count can hide one that does: a claim is asked without all of them.
+    let without = |p: &Probe, proven: bool, held: &[bool]| -> Vec<usize> {
+        (0..n)
+            .filter(|&b| b != p.member && reach_without[p.member][b])
+            .filter(|&b| !counts(p, b, proven, held))
+            .collect()
+    };
+    // Whether there was anything to ask again of the parts `of`.
+    let ask_again = |probes: &mut [Probe], proven: bool, held: &[bool], of: &[bool]| {
+        let (which, asked): (Vec<usize>, Vec<Asked>) = (probes.iter().enumerate())
+            .filter(|(_, p)| of[p.member] && !p.ways.as_ref().is_none_or(Vec::is_empty))
+            .filter(|(_, p)| !holds(p, proven, held))
+            .map(|(k, p)| (k, (p.member, p.claim, without(p, proven, held))))
+            .filter(|(k, asked)| asked.2 != probes[*k].without)
+            .unzip();
+        if asked.is_empty() {
+            return Ok(false);
+        }
+        for (k, new) in which.into_iter().zip(measured(&asked)?) {
             let mut ways = probes[k].ways.take().unwrap_or_default();
             ways.extend(new.ways.iter().flatten().cloned());
             probes[k] = Probe {
@@ -408,42 +445,114 @@ pub fn prove_retention(
                 ..new
             };
         }
-        retention_fixpoint(&pending_members, &probes, &mut retained, qualifies);
-    }
-
-    // The members that MAY be constrained: the same set again with everything left unproven
-    // decided in the parts' favour (a measurement that could not be made, a screwed part the
-    // view could not turn, a rest contact not measured). What is not in it is loose however
-    // those come out; a part in the way that is in it, but not proven retained, holds nothing —
-    // and does not leave what it blocks free either: that claim is undecided with it.
-    let mut possible: Vec<bool> = (0..n)
-        .map(|m| (m == 0 || !flagged.contains(&m)) && !floating[m])
-        .collect();
-    let in_favour: Vec<Probe> = probes
-        .iter()
-        .map(|p| Probe {
-            symmetric: p.symmetric || p.tainted,
-            ..p.clone()
-        })
-        .collect();
-    let open_members: Vec<usize> = pending
-        .iter()
-        .map(|l| l.member)
-        .filter(|&m| !floating[m])
-        .collect();
-    let may_hold = |probe: &Probe, b: usize, possible: &[bool]| {
-        (matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) || !floating[b])
-            && qualifies_at_its_angle(probe, b, possible)
+        Ok::<bool, String>(true)
     };
-    retention_fixpoint(&open_members, &in_favour, &mut possible, may_hold);
+    // Parts that hold only if they all do: the most of them of which each is held by the others.
+    let circle = |probes: &mut [Probe], proven: bool, held: &[bool]| {
+        let nowhere = if proven { &unrested } else { &floating };
+        let mut all: Vec<bool> = (0..n).map(|m| !nowhere[m] && !is_loose(m)).collect();
+        let open = (probes.iter()).filter(|p| all[p.member] && !held[p.member]);
+        let (lifts, turns): (Vec<_>, Vec<_>) = open
+            .filter(|p| p.claim.kind != ClaimKind::Spin || !holds(p, proven, held))
+            .map(|p| (p.member, p.claim, without(p, proven, held)))
+            .partition(|(_, c, _)| c.kind == ClaimKind::Lift);
+        let as_one =
+            |(_, a, _): &Asked| (lifts.iter()).all(|(_, b, _)| along(a.axis, b.axis) > 1.0 - 1e-9);
+        if turns.is_empty() && lifts.iter().all(as_one) {
+            return Ok(held.to_vec());
+        }
+        let back = |(m, c, without): Asked| {
+            let axis = c.axis.map(|a| -a);
+            (m, RetentionClaim { axis, ..c }, without)
+        };
+        let seats: Vec<Asked> = lifts.into_iter().map(back).collect();
+        let seats = if seats.is_empty() {
+            Vec::new()
+        } else {
+            measured(&seats)?
+        };
+        let seated = |m: usize, connector: usize| {
+            let seat = |p: &&Probe| p.member == m && p.claim.connector == connector;
+            (seats.iter().find(seat)).is_some_and(|p| holds(p, proven, held))
+        };
+        while all != held {
+            ask_again(probes, proven, &all, &all)?;
+            let mut got = held.to_vec();
+            settle(probes, proven, &mut got, &|p, b| {
+                counts(p, b, proven, &all) && presses(p, b, proven, &seated)
+            });
+            // Of the others only those go that rest on none but themselves: what they hid is asked for first.
+            let rests_on = |m: usize| -> Vec<usize> {
+                let mut its = probes.iter().filter(|p| p.member == m && !p.symmetric);
+                let mut on = vec![m];
+                if its.any(|p| !holds(p, proven, &all)) {
+                    return on;
+                }
+                let mut k = 0;
+                while let Some(&m) = on.get(k) {
+                    let its = probes.iter().filter(|p| p.member == m);
+                    let ways = its.flat_map(|p| p.held_by(|b| counts(p, b, proven, &all)));
+                    let mut next: Vec<usize> = ways.flatten().collect();
+                    next.extend((graph.edges.iter()).filter_map(|e| {
+                        let from = if e.a == m { e.b } else { e.a };
+                        ((e.a == m || e.b == m) && !is_flagged(m) && fixes(e, m)).then_some(from)
+                    }));
+                    next.retain(|&b| all[b] && !got[b]);
+                    for b in next {
+                        if !on.contains(&b) {
+                            on.push(b);
+                        }
+                    }
+                    k += 1;
+                }
+                on
+            };
+            let left: Vec<usize> = (0..n).filter(|&m| all[m] && !got[m]).collect();
+            if left.is_empty() {
+                break;
+            }
+            let rows: Vec<Vec<usize>> = left.iter().map(|&m| rests_on(m)).collect();
+            let fewest = rows.iter().map(Vec::len).min();
+            let go = rows.iter().filter(|row| Some(row.len()) == fewest);
+            for &m in go.flatten() {
+                all[m] = false;
+            }
+        }
+        Ok::<Vec<bool>, String>(all)
+    };
+    // Twice the same, each from the ground up: what holds for certain, and what is not shown to come off.
+    // What is in neither is loose however the rest comes out; a part that is in the second one only holds
+    // nothing, and does not leave what it stops free either: that claim is undecided with it.
+    let mut held: Vec<bool> = (0..n).map(|m| m == 0).collect();
+    let mut retained = Vec::new();
+    for proven in [true, false] {
+        // (Each round but the last asks something new or finds one more part that holds.)
+        for _ in 0..2 * n + 2 {
+            settle(&probes, proven, &mut held, &|_, _| false);
+            let more = match ask_again(&mut probes, proven, &held, &vec![true; n]) {
+                Ok(true) => continue,
+                Ok(false) => circle(&mut probes, proven, &held),
+                Err(why) => Err(why),
+            };
+            match more {
+                Ok(more) if more == held => break,
+                Ok(more) => held = more,
+                Err(why) => return indeterminate_all(&why),
+            }
+        }
+        if proven {
+            retained = held.clone();
+        }
+    }
+    let possible = held;
 
     let results = probes
         .iter()
         .map(|p| {
-            let holding = p.held_by(|b| qualifies(p, b, &retained)).and_then(|way| way.first().copied());
+            let holding = (p.held_by(|b| counts(p, b, true, &retained))).and_then(|way| way.first().copied());
             // A part in the way that is not proven retained, but not loose either.
-            let may = p.held_by(|b| may_hold(p, b, &possible)).unwrap_or_default();
-            let unproven_stop = may.into_iter().find(|&b| !qualifies(p, b, &retained));
+            let may = p.held_by(|b| counts(p, b, false, &possible)).unwrap_or_default();
+            let unproven_stop = may.into_iter().find(|&b| !counts(p, b, true, &retained));
             let (status, detail) = if let (true, Some(why)) = (p.symmetric, &p.held) {
                 (Status::Pass, why.clone())
             } else if p.symmetric {
@@ -472,7 +581,7 @@ pub fn prove_retention(
             } else if let Some(note) = p
                 .hits
                 .iter()
-                .find(|&&b| qualifies_at_its_angle(p, b, &retained))
+                .find(|&&b| counts_at_its_angle(p, b, &retained))
                 .and_then(|&b| crate::mechanism::untraced_note(&p.at_their_angle, &[p.member, b]))
             {
                 (
@@ -483,14 +592,13 @@ pub fn prove_retention(
                 .hits
                 .iter()
                 .filter(|&&b| b != p.member && unrested_stop(p, b))
-                .min_by_key(|&&b| floating.get(b).copied().unwrap_or(false))
+                .filter(|&&b| !floating[b] || unproven_stop.is_none())
+                .min_by_key(|&&b| floating[b])
             {
                 // Floating (E0786): it is not there, so it holds nothing. Unmeasured (W0786):
                 // it may rest as modeled, so the claim is undecided, never a failure. A probe
-                // that could not measure every sample may have missed a real stop, and another
-                // part in the way may be retained: undecided.
-                let floats = floating.get(b).copied().unwrap_or(false);
-                let status = if floats && !p.tainted && unproven_stop.is_none() {
+                // that could not measure every sample may have missed a real stop: undecided.
+                let status = if floating[b] && !p.tainted {
                     Status::Fail
                 } else {
                     Status::Indeterminate
@@ -570,6 +678,9 @@ pub fn prove_retention(
 
 /// A member, its claim, and the parts that shall not count for it, in member order.
 type Asked = (usize, RetentionClaim, Vec<usize>);
+
+/// Whether a part counts for a claim although it is not held yet.
+type Leans<'a> = &'a dyn Fn(&Probe, usize) -> bool;
 
 /// What [`prove_retention`] measures on the geometry: every `rest`'s contact, the screwed
 /// parts the view could not turn, and each claim's probe (in claim order).
@@ -847,6 +958,7 @@ fn measure<B: GeometryBackend>(
                     claim: (member, claim),
                     own: &own,
                     theirs: &theirs,
+                    left_out: without,
                     round: &round,
                 };
                 nest::probe(&scene, backend, &mut shared, &nest)
