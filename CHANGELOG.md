@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.56.0] - 2026-12-30
+
+### Fixed
+
+- **The words `rail` and `nest` no longer prove that a part is held; the finished geometry has to show it.** A carriage on a round rail was taken as kept from
+  turning, so a stop held it that it passes turned (#546, #564, #565). Now a stop has to hold at every angle that the guide and the rest of the machine leave
+  the carriage. A nested part was held by a lid that catches it by less than its play (#653), by one far above a shallow pocket (#654), and without any pocket
+  (#655). Now it is held only where its pocket keeps it until its stop. Otherwise the answer is `INDETERMINATE` or, where a way out is shown, E0366.
+- **A printed screw with a conical head holds what is under it** (#628).
+- A nested part is held whichever of the two parts is named first.
+
+### Changed
+
+- A held carriage on a rail whose guide does not stop its turn says so: "nothing shows that its guide stops its turn".
+
+## [0.46.55.0] - 2026-12-30
+
+### Fixed
+
+- **What is fastened to the machine's place from its far side goes in when the machine stands there.** With `place(table)` the whole machine was taken as put
+  together outside of the table and then set into it. A disc under a closed table, held by a screw from below, was ORDERED although nobody gets it there
+  (#460), and so was a plate that only bolts through the table hold (#618). Now `datum assembly` asks what comes out of the place as one with the machine. The
+  rest has steps of its own: the machine is set into its place, then the disc and its screw go in from below; a washer that no longer gets there by then lies
+  there first. Where there is no way, the answer is `INDETERMINATE: no way found`. A place that nothing goes into (a field, a tower) comes last.
+
 ## [0.46.54.0] - 2026-12-29
 
 ### Fixed

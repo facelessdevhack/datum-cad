@@ -306,7 +306,8 @@ impl Dismantling {
     }
 
     /// Take the machine out of its place, now that nothing holds to that. ([`Self::settle`] comes
-    /// before: what is taken out from here on is out of the place.)
+    /// before: what is taken out from here on is out of the place.) What lies there before the machine is set over
+    /// it comes out next.
     pub(super) fn leave_the_place(&mut self, geom: &LocatedGeom<'_>) {
         self.present = geom.outside(&self.present);
         let all = geom.for_the_place(&vec![true; self.present.len()]);
@@ -315,6 +316,11 @@ impl Dismantling {
             Taken::Hardware(f) => all.contains(&f.h),
         };
         self.in_the_place = self.taken.iter().rposition(goes_in).map_or(0, |at| at + 1);
+        for (x, _) in &geom.out.first {
+            self.removed.push(*x);
+            self.taken.push(Taken::Member(*x, None));
+        }
+        self.since = self.taken.len();
     }
 
     /// Take member `m` out with what is aboard it, along its candidate way `way` (else some other
