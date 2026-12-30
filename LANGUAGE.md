@@ -2213,9 +2213,10 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     one body to the next one over it or beside it. With a shorter travel something in the middle would stay empty, and a
     volume with a hollow in it is not built: that is `E0967`. The gap is measured where it is widest, and the message
     names the travel that closes it. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
-    volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. With a
-    clearance the gaps of the grown part count: a void in it is narrower by at least twice the clearance, a groove that
-    is open at its ends is not, right at the ends.
+    volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. Where
+    two bodies, or two parts of one, only touch beside each other, seen along the move, the travel has to close the gap
+    wholly, or the volume would hang together in a line there. With a clearance the gaps of the grown part count: a void
+    in it is narrower by at least twice the clearance, a groove that is open at its ends is not, right at the ends.
   - **What is refused.** A direction `(0, 0, 0)`, a travel that is not greater than 0 and a negative clearance are
     `E0966`. `E0967` is a part with a gap that the travel does not close, one that is open or touches itself along an
     edge, one that cannot be grown by the clearance, and one of which no valid solid comes, with the places. A part that

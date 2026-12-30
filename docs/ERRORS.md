@@ -3468,7 +3468,8 @@ The message says which of these it is:
 - `the part has a gap of 10 mm along the move; it must travel at least that far`: with a shorter travel the space it passes
   through has a hollow inside, which `swept_volume` does not build. The gap is a void, a groove or a hole across the move, or
   lies between two bodies one over the other or side by side, and is measured where it is widest (what would stay empty by no
-  more than 0.002 mm, up or sideways, is filled). **Fix:** let it travel at least as far as the message says. For a cavity
+  more than 0.002 mm, up or sideways, is filled). Where two bodies, or two parts of one, only touch beside each other, seen
+  along the move, the travel has to close it wholly. **Fix:** let it travel at least as far as the message says. For a cavity
   that a part goes into from outside, the depth of the cavity is more than enough.
 - `the part is not a closed manifold solid`: it has an open side, or it touches itself along an edge, as two boxes that share
   only an edge do. **Fix:** close it, or let the bodies overlap or stay apart.
