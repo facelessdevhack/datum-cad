@@ -28,6 +28,10 @@
 //! `backlash` (mm, along the pitch circle) makes every tooth that much thinner, half of it on each flank:
 //! `ψ(r)` is smaller by `backlash / (2·r_p)`. Two gears at the sum of their pitch radii then have the
 //! backlash of both as play. (A ring: its spaces are that much wider, `ψ(r)` of a space is larger by as much.)
+//!
+//! Whether two gears roll on each other without digging in: [`roll`].
+
+pub mod roll;
 
 use crate::ir::ShapeKind;
 use std::f64::consts::PI;
