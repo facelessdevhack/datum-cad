@@ -4892,7 +4892,7 @@ solids, whatever their size: one to four minutes of computing. A mesh in nearly 
 body it was made from, can need more. Where no volume comes out, datum still knows a ball that lies in both and the volume
 of the smaller one. A check that these two decide passes or fails; any other is INDETERMINATE.
 
-### Path frames — `E0520`–`E0528` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`; LANGUAGE.md *Path frames*, §9.5)
+### Path frames and gears — `E0520`–`E0529` (`segment_path`, `path_length`, `path_point`, `sub_path`, `on_path`, `trace_path`, `path_stations`, `rolling_stations`, `rack_along`, `rail_along`, `rack_drive`, `gear_drive`; LANGUAGE.md *Path frames*, §9.5)
 
 All of these fire in plain `datum check` (the frames are computed without the kernel), with the
 span on the call or the offending argument; `E0525` / `E0526`'s operand checks at the call,
@@ -5020,6 +5020,24 @@ the grade back to zero before turning, keeping it strictly between −89° and 8
 No line or arc may be shorter than 0.0001 mm, no transition shorter than 0.0004 mm; where the
 transitions leave a shorter arc between them, make them take up the whole curve. Shorten the segment list if it has over
 2,500 lines, arcs and transitions, or transitions of over 10,000 points in all.
+
+### E0529 — a train of gears that cannot turn
+
+Every `gear_drive` says how two gears turn against the part that carries both their pivots, every `rack_drive`
+how a pinion rolls. Together they ask for something that cannot be:
+
+- `these 3 pairs of gears lock each other`: followed round the train, a gear would have to turn both ways at
+  once. **Fix:** an even number of outer gears in a ring, or take one pair apart.
+- `the two gears cannot turn: one of them stands still on the part that carries the other one's pivot`.
+  **Fix:** a pivot of its own for each gear, or put the other gear on a part that turns.
+- `two ways through the train ask one gear for different turns`: two racks on one path turn their pinions, and
+  the gears between them do not fit both. The message has the drift along the way. **Fix:** other numbers of
+  teeth, or take one pair apart.
+- `the other poses and racks of the train turn a pivot to 12.000°, but its at says 30.000°`. **Fix:** drop that
+  `at`, or give it the angle that is named.
+- `the tooth counts of this train multiply past what is worked out exactly`. **Fix:** fewer pairs in one train.
+
+The span is that of the first `gear_drive` that is needed for it; the labels name the others.
 
 ### Text on parts (`text_profile`, `label`, `import_font`)
 
