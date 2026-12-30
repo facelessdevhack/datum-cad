@@ -287,6 +287,8 @@ pub struct Standing {
     least: bool,
     /// The members of units of more than one, as they are drawn,
     drawn: BTreeMap<usize, Handle>,
+    /// those that turn by themselves, as they are drawn (among the placements they are what they take up there),
+    alone: BTreeMap<usize, Handle>,
     /// and each member that turns on these turns. `None`: nothing, or nobody knows.
     bodies: BTreeMap<(usize, Vec<usize>), Option<Handle>>,
     /// Of the `least`: what turns with another part and is nowhere at every angle.
@@ -343,9 +345,12 @@ impl Standing {
         let is_with_others =
             |t: &Turn, m: usize| t.round[m] && t.along.iter().filter(|a| **a).count() > 1;
         let is_one = |m: &usize| turns.all.iter().any(|t| is_with_others(t, *m));
-        let drawn = (0..placed.len()).filter(is_one);
+        let is_alone = |m: &usize| !is_one(m) && turns.all.iter().any(|t| t.member == *m);
+        let placed = |m: usize| Some((m, placed[m]?));
+        let all = 0..graph.parts.len();
         Standing {
-            drawn: drawn.filter_map(|m| Some((m, placed[m]?))).collect(),
+            drawn: all.clone().filter(is_one).filter_map(placed).collect(),
+            alone: all.filter(is_alone).filter_map(placed).collect(),
             shapes: graph.parts.iter().map(|p| p.shape).collect(),
             turns,
             ..Default::default()
@@ -431,7 +436,7 @@ impl Standing {
             let frame = frame.ok_or("its thread frame cannot be derived")?;
             let world = world?;
             if self.least {
-                let solid = self.drawn.get(&m).copied().unwrap_or(placed);
+                let solid = self.drawn.get(&m).or(self.alone.get(&m)).copied();
                 build_turn_core(design, (shape, solid), (&frame, &world), backend)
                     .map_err(failed)?
             } else {
@@ -452,7 +457,7 @@ impl Standing {
 
     /// The same members with what they have at every angle, for a proof: `placements` are the members as they stand to those
     /// that share no turn with them.
-    pub(crate) fn at_every_angle(
+    pub fn at_every_angle(
         &self,
         at: At,
         placements: &Placements,
@@ -609,16 +614,16 @@ impl Standing {
         placements: &Placements,
         bend: &mut dyn FnMut(&mut Placements),
     ) {
-        if self.is_trivial() {
+        if self.is_trivial() && self.alone.is_empty() {
             return;
         }
         let mut own = placements.clone();
-        for (m, drawn) in &self.drawn {
+        for (m, drawn) in self.drawn.iter().chain(&self.alone) {
             let slots = own.iter_mut().filter(|(s, _)| *s == self.shapes[*m]);
             slots.for_each(|slot| slot.1 = *drawn);
         }
         bend(&mut own);
-        for (m, drawn) in &mut self.drawn {
+        for (m, drawn) in self.drawn.iter_mut().chain(&mut self.alone) {
             *drawn = placement_of(&own, self.shapes[*m]).unwrap_or(*drawn);
         }
     }
