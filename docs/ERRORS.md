@@ -1012,16 +1012,24 @@ nothing keeps its own `E0723` / `E0794`.
 **Fix:** provide the interface on the other part, or leave the connector out.
 
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
-`nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
-`datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
-member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
-must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
-What a part made of bodies round about that one axis is; else the part turned by 10° must fill its own
-place, but for a millionth of it and never more than 0.01 mm³. Where more is missing, but no more than
-that millionth or than lies within 0.00001 mm of its surface (nearer than that the kernel takes two faces
-for one), the claim is `INDETERMINATE`.
-The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
-is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+`nest(pocket, part)` says that a part lies in a pocket; `datum assembly` shows on the finished geometry that it
+stays there. Lifted along the nest axis, it must run into something while the pocket still holds it to the
+side, wherever its play lets it be; and it must be round about the axis or stopped in its turn by the pocket.
+The pocket and what it runs into must be ground or held to ground WITHOUT the part.
+What a part made of bodies round about that one axis is; else the part turned by 10° and by 6.18° must fill
+its own place, but for a millionth of it and never more than 0.01 mm³.
+The diagnostic names a motion that is shown free, e.g. `part #1 is not retained in its nest: it
+is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`, or ``… it is free
+to move to the side along (0.000, -1.000, 0.000) — nothing of part #0 (`base`) holds it to the side``: give the
+pocket a wall there. It is free to spin where it can turn by 45° from where it stands.
+What is neither is `INDETERMINATE` (exit `3`):
+- ``… there its pocket leaves it room to move sideways, and moved to the side it may pass that stop``: let the
+  lid reach farther over the part than its play, or make the pocket closer.
+- ``… beyond the length its pocket is proven to hold it to the side …``: the part is out of its pocket before it
+  meets the lid. Bring the lid down, or make the pocket deeper.
+- ``… it is not shown that its pocket stops its turn``: a part with many teeth or flats in a round pocket. Give
+  both a flat, or make the part round.
+
 A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
 holds nothing, but does not leave the nested part loose either: that claim is `INDETERMINATE`,
 naming the part, until the other one is decided.
@@ -1064,9 +1072,9 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   its own way. Close that room, or let the stop reach across all of it.
 - ``… its guide leaves it free to turn, and turned it may pass what is in its way``: a `rail` on a round
   guide only. Key it, give it a second guide, or make the stop round about the axis.
-- ``… its guide is neither shown to hold its turn nor to leave it free all the way round …``: a `rail`
-  whose guide, or something else of the frame, stops the turn only far from where the carriage is drawn.
-  Give it a guide with less play in the turn, or make the stop round about the axis.
+- ``… with its `rail` turned by …deg nothing is seen in its way, and nothing shows that its guide stops its
+  turn``: the same, with an angle at which it passes the stop. That something not drawn (a cord, a belt)
+  holds the turn does not count for a stop.
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.

@@ -2770,12 +2770,14 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   listed first (a bought one that only an `attach` is on is passed over, and so is one of a group that no
   connector is on), and what it does not reach is named. A `fuse` is one body, and
   so is a group that is bought as a whole.
-- **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
-  direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
-  part swept out along the nest axis must hit a member anchored to ground without it (never the
-  pocket's own body); and it must be axisymmetric about the axis (a round coil — turning it changes
-  nothing) or form-locked by its pocket (a square board jams when turned ±10°). A disproven claim is
-  LOOSE with `E0366` naming the free direction; an unmeasured one (no kernel) is indeterminate, exit 3.
+- **`nest` retention.** The word says that a part lies in a pocket and how it is turned there; that it stays
+  is what `datum assembly` shows on the finished geometry, as two claims. **Lift-out:** the part must run
+  into something while its pocket still holds it to the side, wherever its play lets it be: a lid that
+  catches it by less than the play, or that it meets only above its pocket, holds nothing (INDETERMINATE, exit
+  3). **Spin:** it is round about the axis (turning it changes nothing), or the pocket stops its turn. The
+  pocket and the lid must both be held to ground without the part. A way out that is shown free (up, or
+  straight to the side where the pocket has no wall) is LOOSE with `E0366` naming the direction. The slide back
+  out of a dovetail is asked like the lift-out.
 - **`panel_mount`** — the flange + the part's own panel nut clamp the panel; the spin about the part's
   own axis is preload-held and does not move an axisymmetric (or keyed) body, so it removes all 6 DOF.
   It is distinct from `bolt`, whose 3rd arg is an ISO fastener through both parts.
@@ -4081,10 +4083,11 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
   The play of a `rail`'s guide lets its carriage move sideways and turn a little about the way: a stop
-  that catches it by less than that is INDETERMINATE. A guide that leaves the turn free all the way round
-  up to the stop (one round rod, with the locators on its axis and nothing of the frame in the way at any
-  angle) is taken at the `rail`'s word that something else holds it. One that stops the turn anywhere is
-  not: how far it lets the carriage turn has to be shown, else a stop is INDETERMINATE.
+  that catches it by less than that is INDETERMINATE. That a `rail` does not turn is what
+  its author says; a stop has to hold at every angle that the finished guide leaves the carriage: at any on
+  one round rod, unless a feather, a flat or a second rod stops the turn. Where it holds at every angle and
+  nothing stops the turn, the line adds "nothing shows that its guide stops its turn". Beside other joints,
+  too, a `rail` ties a turn only as far as its finished guide stops it.
   Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
   beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only

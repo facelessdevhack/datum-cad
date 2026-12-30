@@ -230,8 +230,8 @@ fn a_cover_fastened_only_to_the_nested_part_does_not_retain_it() {
         .unwrap();
     assert_eq!(disc_lift.status, Status::Fail, "{disc_lift:?}");
     assert!(
-        disc_lift.blockers.contains(&3),
-        "the lid IS in the way: {disc_lift:?}"
+        disc_lift.blockers.is_empty(),
+        "the lid goes along: {disc_lift:?}"
     );
 }
 

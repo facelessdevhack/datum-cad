@@ -27,6 +27,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A cut is no longer refused (E0417) where two faces of the tool cross a wall in one and the same edge, in and out again.
 - A face could stay whole though a line goes across it, where an edge leaves its corner slowly.
 
+## [0.46.57.0] - 2026-12-30
+
+### Added
+
+- **Pictures from a direction of one's own choice** (#659). The tool `render` of the MCP server takes `camera_from: [1, 1, -1]`, or a whole `camera` as `layout`
+  does, and `frame: ["saddle"]`, which fills the picture with the named parts. `datum draw --color-by` takes `--from 1,1,-1` and `--frame saddle`. So an agent
+  can look at an underside, a groove or a hook without turning the view of the person at the viewer.
+
+- **Pictures as the person at the viewer sees them**: `render` with `"color_by": "viewer"`, `datum draw --color-by viewer`. Soft colours, shading and edges of
+  the viewer in place of one loud colour for each part, from any direction, also in perspective. The coloured pictures stay the default.
+
+### Changed
+
+- `layout` and `render` accept a camera that looks straight up or down without an `up`.
+- With a section, the framing of `render`, of `datum draw` and of the viewer goes by what is left after the cut.
+
+## [0.46.56.0] - 2026-12-30
+
+### Fixed
+
+- **The words `rail` and `nest` no longer prove that a part is held; the finished geometry has to show it.** A carriage on a round rail was taken as kept from
+  turning, so a stop held it that it passes turned (#546, #564, #565). Now a stop has to hold at every angle that the guide and the rest of the machine leave
+  the carriage. A nested part was held by a lid that catches it by less than its play (#653), by one far above a shallow pocket (#654), and without any pocket
+  (#655). Now it is held only where its pocket keeps it until its stop. Otherwise the answer is `INDETERMINATE` or, where a way out is shown, E0366.
+- **A printed screw with a conical head holds what is under it** (#628).
+- A nested part is held whichever of the two parts is named first.
+
+### Changed
+
+- A held carriage on a rail whose guide does not stop its turn says so: "nothing shows that its guide stops its turn".
+
 ## [0.46.55.0] - 2026-12-30
 
 ### Fixed

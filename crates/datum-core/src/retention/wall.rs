@@ -74,9 +74,10 @@ pub(super) struct Pair {
 }
 
 /// A point of the still and the one of the moving part that lies on it at some place and turn, each
-/// with the levels at which it is material.
+/// with the levels at which it is material. The still one is of that member.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Proof {
+    pub member: usize,
     pub still: (Point, Band),
     pub moving: (Point, Band),
 }
@@ -840,6 +841,7 @@ impl Look<'_> {
     fn rests_on(&self, k: usize, still: Point, own: Point) {
         let (own_at, still_at) = self.meets[k].all;
         let proof = Proof {
+            member: self.pair.member(self.meets[k].still),
             still: (still, still_at),
             moving: (own, own_at),
         };
