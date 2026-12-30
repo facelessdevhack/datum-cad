@@ -237,6 +237,24 @@ pub struct PlannedPart {
     pub printed: bool,
 }
 
+/// What a plan with no part is refused with.
+pub const NOTHING_TO_EXPORT: (&str, &str) = (
+    "E0509",
+    "nothing to export: the design has no fabricated part (every emitted deliverable is a purchased \
+     standard part)",
+);
+
+impl PlannedPart {
+    /// `options` for the STL of this part: what is no 3-D print, a laser-cut plate say, stays at the height
+    /// it is drawn.
+    pub fn stl_options(&self, options: crate::geom::StlOptions) -> crate::geom::StlOptions {
+        crate::geom::StlOptions {
+            on_bed: options.on_bed && self.printed,
+            ..options
+        }
+    }
+}
+
 /// How the STL of one part is put down for its print.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PrintPose {
@@ -254,7 +272,7 @@ pub fn single_part_pose(design: &Design, root: ShapeId) -> Option<PrintPose> {
 }
 
 /// Tells which parts of some deliverables are 3-D printed ([`PlannedPart::printed`]), and which way up.
-pub struct Printing<'d> {
+struct Printing<'d> {
     design: &'d Design,
     resolver: ManufacturingResolver<'d>,
     /// The leaves that the deliverables hold only inside a reference.
@@ -263,7 +281,7 @@ pub struct Printing<'d> {
 
 impl<'d> Printing<'d> {
     /// For the parts of the deliverables `roots` of `design`.
-    pub fn new(design: &'d Design, roots: impl Iterator<Item = ShapeId>) -> Self {
+    fn new(design: &'d Design, roots: impl Iterator<Item = ShapeId>) -> Self {
         Printing {
             design,
             resolver: design.manufacturing_resolver(),
@@ -272,7 +290,7 @@ impl<'d> Printing<'d> {
     }
 
     /// Of the part `shape`, in its own frame.
-    pub fn pose(&self, shape: ShapeId) -> PrintPose {
+    fn pose(&self, shape: ShapeId) -> PrintPose {
         let manufacturing = self.resolver.part(shape);
         PrintPose {
             up: manufacturing.print_up,

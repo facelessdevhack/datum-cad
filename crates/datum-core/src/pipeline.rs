@@ -300,6 +300,18 @@ fn run_semantic_phases(
     result.design = Some(eval.design);
 }
 
+/// `design` and `emits` in the form the commands build ([`CompileResult::into_machine`]), for a frontend that
+/// has an evaluated design and no [`CompileResult`].
+pub fn machine_form(
+    design: &crate::ir::Design,
+    emits: &[crate::eval::EmittedDeliverable],
+) -> (crate::ir::Design, Vec<crate::eval::EmittedDeliverable>) {
+    match crate::taken_apart::listed(design, emits) {
+        Some(listed) => (listed.design, listed.emits),
+        None => (design.clone(), emits.to_vec()),
+    }
+}
+
 /// Run every kernel-free `Phase::Check` pass over an evaluated [`crate::ir::Design`],
 /// appending diagnostics to `diagnostics` and returning the deferred obligation count.
 ///

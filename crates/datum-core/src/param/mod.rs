@@ -851,6 +851,8 @@ pub struct ParametricCompile {
     /// The design's deliverables, as the ordinary compile's pre-write checks judge them:
     /// every `emit`'s shape when `main` ran ([`Self::entry`]), else the root alone.
     pub deliverables: Vec<ShapeId>,
+    /// The `emit`s of `fn main` with their names; empty for a function that `main` does not emit.
+    pub emits: Vec<crate::eval::EmittedDeliverable>,
     /// How the function was run (what [`check_against_build`] re-runs untracked).
     pub(crate) spec: Option<crate::eval::EntrySpec>,
     /// The flat program it ran (the reference build re-evaluates it).
@@ -1247,6 +1249,7 @@ fn evaluate_resolved(
     } else {
         ev.root.into_iter().collect()
     };
+    out.emits = ev.emits;
     out.entry = emitted.map(|(site, others)| EmittedCall {
         span: site.call,
         others,

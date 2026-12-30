@@ -71,23 +71,36 @@
 
 #[cfg(feature = "occt")]
 use datum_core::assembly::build_graph_for;
-use datum_core::geom::StlOptions;
+use datum_core::export_files::{cannot_make, in_export_dir, KeptFiles, Staging};
+pub use datum_core::export_files::export_profile;
 #[cfg(feature = "occt")]
-use datum_core::geom::{turned_to_print, GeometryError};
+use datum_core::export_files::part_paths;
+#[cfg(feature = "occt")]
+use datum_core::geom::GeometryError;
+use datum_core::geom::StlOptions;
 use datum_core::ir::{Design, ShapeId};
 pub use datum_core::part_plan::plan_parts;
 use datum_core::part_plan::PartPlan;
 #[cfg(feature = "occt")]
 use datum_core::part_plan::{PlannedAssembly, PlannedPart, PlannedPrintSet};
+#[cfg(feature = "occt")]
+use datum_occt::part_files::{
+    build_parts, stage_parts as stage_files, BuiltParts, Folders, NotStaged,
+};
 use std::path::{Path, PathBuf};
 
-/// The paths of one part's two files in `dir`.
-#[cfg_attr(not(feature = "occt"), allow(dead_code))]
-pub fn part_paths(dir: &Path, stem: &str) -> (PathBuf, PathBuf) {
-    (
-        dir.join(format!("{stem}.step")),
-        dir.join(format!("{stem}.stl")),
-    )
+impl KeptFiles for crate::writes::Inputs {
+    fn keep(&self, touched: &[PathBuf]) -> Result<(), String> {
+        crate::writes::keep(self, touched, "folder")
+    }
+
+    fn moved(&self, target: &Path, aside: &Path) -> bool {
+        self.moved(target, aside)
+    }
+
+    fn refusal(&self, target: &Path) -> String {
+        crate::writes::refusal(&[target], "folder")
+    }
 }
 
 /// A refused / failed export: what to print and the exit code.
@@ -188,144 +201,24 @@ pub fn export_parts(
     options: StlOptions,
     checks: ExportChecks,
 ) -> Result<Exported, ExportError> {
-    use datum_core::geom::lower_shape_to_with_warnings;
     use datum_occt::OcctBackend;
 
     let mut backend = OcctBackend::new();
-    let mut lowered = Vec::with_capacity(plan.parts.len());
-    let mut warnings = Vec::new();
-    // The STEPs carry the ISO 68-1 basic thread (LANGUAGE.md §11.4) unless
-    // `--printed-threads`: a part holding a printed thread is lowered a second time from the
-    // export view for its STEP; its STL and 3MF stay the printed geometry.
     let iso = crate::step_thread_view(design).map_err(|diags| ExportError {
         diags,
         message: "error: the STEP thread geometry could not be made — nothing was written"
             .to_string(),
         code: std::process::ExitCode::FAILURE,
     })?;
-    let mut step_handles: Vec<Option<datum_core::geom::Handle>> =
-        Vec::with_capacity(plan.parts.len());
-    let mut iso_once: std::collections::BTreeMap<usize, datum_core::geom::Handle> =
-        std::collections::BTreeMap::new();
-    // Structurally IDENTICAL parts (the same construction — `joint::Canon`: same kinds,
-    // parameters, profiles and inputs; 34 identical chain links) are lowered ONCE and every
-    // copy is written from that solid: a part is lowered in its own frame, so identical
-    // constructions are identical solids and their files are byte-identical to separate
-    // builds (each STEP still names its own product). Warnings repeat per part, as before.
-    let canon = datum_core::joint::Canon::new(design);
-    let mut built_once: std::collections::BTreeMap<
-        usize,
-        (datum_core::geom::Handle, Vec<datum_core::Diagnostic>),
-    > = std::collections::BTreeMap::new();
-    for part in &plan.parts {
-        // A group that is moved as a whole is printed without what is bought in it; its STEP holds all.
-        let made = datum_core::discharge::groups_as_printed(design, &[part.shape]);
-        if part.printed {
-            warnings.extend(datum_core::discharge::fused_with_bought(design, part.shape));
-        }
-        let made = made.filter(|_| part.coil.is_none() && part.hinge.is_none());
-        let key = if part.coil.is_some() || part.hinge.is_some() || made.is_some() {
-            None
-        } else {
-            canon.id(part.shape)
-        };
-        // A STEP of its own: the ISO thread of a part whose geometry the export view changes, or all of a group.
-        let of_step = match &iso {
-            Some(view)
-                if part.coil.is_none() && part.hinge.is_none() && view.changes(part.shape) =>
-            {
-                let instead = " (`--printed-threads` writes the printed thread)";
-                Some((&view.design, "ISO-thread STEP", instead))
-            }
-            _ => made.as_ref().map(|_| (design, "STEP", "")),
-        };
-        let own_step = match of_step {
-            None => None,
-            Some((of, what, instead)) => match key.and_then(|k| iso_once.get(&k)) {
-                Some(h) => Some(*h),
-                None => {
-                    let t0 = std::time::Instant::now();
-                    let built = lower_shape_to_with_warnings(of, &mut backend, part.shape);
-                    export_profile(&format!("lower {what} `{}`", part.name), t0);
-                    match built {
-                        Ok(l) => {
-                            if let Some(k) = key {
-                                iso_once.insert(k, l.handle);
-                            }
-                            // (Of a group the print has less, so the warnings are those of all of it.)
-                            warnings.extend(l.warnings.into_iter().filter(|_| made.is_some()));
-                            Some(l.handle)
-                        }
-                        Err(diags) => {
-                            return Err(ExportError {
-                                diags,
-                                message: format!(
-                                    "error: geometry build failed for the {what} of part `{}` — \
-                                     nothing was written{instead}",
-                                    part.name
-                                ),
-                                code: std::process::ExitCode::FAILURE,
-                            })
-                        }
-                    }
-                }
-            },
-        };
-        step_handles.push(own_step);
-        if let Some((h, w)) = key.and_then(|k| built_once.get(&k)) {
-            warnings.extend(w.iter().cloned());
-            lowered.push((part, *h));
-            continue;
-        }
-        let t0 = std::time::Instant::now();
-        let built = if let Some(hinge) = part.hinge {
-            hinge.lower_relaxed(design, &mut backend)
-        } else if let Some(coil) = part.coil {
-            let mut scratch = Design::default();
-            let span = design
-                .shapes
-                .get(part.shape.0)
-                .map_or(datum_core::span::Span::new(0, 0), |s| s.span);
-            let shape = coil.geometry(&mut scratch, coil.free, span);
-            lower_shape_to_with_warnings(&scratch, &mut backend, shape).and_then(|l| {
-                use datum_core::geom::GeometryBackend;
-                match backend.valid_single_solid(l.handle) {
-                    Ok(true) => Ok(l),
-                    Ok(false) => Err(vec![datum_core::Diagnostic::error(
-                        "relaxed printed coil is not one solid",
-                        span,
-                    )
-                    .with_code("E0845")]),
-                    Err(e) => Err(vec![
-                        datum_core::Diagnostic::error(e.message, span).with_code("E0845")
-                    ]),
-                }
-            })
-        } else {
-            let made = made.as_ref().unwrap_or(design);
-            lower_shape_to_with_warnings(made, &mut backend, part.shape)
-        };
-        export_profile(&format!("lower part `{}`", part.name), t0);
-        match built {
-            Ok(l) => {
-                if let Some(k) = key {
-                    built_once.insert(k, (l.handle, l.warnings.clone()));
-                }
-                warnings.extend(l.warnings.into_iter().filter(|_| made.is_none()));
-                lowered.push((part, l.handle));
-            }
-            Err(diags) => {
-                return Err(ExportError {
-                    diags,
-                    message: format!(
-                        "error: geometry build failed for part `{}` — nothing was written",
-                        part.name
-                    ),
-                    code: std::process::ExitCode::FAILURE,
-                })
-            }
-        }
-    }
+    let BuiltParts {
+        lowered,
+        step_handles,
+        mut warnings,
+    } = build_parts(design, iso.as_ref(), plan, &mut backend).map_err(|why| ExportError {
+        diags: why.diags,
+        message: why.message,
+        code: std::process::ExitCode::FAILURE,
+    })?;
     let step_design = iso.as_ref().map_or(design, |v| &v.design);
     let (written, ways) = write_part_files(
         &mut backend,
@@ -344,17 +237,6 @@ pub fn export_parts(
         warnings,
         ways,
     })
-}
-
-/// `DATUM_EXPORT_PROFILE=1`: print how long each export step took (stderr; a diagnostic
-/// knob, never part of the deterministic output).
-pub fn export_profile(what: &str, t0: std::time::Instant) {
-    if std::env::var("DATUM_EXPORT_PROFILE").is_ok_and(|v| v == "1") {
-        eprintln!(
-            "[export-profile] {what}: {:.3}s",
-            t0.elapsed().as_secs_f64()
-        );
-    }
 }
 
 /// Without the `occt` feature there is no kernel to build with (mirrors `build -o`).
@@ -460,33 +342,26 @@ fn write_part_files(
     // assemblies' global STEPs are planned.
     crate::release_check_backend();
     give_back_freed_memory();
-    let created = !dir.exists();
-    std::fs::create_dir_all(dir).map_err(|e| ExportError {
-        diags: Vec::new(),
-        message: format!(
-            "[E0508] Error: cannot create the export directory `{}`: {e}",
-            dir.display()
-        ),
-        code: std::process::ExitCode::from(2),
-    })?;
     let stage_error = |e: StageError| ExportError {
         diags: e.diags,
         message: format!("[{}] Error: {}", e.code, e.why),
         code: std::process::ExitCode::FAILURE,
     };
-    let result = stage_and_commit(
-        backend,
-        (design, step_design, step_handles),
-        (lowered, assemblies, print_sets),
-        (dir, inputs),
-        options,
-    )
-    .map_err(stage_error);
-    if result.is_err() && created {
-        // Only succeeds when the directory is empty again — never removes user files.
-        let _ = std::fs::remove_dir(dir);
-    }
-    result.map(|written| (written, ways))
+    let written = in_export_dir(
+        dir,
+        |e| no_folder(dir, &e),
+        || {
+            stage_and_commit(
+                backend,
+                (design, step_design, step_handles),
+                (lowered, assemblies, print_sets),
+                (dir, inputs),
+                options,
+            )
+            .map_err(stage_error)
+        },
+    )?;
+    Ok((written, ways))
 }
 
 /// Return the heap memory the pre-write gate freed to the system before the writes start.
@@ -517,6 +392,17 @@ struct StageError {
     code: &'static str,
     why: String,
     diags: Vec<datum_core::Diagnostic>,
+}
+
+#[cfg(feature = "occt")]
+impl From<NotStaged> for StageError {
+    fn from(not: NotStaged) -> Self {
+        StageError {
+            code: "E0510",
+            why: not.why,
+            diags: not.diags,
+        }
+    }
 }
 
 #[cfg(feature = "occt")]
@@ -640,51 +526,25 @@ fn stage_parts(
     warnings: &mut Vec<datum_core::Diagnostic>,
 ) -> Result<(Vec<WrittenPart>, Vec<Option<crate::threemf::PrintMesh>>), StageError> {
     let new_dir = staging.new_dir.clone();
-    let untouched = || format!("nothing was written to `{}`", dir.display());
-    // What went wrong stands where the source makes the part.
-    let failed = |to_do: &str, part: &PlannedPart, e: GeometryError| StageError {
-        code: "E0510",
-        why: format!("could not {to_do} part `{}` — {}", part.name, untouched()),
-        diags: vec![datum_occt::not_written(e).into_diagnostic(design.shapes[part.shape.0].span)],
-    };
-    // ALL STEPs first, from the still-unmeshed solids (meshing for an STL adds a
-    // triangulation to the shape in place, and two parts may share kernel geometry).
-    for (i, (part, handle)) in lowered.iter().enumerate() {
-        let (step, _) = part_paths(&new_dir, &part.stem);
-        let t0 = std::time::Instant::now();
-        // The ISO-thread solid of a threaded part (unless `--printed-threads`).
-        let handle = step_handles.get(i).copied().flatten().unwrap_or(*handle);
-        let handle = &handle;
-        // A union deliverable (an assembled layout) is written as a named, grouped STEP:
-        // one sub-assembly per nested union, one named component per member.
-        let tree = if part.coil.is_none() {
-            datum_core::step_names::named_tree(step_design, part.shape, &part.stem)
-        } else {
-            None
-        };
-        let written = match tree {
-            Some(tree) => backend.write_step_named(*handle, &tree, &step),
-            None => backend.write_step(*handle, &step),
-        };
-        export_profile(&format!("STEP `{}`", part.name), t0);
-        written.map_err(|e| failed("write the STEP of", part, e))?;
-    }
     let mut parts = Vec::with_capacity(lowered.len());
     // The 3MF mesh of each printed part (index-aligned with `lowered`).
     let mut print_meshes: Vec<Option<crate::threemf::PrintMesh>> =
         Vec::with_capacity(lowered.len());
-    for (part, handle) in lowered {
-        let (_, stl) = part_paths(&new_dir, &part.stem);
-        // The STL is the PRINT file: turned into the part's print orientation.
-        let mesh = turned_to_print(backend, *handle, part.print_up).map_err(|e| {
-            format!(
-                "could not turn part `{}` into its print orientation: {} — {}",
-                part.name,
-                e.message,
-                untouched()
-            )
-        })?;
-        let cut = if let Some(kerf) = part.laser_kerf_mm {
+    stage_files(
+        backend,
+        design,
+        lowered,
+        Some((step_design, step_handles)),
+        Some(options),
+        Folders {
+            staged: &new_dir,
+            dir,
+        },
+        // A laser-cut plate also gets its cut files.
+        |backend, part, mesh| -> Result<_, StageError> {
+            let Some(kerf) = part.laser_kerf_mm else {
+                return Ok(None);
+            };
             let profile = backend.laser_profile(mesh, kerf).map_err(|e| StageError {
                 code: "E0512",
                 why: format!("invalid laser plate `{}`", part.name),
@@ -698,53 +558,45 @@ fn stage_parts(
                 std::fs::write(new_dir.join(file), content)
                     .map_err(|e| format!("could not stage `{file}`: {e}"))?;
             }
-            Some((dir.join(svg), dir.join(dxf), profile.thickness_mm))
-        } else {
-            None
-        };
-        let t0 = std::time::Instant::now();
-        // (What is no 3-D print, a laser-cut plate say, stays at the height it is drawn.)
-        let options = StlOptions {
-            on_bed: options.on_bed && part.printed,
-            ..options
-        };
-        let written = datum_occt::write_print_stl(backend, mesh, &stl, options);
-        export_profile(&format!("STL `{}`", part.name), t0);
-        let written = written.map_err(|e| failed("write the STL of", part, e))?;
-        let triangles = written.mesh.tris.len();
-        let (step, stl) = part_paths(dir, &part.stem);
-        if let Some(reason) = written.fallback {
-            warnings.push(crate::stl_warning(
-                &stl,
-                reason,
-                design.shapes[part.shape.0].span,
-            ));
-        }
-        // The 3MF mesh: the STL's own triangulation (the same deflection, the shape is
-        // already meshed), welded.
-        print_meshes.push(if part.printed {
-            let t0 = std::time::Instant::now();
-            let mesh = crate::threemf::PrintMesh::new(&written.mesh)
-                .map_err(GeometryError::new)
-                .map_err(|e| failed("write the 3MF of", part, e))?;
-            export_profile(&format!("3MF mesh `{}`", part.name), t0);
-            Some(mesh)
-        } else {
-            None
-        });
-        parts.push(WrittenPart {
-            name: part.name.clone(),
-            deliverable: part.deliverable.clone(),
-            step,
-            stl,
-            triangles,
-            cut,
-            print_up: (mesh != *handle).then_some(part.print_up),
-            count: part.count,
-            member: part.member.clone(),
-            threads: crate::thread_note(design, Some(part.shape)),
-        });
-    }
+            Ok(Some((dir.join(svg), dir.join(dxf), profile.thickness_mm)))
+        },
+        |part, cut, reoriented, written| {
+            let triangles = written.mesh.tris.len();
+            let (step, stl) = part_paths(dir, &part.stem);
+            if let Some(reason) = written.fallback {
+                warnings.push(crate::stl_warning(
+                    &stl,
+                    reason,
+                    design.shapes[part.shape.0].span,
+                ));
+            }
+            // The 3MF mesh: the STL's own triangulation (the same deflection, the shape is
+            // already meshed), welded.
+            print_meshes.push(if part.printed {
+                let t0 = std::time::Instant::now();
+                let mesh = crate::threemf::PrintMesh::new(&written.mesh)
+                    .map_err(GeometryError::new)
+                    .map_err(|e| NotStaged::write("write the 3MF of", design, part, e, dir))?;
+                export_profile(&format!("3MF mesh `{}`", part.name), t0);
+                Some(mesh)
+            } else {
+                None
+            });
+            parts.push(WrittenPart {
+                name: part.name.clone(),
+                deliverable: part.deliverable.clone(),
+                step,
+                stl,
+                triangles,
+                cut,
+                print_up: reoriented.then_some(part.print_up),
+                count: part.count,
+                member: part.member.clone(),
+                threads: crate::thread_note(design, Some(part.shape)),
+            });
+            Ok(())
+        },
+    )?;
     Ok((parts, print_meshes))
 }
 
@@ -1105,101 +957,11 @@ fn foreign_3mf(dir: &Path, print_sets: &[PlannedPrintSet]) -> Result<(), String>
     Ok(())
 }
 
-/// A fresh, uniquely named staging directory inside an export directory (same file system):
-/// files are written under their FINAL names into `new_dir`, then [`Staging::commit`] moves
-/// them all into place at once ([`commit_staged`]). Removed on drop, unless a rollback could
-/// not put a user's file back — then it is kept and named.
-pub(crate) struct Staging<'a> {
-    dir: PathBuf,
-    /// What no commit writes over or removes.
-    inputs: &'a crate::writes::Inputs,
-    staging: tempfile::TempDir,
-    /// Where the files are staged.
-    pub(crate) new_dir: PathBuf,
-    old_dir: PathBuf,
-}
-
-impl<'a> Staging<'a> {
-    /// A staging directory in `dir` (which must exist). `Err`: the E0510 reason.
-    pub(crate) fn new(dir: &Path, inputs: &'a crate::writes::Inputs) -> Result<Self, String> {
-        let staging = tempfile::Builder::new()
-            .prefix(".datum-export-")
-            .tempdir_in(dir)
-            .map_err(|e| {
-                format!(
-                    "could not create a staging directory in `{}`: {e}",
-                    dir.display()
-                )
-            })?;
-        let new_dir = staging.path().join("new");
-        let old_dir = staging.path().join("old");
-        for d in [&new_dir, &old_dir] {
-            std::fs::create_dir(d)
-                .map_err(|e| format!("could not create `{}`: {e}", d.display()))?;
-        }
-        Ok(Staging {
-            dir: dir.to_path_buf(),
-            inputs,
-            staging,
-            new_dir,
-            old_dir,
-        })
-    }
-
-    /// Move every staged file onto its target in `dir` (one per target, by file name) in one
-    /// transaction. `Err`: the E0510 reason (nothing from the export kept; the previous files
-    /// unchanged or, should a restore fail, kept in the staging directory, which is named).
-    pub(crate) fn commit(self, targets: &[PathBuf]) -> Result<(), String> {
-        self.commit_removing(targets, &[])
-    }
-
-    /// [`Self::commit`] that also REMOVES the files `removed` (stale files of an earlier
-    /// export the new set does not contain) in the same transaction: a failure puts them
-    /// back with the replaced ones.
-    pub(crate) fn commit_removing(
-        self,
-        targets: &[PathBuf],
-        removed: &[PathBuf],
-    ) -> Result<(), String> {
-        let untouched = || format!("nothing was written to `{}`", self.dir.display());
-        let touched: Vec<PathBuf> = targets.iter().chain(removed).cloned().collect();
-        crate::writes::keep(self.inputs, &touched, "folder")
-            .map_err(|why| format!("{why} — {}", untouched()))?;
-        let source = |target: &Path, aside: &Path| self.inputs.moved(target, aside);
-        match commit_staged(&self.new_dir, &self.old_dir, (targets, removed), &source) {
-            Err(CommitError::Source(path)) => Err(format!(
-                "{} — {}",
-                crate::writes::refusal(&[&path], "folder"),
-                untouched()
-            )),
-            Ok(()) => Ok(()),
-            Err(CommitError::Refused(why)) => Err(format!("{why} — {}", untouched())),
-            Err(CommitError::RolledBack(why)) => Err(format!(
-                "{why} — rolled back: nothing from this export was kept and the previous files \
-                 in `{}` are unchanged",
-                self.dir.display()
-            )),
-            Err(CommitError::RestoreFailed(why)) => {
-                // Keep the staging directory: it holds the user's original files.
-                let kept = self.staging.keep();
-                Err(format!(
-                    "{why} — and some of the previous files could not be put back; they are \
-                     kept in `{}`",
-                    kept.join("old").display()
-                ))
-            }
-        }
-    }
-}
-
 /// The folder `dir` of an export cannot be made.
 pub(crate) fn no_folder(dir: &Path, why: &std::io::Error) -> ExportError {
     ExportError {
         diags: Vec::new(),
-        message: format!(
-            "[E0508] Error: cannot create the export directory `{}`: {why}",
-            dir.display()
-        ),
+        message: cannot_make(dir, why),
         code: std::process::ExitCode::from(2),
     }
 }
@@ -1217,8 +979,6 @@ pub(crate) fn write_files(
     files: &[(String, &[u8])],
     stale: &dyn Fn(&str) -> bool,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ExportError> {
-    let created = !dir.exists();
-    std::fs::create_dir_all(dir).map_err(|e| no_folder(dir, &e))?;
     let staged = || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         let staging = Staging::new(dir, inputs)?;
         for (name, contents) in files {
@@ -1246,127 +1006,17 @@ pub(crate) fn write_files(
         staging.commit_removing(&targets, &removed)?;
         Ok((targets, removed))
     };
-    let result = staged().map_err(|why| ExportError {
-        diags: Vec::new(),
-        message: format!("[E0510] Error: {why}"),
-        code: std::process::ExitCode::FAILURE,
-    });
-    if result.is_err() && created {
-        // Only succeeds when the directory is empty again — never removes user files.
-        let _ = std::fs::remove_dir(dir);
-    }
-    result
-}
-
-/// Why [`commit_staged`] did not complete.
-#[derive(Debug, PartialEq)]
-#[cfg_attr(not(feature = "occt"), allow(dead_code))]
-enum CommitError {
-    /// The preflight refused a target: nothing was touched.
-    Refused(String),
-    /// A move failed and everything was rolled back.
-    RolledBack(String),
-    /// What was moved aside is a file of the design: everything was moved back.
-    Source(PathBuf),
-    /// A move failed AND a replaced file could not be put back (it stays in `old_dir`).
-    RestoreFailed(String),
-}
-
-/// Move the staged files (`new_dir/<name>`, one per target) onto their `targets`, and
-/// remove the files `removed` (none of them a target).
-///
-/// Preflight first: every target must be absent or a plain file / symlink, every removed
-/// path a plain file / symlink — anything else (a directory in the way) refuses BEFORE
-/// anything is touched. Then every existing target and every removed file is moved aside
-/// into `old_dir`, and the staged files are renamed into place. If `source` knows what was
-/// moved, or any move fails, the
-/// files already placed are removed and every moved-aside file is renamed back, so the
-/// user's previous files are never lost.
-#[cfg_attr(not(feature = "occt"), allow(dead_code))]
-fn commit_staged(
-    new_dir: &Path,
-    old_dir: &Path,
-    (targets, removed): (&[PathBuf], &[PathBuf]),
-    source: &dyn Fn(&Path, &Path) -> bool,
-) -> Result<(), CommitError> {
-    for gone in removed {
-        match std::fs::symlink_metadata(gone) {
-            Ok(m) if m.is_file() || m.file_type().is_symlink() => {}
-            _ => {
-                return Err(CommitError::Refused(format!(
-                    "`{}` (a file of an earlier export) is not a plain file",
-                    gone.display()
-                )))
-            }
-        }
-    }
-    for target in targets {
-        match std::fs::symlink_metadata(target) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(m) if m.is_file() || m.file_type().is_symlink() => {}
-            Ok(_) => {
-                return Err(CommitError::Refused(format!(
-                    "`{}` exists and is not a plain file",
-                    target.display()
-                )))
-            }
-            Err(e) => {
-                return Err(CommitError::Refused(format!(
-                    "cannot inspect `{}`: {e}",
-                    target.display()
-                )))
-            }
-        }
-    }
-    let name_of = |t: &Path| t.file_name().map(PathBuf::from).unwrap_or_default();
-    let mut aside: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut placed: Vec<PathBuf> = Vec::new();
-    let mut failure: Option<String> = None;
-    let mut taken: Option<PathBuf> = None;
-    for target in targets.iter().chain(removed) {
-        if std::fs::symlink_metadata(target).is_ok() {
-            let backup = old_dir.join(name_of(target));
-            if let Err(e) = std::fs::rename(target, &backup) {
-                failure = Some(format!("could not move `{}` aside: {e}", target.display()));
-                break;
-            }
-            aside.push((target.clone(), backup.clone()));
-            if source(target, &backup) {
-                taken = Some(target.clone());
-                break;
-            }
-        }
-    }
-    if failure.is_none() && taken.is_none() {
-        for target in targets {
-            if let Err(e) = std::fs::rename(new_dir.join(name_of(target)), target) {
-                failure = Some(format!(
-                    "could not move `{}` into place: {e}",
-                    target.display()
-                ));
-                break;
-            }
-            placed.push(target.clone());
-        }
-    }
-    if failure.is_none() && taken.is_none() {
-        return Ok(());
-    }
-    for path in &placed {
-        let _ = std::fs::remove_file(path);
-    }
-    let mut restored = true;
-    for (target, backup) in &aside {
-        if std::fs::rename(backup, target).is_err() {
-            restored = false;
-        }
-    }
-    let why = failure.unwrap_or_else(|| "a file of the design was moved".to_string());
-    Err(match taken {
-        _ if !restored => CommitError::RestoreFailed(why),
-        Some(path) => CommitError::Source(path),
-        None => CommitError::RolledBack(why),
-    })
+    in_export_dir(
+        dir,
+        |e| no_folder(dir, &e),
+        || {
+            staged().map_err(|why| ExportError {
+                diags: Vec::new(),
+                message: format!("[E0510] Error: {why}"),
+                code: std::process::ExitCode::FAILURE,
+            })
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1403,26 +1053,6 @@ mod tests {
             b"the user's"
         );
         assert!(!dir.path().join("new.txt").exists());
-    }
-
-    #[test]
-    fn a_source_that_was_moved_aside_is_put_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let (new, old) = (dir.path().join("new"), dir.path().join("old"));
-        for folder in [&new, &old] {
-            std::fs::create_dir(folder).unwrap();
-        }
-        let targets = [dir.path().join("a.stl"), dir.path().join("b.stl")];
-        for (target, staged) in targets.iter().zip(["a.stl", "b.stl"]) {
-            std::fs::write(target, "there before").unwrap();
-            std::fs::write(new.join(staged), "new").unwrap();
-        }
-        let second = |target: &Path, _: &Path| target == targets[1];
-        let r = commit_staged(&new, &old, (&targets, &[]), &second);
-        assert_eq!(r, Err(CommitError::Source(targets[1].clone())));
-        for target in &targets {
-            assert_eq!(std::fs::read(target).unwrap(), b"there before");
-        }
     }
 
     fn plan_of(src: &str) -> PartPlan {
@@ -2076,130 +1706,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// A scratch directory holding `files` (name, content); `dirs` are sub-directories.
-    fn scratch(files: &[(&str, &str)], dirs: &[&str]) -> tempfile::TempDir {
-        let t = tempfile::tempdir().expect("tempdir");
-        for (name, body) in files {
-            std::fs::write(t.path().join(name), body).expect("write");
-        }
-        for d in dirs {
-            std::fs::create_dir_all(t.path().join(d)).expect("mkdir");
-        }
-        t
-    }
-
-    fn read(p: &Path) -> String {
-        std::fs::read_to_string(p).unwrap_or_else(|e| format!("<{e}>"))
-    }
-
-    #[test]
-    fn commit_replaces_existing_files_and_places_new_ones() {
-        let dir = scratch(&[("a.step", "OLD")], &[]);
-        let stage = scratch(&[("a.step", "NEW-A"), ("b.stl", "NEW-B")], &["old"]);
-        let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
-        assert_eq!(
-            commit_staged(
-                stage.path(),
-                &stage.path().join("old"),
-                (&targets, &[]),
-                &|_, _| false
-            ),
-            Ok(())
-        );
-        assert_eq!(read(&targets[0]), "NEW-A");
-        assert_eq!(read(&targets[1]), "NEW-B");
-    }
-
-    #[test]
-    fn removed_files_go_with_the_commit_and_come_back_on_a_rollback() {
-        let dir = scratch(&[("a.ts", "OLD-A"), ("a.data-02.ts", "STALE")], &[]);
-        let stage = scratch(&[("a.ts", "NEW-A")], &["old"]);
-        let targets = [dir.path().join("a.ts")];
-        let removed = [dir.path().join("a.data-02.ts")];
-        assert_eq!(
-            commit_staged(
-                stage.path(),
-                &stage.path().join("old"),
-                (&targets, &removed),
-                &|_, _| false
-            ),
-            Ok(())
-        );
-        assert_eq!(read(&targets[0]), "NEW-A");
-        assert!(!removed[0].exists());
-        // A failed move puts the removed file back with the replaced one.
-        let dir = scratch(&[("a.ts", "OLD-A"), ("a.data-02.ts", "STALE")], &[]);
-        let stage = scratch(&[("a.ts", "NEW-A")], &["old"]);
-        let targets = [dir.path().join("a.ts"), dir.path().join("b.ts")];
-        let removed = [dir.path().join("a.data-02.ts")];
-        let r = commit_staged(
-            stage.path(),
-            &stage.path().join("old"),
-            (&targets, &removed),
-            &|_, _| false,
-        );
-        assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
-        assert_eq!(read(&targets[0]), "OLD-A");
-        assert_eq!(read(&removed[0]), "STALE");
-    }
-
-    #[test]
-    fn a_directory_in_the_way_is_refused_before_anything_is_touched() {
-        // The review repro: earlier-run files + a DIRECTORY named like a target.
-        let dir = scratch(
-            &[("base.step", "OLD-STEP"), ("disc.stl", "OLD-STL")],
-            &["pad.stl"],
-        );
-        let stage = scratch(
-            &[("base.step", "N"), ("disc.stl", "N"), ("pad.stl", "N")],
-            &["old"],
-        );
-        let targets = [
-            dir.path().join("base.step"),
-            dir.path().join("disc.stl"),
-            dir.path().join("pad.stl"),
-        ];
-        let r = commit_staged(
-            stage.path(),
-            &stage.path().join("old"),
-            (&targets, &[]),
-            &|_, _| false,
-        );
-        assert!(matches!(r, Err(CommitError::Refused(_))), "{r:?}");
-        assert_eq!(read(&targets[0]), "OLD-STEP");
-        assert_eq!(read(&targets[1]), "OLD-STL");
-        assert!(targets[2].is_dir());
-    }
-
-    #[test]
-    fn a_failed_move_rolls_back_and_restores_the_previous_files() {
-        // The preflight passes, then the second move fails (its staged file is missing):
-        // the first placed file is removed and the moved-aside original put back.
-        let dir = scratch(&[("a.step", "OLD-A"), ("b.stl", "OLD-B")], &[]);
-        let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
-        let targets = [dir.path().join("a.step"), dir.path().join("b.stl")];
-        let r = commit_staged(
-            stage.path(),
-            &stage.path().join("old"),
-            (&targets, &[]),
-            &|_, _| false,
-        );
-        assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
-        assert_eq!(read(&targets[0]), "OLD-A");
-        assert_eq!(read(&targets[1]), "OLD-B");
-        // A target that did not exist before is not left behind.
-        let fresh = scratch(&[], &[]);
-        let stage = scratch(&[("a.step", "NEW-A")], &["old"]);
-        let targets = [fresh.path().join("a.step"), fresh.path().join("b.stl")];
-        let r = commit_staged(
-            stage.path(),
-            &stage.path().join("old"),
-            (&targets, &[]),
-            &|_, _| false,
-        );
-        assert!(matches!(r, Err(CommitError::RolledBack(_))), "{r:?}");
-        assert!(!targets[0].exists() && !targets[1].exists());
     }
 }
