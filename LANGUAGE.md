@@ -2699,12 +2699,14 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   listed first (a bought one that only an `attach` is on is passed over, and so is one of a group that no
   connector is on), and what it does not reach is named. A `fuse` is one body, and
   so is a group that is bought as a whole.
-- **`nest` retention.** A nest removes the in-plane translations, the tilts and the into-pocket
-  direction; its **lift-out** and **spin** are claims `datum assembly` proves with real geometry: the
-  part swept out along the nest axis must hit a member anchored to ground without it (never the
-  pocket's own body); and it must be axisymmetric about the axis (a round coil — turning it changes
-  nothing) or form-locked by its pocket (a square board jams when turned ±10°). A disproven claim is
-  LOOSE with `E0366` naming the free direction; an unmeasured one (no kernel) is indeterminate, exit 3.
+- **`nest` retention.** The word says that a part lies in a pocket and how it is turned there; that it stays
+  is what `datum assembly` shows on the finished geometry, as two claims. **Lift-out:** the part must run
+  into something while its pocket still holds it to the side, wherever its play lets it be: a lid that
+  catches it by less than the play, or that it meets only above its pocket, holds nothing (INDETERMINATE, exit
+  3). **Spin:** it is round about the axis (turning it changes nothing), or the pocket stops its turn. The
+  pocket and the lid must both be held to ground without the part. A way out that is shown free (up, or
+  straight to the side where the pocket has no wall) is LOOSE with `E0366` naming the direction. The slide back
+  out of a dovetail is asked like the lift-out.
 - **`panel_mount`** — the flange + the part's own panel nut clamp the panel; the spin about the part's
   own axis is preload-held and does not move an axisymmetric (or keyed) body, so it removes all 6 DOF.
   It is distinct from `bolt`, whose 3rd arg is an ISO fastener through both parts.

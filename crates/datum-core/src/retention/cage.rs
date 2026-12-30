@@ -130,6 +130,13 @@ pub(super) struct Seen {
     parts: BTreeMap<usize, Option<Rc<Solid>>>,
 }
 
+impl Seen {
+    /// Whether every one of `members` that was asked for could be read.
+    pub(super) fn knows<'m>(&self, mut members: impl Iterator<Item = &'m usize>) -> bool {
+        members.all(|m| !matches!(self.parts.get(m), Some(None)))
+    }
+}
+
 /// Where the parts of a machine are read from.
 pub(super) struct Source<'a, 'b, B> {
     pub scene: &'a Scene<'b>,
@@ -731,13 +738,13 @@ pub(super) fn better(best: &mut [Held; 2], new: [Held; 2]) {
     }
 }
 
-/// How far (rad) the guide of the `carriage` lets it turn over its ways, if that bounds it at all; and
-/// all parts that show it.
+/// The room that the guide `parts` leave the `carriage` over its ways, if that bounds its turn at all; and
+/// all parts that it rests on.
 pub(super) fn turn(
     source: &mut Source<impl GeometryBackend>,
     carriage: &Carriage,
     parts: (&[usize], &[usize]),
-) -> Option<(f64, Vec<usize>)> {
+) -> Option<(Room, Vec<usize>)> {
     let guide = Guide {
         parts,
         about: None,
@@ -748,7 +755,7 @@ pub(super) fn turn(
     let mut left = LEFT;
     let mut room = Reading::new(source, carriage, &guide, false)?;
     let found = room.all(source, &mut left);
-    let mut most: Option<(f64, Vec<usize>)> = None;
+    let mut most: Option<(Room, Vec<usize>)> = None;
     for (held, way) in found.into_iter().zip(carriage.ways) {
         if way.is_none() {
             continue;
@@ -756,8 +763,9 @@ pub(super) fn turn(
         let (Held::By(_, _, room, rests) | Held::Beside(_, _, room, rests)) = held else {
             return None;
         };
-        let (turn, all) = most.get_or_insert_with(|| (0.0, Vec::new()));
-        *turn = turn.max(room.turn?);
+        let (most, all) = most.get_or_insert_with(|| (room, Vec::new()));
+        most.play = most.play.max(room.play);
+        most.turn = Some(most.turn?.max(room.turn?));
         all.extend(rests);
     }
     most

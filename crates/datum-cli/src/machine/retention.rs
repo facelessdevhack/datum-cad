@@ -60,7 +60,7 @@ impl Machine<'_> {
             "connector": connector.map(|c| c.kind.name()),
             "joint": connector.and_then(|c| c.kind.mech_joint()).map(|j| self.joint_name(j)),
             "way_out": way,
-            "direction": exact_all(r.claim.axis),
+            "direction": exact_all(r.slid.aside.unwrap_or(r.claim.axis)),
             "status": status(r.status),
             "reason": r.detail,
             "held_by": r.holder.map(|m| self.name(m)),

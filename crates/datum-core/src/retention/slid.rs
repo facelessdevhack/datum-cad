@@ -25,6 +25,8 @@ pub struct Slid {
     /// How far a spin claim turned it to either side (radians).
     pub turned: Option<f64>,
     pub passes: Option<Passes>,
+    /// The way that is free is not the claim's own one, but this one, to the side.
+    pub aside: Option<[f64; 3]>,
     /// It is proven to stay in this room on its way to what holds it.
     pub room: Option<Room>,
     /// Moved to the side in this direction (a unit vector of the world), where it stands, nothing of its guide is

@@ -171,18 +171,7 @@ pub(super) fn probe_travel(
     shared: &mut TravelShared,
     untraced: &[crate::mechanism::UntracedTurn],
 ) -> Probe {
-    let mut probe = Probe {
-        member,
-        claim: *claim,
-        symmetric: false,
-        hits: Vec::new(),
-        tainted: false,
-        unproven: None,
-        held: None,
-        slid: Slid::default(),
-        at_their_angle: Vec::new(),
-        may_be_held: None,
-    };
+    let mut probe = Probe::new(member, claim);
     let taint = |p: &mut Probe, why: String| {
         p.tainted = true;
         p.unproven = Some(why);

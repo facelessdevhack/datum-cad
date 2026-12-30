@@ -42,7 +42,7 @@ const CERTIFIED: [f64; 3] = [0.25, 0.5, 1.0];
 /// What is said of a `rail` that is taken at its word for its turn.
 const UNSHOWN: &str = "nothing shows that its guide stops its turn";
 /// How a claimant is held as long as its pin / guide does that.
-const ON_ITS_GUIDE: &str = "it is proven held on its pin / guide";
+const ON_ITS_GUIDE: (&str, &str) = ("it is proven held on its pin / guide", "guide");
 /// What is said first of a part that nothing stops.
 pub(super) const FREE: &str = "nothing stops it from sliding off its pin / guide this way";
 
@@ -63,11 +63,33 @@ pub(super) struct Scene<'a> {
 }
 
 impl Scene<'_> {
-    fn is_untraced(&self, m: usize) -> bool {
+    /// All that is rigidly fixed to member `of`, itself among it.
+    pub(super) fn body(&self, of: usize) -> Vec<usize> {
+        let all = 0..self.cluster.len();
+        all.filter(|&m| self.cluster[m] == self.cluster[of])
+            .collect()
+    }
+
+    /// What of that is there at every angle.
+    pub(super) fn traced(&self, of: usize) -> Vec<usize> {
+        let mut body = self.body(of);
+        body.retain(|&m| !self.is_untraced(m));
+        body
+    }
+
+    /// The two members that connector `ci` joins, and the frame of its first side.
+    pub(super) fn joined(&self, ci: usize) -> Option<([usize; 2], Transform)> {
+        let e = self.graph.edges.iter().find(|e| e.connector == ci)?;
+        let side = self.design.connectors.get(ci)?.a;
+        let frame = world_interface_frame(self.design, self.graph, self.solved, side, e.a)?;
+        Some(([e.a, e.b], frame))
+    }
+
+    pub(super) fn is_untraced(&self, m: usize) -> bool {
         self.untraced.iter().any(|u| u.member == m)
     }
 
-    fn name(&self, m: usize) -> String {
+    pub(super) fn name(&self, m: usize) -> String {
         match self.names.get(m) {
             Some(n) => format!("part #{m} (`{n}`)"),
             None => format!("part #{m}"),
@@ -101,7 +123,9 @@ pub(super) struct AxialShared {
     /// [`Scene::guided`].
     guided: BTreeMap<usize, Option<f64>>,
     /// The parts read round the last pin / guide.
-    seen: Seen,
+    pub(super) seen: Seen,
+    /// What keeps a claimant in its nest.
+    pub(super) nests: super::nest::Lifted,
     /// What holds a member on the guide of a mechanism connector.
     caged: BTreeMap<(usize, usize), Caged>,
 }
@@ -266,7 +290,7 @@ fn engagement(
 
 /// What a body meets on its way.
 #[derive(Clone, Debug, PartialEq)]
-enum Way {
+pub(super) enum Way {
     /// This part, once it has slid so far (mm).
     Stop(usize, f64),
     /// Nothing: certified between the samples too.
@@ -292,24 +316,10 @@ pub(super) fn probe_axial(
     member: usize,
     claim: &RetentionClaim,
 ) -> Probe {
-    let probe = Probe {
-        member,
-        claim: *claim,
-        symmetric: false,
-        hits: Vec::new(),
-        tainted: false,
-        unproven: None,
-        held: None,
-        slid: Slid::default(),
-        at_their_angle: Vec::new(),
-        may_be_held: None,
-    };
-    let cluster = scene.cluster;
-    let body = |of: usize| (0..cluster.len()).filter(move |&m| cluster[m] == cluster[of]);
-    let own: Vec<usize> = body(member).collect();
-    let theirs: Vec<usize> = body(claim.partner)
-        .filter(|&m| cluster[m] != cluster[member])
-        .collect();
+    let probe = Probe::new(member, claim);
+    let own = scene.body(member);
+    let mut theirs = scene.body(claim.partner);
+    theirs.retain(|&m| scene.cluster[m] != scene.cluster[member]);
     let rider = |m: usize| m != member && scene.is_untraced(m);
     let traced: Vec<usize> = own.iter().copied().filter(|&m| !rider(m)).collect();
     let d = cage::direction(claim.axis);
@@ -489,10 +499,10 @@ fn locators_say(scene: &Scene, member: usize, claim: &RetentionClaim) -> Option<
 }
 
 /// Why a stop met after `at` (mm) holds nothing where the claimant is `held` over `length` only.
-fn beyond((stop, at): (usize, f64), held: &str, length: f64) -> String {
+pub(super) fn beyond((stop, at): (usize, f64), (held, guide): (&str, &str), length: f64) -> String {
     format!(
         "it runs into part #{stop} beyond the length {held}, so that stop is not proven to be met \
-         before it leaves its guide (met after at most {at:.2}mm, held over {length:.2}mm)"
+         before it leaves its {guide} (met after at most {at:.2}mm, held over {length:.2}mm)"
     )
 }
 
@@ -560,12 +570,12 @@ fn in_its_room(
     let met = drawn.met?;
     let (why, passes, over) = match held {
         Held::Passes(gap) if on_a_rail => {
-            let (why, passes) = past(gap, "rail");
+            let (why, passes) = past(gap, ("rail", "pin / guide"));
             (format!("{}, but {why}", asked.runs()), passes, None)
         }
         Held::Ends(over) if on_a_rail => {
             let held = "its tenon is proven held in a groove of its guide";
-            (beyond(met, held, *over), None, Some(*over))
+            (beyond(met, (held, "guide"), *over), None, Some(*over))
         }
         Held::Apart(..) => {
             let why =
@@ -613,16 +623,16 @@ fn held_line((stop, at): (usize, f64), room: Room, word: bool) -> String {
 }
 
 /// What a claimant meets one way as it is drawn.
-struct Drawn {
-    to: f64,
+pub(super) struct Drawn {
+    pub to: f64,
     /// Certified between the samples, too.
-    found: Way,
-    met: Option<(usize, f64)>,
-    sampled: Sampled,
+    pub found: Way,
+    pub met: Option<(usize, f64)>,
+    pub sampled: Sampled,
 }
 
 /// What `traced` meets of `theirs` along `d` until the whole body `own` is clear of them.
-fn drawn(
+pub(super) fn drawn(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
@@ -675,10 +685,9 @@ fn both_ways(
     (member, claim): (usize, &RetentionClaim),
     (traced, own, theirs): (&[usize], &[usize], &[usize]),
 ) -> Option<[Held; 2]> {
-    let t0 = std::time::Instant::now();
-    let (design, ci) = (scene.design, claim.connector);
-    let conn = design.connectors.get(ci)?;
-    let e = scene.graph.edges.iter().find(|e| e.connector == ci)?;
+    let ci = claim.connector;
+    let conn = scene.design.connectors.get(ci)?;
+    let (pair, joint) = scene.joined(ci)?;
     let rail = matches!(conn.kind, ConnectorKind::Rail { .. });
     let pivot = matches!(conn.kind, ConnectorKind::Pivot { .. });
     let d = cage::direction(claim.axis);
@@ -705,16 +714,15 @@ fn both_ways(
         ways: [way(0), way(1)],
     };
     // The turns of the hub against its pin; what moves may be the pin.
-    let is_pin = scene.cluster[member] == scene.cluster[e.a];
+    let is_pin = scene.cluster[member] == scene.cluster[pair[0]];
     let turns = turns_of(scene, backend, shared, ci);
     let turns: Vec<Arc> = match is_pin && turns != [ANY] {
         true => turns.iter().map(|&(a, b)| (-b, -a)).collect(),
         false => turns,
     };
-    let joint = world_interface_frame(design, scene.graph, scene.solved, conn.a, e.a);
-    let radius = |i| Some(crate::mechanism::interface_diameter(design, i)? / 2.0);
+    let radius = |i| Some(crate::mechanism::interface_diameter(scene.design, i)? / 2.0);
     let radius = radius(conn.a).zip(radius(conn.b)).map(|(a, b)| a.max(b));
-    let (mine, other) = if is_pin { (e.a, e.b) } else { (e.b, e.a) };
+    let [mine, other] = if is_pin { pair } else { [pair[1], pair[0]] };
     let parts = |wide: bool| {
         let own = guiding(scene, mine, (pivot && is_pin, wide));
         let mut theirs = guiding(scene, other, (pivot && !is_pin, wide));
@@ -722,50 +730,77 @@ fn both_ways(
         theirs.retain(|&m| !rail || !scene.is_untraced(m));
         (own, theirs)
     };
-    let guides = [parts(false), parts(true)];
-    // How it is read: on the parts that carry the locators, then on all that is fixed to them.
-    let read = |about: Option<Transform>, pin: Option<(bool, f64)>| {
-        let wide = guides.iter().skip(usize::from(guides[0] == guides[1]));
+    let read = Read {
+        parts: [parts(false), parts(true)],
+        joint,
+        turns: &turns,
+        measured: rail,
+        pin: radius.map(|r| (is_pin, r)).filter(|_| !rail),
+    };
+    let mut source = Source {
+        scene,
+        backend,
+        seen: &mut shared.seen,
+    };
+    Some(rooms(&mut source, &carriage, &read))
+}
+
+/// What there is to read of a guide.
+pub(super) struct Read<'a> {
+    /// The parts that guide, of both bodies: those that carry the locators, and all that is fixed to them.
+    pub parts: [(Vec<usize>, Vec<usize>); 2],
+    pub joint: Transform,
+    /// The angles that the machine leaves the claimant about the `z` axis of the joint, and whether its guide may
+    /// leave it less.
+    pub turns: &'a [Arc],
+    pub measured: bool,
+    /// [`Guide::pin`].
+    pub pin: Option<(bool, f64)>,
+}
+
+/// What holds the `carriage` in the room that its guide leaves it, on the parts that carry the locators first.
+pub(super) fn rooms(
+    source: &mut Source<impl GeometryBackend>,
+    carriage: &Carriage,
+    read: &Read,
+) -> [Held; 2] {
+    let t0 = std::time::Instant::now();
+    let guides = |about: Option<Transform>, pin: Option<(bool, f64)>| {
+        let wide = (read.parts.iter()).skip(usize::from(read.parts[0] == read.parts[1]));
         wide.map(|(mine, other)| Guide {
             parts: (mine, other),
             about,
-            turns: if about.is_some() { &turns } else { &[ANY] },
-            measured: rail,
+            turns: if about.is_some() { read.turns } else { &[ANY] },
+            measured: read.measured,
             pin,
         })
         .collect::<Vec<_>>()
     };
-    let pin = radius.map(|r| (is_pin, r));
-    let mut ways: Vec<Vec<Guide>> = Vec::new();
-    if rail {
-        // About the middle of all that guides it. (One that turns far turns about its pin.)
-        ways.push(read(None, None));
-        ways.extend(joint.map(|joint| read(Some(joint), None)));
-    } else if joint.is_some() {
+    let ways = match read.pin {
         // About its pin, and only as far out as that reaches. (Else it may be held by something beside its pin.)
-        ways.push(read(joint, pin));
-        ways.push(read(joint, None).pop().into_iter().collect());
-    }
+        Some(_) => vec![
+            guides(Some(read.joint), read.pin),
+            guides(Some(read.joint), None).pop().into_iter().collect(),
+        ],
+        // About the middle of all that guides it. (One that turns far turns about its pin.)
+        None if read.measured => vec![guides(None, None), guides(Some(read.joint), None)],
+        None => vec![guides(Some(read.joint), None)],
+    };
     let mut best = [Held::Unknown(None), Held::Unknown(None)];
     let mut left = cage::LEFT;
     for guides in ways {
         // What another reading of the same guide may still say.
         let open = |held: &Held| match held {
             Held::Unknown(_) => true,
-            Held::Ends(_) => !rail,
-            Held::Turns => turns != [ANY],
+            Held::Ends(_) => !read.measured,
+            Held::Turns => read.turns != [ANY],
             _ => false,
         };
         let mut asked = carriage.ways.iter().zip(&best);
         if !asked.any(|(way, held)| way.is_some() && open(held)) {
             break;
         }
-        let mut source = Source {
-            scene,
-            backend,
-            seen: &mut shared.seen,
-        };
-        let new = cage::held(&mut source, &carriage, &guides, &mut left);
+        let new = cage::held(source, carriage, &guides, &mut left);
         if crate::ride_assembly::profiling() {
             eprintln!(
                 "[assembly-profile]     its room, in {} readings: {new:?}, {left} left: {:.3} s",
@@ -775,7 +810,7 @@ fn both_ways(
         }
         cage::better(&mut best, new);
     }
-    Some(best)
+    best
 }
 
 /// Whether the claimant is off its pin / guide where it runs into `stop` after `at` (mm), though a `room` larger
@@ -810,7 +845,7 @@ fn off_its_guide(
 }
 
 /// The `stops`, the one that is `met` first first: it is the one to name.
-fn in_order(scene: &Scene, stops: &[usize], met: Option<(usize, f64)>) -> Vec<usize> {
+pub(super) fn in_order(scene: &Scene, stops: &[usize], met: Option<(usize, f64)>) -> Vec<usize> {
     let mut stops = stops.to_vec();
     stops.retain(|&m| !scene.is_untraced(m));
     stops.sort_by_key(|&m| met.is_none_or(|met| met.0 != m));
@@ -819,15 +854,15 @@ fn in_order(scene: &Scene, stops: &[usize], met: Option<(usize, f64)>) -> Vec<us
 
 /// A stop met on a claimant's way, and all that is asked of it.
 #[derive(Clone, Copy)]
-struct Asked<'a> {
-    claim: (usize, &'a RetentionClaim),
+pub(super) struct Asked<'a> {
+    pub claim: (usize, &'a RetentionClaim),
     /// The claimant's body: what of it proves a stop, and all of it.
-    moving: &'a [usize],
-    own: &'a [usize],
+    pub moving: &'a [usize],
+    pub own: &'a [usize],
     /// The parts of the partner's body that may stop it.
-    stops: &'a [usize],
+    pub stops: &'a [usize],
     /// What it runs into as it is drawn, and the first of it: which part, after how far (mm).
-    met: Option<(usize, f64)>,
+    pub met: Option<(usize, f64)>,
 }
 
 impl Asked<'_> {
@@ -973,7 +1008,7 @@ fn past_it(
         }
         _ => Gap::Open,
     };
-    let (mut why, passes) = past(&gap, joint);
+    let (mut why, passes) = past(&gap, (joint, "pin / guide"));
     if by_its_word && matches!(gap, Gap::Turned(_)) {
         why = format!("{why}, and {UNSHOWN}");
     }
@@ -1013,16 +1048,10 @@ fn guided_turn(
     seen: &mut Seen,
     ci: usize,
 ) -> Option<f64> {
-    let e = scene.graph.edges.iter().find(|e| e.connector == ci)?;
-    let conn = scene.design.connectors.get(ci)?;
-    let way = world_interface_frame(scene.design, scene.graph, scene.solved, conn.a, e.a)?.z_axis();
-    let ranges = turns::travel(scene, conn.kind.mech_joint()?)?;
-    let body = |of: usize| -> Vec<usize> {
-        let all = 0..scene.cluster.len();
-        all.filter(|&m| scene.cluster[m] == scene.cluster[of] && !scene.is_untraced(m))
-            .collect()
-    };
-    let bodies = (body(e.b), body(e.a));
+    let ([guide, rides], frame) = scene.joined(ci)?;
+    let joint = scene.design.connectors.get(ci)?.kind.mech_joint()?;
+    let ranges = turns::travel(scene, joint)?;
+    let bodies = (scene.traced(rides), scene.traced(guide));
     let to = |far: f64| {
         Some(Stops {
             parts: &[],
@@ -1031,9 +1060,9 @@ fn guided_turn(
         })
     };
     let carriage = Carriage {
-        parts: (e.b, e.a),
+        parts: (rides, guide),
         bodies: (&bodies.0, &bodies.1),
-        d: cage::direction(way),
+        d: cage::direction(frame.z_axis()),
         ways: [to(ranges.1), to(-ranges.0)],
     };
     let mut source = Source {
@@ -1041,14 +1070,14 @@ fn guided_turn(
         backend,
         seen,
     };
-    let own = ([e.b], [e.a]);
+    let own = ([rides], [guide]);
     let turn = cage::turn(&mut source, &carriage, (&own.0, &own.1));
     let turn = turn.or_else(|| cage::turn(&mut source, &carriage, carriage.bodies));
-    Some(turn?.0)
+    turn?.0.turn
 }
 
 /// How a claimant on a `joint` may pass its stop, in words.
-fn past(gap: &Gap, joint: &str) -> (String, Option<Passes>) {
+pub(super) fn past(gap: &Gap, (joint, guide): (&str, &str)) -> (String, Option<Passes>) {
     match gap {
         Gap::Aside(to, turn) => {
             let far = to.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -1059,7 +1088,7 @@ fn past(gap: &Gap, joint: &str) -> (String, Option<Passes>) {
             };
             (
                 format!(
-                    "there its pin / guide leaves it room to move sideways, and moved {far:.2}mm {side}\
+                    "there its {guide} leaves it room to move sideways, and moved {far:.2}mm {side}\
                      {turned} it may pass that stop"
                 ),
                 Some(Passes::Aside),
@@ -1183,7 +1212,7 @@ fn common(
 
 /// How far (mm) `own` slides along `d` until no box of it is beside or before a box of `theirs`
 /// any more: from where it stands, box by box, over gaps narrower than [`CLEAR_MARGIN_MM`].
-fn clear_of(scene: &Scene, (own, theirs): (&[usize], &[usize]), d: [f64; 3]) -> f64 {
+pub(super) fn clear_of(scene: &Scene, (own, theirs): (&[usize], &[usize]), d: [f64; 3]) -> f64 {
     let bbox = |m: &usize| scene.bboxes.get(*m).copied().flatten();
     // The stretch of the slide over which two boxes overlap.
     let beside = |a: &BBox, b: &BBox| -> Option<(f64, f64)> {
@@ -1220,7 +1249,7 @@ fn clear_of(scene: &Scene, (own, theirs): (&[usize], &[usize]), d: [f64; 3]) -> 
 
 /// What `moving` meets of `theirs` when it slides `travel` mm along `d`: the samples first, then,
 /// where they meet nothing, the whole way certified.
-fn way(
+pub(super) fn way(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
@@ -1356,10 +1385,10 @@ fn runs_into(
 /// A sampled slide: what it met first and whether a sample or a body could not be measured, and
 /// the members it could have met (one that overlaps the body at rest is no stop).
 #[derive(Clone, Debug, Default)]
-struct Sampled {
-    hits: Vec<(usize, f64)>,
-    tainted: bool,
-    stops: Vec<usize>,
+pub(super) struct Sampled {
+    pub hits: Vec<(usize, f64)>,
+    pub tainted: bool,
+    pub stops: Vec<usize>,
 }
 
 fn slide_key((moving, theirs): (&[usize], &[usize]), d: [f64; 3], travel: f64) -> SlideKey {
@@ -1369,7 +1398,7 @@ fn slide_key((moving, theirs): (&[usize], &[usize]), d: [f64; 3], travel: f64) -
 
 /// The sampled slide: the compound of the `moving` members moves along the unit `d` up to
 /// `limit` mm until it runs into the first member of `theirs`.
-fn axial_sweep(
+pub(super) fn axial_sweep(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,

@@ -81,6 +81,17 @@ impl<'a> WayRound<'a> {
         cage::read(source, self.frame, (self.moving, self.stops), slid)
     }
 
+    /// [`Self::turns_to`], once both bodies are read; a part that cannot be read is in the way.
+    pub(super) fn is_free_to(
+        &mut self,
+        source: &mut Source<impl GeometryBackend>,
+        turn: f64,
+    ) -> bool {
+        self.pair = Some(self.read(source));
+        let all = self.moving.iter().chain(self.stops);
+        source.seen.knows(all) && self.turns_to(turn).is_ok()
+    }
+
     /// The angles the moving body itself can take.
     fn own_turns(&self) -> Vec<Arc> {
         match self.hub {

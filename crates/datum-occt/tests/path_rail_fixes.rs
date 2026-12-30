@@ -270,9 +270,10 @@ fn a_part_held_by_an_unproven_part_is_unproven_not_loose() {
                 .unwrap_or_else(|| panic!("no {kind:?} claim of #{m}: {report:#?}"));
             (r.status, r.detail.clone())
         };
-        // The lid closed over the board holds it down, whatever becomes of the part under it.
-        assert_eq!(of(2, ClaimKind::Lift).0, Status::Pass, "{report:#?}");
-        (of(1, ClaimKind::Travel), of(2, ClaimKind::Spin), loose)
+        // (The lid is over its pocket only as long as the part with the pocket stays.)
+        let (travel, spin) = (of(1, ClaimKind::Travel), of(2, ClaimKind::Spin));
+        assert_eq!(of(2, ClaimKind::Lift).0, travel.0, "{report:#?}");
+        (travel, spin, loose)
     };
     // The track travels over a carriage fixed to the ground and carries the board. The board
     // is proven exactly when the track is.
