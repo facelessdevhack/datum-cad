@@ -505,6 +505,40 @@ impl Model {
         self.triangles[triangle as usize].map(|v| wide(self.scene.mesh.positions[v as usize]))
     }
 
+    /// The box of what `cut` leaves of a face whose box is `whole`: `whole` itself where the
+    /// cut takes nothing of it, empty where it takes all.
+    pub fn kept_box(&self, face: usize, whole: Aabb, cut: Option<&Cut>) -> Aabb {
+        let Some(cut) = cut else { return whole };
+        if whole.is_empty() || whole.range_along(cut.normal).1 - cut.offset <= cut.eps {
+            return whole;
+        }
+        let mut left = Aabb::EMPTY;
+        if cut.removes_box(&whole) {
+            return left;
+        }
+        let (Some(from), Some(to)) = (self.face_start.get(face), self.face_start.get(face + 1))
+        else {
+            return left;
+        };
+        for t in *from..*to {
+            let c = self.corners(t);
+            let h = c.map(|p| cut.height(p));
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                if h[i] <= 0.0 {
+                    left.grow(c[i].map(|x| x as f32));
+                }
+                if h[i] * h[j] < 0.0 {
+                    let k = h[i] / (h[i] - h[j]);
+                    left.grow(std::array::from_fn(|n| {
+                        (c[i][n] + (c[j][n] - c[i][n]) * k) as f32
+                    }));
+                }
+            }
+        }
+        left
+    }
+
     pub fn edges_of(&self, face: u32) -> &[u32] {
         let f = face as usize;
         match (self.edge_start.get(f), self.edge_start.get(f + 1)) {

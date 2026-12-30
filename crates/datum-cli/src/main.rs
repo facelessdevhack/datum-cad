@@ -768,6 +768,23 @@ enum Command {
         #[arg(long, requires = "color_by")]
         legend: Option<PathBuf>,
 
+        /// With `--color-by`: ONE view instead of four, from this side, seen from the model:
+        /// `1,1,-1` looks from +X, +Y and below. With `--section` what is on that side of the
+        /// plane is cut away.
+        #[arg(
+            long,
+            value_name = "X,Y,Z",
+            requires = "color_by",
+            allow_hyphen_values = true,
+            value_parser = display::parse_point
+        )]
+        from: Option<[f64; 3]>,
+
+        /// With `--color-by`: fill the picture with this part, group or step instead of with
+        /// all (names as in the legend; repeatable).
+        #[arg(long, value_name = "NAME", requires = "color_by")]
+        frame: Vec<String>,
+
         /// The assembly pulled apart: one large iso view, every part moved out along the way it
         /// goes in, with numbered balloons, dashed lines to the seats and a part list with
         /// counts. `--exploded=groups` moves whole groups of the source and keeps their parts
@@ -779,7 +796,7 @@ enum Command {
             num_args = 0..=1,
             require_equals = true,
             default_missing_value = "parts",
-            conflicts_with_all = ["section", "color", "color_by", "legend"]
+            conflicts_with_all = ["section", "color", "color_by", "legend", "from", "frame"]
         )]
         exploded: Option<display::ExplodedArg>,
     },
@@ -1207,6 +1224,8 @@ fn run(command: Command) -> ExitCode {
             section,
             color_by,
             legend,
+            from,
+            frame,
             exploded: None,
         } => match color_by {
             None => run_draw(&file, &output, color, &section),
@@ -1216,6 +1235,8 @@ fn run(command: Command) -> ExitCode {
                 by,
                 legend,
                 sections: section,
+                from,
+                frame,
             })),
         },
         Command::Lookup(args) => display::run(display::DisplayCommand::Lookup(args)),
