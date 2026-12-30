@@ -58,15 +58,17 @@ const CLOSE_PART: f64 = 1e-2;
 /// long as that border strays from the distance by no more than a part of it. This is the one place that says how far.
 ///
 /// Between two spline faces it is too far out, by `distance * angle^2 / 8`: the part is only a little loose there. That may
-/// be this part, and no more than so many mm: 16.1 degrees up to 0.2 mm, 13.1 at 0.3, 7.2 at 1. A rounding there would be so
+/// be this part, and no more than so many mm: 15.7 degrees up to 0.2 mm, 12.8 at 0.3, 7.0 at 1. A rounding there would be so
 /// narrow that its borders run into each other in a sweep. At a corner several flat angles add up. If its way strays by more
 /// mm than that, and by more than the part's own edges are loose, the part is not grown.
 const LOOSER: f64 = 1e-2;
 pub(super) const FARTHEST: f64 = 2e-3;
 /// Part of the distance. Beside an exact face the other one has to go all the way, and comes too near, by `distance *
 /// angle^2 / 2`. That is what a part gets stuck on, and to slide so far beside neighbours that do not, a patch needs a
-/// hundred poles each way. So the angle is smaller: 2.6 degrees.
+/// hundred poles each way. So the angle is smaller: 2.5 degrees.
 const NEARER: f64 = 1e-3;
+/// So much of these limits is for the angle. The faces that are bent to their border leave a little, too.
+const OF_ANGLE: f64 = 0.95;
 /// Two exact faces cannot follow a common border. At an outer edge they meet half way as long as a rounding would be
 /// narrower than this (mm) and they turn by less than this (degrees), at an inner one up to the last of these angles.
 const NARROW: f64 = 5e-3;
@@ -265,8 +267,9 @@ pub(super) struct Tip {
 pub(super) struct Corner {
     /// Per face.
     pub group: BTreeMap<usize, usize>,
-    /// Per group: the direction it goes.
+    /// Per group: the direction it goes, and how far that is from the distance for its faces, as a part of it.
     pub away: Vec<Vec3>,
+    pub strays: Vec<f64>,
     /// On the ball round the corner, from one group to another.
     pub arcs: Vec<CornerArc>,
 }
@@ -328,10 +331,17 @@ impl Grower {
             let e = &g.edges[i];
             g.meeting(e, shortest[e.ends[0]].min(shortest[e.ends[1]]))
         });
+        let mut sharp = Vec::with_capacity(g.edges.len());
         for (e, meeting) in g.edges.iter_mut().zip(meetings) {
-            e.meeting = meeting?;
+            let (meeting, if_sharp) = meeting?;
+            e.meeting = meeting;
+            sharp.push(if_sharp);
         }
         g.corners = g.all_corners()?;
+        let most = may_stray(by).max(loosest(solid)) / by;
+        while g.part_corners(&sharp, most)? {
+            g.corners = g.all_corners()?;
+        }
         g.find_arcs()?;
         g.check_tips()?;
         let (stray, at) = g.farthest_stray()?;
@@ -537,8 +547,9 @@ impl Grower {
         [0, 1].map(|s| self.faces[e.uses[s].face].is_exact())
     }
 
-    /// `shortest` is the length (mm) of the shortest edge at its corners.
-    fn meeting(&self, e: &Border, shortest: f64) -> Answer<Meeting> {
+    /// How the faces of an edge meet, and how they would if the angle there were not flat. `shortest` is the length (mm) of the
+    /// shortest edge at its corners.
+    fn meeting(&self, e: &Border, shortest: f64) -> Answer<(Meeting, Meeting)> {
         let (mut most, mut outer) = (0.0, false);
         for i in 0..=12 {
             let t = e.along((f64::from(i) + 0.02) / 12.04);
@@ -552,11 +563,33 @@ impl Grower {
             let along = e.curve.d1(t)?.d1;
             outer = b.dot(&a.crossed(&if e.uses[0].reversed { -along } else { along })) < 0.0;
         }
-        Ok(match outer {
-            _ if is_flat(self.by, most, outer, self.exact_sides(e), shortest) => Meeting::Smooth,
-            true => Meeting::Outer,
-            false => Meeting::Inner,
-        })
+        let sharp = if outer {
+            Meeting::Outer
+        } else {
+            Meeting::Inner
+        };
+        let is_flat = is_flat(self.by, most, outer, self.exact_sides(e), shortest);
+        Ok((if is_flat { Meeting::Smooth } else { sharp }, sharp))
+    }
+
+    /// Flat angles add up round a corner. Where its faces do not go one way for that, up to the part `most` of the distance, the
+    /// edges between them are real ones after all. Whether there was such a corner.
+    fn part_corners(&mut self, sharp: &[Meeting], most: f64) -> Answer<bool> {
+        let mut parted = Vec::new();
+        for (i, e) in self.edges.iter().enumerate() {
+            occt_parallel::tick();
+            for corner in e.ends.map(|v| &self.corners[v]) {
+                let strays = corner.strays[corner.group_of(e.uses[0].face)?];
+                if e.meeting == Meeting::Smooth && e.uses[0].face != e.uses[1].face && strays > most
+                {
+                    parted.push(i);
+                }
+            }
+        }
+        parted
+            .iter()
+            .for_each(|i| self.edges[*i].meeting = sharp[*i]);
+        Ok(!parted.is_empty())
     }
 
     /// The directions out of the solid on both faces at place `t` of an outer edge, and the one straight out from the edge: it
@@ -685,11 +718,13 @@ impl Grower {
             all[n].extend(normals.into_iter().map(|n| (n, is_exact)));
         }
         for normals in all {
+            let of_faces: Vec<Vec3> = normals.iter().map(|n| n.0).collect();
             let mut away = together(normals)?;
             if is_sharp {
                 // The arcs and the ball there are at the distance from the corner itself.
                 away.normalize()?;
             }
+            out.strays.push(strays(&away, &of_faces));
             out.away.push(away);
         }
         out.join_close_groups(self.by)?;
@@ -719,7 +754,9 @@ impl Corner {
                     continue;
                 }
                 self.away[a] = (self.away[a] + self.away[b]).normalized()?;
+                self.strays[a] = self.strays[a].max(self.strays[b]);
                 self.away.remove(b);
+                self.strays.remove(b);
                 for g in self.group.values_mut() {
                     match (*g).cmp(&b) {
                         std::cmp::Ordering::Equal => *g = a,
@@ -795,7 +832,7 @@ fn is_flat(by: f64, turn: f64, outer: bool, exact: [bool; 2], shortest: f64) -> 
         (1.0 / (turn / 2.0).cos() - 1.0, LOOSER)
     };
     let has_room = !has_exact || !outer || is_narrow || shortest > ROOM_TO_SLIDE * turn * by;
-    stray <= most.min(FARTHEST / by) && has_room
+    stray <= OF_ANGLE * most.min(FARTHEST / by) && has_room
 }
 
 /// How far from the distance a point of an edge comes that goes along `way`, of a distance of 1: from the edge, or from the
@@ -1170,16 +1207,16 @@ mod tests {
             is_flat(by, degrees.to_radians(), outer, exact, shortest)
         };
         let (splines, mixed, exact) = ([false, false], [false, true], [true, true]);
-        for (by, most) in [(0.3, 13.1), (0.2, 16.1), (0.01, 16.1), (1.0, 7.2)] {
+        for (by, most) in [(0.3, 12.8), (0.2, 15.7), (0.01, 15.7), (1.0, 7.0)] {
             assert!(
                 flat(by, most, true, splines, 1.0) && !flat(by, most + 0.1, true, splines, 1.0)
             );
         }
         for by in [0.05, 0.3, 1.0] {
-            assert!(flat(by, 2.5, true, mixed, 1.0) && !flat(by, 2.6, true, mixed, 1.0));
+            assert!(flat(by, 2.45, true, mixed, 1.0) && !flat(by, 2.55, true, mixed, 1.0));
         }
         // At a short edge a spline face has no room to slide: a rounding, unless that would be too narrow.
-        assert!(!flat(0.3, 2.5, true, mixed, 0.1) && flat(0.3, 0.9, true, mixed, 0.01));
+        assert!(!flat(0.3, 2.45, true, mixed, 0.1) && flat(0.3, 0.9, true, mixed, 0.01));
         assert!(flat(0.3, 0.9, true, exact, 1.0) && !flat(0.3, 1.0, true, exact, 1.0));
         assert!(flat(0.3, 1.9, false, exact, 1.0) && !flat(0.3, 2.1, false, exact, 1.0));
         assert!(!flat(0.003, 90.0, true, exact, 1.0) && !flat(0.003, 90.0, true, splines, 1.0));
@@ -1302,6 +1339,21 @@ mod tests {
     }
 
     #[test]
+    fn flat_angles_that_add_up_at_a_tip_are_edges_there() {
+        // Its sides turn by 4.4 degrees from one to the next, and by 8.5 from the way straight up.
+        let (part, right) = pyramid(&even_foot(12), 0.6, 0.05);
+        let g = Grower::new(&part, 0.05, false).unwrap();
+        assert_eq!(count(&g, Meeting::Outer), 24);
+        let grown = g.grown(false).unwrap().unwrap().shape;
+        let off = volume_of(&grown).unwrap() / right - 1.0;
+        assert!(off.abs() < 1e-7, "{off:e}");
+        // Half as steep they go one way.
+        let (part, _) = pyramid(&even_foot(12), 0.3, 0.05);
+        let g = Grower::new(&part, 0.05, false).unwrap();
+        assert_eq!(count(&g, Meeting::Outer), 12);
+    }
+
+    #[test]
     fn faces_at_a_flat_angle_go_one_way() {
         let turned = |a: f64| Vec3::new(a.sin(), 0.0, a.cos());
         let (a, b) = (turned(-0.03), turned(0.05));
@@ -1320,6 +1372,7 @@ mod tests {
         let mut corner = Corner {
             group: [(3, 0), (5, 1), (7, 2)].into(),
             away: vec![up, Vec3::new(1.0, 0.0, 0.0), Vec3::new(1e-5, 0.0, 1.0)],
+            strays: vec![0.0; 3],
             arcs: Vec::new(),
         };
         corner.join_close_groups(0.3).unwrap();

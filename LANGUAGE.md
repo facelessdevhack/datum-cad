@@ -2189,7 +2189,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   - **`clearance` is play on every side** (`0.3mm` for a printed cavity): the part is grown by it before it
     moves. A flat face moves out, a spline face becomes the spline face beside it, a sharp outer edge gets a
     rounding of that radius, and a corner a piece of a ball. Where faces meet at a flat angle they end in one common
-    edge instead, without a rounding: two spline faces (at `0.3mm` up to 13.1 degrees), a spline face and a flat or round
+    edge instead, without a rounding: two spline faces (at `0.3mm` up to 12.8 degrees), a spline face and a flat or round
     one (up to 2.5 degrees), and two flat or round ones, up to 5 degrees outwards as long as the rounding would be narrower
     than 0.005 mm (at `0.3mm` that is 1 degree), and up to 2 degrees inwards. Without a clearance the part
     fits without play. In a crease of the part tighter than the clearance the block does not reach in as far.
