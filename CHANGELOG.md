@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.57.0] - 2026-12-30
+
+### Added
+
+- **Pictures from a direction of one's own choice** (#659). The tool `render` of the MCP server takes `camera_from: [1, 1, -1]`, or a whole `camera` as `layout`
+  does, and `frame: ["saddle"]`, which fills the picture with the named parts. `datum draw --color-by` takes `--from 1,1,-1` and `--frame saddle`. So an agent
+  can look at an underside, a groove or a hook without turning the view of the person at the viewer.
+
+### Changed
+
+- `layout` and `render` accept a camera that looks straight up or down without an `up`.
+
 ## [0.46.56.0] - 2026-12-30
 
 ### Fixed

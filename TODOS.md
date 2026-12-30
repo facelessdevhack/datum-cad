@@ -802,10 +802,12 @@ Every one is an issue of its own with an example (label `bug`), so they are not 
 #382 to #385, #389 to #391, #393 to #397, #399, #400, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #437, #441, #450, #454
 to #458, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #505, #506, #508 to #511, #513 to #516, #520 to #523,
 #525 to #528, #530 to #532, #534 to #536, #538 to #540, #544, #545, #547, #548, #552 to #555, #557 to #559, #562, #566, #567, #569 to #571, #578 to
-#582, #585 to #589, #591, #593, #595, #598 to #603, #605, #606, #608 to #614, #617, #620 to #627, #630 to #642, #645 to #651, #656 to #658. Worst
-first (label `P1`): #659.
+#582, #585 to #589, #591, #593, #595, #598 to #603, #605, #606, #608 to #614, #617, #620 to #627, #630 to #642, #645 to #651, #656 to #658, #660,
+#661, #663 to #668.
 
 ## Completed
+
+- **[P1] No picture from a direction of the agent's choice (#659)** — **Completed:** v0.46.57.0 (2026-12-30). `render` takes `camera_from`, `camera` and `frame`, `datum draw --color-by` takes `--from` and `--frame`; named directions and the rule for `up` stand in one place, `datum-view-proto`.
 
 - **[P2] The words `rail` and `nest` count as proof (#546, #564, #565, #653, #654, #655); a conical screw head holds nothing (#628)** — **Completed:** v0.46.56.0 (2026-12-30). A stop is asked at every angle that the machine leaves; rails, nests and dovetails ask one function; `cli_held_known.rs` holds machines whose right answer is known. Stage 1 of the work on what holds a part.
 
