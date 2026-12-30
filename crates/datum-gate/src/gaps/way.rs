@@ -10,15 +10,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{at, at_least, elsewhere, measured_as, members, names, nearness};
-use crate::machine::{exact, joint_name, Scale};
 use crate::report;
+use crate::told::{exact, joint_name, Scale};
 
 /// The pairs of a requirement, by the two shapes it names.
-pub(crate) type Required = BTreeMap<(ShapeId, ShapeId), BTreeSet<(usize, usize)>>;
+pub type Required = BTreeMap<(ShapeId, ShapeId), BTreeSet<(usize, usize)>>;
 
 /// How near the parts of one requirement come in one sweep.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Way {
+pub struct Way {
     /// The two shapes the requirement names.
     of: (usize, usize),
     /// Which `emit` of the program was swept.
@@ -29,14 +29,14 @@ pub(crate) struct Way {
 
 impl Way {
     /// Those of requirement `o`.
-    pub(crate) fn under<'w>(all: &'w [Way], o: &Obligation) -> Vec<&'w Way> {
+    pub fn under<'w>(all: &'w [Way], o: &Obligation) -> Vec<&'w Way> {
         let named = o.predicate.iter().find(|p| p.metric == Metric::Clearance);
         let of = named.map(|p| (p.a.0, p.b.0));
         all.iter().filter(|w| Some(w.of) == of).collect()
     }
 
     /// The lines under a requirement. Where several emitted assemblies move it each says which.
-    pub(crate) fn lines(under: &[&Way]) -> Vec<String> {
+    pub fn lines(under: &[&Way]) -> Vec<String> {
         let several = under.windows(2).any(|w| w[0].emit != w[1].emit);
         let emit = |w: &Way| match several {
             true => format!(" (emit #{})", w.emit),
@@ -46,7 +46,7 @@ impl Way {
         under.iter().map(line).collect()
     }
 
-    pub(crate) fn records(under: &[&Way]) -> Vec<Value> {
+    pub fn records(under: &[&Way]) -> Vec<Value> {
         under.iter().map(|w| w.record.clone()).collect()
     }
 }
@@ -280,7 +280,7 @@ impl<'s> Group<'s> {
 }
 
 /// What the sweep has seen of every requirement that it moves.
-pub(crate) fn ways(
+pub fn ways(
     design: &Design,
     sweep: &Sweep,
     required: &Required,
@@ -300,13 +300,13 @@ pub(crate) fn ways(
 }
 
 /// The pairs that the lines of the requirements name, the smaller index first.
-pub(crate) fn told(sweep: &Sweep, required: &Required) -> BTreeSet<(usize, usize)> {
+pub fn told(sweep: &Sweep, required: &Required) -> BTreeSet<(usize, usize)> {
     let named = |pairs| Group::of(sweep, pairs)?.named();
     required.values().filter_map(named).collect()
 }
 
 /// The lines of the requirements where the command judges none: each with what it asks for.
-pub(crate) fn not_judged(design: &Design, ways: &[Way]) {
+pub fn not_judged(design: &Design, ways: &[Way]) {
     for o in &design.obligations {
         for line in Way::lines(&Way::under(ways, o)) {
             report::line(format_args!("  gap: {}: {line}", o.description));

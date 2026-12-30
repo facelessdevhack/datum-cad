@@ -19,7 +19,7 @@ use datum_core::mounting_pose::{self, Deliverable};
 /// from), then the deliverable's own pose set back onto its stops, searched with the same
 /// `uncertified` joints. `own` when there is no such pose: with its proof that there is no order
 /// only where each pose has one.
-pub(crate) fn settle(
+pub fn settle(
     design: &Design,
     roots: &[Option<ShapeId>],
     index: usize,
@@ -72,7 +72,7 @@ pub(crate) fn settle(
 }
 
 /// The orders of the emitted `roots` of one design under the gate's joint report.
-pub(crate) struct Orders<'a> {
+pub struct Orders<'a> {
     design: &'a Design,
     roots: Vec<Option<ShapeId>>,
     joints: &'a JointReport,
@@ -84,7 +84,7 @@ pub(crate) struct Orders<'a> {
 
 impl<'a> Orders<'a> {
     /// `roots`: the emitted shapes in emit order; empty: the design's inferred root alone.
-    pub(crate) fn new(
+    pub fn new(
         design: &'a Design,
         roots: &[ShapeId],
         joints: &'a JointReport,
@@ -105,17 +105,13 @@ impl<'a> Orders<'a> {
     }
 
     /// The number of `root` among the emitted ones (its first emit).
-    pub(crate) fn index(&self, root: Option<ShapeId>) -> Option<usize> {
+    pub fn index(&self, root: Option<ShapeId>) -> Option<usize> {
         self.roots.iter().position(|r| *r == root)
     }
 
     /// The settled order of deliverable `index` ([`settle`]); `search` is its own search, not
     /// called when another deliverable already asked for it.
-    pub(crate) fn order(
-        &self,
-        index: usize,
-        search: impl FnOnce() -> InsertionOrder,
-    ) -> InsertionOrder {
+    pub fn order(&self, index: usize, search: impl FnOnce() -> InsertionOrder) -> InsertionOrder {
         let Some(cell) = self.own.get(index) else {
             return search();
         };
@@ -127,7 +123,7 @@ impl<'a> Orders<'a> {
     }
 
     /// The joints the search of deliverable `index` leaves uncertified.
-    pub(crate) fn uncertified(&self, index: usize) -> Vec<usize> {
+    pub fn uncertified(&self, index: usize) -> Vec<usize> {
         let root = self.roots.get(index).copied().flatten();
         crate::uncertified_joints(&self.joints.for_deliverable(root, false))
     }
@@ -147,7 +143,7 @@ impl<'a> Orders<'a> {
     /// The settled order of deliverable `index` for who has nothing of it yet: the gate's, else
     /// searched here. `None`: there is no such deliverable.
     #[cfg_attr(not(feature = "occt"), allow(dead_code))]
-    pub(crate) fn settled(&self, index: usize) -> Option<InsertionOrder> {
+    pub fn settled(&self, index: usize) -> Option<InsertionOrder> {
         let root = *self.roots.get(index)?;
         let d = Deliverable::new(self.design, root);
         let gate = self.gate_order(root, &d.graph).cloned();
@@ -161,7 +157,7 @@ impl<'a> Orders<'a> {
     }
 
     /// The gate's deliverables and the settled orders it solved, by deliverable.
-    pub(crate) fn gate(
+    pub fn gate(
         &self,
     ) -> (
         &'a [datum_core::joint::JointScope],
@@ -171,7 +167,7 @@ impl<'a> Orders<'a> {
     }
 
     /// The gate's settled order of the deliverable `root` over `graph`, when it solved one.
-    pub(crate) fn gate_order(
+    pub fn gate_order(
         &self,
         root: Option<ShapeId>,
         graph: &datum_core::assembly::AssemblyGraph,
@@ -187,11 +183,12 @@ mod tests {
 
     /// Two poses of one machine, the second one held to a hair, so that its own stops are out of its reach.
     fn poses() -> (Design, Vec<Option<ShapeId>>) {
-        let source = include_str!("../tests/fixtures/spring_two_poses.datum").replacen(
-            "    } else {\n        slide(guide, bush, -2mm, 0mm, at);",
-            "    } else {\n        slide(guide, bush, at, at + 0.001mm, at);",
-            1,
-        );
+        let source = include_str!("../../datum-cli/tests/fixtures/spring_two_poses.datum")
+            .replacen(
+                "    } else {\n        slide(guide, bush, -2mm, 0mm, at);",
+                "    } else {\n        slide(guide, bush, at, at + 0.001mm, at);",
+                1,
+            );
         let result = datum_core::pipeline::compile(&source);
         let roots = result.emits.iter().map(|e| e.shape).collect();
         (result.design.expect("a good design"), roots)

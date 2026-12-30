@@ -13,7 +13,7 @@
 //!   designs that are there for the searches and the meshes).
 //!
 //! Each of these is computed once per design. The runs that only spread the checks differently
-//! take the GATE VERDICT (the joint proofs and jointed orders, `src/gate_cache.rs`) from the
+//! take the GATE VERDICT (the joint proofs and jointed orders, `datum-gate/src/gate_cache.rs`) from the
 //! default run: it is settled before the first lane starts. They never see its verdict cache
 //! entry, which would replay the whole report.
 //!

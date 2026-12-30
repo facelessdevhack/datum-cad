@@ -11,7 +11,7 @@ use datum_core::motion_check::{Nearest, PairGap, Shown, Sweep, GAP_MM, NEAR_MM, 
 
 mod way;
 
-pub(crate) use way::{not_judged, told, ways, Required, Way};
+pub use way::{not_judged, told, ways, Required, Way};
 
 /// A bound this near (mm) to the measured gap is not worth a word.
 const TELLING_MM: f64 = 0.01;
@@ -39,7 +39,7 @@ fn names(g: &PairGap, name: &impl Fn(usize) -> String) -> String {
 }
 
 /// What was measured of the two parts beside the parts as drawn, for a program.
-pub(crate) fn measured_as(g: &PairGap, name: &impl Fn(usize) -> String) -> Vec<String> {
+pub fn measured_as(g: &PairGap, name: &impl Fn(usize) -> String) -> Vec<String> {
     let both = [(g.a, g.with[0]), (g.b, g.with[1])];
     // (What is said after the name of a part begins with a space.)
     let said = |(m, with): (usize, &str)| format!("`{}`{with}", name(m));
@@ -71,7 +71,7 @@ fn at_least(least: f64) -> String {
 }
 
 /// The pairs of a sweep that no requirement names, as the report lists them.
-pub(crate) struct Others<'s> {
+pub struct Others<'s> {
     /// Nearer than [`NEAR_MM`], the nearest first; with `--brief` the first [`NEAREST`].
     near: Vec<&'s PairGap>,
     /// How many more of them there are.
@@ -87,7 +87,7 @@ pub(crate) struct Others<'s> {
 
 impl<'s> Others<'s> {
     /// `named`: the pairs of the requirements, the smaller index first.
-    pub(crate) fn of(sweep: &'s Sweep, named: &BTreeSet<(usize, usize)>) -> Others<'s> {
+    pub fn of(sweep: &'s Sweep, named: &BTreeSet<(usize, usize)>) -> Others<'s> {
         let (mut near, mut wide, mut unmeasured, mut beyond) = (vec![], vec![], vec![], 0);
         for g in sweep.gaps.iter().filter(|g| !named.contains(&members(g))) {
             match g.nearest {
@@ -118,15 +118,15 @@ impl<'s> Others<'s> {
     }
 
     /// The pairs that `--brief` names, the smaller index first.
-    pub(crate) fn in_short(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    pub fn in_short(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         let unmeasured = self.unmeasured.iter().take(NAMED);
         self.near.iter().chain(unmeasured).map(|g| members(g))
     }
 
     /// The lines under a sweep.
-    pub(crate) fn print(&self, design: &Design, sweep: &Sweep, name: impl Fn(usize) -> String) {
+    pub fn print(&self, design: &Design, sweep: &Sweep, name: impl Fn(usize) -> String) {
         let shown = Shown::of(design, sweep.joint);
-        let drive = crate::machine::joint_name(design, sweep.joint);
+        let drive = crate::told::joint_name(design, sweep.joint);
         let text = |g: &PairGap| {
             let said = match g.nearest {
                 Nearest::Seen {

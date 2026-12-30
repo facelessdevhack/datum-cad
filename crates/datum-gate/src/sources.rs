@@ -227,9 +227,10 @@ impl Sources {
         files.find_map(|f| Some((f.path.as_path(), f.unfollowed.as_deref()?)))
     }
 
-    /// Whether this run makes the same of the same files.
-    pub fn same_program(&self) -> bool {
-        self.made_by == Program::current() && self.printer.as_deref() == crate::printer_flag()
+    /// Whether this run, with the default printer `printer` of the command line, makes the same of
+    /// the same files.
+    pub fn same_program(&self, printer: Option<&str>) -> bool {
+        self.made_by == Program::current() && self.printer.as_deref() == printer
     }
 
     /// Ask when the kernel is done: was a file that it reads itself written since it was listed?
@@ -364,7 +365,7 @@ fn content(path: &Path) -> Option<String> {
 }
 
 /// The files the module loader takes from a folder, in its order.
-pub(crate) fn datum_files(folder: &Path) -> Vec<PathBuf> {
+pub fn datum_files(folder: &Path) -> Vec<PathBuf> {
     // The folder of a bare file name.
     let here = folder.as_os_str().is_empty();
     let folder = if here { Path::new(".") } else { folder };
@@ -381,7 +382,7 @@ pub(crate) fn datum_files(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// The name of a file as a list of known ones has it.
-pub(crate) fn name(path: &Path) -> String {
+pub fn name(path: &Path) -> String {
     (path.file_name().unwrap_or_default())
         .to_string_lossy()
         .into_owned()

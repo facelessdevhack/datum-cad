@@ -9,7 +9,7 @@
 //! ## What is cached (a [`Unit`])
 //!
 //! - `datum assembly` (without `-o`): each deliverable's whole report
-//!   ([`crate::assemble_deliverable`]: every check, its lines on stdout and stderr, its exit
+//!   (`assemble_deliverable` of datum-cli: every check, its lines on stdout and stderr, its exit
 //!   code) — kind `assembly`;
 //! - the spring checks of each emitted root ([`crate::spring_report::check_roots`]: `datum
 //!   verify`, the pre-write gate of `datum export` / `build -o`): the root's report and its
@@ -120,14 +120,14 @@ use crate::gate_cache::{hex, sha_hex, GateCache};
 use crate::sources::Program;
 
 /// Bump when the stored form changes (the source hash covers every code change).
-pub(crate) const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 3;
 
 /// The first bytes of every entry (eviction deletes no `.verdict` file without them).
-pub(crate) const MAGIC: &[u8] = b"datum-verdict\n";
+pub const MAGIC: &[u8] = b"datum-verdict\n";
 
 /// Debug TRACE switches: a run with any of them set prints lines of its own, so it neither
 /// reads nor writes the cache.
-pub(crate) const BYPASS: [&str; 5] = [
+pub const BYPASS: [&str; 5] = [
     "DATUM_MESH_DEBUG",
     "DATUM_INSERTION_DEBUG",
     "DATUM_JOINT_PROFILE",
@@ -166,6 +166,10 @@ fn cache() -> Option<GateCache> {
     if BYPASS.iter().any(|v| std::env::var_os(v).is_some()) {
         return None;
     }
+    // A unit is recorded from the descriptors of the process, and replayed to them.
+    if crate::report::heard() {
+        return None;
+    }
     if cfg!(debug_assertions) && std::env::var_os("DATUM_GATE_CACHE").is_none() {
         return None;
     }
@@ -176,7 +180,7 @@ fn cache() -> Option<GateCache> {
 /// Where this process's stdout and stderr go: it decides how a unit's output is recorded, and
 /// it is part of every key (an entry is replayed only to the same kind of destination).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Streams {
+pub enum Streams {
     /// Two different destinations (`> out 2> err`, two pipes): each stream is recorded on its
     /// own pipe, byte-exact. Their relative order reaches no single destination, so it is not
     /// kept (the two pipes are read by two threads).
@@ -274,7 +278,7 @@ fn design_sha(design: &Design) -> String {
 /// The digests of what every unit of one command reads: the design (with its imported
 /// assets' contents) and the source map. Computed once per command.
 #[derive(Clone, Debug)]
-pub(crate) struct Digest {
+pub struct Digest {
     design: String,
     assets: Vec<(String, String)>,
     /// [`Fingerprints::stamps`]: a unit is not stored when one changed since ([`Unit::store`]).
@@ -286,7 +290,7 @@ impl Digest {
     /// The digests of `design` and `source`; `None` when nothing is cached in this run (the
     /// cache is off, so a run without a cache pays nothing, or an imported asset cannot be
     /// fingerprinted whole: [`fingerprints`]).
-    pub(crate) fn of(design: &Design, source: &SourceMap) -> Option<Digest> {
+    pub fn of(design: &Design, source: &SourceMap) -> Option<Digest> {
         cache()?;
         let t0 = datum_core::profile::Stamp::now();
         let Fingerprints { contents, stamps } = match fingerprints(design) {
@@ -343,7 +347,7 @@ fn material(kind: &str, digest: &Digest, inputs: &dyn std::fmt::Debug) -> Option
 // ---- the stored value ------------------------------------------------------------------
 
 /// A unit's verdict besides its output.
-pub(crate) trait Outcome: Sized {
+pub trait Outcome: Sized {
     /// The stored form (`None`: not storable — the unit is then not cached).
     fn encode(&self) -> Option<Vec<u8>>;
     /// Back from [`Outcome::encode`] (`None`: corrupt).
@@ -423,7 +427,7 @@ impl Outcome for Result<(), ExitCode> {
 
 /// [`crate::laser::verify`] of the emitted `roots` (every laser-cut plate lowered and
 /// profiled: seconds on a large design), cached as the unit `laser`.
-pub(crate) fn laser_verify(
+pub fn laser_verify(
     design: &Design,
     roots: &[datum_core::ir::ShapeId],
     source: &SourceMap,
@@ -449,7 +453,7 @@ const STDERR: u8 = 2;
 /// ([`STDOUT`] / [`STDERR`]; with [`Streams::Merged`] both streams are ONE, recorded and
 /// replayed as [`STDOUT`]), profile lines and [`CACHE_NOTES`] left out.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Transcript {
+pub struct Transcript {
     chunks: Vec<(u8, Vec<u8>)>,
 }
 
@@ -465,7 +469,7 @@ impl Transcript {
     }
 
     /// Whether nothing was printed.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.chunks.is_empty()
     }
 
@@ -605,7 +609,7 @@ fn decode_entry(bytes: &[u8], material: &str) -> Option<(Vec<u8>, Transcript)> {
 // ---- units -----------------------------------------------------------------------------
 
 /// One cached unit of a command's report: its key in the cache.
-pub(crate) struct Unit {
+pub struct Unit {
     cache: GateCache,
     hex: String,
     material: String,
@@ -618,7 +622,7 @@ pub(crate) struct Unit {
 impl Unit {
     /// The unit `kind` (`what` in the profile) reading `digest`'s design and source plus
     /// `inputs`; `None` when nothing is cached in this run.
-    pub(crate) fn new(
+    pub fn new(
         kind: &str,
         what: String,
         digest: Option<&Digest>,
@@ -637,7 +641,7 @@ impl Unit {
     }
 
     /// The stored output and verdict, or `None` (a miss).
-    pub(crate) fn lookup<T: Outcome>(&self) -> Option<Hit<T>> {
+    pub fn lookup<T: Outcome>(&self) -> Option<Hit<T>> {
         let bytes = self.cache.load_blob(&self.hex)?;
         let (outcome, transcript) = decode_entry(&bytes, &self.material)?;
         Some(Hit {
@@ -684,7 +688,7 @@ impl Unit {
 
     /// Run `unit` — printed live — and store what it printed and returned (when it could be
     /// recorded whole: [`capture`]).
-    pub(crate) fn record<T: Outcome>(&self, unit: impl FnOnce() -> T) -> T {
+    pub fn record<T: Outcome>(&self, unit: impl FnOnce() -> T) -> T {
         let (outcome, transcript) = capture(unit);
         match transcript {
             Some(transcript) => self.store(&transcript, &outcome),
@@ -700,7 +704,7 @@ impl Unit {
     /// Run `unit` SILENTLY (what it prints is stored, never shown; its profile lines are
     /// shown) and store what it printed and returned. When its output cannot be captured,
     /// `unit` does NOT run (it would print): nothing is stored, nothing printed.
-    pub(crate) fn record_silently<T: Outcome>(&self, unit: impl FnOnce() -> T) {
+    pub fn record_silently<T: Outcome>(&self, unit: impl FnOnce() -> T) {
         match capture_silently(unit) {
             Some((outcome, Some(transcript))) => self.store(&transcript, &outcome),
             Some((_, None)) => profile(format_args!(
@@ -717,7 +721,7 @@ impl Unit {
 }
 
 /// A unit found in the cache.
-pub(crate) struct Hit<T> {
+pub struct Hit<T> {
     outcome: T,
     transcript: Transcript,
     what: String,
@@ -726,7 +730,7 @@ pub(crate) struct Hit<T> {
 
 impl<T> Hit<T> {
     /// Print the stored output again and return the stored verdict.
-    pub(crate) fn replay(self) -> T {
+    pub fn replay(self) -> T {
         self.transcript.replay();
         profile(format_args!("{} reused (key {})", self.what, self.hex));
         self.outcome
@@ -734,7 +738,7 @@ impl<T> Hit<T> {
 }
 
 /// `unit` cached as `this`: replayed on a hit, else run (printed live) and stored.
-pub(crate) fn run<T: Outcome>(this: Option<&Unit>, unit: impl FnOnce() -> T) -> T {
+pub fn run<T: Outcome>(this: Option<&Unit>, unit: impl FnOnce() -> T) -> T {
     let Some(this) = this else {
         return unit();
     };
@@ -749,20 +753,20 @@ pub(crate) fn run<T: Outcome>(this: Option<&Unit>, unit: impl FnOnce() -> T) -> 
 /// What `datum assembly` needs to store the `spring-root` entry of the deliverable it checks
 /// ([`Prefill::install`]): the unit [`crate::spring_report::check_roots`] would look up for
 /// the root, and how `check_roots` picks the root's mounting order.
-pub(crate) struct Prefill {
-    pub(crate) unit: Unit,
+pub struct Prefill {
+    pub unit: Unit,
     /// The root and its index among the emitted roots (`Springs in emitted pose #index+1`).
-    pub(crate) root: Option<datum_core::ir::ShapeId>,
-    pub(crate) index: usize,
+    pub root: Option<datum_core::ir::ShapeId>,
+    pub index: usize,
     /// Whether several roots are reported (each under its header).
-    pub(crate) several: bool,
+    pub several: bool,
     /// The scope root of the design `check_roots` measures the root on.
-    pub(crate) scope_root: Option<datum_core::ir::ShapeId>,
+    pub scope_root: Option<datum_core::ir::ShapeId>,
     /// The gate's joint scopes and insertion orders (`check_roots`'s `mounting`).
-    pub(crate) scopes: Vec<datum_core::joint::JointScope>,
-    pub(crate) orders: Vec<(usize, datum_core::insertion::InsertionOrder)>,
+    pub scopes: Vec<datum_core::joint::JointScope>,
+    pub orders: Vec<(usize, datum_core::insertion::InsertionOrder)>,
     /// The joints `check_roots` would leave uncertified for the root.
-    pub(crate) uncertified: Vec<usize>,
+    pub uncertified: Vec<usize>,
 }
 
 thread_local! {
@@ -771,7 +775,7 @@ thread_local! {
 }
 
 /// Clears this thread's [`Prefill`] when dropped.
-pub(crate) struct PrefillGuard(());
+pub struct PrefillGuard(());
 
 impl Drop for PrefillGuard {
     fn drop(&mut self) {
@@ -781,13 +785,13 @@ impl Drop for PrefillGuard {
 
 impl Prefill {
     /// Make `prefill` this thread's until the guard drops (`None`: none).
-    pub(crate) fn install(prefill: Option<Prefill>) -> PrefillGuard {
+    pub fn install(prefill: Option<Prefill>) -> PrefillGuard {
         PREFILL.with(|p| *p.borrow_mut() = prefill);
         PrefillGuard(())
     }
 
     /// This thread's [`Prefill`], taken (each is stored at most once).
-    pub(crate) fn take() -> Option<Prefill> {
+    pub fn take() -> Option<Prefill> {
         PREFILL.with(|p| p.borrow_mut().take())
     }
 }
@@ -803,7 +807,7 @@ impl Prefill {
 /// `datum … | head`) panics with the message `print!` / `eprint!` give, as the unit's own
 /// write would have — even when the unit had already written it all into the pipe, so the
 /// command never succeeds with its report lost.
-pub(crate) fn capture<T>(unit: impl FnOnce() -> T) -> (T, Option<Transcript>) {
+pub fn capture<T>(unit: impl FnOnce() -> T) -> (T, Option<Transcript>) {
     #[cfg(unix)]
     {
         let Some(active) = streams()

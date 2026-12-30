@@ -79,6 +79,7 @@ pub use expr::{ExprArena, ExprError, ExprEval, ExprId, ExprNode, Func, Node, DIS
 pub use slots::{ir_numbers, Slot};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::ast::Program;
 use crate::configure::{ArgModel, ConfigureTarget};
@@ -856,7 +857,7 @@ pub struct ParametricCompile {
     /// How the function was run (what [`check_against_build`] re-runs untracked).
     pub(crate) spec: Option<crate::eval::EntrySpec>,
     /// The flat program it ran (the reference build re-evaluates it).
-    pub(crate) program: std::sync::Arc<Program>,
+    pub(crate) program: Arc<Program>,
     frontend_diagnostics: Vec<Diagnostic>,
     /// The (combined) source the diagnostics' spans index into.
     pub source: String,
@@ -1027,22 +1028,27 @@ pub fn compile_parametric_calibrated(
         calibration: calibration.clone(),
         ..ParametricCompile::default()
     };
-    let (program, imports): (Program, Vec<crate::module::EntryImport>) = match input {
+    let (program, imports): (Arc<Program>, Vec<crate::module::EntryImport>) = match input {
         CompileInput::Source(src) => {
             let parsed = crate::pipeline::compile_up_to(src, crate::pipeline::Phase::Parse);
             out.source = parsed.source;
             out.diagnostics = parsed.diagnostics;
-            (parsed.program, Vec::new())
+            (Arc::new(parsed.program), Vec::new())
         }
         // The calibration of a parametric compile is its own argument.
         CompileInput::Path(path) | CompileInput::CalibratedPath(path, _) => {
             let loaded = crate::module::load(path);
-            out.made_from =
-                crate::writes::MadeFrom::entry(path, &loaded.module_paths, &loaded.asset_paths);
+            let program = Arc::new(loaded.program);
+            out.made_from = crate::writes::MadeFrom::entry(
+                path,
+                &loaded.module_paths,
+                &loaded.asset_paths,
+                Arc::clone(&program),
+            );
             out.source = loaded.source;
             out.files = loaded.files;
             out.diagnostics = loaded.diagnostics;
-            (loaded.program, loaded.entry_imports)
+            (program, loaded.entry_imports)
         }
     };
     if out.has_errors() {
@@ -1068,7 +1074,7 @@ pub fn compile_parametric_calibrated(
         }
     };
     let moved = BTreeMap::new();
-    evaluate_resolved(out, program.into(), resolved, model, pinned, only, &moved)
+    evaluate_resolved(out, program, resolved, model, pinned, only, &moved)
 }
 
 impl ParametricCompile {
@@ -1121,7 +1127,7 @@ fn usage(out: &mut ParametricCompile, code: &str, msg: String) {
 
 fn evaluate_resolved(
     mut out: ParametricCompile,
-    program: std::sync::Arc<Program>,
+    program: Arc<Program>,
     resolved: ConfigureTarget,
     model: ArgModel,
     pinned: &BTreeMap<String, Quantity>,

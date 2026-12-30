@@ -15,8 +15,8 @@
 //!
 //! - the cache format version and the datum version (`VERSION`);
 //! - [`SOURCE_HASH`], a build-time SHA-256 of the compiler sources that compute verdicts
-//!   (all of `datum-core/src`, the `datum-occt` shim, this crate's `src` — `build.rs`):
-//!   any code change misses;
+//!   (all of `datum-core/src`, the `datum-occt` shim, the `src` of this crate and of
+//!   `datum-cli` — `build.rs`): any code change misses;
 //! - the version of the kernel (or `stub` for the dependency-free backend);
 //! - the exact IR: SHA-256 of the `Debug` rendering of the [`Design`] AND of what that
 //!   rendering omits but a cached verdict's text reads: its manufacturing record (omitted
@@ -79,7 +79,7 @@ pub const CACHE_FORMAT_VERSION: u32 = 12;
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
 /// verdicts, never a file name.
-pub(crate) const BLOB_EXTENSION: &str = "verdict";
+pub const BLOB_EXTENSION: &str = "verdict";
 
 /// Default size cap of the cache directory: 256 MiB.
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -89,13 +89,13 @@ pub const SOURCE_HASH: &str = env!("DATUM_GATE_SOURCE_HASH");
 
 /// The datum version: the repository's `VERSION` file. Cargo's own version stays `0.0.0`, it cannot
 /// have four numbers.
-pub(crate) const DATUM_VERSION: &str =
+pub const DATUM_VERSION: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../VERSION")).trim_ascii();
 
 /// The proof switches read from the environment (part of the key, [`Program::switches`]) — every
 /// memo and cache switch included: a run with one switched off must compute, never reuse an
 /// entry stored with it on.
-pub(crate) const SWITCHES: [&str; 9] = [
+pub const SWITCHES: [&str; 9] = [
     "DATUM_JOINT_KERNEL",
     "DATUM_JOINT_MEMO",
     "DATUM_INSERTION_EXHAUSTIVE",
@@ -149,11 +149,11 @@ pub struct GateCache {
     max_bytes: u64,
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(crate) fn sha_hex(data: &[u8]) -> String {
+pub fn sha_hex(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 
@@ -1277,7 +1277,7 @@ impl GateCache {
     /// The bytes of the [`crate::verdict_cache`] entry `hex`, or `None` when there is none
     /// (or it cannot be read). A hit refreshes the entry's modification time (LRU; best
     /// effort). The caller checks the content (its key material and its checksum).
-    pub(crate) fn load_blob(&self, hex: &str) -> Option<Vec<u8>> {
+    pub fn load_blob(&self, hex: &str) -> Option<Vec<u8>> {
         let path = self.blob_path(hex);
         let bytes = std::fs::read(&path).ok()?;
         if let Ok(f) = std::fs::File::options().write(true).open(&path) {
@@ -1288,7 +1288,7 @@ impl GateCache {
 
     /// Store the [`crate::verdict_cache`] entry `hex`: atomic, then the least recently used
     /// entries evicted down to the cap, as [`Self::store`].
-    pub(crate) fn store_blob(&self, hex: &str, bytes: &[u8]) -> Result<(), String> {
+    pub fn store_blob(&self, hex: &str, bytes: &[u8]) -> Result<(), String> {
         self.store_bytes(&self.blob_path(hex), bytes)
     }
 

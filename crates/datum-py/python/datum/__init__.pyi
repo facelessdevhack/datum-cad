@@ -1736,12 +1736,16 @@ class Design:
         deflection: float = 0.05,
         ascii: bool = False,
         on_bed: bool = True,
+        *,
+        allow_indeterminate: bool = False,
     ) -> dict[str, str]:
         """Write the parts `datum export` writes, under its names (equal parts of a mechanism share
         a file), each in its own frame. STL turned by `print_up` (and on the bed), STEP not turned. A design
         with nothing to fabricate raises `E0509`, a file that the design was made from in the place of
-        one of them `E0510`. Returns `{stem: path}` (`{stem.ext: path}` for
-        "both")."""
+        one of them `E0510`. What `datum export` refuses before it writes (retained joints, springs,
+        forces, places, names, laser plates) raises its text, and nothing is written; what is only
+        undecided is written with `allow_indeterminate=True`, with a `UserWarning`. Returns
+        `{stem: path}` (`{stem.ext: path}` for "both")."""
         ...
     def export_fusion(self, out_dir: str, stem: str | None = None) -> FusionExportResult: ...
     def face_origins(self) -> list[FaceOriginInfo]: ...

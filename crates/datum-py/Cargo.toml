@@ -19,6 +19,7 @@ opencascade = ["datum-occt/opencascade"]
 
 [dependencies]
 datum-core = { path = "../datum-core" }
+datum-gate = { path = "../datum-gate", features = ["occt"] }
 datum-occt = { path = "../datum-occt" }
 datum-param = { path = "../datum-param" }
 datum-render = { path = "../datum-render", features = ["pictures"] }

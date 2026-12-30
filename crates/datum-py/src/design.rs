@@ -10,6 +10,7 @@
 //! - native `.datum` file / source compilation (`compile`, `load`)
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,13 +45,17 @@ use datum_core::printed_thread::iso_step_view;
 use datum_core::retention;
 use datum_core::units::Quantity;
 use datum_core::writes::{self, MadeFrom, NotWritten};
+use datum_gate::export::admit;
+use datum_gate::gate::{names_gate, Checks};
+use datum_gate::report::hear;
+use datum_gate::Undecided;
 use datum_occt::part_files::{build_parts, stage_parts, Folders, NotStaged};
 use datum_occt::{MemoryGeomCache, OcctBackend};
 use datum_param::lower::assembly::{lower_deliverable, plan_deliverable, DeliverableOptions};
 use datum_param::lower::cx::LowerCx;
 use datum_param::target::{EmitOptions, ParamTarget, Scope};
 use datum_param::targets::fusion::FusionTarget;
-use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 
 use crate::builder::{pop_builder, push_builder};
@@ -909,31 +914,41 @@ impl PyDesign {
     }
 
     /// The files of [`Self::export_parts`], made from the part plan of `datum export` on a fresh
-    /// kernel, as the command does.
+    /// kernel and behind its gate, as the command does; and what the gate found that `undecided` let
+    /// through. `Err`: what the command says.
     fn write_parts(
         &self,
         dir: &Path,
         format: &str,
         options: StlOptions,
-    ) -> Result<BTreeMap<String, String>, String> {
-        let render =
-            |diags: &[Diagnostic]| render_all_mapped(diags, &self.shared.source_map, Style::Plain);
+        undecided: &Undecided,
+    ) -> Result<(BTreeMap<String, String>, String), String> {
+        // With the files of the project.
+        let mut map = self.shared.source_map.clone();
+        let made_from = &self.shared.made_from;
+        let (project, of_project) = made_from.project(&mut map).unzip();
+        let render = |diags: &[Diagnostic]| render_all_mapped(diags, &map, Style::Plain);
         let emits = if self.emits.is_empty() {
             self.emitted_deliverables()
         } else {
             self.emits.clone()
         };
         let mut diags = self.compile_diagnostics.clone();
+        let mut found = Vec::new();
         check_evaluated_design(
             &self.shared.design,
             &emits,
-            &Program::default(),
-            None,
-            &mut diags,
+            made_from.program(),
+            project.as_ref(),
+            &mut found,
         );
+        found.extend(of_project.unwrap_or_default());
+        add_new(&mut diags, found);
         if diags.iter().any(|d| d.severity == Severity::Error) {
             return Err(render(&diags));
         }
+        let (registered, said) = hear(|| names_gate(&diags, &map));
+        registered.map_err(|_| said)?;
         let (design, emits) = machine_form(&self.shared.design, &emits);
         let plan = plan_parts(&design, &emits);
         if plan.parts.is_empty() {
@@ -959,13 +974,22 @@ impl PyDesign {
                 targets.push(path);
             }
         }
-        let inputs = self.shared.inputs();
-        // Told before the work; the commit asks again.
-        writes::keep(&inputs, &targets, "folder").map_err(|why| kept_in(dir, why))?;
         let iso = iso_step_view(&design).map_err(|ds| render(&ds))?;
         let mut backend = OcctBackend::new();
         let built = build_parts(&design, iso.as_ref(), &plan, &mut backend)
             .map_err(|why| format!("{}{}", render(&why.diags), why.message))?;
+
+        let inputs = self.shared.inputs();
+        let roots: Vec<ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
+        let checks = Checks {
+            obligations: true,
+            fem: false,
+        };
+        let (admitted, said) = hear(|| {
+            let to = (dir, &targets[..], &inputs);
+            admit(&design, &roots, &map, to, checks, undecided)
+        });
+        admitted.map_err(|why| format!("{said}{}{}", render(&why.diags), why.message))?;
 
         let step_design = iso.as_ref().map_or(&design, |view| &view.design);
         let failed = |why: String| format!("[E0510] Error: {why}");
@@ -984,12 +1008,14 @@ impl PyDesign {
                         staged: &staging.new_dir,
                         dir,
                     },
-                    |_, _, _| Ok::<(), NotStaged>(()),
+                    |_, _| Ok::<(), NotStaged>(()),
                     |_, (), _, _| Ok(()),
                 )
-                .map_err(|not| format!("{}[E0510] Error: {}", render(&not.diags), not.why))?;
+                .map_err(|not| {
+                    format!("{}[{}] Error: {}", render(&not.diags), not.code, not.why)
+                })?;
                 staging.commit(&targets).map_err(failed)?;
-                Ok(written)
+                Ok((written, said))
             },
         )
     }
@@ -2890,8 +2916,18 @@ impl PyDesign {
     /// moved along Z until its lowest point is at z = 0 (3-D printed parts only; X and Y stay).
     /// A STEP is never turned or moved. A design with nothing to fabricate raises `E0509`, a folder
     /// where a file that the design was made from would be written over `E0510`.
+    ///
+    /// What `datum export` refuses before it writes is refused here with the same text, and nothing is
+    /// written: a retained joint that fails or cannot be put together, a spring that fails, also in its
+    /// motion, a required force, a chain that does not go round, a part that is not where it is required
+    /// to be, a name that is not registered, a plate that no laser can cut. So is a proof that could not
+    /// be decided, unless `allow_indeterminate=True`: then the files are written, and a `UserWarning` says
+    /// what is not proven. Nothing else is asked: `check_assembly()` finds collisions, it and `verify()`
+    /// measure the other obligations.
+    ///
     /// Returns a mapping of `{stem: written_path}` (or `{stem.ext: path}` for `"both"`).
-    #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false, on_bed=true))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false, on_bed=true, *, allow_indeterminate=false))]
     pub fn export_parts(
         &self,
         py: Python<'_>,
@@ -2900,6 +2936,7 @@ impl PyDesign {
         deflection: f64,
         ascii: bool,
         on_bed: bool,
+        allow_indeterminate: bool,
     ) -> PyResult<BTreeMap<String, String>> {
         if !matches!(format, "stl" | "step" | "both") {
             return Err(PyValueError::new_err(format!(
@@ -2915,8 +2952,15 @@ impl PyDesign {
             ascii,
             on_bed,
         };
-        py.detach(|| self.write_parts(dir, format, options))
-            .map_err(PyRuntimeError::new_err)
+        let undecided = Undecided::new(allow_indeterminate);
+        let (written, said) = py
+            .detach(|| self.write_parts(dir, format, options, &undecided))
+            .map_err(PyRuntimeError::new_err)?;
+        if undecided.written() {
+            let said = CString::new(said.replace('\0', ""))?;
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &said, 1)?;
+        }
+        Ok(written)
     }
 
     /// Export this design as a parametric Fusion 360 TypeScript script via `datum-param`,
@@ -3282,8 +3326,9 @@ pub fn load_datum(
                 });
             }
         }
-        let res = compile_path_up_to_with_overrides(p, Phase::Check, &ov);
-        let made_from = MadeFrom::entry(p, &res.module_paths, &res.asset_paths);
+        let mut res = compile_path_up_to_with_overrides(p, Phase::Check, &ov);
+        let program = Arc::new(std::mem::take(&mut res.program));
+        let made_from = MadeFrom::entry(p, &res.module_paths, &res.asset_paths, program);
         let source_map = res.source_map(path);
         let emitted_roots: Vec<ShapeId> = res.emits.iter().filter_map(|e| e.shape).collect();
         let root = emitted_roots.first().copied().unwrap_or(ShapeId(0));

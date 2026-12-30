@@ -9,6 +9,7 @@ use datum_core::geom::{
     StlOptions,
 };
 use datum_core::ir::Design;
+use datum_core::laser::CutProfile;
 use datum_core::part_plan::{PartPlan, PlannedPart};
 use datum_core::printed_thread::IsoView;
 use datum_core::Diagnostic;
@@ -163,9 +164,10 @@ pub fn build_parts<'p>(
     })
 }
 
-/// Why [`stage_parts`], or a file made beside its, failed: the E0510 reason, and what stands where the
-/// source makes the part.
+/// Why [`stage_parts`], or a file made beside its, failed: the reason with its code, and what stands where
+/// the source makes the part.
 pub struct NotStaged {
+    pub code: &'static str,
     pub why: String,
     pub diags: Vec<Diagnostic>,
 }
@@ -180,6 +182,7 @@ impl NotStaged {
         dir: &Path,
     ) -> Self {
         NotStaged {
+            code: "E0510",
             why: format!(
                 "could not {to_do} part `{}` — nothing was written to `{}`",
                 part.name,
@@ -200,8 +203,9 @@ pub struct Folders<'a> {
 /// Write every part's STEP, then every part's STL, into the staging folder ([`part_paths`]).
 ///
 /// `steps`: the design the STEPs name their members from and the [`BuiltParts::step_handles`]; `None`
-/// writes no STEP. `stl`: `None` writes no STL. `turned` sees each solid in its print orientation before it
-/// is meshed, `written` what it gave, whether the part was turned, and the STL.
+/// writes no STEP. `stl`: `None` writes no STL. A laser-cut plate that no laser can cut is `E0512`, whatever
+/// is written of it. `cut` gets the outline of each such plate and `None` of every other part, `written`
+/// what that gave, whether the part was turned, and the STL.
 #[allow(clippy::too_many_arguments)]
 pub fn stage_parts<B: GeometryBackend, T, E: From<NotStaged>>(
     backend: &mut B,
@@ -210,7 +214,7 @@ pub fn stage_parts<B: GeometryBackend, T, E: From<NotStaged>>(
     steps: Option<(&Design, &[Option<Handle>])>,
     stl: Option<StlOptions>,
     Folders { staged, dir }: Folders<'_>,
-    mut turned: impl FnMut(&mut B, &PlannedPart, Handle) -> Result<T, E>,
+    mut cut: impl FnMut(&PlannedPart, Option<CutProfile>) -> Result<T, E>,
     mut written: impl FnMut(&PlannedPart, T, bool, PrintStl) -> Result<(), E>,
 ) -> Result<(), E> {
     // ALL STEPs first, from the still-unmeshed solids (meshing for an STL adds a
@@ -226,13 +230,14 @@ pub fn stage_parts<B: GeometryBackend, T, E: From<NotStaged>>(
             done.map_err(|e| NotStaged::write("write the STEP of", design, part, e, dir))?;
         }
     }
-    let Some(options) = stl else {
-        return Ok(());
-    };
     for (part, handle) in lowered {
+        if stl.is_none() && part.laser_kerf_mm.is_none() {
+            continue;
+        }
         let (_, path) = part_paths(staged, &part.stem);
         // The STL is the PRINT file: turned into the part's print orientation.
         let mesh = turned_to_print(backend, *handle, part.print_up).map_err(|e| NotStaged {
+            code: "E0510",
             why: format!(
                 "could not turn part `{}` into its print orientation: {} — nothing was written to `{}`",
                 part.name,
@@ -241,7 +246,20 @@ pub fn stage_parts<B: GeometryBackend, T, E: From<NotStaged>>(
             ),
             diags: Vec::new(),
         })?;
-        let before = turned(backend, part, mesh)?;
+        let outline = match part.laser_kerf_mm {
+            None => None,
+            Some(kerf) => Some(backend.laser_profile(mesh, kerf).map_err(|e| NotStaged {
+                code: "E0512",
+                why: format!("invalid laser plate `{}`", part.name),
+                diags: vec![e
+                    .with_code("E0512")
+                    .into_diagnostic(design.shapes[part.shape.0].span)],
+            })?),
+        };
+        let before = cut(part, outline)?;
+        let Some(options) = stl else {
+            continue;
+        };
         let t0 = std::time::Instant::now();
         let done = write_print_stl(backend, mesh, &path, part.stl_options(options));
         export_profile(&format!("STL `{}`", part.name), t0);

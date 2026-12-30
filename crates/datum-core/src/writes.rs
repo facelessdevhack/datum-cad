@@ -11,10 +11,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::ast::Program;
+use crate::diag::{Diagnostic, SourceMap};
 use crate::imported_files::follow;
 use crate::ir::Design;
 use crate::module::{canonicalize_existing_prefix, AssetPath};
-use crate::naming::{find_project, parse_project, registry_path};
+use crate::naming::{find_project, load_project, parse_project, registry_path, LoadedProject};
 use crate::pipeline::CompileResult;
 
 /// The files that this run made its design from, as they were when it had read them.
@@ -225,19 +227,28 @@ impl Inputs {
     }
 }
 
-/// The files that a design was made from, for who keeps the design and writes later. The paths are
-/// absolute: they lead to the same files from another working folder.
+/// What a design was made from, for who keeps the design and writes later. The paths are absolute: they
+/// lead to the same files from another working folder.
 #[derive(Clone, Debug, Default)]
 pub struct MadeFrom {
     /// The `.datum` file or the folder it was loaded from.
     entry: Option<PathBuf>,
     files: Vec<PathBuf>,
     assets: Vec<AssetPath>,
+    program: Arc<Program>,
+    /// The folder that the paths of its source map start from.
+    folder: PathBuf,
 }
 
 impl MadeFrom {
-    /// The design at `entry`, with the `files` that were read for it and the `assets` it imports.
-    pub fn entry(entry: &Path, files: &[PathBuf], assets: &[AssetPath]) -> Self {
+    /// The design at `entry`, with the `files` that were read for it, the `assets` it imports and its
+    /// `program`.
+    pub fn entry(
+        entry: &Path,
+        files: &[PathBuf],
+        assets: &[AssetPath],
+        program: Arc<Program>,
+    ) -> Self {
         let assets = assets.iter().map(|asset| AssetPath {
             written: absolute(&asset.written),
             file: absolute(&asset.file),
@@ -245,6 +256,8 @@ impl MadeFrom {
         MadeFrom {
             entry: Some(absolute(entry)),
             assets: assets.collect(),
+            program,
+            folder: absolute(Path::new(".")),
             ..Self::files(files.iter().cloned())
         }
     }
@@ -255,6 +268,26 @@ impl MadeFrom {
             files: files.into_iter().map(|file| absolute(&file)).collect(),
             ..Self::default()
         }
+    }
+
+    /// Empty for a design that no `.datum` file was loaded for.
+    pub fn program(&self) -> &Program {
+        &self.program
+    }
+
+    /// The project that governs the design, as it is now, and what is wrong with it
+    /// ([`load_project`]). `map`, that of the design, gets its files.
+    pub fn project(&self, map: &mut SourceMap) -> Option<(LoadedProject, Vec<Diagnostic>)> {
+        let entry = self.entry.as_ref()?;
+        let shown: Vec<String> = map.files.iter().map(|file| file.path.clone()).collect();
+        for file in &mut map.files {
+            file.path = self.folder.join(&file.path).display().to_string();
+        }
+        let project = load_project(entry, &mut map.text, &mut map.files);
+        for (file, shown) in map.files.iter_mut().zip(shown) {
+            file.path = shown;
+        }
+        project
     }
 
     /// Those files as they are now, with what `design` imports.

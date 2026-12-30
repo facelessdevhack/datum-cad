@@ -10,8 +10,9 @@ use datum_core::diag::SourceMap;
 use datum_core::discharge::Status;
 use datum_core::ir::{Design, MechKind};
 use datum_core::machine::{self, Joint};
-use datum_core::motion_check::{MotionReport, Shown};
+use datum_core::motion_check::MotionReport;
 use datum_core::Span;
+use datum_gate::told::{exact, joint_name, status, Scale};
 use serde_json::{json, Value};
 
 use crate::bodies::{Own, Written};
@@ -83,63 +84,8 @@ pub(crate) struct Machine<'a> {
     pub(crate) bodies: Vec<Body>,
 }
 
-/// Every digit that means something: a nanometre, a billionth of a degree. (No `-0`.)
-pub(crate) fn exact(v: f64) -> f64 {
-    (v * 1e9).round() / 1e9 + 0.0
-}
-
 fn exact_all(v: [f64; 3]) -> [f64; 3] {
     v.map(exact)
-}
-
-pub(crate) fn status(s: Status) -> String {
-    s.tag().to_lowercase()
-}
-
-/// How a driver or joint value is told: in the unit of the source.
-#[derive(Clone, Copy)]
-pub(crate) struct Scale {
-    shown: Shown,
-    angular: bool,
-}
-
-impl Scale {
-    pub(crate) fn of(design: &Design, joint: usize) -> Scale {
-        Scale {
-            shown: Shown::of(design, joint),
-            angular: design.mech_joints[joint].kind.is_angular(),
-        }
-    }
-
-    pub(crate) fn unit(self) -> &'static str {
-        if self.angular {
-            "deg"
-        } else {
-            "mm"
-        }
-    }
-
-    /// Of a value that already counts as the source does.
-    pub(crate) fn counted(self, v: f64) -> f64 {
-        exact(if self.angular { v.to_degrees() } else { v })
-    }
-
-    pub(crate) fn value(self, q: f64) -> f64 {
-        self.counted(self.shown.value(q))
-    }
-
-    fn sign(self) -> &'static str {
-        if self.angular {
-            "°"
-        } else {
-            "mm"
-        }
-    }
-}
-
-/// A joint as the texts name it: `rail #0`.
-pub(crate) fn joint_name(design: &Design, joint: usize) -> String {
-    format!("{} #{joint}", design.mech_joints[joint].kind.form())
 }
 
 impl<'a> Machine<'a> {
