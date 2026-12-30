@@ -356,23 +356,29 @@ pub fn prove_retention(
     };
     let is_flagged = |m: usize| loose.loose.iter().any(|l| l.member == m);
     let is_loose = |m: usize| is_flagged(m) && !pending.iter().any(|l| l.member == m);
-    // Whether a connector fixes part `to` to the other one: not a nest, but where there is nothing else
-    // (then a spring keeps it closed), and not what a part is set down with.
+    // The parts that part `m` is joined to. One without a claim of its own hangs on those that fix it: not
+    // on one in a nest, but where there is nothing else (then a spring keeps it closed), nor on one that is
+    // set down on it.
     let is_nest = |e: &AssemblyEdge| {
         let kind = design.connectors.get(e.connector).map(|c| c.kind);
         kind.is_none_or(|kind| matches!(kind, Kind::Nested | Kind::Dovetail { .. }))
     };
-    let fixes = |e: &AssemblyEdge, to: usize| {
-        let rests = rest_edges.iter().find(|r| r.0 == e.connector);
-        let mut its = graph.edges.iter().filter(|e| e.a == to || e.b == to);
-        rests.is_none_or(|r| r.2 == to) && (!is_nest(e) || its.all(is_nest))
+    let joined = |m: usize| -> Vec<usize> {
+        let its = |e: &&AssemblyEdge| (e.a == m || e.b == m) && e.a < n && e.b < n;
+        let nests = graph.edges.iter().filter(its).all(is_nest);
+        let fixes = |e: &&AssemblyEdge| {
+            let set_down = rest_edges.iter().find(|r| r.0 == e.connector);
+            set_down.is_none_or(|r| r.2 == m) && (!is_nest(e) || nests)
+        };
+        let its = graph.edges.iter().filter(its);
+        its.filter(|e| is_flagged(m) || fixes(e))
+            .map(|e| e.a + e.b - m)
+            .collect()
     };
-    // What stands, from the parts `held` on: what is fixed to one of them, and what they hold.
+    let joined: Vec<Vec<usize>> = (0..n).map(joined).collect();
+    // What stands, from the parts `held` on: what is joined to one of them, where its own claims hold.
     let settle = |probes: &[Probe], proven: bool, held: &mut Vec<bool>, leans: Leans| {
         let nowhere = if proven { &unrested } else { &floating };
-        let open: Vec<usize> = (pending.iter().map(|l| l.member))
-            .filter(|&m| !nowhere[m])
-            .collect();
         let probes: Vec<Probe> = (probes.iter().cloned())
             .map(|p| Probe {
                 symmetric: p.symmetric || (!proven && p.tainted),
@@ -381,11 +387,10 @@ pub fn prove_retention(
             .collect();
         loop {
             let before = held.clone();
-            for e in graph.edges.iter().filter(|e| e.a < n && e.b < n) {
-                for (from, to) in [(e.a, e.b), (e.b, e.a)] {
-                    held[to] |= held[from] && !nowhere[to] && !is_flagged(to) && fixes(e, to);
-                }
-            }
+            let next = (0..n).filter(|&m| !held[m] && !nowhere[m] && !is_loose(m));
+            let next = next.filter(|&m| joined[m].iter().any(|&b| held[b]));
+            let (open, fixed): (Vec<usize>, Vec<usize>) = next.partition(|&m| is_flagged(m));
+            fixed.into_iter().for_each(|m| held[m] = true);
             retention_fixpoint(&open, &probes, held, |p, b, held| {
                 counts(p, b, proven, held) || leans(p, b)
             });
@@ -396,19 +401,28 @@ pub fn prove_retention(
     };
     let along = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
     // Whether part `b`, which only holds if the claimant does, stops it all the same: not where the two
-    // leave as one, but where `b` leaves the other way only, and the claimant presses it into its seat.
+    // leave as one, but where `b` (and what it is on a pin with, along that) leaves the other way only,
+    // and the claimant presses it into its seat.
     let presses = |p: &Probe, b: usize, proven: bool, seated: &dyn Fn(usize, usize) -> bool| {
-        let body = (pending.iter().filter(|l| cluster[l.member] == cluster[b]))
-            .flat_map(|l| l.claims.iter().map(|c| (l.member, c)))
-            .filter(|(_, c)| c.kind != ClaimKind::Spin)
-            .map(|(m, c)| (m, c, along(c.axis, p.claim.axis)));
-        let body: Vec<(usize, &RetentionClaim, f64)> = body.collect();
-        let straight = p.claim.kind == ClaimKind::Lift
-            && !body.is_empty()
-            && (body.iter()).all(|(_, c, to)| c.kind == ClaimKind::Lift && to.abs() > 1.0 - 1e-9);
-        match straight {
-            true => (body.iter()).any(|(m, c, to)| *to < 0.0 && seated(*m, c.connector)),
-            false => !proven,
+        let mut body = vec![cluster[b]];
+        let (mut straight, mut sits, mut k) = (p.claim.kind == ClaimKind::Lift, false, 0);
+        while let Some(&at) = body.get(k) {
+            let its = pending.iter().filter(|l| cluster[l.member] == at);
+            let its = its.flat_map(|l| l.claims.iter().map(|c| (l.member, c)));
+            for (m, c) in its.filter(|(_, c)| c.kind != ClaimKind::Spin) {
+                let to = along(c.axis, p.claim.axis);
+                straight &= c.kind != ClaimKind::Travel && to.abs() > 1.0 - 1e-9;
+                sits |= c.kind == ClaimKind::Lift && to < 0.0 && seated(m, c.connector);
+                if c.kind == ClaimKind::Axial && !body.contains(&cluster[c.partner]) {
+                    body.push(cluster[c.partner]);
+                }
+            }
+            k += 1;
+        }
+        if straight {
+            sits
+        } else {
+            !proven
         }
     };
     let backend = std::cell::RefCell::new(backend);
@@ -490,14 +504,14 @@ pub fn prove_retention(
                 }
                 let mut k = 0;
                 while let Some(&m) = on.get(k) {
-                    let its = probes.iter().filter(|p| p.member == m);
+                    let its = probes.iter().filter(|p| p.member == m && !p.symmetric);
+                    let its = its.filter(|p| !holds(p, proven, &got));
                     let ways = its.flat_map(|p| p.held_by(|b| counts(p, b, proven, &all)));
                     let mut next: Vec<usize> = ways.flatten().collect();
-                    next.extend((graph.edges.iter()).filter_map(|e| {
-                        let from = if e.a == m { e.b } else { e.a };
-                        ((e.a == m || e.b == m) && !is_flagged(m) && fixes(e, m)).then_some(from)
-                    }));
                     next.retain(|&b| all[b] && !got[b]);
+                    if next.is_empty() {
+                        next.extend(joined[m].iter().filter(|&&b| all[b] && !got[b]));
+                    }
                     for b in next {
                         if !on.contains(&b) {
                             on.push(b);

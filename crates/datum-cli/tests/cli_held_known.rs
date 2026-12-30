@@ -660,6 +660,7 @@ fn drawn_circle(seed: u64) -> Known {
     let mid = |i: usize| 14.0 * i as f64;
     let (mut cut, mut body, mut joints) = (Vec::new(), String::new(), String::new());
     let (mut up, mut below, mut members) = (Vec::new(), Vec::new(), Vec::new());
+    let mut arms = Vec::new();
     for i in 0..n {
         up.push(r.within(0.0, 1.0) < 0.7);
         let (pocket, seat) = if up[i] {
@@ -744,6 +745,9 @@ fn drawn_circle(seed: u64) -> Known {
             joints += &glued(&format!("p{i}.top"), &format!("arm{i}.foot"), &at);
             members.push((format!("arm{i}"), None));
         }
+        if over == up[i] {
+            arms.push((i, reach));
+        }
         // Through the plate: in a hole of its own, or in a slot that lets the whole arm through.
         if over != up[i] {
             let slot = r.within(0.0, 1.0) < 0.7;
@@ -763,22 +767,11 @@ fn drawn_circle(seed: u64) -> Known {
             }
         }
     }
-    // An arm under a lid.
-    let lids: Vec<usize> = (0..n)
-        .filter(|j| members.iter().any(|m| m.0 == format!("lid{j}")))
-        .collect();
-    let arms: Vec<(usize, usize)> = below
-        .iter()
-        .copied()
-        .filter(|e| e.0 < n && e.1 < n)
-        .collect();
-    for (a, b) in arms {
-        for (arm, on) in [(b, a), (a, b)] {
-            // (`on` is a block, under or over the arm of the other one.)
-            let meets = up[arm] == up[on] && lids.contains(&on);
-            if meets && (if up[on] { arm == b } else { arm == a }) {
-                below.push(if up[arm] { (arm, n) } else { (n, arm) });
-            }
+    // An arm runs into the lid of a block it reaches over.
+    for (i, reach) in arms {
+        let lid = |j: usize| members.iter().any(|m| m.0 == format!("lid{j}"));
+        if (0..n).any(|j| up[j] == up[i] && lid(j) && reach.0 < mid(j) && mid(j) < reach.1) {
+            below.push(if up[i] { (i, n) } else { (n, i) });
         }
     }
     let stays = stay(&up, &below);
