@@ -3280,6 +3280,8 @@ mod tests {
             may_be_held: None,
             ways: None,
             without: Vec::new(),
+            moved: Vec::new(),
+            touches: None,
         }];
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -3301,6 +3303,8 @@ mod tests {
             may_be_held: None,
             ways: None,
             without: Vec::new(),
+            moved: Vec::new(),
+            touches: None,
         });
         let mut retained = vec![true, false, false];
         retention_fixpoint(&[1, 2], &probes, &mut retained, |p, b, r| {
@@ -3369,6 +3373,8 @@ mod tests {
                     may_be_held: None,
                     ways: None,
                     without: Vec::new(),
+                    moved: Vec::new(),
+                    touches: None,
                 }
             })
             .collect();
