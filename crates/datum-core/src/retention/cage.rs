@@ -1596,13 +1596,14 @@ fn across(
     Some(frame)
 }
 
-/// Whether it is this pin about the `z` axis of `frame` that stands in this bore ([`Pair::is_a_pin`]).
-pub(super) fn is_a_pin(
+/// The pin about the `z` axis of `frame` that stands in its bore, `of` or the same with the other part as the pin
+/// ([`Pair::is_a_pin`]).
+pub(super) fn pin_of(
     from: &mut Source<impl GeometryBackend>,
     frame: &Transform,
     parts: (&[usize], &[usize]),
     of: Bore,
-) -> bool {
+) -> Option<Bore> {
     let slid = Slid {
         up: 1.0,
         far: 0.0,
@@ -1610,7 +1611,11 @@ pub(super) fn is_a_pin(
         play: SIZES[0].most(),
         turns: &[(0.0, 0.0)],
     };
-    read(from, frame, parts, slid).is_a_pin(of)
+    let pair = read(from, frame, parts, slid);
+    let still = !of.still;
+    [of, Bore { still, ..of }]
+        .into_iter()
+        .find(|of| pair.is_a_pin(*of))
 }
 
 /// The middle, across the `z` axis of `frame`, of where the parts `moving` and `still` lie close to each
