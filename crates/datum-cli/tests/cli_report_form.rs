@@ -1,4 +1,4 @@
-//! The forms of a report (`src/report.rs`): plain where no person watches a terminal, `--brief`
+//! The forms of a report (`datum-gate/src/report.rs`): plain where no person watches a terminal, `--brief`
 //! and `--json`; and `datum help <name>`. Requires the default `occt` feature.
 
 use std::collections::BTreeMap;
@@ -237,7 +237,7 @@ fn brief_keeps_what_a_joint_holds() {
 
 // Value: protects=with `--json` stdout is JSON Lines and nothing else in all five commands, ends
 // in the exit code, and says the same as the text; fails_when=a report line is printed past
-// `src/report.rs`, a status or place is missing, or an early end has no result; why_new=new
+// `datum-gate/src/report.rs`, a status or place is missing, or an early end has no result; why_new=new
 // option; seam=none; no_claim=stderr, where notes about the run itself may stand
 #[test]
 fn json_is_one_object_a_line_and_ends_in_the_result() {

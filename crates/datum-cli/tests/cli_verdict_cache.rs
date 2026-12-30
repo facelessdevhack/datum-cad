@@ -1,4 +1,4 @@
-//! The VERDICT CACHE of the assembly checks (`DATUM_GATE_CACHE`, `src/verdict_cache.rs`): a
+//! The VERDICT CACHE of the assembly checks (`DATUM_GATE_CACHE`, `datum-gate/src/verdict_cache.rs`): a
 //! command on an UNCHANGED design prints the stored reports of `datum assembly` (each
 //! deliverable) and of the spring checks of each emitted root (`datum verify` / `datum
 //! export`; stored by `datum assembly` too) instead of measuring again — stdout, stderr

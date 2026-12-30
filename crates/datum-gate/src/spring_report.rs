@@ -1,7 +1,7 @@
 //! Shared reporting and write verdict for the spring proofs of each emitted root.
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use datum_core::assembly;
 use datum_core::assembly_collision::{measure_spring_collisions, SpringCollisionReport};
@@ -15,31 +15,19 @@ use datum_core::profile::Stamp;
 use datum_core::ride_assembly::note;
 use datum_core::spring_pose::Effort;
 
+use crate::fields::Fields;
 use crate::mounting_pose::Orders;
 use crate::verdict_cache::{Hit, Prefill, Unit};
+use crate::Undecided;
 
-static INDETERMINATE_ALLOWED: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn written_exit(code: ExitCode) -> ExitCode {
-    if code == ExitCode::SUCCESS && INDETERMINATE_ALLOWED.load(Ordering::Relaxed) {
-        crate::report::error(
-            "written with --allow-indeterminate, but a spring check is INDETERMINATE",
-        );
-        crate::status_exit(Status::Indeterminate)
-    } else {
-        code
-    }
-}
-
-pub(crate) fn allow_write(status: Status) -> Result<(), ExitCode> {
+pub fn allow_write(status: Status, undecided: &Undecided) -> Result<(), ExitCode> {
     match status {
         Status::Pass => Ok(()),
         Status::Fail => {
             crate::report::error("a spring check failed — nothing was written");
             Err(ExitCode::FAILURE)
         }
-        Status::Indeterminate if crate::ALLOW_INDETERMINATE.load(Ordering::Relaxed) => {
-            INDETERMINATE_ALLOWED.store(true, Ordering::Relaxed);
+        Status::Indeterminate if undecided.lets_spring() => {
             crate::report::warning(
                 "a spring check is INDETERMINATE; writing anyway (--allow-indeterminate)",
             );
@@ -72,7 +60,7 @@ const NOTHING: Checked = (Status::Pass, Vec::new());
 /// `DATUM_CONCURRENT_PHASES=off` ([`crate::phases::concurrent`]), a root with a mounting
 /// order to search searches it on its own lane — one more thread and backend per root —
 /// beside its motion check ([`measure_root`]).
-pub(crate) fn check_roots(
+pub fn check_roots(
     design: &Design,
     roots: &[ShapeId],
     source: &SourceMap,
@@ -203,7 +191,7 @@ fn root_unit(
 /// its mounting order on a lane with its OWN backend ([`measure_root`], unless
 /// `DATUM_CONCURRENT_PHASES=off`), so the least memory is `1` together with
 /// `DATUM_CONCURRENT_PHASES=off`.
-pub(crate) const ROOT_THREADS_ENV: &str = "DATUM_SPRING_ROOT_THREADS";
+pub const ROOT_THREADS_ENV: &str = "DATUM_SPRING_ROOT_THREADS";
 
 /// How many of the distinct emitted `roots` to measure at once: [`ROOT_THREADS_ENV`], else as
 /// many as the available memory and the cores allow ([`crate::memory::concurrent_jobs`], each
@@ -340,7 +328,7 @@ fn release_previous_root() {
 
 /// Whether root `scoped` (its `graph`) gets its spring checks measured at all — else
 /// [`measure_root`] reports nothing, before measuring anything.
-pub(crate) fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool {
+pub fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool {
     let least = if datum_core::spring_statics::requested(scoped) {
         1
     } else {
@@ -361,7 +349,7 @@ fn has_report(scoped: &Design, springs: &SpringCollisionReport, motion: &MotionR
 
 /// The gate's insertion order of root `root` over `graph` (the scope proven for exactly that
 /// deliverable), when the gate solved one.
-pub(crate) fn gate_order<'a>(
+pub fn gate_order<'a>(
     scopes: &[datum_core::joint::JointScope],
     orders: &'a [(usize, InsertionOrder)],
     root: Option<ShapeId>,
@@ -558,7 +546,7 @@ impl RootReport<'_> {
 /// unit [`check_roots`] looks up for that root of `design` (`roots`: the emitted ones) under
 /// the gate's `mounting`, and how `check_roots` would pick its order. `None` when
 /// `check_roots` reports nothing for the design or nothing is cached.
-pub(crate) fn prefill_for(
+pub fn prefill_for(
     digest: Option<&crate::verdict_cache::Digest>,
     design: &Design,
     roots: &[ShapeId],
@@ -590,25 +578,25 @@ pub(crate) fn prefill_for(
 }
 
 /// What `datum assembly` measured for one deliverable, as [`prefill_from_assembly`] reads it.
-pub(crate) struct Assembled<'a> {
+pub struct Assembled<'a> {
     /// The design scoped to the deliverable, its graph, and the check view the collision,
     /// motion and insertion checks ran on.
-    pub(crate) design: &'a Design,
-    pub(crate) graph: &'a assembly::AssemblyGraph,
-    pub(crate) check: &'a Design,
+    pub design: &'a Design,
+    pub graph: &'a assembly::AssemblyGraph,
+    pub check: &'a Design,
     /// The collision check's spring report.
-    pub(crate) springs: &'a SpringCollisionReport,
+    pub springs: &'a SpringCollisionReport,
     /// The motion check (settled or not), when one ran.
-    pub(crate) motion: Option<&'a MotionReport>,
+    pub motion: Option<&'a MotionReport>,
     /// The insertion order reported, whether it is the gate's, and the joints the search
     /// left uncertified.
-    pub(crate) order: &'a InsertionOrder,
-    pub(crate) order_from_gate: bool,
-    pub(crate) uncertified: &'a [usize],
+    pub order: &'a InsertionOrder,
+    pub order_from_gate: bool,
+    pub uncertified: &'a [usize],
     /// The retention diagnostics (with the preload's when settled) and the loose parts once
     /// the retention proofs applied.
-    pub(crate) retention: &'a [datum_core::Diagnostic],
-    pub(crate) loose: &'a assembly::LooseReport,
+    pub retention: &'a [datum_core::Diagnostic],
+    pub loose: &'a assembly::LooseReport,
 }
 
 /// Store the spring check [`check_roots`] would report for the deliverable `datum assembly`
@@ -620,7 +608,7 @@ pub(crate) struct Assembled<'a> {
 /// empty spring report). Both settle an order the same way over the same emitted roots
 /// ([`Orders`]). Anything else stores nothing (`check_roots` then measures). Rendered
 /// silently: the assembly's own report is unchanged.
-pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
+pub fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
     let Some(p) = Prefill::take() else {
         return;
     };
@@ -687,7 +675,7 @@ pub(crate) fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
 }
 
 /// Print the build pose and certified travel using the same evidence in every command.
-pub(crate) fn render(
+pub fn render(
     design: &Design,
     source: &SourceMap,
     collision: &SpringCollisionReport,
@@ -969,7 +957,7 @@ fn motion_error_diagnostic(
 }
 
 /// Print only the obligations that must be discharged before a geometry write.
-pub(crate) fn force_obligations(
+pub fn force_obligations(
     design: &Design,
     roots: &[ShapeId],
     source: &SourceMap,
@@ -1000,12 +988,12 @@ pub(crate) fn force_obligations(
 /// The requested printed-spring FEM cross-checks. `spring_checks_run` says the
 /// command also runs the spring checks, which report a finished-geometry
 /// finding that stopped the FEM themselves: it still fails here, printed once.
-pub(crate) fn fem_status(
+pub fn fem_status(
     design: &Design,
     roots: &[ShapeId],
     source: &SourceMap,
     run: bool,
-    fields: Option<&crate::simulate::Fields>,
+    fields: Option<&Fields>,
     spring_checks_run: bool,
 ) -> Status {
     if design.fem_springs.is_empty() {
@@ -1016,7 +1004,7 @@ pub(crate) fn fem_status(
     #[cfg(not(feature = "occt"))]
     let mut backend = datum_core::geom::StubBackend::new();
     let mut status = Status::Pass;
-    let dir = fields.map(crate::simulate::Fields::staging);
+    let dir = fields.map(Fields::staging);
     let dir = dir.as_deref();
     for check in datum_core::fem_run::check_springs(design, roots, run, dir, &mut backend) {
         match check.result {

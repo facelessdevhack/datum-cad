@@ -19,8 +19,10 @@ use crate::ast::Program;
 use crate::diag::Diagnostic;
 use crate::joints::JointRequest;
 use crate::units::Quantity;
+use crate::writes::MadeFrom;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// How far to run the pipeline. Lets a caller stop early at a chosen phase
 /// (e.g. `datum lex` stops at [`Phase::Lex`]); the full pipeline runs through
@@ -824,7 +826,7 @@ pub struct LoadedModule {
     /// Display name (the entry path or an in-memory buffer name like `"<datum>"`).
     pub name: String,
     /// Flattened, context-lowered AST ready for evaluation.
-    pub program: Program,
+    pub program: Arc<Program>,
     /// Source map covering every loaded file for localized diagnostic rendering.
     pub source_map: crate::diag::SourceMap,
     /// Diagnostics from loading, lexing, parsing, doc comments, context lowering,
@@ -837,6 +839,8 @@ pub struct LoadedModule {
     pub contexts: Vec<ContextMeta>,
     /// Printer calibration applied during evaluation (defaults to `None`).
     pub calibration: crate::calibration::Calibration,
+    /// The files it was loaded from.
+    pub made_from: MadeFrom,
 }
 
 impl LoadedModule {
@@ -856,15 +860,17 @@ impl LoadedModule {
         let source_map = crate::diag::SourceMap::new(name.clone(), raw.source, raw.files);
         let functions = extract_fn_metas(&raw.program, &source_map);
         let contexts = extract_context_metas(&raw.program, &raw.contexts);
+        let program = Arc::new(raw.program);
         LoadedModule {
             path: Some(entry.to_path_buf()),
             name,
-            program: raw.program,
+            program: Arc::clone(&program),
             source_map,
             diagnostics,
             functions,
             contexts,
             calibration: None,
+            made_from: MadeFrom::entry(entry, &raw.module_paths, &raw.asset_paths, program),
         }
     }
 
@@ -903,12 +909,13 @@ impl LoadedModule {
         LoadedModule {
             path: None,
             name: name.to_string(),
-            program,
+            program: Arc::new(program),
             source_map,
             diagnostics,
             functions,
             contexts,
             calibration: None,
+            made_from: MadeFrom::default(),
         }
     }
 
@@ -957,7 +964,7 @@ impl LoadedModule {
     /// Evaluate `fn main` (if present) through `Phase::Check` with optional argument overrides.
     pub fn eval_main(&self, overrides: &BTreeMap<String, Quantity>) -> CompileResult {
         let mut result = CompileResult {
-            program: self.program.clone(),
+            program: Program::clone(&self.program),
             diagnostics: self.diagnostics.clone(),
             reached: Some(Phase::Typeck),
             source: self.source_map.text.clone(),

@@ -63,7 +63,7 @@
 //! **Nothing half-written, nothing lost.** Every part is lowered BEFORE anything touches
 //! the disk (a build failure writes nothing); every file — the assemblies' STEPs included —
 //! is then written by [`write_part_files`], the one writer, which first passes the shared
-//! pre-write gate ([`crate::pre_write_gate`] — where the D13 joint proofs will run), stages
+//! pre-write gate ([`datum_gate::export::admit`] — where the D13 joint proofs will run), stages
 //! all files in a uniquely named temporary directory and only then moves them into place
 //! ([`commit_staged`]: preflight, move replaced files aside, roll back on failure). A
 //! failure (`E0510`) keeps nothing from the export and leaves the user's previous files
@@ -71,10 +71,10 @@
 
 #[cfg(feature = "occt")]
 use datum_core::assembly::build_graph_for;
-use datum_core::export_files::{cannot_make, in_export_dir, KeptFiles, Staging};
 pub use datum_core::export_files::export_profile;
 #[cfg(feature = "occt")]
 use datum_core::export_files::part_paths;
+use datum_core::export_files::{cannot_make, in_export_dir, Staging};
 #[cfg(feature = "occt")]
 use datum_core::geom::GeometryError;
 use datum_core::geom::StlOptions;
@@ -84,34 +84,14 @@ use datum_core::part_plan::PartPlan;
 #[cfg(feature = "occt")]
 use datum_core::part_plan::{PlannedAssembly, PlannedPart, PlannedPrintSet};
 #[cfg(feature = "occt")]
+use datum_gate::export::admit;
+pub use datum_gate::export::ExportError;
+use datum_gate::gate::Checks;
+#[cfg(feature = "occt")]
 use datum_occt::part_files::{
     build_parts, stage_parts as stage_files, BuiltParts, Folders, NotStaged,
 };
 use std::path::{Path, PathBuf};
-
-impl KeptFiles for crate::writes::Inputs {
-    fn keep(&self, touched: &[PathBuf]) -> Result<(), String> {
-        crate::writes::keep(self, touched, "folder")
-    }
-
-    fn moved(&self, target: &Path, aside: &Path) -> bool {
-        self.moved(target, aside)
-    }
-
-    fn refusal(&self, target: &Path) -> String {
-        crate::writes::refusal(&[target], "folder")
-    }
-}
-
-/// A refused / failed export: what to print and the exit code.
-pub struct ExportError {
-    /// Localized diagnostics to render (may be empty).
-    pub diags: Vec<datum_core::Diagnostic>,
-    /// The closing `error: …` / `[E05xx] Error: …` line.
-    pub message: String,
-    /// The process exit code.
-    pub code: std::process::ExitCode,
-}
 
 /// One written part.
 #[cfg_attr(not(feature = "occt"), allow(dead_code))]
@@ -182,13 +162,6 @@ pub struct Exported {
     pub ways: Vec<crate::gaps::Way>,
 }
 
-/// Checks required before the staged files can be written.
-#[derive(Clone, Copy)]
-pub struct ExportChecks {
-    pub obligations: bool,
-    pub fem: bool,
-}
-
 /// Lower every planned part (nothing is written if one fails), then write them all
 /// through [`write_part_files`].
 #[cfg(feature = "occt")]
@@ -199,7 +172,7 @@ pub fn export_parts(
     plan: &PartPlan,
     (dir, inputs): (&Path, &crate::writes::Inputs),
     options: StlOptions,
-    checks: ExportChecks,
+    checks: Checks,
 ) -> Result<Exported, ExportError> {
     use datum_occt::OcctBackend;
 
@@ -248,7 +221,7 @@ pub fn export_parts(
     _plan: &PartPlan,
     _to: (&Path, &crate::writes::Inputs),
     _options: StlOptions,
-    _checks: ExportChecks,
+    _checks: Checks,
 ) -> Result<Exported, ExportError> {
     Err(ExportError {
         diags: Vec::new(),
@@ -277,7 +250,7 @@ type StepSource<'a> = (
 /// THE writer of the per-part export: every file `datum export` produces is written
 /// here and nowhere else.
 ///
-/// 1. The shared PRE-WRITE GATE ([`crate::pre_write_gate`]) — the single place the D13
+/// 1. The shared PRE-WRITE GATE ([`datum_gate::export::admit`]) — the single place the D13
 ///    joint proofs will refuse a design — runs before anything touches the disk.
 /// 2. `dir` is created if missing (`E0508` if it cannot be).
 /// 3. Every part's STEP, then STL, then every mechanism assembly's global STEP
@@ -303,12 +276,11 @@ fn write_part_files(
         &[LoweredPart<'_>],
         &[PlannedAssembly],
         &[PlannedPrintSet],
-        ExportChecks,
+        Checks,
     ),
     (dir, inputs): (&Path, &crate::writes::Inputs),
     options: StlOptions,
 ) -> Result<(Written, Vec<crate::gaps::Way>), ExportError> {
-    // Told before the work; the commit asks again.
     let parts = lowered.iter().flat_map(|(part, _)| {
         let (step, stl) = part_paths(dir, &part.stem);
         let cut = (part.laser_kerf_mm.iter())
@@ -318,30 +290,8 @@ fn write_part_files(
     let steps = (assemblies.iter()).map(|a| dir.join(format!("{}.step", a.stem)));
     let prints = (print_sets.iter()).map(|p| dir.join(format!("{}.3mf", p.stem)));
     let targets: Vec<PathBuf> = parts.chain(steps).chain(prints).collect();
-    crate::writes::keep(inputs, &targets, "folder").map_err(|why| ExportError {
-        diags: Vec::new(),
-        message: format!(
-            "[E0510] Error: {why} — nothing was written to `{}`",
-            dir.display()
-        ),
-        code: std::process::ExitCode::FAILURE,
-    })?;
-    // D13 — nothing may be written before the gate admits the design.
-    let t0 = std::time::Instant::now();
-    let gate = crate::pre_write_gate(design, roots, source, checks.obligations, checks.fem, None);
-    export_profile(
-        "pre-write gate (joint, insertion, spring and circulation proofs)",
-        t0,
-    );
-    let ways = gate.map_err(|code| ExportError {
-        diags: Vec::new(),
-        message: "error: the design was refused before writing — nothing was written".into(),
-        code,
-    })?;
-    // The writes do not use the gate's kernel state: give its memory back before the
-    // assemblies' global STEPs are planned.
-    crate::release_check_backend();
-    give_back_freed_memory();
+    let to = (dir, &targets[..], inputs);
+    let ways = admit(design, roots, source, to, checks, &crate::UNDECIDED)?;
     let stage_error = |e: StageError| ExportError {
         diags: e.diags,
         message: format!("[{}] Error: {}", e.code, e.why),
@@ -364,27 +314,6 @@ fn write_part_files(
     Ok((written, ways))
 }
 
-/// Return the heap memory the pre-write gate freed to the system before the writes start.
-/// The gate measures its roots on worker threads (each root's checks, each root's mounting
-/// order lane), each with its own kernel backend; a backend dropped on its thread frees its
-/// shapes and meshes into that thread's malloc arena, which glibc keeps (gigabytes on a
-/// large machine) after the thread is gone — so the writes' peak would sit on top of it.
-/// Memory only: nothing computed or written depends on it.
-#[cfg(feature = "occt")]
-fn give_back_freed_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        extern "C" {
-            fn malloc_trim(pad: usize) -> std::ffi::c_int;
-        }
-        // SAFETY: `malloc_trim` only returns free heap pages to the system; it takes no
-        // pointer and is safe to call from any thread at any time.
-        unsafe {
-            malloc_trim(0);
-        }
-    }
-}
-
 /// Why staging / committing the export failed: the E0510 reason, plus the diagnostics of an
 /// assembly STEP that could not be written (empty otherwise).
 #[cfg(feature = "occt")]
@@ -398,7 +327,7 @@ struct StageError {
 impl From<NotStaged> for StageError {
     fn from(not: NotStaged) -> Self {
         StageError {
-            code: "E0510",
+            code: not.code,
             why: not.why,
             diags: not.diags,
         }
@@ -541,17 +470,10 @@ fn stage_parts(
             dir,
         },
         // A laser-cut plate also gets its cut files.
-        |backend, part, mesh| -> Result<_, StageError> {
-            let Some(kerf) = part.laser_kerf_mm else {
+        |part, outline| -> Result<_, StageError> {
+            let Some(profile) = outline else {
                 return Ok(None);
             };
-            let profile = backend.laser_profile(mesh, kerf).map_err(|e| StageError {
-                code: "E0512",
-                why: format!("invalid laser plate `{}`", part.name),
-                diags: vec![e
-                    .with_code("E0512")
-                    .into_diagnostic(design.shapes[part.shape.0].span)],
-            })?;
             let svg = format!("{}.svg", part.stem);
             let dxf = format!("{}.dxf", part.stem);
             for (file, content) in [(&svg, profile.svg()), (&dxf, profile.dxf())] {

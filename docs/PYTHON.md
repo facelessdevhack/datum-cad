@@ -90,6 +90,6 @@ table / lamp: 1.50 mm, rail #0 at 33
 - **Printer.** `load` and `import_datum` use the project's `datum-printer.toml`, as `datum` does.
 - **Who counts.** `bodies()`, `measure()` and `mesh()` leave out keep-outs and screws (`include_hardware=True` adds these).
   `mass_g` is `None` if a part has no `material`.
-- **Export proves nothing.** `export_parts` runs only the checks of `d.check()` and also writes a machine that `datum export`
-  refuses: `assert` its `check_assembly()` first.
+- **What export proves.** `export_parts` refuses what `datum export` refuses (joints, springs, forces, places) and writes nothing
+  then; an undecided proof passes with `allow_indeterminate=True`. It asks for no collisions: `assert` the `check_assembly()` first.
 - **Speed.** A `Design` keeps what it has built: ask one object many questions.

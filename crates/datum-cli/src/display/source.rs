@@ -18,6 +18,7 @@ use datum_core::build_chain::BuildStep;
 use datum_core::context::display_symbol;
 use datum_core::diag::{Severity, SourceMap, Style};
 use datum_core::ir::ShapeKind;
+use datum_core::module::clean;
 use datum_core::Span;
 use datum_view_proto::{ChainStep, Diagnostic, SourceRef};
 
@@ -159,23 +160,6 @@ impl<'a> Places<'a> {
         sorted.sort_by_key(|d| (d.severity, d.span));
         sorted.into_iter().map(|d| self.diagnostic(d)).collect()
     }
-}
-
-/// `path` without `.` and with `a/..` folded, so `examples/../lib` reads `lib`.
-pub(crate) fn clean(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir
-                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
-            {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 /// A file next to the folder (`../lib/kopf.datum`), where both are written the same way.

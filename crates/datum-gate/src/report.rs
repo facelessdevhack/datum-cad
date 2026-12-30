@@ -7,7 +7,9 @@
 //!   instructions for putting the machine together are left out. What failed, what could not be
 //!   measured, every warning and every requirement of the design stay.
 //! - `--json`: one JSON object per line on stdout, the last one `{"kind":"result","exit":N}`.
+//! - A call from Python prints nothing: it hears what was found ([`hear`]).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io::{ErrorKind, IsTerminal as _, Write};
@@ -23,21 +25,13 @@ use datum_core::Span;
 use is_ai_agent::{Detector, EnvSource};
 use serde_json::{json, Value};
 
-pub(crate) use datum_core::diag::Style;
+pub use datum_core::diag::Style;
 
 /// `--brief` and `--json`.
-#[derive(clap::Args, Clone, Copy, Debug, Default)]
-pub(crate) struct Flags {
-    /// Count datum's own passed checks (pairs of parts, washers, access to screws, …) instead
-    /// of listing them, and leave the assembly and mounting instructions out. Failures,
-    /// warnings, whatever could not be measured and the design's own requirements stay.
-    #[arg(long)]
-    brief: bool,
-
-    /// Print JSON Lines on stdout: one object per diagnostic, check or line, the last one
-    /// `{"kind":"result","exit":N}`. Goes together with `--brief`.
-    #[arg(long)]
-    json: bool,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Flags {
+    pub brief: bool,
+    pub json: bool,
 }
 
 static FLAGS: OnceLock<Flags> = OnceLock::new();
@@ -50,14 +44,14 @@ static SERVES: AtomicBool = AtomicBool::new(false);
 
 /// This process serves: it does not end because a reader of its log or of its first lines goes
 /// away. A line that cannot be written is dropped ([`to_stdout`], [`to_stderr`]).
-pub(crate) fn serves() {
+pub fn serves() {
     SERVES.store(true, Ordering::Relaxed);
 }
 
 /// A reader that closes the pipe (`datum help export | head`) ends a command that prints an answer
 /// without a word, with the status of [`CLOSED_PIPE`]. (Not the signal itself: a server must outlive
 /// a child that closes its input.) `println!` panics then; this is the one place that says otherwise.
-pub(crate) fn end_quietly_on_a_closed_pipe() {
+pub fn end_quietly_on_a_closed_pipe() {
     let other = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let said = info.payload().downcast_ref::<String>();
@@ -70,12 +64,15 @@ pub(crate) fn end_quietly_on_a_closed_pipe() {
 }
 
 /// `text` on stdout, for what a server may print, too.
-pub(crate) fn to_stdout(text: impl Display) {
+pub fn to_stdout(text: impl Display) {
     written("stdout", write!(std::io::stdout().lock(), "{text}"));
 }
 
 /// The same on stderr.
-pub(crate) fn to_stderr(text: impl Display) {
+pub fn to_stderr(text: impl Display) {
+    if heard() {
+        return told(text);
+    }
     written("stderr", write!(std::io::stderr().lock(), "{text}"));
 }
 
@@ -91,7 +88,7 @@ fn written(stream: &str, result: std::io::Result<()>) {
 
 /// An answer written by hand, whole. `Err`: the status to end with and what to say, nothing for a
 /// reader that closed the pipe.
-pub(crate) fn answer(to: &mut impl Write, bytes: &[u8]) -> Result<(), (u8, String)> {
+pub fn answer(to: &mut impl Write, bytes: &[u8]) -> Result<(), (u8, String)> {
     to.write_all(bytes).map_err(|e| match e.kind() {
         ErrorKind::BrokenPipe => (CLOSED_PIPE, String::new()),
         _ => (2, format!("cannot write to stdout: {e}")),
@@ -99,21 +96,59 @@ pub(crate) fn answer(to: &mut impl Write, bytes: &[u8]) -> Result<(), (u8, Strin
 }
 
 /// Once, at the start of the command.
-pub(crate) fn set(flags: Flags) {
+pub fn set(flags: Flags) {
     let _ = FLAGS.set(flags);
 }
 
 fn flags() -> Flags {
+    if heard() {
+        return Flags::default();
+    }
     FLAGS.get().copied().unwrap_or_default()
 }
 
+thread_local! {
+    static HEARD: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Run `f` and hear what it finds against the design, as plain text, instead of printing it: the
+/// diagnostics but for the notes, warnings, errors, and every check that did not pass. (What other
+/// threads say is printed.)
+pub fn hear<R>(f: impl FnOnce() -> R) -> (R, String) {
+    /// Also after a panic.
+    struct Before(Option<String>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            HEARD.set(self.0.take());
+        }
+    }
+    let before = Before(HEARD.replace(Some(String::new())));
+    let result = f();
+    let said = HEARD.take().unwrap_or_default();
+    drop(before);
+    (result, said)
+}
+
+/// Whether [`hear`] listens on this thread.
+pub fn heard() -> bool {
+    HEARD.with_borrow(Option::is_some)
+}
+
+fn told(text: impl Display) {
+    let text = text.to_string();
+    HEARD.with_borrow_mut(|said| said.get_or_insert_default().push_str(&text));
+}
+
 /// Whether `--brief` asks for the short report.
-pub(crate) fn brief() -> bool {
+pub fn brief() -> bool {
     flags().brief
 }
 
 /// How diagnostics look on this run's stderr.
-pub(crate) fn style() -> Style {
+pub fn style() -> Style {
+    if heard() {
+        return Style::Plain;
+    }
     static STYLE: OnceLock<Style> = OnceLock::new();
     *STYLE.get_or_init(|| {
         style_for(
@@ -142,7 +177,7 @@ fn style_for<E: EnvSource, F: Fn(&str) -> bool>(
 
 /// Everything here that changes what the same report looks like (part of the verdict cache's
 /// key: it stores what was printed).
-pub(crate) fn form() -> String {
+pub fn form() -> String {
     format!("{:?} {:?}", style(), flags())
 }
 
@@ -151,12 +186,12 @@ fn object(value: Value) {
 }
 
 /// Whether this run prints records for a program (`--json`).
-pub(crate) fn json() -> bool {
+pub fn json() -> bool {
     flags().json
 }
 
 /// A record of numbers, for `--json` alone: `at` is its place in the source.
-pub(crate) fn record(kind: &str, at: Option<(&SourceMap, Span)>, mut value: Value) {
+pub fn record(kind: &str, at: Option<(&SourceMap, Span)>, mut value: Value) {
     if !json() {
         return;
     }
@@ -184,7 +219,10 @@ fn place(source: &SourceMap, span: Span) -> Value {
 }
 
 /// A headline, a sum or a result, on stdout.
-pub(crate) fn line(text: impl Display) {
+pub fn line(text: impl Display) {
+    if heard() {
+        return;
+    }
     if flags().json {
         object(json!({ "kind": "line", "text": text.to_string() }));
     } else {
@@ -193,17 +231,17 @@ pub(crate) fn line(text: impl Display) {
 }
 
 /// Several such lines, ready to print.
-pub(crate) fn text(text: &str) {
+pub fn text(text: &str) {
     text.lines().for_each(line);
 }
 
 /// `error: …` on stderr: why the command ends the way it does.
-pub(crate) fn error(text: impl Display) {
+pub fn error(text: impl Display) {
     aside("error", text);
 }
 
 /// [`error`] for a message that comes with its `error: ` or its code.
-pub(crate) fn failed(message: &str) {
+pub fn failed(message: &str) {
     if flags().json {
         error(message.strip_prefix("error: ").unwrap_or(message));
     } else {
@@ -212,13 +250,15 @@ pub(crate) fn failed(message: &str) {
 }
 
 /// `warning: …` on stderr.
-pub(crate) fn warning(text: impl Display) {
+pub fn warning(text: impl Display) {
     aside("warning", text);
 }
 
 /// `note: …` on stderr in every form: about the run (what a cache did), not about the design.
-pub(crate) fn note(text: impl Display) {
-    to_stderr(format_args!("note: {text}\n"));
+pub fn note(text: impl Display) {
+    if !heard() {
+        to_stderr(format_args!("note: {text}\n"));
+    }
 }
 
 /// `[E0477] text` or `[E0477] Error: text` → its code and the text.
@@ -231,7 +271,7 @@ fn coded(text: &str) -> (Option<&str>, &str) {
 }
 
 /// Whether it is the name of a diagnostic: `E0422`.
-pub(crate) fn is_code(word: &str) -> bool {
+pub fn is_code(word: &str) -> bool {
     let b = word.as_bytes();
     b.len() == 5 && b"EWDN".contains(&b[0]) && b[1..].iter().all(u8::is_ascii_digit)
 }
@@ -251,15 +291,15 @@ fn aside(level: &str, text: impl Display) {
 }
 
 /// `[E0508] Error: …` on stderr: the invocation is wrong, no place in the source is.
-pub(crate) fn refused(code: &str, text: impl Display) {
+pub fn refused(code: &str, text: impl Display) {
     failed(&format!("[{code}] Error: {text}"));
 }
 
 /// Diagnostics on stderr, in source order. Nothing for none.
-pub(crate) fn diagnostics(all: &[Diagnostic], source: &SourceMap) {
+pub fn diagnostics(all: &[Diagnostic], source: &SourceMap) {
     let shown: Vec<Diagnostic> = all
         .iter()
-        .filter(|d| !(flags().brief && d.severity == Severity::Note))
+        .filter(|d| !((flags().brief || heard()) && d.severity == Severity::Note))
         .cloned()
         .collect();
     if flags().json {
@@ -274,7 +314,7 @@ pub(crate) fn diagnostics(all: &[Diagnostic], source: &SourceMap) {
 /// [`diagnostics`] without what an earlier call of this said: one call for each deliverable of a
 /// run, and a part that several of them hold is warned about once. (A deliverable replayed from
 /// the verdict cache says what it said when it was stored.)
-pub(crate) fn diagnostics_once(all: &[Diagnostic], source: &SourceMap) {
+pub fn diagnostics_once(all: &[Diagnostic], source: &SourceMap) {
     static SAID: Mutex<Vec<Diagnostic>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|p| p.into_inner());
     let new: Vec<Diagnostic> = all.iter().filter(|d| !said.contains(d)).cloned().collect();
@@ -308,7 +348,7 @@ fn diagnostic_json(d: &Diagnostic, source: &SourceMap) -> Value {
 }
 
 /// The design was rejected: its diagnostics, how many errors, exit `1`.
-pub(crate) fn rejected(result: &CompileResult, source: &SourceMap, filename: &str) -> ExitCode {
+pub fn rejected(result: &CompileResult, source: &SourceMap, filename: &str) -> ExitCode {
     diagnostics(&result.diagnostics, source);
     let errors = result
         .diagnostics
@@ -338,7 +378,7 @@ fn omit(what: impl FnOnce(&mut Omitted)) {
 }
 
 /// One of the checks datum makes of its own accord (`what`: which), as `TAG: text`.
-pub(crate) fn check(what: &'static str, status: Status, tag: &str, text: impl Display) {
+pub fn check(what: &'static str, status: Status, tag: &str, text: impl Display) {
     if flags().brief && status == Status::Pass {
         omit(|o| *o.passed.entry(what).or_default() += 1);
     } else {
@@ -348,8 +388,12 @@ pub(crate) fn check(what: &'static str, status: Status, tag: &str, text: impl Di
 
 /// A verdict that is always listed, passed or not: on something the design itself asks for (an
 /// obligation, a motion), or one that says something about the machine (the insertion order).
-pub(crate) fn finding(what: &str, status: Status, tag: &str, text: impl Display) {
-    if flags().json {
+pub fn finding(what: &str, status: Status, tag: &str, text: impl Display) {
+    if heard() {
+        if status != Status::Pass {
+            told(format_args!("{tag}: {text}\n"));
+        }
+    } else if flags().json {
         object(found(what, status, text));
     } else {
         println!("{tag}: {text}");
@@ -368,7 +412,7 @@ fn found(what: &str, status: Status, text: impl Display) -> Value {
 /// The verdict on the order in which the parts go in. For `--json` with the `reason` of one that is none, and what no
 /// way was found for: the `part`, how far it comes out of its place (`farthest_mm`, `direction`), and what is
 /// `in_the_way` there.
-pub(crate) fn order(what: &str, order: &InsertionOrder) {
+pub fn order(what: &str, order: &InsertionOrder) {
     if !flags().json || order.is_ordered() {
         return finding(what, order.status(), order.outcome.label(), &order.detail);
     }
@@ -404,7 +448,7 @@ pub(crate) fn order(what: &str, order: &InsertionOrder) {
 
 /// The verdict on a requirement of the design. `on_the_way`: for `--json`, how near its parts come in
 /// every motion that moves them.
-pub(crate) fn requirement(status: Status, text: impl Display, on_the_way: Vec<Value>) {
+pub fn requirement(status: Status, text: impl Display, on_the_way: Vec<Value>) {
     const WHAT: &str = "obligation";
     if on_the_way.is_empty() || !flags().json {
         finding(WHAT, status, status.tag(), text);
@@ -417,7 +461,7 @@ pub(crate) fn requirement(status: Status, text: impl Display, on_the_way: Vec<Va
 
 /// `LOOSE: …` on stderr, a part that nothing holds; `UNPROVEN: …`, one that is not shown to be
 /// held, nor to be loose.
-pub(crate) fn loose(status: Status, text: impl Display) {
+pub fn loose(status: Status, text: impl Display) {
     let tag = match status {
         Status::Indeterminate => "UNPROVEN",
         _ => "LOOSE",
@@ -425,20 +469,18 @@ pub(crate) fn loose(status: Status, text: impl Display) {
     if flags().json {
         finding("loose parts", status, tag, text);
     } else {
-        eprintln!("{tag}: {text}");
+        to_stderr(format_args!("{tag}: {text}\n"));
     }
 }
 
 /// A table of `rows` proofs, ready to print; `status` is the worst among them. `holds`: what it
 /// says about the loads the design asks for, which `--brief` keeps.
-pub(crate) fn table(
-    what: &'static str,
-    status: Status,
-    rows: usize,
-    table: &str,
-    holds: &[String],
-) {
-    if flags().brief && status == Status::Pass {
+pub fn table(what: &'static str, status: Status, rows: usize, table: &str, holds: &[String]) {
+    if heard() {
+        if status != Status::Pass {
+            told(table);
+        }
+    } else if flags().brief && status == Status::Pass {
         omit(|o| *o.passed.entry(what).or_default() += rows);
         for hold in holds {
             finding(what, status, status.tag(), hold);
@@ -456,7 +498,10 @@ pub(crate) fn table(
 }
 
 /// Instructions for whoever puts the machine together, one step a line.
-pub(crate) fn steps(title: &'static str, steps: &str) {
+pub fn steps(title: &'static str, steps: &str) {
+    if heard() {
+        return;
+    }
     if flags().brief {
         omit(|o| o.steps.push(title));
     } else if flags().json {
@@ -472,7 +517,7 @@ fn lines(text: &str) -> Vec<&str> {
 }
 
 /// Say what `--brief` left out since the last time.
-pub(crate) fn omitted() {
+pub fn omitted() {
     let omitted = OMITTED.lock().unwrap_or_else(|p| p.into_inner()).take();
     let Some(Omitted { passed, steps }) = omitted else {
         return;
@@ -494,7 +539,7 @@ pub(crate) fn omitted() {
 }
 
 /// The end of the command: what was left out, and with `--json` the exit code.
-pub(crate) fn finish(code: ExitCode) -> ExitCode {
+pub fn finish(code: ExitCode) -> ExitCode {
     omitted();
     if flags().json {
         // `ExitCode` does not say its number.
@@ -513,6 +558,42 @@ mod tests {
             let found = env.iter().find(|(k, _)| *k == name);
             found.map(|(_, v)| v.to_string())
         })
+    }
+
+    /// What a caller hears is what speaks against the design; the next one starts anew.
+    #[test]
+    fn a_listener_hears_what_did_not_pass() {
+        let source = SourceMap::single("d.datum", "emit part;");
+        let here = Span::new(5, 9);
+        let (result, said) = hear(|| {
+            line("a headline");
+            note("a cache");
+            check("pairs", Status::Pass, "CLEAR", "two parts");
+            finding("motion", Status::Fail, "FAIL", "it collides");
+            diagnostics(
+                &[Diagnostic::note("fine", here).with_code("D0003")],
+                &source,
+            );
+            diagnostics(
+                &[Diagnostic::error("bad", here).with_code("D0001")],
+                &source,
+            );
+            error("nothing was written");
+            7
+        });
+        assert_eq!(result, 7);
+        let (found, rest) = said.split_once('\n').unwrap();
+        assert_eq!(found, "FAIL: it collides");
+        assert!(
+            rest.contains("[D0001] Error: bad") && rest.contains("d.datum:1:6"),
+            "{rest}"
+        );
+        assert!(rest.ends_with("error: nothing was written\n"), "{rest}");
+        assert!(!rest.contains("D0003"), "{rest}");
+
+        let broken = std::panic::catch_unwind(|| hear(|| panic!("a broken check")));
+        assert!(broken.is_err() && !heard());
+        assert_eq!(hear(|| ()).1, "");
     }
 
     #[test]

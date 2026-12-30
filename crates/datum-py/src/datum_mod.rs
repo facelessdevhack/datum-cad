@@ -23,6 +23,7 @@
 //!          source_map: SourceMap,
 //!          compile_diagnostics: Vec<Diagnostic>,
 //!          datum_origin: Option<crate::datum_mod::DatumCallOrigin>,
+//!          made_from: MadeFrom,
 //!      ) -> Self {
 //!          PyDesign {
 //!              name,
@@ -56,6 +57,7 @@ use datum_core::eval::{CallArg, CallReplay, EvalValue};
 use datum_core::ir::{format_quantity, Design, ShapeId};
 use datum_core::pipeline::{FnMeta, LoadedModule};
 use datum_core::units::Quantity;
+use datum_core::writes::MadeFrom;
 use datum_occt::MemoryGeomCache;
 use pyo3::exceptions::{PyAttributeError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -143,6 +145,7 @@ struct EvalDesignContext {
     source_map: SourceMap,
     diagnostics: Vec<Diagnostic>,
     brep_cache: Arc<MemoryGeomCache>,
+    made_from: MadeFrom,
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +489,7 @@ impl PyDatumFunction {
                     source_map,
                     res.diagnostics,
                     Some(origin),
+                    self.module.made_from.clone(),
                 )
                 .with_module_cache(Arc::clone(&self.brep_cache));
                 return Ok(Py::new(py, py_design)?.into_any());
@@ -503,6 +507,7 @@ impl PyDatumFunction {
                     source_map,
                     res.diagnostics,
                     Some(origin),
+                    self.module.made_from.clone(),
                 )
                 .with_module_cache(Arc::clone(&self.brep_cache));
                 return Ok(Py::new(py, py_design)?.into_any());
@@ -516,6 +521,7 @@ impl PyDatumFunction {
                 source_map,
                 diagnostics: res.diagnostics,
                 brep_cache: Arc::clone(&self.brep_cache),
+                made_from: self.module.made_from.clone(),
             })
         });
         eval_value_to_py_shared(py, &val, &self.meta.name, ctx.as_ref(), Some(origin))
@@ -721,6 +727,7 @@ impl PyDatumModule {
                 source_map,
                 res.diagnostics,
                 None,
+                self.inner.made_from.clone(),
             )
             .with_emitted_roots(emitted_roots)
             .with_emits(res.emits)
@@ -1025,6 +1032,7 @@ fn wrap_shape_design(
         ctx.source_map.clone(),
         ctx.diagnostics.clone(),
         origin,
+        ctx.made_from.clone(),
     )
     .with_module_cache(Arc::clone(&ctx.brep_cache));
     Ok(Py::new(py, py_design)?.into_any())

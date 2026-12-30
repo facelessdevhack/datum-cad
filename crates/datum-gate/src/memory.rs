@@ -8,16 +8,16 @@
 
 /// A snapshot of the machine's memory, in bytes (`None`: unknown).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Memory {
+pub struct Memory {
     /// What the kernel estimates can still be allocated without swapping (`MemAvailable`),
     /// at most what this process's cgroups still allow.
-    pub(crate) available: Option<u64>,
+    pub available: Option<u64>,
 }
 
 impl Memory {
     /// The memory now (`/proc/meminfo`, bounded by `/proc/self/cgroup`'s limits where
     /// `/proc/self/mountinfo` mounts them).
-    pub(crate) fn now() -> Memory {
+    pub fn now() -> Memory {
         let host = std::fs::read_to_string("/proc/meminfo")
             .ok()
             .and_then(|t| kib_field(&t, "MemAvailable:"));
@@ -150,14 +150,14 @@ fn cgroup_headroom(proc_cgroup: &str, mounts: &[CgroupMount]) -> Option<u64> {
 /// pose of the 228-part Verschalung grew by (7.1 GiB, ≈ 32 MiB per member; its global STEP
 /// far less — docs/COMPILER.md, "Export knob"), so that an estimate errs towards running the jobs
 /// one after another.
-pub(crate) const JOB_BYTES_PER_PART: u64 = 64 << 20;
+pub const JOB_BYTES_PER_PART: u64 = 64 << 20;
 
 /// The least a memory-bounded job is assumed to hold, however few parts it has.
-pub(crate) const JOB_BYTES_MIN: u64 = 1 << 30;
+pub const JOB_BYTES_MIN: u64 = 1 << 30;
 
 /// What a job lowering `parts` parts is assumed to hold at most ([`JOB_BYTES_PER_PART`],
 /// at least [`JOB_BYTES_MIN`]).
-pub(crate) fn job_bytes(parts: usize) -> u64 {
+pub fn job_bytes(parts: usize) -> u64 {
     u64::try_from(parts)
         .unwrap_or(u64::MAX)
         .saturating_mul(JOB_BYTES_PER_PART)
@@ -165,7 +165,7 @@ pub(crate) fn job_bytes(parts: usize) -> u64 {
 }
 
 /// The cores this process may use (1 when unknown).
-pub(crate) fn cores() -> usize {
+pub fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
 }
 
@@ -174,7 +174,7 @@ pub(crate) fn cores() -> usize {
 /// is available, at most one per four of `cores` (each job runs parallel work of its own),
 /// always at least one. One when the available memory is unknown — a schedule never trades
 /// memory it cannot see for speed.
-pub(crate) fn concurrent_jobs(needs: &[u64], memory: &Memory, cores: usize) -> usize {
+pub fn concurrent_jobs(needs: &[u64], memory: &Memory, cores: usize) -> usize {
     let Some(available) = memory.available else {
         return 1;
     };
@@ -195,7 +195,7 @@ pub(crate) fn concurrent_jobs(needs: &[u64], memory: &Memory, cores: usize) -> u
 /// What `datum assembly`'s checks are assumed to hold at most with no lane, per part of the
 /// design (`crate::phases::Plan`): the 228-part Verschalung peaked at 8.5 GiB in sequence
 /// (≈ 38 MiB per part, a 3 GiB meshing transient of one part included).
-pub(crate) const CHECKS_BYTES_PER_PART: u64 = 40 << 20;
+pub const CHECKS_BYTES_PER_PART: u64 = 40 << 20;
 
 /// What each lane of `datum assembly` is assumed to add at most, per part, in the order a
 /// plan takes them (`crate::phases::Plan::first`): the insertion search (the check view
@@ -203,14 +203,14 @@ pub(crate) const CHECKS_BYTES_PER_PART: u64 = 40 << 20;
 /// the motion check's spring half (the design itself lowered again). About twice what the
 /// Verschalung's lanes added (0.4 GiB the insertion lane, 1.4 – 2 GiB all three: ≈ 2, 2 and
 /// 4 MiB per part).
-pub(crate) const LANE_BYTES_PER_PART: [u64; crate::phases::LANES] = [4 << 20, 4 << 20, 8 << 20];
+pub const LANE_BYTES_PER_PART: [u64; crate::phases::LANES] = [4 << 20, 4 << 20, 8 << 20];
 
 /// How many lanes `datum assembly` runs for a design of `parts` parts: the most whose
 /// assumed needs ([`LANE_BYTES_PER_PART`], in plan order) fit together with the checks'
 /// ([`CHECKS_BYTES_PER_PART`]) into three quarters of the memory `memory` says is available.
 /// Every lane when the available memory is unknown: the lanes ran unconditionally before
 /// the bound, and a machine whose memory cannot be read keeps that schedule.
-pub(crate) fn lanes_that_fit(parts: usize, memory: &Memory) -> usize {
+pub fn lanes_that_fit(parts: usize, memory: &Memory) -> usize {
     let Some(available) = memory.available else {
         return crate::phases::LANES;
     };
@@ -234,7 +234,7 @@ pub(crate) fn lanes_that_fit(parts: usize, memory: &Memory) -> usize {
 /// of its own, up to eight for each core, and what one thread frees is of no use to the others:
 /// with a pool of threads for each lane and for each batch, half of a large design's memory was
 /// such holes. To be called while there is one thread. Memory only, as [`give_back_freed`].
-pub(crate) fn share_arenas() {
+pub fn share_arenas() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         extern "C" {
@@ -257,7 +257,7 @@ pub(crate) fn share_arenas() {
 /// shapes, meshes and kernel scratch into the malloc arenas of the threads that allocated
 /// them, and glibc keeps those pages for the same arenas — so the checks still running
 /// would grow on top of them. Memory only: nothing computed or printed depends on it.
-pub(crate) fn give_back_freed() {
+pub fn give_back_freed() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         extern "C" {

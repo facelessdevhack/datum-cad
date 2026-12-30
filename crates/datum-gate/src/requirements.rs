@@ -5,12 +5,12 @@ use datum_core::discharge::{ObligationResult, Status};
 use datum_core::ir::{Design, Metric};
 use serde_json::{json, Value};
 
-use crate::machine::{exact, joint_name, status, Scale};
-use crate::report;
+use crate::told::{exact, joint_name, status, Scale};
+use crate::{gaps, report};
 
 /// Which report they stand in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Within {
+pub enum Within {
     /// `datum check` and `datum verify`: nothing else was said yet.
     Verify,
     /// After the files of a build or an export, which told its warnings; and what is judged with the
@@ -22,8 +22,8 @@ pub(crate) enum Within {
 
 impl Within {
     /// Whether nothing is said twice: in the text of `datum assembly`, long enough without it.
-    pub(crate) fn short(self) -> bool {
-        self == Within::Assembly && !crate::report::json()
+    pub fn short(self) -> bool {
+        self == Within::Assembly && !report::json()
     }
 }
 
@@ -33,7 +33,7 @@ const PLACE: &str = "; as built, with ";
 /// The lines of `results`, and where the machine stood if that is the same for all of them that say
 /// it. A requirement that passed is not followed by its own limit again, nor by the process if there
 /// is only one.
-pub(crate) fn in_short(results: &[ObligationResult]) -> (Vec<String>, Option<&str>) {
+pub fn in_short(results: &[ObligationResult]) -> (Vec<String>, Option<&str>) {
     let place = |r| -> Option<&str> {
         let r: &ObligationResult = r;
         r.detail.split_once(PLACE).map(|(_, place)| place)
@@ -70,7 +70,7 @@ pub(crate) fn in_short(results: &[ObligationResult]) -> (Vec<String>, Option<&st
 }
 
 /// The numbers of a requirement about the place of a part, for `--json`.
-pub(crate) fn place_record(design: &Design, source: &SourceMap, r: &ObligationResult) {
+pub fn place_record(design: &Design, source: &SourceMap, r: &ObligationResult) {
     let Some(found) = r.placed.as_ref().filter(|_| report::json()) else {
         return;
     };
@@ -105,6 +105,87 @@ pub(crate) fn place_record(design: &Design, source: &SourceMap, r: &ObligationRe
         "whole_travel": travel,
     });
     report::record("place_requirement", Some((source, r.span)), value);
+}
+
+/// `ways`: what was seen on the way of the requirements of `design`, if `report` has a result for each
+/// of them, in their order; else empty.
+pub fn print_obligation_results(
+    design: &datum_core::ir::Design,
+    report: &datum_core::discharge::DischargeReport,
+    source: &SourceMap,
+    within: Within,
+    ways: &[gaps::Way],
+) {
+    // Render each obligation result as a localized diagnostic (caret at the
+    // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
+    let diags = obligation_diagnostics(report);
+    report::diagnostics(&diags, source);
+
+    // A deterministic, machine-readable per-obligation summary on stdout.
+    let full = |r: &datum_core::discharge::ObligationResult| {
+        format!("{} [{}] — {}", r.description, r.target, r.detail)
+    };
+    let (lines, place) = if within.short() {
+        in_short(&report.results)
+    } else {
+        (report.results.iter().map(full).collect(), None)
+    };
+    for (i, (r, text)) in report.results.iter().zip(lines).enumerate() {
+        let on_the_way = match design.obligations.get(i) {
+            Some(o) if !ways.is_empty() => gaps::Way::under(ways, o),
+            _ => Vec::new(),
+        };
+        report::requirement(r.status, text, gaps::Way::records(&on_the_way));
+        for line in gaps::Way::lines(&on_the_way) {
+            report::line(format_args!("  gap: {line}"));
+        }
+        place_record(design, source, r);
+    }
+    report::line(format_args!(
+        "obligations: {} passed, {} failed, {} indeterminate{}",
+        report.passed(),
+        report.failed(),
+        report.indeterminate(),
+        place.map_or(String::new(), |at| {
+            let others = report.results.iter().any(|r| r.placed.is_some());
+            let but = if others {
+                " where no position is said"
+            } else {
+                ""
+            };
+            format!("; as built{but}, with {at}")
+        })
+    ));
+}
+
+/// Map a discharge report's per-obligation results to localized diagnostics so
+/// the predicate gets an ariadne caret: FAIL -> error, INDETERMINATE -> warning,
+/// PASS -> note. Deterministic (results are already in IR order).
+fn obligation_diagnostics(
+    report: &datum_core::discharge::DischargeReport,
+) -> Vec<datum_core::Diagnostic> {
+    use datum_core::discharge::Status;
+    use datum_core::Diagnostic;
+
+    let mut out: Vec<Diagnostic> = Vec::new();
+    for r in &report.results {
+        let msg = r.detail.clone();
+        // A FEM result carries its own code (W4b): `E08xx` for a defective load case,
+        // `W08xx` for an unmeasured one.
+        let d = match r.status {
+            Status::Fail => Diagnostic::error(msg, r.span).with_code(r.code.unwrap_or("D0001")),
+            Status::Indeterminate => {
+                Diagnostic::warning(msg, r.span).with_code(r.code.unwrap_or("D0002"))
+            }
+            Status::Pass => Diagnostic::note(msg, r.span).with_code("D0003"),
+        };
+        // Several obligations on one defective / unmeasured load case: report it once.
+        if r.code.is_some() && out.contains(&d) {
+            continue;
+        }
+        out.push(d);
+    }
+    out
 }
 
 #[cfg(test)]
