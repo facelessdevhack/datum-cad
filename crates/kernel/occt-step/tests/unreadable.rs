@@ -263,3 +263,46 @@ fn damage_one_in(n: usize) {
     assert!(errors > 3000 / n && harmless > 50 / n);
     assert!(wrong.is_empty(), "{} are read wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+#[test]
+fn a_product_does_not_use_the_unit_of_an_unrelated_placement() {
+    let block: Shape = occt_prim::api::MakeBox::new(10., 20., 5.).solid().unwrap().into();
+    let assembly: Shape = Builder.make_compound().into();
+    Builder.add(&assembly, &block).unwrap();
+    let names = ["machine".into(), "plate".into()];
+    let bytes = occt_step::for_datum::write_step_named(&assembly, &[1, 0], &names, "main.stp").unwrap();
+    let plate = String::from_utf8(bytes).unwrap();
+    let text = plate.replacen(
+        "DATA;",
+        "DATA;\n\
+         #9001 = (LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.BOGUS.,.METRE.));\n\
+         #9002 = (GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#9001))\n\
+         REPRESENTATION_CONTEXT('',''));\n\
+         #9003 = CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #9004 = AXIS2_PLACEMENT_3D('',#9003,$,$);\n\
+         #9005 = SHAPE_REPRESENTATION('',(#9004),#9002);",
+        1,
+    );
+    let find = |text: &str| StepTree::new("main.stp", text.into(), None).unwrap().find("plate");
+    assert!((volume(&find(&plate).unwrap().unwrap()) - 1000.).abs() < 1e-6);
+    assert!((volume(&find(&text).unwrap().unwrap()) - 1000.).abs() < 1e-6);
+    check_volume(&text, 1000.);
+
+    let (before, shape) = text.split_once(" = ADVANCED_BREP_SHAPE_REPRESENTATION").unwrap();
+    let rep = before.split_whitespace().next_back().unwrap();
+    let (record, _) = shape.split_once(';').unwrap();
+    let (items, _) = record.rsplit_once(',').unwrap();
+    let rejects = |text: &str| {
+        let Err(e) = find(text) else { panic!("missed the unit of the plate") };
+        assert!(e.to_string().contains("#9001"), "{e}");
+        assert_eq!(read(text), [None, None]);
+    };
+    rejects(&text.replacen(record, &format!("{items},#9002)"), 1));
+    for link in [
+        format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',{rep},#9005)"),
+        format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#9005,{rep})"),
+        format!("MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',{rep},#9005)"),
+    ] {
+        rejects(&text.replacen("DATA;", &format!("DATA;\n#9006 = {link};"), 1));
+    }
+}
