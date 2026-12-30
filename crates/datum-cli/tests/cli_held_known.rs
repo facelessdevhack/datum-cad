@@ -2,9 +2,9 @@
 //! Where a part gets out, its way is given as the volume it sweeps, and `datum verify` measures that
 //! nothing is in it.
 //!
-//! What is wrong today is two lists of names, which may only get shorter: right machines that are not
-//! decided ([`UNDECIDED`]), and ways out that are not seen ([`UNSEEN`]). Judged is the line `datum assembly`
-//! prints for each claim.
+//! What is wrong today is three lists of names, which may only get shorter: right machines that are not
+//! decided ([`UNDECIDED`]), ways out that are not seen ([`UNSEEN`]), and, where parts hold each other, ways out
+//! that are left open ([`UNTOLD`]). Judged is the line `datum assembly` prints for each claim.
 //!
 //! By hand, over many more machines and with any program:
 //! `DATUM_HELD_KNOWN=200 DATUM_HELD_PROGRAM=target/release/datum cargo test --test cli_held_known -- --nocapture`
@@ -29,6 +29,16 @@ const UNSEEN: &[(&str, &str)] = &[
     ("no_floor_listed", "the way into a pocket is not asked"),
     ("path_545", "#545"),
     ("tilt_409", "#409"),
+];
+/// Of parts that hold each other: one gets out, and that is left open.
+const UNTOLD: &[&str] = &[
+    "circle_2",
+    "deep_01",
+    "deep_10",
+    "edge_01",
+    "edge_10",
+    "slopes_01",
+    "slopes_10",
 ];
 /// Asked by hand only: half a minute for its mounting order.
 const SLOW: &[&str] = &["prongs_509"];
@@ -174,7 +184,8 @@ fn machine(name: &str) -> &str {
     name.trim_end_matches(" refused")
 }
 
-fn check(all: Vec<Known>) {
+/// Judges them; the names of those of which a part gets out, and that is left open.
+fn check(all: Vec<Known>) -> Vec<String> {
     let next = Mutex::new((0..all.len()).collect::<Vec<_>>().into_iter());
     let said = Mutex::new(BTreeMap::new());
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
@@ -190,7 +201,7 @@ fn check(all: Vec<Known>) {
         }
     });
     let said = said.into_inner().expect("the answers");
-    let (mut undecided, mut unseen) = (Vec::new(), Vec::new());
+    let (mut undecided, mut unseen, mut untold) = (Vec::new(), Vec::new(), Vec::new());
     for (k, said) in all.iter().zip(said.values()) {
         let of = |right, answer: &[Option<Right>]| {
             let both = k.right.iter().zip(said);
@@ -205,9 +216,12 @@ fn check(all: Vec<Known>) {
         if of(Out, &[Some(Held)]) || of(Off, &[Some(Held)]) {
             unseen.push(k.name.as_str());
         }
+        if of(Out, &[None]) {
+            untold.push(k.name.clone());
+        }
     }
     println!(
-        "{} machines, held but not decided: {undecided:?}, ways out not seen: {unseen:?}",
+        "{} machines, held but not decided: {undecided:?}, ways out not seen: {unseen:?}, left open: {untold:?}",
         all.len()
     );
     if by_hand().is_none() {
@@ -219,6 +233,7 @@ fn check(all: Vec<Known>) {
         let known = UNSEEN.iter().map(|u| u.0).collect();
         assert_eq!(unseen, of(known), "ways out that are not seen");
     }
+    untold
 }
 
 /// Numbers drawn with a fixed seed (splitmix64).
@@ -613,6 +628,301 @@ fn nests() -> Vec<Known> {
 #[test]
 fn a_part_in_a_pocket() {
     check(nests());
+}
+
+// ---- Parts that hold each other ----
+
+/// The blocks that are held, `up[i]`: which way block `i` leaves (else down). `below`: of two that meet, the one
+/// that is below the other, where a block may stand for the machine itself (`up.len()`). They are taken out as long
+/// as one of them can go: it stays only where a row of those that stay stands between it and the machine.
+fn stay(up: &[bool], below: &[(usize, usize)]) -> Vec<bool> {
+    let ground = up.len();
+    let mut stays = vec![true; ground + 1];
+    loop {
+        let reaches = |from: usize, to: usize| {
+            let mut seen = vec![from];
+            let mut k = 0;
+            while let Some(&at) = seen.get(k) {
+                let next = below.iter().filter(|e| e.0 == at && stays[e.1]);
+                let next: Vec<usize> = next.map(|e| e.1).filter(|m| !seen.contains(m)).collect();
+                seen.extend(next);
+                k += 1;
+            }
+            seen.contains(&to)
+        };
+        let goes = (0..ground).find(|&i| {
+            let (from, to) = if up[i] { (i, ground) } else { (ground, i) };
+            stays[i] && !reaches(from, to)
+        });
+        match goes {
+            Some(i) => stays[i] = false,
+            None => break stays,
+        }
+    }
+}
+
+/// Two to five blocks in a row, in pockets of one plate (z = 0 to 20) from above and from below. Each may have an
+/// arm, of one piece with it or glued on, that reaches over or under others, each arm in a lane of its own.
+fn drawn_circle(seed: u64) -> Known {
+    let r = &mut Draw(seed.wrapping_mul(7919) + 5);
+    let n = 2 + (seed % 4) as usize;
+    let mid = |i: usize| 14.0 * i as f64;
+    let (mut cut, mut body, mut joints) = (Vec::new(), String::new(), String::new());
+    let (mut up, mut below, mut members) = (Vec::new(), Vec::new(), Vec::new());
+    let mut arms = Vec::new();
+    for i in 0..n {
+        up.push(r.within(0.0, 1.0) < 0.7);
+        let (pocket, seat) = if up[i] {
+            ((12.0, 21.0), (n, i))
+        } else {
+            ((-1.0, 8.0), (i, n))
+        };
+        cut.push(slab((mid(i) - 4.2, mid(i) + 4.2), (-4.2, 4.2), pocket));
+        below.push(seat);
+    }
+    // The block's place on the plate, by the way it leaves.
+    let foot = |i: usize| {
+        let (at, turn) = if up[i] {
+            (12.0, "0deg")
+        } else {
+            (8.0, "180deg")
+        };
+        let foot = format!("rotate(up(1mm, 0mm, 1mm), 1, 0, 0, {turn})");
+        format!("move({foot}, {:.1}mm, 0mm, {at:.1}mm)", mid(i))
+    };
+    let glued = |a: &str, b: &str, at: &str| {
+        format!("    glue(provide({a}, Fit {{ d: 1mm }}, {at}), provide({b}, Fit {{ d: 1mm }}, {at}));\n")
+    };
+    for (i, &lifts) in up.iter().enumerate() {
+        let stands = if lifts { (12.0, 20.0) } else { (0.0, 8.0) };
+        let block = slab((mid(i) - 4.0, mid(i) + 4.0), (-4.0, 4.0), stands);
+        joints += &format!(
+            "    nest(provide(plate.s{i}, Fit {{ d: 1mm }}, {at}), provide(p{i}.foot, Fit {{ d: 1mm }}, {at}));\n",
+            at = foot(i)
+        );
+        members.push((format!("p{i}"), Some(i)));
+        // A lid beyond all arms.
+        if r.within(0.0, 1.0) < 0.2 {
+            let (z, post) = if lifts {
+                ((23.0, 25.0), (20.0, 25.0))
+            } else {
+                ((-5.0, -3.0), (-5.0, 0.0))
+            };
+            let across = (mid(i) - 4.0, mid(i) + 4.0);
+            let (over, post) = (
+                slab(across, (-6.0, 12.0), z),
+                slab(across, (8.0, 12.0), post),
+            );
+            body += &format!("    let lid{i} = fuse({over}, {post});\n");
+            let at = if lifts { 20.0 } else { 0.0 };
+            let at = format!("move(up(1mm, 0mm, 1mm), {:.1}mm, 10mm, {at:.1}mm)", mid(i));
+            joints += &glued(&format!("plate.l{i}"), &format!("lid{i}.foot"), &at);
+            members.push((format!("lid{i}"), None));
+            below.push(if lifts { (i, n) } else { (n, i) });
+        }
+        if r.within(0.0, 1.0) < 0.15 {
+            body += &format!("    let p{i} = {block};\n");
+            continue;
+        }
+        let over = lifts == (r.within(0.0, 1.0) < 0.7);
+        let to = (i + 1 + r.within(0.0, (n - 1) as f64 - 0.01) as usize) % n;
+        let lane = 1.6 * (i as f64 - 0.5 * (n - 1) as f64);
+        let level = 0.3 + 0.35 * i as f64;
+        let z = if over {
+            (20.0 + level, 20.3 + level)
+        } else {
+            (-0.3 - level, -level)
+        };
+        let reach = (mid(i.min(to)) - 1.0, mid(i.max(to)) + 1.0);
+        let wide = |by: f64| (lane - by, lane + by);
+        let mast = if over {
+            (stands.1, z.1)
+        } else {
+            (z.0, stands.0)
+        };
+        let mast = slab((mid(i) - 0.4, mid(i) + 0.4), wide(0.4), mast);
+        let arm = format!("fuse({mast}, {})", slab(reach, wide(0.4), z));
+        if r.within(0.0, 1.0) < 0.5 {
+            body += &format!("    let p{i} = fuse({block}, {arm});\n");
+        } else {
+            body += &format!("    let p{i} = {block};\n    let arm{i} = {arm};\n");
+            let at = if over { stands.1 } else { stands.0 - 1.0 };
+            let at = format!(
+                "move(up(0.6mm, 0mm, 1mm), {:.1}mm, {lane:.2}mm, {at:.1}mm)",
+                mid(i)
+            );
+            joints += &glued(&format!("p{i}.top"), &format!("arm{i}.foot"), &at);
+            members.push((format!("arm{i}"), None));
+        }
+        if over == lifts {
+            arms.push((i, reach));
+        }
+        // Through the plate: in a hole of its own, or in a slot that lets the whole arm through.
+        if over != lifts {
+            let slot = r.within(0.0, 1.0) < 0.7;
+            let long = if slot {
+                (reach.0 - 0.3, reach.1 + 0.3)
+            } else {
+                (mid(i) - 0.7, mid(i) + 0.7)
+            };
+            cut.push(slab(long, wide(0.65), (-1.0, 21.0)));
+            if !slot {
+                below.push(if lifts { (i, n) } else { (n, i) });
+            }
+        }
+        for j in (0..n).filter(|&j| j != i) {
+            if reach.0 < mid(j) && mid(j) < reach.1 {
+                below.push(if over { (j, i) } else { (i, j) });
+            }
+        }
+    }
+    // An arm runs into the lid of a block it reaches over.
+    for (i, reach) in arms {
+        let lid = |j: usize| members.iter().any(|m| m.0 == format!("lid{j}"));
+        if (0..n).any(|j| up[j] == up[i] && lid(j) && reach.0 < mid(j) && mid(j) < reach.1) {
+            below.push(if up[i] { (i, n) } else { (n, i) });
+        }
+    }
+    let stays = stay(&up, &below);
+    for k in (1..members.len()).rev() {
+        members.swap(k, r.within(0.0, k as f64 + 0.99) as usize);
+    }
+    let blocks = members.iter().filter_map(|m| m.1);
+    let right: Vec<Right> = blocks
+        .flat_map(|i| [if stays[i] { Held } else { Out }, Held])
+        .collect();
+    let plate = slab((-8.0, mid(n - 1) + 8.0), (-12.0, 12.0), (0.0, 20.0));
+    let body = format!(
+        "    let plate = cut({plate}, fuse({}));\n{body}{joints}",
+        cut.join(", ")
+    );
+    let names: Vec<String> = members.into_iter().map(|m| m.0).collect();
+    known(
+        format!("circle_{seed}"),
+        &right,
+        &body,
+        &format!("plate, {}", names.join(", ")),
+    )
+}
+
+/// Of the blocks `p0`, `p1`, … in a plate `x`, 24 mm wide and 20 mm high: which way each leaves, where its foot is and
+/// what it is made of.
+fn blocks(
+    name: String,
+    right: &[Right],
+    (x, pockets): (Span, &str),
+    blocks: &[(&str, &str, &str)],
+    order: &[usize],
+) -> Known {
+    let plate = slab(x, (-12.0, 12.0), (0.0, 20.0));
+    let mut body = format!("    let plate = cut({plate}, fuse({pockets}));\n");
+    for (i, (turn, foot, solid)) in blocks.iter().enumerate() {
+        let at = format!("move(rotate(up(1mm, 0mm, 1mm), {turn}), {foot})");
+        body += &format!(
+            "    let p{i} = {solid};
+    nest(provide(plate.s{i}, Fit {{ d: 1mm }}, {at}), provide(p{i}.foot, Fit {{ d: 1mm }}, {at}));\n"
+        );
+    }
+    let right: Vec<Right> = order.iter().flat_map(|&i| [right[i], Held]).collect();
+    let members: Vec<String> = order.iter().map(|i| format!("p{i}")).collect();
+    let name = format!("{name}_{}", members.concat().replace('p', ""));
+    known(
+        name,
+        &right,
+        &body,
+        &format!("plate, {}", members.join(", ")),
+    )
+}
+
+const UP: &str = "1, 0, 0, 0deg";
+const DOWN: &str = "1, 0, 0, 180deg";
+
+/// Circles built by hand.
+fn built_circles() -> Vec<Known> {
+    let mut all = Vec::new();
+    // Two blocks that leave up, with arms over each other, and a cap over the first one that leaves down: it meets
+    // the cap and the other's arm at the same height.
+    let pockets = "slab(-4.2mm, 4.2mm, -4.2mm, 4.2mm, 12mm, 21mm), slab(9.8mm, 18.2mm, -4.2mm, 4.2mm, 12mm, 21mm), slab(-18.2mm, -9.8mm, -4.2mm, 4.2mm, -1mm, 8mm), slab(-15.3mm, 1.3mm, -2.65mm, -1.35mm, -1mm, 21mm)";
+    let level = [
+        (UP, "0mm, 0mm, 12mm", "fuse(slab(-4mm, 4mm, -4mm, 4mm, 12mm, 20mm), slab(-0.4mm, 0.4mm, -0.4mm, 0.4mm, 20mm, 21.8mm), slab(-1mm, 15mm, -0.4mm, 0.4mm, 21.5mm, 21.8mm))"),
+        (UP, "14mm, 0mm, 12mm", "fuse(slab(10mm, 18mm, -4mm, 4mm, 12mm, 20mm), slab(13.6mm, 14.4mm, 1.6mm, 2.4mm, 20mm, 20.8mm), slab(-1mm, 15mm, 1.6mm, 2.4mm, 20.5mm, 20.8mm))"),
+        (DOWN, "-14mm, 0mm, 8mm", "fuse(slab(-18mm, -10mm, -4mm, 4mm, 0mm, 8mm), slab(-14.4mm, -13.6mm, -2.4mm, -1.6mm, 8mm, 20.8mm), slab(-15mm, 1mm, -2.4mm, -1.6mm, 20.5mm, 20.8mm))"),
+    ];
+    let plate = ((-22.0, 22.0), pockets);
+    for order in [[0, 1, 2], [0, 2, 1], [1, 2, 0], [2, 0, 1]] {
+        all.push(blocks("level".into(), &[Held; 3], plate, &level, &order));
+    }
+    // A pad in a pocket 3 mm deep, and over it the arm of a block that leaves down and goes `deep` mm back up.
+    for (name, right, deep) in [("deep", Out, 14.0), ("shallow", Held, 9.0)] {
+        let pockets = format!("slab(-4.2mm, 4.2mm, -4.2mm, 4.2mm, 17mm, 21mm), slab(9.8mm, 18.2mm, -4.2mm, 4.2mm, -1mm, {deep}mm), slab(-1.3mm, 14.7mm, 1.35mm, 2.65mm, -1mm, 21mm)");
+        let pair = [
+            (UP, "0mm, 0mm, 17mm", "slab(-4mm, 4mm, -4mm, 4mm, 17mm, 23mm)"),
+            (DOWN, "14mm, 0mm, 8mm", "fuse(slab(10mm, 18mm, -4mm, 4mm, 0mm, 8mm), slab(13.6mm, 14.4mm, 1.6mm, 2.4mm, 8mm, 23.6mm), slab(-1mm, 15mm, 1.6mm, 2.4mm, 23.3mm, 23.6mm))"),
+        ];
+        let way = "fuse(slab(-4mm, 4mm, -4mm, 4mm, 17mm, 27mm), slab(-60mm, 4mm, -4mm, 4mm, 20.1mm, 27mm))";
+        for order in [[0, 1], [1, 0]] {
+            let k = blocks(
+                name.into(),
+                &[right; 2],
+                ((-22.0, 22.0), &pockets),
+                &pair,
+                &order,
+            );
+            all.push(if right == Out {
+                k.by("fuse(plate, move(p1, 0mm, 0mm, 4mm))", way)
+            } else {
+                k
+            });
+        }
+    }
+    // A peg that leaves up and a plug that leaves to the side, each with a slope in the other's way: both at once they
+    // get out along the slopes.
+    let past = |c: f64| {
+        format!("move(rotate(slab(-60mm, 60mm, -20mm, 20mm, 0mm, 60mm), 0, 1, 0, 45deg), 0mm, 0mm, {c}mm)")
+    };
+    let peg = format!("fuse(slab(-4mm, 4mm, -4mm, 4mm, 12mm, 20mm), cut(slab(-2mm, 4mm, 1mm, 3mm, 19mm, 26mm), {}), slab(-2mm, 2mm, -3mm, -1mm, 19mm, 30mm), slab(-2mm, 18mm, -3mm, -1mm, 28mm, 30mm), intersect(slab(12mm, 18mm, -3mm, -1mm, 22mm, 29mm), {}))", past(26.0), past(40.0));
+    let plug = format!("fuse(slab(12mm, 20mm, -4mm, 4mm, 6mm, 14mm), slab(20mm, 22mm, 1mm, 3mm, 6mm, 28mm), intersect(slab(0mm, 22mm, 1mm, 3mm, 22mm, 28mm), {}), slab(20mm, 22mm, -3mm, -1mm, 6mm, 21.5mm), slab(12mm, 22mm, -3mm, -1mm, 20.3mm, 21.5mm), cut(slab(12mm, 18mm, -3mm, -1mm, 21mm, 27mm), {}))", past(26.3), past(39.7));
+    // The same with a strap that covers the peg by less than it can slide before the peg's finger stops it.
+    let finger = "fuse(slab(-4mm, 4mm, -4mm, 4mm, 12mm, 20mm), slab(-1mm, 1mm, -1mm, 1mm, 20mm, 26mm), slab(-1mm, 24.5mm, -1mm, 1mm, 24mm, 26mm), slab(22.5mm, 24.5mm, -1mm, 1mm, 12mm, 26mm))";
+    let strap = |to: &str| {
+        format!("fuse(slab(12mm, 20mm, -4mm, 4mm, 6mm, 14mm), slab(20mm, 22mm, -4mm, 4mm, 6mm, 22mm), slab({to}mm, 22mm, -4mm, 4mm, 20.3mm, 22mm))")
+    };
+    let pockets = "slab(-4.2mm, 4.2mm, -4.2mm, 4.2mm, 12mm, 21mm), slab(12mm, 21mm, -4.2mm, 4.2mm, 5.8mm, 14.2mm)";
+    let (edge, strap) = (strap("3.7"), strap("1.5"));
+    for (name, right, peg, plug) in [
+        ("slopes", Out, peg.as_str(), plug.as_str()),
+        ("edge", Out, finger, edge.as_str()),
+        ("strap", Held, finger, strap.as_str()),
+    ] {
+        let pair = [
+            (UP, "0mm, 0mm, 12mm", peg),
+            ("0, 1, 0, 90deg", "12mm, 0mm, 10mm", plug),
+        ];
+        for order in [[0, 1], [1, 0]] {
+            all.push(blocks(
+                name.into(),
+                &[right; 2],
+                ((-10.0, 20.0), pockets),
+                &pair,
+                &order,
+            ));
+        }
+    }
+    all
+}
+
+// Value: protects=parts that only hold each other are held where one leaves up and the other one down or to the side
+// and none gets out of its seat while the others go along, and not where they leave as one, glued arms and lids or
+// not, in any order of the list; fails_when=what is fixed to a part counts as held before that part does (#677), a
+// stop of a circle counts where it is drawn only (#689), or a rivet of two halves is not decided any more
+#[test]
+fn parts_that_hold_each_other() {
+    let drawn = seeds(12).map(drawn_circle);
+    let mut untold = check(built_circles().into_iter().chain(drawn).collect());
+    if by_hand().is_none() {
+        untold.sort_unstable();
+        assert_eq!(untold, UNTOLD, "ways out that are left open");
+    }
 }
 
 // ---- The designs of the issues ----
@@ -1251,7 +1561,10 @@ fn the_lists_name_machines_that_there_are() {
     all.extend(guides());
     all.extend(boxes());
     all.extend(sides());
-    let listed = UNDECIDED.iter().copied().chain(UNSEEN.iter().map(|u| u.0));
+    all.extend(built_circles());
+    all.extend((0..12).map(drawn_circle));
+    let listed = UNDECIDED.iter().chain(UNTOLD).copied();
+    let listed = listed.chain(UNSEEN.iter().map(|u| u.0));
     for name in listed {
         assert!(
             all.iter().any(|k| k.name == machine(name)),

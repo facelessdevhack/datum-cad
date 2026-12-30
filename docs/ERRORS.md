@@ -1015,7 +1015,9 @@ nothing keeps its own `E0723` / `E0794`.
 `nest(pocket, part)` says that a part lies in a pocket; `datum assembly` shows on the finished geometry that it
 stays there. Lifted along the nest axis, it must run into something while the pocket still holds it to the
 side, wherever its play lets it be; and it must be round about the axis or stopped in its turn by the pocket.
-The pocket and what it runs into must be ground or held to ground WITHOUT the part.
+The pocket and what it runs into must be ground or held to ground WITHOUT the part. Two parts that only hold
+each other are held where one leaves the other way or across (a rivet of two halves) and each stays in its seat
+wherever the other gets to, back to its floor and out to its stop; not where they leave as one.
 What a part made of bodies round about that one axis is; else the part turned by 10° and by 6.18° must fill
 its own place, but for a millionth of it and never more than 0.01 mm³.
 The diagnostic names a motion that is shown free, e.g. `part #1 is not retained in its nest: it

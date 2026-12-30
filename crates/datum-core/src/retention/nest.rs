@@ -30,9 +30,10 @@ const STANDS_MM: f64 = 0.1;
 /// In how many directions a way out to the side is looked for.
 const SIDES: usize = 16;
 
-/// What a member in a nest (connector), with those parts beside it, meets on its way out, and what keeps it
-/// from that; `None`: not shown.
-pub(super) type Lifted = BTreeMap<(usize, usize, Vec<usize>), (Way, Option<Result<Kept, Off>>)>;
+/// What a member in a nest (connector), with those parts beside it, meets on its way out (or back in), and what
+/// keeps it from that; `None`: not shown.
+pub(super) type Lifted =
+    BTreeMap<(usize, usize, bool, Vec<usize>), (Way, Option<Result<Kept, Off>>)>;
 
 /// What holds a claimant in the room that its pocket leaves it.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +65,8 @@ pub(super) struct Nest<'a> {
     pub own: &'a [usize],
     /// All that is held without the claimant.
     pub theirs: &'a [usize],
+    /// The parts it is asked without: there, but they hold nothing.
+    pub left_out: &'a [usize],
     /// Whether a part is round about the claim's line by the way it is made.
     pub round: &'a dyn Fn(usize) -> bool,
 }
@@ -139,14 +142,19 @@ fn lifted(
     nest: &Nest,
 ) -> (Way, Option<Result<Kept, Off>>) {
     let (member, claim) = nest.claim;
-    let asked = (member, claim.connector, nest.theirs.to_vec());
+    let frame = frame(scene, member, claim.connector);
+    // (Asked the other way, it is pressed into its seat.)
+    let against = |d: [f64; 3]| (0..3).map(|k| d[k] * claim.axis[k]).sum::<f64>() < 0.0;
+    let back = claim.kind == ClaimKind::Lift && frame.as_ref().is_some_and(|f| against(f.1));
+    let asked = (member, claim.connector, back, nest.theirs.to_vec());
     if let Some(known) = shared.nests.get(&asked) {
         return known.clone();
     }
     let traced = nest.traced(scene);
-    let found = match frame(scene, member, claim.connector) {
+    let found = match frame {
         None => (Way::Open("where its nest is, is not known".into()), None),
-        Some((joint, d)) => {
+        Some((joint, out)) => {
+            let d = if back { out.map(|v| -v) } else { out };
             let bodies = (&traced[..], nest.own, nest.theirs);
             let drawn = drawn(scene, backend, shared, bodies, d);
             let stops = in_order(scene, &drawn.sampled.stops, drawn.met);
@@ -380,7 +388,7 @@ fn spin(
     let theirs = nest.theirs;
     let of_partner = |m: &usize| scene.cluster[*m] == scene.cluster[claim.partner];
     let mut sides = vec![own];
-    if theirs.iter().all(of_partner) {
+    if theirs.iter().chain(nest.left_out).all(of_partner) {
         sides.push(theirs);
     }
     let mut round = Vec::new();
