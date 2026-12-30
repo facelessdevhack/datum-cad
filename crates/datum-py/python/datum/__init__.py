@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import difflib
 import functools
 import inspect
@@ -1836,19 +1837,6 @@ _HELP_CATEGORIES: list[tuple[str, str]] = [
     ),
 ]
 
-_METHOD_HELP_ALIASES: dict[str, str] = {
-    "check_collisions": "Design.check_collisions",
-    "check_sweep": "Design.check_sweep",
-    "check_retention": "Design.check_retention",
-    "check_insertion": "Design.check_insertion",
-    "check_accessibility": "Design.check_accessibility",
-    "check_motion": "Design.check_motion",
-    "printability": "Design.printability",
-    "overhangs": "Design.overhangs",
-    "bodies": "Design.bodies",
-    "body": "Design.body",
-}
-
 _FALLBACK_DOCS: dict[str, str] = {
     "import_datum": (
         "import_datum(path) -> DatumModule\n\n"
@@ -1908,35 +1896,85 @@ def _lookup_error_code(code: str) -> str:
     return "\n\n---\n\n".join(sections)
 
 
-def _format_object_help(name: str, obj: Any) -> str:
-    header = name
-    if callable(obj) and not inspect.isclass(obj):
-        try:
-            header = f"{name}{inspect.signature(obj)}"
-        except (ValueError, TypeError):
-            header = f"{name}(...)"
-    elif inspect.isclass(obj):
-        header = f"class {name}"
+@functools.lru_cache(maxsize=None)
+def _declared_types() -> dict[str, str]:
+    """`Class.name` -> the type it returns or holds, from the type stubs beside this file."""
+    stubs = ast.parse(FsPath(__file__).with_suffix(".pyi").read_text(encoding="utf-8"))
+    return {
+        f"{cls.name}.{item.name}": ast.unparse(item.returns)
+        for cls in stubs.body
+        if isinstance(cls, ast.ClassDef)
+        for item in cls.body
+        if isinstance(item, ast.FunctionDef) and item.returns is not None
+    }
 
-    doc = inspect.getdoc(obj)
+
+def _help_header(name: str, obj: Any) -> str:
+    """`Design.measure(include_hardware=False) -> Measurements`, `AssemblyReport.passed: bool`."""
+    if inspect.isclass(obj):
+        return f"class {name}"
+    declared = _declared_types().get(name)
+    if not callable(obj):
+        return f"{name}: {declared}" if declared else name
+    try:
+        sig = inspect.signature(obj)
+    except (ValueError, TypeError):
+        return f"{name}(...)"
+    text = str(sig.replace(parameters=[p for p in sig.parameters.values() if p.name != "self"]))
+    return f"{name}{text}" + (f" -> {declared}" if declared else "")
+
+
+def _first_sentence(doc: str) -> str:
+    paragraph = " ".join(doc.split("\n\n")[0].split())
+    return re.split(r"(?<!e\.g)(?<!i\.e)\.(?: |$)", paragraph, maxsplit=1)[0]
+
+
+def _format_object_help(name: str, obj: Any) -> str:
+    # `[`Mesh`]` is a link of the Rust docs.
+    doc = re.sub(r"\[(`[^`]*`)\](?:\([^)]*\))?", r"\1", inspect.getdoc(obj) or "")
     if not doc and name in _FALLBACK_DOCS:
         return _FALLBACK_DOCS[name]
 
-    parts = [header]
+    parts = [_help_header(name, obj)]
     if doc:
         parts.append(doc)
-    elif not inspect.isclass(obj):
-        parts.append(f"Value: {obj!r}")
-
     if inspect.isclass(obj):
-        members = [
-            m
-            for m in dir(obj)
-            if not m.startswith("_")
-        ]
+        members = _public_members(obj)
         if members:
             parts.append("Attributes / methods: " + ", ".join(members))
     return "\n\n".join(parts)
+
+
+def _public_members(cls: type) -> list[str]:
+    return [m for m in dir(cls) if not m.startswith("_")]
+
+
+@functools.lru_cache(maxsize=None)
+def _member_owners() -> dict[str, list[str]]:
+    """Each method and field name -> the public classes that have it, in the order of `__all__`."""
+    owners: dict[str, list[str]] = {}
+    for cls_name in __all__:
+        cls = globals()[cls_name]
+        if inspect.isclass(cls):
+            for member in _public_members(cls):
+                owners.setdefault(member, []).append(cls_name)
+    return owners
+
+
+def _members_help(member: str) -> str:
+    """One line for each class that has `member`: its signature and the first sentence on it."""
+    lines = []
+    longer = None
+    for cls_name in _member_owners()[member]:
+        name = f"{cls_name}.{member}"
+        text = _format_object_help(name, getattr(globals()[cls_name], member))
+        header, _, doc = text.partition("\n\n")
+        line = f"{header} — {_first_sentence(doc)}" if doc else header
+        lines.append(line)
+        if longer is None and len(text) > len(line) + 1:
+            longer = name
+    more = f"\n\nMore on one: datum.help('{longer}')" if longer else ""
+    return "\n".join(lines) + more
 
 
 def help(topic: str | Any | None = None) -> str:
@@ -1950,6 +1988,8 @@ def help(topic: str | Any | None = None) -> str:
             - `None`: categorized overview of the entire `datum` Python API.
             - A callable/class or symbol name (e.g. `"rail"`, `datum.move`, `"Design.mesh"`):
               formatted signature and docstring.
+            - The bare name of a method or field (`"check_sweep"`, `"rendered"`): the same, or one
+              line for each class that has it.
             - A category name (`"units"`, `"primitives"`, `"transforms"`, `"mechanisms"`,
               `"verification"`, `"measurement"`, `"history"`, `"printability"`,
               `"assembly_checks"`, `"interop"`).
@@ -1963,7 +2003,8 @@ def help(topic: str | Any | None = None) -> str:
             "datum CAD Python API\n"
             "====================\n\n"
             f"{body}\n\n"
-            "Tip: call datum.help('<symbol>'), datum.help('<category>'), or datum.help('E0368')."
+            "Tip: datum.help('<name>') knows every function, class, method and field, also by its bare name,\n"
+            "datum.help('<category>') a section of this list, datum.help('E0368') an error code."
         )
 
     if not isinstance(topic, str):
@@ -1984,10 +2025,6 @@ def help(topic: str | Any | None = None) -> str:
         if lower == cat_name:
             return cat_text
 
-    # Unqualified Design method alias (e.g. "check_collisions" -> "Design.check_collisions")
-    if key in _METHOD_HELP_ALIASES:
-        key = _METHOD_HELP_ALIASES.get(key, key)
-
     # Dotted lookup (e.g. "Design.mesh", "Quantity.in_mm")
     ns = globals()
     if "." in key:
@@ -2003,15 +2040,21 @@ def help(topic: str | Any | None = None) -> str:
                     return f"No attribute '{attr}' on '{parts[0]}'. Call datum.help('{parts[0]}') for available members."
             return _format_object_help(".".join(parts), cur)
 
-    # Direct module symbol
-    if key in ns and key in __all__:
-        return _format_object_help(key, ns[key])
+    # Symbol of the module, and the methods and fields of that name
+    owners = _member_owners().get(key, [])
+    if key in __all__:
+        text = _format_object_help(key, ns[key])
+        return f"{text}\n\n{_members_help(key)}" if owners else text
+    if len(owners) == 1:
+        return help(f"{owners[0]}.{key}")
+    if owners:
+        return _members_help(key)
 
     # Close matches
     choices = sorted(
         set(__all__)
         | {c for c, _ in _HELP_CATEGORIES}
-        | set(_METHOD_HELP_ALIASES.keys())
+        | set(_member_owners())
     )
     close = difflib.get_close_matches(key, choices, n=5, cutoff=0.5)
     hint = f" Did you mean: {', '.join(close)}?" if close else ""

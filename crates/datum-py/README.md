@@ -2,7 +2,7 @@
 
 Call `.datum` modules directly from Python, author parametric parts and mechanisms in Python, verify geometry and full-range assembly motion, and bridge directly into NumPy, Trimesh, PyVista, B-rep tools, and STEP/STL/Fusion pipelines — all executing on datum's Rust compiler and B-rep kernel.
 
-See **[`docs/PYTHON.md`](../../docs/PYTHON.md)** for the full guide and API reference.
+To test, measure and export `.datum` designs: **[`docs/PYTHON.md`](../../docs/PYTHON.md)**. Parts written in Python, meshes and exact geometry: **[`docs/PYTHON_AUTHORING.md`](../../docs/PYTHON_AUTHORING.md)**. `datum.help(name)` answers for every public name.
 
 ## Quick start
 

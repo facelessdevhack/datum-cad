@@ -667,12 +667,16 @@ impl PyDisplayEdge {
 #[pyclass(name = "Mesh", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyMesh {
+    /// `(n, 3)` `float32`, in mm.
     #[pyo3(get)]
     pub vertices: PyArrayBuffer,
+    /// `(n, 3)` `float32`, one for each vertex.
     #[pyo3(get)]
     pub normals: PyArrayBuffer,
+    /// `(m, 3)` `uint32`: indices into `vertices`.
     #[pyo3(get)]
     pub triangles: PyArrayBuffer,
+    /// `(m,)` `uint32`: the entry of `faces` that a triangle is part of.
     #[pyo3(get)]
     pub triangle_face_ids: PyArrayBuffer,
     #[pyo3(get)]
@@ -767,8 +771,10 @@ impl PyMesh {
 pub struct PyPlacedMesh {
     #[pyo3(get)]
     pub name: String,
+    /// In the frame of the part itself: `world_mesh()` puts it in its place.
     #[pyo3(get)]
     pub mesh: PyMesh,
+    /// 4×4, row by row: from the frame of the part to that of the assembly.
     #[pyo3(get)]
     pub transform: PyArrayBuffer,
     #[pyo3(get)]

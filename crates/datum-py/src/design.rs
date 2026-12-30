@@ -71,8 +71,10 @@ pub(crate) use crate::source::resolve_span;
 #[pyclass(name = "DiagnosticInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyDiagnostic {
+    /// `"error"`, `"warning"` or `"advice"`.
     #[pyo3(get)]
     pub severity: String,
+    /// Such as `"E0422"`: `datum.help(code)` says what fires it and how to repair it.
     #[pyo3(get)]
     pub code: Option<String>,
     #[pyo3(get)]
@@ -120,12 +122,15 @@ impl PyDiagnostic {
 #[pyclass(name = "CheckReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyCheckReport {
+    /// No errors. Says nothing about obligations: they are only counted here.
     #[pyo3(get)]
     pub accepted: bool,
+    /// How many `obligation`s are left to measure, by `verify` or `check_assembly`.
     #[pyo3(get)]
     pub deferred_obligations: usize,
     #[pyo3(get)]
     pub diagnostics: Vec<PyDiagnostic>,
+    /// The messages as `datum check` prints them.
     #[pyo3(get)]
     pub rendered: String,
 }
@@ -167,12 +172,15 @@ impl PyCheckReport {
 #[pyclass(name = "ObligationOutcome", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyObligationOutcome {
+    /// `"PASS"`, `"FAIL"`, or `"INDETERMINATE"`: not measured.
     #[pyo3(get)]
     pub status: String,
+    /// The requirement as the source words it.
     #[pyo3(get)]
     pub description: String,
     #[pyo3(get)]
     pub target: String,
+    /// In mm, rad or N, as `threshold` is. `None`: not measured.
     #[pyo3(get)]
     pub measured: Option<f64>,
     #[pyo3(get)]
@@ -209,6 +217,7 @@ pub struct PyMeasurements {
     pub volume_mm3: f64,
     #[pyo3(get)]
     pub surface_area_mm2: f64,
+    /// `None` if a part has no `material`.
     #[pyo3(get)]
     pub mass_g: Option<f64>,
     #[pyo3(get)]
@@ -221,6 +230,7 @@ pub struct PyMeasurements {
 
 #[pymethods]
 impl PyMeasurements {
+    /// The extent of the bounding box along X, Y and Z.
     #[getter]
     pub fn size_mm(&self) -> [f64; 3] {
         [
@@ -242,29 +252,36 @@ impl PyMeasurements {
 #[pyclass(name = "VerifyReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyVerifyReport {
+    /// `False` also where something could not be measured.
     #[pyo3(get)]
     pub passed: bool,
     #[pyo3(get)]
     pub obligations: Vec<PyObligationOutcome>,
+    /// Of all parts together. `None` if the geometry could not be built.
     #[pyo3(get)]
     pub measurements: Option<PyMeasurements>,
+    /// `None` for a single part.
     #[pyo3(get)]
     pub assembly: Option<PyAssemblyReport>,
+    /// What failed or could not be measured, one line each. `rendered` also has the warnings.
     #[pyo3(get)]
     pub failures: Vec<String>,
     #[pyo3(get)]
     pub diagnostics: Vec<PyDiagnostic>,
+    /// The messages and results as text.
     #[pyo3(get)]
     pub rendered: String,
 }
 
 #[pymethods]
 impl PyVerifyReport {
+    /// In grams. `None` if a part has no `material`.
     #[getter]
     pub fn mass(&self) -> Option<f64> {
         self.measurements.as_ref().and_then(|m| m.mass_g)
     }
 
+    /// In mm³.
     #[getter]
     pub fn volume(&self) -> Option<f64> {
         self.measurements.as_ref().map(|m| m.volume_mm3)
@@ -288,14 +305,19 @@ impl PyVerifyReport {
 #[pyclass(name = "AssemblyReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyAssemblyReport {
+    /// `False` also where something could not be measured.
     #[pyo3(get)]
     pub passed: bool,
+    /// The parts in the order of `assembly(…)`. The first is the ground.
     #[pyo3(get)]
     pub member_names: Vec<String>,
+    /// Parts that no connector joins to the rest.
     #[pyo3(get)]
     pub disconnected: Vec<String>,
+    /// Parts that can come off or move, each with the reason.
     #[pyo3(get)]
     pub loose_parts: Vec<String>,
+    /// What stops each part that a joint leaves movable, one line for each proof.
     #[pyo3(get)]
     pub held_by: Vec<String>,
     #[pyo3(get)]
@@ -304,36 +326,48 @@ pub struct PyAssemblyReport {
     pub collisions_failed: usize,
     #[pyo3(get)]
     pub collisions_indeterminate: usize,
+    /// One line for each pair that did not pass.
     #[pyo3(get)]
     pub collision_details: Vec<String>,
+    /// An order was found in which everything can be put together.
     #[pyo3(get)]
     pub insertion_ordered: bool,
+    /// The parts in the order they are put together.
     #[pyo3(get)]
     pub insertion_order: Vec<String>,
     #[pyo3(get)]
     pub insertion_detail: String,
+    /// Screws that a tool reaches when they go in.
     #[pyo3(get)]
     pub accessibility_reachable: usize,
+    /// Screws that no tool reaches when they go in.
     #[pyo3(get)]
     pub accessibility_obstructed: usize,
     #[pyo3(get)]
     pub accessibility_indeterminate: usize,
+    /// One line for each screw.
     #[pyo3(get)]
     pub accessibility_details: Vec<String>,
+    /// `"PASS"`, `"FAIL"`, or `"INDETERMINATE"`: not measured.
     #[pyo3(get)]
     pub motion_status: String,
+    /// How many drives were moved over their range.
     #[pyo3(get)]
     pub motion_sweeps: usize,
+    /// One line for each drive, and one for each pair that did not pass.
     #[pyo3(get)]
     pub motion_details: Vec<String>,
+    /// The smallest gap of each pair that a drive moves, one line each. As numbers: `motion_report.sweeps`.
     #[pyo3(get)]
     pub gaps: Vec<String>,
     #[pyo3(get)]
     pub obligations: Vec<PyObligationOutcome>,
+    /// What failed or could not be measured, one line each. `rendered` also has the warnings.
     #[pyo3(get)]
     pub failures: Vec<String>,
     #[pyo3(get)]
     pub diagnostics: Vec<PyDiagnostic>,
+    /// The messages and results as text.
     #[pyo3(get)]
     pub rendered: String,
     #[pyo3(get)]
@@ -2006,10 +2040,9 @@ impl PyDesign {
         .map_err(PyValueError::new_err)
     }
 
-    /// Run every kernel-free `Phase::Check` pass (shared with `.datum` via
-    /// `datum_core::pipeline::check_evaluated_design`): static composition, requirements,
-    /// ensures, located frames, seating, unjoined connectors, mechanism fits, part names,
-    /// manufacturing validity (E0702/E0707/E0708), and DFM.
+    /// Run the checks that need no geometry. These are the static composition, `require` and
+    /// `ensure`, located frames, seating, unjoined connectors, mechanism fits, part names,
+    /// process settings and design for manufacture. An `obligation` is counted, not measured.
     pub fn check(&self, py: Python<'_>) -> PyCheckReport {
         py.detach(|| self.check_inner())
     }

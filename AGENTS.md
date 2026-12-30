@@ -7,6 +7,7 @@ geometry: collisions, motion over its whole range, mounting order, strength.
 | You want to | Read |
 | --- | --- |
 | **write `.datum` source** (the common case) | **[`docs/QUICKSTART.md`](docs/QUICKSTART.md)**, 5 KB. Parts that move, or are screwed or sprung: [`docs/MECHANISMS.md`](docs/MECHANISMS.md) too. Then write. |
+| **test, measure or export a design from Python**: many sizes, numbers, a test suite | [`docs/PYTHON.md`](docs/PYTHON.md), 6 KB |
 | **show the design to your user** and hear what they say about it | [`docs/VIEWER_AGENT.md`](docs/VIEWER_AGENT.md) |
 | **change the compiler** (Rust) | [`docs/COMPILER.md`](docs/COMPILER.md), and the gates and invariants below |
 | **report a bug** or ask for a feature | [`docs/FILING_ISSUES.md`](docs/FILING_ISSUES.md) |
@@ -26,7 +27,8 @@ write .datum  →  datum check <path>  →  exit 0  →  datum verify / datum as
 built into the program. Ask for what you need:
 
 ```sh
-datum help compression_spring    # a builtin: signature, rules
+datum help builtins              # every builtin with its signature, 7 KB
+datum help compression_spring    # one of them: signature, rules
 datum help E0422                 # an error code: what fires it, the fix
 datum help assembly              # a command
 ```
@@ -79,6 +81,8 @@ Run only the tests of what you changed on your machine. Invariants
 | [`LANGUAGE.md`](LANGUAGE.md) | The full reference: grammar, types, every builtin signature. |
 | [`docs/ERRORS.md`](docs/ERRORS.md) | Every `E` / `W` / `D` / `N` code, the condition that fires it, and the fix. |
 | [`docs/CLI.md`](docs/CLI.md) | Every command and option, output forms, exit codes in detail. |
+| [`docs/PYTHON.md`](docs/PYTHON.md) | The Python module: test, measure and export `.datum` designs. |
+| [`docs/PYTHON_AUTHORING.md`](docs/PYTHON_AUTHORING.md) | Installing it, parts written in Python, meshes and exact geometry for other libraries. |
 | [`docs/MATERIALS.md`](docs/MATERIALS.md) | Material properties and FDM process defaults, each with its source. |
 | [`docs/VIEWER_AGENT.md`](docs/VIEWER_AGENT.md) | The viewer for the agent: `datum mcp`, its tools, how messages arrive. |
 | [`docs/VIEWER.md`](docs/VIEWER.md) | The viewer for the person in front of it: mouse, touch, measuring, exploding. |

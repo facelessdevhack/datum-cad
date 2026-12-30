@@ -151,7 +151,8 @@ n, t = np.array(b["turn_axis"]), np.radians(b["turn_deg"])
 there = p * np.cos(t) + np.cross(n, p) * np.sin(t) + np.outer(p @ n, n) * (1 - np.cos(t)) + b["shift_mm"]
 ```
 
-**`datum help <name>`** prints the passages of the manuals about one thing: a builtin (`datum help compression_spring`), a code
+**`datum help <name>`** prints the passages of the manuals about one thing: a builtin (`datum help compression_spring`; `datum help builtins` lists all of
+them with their signatures, by section of the language reference), a code
 (`datum help E0422`), a section of the language reference (`datum help 9.6`), a command (`datum help assembly`), a whole short guide (`datum help quickstart`, `datum help mechanisms`), or [what `datum assembly` hands out](#what-datum-assembly-hands-out) (`datum help records`).
 It prints the few that say most, and of a long section its beginning and the list of what is in it; `--all` prints everything. The manuals are part of the program, so it needs no checkout. An unknown name is exit `2`, with the names that come close.
 
@@ -199,7 +200,7 @@ against `datum --help`.
 
 | Command | What it does |
 | --- | --- |
-| `datum help [<name>]` | The passages of the manuals about a builtin, an error code or a command; without a name the list of commands. See [What a command prints](#what-a-command-prints). |
+| `datum help [<name>]` | The passages of the manuals about a builtin, an error code or a command; `datum help builtins`: every builtin with its signature; without a name the list of commands. See [What a command prints](#what-a-command-prints). |
 | `datum check <PATH>` | Parse, type-check, compose-check. On success prints an `OK:` line. It also decides the requirements on where a part is (`point_distance`, `frame_angle`, `backtrack`), which need no geometry. Exit `0` accepted, `1` rejected or one of these is broken. |
 | `datum build <PATH> [-o <out>] [--ascii-stl] [--no-bed] [--printed-threads]` | Full pipeline: compile + geometry build + obligation discharge. With `-o` it writes STL, STEP, or a cutter SVG or DXF for a single laser-cut plate. With no `-o` it behaves like `check`. A single `emit` exports the emitted shape; multiple `emit`s with one `-o` is a usage error (exit `2`). A design with retained joints (`joint(...)`) runs every joint proof BEFORE writing: a FAIL writes nothing (exit `1`), an INDETERMINATE writes nothing (exit `3`) unless `--allow-indeterminate` (same for `export` and `assembly -o`). A builder feature built into a part but never joined (`W0723`) counts as INDETERMINATE. With several `emit`s every joint is proven inside the deliverable that holds both its parts (`Design::scoped_to` / `joint::report_for`). A design with SPRINGS (LANGUAGE.md §9.6) gates every write (`build -o`, `assembly -o`, `export`, `export --target fusion`) on its spring and statics proofs the same way: a FAIL exits `1` and writes nothing, an INDETERMINATE exits `3` and writes only with `--allow-indeterminate` (`src/spring_report.rs`). |
 | `datum verify <PATH> [--fem]` | Compile and discharge obligations against built geometry (no export). FEM obligations (`safety_factor` / `max_deflection`) are measured only with `--fem` (also on `build` / `export`); without it a design that has any exits `3`: `FEM obligations not run (datum simulate or --fem)` (`W0800`). `build -o … --fem` / `export … --fem` write their files FIRST, then run the FEM obligations (like the geometric ones): a FEM FAIL is exit `1` with the files already written. On a machine that moves, a `clearance` / `interference` line says where the machine stood (`as built, with rail #0 at …`), and `NOT CHECKED: the motion of …` names the motions only `datum assembly` sweeps. |

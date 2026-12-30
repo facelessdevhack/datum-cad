@@ -165,6 +165,7 @@ impl PyPartPrintability {
 #[pyclass(name = "PrintabilityReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyPrintabilityReport {
+    /// Every part is a closed solid.
     #[pyo3(get)]
     pub watertight: bool,
     #[pyo3(get)]
@@ -199,6 +200,7 @@ pub struct PyPrintabilityReport {
     pub build_dir: Vec<f64>,
     #[pyo3(get)]
     pub bed_z_mm: f64,
+    /// All parts together.
     #[pyo3(get)]
     pub bed_contact_mm2: f64,
     #[pyo3(get)]
@@ -211,14 +213,18 @@ pub struct PyPrintabilityReport {
     pub low_bed_adhesion: bool,
     #[pyo3(get)]
     pub max_stability_ratio: f64,
+    /// The limit that was asked for.
     #[pyo3(get)]
     pub max_overhang_deg: f64,
+    /// The steepest that was found: 0 a wall, 90 a ceiling.
     #[pyo3(get)]
     pub worst_overhang_deg: f64,
     #[pyo3(get)]
     pub overhang_area_mm2: f64,
+    /// The faces that are steeper than `max_overhang_deg` and stand on nothing.
     #[pyo3(get)]
     pub overhangs: Vec<PyOverhangRegion>,
+    /// The same numbers for each part.
     #[pyo3(get)]
     pub parts: Vec<PyPartPrintability>,
     #[pyo3(get)]

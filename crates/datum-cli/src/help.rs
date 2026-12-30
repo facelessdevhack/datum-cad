@@ -1,7 +1,8 @@
 //! `datum help <name>`: what the manuals say about ONE thing. They are far too long to read for
 //! a signature, so they are part of the program and only the passages about the name are printed:
 //! a builtin or any other name of the language, an error code, a section (`9.6`), a command, the verdicts
-//! `NO-ORDER` and `INDETERMINATE`, one of the two short guides, or the records of `datum assembly --json`.
+//! `NO-ORDER` and `INDETERMINATE`, one of the two short guides, the records of `datum assembly --json`, or
+//! the list of all builtins.
 
 use std::process::ExitCode;
 
@@ -15,6 +16,18 @@ const GUIDES: [(&str, &str); 2] = [
 
 /// The section of CLI.md on what `datum assembly` hands out, as `datum help records`.
 const RECORDS: (&str, &str) = ("records", "What `datum assembly` hands out");
+
+/// `datum help builtins`: the signatures in the tables of LANGUAGE.md.
+const BUILTINS: &str = "builtins";
+
+/// What the second column of a table of signatures is called.
+const SIGNATURE_COLUMN: [&str; 5] = [
+    "Signature",
+    "Arity",
+    "Arguments",
+    "Argument types",
+    "Argument types in order",
+];
 
 const CLI: Manual = Manual {
     name: "CLI.md",
@@ -256,22 +269,30 @@ impl Block {
         }
     }
 
+    /// The cells of a row.
+    fn cells(&self) -> Vec<&'static str> {
+        let mut rest = self.text.trim_matches('|');
+        let mut cells = Vec::new();
+        while !rest.is_empty() {
+            let end = cell_end(rest);
+            cells.push(rest[..end].trim());
+            rest = rest.get(end + 1..).unwrap_or("");
+        }
+        cells
+    }
+
     fn print(&self) -> String {
         match self.kind {
-            Kind::Row => {
-                let mut rest = self.text.trim_matches('|');
-                let mut cells = Vec::new();
-                while !rest.is_empty() {
-                    let end = cell_end(rest);
-                    cells.push(rest[..end].trim());
-                    rest = rest.get(end + 1..).unwrap_or("");
-                }
-                format!("  {}\n", unlinked(&cells.join(" | ")).replace("\\|", "|"))
-            }
+            Kind::Row => format!("  {}\n", unescaped(&unlinked(&self.cells().join(" | ")))),
             Kind::Text => indented(&unlinked(self.text)),
             Kind::Code => indented(self.text),
         }
     }
+}
+
+/// A `|` inside a cell is written `\|`.
+fn unescaped(cell: &str) -> String {
+    cell.replace("\\|", "|")
 }
 
 /// Where the first cell of a table row ends (`\|` is part of it).
@@ -427,6 +448,97 @@ fn about(name: &str, all: bool) -> Option<String> {
     Some(out)
 }
 
+/// A signature in a table of LANGUAGE.md.
+struct Form {
+    /// The title of the numbered section it stands in.
+    section: &'static str,
+    /// Which table of the manual.
+    table: usize,
+    signature: String,
+    returns: Option<&'static str>,
+}
+
+/// `f(a)` and `f(a, b)` as one, `f(a[, b])`, if that is how they differ.
+fn with_optional(short: &str, long: &str) -> Option<String> {
+    let start = short.strip_suffix(')')?;
+    let more = long.strip_prefix(start)?.strip_suffix(')')?;
+    Some(format!("{start}[{more}])"))
+}
+
+/// Every signature in the tables of LANGUAGE.md, in their order.
+fn forms() -> Vec<Form> {
+    let blocks = LANGUAGE.blocks();
+    let tables = blocks.chunk_by(|a, b| (a.kind, a.section) == (b.kind, b.section));
+    let mut forms = Vec::new();
+    let mut section = "";
+    for (table, rows) in tables.enumerate() {
+        let [header, rows @ ..] = rows else { continue };
+        if !section_number(header.section).is_empty() {
+            section = header.section.split(" — ").next().unwrap_or_default();
+        }
+        let columns = header.cells();
+        let of_signatures = columns.get(1).is_some_and(|c| SIGNATURE_COLUMN.contains(c));
+        if header.kind != Kind::Row || !of_signatures {
+            continue;
+        }
+        let result = columns
+            .iter()
+            .position(|c| ["Returns", "Result"].contains(c));
+        for row in rows {
+            let cells = row.cells();
+            let returns = result
+                .and_then(|i| cells.get(i))
+                .and_then(|cell| Block::spans(cell).next())
+                .filter(|result| !["Unit", "()"].contains(result));
+            for span in Block::spans(cells[0]).filter(|s| s.contains('(')) {
+                let signature = unescaped(span).replace(" [", "[");
+                let last = forms.last_mut().filter(|f: &&mut Form| f.table == table);
+                let both = last.and_then(|f| Some((with_optional(&f.signature, &signature)?, f)));
+                match both {
+                    Some((both, last)) => last.signature = both,
+                    None => forms.push(Form {
+                        section,
+                        table,
+                        signature,
+                        returns,
+                    }),
+                }
+            }
+        }
+    }
+    forms
+}
+
+/// All builtins, a line each. One that several tables have stands where most is said of it: in
+/// the last section that has it (`ride`: 9.4, not 9), there in the first table.
+fn builtins() -> String {
+    let forms = forms();
+    let home = |name: &str| {
+        let mut same = forms.iter().filter(|f| head(&f.signature) == name);
+        let section = same.clone().next_back()?.section;
+        same.find(|f| f.section == section).map(|f| f.table)
+    };
+    let mut out = String::from(
+        "Every builtin, by section of LANGUAGE.md. More: `datum help cylinder`, `datum help 8.1`.\n",
+    );
+    let mut under = "";
+    for form in &forms {
+        if home(head(&form.signature)) != Some(form.table) {
+            continue;
+        }
+        if form.section != under {
+            under = form.section;
+            out += &format!("\n{under}\n");
+        }
+        out += &form.signature;
+        if let Some(returns) = form.returns {
+            out += &format!(" -> {returns}");
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// The names `datum help` knows, for a word it does not.
 fn close_to(word: &str) -> Vec<String> {
     let blocks = [&LANGUAGE, &AUTHORING].map(Manual::blocks).concat();
@@ -436,7 +548,7 @@ fn close_to(word: &str) -> Vec<String> {
         .flat_map(Block::subjects)
         .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_') && n.len() > 1)
         .chain(GUIDES.map(|(name, _)| name))
-        .chain([RECORDS.0])
+        .chain([RECORDS.0, BUILTINS])
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -468,9 +580,9 @@ pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> Ex
     let [first, rest @ ..] = topic else {
         print!("{}", command.render_help());
         println!(
-            "\n`datum help <name>` also knows every builtin (`cylinder`), every error code (`E0422`), the \
-             sections of the\nlanguage reference (`9.6`), the verdicts `NO-ORDER` and `INDETERMINATE`, two short guides \
-             (`quickstart`,\n`mechanisms`) and the `records` of `datum assembly --json`."
+            "\n`datum help <name>` also knows every builtin (`cylinder`; all of them with their signatures: `builtins`), \
+             every\nerror code (`E0422`), the sections of the language reference (`9.6`), the verdicts `NO-ORDER` and \
+             `INDETERMINATE`,\ntwo short guides (`quickstart`, `mechanisms`) and the `records` of `datum assembly --json`."
         );
         return ExitCode::SUCCESS;
     };
@@ -481,6 +593,10 @@ pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> Ex
     }
     if first == RECORDS.0 {
         print!("{}", unlinked(CLI.section(RECORDS.1).unwrap_or_default()));
+        return ExitCode::SUCCESS;
+    }
+    if first == BUILTINS {
+        print!("{}", builtins());
         return ExitCode::SUCCESS;
     }
     // `datum help calibrate record`.
@@ -526,9 +642,9 @@ pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> Ex
 mod tests {
     use super::*;
 
-    /// Every name the type checker reserves for a builtin: whichever of the words quoted in its
+    /// Every name the type checker knows as a builtin: whichever of the words quoted in its
     /// source it says yes to.
-    fn builtins() -> Vec<&'static str> {
+    fn reserved() -> Vec<&'static str> {
         let source = include_str!("../../datum-core/src/typeck.rs");
         let mut names: Vec<&str> = source
             .split('"')
@@ -537,7 +653,9 @@ mod tests {
                     && w.bytes()
                         .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
             })
-            .filter(|w| datum_core::typeck::is_builtin_name(w))
+            .filter(|w| {
+                datum_core::typeck::is_builtin_name(w) || datum_core::typeck::is_yielding_builtin(w)
+            })
             .collect();
         names.sort_unstable();
         names.dedup();
@@ -546,7 +664,7 @@ mod tests {
 
     #[test]
     fn every_builtin_has_an_entry_of_its_own() {
-        let names = builtins();
+        let names = reserved();
         assert!(names.len() > 120, "{}", names.len());
         let without: Vec<&str> = names
             .into_iter()
@@ -555,9 +673,45 @@ mod tests {
         assert!(without.is_empty(), "only mentioned: {without:?}");
     }
 
+    // Value: protects=`datum help builtins` is complete and short enough to be read at the start of a task; fails_when=a builtin of the compiler has no row with its signature in LANGUAGE.md, a name stands under two sections, or the list grows past 7.5 KB; why_new=to find a builtin whose name one does not know, one had to search 390 KB; seam=none; no_claim=that the signatures are right
+    #[test]
+    fn the_list_of_builtins_is_complete_and_short() {
+        let list = builtins();
+        let mut under = "";
+        let mut listed: Vec<(&str, &str)> = Vec::new();
+        for line in list.lines().skip(1) {
+            if !section_number(line).is_empty() {
+                under = line;
+            } else if !line.is_empty() {
+                listed.push((head(line), under));
+            }
+        }
+        listed.sort_unstable();
+        listed.dedup();
+        for pair in listed.windows(2) {
+            assert_ne!(pair[0].0, pair[1].0, "{pair:?}");
+        }
+        let without: Vec<&str> = reserved()
+            .into_iter()
+            // `turning(…)` stands in the signature of `screw`, its only place.
+            .filter(|name| *name != "turning" && !listed.iter().any(|(listed, _)| listed == name))
+            .collect();
+        assert!(without.is_empty(), "in no table: {without:?}");
+        assert!(list.len() < 7500, "{} bytes", list.len());
+        for line in [
+            "cylinder(diameter, height, axis) -> Solid",
+            "ride(track, path, links, phase[, tensioner][, wheels])",
+            "panel_mount(hole, part[, nut])",
+            "text_width(content, height[, stroke: | font:]) -> Length",
+            "cap_screw(size, length)",
+        ] {
+            assert!(list.lines().any(|l| l == line), "{line}\n{list}");
+        }
+    }
+
     #[test]
     fn an_answer_stays_short() {
-        for name in builtins() {
+        for name in reserved() {
             let text = about(name, false).expect(name);
             assert!(text.len() < 3 * ENOUGH, "{name}: {} bytes", text.len());
             assert!(

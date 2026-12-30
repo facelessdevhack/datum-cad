@@ -64,6 +64,7 @@ datum export machine.datum -o out           # one STL and STEP for each part, an
 datum inspect part.stl                      # volume, box, faces; --section z=5, --ray x,y,z:dx,dy,dz
 datum draw part.datum -o part.png           # four views to look at
 datum help cylinder                         # a builtin, an error code (E0422) or a command
+datum help builtins                         # all builtins with their signatures, 7 KB
 ```
 
 - Exit `0` passed, `1` fix the design, `2` fix the command, `3` something could not be measured: not a pass.

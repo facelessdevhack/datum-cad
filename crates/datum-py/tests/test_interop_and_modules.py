@@ -932,6 +932,51 @@ class TestApiErgonomicsAndHelp(unittest.TestCase):
         self.assertIn("E0368", e_help)
         self.assertNotIn("was not found", e_help)
 
+    def test_help_answers_every_public_name(self) -> None:
+        # Whatever a class of the module offers is found by its bare name.
+        owners: dict[str, list[str]] = {}
+        for cls_name in datum.__all__:
+            cls = getattr(datum, cls_name)
+            self.assertNotIn("Unknown", datum.help(cls_name), cls_name)
+            if inspect.isclass(cls):
+                for member in dir(cls):
+                    if not member.startswith("_"):
+                        owners.setdefault(member, []).append(cls_name)
+        self.assertGreater(len(owners), 350)
+        for member, classes in owners.items():
+            answer = datum.help(member)
+            for cls_name in classes:
+                self.assertIn(f"{cls_name}.{member}", answer)
+                dotted = datum.help(f"{cls_name}.{member}")
+                self.assertTrue(dotted.startswith(f"{cls_name}.{member}"), dotted)
+                # More than the name: a type, or at least a sentence.
+                self.assertGreater(len(dotted), len(f"{cls_name}.{member}(): "), dotted)
+                self.assertNotIn("<attribute", dotted)
+            is_topic = member in datum.__all__ or member in ("history", "printability")
+            if len(classes) == 1 and not is_topic:
+                self.assertEqual(answer, datum.help(f"{classes[0]}.{member}"))
+            elif not is_topic:
+                lines = answer.split("\n\n")[0].splitlines()
+                self.assertEqual(len(lines), len(classes), answer)
+
+    def test_help_on_a_name_of_several_classes_is_short(self) -> None:
+        self.assertEqual(
+            datum.help("accepted"),
+            "CheckReport.accepted: bool\n\n"
+            "No errors. Says nothing about obligations: they are only counted here.",
+        )
+        lines = datum.help("measure").splitlines()
+        self.assertTrue(
+            lines[0].startswith("Design.measure(include_hardware=False) -> Measurements — "),
+            lines[0],
+        )
+        # A function of the module comes first and whole, then the methods of that name.
+        answer = datum.help("distance")
+        self.assertTrue(answer.startswith(datum.help(datum.distance)), answer)
+        self.assertIn("\n\nDesign.distance(a, b=None) -> DistanceResult — ", answer)
+        # A slip of the pen leads to the method.
+        self.assertIn("check_sweep", datum.help("chek_sweep"))
+
     def test_all_public_functions_have_docs_and_clean_signatures(self) -> None:
         forbidden_param_names = {"first", "second", "third"}
         checked = 0

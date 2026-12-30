@@ -60,6 +60,7 @@ fn fmt_origin_side(body: Option<&str>, face: Option<&PyFaceOrigin>) -> String {
 #[pyclass(name = "DistanceResult", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyDistanceResult {
+    /// `0.0` for touching and for overlapping shapes.
     #[pyo3(get)]
     pub distance_mm: f64,
     #[pyo3(get)]
@@ -99,6 +100,7 @@ impl PyDistanceResult {
 pub struct PyOverlapResult {
     #[pyo3(get)]
     pub volume_mm3: f64,
+    /// The shapes share a volume, not only a face.
     #[pyo3(get)]
     pub overlaps: bool,
     #[pyo3(get)]
@@ -195,10 +197,12 @@ pub struct PySectionLoopInfo {
     pub body: String,
     #[pyo3(get)]
     pub closed: bool,
+    /// `(n, 2)` along `u_axis` and `v_axis` of the section, in mm.
     #[pyo3(get)]
     pub points_2d: PyArrayBuffer,
     #[pyo3(get)]
     pub points_3d: PyArrayBuffer,
+    /// What the loop encloses, holes not taken off.
     #[pyo3(get)]
     pub area_mm2: f64,
     #[pyo3(get)]
@@ -230,16 +234,20 @@ pub struct PySectionResult {
     pub plane_origin: Vec<f64>,
     #[pyo3(get)]
     pub plane_normal: Vec<f64>,
+    /// The direction in space of the first 2-D coordinate.
     #[pyo3(get)]
     pub u_axis: Vec<f64>,
+    /// The direction in space of the second 2-D coordinate.
     #[pyo3(get)]
     pub v_axis: Vec<f64>,
     #[pyo3(get)]
     pub bodies: Vec<String>,
     #[pyo3(get)]
     pub curves: Vec<PySectionCurveInfo>,
+    /// The outlines, those of holes too.
     #[pyo3(get)]
     pub loops: Vec<PySectionLoopInfo>,
+    /// The area of the material: holes are taken off.
     #[pyo3(get)]
     pub total_area_mm2: f64,
 }
@@ -321,8 +329,10 @@ enum FaceOriginSlot {
 #[pyclass(name = "RayHit", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyRayHit {
+    /// Which of the rays that were given.
     #[pyo3(get)]
     pub ray_index: usize,
+    /// From the start of the ray.
     #[pyo3(get)]
     pub distance_mm: f64,
     #[pyo3(get)]

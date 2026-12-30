@@ -48,6 +48,7 @@ pub struct PyCollisionPairInfo {
     /// Measured common volume in mm³, when obtained.
     #[pyo3(get)]
     pub overlap_mm3: Option<f64>,
+    /// `"PASS"`, `"FAIL"`, or `"INDETERMINATE"`: not measured.
     #[pyo3(get)]
     pub status: String,
     #[pyo3(get)]
@@ -108,12 +109,16 @@ impl PyHardwareCollisionInfo {
 #[pyclass(name = "CollisionCheckReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyCollisionCheckReport {
+    /// `False` also where something could not be measured.
     #[pyo3(get)]
     pub passed: bool,
+    /// A pair overlaps by more than contact.
     #[pyo3(get)]
     pub has_collision: bool,
+    /// Every pair of parts, also those that passed.
     #[pyo3(get)]
     pub pairs: Vec<PyCollisionPairInfo>,
+    /// The pairs that collide.
     #[pyo3(get)]
     pub failed_pairs: Vec<PyCollisionPairInfo>,
     #[pyo3(get)]
@@ -195,6 +200,7 @@ impl PySweepCollisionInfo {
 #[pyclass(name = "SweepCheckReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PySweepCheckReport {
+    /// `False` also where a step could not be measured. Between the steps nothing is measured.
     #[pyo3(get)]
     pub passed: bool,
     #[pyo3(get)]
@@ -205,6 +211,7 @@ pub struct PySweepCheckReport {
     pub first_collision_step: Option<usize>,
     #[pyo3(get)]
     pub first_collision_fraction: Option<f64>,
+    /// One entry for each pair and step that did not pass.
     #[pyo3(get)]
     pub collisions: Vec<PySweepCollisionInfo>,
     #[pyo3(get)]
@@ -240,6 +247,7 @@ pub struct PyLoosePartInfo {
     pub name: String,
     #[pyo3(get)]
     pub reason: String,
+    /// The directions in which nothing holds it.
     #[pyo3(get)]
     pub free_dofs: Vec<String>,
 }
@@ -311,14 +319,19 @@ impl PyRestContactInfo {
 #[pyclass(name = "RetentionCheckReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyRetentionCheckReport {
+    /// `False` also where something could not be measured.
     #[pyo3(get)]
     pub passed: bool,
+    /// Parts that no connector joins to the rest.
     #[pyo3(get)]
     pub disconnected: Vec<String>,
+    /// Parts that can come off or move.
     #[pyo3(get)]
     pub loose: Vec<PyLoosePartInfo>,
+    /// What holds each part that a joint leaves movable.
     #[pyo3(get)]
     pub claims: Vec<PyRetentionClaimInfo>,
+    /// The contact of each `rest(…)`.
     #[pyo3(get)]
     pub rests: Vec<PyRestContactInfo>,
     #[pyo3(get)]
@@ -379,17 +392,21 @@ impl PyInsertionStepInfo {
 #[pyclass(name = "InsertionCheckReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyInsertionCheckReport {
+    /// An order was found. `False` also where none was found and none ruled out.
     #[pyo3(get)]
     pub passed: bool,
     /// `"ORDERED"`, `"BLOCKED"`, or `"INDETERMINATE"`.
     #[pyo3(get)]
     pub outcome: String,
+    /// The parts in the order they are put together.
     #[pyo3(get)]
     pub order: Vec<String>,
+    /// Parts that have no way in, or none was found.
     #[pyo3(get)]
     pub blocked: Vec<String>,
     #[pyo3(get)]
     pub steps: Vec<PyInsertionStepInfo>,
+    /// Screws and nuts that have no way in, or none was found, each with the reason.
     #[pyo3(get)]
     pub stuck_hardware: Vec<String>,
     #[pyo3(get)]
@@ -425,16 +442,19 @@ impl PyInsertionCheckReport {
 #[pyclass(name = "FastenerAccessInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyFastenerAccessInfo {
+    /// Its designation.
     #[pyo3(get)]
     pub fastener: String,
     #[pyo3(get)]
     pub part_a: String,
     #[pyo3(get)]
     pub part_b: String,
+    /// `"PASS"`, `"FAIL"`, or `"INDETERMINATE"`: not measured.
     #[pyo3(get)]
     pub status: String,
     #[pyo3(get)]
     pub reachable: bool,
+    /// The part that is in the way of the tool.
     #[pyo3(get)]
     pub blocker: Option<String>,
     #[pyo3(get)]
@@ -454,8 +474,10 @@ impl PyFastenerAccessInfo {
 #[pyclass(name = "AccessibilityCheckReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyAccessibilityCheckReport {
+    /// `False` also where something could not be measured.
     #[pyo3(get)]
     pub passed: bool,
+    /// A tool cannot reach a screw.
     #[pyo3(get)]
     pub has_obstruction: bool,
     #[pyo3(get)]
@@ -493,6 +515,7 @@ pub struct PyMotionPairInfo {
     pub part_a: String,
     #[pyo3(get)]
     pub part_b: String,
+    /// `"PASS"`, `"FAIL"`, or `"INDETERMINATE"`: not measured.
     #[pyo3(get)]
     pub status: String,
     /// Driver value (mm or rad) at the first collision, when applicable.
@@ -543,6 +566,7 @@ impl PyMotionGapInfo {
 #[pyclass(name = "MotionSweepInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyMotionSweepInfo {
+    /// The joint that drives, such as `"rail #0"`.
     #[pyo3(get)]
     pub joint: String,
     /// Lower sweep bound in canonical joint units (mm or rad).
@@ -553,14 +577,19 @@ pub struct PyMotionSweepInfo {
     pub hi: f64,
     #[pyo3(get)]
     pub samples: usize,
+    /// `"PASS"`, `"FAIL"`, or `"INDETERMINATE"`: not measured.
     #[pyo3(get)]
     pub status: String,
+    /// The pairs that did not pass, with where the drive stands.
     #[pyo3(get)]
     pub colliding_pairs: Vec<PyMotionPairInfo>,
+    /// The smallest gap of each pair that the drive moves.
     #[pyo3(get)]
     pub gaps: Vec<PyMotionGapInfo>,
+    /// Joints that are driven past their range.
     #[pyo3(get)]
     pub out_of_range: Vec<String>,
+    /// Where a linkage does not close (mm or rad of the drive).
     #[pyo3(get)]
     pub unsolved: Vec<f64>,
     #[pyo3(get)]
@@ -586,14 +615,19 @@ impl PyMotionSweepInfo {
 #[pyclass(name = "MotionCheckReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyMotionCheckReport {
+    /// `False` also where something could not be measured.
     #[pyo3(get)]
     pub passed: bool,
+    /// `"PASS"`, `"FAIL"`, or `"INDETERMINATE"`: not measured.
     #[pyo3(get)]
     pub status: String,
+    /// How many drives there are. Each is moved with the others standing still.
     #[pyo3(get)]
     pub independent_dofs: usize,
+    /// Joints whose motion was not checked.
     #[pyo3(get)]
     pub unswept: Vec<String>,
+    /// One for each drive.
     #[pyo3(get)]
     pub sweeps: Vec<PyMotionSweepInfo>,
     #[pyo3(get)]

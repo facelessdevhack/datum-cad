@@ -203,9 +203,10 @@ pub(crate) fn read_calibration(file: &Path) -> datum_core::calibration::discover
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// What the manuals say about one name: a builtin (`datum help cylinder`), an error code
-    /// (`datum help E0422`), a section of the language reference (`datum help 9.6`), a command
-    /// (`datum help build`), or a short guide (`datum help quickstart`, `datum help mechanisms`).
+    /// What the manuals say about one name: a builtin (`datum help cylinder`; all of them:
+    /// `datum help builtins`), an error code (`datum help E0422`), a section of the language
+    /// reference (`datum help 9.6`), a command (`datum help build`), or a short guide
+    /// (`datum help quickstart`, `datum help mechanisms`).
     ///
     /// Exits 2 for a name the manuals do not know, with those close to it.
     Help {

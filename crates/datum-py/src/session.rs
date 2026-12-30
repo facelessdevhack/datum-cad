@@ -1197,21 +1197,25 @@ impl PyBody {
 
 #[pymethods]
 impl PyBody {
+    /// The variable name of the part in `assembly(…)`.
     #[getter]
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// `"part"`, `"reference"`, `"environment"` (`place(…)`), `"fastener"`, `"nut"` or `"spring"`.
     #[getter]
     pub fn kind(&self) -> &str {
         &self.kind
     }
 
+    /// A screw, washer, nut or spring that a connector puts in.
     #[getter]
     pub fn is_hardware(&self) -> bool {
         self.is_hardware
     }
 
+    /// A `reference(…)` or `place(…)`: a keep-out, a workpiece or a bought part, not a part to make.
     #[getter]
     pub fn is_environment(&self) -> bool {
         self.is_environment
@@ -1222,6 +1226,7 @@ impl PyBody {
         self.shape_id.map(|s| s.0)
     }
 
+    /// `None` if the design names none.
     #[getter]
     pub fn material(&self) -> Option<&str> {
         self.material.as_deref()
@@ -1246,6 +1251,7 @@ impl PyBody {
         self.joins.clone()
     }
 
+    /// In mm, in the frame of the assembly.
     #[getter]
     pub fn bbox_min(&self, py: Python<'_>) -> PyResult<[f64; 3]> {
         let session = Arc::clone(&self.session);
@@ -1259,6 +1265,7 @@ impl PyBody {
         Ok(min)
     }
 
+    /// In mm, in the frame of the assembly.
     #[getter]
     pub fn bbox_max(&self, py: Python<'_>) -> PyResult<[f64; 3]> {
         let session = Arc::clone(&self.session);
@@ -1719,6 +1726,7 @@ impl PyFaceRef {
         self.face_index
     }
 
+    /// The surface: `"plane"`, `"cylinder"`, …
     #[getter]
     pub fn kind(&self) -> &str {
         &self.kind
@@ -1744,6 +1752,7 @@ impl PyFaceRef {
         self.bbox_max
     }
 
+    /// The source line and operation that made the face.
     #[getter]
     pub fn origin(&self) -> PyFaceOrigin {
         self.origin.clone()

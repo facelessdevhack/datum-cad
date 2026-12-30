@@ -586,6 +586,7 @@ impl PyDatumModule {
         self.lookup_fn(name)
     }
 
+    /// The function `name`, also where a name of the module hides it (`check`, `source`, …).
     pub fn get(&self, name: &str) -> PyResult<PyDatumFunction> {
         self.lookup_fn(name)
     }
@@ -616,6 +617,7 @@ impl PyDatumModule {
         names
     }
 
+    /// The names of all functions.
     #[getter]
     pub fn functions(&self) -> Vec<String> {
         self.inner
@@ -625,6 +627,7 @@ impl PyDatumModule {
             .collect()
     }
 
+    /// The names of the `pub` functions.
     #[getter]
     pub fn public_functions(&self) -> Vec<String> {
         self.inner
@@ -644,6 +647,7 @@ impl PyDatumModule {
         &self.inner.source_map.text
     }
 
+    /// Each `context` with its type, default and the functions that read it.
     #[getter]
     pub fn contexts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let mut items = Vec::with_capacity(self.inner.contexts.len());
@@ -684,7 +688,7 @@ impl PyDatumModule {
     }
 
     /// Evaluate `fn main` (if declared) with optional parameter overrides and return
-    /// its first emitted deliverable as a [`PyDesign`].
+    /// its first emitted deliverable as a [`Design`].
     #[pyo3(signature = (overrides=None))]
     pub fn eval_main(
         &self,
@@ -758,7 +762,7 @@ impl PyDatumModule {
 // Module-level entry functions
 // ---------------------------------------------------------------------------
 
-/// Load and typecheck a `.datum` file or module directory as a callable [`PyDatumModule`].
+/// Load and typecheck a `.datum` file or module directory as a callable [`DatumModule`].
 #[pyfunction]
 pub fn import_datum(py: Python<'_>, path: PathBuf) -> PyResult<PyDatumModule> {
     let loaded = py.detach(|| {
@@ -773,7 +777,7 @@ pub fn import_datum(py: Python<'_>, path: PathBuf) -> PyResult<PyDatumModule> {
     loaded.map_err(PyFileNotFoundError::new_err)
 }
 
-/// Load and typecheck in-memory `.datum` source text as a callable [`PyDatumModule`].
+/// Load and typecheck in-memory `.datum` source text as a callable [`DatumModule`].
 #[pyfunction]
 #[pyo3(signature = (source, name="<datum>"))]
 pub fn module_from_source(

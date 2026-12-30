@@ -104,6 +104,7 @@ impl PyThinWallInfo {
 #[pyclass(name = "WallAuditReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyWallAuditReport {
+    /// No wall is thinner than `min_mm`.
     #[pyo3(get)]
     pub passed: bool,
     #[pyo3(get)]
@@ -201,12 +202,14 @@ impl PyNoopFinding {
 #[pyclass(name = "NoopAuditReport", module = "datum._native", from_py_object)]
 #[derive(Clone)]
 pub struct PyNoopAuditReport {
+    /// Every cut and boolean changed a volume.
     #[pyo3(get)]
     pub passed: bool,
     #[pyo3(get)]
     pub tol_mm3: f64,
     #[pyo3(get)]
     pub checked_count: usize,
+    /// The operations that changed nothing.
     #[pyo3(get)]
     pub findings: Vec<PyNoopFinding>,
     #[pyo3(get)]

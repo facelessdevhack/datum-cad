@@ -932,6 +932,11 @@ let parts:   [Part]   = [a, b];          // a: Solid, b: Part  → joins to [Par
   non-list → `E0118`. At eval, an out-of-bounds index is a bounds-checked error (`E0396`–`E0398`
   band); there is no silent wraparound.
 
+| Builtin | Signature | Returns |
+|---|---|---|
+| `len(list)` | `([T])` | `Count` |
+| `concat(xs, ys, …)` | `([T], [T], …)`, two or more | `[T]` |
+
 **`len(list)`** takes exactly one positional list argument and returns `Count`. `len` is a
 builtin and wins over any user `fn len`. Wrong arity or a non-list argument → `E0118`.
 
