@@ -1878,10 +1878,14 @@ pub fn rack_drive_diagnostics(
             continue;
         }
         if -g.backlash > 2.0 * ON_RACK_MM {
+            let pinions = match d.gear_backlash {
+                0.0 => String::new(),
+                own => format!(" and the pinion's of {own:.4}mm"),
+            };
             out.push(bad(format!(
                 "the pinion is pressed into the rack at s = {:.4}mm: its pitch circle reaches \
                  {:.4}mm past the rack's pitch line, so its flanks overlap the rack teeth's by \
-                 {:.4}mm (the rack's own backlash of {:.4}mm counted) — move its centre away from \
+                 {:.4}mm (the rack's own backlash of {:.4}mm{pinions} counted) — move its centre away from \
                  the rack, or give `rack_along` more backlash",
                 g.s, -g.offset, -g.backlash, d.rack_backlash
             )));

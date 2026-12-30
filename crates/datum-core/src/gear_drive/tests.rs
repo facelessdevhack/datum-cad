@@ -1,5 +1,4 @@
 use super::*;
-use crate::gear::involute_profile;
 use crate::mechanism::rot_z_transform;
 use std::f64::consts::PI;
 
@@ -11,6 +10,7 @@ fn pair(module: f64, angle: f64, teeth: [u32; 2]) -> GearDrive {
         pressure_angle: angle.to_radians(),
         teeth: teeth[side],
         width: [4.0, 6.0][side],
+        backlash: 0.0,
     };
     GearDrive {
         gears: [gear(0), gear(1)],
@@ -24,14 +24,11 @@ fn outlines_cross(of: &GearDrive, distance: f64, turns: [f64; 2]) -> bool {
     let outline = |side: usize| -> Vec<[f64; 2]> {
         let (s, c) = turns[side].sin_cos();
         let x = [0.0, distance][side];
-        involute_profile(
-            of.gears[side].module,
-            of.gears[side].teeth,
-            of.gears[side].pressure_angle,
-        )
-        .into_iter()
-        .map(|(px, py)| [x + c * px - s * py, s * px + c * py])
-        .collect()
+        of.gears[side]
+            .profile()
+            .into_iter()
+            .map(|(px, py)| [x + c * px - s * py, s * px + c * py])
+            .collect()
     };
     let module = of.gears[0].module;
     let far = |side: usize| of.gears[side].pitch_radius() + module;
@@ -60,13 +57,20 @@ fn outlines_cross(of: &GearDrive, distance: f64, turns: [f64; 2]) -> bool {
 // seam=none
 #[test]
 fn the_play_and_the_phase_are_those_of_the_drawn_teeth() {
-    for (teeth, over, first) in [
-        ([20, 30], 0.10, 0.0),
-        ([20, 30], 0.30, 0.11),
-        ([17, 24], 0.20, 0.23),
-        ([40, 25], 0.05, -0.31),
+    for (teeth, over, first, thinner) in [
+        ([20, 30], 0.10, 0.0, [0.0; 2]),
+        ([20, 30], 0.30, 0.11, [0.0; 2]),
+        ([17, 24], 0.20, 0.23, [0.0; 2]),
+        ([40, 25], 0.05, -0.31, [0.0; 2]),
+        ([20, 30], 0.0, 0.11, [0.1, 0.06]),
+        ([17, 24], 0.15, 0.23, [0.0, 0.2]),
+        // (Closer than the pitch circles, which only thinner teeth can be.)
+        ([40, 25], -0.1, -0.31, [0.15, 0.1]),
     ] {
-        let of = pair(1.0, 20.0, teeth);
+        let mut of = pair(1.0, 20.0, teeth);
+        for (gear, thinner) in of.gears.iter_mut().zip(thinner) {
+            gear.backlash = thinner;
+        }
         let distance = of.nominal_distance() + over;
         // The second gear is drawn at an arbitrary angle and repaired by what is read.
         for second in [0.0, 0.05, 0.4] {

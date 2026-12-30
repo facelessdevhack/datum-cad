@@ -269,6 +269,7 @@ fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
         pressure_angle: 30f64.to_radians(),
         teeth: 24,
         width: 6.0,
+        backlash: 0.0,
     };
     let drive = GearDrive {
         gears: [gear; 2],

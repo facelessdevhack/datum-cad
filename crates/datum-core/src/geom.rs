@@ -4722,6 +4722,7 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
             pressure_angle,
             width,
             helix_angle,
+            backlash,
         } => {
             finite_param(module.value, "gear module", span)?;
             finite_param(width.value, "gear width", span)?;
@@ -4753,6 +4754,18 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                      the tooth sweep impractical and the loft prohibitively large)",
                     "E0421",
                 );
+            }
+            if let Some(backlash) = backlash {
+                finite_param(backlash.value, "gear backlash", span)?;
+                let z = teeth.value.round() as u32;
+                if let Err(why) = crate::gear::check_backlash(
+                    module.value,
+                    z,
+                    pressure_angle.value,
+                    backlash.value,
+                ) {
+                    return reject(&why, "E0404");
+                }
             }
         }
         _ => {}
@@ -8264,9 +8277,12 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 pressure_angle,
                 width,
                 helix_angle,
+                backlash,
             } => {
                 let z = teeth.value.round() as u32;
-                let profile = crate::gear::involute_profile(module.value, z, pressure_angle.value);
+                let thinner = backlash.map_or(0.0, |b| b.value);
+                let profile =
+                    crate::gear::involute_profile(module.value, z, pressure_angle.value, thinner);
                 let r = crate::gear::gear_radii(module.value, z, pressure_angle.value);
                 let twist = crate::gear::helix_twist(width.value, helix_angle.value, r.pitch);
                 self.backend

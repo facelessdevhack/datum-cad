@@ -4393,11 +4393,20 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
-        // width); helical: + a helix angle. Both yield a Solid.
-        "spur_gear" => b(
-            vec![Type::length(), Type::count(), Type::angle(), Type::length()],
-            Type::Solid,
-        ),
+        // width [, backlash]); helical: + a helix angle. Both yield a Solid.
+        "spur_gear" => Builtin {
+            required: Some(4),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::count(),
+                    Type::angle(),
+                    Type::length(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
         // Printed metric threads (diameter, pitch, length / depth [, clearance]) -> a Solid:
         // the screw and the solid that cuts its threaded hole; the optional clearance changes
         // the flank gap against the tested thread. Bad dimensions are the evaluator's E0499.

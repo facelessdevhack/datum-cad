@@ -9,7 +9,7 @@
 
 use crate::assembly::Transform;
 use crate::collide::{cross, dot, sub};
-use crate::gear::{gear_radii, GearRadii};
+use crate::gear::{gear_radii, involute_profile, GearRadii};
 use crate::ir::ShapeId;
 use crate::span::Span;
 
@@ -30,6 +30,8 @@ pub struct Gear {
     pub pressure_angle: f64,
     pub teeth: u32,
     pub width: f64,
+    /// How much thinner its teeth are, along the pitch circle.
+    pub backlash: f64,
 }
 
 impl Gear {
@@ -39,6 +41,11 @@ impl Gear {
 
     pub fn radii(&self) -> GearRadii {
         gear_radii(self.module, self.teeth, self.pressure_angle)
+    }
+
+    /// Its outline as it is drawn.
+    pub fn profile(&self) -> Vec<(f64, f64)> {
+        involute_profile(self.module, self.teeth, self.pressure_angle, self.backlash)
     }
 
     /// The farthest point of the gear from its frame's origin.

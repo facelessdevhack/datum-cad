@@ -606,9 +606,13 @@ fn kind_atoms(
             pressure_angle,
             width,
             helix_angle,
+            backlash,
         } => {
             k.push(Atom::Tag("gear"));
             quantities(k, &[module, teeth, pressure_angle, width, helix_angle]);
+            if let Some(backlash) = backlash {
+                quantities(k, &[backlash]);
+            }
         }
         ShapeKind::SweptVolume {
             direction,

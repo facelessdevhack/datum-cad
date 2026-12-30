@@ -1553,7 +1553,7 @@ All take **positional arguments only**.
 | `insertion_channel_fit(base, insert, entry_face, depth, fit)` | `(Solid, Solid, FaceSet, Length, FitClass)` | `Solid` |
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `swept_volume(solid, dx, dy, dz, travel[, clearance])` | `(Solid, n, n, n, Length[, Length])` | `Solid` |
-| `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
+| `spur_gear(module, teeth, pressure_angle, width[, backlash])` | `(Length, Count, Angle, Length[, Length])` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2245,7 +2245,10 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
-  is what `center_distance`/`mesh` read.
+  is what `center_distance`/`mesh` read. `backlash` (default 0) makes every tooth that much thinner, measured along
+  the pitch circle and taken half from each flank; the pitch circle, the tips and the roots stay. Two gears at
+  `center_distance` have the `backlash` of both as play (`rack_along` counts its own the same way). It is `0` …
+  `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most).
 - `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
   (FDM) metric thread pair** with clearances taken from tested printable threads (M5×0.8 … M12×1.75).
   Both are the ISO 68-1 external profile (crest flat P/8, root radius H/6, minor d3) scaled
@@ -4031,11 +4034,11 @@ pose). Proven on the assembled pose (`datum check`): the gear's axis lies along 
 width, on its pivot's axis, its centre at the pitch point's `s` — each within 0.001 mm, an angle
 by what it moves at the gear's farthest point — and `r` (plus at most half a
 module of backlash offset; closer only as far as the rack's own `backlash` keeps the flanks
-apart, and at most a quarter of the module) from the pitch line along the teeth's direction, its face over the
+apart, together with the pinion's, and at most a quarter of the module) from the pitch line along the teeth's direction, its face over the
 rack's (`E0526`); over the `rail_along`'s whole range the pinion stays on the rack's teeth, at
 most half a tooth pitch past its first and last tooth,
 and the `rail_along` and the `pivot` are in one emitted assembly (both `E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
-within the backlash the centre offset and the rack's own `backlash` leave, else `E0527` (a tooth on a tooth), naming the turn
+within the backlash the centre offset and the own `backlash` of rack and pinion leave, else `E0527` (a tooth on a tooth), naming the turn
 that fixes it. On a closed path the rack's teeth are read in the rack's own lap, which may cross
 the path's seam. A rack all round the loop closes with its last tooth a pitch before its first:
 size the loop so its pitch line rolls a whole number of pitches a lap (within 0.001 mm the rack is

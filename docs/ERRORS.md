@@ -4099,7 +4099,7 @@ disambiguation.
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
 | E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
-| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `bore_hole has no blank to drill into` |
+| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
 | E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
@@ -4196,8 +4196,10 @@ disambiguation.
   (two shafts) has no defined interference. **Fix:** pair exactly one hole (uppercase, e.g. `H7`)
   with one shaft (lowercase, e.g. `g6`/`p6`/`s6`).
 - **`E0404` (check / geom): degenerate gear.** A gear with `< 1` tooth, non-positive module/width, or a
-  pressure angle outside `(0°, 85°)`. **Fix:** give a real tooth count (≥ 1; ≥ 8 is the usual
-  `require`), positive module/width, and a pressure angle like `20deg`.
+  pressure angle outside `(0°, 85°)`, or a `backlash` (how much thinner each tooth is, along the pitch
+  circle) that is negative, more than half of the tooth (`π · module / 4`) or so much that the teeth end in a
+  point. **Fix:** give a real tooth count (≥ 1; ≥ 8 is the usual
+  `require`), positive module/width, a pressure angle like `20deg`, and a `backlash` up to what the error names.
 - **`E0421` (check / geom): helix angle too steep.** A helical gear's helix angle exceeds 45°. **Fix:** keep
   the helix angle ≤ 45°.
 - **`E0422` (check / geom): degenerate box, cylinder or bore.** A `box(x, y, z)` with a zero or negative
@@ -4980,7 +4982,7 @@ centre at the pitch point's `s` along the path — each within 0.001 mm, an angl
 it moves the gear's farthest point (the tip circle over the face width: 0.008° on a 6 mm tip
 radius, 4 mm wide) — and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
 at most half a module outward (that is backlash) or a quarter of the module inward (the room
-between tips and roots), an inward offset taking `2 · offset · tan α` of the rack's own backlash:
+between tips and roots), an inward offset taking `2 · offset · tan α` of the own `backlash` of rack and pinion:
 `the pinion is pressed into the rack` past either; its face
 overlaps the rack's. Over the
 `rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
@@ -5003,7 +5005,7 @@ whole number of tooth pitches a lap, or give the mesh more backlash; emit the tr
 
 On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the
 pinion's gap than half the backlash (`2 · offset · tan α` from the centre offset plus
-`rack_along`'s own `backlash`, shared by both flanks): the teeth would collide, at worst tooth
+the own `backlash` of `rack_along` and `spur_gear`, shared by both flanks): the teeth would collide, at worst tooth
 on tooth. On a loop that is the tooth of the rack's own lap, also past the path's seam. The rack's teeth are spaced by the pitch line's rolling advance from `s0`, the
 pinion's by its pitch; the message gives the error along the pitch line, as a fraction of a tooth pitch, and the turn of the pinion about its own axis (or
 the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by the stated angle
