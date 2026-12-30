@@ -678,8 +678,8 @@ fn drawn_circle(seed: u64) -> Known {
     let glued = |a: &str, b: &str, at: &str| {
         format!("    glue(provide({a}, Fit {{ d: 1mm }}, {at}), provide({b}, Fit {{ d: 1mm }}, {at}));\n")
     };
-    for i in 0..n {
-        let stands = if up[i] { (12.0, 20.0) } else { (0.0, 8.0) };
+    for (i, &lifts) in up.iter().enumerate() {
+        let stands = if lifts { (12.0, 20.0) } else { (0.0, 8.0) };
         let block = slab((mid(i) - 4.0, mid(i) + 4.0), (-4.0, 4.0), stands);
         joints += &format!(
             "    nest(provide(plate.s{i}, Fit {{ d: 1mm }}, {at}), provide(p{i}.foot, Fit {{ d: 1mm }}, {at}));\n",
@@ -688,7 +688,7 @@ fn drawn_circle(seed: u64) -> Known {
         members.push((format!("p{i}"), Some(i)));
         // A lid beyond all arms.
         if r.within(0.0, 1.0) < 0.2 {
-            let (z, post) = if up[i] {
+            let (z, post) = if lifts {
                 ((23.0, 25.0), (20.0, 25.0))
             } else {
                 ((-5.0, -3.0), (-5.0, 0.0))
@@ -699,17 +699,17 @@ fn drawn_circle(seed: u64) -> Known {
                 slab(across, (8.0, 12.0), post),
             );
             body += &format!("    let lid{i} = fuse({over}, {post});\n");
-            let at = if up[i] { 20.0 } else { 0.0 };
+            let at = if lifts { 20.0 } else { 0.0 };
             let at = format!("move(up(1mm, 0mm, 1mm), {:.1}mm, 10mm, {at:.1}mm)", mid(i));
             joints += &glued(&format!("plate.l{i}"), &format!("lid{i}.foot"), &at);
             members.push((format!("lid{i}"), None));
-            below.push(if up[i] { (i, n) } else { (n, i) });
+            below.push(if lifts { (i, n) } else { (n, i) });
         }
         if r.within(0.0, 1.0) < 0.15 {
             body += &format!("    let p{i} = {block};\n");
             continue;
         }
-        let over = up[i] == (r.within(0.0, 1.0) < 0.7);
+        let over = lifts == (r.within(0.0, 1.0) < 0.7);
         let to = (i + 1 + r.within(0.0, (n - 1) as f64 - 0.01) as usize) % n;
         let lane = 1.6 * (i as f64 - 0.5 * (n - 1) as f64);
         let level = 0.3 + 0.35 * i as f64;
@@ -739,11 +739,11 @@ fn drawn_circle(seed: u64) -> Known {
             joints += &glued(&format!("p{i}.top"), &format!("arm{i}.foot"), &at);
             members.push((format!("arm{i}"), None));
         }
-        if over == up[i] {
+        if over == lifts {
             arms.push((i, reach));
         }
         // Through the plate: in a hole of its own, or in a slot that lets the whole arm through.
-        if over != up[i] {
+        if over != lifts {
             let slot = r.within(0.0, 1.0) < 0.7;
             let long = if slot {
                 (reach.0 - 0.3, reach.1 + 0.3)
@@ -752,7 +752,7 @@ fn drawn_circle(seed: u64) -> Known {
             };
             cut.push(slab(long, wide(0.65), (-1.0, 21.0)));
             if !slot {
-                below.push(if up[i] { (i, n) } else { (n, i) });
+                below.push(if lifts { (i, n) } else { (n, i) });
             }
         }
         for j in (0..n).filter(|&j| j != i) {
