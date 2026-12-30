@@ -135,24 +135,48 @@ fn owner_of(curve: usize, sides: [&End; 2]) -> Option<(usize, [usize; 2])> {
     (sides[1 - own].o.k.is_none() && faces[0] != faces[1]).then_some((own, faces))
 }
 
+/// Parameter on a border at column `u` of its wall.
+fn parameter_at(c: &HCurve2d, mut a: f64, mut b: f64, u: f64) -> f64 {
+    let up = flat_at(c, b).x() > flat_at(c, a).x();
+    for _ in 0..50 {
+        let t = (a + b) / 2.0;
+        if (flat_at(c, t).x() < u) == up {
+            a = t;
+        } else {
+            b = t;
+        }
+    }
+    (a + b) / 2.0
+}
+
+/// The two fitted curves need not run at the same speed. Compare their
+/// heights at the same column of the wall.
+fn column(a: &Fitted, b: &Fitted, w: f64) -> Option<[Pnt; 2]> {
+    let c = a.pc.get(1)?.as_ref()?;
+    let d = b.pc.get(1)?.as_ref()?;
+    let t = a.t0 + (a.t1 - a.t0) * w;
+    let u = flat_at(c, t).x();
+    let other = parameter_at(d, b.t0, b.t1, u);
+    Some([point_at(a, t), point_at(b, other)])
+}
+
+fn coincident(a: &Fitted, b: &Fitted) -> bool {
+    let follows = |a: &Fitted, b: &Fitted| {
+        (1..PLACES).all(|n| {
+            occt_parallel::tick();
+            column(a, b, part_of(n)).is_some_and(|[p, q]| p.distance(&q) <= NOTHING)
+        })
+    };
+    follows(a, b) && follows(b, a)
+}
+
 /// Where the lower border of a wall rises above the upper one between their ends: the place, along the wall, up to which it
 /// does so from the nearer end.
 pub(super) fn crossing(lo: &Fitted, hi: &Fitted) -> Option<f64> {
     let on_wall = |g: &Fitted| g.pc.get(1).cloned().flatten();
     let (lo, hi) = ((on_wall(lo)?, lo.t0, lo.t1), (on_wall(hi)?, hi.t0, hi.t1));
-    let height = |(c, t0, t1): &(HCurve2d, f64, f64), u: f64| {
-        let (mut a, mut b) = (*t0, *t1);
-        let up = flat_at(c, b).x() > flat_at(c, a).x();
-        for _ in 0..50 {
-            let t = (a + b) / 2.0;
-            if (flat_at(c, t).x() < u) == up {
-                a = t;
-            } else {
-                b = t;
-            }
-        }
-        flat_at(c, (a + b) / 2.0).y()
-    };
+    let height =
+        |(c, t0, t1): &(HCurve2d, f64, f64), u: f64| flat_at(c, parameter_at(c, *t0, *t1, u)).y();
     let (u0, u1) = (flat_at(&lo.0, lo.1).x(), flat_at(&lo.0, lo.2).x());
     let below = |w: f64| {
         let u = u0 + (u1 - u0) * w;
@@ -164,7 +188,26 @@ pub(super) fn crossing(lo: &Fitted, hi: &Fitted) -> Option<f64> {
         at.extend([w, 1.0 - w]);
         w /= 2.0;
     }
+    // A fitted border can change sides twice between two uniform probes.
+    // The fits have independent knots and parameter speeds.
+    for (c, a, b) in [&lo, &hi] {
+        let occt_geom::geom2d::Curve2d::BSpline(s) = &**c else {
+            continue;
+        };
+        for span in s.knots().windows(2) {
+            occt_parallel::tick();
+            for t in [span[0], (span[0] + span[1]) / 2.0] {
+                if t > *a && t < *b {
+                    let w = (flat_at(c, t).x() - u0) / (u1 - u0);
+                    if w > 0.0 && w < 1.0 {
+                        at.push(w);
+                    }
+                }
+            }
+        }
+    }
     at.sort_by(f64::total_cmp);
+    at.dedup();
     let bad: Vec<bool> = at.iter().map(|&w| below(w)).collect();
     // The last wrong place seen from the nearer end, and the right one next to it. A stretch that is wrong up to an end is
     // seen from that end.
@@ -452,24 +495,24 @@ impl Sweep {
         let (mut ge, mut gf) = (front(1.0)?, behind(1.0)?);
         // Where the two leave one point in nearly the same direction they are closer than they are exact: they must not
         // cross for that.
-        let head = if m == 0 {
-            self.stands_on_its_head(&ge, &gf)
-        } else {
-            self.stands_on_its_head(&gf, &ge)
-        };
-        let crossed = |ge: &Fitted, gf: &Fitted| {
-            if (m == 0) != head {
-                crossing(ge, gf)
-            } else {
-                crossing(gf, ge)
-            }
+        let order = |a: &Fitted, b: &Fitted| {
+            let (lo, hi) = if m == 0 { (a, b) } else { (b, a) };
+            let head = self.stands_on_its_head(lo, hi);
+            (
+                head,
+                if head {
+                    crossing(hi, lo)
+                } else {
+                    crossing(lo, hi)
+                },
+            )
         };
         let mut finer = 1.0;
-        let mut meet = crossed(&ge, &gf);
+        let (mut head, mut meet) = order(&ge, &gf);
         while finer > 1e-3 && meet.is_some() {
             finer /= 10.0;
             (ge, gf) = (front(finer)?, behind(finer)?);
-            meet = crossed(&ge, &gf);
+            (head, meet) = order(&ge, &gf);
         }
         // If they still do, the surfaces themselves cross there: the wall begins at that place. And if what is in front lies
         // behind all along, by less than turns the wall over, the two run through each other: a line where both meet.
@@ -494,7 +537,7 @@ impl Sweep {
         });
         (r.lo, r.hi) = if m == 0 { (ge, gf) } else { (gf, ge) };
         // Which side is the upper one was told by single places. The curves know.
-        if self.stands_on_its_head(&r.lo, &r.hi) {
+        if head {
             std::mem::swap(&mut r.lo, &mut r.hi);
             r.inside_left = !r.inside_left;
         }
@@ -529,7 +572,10 @@ impl Sweep {
             let [lo, hi] = [&c.lo, &c.hi].map(|g| drawn_at(g, part_of(n)));
             is_one(lo.distance(&hi), off)
         };
-        if (0..=PLACES).all(is_nothing) || self.lies_on_the_other(i, c) {
+        if (0..=PLACES).all(is_nothing)
+            || self.lies_on_the_other(i, c)
+            || (is_nothing(0) && is_nothing(PLACES) && coincident(&c.lo, &c.hi))
+        {
             return Some([e[0].o, e[1].o]);
         }
         Some([self.own_side(c, 0)?, self.own_side(c, 1)?])
@@ -1080,8 +1126,10 @@ impl Sweep {
     pub fn stands_on_its_head(&self, lo: &Fitted, hi: &Fitted) -> bool {
         let mut rise = 0.0;
         for i in 1..8 {
-            let z = |g: &Fitted| point_at(g, g.t0 + (g.t1 - g.t0) * f64::from(i) / 8.0).z();
-            rise += z(hi) - z(lo);
+            let Some([a, b]) = column(lo, hi, f64::from(i) / 8.0) else {
+                return false;
+            };
+            rise += b.z() - a.z();
         }
         rise < -7.0 * 1e-2
     }
@@ -1283,6 +1331,38 @@ mod tests {
         let volume = signed_volume(c.shape(swept).unwrap())?;
         assert!((volume - (200.0 * 26.0 - open)).abs() < 1e-3, "{volume}");
         Ok(())
+    }
+
+    #[test]
+    fn one_border_at_two_speeds_has_no_wall() {
+        let edge = |x: f64, z: f64| {
+            let places = [(0.0, 0.0), (x, z), (1.0, 1.0)];
+            let poles = places.map(|(x, z)| Pnt::new(x, 0.0, z)).to_vec();
+            let curve =
+                BSplineCurve::new(poles, vec![0.0, 1.0, 2.0], vec![2, 1, 2], 1, false).unwrap();
+            Fitted {
+                c: Some(Arc::new(curve.into())),
+                ..border(&places)
+            }
+        };
+        let a = edge(0.5, 0.5);
+        let b = edge(0.25, 0.25);
+        assert!(coincident(&a, &b));
+        assert!(!Sweep::default().stands_on_its_head(&a, &b));
+        assert!(!coincident(&a, &edge(0.25, 0.25001)));
+    }
+
+    #[test]
+    fn both_crossings_inside_one_probe_interval() {
+        let bottom = border(&[(0.0, 0.0), (1.0, 0.0)]);
+        let top = border(&[
+            (0.0, 1.0),
+            (0.413, 0.001),
+            (0.414, -0.001),
+            (0.415, 0.001),
+            (1.0, 1.0),
+        ]);
+        assert!((crossing(&bottom, &top).unwrap() - 0.4145).abs() < 1e-10);
     }
 
     #[test]
