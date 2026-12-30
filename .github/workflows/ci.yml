@@ -218,7 +218,8 @@ jobs:
       # makes every file new. So the files of the kernel get an old time, but only when the cache says
       # that it was compiled from exactly these files. Else what it holds of the kernel is deleted:
       # everything a later cache holds of it is then from the files its name says.
-      - name: Keep the compiled kernel, if it is of these files
+      - &keep-kernel
+        name: Keep the compiled kernel, if it is of these files
         env:
           KERNEL_TREE: ${{ steps.kernel.outputs.tree }}
         run: |
@@ -288,7 +289,7 @@ jobs:
     env:
       FIRST_PACKAGES: git ca-certificates python3 zstd
       # (Gmsh, which the FEM tests load, brings libraries of OpenCASCADE for itself; datum links none.)
-      PACKAGES: >-
+      PACKAGES: &run-packages >-
         acl libgmsh4.14 libvulkan1 mesa-vulkan-drivers
     strategy:
       fail-fast: false
@@ -316,6 +317,87 @@ jobs:
         run: |
           echo "Least memory available: $(sort -n /tmp/available.txt | head -1) MB" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h /
+
+  # The Python module (crates/datum-py) and its tests. It starts from the build job's cache of compiled
+  # dependencies and builds with the same profiles, beside that job; it saves no cache of its own.
+  python:
+    needs: proven
+    if: ${{ !cancelled() && !needs.proven.outputs.run }}
+    runs-on: ubuntu-24.04
+    container: { image: "ubuntu:26.04", volumes: *unused }
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    env:
+      # (Ubuntu 26.04 has this Python.)
+      PYTHON: "3.14"
+      MATURIN: "1.17.3"
+      NUMPY: "2.6.0"
+      FIRST_PACKAGES: git ca-certificates curl build-essential pkg-config python3 python3.14 python3.14-venv zstd
+      PACKAGES: *run-packages
+    steps:
+      - *free-disk
+      - *first-packages
+      - *packages
+      - uses: actions/checkout@v7
+      - *delete-unread
+      - *rust
+      - *which-kernel
+      - name: Compiled dependencies
+        uses: actions/cache/restore@v6
+        with:
+          path: *cached
+          key: *build
+          restore-keys: |
+            dependencies-${{ steps.kernel.outputs.tree }}-
+            dependencies-
+      - *keep-kernel
+      # numpy: without it some tests and a block of docs/PYTHON_AUTHORING.md are left out.
+      - name: Python packages
+        run: |
+          "python$PYTHON" -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q --only-binary=:all: "maturin==$MATURIN" "numpy==$NUMPY"
+      - name: Build the Python module
+        run: VIRTUAL_ENV=/tmp/venv /tmp/venv/bin/maturin develop --manifest-path crates/datum-py/Cargo.toml --config "$OPTIMISED_CORE"
+      - *wait-for-packages
+      # A process for each file, all at once: two files take minutes, the others seconds. A skipped test
+      # fails the step: what a test could miss is installed above.
+      - name: Tests
+        run: |
+          # Root reads every file, which skips a test of test_loading.py: that file runs as nobody.
+          nobody_home=$(mktemp -d)
+          chown nobody:nogroup "$nobody_home"
+          cd crates/datum-py/tests
+          for file in test_*.py; do
+            user=()
+            [ "$file" != test_loading.py ] ||
+              user=(setpriv --reuid=nobody --regid=nogroup --clear-groups env "HOME=$nobody_home")
+            (
+              code=0
+              "${user[@]}" /tmp/venv/bin/python -B -m unittest discover -v -p "$file" > "/tmp/$file.log" 2>&1 || code=$?
+              echo "$code $SECONDS" > "/tmp/$file.exit"
+            ) &
+          done
+          started=$SECONDS
+          wait
+          failed=0
+          for file in test_*.py; do
+            read -r code end < "/tmp/$file.exit"
+            echo "::group::$file: exit $code"
+            cat "/tmp/$file.log"
+            echo "::endgroup::"
+            echo "- $file: exit $code, $((end - started)) s, $(grep -E '^Ran ' "/tmp/$file.log" || echo 'no result')" |
+              tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$code" != 0 ]; then
+              echo "::error title=Python tests failed::$file"
+              failed=1
+            fi
+            if grep -qE '^(OK|FAILED) \(.*skipped=' "/tmp/$file.log"; then
+              grep -E "skipped '" "/tmp/$file.log" || true
+              echo "::error title=Python test skipped::$file"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   # The geometry kernel (crates/kernel), a cargo workspace of its own, with its own tests.
   # It needs no package of OpenCASCADE. The same container as the other jobs: its stored numbers hold for
@@ -361,7 +443,7 @@ jobs:
 
   # One name for "all of it passed": the check a branch rule or a script asks for.
   passed:
-    needs: [proven, lint, build, test, kernel]
+    needs: [proven, lint, build, test, python, kernel]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -371,12 +453,12 @@ jobs:
     steps:
       - name: Every gate passed, here or in the run that proved these files
         run: |
-          results="${{ needs.lint.result }} ${{ needs.build.result }} ${{ needs.test.result }} ${{ needs.kernel.result }}"
-          echo "lint, build, test, kernel: $results${PROVEN_BY:+; proven by run $PROVEN_BY}"
+          results="${{ needs.lint.result }} ${{ needs.build.result }} ${{ needs.test.result }} ${{ needs.python.result }} ${{ needs.kernel.result }}"
+          echo "lint, build, test, python, kernel: $results${PROVEN_BY:+; proven by run $PROVEN_BY}"
           if [ -n "$PROVEN_BY" ]; then
-            [[ "$results" =~ ^(success|skipped)\ (success|skipped)\ skipped\ skipped$ ]]
+            [[ "$results" =~ ^(success|skipped)\ (success|skipped)\ skipped\ skipped\ skipped$ ]]
           else
-            [ "$results" = "success success success success" ]
+            [ "$results" = "success success success success success" ]
           fi
       # /gstack-ship takes this run for a local one of the same files (.gstack/pregate.json). A run
       # that skipped a gate records nothing.
