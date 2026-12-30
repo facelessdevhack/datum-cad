@@ -18,7 +18,7 @@ use std::sync::Mutex;
 mod designs;
 
 /// Held, but not shown to be; ` refused`: said to come off.
-const UNDECIDED: &[&str] = &[];
+const UNDECIDED: &[&str] = &["walls_beyond_its_bar", "walls_beyond_its_bar_listed"];
 /// A part gets out, and it is called held: with the issue it waits for.
 const UNSEEN: &[(&str, &str)] = &[
     ("arm_0", "#409"),
@@ -1001,7 +1001,10 @@ fn sides() -> Vec<Known> {
         let one = known(name, right, &body, members);
         let (rest, part) = members.rsplit_once(", ").expect("the part comes last");
         let mut other = one.listed(&format!("{part}, {rest}"));
-        other.right.reverse();
+        // (Listed first, a carriage has the base come off it: the ways change places. A nest's do not.)
+        if !one.source.contains("nest(") {
+            other.right.reverse();
+        }
         all.extend([one, other]);
     };
     let joint = |kind: &str, part: &str, (y, z): (&str, &str), more: &str| {
@@ -1059,10 +1062,46 @@ fn sides() -> Vec<Known> {
     {}", -half, joint("nest", "part", ("0mm", "0mm, 5mm"), ""), glued("lid", "-40mm, 0mm, 6mm"));
         add(name, &[right, Held], body, "base, lid, part");
     }
-    // A clip open to one side gets off its bar there, and stays between two walls that are as near as the bar.
+    // Tight one way, a pocket opens the other way: along the axes of the machine, and askew to them.
+    let block = "slab(-10mm, 10mm, -6mm, 6mm, 0mm, 10mm)";
+    let round = "up(12mm, 0mm, 10mm)";
+    for (name, part, [from, to, end], turn, right) in [
+        (
+            "pocket_that_opens_one_way",
+            block,
+            [10.1, 12.1, 14.0],
+            0.0,
+            Off,
+        ),
+        (
+            "pocket_that_opens_askew",
+            block,
+            [10.1, 12.1, 14.0],
+            11.0,
+            Off,
+        ),
+        (
+            "pocket_that_goes_on_askew",
+            block,
+            [10.1, 12.1, 12.7],
+            11.0,
+            Held,
+        ),
+        ("round_part_askew", round, [6.1, 8.1, 10.0], 11.0, Off),
+        ("round_part_that_stays", round, [6.1, 8.1, 8.7], 11.0, Held),
+    ] {
+        let body = format!("    let base = rotate(cut(slab(-60mm, 60mm, -30mm, 30mm, -5mm, 6mm), slab(-{from:?}mm, {to:?}mm, -6.1mm, 6.1mm, 0mm, 7mm)), 0, 0, 1, {turn:?}deg);
+    let lid = rotate(cut(slab(-60mm, 60mm, -30mm, 30mm, 6mm, 23mm), slab(-{from:?}mm, {end:?}mm, -6.1mm, 6.1mm, 5mm, 20mm)), 0, 0, 1, {turn:?}deg);
+    let part = rotate({part}, 0, 0, 1, {turn:?}deg);
+    {}
+    {}", joint("nest", "part", ("0mm", "0mm, 5mm"), ""), glued("lid", "0mm, 25mm, 6mm"));
+        add(name, &[right, Held], body, "base, lid, part");
+    }
+    // A clip open to one side gets off its bar there, and stays between two walls that are as near as the bar. A block in a
+    // passage goes round nothing: high above it that is open, too.
     for (name, side, right) in [
         ("clip_off_its_bar", 30.0, Off),
-        ("clip_that_stays_on_it", 11.5, Held),
+        ("clip_that_stays_on_it", 18.3, Held),
     ] {
         let body = format!("    let base = fuse(slab(-60mm, 40mm, -40mm, 40mm, -5mm, 0mm), slab(-4mm, 4mm, -4mm, 4mm, -1mm, 60mm));
     let cap = cut(slab(-60mm, 40mm, -40mm, 40mm, 0mm, 65mm), slab({:?}mm, 14.2mm, -10.2mm, 10.2mm, -1mm, 60mm));
@@ -1071,6 +1110,17 @@ fn sides() -> Vec<Known> {
     {}", -side, joint("rail", "clip", ("0mm", "1mm, 8mm"), ", 0mm, 10mm"), glued("cap", "30mm, 30mm, 0mm"));
         add(name, &[right; 2], body, "base, cap, clip");
     }
+    let body = format!("    let base = fuse(slab(-20mm, 20mm, -25mm, 25mm, -5mm, 0mm), cut(slab(-20mm, 20mm, -25mm, 25mm, -1mm, 60mm), slab(-7mm, 7mm, -15mm, 15mm, -2mm, 61mm)), slab(-20mm, 20mm, -25mm, 25mm, 60mm, 65mm));
+    let far = slab(30mm, 35mm, 0mm, 5mm, 0mm, 5mm);
+    let block = slab(-5mm, 5mm, -5mm, 5mm, 1mm, 11mm);
+    {}
+    glue(provide(base.gfar, Fit {{ d: 4mm }}, move(up(4mm, 0mm, 1mm), 20mm, 0mm, 0mm)), provide(far.gbase, Fit {{ d: 4mm }}, move(up(4mm, 0mm, 1mm), 20mm, 0mm, 0mm)));", joint("rail", "block", ("0mm", "2mm, 10mm"), ", 0mm, 5mm"));
+    add(
+        "block_in_a_high_passage",
+        &[Held; 2],
+        body,
+        "base, far, block",
+    );
     // Past a groove that leaves it 3.5 mm there is room of 5.8 mm and 7 mm, but less across its corners.
     for (name, room, right) in [
         (
@@ -1091,7 +1141,7 @@ fn sides() -> Vec<Known> {
     {}", joint("rail", "sled", ("0mm", "0.5mm, 3.5mm"), ", 0mm, 0.3mm"), glued("cap", "45mm, 45mm, 4.45mm"));
         add(name, &[right, Held], body, "base, cap, sled");
     }
-    // Off its bar it is beside two walls as near as that: it is not loose.
+    // Off its bar it is beside two walls as near as that, and far from others: neither held nor loose (`UNDECIDED`).
     let body = format!("    let base = fuse(slab(-50mm, 50mm, -50mm, 50mm, -5mm, 0mm), cut(slab(-50mm, 50mm, -50mm, 50mm, 0mm, 11.2mm), slab(-4.9mm, 4.9mm, -6.15mm, 6.15mm, -0.5mm, 12mm)), slab(-3.25mm, 3.25mm, -2.45mm, 2.45mm, -1mm, 11.2mm));
     let cap = cut(slab(-50mm, 50mm, -50mm, 50mm, 11.2mm, 23mm), fuse(slab(-16.85mm, 4.9mm, -6.8mm, 24.45mm, 10.7mm, 16.85mm), slab(-4.9mm, 20.6mm, -6.15mm, 6.15mm, 16.35mm, 21.3mm)));
     let hub = cut(slab(-4.85mm, 4.85mm, -6.1mm, 6.1mm, 0.5mm, 6.5mm), slab(-3.3mm, 3.3mm, -2.5mm, 2.5mm, 0mm, 7mm));
@@ -1102,10 +1152,11 @@ fn sides() -> Vec<Known> {
 }
 
 // Value: protects=whatever holds a part to a side where it is drawn has to hold it there at every place it can get to:
-// not once keepers or lips have ended, above a pocket that was shorter, off a bar through the open side of a clip, or in
-// a room that is wider both ways and only near across its corners; and what goes on, or does as well, holds;
-// fails_when=one pair of near walls in any direction is enough; why_new=such machines passed (second review of the one
-// room); seam=none; no_claim=how such a part comes off
+// not once keepers or lips have ended, above a pocket that was shorter one way, also askew to the machine, off a bar
+// through the open side of a clip, or in a room that is wider both ways and only near across its corners; and what goes
+// on, or was open to that side from the start, holds; fails_when=one pair of near walls in any direction is enough, or a
+// direction is not asked; why_new=such machines passed (second review of the one room); seam=none; no_claim=how such a
+// part comes off
 #[test]
 fn a_part_that_is_off_its_guide_to_one_side() {
     check(sides());
@@ -1190,6 +1241,7 @@ fn the_lists_name_machines_that_there_are() {
     all.extend(issues());
     all.extend(guides());
     all.extend(boxes());
+    all.extend(sides());
     let listed = UNDECIDED.iter().copied().chain(UNSEEN.iter().map(|u| u.0));
     for name in listed {
         assert!(

@@ -145,11 +145,10 @@ fn close_to(wide: f64) -> [f64; 2] {
     CLOSE_MM.map(|close| close.min(wide / 3.0))
 }
 
-/// The walls that are the guide of a part `wide` mm wide where it is drawn. `all_round`: only if they leave it open to no
-/// side.
-fn guide_of(pair: &Pair, wide: f64, all_round: bool) -> Option<Between> {
+/// The walls that are the guide of a part `wide` mm wide where it is drawn.
+fn guide_of(pair: &Pair, wide: f64) -> Option<Between> {
     let [close, most] = close_to(wide);
-    pair.stands_between((0.0, [0.0; 2]), (close / 16.0, 2.0 * most), all_round)
+    pair.stands_between((0.0, [0.0; 2]), (2.0 * most, close))
 }
 
 /// Whether the `carriage` is by a wall of its guide after `at` mm of its way along `d`, straight on: as close as where it is
@@ -170,9 +169,8 @@ pub(super) fn is_by_its_guide(
         turns: &[(0.0, 0.0)],
     };
     let pair = read(source, frame, (own, theirs), slid);
-    let wide = wide(source, frame, parts);
-    let walls = guide_of(&pair, wide, false);
-    walls.is_some_and(|walls| pair.is_by_a_wall(at, (&walls, close_to(wide)[0])))
+    let walls = guide_of(&pair, wide(source, frame, parts));
+    walls.is_some_and(|walls| pair.is_by_a_wall(at, &walls))
 }
 
 /// Whether all round a room of so much `play` (mm) there are walls that are so `close` (mm): the one that is tried next
@@ -264,10 +262,8 @@ pub(super) enum By {
     Pin(Bore),
     /// The same joint (its frame), with all that lies beside its pin and bore.
     BesidePin(Bore, Transform),
-    /// Whatever lies close to it all round.
+    /// Whatever lies close to it.
     Near,
-    /// The same, but it may be open to a side.
-    Pocket,
 }
 
 /// Where a part gets out of a room, or may.
@@ -844,16 +840,15 @@ impl<'a> Cage<'a> {
     }
 
     /// Whether the claimant, a part `wide` mm wide, is still between the walls of its guide ([`guide_of`]) wherever it gets
-    /// in the room `now` over the first `at` mm of way `k`; `all_round`: which leave it open to no side.
-    fn stays_near(&mut self, (k, at): (usize, f64), wide: f64, all_round: bool) -> bool {
-        let close = close_to(wide)[0];
+    /// in the room `now` over the first `at` mm of way `k`.
+    fn stays_near(&mut self, (k, at): (usize, f64), wide: f64) -> bool {
         // (All round it, wherever it is.)
-        if is_near(self.now.ways[k].most(at), close) {
+        if is_near(self.now.ways[k].most(at), close_to(wide)[0]) {
             return true;
         }
         self.pair.face(if k == 0 { self.up } else { -self.up });
         if self.guide.is_none() {
-            self.guide = Some(guide_of(&self.pair, wide, all_round));
+            self.guide = Some(guide_of(&self.pair, wide));
         }
         let Some(Some(walls)) = self.guide.clone() else {
             return false;
@@ -866,7 +861,7 @@ impl<'a> Cage<'a> {
             if known.contains(&this) {
                 return true;
             }
-            let on = (self.pair).stays_between(s, (&turns, this.0), (&walls, close), &mut work);
+            let on = (self.pair).stays_between(s, (&turns, this.0), &walls, &mut work);
             known.push(this);
             on && work < 2 * MAX_WORK
         })
@@ -1326,8 +1321,7 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
         let (pin, joint) = match self.guide.by {
             By::Pin(_) => return true,
             By::BesidePin(pin, joint) => (pin, joint),
-            By::Near => return cage.stays_near((k, at), self.wide(), true),
-            By::Pocket => return cage.stays_near((k, at), self.wide(), false),
+            By::Near => return cage.stays_near((k, at), self.wide()),
         };
         // (Where the bore does not hold, only what is as close to it is as good.)
         is_near(play, pin.close())

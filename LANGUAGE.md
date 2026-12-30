@@ -4085,7 +4085,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   direction in which it stands between two walls where it is drawn, it still stands between two, at most 1 mm farther
   apart than there or each within 1 mm of it (a third of its width, where that is less). One direction that opens is
   enough to be off: keepers or lips that end, a pocket it has risen out of. What is more than 4 mm away from it where it
-  is drawn is no guide: a `rail`'s carriage needs one on every side, a part in a `nest` may lie in a longer pocket.
+  is drawn is no guide: there it may be open all the way, like a passage that is much higher than the carriage. But a
+  part that goes round something there, like a clip open to one side round its bar, has to go round it everywhere.
   A part that has left its bore, its groove or its keepers, or that slips off its pin or its bar through an open
   side, and that only a wider box keeps in the machine, is INDETERMINATE ("not shown to be on its
   pin / guide all that way"). The stop must be in the way at every angle the part can turn to (any for a

@@ -724,7 +724,6 @@ fn both_ways(
         measured,
         pin,
         tied,
-        near: By::Near,
     };
     let mut source = Source {
         scene,
@@ -797,8 +796,6 @@ pub(super) struct Read<'a> {
     pub pin: Option<Bore>,
     /// How far (mm) away another guide of the same two bodies is that stops the turn ([`beside_it`]).
     pub tied: Option<f64>,
-    /// How it is held where it is not on a pin.
-    pub near: By,
 }
 
 /// What holds the `carriage` in the room that its guide leaves it, on the parts that carry the locators first.
@@ -830,7 +827,7 @@ pub(super) fn rooms(
                 .into_iter())
             .collect(),
         ],
-        Some(_) if read.tied.is_some() => vec![guides(None, read.near), guides(joint, read.near)],
+        Some(_) if read.tied.is_some() => vec![guides(None, By::Near), guides(joint, By::Near)],
         // About the middle of all that guides it. (One that turns far turns about its pin.) Where its locators are a
         // pin and its bore, whichever of the two has it, then as one that may get thinner.
         Some(pin) => {
@@ -847,11 +844,11 @@ pub(super) fn rooms(
                     // (On all that is fixed to both at once: the rest of the ways says what the two alone do.)
                     (guides(joint, By::Pin(of)).pop().into_iter()).collect(),
                 ],
-                None => vec![guides(None, read.near), guides(joint, read.near)],
+                None => vec![guides(None, By::Near), guides(joint, By::Near)],
             }
         }
-        None if read.measured => vec![guides(None, read.near), guides(joint, read.near)],
-        None => vec![guides(joint, read.near)],
+        None if read.measured => vec![guides(None, By::Near), guides(joint, By::Near)],
+        None => vec![guides(joint, By::Near)],
     };
     let mut best = [Held::Unknown(None), Held::Unknown(None)];
     let mut left = cage::LEFT;

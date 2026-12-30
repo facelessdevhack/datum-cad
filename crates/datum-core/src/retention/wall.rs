@@ -49,6 +49,10 @@ const APART_MM: f64 = 1.0;
 pub(super) const CLOSE_MM: [f64; 2] = [1.0, 4.0];
 /// How far beside a bore's own radius it is looked for its wall (parts of [`Bore::wider`]), for one may be thin.
 const RINGS: [f64; 7] = [0.02, 0.05, 0.12, 0.25, 0.45, 0.7, 1.0];
+/// How many times as far as its guide may be a wall is looked for: between two pairs of those it is that much farther across.
+const LOOKED: f64 = 1.5;
+/// How far (mm) a part is moved first to look for a wall beside it.
+const STEP_MM: f64 = 0.05;
 /// In how many directions a wall on both sides is looked for.
 const AXES: usize = 8;
 /// Where more faces than this pass each other on a way, it is cut in its middle ([`Pair::halfway`]) and looked
@@ -126,46 +130,70 @@ pub(super) struct Proof {
     pub moving: (Point, Band),
 }
 
-/// The walls that a part stands between ([`Pair::stands_between`]), in steps of so much (mm): how many from the one to the
-/// other in each axis, and how many at most for them to be its guide; and where their middle is (mm).
+/// The walls that a part stands between ([`Pair::stands_between`]).
 #[derive(Clone, Debug)]
 pub(super) struct Between {
-    step: f64,
-    axes: [Option<usize>; AXES],
-    guides: usize,
-    /// Whether they are a guide only if they leave it open to no side.
-    all_round: bool,
+    /// Where the first of the [`AXES`] points (rad): along a flat side ([`Look::flat_side`]), for a guide that lies askew
+    /// between two of them is not seen to open.
+    first: f64,
+    /// How far (mm) apart they are at most in each of the [`AXES`] where others are as good; `None`: it is open there.
+    most: [Option<f64>; AXES],
+    /// How far (mm) apart they are at most to be its guide, and how much farther away others may be.
+    guide: (f64, f64),
+    /// Their middle (mm).
     middle: Point,
+    /// Where it is open in some axis: whether it goes round something of the other body, and that round something of it
+    /// ([`Look::go_round`]).
+    round: [bool; 2],
 }
 
-impl Between {
-    /// Whether this axis lies across walls: they are as near in none of the two beside it. (In those a flat wall is 8 %
-    /// farther away.)
-    fn is_across(&self, axis: usize) -> bool {
-        let far = |k: usize| self.axes[k % AXES].map_or(f64::INFINITY, |far| far as f64);
-        far(axis) <= 1.04 * far(axis + 1).min(far(axis + AXES - 1))
+/// How far (mm) apart two flat walls that far apart are in an axis so many steps (of half a turn / [`AXES`]) beside the one
+/// that lies across them.
+fn beside(far: f64, steps: f64) -> f64 {
+    let turn = std::f64::consts::PI / AXES as f64 * steps;
+    match turn < 0.999 * std::f64::consts::FRAC_PI_2 {
+        true => far / turn.cos(),
+        false => f64::INFINITY,
     }
+}
 
-    /// Whether its guide holds it in this axis.
-    fn holds(&self, axis: usize) -> bool {
-        self.is_across(axis) && self.axes[axis].is_some_and(|far| far <= self.guides)
-    }
-
-    /// Whether they hold it in any axis; and leave it open in none, where they have to.
-    fn is_guide(&self) -> bool {
-        let mut axes = 0..AXES;
-        match self.all_round {
-            true => axes.all(|k| self.axes[k].is_some() && (self.holds(k) || !self.is_across(k))),
-            false => axes.any(|k| self.holds(k)),
-        }
-    }
-
-    /// How many steps those may be apart that were `drawn` so many: `close` (mm) more, or that at both sides.
-    fn most(&self, drawn: usize, close: f64) -> usize {
-        let close = close / self.step;
-        // (The wall may lie across the one beside this axis; and both sides are rounded up.)
-        (1.09 * (drawn as f64 + close).max(2.0 * close)) as usize + 2
-    }
+/// How far (mm) apart walls may be in each axis that are as good as those that are `far` apart in them, as `guide` says: each
+/// pair of those by so much farther, or so much away at both sides.
+fn as_good(far: &[f64; AXES], (apart, close): (f64, f64)) -> [Option<f64>; AXES] {
+    let steps = |a: usize, b: usize| a.abs_diff(b).min(AXES - a.abs_diff(b)) as f64;
+    // Two flat walls across an axis, or up to half way to the next one: then nothing is seen farther than they allow.
+    let is_wall = |&wall: &usize| {
+        // (Farther than so much nothing was looked for.)
+        let seen = |k: usize| {
+            let most = beside(far[wall], steps(k, wall) + 0.5);
+            far[k].min(LOOKED * apart) <= 1.02 * most
+        };
+        far[wall] <= apart && (0..AXES).all(|k| k == wall || seen(k))
+    };
+    let walls: Vec<usize> = (0..AXES).filter(is_wall).collect();
+    // (Not those that are only seen because of others.)
+    let own = |&&wall: &&usize| {
+        let mut others = walls.iter().filter(|&&other| other != wall);
+        others.all(|&other| far[wall] < 0.96 * beside(far[other], steps(wall, other)))
+    };
+    let walls: Vec<usize> = walls.iter().filter(own).copied().collect();
+    std::array::from_fn(|k| {
+        let across = |wall: usize, more: f64| beside(1.0, (steps(k, wall) + more).max(0.0));
+        let near = |a: &&usize, b: &&usize| {
+            let [a, b] = [a, b].map(|&&wall| far[wall] * across(wall, 0.0));
+            a.total_cmp(&b)
+        };
+        // (What none of them allows is a wall of its own: they need not be flat.)
+        let of_them = walls
+            .iter()
+            .filter(|&&wall| steps(k, wall) < 0.5 * AXES as f64);
+        let wall = of_them.min_by(near).copied().unwrap_or(k);
+        // (As they go apart, it is as much farther between them there as it is across them.)
+        let much = (far[wall] + close).max(2.0 * close);
+        let there = far[k] / far[wall].max(f64::MIN_POSITIVE);
+        let most = much * there.max(across(wall, -0.5)).min(across(wall, 0.5));
+        (far[k] <= apart).then_some(most)
+    })
 }
 
 /// What a place of the slide is.
@@ -366,46 +394,48 @@ impl Pair {
         closed
     }
 
-    /// The walls that the part stands between where it is drawn, `turned` (rad) and moved to the side like this: in each of
-    /// the [`AXES`] how far (mm) it gets from the one to the other, there and in their middle (at one of them it is less
-    /// far). Its guide are those no more than so much `apart` (mm), `all_round` or not. Read in steps of `step` mm.
-    /// `None`: they are none, or it took too long.
+    /// The walls that the part stands between where it is drawn, turned (rad) and moved to the side like this: how far it
+    /// gets from the one to the other, there and in their middle (at one of them it is less far). As `guide` ([`Between`])
+    /// says. `None`: they are none, or it took too long.
     pub(super) fn stands_between(
         &self,
-        (turned, aside): (f64, Point),
-        (step, apart): (f64, f64),
-        all_round: bool,
+        (turn, aside): (f64, Point),
+        guide: (f64, f64),
     ) -> Option<Between> {
         let mut work = 0;
         let mut look = self.look(self.meets(0.0), (&mut work, PLACE_WORK));
-        // (Between two pairs of those it is that much farther across.)
-        let most = (1.5 * apart / step) as usize;
+        let most = LOOKED * guide.0;
+        let first = turn + look.flat_side();
         let mut walls_of = |at: Point, axis: usize| {
-            look.most = *look.work + PLACE_WORK;
-            look.walls_of((turned, at), axis, (step, most)).ok()
+            // (Asked once for a guide.)
+            look.most = *look.work + MAX_WORK / 2;
+            look.walls_of((turn, at), (first, axis), most).ok()
         };
         let mut middle = aside;
         for axis in [0, AXES / 2, 0, AXES / 2] {
             if let Some([on, back]) = walls_of(middle, axis)? {
-                let by = 0.5 * (on as f64 - back as f64);
-                middle = moved(middle, axis, step * by);
+                middle = moved(middle, (first, axis), 0.5 * (on - back));
             }
         }
-        let mut axes = [None; AXES];
-        for (axis, far) in axes.iter_mut().enumerate() {
+        let mut far = [0.0_f64; AXES];
+        for (axis, far) in far.iter_mut().enumerate() {
             for at in [aside, middle] {
-                *far = (*far).max(walls_of(at, axis)?.map(|[on, back]| on + back));
+                let to = walls_of(at, axis)?;
+                let to = to.map_or(f64::INFINITY, |[on, back]| on + back - 2.0 * LEAST_MM);
+                *far = far.max(to);
             }
         }
-        let guides = (apart / step).ceil() as usize + 2;
-        let walls = Between {
-            step,
-            axes,
-            guides,
-            all_round,
+        let most = as_good(&far, guide);
+        most.iter().any(Option::is_some).then(|| Between {
+            first,
+            most,
+            guide,
             middle,
-        };
-        walls.is_guide().then_some(walls)
+            round: match most.iter().any(Option::is_none) {
+                true => look.go_round((turn, aside)),
+                false => [false; 2],
+            },
+        })
     }
 
     /// Those `walls` as they are for the part turned by so many `steps` (of half a turn / [`AXES`]) in the middle between
@@ -419,37 +449,38 @@ impl Pair {
             steps as f64 * std::f64::consts::PI / AXES as f64,
             walls.middle,
         );
-        let apart = walls.step * (walls.guides - 2) as f64;
         let new = self
             .is_free(0.0, at)
-            .then(|| self.stands_between(at, (walls.step, apart), walls.all_round))
-            .flatten();
+            .then(|| self.stands_between(at, walls.guide));
+        let new = new.flatten();
         self.turned.borrow_mut().insert(steps, new.clone());
         new
     }
 
-    /// Whether any of those `walls` still holds it at `s`, not moved to the side ([`Look::is_between`]).
-    pub(super) fn is_by_a_wall(&self, s: f64, walls: (&Between, f64)) -> bool {
+    /// Whether any of those `walls` still holds it at `s`, not moved to the side.
+    pub(super) fn is_by_a_wall(&self, s: f64, walls: &Between) -> bool {
         let mut work = 0;
         let mut look = self.look(self.meets(s), (&mut work, PLACE_WORK));
-        (0..AXES)
-            .any(|axis| walls.0.holds(axis) && look.is_held((0.0, [0.0; 2]), walls, (axis, axis)))
+        let mut axes = (0..AXES).filter(|&k| walls.most[k].is_some());
+        axes.any(|k| look.is_held((0.0, [0.0; 2]), walls, (k, k)))
     }
 
     /// Whether it stands between those `walls` wherever it is seen to get at `s` at one of `turns` in a room of
-    /// `play` mm to the side ([`Look::is_between`]). (Less than so `close`, mm, to the side it stands as it is drawn.)
+    /// `play` mm to the side ([`Look::is_between`]).
     pub(super) fn stays_between(
         &self,
         s: f64,
         (turns, play): (&[Arc], f64),
-        (walls, close): (&Between, f64),
+        walls: &Between,
         work: &mut usize,
     ) -> bool {
         let mut look = self.look(self.meets(s), (work, PLACE_WORK));
         let mut axis = 0;
-        if !look.is_between((0.0, [0.0; 2]), (walls, close), &mut axis) {
+        if !look.is_between((0.0, [0.0; 2]), walls, &mut axis) {
             return false;
         }
+        // (Less far than that to the side it stands as it is drawn.)
+        let close = walls.guide.1;
         for k in 0..PLAYS {
             let r = close + (play - close) * k as f64 / PLAYS as f64;
             let mut shut = true;
@@ -458,8 +489,11 @@ impl Pair {
                 match look.rim_of(turns, r, piece..piece + 1) {
                     Place::Free(turn, at) => {
                         look.most = *look.work + PLACE_WORK;
-                        if !look.is_between((turn, at), (walls, close), &mut axis)
-                            && !self.is_between_turned(&mut look, (turn, at), (walls, close))
+                        // (Or as they are for the part turned so.)
+                        let turned = || self.turned_between(walls, turned_by(turn));
+                        if !look.is_between((turn, at), walls, &mut axis)
+                            && !turned()
+                                .is_some_and(|walls| look.is_in((turn, at), &walls, 0, &mut axis))
                         {
                             return false;
                         }
@@ -475,22 +509,6 @@ impl Pair {
             }
         }
         true
-    }
-
-    /// [`Look::is_between`] for the walls as they are for the part turned so ([`Self::turned_between`]).
-    fn is_between_turned(
-        &self,
-        look: &mut Look,
-        (turn, aside): (f64, Point),
-        (walls, close): (&Between, f64),
-    ) -> bool {
-        let by = turned_by(turn);
-        let walls = (by != 0).then(|| self.turned_between(walls, by)).flatten();
-        // (Measured as it is turned: they do not turn with it once more.)
-        walls.is_some_and(|walls| {
-            (0..AXES)
-                .all(|k| !walls.holds(k) || look.is_held((turn, aside), (&walls, close), (k, k)))
-        })
     }
 
     /// The outlines of the parts beside each other at `s`: where those are the same, all is.
@@ -1015,14 +1033,42 @@ enum Seen {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Short;
 
+/// How far (mm) `p` lies to the left of the line from `a` to `b`.
+fn side(a: Point, b: Point, p: Point) -> f64 {
+    let [x, y] = [b[0] - a[0], b[1] - a[1]];
+    (x * (p[1] - a[1]) - y * (p[0] - a[0])) / x.hypot(y).max(f64::MIN_POSITIVE)
+}
+
+/// The corners of the convex hull of some points, leftwards round it.
+fn hull(mut points: Vec<Point>) -> Vec<Point> {
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    points.dedup();
+    let mut out: Vec<Point> = Vec::new();
+    for way in 0..2 {
+        let from = out.len();
+        for &p in &points {
+            while out.len() > from + 1 && side(out[out.len() - 2], out[out.len() - 1], p) <= 0.0 {
+                out.pop();
+            }
+            out.push(p);
+        }
+        // (The last one begins the way back.)
+        out.pop();
+        if way == 0 {
+            points.reverse();
+        }
+    }
+    out
+}
+
 /// By how many of the steps from one of the [`AXES`] to the next a part is turned by `turn` (rad).
 fn turned_by(turn: f64) -> i64 {
     (turn / std::f64::consts::PI * AXES as f64).round() as i64
 }
 
-/// `at`, so far (mm) along one of the [`AXES`].
-fn moved(at: Point, axis: usize, by: f64) -> Point {
-    let (y, x) = (std::f64::consts::PI * axis as f64 / AXES as f64).sin_cos();
+/// `at`, so far (mm) along one of the [`AXES`], the first of which points there (rad).
+fn moved(at: Point, (first, axis): (f64, usize), by: f64) -> Point {
+    let (y, x) = (first + std::f64::consts::PI * axis as f64 / AXES as f64).sin_cos();
     [at[0] + by * x, at[1] + by * y]
 }
 
@@ -1119,45 +1165,38 @@ impl Look<'_> {
         }
     }
 
-    /// After how many steps (of so much, mm) along that axis the part, turned and moved to the side like this, meets a
-    /// wall, if after fewer than so many; and how many of them were seen to be free.
-    fn wall_on(
-        &mut self,
-        (turn, aside): (f64, Point),
-        axis: usize,
-        (step, most): (f64, usize),
-    ) -> Result<Option<(usize, usize)>, Short> {
-        // (In steps that get longer: 1, 2, 3, 4, 5, 7, 9, 13, … and the last one.)
-        let next = |k: &usize| Some(k + 1.max(k.next_power_of_two() / 4));
-        let steps = std::iter::successors(Some(1), next).take_while(|k| *k + 1 < most);
-        let mut free = 0;
-        for k in steps.chain((most > 1).then(|| most - 1)) {
-            if self.is_met(turn, moved(aside, axis, step * k as f64))? {
-                return Ok(Some((k, free)));
-            }
-            free = k;
-        }
-        Ok(None)
-    }
-
-    /// In how many steps (of so much, mm) the part, turned and moved to the side like this, gets to a wall along that
-    /// axis and to another one back, if in no more than so many together.
+    /// How far (mm) along that axis the part, turned and moved to the side like this, meets a wall, and how far back
+    /// another one, if no more than `most` together.
     fn walls_of(
         &mut self,
         (turn, aside): (f64, Point),
-        axis: usize,
-        (step, most): (f64, usize),
-    ) -> Result<Option<[usize; 2]>, Short> {
-        let mut to = [0; 2];
+        axis: (f64, usize),
+        most: f64,
+    ) -> Result<Option<[f64; 2]>, Short> {
+        let mut to = [0.0; 2];
         for k in 0..2 {
-            let step = if k == 0 { step } else { -step };
-            let of = (step, most + 1 - to[0]);
-            let Some((mut wall, mut free)) = self.wall_on((turn, aside), axis, of)? else {
+            let mut is_met = |by: f64| {
+                let by = if k == 0 { by } else { -by };
+                self.is_met(turn, moved(aside, axis, by))
+            };
+            let most = most - to[0];
+            // (In steps that get longer: 1, 2, 3, 4, 5, 7, 9, 13, … and the last one.)
+            let next = |k: &usize| Some(k + 1.max(k.next_power_of_two() / 4));
+            let steps = std::iter::successors(Some(1), next).map(|k| k as f64 * STEP_MM);
+            let (mut free, mut wall) = (0.0, None);
+            for by in steps.take_while(|by| *by < most).chain([most]) {
+                if is_met(by)? {
+                    wall = Some(by);
+                    break;
+                }
+                free = by;
+            }
+            let Some(mut wall) = wall else {
                 return Ok(None);
             };
-            while wall > free + 1 {
-                let half = (free + wall) / 2;
-                match self.is_met(turn, moved(aside, axis, step * half as f64))? {
+            while wall - free > FINE_MM {
+                let half = 0.5 * (free + wall);
+                match is_met(half)? {
                     true => wall = half,
                     false => free = half,
                 }
@@ -1167,39 +1206,94 @@ impl Look<'_> {
         Ok(Some(to))
     }
 
-    /// Whether it is held so in `axis` as those `walls` held it in that one and in the one that `was` there before it
-    /// turned: no more than `close` (mm) farther from the one to the other, or than `close` at both sides.
+    /// Whether the part, turned and moved to the side like this, is between two walls in that axis that are no farther apart
+    /// than those that are as good as `walls`, of which `was` was there; if those hold it in that one at all.
     fn is_held(
         &mut self,
         (turn, aside): (f64, Point),
-        (walls, close): (&Between, f64),
+        walls: &Between,
         (axis, was): (usize, usize),
     ) -> bool {
-        let drawn = walls.axes[axis].max(walls.axes[was]).unwrap_or(0);
-        let of = (walls.step, walls.most(drawn, close));
-        let Ok(Some((on, _))) = self.wall_on((turn, aside), axis, of) else {
-            return false;
+        let Some(most) = walls.most[was] else {
+            return true;
         };
-        let back = walls.step * (of.1 - on) as f64;
-        // (Any two walls that are no farther apart do.)
-        self.is_met(turn, moved(aside, axis, -back)) == Ok(true)
-            || matches!(self.walls_of((turn, aside), axis, of), Ok(Some(_)))
+        // (What touches them lies in them by a little; and a wall may lie a little less across.)
+        let most = 1.02 * most + 2.0 * LEAST_MM;
+        let axis = (walls.first, axis);
+        let to = moved([0.0; 2], axis, 1.0);
+        let middle: f64 = (0..2).map(|i| (walls.middle[i] - aside[i]) * to[i]).sum();
+        // Any two that are no farther apart do: where those of its guide are, or at one of them, or in their middle.
+        for on in [middle + 0.5 * most, STEP_MM, most - STEP_MM, 0.5 * most] {
+            let on = on.clamp(STEP_MM, most - STEP_MM);
+            let mut is_met = |by: f64| self.is_met(turn, moved(aside, axis, by));
+            if is_met(on) == Ok(true) && is_met(on - most) == Ok(true) {
+                return true;
+            }
+        }
+        matches!(self.walls_of((turn, aside), axis, most), Ok(Some(_)))
     }
 
-    /// Whether it is still between those `walls`: held ([`Self::is_held`]) in every axis in which they hold it as it is
-    /// drawn, or in every one of these as it turned with the part. `first`: the axis to ask first, and the last one asked.
-    fn is_between(&mut self, at: (f64, Point), walls: (&Between, f64), first: &mut usize) -> bool {
+    /// Whether it is still between those `walls`: held in every axis in which they hold it as it is drawn, or in every one
+    /// of these as it turned with the part. `first`: the axis to ask first, and the last one asked.
+    fn is_between(&mut self, at: (f64, Point), walls: &Between, first: &mut usize) -> bool {
         let by = turned_by(at.0);
-        let was = |k: usize, by: i64| (k as i64 - by).rem_euclid(AXES as i64) as usize;
+        self.is_in(at, walls, 0, first) || (by != 0 && self.is_in(at, walls, by, first))
+    }
+
+    /// [`Self::is_between`] for those `walls` turned by so many steps from one of the [`AXES`] to the next.
+    fn is_in(&mut self, at: (f64, Point), walls: &Between, by: i64, first: &mut usize) -> bool {
         let start = *first;
-        let mut known = [None; AXES];
-        [0, by].into_iter().any(|with| {
-            let axes = (0..AXES).map(|k| (start + k) % AXES);
-            let mut axes = axes.filter(|&k| walls.0.holds(was(k, with)));
-            axes.all(|k| {
-                *first = k;
-                *known[k].get_or_insert_with(|| self.is_held(at, walls, (k, was(k, by))))
+        let mut axes = (0..AXES).map(|k| (start + k) % AXES);
+        let is_held = axes.all(|k| {
+            *first = k;
+            let was = (k as i64 - by).rem_euclid(AXES as i64) as usize;
+            self.is_held(at, walls, (k, was))
+        });
+        is_held
+            && (walls.round == [false; 2] || {
+                let now = self.go_round(at);
+                (0..2).all(|k| !walls.round[k] || now[k])
             })
+    }
+
+    /// Where the longest flat side of the part points (rad), as it is drawn; where it is round, that of what is beside it.
+    fn flat_side(&mut self) -> f64 {
+        let mut longest = [(0.0, 0.0); 2];
+        let mut wide = 0.0_f64;
+        for k in 0..self.meets.len() {
+            if let Some((part, stop)) = self.shapes(k) {
+                wide = wide.max(part.plan.wide());
+                for (longest, of) in longest.iter_mut().zip([part.clone(), stop]) {
+                    let side = of.longest(&part.plan, CLOSE_MM[1]);
+                    *longest = side.filter(|side| side.0 > longest.0).unwrap_or(*longest);
+                }
+            }
+        }
+        let flat = longest.iter().find(|side| side.0 > 0.3 * wide);
+        flat.unwrap_or(&longest[0]).1
+    }
+
+    /// Whether the part, turned and moved to the side like this, goes round something of the other body, as a clip does
+    /// round its bar, and whether that goes round something of the part: a point of the one lies between two of the other.
+    fn go_round(&mut self, (turn, aside): (f64, Point)) -> [bool; 2] {
+        let (mut own, mut other) = (Vec::new(), Vec::new());
+        for k in 0..self.meets.len() {
+            if let Some((part, stop)) = self.shapes(k) {
+                own.extend(part.marks.iter().map(|p| {
+                    let [x, y] = turned(*p, turn);
+                    [x + aside[0], y + aside[1]]
+                }));
+                other.extend(stop.marks.iter().copied());
+            }
+        }
+        *self.work += own.len() + other.len();
+        [(&own, &other), (&other, &own)].map(|(round, of)| {
+            let hull = hull(round.clone());
+            let inside = |p: &Point| {
+                let mut edges = hull.iter().zip(hull.iter().cycle().skip(1));
+                hull.len() > 2 && edges.all(|(a, b)| side(*a, *b, *p) > LEAST_MM)
+            };
+            of.iter().any(inside)
         })
     }
 
@@ -1594,6 +1688,57 @@ pub(super) mod tests {
     use crate::assembly::Transform;
     use crate::collide::{CollisionMesh, MeshInstance};
     use std::sync::Arc as Shared;
+
+    // Value: protects=in every axis a guide of two pairs of flat walls, however they are turned, allows what the same walls
+    // may be farther apart, and in some axis less than what one pair that opens lets it go; fails_when=a pocket that is
+    // tight one way hides that the other way opens, or the corner of a wider one counts as open; why_new=both happened
+    // (attack on the rule); seam=none; no_claim=that a guide is seen at all
+    #[test]
+    fn other_walls_are_as_good_until_one_pair_opens() {
+        let step = std::f64::consts::PI / AXES as f64;
+        // How far it gets in each axis between walls (across which they lie, rad, and how far apart, mm).
+        // (Farther than 12 mm nothing is looked for.)
+        let seen = |walls: [(f64, f64); 2]| -> [f64; AXES] {
+            std::array::from_fn(|k| {
+                let far = |(turn, far): (f64, f64)| far / (turn - k as f64 * step).cos().abs();
+                let near = walls.map(far).into_iter().fold(f64::INFINITY, f64::min);
+                if near > 12.0 {
+                    f64::INFINITY
+                } else {
+                    near
+                }
+            })
+        };
+        let right = std::f64::consts::FRAC_PI_2;
+        for (a, b) in [
+            (0.1, 0.1),
+            (0.1, 2.4),
+            (0.4, 7.9),
+            (1.0, 1.4),
+            (3.0, 3.0),
+            (7.5, 0.2),
+            (4.0, 20.0),
+            (7.5, 20.0),
+        ] {
+            // (Along the first axis, and a little askew: a part need not lie flat at its walls.)
+            for turn in [0.0, 0.005, -0.005] {
+                let walls = |a: f64, b: f64| seen([(turn, a), (turn + right, b)]);
+                let most = as_good(&walls(a, b), (8.0, 1.0));
+                let holds = |now: [f64; AXES]| {
+                    (0..AXES).all(|k| most[k].is_none_or(|most| now[k] <= 1.02 * most))
+                };
+                let more = |far: f64| (far + 1.0).max(2.0);
+                assert!(holds(walls(a, b)), "{a} {b} {turn}: as drawn");
+                assert!(holds(walls(more(a), more(b))), "{a} {b} {turn}: 1 mm");
+                for open in [walls(1.3 * more(a), b), walls(20.0, 20.0)] {
+                    assert!(!holds(open), "{a} {b} {turn}: open");
+                }
+                // (Where it is open as drawn nothing is asked.)
+                let other = walls(a, 1.3 * more(b));
+                assert_eq!(holds(other), b > 8.0, "{a} {b} {turn}: open the other way");
+            }
+        }
+    }
 
     /// The upright prism between the rings of points `outer` and `inner` (as many, anticlockwise).
     pub(in crate::retention) fn tube(outer: &[Point], inner: &[Point], span: (f64, f64)) -> Solid {

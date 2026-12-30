@@ -585,6 +585,21 @@ impl PartialEq for Outline {
 }
 
 impl Outline {
+    /// The longest straight piece of it that comes within so much (mm) of that box: how long it is (mm), and where it
+    /// points (rad).
+    pub(super) fn longest(&self, by: &Bounds, near: f64) -> Option<(f64, f64)> {
+        let cuts = self.walls.iter().filter_map(|wall| wall.cut);
+        let cuts = cuts.filter(|&(a, b)| {
+            let mut of = Bounds::NONE;
+            of.add(a);
+            of.add(b);
+            of.common(by) > -0.5 * near
+        });
+        let cuts = cuts.map(|(a, b)| [b[0] - a[0], b[1] - a[1]]);
+        let cuts = cuts.map(|[x, y]| (x.hypot(y), y.atan2(x)));
+        cuts.max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
     /// How many pieces of surface it is made of: what [`Self::arcs`] costs.
     pub(super) fn size(&self) -> usize {
         self.walls.len()
