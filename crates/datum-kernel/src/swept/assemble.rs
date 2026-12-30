@@ -10,8 +10,7 @@ use occt_gp::{elslib, Ax2, Ax3, Dir, Dir2d, Pnt, Pnt2d, Vec2d, Vec3};
 use occt_topo::brep::tool;
 use occt_topo::{Builder, Edge, Face, Location, Orientation, Shape, Shell, Vertex, Wire};
 
-use super::bow::Bow;
-use super::grower::{near, Border, Corner, CornerArc, Grower, Meeting, Piece, Tip};
+use super::grower::{near, Border, Corner, Grower, Meeting, Piece, Tip};
 use super::outward::{curve_through, even, spline, Round};
 use crate::error::{fail, Answer, Failure};
 
@@ -302,17 +301,18 @@ impl Assembly<'_> {
             return Ok(None);
         };
         let key = [v, at];
-        let CornerArc { groups, out, .. } = &corner.arcs[at];
+        let groups = &corner.arcs[at].groups;
         let turned = corner.group_of(e.uses[0].face)? != groups[0];
-        let bow = Bow::new(&corner.away[groups[0]], out, &corner.away[groups[1]]);
+        let bow = corner.arcs[at].bow(&corner.away);
         let turn = bow.turn;
         if !self.arcs.contains_key(&key) {
+            let (middle, up, from, radius) = bow.circle();
             let plane = Ax2::new(
-                g.points[v].translated(&(bow.middle * g.by)),
-                Dir::from_vec(bow.up)?,
-                Dir::from_vec(bow.from)?,
+                g.points[v].translated(&(middle * g.by)),
+                Dir::from_vec(up)?,
+                Dir::from_vec(from)?,
             )?;
-            let circle = Circle::new(plane, g.by * bow.from.magnitude())?;
+            let circle = Circle::new(plane, g.by * radius)?;
             let circle: HCurve = Arc::new(Curve::Circle(circle));
             let x = B.make_edge(Some(circle), 2e-6);
             let [a, b] = groups.map(|group| &self.corners[v][group]);
@@ -469,6 +469,7 @@ impl Assembly<'_> {
             let start = |key: &ArcAt, forward: bool| arcs[key[1]].groups[usize::from(!forward)];
             let first = start(&key, forward);
             let mut middle = Vec3::new(0.0, 0.0, 0.0);
+            let mut between = middle;
             let mut border = Vec::new();
             loop {
                 occt_parallel::tick();
@@ -476,8 +477,9 @@ impl Assembly<'_> {
                     fail!("{open}")
                 };
                 border.push((arc.clone(), forward));
-                let CornerArc { groups, out, .. } = &arcs[key[1]];
-                middle += away[groups[0]] + *out + away[groups[1]];
+                let arc = &arcs[key[1]];
+                middle += away[arc.groups[0]] + away[arc.groups[1]];
+                between += arc.bow(away).at(0.5);
                 let to = start(&key, !forward);
                 if to == first {
                     break;
@@ -487,6 +489,10 @@ impl Assembly<'_> {
                 };
                 let (next, runs) = left.remove(next);
                 (key, forward) = (next, !runs);
+            }
+            if border.len() == 2 {
+                // Its two ends lie to either side, and say nothing of where it is.
+                middle = between;
             }
             if border.len() < 2 || middle.magnitude() < 1e-6 {
                 fail!("{open}");

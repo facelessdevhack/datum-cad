@@ -15,7 +15,7 @@ use super::bend::{pulled, Bend, Pull};
 use super::bow::Bow;
 use super::each;
 use super::fit::{interpolated, Through};
-use super::grower::{strays, together, Border, Grower, Meeting, Piece, Side, Use, BENT};
+use super::grower::{askew, strays, together, Border, Grower, Meeting, Piece, Side, Use, BENT};
 use crate::error::{fail, Answer};
 
 /// Two places of a spline's parameter closer than this are one.
@@ -506,7 +506,8 @@ pub(super) struct Directions<'a> {
     edge: &'a Border,
     /// Per side and end: how far the corner there is from the edge's own direction, square to that and along it.
     change: [[(Vec3, f64); 2]; 2],
-    /// Per end: how far what the arc there goes through is from the direction straight out from the edge.
+    /// Per end, if the arcs do not take the short way: how far the middle of the one there is from the direction straight out
+    /// from the edge.
     turned: [Vec3; 2],
 }
 
@@ -528,11 +529,11 @@ impl<'a> Directions<'a> {
                 out.change[side][end] = (change - plain * along, along);
             }
         }
-        if edge.meeting == Meeting::Outer {
+        if !edge.is_direct {
             for (end, t) in [edge.from, edge.to].into_iter().enumerate() {
                 let corner = &grower.corners[edge.ends[end]];
-                let to = match edge.arcs[end] {
-                    Some(arc) => corner.arcs[arc].out,
+                let to = match edge.arcs[end].map(|arc| &corner.arcs[arc]) {
+                    Some(arc) => arc.out.unwrap_or_else(|| arc.bow(&corner.away).at(0.5)),
                     // It runs out: its two sides are one there.
                     None => corner.away_of(edge.uses[0].face)?,
                 };
@@ -581,7 +582,10 @@ impl<'a> Directions<'a> {
     /// How much what the corner at either end asks for counts at `t`.
     fn parts(&self, t: f64) -> [f64; 2] {
         let w = (t - self.edge.from) / (self.edge.to - self.edge.from);
-        [1.0 - w, w].map(|x| x.powi(4) * (35.0 - (84.0 - (70.0 - 20.0 * x) * x) * x))
+        [w, 1.0 - w].map(|far| {
+            let x: f64 = 1.0 - far;
+            x.powi(4) * (35.0 - (84.0 - (70.0 - 20.0 * x) * x) * x)
+        })
     }
 
     /// `plain` as the corners turn it.
@@ -610,12 +614,33 @@ impl<'a> Directions<'a> {
 
     /// The arc of the rounding at `t`.
     fn bow(&self, t: f64) -> Answer<Bow> {
+        if self.edge.is_direct {
+            return Ok(Bow::short(&self.at(0, t)?, &self.at(1, t)?));
+        }
         let ([a, b], mut out) = self.grower.out_of(self.edge, t)?;
         for (turned, part) in self.turned.iter().zip(self.parts(t)) {
             out += *turned * part;
         }
         let (a, b) = (self.led(0, t, a)?, self.led(1, t, b)?);
-        Ok(Bow::new(&a, &out.normalized()?, &b))
+        Ok(Bow::through(&a, &out.normalized()?, &b))
+    }
+
+    /// Whether the short way from the one side to the other takes no more than the part `most` from the distance anywhere.
+    pub fn are_direct(&self, most: f64) -> Answer<bool> {
+        for (end, arc) in self.edge.arcs.iter().enumerate() {
+            let corner = &self.grower.corners[self.edge.ends[end]];
+            if arc.is_some_and(|arc| corner.arcs[arc].out.is_some()) {
+                return Ok(false);
+            }
+        }
+        for t in even(self.edge.from, self.edge.to, 16) {
+            let middle = (self.at(0, t)? + self.at(1, t)?).normalized();
+            let along = self.edge.way(t)?;
+            if !middle.is_ok_and(|middle| askew(&middle, &along) <= most) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub fn arc_point(&self, t: f64, s: f64) -> Answer<Pnt> {
@@ -1142,13 +1167,13 @@ impl Grower {
     /// The rounding along a straight edge is a cylinder, along a round one a torus.
     fn round_exactly(&self, e: &Border, to: &Directions) -> Answer<Option<Round>> {
         let bow = to.bow(e.from)?;
-        let (a, turn) = (bow.at(0.0), bow.turn);
+        let (a, turn) = (bow.ends[0], bow.turn);
         if turn < 1e-6 {
             return Ok(None);
         }
         let round = match &*e.curve {
             Curve::Line(l) => {
-                let up = Dir::from_vec(bow.up)?;
+                let up = Dir::from_vec(bow.circle().1)?;
                 let with = up.dot(l.position().direction()) > 0.0;
                 let place = Ax3::new(*l.position().location(), up, Dir::from_vec(a)?)?;
                 Round {
@@ -1167,9 +1192,16 @@ impl Grower {
                 let out = Vec3::from_points(c.location(), &e.curve.d0(e.from)?);
                 let angle = |v: &Vec3| v.dot(&up).atan2(v.dot(&out) / out.magnitude());
                 let from = angle(&a);
-                let mut half = angle(&bow.at(0.5)) - from;
-                half -= 2.0 * PI * (half / (2.0 * PI)).round();
-                let across = 2.0 * half;
+                let ahead = |v: &Vec3| {
+                    let by = angle(v) - from;
+                    by - 2.0 * PI * (by / (2.0 * PI)).round()
+                };
+                let mut across = ahead(&bow.ends[1]);
+                // Of half a turn the middle says which way round it goes.
+                let half = ahead(&bow.at(0.5));
+                if across * half < 0.0 {
+                    across += 2.0 * PI * half.signum();
+                }
                 let below = from < 0.0 && from + across < 0.0;
                 let place = Ax3::from_ax2(c.position());
                 Round {
@@ -1205,11 +1237,9 @@ impl Grower {
         let mut rows = Vec::with_capacity(10 * places.len());
         for &t in places {
             let bow = to.bow(t)?;
-            let w = (bow.turn / 2.0).cos();
+            let ([a, b], (pole, w)) = (bow.ends, bow.pole(self.by));
             let c = Vec3::from_points(&Pnt::new(0.0, 0.0, 0.0), &e.curve.d0(t)?);
-            let (a, b) = (bow.at(0.0), bow.at(1.0));
-            let between = (a + b - bow.middle * 2.0) * (1.0 / (2.0 * w)) + bow.middle * w;
-            for q in [c + a * self.by, c * w + between * self.by, c + b * self.by] {
+            for q in [c + a * self.by, c * w + pole, c + b * self.by] {
                 rows.extend([q.x(), q.y(), q.z()]);
             }
             rows.push(w);

@@ -186,7 +186,8 @@ with two numbers contradict each other at some part, and the borders there do no
 | One layer of a face over a place, or two? | `Search::from` in `locate.rs` |
 | How far from the clearance may something grown be? | `may_stray` in `grower.rs`: 1 %, and at most 0.002 mm. `held.rs` holds every grown edge and face against it and fits again what is off. |
 | How near to the part may a result be? | `least` in `play.rs`: the clearance less that, and less the 0.00002 mm that a curve of the sweep may be off. |
-| Do two faces go on into each other at an edge? Do two roundings at a corner? | `is_flat` and `is_one_arc` in `grower.rs`, with the same limits |
+| Do two faces go on into each other at an edge? | `is_flat` in `grower.rs` |
+| Does a corner need more than one arc between the same faces, or its own edges with roundings? | `find_arcs` and `part_corners` in `grower.rs`: only where more is missing than `may_stray` allows. A rounding for less only adds borders that run beside others by next to nothing. |
 
 Open:
 

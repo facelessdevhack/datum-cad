@@ -12,7 +12,7 @@
 //!
 //! At a corner the roundings end in arcs, and a piece of a ball fills what is open between these. At the rim of a thin part
 //! the faces above it can all go one way, and so can those below it: then a corner where the rim turns has two arcs between
-//! the same two places, and the piece of the ball lies between them ([`Grower::is_one_arc`]).
+//! the same two places, and the piece of the ball lies between them ([`Grower::find_arcs`]).
 //!
 //! In a crease tighter than the distance the grown faces run through each other, and along a sharp inner edge they do so
 //! everywhere. The faces are cut where they cross.
@@ -34,9 +34,10 @@ use occt_topo::{Edge, Explorer, Face, IndexedMapOfShape, Orientation, Shape, Sha
 
 use super::assemble::spline_2d;
 use super::bend::Bend;
+use super::bow::Bow;
 use super::creases::crossings;
 use super::grow::{room_round, Source, ROOM};
-use super::outward::{even, MovedEdge, Sides};
+use super::outward::{even, Directions, MovedEdge, Sides};
 use super::settle::loosest;
 use super::{each, Crossing};
 use crate::error::{fail, Answer};
@@ -120,6 +121,8 @@ pub(super) struct Border {
     /// Per end: which of the arcs of its corner the rounding ends in. None where there is no rounding, or where its two sides
     /// meet.
     pub arcs: [Option<usize>; 2],
+    /// Whether the arcs of its rounding take the short way from the one face to the other, all along.
+    pub is_direct: bool,
 }
 
 impl Border {
@@ -129,6 +132,12 @@ impl Border {
     }
     pub fn along(&self, part: f64) -> f64 {
         self.from + (self.to - self.from) * part
+    }
+
+    /// The way it goes at `t`, of length 1. Of length 0 where it comes to a stand.
+    pub fn way(&self, t: f64) -> Answer<Vec3> {
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        Ok(self.curve.d1(t)?.d1.normalized().unwrap_or(none))
     }
 
     /// `on(t)` is the place of a border of a face at `t`. Its place beside the one of the edge at `t`, or the edge's beside
@@ -277,14 +286,28 @@ pub(super) struct Corner {
 /// Where a rounding ends, or two that go on into each other do. Two edges that turn at a corner can lie between the same two
 /// groups, at the rim of a thin part for one: then each has an arc of its own, and a piece of the ball lies between the two.
 pub(super) struct CornerArc {
-    /// The two groups, the smaller one first, and a face of each beside it.
+    /// The two groups, the smaller one first.
     pub groups: [usize; 2],
-    pub faces: [usize; 2],
-    /// The direction it goes through, straight out from the edges.
-    pub out: Vec3,
-    /// The way along its edge, from the corner.
-    pub along: Vec3,
-    pub is_shared: bool,
+    /// The direction it goes through. None if it takes the short way.
+    pub out: Option<Vec3>,
+}
+
+impl CornerArc {
+    /// `away`: where the groups of its corner go.
+    pub fn bow(&self, away: &[Vec3]) -> Bow {
+        let [a, b] = self.groups.map(|group| &away[group]);
+        match &self.out {
+            Some(out) => Bow::through(a, out, b),
+            None => Bow::short(a, b),
+        }
+    }
+}
+
+/// An end of an outer edge at a corner, and the way along the edge from there.
+struct End {
+    edge: usize,
+    end: usize,
+    along: Vec3,
 }
 
 pub(super) struct Grower {
@@ -597,11 +620,10 @@ impl Grower {
     pub fn out_of(&self, e: &Border, t: f64) -> Answer<([Vec3; 2], Vec3)> {
         let normals = [self.normal_at(e, 0, t)?, self.normal_at(e, 1, t)?];
         let mut out = normals[0] + normals[1];
-        if let Ok(along) = e.curve.d1(t)?.d1.normalized() {
-            for (n, u) in normals.iter().zip(&e.uses) {
-                // Into the face, square to the edge.
-                out -= n.crossed(&if u.reversed { -along } else { along });
-            }
+        let along = e.way(t)?;
+        for (n, u) in normals.iter().zip(&e.uses) {
+            // Into the face, square to the edge.
+            out -= n.crossed(&if u.reversed { -along } else { along });
         }
         Ok((normals, out.normalized()?))
     }
@@ -615,73 +637,91 @@ impl Grower {
         around.iter().map(|around| self.corner(around)).collect()
     }
 
-    /// The arcs round the corners in which the roundings end.
+    /// The arcs round the corners in which the roundings end, and which edges have roundings that take the short way.
+    ///
+    /// All edges between the same two groups end in one arc, the short way from the one to the other, as long as that takes no
+    /// more from the distance than a flat angle may ([`Self::most`]). A rounding that would change less is not made: its borders
+    /// would run beside others by next to nothing. Else the arc of each goes through its own direction, and two of these are one
+    /// again if they lie so close together, or if there is no gap between the roundings that a piece of the ball could fill.
     fn find_arcs(&mut self) -> Answer<()> {
-        for i in 0..self.edges.len() {
-            for end in 0..2 {
+        let mut around: BTreeMap<(usize, [usize; 2]), Vec<End>> = BTreeMap::new();
+        for (edge, e) in self.edges.iter().enumerate() {
+            for end in (0..2).filter(|_| e.meeting == Meeting::Outer) {
                 occt_parallel::tick();
-                let (e, corner) = (&self.edges[i], &self.corners[self.edges[i].ends[end]]);
-                if e.meeting != Meeting::Outer {
+                let corner = &self.corners[e.ends[end]];
+                let a = corner.group_of(e.uses[0].face)?;
+                let b = corner.group_of(e.uses[1].face)?;
+                if a == b {
                     continue;
                 }
-                let mut faces = [e.uses[0].face, e.uses[1].face];
-                let mut groups = [corner.group_of(faces[0])?, corner.group_of(faces[1])?];
-                if groups[0] == groups[1] {
-                    continue;
+                let along = e.way([e.from, e.to][end])? * [1.0, -1.0][end];
+                let of_arc = around.entry((e.ends[end], [a.min(b), a.max(b)]));
+                of_arc.or_default().push(End { edge, end, along });
+            }
+        }
+        let most = self.most();
+        for ((v, groups), ends) in around {
+            let away = &self.corners[v].away;
+            let short = (away[groups[0]] + away[groups[1]]).normalized().ok();
+            let is_enough = |s: Vec3| ends.iter().all(|x| askew(&s, &x.along) <= most);
+            let first = self.corners[v].arcs.len();
+            if short.is_some_and(is_enough) {
+                self.corners[v].arcs.push(CornerArc { groups, out: None });
+                for x in &ends {
+                    self.edges[x.edge].arcs[x.end] = Some(first);
                 }
-                let t = [e.from, e.to][end];
-                let (normals, out) = self.out_of(e, t)?;
-                // The arc ends where the groups go, not where the normals of the two faces do.
-                let aside = |side: usize| corner.away[groups[side]] - normals[side];
-                let out = (out + (aside(0) + aside(1)) * 0.5).normalized()?;
-                let along = e.curve.d1(t)?.d1 * [1.0, -1.0][end];
-                if groups[0] > groups[1] {
-                    groups.swap(0, 1);
-                    faces.swap(0, 1);
-                }
-                let arc = CornerArc {
-                    groups,
-                    faces,
-                    out,
-                    along,
-                    is_shared: false,
+                continue;
+            }
+            // Of every arc the direction, and the way along its edge as long as it has only one.
+            let mut arcs: Vec<(Vec3, Option<Vec3>)> = Vec::new();
+            for x in &ends {
+                let out = self.out_at(x)?;
+                let is_other = |arc: &(Vec3, Option<Vec3>)| {
+                    (arc.1)
+                        .is_some_and(|along| is_one_arc([&arc.0, &out], [&along, &x.along], most))
                 };
-                let other = (corner.arcs.iter()).position(|x| self.is_one_arc(x, &arc));
-                let v = e.ends[end];
-                let arcs = &mut self.corners[v].arcs;
-                let at = match other {
+                let at = match arcs.iter().position(is_other) {
                     Some(at) => {
-                        arcs[at].out = (arcs[at].out + out).normalized()?;
-                        arcs[at].is_shared = true;
+                        arcs[at] = ((arcs[at].0 + out).normalized()?, None);
                         at
                     }
                     None => {
-                        arcs.push(arc);
+                        arcs.push((out, Some(x.along)));
                         arcs.len() - 1
                     }
                 };
-                self.edges[i].arcs[end] = Some(at);
+                self.edges[x.edge].arcs[x.end] = Some(first + at);
             }
+            let made = arcs.into_iter().map(|(out, _)| CornerArc {
+                groups,
+                out: Some(out),
+            });
+            self.corners[v].arcs.extend(made);
+        }
+        let direct = each(self.edges.len(), |i| {
+            let e = &self.edges[i];
+            Ok(e.meeting != Meeting::Outer || Directions::new(self, e)?.are_direct(most)?)
+        });
+        for (e, direct) in self.edges.iter_mut().zip(direct) {
+            let direct: Answer<bool> = direct;
+            e.is_direct = direct?;
         }
         Ok(())
     }
 
-    /// Whether the roundings of two edges end in one arc at the corner that they share: between the same groups, and so that
-    /// half way between the two none comes too near. The limits are those of a flat angle ([`FARTHEST`]), and it is the faces
-    /// that change at the corner that say which. Where the corner goes inwards there is no gap between the two roundings that a
-    /// piece of the ball could fill.
-    fn is_one_arc(&self, a: &CornerArc, b: &CornerArc) -> bool {
-        if a.is_shared || a.groups != b.groups {
-            return false;
+    /// The direction straight out from an edge at its corner, where the groups there go instead of its two faces.
+    fn out_at(&self, x: &End) -> Answer<Vec3> {
+        let e = &self.edges[x.edge];
+        let (normals, mut out) = self.out_of(e, [e.from, e.to][x.end])?;
+        for (n, u) in normals.iter().zip(&e.uses) {
+            out += (self.corners[e.ends[x.end]].away_of(u.face)? - *n) * 0.5;
         }
-        let has_gap = a.out.dot(&b.along) + b.out.dot(&a.along) < 0.0;
-        let change = |k: usize| a.faces[k] != b.faces[k];
-        let is_exact =
-            |k: usize| self.faces[a.faces[k]].is_exact() || self.faces[b.faces[k]].is_exact();
-        let has_exact = (0..2).any(|k| change(k) && is_exact(k));
-        let most = if has_exact { NEARER } else { LOOSER };
-        let half = turn_between(&a.out, &b.out) / 2.0;
-        !has_gap || 1.0 - half.cos() <= most.min(FARTHEST / self.by)
+        Ok(out.normalized()?)
+    }
+
+    /// Part of the distance that an angle may take from it or add to it.
+    fn most(&self) -> f64 {
+        OF_ANGLE * may_stray(self.by) / self.by
     }
 
     fn corner(&self, around: &[(usize, usize)]) -> Answer<Corner> {
@@ -842,6 +882,18 @@ pub(super) fn strays(way: &Vec3, normals: &[Vec3]) -> f64 {
     (normals.iter()).fold((way.magnitude() - 1.0).max(0.0), |far, n| far.max(near(n)))
 }
 
+/// Part of the distance that is missing beside an edge where something goes out along `way`, of length 1, and not square to it.
+pub(super) fn askew(way: &Vec3, along: &Vec3) -> f64 {
+    1.0 - (1.0 - way.dot(along).powi(2)).max(0.0).sqrt()
+}
+
+/// Whether the roundings of two edges between the same groups end in one arc at the corner that they share: the directions
+/// straight out from them there, and the ways along them.
+fn is_one_arc(out: [&Vec3; 2], along: [&Vec3; 2], most: f64) -> bool {
+    let has_gap = out[0].dot(along[1]) + out[1].dot(along[0]) < 0.0;
+    !has_gap || 1.0 - (turn_between(out[0], out[1]) / 2.0).cos() <= most
+}
+
 /// Radians.
 pub(super) fn turn_between(a: &Vec3, b: &Vec3) -> f64 {
     a.crossed(b).magnitude().atan2(a.dot(b))
@@ -930,6 +982,7 @@ fn read(solid: &Shape) -> Answer<Grower> {
             gaps: [false; 2],
             off: [0.0; 2],
             arcs: [None; 2],
+            is_direct: true,
         });
     }
     Ok(Grower {
@@ -1170,6 +1223,10 @@ mod tests {
         let (now, was) = gaps(&g);
         assert!(was < 1e-6 && now < 2e-6, "{was:e} {now:e}");
         assert!(count(&g, Meeting::Outer) >= 8 && count(&g, Meeting::Inner) == 0);
+        // The patches meet at a flat angle at the corners of the cut as well. The roundings there are what they would be without.
+        assert!(g.edges.iter().all(|e| e.is_direct));
+        let arcs = || g.corners.iter().flat_map(|c| &c.arcs);
+        assert!(arcs().count() > 0 && arcs().all(|a| a.out.is_none()));
         let is_flat = |s: &&HSurface| matches!(***s, Surface::Plane(_));
         assert_eq!(g.moved_faces.iter().filter(is_flat).count(), 1);
         assert!(is_valid(&g.grown(false).unwrap().unwrap().shape).unwrap());
@@ -1320,6 +1377,10 @@ mod tests {
             assert_eq!(count(&g, Meeting::Outer), foot.len());
             let arcs: usize = g.corners.iter().map(|c| c.arcs.len()).sum();
             assert_eq!(arcs, 2 * foot.len());
+            assert!(g
+                .edges
+                .iter()
+                .all(|e| e.is_direct == (e.meeting != Meeting::Outer)));
             let grown = g.grown(false).unwrap().unwrap().shape;
             assert!(is_valid(&grown).unwrap());
             let off = volume_of(&grown).unwrap() / right - 1.0;
@@ -1329,13 +1390,21 @@ mod tests {
 
     #[test]
     fn a_rim_that_hardly_turns_goes_round_in_one_arc() {
-        // By 3.6 degrees at each corner: half way between two edges 0.05 % of the distance are missing.
-        let (part, right) = pyramid(&even_foot(100), 0.02, 0.3);
-        let g = Grower::new(&part, 0.3, false).unwrap();
-        assert!((g.corners.iter()).all(|c| c.arcs.iter().all(|a| a.is_shared)));
-        let grown = g.grown(false).unwrap().unwrap().shape;
-        let off = volume_of(&grown).unwrap() / right - 1.0;
-        assert!(is_valid(&grown).unwrap() && off.abs() < 1e-4, "{off:e}");
+        // Half way between two edges the cosine of half the angle is left: 0.55 % of the distance are missing where the rim turns
+        // by 12 degrees, and 0.86 % would be by 15. 0.002 mm may be, that is 0.67 %.
+        for (corners, arcs) in [(100, 1), (30, 1), (24, 2)] {
+            let (part, right) = pyramid(&even_foot(corners), 0.02, 0.3);
+            let g = Grower::new(&part, 0.3, false).unwrap();
+            let of_rim = |c: &&Corner| !c.arcs.is_empty();
+            assert_eq!(g.corners.iter().filter(of_rim).count(), corners);
+            assert!(
+                (g.corners.iter().filter(of_rim)).all(|c| c.arcs.len() == arcs),
+                "{corners}"
+            );
+            let grown = g.grown(false).unwrap().unwrap().shape;
+            let off = volume_of(&grown).unwrap() / right - 1.0;
+            assert!(is_valid(&grown).unwrap() && off.abs() < 1e-3, "{off:e}");
+        }
     }
 
     #[test]
