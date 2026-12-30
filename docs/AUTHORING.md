@@ -674,6 +674,8 @@ Notes:
   full list and sources in [`MATERIALS.md`](MATERIALS.md). An `fdm` part needs a filament
   (`pla`/`petg`/`abs`, else `E0708`); an unknown material is `E0705`. (The
   `datum optimize --material` selector uses the same table.)
+  A part that you move, rotate, cut, round or shell keeps its material, process and `print_up`;
+  a fused, intersected, mirrored or patterned one is new and has none (LANGUAGE.md §7.4).
 
 ---
 

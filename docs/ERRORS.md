@@ -1339,8 +1339,8 @@ tolerances in `[0mm, 5mm]`; `line_width` / `layer_height` in `(0mm, 5mm]`;
 where it is FINAL: on the declared `process fdm { … };` block (over the defaults) and on a
 literal that writes both fields itself — `` `layer_height` (0.5mm) must not exceed `line_width`
 (0.45mm) … `` at the field — and otherwise on each part's RESOLVED settings (defaults ← the
-declared block ← its assemblies' ← its own), reported after `main` at the part: `` this part's
-resolved FDM settings (the declared block, its assemblies' and its own) are unprintable: … ``.
+declared block ← its assemblies' ← its own, kept ones included: LANGUAGE.md §7.4), reported after `main` at the part:
+`` this part's resolved FDM settings (the declared block, its assemblies' and its own) are unprintable: … ``.
 (A part literal writing one of the two fields is not judged alone: an enclosing assembly may
 supply the other.)
 ```
@@ -1388,8 +1388,9 @@ GEOMETRY. Two names bound to the same geometry disagree (for a print orientation
 is printed up (1, 0, 0) here, but the same part (bound to `a`) was assigned up (0, 0, -1) … ``;
 through two assemblies the description names `printed up (…)`):
 - one name is emitted or assembled while the other was assigned a different process (a name
-  that assigned nothing is made by the build default — which agrees with an assignment of
-  that same process). Message: `` this part's process is the build default `fdm` here, but
+  that assigned nothing is made as the part it is changed from, else by the build default —
+  which agrees with an assignment of that same process). Message:
+  `` this part's process is the build default `fdm` here, but
   the same part (another name bound to the same geometry) was assigned `cnc_mill` … ``;
 - two BINDINGS WRITE different values: another process or other settings
   (`` this part's process is `fdm { infill: 0.1 }` here, but the same part (bound to `a`) was
@@ -1435,8 +1436,8 @@ fn main() { let b = box(2mm, 2mm, 2mm); b.material = aluminium_6061;
 both assemblies agree, or build a separate part for each assembly.
 
 #### E0708 — an FDM part with a non-filament material (eval)
-A part whose effective process is `fdm` (its own, an enclosing assembly's, or the build
-default) has a material that is not an FDM filament (`aluminium_6061`, `mild_steel`).
+A part whose effective process is `fdm` (its own or kept, an enclosing assembly's, or the
+build default) has a material that is not an FDM filament (`aluminium_6061`, `mild_steel`).
 Message: `` material `aluminium_6061` cannot be printed by `fdm` … ``.
 ```
 fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061; emit p; }   // [E0708]
@@ -1445,7 +1446,8 @@ fn main() { process fdm; let p = box(1mm, 1mm, 1mm); p.material = aluminium_6061
 (`p.process = cnc_mill;`).
 
 #### E0709 — reading the material of a part that has none (eval)
-`part.material` was read before any `part.material = …;` assignment on that part.
+`part.material` was read on a part that has none: nothing was written on it, and it keeps
+none of a part it is changed from (LANGUAGE.md §7.4).
 Message: `` this part has no material: assign one first (`part.material = petg;`) ``.
 Also (B14, after `main`): a `mass(...)` / `weight(...)` obligation measures a part — or an
 assembly member — that resolves to no material: `` part `link` has no material, and a mass is

@@ -883,7 +883,7 @@ any name is accepted, resolved pre-kernel). Field access on a `StandardPart` yie
 access on a **struct** value yields that field's declared type (unknown field → `E0121`);
 reading a bound struct copies it, its lists charged cell by cell like any list copy. `.process`
 is the soft-keyword field used for the per-part process; `.material` on a `Solid`/`Part` is
-the part's material (reading it before any `part.material = …;` is `E0709`). Field access on a
+the part's material (reading it on a part that has none is `E0709`). Field access on a
 **process** (`fdm.infill`, `(fdm { infill: 1.0 }).infill`) reads a resolved setting
 ([§11.2](#112-process-settings-fdm); unknown → `E0700`), and on a **material**
 (`petg.youngs_modulus`) a typed property ([§11.3](#113-materials); unknown → `E0706`).
@@ -1209,6 +1209,15 @@ expr_or_assign := expr ( '=' expr )? ';'
   statement or part assignment applies to subsequent emits. If two emits include the
   same part with different manufacturing settings, the compiler reports `E0707` at
   the second emit and labels the first. Call the builder again for a separate part.
+- **A changed part stays that part.** `move`, `cut`, `cut_opt`, `bore_hole`, `fillet*`,
+  `chamfer*`, `shell`, `pocket_to_fit`, `insertion_bevel` and `insertion_channel` keep the
+  process with its settings, the material and `print_up` of the part they change (of the base
+  only: a tool, insert or region gives nothing). `rotate` keeps them too and turns `print_up`
+  with the part. `fuse`, `intersect`, `mirror` and the patterns make a new part, which has
+  none; a `union` has none of its own, its members keep theirs. What is written on the changed
+  part wins, and the original keeps its own. What is written on the original later reaches the
+  changed part too, unless that has its own. A kept setting is the part's own: it beats the
+  assembly's.
 - **A part's process, settings, material and print orientation belong to its geometry.** Two
   names bound to the same geometry (`let b = a;`) are one part: an assignment through either
   applies to both; two BINDINGS that WRITE different processes, settings, materials or print
@@ -1217,8 +1226,9 @@ expr_or_assign := expr ( '=' expr )? ';'
   different values are `E0707` whatever their parameters are called; one binding may
   re-assign its own value only while no other binding has written that field — and so is a
   name emitted or assembled with another process than the one assigned through the other
-  name (a name that assigned nothing is made by the build default, which agrees with an
-  assignment of that same process). An assignment on an **assembly** (the `assembly(...)` result) is inherited by
+  name (a name that assigned nothing is made as the part it is changed from, else by the build
+  default, which agrees with an assignment of that same process). An assignment on an
+  **assembly** (the `assembly(...)` result) is inherited by
   its members that do not set their own (nearest assignment wins; FDM settings layer
   outermost-first, and only those of the process in force — a nearer assignment of ANOTHER
   process drops the outer settings). A `union(...)` groups geometry whose members stay the
@@ -1283,8 +1293,8 @@ fn main() {
   with `-`, not a Windows device name (`E0201`): it is used UNCHANGED as a file name, a STEP
   product and a Fusion document name. Write umlauts as `ae` / `oe` / `ue` / `ss`.
 - **The base** is a named part (`Solid` / `Part`), an `assembly(...)`, a `printed_coil(...)`, or
-  a LIST of them (each element is named). A solid's name belongs to its geometry, like the
-  material: a rigid copy (`move` / `rotate`) carries it; a mirror is another part.
+  a LIST of them (each element is named). A solid's name belongs to its geometry: a rigid copy
+  (`move` / `rotate`) carries it; a mirror is another part.
 - **One name = one distinct part.** Distinct is `datum export`'s DISTINCT-PRINT rule: the same
   geometry (content digest), made and printed the same way (resolved process + settings, material,
   `print_up`). An assembly is one distinct assembly when its leaf members — environment geometry

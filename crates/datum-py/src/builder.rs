@@ -1150,6 +1150,7 @@ pub fn make_fillet_in(
             vec![sid, rid],
         );
         b.bind_shape(id, ShapeField::Radius, &qr, span);
+        b.carry_name(sid, id);
         Ok(PySolid::new(b.id, id))
     })
 }
@@ -1172,6 +1173,7 @@ pub fn make_chamfer_in(
             vec![sid, rid],
         );
         b.bind_shape(id, ShapeField::Distance, &qd, span);
+        b.carry_name(sid, id);
         Ok(PySolid::new(b.id, id))
     })
 }
