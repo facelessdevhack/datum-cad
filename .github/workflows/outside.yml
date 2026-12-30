@@ -1,0 +1,37 @@
+# Pull requests from forks. GitHub takes this file and the script from main, never from the pull request, so nobody
+# outside can change what is checked here. The script reads which files the pull request changes; it runs nothing of
+# it. If the files that decide how the tests run are untouched, it starts `ci`, which waits for an approval until then.
+# `ci` itself runs the pull request's code, as GitHub does it for forks: with no secret and a token that only reads.
+# Needs the setting Actions > General > "Require approval for all external contributors": else `ci` does not wait.
+name: outside
+on:
+  pull_request_target:
+    # `edited`: the pull request may have a new base. No condition on it below: a skipped job counts as passed.
+    types: [opened, synchronize, reopened, edited]
+permissions: {}
+concurrency:
+  group: outside-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  guard:
+    if: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write  # to approve the waiting run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+          filter: blob:none
+          fetch-depth: 0
+      - name: Is what decides how the tests run untouched? Then start them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --quiet --no-tags --no-recurse-submodules origin "$BASE" "$HEAD"
+          python3 -B .github/scripts/guard_outside.py "$BASE" "$HEAD"

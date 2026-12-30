@@ -732,7 +732,12 @@ that file from one run: `gh run view RUN --log > run.log`, then
 `python3 .github/scripts/shard_tests.py times run.log`. A test with a tight time limit belongs in
 `ALONE` of that script. No gate may read the root documents `ci.yml` lists as `UNREAD` (this file,
 the changelog, …): CI deletes them first. A push to main whose files a green run has tested runs
-no test again (lint and build run only when main has no cache of theirs yet). A check that loops
+no test again (lint and build run only when main has no cache of theirs yet).
+For a pull request from a fork `ci.yml` waits for an approval. `.github/workflows/outside.yml`, always taken
+from main, gives it when the pull request leaves alone what decides how the tests run (`PROTECTED` in
+`.github/scripts/guard_outside.py`; a new script that `ci.yml` runs belongs there or into `.github/`). Else its
+check `guard` is red: check those files, then start the tests with "Approve and run" on the pull request.
+A check that loops
 over every example belongs in parts (`check_in_parts!`, `crates/datum-cli/tests/in_parts/mod.rs`),
 so that it can be spread too; `DATUM_TEST_ONLY=<part of a path>` runs only those designs of it.
 Before adding such a loop, see whether an existing one already computes what it needs:
