@@ -1,16 +1,15 @@
 //! `datum configure`: a session of its own for the parameter panel, until Ctrl+C.
 
-use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{ExitCode, Stdio};
 
 use crate::report;
 
-use super::{log_to_file, start, Open, Panel, SessionConfig};
+use super::{log_to_file, start, Access, Open, Panel, SessionConfig};
 
 /// Serve `design` with a parameter panel, print the address and open it in the browser.
 /// Returns after Ctrl+C (or a closed terminal), with everything cleaned up.
-pub fn host_configure(design: &Path, panel: Panel, bind: SocketAddr) -> ExitCode {
+pub fn host_configure(design: &Path, panel: Panel, access: Access) -> ExitCode {
     if let Err(e) = log_to_file("configure") {
         report::to_stderr(format_args!("warning: no log is written: {e}\n"));
     }
@@ -21,7 +20,7 @@ pub fn host_configure(design: &Path, panel: Panel, bind: SocketAddr) -> ExitCode
             return ExitCode::from(2);
         }
     };
-    match runtime.block_on(host(design, panel, bind)) {
+    match runtime.block_on(host(design, panel, access)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             report::error(why);
@@ -30,11 +29,11 @@ pub fn host_configure(design: &Path, panel: Panel, bind: SocketAddr) -> ExitCode
     }
 }
 
-async fn host(design: &Path, panel: Panel, bind: SocketAddr) -> Result<(), String> {
+async fn host(design: &Path, panel: Panel, access: Access) -> Result<(), String> {
     // Before anything can need cleaning up.
     let mut end = std::pin::pin!(asked_to_end()?);
     let cfg = SessionConfig {
-        bind,
+        access,
         agent: false,
         ..SessionConfig::new().map_err(|e| format!("cannot find this program's own file: {e}"))?
     };

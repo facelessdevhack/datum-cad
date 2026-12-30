@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.47.0.1] - 2026-12-30
+## [0.47.1.1] - 2026-12-30
 
 ### Added
 
@@ -12,6 +12,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   files that decide how the tests run untouched. If one of them is changed, the tests wait for a maintainer.
 - [Contributing](CONTRIBUTING.md), a [security policy](SECURITY.md), a [code of conduct](CODE_OF_CONDUCT.md) and a template
   for pull requests.
+
+## [0.47.1.0] - 2026-12-30
+
+### Fixed
+
+- **The viewer refuses connections that another website opens in the user's browser.** Until now any website the user visited
+  could connect to the viewer of `datum mcp` and `datum configure`, see the design and write to the agent in the user's name.
+  Now the page must come from the address and port it connects to. The link works as before by IP address, as `localhost`, and
+  by a computer name that has no dot or ends in `.local`; under a full domain name the page says why it is refused. Programs
+  that are no browser connect as before. What is refused is in the server's log.
+
+### Added
+
+- **`--any-origin`** for `datum mcp` and `datum configure`, or `DATUM_VIEWER_ANY_ORIGIN=1`, lets in every website and every
+  host name, for example behind a proxy with a domain name of its own.
 
 ## [0.47.0.0] - 2026-12-29
 
