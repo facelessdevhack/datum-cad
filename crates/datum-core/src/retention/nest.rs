@@ -1,15 +1,18 @@
 //! Whether a nested part stays in its pocket, and a dovetail's tail in its socket ([`ClaimKind::Lift`]),
 //! and whether the pocket stops the part's turn ([`ClaimKind::Spin`]).
 //!
-//! Both are asked of one room ([`super::rail::held`]): how far the finished pocket, with all else that is
+//! Both are asked of one room ([`super::cage`]): how far the finished pocket, with all else that is
 //! held without the part, lets it move to the side and turn while it lifts, up to what is in its way there.
 
-use super::everywhere::{Everywhere, Slide, Source};
-use super::rail::{self, Carriage};
+use super::cage::{self, Carriage, Held, Source, Stops};
 use super::slide_off::{
-    axial_sweep, clear_of, on_its_rail, way, Asked, AxialShared, Kept, Off, Scene, Way,
+    axial_sweep, beyond, clear_of, drawn, in_order, past, rooms, way, AxialShared, Read, Scene, Way,
 };
-use super::{decide_block, plan_view::steady, turn_about, Probe, Slid, AS_ONE_FACE_MM};
+use super::turns::ANY;
+use super::way_round::WayRound;
+use super::{
+    decide_block, plan_view::steady, turn_about, Passes, Probe, Room, Slid, AS_ONE_FACE_MM,
+};
 use crate::assembly::{claim_is_dovetail, ClaimKind, RetentionClaim, Transform};
 use crate::discharge::{OwnPlace, Status};
 use crate::geom::{GeometryBackend, Handle};
@@ -27,9 +30,32 @@ const STANDS_MM: f64 = 0.1;
 /// In how many directions a way out to the side is looked for.
 const SIDES: usize = 16;
 
-/// What a member in a nest (connector), with those parts beside it, meets on its way out, and what keeps it
-/// from that.
-pub(super) type Lifted = BTreeMap<(usize, usize, Vec<usize>), (Way, Result<Kept, Off>)>;
+/// What a member in a nest (connector), with those parts beside it, meets on its way out (or back in), and what
+/// keeps it from that; `None`: not shown.
+pub(super) type Lifted =
+    BTreeMap<(usize, usize, bool, Vec<usize>), (Way, Option<Result<Kept, Off>>)>;
+
+/// What holds a claimant in the room that its pocket leaves it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Kept {
+    /// What it runs into there, and after how much (mm) at most.
+    stop: (usize, f64),
+    room: Room,
+    /// All parts that the room rests on.
+    rests: Vec<usize>,
+}
+
+impl Kept {
+    /// All parts it takes, the stop first.
+    fn all(&self) -> Vec<usize> {
+        let rests = self.rests.iter().copied().filter(|m| *m != self.stop.0);
+        std::iter::once(self.stop.0).chain(rests).collect()
+    }
+}
+
+/// It may pass its stop, or not be in its pocket any more there: why, where that was seen, and over how much (mm)
+/// its pocket holds it if that ends before.
+pub(super) type Off = (String, Option<Passes>, Option<f64>);
 
 /// What a claim of a nest is asked about.
 pub(super) struct Nest<'a> {
@@ -39,11 +65,61 @@ pub(super) struct Nest<'a> {
     pub own: &'a [usize],
     /// All that is held without the claimant.
     pub theirs: &'a [usize],
+    /// The parts it is asked without: there, but they hold nothing.
+    pub left_out: &'a [usize],
     /// Whether a part is round about the claim's line by the way it is made.
     pub round: &'a dyn Fn(usize) -> bool,
 }
 
 impl Nest<'_> {
+    /// The parts that make the pocket, of both sides: the connector's own two, and all there are.
+    fn guide(&self, traced: &[usize]) -> [(Vec<usize>, Vec<usize>); 2] {
+        let (member, claim) = self.claim;
+        let only = |of: &[usize], m: usize| of.iter().copied().filter(|n| *n == m).collect();
+        [
+            (only(traced, member), only(self.theirs, claim.partner)),
+            (traced.to_vec(), self.theirs.to_vec()),
+        ]
+    }
+
+    /// What follows from what holds (`held`) the claimant; `None`: nothing is shown.
+    fn kept(
+        &self,
+        scene: &Scene,
+        held: Held,
+        (met, stops): (Option<(usize, f64)>, &[usize]),
+    ) -> Option<Result<Kept, Off>> {
+        let kind = scene.design.connectors.get(self.claim.1.connector)?.kind;
+        let first = |by: &[usize]| stops.iter().copied().find(|m| by.contains(m));
+        let runs = met.map(|(stop, at)| format!("it runs into part #{stop} after {at:.2}mm, but "));
+        let runs = runs.unwrap_or_default();
+        Some(match held {
+            Held::By(by, at, room, rests) => Ok(Kept {
+                stop: (first(&by)?, at),
+                room,
+                rests,
+            }),
+            Held::Beside(by, at, room, _) => {
+                let stop = first(&by)?;
+                let why = format!(
+                    "part #{stop} stops it after {at:.2}mm, but until there it can move by {:.2}mm to the side, \
+                     so it is not shown to be in its pocket all that way",
+                    room.play
+                );
+                Err((why, None, None))
+            }
+            Held::Passes(gap) => {
+                let (why, passes) = past(&gap, (kind.name(), "pocket"));
+                Err((format!("{runs}{why}"), passes, None))
+            }
+            Held::Ends(over) => {
+                let held = ("its pocket is proven to hold it to the side", "pocket");
+                Err((beyond(met?, held, over), None, Some(over)))
+            }
+            Held::Apart(..) | Held::Turns | Held::Unknown(_) => return None,
+        })
+    }
+
     /// What of the claimant's body is there at every angle.
     fn traced(&self, scene: &Scene) -> Vec<usize> {
         let own = self.own.iter().copied();
@@ -55,7 +131,7 @@ impl Nest<'_> {
 fn frame(scene: &Scene, member: usize, ci: usize) -> Option<(Transform, [f64; 3])> {
     let ([_, nested], frame) = scene.joined(ci)?;
     let sign = if member == nested { 1.0 } else { -1.0 };
-    Some((frame, rail::direction(frame.z_axis().map(|v| v * sign))))
+    Some((frame, cage::direction(frame.z_axis().map(|v| v * sign))))
 }
 
 /// What keeps the claimant in its pocket as it lifts; `Err`: nothing does, and what it met.
@@ -64,38 +140,53 @@ fn lifted(
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
     nest: &Nest,
-) -> (Way, Result<Kept, Off>) {
+) -> (Way, Option<Result<Kept, Off>>) {
     let (member, claim) = nest.claim;
-    let asked = (member, claim.connector, nest.theirs.to_vec());
+    let frame = frame(scene, member, claim.connector);
+    // (Asked the other way, it is pressed into its seat.)
+    let against = |d: [f64; 3]| (0..3).map(|k| d[k] * claim.axis[k]).sum::<f64>() < 0.0;
+    let back = claim.kind == ClaimKind::Lift && frame.as_ref().is_some_and(|f| against(f.1));
+    let asked = (member, claim.connector, back, nest.theirs.to_vec());
     if let Some(known) = shared.nests.get(&asked) {
         return known.clone();
     }
-    let (traced, own) = (nest.traced(scene), nest.own);
-    let found = match frame(scene, member, claim.connector) {
-        None => (
-            Way::Open("where its nest is, is not known".into()),
-            Err(Off::Unknown),
-        ),
-        Some((_, d)) => {
-            let to = steady(clear_of(scene, (own, nest.theirs), d));
-            let met = way(scene, backend, shared, (&traced, nest.theirs), d, to);
-            let sampled = axial_sweep(scene, backend, shared, (&traced, nest.theirs), d, to);
-            let asked = Asked {
-                claim: nest.claim,
-                moving: &traced,
-                own,
-                theirs: nest.theirs,
-                stops: &sampled.stops,
-                met: match met {
-                    Way::Stop(stop, at) => Some((stop, at)),
-                    _ => None,
-                },
+    let traced = nest.traced(scene);
+    let found = match frame {
+        None => (Way::Open("where its nest is, is not known".into()), None),
+        Some((joint, out)) => {
+            let d = if back { out.map(|v| -v) } else { out };
+            let bodies = (&traced[..], nest.own, nest.theirs);
+            let drawn = drawn(scene, backend, shared, bodies, d);
+            let stops = in_order(scene, &drawn.sampled.stops, drawn.met);
+            let stops = Stops {
+                parts: &stops,
+                from: drawn.met.map_or(0.0, |met| met.1),
+                to: drawn.to,
             };
-            let kept = match met {
-                Way::Clear => Err(Off::Unknown),
-                _ => on_its_rail(scene, backend, shared, &asked, (d, to)),
+            let carriage = Carriage {
+                parts: (member, claim.partner),
+                bodies: (&traced, nest.theirs),
+                d,
+                ways: [Some(stops), None],
             };
-            (met, kept)
+            let kept = (drawn.found != Way::Clear && !stops.parts.is_empty()).then(|| {
+                let read = Read {
+                    parts: nest.guide(&traced),
+                    joint,
+                    turns: &[ANY],
+                    measured: true,
+                    pin: None,
+                    tied: None,
+                };
+                let mut source = Source {
+                    scene,
+                    backend,
+                    seen: &mut shared.seen,
+                };
+                let [held, _] = rooms(&mut source, &carriage, &read);
+                nest.kept(scene, held, (drawn.met, stops.parts))
+            });
+            (drawn.found, kept.flatten())
         }
     };
     shared.nests.insert(asked, found.clone());
@@ -147,18 +238,18 @@ fn lift(
         probe.hits = vec![stop];
     }
     match kept {
-        Ok(kept) => {
+        Some(Ok(kept)) => {
             probe.hits = vec![kept.stop.0];
-            probe.slid.held = Some(kept.stop.1);
+            (probe.slid.held, probe.slid.room) = (Some(kept.stop.1), Some(kept.room));
             probe.slid = probe.slid.and(kept.stop);
             probe.ways = Some(vec![kept.all()]);
             return probe;
         }
-        Err(Off::Passes(why, passes, over)) => {
+        Some(Err((why, passes, over))) => {
             (probe.slid.passes, probe.slid.held) = (passes, over);
             return undecided(probe, why);
         }
-        Err(Off::Turns | Off::Unknown) => {}
+        None => {}
     }
     // Lets it go: `to` mm along `d` nothing that is held is in its way. (What is, but is not held itself or not
     // shown at every angle, holds nothing.)
@@ -189,7 +280,7 @@ fn lift(
     for k in sides {
         let Some(frame) = nest_frame else { break };
         let (y, x) = (k as f64 * 2.0 * PI / SIDES as f64).sin_cos();
-        let d = rail::direction(frame.apply_dir([x, y, 0.0]));
+        let d = cage::direction(frame.apply_dir([x, y, 0.0]));
         let to = steady(clear_of(scene, (own, nest.theirs), d));
         if way(scene, backend, shared, (own, nest.theirs), d, to) == Way::Clear {
             probe = goes(probe, backend, shared, d, to);
@@ -297,7 +388,7 @@ fn spin(
     let theirs = nest.theirs;
     let of_partner = |m: &usize| scene.cluster[*m] == scene.cluster[claim.partner];
     let mut sides = vec![own];
-    if theirs.iter().all(of_partner) {
+    if theirs.iter().chain(nest.left_out).all(of_partner) {
         sides.push(theirs);
     }
     let mut round = Vec::new();
@@ -326,36 +417,46 @@ fn spin(
     }
     // The room it is held in as it lifts, else the one where it stands.
     let kept = match lifted(scene, backend, shared, nest) {
-        (_, Ok(kept)) if kept.turn < PI => Some(kept),
+        (_, Some(Ok(kept))) if kept.room.turn.is_some() => Some(kept),
         (_, kept) => frame(scene, member, claim.connector).and_then(|(_, d)| {
-            let from = kept.map_or(0.0, |kept| kept.stop.1).max(STANDS_MM);
+            let from = kept.and_then(|kept| Some(kept.ok()?.stop.1));
+            let from = from.unwrap_or(0.0).max(STANDS_MM);
+            let stops = Stops {
+                parts: &[],
+                from,
+                to: from,
+            };
             let carriage = Carriage {
                 parts: (member, claim.partner),
                 bodies: (&traced, theirs),
-                stops: &[],
                 d,
-                from,
-                to: from,
+                ways: [Some(stops), None],
             };
             let mut source = Source {
                 scene,
                 backend,
                 seen: &mut shared.seen,
             };
-            let turn = |wide| rail::turn(&mut source, &carriage, wide);
-            let (turn, rests) = [false, true].into_iter().find_map(turn)?;
+            let guides = nest.guide(&traced);
+            let mut guides = guides.iter();
+            let turn = |parts: &(Vec<usize>, Vec<usize>)| {
+                cage::turn(&mut source, &carriage, (&parts.0, &parts.1))
+            };
+            let (room, rests) = guides.find_map(turn)?;
             let partner = rests.contains(&claim.partner).then_some(claim.partner);
             let stop = partner.or(rests.first().copied())?;
             Some(Kept {
                 stop: (stop, 0.0),
-                turn,
+                room,
                 rests,
             })
         }),
     };
     let stops = |kept: &Kept| {
-        let mut rests = kept.rests.iter();
-        rests.all(|m| jams(scene, backend, nest, *m, kept.turn))
+        let turn = kept.room.turn.unwrap_or(PI);
+        kept.rests
+            .iter()
+            .all(|m| jams(scene, backend, nest, *m, turn))
     };
     let kept = kept.filter(stops);
     if let Some(kept) = kept {
@@ -365,24 +466,17 @@ fn spin(
         all.sort_by_key(|&m| Some(m) != by);
         probe.hits = by.into_iter().collect();
         probe.ways = Some(vec![all]);
-        probe.slid.turned = Some(kept.turn);
+        (probe.slid.turned, probe.slid.room) = (kept.room.turn, Some(kept.room));
         return probe;
     }
     let free = frame(scene, member, claim.connector).is_some_and(|(frame, d)| {
-        let slide = Slide {
-            rod: None,
-            frame: &frame,
-            hub: true,
-            moving: own,
-            stops: theirs,
-            d,
-        };
+        let turns = vec![(-FREE_TURN, FREE_TURN)];
+        let mut all = WayRound::new((&frame, true), (own, theirs), (d, 0.0), turns);
         let mut source = Source {
             scene,
             backend,
             seen: &mut shared.seen,
         };
-        let mut all = Everywhere::new(slide, vec![(-FREE_TURN, FREE_TURN)], 0.0);
         [FREE_TURN, -FREE_TURN]
             .into_iter()
             .any(|turn| all.is_free_to(&mut source, turn))

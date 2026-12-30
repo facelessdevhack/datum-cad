@@ -1,0 +1,67 @@
+# Pull requests from forks. GitHub takes this file and the script from main, never from the pull request, so nobody
+# outside can change what is checked here. The script reads which files the pull request changes; it runs nothing of
+# it. If the files that decide how the tests run are untouched, it starts `ci`, which waits for an approval until then.
+# `ci` itself runs the pull request's code, as GitHub does it for forks: with no secret and a token that only reads.
+# Needs two settings of the repository. Actions > General > "Require approval for all external contributors": else `ci`
+# does not wait. Actions > Policies: one for this file that allows `pull_request_target` and `workflow_dispatch`, because
+# GitHub blocks the first in public repositories; without it this ends as "Startup failure" and `guard` never comes.
+name: outside
+on:
+  pull_request_target:
+    # `edited`: the pull request may have a new base. No condition on it below: a skipped job counts as passed.
+    types: [opened, synchronize, reopened, edited]
+    # Only main: with another base the same commit could pass here and start its run against main.
+    branches: [main]
+  # By hand, for a pull request where `guard` is missing: Actions > outside > Run workflow.
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Number of the pull request
+        type: number
+        required: true
+permissions: {}
+concurrency:
+  group: outside-${{ github.event.pull_request.number || inputs.pull_request }}
+  cancel-in-progress: true
+jobs:
+  guard:
+    if: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write  # to approve the waiting run
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+          filter: blob:none
+          fetch-depth: 0
+      - name: Is what decides how the tests run untouched? Then start them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --quiet --no-tags --no-recurse-submodules origin "$BASE" "$HEAD"
+          python3 -B .github/scripts/guard_outside.py "$BASE" "$HEAD"
+
+  # This run belongs to main, so the script puts the check `guard` on the pull request's commit itself.
+  by-hand:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write  # to approve the waiting run
+      checks: write
+    steps:
+      - *checkout
+      - name: The same check for one pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.pull_request }}
+        run: python3 -B .github/scripts/guard_outside.py --pull-request "$NUMBER"

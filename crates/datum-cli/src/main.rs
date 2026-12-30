@@ -963,10 +963,8 @@ enum Command {
         #[arg(long)]
         render: Option<PathBuf>,
 
-        /// The address the viewer is served at; port 0 takes a free one. Anyone who can
-        /// reach it can use the viewer, e.g. `--bind 0.0.0.0:8080` to watch over a VPN.
-        #[arg(long, default_value = "127.0.0.1:0", value_name = "ADDRESS:PORT")]
-        bind: std::net::SocketAddr,
+        #[command(flatten)]
+        access: serve::Access,
     },
 
     /// PRINTER CALIBRATION (LANGUAGE.md §11.4): write the marked thread test coupon that
@@ -990,10 +988,8 @@ enum Command {
     /// opens a design, gives the user the link, reads what they say about the parts they
     /// click, edits the source and shows the result.
     Mcp {
-        /// Where the viewer is served. Port 0 takes a free one. `0.0.0.0:8123` lets other
-        /// machines watch; there is no password, so who can reach it is up to you.
-        #[arg(long, value_name = "ADDR:PORT", default_value = "127.0.0.1:0")]
-        bind: std::net::SocketAddr,
+        #[command(flatten)]
+        access: serve::Access,
 
         /// Stop a build for the viewer after this many seconds, and the search for a mounting
         /// order, which runs beside everything else, after six times as many.
@@ -1302,7 +1298,7 @@ fn run(command: Command) -> ExitCode {
             set,
             headless,
             render,
-            bind,
+            access,
         } => run_configure(
             &file,
             fn_name.as_deref(),
@@ -1310,14 +1306,14 @@ fn run(command: Command) -> ExitCode {
             &set,
             headless,
             render.as_deref(),
-            bind,
+            access,
         ),
         Command::Mcp {
-            bind,
+            access,
             build_timeout,
             datum_exe,
         } => mcp::run(mcp::Setup {
-            bind,
+            access,
             build_timeout: std::time::Duration::from_secs(build_timeout),
             datum_exe,
         }),
@@ -1617,7 +1613,7 @@ fn run_configure(
     sets: &[String],
     headless: bool,
     render: Option<&Path>,
-    bind: std::net::SocketAddr,
+    access: serve::Access,
 ) -> ExitCode {
     if !headless && render.is_none() {
         report::serves(); // the viewer
@@ -1659,7 +1655,7 @@ fn run_configure(
             output: output.to_path_buf(),
             pins: typed.map(|(n, v)| (n.into(), v.into())).collect(),
         };
-        return open_configure_viewer(file, panel, bind);
+        return open_configure_viewer(file, panel, access);
     }
 
     let checked = match configure::numbers_kept(output, &target, &set_pins) {
@@ -1681,17 +1677,13 @@ fn run_configure(
 
 /// Serve the viewer for an already-validated part until Ctrl+C.
 #[cfg(feature = "occt")]
-fn open_configure_viewer(file: &Path, panel: serve::Panel, bind: std::net::SocketAddr) -> ExitCode {
-    serve::host_configure(file, panel, bind)
+fn open_configure_viewer(file: &Path, panel: serve::Panel, access: serve::Access) -> ExitCode {
+    serve::host_configure(file, panel, access)
 }
 
 /// Without the OCCT backend there is no geometry to show.
 #[cfg(not(feature = "occt"))]
-fn open_configure_viewer(
-    _file: &Path,
-    _panel: serve::Panel,
-    _bind: std::net::SocketAddr,
-) -> ExitCode {
+fn open_configure_viewer(_file: &Path, _panel: serve::Panel, _access: serve::Access) -> ExitCode {
     report::error(
         "the viewer needs the `occt` build; re-run with `--headless` to \
          generate the wrapper without it",

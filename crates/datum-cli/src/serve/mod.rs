@@ -32,6 +32,7 @@ mod layout;
 mod log;
 mod messages;
 mod numbers;
+mod origin;
 mod outbox;
 mod panel;
 mod parcel;
@@ -72,14 +73,32 @@ pub const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(300);
 /// machine of 228 parts it takes some milliseconds.
 pub const DEFAULT_STEP_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Where the viewer is served, and to whom. Options of the commands that serve it.
+#[derive(clap::Args, Clone, Copy, Debug)]
+pub struct Access {
+    /// Where the viewer is served. Port 0 takes a free one. `0.0.0.0:8123` lets other
+    /// machines watch; there is no password, so who can reach it is up to you.
+    #[arg(long, value_name = "ADDR:PORT", default_value = "127.0.0.1:0")]
+    pub bind: SocketAddr,
+
+    /// Answer every website and every host name, not only the viewer's own page at an IP
+    /// address, `localhost`, or a computer name that has no dot or ends in `.local`. Any
+    /// website you visit can then see the design and write to the agent. The environment
+    /// variable `DATUM_VIEWER_ANY_ORIGIN=1` does the same.
+    #[arg(long, default_value_t = any_origin_by_environment())]
+    pub any_origin: bool,
+}
+
+fn any_origin_by_environment() -> bool {
+    std::env::var("DATUM_VIEWER_ANY_ORIGIN").is_ok_and(|v| v == "1")
+}
+
 /// What a session needs to start.
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
     /// The `datum` binary whose hidden commands build and measure; normally this one.
     pub datum_exe: PathBuf,
-    /// Where the viewer is served. Port 0: the system picks a free one, so two sessions never
-    /// collide. Any address is allowed (to watch over a VPN); who can reach it is up to the user.
-    pub bind: SocketAddr,
+    pub access: Access,
     pub build_timeout: Duration,
     pub step_timeout: Duration,
     /// Whether an agent belongs to the session. Without one, messages are refused.
@@ -93,7 +112,10 @@ impl SessionConfig {
     pub fn new() -> std::io::Result<Self> {
         Ok(SessionConfig {
             datum_exe: std::env::current_exe()?,
-            bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            access: Access {
+                bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                any_origin: false,
+            },
             build_timeout: DEFAULT_BUILD_TIMEOUT,
             step_timeout: DEFAULT_STEP_TIMEOUT,
             agent: true,
@@ -131,15 +153,14 @@ impl std::fmt::Display for StartError {
 /// Start a session: bind the address, serve the page. No design is open yet. Needs a tokio
 /// runtime, which must outlive the session; end it with [`SessionHandle::shutdown`].
 pub async fn start(cfg: SessionConfig) -> Result<SessionHandle, StartError> {
-    let listen = |why| StartError::Listen { at: cfg.bind, why };
-    let listener = tokio::net::TcpListener::bind(cfg.bind)
-        .await
-        .map_err(listen)?;
+    let Access { bind, any_origin } = cfg.access;
+    let listen = |why| StartError::Listen { at: bind, why };
+    let listener = tokio::net::TcpListener::bind(bind).await.map_err(listen)?;
     let address = listener.local_addr().map_err(listen)?;
     let (cmds, queue) = tokio::sync::mpsc::unbounded_channel();
     let session = session::Session::new(cfg, cmds.clone())?;
     let handle = SessionHandle::new(address, cmds, session.unread(), session.compiler());
-    let http = http::HttpServer::start(listener, handle.clone());
+    let http = http::HttpServer::start(listener, handle.clone(), any_origin);
     tokio::spawn(session.run(queue, http));
     tracing::info!(url = handle.url(), "serving");
     Ok(handle)

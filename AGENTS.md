@@ -89,6 +89,7 @@ Run only the tests of what you changed on your machine. Invariants
 | [`docs/BUILDING.md`](docs/BUILDING.md) | Building datum from source, and connecting it to an agent. |
 | [`docs/COMPILER.md`](docs/COMPILER.md) | Working on the compiler: module map, tests, contracts, invariants. |
 | [`docs/FILING_ISSUES.md`](docs/FILING_ISSUES.md) | What an issue must contain, and its labels. |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) | What a pull request from outside needs. Reporting a security hole. |
 | [`docs/targets/FUSION.md`](docs/targets/FUSION.md) · [`MODEL.md`](docs/targets/MODEL.md) · [`JOINTS.md`](docs/targets/JOINTS.md) | The Autodesk Fusion export and `datum fusion-push`, the neutral model behind `--target`, joints of an exported assembly. |
 | [`docs/design/flexible-parts-springs.md`](docs/design/flexible-parts-springs.md) | How springs are modelled and proven (for authoring: [LANGUAGE.md §9.6](LANGUAGE.md#96-springs)). |
 | [`docs/GRIPPER.md`](docs/GRIPPER.md) | How an LLM built `examples/gripper.datum`, and what was caught by whom. |

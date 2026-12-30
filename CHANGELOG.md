@@ -4,6 +4,66 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.47.2.1] - 2026-12-30
+
+### Fixed
+
+- **Parts that only hold each other are not held** (#677). Two nested parts whose glued arms reach over each other lift out together, and were told as held,
+  exit 0. What counts as a stop is built up from the ground now: a part counts where all its own claims hold. A rivet of two halves or a strap over a peg,
+  which hold each other and cannot leave as one, stay held. The answer is the same in every order of the parts.
+- A stop that is only undecided no longer lets a part "come off" (E0366): the answer is `INDETERMINATE`. A part whose own spin fails is no stop.
+
+## [0.47.2.0] - 2026-12-30
+
+### Changed
+
+- **What holds a part on its pin, slide or rail or in its pocket is one question now.** The checks looked at the finished geometry with several readers, each
+  with samples of its own. Now there is one room: all places to which the play lets the part move, shifted and turned, from stop to stop. The part is held if
+  the edge of that room is shut everywhere.
+- The answer names the side on which a part can leave ("moved up (+Z) … nothing of `rail` is seen in its way", #578). `--json` has `room_mm`, `room_deg` and
+  `open_towards` for each claim.
+
+### Fixed
+
+- A part is held only while it is still on its guide: what is caught by the walls of a housing after it has left its pin, its groove or its pocket is
+  undecided, as LANGUAGE.md says.
+- Held parts that were refused or undecided: #469, #478, #510, #511, #566.
+- Parts that count as held and are not: two rings of thin prongs (#479), #508, #509.
+- A guide and a carriage with thousands of ribs take a third of the time and a quarter less memory (#567).
+- With many loose parts over a nested one, the answer no longer depends on the order of the list (#668). By @facelessdevhack (#674).
+- STEP units: a conversion is followed through further units to the SI unit (a foot of twelve inches), a length defined by an angle and two lengths in one
+  context are errors, and a damaged unit that no product uses does not stop an import (#636 to #639). By @facelessdevhack (#680).
+
+## [0.47.1.2] - 2026-12-30
+
+### Added
+
+- The check for pull requests from outside can be started by hand, with the number of the pull request (Actions > outside).
+
+## [0.47.1.1] - 2026-12-30
+
+### Added
+
+- **Pull requests from outside are tested by themselves**, once a check that always comes from `main` (`guard`) has found the
+  files that decide how the tests run untouched. If one of them is changed, the tests wait for a maintainer.
+- [Contributing](CONTRIBUTING.md), a [security policy](SECURITY.md), a [code of conduct](CODE_OF_CONDUCT.md) and a template
+  for pull requests.
+
+## [0.47.1.0] - 2026-12-30
+
+### Fixed
+
+- **The viewer refuses connections that another website opens in the user's browser.** Until now any website the user visited
+  could connect to the viewer of `datum mcp` and `datum configure`, see the design and write to the agent in the user's name.
+  Now the page must come from the address and port it connects to. The link works as before by IP address, as `localhost`, and
+  by a computer name that has no dot or ends in `.local`; under a full domain name the page says why it is refused. Programs
+  that are no browser connect as before. What is refused is in the server's log.
+
+### Added
+
+- **`--any-origin`** for `datum mcp` and `datum configure`, or `DATUM_VIEWER_ANY_ORIGIN=1`, lets in every website and every
+  host name, for example behind a proxy with a domain name of its own.
+
 ## [0.47.0.0] - 2026-12-29
 
 ### Added

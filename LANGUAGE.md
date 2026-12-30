@@ -2791,7 +2791,10 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   into something while its pocket still holds it to the side, wherever its play lets it be: a lid that
   catches it by less than the play, or that it meets only above its pocket, holds nothing (INDETERMINATE, exit
   3). **Spin:** it is round about the axis (turning it changes nothing), or the pocket stops its turn. The
-  pocket and the lid must both be held to ground without the part. A way out that is shown free (up, or
+  pocket and the lid must both be held to ground without the part, against every way of their own; what is fixed
+  to a nested part is held only where that part is. Two parts that only hold each other are held where one leaves the
+  other way or across (a rivet of two halves) and each stays in its seat wherever the other gets to, back to its
+  floor and out to its stop; not where they leave as one. A way out that is shown free (up, or
   straight to the side where the pocket has no wall) is LOOSE with `E0366` naming the direction. The slide back
   out of a dovetail is asked like the lift-out.
 - **`panel_mount`** — the flange + the part's own panel nut clamp the panel; the spin about the part's
@@ -4083,8 +4086,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   below the process `running_clearance` is `W0770`.
 - **Held (no loose parts).** A pivot's hub and a slide's / rail's carriage must be STOPPED along
   ±axis before it leaves its pin / guide: the part moves with everything rigidly fixed to it
-  (screwed, glued, attached) and only its partner's rigid body counts as a stop. The ENGAGED
-  LENGTH is measured on the finished geometry: a pin inside the hub's bore, a rod inside the
+  (screwed, glued, attached) and only its partner's rigid body counts as a stop. What keeps it
+  on its guide until then is measured on the finished geometry, for all three alike: a pin inside the hub's bore, a rod inside the
   carriage's bore, or whatever holds a `rail`'s carriage sideways: a tenon in a groove that is
   wider than the groove's neck (e.g. a Ø4 tenon in a Ø4.5 groove with a 3.4 mm neck), a sled that
   goes round a bar, a flat carriage between two walls under two keepers. For a `rail` neither the
@@ -4095,17 +4098,30 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   say where the joint is; how long they are decides nothing where the guide can be measured.
   Where it cannot, a stop is INDETERMINATE. A pin holds its hub only where it is thicker than any
   opening in the hub's wall, so a thin end of a stepped pin does not hold a hub with a slot; a
-  counterbore still does. The stop must be in the way at every angle the part can turn to (any for a
+  counterbore still does, as long as the pin can move less far to the side in it than its own radius.
+  **On its guide** a part (one in a `nest`, too) has to be at every place it can get to. On a pin that is: in the
+  bore, or within 1 mm of what is round it (a third of the pin's thickness, where that is less). Anywhere else: in every
+  direction in which it stands between two walls where it is drawn, it still stands between two, at most 1 mm farther
+  apart than there or each within 1 mm of it (a third of its width, where that is less). One direction that opens is
+  enough to be off: keepers or lips that end, a pocket it has risen out of. What is more than 4 mm away from it where it
+  is drawn is no guide: there it may be open all the way, like a passage that is much higher than the carriage. But a
+  part that goes round something there, like a clip open to one side round its bar, has to go round it everywhere.
+  A part that has left its bore, its groove or its keepers, or that slips off its pin or its bar through an open
+  side, and that only a wider box keeps in the machine, is INDETERMINATE ("not shown to be on its
+  pin / guide all that way"). Where nothing is shown to keep it, a part that is off its pin with nothing in
+  its way is loose (`E0366`), whatever stop comes later. The stop must be in the way at every angle the part can turn to (any for a
   `pivot` without a range, else its range; what the drives allow where the rest of the machine ties the
   turn to them) and wherever its play lets it be: round about the axis, or wide enough for all of them.
   The play of a `rail`'s guide lets its carriage move sideways and turn a little about the way: a stop
   that catches it by less than that is INDETERMINATE. That a `rail` does not turn is what
   its author says; a stop has to hold at every angle that the finished guide leaves the carriage: at any on
-  one round rod, unless a feather, a flat or a second rod stops the turn. Where it holds at every angle and
+  one round rod, unless a feather, a flat or a second rod stops the turn. Two `slide`s of the same two bodies stop it
+  so, too: as far as the play of both leaves it. Where it holds at every angle and
   nothing stops the turn, the line adds "nothing shows that its guide stops its turn". Beside other joints,
   too, a `rail` ties a turn only as far as its finished guide stops it.
-  Where some angle is free, `E0366` names it. The measured length is a LOWER bound: a stop within it holds the part; a stop met
-  beyond it, before the part is off its guide by the shape of both, is INDETERMINATE. The way to the
+  Where some angle is free, `E0366` names it. How far a held part can move to the side and turn until its
+  stop is in its `--json` record (`room_mm`, `room_deg`). A stop met where the guide is not shown to hold the part any more, before
+  the part is off it by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
   when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
   its path: driven on from the end of its range along the path (and past its end, straight on,

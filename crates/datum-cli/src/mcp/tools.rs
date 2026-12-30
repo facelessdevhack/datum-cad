@@ -3,7 +3,6 @@
 
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -25,8 +24,8 @@ use super::text::{self, indented, num, vec3};
 use super::user_view;
 use crate::display::protocol::{Legend, Missing, RenderSpec};
 use crate::serve::{
-    self, Answered, ApartRequest, CameraRequest, Claim, Id, IdKind, LayoutRequest, Open, Panel,
-    SessionConfig, SessionError, SessionHandle, Sources, StartError,
+    self, Access, Answered, ApartRequest, CameraRequest, Claim, Id, IdKind, LayoutRequest, Open,
+    Panel, SessionConfig, SessionError, SessionHandle, Sources, StartError,
 };
 
 /// `inbox` without `wait_seconds`. Below the 60 s after which some clients give up on a call.
@@ -70,7 +69,7 @@ type Refused = String;
 
 /// How the server was started.
 pub struct Setup {
-    pub bind: SocketAddr,
+    pub access: Access,
     pub build_timeout: Duration,
     /// Builds and measures instead of this binary.
     pub datum_exe: Option<PathBuf>,
@@ -260,7 +259,7 @@ impl Tools {
         }
         reply.data["parameters"] = json!(parameters);
         let mut link = format!("Give the user this link: {url}");
-        if self.setup.bind.ip().is_unspecified() {
+        if self.setup.access.bind.ip().is_unspecified() {
             link.push_str(&format!(
                 " (from another machine: this machine's address, port {})",
                 handle.address().port()
@@ -292,7 +291,7 @@ impl Tools {
                 "cannot find the datum binary that builds for the viewer: {e}. Restart this server"
             )
         })?;
-        cfg.bind = self.setup.bind;
+        cfg.access = self.setup.access;
         cfg.build_timeout = self.setup.build_timeout;
         if let Some(exe) = &self.setup.datum_exe {
             cfg.datum_exe = exe.clone();
