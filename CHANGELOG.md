@@ -4,14 +4,6 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.47.2.3] - 2026-12-30
-
-### Changed
-
-- **CI reuses what is already compiled** ([kache](https://github.com/kunobi-ninja/kache), docs/COMPILER.md, "The compiler cache of CI"), also datum's own
-  crates and test programs that a change does not reach: a pull request that changes one test builds in about 1 minute instead of 7.
-- CI's caches stay under GitHub's 10 GB. Only `main` saves, one cache per job, and the older ones are deleted.
-
 ## [0.47.2.2] - 2026-12-30
 
 ### Fixed
