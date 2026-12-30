@@ -38,8 +38,11 @@ const LARGER: f64 = 1.5;
 const TURNS: [f64; 7] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 /// How short (mm) a piece of the way may be that is looked at by itself.
 const PIECE_MM: f64 = 0.02;
-/// How often the way is cut where one size does not last.
+/// How often the way is cut where one size does not last, and how far (mm) before the end of that.
 const CUTS: usize = 6;
+const CUT_MM: f64 = 1.0;
+/// How many of the smallest rooms are tried to be cut: the very smallest is the hardest to show.
+const BEGINNINGS: usize = 2;
 /// How much farther (mm) than the radius of a pin and its bore material is part of that pin.
 const PIN_MM: f64 = 0.5;
 /// How far (mm) before the first sampled hit the stop may begin.
@@ -66,26 +69,40 @@ struct Patience {
     all: usize,
 }
 
-/// A room that is shown over the whole way at once comes before one that takes longer.
-const QUICK: Patience = Patience {
-    pieces: 1,
-    side: MAX_WORK / 64,
-    all: MAX_WORK / 8,
-};
+/// The smallest room that is shut is the hardest one to show: one that is a little larger and quick to show comes
+/// before it, and one that is shown over the whole way at once before one that is shown in pieces.
+const LADDER: [Patience; 3] = [
+    Patience {
+        pieces: 8,
+        side: MAX_WORK / 512,
+        all: MAX_WORK / 32,
+    },
+    Patience {
+        pieces: 1,
+        side: MAX_WORK / 64,
+        all: MAX_WORK / 8,
+    },
+    PATIENT,
+];
 const PATIENT: Patience = Patience {
     pieces: 64,
-    side: MAX_WORK / 16,
+    side: MAX_WORK / 8,
     all: MAX_WORK / 2,
 };
 
 /// The most that is looked at for both ways of one carriage, however its guide is read.
-pub(super) const LEFT: usize = 2 * MAX_WORK;
+pub(super) const LEFT: usize = 3 * MAX_WORK;
+/// And only to tell how far its guide lets one turn that is held at any angle.
+const TELLING: usize = MAX_WORK / 4;
 
-/// For a room that is cut where one size does not last.
-const CUTTING: Patience = Patience {
-    all: MAX_WORK / 8,
-    ..PATIENT
-};
+/// For a room that is cut where one size does not last, quickly first.
+const CUTTING: [Patience; 2] = [
+    Patience {
+        side: MAX_WORK / 256,
+        ..PATIENT
+    },
+    PATIENT,
+];
 
 /// Which plays and how many turns are tried. (What lies beside a large machine's guide by a hand's breadth
 /// is read only where a small room is not shown.)
@@ -116,6 +133,17 @@ impl Size {
     fn most(self) -> f64 {
         play(self.plays.1 - 1)
     }
+}
+
+/// The place (mm) of a way just before it runs into something after `at`: there it needs its guide.
+fn before(at: f64) -> (f64, f64) {
+    let place = (at - BEFORE_MM).max(0.0);
+    (place, place)
+}
+
+/// All plays (mm) that are tried.
+fn plays() -> impl Iterator<Item = f64> {
+    (0..SIZES[SIZES.len() - 1].plays.1).map(play)
 }
 
 /// The `n`th play (mm) that is tried.
@@ -288,7 +316,7 @@ struct Cage<'a> {
     /// How much this search has looked at so far, and how much all of them may from here on.
     work: usize,
     left: usize,
-    /// The smallest play (mm) that is shut where the claimant stands.
+    /// The smallest play (mm) that was shown to be shut where the claimant stands.
     least: f64,
     /// The rooms (way, play and turn, their bits) that are open at the end of their way.
     open: BTreeSet<(usize, u64, Option<u64>)>,
@@ -310,7 +338,7 @@ impl<'a> Cage<'a> {
                 turn: None,
                 ways: [Shown::new(0.0), Shown::new(0.0)],
             },
-            patience: QUICK,
+            patience: PATIENT,
             work: 0,
             left: LEFT,
             least: f64::INFINITY,
@@ -408,13 +436,28 @@ impl<'a> Cage<'a> {
     }
 
     /// [`Self::reaches`] with the room cut where one size does not last.
-    fn cut(&mut self, k: usize, s: f64, plays: (i32, i32)) -> bool {
+    fn cut(&mut self, k: usize, s: f64) -> bool {
+        // (Those that are shut at the end of the way first: the last one has to be, and mostly one cut is enough.)
+        let turns = self.turns();
+        let at_the_end =
+            |p: &f64| self.side(k, before(s), (&turns, *p, true)) && self.ends_at(k, before(s), *p);
+        let (mut others, rest): (Vec<f64>, Vec<f64>) = plays().partition(at_the_end);
+        if others.is_empty() {
+            return false;
+        }
+        others.extend(rest);
         for _ in 0..CUTS {
-            let (now, at) = self.now.ways[k].last();
-            let before = self.now.ways[k].clone();
+            let (now, over) = self.now.ways[k].last();
+            let whole = self.now.ways[k].clone();
+            // (Not where the guide just lets go of it, but a little before.)
+            let mut before = whole.clone();
+            let from = whole.plays.iter().rev().nth(1).map_or(0.0, |last| last.1);
+            let at = (over - CUT_MM).max(0.5 * (from + over));
+            if let Some(last) = before.plays.last_mut() {
+                last.1 = at;
+            }
             let mut best: Option<Shown> = None;
-            for other in (0..plays.1).map(play).filter(|p| *p != now) {
-                let turns = self.turns();
+            for &other in others.iter().filter(|p| **p != now) {
                 let between = (now.min(other), now.max(other));
                 let there = (at, at);
                 if !self.side(k, there, (&turns, other, true)) || !self.ends_at(k, there, other) {
@@ -443,9 +486,9 @@ impl<'a> Cage<'a> {
                     break;
                 }
             }
-            let farther = best.filter(|b| b.last().1 > at + PIECE_MM);
+            let farther = best.filter(|b| b.last().1 > over + PIECE_MM);
             let done = farther.is_none();
-            self.now.ways[k] = farther.unwrap_or(before);
+            self.now.ways[k] = farther.unwrap_or(whole);
             if done || self.is_tired() {
                 break;
             }
@@ -518,7 +561,7 @@ impl<'a> Cage<'a> {
                 .contains(&(k, play.to_bits(), self.now.turn.map(f64::to_bits)));
             let ends = match open {
                 true => Place::Open,
-                false => self.place(k, (goal, goal), (&turns, play, true)),
+                false => self.place(k, before(goal), (&turns, play, true)),
             };
             if let Place::Free(..) = ends {
                 let this = (k, play.to_bits(), self.now.turn.map(f64::to_bits));
@@ -570,69 +613,91 @@ impl<'a> Cage<'a> {
         self.both = Some(self.now.clone());
     }
 
-    /// A room that lasts over all that is asked, or over as much of it as can be.
+    /// A room that lasts over all that is asked.
     fn find(&mut self, size: Size, turns: (bool, bool)) {
-        self.patience = QUICK;
-        self.look(size, turns);
-        if self.both.is_none() {
-            self.join();
-        }
-        self.patience = PATIENT;
-        if self.both.is_none() {
+        for patience in LADDER {
+            self.patience = patience;
             self.look(size, turns);
-        }
-        if self.both.is_none() {
-            self.join();
+            if self.both.is_none() {
+                self.join();
+            }
+            if self.both.is_some() {
+                break;
+            }
         }
     }
 
     /// What no one size lasts over: the smallest room, cut where it does not, and how far that goes. Then one that
     /// does not bound the turn (`any`): it is the same all along the way.
-    fn cut_up(&mut self, size: Size, any: bool) {
-        self.patience = CUTTING;
+    fn cut_up(&mut self, any: bool) {
         for k in 0..2 {
             let Some(goal) = self.goal[k].filter(|_| self.single[k].is_none()) else {
                 continue;
             };
-            let Some(longest) = self.longest[k].clone() else {
+            let Some(turn) = self.longest[k].as_ref().map(|room| room.turn) else {
                 continue;
             };
-            let turns = [
-                Some(longest.turn),
-                (any && longest.turn.is_some()).then_some(None),
-            ];
-            for (n, turn) in turns.into_iter().flatten().enumerate() {
+            let free = (any && turn.is_some()).then_some(None);
+            let turns: Vec<Option<f64>> = Some(turn).into_iter().chain(free).collect();
+            let mut farthest: Option<Tried> = None;
+            for (patience, turn) in CUTTING
+                .iter()
+                .flat_map(|p| turns.iter().map(move |t| (p, t)))
+            {
                 self.again();
-                self.now.turn = turn;
-                let given = self.turns();
-                let mut plays = (size.plays.0..size.plays.1).map(play);
-                let shut = |p: &f64| {
-                    self.side(k, (0.0, 0.0), (&given, *p, true)) && self.ends_at(k, (0.0, 0.0), *p)
-                };
-                let Some(play) = plays.find(shut) else {
-                    continue;
-                };
-                self.now.ways = [Shown::new(play), Shown::new(play)];
-                let lasts = self.reaches(k, goal) || self.cut(k, goal, size.plays);
-                if lasts || n == 0 {
-                    self.longest[k] = Some(self.now.clone());
+                (self.patience, self.now.turn) = (*patience, *turn);
+                for play in self.shut_here(k).into_iter().take(BEGINNINGS) {
+                    self.now.ways = [Shown::new(play), Shown::new(play)];
+                    if self.reaches(k, goal) || self.cut(k, goal) {
+                        self.single[k] = Some(self.now.clone());
+                        let other = 1 - k;
+                        let both = self.goal[other]
+                            .is_none_or(|goal| self.reaches(other, goal) || self.cut(other, goal));
+                        if both {
+                            self.both = Some(self.now.clone());
+                            return;
+                        }
+                        continue;
+                    }
+                    let over = |room: &Tried| room.ways[k].last().1;
+                    if farthest.as_ref().is_none_or(|f| over(&self.now) > over(f)) {
+                        farthest = Some(self.now.clone());
+                    }
                 }
-                if !lasts {
-                    continue;
-                }
-                self.single[k] = Some(self.now.clone());
-                let other = 1 - k;
-                let both = self.goal[other].is_none_or(|goal| {
-                    self.reaches(other, goal) || self.cut(other, goal, size.plays)
-                });
-                if both {
-                    self.both = Some(self.now.clone());
-                    return;
-                }
-                break;
             }
+            self.longest[k] = farthest.or(self.longest[k].take());
         }
         self.join();
+    }
+
+    /// The plays (mm) that are shut where the claimant stands, turned as in the room `now`.
+    fn shut_here(&mut self, k: usize) -> Vec<f64> {
+        let (turns, here) = (self.turns(), (0.0, 0.0));
+        let shut = |p: &f64| self.side(k, here, (&turns, *p, true)) && self.ends_at(k, here, *p);
+        plays().filter(shut).collect()
+    }
+
+    /// The smallest play (mm) that is shut where the claimant stands, turned as in the room `now`.
+    fn smallest(&mut self) -> f64 {
+        self.patience = PATIENT;
+        let turns = self.turns();
+        let mut shut = plays().filter(|p| self.side(0, (0.0, 0.0), (&turns, *p, true)));
+        shut.next().unwrap_or(f64::INFINITY)
+    }
+
+    /// A room as small as `room` is where the claimant stands, that lasts over so much of each way (mm) as well:
+    /// the one that was quick to show may be larger than it has to be.
+    fn snug(&mut self, room: &Tried, over: [Option<f64>; 2]) -> Option<Tried> {
+        self.now = room.clone();
+        self.again();
+        let smallest = self.smallest();
+        [smallest, LARGER * smallest].into_iter().find_map(|play| {
+            self.now.ways = [Shown::new(play), Shown::new(play)];
+            let mut ways = (0..2).filter_map(|k| Some((k, over[k]?)));
+            let lasts =
+                ways.all(|(k, over)| self.ends_at(k, (0.0, 0.0), play) && self.reaches(k, over));
+            lasts.then(|| self.now.clone())
+        })
     }
 
     /// Whether nothing is seen in its way where it stands or after `at` mm of way `k`, at some place of the room where
@@ -832,8 +897,8 @@ impl<'a> Reading<'a> {
         let Some(&size) = SIZES.get(step) else {
             if let Some(cage) = self.cage.as_mut().filter(|cage| !cage.done()) {
                 // (How far the smallest one lasts is always looked at.)
-                cage.left = (*left).max(CUTTING.all);
-                cage.cut_up(SIZES[1], self.any);
+                cage.left = (*left).max(MAX_WORK / 8);
+                cage.cut_up(self.any);
                 cage.again();
                 *left = cage.left;
             }
@@ -911,17 +976,24 @@ impl<'a> Reading<'a> {
     fn tell(&mut self, source: &mut Source<impl GeometryBackend>, left: &mut usize) -> [Held; 2] {
         self.told = true;
         let (found, round) = self.judge(source, left);
-        if !round || !self.any {
+        let free = |held: &Held| matches!(held, Held::By(_, _, room, _) if room.turn.is_none());
+        let held_free = self.guide.measured && found.iter().any(free);
+        if !self.any || !(round || held_free) {
             return found;
         }
-        // (A room in which it may turn round is quick to show, and says nothing of how far it does.)
+        // (A room in which it may turn round is quick to show, and says nothing of how far it does. Where that holds
+        // it, how far it turns is only to be told.)
         let mut bounded = Reading {
             frame: self.frame,
             any: false,
             cage: None,
             ..*self
         };
-        let mut bounded = bounded.all(source, left);
+        let mut few = (*left).min(TELLING);
+        let mut bounded = match round {
+            true => bounded.all(source, left),
+            false => bounded.all(source, &mut few),
+        };
         let count = |held: &[Held; 2]| held.iter().filter(|h| h.is_held()).count();
         if count(&bounded) < count(&found) {
             return found;
@@ -976,7 +1048,7 @@ impl<'a> Reading<'a> {
         // Both ways in one room; else each in one of its own.
         let both = cage.both.clone();
         if let Some(room) = &both {
-            out = [0, 1].map(|k| walls.held(cage, room, k));
+            out = walls.snug(cage, room, [true; 2]);
         }
         let ok = |out: &[Held; 2], k: usize| carriage.ways[k].is_none() || out[k].is_held();
         if ok(&out, 0) && ok(&out, 1) {
@@ -998,7 +1070,8 @@ impl<'a> Reading<'a> {
             let Some(room) = room.filter(|r| !known(r)) else {
                 continue;
             };
-            let alone = walls.held(cage, &room, k);
+            let [on, back] = walls.snug(cage, &room, [k == 0, k == 1]);
+            let alone = if k == 0 { on } else { back };
             apart[k] = alone.is_held();
             if apart[k] || both.is_none() {
                 out[k] = alone;
@@ -1035,6 +1108,36 @@ struct Walls<'a, 'b, 'c, B> {
 }
 
 impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
+    /// What holds the carriage on those of its `ways` in the `room`, or in a smaller one: that one shows that it stays
+    /// on its guide, and that it is stopped by what catches it by little.
+    fn snug(&mut self, cage: &mut Cage, room: &Tried, ways: [bool; 2]) -> [Held; 2] {
+        let mut held = |cage: &mut Cage, room: &Tried| {
+            [0, 1].map(|k| match ways[k] {
+                true => self.held(cage, room, k),
+                false => Held::Unknown(None),
+            })
+        };
+        let found = held(cage, room);
+        let too_large = |held: &Held| matches!(held, Held::Beside(..) | Held::Passes(_));
+        if !found.iter().any(too_large) {
+            return found;
+        }
+        let over = [0, 1].map(|k| match &found[k] {
+            Held::By(_, at, ..) | Held::Beside(_, at, ..) => Some(*at),
+            Held::Passes(_) => cage.goal[k],
+            _ => None,
+        });
+        let Some(snug) = cage.snug(room, over) else {
+            return found;
+        };
+        let new = held(cage, &snug);
+        let mut both = new.iter().zip(&found);
+        match both.all(|(new, old)| new.is_held() || !old.is_held()) {
+            true => new,
+            false => found,
+        }
+    }
+
     /// What holds the carriage on way `k` in the `room`.
     fn held(&mut self, cage: &mut Cage, room: &Tried, k: usize) -> Held {
         let Some(stops) = self.carriage.ways[k] else {
@@ -1059,6 +1162,8 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
                 self.round |= round;
                 return match gap {
                     _ if round && cage.turns_round(k, stops.from) => Held::Turns,
+                    // (Not even where it stands, or hardly farther.)
+                    Gap::Open if over < PIECE_MM && stops.from > 0.0 => Held::Unknown(None),
                     Gap::Open if over < stops.from => Held::Ends(over),
                     gap => Held::Passes(gap),
                 };
@@ -1077,7 +1182,7 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
             turn: room.turn,
         };
         // (Only what is near the axis was read of a pin: what it holds is on it.)
-        let grows = self.guide.pin.is_none() && play > 1.01 * LARGER * cage.least;
+        let grows = self.guide.pin.is_none() && play > 1.01 * LARGER * cage.smallest();
         proofs.push((at, std::mem::take(&mut self.rests)));
         let still = [self.guide.parts.1, stops.parts].concat();
         let up = if k == 0 { self.up } else { -self.up };
@@ -1148,7 +1253,7 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
     /// The parts that hold the carriage wherever its room lets it be, somewhere on way `k`, and where
     /// (mm); else what keeps it from being shown.
     fn wall(&mut self, cage: &mut Cage, stops: Stops, k: usize) -> Result<(Vec<usize>, f64), Gap> {
-        let before = (stops.from - BEFORE_MM).max(0.0);
+        let (before, _) = before(stops.from);
         // (No angle at all is nothing shown.)
         if before >= stops.to || self.turns.is_empty() {
             return Err(Gap::Open);
@@ -1186,11 +1291,12 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
         (places, most): (usize, usize),
     ) -> Result<(Vec<usize>, f64), Gap> {
         let from = stops.from;
-        let before = (from - BEFORE_MM).max(0.0);
+        let (before, _) = before(from);
         let mut gap = None;
         let start = self.work;
-        let all = pair.places((before, stops.to), from);
-        for s in all.into_iter().take(places) {
+        // (Where it is met first: farther on its guide may let go of it.)
+        let all = pair.places((before, stops.to), from).into_iter();
+        for s in std::iter::once(from).chain(all.take(places)) {
             if !cage.reaches(k, s) {
                 continue;
             }
@@ -1199,7 +1305,6 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
                 Place::Shut(by) => {
                     self.rests = pair.proofs();
                     if pair.at_rest(&self.rests) {
-                        gap.get_or_insert(Gap::Open);
                         continue;
                     }
                     // (Several may hold it here: the one it runs into first is the one to name.)
@@ -1211,19 +1316,16 @@ impl<B: GeometryBackend> Walls<'_, '_, '_, B> {
                     });
                     return Ok((met.map_or(by, |m| vec![m]), s));
                 }
+                // (Where nothing is in its way as it is drawn it is not at its stop.)
+                Place::Free(..) if pair.is_free(s, [0.0; 2]) => {}
                 Place::Free(turn, [x, y]) => {
-                    let aside = x != 0.0 || y != 0.0;
-                    // (Past the stop nothing is in its way where it stands either.)
-                    if aside || turn != 0.0 || gap.is_none() {
-                        let to = self.frame.apply_dir([x, y, 0.0]);
-                        gap = Some(if aside {
-                            Gap::Aside(to, turn)
-                        } else {
-                            Gap::Turned(turn)
-                        });
-                    }
+                    let to = self.frame.apply_dir([x, y, 0.0]);
+                    gap.get_or_insert(match [x, y] {
+                        [0.0, 0.0] => Gap::Turned(turn),
+                        _ => Gap::Aside(to, turn),
+                    });
                 }
-                Place::Open => gap = Some(Gap::Open),
+                Place::Open => {}
             }
             if self.work - start > MAX_WORK {
                 break;
@@ -1460,7 +1562,8 @@ mod tests {
             let both = pair(vec![sled], vec![bar], SIZES[1].most(), &[(-PI, PI)]);
             let what = format!("bar {wide} x {high} play {play:?} long {long}");
             let mut cage = room(both, 0.5 * long);
-            assert!(cage.reaches(0, long - 0.1), "{what}");
+            // (Over less than 1 mm of height a way may share too much of so little play.)
+            assert!(cage.reaches(0, long - 1.0), "{what}");
             assert!(!cage.reaches(0, long + 0.1), "{what}");
             let (most, turn) = (cage.now.ways[0].most(long), cage.now.turn.unwrap_or(PI));
             // The bar's corners in the frame of the sled moved by `x`, `y` and turned by `a`.
@@ -1480,5 +1583,73 @@ mod tests {
                 assert!(!way || inside, "{what}: {at:?} is out of {most} {turn}");
             }
         }
+    }
+
+    // Value: protects=nothing gets out of a room that is cut but through its edge: a sled on a bar that gets thinner,
+    // and thinner again, is walked about at random, and at every place of its way it is in the room that is
+    // said to keep it there; fails_when=what lies in only one of two rooms next to each other is not shut
+    // where they meet, or the new one is taken for shut before it is; why_new=a room had one size;
+    // seam=none; no_claim=how much larger than the play the room is
+    #[test]
+    fn a_sled_stays_in_a_room_that_is_cut() {
+        let mut seed = 9u64;
+        let mut cuts = 0;
+        for _ in 0..40 {
+            let (wide, high) = (random(&mut seed, 5.0, 14.0), random(&mut seed, 4.0, 8.0));
+            let play = [0, 1].map(|_| random(&mut seed, 0.1, 0.4));
+            let mut from = -1.0;
+            let mut bars: Vec<([f64; 2], (f64, f64))> = Vec::new();
+            for _ in 0..3 {
+                let thin = bars.last().map_or([wide, high], |bar| {
+                    bar.0.map(|v| v - random(&mut seed, 0.2, 1.2))
+                });
+                let to = from + random(&mut seed, 7.0, 12.0);
+                bars.push((thin, (from, to)));
+                from = to;
+            }
+            let hole = corners(wide + play[0], high + play[1]);
+            let sled = tube(&corners(wide + 5.0, high + 5.0), &hole, (0.0, 5.0));
+            let hair = corners(1e-3, 1e-3);
+            let bar =
+                |bar: &([f64; 2], (f64, f64))| tube(&corners(bar.0[0], bar.0[1]), &hair, bar.1);
+            let still = bars.iter().map(bar).collect();
+            let what = format!("hole {hole:?} bars {bars:?}");
+            let goal = from - 1.5;
+            let both = pair(vec![sled], still, SIZES[1].most(), &[(-PI, PI)]);
+            let mut cage = Cage::new(both, 1.0, &[ANY], [Some(goal), None]);
+            cage.longest[0] = Some(cage.now.clone());
+            cage.cut_up(false);
+            let room = &cage.both.as_ref().expect(&what).ways[0];
+            cuts += room.plays.len() - 1;
+            // Whether the bars beside the sled lie in its hole.
+            let fits = |[z, x, y, a]: [f64; 4]| {
+                let (s, c) = a.sin_cos();
+                bars.iter()
+                    .filter(|b| b.1 .0 < z + 5.0 && z < b.1 .1)
+                    .all(|b| {
+                        corners(b.0[0], b.0[1]).iter().all(|p| {
+                            let p = [p[0] - x, p[1] - y];
+                            let q = [p[0] * c + p[1] * s, p[1] * c - p[0] * s];
+                            q[0].abs() <= wide + play[0] && q[1].abs() <= high + play[1]
+                        })
+                    })
+            };
+            let mut at = [0.0; 4];
+            for _ in 0..60_000 {
+                let step = [1.5, 0.3, 0.3, 0.06];
+                let next = [0, 1, 2, 3].map(|i| at[i] + random(&mut seed, -step[i], step[i]));
+                if !(0.0..goal).contains(&next[0]) || !fits(next) {
+                    continue;
+                }
+                at = next;
+                let most = room.play(at[0]);
+                assert!(
+                    at[1].hypot(at[2]) <= most,
+                    "{what}: {at:?} is out of {:?}",
+                    room.plays
+                );
+            }
+        }
+        assert!(cuts > 20, "{cuts}");
     }
 }

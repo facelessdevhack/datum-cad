@@ -31,6 +31,10 @@ const TRIES: usize = 64;
 /// what is needed one of them must have round it to be good enough for the next smaller stretch.
 const KNOWN: usize = 12;
 const NEARLY: f64 = 0.35;
+/// How many of them are tried at every turn that is open.
+const AGAIN: usize = 3;
+/// Of so many meetings at most it is looked up first how deep any point can lie in both bodies.
+const FEW: usize = 16;
 /// The most levels at which two parts are looked at, how many more where one has just come beside the
 /// other, and the least height (mm) of one.
 const LEVELS: usize = 8;
@@ -117,9 +121,12 @@ pub(super) fn turned([x, y]: Point, by: f64) -> Point {
     [x * c - y * s, x * s + y * c]
 }
 
-/// The radius (mm) of a disc `high` mm thick that is as much as a way may share.
+/// How much farther (mm) in both bodies a point has to lie where they share only `high` mm of height: a disc
+/// round it has to be more than a way may share. Over 1 mm and more any touch is a wall: what two parts share there
+/// is a strip, far longer than it is deep.
 fn least(high: f64) -> f64 {
-    (MOTION_CLEARANCE_ALLOWANCE / (std::f64::consts::PI * high.max(LEVEL_MM))).sqrt()
+    let disc = |high: f64| (MOTION_CLEARANCE_ALLOWANCE / (std::f64::consts::PI * high)).sqrt();
+    (disc(high.max(LEVEL_MM)) - disc(1.0)).max(0.0)
 }
 
 /// `open` without the angles `(from, to)`, a full turn on or back.
@@ -611,6 +618,7 @@ impl Pair {
             known: Vec::new(),
             most: *work + most,
             work,
+            deepest: None,
         }
     }
 }
@@ -728,6 +736,8 @@ struct Look<'a> {
     work: &'a mut usize,
     /// The most `work` may become here.
     most: usize,
+    /// How deep (mm) any point can lie in both bodies, once that was looked up.
+    deepest: Option<f64>,
 }
 
 /// A square of places: its middle, half its side, and the angles still open there.
@@ -836,7 +846,8 @@ impl Look<'_> {
         mut open: Vec<Arc>,
         by: &mut Vec<usize>,
     ) -> (Vec<Arc>, Option<f64>) {
-        for known in self.known.clone() {
+        // (The other ones are looked at in one turn only, and that costs less.)
+        for known in self.known.iter().take(AGAIN).copied().collect::<Vec<_>>() {
             if open.is_empty() {
                 return (open, None);
             }
@@ -850,7 +861,9 @@ impl Look<'_> {
                 .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
             let Some((from, to)) = widest else { break };
             let turn = 0.5 * (from + to);
-            let common = match self.common(turn, aside, need) {
+            // (What nothing can do is not searched for: any point says as much then.)
+            let deepest = self.deepest();
+            let common = match self.common(turn, aside, need.min(deepest)) {
                 Seen::Point(common) => common,
                 Seen::Nothing => return (open, Some(turn)),
                 Seen::Short => break,
@@ -863,6 +876,25 @@ impl Look<'_> {
             }
         }
         (open, None)
+    }
+
+    /// How deep (mm) at most a point can lie in both bodies: as deep as in the middle of the thinner one.
+    fn deepest(&mut self) -> f64 {
+        if let Some(known) = self.deepest {
+            return known;
+        }
+        let mut deepest = f64::INFINITY;
+        if self.meets.len() <= FEW {
+            deepest = LEAST_MM;
+            for k in 0..self.meets.len() {
+                if let Some((part, stop)) = self.shapes(k) {
+                    let core = |of: &Outline| of.cores().first().map_or(0.0, |c| c.0);
+                    let both = core(&part).min(core(&stop)) - self.meets[k].least;
+                    deepest = deepest.max(1.2 * both);
+                }
+            }
+        }
+        *self.deepest.insert(deepest)
     }
 
     /// The outlines of the parts of meet `k`.

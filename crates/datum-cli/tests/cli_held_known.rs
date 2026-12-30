@@ -18,7 +18,7 @@ use std::sync::Mutex;
 mod designs;
 
 /// Held, but not shown to be; ` refused`: said to come off.
-const UNDECIDED: &[&str] = &["prongs_511", "sleeve_469"];
+const UNDECIDED: &[&str] = &[];
 /// A part gets out, and it is called held: with the issue it waits for.
 const UNSEEN: &[(&str, &str)] = &[
     ("arm_0", "#409"),
@@ -720,6 +720,8 @@ fn issues() -> Vec<Known> {
         on("tunnel_566", [Held, Held], both(tunnel.into(), car("slab(-15mm, 15mm, -5mm, 5mm, -5mm, 5mm)"))),
         // (Open to -X. To +X it tilts past the stop: poses on its way.)
         on("tilt_409", [Out, Out], TILTS.into()).by("base", TILTED),
+        // (It is 2.2 mm wide, moves 18 mm to the side and stays under the cap with its far side.)
+        known("ring_478", &[Held, Held], RING, "base, hub"),
         // (The same without its cap: straight up off its pin.)
         of("slot_510_open", [Out, Held], both(frame("up(8mm, -1mm, 18mm)"), hub(slot)))
             .by("base", "cut(up(20mm, 2mm, 24.1mm), fuse(up(8.4mm, 1mm, 25mm), slab(0mm, 9.5mm, 0.25mm, 1.15mm, 1mm, 25mm), slab(0mm, 9.5mm, -1.15mm, -0.25mm, 1mm, 25mm)))"),
@@ -730,15 +732,21 @@ fn issues() -> Vec<Known> {
     ]
 }
 
+/// A narrow ring on a thin pin, off the foot that it is drawn on, under a cap with a hole of 40.6 mm.
+const RING: &str = "    let floor = fuse(slab(-50mm, 70mm, -50mm, 50mm, -5mm, 0mm), slab(65mm, 70mm, -50mm, 50mm, -1mm, 50mm), up(40mm, -1mm, 4mm), up(5mm, 3mm, 13.6mm));
+    let base = fuse(floor, cut(slab(-50mm, 70mm, -50mm, 50mm, 14mm, 16mm), up(40.6mm, 0mm, 60mm)));
+    let hub = cut(up(45.4mm, 2mm, 8mm), up(41mm, 1mm, 9mm));
+    pivot(provide(base.pin, Fit { d: 40mm }, up(40mm, 2mm, 8mm)), provide(hub.bore, Fit { d: 41mm }, up(41mm, 2mm, 8mm)));";
+
 /// A plate with a slot that is open at the top, and a pin in it on a bar that lies over the plate.
 const SLOT: &str = "    let plate = cut(slab(-20mm, 60mm, -20mm, 20mm, 0mm, 10mm), slab(-4.2mm, 44.2mm, -4.2mm, 4.2mm, -1mm, 11mm));
     let bar = fuse(up(8mm, 0mm, 12mm), slab(-6mm, 6mm, -30mm, 30mm, 10.2mm, 15.2mm));
     rail(provide(plate.slot, Fit { d: 8.4mm }, move(along(8.4mm, -4mm, 6mm, 0mm), 0mm, 0mm, 5mm)), provide(bar.pin, Fit { d: 8mm }, move(along(8mm, -4mm, 6mm, 0mm), 0mm, 0mm, 5mm)), 0mm, 38mm, 0mm);";
 
 /// A tenon under two lips; behind a portal its guide is a closed chamber, 6 mm wider than the carriage all round.
-const CHAMBER: &str = "    let slot = cut(slab(-25mm, 30mm, -16mm, 16mm, -12mm, 3.8mm), fuse(slab(-20mm, 31mm, -5.3mm, 5.3mm, -1.8mm, 1.8mm), slab(-20mm, 31mm, -2.3mm, 2.3mm, 1mm, 5mm)));
-    let portal = cut(slab(26mm, 30mm, -16mm, 16mm, 3mm, 18mm), slab(25mm, 31mm, -8.4mm, 8.4mm, 2mm, 10.4mm));
-    let chamber = cut(slab(29mm, 64mm, -16mm, 16mm, -12mm, 18mm), slab(28mm, 60mm, -14mm, 14mm, -8mm, 16mm));
+const CHAMBER: &str = "    let slot = cut(slab(-25mm, 30mm, -24mm, 24mm, -20mm, 3.8mm), fuse(slab(-20mm, 31mm, -5.3mm, 5.3mm, -1.8mm, 1.8mm), slab(-20mm, 31mm, -2.3mm, 2.3mm, 1mm, 5mm)));
+    let portal = cut(slab(26mm, 30mm, -24mm, 24mm, 3mm, 26mm), slab(25mm, 31mm, -8.4mm, 8.4mm, 2mm, 10.4mm));
+    let chamber = cut(slab(29mm, 64mm, -24mm, 24mm, -20mm, 26mm), slab(28mm, 60mm, -14mm, 14mm, -8mm, 16mm));
     let base = fuse(slot, portal, chamber);
     let car = fuse(slab(0mm, 15mm, -5mm, 5mm, -1.5mm, 1.5mm), slab(0mm, 15mm, -2mm, 2mm, 1mm, 9mm), slab(0mm, 15mm, -8mm, 8mm, 7mm, 10mm));
     rail(provide(base.way, Fit { d: 3mm }, along(3mm, 0mm, 15mm, 0mm)), provide(car.body, Fit { d: 3.2mm }, along(3.2mm, 0mm, 15mm, 0mm)), 0mm, 1mm);";

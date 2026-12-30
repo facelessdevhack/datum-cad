@@ -117,7 +117,8 @@ pub(super) struct AxialShared {
     /// Every sampled and every certified slide so far: a carriage on several parallel guides (a
     /// yoke on three legs) makes one claim per guide, and each slides the same body the same way.
     sweeps: BTreeMap<SlideKey, Sampled>,
-    ways: BTreeMap<SlideKey, Way>,
+    /// And over how much of it (mm) at least the answer stays the same.
+    ways: BTreeMap<SlideKey, (Way, f64)>,
     /// The angles each mechanism connector can take, once they were asked for.
     turns: BTreeMap<usize, Vec<Arc>>,
     /// [`Scene::guided`].
@@ -316,7 +317,6 @@ pub(super) fn probe_axial(
     member: usize,
     claim: &RetentionClaim,
 ) -> Probe {
-    let probe = Probe::new(member, claim);
     let own = scene.body(member);
     let mut theirs = scene.body(claim.partner);
     theirs.retain(|&m| scene.cluster[m] != scene.cluster[member]);
@@ -325,7 +325,7 @@ pub(super) fn probe_axial(
     let d = cage::direction(claim.axis);
     let bodies = (&traced[..], &own[..], &theirs[..]);
     let drawn = drawn(scene, backend, shared, bodies, d);
-    let held = caged(scene, backend, shared, (member, claim), bodies);
+    let (held, closed) = caged(scene, backend, shared, (member, claim), bodies);
     let asked = Asked {
         claim: (member, claim),
         moving: &traced,
@@ -333,10 +333,11 @@ pub(super) fn probe_axial(
         stops: &drawn.sampled.stops,
         met: drawn.met,
     };
-    let done = in_its_room(scene, backend, shared, &asked, (&held, &drawn), &theirs);
-    if let Some(done) = done {
-        return done.into(probe, (&scene.name(member), &scene.name(claim.partner)));
+    let shown = ((&held, closed), &drawn);
+    if let Some(done) = in_its_room(scene, backend, shared, &asked, shown, &theirs) {
+        return done;
     }
+    let probe = Probe::new(member, claim);
     let mut probe = past_its_room(
         scene,
         backend,
@@ -397,12 +398,14 @@ fn past_its_room(
     let rider = |m: &usize| *m != member && scene.is_untraced(*m);
     let riders: Vec<usize> = asked.own.iter().copied().filter(rider).collect();
     let declared = locators_say(scene, member, claim);
-    let to = clear_of(scene, bodies, claim.axis).max(declared.unwrap_or(0.0));
+    let to = steady(clear_of(scene, bodies, claim.axis)).max(declared.unwrap_or(0.0));
     let d = cage::direction(claim.axis);
     let all = way(scene, backend, shared, bodies, d, to);
-    if let (true, false, Way::Stop(stop, _)) = (drawn.found == Way::Clear, riders.is_empty(), &all)
-    {
-        if let Some(note) = crate::mechanism::untraced_note(scene.untraced, &riders) {
+    // (And before it runs into anything itself, while it is on its guide.)
+    let alone = |at: f64| drawn.met.is_none_or(|met| at < met.1) && over.is_none_or(|o| at <= o);
+    if let (false, Way::Stop(stop, at)) = (riders.is_empty(), &all) {
+        let note = crate::mechanism::untraced_note(scene.untraced, &riders);
+        if let Some(note) = note.filter(|_| alone(*at)) {
             probe.slid.tested = Some(to);
             let why = format!(
                 "only a part moving with it runs into part #{stop}: {note}, so it proves no stop at every \
@@ -506,66 +509,46 @@ pub(super) fn beyond((stop, at): (usize, f64), (held, guide): (&str, &str), leng
     )
 }
 
-/// What the room of a claimant says of its claim.
-enum InRoom {
-    /// It is held: the line, by which part, after how much (mm) at most, in what room.
-    Held(Option<String>, (usize, f64), Room, bool, Slid),
-    /// It is off its guide after so much (mm), and nothing is in its way until then.
-    Off(f64),
-    /// This part, at its modeled angle only, is in its way.
-    Untraced(usize),
-    Undecided(String, Slid),
-}
-
-impl InRoom {
-    fn into(self, mut probe: Probe, (me, other): (&str, &str)) -> Probe {
-        match self {
-            InRoom::Held(line, stop, room, tainted, slid) => {
-                probe.hits = vec![stop.0];
-                (probe.held, probe.tainted) = (line, tainted);
-                probe.slid = slid.and(stop);
-                (probe.slid.held, probe.slid.room) = (Some(stop.1), Some(room));
-            }
-            InRoom::Off(off) => return probe.slid_off(me, other, off),
-            InRoom::Untraced(stop) => probe.hits = vec![stop],
-            InRoom::Undecided(why, slid) => {
-                (probe.tainted, probe.slid) = (true, slid);
-                probe.unproven = Some(format!("{why}; not reported retained"));
-            }
-        }
-        probe
-    }
-}
-
-/// What follows from what holds (`held`) the claimant in its room. `None`: that is to be asked otherwise.
+/// The claim as its room shows it (`held`; `closed`: it is held the other way, too): held, off its guide, or
+/// undecided. `None`: that is to be asked otherwise.
 fn in_its_room(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
     asked: &Asked,
-    (held, drawn): (&Held, &Drawn),
+    ((held, closed), drawn): ((&Held, bool), &Drawn),
     theirs: &[usize],
-) -> Option<InRoom> {
-    let claim = asked.claim.1;
+) -> Option<Probe> {
+    let (member, claim) = asked.claim;
+    let mut probe = Probe::new(member, claim);
+    if let Some((stop, at)) = drawn.met {
+        probe.slid = Slid::into(stop, at, None);
+    }
     let conn = scene.design.connectors.get(claim.connector)?;
     let on_a_rail = matches!(conn.kind, ConnectorKind::Rail { .. });
-    let slid = match drawn.met {
-        Some((stop, at)) => Slid::into(stop, at, None),
-        None => Slid::default(),
+    let undecided = |mut probe: Probe, why: String| {
+        probe.tainted = true;
+        probe.unproven = Some(format!("{why}; not reported retained"));
+        Some(probe)
     };
     if let Held::By(by, at, room, _) | Held::Beside(by, at, room, _) = held {
         let stop = asked.named(by)?;
         if matches!(held, Held::Beside(..)) {
             let beside = off_its_guide(scene, backend, shared, asked.claim, (stop, *at, *room));
             if let Some(why) = beside {
-                return Some(InRoom::Undecided(why?, slid));
+                return undecided(probe, why?);
             }
         }
         let word = room.turn.is_none() && on_a_rail;
         let word = word && turns_of(scene, backend, shared, claim.connector) == [ANY];
-        let line = held_line((stop, *at), *room, word);
-        let tainted = drawn.sampled.tainted;
-        return Some(InRoom::Held(Some(line), (stop, *at), *room, tainted, slid));
+        probe.held = word.then(|| format!("stopped by part #{stop}, at every angle: {UNSHOWN}"));
+        probe.hits = vec![stop];
+        probe.tainted = drawn.sampled.tainted;
+        probe.slid = probe.slid.and((stop, *at));
+        probe.slid.held = Some(*at);
+        // (From a room that is open the other way it may get out and come back beside it.)
+        probe.slid.room = closed.then_some(*room);
+        return Some(probe);
     }
     let met = drawn.met?;
     let (why, passes, over) = match held {
@@ -587,39 +570,18 @@ fn in_its_room(
     };
     // (A screwed part at its modeled angle only is none: `prove_retention` says so.)
     if scene.is_untraced(met.0) {
-        return Some(InRoom::Untraced(met.0));
+        probe.hits = vec![met.0];
+        return Some(probe);
     }
     // (Where its guide ends before the stop, a pin shows whether it is off there.)
     let pin = over.and_then(|over| on_pin(scene, backend, shared, asked.claim, over));
     let bodies = (asked.own, theirs);
     let off = pin.and_then(|pin| clear_off(scene, backend, shared, bodies, claim, pin.off));
     if let Some(off) = off {
-        return Some(InRoom::Off(off));
+        return Some(probe.slid_off(&scene.name(member), &scene.name(claim.partner), off));
     }
-    let slid = Slid {
-        passes,
-        held: over,
-        ..slid
-    };
-    Some(InRoom::Undecided(why, slid))
-}
-
-/// The line of a claimant that `stop` holds in its `room`; `word`: that its guide stops its turn is only what the
-/// `rail` says.
-fn held_line((stop, at): (usize, f64), room: Room, word: bool) -> String {
-    let word = if word {
-        format!(", at every angle: {UNSHOWN}")
-    } else {
-        String::new()
-    };
-    let turn = room.turn.map_or(String::new(), |turn| {
-        format!(" and turn by at most {:.1}deg", turn.to_degrees())
-    });
-    format!(
-        "stopped by part #{stop} after at most {at:.2}mm{word}; until there it can move by at most \
-         {:.2}mm to the side{turn}",
-        room.play
-    )
+    (probe.slid.passes, probe.slid.held) = (passes, over);
+    undecided(probe, why)
 }
 
 /// What a claimant meets one way as it is drawn.
@@ -655,14 +617,14 @@ pub(super) fn drawn(
 
 /// What holds the claimant along its claim, in the room that its finished guide and what is in its way leave it
 /// ([`cage`]): asked both ways at once, on the connector's own two parts first, then on all that is
-/// fixed to them.
+/// fixed to them. And whether it is held the other way, too.
 fn caged(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     shared: &mut AxialShared,
     (member, claim): (usize, &RetentionClaim),
     bodies: (&[usize], &[usize], &[usize]),
-) -> Held {
+) -> (Held, bool) {
     let d = cage::direction(claim.axis);
     let ask = (claim.connector, member);
     if !shared.caged.contains_key(&ask) {
@@ -671,10 +633,12 @@ fn caged(
         let ways = ways.unwrap_or(unknown);
         shared.caged.insert(ask, Caged { d, ways });
     }
-    shared.caged.get(&ask).map_or(Held::Unknown(None), |known| {
-        let along: f64 = (0..3).map(|i| known.d[i] * d[i]).sum();
-        known.ways[usize::from(along < 0.0)].clone()
-    })
+    let Some(known) = shared.caged.get(&ask) else {
+        return (Held::Unknown(None), false);
+    };
+    let along: f64 = (0..3).map(|i| known.d[i] * d[i]).sum();
+    let way = known.ways[usize::from(along < 0.0)].clone();
+    (way, known.ways.iter().all(Held::is_held))
 }
 
 /// [`caged`], along the claim and the other way.
@@ -946,53 +910,51 @@ fn past_it(
     let by_its_word = matches!(joint, Some(ConnectorKind::Rail { .. })) && turns == [ANY];
     let joint = joint.map_or("joint", |kind| kind.name());
     let mut kept = None;
-    {
-        let mut source = Source {
-            scene,
-            backend,
-            seen: &mut shared.seen,
-        };
-        let turns = all.free_turns(&mut source, (0.0, to));
-        for (turn, way) in turns {
-            let by_so_much = all.written(turn);
-            let way = way.map_or_else(|| all.turns_to(turn), |stop| Err(Some(stop)));
-            let by = format!(
-                "with its `{joint}` turned by {:.1}deg",
-                by_so_much.to_degrees()
-            );
-            if by_its_word {
-                let why = format!("{runs}, but {by} nothing is seen in its way, and {UNSHOWN}");
-                kept = Some((why, Passes::Turned(by_so_much)));
-                break;
-            }
-            if let Err(way) = way {
-                let way = match way {
-                    Some(way) => format!(
-                        "it cannot turn that far without running into part #{way}, so give the \
+    let mut source = Source {
+        scene,
+        backend,
+        seen: &mut shared.seen,
+    };
+    let turns = all.free_turns(&mut source, (0.0, to));
+    for (turn, way) in turns {
+        let by_so_much = all.written(turn);
+        let way = way.map_or_else(|| all.turns_to(turn), |stop| Err(Some(stop)));
+        let by = format!(
+            "with its `{joint}` turned by {:.1}deg",
+            by_so_much.to_degrees()
+        );
+        if by_its_word {
+            let why = format!("{runs}, but {by} nothing is seen in its way, and {UNSHOWN}");
+            kept = Some((why, Passes::Turned(by_so_much)));
+            break;
+        }
+        if let Err(way) = way {
+            let way = match way {
+                Some(way) => format!(
+                    "it cannot turn that far without running into part #{way}, so give the \
                          `{joint}` the range it has"
-                    ),
-                    None => "it is not shown that it can turn that far".to_string(),
-                };
-                kept.get_or_insert((
-                    format!("{runs}, but {by} nothing is seen in its way; {way}"),
-                    Passes::Turned(by_so_much),
-                ));
-                continue;
-            }
-            if let Some((off, free)) = comes_off(scene, backend, &all, asked, (*off, turn)) {
-                return Past::Loose(Free {
-                    why: format!("{by} from where it is drawn, {free} (as it is drawn, {runs})"),
-                    turned: by_so_much,
-                    off,
-                });
-            }
+                ),
+                None => "it is not shown that it can turn that far".to_string(),
+            };
+            kept.get_or_insert((
+                format!("{runs}, but {by} nothing is seen in its way; {way}"),
+                Passes::Turned(by_so_much),
+            ));
+            continue;
         }
-        if crate::ride_assembly::profiling() {
-            eprintln!(
-                "[assembly-profile]     no way off at a free angle: {:.3} s",
-                t0.elapsed().as_secs_f64()
-            );
+        if let Some((off, free)) = comes_off(scene, backend, &all, asked, (*off, turn)) {
+            return Past::Loose(Free {
+                why: format!("{by} from where it is drawn, {free} (as it is drawn, {runs})"),
+                turned: by_so_much,
+                off,
+            });
         }
+    }
+    if crate::ride_assembly::profiling() {
+        eprintln!(
+            "[assembly-profile]     no way off at a free angle: {:.3} s",
+            t0.elapsed().as_secs_f64()
+        );
     }
     if let Some((why, passes)) = kept {
         return Past::Open(why, Some(passes));
@@ -1084,15 +1046,13 @@ pub(super) fn past(gap: &Gap, (joint, guide): (&str, &str)) -> (String, Option<P
             let side = crate::mounting::direction_words(to.map(|v| v / far));
             let turned = match turn.to_degrees() {
                 deg if deg.abs() < 0.05 => String::new(),
-                deg => format!(" and turned by {deg:.1}deg"),
+                deg => format!(", turned by {deg:.1}deg"),
             };
-            (
-                format!(
-                    "there its {guide} leaves it room to move sideways, and moved {far:.2}mm {side}\
-                     {turned} it may pass that stop"
-                ),
-                Some(Passes::Aside),
-            )
+            let why = format!(
+                "there its {guide} leaves it room to move sideways, and moved to the side it may pass that \
+                 stop ({far:.2}mm {side}{turned})"
+            );
+            (why, Some(Passes::Aside))
         }
         Gap::Turned(turn) => (
             format!(
@@ -1258,46 +1218,46 @@ pub(super) fn way(
     travel: f64,
 ) -> Way {
     let (own, other, ways, long) = slide_key((moving, theirs), d, travel);
-    // (What is clear over more is clear over less, and what it runs into first it runs into then, too.)
-    let known = shared.ways.iter().find_map(|(k, known)| {
+    // (What is clear over more is clear over less, what it runs into first it runs into then, too, and what is
+    // open somewhere stays open.)
+    let known = shared.ways.iter().find_map(|(k, (known, from))| {
         let same = (&k.0, &k.1, &k.2) == (&own, &other, &ways);
-        let there = match known {
-            Way::Clear => f64::from_bits(k.3) >= travel,
-            Way::Stop(_, at) => f64::from_bits(k.3) >= travel && *at <= travel,
-            Way::Open(_) => k.3 == long,
-        };
+        let there = *from <= travel && travel <= f64::from_bits(k.3);
         (same && there).then(|| known.clone())
     });
     if let Some(known) = known {
         return known;
     }
     let met = axial_sweep(scene, backend, shared, (moving, theirs), d, travel);
-    let found = match met.hits.first() {
-        Some(&(stop, at)) => Way::Stop(stop, at),
-        None if met.tainted => Way::Open(
-            "could not be confidently measured (no kernel, a near-boundary overlap, or an \
+    let (found, from) = match met.hits.first() {
+        Some(&(stop, at)) => (Way::Stop(stop, at), at),
+        None if met.tainted => (
+            Way::Open(
+                "could not be confidently measured (no kernel, a near-boundary overlap, or an \
              unbuildable probe)"
-                .to_string(),
+                    .to_string(),
+            ),
+            travel,
         ),
         None => certified(scene, backend, (moving, &met.stops), d, travel),
     };
     let ask = (own, other, ways, long);
-    shared.ways.insert(ask, found.clone());
+    shared.ways.insert(ask, (found.clone(), from));
     found
 }
 
 /// The slide of `moving` past the `stops`, certified between the samples: the first part of it first, for most
-/// that run into something do so soon.
+/// that run into something do so soon. And after how much of it (mm) at most the answer is known.
 fn certified(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     (moving, stops): (&[usize], &[usize]),
     d: [f64; 3],
     travel: f64,
-) -> Way {
+) -> (Way, f64) {
     let t0 = std::time::Instant::now();
     let mut first: Option<(usize, f64)> = None;
-    let mut open: Option<String> = None;
+    let mut open: Option<(String, f64)> = None;
     let mut from = 0.0;
     for part in CERTIFIED {
         let span = (from, part * travel);
@@ -1326,18 +1286,23 @@ fn certified(
                         Some(s) if first.is_none_or(|(_, t)| s < t) => first = Some((b, s)),
                         Some(_) => {}
                         None => {
-                            open.get_or_insert(format!(
+                            open.get_or_insert_with(|| {
+                                (
+                                    format!(
                                 "{own} touches {other} after {at:.2}mm of {travel:.2}mm, but too \
                                  little for a stop"
-                            ));
+                            ),
+                                    from,
+                                )
+                            });
                         }
                     }
                 }
                 _ => {
-                    open.get_or_insert(format!(
+                    open.get_or_insert_with(|| (format!(
                         "whether {own} runs into {other} on its way of {travel:.2}mm is not decided \
                          between the samples"
-                    ));
+                    ), from));
                 }
             }
         }
@@ -1354,9 +1319,9 @@ fn certified(
         );
     }
     match (first, open) {
-        (Some((b, at)), _) => Way::Stop(b, at),
-        (None, Some(why)) => Way::Open(why),
-        (None, None) => Way::Clear,
+        (Some((b, at)), _) => (Way::Stop(b, at), at),
+        (None, Some((why, from))) => (Way::Open(why), from),
+        (None, None) => (Way::Clear, 0.0),
     }
 }
 

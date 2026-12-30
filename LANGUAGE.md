@@ -4017,9 +4017,8 @@ is held at its checked value. Re-export after changing tooth phase so datum chec
   one round rod, unless a feather, a flat or a second rod stops the turn. Where it holds at every angle and
   nothing stops the turn, the line adds "nothing shows that its guide stops its turn". Beside other joints,
   too, a `rail` ties a turn only as far as its finished guide stops it.
-  Where some angle is free, `E0366` names it. The line of a part that is held says how far it can move to the side at most until its stop, and turn, where
-  its guide stops that: ``stopped by part #0 after at most 15.50mm; until there it can move by at most 0.51mm to the side
-  and turn by at most 4.0deg`` (never less than the play, often more). A stop met where the guide is not shown to hold the part any more, before
+  Where some angle is free, `E0366` names it. How far a held part can move to the side and turn until its
+  stop is in its `--json` record (`room_mm`, `room_deg`). A stop met where the guide is not shown to hold the part any more, before
   the part is off it by the shape of both, is INDETERMINATE. The way to the
   stop is certified between the samples, so a thin stop counts too. A part is LOOSE (`E0366`) only
   when its way off the guide is certified free; the message gives the length. A `rail_along` carriage must be stopped before it RUNS OFF either end of
