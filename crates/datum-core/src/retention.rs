@@ -401,8 +401,8 @@ pub fn prove_retention(
     };
     let along = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
     // Whether part `b`, which only holds if the claimant does, stops it all the same: not where the two
-    // leave as one, but where `b` (and what it is on a pin with, along that) leaves the other way only,
-    // and the claimant presses it into its seat.
+    // leave as one, but where `b` (and what it is on a pin with, along that) leaves the other way or across
+    // it only, and has a seat that the claimant presses it into.
     let presses = |p: &Probe, b: usize, proven: bool, seated: &dyn Fn(usize, usize) -> bool| {
         let mut body = vec![cluster[b]];
         let (mut straight, mut sits, mut k) = (p.claim.kind == ClaimKind::Lift, false, 0);
@@ -411,9 +411,12 @@ pub fn prove_retention(
             let its = its.flat_map(|l| l.claims.iter().map(|c| (l.member, c)));
             for (m, c) in its.filter(|(_, c)| c.kind != ClaimKind::Spin) {
                 let to = along(c.axis, p.claim.axis);
-                straight &= c.kind != ClaimKind::Travel && to.abs() > 1.0 - 1e-9;
-                sits |= c.kind == ClaimKind::Lift && to < 0.0 && seated(m, c.connector);
-                if c.kind == ClaimKind::Axial && !body.contains(&cluster[c.partner]) {
+                if c.kind == ClaimKind::Lift {
+                    sits |= to < 1e-9 && seated(m, c.connector);
+                    continue;
+                }
+                straight &= c.kind == ClaimKind::Axial && to.abs() > 1.0 - 1e-9;
+                if !body.contains(&cluster[c.partner]) {
                     body.push(cluster[c.partner]);
                 }
             }
@@ -495,40 +498,14 @@ pub fn prove_retention(
             settle(probes, proven, &mut got, &|p, b| {
                 counts(p, b, proven, &all) && presses(p, b, proven, &seated)
             });
-            // Of the others only those go that rest on none but themselves: what they hid is asked for first.
-            let rests_on = |m: usize| -> Vec<usize> {
+            // First go those that nothing holds: they may hide what holds another one.
+            let free = |m: usize| {
                 let mut its = probes.iter().filter(|p| p.member == m && !p.symmetric);
-                let mut on = vec![m];
-                if its.any(|p| !holds(p, proven, &all)) {
-                    return on;
-                }
-                let mut k = 0;
-                while let Some(&m) = on.get(k) {
-                    let its = probes.iter().filter(|p| p.member == m && !p.symmetric);
-                    let its = its.filter(|p| !holds(p, proven, &got));
-                    let ways = its.flat_map(|p| p.held_by(|b| counts(p, b, proven, &all)));
-                    let mut next: Vec<usize> = ways.flatten().collect();
-                    next.retain(|&b| all[b] && !got[b]);
-                    if next.is_empty() {
-                        next.extend(joined[m].iter().filter(|&&b| all[b] && !got[b]));
-                    }
-                    for b in next {
-                        if !on.contains(&b) {
-                            on.push(b);
-                        }
-                    }
-                    k += 1;
-                }
-                on
+                its.any(|p| !holds(p, proven, &all))
             };
-            let left: Vec<usize> = (0..n).filter(|&m| all[m] && !got[m]).collect();
-            if left.is_empty() {
-                break;
-            }
-            let rows: Vec<Vec<usize>> = left.iter().map(|&m| rests_on(m)).collect();
-            let fewest = rows.iter().map(Vec::len).min();
-            let go = rows.iter().filter(|row| Some(row.len()) == fewest);
-            for &m in go.flatten() {
+            let left = (0..n).filter(|&m| all[m] && !got[m]);
+            let (free, bound): (Vec<usize>, Vec<usize>) = left.partition(|&m| free(m));
+            for m in if free.is_empty() { bound } else { free } {
                 all[m] = false;
             }
         }
