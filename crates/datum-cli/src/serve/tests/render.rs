@@ -13,6 +13,7 @@ fn spec() -> RenderSpec {
         height: 200,
         cameras: Vec::new(),
         color_by: ColorBy::Feature,
+        as_viewer: false,
         section: None,
         hidden: vec![0],
     }
@@ -22,6 +23,7 @@ async fn bench(script: &str) -> (Bench, Legend) {
     let bench = Bench::new().await;
     let legend = Legend {
         color_by: ColorBy::Feature,
+        as_viewer: false,
         background: "white".into(),
         views: Vec::new(),
         ambiguous: false,

@@ -36,9 +36,15 @@ The client starts it and ends it with the session. One server shows one design a
 | a gap, diameter, angle, length | `measure` | `datum inspect <PATH> --ray …` |
 | wall thickness, depth, what is inside | `section` | `datum inspect <PATH> --section x=0` |
 | an overview of a design you do not know | `render` | `datum draw <PATH> -o x.png --color-by part` |
-| what the user saw when they clicked | `user_view` | |
+| a slanted view, a view from below, a close-up | `render` (`camera_from`, `frame`, or `camera`); the user's camera stays | `datum draw <PATH> -o x.png --color-by part --from 1,1,-1 --frame <name>` |
+| the design as the user sees it at the viewer | `render` with `color_by: viewer` (any camera, `frame`, `parts`, `section`); no browser, the user's page stays | `datum draw <PATH> -o x.png --color-by viewer [--from 1,1,-1]` |
+| what the user saw when they clicked (in colours that tell the parts apart) | `user_view` | |
 | the user to look at something | `layout` (hide, highlight, camera, cut) | |
 | to show how it goes together | `layout` (`explode`, `step`) | `datum assembly <PATH>` prints the verified order, with the steps of a mechanism, bolts or springs; `datum draw <PATH> -o x.pdf --exploded` is a sheet of it |
+
+`viewer` draws the viewer's light theme, shading, edges and colour per part. It does not follow
+what the user chose at their page (dark theme, colours per step, grid, hidden parts, an exploded
+view).
 
 Measure instead of judging a picture. `render` gives every part one flat colour and a legend with
 names and source lines; sizes and gaps are not to be read off it.

@@ -9,9 +9,8 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use datum_view_proto::{
-    Answer, BuildState, BuildStatus, CameraSpec, ColorBy, Curve, Diagnostic, Mesh, MessageRecord,
-    MessageState, NodeRole, ParamChange, Query, QueryError, Scene, SectionCurve, SectionPlane,
-    Target,
+    Answer, BuildState, BuildStatus, ColorBy, Curve, Diagnostic, Mesh, MessageRecord, MessageState,
+    NodeRole, ParamChange, Query, QueryError, Scene, SectionCurve, SectionPlane, Target,
 };
 use rmcp::model::{ClientCapabilities, RequestId};
 use rmcp::service::{Peer, RoleServer};
@@ -807,6 +806,7 @@ impl Tools {
 
     pub async fn render(&self, args: RenderArgs) -> Result<Reply, Refused> {
         let section = args.cut()?;
+        args.aims(Vec::new())?;
         let session = self.session().await?;
         let Current { scene, tried } = current_scene(&session).await?;
         let mut hidden = Vec::new();
@@ -820,23 +820,26 @@ impl Tools {
             }
             hidden = others;
         }
+        let fit = match &args.frame {
+            Some(frame) => names::framed(&scene, frame, &hidden)
+                .map_err(|why| format!("nothing was drawn: {why}"))?,
+            None => Vec::new(),
+        };
+        let cameras = args.aims(fit)?;
         // Four views share the larger one; a vision model takes both sizes whole.
-        let (width, height, cameras) = match args.view {
-            None => (1600, 1200, Vec::new()),
-            Some(view) => {
-                let name = view.into();
-                let fit = Vec::new();
-                (1200, 900, vec![CameraSpec::Named { name, fit }])
-            }
+        let (width, height) = match cameras.len() {
+            1 => (1200, 900),
+            _ => (1600, 1200),
         };
         let spec = RenderSpec {
             width,
             height,
             cameras,
             color_by: match args.color_by {
-                RenderColor::Part => ColorBy::Part,
+                RenderColor::Part | RenderColor::Viewer => ColorBy::Part,
                 RenderColor::Feature => ColorBy::Feature,
             },
+            as_viewer: matches!(args.color_by, RenderColor::Viewer),
             section,
             hidden,
         };
@@ -1702,14 +1705,23 @@ fn legend_text(legend: &Legend, generation: u64) -> (String, Value) {
         ColorBy::Feature => "construction step",
         _ => "part",
     };
-    let mut lines = vec![format!(
-        "Views: {}. One flat colour per {what}, thin black lines between faces, {} background. \
-         Biggest first:",
-        views.join(", "),
-        legend.background
-    )];
+    let views = views.join(", ");
+    let mut lines = vec![match legend.as_viewer {
+        true => format!(
+            "Views: {views}. As the viewer shows it (light theme). Parts to be seen, biggest \
+             first:"
+        ),
+        false => format!(
+            "Views: {views}. One flat colour per {what}, thin black lines between faces, {} \
+             background. Biggest first:",
+            legend.background
+        ),
+    }];
     for e in legend.entries.iter().take(LISTED) {
-        let mut line = format!("  {} ({})  {}", e.color, e.hex, e.name);
+        let mut line = match legend.as_viewer {
+            true => format!("  {}", e.name),
+            false => format!("  {} ({})  {}", e.color, e.hex, e.name),
+        };
         if let Some(part) = e.part.as_ref().filter(|p| **p != e.name) {
             line.push_str(&format!(" in {part}"));
         }
@@ -1743,16 +1755,19 @@ fn legend_text(legend: &Legend, generation: u64) -> (String, Value) {
         .iter()
         .take(LISTED)
         .map(|e| {
-            json!({
-                "color": e.color,
-                "hex": e.hex,
+            let mut entry = json!({
                 "name": e.name,
                 "part": e.part,
                 "id": node_id(e.node, generation),
                 "source": e.source.as_ref().map(text::place),
                 "percent": share(e.pixels, all),
-                "same_color_as": e.same_color_as,
-            })
+            });
+            if !legend.as_viewer {
+                entry["color"] = json!(e.color);
+                entry["hex"] = json!(e.hex);
+                entry["same_color_as"] = json!(e.same_color_as);
+            }
+            entry
         })
         .collect();
     (
