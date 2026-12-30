@@ -492,12 +492,16 @@ pub fn prove_retention(
             let seat = |p: &&Probe| p.member == m && p.claim.connector == connector;
             (seats.iter().find(seat)).is_some_and(|p| holds(p, proven, held))
         };
-        while all != held {
+        // (Each round but the last leaves out one more.)
+        for _ in 0..=n {
             ask_again(probes, proven, &all, &all)?;
             let mut got = held.to_vec();
             settle(probes, proven, &mut got, &|p, b| {
                 counts(p, b, proven, &all) && presses(p, b, proven, &seated)
             });
+            if got == all {
+                break;
+            }
             // First go those that nothing holds: they may hide what holds another one.
             let free = |m: usize| {
                 let mut its = probes.iter().filter(|p| p.member == m && !p.symmetric);
