@@ -237,6 +237,62 @@ pub struct PlannedPart {
     pub printed: bool,
 }
 
+/// How the STL of one part is put down for its print.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrintPose {
+    /// The part-local direction (a unit vector) that is turned to `+Z`: its `print_up`.
+    pub up: [f64; 3],
+    /// Whether the part is 3-D printed ([`PlannedPart::printed`]), so that its STL stands on the bed.
+    pub printed: bool,
+}
+
+/// [`PrintPose`] of the deliverable `root` where that is a single part. `None` for an assembly: its STL
+/// shows the parts where they are.
+pub fn single_part_pose(design: &Design, root: ShapeId) -> Option<PrintPose> {
+    let printing = Printing::new(design, [root].into_iter());
+    (crate::assembly::leaf_members(design, root) == [root]).then(|| printing.pose(root))
+}
+
+/// Tells which parts of some deliverables are 3-D printed ([`PlannedPart::printed`]), and which way up.
+pub struct Printing<'d> {
+    design: &'d Design,
+    resolver: ManufacturingResolver<'d>,
+    /// The leaves that the deliverables hold only inside a reference.
+    reference_only: BTreeSet<ShapeId>,
+}
+
+impl<'d> Printing<'d> {
+    /// For the parts of the deliverables `roots` of `design`.
+    pub fn new(design: &'d Design, roots: impl Iterator<Item = ShapeId>) -> Self {
+        Printing {
+            design,
+            resolver: design.manufacturing_resolver(),
+            reference_only: reference_only(design, roots, |shape| design.is_reference(shape)),
+        }
+    }
+
+    /// Of the part `shape`, in its own frame.
+    pub fn pose(&self, shape: ShapeId) -> PrintPose {
+        let manufacturing = self.resolver.part(shape);
+        PrintPose {
+            up: manufacturing.print_up,
+            printed: !self.is_environment(shape)
+                && manufacturing.laser_kerf.is_none()
+                && printed_by(manufacturing.process),
+        }
+    }
+
+    /// Environment geometry is never printed: a reference, a leaf held only inside a reference compound, or an
+    /// imported assembly (a purchased one, as `import_assembly` loads it).
+    fn is_environment(&self, shape: ShapeId) -> bool {
+        let as_made = crate::history::strip_rigid_transforms(self.design, shape);
+        let kind = self.design.shapes.get(as_made.0).map(|s| &s.kind);
+        self.design.is_reference(shape)
+            || self.reference_only.contains(&shape)
+            || matches!(kind, Some(crate::ir::ShapeKind::ImportedAssembly { .. }))
+    }
+}
+
 /// Whether a part made by `process` is 3-D printed (no process named counts as printed).
 fn printed_by(process: Option<crate::process::BuiltinProcess>) -> bool {
     use crate::process::BuiltinProcess;
@@ -608,7 +664,6 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
     let mut counts: Vec<usize> = Vec::new();
     // The prints of every mechanism deliverable planned so far (one per distinct machine).
     let mut machines: Vec<MachinePrints> = Vec::new();
-    let resolver = design.manufacturing_resolver();
     let mut seen: BTreeSet<ShapeId> = BTreeSet::new();
     let mut keys = None;
     let mut hinges = Vec::<(HingePrint, String, String, usize)>::new();
@@ -910,26 +965,15 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         .map(|((name, _, root), stem)| PlannedAssembly { name, root, stem })
         .collect();
     let roots = emits.iter().filter_map(|&(_, root)| root);
-    let reference_only = reference_only(design, roots, |shape| design.is_reference(shape));
+    let printing = Printing::new(design, roots);
     for (k, ((name, deliverable, shape), stem)) in named.into_iter().zip(stems).enumerate() {
-        let manufacturing = resolver.part(shape);
-        let reference = design.is_reference(shape);
-        let laser_kerf_mm = manufacturing
+        let PrintPose { up, printed } = printing.pose(shape);
+        let laser_kerf_mm = printing
+            .resolver
+            .part(shape)
             .laser_kerf
-            .filter(|_| !reference)
+            .filter(|_| !design.is_reference(shape))
             .map(|kerf| kerf.value);
-        // Environment geometry is never printed: a reference, a leaf held only inside a
-        // reference compound, or an imported assembly (a purchased one, as `import_assembly`
-        // loads it).
-        let environment = reference
-            || reference_only.contains(&shape)
-            || matches!(
-                design
-                    .shapes
-                    .get(crate::history::strip_rigid_transforms(design, shape).0)
-                    .map(|s| &s.kind),
-                Some(crate::ir::ShapeKind::ImportedAssembly { .. })
-            );
         plan.parts.push(PlannedPart {
             name,
             deliverable,
@@ -937,11 +981,11 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             coil: None,
             hinge: None,
             stem,
-            print_up: manufacturing.print_up,
+            print_up: up,
             laser_kerf_mm,
             count: counts.get(k).copied().unwrap_or(1),
             member: members.get(k).cloned().flatten(),
-            printed: !environment && laser_kerf_mm.is_none() && printed_by(manufacturing.process),
+            printed,
         });
     }
     for (print, stem) in coils.into_iter().zip(coil_stems) {
@@ -972,7 +1016,7 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             coil: None,
             hinge: Some(hinge),
             stem,
-            print_up: resolver.part(shape).print_up,
+            print_up: printing.pose(shape).up,
             laser_kerf_mm: None,
             count,
             member: None,

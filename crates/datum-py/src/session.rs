@@ -16,9 +16,11 @@ use datum_core::assembly_export;
 use datum_core::diag::{render_all_mapped, SourceMap, Style};
 use datum_core::geom::display::{PlacedMesh, SubShape};
 use datum_core::geom::{
-    face_origins as core_face_origins, lower_shape_to_memoized, BBox, GeometryBackend, Handle,
+    face_origins as core_face_origins, lower_shape_to_memoized, turned_to_print, BBox,
+    GeometryBackend, Handle, StlOptions,
 };
 use datum_core::ir::{Design, ShapeId, ShapeKind};
+use datum_core::part_plan::{single_part_pose, Printing};
 use datum_core::units::Dimension;
 use datum_occt::{MemoryGeomCache, OcctBackend};
 use pyo3::buffer::PyBuffer;
@@ -116,7 +118,10 @@ pub(crate) struct BodyEntry {
     pub is_reference: bool,
     pub material: Option<String>,
     pub density_kg_m3: Option<f64>,
+    /// The part's build direction as the body stands in the design (a unit vector).
     pub print_up: [f64; 3],
+    /// Whether it is 3-D printed, so that its STL stands on the bed.
+    pub printed: bool,
     /// Stable semantic connector identifier for hardware bodies (e.g. `"base_p.top1--top_p.bot1"`),
     /// derived from the joined member names and interface tags so it never shifts when other
     /// fasteners are added or removed. `None` for non-hardware bodies.
@@ -183,6 +188,8 @@ pub(crate) struct LoweredSession {
     pub bvh_cache: BTreeMap<(usize, u64), Arc<MeshBvh>>,
     pub face_origins_cache: BTreeMap<(usize, usize), Vec<PyFaceOrigin>>,
     pub intermediate_handles: BTreeMap<ShapeId, Handle>,
+    /// Bodies turned into their print orientation, by their handle and `print_up`.
+    print_handles: BTreeMap<(Handle, [u64; 3]), Handle>,
     pub painter: Option<datum_render::pictures::Painter>,
 }
 
@@ -211,6 +218,7 @@ impl LoweredSession {
         let mut backend = SendBackend(raw_backend);
         let is_assembly = shared.is_assembly();
         let mut bodies = Vec::new();
+        let printing = Printing::new(&shared.design, [shared.root].into_iter());
 
         if is_assembly || !shared.design.spring_sites.is_empty() {
             let scoped = shared.design.scoped_to(shared.root);
@@ -309,6 +317,7 @@ impl LoweredSession {
                         material,
                         density_kg_m3,
                         print_up,
+                        printed: printing.pose(sid).printed,
                         connector: None,
                         joins: Vec::new(),
                     });
@@ -337,6 +346,7 @@ impl LoweredSession {
                         material: Some("steel".to_string()),
                         density_kg_m3: Some(STEEL_DENSITY_KG_M3),
                         print_up: [0.0, 0.0, 1.0],
+                        printed: false,
                         connector,
                         joins,
                     });
@@ -377,6 +387,7 @@ impl LoweredSession {
                 material,
                 density_kg_m3,
                 print_up,
+                printed: printing.pose(sid).printed,
                 connector: None,
                 joins: Vec::new(),
             });
@@ -390,6 +401,7 @@ impl LoweredSession {
             bvh_cache: BTreeMap::new(),
             face_origins_cache: BTreeMap::new(),
             intermediate_handles: BTreeMap::new(),
+            print_handles: BTreeMap::new(),
             painter: None,
         })
     }
@@ -880,6 +892,38 @@ impl LoweredSession {
             .map_err(|ds| render_all_mapped(&ds, &shared.source_map, Style::Plain))?;
         self.intermediate_handles.insert(shape_id, lowered.handle);
         Ok(lowered.handle)
+    }
+
+    /// `handle` turned so that `print_up` (a unit vector) points to `+Z`, as `datum export` does.
+    pub(crate) fn turned_to_print(
+        &mut self,
+        handle: Handle,
+        print_up: [f64; 3],
+    ) -> Result<Handle, String> {
+        let key = (handle, print_up.map(f64::to_bits));
+        if let Some(turned) = self.print_handles.get(&key) {
+            return Ok(*turned);
+        }
+        let turned =
+            turned_to_print(&mut *self.backend, handle, print_up).map_err(|e| e.message)?;
+        self.print_handles.insert(key, turned);
+        Ok(turned)
+    }
+
+    /// What one STL of the whole design shows and how it is written: a single part as it is
+    /// printed, like `datum build -o`, an assembly as it stands, which is never put on the bed.
+    pub(crate) fn stl_of_design(
+        &mut self,
+        shared: &DesignShared,
+        mut options: StlOptions,
+    ) -> Result<(Handle, StlOptions), String> {
+        let mut shown = self.compound_handle(false, false)?;
+        let pose = single_part_pose(&shared.design, shared.root);
+        if let Some(pose) = pose {
+            shown = self.turned_to_print(shown, pose.up)?;
+        }
+        options.on_bed &= pose.is_some_and(|pose| pose.printed);
+        Ok((shown, options))
     }
 
     /// Return a single handle representing all selected bodies (directly if 1 body, or

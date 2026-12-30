@@ -75,10 +75,7 @@ pub fn profile(
     up: [f64; 3],
     kerf_mm: f64,
 ) -> datum_core::geom::GeometryResult<datum_core::laser::CutProfile> {
-    let oriented = match datum_core::process::print_rotation(up) {
-        Some(([x, y, z], angle)) => backend.rotate(handle, x, y, z, angle)?,
-        None => handle,
-    };
+    let oriented = datum_core::geom::turned_to_print(backend, handle, up)?;
     backend.laser_profile(oriented, kerf_mm)
 }
 

@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::{Arc, PoisonError};
 
-use occt_gp::XYZ;
+use occt_gp::{Pnt, XYZ};
 use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
 use occt_topo::brep_tools::clean;
@@ -135,10 +135,7 @@ impl OcctCtx {
     pub fn write_stl(&self, h: usize, path: &str, deflection: f64) -> Result<usize> {
         called("STL", || {
             let mesh = self.triangles(h, deflection)?;
-            let written = std::fs::File::create(path).and_then(|file| write_text(&mesh, file));
-            if let Err(e) = written {
-                fail!("write failed: {e}");
-            }
+            write_file(&mesh, path)?;
             Ok(mesh.triangles.len())
         })
     }
@@ -202,6 +199,26 @@ impl Triangles {
         positions.extend(self.corners.iter().flat_map(|p| [p.x(), p.y(), p.z()]));
         indices.extend_from_slice(self.triangles.as_flattened());
     }
+}
+
+/// Writes an STL file of triangles that are at hand, as [`OcctCtx::write_stl`] does of those of a shape.
+pub fn write_stl_of(corners: &[[f64; 3]], triangles: &[[u32; 3]], path: &str) -> Result<()> {
+    called("STL", || {
+        let mesh = Triangles {
+            corners: corners.iter().map(|&[x, y, z]| Pnt::new(x, y, z)).collect(),
+            triangles: triangles.to_vec(),
+            faces: Vec::new(),
+        };
+        write_file(&mesh, path)
+    })
+}
+
+fn write_file(mesh: &Triangles, path: &str) -> Answer<()> {
+    let written = std::fs::File::create(path).and_then(|file| write_text(mesh, file));
+    if let Err(e) = written {
+        fail!("write failed: {e}");
+    }
+    Ok(())
 }
 
 /// Whether seven digits are too few for the numbers of a mesh: beyond 1000 mm, or where a side of a triangle is shorter
@@ -445,7 +462,7 @@ mod tests {
     use crate::context::empty_ctx;
 
     fn text(corners: &[[f64; 3]], triangles: Vec<[u32; 3]>) -> String {
-        let corners = corners.iter().map(|p| occt_gp::Pnt::new(p[0], p[1], p[2]));
+        let corners = corners.iter().map(|p| Pnt::new(p[0], p[1], p[2]));
         let mesh = Triangles {
             corners: corners.collect(),
             triangles,

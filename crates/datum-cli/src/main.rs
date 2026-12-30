@@ -49,6 +49,7 @@
 
 use clap::{Parser, Subcommand};
 use datum_core::diag::SourceMap;
+use datum_core::geom::StlOptions;
 use datum_core::pipeline::CompileResult;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -257,6 +258,12 @@ enum Command {
         #[arg(long)]
         ascii_stl: bool,
 
+        /// Leave the STL of a 3-D printed part at the height it is drawn. By default it is moved
+        /// along Z onto the print bed: its lowest point is at z = 0. The STL of an assembly is
+        /// never moved.
+        #[arg(long)]
+        no_bed: bool,
+
         /// Process target to compile against (e.g. `fdm`).
         #[arg(long)]
         target: Option<String>,
@@ -334,6 +341,11 @@ enum Command {
         /// Write text STL files. By default use binary and warn if precision requires ASCII.
         #[arg(long)]
         ascii_stl: bool,
+
+        /// Leave the STLs of the 3-D printed parts at the height they are drawn. By default each
+        /// is moved along Z onto the print bed: its lowest point is at z = 0.
+        #[arg(long)]
+        no_bed: bool,
 
         /// Skip post-export obligation discharge (export only), as for `build`.
         #[arg(long)]
@@ -1057,6 +1069,7 @@ fn run(command: Command) -> ExitCode {
             output,
             deflection,
             ascii_stl,
+            no_bed,
             target: _,
             no_check_obligations,
             fem,
@@ -1068,7 +1081,8 @@ fn run(command: Command) -> ExitCode {
             output.as_deref(),
             StlOptions {
                 deflection,
-                ascii_stl,
+                ascii: ascii_stl,
+                on_bed: !no_bed,
             },
             !no_check_obligations,
             fem,
@@ -1124,6 +1138,7 @@ fn run(command: Command) -> ExitCode {
             output,
             deflection,
             ascii_stl,
+            no_bed,
             no_check_obligations,
             fem,
             ..
@@ -1132,7 +1147,8 @@ fn run(command: Command) -> ExitCode {
             &output,
             StlOptions {
                 deflection,
-                ascii_stl,
+                ascii: ascii_stl,
+                on_bed: !no_bed,
             },
             !no_check_obligations,
             fem,
@@ -2428,13 +2444,6 @@ fn joint_gate(
             }
         }
     }
-}
-
-#[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "occt"), allow(dead_code))]
-struct StlOptions {
-    deflection: f64,
-    ascii_stl: bool,
 }
 
 #[cfg(feature = "occt")]
@@ -6619,7 +6628,8 @@ fn export(
 ) -> Result<Built, Vec<datum_core::Diagnostic>> {
     use datum_core::assembly_export::{plan_spring_assembly, write_named_plan};
     use datum_core::geom::{
-        lower_shape_to_with_warnings, lower_standard_part, GeometryBackend, GeometryError,
+        lower_shape_to_with_warnings, lower_standard_part, turned_to_print, GeometryBackend,
+        GeometryError,
     };
     use datum_occt::OcctBackend;
 
@@ -6698,33 +6708,27 @@ fn export(
         }
         "stl" => {
             // The STL is a print file: a SINGLE part is written in its print orientation
-            // (W7 B7, like `datum export`); an assembly's STL is the assembled picture.
-            let up = (emitted.shape)
-                .filter(|&root| datum_core::assembly::leaf_members(design, root) == [root])
-                .map(|root| design.manufacturing_resolver().part(root).print_up);
-            let rotation = up.and_then(datum_core::process::print_rotation);
-            let mesh = match rotation {
-                Some((axis, angle)) => backend
-                    .rotate(handle, axis[0], axis[1], axis[2], angle)
-                    .map_err(to_diag)?,
+            // (W7 B7) on the bed, like `datum export`; an assembly's STL is the assembled picture.
+            let pose = (emitted.shape)
+                .and_then(|root| datum_core::part_plan::single_part_pose(design, root));
+            let turned = match pose {
+                Some(pose) => turned_to_print(&mut backend, handle, pose.up).map_err(to_diag)?,
                 None => handle,
             };
-            let written = datum_occt::write_print_stl(
-                &mut backend,
-                mesh,
-                output,
-                options.deflection,
-                options.ascii_stl,
-            )
-            .map_err(to_diag)?;
+            let options = StlOptions {
+                on_bed: options.on_bed && pose.is_some_and(|pose| pose.printed),
+                ..options
+            };
+            let written = datum_occt::write_print_stl(&mut backend, turned, output, options)
+                .map_err(to_diag)?;
             if let Some(reason) = written.fallback {
                 warnings.push(stl_warning(output, reason, made_at));
             }
             let tris = written.mesh.tris.len();
-            let oriented = match (rotation, up) {
-                (Some(_), Some(up)) => format!(
+            let oriented = match pose {
+                Some(pose) if turned != handle => format!(
                     ", in print orientation: part {} up",
-                    datum_core::process::describe_up(up)
+                    datum_core::process::describe_up(pose.up)
                 ),
                 _ => String::new(),
             };

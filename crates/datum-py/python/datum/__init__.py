@@ -1830,6 +1830,8 @@ _HELP_CATEGORIES: list[tuple[str, str]] = [
         "  Design.brep() -> Brep (exact analytic + NURBS B-rep topology)\n"
         "  Design.to_step_bytes() / .to_step_str() / .to_stl_bytes()\n"
         "  Design.export_step() / .export_stl() / .export_parts() / .export_fusion()\n"
+        "  The STL of one 3-D printed part has its print_up at +Z and stands on the bed, its lowest\n"
+        "  point at z = 0 (on_bed=False leaves its height). That of an assembly shows it in place.\n"
         "  Design.render_png() / Body.render_png() / render_png(target, ...)",
     ),
 ]

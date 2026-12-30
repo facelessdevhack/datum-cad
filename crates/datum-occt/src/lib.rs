@@ -243,9 +243,6 @@ pub use fem::{
 mod bridge_types {
     #[cfg(feature = "opencascade")]
     pub(crate) use cxx::{Exception, UniquePtr};
-    // (A feature cannot take datum-kernel out of the dependencies.)
-    #[cfg(feature = "opencascade")]
-    use datum_kernel as _;
     #[cfg(not(feature = "opencascade"))]
     pub(crate) use datum_kernel::{Exception, UniquePtr};
 }

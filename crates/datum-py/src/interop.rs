@@ -32,7 +32,8 @@ use datum_core::geom::display::{
     DisplayEdge, DisplayFace, DisplayMesh, EdgeCurve, FaceSurface, PlacedMesh,
 };
 use datum_core::geom::{
-    lower_shape_to, lower_shape_to_memoized, BBox, GeometryBackend, GeometryError, Handle, TriMesh,
+    lower_shape_to, lower_shape_to_memoized, BBox, GeometryBackend, GeometryError, Handle,
+    StlOptions, TriMesh,
 };
 use datum_core::ir::{Design, ShapeId};
 use datum_core::step_names;
@@ -2077,25 +2078,28 @@ pub(crate) fn session_to_step_bytes(
 }
 
 /// Encode the fabricated bodies of an already-lowered [`LoweredSession`] to STL bytes in
-/// memory (binary by default, or ASCII when `ascii == true`).
+/// memory (binary by default, or ASCII when `options.ascii`).
 pub(crate) fn session_to_stl_bytes(
+    shared: &DesignShared,
     sess: &mut LoweredSession,
-    deflection: f64,
-    ascii: bool,
+    options: StlOptions,
 ) -> Result<Vec<u8>, String> {
-    let handle = sess.compound_handle(false, false)?;
+    let (handle, options) = sess.stl_of_design(shared, options)?;
     let map_geom = |e: GeometryError| match e.code {
         Some(c) => format!("[{c}] {}", e.message),
         None => e.message,
     };
-    let mesh = sess
+    let mut mesh = sess
         .backend
-        .triangulate(handle, deflection)
+        .triangulate(handle, options.deflection)
         .map_err(map_geom)?;
-    if ascii {
+    if options.on_bed {
+        mesh.stand_on_bed().map_err(map_geom)?;
+    }
+    if options.ascii {
         encode_ascii_stl_raw(&mesh)
     } else {
-        let (bytes, _) = datum_occt::stl_bytes(&mesh, deflection).map_err(map_geom)?;
+        let (bytes, _) = datum_occt::stl_bytes(&mesh, options.deflection).map_err(map_geom)?;
         Ok(bytes)
     }
 }
