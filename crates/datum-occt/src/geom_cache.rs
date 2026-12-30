@@ -24,6 +24,8 @@
 //! design, because the entry serves every design with the same content. The faces read back in
 //! the order they were written; should a table ever not have one entry per face, it is dropped
 //! and the origins are approximate, while the shape is served as always.
+//! Beside it stand the swept volumes in the shape that are not the exact ones
+//! (`datum_core::geom::MendTable`), so that a hit tells the user what the build told (`W0967`).
 //! Stores are written to a temporary file and renamed into place, so a concurrent reader
 //! never sees half an entry. A shape is served only when it writes the bytes again that it was
 //! read from. The first reader of an entry finds that out and marks the file: a changed value
@@ -385,23 +387,28 @@ fn default_dir() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".cache").join("datum").join("geom"))
 }
 
-/// A shape entry's payload: the length of the origins, the origins
-/// (`datum_core::geom::origin::OriginTable::to_bytes`, empty when none are known), then the
-/// BRep bytes.
-pub(crate) fn pack_shape(brep: &[u8], origins: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + origins.len() + brep.len());
-    out.extend_from_slice(&(origins.len() as u64).to_le_bytes());
-    out.extend_from_slice(origins);
+/// A shape entry's payload: the origins (`datum_core::geom::origin::OriginTable::to_bytes`, empty
+/// when none are known) and the mended swept volumes (`datum_core::geom::MendTable::to_bytes`,
+/// empty when there are none), each behind its length, then the BRep bytes.
+pub(crate) fn pack_shape(brep: &[u8], origins: &[u8], mends: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + origins.len() + mends.len() + brep.len());
+    for part in [origins, mends] {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
+    }
     out.extend_from_slice(brep);
     out
 }
 
-/// The BRep bytes and the origins of a [`pack_shape`] payload.
-pub(crate) fn unpack_shape(payload: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (len, rest) = payload.split_at_checked(8)?;
-    let len = usize::try_from(u64::from_le_bytes(len.try_into().ok()?)).ok()?;
-    let (origins, brep) = rest.split_at_checked(len)?;
-    Some((brep, origins))
+/// The BRep bytes, the origins and the mended swept volumes of a [`pack_shape`] payload.
+pub(crate) fn unpack_shape(payload: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    fn part(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+        let (len, rest) = bytes.split_first_chunk::<8>()?;
+        rest.split_at_checked(usize::try_from(u64::from_le_bytes(*len)).ok()?)
+    }
+    let (origins, rest) = part(payload)?;
+    let (mends, brep) = part(rest)?;
+    Some((brep, origins, mends))
 }
 
 /// An entry's bytes: the magic, the payload's length and SHA-256, the payload.

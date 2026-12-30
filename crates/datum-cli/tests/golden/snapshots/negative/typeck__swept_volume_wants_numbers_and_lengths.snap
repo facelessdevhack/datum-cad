@@ -1,0 +1,20 @@
+---
+source: crates/datum-cli/tests/golden_check.rs
+---
+$ datum check crates/datum-cli/tests/golden/negative/typeck__swept_volume_wants_numbers_and_lengths.datum
+exit: 1
+stdout: 0 bytes
+stderr: 860 bytes, sha256 35f18b4b629ff19296825cdc83dfc19efdadd0c87710ebb65a1f616f774c5f5b
+----- stdout -----
+----- stderr -----
+[E0100] Error: argument 2 of `swept_volume` expects `Dimensionless`, found `Length`
+  at crates/datum-cli/tests/golden/negative/typeck__swept_volume_wants_numbers_and_lengths.datum:3:37-40
+    3 |     emit swept_volume(sphere(10mm), 0mm, 0, 1, 20mm);
+[E0100] Error: argument 5 of `swept_volume` expects `Length`, found `Count`
+  at crates/datum-cli/tests/golden/negative/typeck__swept_volume_wants_numbers_and_lengths.datum:4:46-48
+    4 |     emit swept_volume(sphere(10mm), 0, 0, 1, 20);
+[E0100] Error: argument 6 of `swept_volume` expects `Length`, found `Count`
+  at crates/datum-cli/tests/golden/negative/typeck__swept_volume_wants_numbers_and_lengths.datum:5:52-55
+    5 |     emit swept_volume(sphere(10mm), 0, 0, 1, 20mm, 0.3);
+error: `crates/datum-cli/tests/golden/negative/typeck__swept_volume_wants_numbers_and_lengths.datum` rejected with 3 errors
+----- end -----

@@ -1,5 +1,6 @@
 //! Free-form faces, and solids made of them.
 
+use std::f64::consts::FRAC_PI_4;
 use std::sync::Arc;
 
 use occt_bndbase::uv_bounds::uv_bounds;
@@ -7,14 +8,16 @@ use occt_brepadaptor::BRepAdaptorSurface;
 use occt_brepbuilder::make_solid::MakeSolid;
 use occt_brepbuilder::MakeFace;
 use occt_brepbuilder2::brep_lib::orient_closed_solid;
-use occt_geom::{BSplineSurface, HSurface, Surface};
+use occt_classify::fclass2d::FClass2d;
+use occt_geom::geom2d::GeomCurve2d;
+use occt_geom::{BSplineSurface, GeomSurface, HSurface, Surface};
 use occt_gp::precision::confusion;
-use occt_gp::Pnt;
+use occt_gp::{Dir, Pnt, Pnt2d, Vec3};
 use occt_offset::MakeThickSolid;
 use occt_parallel::work;
 use occt_sewing::Sewing;
-use occt_topo::brep::tool::{is_closed, surface, surface_transformed};
-use occt_topo::{Explorer, Face, Shape, ShapeEnum, Shell};
+use occt_topo::brep::tool::{self, is_closed, surface, surface_transformed};
+use occt_topo::{Edge, Explorer, Face, Orientation, Shape, ShapeEnum, Shell, State};
 
 use crate::brep::is_valid;
 use crate::context::{private_copy, OcctCtx};
@@ -52,6 +55,70 @@ fn sound_face(made: MakeFace, why: &str) -> Answer<Face> {
     Ok(face.clone())
 }
 
+/// In degrees, against `way`: looked for on a net of places and along the edges, and then ever closer round the smallest
+/// one.
+fn lean_of(face: &Face, way: &Vec3) -> Answer<f64> {
+    const STEPS: usize = 32;
+    let Some(surface) = surface_transformed(face)? else {
+        fail!("a face has no surface");
+    };
+    let side = if face.orientation() == Orientation::Reversed {
+        -1.0
+    } else {
+        1.0
+    };
+    let (u0, u1, v0, v1) = uv_bounds(face)?;
+    let lean = |u: f64, v: f64| {
+        let d = surface.d1(u, v).ok()?;
+        // (Over the whole range of the parameters: how fast they run says nothing of the surface.)
+        let n = d.d1u.crossed(&d.d1v) * ((u1 - u0) * (v1 - v0));
+        // A pole has no direction of its own.
+        let sine = side * n.dot(way) / n.magnitude();
+        (n.magnitude() > 1e-12).then(|| sine.clamp(-1.0, 1.0).asin().to_degrees())
+    };
+    let class = FClass2d::new(face, 1e-9)?;
+    let inside = |u: f64, v: f64| !matches!(class.perform(&Pnt2d::new(u, v), true), Ok(State::Out));
+    let part = |a: f64, b: f64, k: usize| a + (b - a) * k as f64 / STEPS as f64;
+    let mut least = (90.0, u0, v0);
+    let look = |least: &mut (f64, f64, f64), u: f64, v: f64| {
+        work::tick();
+        let lower = lean(u, v).filter(|a| *a < least.0);
+        if let Some(a) = lower {
+            *least = (a, u, v);
+        }
+        lower.is_some()
+    };
+    for j in 0..=STEPS {
+        for k in 0..=STEPS {
+            let (u, v) = (part(u0, u1, j), part(v0, v1, k));
+            if inside(u, v) {
+                look(&mut least, u, v);
+            }
+        }
+    }
+    for edge in Explorer::find(face, ShapeEnum::Edge) {
+        let (c, a, b, _) = tool::curve_on_surface(&Edge::from_shape_unchecked(edge), face);
+        let Some(c) = c else { continue };
+        for k in 0..=STEPS {
+            let q = c.d0(part(a, b, k))?;
+            look(&mut least, q.x(), q.y());
+        }
+    }
+    let mut step = 1.0 / STEPS as f64;
+    while step > 1e-9 {
+        let (_, u, v) = least;
+        let lower = (0..8).any(|j| {
+            let (sin, cos) = (f64::from(j) * FRAC_PI_4).sin_cos();
+            let (x, y) = (u + step * (u1 - u0) * cos, v + step * (v1 - v0) * sin);
+            inside(x, y) && look(&mut least, x, y)
+        });
+        if !lower {
+            step /= 2.0;
+        }
+    }
+    Ok(least.0)
+}
+
 impl OcctCtx {
     /// The kind of surface of every face of `h`: 0 plane, 1 cylinder, 2 cone, 3 sphere, 4 torus, 5 Bezier,
     /// 6 B-spline, 7 revolution, 8 extrusion, 9 offset, 10 other.
@@ -63,6 +130,18 @@ impl OcctCtx {
                 out.push(BRepAdaptorSurface::new(&face, true)?.get_type() as u8);
             }
             Ok(())
+        })
+    }
+
+    /// Of every face of `h` the smallest angle (degrees) of its surface against `way`: 90 where it faces that way, 0 where
+    /// it stands along it, less than 0 where it leans over what comes that way.
+    pub fn face_leans(&self, h: usize, way: [f64; 3]) -> Result<Vec<f64>> {
+        called("face_leans", || {
+            let [x, y, z] = way;
+            let way = Vec3::from_dir(&Dir::new(x, y, z)?);
+            (faces_of(self.shape(h)?).iter())
+                .map(|face| lean_of(&Face::from_shape_unchecked(face.clone()), &way))
+                .collect()
         })
     }
 
@@ -200,4 +279,31 @@ fn face_of(s: &Shape) -> Answer<Face> {
         fail!("needs a surface face");
     }
     Ok(Face::from_shape_unchecked(s.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat square that looks up, with parameters from 0 to `long`.
+    #[test]
+    fn a_face_leans_as_it_does_whatever_its_parameters_are() {
+        let corners = [[0.0, 0.0], [0.0, 10.0], [10.0, 0.0], [10.0, 10.0]];
+        let corners = corners.map(|[x, y]| Pnt::new(x, y, 0.0));
+        for long in [1e-6, 1.0, 1e8] {
+            let (ends, twice) = ([0.0, long], [2, 2]);
+            let s = BSplineSurface::new(
+                &corners, 2, &ends, &ends, &twice, &twice, 1, 1, false, false,
+            );
+            let s = Arc::new(Surface::BSpline(s.unwrap()));
+            let made = MakeFace::surface_bounds(&s, 0.0, long, 0.0, long, 1e-7).unwrap();
+            let face = made.face_result().unwrap();
+            for (z, lean) in [(1.0, 90.0), (-1.0, -90.0)] {
+                let Ok(is) = lean_of(face, &Vec3::new(0.0, 0.0, z)) else {
+                    panic!("no answer");
+                };
+                assert_eq!(is, lean, "{long} {z}");
+            }
+        }
+    }
 }

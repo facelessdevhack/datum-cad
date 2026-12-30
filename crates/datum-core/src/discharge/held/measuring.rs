@@ -364,6 +364,8 @@ fn bodies_of(shape: &Shape) -> &[ShapeId] {
         | ShapeKind::Rotate { .. }
         | ShapeKind::Mirror { .. }
         | ShapeKind::CircularPattern { .. } => &[],
+        // The space that a part moves through is no part of it.
+        ShapeKind::SweptVolume { .. } => &[],
         // (What these are made from is no body, but an axis or a surface.)
         ShapeKind::Axis
         | ShapeKind::SurfacePatch { .. }

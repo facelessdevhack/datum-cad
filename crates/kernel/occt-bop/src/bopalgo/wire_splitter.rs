@@ -610,12 +610,16 @@ fn angle_2d(
     if dt > a_tx {
         dt = a_tx;
     }
-    let tv1 = if (tv - first).abs() < (tv - last).abs() {
-        tv + dt
-    } else {
-        tv - dt
-    };
-    let (pv1, pv) = (gac.value(tv1)?, gac.value(tv)?);
+    let way = if (tv - first).abs() < (tv - last).abs() { 1.0 } else { -1.0 };
+    let (mut pv1, pv) = (gac.value(tv + way * dt)?, gac.value(tv)?);
+    // Not in OCCT: a step that does not lead out of the vertex tells no direction. An edge can begin slowly, and first go back
+    // by next to nothing.
+    let half = 0.5 * (last - first);
+    while pv1.distance(&pv) < 0.5 * tol2d && dt < half {
+        occt_parallel::tick();
+        dt = (2.0 * dt).min(half);
+        pv1 = gac.value(tv + way * dt)?;
+    }
     let v2d = if is_in {
         Vec2d::from_points(&pv1, &pv)
     } else {

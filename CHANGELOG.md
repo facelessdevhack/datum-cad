@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.47.0.0] - 2026-12-29
+
+### Added
+
+- **`swept_volume(solid, dx, dy, dz, travel[, clearance])`** is the volume a part passes through on a straight move. Cut it
+  from a block, and the part slides in along that line and fits, undercuts and all. It keeps the part's own surfaces: a spline
+  face stays that spline face, nothing becomes a mesh. With a `clearance` the part gets that much play on every side. Every
+  result is held against the part, and a block is cut with it once, before it is returned. What does not pass, or leaves a
+  gap of the part open, is refused with the reason and the place (`E0967`).
+- **Single places that do not come out are mended, and told** (`W0967`): at how many places, how far (at most 0.002 mm outside
+  of the exact volume) and where. The geometry cache keeps the warning with the result.
+- Known limits: a part whose faces are more than about 0.00001 mm apart along their edges often does not come out; with a
+  clearance some shapes cannot be grown (narrow tubes, sharp kinks); a part ten times as large comes out less often; a scan
+  does not come out in every direction with a clearance (11 of 19 tried).
+
+### Fixed
+
+- **A wall over a spline curve is cut by a plane in closed form.** For a wall of some hundred spans that was cut askew the
+  boolean was refused.
+- The parallel of a plane, a cylinder and their like with a left-handed frame lies on the right side.
+- A cut is no longer refused (E0417) where two faces of the tool cross a wall in one and the same edge, in and out again.
+- A face could stay whole though a line goes across it, where an edge leaves its corner slowly.
+
 ## [0.46.57.0] - 2026-12-30
 
 ### Added

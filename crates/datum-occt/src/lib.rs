@@ -14,12 +14,14 @@ use std::path::{Path, PathBuf};
 
 use datum_core::geom::memo::{step_product_digest, GeomDigest};
 use datum_core::geom::origin::{FaceHistory, OriginStore, OriginTable};
+#[cfg(not(feature = "opencascade"))]
+use datum_core::geom::SweptMend;
 use datum_core::geom::{
     canonicalize_segments, validate_point_path, validate_revolve_profile, ArenaMark, BBox,
     BodyDrawing, BrepDesc, EdgeKey, EdgeKind, FaceKey, FemCase, FemOutcome, GeomMemo,
     GeometryBackend, GeometryError, GeometryResult, Handle, MateMeasurement, MemoSlot, MemoStats,
-    PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace, SectionCut,
-    Segment2D, SegmentSweepSpec, SolidOverlap, SpineSample, SweepPiece, TriMesh,
+    MendTable, PathSpec, PathSpecKind, PathUp, PointClass, PointPathSpec, ProfileAxis, RegionFace,
+    SectionCut, Segment2D, SegmentSweepSpec, SolidOverlap, SpineSample, SweepPiece, TriMesh,
 };
 use datum_core::text::Edge;
 use shared_meshes::MeshOf;
@@ -2950,6 +2952,14 @@ impl OcctBackend {
             .map_err(err)?;
         Ok(raw.into_iter().map(SurfaceType::from_geomabs).collect())
     }
+
+    /// For every face of `h`, in the order of [`Self::face_surface_types`], the smallest angle
+    /// (degrees) of its exact surface against `way`: 90 where it faces along it, 0 where it stands
+    /// upright, below 0 where it leans over what comes that way. For tests and diagnostics.
+    #[cfg(not(feature = "opencascade"))]
+    pub fn face_leans(&mut self, h: Handle, way: [f64; 3]) -> GeometryResult<Vec<f64>> {
+        self.ctx.face_leans(h.0, way).map_err(err)
+    }
 }
 
 /// The kind of a face's underlying surface (OCCT `GeomAbs_SurfaceType`).
@@ -3694,6 +3704,35 @@ impl GeometryBackend for OcctBackend {
             .map_err(err)
     }
 
+    // The C++ kernel has none: the default says so.
+    #[cfg(not(feature = "opencascade"))]
+    fn swept_volume(
+        &mut self,
+        h: Handle,
+        direction: [f64; 3],
+        travel: f64,
+        clearance: f64,
+    ) -> GeometryResult<Handle> {
+        self.ctx
+            .pin_mut()
+            .swept_volume(h.0, direction, travel, clearance)
+            .map(Handle)
+            .map_err(err)
+    }
+
+    #[cfg(not(feature = "opencascade"))]
+    fn swept_mends(&self, h: Handle) -> Vec<SweptMend> {
+        let mends = self.ctx.swept_mends(h.0).iter();
+        mends
+            .map(|m| SweptMend {
+                at: m.at,
+                width: m.width,
+                outside: m.outside,
+                is_flat: m.is_flat,
+            })
+            .collect()
+    }
+
     fn prism_solid(&mut self, h: Handle, dx: f64, dy: f64, dz: f64) -> GeometryResult<Handle> {
         self.ctx
             .pin_mut()
@@ -4366,9 +4405,11 @@ impl GeometryBackend for OcctBackend {
         self.geom_cache_min_build
     }
 
-    fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<Handle> {
+    fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<(Handle, MendTable)> {
         let mut entry = self.geom_cache.load_shape(key)?;
-        let loaded = geom_cache::unpack_shape(&entry.payload).and_then(|(brep, origins)| {
+        let loaded = geom_cache::unpack_shape(&entry.payload).and_then(|(brep, origins, mends)| {
+            // Without them the user would not hear that the shape is not the exact one.
+            let mends = MendTable::from_bytes(mends)?;
             // The first time an entry is read, the shape has to write the same bytes again.
             let h = (self.ctx.pin_mut())
                 .brep_load(brep, !entry.exact())
@@ -4377,7 +4418,7 @@ impl GeometryBackend for OcctBackend {
             if let Some(table) = OriginTable::from_bytes(origins) {
                 self.give_origins(h, std::sync::Arc::new(table));
             }
-            Some(h)
+            Some((h, mends))
         });
         match loaded {
             Some(_) => entry.found_exact(),
@@ -4395,7 +4436,7 @@ impl GeometryBackend for OcctBackend {
         Ok(v.into_iter().map(Handle).collect())
     }
 
-    fn geom_cache_store(&mut self, key: &GeomDigest, h: Handle) {
+    fn geom_cache_store(&mut self, key: &GeomDigest, h: Handle, mends: &MendTable) {
         // Whether the shape reads back EXACTLY shows when it is read for the first time
         // (`geom_cache_load`): most of what a changed value builds never is. The bytes hold no
         // triangles, so a shape that carries some (a STEP file can bring them) is not stored.
@@ -4404,7 +4445,8 @@ impl GeometryBackend for OcctBackend {
         }
         if let Ok(bytes) = self.ctx.brep_write(h.0) {
             let origins = self.origins.current(h).map(|table| table.to_bytes());
-            let entry = geom_cache::pack_shape(&bytes, &origins.unwrap_or_default());
+            let origins = origins.unwrap_or_default();
+            let entry = geom_cache::pack_shape(&bytes, &origins, &mends.to_bytes());
             self.geom_cache.store_unread(key, &entry);
         }
     }
@@ -4721,7 +4763,7 @@ impl GeometryBackend for OcctBackend {
         let key_of = |product: &str| content.map(|c| step_product_digest(product, &c));
         let key = key_of(product);
         if let (Some(key), Some(bytes)) = (&key, &snapshot) {
-            if let Some(handle) = self.geom_cache_load(key) {
+            if let Some((handle, _)) = self.geom_cache_load(key) {
                 return Ok((handle, datum_core::geom::fnv1a_hex(bytes)));
             }
         }
@@ -4734,7 +4776,7 @@ impl GeometryBackend for OcctBackend {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let (Some(key), Some(bytes)) = (&key, &snapshot) {
             if self.geom_cache.contains(key) {
-                if let Some(handle) = self.geom_cache_load(key) {
+                if let Some((handle, _)) = self.geom_cache_load(key) {
                     return Ok((handle, datum_core::geom::fnv1a_hex(bytes)));
                 }
             }
@@ -4775,7 +4817,7 @@ impl GeometryBackend for OcctBackend {
         .map_err(err)?;
         let handle = Handle(r.handle);
         if let Some(key) = key.filter(|_| reusable) {
-            self.geom_cache_store(&key, handle);
+            self.geom_cache_store(&key, handle, &MendTable::default());
         }
         // Each other product the transfer read, under the key its own import looks up (the
         // same snapshot bytes): that import reads it back instead of transferring again.
@@ -4794,8 +4836,10 @@ impl GeometryBackend for OcctBackend {
                 };
                 if let Some(key) = key_of(other) {
                     // (An imported body has no face history: no origins go with it.)
-                    self.geom_cache
-                        .store(&key, &geom_cache::pack_shape(&other_bytes[at..end], &[]));
+                    self.geom_cache.store(
+                        &key,
+                        &geom_cache::pack_shape(&other_bytes[at..end], &[], &[]),
+                    );
                 }
                 at = end;
             }
@@ -5347,7 +5391,7 @@ mod tests {
         // The same entry with the table of a shape of another face count.
         let key = datum_core::geom::memo::shape_digests(&design)[root.0].expect("a key");
         let payload = b.geom_cache.load(&key).expect("the stored entry");
-        let (brep, _) = geom_cache::unpack_shape(&payload).expect("an entry");
+        let (brep, ..) = geom_cache::unpack_shape(&payload).expect("an entry");
         let brep = brep.to_vec();
         let blank = design.shapes[root.0].inputs[0];
         let (other, _) =
@@ -5355,7 +5399,7 @@ mod tests {
         face_origins(&design, &mut b, blank, other).expect("origins");
         let table = b.origins.current(other).expect("a table").to_bytes();
         for origins in [table, b"nonsense".to_vec()] {
-            let entry = geom_cache::pack_shape(&brep, &origins);
+            let entry = geom_cache::pack_shape(&brep, &origins, &[]);
             b.geom_cache.store(&key, &entry);
             let mut again = cached();
             let h = lower(&design, &mut again).expect("read back");
@@ -5382,14 +5426,14 @@ mod tests {
         lower(&design, &mut b).expect("build");
         let mark = |b: &mut OcctBackend| b.geom_cache.load_shape(&key).expect("stored").exact();
         assert!(!mark(&mut b), "nobody has read it");
-        let built = b.geom_cache_load(&key).expect("read back");
+        let (built, _) = b.geom_cache_load(&key).expect("read back");
         assert!(mark(&mut b), "read and compared");
         let bytes = b.exact_brep_bytes(built).expect("bytes");
 
         // Bytes the reader takes and does not give back.
         let payload = b.geom_cache.load(&key).expect("stored");
-        let (brep, origins) = geom_cache::unpack_shape(&payload).expect("an entry");
-        let longer = geom_cache::pack_shape(&[brep, b"?"].concat(), origins);
+        let (brep, origins, mends) = geom_cache::unpack_shape(&payload).expect("an entry");
+        let longer = geom_cache::pack_shape(&[brep, b"?"].concat(), origins, mends);
         b.geom_cache.store_unread(&key, &longer);
         let hits = b.geom_cache_stats().hits;
         for _ in 0..2 {
@@ -5398,6 +5442,61 @@ mod tests {
         assert_eq!(b.geom_cache_stats().hits, hits, "a miss each time");
         let again = lower(&design, &mut b).expect("built again");
         assert_eq!(b.exact_brep_bytes(again).expect("bytes"), bytes);
+    }
+
+    // Value: protects=an entry on disk keeps where a swept volume in its shape was mended, and a build that reads it back says so at the swept volume in the source; fails_when=the places are lost on the way to disk and back, or an entry whose places cannot be read is served without a word; why_new=new part of an entry; seam=GeometryBackend::geom_cache_load / geom_cache_store; no_claim=that a sweep is mended (only a scan is, crates/datum-kernel/src/swept)
+    #[test]
+    #[cfg(not(feature = "opencascade"))]
+    fn a_cached_part_tells_where_a_swept_volume_in_it_was_mended() {
+        use datum_core::geom::lower_with_placements_with_warnings;
+        let src = "fn main() { process fdm; emit cut(box(20mm, 20mm, 9mm), \
+                   swept_volume(sphere(6mm), 0, 0, 1, 15mm, 0.2mm)); }";
+        let design = datum_core::pipeline::compile(src).design.expect("design");
+        let sweep = design.shapes.iter().find(|s| s.inputs.len() == 1);
+        let sweep = sweep.expect("the swept volume");
+        let root = design.shapes.last().expect("the part").id;
+        let keys = datum_core::geom::memo::shape_digests(&design);
+        let key = keys[root.0].expect("a key");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let build = || {
+            let mut b = OcctBackend::new();
+            b.set_geom_cache_dir(Some(dir.path().to_path_buf()));
+            b.set_geom_cache_min_build(std::time::Duration::ZERO);
+            let done = lower_with_placements_with_warnings(&design, &mut b).expect("build");
+            let volume = b.volume(done.handle).expect("volume");
+            (b, volume, done.warnings)
+        };
+        let (mut b, volume, warnings) = build();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // The same entry as if the sweep had been mended at one place.
+        let payload = b.geom_cache.load(&key).expect("the stored entry");
+        let (brep, origins, mends) = geom_cache::unpack_shape(&payload).expect("an entry");
+        assert!(mends.is_empty());
+        let mut place = keys[sweep.id.0].expect("a key").to_vec();
+        place.extend(1u64.to_le_bytes());
+        for number in [1.5f64, 2.5, 3.5, 0.02, 0.0012] {
+            place.extend(number.to_bits().to_le_bytes());
+        }
+        place.push(0);
+        let mended = geom_cache::pack_shape(brep, origins, &place);
+        b.geom_cache.store(&key, &mended);
+        for _ in 0..2 {
+            let (b, again, warnings) = build();
+            assert_eq!((b.geom_cache_stats().hits, again), (1, volume));
+            let [warning] = &warnings[..] else {
+                panic!("{warnings:?}");
+            };
+            assert_eq!(warning.code.as_deref(), Some("W0967"));
+            assert_eq!(warning.span, sweep.span);
+            let what = "0.0012 mm too large there, over 0.020 mm at most (the widest is near 1.500";
+            assert!(warning.message.contains(what), "{}", warning.message);
+        }
+        // One that cannot be read is no entry: the part is built from what else is there.
+        let damaged = geom_cache::pack_shape(brep, origins, &place[1..]);
+        b.geom_cache.store(&key, &damaged);
+        let (b, again, warnings) = build();
+        assert_eq!((again, warnings.len()), (volume, 0));
+        assert_eq!(b.geom_cache_stats().stores, 1, "stored anew");
     }
 
     fn tmp(name: &str) -> std::path::PathBuf {
