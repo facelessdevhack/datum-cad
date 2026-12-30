@@ -909,6 +909,20 @@ fn boxes() -> Vec<Known> {
         tee("slab(-4.4mm, 4.4mm, -4.4mm, 15mm, 19mm, 60mm)"),
         "sled",
     );
+    // How wide its locators are says nothing of a square one.
+    for d in ["8mm", "2mm"] {
+        let body = format!("    let base = cut(slab(-30mm, 30mm, -20mm, 20mm, -5mm, 20mm), fuse(slab(-4mm, 4mm, -4mm, 4mm, 0mm, 21mm), slab(-2mm, 2mm, 0mm, 30mm, 0mm, 21mm)));
+    let cap = cut(slab(-30mm, 30mm, -20mm, 30mm, 20mm, 70mm), slab(-6.8mm, 6.8mm, -6.8mm, 6.8mm, 19mm, 60mm));
+    let sled = slab(-3.8mm, 3.8mm, -3.8mm, 3.8mm, 1mm, 11mm);
+    {}
+    {}", of("rail", ("sled", d, d), "1mm, 11mm", ", 0mm, 5mm"), glued("-26mm, -16mm, 20mm"));
+        add(
+            &format!("square_past_its_groove_{d}"),
+            [Off, Held],
+            body,
+            "sled",
+        );
+    }
     // A stub that never was a guide in a wide box, and a box that is the guide.
     let stub = |gap: f64| {
         format!("    let base = fuse({floor}, up(4mm, -1mm, 1mm));

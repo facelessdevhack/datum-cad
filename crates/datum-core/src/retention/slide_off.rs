@@ -786,20 +786,23 @@ pub(super) fn rooms(
             guides(joint, By::Pin(pin)),
             (guides(joint, By::BesidePin(pin)).pop().into_iter()).collect(),
         ],
-        // About the middle of all that guides it. (One that turns far turns about its pin.) Then as a pin that may
-        // get thinner in its bore, whichever of the two has it.
+        // About the middle of all that guides it. (One that turns far turns about its pin.) Where its locators are a
+        // pin and its bore, whichever of the two has it, then as one that may get thinner.
         Some(pin) => {
             let still = !pin.still;
-            let pins = [pin, Bore { still, ..pin }];
             let (mine, other) = &read.parts[1];
             let mut is_a_pin = |of: &Bore| cage::is_a_pin(source, &read.joint, (mine, other), *of);
-            let near = match pins.into_iter().find(|of| is_a_pin(of)) {
-                Some(of) => By::BesidePin(of),
-                None => By::Near,
-            };
-            let ways = [guides(None, near), guides(joint, near)].into_iter();
-            ways.chain(pins.map(|of| guides(joint, By::Pin(of))))
-                .collect()
+            match [pin, Bore { still, ..pin }]
+                .into_iter()
+                .find(|of| is_a_pin(of))
+            {
+                Some(of) => vec![
+                    guides(None, By::BesidePin(of)),
+                    guides(joint, By::BesidePin(of)),
+                    guides(joint, By::Pin(of)),
+                ],
+                None => vec![guides(None, By::Near), guides(joint, By::Near)],
+            }
         }
         None if read.measured => vec![guides(None, By::Near), guides(joint, By::Near)],
         None => vec![guides(joint, By::Near)],
