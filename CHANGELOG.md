@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.46.58.0] - 2026-12-30
+
+### Changed
+
+- **What holds a part on its pin, slide or rail or in its pocket is one question now.** The checks looked at the finished geometry with several readers, each
+  with samples of its own. Now there is one room: all places to which the play lets the part move, shifted and turned, from stop to stop. The part is held if
+  the edge of that room is shut everywhere.
+- The answer names the side on which a part can leave ("moved up (+Z) … nothing of `rail` is seen in its way", #578). `--json` has `room_mm`, `room_deg` and
+  `open_towards` for each claim.
+
+### Fixed
+
+- Held parts that were refused or undecided: #469, #478, #510, #511, #566.
+- Parts that count as held and are not: two rings of thin prongs (#479), #508, #509.
+- A guide and a carriage with thousands of ribs take a third of the time and a quarter less memory (#567).
+
 ## [0.46.57.0] - 2026-12-30
 
 ### Added
