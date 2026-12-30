@@ -201,9 +201,6 @@ impl Probe {
     }
 }
 
-/// How often a claim is asked again without the parts that are not held themselves.
-const ASKED_AGAIN: usize = 16;
-
 /// PROVE (or disprove) every [`LooseReason::PendingRetention`] claim in `loose`
 /// against the solved geometry. Generic over any [`GeometryBackend`]; with the
 /// stub every claim is `Indeterminate` (never a silent pass). See the module docs.
@@ -377,24 +374,22 @@ pub fn prove_retention(
         .filter(|&m| !unrested_member(m))
         .collect();
     retention_fixpoint(&pending_members, &probes, &mut retained, qualifies);
-    // A nest held by parts of which one is not held itself may well be held without that one. (What is
-    // retained only gets more; so each is asked at most once without the same parts.)
-    for _ in 0..ASKED_AGAIN {
+    // A loose stop can hide a sound one. Ask without all the loose stops at once, including
+    // those the first measurement never reached. After that the question changes only when
+    // another member is retained: let it count again, even if we left it out last time.
+    // At most one initial retry and one per newly retained member (ground already holds).
+    for _ in 0..n {
         let mut again: Vec<(usize, Asked)> = Vec::new();
         for (k, p) in probes.iter().enumerate() {
-            let Some(last) = p.ways.as_ref().and_then(|ways| ways.last()) else {
-                continue;
-            };
-            if p.held_by(|b| qualifies(p, b, &retained)).is_some() {
+            if p.ways.as_ref().is_none_or(Vec::is_empty)
+                || p.held_by(|b| qualifies(p, b, &retained)).is_some()
+            {
                 continue;
             }
-            let unheld = last
-                .iter()
-                .copied()
-                .filter(|&b| !qualifies(p, b, &retained));
-            let mut without = p.without.clone();
-            without.extend(unheld.filter(|b| !p.without.contains(b)));
-            without.sort_unstable();
+            let without: Vec<usize> = (0..n)
+                .filter(|&b| b != p.member && reach_without[p.member][b])
+                .filter(|&b| !qualifies(p, b, &retained))
+                .collect();
             if without != p.without {
                 again.push((k, (p.member, p.claim, without)));
             }
@@ -410,7 +405,6 @@ pub fn prove_retention(
         for ((k, _), new) in again.into_iter().zip(found) {
             let mut ways = probes[k].ways.take().unwrap_or_default();
             ways.extend(new.ways.iter().flatten().cloned());
-            // (Nothing new: it is not asked a second time.)
             probes[k] = Probe {
                 ways: Some(ways),
                 ..new
@@ -576,7 +570,7 @@ pub fn prove_retention(
     }
 }
 
-/// A member, its claim, and the parts that shall not count for it.
+/// A member, its claim, and the parts that shall not count for it, in member order.
 type Asked = (usize, RetentionClaim, Vec<usize>);
 
 /// What [`prove_retention`] measures on the geometry: every `rest`'s contact, the screwed
@@ -841,7 +835,7 @@ fn measure<B: GeometryBackend>(
                 own.retain(|&m| m == member || !apart[m]);
                 let theirs: Vec<usize> = (0..n)
                     .filter(|&m| apart[m] && m != member)
-                    .filter(|m| !without.contains(m) && !scene.is_untraced(*m))
+                    .filter(|m| without.binary_search(m).is_err() && !scene.is_untraced(*m))
                     .collect();
                 let round = |m: usize| {
                     let pose = graph.parts.get(m).zip(_solved.placement(m));
