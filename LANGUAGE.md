@@ -2777,7 +2777,8 @@ part so the two frames **COINCIDE** (a bayonet adds its `Rz(angle)` twist).
   3). **Spin:** it is round about the axis (turning it changes nothing), or the pocket stops its turn. The
   pocket and the lid must both be held to ground without the part, against every way of their own; what is fixed
   to a nested part is held only where that part is. Two parts that only hold each other are held where one leaves the
-  other way or across (a rivet of two halves), and not where they leave as one. A way out that is shown free (up, or
+  other way or across (a rivet of two halves) and each stays in its seat wherever the other gets to, back to its
+  floor and out to its stop; not where they leave as one. A way out that is shown free (up, or
   straight to the side where the pocket has no wall) is LOOSE with `E0366` naming the direction. The slide back
   out of a dovetail is asked like the lift-out.
 - **`panel_mount`** — the flange + the part's own panel nut clamp the panel; the spin about the part's

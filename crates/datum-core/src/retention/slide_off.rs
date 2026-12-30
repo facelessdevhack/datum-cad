@@ -1282,6 +1282,27 @@ fn common(
     most
 }
 
+/// After how much (mm) along `d` the body `own`, as it is drawn, touches part `stop`, which it has run into after `to`.
+pub(super) fn touches(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    (own, stop): (&[usize], usize),
+    d: [f64; 3],
+    to: f64,
+) -> f64 {
+    let (mut clear, mut into) = (0.0, to);
+    for _ in 0..20 {
+        let at = 0.5 * (clear + into);
+        let shared = common(scene, backend, (own, &[stop]), d.map(|x| x * at));
+        // (Little enough that they still count as apart where they stand.)
+        match shared > 0.1 * MOTION_CLEARANCE_ALLOWANCE {
+            true => into = at,
+            false => clear = at,
+        }
+    }
+    into
+}
+
 /// How far (mm) `own` slides along `d` until no box of it is beside or before a box of `theirs`
 /// any more: from where it stands, box by box, over gaps narrower than [`CLEAR_MARGIN_MM`].
 pub(super) fn clear_of(scene: &Scene, (own, theirs): (&[usize], &[usize]), d: [f64; 3]) -> f64 {

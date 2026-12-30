@@ -155,6 +155,10 @@ struct Probe {
     ways: Option<Vec<Vec<usize>>>,
     /// The parts it was asked without: they do not hold it, whatever they do.
     without: Vec<usize>,
+    /// The parts that stood so far (mm) from where they are drawn.
+    moved: Vec<(usize, [f64; 3])>,
+    /// Where others were moved: the part that stops it, and after how much (mm) it touches that as it is drawn.
+    touches: Option<(usize, f64)>,
     /// Some measurement could not be made.
     tainted: bool,
     /// Why the claim is not proven although something is in the way (it is then tainted):
@@ -181,6 +185,8 @@ impl Probe {
             hits: Vec::new(),
             ways: None,
             without: Vec::new(),
+            moved: Vec::new(),
+            touches: None,
             tainted: false,
             unproven: None,
             held: None,
@@ -198,6 +204,36 @@ impl Probe {
         };
         let whole = |way: &&Vec<usize>| way.iter().all(|&b| holds(b));
         ways.iter().rev().find(whole).cloned()
+    }
+
+    /// Asked for all that holds it together, and nothing was found.
+    fn is_open(&self) -> bool {
+        self.ways.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    /// Of one claim that was asked with the others in some places: held where it is held in all of them. Of two bodies
+    /// that move from place to place not every pair of places was looked at.
+    fn in_all(places: Vec<Probe>, cluster: &[usize]) -> Option<Probe> {
+        let ends = places.first().zip(places.last());
+        let (first, last) = ends.map(|(a, b)| (a.moved.clone(), b.moved.clone()))?;
+        let far = |p: &Probe| p.slid.held.unwrap_or(f64::INFINITY);
+        let worst = places.iter().find(|p| p.is_open());
+        let worst = worst.or(places.iter().max_by(|a, b| far(a).total_cmp(&far(b))));
+        let mut worst = worst?.clone();
+        let touches = places.iter().filter_map(|p| p.touches);
+        worst.touches = touches.max_by(|a, b| a.1.total_cmp(&b.1));
+        let mut way: Vec<usize> = Vec::new();
+        for m in std::iter::once(&worst).chain(&places) {
+            way.extend(m.ways.iter().flatten().flatten());
+        }
+        let moves = |m: &&usize| first.iter().zip(&last).any(|(a, b)| a.0 == **m && a != b);
+        let bodies: BTreeSet<usize> = way.iter().filter(moves).map(|&m| cluster[m]).collect();
+        let shown = !worst.is_open() && bodies.len() < 2;
+        worst.ways = worst
+            .ways
+            .map(|_| if shown { vec![way] } else { Vec::new() });
+        worst.moved = last;
+        Some(worst)
     }
 }
 
@@ -274,7 +310,14 @@ pub fn prove_retention(
     };
     let claims: Vec<Asked> = pending
         .iter()
-        .flat_map(|l| l.claims.iter().map(move |c| (l.member, *c, Vec::new())))
+        .flat_map(|l| {
+            l.claims.iter().map(move |c| Asked {
+                member: l.member,
+                claim: *c,
+                without: Vec::new(),
+                moved: Vec::new(),
+            })
+        })
         .collect();
     let Measured {
         rests,
@@ -357,8 +400,10 @@ pub fn prove_retention(
         !matches!(probe.claim.kind, ClaimKind::Axial | ClaimKind::Travel) && unrested[b]
     };
     let nowhere = |proven: bool| if proven { &unrested } else { &floating };
-    let is_flagged = |m: usize| loose.loose.iter().any(|l| l.member == m);
-    let is_loose = |m: usize| is_flagged(m) && !pending.iter().any(|l| l.member == m);
+    let flagged = |m: usize| loose.loose.iter().any(|l| l.member == m);
+    let flagged: Vec<bool> = (0..n).map(flagged).collect();
+    let is_loose = |m: usize| flagged[m] && !pending.iter().any(|l| l.member == m);
+    let is_loose: Vec<bool> = (0..n).map(is_loose).collect();
     // The parts that part `m` is joined to. One without a claim of its own hangs on those that fix it: not
     // on one in a nest, but where there is nothing else (then a spring keeps it closed), nor on one that is
     // set down on it.
@@ -374,7 +419,7 @@ pub fn prove_retention(
             set_down.is_none_or(|r| r.2 == m) && (!is_nest(e) || nests)
         };
         let its = graph.edges.iter().filter(its);
-        its.filter(|e| is_flagged(m) || fixes(e))
+        its.filter(|e| flagged[m] || fixes(e))
             .map(|e| e.a + e.b - m)
             .collect()
     };
@@ -389,9 +434,9 @@ pub fn prove_retention(
             .collect();
         loop {
             let before = held.clone();
-            let next = (0..n).filter(|&m| !held[m] && !nowhere(proven)[m] && !is_loose(m));
+            let next = (0..n).filter(|&m| !held[m] && !nowhere(proven)[m] && !is_loose[m]);
             let next = next.filter(|&m| joined[m].iter().any(|&b| held[b]));
-            let (open, fixed): (Vec<usize>, Vec<usize>) = next.partition(|&m| is_flagged(m));
+            let (open, fixed): (Vec<usize>, Vec<usize>) = next.partition(|&m| flagged[m]);
             fixed.into_iter().for_each(|m| held[m] = true);
             retention_fixpoint(&open, &probes, held, |p, b, held| {
                 counts(p, b, proven, held) || leans(p, b)
@@ -402,21 +447,15 @@ pub fn prove_retention(
         }
     };
     let along = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
-    // Whether part `b`, which only holds if the claimant does, stops it all the same: not where the two
-    // leave as one, but where `b` (and what it is on a pin with, along that) leaves the other way or across
-    // it only, and has a seat that the claimant presses it into.
-    let presses = |p: &Probe, b: usize, proven: bool, seated: &dyn Fn(usize, usize) -> bool| {
-        let mut body = vec![cluster[b]];
-        let (mut straight, mut sits, mut k) = (p.claim.kind == ClaimKind::Lift, false, 0);
+    // The bodies that go with part `b` along `axis`: those it is on a pin with, along that; and whether nothing else
+    // lets them move.
+    let goes_with = |b: usize, axis: [f64; 3]| {
+        let (mut body, mut straight, mut k) = (vec![cluster[b]], true, 0);
         while let Some(&at) = body.get(k) {
             let its = pending.iter().filter(|l| cluster[l.member] == at);
-            let its = its.flat_map(|l| l.claims.iter().map(|c| (l.member, c)));
-            for (m, c) in its.filter(|(_, c)| c.kind != ClaimKind::Spin) {
-                let to = along(c.axis, p.claim.axis);
-                if c.kind == ClaimKind::Lift {
-                    sits |= to < 1e-9 && seated(m, c.connector);
-                    continue;
-                }
+            let its = its.flat_map(|l| &l.claims);
+            for c in its.filter(|c| matches!(c.kind, ClaimKind::Axial | ClaimKind::Travel)) {
+                let to = along(c.axis, axis);
                 straight &= c.kind == ClaimKind::Axial && to.abs() > 1.0 - 1e-9;
                 if !body.contains(&cluster[c.partner]) {
                     body.push(cluster[c.partner]);
@@ -424,7 +463,20 @@ pub fn prove_retention(
             }
             k += 1;
         }
-        (straight && sits) || (!straight && !proven)
+        (body, straight)
+    };
+    // Whether part `b`, which only holds if the claimant does, stops it all the same: not where the two
+    // leave as one, but where `b` (and what goes with it) leaves the other way or across it only, and has a
+    // seat that the claimant presses it into.
+    let presses = |p: &Probe, b: usize, proven: bool, seats: &[Probe]| {
+        let (body, straight) = goes_with(b, p.claim.axis);
+        let sits = |q: &Probe| {
+            body.contains(&cluster[q.member]) && along(q.claim.axis, p.claim.axis) > -1e-9
+        };
+        match straight && p.claim.kind == ClaimKind::Lift {
+            true => seats.iter().any(sits),
+            false => !proven,
+        }
     };
     let backend = std::cell::RefCell::new(backend);
     let measured = |asked: &[Asked]| {
@@ -436,80 +488,216 @@ pub fn prove_retention(
         let there = |b| counts(p, b, proven, held) || leans(p, b);
         (!proven && p.tainted) || p.held_by(there).is_some()
     };
-    let without = |p: &Probe, proven: bool, held: &[bool], leans: Leans| -> Vec<usize> {
-        (0..n)
+    let asked = |p: &Probe, proven: bool, held: &[bool], leans: Leans| Asked {
+        member: p.member,
+        claim: p.claim,
+        without: (0..n)
             .filter(|&b| b != p.member && reach_without[p.member][b])
             .filter(|&b| !counts(p, b, proven, held) && !leans(p, b))
-            .collect()
+            .collect(),
+        moved: Vec::new(),
     };
+    // (One that nothing holds as the machine is drawn is not asked again.)
+    let some_way = |p: &Probe| p.ways.as_ref().is_some_and(|ways| !ways.is_empty());
+    let some_way: Vec<bool> = probes.iter().map(some_way).collect();
     // From the parts `held` on, all that holds. A stop that does not count can hide one that does: a claim that
-    // does not hold is asked again without all of them.
-    let grow = |probes: &mut [Probe], proven: bool, held: &mut Vec<bool>, leans: Leans| {
-        // (Only one more part that holds changes what is asked.)
-        for _ in 0..n + 2 {
-            settle(probes, proven, held, leans);
-            let (which, asked): (Vec<usize>, Vec<Asked>) = (probes.iter().enumerate())
-                .filter(|(_, p)| !p.ways.as_ref().is_none_or(Vec::is_empty))
-                .filter(|(_, p)| !holds(p, proven, held, leans))
-                .map(|(k, p)| (k, (p.member, p.claim, without(p, proven, held, leans))))
-                .filter(|(k, asked)| asked.2 != probes[*k].without)
-                .unzip();
-            if asked.is_empty() {
-                break;
-            }
-            for (k, new) in which.into_iter().zip(measured(&asked)?) {
-                let mut ways = probes[k].ways.take().unwrap_or_default();
-                ways.extend(new.ways.iter().flatten().cloned());
-                probes[k] = Probe {
-                    ways: Some(ways),
-                    ..new
+    // does not hold is asked again without all of them, with the others in all `places`.
+    let grow =
+        |probes: &mut [Probe], proven, held: &mut Vec<bool>, leans: Leans, places: Places| {
+            // (Only one more part that holds changes what is asked.)
+            for _ in 0..n + 2 {
+                settle(probes, proven, held, leans);
+                let again: Vec<(usize, Vec<Asked>)> = (probes.iter().enumerate())
+                    .filter(|(k, p)| some_way[*k] && !holds(p, proven, held, leans))
+                    .map(|(k, p)| (k, places(asked(p, proven, held, leans))))
+                    .filter(|(k, asked)| !asked.last().is_none_or(|last| last.is_of(&probes[*k])))
+                    .collect();
+                if again.is_empty() {
+                    break;
+                }
+                // (One that is not held where the others are at the end of their ways is not asked in the other places.)
+                let ends = again.iter().flat_map(|a| a.1.last().cloned());
+                let ends = measured(&ends.collect::<Vec<_>>())?;
+                let first = |(a, end): (&(usize, Vec<Asked>), &Probe)| {
+                    (
+                        a.0,
+                        a.1[if end.is_open() { a.1.len() - 1 } else { 0 }..].to_vec(),
+                    )
                 };
+                let again: Vec<(usize, Vec<Asked>)> = again.iter().zip(&ends).map(first).collect();
+                let all: Vec<Asked> = again.iter().flat_map(|a| a.1.clone()).collect();
+                let mut all = measured(&all)?.into_iter();
+                for (k, asked) in again {
+                    let new: Vec<Probe> = all.by_ref().take(asked.len()).collect();
+                    let Some(new) = Probe::in_all(new, &cluster) else {
+                        continue;
+                    };
+                    let mut ways = probes[k].ways.take().unwrap_or_default();
+                    ways.extend(new.ways.iter().flatten().cloned());
+                    probes[k] = Probe {
+                        ways: Some(ways),
+                        ..new
+                    };
+                }
             }
-        }
-        Ok::<(), String>(())
-    };
+            Ok::<(), String>(())
+        };
     let alone: Leans = &|_, _| false;
+    let as_drawn: Places = &|asked| vec![asked];
     // Parts that hold only if they all do: the most of them of which each is held by the others.
     let circle = |probes: &mut [Probe], proven: bool, held: &mut Vec<bool>| {
         let mut all: Vec<bool> = (0..n)
-            .map(|m| !nowhere(proven)[m] && !is_loose(m))
+            .map(|m| !nowhere(proven)[m] && !is_loose[m])
             .collect();
-        let open = (probes.iter()).filter(|p| all[p.member] && !held[p.member]);
+        let open = (probes.iter().zip(&some_way))
+            .filter(|(p, some_way)| **some_way && all[p.member] && !held[p.member]);
         let (lifts, turns): (Vec<_>, Vec<_>) = open
+            .map(|(p, _)| p)
             .filter(|p| p.claim.kind == ClaimKind::Lift || !holds(p, proven, held, alone))
-            .filter(|p| p.ways.as_ref().is_some_and(|ways| !ways.is_empty()))
-            .map(|p| (p.member, p.claim, without(p, proven, held, alone)))
-            .partition(|(_, c, _)| c.kind == ClaimKind::Lift);
-        let as_one =
-            |(_, a, _): &Asked| (lifts.iter()).all(|(_, b, _)| along(a.axis, b.axis) > 1.0 - 1e-9);
+            .map(|p| asked(p, proven, held, alone))
+            .partition(|asked| asked.claim.kind == ClaimKind::Lift);
+        let as_one = |a: &Asked| {
+            let mut all = lifts.iter();
+            all.all(|b| along(a.claim.axis, b.claim.axis) > 1.0 - 1e-9)
+        };
         if turns.is_empty() && lifts.iter().all(as_one) {
             return Ok(());
         }
-        let back = |(m, c, without): Asked| {
-            let axis = c.axis.map(|a| -a);
-            (m, RetentionClaim { axis, ..c }, without)
+        // How far each goes back into its seat.
+        let back = |mut asked: Asked| {
+            asked.claim.axis = asked.claim.axis.map(|a| -a);
+            // (Asked as if something were moved: also where it touches.)
+            asked.moved.push((asked.member, [0.0; 3]));
+            asked
         };
         let seats: Vec<Asked> = lifts.into_iter().map(back).collect();
-        let seats = if seats.is_empty() {
+        let mut seats = if seats.is_empty() {
             Vec::new()
         } else {
             measured(&seats)?
         };
-        let seated = |m: usize, connector: usize| {
-            let seat = |p: &&Probe| p.member == m && p.claim.connector == connector;
-            (seats.iter().find(seat)).is_some_and(|p| holds(p, proven, held, alone))
+        seats.retain(|p| holds(p, proven, held, alone));
+        // From where to where (mm, in the world) part `b` gets where the claimant `by` pushes it along `axis`, if
+        // each claim lets its part `out` so far; `None`: not shown.
+        let reaches = |probes: &[Probe], out: &[Out], by: usize, b: usize, axis: [f64; 3]| {
+            let (body, straight) = goes_with(b, axis);
+            let its = || {
+                let its = probes.iter().zip(out);
+                its.filter(|(q, _)| body.contains(&cluster[q.member]))
+            };
+            let on_pins = its().filter(|(q, _)| q.claim.kind == ClaimKind::Axial);
+            let on_pins = on_pins.filter(|(q, _)| along(q.claim.axis, axis) > 0.0);
+            let play: Option<f64> = on_pins.map(|(q, _)| q.slid.held).sum();
+            let play = play.filter(|_| straight)?;
+            let lifts =
+                its().filter(|(q, _)| q.claim.kind == ClaimKind::Lift && held[q.claim.partner]);
+            let ends = lifts.filter_map(|(q, out)| {
+                let to = along(q.claim.axis, axis);
+                if to > 1.0 - 1e-9 {
+                    return Some((q, [out.most; 2]));
+                }
+                let of =
+                    |p: &&Probe| (p.member, p.claim.connector) == (q.member, q.claim.connector);
+                let back = -seats.iter().find(of)?.touches?.1;
+                if to < 1e-9 - 1.0 {
+                    return Some((q, [back; 2]));
+                }
+                // (Where the claimant itself stops it, no farther than until they touch.)
+                let touch = out.touches.filter(|t| cluster[t.0] == cluster[by]);
+                Some((q, [back, touch.map_or(out.most, |touch| touch.1)]))
+            });
+            // (Of two seats each lets it no farther than it does.)
+            let (q, ends) =
+                ends.min_by(|(_, a), (_, b)| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))?;
+            Some(ends.map(|end| [0, 1, 2].map(|k| end * q.claim.axis[k] + play * axis[k])))
         };
-        // (Each round but the last leaves out one more.)
-        for _ in 0..=n {
+        let far = |[from, to]: &[[f64; 3]; 2]| {
+            let d = [0, 1, 2].map(|k| to[k] - from[k]);
+            along(d, d).sqrt()
+        };
+        let mut out = vec![Out::default(); probes.len()];
+        let mut farther = 0;
+        // (Each round but the last leaves a part out, or lets some get farther: that not more often than there are
+        // parts in a row, then those are left out.)
+        for _ in 0..2 * n + 3 {
+            let mut now = probes.to_vec();
+            let open = |p: &&mut Probe| proven && !held[p.member] && p.ways.is_some();
+            for p in now.iter_mut().filter(open) {
+                // (Where the others may get to, nothing was asked yet.)
+                (p.ways, p.without) = (Some(Vec::new()), vec![p.member]);
+            }
+            let drawn = now.clone();
+            let places = |mut asked: Asked| {
+                if !proven {
+                    return vec![asked];
+                }
+                let (home, axis) = (asked.claim.partner, asked.claim.axis);
+                let mut ways = Vec::new();
+                for b in (0..n).filter(|&b| b != asked.member && reach_without[asked.member][b]) {
+                    let way = match (held[home], held[b]) {
+                        (true, true) => continue,
+                        (true, false) => reaches(&drawn, &out, asked.member, b, axis),
+                        // In a pocket of a part that moves: what moves with that.
+                        (false, _) => (cluster[b] == cluster[home]).then_some([[0.0; 3]; 2]),
+                    };
+                    match way.filter(|way| far(way) <= ACROSS_MM.0) {
+                        Some(way) => ways.push((b, way)),
+                        None => asked.without.push(b),
+                    }
+                }
+                asked.without.sort_unstable();
+                asked.without.dedup();
+                ways.retain(|(b, way)| *way != [[0.0; 3]; 2] && !asked.without.contains(b));
+                let most = ways.iter().map(|(_, way)| far(way)).fold(0.0, f64::max);
+                let steps = (most / ACROSS_MM.1).ceil().max(0.0);
+                let place = |k: usize| {
+                    let part = if steps > 0.0 { k as f64 / steps } else { 0.0 };
+                    let at = |[from, to]: [[f64; 3]; 2]| {
+                        [0, 1, 2].map(|k| from[k] + part * (to[k] - from[k]))
+                    };
+                    Asked {
+                        moved: ways.iter().map(|&(b, way)| (b, at(way))).collect(),
+                        ..asked.clone()
+                    }
+                };
+                (0..=steps as usize).map(place).collect()
+            };
             let mut got = held.clone();
-            grow(probes, proven, &mut got, &|p, b| {
-                counts(p, b, proven, &all) && presses(p, b, proven, &seated)
-            })?;
-            if (0..n).all(|m| got[m] || !all[m]) {
+            let leans =
+                |p: &Probe, b: usize| counts(p, b, proven, &all) && presses(p, b, proven, &seats);
+            grow(&mut now, proven, &mut got, &leans, &places)?;
+            let mut left_out: Vec<usize> = (0..n).filter(|&m| all[m] && !got[m]).collect();
+            if left_out.is_empty() && proven {
+                let lifts =
+                    (now.iter().zip(&mut out)).filter(|(p, _)| p.claim.kind == ClaimKind::Lift);
+                for (p, out) in lifts.filter(|(p, _)| got[p.member] && !held[p.member]) {
+                    let most = p.slid.held.unwrap_or(f64::INFINITY);
+                    let at = |touches: Option<(usize, f64)>| touches.map_or(0.0, |t| t.1);
+                    if most > out.most || at(p.touches) > at(out.touches) + SAME_MM {
+                        let most = out.most.max(most + SAME_MM);
+                        *out = Out {
+                            most,
+                            touches: p.touches,
+                        };
+                        left_out.push(p.member);
+                    }
+                }
+                farther += usize::from(!left_out.is_empty());
+                if !left_out.is_empty() && farther <= n + 1 {
+                    continue;
+                }
+            }
+            if left_out.is_empty() {
+                for (p, new) in probes.iter_mut().zip(now).filter(|(p, _)| got[p.member]) {
+                    let mut ways = p.ways.take();
+                    ways.iter_mut()
+                        .for_each(|ways| ways.extend(new.ways.iter().flatten().cloned()));
+                    *p = Probe { ways, ..new };
+                }
                 *held = got;
                 break;
             }
-            (0..n).for_each(|m| all[m] &= got[m]);
+            left_out.into_iter().for_each(|m| all[m] = false);
         }
         Ok::<(), String>(())
     };
@@ -521,7 +709,7 @@ pub fn prove_retention(
     for proven in [true, false] {
         // (Each round but the last finds one more part that holds.)
         for _ in 0..=n {
-            let mut found = grow(&mut probes, proven, &mut held, alone);
+            let mut found = grow(&mut probes, proven, &mut held, alone, as_drawn);
             let before = held.clone();
             if found.is_ok() {
                 found = circle(&mut probes, proven, &mut held);
@@ -669,11 +857,43 @@ pub fn prove_retention(
     }
 }
 
-/// A member, its claim, and the parts that shall not count for it, in member order.
-type Asked = (usize, RetentionClaim, Vec<usize>);
+/// A claim of a member, and how the others are when it is asked.
+#[derive(Clone)]
+struct Asked {
+    member: usize,
+    claim: RetentionClaim,
+    /// The parts that shall not count for it, in member order.
+    without: Vec<usize>,
+    /// The parts that stand so far (mm, in the world) from where they are drawn.
+    moved: Vec<(usize, [f64; 3])>,
+}
+
+impl Asked {
+    fn is_of(&self, p: &Probe) -> bool {
+        (self.member, self.claim) == (p.member, p.claim)
+            && (&self.without, &self.moved) == (&p.without, &p.moved)
+    }
+}
+
+/// How far (mm) a part that leaves across a claimant may get for its stop to be looked at, and how near to each other
+/// it is looked at.
+const ACROSS_MM: (f64, f64) = (4.0, 0.25);
 
 /// Whether a part counts for a claim although it is not held yet.
 type Leans<'a> = &'a dyn Fn(&Probe, usize) -> bool;
+
+/// How far (mm) a claimant is let out by what holds it: at most, and into which part as it is drawn.
+#[derive(Clone, Default)]
+struct Out {
+    most: f64,
+    touches: Option<(usize, f64)>,
+}
+
+/// Two ways as long as each other (mm).
+const SAME_MM: f64 = 1e-5;
+
+/// The places of the others in which a claim is asked.
+type Places<'a> = &'a dyn Fn(Asked) -> Vec<Asked>;
 
 /// What [`prove_retention`] measures on the geometry: every `rest`'s contact, the screwed
 /// parts the view could not turn, and each claim's probe (in claim order).
@@ -734,79 +954,57 @@ fn measure_memoized<B: GeometryBackend>(
     backend: &mut B,
 ) -> Result<Measured, String> {
     let kind = std::any::type_name::<B>();
-    let hit = MEMO.with(|memo| {
-        let memo = memo.borrow();
-        let m = memo.as_ref()?;
-        if m.backend != kind || m.graph != *graph || m.solved != *solved || m.design != *design {
-            return None;
-        }
-        let probes = claims
-            .iter()
-            .map(|(member, claim, without)| {
-                m.probes
-                    .iter()
-                    .find(|p| p.member == *member && p.claim == *claim && p.without == *without)
-                    .cloned()
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Measured {
-            rests: m.rests.clone(),
-            untraced: m.untraced.clone(),
-            probes,
-        })
-    });
-    if let Some(hit) = hit {
-        if crate::ride_assembly::profiling() {
-            eprintln!(
-                "[assembly-profile]   retention: {} claims reused",
-                claims.len()
-            );
-        }
-        return Ok(hit);
-    }
-    if crate::ride_assembly::profiling() {
+    let is_of = |m: &Memo| {
+        m.backend == kind && m.graph == *graph && m.solved == *solved && m.design == *design
+    };
+    let known = |new: Option<Measured>| {
         MEMO.with(|memo| {
-            if let Some(m) = memo.borrow().as_ref() {
-                eprintln!(
-                    "[assembly-profile]   retention: measured again (same backend {}, graph {}, solve {}, design {})",
-                    m.backend == kind,
-                    m.graph == *graph,
-                    m.solved == *solved,
-                    m.design == *design
-                );
-            }
-        });
-    }
-    let measured = measure(design, graph, solved, rest_edges, claims, backend)?;
-    MEMO.with(|memo| {
-        let mut memo = memo.borrow_mut();
-        let same = memo.as_ref().is_some_and(|m| {
-            m.backend == kind && m.graph == *graph && m.solved == *solved && m.design == *design
-        });
-        if !same {
-            *memo = Some(Memo {
-                backend: kind,
-                design: design.clone(),
-                graph: graph.clone(),
-                solved: solved.clone(),
-                rests: measured.rests.clone(),
-                untraced: measured.untraced.clone(),
-                probes: Vec::new(),
-            });
-        }
-        if let Some(m) = memo.as_mut() {
-            for p in &measured.probes {
-                if !m
-                    .probes
-                    .iter()
-                    .any(|q| (q.member, q.claim, &q.without) == (p.member, p.claim, &p.without))
-                {
-                    m.probes.push(p.clone());
+            let mut memo = memo.borrow_mut();
+            if let Some(new) = new {
+                match memo.as_mut().filter(|m| is_of(m)) {
+                    Some(m) => m.probes.extend(new.probes),
+                    None => {
+                        *memo = Some(Memo {
+                            backend: kind,
+                            design: design.clone(),
+                            graph: graph.clone(),
+                            solved: solved.clone(),
+                            rests: new.rests,
+                            untraced: new.untraced,
+                            probes: new.probes,
+                        });
+                    }
                 }
             }
+            let Some(m) = memo.as_ref().filter(|m| is_of(m)) else {
+                return Err(claims.to_vec());
+            };
+            let found = |asked: &Asked| m.probes.iter().find(|p| asked.is_of(p));
+            let new = claims.iter().filter(|asked| found(asked).is_none());
+            let new: Vec<Asked> = new.cloned().collect();
+            match new.is_empty() {
+                true => Ok(Measured {
+                    rests: m.rests.clone(),
+                    untraced: m.untraced.clone(),
+                    probes: claims.iter().filter_map(found).cloned().collect(),
+                }),
+                false => Err(new),
+            }
+        })
+    };
+    let missing = match known(None) {
+        Ok(hit) => {
+            if crate::ride_assembly::profiling() {
+                let reused = claims.len();
+                eprintln!("[assembly-profile]   retention: {reused} claims reused");
+            }
+            return Ok(hit);
         }
-    });
-    Ok(measured)
+        Err(missing) => missing,
+    };
+    let new = measure(design, graph, solved, rest_edges, &missing, backend)?;
+    // (Asked for once, so that nothing is missing now.)
+    known(Some(new)).map_err(|_| "a claim was not measured".to_string())
 }
 
 /// Lower the view and measure every rest contact and every claim's probe (`Err`: the
@@ -889,7 +1087,9 @@ fn measure<B: GeometryBackend>(
     // What turns with a printed screw stands to a claim between two that turn with it as it is drawn. The machine for each
     // claim, by its two members.
     let mut views: BTreeMap<[usize; 2], (Between, Vec<Option<BBox>>)> = BTreeMap::new();
-    let asked = claims.iter().map(|(m, claim, _)| [*m, claim.partner]);
+    let asked = claims
+        .iter()
+        .map(|asked| [asked.member, asked.claim.partner]);
     for of in asked.collect::<BTreeSet<_>>() {
         let (at, on_the_view) = (
             (design, graph, _solved),
@@ -925,12 +1125,32 @@ fn measure<B: GeometryBackend>(
     let mut travel_shared = travel::TravelShared::default();
     let t_claims = std::time::Instant::now();
     let mut probes: Vec<Probe> = Vec::new();
-    for &(member, ref claim, ref without) in claims {
+    for asked in claims {
+        let (member, claim, without) = (asked.member, &asked.claim, &asked.without);
         let t_claim = std::time::Instant::now();
         let scene = scene_of([member, claim.partner]);
+        let (mut handles, mut bboxes) = (scene.handles.to_vec(), scene.bboxes.to_vec());
+        let mut moved = asked.moved.clone();
+        moved.retain(|(_, by)| *by != [0.0; 3]);
+        for &(m, [x, y, z]) in &moved {
+            handles[m] = handles[m].and_then(|h| backend.translate(h, x, y, z).ok());
+            bboxes[m] = handles[m].and_then(|h| backend.measure_bbox(h).ok());
+        }
+        let mut elsewhere = slide_off::AxialShared::default();
+        let (scene, shared) = match moved.is_empty() {
+            true => (scene, &mut shared),
+            false => (
+                slide_off::Scene {
+                    handles: &handles,
+                    bboxes: &bboxes,
+                    ..scene
+                },
+                &mut elsewhere,
+            ),
+        };
         let (handles, bboxes, untraced) = (scene.handles, scene.bboxes, scene.untraced);
         let mut probe = match claim.kind {
-            ClaimKind::Axial => slide_off::probe_axial(&scene, backend, &mut shared, member, claim),
+            ClaimKind::Axial => slide_off::probe_axial(&scene, backend, shared, member, claim),
             ClaimKind::Lift | ClaimKind::Spin => {
                 let apart = reach_avoiding(graph, member);
                 let mut own = scene.body(member);
@@ -954,7 +1174,7 @@ fn measure<B: GeometryBackend>(
                     left_out: without,
                     round: &round,
                 };
-                nest::probe(&scene, backend, &mut shared, &nest)
+                nest::probe(&scene, backend, shared, &nest)
             }
             ClaimKind::Travel => {
                 let theirs: Vec<usize> = (0..n)
@@ -995,7 +1215,13 @@ fn measure<B: GeometryBackend>(
         let turned = untraced.iter().filter(|u| !u.own).chain(thinned);
         probe.may_be_held = turned.filter(|u| near(u)).map(|u| u.note()).next();
         probe.at_their_angle = untraced.to_vec();
-        probe.without = without.clone();
+        (probe.without, probe.moved) = (without.clone(), asked.moved.clone());
+        let stop = probe.ways.iter().flatten().flatten().next().copied();
+        if let (Some(stop), Some(to), false) = (stop, probe.slid.held, asked.moved.is_empty()) {
+            let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[member]).collect();
+            let at = slide_off::touches(&scene, backend, (&own, stop), claim.axis, to);
+            probe.touches = Some((stop, at));
+        }
         if t_claim.elapsed().as_secs_f64() > 1.0 {
             use std::sync::atomic::Ordering::Relaxed;
             crate::ride_assembly::note(

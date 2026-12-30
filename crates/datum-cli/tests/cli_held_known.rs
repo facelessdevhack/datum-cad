@@ -2,9 +2,9 @@
 //! Where a part gets out, its way is given as the volume it sweeps, and `datum verify` measures that
 //! nothing is in it.
 //!
-//! What is wrong today is two lists of names, which may only get shorter: right machines that are not
-//! decided ([`UNDECIDED`]), and ways out that are not seen ([`UNSEEN`]). Judged is the line `datum assembly`
-//! prints for each claim.
+//! What is wrong today is three lists of names, which may only get shorter: right machines that are not
+//! decided ([`UNDECIDED`]), ways out that are not seen ([`UNSEEN`]), and, where parts hold each other, ways out
+//! that are left open ([`UNTOLD`]). Judged is the line `datum assembly` prints for each claim.
 //!
 //! By hand, over many more machines and with any program:
 //! `DATUM_HELD_KNOWN=200 DATUM_HELD_PROGRAM=target/release/datum cargo test --test cli_held_known -- --nocapture`
@@ -29,6 +29,16 @@ const UNSEEN: &[(&str, &str)] = &[
     ("no_floor_listed", "the way into a pocket is not asked"),
     ("path_545", "#545"),
     ("tilt_409", "#409"),
+];
+/// Of parts that hold each other: one gets out, and that is left open.
+const UNTOLD: &[&str] = &[
+    "circle_2",
+    "deep_01",
+    "deep_10",
+    "edge_01",
+    "edge_10",
+    "slopes_01",
+    "slopes_10",
 ];
 /// Asked by hand only: half a minute for its mounting order.
 const SLOW: &[&str] = &["prongs_509"];
@@ -174,7 +184,8 @@ fn machine(name: &str) -> &str {
     name.trim_end_matches(" refused")
 }
 
-fn check(all: Vec<Known>) {
+/// Judges them; the names of those of which a part gets out, and that is left open.
+fn check(all: Vec<Known>) -> Vec<String> {
     let next = Mutex::new((0..all.len()).collect::<Vec<_>>().into_iter());
     let said = Mutex::new(BTreeMap::new());
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
@@ -190,7 +201,7 @@ fn check(all: Vec<Known>) {
         }
     });
     let said = said.into_inner().expect("the answers");
-    let (mut undecided, mut unseen) = (Vec::new(), Vec::new());
+    let (mut undecided, mut unseen, mut untold) = (Vec::new(), Vec::new(), Vec::new());
     for (k, said) in all.iter().zip(said.values()) {
         let of = |right, answer: &[Option<Right>]| {
             let both = k.right.iter().zip(said);
@@ -205,9 +216,12 @@ fn check(all: Vec<Known>) {
         if of(Out, &[Some(Held)]) || of(Off, &[Some(Held)]) {
             unseen.push(k.name.as_str());
         }
+        if of(Out, &[None]) {
+            untold.push(k.name.clone());
+        }
     }
     println!(
-        "{} machines, held but not decided: {undecided:?}, ways out not seen: {unseen:?}",
+        "{} machines, held but not decided: {undecided:?}, ways out not seen: {unseen:?}, left open: {untold:?}",
         all.len()
     );
     if by_hand().is_none() {
@@ -219,6 +233,7 @@ fn check(all: Vec<Known>) {
         let known = UNSEEN.iter().map(|u| u.0).collect();
         assert_eq!(unseen, of(known), "ways out that are not seen");
     }
+    untold
 }
 
 /// Numbers drawn with a fixed seed (splitmix64).
@@ -837,16 +852,77 @@ fn built_circles() -> Vec<Known> {
     for order in [[0, 1, 2], [0, 2, 1], [1, 2, 0], [2, 0, 1]] {
         all.push(blocks("level".into(), &[Held; 3], plate, &level, &order));
     }
+    // A pad in a pocket 3 mm deep, and over it the arm of a block that leaves down and goes `deep` mm back up.
+    for (name, right, deep) in [("deep", Out, 14.0), ("shallow", Held, 9.0)] {
+        let pockets = format!("slab(-4.2mm, 4.2mm, -4.2mm, 4.2mm, 17mm, 21mm), slab(9.8mm, 18.2mm, -4.2mm, 4.2mm, -1mm, {deep}mm), slab(-1.3mm, 14.7mm, 1.35mm, 2.65mm, -1mm, 21mm)");
+        let pair = [
+            (UP, "0mm, 0mm, 17mm", "slab(-4mm, 4mm, -4mm, 4mm, 17mm, 23mm)"),
+            (DOWN, "14mm, 0mm, 8mm", "fuse(slab(10mm, 18mm, -4mm, 4mm, 0mm, 8mm), slab(13.6mm, 14.4mm, 1.6mm, 2.4mm, 8mm, 23.6mm), slab(-1mm, 15mm, 1.6mm, 2.4mm, 23.3mm, 23.6mm))"),
+        ];
+        let way = "fuse(slab(-4mm, 4mm, -4mm, 4mm, 17mm, 27mm), slab(-60mm, 4mm, -4mm, 4mm, 20.1mm, 27mm))";
+        for order in [[0, 1], [1, 0]] {
+            let k = blocks(
+                name.into(),
+                &[right; 2],
+                ((-22.0, 22.0), &pockets),
+                &pair,
+                &order,
+            );
+            all.push(if right == Out {
+                k.by("fuse(plate, move(p1, 0mm, 0mm, 4mm))", way)
+            } else {
+                k
+            });
+        }
+    }
+    // A peg that leaves up and a plug that leaves to the side, each with a slope in the other's way: both at once they
+    // get out along the slopes.
+    let past = |c: f64| {
+        format!("move(rotate(slab(-60mm, 60mm, -20mm, 20mm, 0mm, 60mm), 0, 1, 0, 45deg), 0mm, 0mm, {c}mm)")
+    };
+    let peg = format!("fuse(slab(-4mm, 4mm, -4mm, 4mm, 12mm, 20mm), cut(slab(-2mm, 4mm, 1mm, 3mm, 19mm, 26mm), {}), slab(-2mm, 2mm, -3mm, -1mm, 19mm, 30mm), slab(-2mm, 18mm, -3mm, -1mm, 28mm, 30mm), intersect(slab(12mm, 18mm, -3mm, -1mm, 22mm, 29mm), {}))", past(26.0), past(40.0));
+    let plug = format!("fuse(slab(12mm, 20mm, -4mm, 4mm, 6mm, 14mm), slab(20mm, 22mm, 1mm, 3mm, 6mm, 28mm), intersect(slab(0mm, 22mm, 1mm, 3mm, 22mm, 28mm), {}), slab(20mm, 22mm, -3mm, -1mm, 6mm, 21.5mm), slab(12mm, 22mm, -3mm, -1mm, 20.3mm, 21.5mm), cut(slab(12mm, 18mm, -3mm, -1mm, 21mm, 27mm), {}))", past(26.3), past(39.7));
+    // The same with a strap that covers the peg by less than it can slide before the peg's finger stops it.
+    let finger = "fuse(slab(-4mm, 4mm, -4mm, 4mm, 12mm, 20mm), slab(-1mm, 1mm, -1mm, 1mm, 20mm, 26mm), slab(-1mm, 24.5mm, -1mm, 1mm, 24mm, 26mm), slab(22.5mm, 24.5mm, -1mm, 1mm, 12mm, 26mm))";
+    let strap = |to: &str| {
+        format!("fuse(slab(12mm, 20mm, -4mm, 4mm, 6mm, 14mm), slab(20mm, 22mm, -4mm, 4mm, 6mm, 22mm), slab({to}mm, 22mm, -4mm, 4mm, 20.3mm, 22mm))")
+    };
+    let pockets = "slab(-4.2mm, 4.2mm, -4.2mm, 4.2mm, 12mm, 21mm), slab(12mm, 21mm, -4.2mm, 4.2mm, 5.8mm, 14.2mm)";
+    let (edge, strap) = (strap("3.7"), strap("1.5"));
+    for (name, right, peg, plug) in [
+        ("slopes", Out, peg.as_str(), plug.as_str()),
+        ("edge", Out, finger, edge.as_str()),
+        ("strap", Held, finger, strap.as_str()),
+    ] {
+        let pair = [
+            (UP, "0mm, 0mm, 12mm", peg),
+            ("0, 1, 0, 90deg", "12mm, 0mm, 10mm", plug),
+        ];
+        for order in [[0, 1], [1, 0]] {
+            all.push(blocks(
+                name.into(),
+                &[right; 2],
+                ((-10.0, 20.0), pockets),
+                &pair,
+                &order,
+            ));
+        }
+    }
     all
 }
 
-// Value: protects=parts that only hold each other are held where one leaves up and the other one down, and not
-// where they leave as one, glued arms and lids or not, in any order of the list; fails_when=what is fixed to a part
-// counts as held before that part does (#677), or a rivet of two halves is not decided any more
+// Value: protects=parts that only hold each other are held where one leaves up and the other one down or to the side
+// and none gets out of its seat while the others go along, and not where they leave as one, glued arms and lids or
+// not, in any order of the list; fails_when=what is fixed to a part counts as held before that part does (#677), a
+// stop of a circle counts where it is drawn only (#689), or a rivet of two halves is not decided any more
 #[test]
 fn parts_that_hold_each_other() {
     let drawn = seeds(12).map(drawn_circle);
-    check(built_circles().into_iter().chain(drawn).collect());
+    let mut untold = check(built_circles().into_iter().chain(drawn).collect());
+    if by_hand().is_none() {
+        untold.sort_unstable();
+        assert_eq!(untold, UNTOLD, "ways out that are left open");
+    }
 }
 
 // ---- The designs of the issues ----
@@ -1485,7 +1561,10 @@ fn the_lists_name_machines_that_there_are() {
     all.extend(guides());
     all.extend(boxes());
     all.extend(sides());
-    let listed = UNDECIDED.iter().copied().chain(UNSEEN.iter().map(|u| u.0));
+    all.extend(built_circles());
+    all.extend((0..12).map(drawn_circle));
+    let listed = UNDECIDED.iter().chain(UNTOLD).copied();
+    let listed = listed.chain(UNSEEN.iter().map(|u| u.0));
     for name in listed {
         assert!(
             all.iter().any(|k| k.name == machine(name)),
