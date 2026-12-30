@@ -428,5 +428,6 @@ jobs:
           sleep 90  # a job that has just found one of them loads it to the end
           while read -r id key; do gh cache delete "$id" && echo "Deleted $key" || true; done <<< "$old"
           # (Another run may have been faster. What is still there now could not be deleted.)
-          left=$(caches '.[].id' | grep -Fx "$(cut -d' ' -f1 <<< "$old")" || true)
+          now=$(caches '.[].id')
+          left=$(grep -Fx "$(cut -d' ' -f1 <<< "$old")" <<< "$now" || true)
           [ -z "$left" ] || { echo "::error::Not deleted: $left"; exit 1; }
