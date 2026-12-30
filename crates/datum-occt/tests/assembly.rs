@@ -10,11 +10,14 @@
 //! Per the design doc's determinism caveat, every measured-value assertion uses a
 //! TOLERANCE BAND, never bit-exact equality.
 
+mod common;
+
+use common::orders::{says, Says, COLLIDE};
 use datum_core::accessibility::{check_accessibility, Reach};
 use datum_core::assembly::{build_graph, solve, Transform};
 use datum_core::assembly_collision::check_collisions;
 use datum_core::discharge::Status;
-use datum_core::insertion::{solve_order, OrderOutcome};
+use datum_core::insertion::solve_order;
 use datum_core::pipeline::compile_path;
 use datum_occt::OcctBackend;
 use std::path::PathBuf;
@@ -231,8 +234,8 @@ fn bolted_assembly_has_a_collision_free_insertion_order_against_built_geometry()
     let mut backend = OcctBackend::new();
     let report = solve_order(&design, &graph, &solved, &mut backend);
     assert_eq!(
-        report.outcome,
-        OrderOutcome::Ordered,
+        says(&report),
+        Says::Ordered,
         "a flush stack has a collision-free order: {}",
         report.detail
     );
@@ -256,8 +259,8 @@ fn a_three_plate_stack_has_no_order_with_its_bolts_against_built_geometry() {
     let mut backend = OcctBackend::new();
     let report = solve_order(&design, &graph, &solved, &mut backend);
     assert_eq!(
-        report.outcome,
-        OrderOutcome::Blocked,
+        says(&report),
+        COLLIDE,
         "the top plate and the lower bolts keep each other out: {}",
         report.detail
     );
@@ -281,12 +284,11 @@ fn colliding_gears_have_no_collision_free_insertion_order_against_built_geometry
     let mut backend = OcctBackend::new();
     let report = solve_order(&design, &graph, &solved, &mut backend);
     assert_eq!(
-        report.outcome,
-        OrderOutcome::Blocked,
+        says(&report),
+        COLLIDE,
         "interpenetrating gears cannot be inserted in any order: {}",
         report.detail
     );
-    assert!(report.has_no_order());
     assert_eq!(report.order, vec![0], "only the ground gear is placeable");
     assert_eq!(
         report.blocked,

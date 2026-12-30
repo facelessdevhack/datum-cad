@@ -305,7 +305,7 @@ class StepBasic_ConversionBasedUnitAndPlaneAngleUnit : StepBasic_ConversionBased
   complex CONVERSION_BASED_UNIT NAMED_UNIT PLANE_ANGLE_UNIT
   read named
   part CONVERSION_BASED_UNIT/CNBSUN name, conversion_factor
-  part NAMED_UNIT/NMDUNT dimensions
+  part NAMED_UNIT/NMDUNT dimensions|read=angle_dimensions|write=angle_dimensions
   part PLANE_ANGLE_UNIT/PLANUN
   share dimensions, conversion_factor
 
@@ -789,10 +789,10 @@ class StepBasic_SiUnitAndRatioUnit : StepBasic_SiUnit
 
 class StepBasic_SiUnitAndSolidAngleUnit : StepBasic_SiUnit
   complex NAMED_UNIT SI_UNIT SOLID_ANGLE_UNIT
-  read next
-  part NAMED_UNIT *dimensions
-  part SI_UNIT prefix?|strict, name|strict
-  part SOLID_ANGLE_UNIT
+  read named unsorted
+  part NAMED_UNIT/NMDUNT *dimensions
+  part SI_UNIT/SUNT prefix?|strict, name|strict
+  part SOLID_ANGLE_UNIT/SLANUN
 
 class StepBasic_SiUnitAndThermodynamicTemperatureUnit : StepBasic_SiUnit
   complex NAMED_UNIT SI_UNIT THERMODYNAMIC_TEMPERATURE_UNIT

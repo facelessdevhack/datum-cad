@@ -640,10 +640,10 @@ fn claim_kind_label(kind: ClaimKind) -> &'static str {
     }
 }
 
-fn order_outcome_label(outcome: OrderOutcome) -> &'static str {
+fn order_outcome_label(outcome: &OrderOutcome) -> &'static str {
     match outcome {
         OrderOutcome::Ordered => "ORDERED",
-        OrderOutcome::Blocked => "BLOCKED",
+        OrderOutcome::Blocked(_) => "BLOCKED",
         OrderOutcome::Indeterminate => "INDETERMINATE",
     }
 }
@@ -975,7 +975,7 @@ pub(crate) fn run_insertion(
     let active = view.as_ref().unwrap_or(scoped);
     let order = insertion::solve_order(active, graph, solved, backend);
 
-    let outcome = order_outcome_label(order.outcome).to_string();
+    let outcome = order_outcome_label(&order.outcome).to_string();
     let order_names: Vec<String> = order.order.iter().map(|&i| member_name(names, i)).collect();
     let blocked_names: Vec<String> = order
         .blocked

@@ -92,14 +92,23 @@ impl Blocked {
 
 /// A part that finds no way out even past nothing but what is there in every order.
 pub(super) struct NeverIn {
-    member: usize,
+    pub(super) member: usize,
     /// The members in the straight way of its that has the fewest of them.
     past: Vec<usize>,
     /// Whether paths with turns were searched for it there and none was found.
     no_turns: bool,
+    /// The pairs of it with parts that it collides with where it stands: nothing else is said of it then.
+    collides: Vec<(usize, usize)>,
 }
 
 impl NeverIn {
+    /// The pairs that collide among all of these.
+    pub(super) fn collisions(all: &[NeverIn]) -> BTreeSet<(usize, usize)> {
+        all.iter()
+            .flat_map(|n| n.collides.iter().copied())
+            .collect()
+    }
+
     pub(super) fn members(self) -> impl Iterator<Item = usize> {
         std::iter::once(self.member).chain(self.past)
     }
@@ -264,7 +273,7 @@ impl SpringSearch<'_> {
                 let judge = self.judge.get_or_insert_with(|| spring_judge(geom));
                 if place::waiting(geom, judge, backend, &left).is_empty() {
                     out.extend(geom.the_place());
-                    geom.the_place().for_each(|p| left[p] = false);
+                    left = geom.outside(&left);
                 }
             }
             // (What costs more is only asked of what is still in then.)
@@ -579,7 +588,11 @@ impl SpringSearch<'_> {
     /// `whole`.
     fn what_is_always_there(&self, whole: &[bool]) -> Vec<bool> {
         let geom = &*self.geom.clone();
-        let comes_later = |x: usize| geom.is_of_the_place(x) && !self.stays_there;
+        let of_the_place = |x: usize| {
+            let lies = |part: usize| geom.lies_there_first(part);
+            geom.is_of_the_place(x) || lies(geom.aboard.part(x).unwrap_or(x))
+        };
+        let comes_later = |x: usize| of_the_place(x) && !self.stays_there;
         let members = geom.graph.parts.len();
         (0..whole.len())
             .map(|x| {
@@ -707,9 +720,12 @@ impl SpringSearch<'_> {
         let mut asked = 0;
         for (member, there) in self.stay_on_their_own(backend, whole) {
             let past = self.least_in_the_way(backend, member, &there);
+            let mut collides = self.geom.colliding(backend, &there);
+            collides.retain(|&(a, b)| a == member || b == member);
             let mut no_turns = false;
             // (The search has no such paths for a part that takes a spring.)
-            if !past.is_empty() && asked < SAID && !self.scene.is_spring_seat(member) {
+            let asks = collides.is_empty() && !self.scene.is_spring_seat(member);
+            if !past.is_empty() && asked < SAID && asks {
                 asked += 1;
                 no_turns = self.leaves_on_no_path(backend, &there);
                 if !no_turns && self.paths.found.is_some() {
@@ -720,6 +736,7 @@ impl SpringSearch<'_> {
                 member,
                 past,
                 no_turns,
+                collides,
             });
         }
         out
@@ -765,8 +782,8 @@ impl SpringSearch<'_> {
         found.into_iter().min_by_key(into).unwrap_or_default()
     }
 
-    /// That in words. Where no part stays by itself: which ones keep each other out. `carried`: why the
-    /// parts of a carry do not go in is said already.
+    /// That in words, but for the collisions ([`NeverIn::collisions`]). Where no part stays by itself: which ones
+    /// keep each other out. `carried`: why the parts of a carry do not go in is said already.
     pub(super) fn why_never_in(&self, never_in: &[NeverIn], carried: bool) -> Option<String> {
         const HOW: &str = "neither straight nor round a corner in any order";
         const PAST: &str = "the straight way out with the fewest parts in it does not get past";
@@ -786,10 +803,16 @@ impl SpringSearch<'_> {
             return (left.len() > 1 && !with_a_carry)
                 .then(|| format!("{} go in {HOW}: they keep each other out", list(&left)));
         }
-        let said = |n: &&NeverIn| !n.past.is_empty() && !(carried && of_a_carry(n.member));
+        let said = |n: &&NeverIn| {
+            (!n.past.is_empty() || !n.collides.is_empty()) && !(carried && of_a_carry(n.member))
+        };
         let kept: Vec<&NeverIn> = never_in.iter().filter(said).collect();
         let each = kept.iter().take(SAID).map(|n| {
             let [own, past] = [&[n.member][..], &n.past].map(list);
+            // (With which parts is told once for all.)
+            if !n.collides.is_empty() {
+                return format!("{own} finds no way in");
+            }
             let turns = match n.no_turns {
                 true => "ways with turns were tried without finding one",
                 false => "ways with turns were not looked for",

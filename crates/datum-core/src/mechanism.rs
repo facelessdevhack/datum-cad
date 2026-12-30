@@ -27,6 +27,7 @@ use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 use crate::path_rail::ON_RACK_MM;
 
 mod follow;
+pub mod turning;
 pub(crate) use follow::unsaid;
 pub use follow::{Halt, Route, Stop};
 use follow::{Leg, NotFollowed, Work};
@@ -432,6 +433,8 @@ impl CutEdge {
 #[derive(Clone, Debug)]
 pub(crate) struct FastWalk {
     n: usize,
+    /// Where the first member stands.
+    ground: Transform,
     pub(crate) tree: Vec<TreeEdge>,
     pub(crate) cuts: Vec<CutEdge>,
     /// The `rack_drive`s: each a pivot coordinate set by a `rail_along`'s
@@ -748,6 +751,7 @@ impl FastWalk {
         };
         FastWalk {
             n,
+            ground: graph.ground_stands(),
             tree,
             cuts,
             couplings,
@@ -767,7 +771,7 @@ impl FastWalk {
     ) -> Vec<Option<Transform>> {
         let mut p: Vec<Option<Transform>> = vec![None; self.n];
         if self.n > 0 {
-            p[0] = Some(Transform::IDENTITY);
+            p[0] = Some(self.ground);
         }
         let coupled;
         let q = if self.couplings.is_empty() {
@@ -2374,7 +2378,7 @@ fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
 /// - every SCREWED part (the part of a `screw` that turns, [`screwed_members`]: the thread
 ///   side unless `turning(…)` says otherwise) replaced, after lowering, by its
 ///   TURN ENVELOPE (`turn_envelope_bands`): its final angle is not controlled (a hex
-///   head stops anywhere), so it is checked at every angle at once.
+///   head stops anywhere), so it is checked at every angle at once. So is what is fixed to it ([`turning`]).
 ///
 /// The view keeps its deliverable explicit (`scope_root`), since rewritten thread
 /// subtrees leave unreferenced nodes behind. Real geometry (exports, the retention
@@ -2988,7 +2992,33 @@ pub fn turn_core_bands(
     member: crate::ir::ShapeId,
     frame: &Transform,
 ) -> (Vec<EnvelopeBand>, Vec<EnvelopeBand>) {
+    let core = trace_core(design, member, frame);
+    (core.keep, core.remove)
+}
+
+/// What is traced of a solid at every angle about an axis.
+struct TracedCore {
+    /// [`turn_core_bands`].
+    keep: Vec<EnvelopeBand>,
+    remove: Vec<EnvelopeBand>,
+    /// Something the solid is made of was left out.
+    left_out: bool,
+    /// Where threads are in it: from where to where along the axis, and how far out. `None`: that is not known of all of them.
+    threads: Option<Vec<(f64, f64, f64)>>,
+}
+
+fn trace_core(design: &Design, member: crate::ir::ShapeId, frame: &Transform) -> TracedCore {
     use crate::ir::ShapeKind as K;
+    let mut left_out = false;
+    let threads_in = |of: crate::ir::ShapeId| -> std::collections::BTreeSet<crate::ir::ShapeId> {
+        let used = crate::dfm::reachable(design, &[of]).into_iter();
+        used.filter(|id| design.threads.iter().any(|t| t.shape == *id))
+            .collect()
+    };
+    // Those not come to yet, and whether one stands where that is not known.
+    let mut unseen = threads_in(member);
+    let mut lost = false;
+    let mut threads: Vec<(f64, f64, f64)> = Vec::new();
     let to_axis = frame.inverse();
     let mut keep: Vec<EnvelopeBand> = Vec::new();
     let mut remove: Vec<EnvelopeBand> = Vec::new();
@@ -3005,23 +3035,28 @@ pub fn turn_core_bands(
         };
         let g = to_axis.compose(&local);
         let mut keep_disc = |r: f64, z0: f64, z1: f64| {
-            if let Some((a, b)) = coaxial_span(&g, z0, z1) {
-                let (a, b) = (a + shrink, b - shrink);
-                if b > a {
-                    keep.push(EnvelopeBand {
-                        z0: a,
-                        z1: b,
-                        r,
-                        r_in: 0.0,
-                    });
-                }
+            let span = coaxial_span(&g, z0, z1).map(|(a, b)| (a + shrink, b - shrink));
+            match span.filter(|(a, b)| b > a) {
+                Some((z0, z1)) => keep.push(EnvelopeBand {
+                    z0,
+                    z1,
+                    r,
+                    r_in: 0.0,
+                }),
+                None => left_out = true,
             }
         };
         if let Some(t) = design.threads.iter().find(|t| t.shape == id) {
-            if t.kind == crate::ir::ThreadKind::Screw {
-                let r = crate::printed_thread::feature_radii(t).bottom;
-                keep_disc(r, 0.0, screw_core_length(t));
+            let r = crate::printed_thread::feature_radii(t);
+            let is_screw = t.kind == crate::ir::ThreadKind::Screw;
+            if is_screw {
+                keep_disc(r.bottom, 0.0, screw_core_length(t));
             }
+            match coaxial_span(&g, 0.0, t.length).filter(|_| is_screw) {
+                Some((z0, z1)) => threads.push((z0, z1, r.major)),
+                None => lost = true,
+            }
+            unseen.remove(&id);
             continue;
         }
         let inputs = &shape.inputs;
@@ -3052,8 +3087,9 @@ pub fn turn_core_bands(
                     }
                     _ => None,
                 };
-                if let Some(r) = r {
-                    keep_disc(r, 0.0, height.value);
+                match r {
+                    Some(r) => keep_disc(r, 0.0, height.value),
+                    None => left_out = true,
                 }
             }
             K::Union | K::Fuse => {
@@ -3072,10 +3108,15 @@ pub fn turn_core_bands(
                     // Removed SOLID: a band's empty bore would leave material in a subset.
                     match turn_envelope_bands(design, tool, &tool_frame) {
                         Ok(b) => {
+                            let cut = threads_in(tool);
+                            if !cut.is_empty() {
+                                threads.extend(b.iter().map(|b| (b.z0, b.z1, b.r)));
+                                unseen.retain(|t| !cut.contains(t));
+                            }
                             tools.extend(b.into_iter().map(|b| EnvelopeBand { r_in: 0.0, ..b }))
                         }
                         Err(_) => {
-                            bounded = false;
+                            (bounded, left_out) = (false, true);
                             break;
                         }
                     }
@@ -3105,6 +3146,8 @@ pub fn turn_core_bands(
                         r_in: 0.0,
                     });
                     stack.push((blank, local, shrink));
+                } else {
+                    left_out = true;
                 }
             }
             K::Fillet { radius } | K::FilletIn { radius } | K::FilletEdges { radius, .. } => {
@@ -3120,7 +3163,7 @@ pub fn turn_core_bands(
                 }
             }
             // anything else keeps nothing (a subset by omission)
-            _ => {}
+            _ => left_out = true,
         }
     }
     let ord = |a: &EnvelopeBand, b: &EnvelopeBand| {
@@ -3130,7 +3173,12 @@ pub fn turn_core_bands(
     };
     keep.sort_by(ord);
     remove.sort_by(ord);
-    (keep, remove)
+    TracedCore {
+        keep,
+        remove,
+        left_out,
+        threads: (unseen.is_empty() && !lost).then_some(threads),
+    }
 }
 
 /// The axial span `z0..z1` (local `+Z`) of a placement `g` in the axis frame, when its axis
@@ -3372,6 +3420,8 @@ pub struct UntracedTurn {
     pub why: String,
     /// `true` on the retention (subset) view: its turn CORE; else its turn ENVELOPE.
     pub core: bool,
+    /// Whether it is the part with the thread; else it turns with that one, or beside it.
+    pub own: bool,
 }
 
 impl UntracedTurn {
@@ -3382,6 +3432,13 @@ impl UntracedTurn {
         } else {
             "turn envelope"
         };
+        if !self.own {
+            return format!(
+                "a printed screw turns part #{} `{}` against the others, and it is there at its modeled \
+                 angle only ({})",
+                self.member, self.name, self.why
+            );
+        }
         format!(
             "screwed part #{} `{}` stands at its modeled angle only (its {what} cannot be built: \
              {}; W0771)",
@@ -3406,8 +3463,11 @@ impl UntracedTurn {
         };
         crate::diag::Diagnostic::warning(
             format!(
-                "the {what} of screwed part #{} `{}` cannot be built ({}): {consequence}",
-                self.member, self.name, self.why
+                "the {what} of {}part #{} `{}` cannot be built ({}): {consequence}",
+                if self.own { "screwed " } else { "" },
+                self.member,
+                self.name,
+                self.why
             ),
             design
                 .shapes
@@ -3427,97 +3487,66 @@ pub fn untraced_note(untraced: &[UntracedTurn], members: &[usize]) -> Option<Str
         .map(UntracedTurn::note)
 }
 
-/// Replace every SCREWED member's placed handle by its turn envelope (`check_view`
-/// designs only; its turn core on the retention view). Returns the members whose envelope
-/// / core could not be traced — they stay at their modeled angle (`W0771`, see
-/// [`UntracedTurn`]).
+/// Replace the placed handle of every member that a printed screw turns, or that is fixed to one of these
+/// ([`turning::Turns`]), by its turn envelope (`check_view` designs only; its turn core on the retention view): what it is
+/// for all that does not turn with it. Returns how the members stand to each other, and those whose envelope / core could
+/// not be traced: they stay at their modeled angle (`W0771`, see [`UntracedTurn`]).
 pub fn substitute_turn_envelopes(
     design: &Design,
     backend: &mut impl crate::geom::GeometryBackend,
     placements: &mut crate::geom::Placements,
-) -> Vec<UntracedTurn> {
-    let mut untraced = Vec::new();
-    if !design.check_view || design.screws.is_empty() {
-        return untraced;
+) -> (turning::Standing, Vec<UntracedTurn>) {
+    match design.check_view && !design.screws.is_empty() {
+        true => turning::Standing::build(design, backend, placements),
+        false => Default::default(),
     }
-    let graph = crate::assembly::build_graph(design);
-    let solved = crate::assembly::solve(design, &graph);
-    let names = crate::assembly::member_display_names(design, &graph);
-    let core = design.view_subset;
-    for (member, iface, _) in screwed_members(design, &graph) {
-        let Some(part) = graph.parts.get(member) else {
-            continue;
-        };
-        let skip = |why: String| UntracedTurn {
-            member,
-            shape: part.shape,
-            name: names
-                .get(member)
-                .cloned()
-                .unwrap_or_else(|| format!("part #{member}")),
-            why,
-            core,
-        };
-        let frame = match crate::assembly::interface_member_frame(design, iface, part.shape) {
-            Ok(Some(f)) => f,
-            _ => {
-                untraced.push(skip("its thread frame cannot be derived".into()));
-                continue;
-            }
-        };
-        let Some(world) =
-            crate::assembly::world_interface_frame(design, &graph, &solved, iface, member)
-        else {
-            untraced.push(skip(
-                "its thread's solved world frame cannot be derived".into(),
-            ));
-            continue;
-        };
-        if design.view_subset {
-            // The retention view: the turn CORE (a subset).
-            let (keep, remove) = turn_core_bands(design, part.shape, &frame);
-            let built = (|| -> crate::geom::GeometryResult<Option<crate::geom::Handle>> {
-                if keep.is_empty() {
-                    return Ok(None);
-                }
-                let k = build_bands(backend, &keep, &world)?;
-                if remove.is_empty() {
-                    return Ok(Some(k));
-                }
-                let r = build_bands(backend, &remove, &world)?;
-                Ok(Some(backend.cut(k, r)?))
-            })();
-            match built {
-                Ok(Some(h)) => {
-                    for slot in placements.iter_mut().filter(|(s, _)| *s == part.shape) {
-                        slot.1 = h;
-                    }
-                }
-                // Nothing kept at every angle: the part's own geometry stays — at its modeled
-                // angle it may stop what the part at another angle would not, so the
-                // retention proofs never count it (W0771).
-                Ok(None) => untraced.push(skip("nothing of it is kept at every angle".into())),
-                Err(e) => untraced.push(skip(format!("the kernel failed: {}", e.message))),
-            }
-            continue;
-        }
-        let bands = match turn_envelope_bands(design, part.shape, &frame) {
-            Ok(b) => b,
-            Err(why) => {
-                untraced.push(skip(why));
-                continue;
-            }
-        };
-        match build_bands(backend, &bands, &world) {
-            Ok(h) => {
-                for slot in placements.iter_mut().filter(|(s, _)| *s == part.shape) {
-                    slot.1 = h;
-                }
-            }
-            Err(e) => untraced.push(skip(format!("the kernel failed: {}", e.message))),
-        }
+}
+
+/// A band read off a mesh is one of its own where it is so much (mm) wider than those that were traced.
+const WIDER_MM: f64 = 0.1;
+
+/// What the solid `member` keeps at every angle about the axis `frame` ([`turn_core_bands`]), standing at `world`,
+/// where it is drawn as `solid`: what cannot be traced of it is read off that. `None`: nothing.
+fn build_turn_core(
+    design: &Design,
+    (member, solid): (crate::ir::ShapeId, Option<crate::geom::Handle>),
+    (frame, world): (&Transform, &Transform),
+    backend: &mut impl crate::geom::GeometryBackend,
+) -> crate::geom::GeometryResult<Option<crate::geom::Handle>> {
+    let core = trace_core(design, member, frame);
+    let (keep, remove) = (core.keep, core.remove);
+    let mut more = match solid.filter(|_| core.left_out) {
+        Some(solid) => turning::kept_bands(backend, solid, world),
+        None => Vec::new(),
+    };
+    if !design.view_subset {
+        // (There a thread is drawn without its groove, which is somewhere else at each angle.)
+        let threads = core.threads.map(|t| t.into_iter().fold(more, empty_bore));
+        more = threads.unwrap_or_default();
     }
-    untraced
+    more.retain(|b| {
+        let known = |k: &EnvelopeBand| k.z0 <= b.z0 && b.z1 <= k.z1 && b.r <= k.r + WIDER_MM;
+        !keep.iter().any(known)
+    });
+    let mut parts = Vec::new();
+    if !keep.is_empty() {
+        let core = build_bands(backend, &keep, world)?;
+        parts.push(match remove.is_empty() {
+            true => core,
+            false => {
+                let gone = build_bands(backend, &remove, world)?;
+                backend.cut(core, gone)?
+            }
+        });
+    }
+    if !more.is_empty() {
+        parts.push(build_bands(backend, &more, world)?);
+    }
+    match parts[..] {
+        [] => Ok(None),
+        [only] => Ok(Some(only)),
+        _ => backend.fuse_many(&parts).map(Some),
+    }
 }
 
 /// Build envelope `bands` (in an axis frame) as one solid placed at `world`.

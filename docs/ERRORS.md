@@ -824,7 +824,8 @@ panel_mount(plate.hole, stud.flange, hex_nut(M8));               // [E0506] no `
 Fires when (a) `glue`/`nest`/`panel_mount` names an interface with no locator — these joints are
 defined by their mating faces, so there is no `+Z` fallback; (b) any connector joins a located and an
 un-located interface; (c) a gear mesh is located (it is placed by its center distance); or (d) a part
-is held by both located and un-located connectors (no coherent pose or DOF frame).
+is held by both located and un-located connectors (no coherent pose or DOF frame), also inside of a
+group that is moved as a whole.
 ```
 provide(tray.pocket, Seat { d: 20.0mm });           // no locator
 nest(tray.pocket, disc.seat);                        // [E0358] `pocket` has no locator
@@ -906,6 +907,14 @@ export says `E0369` also for a height that only a measurement tells: it has no e
 `E0369`, told by every command that compiles the design. `datum check` accepts it, since nothing it judges
 needs the place. **Fix:** as for `E0369`.
 
+#### W0418 — a group is one part for this command (warning)
+A group that is moved as a whole (`assembly(wall, move(union(base, lid), …))`) is its parts for `datum check`,
+`assembly`, `verify`, `optimize`, `build`, `export`, `bom` and `draw`
+([LANGUAGE.md §9.1](../LANGUAGE.md#91-located-interfaces-and-frame-mated-connectors)). The viewer, `datum simulate` and
+`datum robot-plan` take it for one part: they show, move and plan it as one and say nothing of what joins its
+parts. The two commands end with exit `3`, since what is not looked into is no pass.
+**Fix:** list the parts in `assembly(…)` by themselves, or read what `datum assembly` says of them.
+
 #### E0335 — too many groups inside one another (genuinely fires, `check`)
 Connectors place the parts of a group inside a part (`E0338`), and the groups in it come first. Each group
 that is inside another one costs one more evaluation of the design, and after 128 of them this is the error,
@@ -956,8 +965,8 @@ glue(base.bottom, feet.top);      // the feet were built somewhere else
 emit assembly(base, feet);        // [E0337] `feet` is two parts
 ```
 **Fix:** provide the interface on one of the parts and connect the others to that one, or make one
-body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is one member and is
-seated as one, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
+body of them with `fuse`. A group that is moved as a whole (`move(feet, …)`) is
+seated as one, by the part that its interface is on, also when `foot_a` and `foot_b` are listed beside it, wherever the assembly puts these.
 
 #### E0359 — too many copies to count (`bom`)
 `datum bom` counts a connector's hardware at every place of the machine where its two parts are
@@ -1003,16 +1012,24 @@ nothing keeps its own `E0723` / `E0794`.
 **Fix:** provide the interface on the other part, or leave the connector out.
 
 #### E0366 — a nested part is not retained, or a part can slide off its pin / guide (genuinely fires, `datum assembly`)
-`nest(pocket, part)` does not hold the part against lifting OUT of its pocket or spinning in it.
-`datum assembly` proves both with real geometry: the part, swept out along the nest axis, must hit a
-member that is ground or anchored to ground WITHOUT the part (never the pocket's own body); and it
-must be axisymmetric about the axis (a round coil) or form-locked by its pocket (a square board).
-What a part made of bodies round about that one axis is; else the part turned by 10° must fill its own
-place, but for a millionth of it and never more than 0.01 mm³. Where more is missing, but no more than
-that millionth or than lies within 0.00001 mm of its surface (nearer than that the kernel takes two faces
-for one), the claim is `INDETERMINATE`.
-The diagnostic names the free motion in world terms, e.g. `part #1 is not retained in its nest: it
-is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`.
+`nest(pocket, part)` says that a part lies in a pocket; `datum assembly` shows on the finished geometry that it
+stays there. Lifted along the nest axis, it must run into something while the pocket still holds it to the
+side, wherever its play lets it be; and it must be round about the axis or stopped in its turn by the pocket.
+The pocket and what it runs into must be ground or held to ground WITHOUT the part.
+What a part made of bodies round about that one axis is; else the part turned by 10° and by 6.18° must fill
+its own place, but for a millionth of it and never more than 0.01 mm³.
+The diagnostic names a motion that is shown free, e.g. `part #1 is not retained in its nest: it
+is free against lifting out along (0.000, 0.000, 1.000) — nothing blocks it from lifting out`, or ``… it is free
+to move to the side along (0.000, -1.000, 0.000) — nothing of part #0 (`base`) holds it to the side``: give the
+pocket a wall there. It is free to spin where it can turn by 45° from where it stands.
+What is neither is `INDETERMINATE` (exit `3`):
+- ``… there its pocket leaves it room to move sideways, and moved to the side it may pass that stop``: let the
+  lid reach farther over the part than its play, or make the pocket closer.
+- ``… beyond the length its pocket is proven to hold it to the side …``: the part is out of its pocket before it
+  meets the lid. Bring the lid down, or make the pocket deeper.
+- ``… it is not shown that its pocket stops its turn``: a part with many teeth or flats in a round pocket. Give
+  both a flat, or make the part round.
+
 A part in the way whose OWN claim is not proven (a carriage whose stop lies past its path's end)
 holds nothing, but does not leave the nested part loose either: that claim is `INDETERMINATE`,
 naming the part, until the other one is decided.
@@ -1055,9 +1072,9 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   its own way. Close that room, or let the stop reach across all of it.
 - ``… its guide leaves it free to turn, and turned it may pass what is in its way``: a `rail` on a round
   guide only. Key it, give it a second guide, or make the stop round about the axis.
-- ``… its guide is neither shown to hold its turn nor to leave it free all the way round …``: a `rail`
-  whose guide, or something else of the frame, stops the turn only far from where the carriage is drawn.
-  Give it a guide with less play in the turn, or make the stop round about the axis.
+- ``… with its `rail` turned by …deg nothing is seen in its way, and nothing shows that its guide stops its
+  turn``: the same, with an angle at which it passes the stop. That something not drawn (a cord, a belt)
+  holds the turn does not count for a stop.
 - ``… beyond the length it is proven held on its pin / guide``: the stop is met only where the pin is no
   longer shown to hold the part. Move the stop nearer, make the pin longer, or make its end thicker
   than the slot in the hub.
@@ -1135,11 +1152,11 @@ put them in, but to loosen them you have to take `cover` (part #2) off first
 **Fix:** nothing, when that is meant. To reach the bolts at any time, give the cover holes over
 their heads (at least as wide as the head + 2 mm for the tool), or move them out from under it.
 
-A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is `NO-ORDER`, and the
-command exits `1`. The report names the part in the way of the bolt or of its tool. That can be one
-of the two parts it holds: a roof over its head, a hole that is missing or too short for the shank,
-or one in the part under the head that is narrower than the bolt (only the part it is screwed into
-may have a core hole).
+A bolt that can never go in is no warning: it is `OBSTRUCTED`, the order is [`NO-ORDER`](#no-order), and the
+command exits `1`. That is said where it is proven of the bolt itself: one of the two parts it holds is a roof over its
+head or has no hole for it (only the part it is screwed into may have a core hole), it stands in a third part, or it does
+not reach its thread. Where only no way in was found for it, past a part that might go in later, it is INDETERMINATE and
+the command exits `3`. The report names the part in the way of the bolt or of its tool.
 
 So is a bolt that is too short: one that ends before the part it is screwed into begins, from where its
 head really comes to rest (on a wall beside its seat, say, or on a washer). No tool and no order helps
@@ -1810,7 +1827,8 @@ turn to its assembly pose and push — is blocked by other geometry (a bridge ov
 a post in the turn's way), so `build -o` / `export` / `assembly -o` write nothing. The message
 carries the insertion-order detail (the trapped parts). The verdict is part of each affected
 joint's own verdict: its line in the gate (`joint #0 … : FAIL`) and the `assembly` line of the
-proof table never read PASS while the write is refused. A ride's chain that cannot be put
+proof table never read PASS while the write is refused. It is proven (the message ends with `proven: …`): where a way was
+only not found, for example past a third part, that is `W0721`, exit `3`. A ride's chain that cannot be put
 together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the gate and on the
 joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
 parts.
@@ -1953,6 +1971,8 @@ retention view it is no stop, and a slide-off / lift claim it would hold is INDE
 Printed by `datum assembly`, by the gate, and with the obligations of `verify` / `build -o` /
 `export`; the command exits `3`. **Fix:** build the screwed part from coaxial primitives
 (cylinders, a regular-profile head, cuts of those).
+What is only fixed to a screwed part turns with it (LANGUAGE.md §9.5) and is read off its mesh, whatever it is built from; one
+that has no mesh gets the same warning.
 
 The same bound decides where a printed screw's thread may engage: the thread zone is forgiven
 without the thread's core and without wherever the screw's other material stands or passes
@@ -2040,7 +2060,8 @@ metal), the Lipschitz certifier's budget, a locked socket / collar printed in an
 its lock's printability claim does not cover (`E0744`'s note), or (kernel) no kernel /
 `DATUM_JOINT_KERNEL=off` / an unmeasurable geometry / a free motion that cannot be certified
 within its pose budget, or a part whose rest cannot be told from its joint feature: solids that a
-`union` put together (weld them with `fuse`), or a mesh that faces inwards.
+`union` put together (weld them with `fuse`), or a mesh that faces inwards; or no way in was found for a part of the
+machine, and nothing shows that there is none ([INDETERMINATE](#indeterminate)).
 `build -o` / `export` / `assembly -o` then write nothing and exit `3` unless
 `--allow-indeterminate`. A pull of the cross-check that the kernel cannot measure is still decided
 where the parts' collision meshes prove it blocked.
@@ -2702,7 +2723,8 @@ moments report them:
 - **`datum assembly`** (and every write): the chain's open assembly — `E0763` a snap onto the
   open chain blocked, `E0764` a link that cannot get into the track, `E0767` no room for the
   closing snap's stroke, `E0765` / `E0766` a threaded
-  chain colliding / over-bending along the path.
+  chain colliding / over-bending along the path. These are proven where the chain or its track is itself in the way, or
+  parts stand in each other; past anything else that is `W0750` (exit 3), for that might go in after the chain.
 
 #### E0750 — bad `ride` / `tensioner` argument (typeck / eval)
 Wrong arity or type, a path that is not a `closed_point_path` (`` a ride's chain is a closed loop,
@@ -2892,10 +2914,12 @@ between samples (the loop might not close there — the verdict is INDETERMINATE
 past it would have been `E0758`), or a
 clearance could not be measured / certified (no kernel, a pair closer than the motion bounds
 resolve); or, at `datum assembly`, a step of a ride chain's assembly (a snap path, a lay-in /
-entry, a threaded clearance or joint range) could not be shown. A threaded ride also needs
+entry, a threaded clearance or joint range) could not be shown, or ran into something other than the chain and its
+track, which might go on after the chain (what `E0763`–`E0767` say where that is proven). A threaded ride also needs
 the circulation to certify at least 0.0002 mm of clearance between each link body and static
 structure. A smaller or unmeasured margin blocks `assembly` and geometry writes with exit 3.
-The diagnostic reports the margin. With `--allow-indeterminate`, the command can write and still exits 3.
+The diagnostic reports the margin. A pair may also be undecided for a bolt on one of its parts alone: its nut
+may be turned any way, or it has no locator (give both its interfaces one). With `--allow-indeterminate`, the command can write and still exits 3.
 **Fix:** usually more margin (a wider range, more clearance, more travel); with no kernel, run in
 a build with a kernel.
 
@@ -2981,8 +3005,8 @@ parameters is stated, never dropped.
 
 #### W0910 — a subtree is exported as a frozen body (warning)
 A shape (and everything it is built from) has no parametric feature form — a gear, an imported
-solid, a `pocket_to_fit`, an insertion bevel or channel, a joint's generated geometry, or a
-construct the target cannot express — so it is exported as its EXACT geometry at export (a
+solid, a `pocket_to_fit`, an insertion bevel or channel, a `swept_volume`, a joint's generated
+geometry, or a construct the target cannot express — so it is exported as its EXACT geometry at export (a
 frozen B-rep body). It does not follow the named parameters: changing one in the target CAD
 program leaves the body as it was. Message: ``gear #4 is exported as a FROZEN body (its exact
 geometry at export): it does not follow parameters `m`, `w` — a change of them needs a
@@ -3160,8 +3184,10 @@ export without `--strict`.
 #### E0921 — an assembly pose cannot be derived
 A member has no connector path to ground (no solved pose), or a fastener / panel nut cannot be
 placed (its mate frame or the clamped part's extent cannot be derived) — the cases `datum assembly
--o` refuses with `E0503` / `E0504` / `E0507`. Nothing is written, exit 1. **Fix:** connect the
-member (`datum assembly` names the loose part); see `E0503` – `E0507`.
+-o` refuses with `E0503` / `E0504` / `E0507`. Also a group that is moved as a whole with a joint that moves, or
+a spring, between two of its parts: the export would make one part of it and lose that. Nothing is written,
+exit 1. **Fix:** connect the member (`datum assembly` names the loose part), or list the parts of the group in
+`assembly(…)`; see `E0503` – `E0507`.
 
 #### E0922 — the target cannot build the exported model
 The target refused the model even after freezing every component it reported (a construct outside
@@ -3438,6 +3464,51 @@ have (`` the active hub has no project `X` — --into names a folder of an exist
 never makes one) ``) — a lookup never makes the project. Nothing changed, exit 1. **Fix:** the
 project's exact name, or make it in Fusion first.
 
+### Swept volumes — `E0966`, `E0967`, `W0967` (`swept_volume`, LANGUAGE.md §8.1)
+
+#### E0966 — a swept volume without a direction or a travel (geom)
+`swept_volume(solid, dx, dy, dz, travel[, clearance])` got the direction `(0, 0, 0)`, a travel that is not
+greater than 0 mm, or a negative clearance. **Fix:** name the way the part moves (`0, 0, 1` for up; any
+length will do) and how far, and leave the clearance out if there is to be none.
+
+#### E0967 — the swept volume cannot be built (geom)
+The message says which of these it is:
+- `the part has a gap of 10 mm along the move; it must travel at least that far`: with a shorter travel the space it passes
+  through has a hollow inside, which `swept_volume` does not build. The gap is a void, a groove or a hole across the move, or
+  lies between two bodies one over the other or side by side, and is measured where it is widest (what would stay empty by no
+  more than 0.002 mm, up or sideways, is filled). Where two bodies, or two parts of one, only touch beside each other, seen
+  along the move, the travel has to close it wholly. **Fix:** let it travel at least as far as the message says. For a cavity
+  that a part goes into from outside, the depth of the cavity is more than enough.
+- `the part is not a closed manifold solid`: it has an open side, or it touches itself along an edge, as two boxes that share
+  only an edge do. **Fix:** close it, or let the bodies overlap or stay apart.
+- `the clearance cannot be added to this part`: the part could not be grown. It has an inner tip (a blind hole that ends in a
+  point), or a face turns so tightly that the one beside it cannot be made, as in narrow tubes and at sharp kinks, or the grown
+  faces could not be cut where they run through each other. The message says why, and near which place. **Fix:** round it,
+  make the clearance a little larger or smaller, or leave it out.
+- `the swept volume could not be built exactly: …`: no attempt gave a valid solid that is the volume of the part and that a
+  block can be cut with (`a block cannot be cut with it: …`). The message says what was wrong and near which place, and for
+  places that could not be mended (`W0967`) how wide a flat post would have to be that covers them; no program can ask for
+  such a post yet. `the result differs from the part at 3 of 35641 places` is one of these reasons: a wall or a face of it is
+  not where the part ends (what this comparison finds, and what not: LANGUAGE.md §8.1). `the grown part is 0.2962 mm from the
+  part, less than the clearance, at 142 of 3521 places` is another, or `a wall is …`: with a clearance the result is held against
+  the part as well, and may be nearer to it than the clearance by 1 % of that and at most 0.002 mm. Mostly an edge is to blame that is
+  a ridge at one end and a valley at the other, or a valley about as tight as the clearance beside faces that meet at a flat
+  angle. **Fix:** a direction a few degrees off, and for the clearance another one, a little larger or smaller. If the part comes
+  out of a file, look at how well its faces meet: where they are more than about 0.00001 mm apart along an edge, the volume often
+  does not come out.
+- The same with `the steps of work for a part of this size ran out after 1 attempt(s), while it was mended`: the work for one
+  part has a limit, which grows with its faces. It counts steps, not time. **Fix:** as above. A part that is stopped before
+  anything was found wrong with it is `E0519`.
+
+With the C++ kernel there is no `swept_volume`, and every one is this error.
+
+#### W0967 — a swept volume is a hair larger than the exact one (warning)
+At single places, where several faces that stand nearly upright to the move meet, their borders did not come together, and one
+face was carried on over the others, over some hundredths of a millimetre. A mended place lies at most 0.002 mm outside of the
+exact volume. The warning says at how many places, how far and where the widest is. A result out of the geometry cache gives
+the warning again. What the rest is exact to: LANGUAGE.md §8.1. **Fix:** none is needed. A direction a few degrees off may
+have no such places.
+
 ### Parameter descriptions — `E0960`, `W0960`–`W0962` (`///` doc comments, LANGUAGE.md §1.1, docs/targets/FUSION.md §3.4)
 
 #### E0960 — a parameter, field or context is described twice (parse)
@@ -3581,16 +3652,19 @@ under the grounded coil end or at the stop contact.
 The posed stock-tolerance envelope overlaps a member, fastener, nut or other spring.
 An overlap confined to a seat's terminal slice is checked against the exact ground coil
 and its verified local bearing allowance. An obstruction can also enter the verified guide's
-active-turn bow envelope.
+active-turn bow envelope. What a printed screw turns past the spring is taken at every angle of that and named so
+(`… (at some angle of its printed screw)`, LANGUAGE.md §9.5).
 
 **Fix:** remove the intrusion or increase clearance throughout the working travel.
 
 #### E0840 — spring mounting is obstructed
 
-Every supported installation order has a witnessed obstruction or impossible
-stroke. The diagnostic identifies the spring and the blocked action.
+A machine with this spring goes together in no order, and that is proven ([`NO-ORDER`](#no-order)): the
+message ends with the proof (`proven: …`): one of the two seats of a coil is itself in the way of its closing
+stroke, or two parts stand in each other. An action that is
+blocked in every order datum has tried, on the ways it knows, is no proof: that is `W0832`, INDETERMINATE.
 
-It is also the verdict of a proven GUIDE CONFLICT ("no mounting order among datum's
+So is a GUIDE CONFLICT ("no mounting order among datum's
 moves: … may compress printed coil spring #n only with its guide … already fastened to
 the first seat …, but with … in, … cannot go in"): a printed coil whose guide is a third
 part, where the closing member must compress the coil with the guide already fastened to
@@ -3608,11 +3682,9 @@ each guide can bring their own pre-assembled group. The search verifies the benc
 and sweeps the groups and their hardware. For a full coaxial lead-in up to 45° from the
 guide axis, datum can verify a centered carry. The instructions require keeping the coils
 within 0.1 mm radially of their axes and the sweep checks the widened coil envelopes.
-The carry is refused, with a witness and
-so NO-ORDER, only when a guide is too short to reach into the coil's turns at the start of the
+The carry is refused, with a witness, when a guide is too short to reach into the coil's turns at the start of the
 stroke ("… short of spring #N's active turns …: the loaded turns there would ride on no
-guide"). Everything else it cannot prove leaves it unproven (`W0832`, INDETERMINATE), with the
-reason: a guide that does not touch the closing member in the finished assembly ("does not
+guide"). Everything else it cannot prove leaves it unproven, with the reason: a guide that does not touch the closing member in the finished assembly ("does not
 touch … (X mm apart)": it is no stop, though it might still go in on its own through the held
 member, a carry datum does not plan); a guide the closing member is not measured bearing on
 along the push ("is not measured bearing on …": pushing it is not proven to carry the member
@@ -3800,13 +3872,17 @@ A measured gap that shifts the settled placement beyond the pose tolerance also 
 indeterminate. Align the bearing locators to the finished planes in that case.
 A printed leaf stays unmeasured, too, where solids of its host overlap and their volume is known only
 between two bounds (LANGUAGE.md §8.2) that leave open whether the leaf and the rest make up the host.
+A spring that is nearer to the nut of a bolt than its corners, but not nearer than its flats, is undecided too:
+how the nut is turned is not known.
 
-**Fix:** provide measurable finished solids and run with a geometry backend.
+**Fix:** provide measurable finished solids and run with a geometry backend; keep a spring clear of a nut's corners.
 
 #### W0832 — spring mounting path could not be certified
 
-The bounded mounting search could not establish clearance or a supported
-transition, prove that the closure can hold preload, or finish within its cap.
+The bounded mounting search found no order, and nothing shows that there is none: it could not establish
+clearance or a supported transition, met something on every way it tried, could not prove that the closure can hold
+preload, or did not finish within its cap. The line on the order begins with `no way found for …`
+([INDETERMINATE](#indeterminate)).
 For a stalled search, the diagnostic gives the number of verified withdrawals
 at the deepest state it reached and describes the candidate it could not use.
 Other mounting orders can remain open for verification.
@@ -3818,7 +3894,8 @@ Where a part finds no way in even with every other part gone that can go, the li
 turns is bounded, so this is no proof that there is none. Where it says they were not looked for
 (as for a part that takes a spring), only straight ways and ways round a
 corner were tried. Give the part a way, or change what it does not get past. Where that is a bought
-part that the machine stands in, write the `place(cord);` that the line ends with.
+part that the machine stands in, write the `place(cord);` that the line ends with. Where the part stands
+in another one, no way ends there: the line ends with `proven: …` and names the two.
 
 Environment geometry (`reference(…)`, imports) that is fixed to one part or nested with it goes
 along with that part and is in the way like it; what is fixed to several parts or to none has a
@@ -3850,8 +3927,8 @@ part that fastens the stand; a printed leaf whose pad is stopped only by its fin
 stop waits for the last part of the order). The coil's guide
 must be fastened to the first seat before the closing member compresses the coil, held or
 not ("printed coil guide must be fixed to the first seat during installation"); when the
-closing member provably cannot go in once that guide is in, the verdict is the determinate
-`E0840` guide conflict instead of a search stall, unless its guides can CARRY it in (see
+closing member is blocked on every straight path once that guide is in, the verdict is a
+guide conflict instead of a search stall, unless its guides can CARRY it in (see
 `E0840`); the carry is planned in the instructions ("Bring `lid` in … to 2 mm short of its
 place … Push `rod1` in … until its stop meets `lid`. Then push … together 2 mm further").
 W0832 names a carry that is not proven (the full list is under `E0840`): a guide that touches
@@ -5249,7 +5326,41 @@ measured failure — not a false alarm.
 | **0** | `ExitCode::SUCCESS` | Accepted / verified: compiled, and (for verify/build/assembly) every obligation/check was **measured and PASSED**. |
 | **1** | `ExitCode::FAILURE` | Rejected (**any** compile diagnostic of severity Error), OR a measured **hard FAIL**: a failed obligation discharge (D0001), a loose part / collision / obstructed fastener / no insertion order, OR a geometry build failure (including an unsupported `-o` extension). |
 | **2** | `ExitCode::from(2)` | Usage / I/O error in the **invocation itself**: a **missing entry `<PATH>`** (caught uniformly by `missing_file_guard` for `check`/`build`/`verify`/`assembly`/`export`/`bom`, and by `read_source` for `lex`, BEFORE the loader); the internal "no IR" guard; multiple `emit`s with a single `-o` (cannot disambiguate which deliverable to write — `datum export -o <dir>` writes them all; for `datum assembly -o`: several emitted assemblies); `export -o` not a directory (`E0508`) or nothing to fabricate (`E0509`); optimizer argument-parsing errors. (clap argument errors also exit 2.) |
-| **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result). Distinct from 1 so CI never green-lights an unmeasured design. |
+| **3** | `EXIT_INDETERMINATE` | **INDETERMINATE — unmeasured**: no hard fail, but one or more obligations/checks could not be confidently measured (geometry build failed to measure, a kernel-free build, or a near-boundary result), or no way in was found for a part and nothing shows that there is none. Distinct from 1 so CI never green-lights an unmeasured design. |
+
+### NO-ORDER
+
+`datum assembly`: there is no order in which the parts go in, whatever is tried. The line ends with the proof
+(`proven: …`), in `--json` its `reason`:
+
+- `bolt-does-not-fit`: the bolt is too short, or has no place in the two parts it holds. Take another length, or cut the hole.
+- `tool-blocked`: a part that the bolt holds is over its head. Open that part above the bolt.
+- `joint-blocked`, `chain-blocked`: a snap or keyed joint, or a ride's chain, goes together in one way, and its own parts are in
+  that. Free the way of the push.
+- `parts-collide`: two parts, or a bolt with its washer and nut and a part, stand in each other in the finished machine; or
+  bolts need more holes than there are with nothing in their way. Move one, or cut room for it.
+- `spring-refused`: the spring itself is refused where it stands, with the code that is named.
+- `stroke-blocked`: a coil is pressed together between its two seats along its axis, and one of them is in the way of the
+  coil on that stroke. Clear the room of the coil up to its free length.
+- `never-apart`: no motion takes the two parts apart. Make the opening larger than what goes through, or cut one of the parts in two.
+
+Exit `1`. `build`, `export` and `verify` refuse a machine with retained joints then (`E0737`).
+
+### INDETERMINATE
+
+Not a pass, and no proven fault: exit `3`. The line says what is not known. Of the order in which the parts go in it says
+one of two things:
+
+- `INDETERMINATE: no way found for …`: datum has looked for a way in and has found none, which is no proof that there is
+  none. The line names the part, how far it comes when it is taken out of its place, in which direction, what is in its way
+  there, and what was tried. If a search ended at its limit of work, it says so. Free that way (a larger opening, a
+  part in two pieces, another place for the bolt), or try the way by hand, with a print or in the viewer: datum does not say
+  that the machine is wrong. In `--json`: `reason` (`no-way-found`, or `work-limit`), `part`, `farthest_mm`,
+  `direction`, `in_the_way`, and the same of the next parts in `others`.
+- `INDETERMINATE: insertion order is indeterminate: …`: something on the way could not be measured. It is named.
+
+`build`, `export` and `verify` of a machine with retained joints write nothing then (`W0721`), or with
+`--allow-indeterminate` the file, and exit `3` all the same.
 
 ### Per-command behavior (verified)
 

@@ -249,9 +249,10 @@ fn a_jointed_design_orders_its_screwed_part_by_its_turn_envelope() {
         stdout.contains("FAIL: parts #0 / #2") && stdout.contains("OUTSIDE the thread zone"),
         "{stdout}"
     );
-    // … and so does the insertion search: the bolt cannot be turned in next to it.
+    // … and so does the insertion search: no way is found to turn the bolt in next to it. (No proof: it may
+    // stand at an angle at which its head is clear.)
     assert!(
-        stdout.contains("NO-ORDER: no insertion order: parts #2 are trapped"),
+        stdout.contains("INDETERMINATE: no way found for `bolt` (part #2)"),
         "{stdout}"
     );
     assert!(!stdout.contains("ORDERED: "), "{stdout}");

@@ -182,6 +182,8 @@ pub mod stack_height;
 // The ASSEMBLED STEP export: every member at its solved pose + every bolted
 // fastener envelope as named, coloured solids in one STEP (E0502–E0504).
 pub mod assembly_export;
+// What is fitted into an assembly besides its parts: screws, washers, nuts.
+pub mod fitted;
 // Where a bolt's head comes to rest on a part, a mesh (STL) too, and where the part it is screwed
 // into begins.
 mod bearing;

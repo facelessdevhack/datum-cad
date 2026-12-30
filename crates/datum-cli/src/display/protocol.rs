@@ -38,9 +38,10 @@
 //!
 //! None of them writes anything else to stdout. All log to stderr.
 
+use datum_core::draw::{SectionAxis, SectionSpec};
 use datum_core::joints::JointName;
 use datum_view_proto::{
-    Answer, CameraSpec, ChainStep, ChunkId, ColorBy, Diagnostic, Query, QueryError, Scene,
+    Answer, Camera, ChainStep, ChunkId, ColorBy, Diagnostic, NamedView, Query, QueryError, Scene,
     SectionPlane, SourceRef,
 };
 use serde::{Deserialize, Serialize};
@@ -161,6 +162,80 @@ pub struct Reply {
     pub missing: Vec<Missing>,
 }
 
+/// Where one view of a picture looks from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "aim", rename_all = "snake_case")]
+pub enum Aim {
+    /// From `side`, seen from the model, upright ([`upright`]), framed on the nodes `fit`
+    /// (empty: on everything drawn).
+    Side {
+        side: [f64; 3],
+        fit: Vec<u32>,
+    },
+    Exact {
+        camera: Camera,
+    },
+}
+
+impl Aim {
+    /// One view from `side`; without one the four views of `datum draw`, laid out as it does:
+    /// the front view with the top view above it and the right view beside it.
+    pub fn from_side(side: Option<[f64; 3]>, fit: Vec<u32>) -> Vec<Aim> {
+        use NamedView::{Front, Iso, Right, Top};
+        let sides = side.map_or_else(
+            || [Top, Iso, Front, Right].map(NamedView::side).to_vec(),
+            |side| vec![side],
+        );
+        let aim = |side| {
+            let fit = fit.clone();
+            Aim::Side { side, fit }
+        };
+        sides.into_iter().map(aim).collect()
+    }
+}
+
+/// `v` as a direction that lengths and cross products can be taken of: as it is where its
+/// size allows that, else scaled. `None` for zero and for numbers that are not finite.
+pub fn usable(v: [f64; 3]) -> Option<[f64; 3]> {
+    let most = v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if !v.iter().all(|x| x.is_finite()) || most == 0.0 {
+        None
+    } else if (1e-3..=1e6).contains(&most) {
+        Some(v)
+    } else {
+        Some(v.map(|x| x / most))
+    }
+}
+
+/// A direction somebody typed to look from.
+pub fn side_given(side: [f64; 3]) -> Result<[f64; 3], &'static str> {
+    usable(side).ok_or("three finite numbers, not all zero")
+}
+
+/// The section plane at `spec` whose cut is seen from `side`: its normal points to that side. Seen
+/// along the plane, neither is better: as from `iso`.
+pub fn cut_towards(spec: SectionSpec, side: [f64; 3]) -> SectionPlane {
+    let i = match spec.axis {
+        SectionAxis::X => 0,
+        SectionAxis::Y => 1,
+        SectionAxis::Z => 2,
+    };
+    let side = usable(side).unwrap_or(side);
+    let length = side.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let along = side[i].abs() <= 1e-6 * length;
+    let sign = if along {
+        NamedView::Iso.side()[i]
+    } else {
+        side[i].signum()
+    };
+    let mut normal = [0.0; 3];
+    normal[i] = sign;
+    SectionPlane {
+        normal,
+        offset: sign * spec.offset,
+    }
+}
+
 /// A picture to draw.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RenderSpec {
@@ -169,9 +244,13 @@ pub struct RenderSpec {
     pub height: u32,
     /// One view each, side by side in a grid; empty: top, iso, front and right.
     #[serde(default)]
-    pub cameras: Vec<CameraSpec>,
+    pub cameras: Vec<Aim>,
     #[serde(default)]
     pub color_by: ColorBy,
+    /// The picture as the user sees it at the viewer instead of one that is told apart by
+    /// colour: shaded, the viewer's muted colour for each part, `color_by` then has no say.
+    #[serde(default)]
+    pub as_viewer: bool,
     /// Material on the positive side of the plane is cut away.
     #[serde(default)]
     pub section: Option<SectionPlane>,
@@ -185,6 +264,10 @@ pub struct RenderSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Legend {
     pub color_by: ColorBy,
+    /// Drawn as the viewer draws: the entries have no colours.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub as_viewer: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub background: String,
     /// Where each view is in the picture, pixels from the top left.
     pub views: Vec<LegendView>,
@@ -208,8 +291,10 @@ pub struct LegendView {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LegendEntry {
-    /// In plain words (`orange`).
+    /// In plain words (`orange`); empty for a picture as the viewer draws it, `hex` too.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub color: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hex: String,
     pub name: String,
     /// The part it belongs to; itself for a part.

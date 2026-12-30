@@ -92,6 +92,7 @@ State: **done**. Three hooks for tests are only declared, see below.
 | `offset_profile` | call | done | `MakeWireOffset` with round corners: one loop, or an error. |
 | `fillet_profile` | call | done | `MakeFillet2d`. The holes of a face stay; the C++ side refuses such a face. |
 | `face_surface_types` | call | done | |
+| `face_leans` | own | done | A measurement for tests: the smallest angle of each face against a direction. Not on the C++ side. |
 | `surface_patch`, `trim_surface` | call | done | `MakeFace` |
 | `stitch` | call | done | `occt_sewing`, `orient_closed_solid`, `primitives::sound_solid` |
 | `thicken` | call | done | `MakeThickSolid`, the simple one, `primitives::sound_solid` |
@@ -152,6 +153,50 @@ touch, and it can cut a solid out of another one of its own group that lies whol
 
 Whether a sweep runs into itself (`apart.rs`) is asked of `occt_brepextrema::nearest`. The C++ side asks `BRepExtrema_DistShapeShape` and
 confirms each answer, for that finds a distance of 0 between bodies that are apart.
+
+### The space a part moves through: `swept/`
+
+| function | kind | state | |
+|---|---|---|---|
+| `swept_volume` | own | done | `swept/mod.rs` explains the method and names its files. What is seen of the part from both ends of the move, on its own surfaces, and upright walls between. No boolean, no mesh. |
+| `swept_volume_with` | own | done | The same with a flat post where no face can be carried on. Not reachable from the language. |
+| `swept_mends` | own | done | Where a swept volume is not the exact one (`W0967`). |
+
+The C++ side has none, and says so (`E0967`). With a clearance the part is grown first, face by face (`swept/grower.rs`), not by the
+kernel's offset: that one can come out valid and still lack a piece, or run through itself.
+
+Several attempts are made (`swept/ladder.rs`), and none passes unchecked: the volume has to be a valid solid seen from both sides, is
+held against the part in the middles of triangles and 0.003 mm beside its walls and edges (`swept/check.rs`), with a clearance its
+distance from the part as it was given is measured all along its edges and on its faces (`swept/play.rs`: the grown part is not taken for
+right), and a block is cut with it once, by the boolean of a `cut` (`swept/cavity.rs`). A border that cannot be drawn does not end an attempt: it is noted with its place, so that
+the mending gets all places at once. A part with more than 5,000 faces is mended after its first attempt (`swept/mend.rs`) and refused if
+that does not do, any other after all of them. The lowering tells the user where, and the geometry cache keeps that beside the shape
+(`datum-core/src/geom/mends.rs`). All of it has a limit of work of its own, which grows with the faces of the part.
+
+Each of these questions is answered in one place, and nowhere a second time with a number of its own: two places that decide the same
+with two numbers contradict each other at some part, and the borders there do not close.
+
+| question | where |
+|---|---|
+| Are two corners one? | `is_one` in `table.rs`: for the corners, for borders between two, for walls that would be divided, for the vertices of the result |
+| Where is a corner? | `table.rs`: at the end of an edge or a fold, at a place on it, or where two of them meet in space. All borders are drawn between these places. No height is read off a face over a place of the map where a curve of that face goes through it. |
+| Where do two borders of one face meet? | `real_meeting` in `table.rs` |
+| Is a narrow region there at all? | `is_a_line` in `borders.rs` |
+| Where does a fold end? | `straight_on` in `curves.rs` |
+| One layer of a face over a place, or two? | `Search::from` in `locate.rs` |
+| How far from the clearance may something grown be? | `may_stray` in `grower.rs`: 1 %, and at most 0.002 mm. `held.rs` holds every grown edge and face against it and fits again what is off. |
+| How near to the part may a result be? | `least` in `play.rs`: the clearance less that, and less the 0.00002 mm that a curve of the sweep may be off. |
+| Do two faces go on into each other at an edge? | `is_flat` in `grower.rs` |
+| Does a corner need more than one arc between the same faces, or its own edges with roundings? | `find_arcs` and `part_corners` in `grower.rs`: only where more is missing than `may_stray` allows. A rounding for less only adds borders that run beside others by next to nothing. |
+
+Open:
+
+- How far the two faces of an edge are apart is not asked per edge. A file whose faces are more than about 1e-5 mm apart often does not
+  come out. The next step: a gap for every edge, and points and curves nearer than that are one, there only.
+- Lengths such as the distance at which points of the map are one are numbers, and do not follow from the size of the part: a part ten
+  times as large comes out less often.
+- The trial cut is made from one block, square to the move. A block that leans, or ends on a face of the volume, can still fail (E0417).
+- `datum assembly` does not check the fit of such a cavity.
 
 ### Volumes, areas, boxes: `volumes.rs`, `bounds.rs`
 

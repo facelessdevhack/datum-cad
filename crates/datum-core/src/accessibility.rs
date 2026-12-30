@@ -93,6 +93,7 @@
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::assembly_collision::{box_separation, member_box, PairFilter, PRESS_FIT_ALLOWANCE};
 use crate::discharge::{Status, NEAR_BOUNDARY_EPSILON};
+use crate::fitted::Piece;
 use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle, Placements,
 };
@@ -240,9 +241,11 @@ impl AccessibilityReport {
 
     /// Read the report of the FINISHED machine by the mounting `order`: what counts is whether
     /// a bolt goes in when it is its turn. One the order puts in is reachable, whatever comes
-    /// later; one that is why there is no order is obstructed, by its own two parts too. An
-    /// order that says nothing of a bolt leaves its verdict as it was. Returns a `W0369` for
-    /// the bolts a later part covers: it can be put in, but not loosened with that part on.
+    /// later; one that goes in in no order by a proof about itself
+    /// ([`crate::insertion::InsertionOrder::hopeless_hardware`]) is obstructed, by its own two
+    /// parts too. Without an order nobody knows whether what is over a bolt in the finished
+    /// machine is there before it. Returns a `W0369` for the bolts a later part covers: it can
+    /// be put in, but not loosened with that part on.
     pub fn judge_in_order(
         &mut self,
         design: &Design,
@@ -257,6 +260,7 @@ impl AccessibilityReport {
                 .standard_parts
                 .get(f.fastener)
                 .map_or_else(|| "bolt".to_string(), |p| p.designation.clone());
+            let hopeless = order.hopeless_hardware.contains(&f.connector);
             if let Some(stuck) = order
                 .stuck_hardware
                 .iter()
@@ -266,13 +270,13 @@ impl AccessibilityReport {
                 let known = stuck.blocker.is_some()
                     && matches!(f.reach, Reach::Obstructed { .. })
                     && f.status == Status::Fail;
-                if order.has_no_order() && !known {
+                if hopeless && !known {
                     f.status = Status::Fail;
                     if let Some(blocker) = stuck.blocker {
                         f.reach = Reach::Obstructed { blocker };
                     }
                     f.detail = format!("{}: OBSTRUCTED", stuck.why);
-                } else if !known {
+                } else if !hopeless {
                     f.status = Status::Indeterminate;
                     f.detail = stuck.why.clone();
                 }
@@ -294,6 +298,19 @@ impl AccessibilityReport {
             }
             let step = order.hardware.iter().find(|s| s.connector == f.connector);
             let goes_in = elsewhere || step.is_some();
+            if let (false, false, Reach::Obstructed { blocker }) =
+                (order.is_ordered(), hopeless, f.reach)
+            {
+                if f.status == Status::Fail {
+                    f.status = Status::Indeterminate;
+                    f.detail = format!(
+                        "in the finished machine {} is in the way of the tool for `{screw}`, and without an order \
+                         of the parts nobody knows whether the bolt goes in before that",
+                        part(blocker)
+                    );
+                }
+                continue;
+            }
             if !order.is_ordered() || !goes_in || f.status == Status::Pass {
                 continue;
             }
@@ -434,8 +451,9 @@ pub fn check_accessibility_with(
 
     // Build the assembly once, capturing each member's placed handle (same lowering
     // the collision check uses, so geometry and positions agree by construction).
-    let (placements, untraced) = match lower_with_placements_with_warnings(design, backend) {
-        Ok(l) => (l.placements, l.untraced),
+    let lowered = lower_with_placements_with_warnings(design, backend);
+    let (placements, standing, untraced) = match lowered {
+        Ok(l) => (l.placements, l.standing, l.untraced),
         Err(diags) => {
             // The geometry could not be built: every fastener is indeterminate
             // (never a silent pass), attributing the lowering failure.
@@ -472,15 +490,18 @@ pub fn check_accessibility_with(
     let solids: Vec<Option<Handle>> = (graph.parts.iter())
         .map(|p| member_handle(&placements, p.shape))
         .collect();
-    let settled = crate::insertion::spots::settle(design, graph, solved, &solids, backend);
+    let solids = standing.as_drawn(&solids);
+    let settled = crate::insertion::spots::settle(design, graph, solved, &solids, false, backend);
     let mut out = Vec::with_capacity(fasteners.len());
     for f in &fasteners {
         let loose = settled.bolts.iter().find(|b| b.connector == f.connector);
+        // (What a printed screw turns has its bolts put in where it is drawn: it can be turned there till it is tight.)
+        let to_the_bolt = standing.placements_to([f.a, f.b], &placements);
         out.push(check_one_fastener(
             design,
             graph,
             solved,
-            &placements,
+            &to_the_bolt,
             &boxes,
             (f, loose),
             backend,
@@ -492,7 +513,11 @@ pub fn check_accessibility_with(
         let scanned: Vec<usize> = untraced
             .iter()
             .map(|u| u.member)
-            .filter(|&m| m != f.joined.0 && m != f.joined.1)
+            .filter(|&m| {
+                m != f.joined.0
+                    && m != f.joined.1
+                    && standing.turns.are_apart([m; 2], f.joined.into())
+            })
             .collect();
         if let Some(note) = crate::mechanism::untraced_note(&untraced, &scanned) {
             f.status = Status::Indeterminate;
@@ -529,27 +554,21 @@ struct BoltedFastener {
 /// is benign; it is recorded here so the coverage gap is explicit.
 fn bolted_fasteners(design: &Design, graph: &AssemblyGraph) -> Vec<BoltedFastener> {
     let n = graph.parts.len();
-    let mut out = Vec::new();
-    for e in &graph.edges {
-        if e.a >= n || e.b >= n {
-            continue;
+    let all = crate::fitted::pieces(design, graph);
+    let screws = all.filter_map(|(_, e, _, piece)| match piece {
+        Piece::Screw(fastener)
+            if e.a < n && e.b < n && design.standard_parts.get(fastener).is_some() =>
+        {
+            Some(BoltedFastener {
+                a: e.a,
+                b: e.b,
+                connector: e.connector,
+                fastener,
+            })
         }
-        let Some(conn) = design.connectors.get(e.connector) else {
-            continue;
-        };
-        if let Some(fastener) = conn.fastener() {
-            // Only check a fastener that resolves to a real standard part.
-            if design.standard_parts.get(fastener).is_some() {
-                out.push(BoltedFastener {
-                    a: e.a,
-                    b: e.b,
-                    connector: e.connector,
-                    fastener,
-                });
-            }
-        }
-    }
-    out
+        _ => None,
+    });
+    screws.collect()
 }
 
 /// Check ONE bolted fastener: build its tool-clearance cylinder and scan every other
@@ -915,7 +934,7 @@ pub(crate) fn tool_clearance_dims(part: &StandardPart) -> Option<(f64, f64)> {
 /// along the unit `axis` — the working volume over the head. Built on `+Z`, turned onto
 /// `axis`, then moved to the origin. An error string (→ indeterminate) on a non-finite input
 /// (a NaN/Inf can FAULT OCCT) or a kernel failure — never a panic.
-fn build_tool_volume(
+pub(crate) fn build_tool_volume(
     backend: &mut impl GeometryBackend,
     diameter: f64,
     length: f64,
@@ -1183,6 +1202,17 @@ mod tests {
         check_accessibility(&d, &g, &s, backend)
     }
 
+    #[test]
+    fn an_edge_to_a_member_that_there_is_not_is_not_checked() {
+        let d = design_of(BOLTED);
+        let mut g = build_graph(&d);
+        let s = solve(&d, &g);
+        g.edges[0].b = g.parts.len();
+        let report = check_accessibility(&d, &g, &s, &mut StubBackend::new());
+        let checked = report.fasteners.iter().map(|f| f.connector);
+        assert_eq!(checked.collect::<Vec<_>>(), [g.edges[1].connector]);
+    }
+
     // ---- tool-clearance modeling ------------------------------------------
 
     #[test]
@@ -1322,6 +1352,41 @@ mod tests {
         assert_eq!(open.fasteners[0].status, Status::Indeterminate, "{open:#?}");
         assert_eq!(open.fasteners[0].detail, "its way could not be measured");
         assert_eq!((open.reachable(), open.obstructed()), (1, 0));
+    }
+
+    // Value: protects=without an order the part over a bolt in the finished machine is no obstruction, for the bolt may
+    // go in before it, but what is proven of the bolt itself is; fails_when=every bolt is obstructed because one is, or
+    // because the order was not found; why_new=both were so (#517); seam=orders written by hand; no_claim=the proof.
+    #[test]
+    fn a_bolt_is_obstructed_by_a_proof_of_its_own() {
+        use crate::insertion::{HardwareKind, InsertionOrder, OrderOutcome, StuckHardware};
+        let d = design_of(BOLTED_3);
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let finished = check_accessibility(&d, &g, &s, &mut FakeBackend::with_common_volume(500.0));
+        assert_eq!(finished.obstructed(), 2);
+        let connectors: Vec<usize> = finished.fasteners.iter().map(|f| f.connector).collect();
+        let stuck = |f: &FastenerAccess| StuckHardware {
+            connector: f.connector,
+            kind: HardwareKind::PanelNut,
+            blocker: Some(2),
+            why: "it is in the way".into(),
+        };
+        let stuck: Vec<StuckHardware> = finished.fasteners.iter().map(stuck).collect();
+        for said_of_both in [Vec::new(), stuck] {
+            for (hopeless, obstructed) in [(&[][..], 0), (&connectors[..1], 1), (&connectors, 2)] {
+                let order = InsertionOrder {
+                    outcome: OrderOutcome::Indeterminate,
+                    stuck_hardware: said_of_both.clone(),
+                    hopeless_hardware: hopeless.iter().copied().collect(),
+                    ..Default::default()
+                };
+                let mut report = finished.clone();
+                report.judge_in_order(&d, &g, &order);
+                let found = (report.obstructed(), report.indeterminate());
+                assert_eq!(found, (obstructed, 2 - obstructed), "{report:#?}");
+            }
+        }
     }
 
     #[test]

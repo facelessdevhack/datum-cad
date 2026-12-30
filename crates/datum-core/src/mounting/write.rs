@@ -7,6 +7,8 @@ mod references;
 mod springs;
 mod threading;
 
+use std::collections::BTreeMap;
+
 use hardware::Fastening;
 use springs::carrier_groups;
 use threading::put_on_first;
@@ -102,6 +104,8 @@ pub(super) struct Writer<'a> {
     /// The members of the rides' chains, which go in as chains, link by link: the link, then what
     /// it carries.
     links: Vec<Vec<usize>>,
+    /// [`crate::fitted::panel_nuts`].
+    panel_nuts: BTreeMap<usize, String>,
     fastening: Vec<Fastening>,
     lines: Vec<Line>,
     /// The release lines of the carries' holds, by the place they stand at.
@@ -116,6 +120,7 @@ impl<'a> Writer<'a> {
         order: &'a InsertionOrder,
     ) -> Self {
         let names = crate::assembly::member_display_names(design, graph);
+        let panel_nuts = crate::fitted::panel_nuts(design, graph, &names);
         let names = graph.parts.iter().zip(names);
         let names = names.map(|(p, n)| crate::assembly::labelled(design, p.shape, &n));
         let position: Vec<Option<usize>> = (0..graph.parts.len())
@@ -153,6 +158,7 @@ impl<'a> Writer<'a> {
             position,
             group_of,
             links,
+            panel_nuts,
             fastening: Vec::new(),
             lines: Vec::new(),
             releases: Vec::new(),
@@ -201,6 +207,8 @@ impl<'a> Writer<'a> {
         self.undo_lines();
         let mut steps = vec![base];
         steps.extend(self.numbered());
+        steps.extend(self.set_in_last());
+        self.say_what_lies_there_first(&mut steps);
         references::go_along(&mut steps);
         steps
     }
@@ -209,7 +217,9 @@ impl<'a> Writer<'a> {
     /// the order goes in.
     fn is_there(&self, m: usize, at: usize) -> bool {
         let stands = self.order.in_place.is_some_and(|p| p.members <= at);
-        stands && self.design.is_place(self.graph.parts[m].shape)
+        stands
+            && self.design.is_place(self.graph.parts[m].shape)
+            && !self.order.there_last.contains(&m)
     }
 
     /// The line of the machine set into its place, right before the hardware `next`, or, `None`, before
@@ -223,29 +233,69 @@ impl<'a> Writer<'a> {
         {
             return None;
         }
-        let members = 0..self.graph.parts.len();
-        let place = members.filter(|&m| self.design.is_place(self.graph.parts[m].shape));
-        let place: Vec<usize> = place.collect();
-        let names: Vec<String> = place
-            .iter()
-            .map(|&m| format!("`{}`", self.name(m)))
-            .collect();
+        let place = self.first_place();
         let text = format!(
             "Set the machine, as it is now, into its place in {}, where it stands from here on (how it \
              gets in there is not searched).",
-            super::and_list(&names)
+            self.named(&place)
         );
-        let ground = self.order.order.first().copied().map(Item::Member);
         Some(Line {
             at: at.members.saturating_sub(1),
             kind: LineKind::IntoPlace {
                 displaced: hardware.map(|h| h.displaced),
             },
-            step: Step {
-                references: self.not_mounted(&place),
-                ..Step::about(text, ground.into_iter().collect())
-            },
+            step: self.into(text, &place),
         })
+    }
+
+    /// The members of the place that the machine is set into first.
+    fn first_place(&self) -> Vec<usize> {
+        let members = 0..self.graph.parts.len();
+        let place = members.filter(|&m| self.design.is_place(self.graph.parts[m].shape));
+        let first = place.filter(|m| !self.order.there_last.contains(m));
+        first.collect()
+    }
+
+    /// What lies in the place before the machine is set into it is brought to that, not to the machine.
+    fn say_what_lies_there_first(&self, steps: &mut [Step]) {
+        let place = self.named(&self.first_place());
+        for step in steps {
+            let mut brings = step.brings.iter().filter_map(|c| match c.item {
+                Item::Member(m) => Some(m),
+                _ => None,
+            });
+            if let Some(m) = brings.find(|m| self.order.there_first.contains(m)) {
+                step.text = format!(
+                    "Put `{}` where it goes in {place}, and hold it there: the machine is set into that over it.",
+                    self.name(m)
+                );
+            }
+        }
+    }
+
+    /// The step of the machine set into the places that come last, with all that it stands in by then.
+    fn set_in_last(&self) -> Option<Step> {
+        let last = &self.order.there_last;
+        let text = format!(
+            "Set the machine, with all that it stands in, into its place in {} (how it gets in there is not \
+             searched).",
+            self.named(last)
+        );
+        (!last.is_empty()).then(|| self.into(text, last))
+    }
+
+    /// The step `text` in which the machine gets to these bodies of its place.
+    fn into(&self, text: String, place: &[usize]) -> Step {
+        let ground = self.order.order.first().copied().map(Item::Member);
+        Step {
+            references: self.not_mounted(place),
+            ..Step::about(text, ground.into_iter().collect())
+        }
+    }
+
+    fn named(&self, members: &[usize]) -> String {
+        let names = members.iter().map(|&m| format!("`{}`", self.name(m)));
+        super::and_list(&names.collect::<Vec<String>>())
     }
 
     fn name(&self, m: usize) -> String {
@@ -548,6 +598,16 @@ impl<'a> Writer<'a> {
         step
     }
 
+    /// Whether the part `m` only lies in the place `o`, like a washer: it is made, so it has no panel nut of its
+    /// own, and none is drawn.
+    fn only_lies(&self, c: usize, m: usize, o: usize) -> bool {
+        let shape = |m: usize| self.graph.parts[m].shape;
+        self.kind(c) == Some(ConnectorKind::PanelMount)
+            && self.fastened(c).is_none()
+            && self.design.is_place(shape(o))
+            && !self.design.is_environment(shape(m))
+    }
+
     /// How a member goes to a placed one: [`action`], but for what its hardware's own line says.
     fn action(&self, c: usize, m: usize, o: usize) -> String {
         let name = |x: usize| self.name(x);
@@ -567,6 +627,9 @@ impl<'a> Writer<'a> {
                 }
             }
             (Some(_), Some(_)) => format!("Place `{}` on `{}`", self.name(m), self.name(o)),
+            _ if self.only_lies(c, m, o) => {
+                format!("Put `{}` in place in `{}`", self.name(m), self.name(o))
+            }
             _ => action(self.design, self.graph, c, m, o, &name),
         }
     }
@@ -704,7 +767,13 @@ impl<'a> Writer<'a> {
                 let first = || put_on_first("The way in", with, &|k| format!("`{}`", name(k)));
                 parts.push(match line {
                     Some(line) => line + &first(),
-                    None => format!("{}{moving}.", self.action(c, m, o)),
+                    None => {
+                        let hold = match self.only_lies(c, m, o) {
+                            true => ", and hold it there until something else holds it",
+                            false => "",
+                        };
+                        format!("{}{moving}{hold}.", self.action(c, m, o))
+                    }
                 });
             } else if dovetail_onto == Some(o) && is_dovetail(c) {
                 continue;

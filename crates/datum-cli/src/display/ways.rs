@@ -8,6 +8,7 @@ use datum_core::assembly::{
     connector_is_located, located_withdrawal_axis, parent_edges, world_interface_frame,
     AssemblyGraph, SolveResult,
 };
+use datum_core::fitted::{Fitted, Piece};
 use datum_core::ir::Design;
 use datum_core::part_plan::{hinge_prints, HingePrint};
 use datum_core::spring_pose::resolve_poses;
@@ -30,6 +31,41 @@ pub(crate) struct Placed {
     pub fasteners: Vec<PlacedFastener>,
     pub nuts: Vec<PlacedNut>,
     pub springs: Vec<PlacedSpring>,
+}
+
+impl Placed {
+    pub fn add(&mut self, piece: &Fitted, node: u32) {
+        let (edge, connector) = (piece.edge, piece.connector);
+        match piece.piece {
+            Piece::PanelNut(_) => self.nuts.push(PlacedNut { node, connector }),
+            of_bolt => self.fasteners.push(PlacedFastener {
+                node,
+                edge,
+                washer: matches!(of_bolt, Piece::Washer(_)),
+            }),
+        }
+    }
+
+    /// The node of each of `pieces`. The placed records are gone through once for all of them.
+    pub fn nodes_of<'p>(
+        &'p self,
+        pieces: &'p [Fitted],
+    ) -> impl Iterator<Item = (&'p Fitted, Option<u32>)> {
+        // (Of two records of one piece the first stays.)
+        let fasteners = self.fasteners.iter().rev();
+        let bolts: BTreeMap<(usize, bool), u32> =
+            fasteners.map(|f| ((f.edge, f.washer), f.node)).collect();
+        let nuts: BTreeMap<usize, u32> = (self.nuts.iter().rev())
+            .map(|n| (n.connector, n.node))
+            .collect();
+        pieces.iter().map(move |piece| {
+            let node = match piece.piece {
+                Piece::PanelNut(_) => nuts.get(&piece.connector),
+                of_bolt => bolts.get(&(piece.edge, matches!(of_bolt, Piece::Washer(_)))),
+            };
+            (piece, node.copied())
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

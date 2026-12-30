@@ -345,6 +345,7 @@ fn main() {
             samples: 2,
             pairs: Vec::new(),
             gaps: gaps.iter().enumerate().map(gap).collect(),
+            fitted_gaps: Vec::new(),
             out_of_range: Vec::new(),
             partly: Vec::new(),
             unsolved: Vec::new(),

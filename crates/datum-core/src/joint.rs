@@ -3470,7 +3470,9 @@ fn unjoined_scan(
     }
     let mut loose: Vec<(usize, JointSide, ShapeId)> = Vec::new();
     for (i, s) in design.shapes.iter().enumerate() {
-        if !used[i] || joined.contains(&s.id) {
+        // (A part in its seat inside a group is that part.)
+        let built = design.seated.get(&s.id).unwrap_or(&s.id);
+        if !used[i] || joined.contains(built) {
             continue;
         }
         if let Some((k, side)) = trace_feature(design, s.id) {
@@ -6964,13 +6966,7 @@ impl JointReport {
     }
 
     fn apply(&mut self, order: &crate::insertion::InsertionOrder, scope: Option<usize>) {
-        let verdict = if order.has_no_order() {
-            Status::Fail
-        } else if order.is_indeterminate() {
-            Status::Indeterminate
-        } else {
-            Status::Pass
-        };
+        let verdict = order.status();
         for r in &mut self.rows {
             if scope.is_some_and(|g| g != r.site.scope) {
                 continue;

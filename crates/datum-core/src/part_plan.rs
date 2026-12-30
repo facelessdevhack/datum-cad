@@ -19,11 +19,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::{build_graph_for, member_display_names};
-use crate::assembly_export::{panel_nut_name, panel_nut_sites};
 use crate::eval::EmittedDeliverable;
 
 use crate::geom::memo::GeomDigest;
-use crate::ir::{Design, ManufacturingResolver, NutRef, PartManufacturing, ShapeId};
+use crate::ir::{Design, ManufacturingResolver, PartManufacturing, ShapeId};
 
 /// The longest file stem (bytes, ASCII after sanitizing) — far below every file system's
 /// name limit even with a `-<n>` de-duplication suffix and the extension.
@@ -368,10 +367,7 @@ fn compositions(
         if !whole || !comparable {
             return None;
         }
-        let held = |interface: usize| {
-            let interface = design.interfaces.get(interface);
-            interface.is_some_and(|i| inside.contains(&i.face.shape))
-        };
+        let held = |interface: usize| inside.contains(&graph.shape_of(design, interface));
         let connectors = design.connectors.iter().enumerate();
         let connectors = connectors.filter(|(_, c)| held(c.a) && held(c.b));
         let sites = design.spring_sites.iter().enumerate().filter(|(_, s)| {
@@ -437,9 +433,7 @@ fn glued_joints(
     out
 }
 
-/// The purchased items `graph` installs — each bolt's fastener and washer (an edge of the
-/// graph: the hardware its assembled STEP places), each `panel_mount`'s norm nut
-/// (`hex_nut(M…)`, [`panel_nut_sites`]: placed by the assembled STEP too), each spring site's
+/// The purchased items `graph` installs — what is fitted into it ([`crate::fitted`]) and each spring site's
 /// orderable spring — by their BOM line ([`crate::bom`]), counted, in order of first
 /// appearance. A standard part joins an assembly only through these (`E0314`), so two graphs
 /// with the same inventory install the same purchased items.
@@ -452,23 +446,9 @@ fn purchased_inventory(
         Some((_, n)) => *n += 1,
         None => out.push((key, 1)),
     };
-    for edge in &graph.edges {
-        let Some(connector) = design.connectors.get(edge.connector) else {
-            continue;
-        };
-        for index in connector.bought() {
-            if let Some(part) = design.standard_parts.get(index) {
-                add(crate::bom::line_key(part));
-            }
-        }
-    }
-    for site in panel_nut_sites(design, graph) {
-        if let NutRef::Standard(index) = site.nut.nut {
-            if let Some(part) = design.standard_parts.get(index) {
-                add(crate::bom::line_key(part));
-            }
-        }
-    }
+    let fitted = crate::fitted::list(design, graph, &[]).into_iter();
+    let bought = fitted.filter_map(|f| design.standard_parts.get(f.piece.bought()?));
+    bought.for_each(|part| add(crate::bom::line_key(part)));
     if !design.spring_sites.is_empty() {
         let bindings = crate::spring::SpringBindings::new(design, graph);
         for site in &design.spring_sites {
@@ -685,17 +665,14 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
             // The custom nut SOLIDS of its `panel_mount`s are printed too (`<part> nut`, the
             // part without its copy number): grouped exactly like the parts, so identical
             // nuts — and the nuts of another pose — are one counted file as well.
-            let nuts: Vec<(ShapeId, String)> = panel_nut_sites(design, &graph)
+            let nuts: Vec<(ShapeId, String)> = crate::fitted::list(design, &graph, &[])
                 .into_iter()
-                .filter_map(|site| match site.nut.nut {
-                    NutRef::Solid(nut) => Some((
-                        nut,
-                        match names.get(site.part) {
-                            Some(n) => format!("{} nut", base_name(n)),
-                            None => "panel nut".to_string(),
-                        },
-                    )),
-                    NutRef::Standard(_) => None,
+                .filter_map(|f| {
+                    let name = match names.get(f.joins[1]) {
+                        Some(n) => format!("{} nut", base_name(n)),
+                        None => f.base,
+                    };
+                    Some((f.piece.made()?, name))
                 })
                 .collect();
             let parts = members
@@ -788,8 +765,10 @@ pub(crate) fn plan_named_parts(design: &Design, emits: &[(&str, Option<ShapeId>)
         }
         // The entry (index into `named`) of every shape this deliverable placed so far.
         let mut here: BTreeMap<ShapeId, usize> = BTreeMap::new();
-        for (shape, name) in members.into_iter().zip(names) {
-            if seen.insert(shape) {
+        for (i, (shape, name)) in members.into_iter().zip(names).enumerate() {
+            // (What is bought in a group that is moved with a part is in no print file, in any design.)
+            let is_beside = graph.stands.contains_key(&i) && design.is_reference(shape);
+            if !is_beside && seen.insert(shape) {
                 here.insert(shape, named.len());
                 named.push((name, deliverable.to_owned(), shape));
                 counts.push(1);
@@ -1200,16 +1179,15 @@ fn push_panel_nuts(
     named: &mut Vec<(String, String, ShapeId)>,
     counts: &mut Vec<usize>,
 ) {
-    for site in panel_nut_sites(design, graph) {
-        if let NutRef::Solid(nut) = site.nut.nut {
+    for fitted in crate::fitted::list(design, graph, &[]) {
+        if let Some(nut) = fitted.piece.made() {
             if let Some(&k) = here.get(&nut) {
                 if let Some(c) = counts.get_mut(k) {
                     *c += 1;
                 }
             } else if seen.insert(nut) {
-                let name = panel_nut_name(design, graph, &site);
                 here.insert(nut, named.len());
-                named.push((name, deliverable.to_string(), nut));
+                named.push((fitted.base, deliverable.to_string(), nut));
                 counts.push(1);
             }
         }

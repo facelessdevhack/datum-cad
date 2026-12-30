@@ -797,13 +797,37 @@ during the plan review; the design brief is `docs/design/assembly-motion-inferen
 ## Old bugs found by the tests of the bug sweep (2026-12-24)
 
 Every one is an issue of its own with an example (label `bug`), so they are not repeated here: #73, #103, #110, #138, #139, #142, #143, #151, #153 to
-#155, #157, #172, #178, #179, #184 to #186, #195 to #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266, #271,
-#295, #318, #319, #324, #328, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377, #379, #382 to
-#385, #389 to #391, #393 to #397, #399, #400, #408, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #436, #437, #441, #447 to
-#450, #454 to #458, #460, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #503, #505, #506, #508 to #517, #520
-to #523, #525 to #532, #534 to #536, #538 to #540, #543 to #548, #550 to #559, #562. Worst first (label `P1`): #447, #460, #512, #529, #550, #551.
+#155, #157, #172, #178, #179, #184 to #186, #195, #196, #198, #203, #208, #217, #220, #231, #232, #234, #239, #243, #244, #246, #258, #260, #266,
+#271, #295, #318, #319, #324, #328, #338, #340, #341, #343, #345 to #347, #352 to #354, #356, #358, #359, #361, #364, #365, #371, #376, #377, #379,
+#382 to #385, #389 to #391, #393 to #397, #399, #400, #409, #412, #414, #415, #417, #418, #420, #421, #426, #427, #430, #431, #437, #441, #450, #454
+to #458, #462, #464, #467, #469, #473 to #479, #482, #485, #488, #491 to #495, #497, #498, #502, #505, #506, #508 to #511, #513 to #516, #520 to #523,
+#525 to #528, #530 to #532, #534 to #536, #538 to #540, #544, #545, #547, #548, #552 to #555, #557 to #559, #562, #566, #567, #569 to #571, #578 to
+#582, #585 to #589, #591, #593, #595, #598 to #603, #605, #606, #608 to #614, #617, #620 to #627, #630 to #642, #645 to #651, #656 to #658, #660,
+#661, #663 to #668.
 
 ## Completed
+
+- **[P1] No picture from a direction of the agent's choice (#659)** — **Completed:** v0.46.57.0 (2026-12-30). `render` takes `camera_from`, `camera` and `frame`, `datum draw --color-by` takes `--from` and `--frame`; named directions and the rule for `up` stand in one place, `datum-view-proto`.
+
+- **[P2] The words `rail` and `nest` count as proof (#546, #564, #565, #653, #654, #655); a conical screw head holds nothing (#628)** — **Completed:** v0.46.56.0 (2026-12-30). A stop is asked at every angle that the machine leaves; rails, nests and dovetails ask one function; `cli_held_known.rs` holds machines whose right answer is known. Stage 1 of the work on what holds a part.
+
+- **[P1] What is fastened from the far side of the machine's place counts as put together outside of it (#460, #618)** — **Completed:** v0.46.55.0 (2026-12-30). `insertion/far_side.rs`: what does not come out of the place as one with the ground part goes in when the machine stands there, or lies there first.
+
+- **[P2] What is fixed to a printed screw is checked as drawn (#597, false pass), and a cap bolted to a knob is refused (#592)** — **Completed:** v0.46.52.0 (2026-12-29). `mechanism/turning.rs`: one function says which positions two bodies can have to each other; every check asks it.
+
+- **[P1] A fin in a creased face was missing from the collision mesh (old, found and repaired together); sound bodies without a mesh** — **Completed:** v0.46.51.0 (2026-12-29). `mesh_bounds.rs`: the bound covers the whole range of each edge, piece by piece, and the jump of the slope at a crease; edge tolerances are measured in the parameters of the face.
+
+- **[P1] What is inside of a moved group is not checked (#447, #529, #550, #551; #436, #448, #449, #556)** — **Completed:** v0.46.50.0 (2026-12-29). The parts of a group that occurs once are members of the machine (`listed.rs`, `taken_apart.rs`), per deliverable; `cli_groups.rs` holds every example and random machines as a group against their list. Copies and mirrored groups say that they are not looked into; they come next.
+
+- **[P3] NO-ORDER does not say what a trapped part runs into (#517), nor that a limit ended the search (#574)** — **Completed:** v0.46.49.0 (2026-12-29). `OrderOutcome::Blocked(Proof)`: without a proof there is no NO-ORDER; `insertion/no_way.rs` says how far a part comes and what it meets there.
+
+- **[P1] The motion check goes through the heads of bolts (#512), nuts in other parts (#543), coils in nuts (#596)** — **Completed:** v0.46.48.0 (2026-12-29). `motion_check/hardware.rs`, `assembly_collision/bolts.rs`, `fitted/room.rs`: each piece of a bolt is a body that moves with its part; a nut is within its corners and has all of its flats.
+
+- **[P2] NO-ORDER with its proof (step 1 of #517)** — **Completed:** v0.46.47.0 (2026-12-29). `insertion/proof.rs`: five proofs, each reading only what holds in every order (`proof/finished.rs`); `cli_ways_known.rs` measures the search on machines whose right answer is known.
+
+- **[P2] One list of the fitted hardware (step 2 for #512, #532, #543)** — **Completed:** v0.46.46.0 (2026-12-29). `fitted.rs`: kind, name, whom it joins, with which body it goes and where it is; about twenty readers take it, 950 lines are gone.
+
+- **[P2] A colliding or stuck part is searched for minutes (#572)** — **Completed:** v0.46.45.0 (2026-12-29). `insertion/overlap.rs`: the verdict of the collision check decides that no way is looked for; `aside.rs`: all parts of one state share one limit of work, and each pose is judged once.
 
 - **[P2] The bodies of a machine in one list (step 1 for #436, #447, #450)** — **Completed:** v0.46.44.0 (2026-12-28). `taken_apart.rs`: a moved or copied group is taken apart once; loose parts, `bom` and the price of bought groups read the list. The other checks follow.
 

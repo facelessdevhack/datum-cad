@@ -14,8 +14,8 @@
 //! its hole or its tool is said, and only a found order stays undecided for it.
 
 use super::grip::{Hold, HoldBy};
-use super::{InsertionOrder, OrderOutcome, StuckHardware};
-use crate::assembly::Transform;
+use super::{InsertionOrder, NoWay, OrderOutcome, StuckHardware};
+use crate::assembly::{AssemblyGraph, Transform};
 use crate::bearing::{along, highest, lies, Footprint, Lies, Stretch, CHORD_MM};
 use crate::geom::display::FaceSurface;
 use crate::geom::{BBox, GeometryBackend, GeometryResult, Handle};
@@ -288,19 +288,50 @@ impl Reach {
 }
 
 /// No order, for the bolts `stuck` that are too short for any.
-pub(super) fn no_order(stuck: Vec<StuckHardware>) -> InsertionOrder {
-    let why: Vec<&str> = stuck.iter().map(|s| s.why.as_str()).collect();
+pub(super) fn no_order(
+    design: &Design,
+    graph: &AssemblyGraph,
+    stuck: Vec<StuckHardware>,
+) -> InsertionOrder {
+    stuck_bolts(stuck).measured(design, graph)
+}
+
+/// That these bolts were not got in.
+pub(super) fn stuck_bolts(stuck: Vec<StuckHardware>) -> InsertionOrder {
+    let mut why: Vec<String> = stuck.iter().map(|s| s.why.clone()).collect();
+    why.dedup();
     InsertionOrder {
-        outcome: OrderOutcome::Blocked,
+        outcome: OrderOutcome::Indeterminate,
         order: vec![0],
         detail: format!("no insertion order: {}", why.join("; ")),
+        no_way: Some(NoWay {
+            notes: why,
+            ..NoWay::default()
+        }),
         stuck_hardware: stuck,
         ..Default::default()
     }
 }
 
+impl InsertionOrder {
+    /// This order, whose stuck bolts were measured not to fit the parts that they hold, as far as that is a proof.
+    pub(super) fn measured(self, design: &Design, graph: &AssemblyGraph) -> InsertionOrder {
+        let connectors = || self.stuck_hardware.iter().map(|s| s.connector);
+        let hopeless_hardware = super::proof::never_fit(design, graph, connectors());
+        let proof = super::proof::of_the_bolts(design, graph, connectors());
+        let order = InsertionOrder {
+            hopeless_hardware,
+            ..self
+        };
+        match proof {
+            Some(proof) => order.proven(proof),
+            None => order,
+        }
+    }
+}
+
 /// The [`Reach`] of the bolt of `conn`, which has a place of its own: it stands on the line of the mate
-/// frame `w` with its tip at `tip` ([`crate::assembly_export::fastener_pose`]), screwed into the placed
+/// frame `w` with its tip at `tip` ([`crate::fitted::Fitted::pose`]), screwed into the placed
 /// solid `into`, its head on `clamped`.
 pub(super) fn located(
     design: &Design,
@@ -443,7 +474,7 @@ impl Line<'_> {
 
 /// Where a nut with a ring of these widths bears on the part `into`, for a bolt along `Z` at `at` with its head `up`
 /// over that: the face on the other side of it. `None`: there is none.
-pub(super) fn nut_face(
+pub(crate) fn nut_face(
     backend: &mut impl GeometryBackend,
     into: Handle,
     at: [f64; 2],

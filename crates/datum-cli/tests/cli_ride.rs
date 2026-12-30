@@ -381,17 +381,14 @@ fn an_idler_that_slides_into_an_end_stop_is_caught_by_simulate_motion() {
     );
 }
 
-/// A part pressed into TWO snap joints at once (a plate with two balls dropped onto a base
-/// with two sockets — no ride): their insertion forces add up; at an 80 N hand-press limit
-/// the pair needs ~126 N, so no order (review W6-3, kept outside rides).
-#[test]
-fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
-    let src = "fn main() {
+/// A plate with two balls dropped onto a base with two sockets, which also has what `more` says.
+fn double_snap(more: &str) -> String {
+    "fn main() {
         process fdm;
         let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
         let s1 = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
         let s2 = move(j.socket, 40mm, 0mm, 4mm + j.receiver_bottom);
-        let base = fuse(move(box(50mm, 12mm, 4mm), 0mm, -6mm, 0mm), s1, s2);
+        let base = fuse(move(box(50mm, 12mm, 4mm), 0mm, -6mm, 0mm), s1, s2MORE);
         base.material = pla;
         let b1 = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
         let b2 = move(j.ball, 40mm, 0mm, 4mm + j.receiver_bottom);
@@ -401,15 +398,63 @@ fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
         joint(s1, b1);
         joint(s2, b2);
         emit assembly(base, plate);
-    }";
-    let f = write("press2", src);
-    let (code, stdout, stderr) = run(&["assembly", &f]);
+    }"
+    .replace("MORE", more)
+}
+
+/// The line of the order, which fails.
+fn no_order(stem: &str, src: &str) -> String {
+    let (code, stdout, stderr) = run(&["assembly", &write(stem, src)]);
     assert_eq!(code, Some(1), "{stdout}\n{stderr}");
-    assert!(
-        stdout.contains("NO-ORDER")
-            && stdout.contains("through 2 snap joints at once, over the 80 N limit"),
-        "{stdout}"
-    );
+    let line = stdout.lines().find(|l| l.starts_with("NO-ORDER: "));
+    line.unwrap_or_else(|| panic!("{stdout}")).to_string()
+}
+
+const OVER_THE_LIMIT: &str = "through 2 snap joints at once, over the 80 N limit";
+
+/// A part pressed into TWO snap joints at once (no ride): their insertion forces add up; at an 80 N
+/// hand-press limit the pair needs ~126 N, so no order (review W6-3, kept outside rides).
+#[test]
+fn a_simultaneous_double_snap_outside_a_ride_still_sums_its_forces() {
+    let order = no_order("press2", &double_snap(""));
+    assert!(order.contains(OVER_THE_LIMIT), "{order}");
+}
+
+// Value: protects=what else keeps a part out is told beside its collision: a plate whose two snaps need more
+// than the hand gives and that a boss of the base reaches into, too, is told both, so that the force is not
+// news after the boss is gone; the same for a ball that its locked collar holds; fails_when=the line on the
+// order names the collision alone; why_new=#572 told it alone; seam=none; no_claim=what the collision check
+// says of its own.
+#[test]
+fn a_collision_does_not_hide_what_else_keeps_a_part_out() {
+    let boss = ", move(box(2mm, 2mm, j.receiver_bottom + j.mover_top + 1mm), 24mm, -1mm, 4mm)";
+    let order = no_order("press2_boss", &double_snap(boss));
+    let both = "`base` (part #0) and `plate` (part #1) collide where they stand";
+    assert!(order.contains(both), "{order}");
+    assert!(order.contains(OVER_THE_LIMIT), "{order}");
+
+    let locked = "fn main() {
+        process fdm;
+        let j = ball_joint(14mm, 20deg, 90deg, snap_locked, pla, 23.8N, 50N);
+        let at = 4mm + j.receiver_bottom;
+        let socket = move(j.socket, 0mm, 0mm, at);
+        let boss = move(box(2mm, 2mm, j.receiver_bottom + j.mover_top + 1mm), -1mm, 11.5mm, 4mm);
+        let cup = fuse(move(box(30mm, 30mm, 4mm), -15mm, -15mm, 0mm), socket, boss);
+        cup.material = pla;
+        let ball = move(j.ball, 0mm, 0mm, at);
+        let hanger = fuse(move(box(30mm, 30mm, 3mm), -15mm, -15mm, at + j.mover_top), ball);
+        hanger.material = pla;
+        let collar = move(j.lock, 0mm, 0mm, at);
+        collar.material = pla;
+        joint(socket, ball, collar);
+        emit assembly(cup, hanger, collar);
+    }";
+    let order = no_order("collar_boss", locked);
+    let both =
+        "`cup` (part #0) and `hanger` (part #1), `cup` (part #0) and `collar` (part #2) collide";
+    assert!(order.contains(both), "{order}");
+    let held = "#1 is held by the locked collar #2 of its joint";
+    assert!(order.contains(held), "{order}");
 }
 
 /// The stand-in with a ROOF over its top run (glued to the base): an enclosed stretch of
@@ -455,16 +500,17 @@ fn main() {";
     out
 }
 
-/// B1: a chain in an ENCLOSED channel cannot be laid in from above (E0764, pointing at
-/// threading); `thread_from(entry)` feeds it in where the channel is open and pulls it along
+/// B1: a chain in an ENCLOSED channel cannot be laid in from above (pointing at threading;
+/// W0750, for the cover is a part of its own, which might go on after the chain); `thread_from(entry)` feeds it in where the channel is open and pulls it along
 /// the path with the tensioner at its slack end — certified clear, every joint in range.
 #[test]
 fn an_enclosed_channel_is_threaded_from_its_entry() {
     let laid = write("roof_laid", &roofed("3mm", ""));
     let (code, stdout, stderr) = run(&["assembly", &laid]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
     assert!(
-        stderr.contains("[E0764]")
+        stderr.contains("[W0750]")
+            && !stderr.contains("[E076")
             && stderr.contains("cannot be laid into the track")
             && stderr.contains("thread_from(entry)"),
         "{stderr}"
@@ -497,22 +543,145 @@ fn a_channel_too_low_to_thread_through_is_e0765() {
             && stderr.contains("runs into cover"),
         "{stderr}"
     );
+    // (The cover might go on after the chain, but it stands in the links there.)
+    let proven = "proven: `cover` (part #2) and `b3` (part #6) collide where they stand";
+    assert!(stdout.contains(proven), "{stdout}");
 }
 
-/// An entry under the roof: the links cannot go in there.
+/// The stand-in with these changes, each of which it has once.
+fn changed(changes: &[(&str, &str)]) -> String {
+    changes.iter().fold(source(), |src, (from, to)| {
+        assert_eq!(
+            src.matches(from).count(),
+            1,
+            "the stand-in has changed: {from}"
+        );
+        src.replace(from, to)
+    })
+}
+
+const PLATE: &str = "floor: Length) -> Solid {\n    let plate";
+const PLATE_AND_TOP: &str = "floor: Length, top: Length) -> Solid {\n    let plate";
+const BODY: &str = "let body = fuse(plate, post);";
+const FLOOR: &str = "base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);";
+const RIDE: &str = "0mm, slide);";
+
+/// Where the roof of [`roofed`] is, it is of one piece with the track here.
+fn roof_of_its_own(gap: &str, assembly: &str) -> String {
+    changed(&[
+        (PLATE, PLATE_AND_TOP),
+        (
+            BODY,
+            "let roof = fuse(move(box(16mm, 32mm, 3mm), -8mm, r - 12mm, top), move(box(16mm, 4mm, top - floor), -8mm, r + 16mm, floor));
+    let body = fuse(plate, post, roof);",
+        ),
+        (
+            FLOOR,
+            &format!("base(l, r, -(4mm + j.receiver_bottom) - 4.5mm, j.mover_top + 4mm + {gap});"),
+        ),
+        (RIDE, &format!("0mm, slide{assembly});")),
+    ])
+}
+
+/// That there is proven to be no order for this source, by the prescribed steps of its chain, with an error of this code.
+fn chain_is_proven(stem: &str, src: &str, code: &str) {
+    let (exit, stdout, stderr) = run(&["assembly", &write(stem, src)]);
+    assert_eq!(exit, Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains(code), "{stderr}");
+    let proven = "proven: the chain goes into its track in the prescribed way only";
+    assert!(stdout.contains(proven), "{stdout}");
+}
+
+// Value: protects=a chain is proven to have no way in only where its own track is in the way (a cover that is a
+// part of its own might go on later); fails_when=nothing is proven of a track that is its own roof.
 #[test]
-fn a_threading_entry_where_the_channel_is_closed_is_e0764() {
+fn a_track_with_a_roof_of_its_own_too_low_is_proven() {
+    let src = roof_of_its_own("-0.5mm", ", thread_from(200mm)");
+    chain_is_proven("roof_of_its_own", &src, "[E0765]");
+}
+
+// Value: protects=a chain whose prescribed way in ends in its own track is proven to have none, where it is threaded in and
+// where it is laid in; fails_when=only the pull along the path is read, which waits for a clear entry; why_new=second reader;
+// seam=none; no_claim=a cover of its own (`a_threading_entry_where_the_channel_is_closed_is_named`).
+#[test]
+fn a_way_in_through_a_roof_of_the_track_itself_is_proven_to_be_none() {
+    for (stem, assembly) in [("own_entry", ", thread_from(93mm)"), ("own_laid", "")] {
+        chain_is_proven(stem, &roof_of_its_own("3mm", assembly), "[E0764]");
+    }
+}
+
+// Value: protects=the same of the closing snap, which has no room for its stroke under a roof of the track itself;
+// fails_when=only the way in is read; why_new=found by reading; seam=none; no_claim=a roof that is a part of its own
+// (`a_closing_snap_without_room_for_its_stroke_names_the_roof`).
+#[test]
+fn a_closing_snap_under_a_roof_of_the_track_itself_is_proven_to_have_no_room() {
+    let low = |of: &str| of.replace("25mm, datum_z()", "15mm, datum_z()");
+    let post = "let post = move(cylinder(14mm, 25mm, datum_z()), -l / 2, 0mm, floor);";
+    let idler = "let body = cylinder(14mm, 25mm, datum_z());";
+    let src = changed(&[
+        (post, &low(post)),
+        (idler, &low(idler)),
+        (PLATE, PLATE_AND_TOP),
+        (
+            BODY,
+            "let roof = fuse(move(box(100mm, 130mm, 3mm), -50mm, -50mm, top), move(box(100mm, 4mm, top - floor), -50mm, -55mm, floor));
+    let body = fuse(plate, post, roof);",
+        ),
+        (
+            FLOOR,
+            "base(l, r, -(4mm + j.receiver_bottom) - 4.5mm, j.mover_top + 5mm);",
+        ),
+        (RIDE, "0mm, slide, thread_from(93mm, (0, -1, 0)));"),
+    ]);
+    chain_is_proven("own_closing", &src, "[E0767]");
+}
+
+// Value: protects=what a link carries might go onto it when the chain is in its track, so nothing is proven by that;
+// fails_when=the chain is judged with all that is on it; why_new=found by reading; seam=none; no_claim=whether the arm
+// can go on there.
+#[test]
+fn an_arm_on_a_link_under_a_hook_of_the_track_is_no_proof() {
+    // (The arm reaches from the middle of the top run under a hook beside the chain.)
+    let src = changed(&[
+        (PLATE, PLATE_AND_TOP),
+        (
+            BODY,
+            "let hook = fuse(move(box(16mm, 15mm, 3mm), -8mm, r + 10mm, top), move(box(16mm, 4mm, top - floor), -8mm, r + 21mm, floor));
+    let body = fuse(plate, post, hook);",
+        ),
+        (
+            "    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm);",
+            "    let arm = box(4mm, 20mm, 3mm);
+    let on = move(cylinder(1mm, 1mm, datum_z()), pitch / 2, 0mm, j.mover_top + 4mm);
+    let foot = move(cylinder(1mm, 1mm, datum_z()), 2mm, 18mm, 0mm);
+    glue(provide(b3.top, Seat { d: 1mm }, on), provide(arm.foot, Seat { d: 1mm }, foot));
+    let track = base(l, r, -(4mm + j.receiver_bottom) - 4.5mm, j.mover_top + 8mm);",
+        ),
+        ("b7);\n    chain.material", "b7, arm);\n    chain.material"),
+    ]);
+    let (code, stdout, stderr) = run(&["assembly", &write("arm_under_a_hook", &src)]);
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("[W0750]") && stderr.contains("(b3)"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("proven: "), "{stdout}");
+}
+
+/// An entry under the roof: the links do not go in there past the cover, a part of its own.
+#[test]
+fn a_threading_entry_where_the_channel_is_closed_is_named() {
     let f = write("roof_entry", &roofed("3mm", ", thread_from(93mm)"));
     let (code, stdout, stderr) = run(&["assembly", &f]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
     assert!(
-        stderr.contains("[E0764]")
+        stderr.contains("[W0750]")
             && stderr.contains("cannot be put into the track at the entry")
             && stderr.contains("(s = 93 mm)"),
         "{stderr}"
     );
-    assert!(!stderr.contains("[E0765]"), "{stderr}");
-    // The pull along the path waits for a clear entry (it is not run: no E0765 either way).
+    assert!(!stderr.contains("[E076"), "{stderr}");
+    // The pull along the path waits for a clear entry (it is not run).
     assert!(
         stdout.contains("its pull along the path is checked once the entry is clear"),
         "{stdout}"
@@ -587,17 +756,17 @@ fn main() {";
 /// Review W6b-closing (probe `p1c_full_roof`): the chain threads in through a side slot
 /// under a roof 1 mm above it, but the closing joint's mover needs its 9.378 mm insertion
 /// stroke of room along the snap axis — the slack alone does not make the closing snap
-/// possible: E0767, naming the roof.
+/// possible, naming the roof (W0750: a part of its own, which might go on after the chain).
 #[test]
-fn a_closing_snap_without_room_for_its_stroke_is_e0767() {
+fn a_closing_snap_without_room_for_its_stroke_names_the_roof() {
     let f = write(
         "full_roof",
         &full_roof("1mm", ", thread_from(93mm, (0, -1, 0))"),
     );
     let (code, stdout, stderr) = run(&["assembly", &f]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
     assert!(
-        stderr.contains("[E0767]")
+        stderr.contains("[W0750]")
             && stderr.contains("cannot rise its 9.378 mm insertion stroke")
             && stderr.contains("runs into cover"),
         "{stderr}"
@@ -746,23 +915,21 @@ fn an_idler_rubbing_its_end_stop_is_caught() {
     );
 }
 
-/// Review W6b-gate: `build -o` refuses a design whose ride chain cannot be put together by
-/// the chain's OWN code (here E0764: links under a roof cannot be laid in) — never the
-/// generic E0737 that blames a joint's snap motion — and writes nothing.
+/// Review W6b-gate: `build -o` refuses a design whose ride chain is not found to go together by
+/// the chain's OWN words (here links under a roof, a part of its own, that cannot be laid in) — never the
+/// generic W0721 that speaks of a joint — and writes nothing.
 #[test]
 fn build_reports_the_chains_own_code_and_writes_nothing() {
     let f = write("roof_build", &roofed("3mm", ""));
     let out = PathBuf::from(&f).with_extension("step");
     let (code, stdout, stderr) = run(&["build", "-o", out.to_str().unwrap(), &f]);
-    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+    let said = "cannot be laid into the track";
     assert!(
-        stderr.contains("[E0764]") && !stderr.contains("[E0737]"),
+        stderr.contains("[W0750]") && stderr.contains(said) && !stderr.contains("[E07"),
         "{stderr}"
     );
-    assert!(
-        stderr.contains("a ride's chain cannot be put together — nothing was written"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("nothing was written; exit 3"), "{stderr}");
     assert!(!out.exists(), "nothing may be written");
 }
 

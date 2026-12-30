@@ -107,6 +107,15 @@ impl GeometryBackend for Describing {
     fn mirror(&mut self, h: Handle, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
         self.0.mirror(h, x, y, z)
     }
+    fn swept_volume(
+        &mut self,
+        h: Handle,
+        direction: [f64; 3],
+        travel: f64,
+        clearance: f64,
+    ) -> GeometryResult<Handle> {
+        self.0.swept_volume(h, direction, travel, clearance)
+    }
     fn profile(&mut self, p: &[(f64, f64)]) -> GeometryResult<Handle> {
         self.0.profile(p)
     }
@@ -304,6 +313,29 @@ fn a_frozen_number_is_a_constant_a_fixed_number_and_one_w0901() {
         .expect("frozen");
     let (_, diags) = cx.finish().expect("model");
     assert_eq!(codes(&diags), ["W0910", "W0901"]);
+}
+
+// Value: protects=the frozen body of a `swept_volume` names every parameter that it does not follow, those in its direction like the one in its travel; fails_when=a parameter that turns the direction is lost in the export without a word; why_new=only the travel and the clearance were bound; seam=LowerCx::freeze / subtree_params; no_claim=the body itself (datum-occt)
+#[test]
+fn a_frozen_swept_volume_names_the_parameters_of_its_direction() {
+    let src = r#"
+fn main() { process fdm; emit cap(); }
+fn cap(dx: Count = 0, side: Count = 0, up: Count = 1, l: Length = 5mm, d: Length = 6mm) -> Solid {
+    require(d > 1mm);  // the shape does not depend on this one
+    return swept_volume(box(6mm, 6mm, 6mm), dx, side / 2, up, l);
+}
+"#;
+    let (c, r) = compiled(src);
+    let mut b = Describing::default();
+    let mut cx = LowerCx::new(&c, &r, &mut b, "cap").expect("cx");
+    let root = c.root.expect("root");
+    assert_eq!(cx.subtree_params(root), ["dx", "side", "up", "l"]);
+    let comp = cx.builder.component("cap", ComponentRole::Made);
+    cx.freeze(comp, root, "cap").expect("frozen");
+    let (_, diags) = cx.finish().expect("model");
+    assert_eq!(codes(&diags), ["W0910"]);
+    let said = &diags[0].message;
+    assert!(said.contains("`dx`, `side`, `up`, `l`"), "{said}");
 }
 
 // Value: protects=the lowering's W0901 is one per IR object, for the frozen numbers the

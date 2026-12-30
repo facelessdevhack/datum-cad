@@ -129,7 +129,8 @@ With `--json` each line is a record with a `kind`: `pose` has `drive_value` and 
 
 ## What to do then
 
-- Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts (`#1`: the second in `assembly`),
-  `NO-ORDER` not what is in their way.
+- Exit `1`, `FAIL`, `LOOSE`, `OBSTRUCTED`, `NO-ORDER`: change the design. The line names the parts (`#1`: the second in `assembly`).
+  `NO-ORDER` is proven: no order and no way can help, and the line ends with why (`datum help NO-ORDER`).
 - Exit `3`, `INDETERMINATE`, `UNPROVEN`: not a pass. The line says what is not shown: often a stop
-  that catches the part by less than its play.
+  that catches the part by less than its play. `no way found for …`: datum found no way in for a part, and no proof
+  that there is none. It says how far the part comes and what it meets there: free that way.

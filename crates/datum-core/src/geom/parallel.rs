@@ -8,9 +8,9 @@
 //! always. When the walk reaches a job's root it ADOPTS the worker's result instead of
 //! building the sub-tree: the worker's shapes move into this backend's arena
 //! ([`arena_export`](super::GeometryBackend::arena_export) /
-//! [`arena_import`](super::GeometryBackend::arena_import)), and the handles, placements
-//! and warnings the worker's walk recorded are taken over in
-//! the place the walk would have recorded them itself. The shapes bring the record of where
+//! [`arena_import`](super::GeometryBackend::arena_import)), and the handles and placements
+//! the worker's walk recorded are taken over in the place the walk would have recorded them
+//! itself, and what it noted for the user with them. The shapes bring the record of where
 //! their faces come from ([`super::origin`]) in the bundle.
 //!
 //! ## Why the result is the serial one
@@ -31,8 +31,10 @@
 //!   as the geometry memo's private copies and the persistent cache's read-backs already
 //!   are (their trust models are unchanged: a worker uses both like any lowering).
 //! - **What is recorded is recorded in the same order.** The walk adopts a job when it
-//!   reaches the job's root, so the placements and warnings of the sub-tree land exactly
-//!   where its own lowering would have put them.
+//!   reaches the job's root, so the placements of the sub-tree land exactly where its own
+//!   lowering would have put them. The warnings are noted by shape, and [`super::mends`]
+//!   orders them at the end: of a mended swept volume that the walk knows from a cached shape
+//!   and the worker built, the user is told once.
 //! - **Any failure falls back.** A job whose worker fails (an error, a panic, a shape that
 //!   does not move) is simply lowered by the walk itself — so an error is reported by the
 //!   serial path, in its place.
@@ -352,7 +354,8 @@ struct JobOut {
     handle: Option<Handle>,
     cache: Vec<(ShapeId, Handle)>,
     placements: Placements,
-    warnings: Vec<Diagnostic>,
+    warnings: Vec<(ShapeId, Diagnostic)>,
+    mended: Vec<(ShapeId, Vec<super::SweptMend>)>,
     unpinned: Vec<ShapeId>,
 }
 
@@ -408,6 +411,7 @@ fn lower_job<B: GeometryBackend>(
         cache: vec![None; design.shapes.len()],
         placements: Vec::new(),
         warnings: Vec::new(),
+        mended: Vec::new(),
         memo: memo_plan,
         digests: ctx.digests.clone(),
         boolean_digests: ctx.boolean_digests.clone(),
@@ -431,6 +435,7 @@ fn lower_job<B: GeometryBackend>(
         cache,
         placements: walker.placements,
         warnings: walker.warnings,
+        mended: walker.mended,
         unpinned: walker.unpinned.into_iter().collect(),
     })
 }
@@ -597,6 +602,9 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         }
         self.placements.extend(placements);
         self.warnings.extend(out.warnings);
+        for (sweep, mends) in out.mended {
+            self.note_mends(sweep, mends);
+        }
         self.unpinned.extend(out.unpinned);
         JOBS_ADOPTED.with(|n| n.set(n.get() + 1));
         Some(handle)

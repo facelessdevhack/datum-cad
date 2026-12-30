@@ -4,10 +4,8 @@ use std::collections::BTreeMap;
 
 use super::{box_gap, certify, interval_travel, Probe, Pt, Sampler, MAX_SAMPLES};
 use crate::assembly::{self, AssemblyEdge, AssemblyGraph, SolveResult, Transform};
-use crate::assembly_collision::{
-    member_box, spring_hardware, spring_pairs_traced, SpringHardware, SpringReach,
-    SPRING_OVERLAP_EPS,
-};
+use crate::assembly_collision::beside::{beside, Beside};
+use crate::assembly_collision::{member_box, spring_pairs_traced, SpringReach, SPRING_OVERLAP_EPS};
 use crate::diag::{Diagnostic, Label, Severity};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
@@ -92,7 +90,7 @@ pub(super) struct Scene<'a> {
     finished_seats: spring_pose::FinishedSeats,
     members: &'a [Option<Handle>],
     boxes: Vec<Option<BBox>>,
-    hardware: Vec<SpringHardware>,
+    hardware: Vec<Beside>,
     hardware_boxes: Vec<Option<BBox>>,
     retention: RetentionReport,
     rigid_clusters: Vec<usize>,
@@ -181,10 +179,10 @@ impl<'a> Scene<'a> {
             .iter()
             .map(|h| h.and_then(|h| member_box(backend, h)))
             .collect();
-        let hardware = spring_hardware(design, graph, base, members, backend);
+        let hardware = beside(design, (graph, base), members, (&base_poses, true), backend);
         let hardware_boxes = hardware
             .iter()
-            .map(|h| h.handle.as_ref().ok().and_then(|&h| member_box(backend, h)))
+            .map(|h| h.solid.as_ref().ok().and_then(|&h| member_box(backend, h)))
             .collect();
         let retention = if graph.edges.iter().any(|e| {
             design.connectors.get(e.connector).is_some_and(|c| {
@@ -225,6 +223,12 @@ impl<'a> Scene<'a> {
             rigid_clusters: retention::bilateral_clusters(design, graph),
             measured: std::cell::RefCell::new(Vec::new()),
         })
+    }
+
+    /// What stands beside this spring but for the members, with its box.
+    fn beside(&self, site: SpringSiteId) -> impl Iterator<Item = (&Beside, &Option<BBox>)> {
+        let all = self.hardware.iter().zip(&self.hardware_boxes);
+        all.filter(move |(h, _)| h.is_for(site))
     }
 
     /// A kept measurement that holds for these finished poses (`key`) at `placements`,
@@ -1311,22 +1315,14 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             .hardware
             .iter()
             .map(|h| {
-                let pose = h.handle.clone().and_then(|handle| {
+                let solid = h.solid.clone().and_then(|handle| {
                     let owner = h.owner.ok_or_else(|| {
                         "fastener envelope has no traced moving frame".to_string()
                     })?;
                     move_handle(self.backend, self.scene.base, placements, owner, handle)
                         .ok_or_else(|| "hardware placement could not be measured".to_string())
                 });
-                SpringHardware {
-                    name: h.name.clone(),
-                    connector: h.connector,
-                    span: h.span,
-                    owner: h.owner,
-                    members: h.members,
-                    pose: None,
-                    handle: pose,
-                }
+                Beside { solid, ..h.clone() }
             })
             .collect();
         let mut finished = poses.clone();
@@ -1595,7 +1591,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             return None;
                         }
                     }
-                    for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
+                    for (hw, bounds) in self.scene.beside(a.site) {
                         match clear_passive(hw.owner?, *bounds, None)? {
                             Passive::Clear => continue,
                             Passive::Near => return None,
@@ -1608,7 +1604,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             leaf.leaf,
                             [lengths[0], lengths[2]],
                             relative,
-                            *hw.handle.as_ref().ok()?,
+                            *hw.solid.as_ref().ok()?,
                             false,
                         )
                         .ok()?
@@ -1706,7 +1702,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             }
                         }
                     }
-                    for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
+                    for (hw, bounds) in self.scene.beside(a.site) {
                         let owner = hw.owner?;
                         match clear_passive(owner, *bounds, None)? {
                             Passive::Clear => continue,
@@ -1717,7 +1713,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                                 if !still(owner) {
                                     return None;
                                 }
-                                let handle = *hw.handle.as_ref().ok()?;
+                                let handle = *hw.solid.as_ref().ok()?;
                                 let region = region_of(self.backend)?;
                                 if passive_swept_clear(
                                     self.backend,
@@ -1733,7 +1729,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                             }
                             Passive::Side => {}
                         }
-                        let handle = *hw.handle.as_ref().ok()?;
+                        let handle = *hw.solid.as_ref().ok()?;
                         let d = deltas.get(owner)?;
                         let relative = std::array::from_fn(|k| d[k].compose(&frames[k]));
                         if !disc_clear(self.backend, envelope, lengths, relative, (handle, *bounds))
@@ -1847,9 +1843,8 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
             .map(|(i, h)| (Some(i), *h))
             .chain(
                 self.scene
-                    .hardware
-                    .iter()
-                    .map(|h| (h.owner, h.handle.as_ref().ok().copied())),
+                    .beside(base.site)
+                    .map(|(h, _)| (h.owner, h.solid.as_ref().ok().copied())),
             )
             .map(|(member, handle)| {
                 let side = usize::from(motion.crosses(base.members.a, member?));
@@ -1996,7 +1991,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     return None;
                 }
             }
-            for (hw, bounds) in self.scene.hardware.iter().zip(&self.scene.hardware_boxes) {
+            for (hw, bounds) in self.scene.beside(a.site) {
                 let delta = deltas.get(hw.owner?)?;
                 let relative = std::array::from_fn(|k| delta[k].compose(&frames[k]));
                 if !disc_clear(
@@ -2004,7 +1999,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
                     envelope,
                     lengths,
                     relative,
-                    (*hw.handle.as_ref().ok()?, *bounds),
+                    (*hw.solid.as_ref().ok()?, *bounds),
                 ) {
                     return None;
                 }
@@ -2531,16 +2526,17 @@ impl Scene<'_> {
                     }
                 }
             }
-            for (h, bbox) in self.hardware.iter().zip(&self.hardware_boxes) {
-                let (Ok(handle), Some(bbox), Some(owner)) = (&h.handle, *bbox, h.owner) else {
-                    return unknown(format!("the path of hardware `{}` is unmeasured", h.name));
+            for (h, bbox) in self.beside(p.site) {
+                let name = &h.name;
+                let owner = h.owner;
+                let (Ok(handle), Some(bbox), Some(owner)) = (&h.solid, *bbox, owner) else {
+                    return unknown(format!("the path of hardware `{name}` is unmeasured"));
                 };
                 let delta = deltas.get(owner)?;
                 let frames = std::array::from_fn(|i| delta[i].compose(&coil_frames[i]));
                 if !clear_of(backend, element, frames, *handle, bbox, spin_reach(owner)) {
                     return unknown(format!(
-                        "clearance against hardware `{}` could not be bounded",
-                        h.name
+                        "clearance against hardware `{name}` could not be bounded"
                     ));
                 }
             }

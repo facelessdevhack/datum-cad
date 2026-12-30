@@ -7,13 +7,14 @@ pub(crate) mod seats;
 
 use super::reach::{self, lower_of, nut_face, Reach, Stacked, Whereabouts};
 use super::{HardwareKind, InsertionOrder, OrderOutcome, StuckHardware};
-use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult};
+use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::assembly_collision::member_box;
 use crate::discharge::Status;
+use crate::fitted::{self, Bolt, Fitted, Piece};
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{Connector, Design};
 use crate::mounting::fmt;
-use crate::stacked_bolt::{level, Holder, Level, Shank, Spot};
+use crate::stacked_bolt::{level, Level, Spot};
 use seats::{seats, Group, Rod, Seats};
 use std::collections::BTreeMap;
 
@@ -112,6 +113,20 @@ pub(crate) fn too_few(names: &[String], places: &[[f64; 2]], beside: bool) -> St
 }
 
 impl Wrong {
+    /// [`Self::order`], where the places are all there are and none of them was only tried.
+    pub(super) fn measured(
+        &self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        bolts: &[Loose],
+    ) -> InsertionOrder {
+        let order = self.order(bolts);
+        match self.status {
+            Status::Fail => order.measured(design, graph),
+            _ => order,
+        }
+    }
+
     /// The verdict on the assembly.
     pub(crate) fn order(&self, bolts: &[Loose]) -> InsertionOrder {
         let stuck = self.bolts.iter().filter_map(|&i| bolts.get(i));
@@ -121,154 +136,76 @@ impl Wrong {
             blocker: None,
             why: self.why.clone(),
         });
-        let (outcome, detail) = match self.status {
-            Status::Fail => (
-                OrderOutcome::Blocked,
-                format!("no insertion order: {}", self.why),
-            ),
-            _ => (
-                OrderOutcome::Indeterminate,
-                format!(
-                    "insertion order is indeterminate: {}; not silently reported as assemblable",
-                    self.why
-                ),
-            ),
-        };
+        let stuck: Vec<StuckHardware> = stuck.collect();
+        if self.status == Status::Fail {
+            return super::reach::stuck_bolts(stuck);
+        }
         InsertionOrder {
-            outcome,
+            outcome: OrderOutcome::Indeterminate,
             order: vec![0],
-            detail,
-            stuck_hardware: stuck.collect(),
+            detail: format!(
+                "insertion order is indeterminate: {}; not silently reported as assemblable",
+                self.why
+            ),
+            stuck_hardware: stuck,
             ..Default::default()
         }
     }
 }
 
-/// The bolts that have a locator, and those that have none, each once.
-struct Bolts<'a> {
-    located: Vec<(&'a AssemblyEdge, &'a Connector, String)>,
-    loose: Vec<(&'a AssemblyEdge, &'a Connector, String)>,
-}
-
-impl Bolts<'_> {
-    fn of<'a>(design: &'a Design, graph: &'a AssemblyGraph) -> Bolts<'a> {
-        let mut out = Bolts {
-            located: Vec::new(),
-            loose: Vec::new(),
-        };
-        if !(design.connectors.iter())
-            .any(|c| c.fastener().is_some() && !crate::assembly::connector_is_located(design, c))
-        {
-            return out;
-        }
-        for f in crate::assembly_export::hardware(design, graph, vec![]).fasteners {
-            let e = &graph.edges[f.edge];
-            let conn = &design.connectors[e.connector];
-            if conn.fastener() != Some(f.part) {
-                continue;
-            }
-            if crate::assembly::connector_is_located(design, conn) {
-                out.located.push((e, conn, f.name));
-            } else if !out.loose.iter().any(|(o, ..)| o.connector == e.connector) {
-                out.loose.push((e, conn, f.name));
-            }
-        }
-        out
-    }
-}
-
-/// What a bolt is made of: the radius and the length of its shank, its washer and its head, and of its nut (across the
-/// flats) if it has one.
-#[derive(Clone, Copy)]
-struct Sizes {
-    shank: [f64; 2],
-    washer: [f64; 2],
-    head: [f64; 2],
-    nut: Option<[f64; 2]>,
-}
-
-impl Sizes {
-    fn of(design: &Design, conn: &Connector) -> Option<Sizes> {
-        let bolt = Shank::of(design, conn)?;
-        let part = design.standard_parts.get(conn.fastener()?)?;
-        let head_height = part.dimensions.get("head_height")?.value;
-        Some(Sizes {
-            shank: [0.5 * bolt.nominal, bolt.length],
-            washer: [0.5 * bolt.bears, conn.washer_thickness(design)],
-            head: [0.5 * bolt.head, head_height],
-            nut: match bolt.holder {
-                Some(Holder::Nut { high, wide }) => Some([0.5 * wide, high]),
-                _ => None,
-            },
-        })
-    }
-
-    /// The bolt with its head, or the washer under that, at this height, and its nut against the `face` over it (seen
-    /// from the head: under it). `up`: the head is over its shank.
-    fn rod(&self, spot: Spot, up: bool, face: Option<f64>) -> Rod {
-        let side = if up { 1.0 } else { -1.0 };
-        let piece = |r: f64, from: f64, to: f64| {
+/// The `bolt` with its head, or the washer under that, at this height, and its nut against the `face` over it (seen from
+/// the head: under it). `up`: the head is over its shank.
+fn rod(bolt: &Bolt, spot: Spot, up: bool, face: Option<f64>) -> Rod {
+    let side = if up { 1.0 } else { -1.0 };
+    let pieces = bolt.bodies(face.map(|face| side * (face - spot.seat)));
+    Rod {
+        at: spot.at,
+        play: 0.0,
+        pieces: pieces.map(|[r, from, to]| {
             let ends = [spot.seat + side * from, spot.seat + side * to];
             [r, ends[0].min(ends[1]), ends[0].max(ends[1])]
-        };
-        let under_head = self.washer[1];
-        let nut = match (self.nut, face) {
-            (Some([r, high]), Some(face)) => {
-                let from = side * (face - spot.seat);
-                piece(r, from - high, from)
-            }
-            _ => [0.0, spot.seat, spot.seat],
-        };
-        Rod {
-            at: spot.at,
-            play: 0.0,
-            pieces: [
-                piece(self.shank[0], under_head - self.shank[1], under_head),
-                piece(self.washer[0], 0.0, under_head),
-                piece(self.head[0], under_head, under_head + self.head[1]),
-                nut,
-            ],
-        }
-    }
-
-    /// Where the nut of a bolt at `at` bears on the part `into`, which it is screwed into.
-    fn face(
-        &self,
-        into: Option<Handle>,
-        at: [f64; 2],
-        up: bool,
-        backend: &mut impl GeometryBackend,
-    ) -> Option<f64> {
-        let [r, _] = self.nut?;
-        let mark = backend.arena_mark();
-        let face = nut_face(backend, into?, at, [2.0 * self.shank[0], 2.0 * r], up);
-        let _ = backend.arena_truncate(mark);
-        face.ok().flatten()
+        }),
     }
 }
 
-/// The bolt of the located `conn` in its place, where that is along `Z`.
+/// Where the nut of a `bolt` at `at` bears on the part `into`, which it is screwed into.
+fn face(
+    bolt: &Bolt,
+    into: Option<Handle>,
+    at: [f64; 2],
+    up: bool,
+    backend: &mut impl GeometryBackend,
+) -> Option<f64> {
+    let [r, _] = bolt.nut?;
+    let mark = backend.arena_mark();
+    let face = nut_face(backend, into?, at, [2.0 * bolt.shank[0], 2.0 * r], up);
+    let _ = backend.arena_truncate(mark);
+    face.ok().flatten()
+}
+
+/// The bolt of a `screw` that has a locator in its place, where that is along `Z`.
 fn upright(
     design: &Design,
     (graph, solved): (&AssemblyGraph, &SolveResult),
-    (e, conn): (&AssemblyEdge, &Connector),
+    screw: &Fitted,
     solids: &[Option<Handle>],
     backend: &mut impl GeometryBackend,
 ) -> Option<Rod> {
-    let w = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)?;
+    let conn = design.connectors.get(screw.connector)?;
+    let w = crate::assembly::world_interface_frame(design, graph, solved, conn.a, screw.joins[0])?;
     let up = w.z_axis()[2];
     if up.abs() < 1.0 - 1e-9 {
         return None;
     }
-    let [into, clamped] = [e.a, e.b].map(|m| solids.get(m).copied().flatten());
+    let [into, clamped] = screw.joins.map(|m| solids.get(m).copied().flatten());
     let seat = crate::bearing::bearing_face(design, conn, &w, (into, clamped?), backend).ok()?;
     let spot = Spot {
         at: [w.trans[0], w.trans[1]],
         seat: w.trans[2] + up * seat,
     };
-    let sizes = Sizes::of(design, conn)?;
-    let face = sizes.face(into, spot.at, up > 0.0, backend);
-    Some(sizes.rod(spot, up > 0.0, face))
+    let bolt = Bolt::of(design, conn)?;
+    let face = face(&bolt, into, spot.at, up > 0.0, backend);
+    Some(rod(&bolt, spot, up > 0.0, face))
 }
 
 /// Whether a part with this box is nowhere over or under what two parts have in common, nor as near to that as the tool of
@@ -291,17 +228,75 @@ fn middle(both: [Option<BBox>; 2]) -> [f64; 2] {
     [0, 1].map(|k| 0.5 * (a.min[k].max(b.min[k]) + a.max[k].min(b.max[k])))
 }
 
-/// Where the bolts without a locator may be between the placed `solids` of the members, all together.
-pub(crate) fn settle(
+/// The last machine that a thread has looked at everywhere, and the kind of backend that it did it with. What was found is told in
+/// numbers and names, the same whichever backend of that kind measures it again.
+struct Memo {
+    backend: &'static str,
+    machine: (Design, AssemblyGraph, SolveResult),
+    /// Whether whoever asks about it asks that: another part comes near one of the bolts.
+    is_asked_by_all: bool,
+    settled: Settled,
+}
+
+thread_local! {
+    static MEMO: std::cell::RefCell<Option<Memo>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Where the bolts without a locator may be between the placed `solids` of the members, all together. `everywhere`: it is
+/// asked whether these are all, also where no other part comes near. (The motion check and the access to the screws ask the same
+/// of one machine, and it takes seconds.)
+pub(crate) fn settle<B: GeometryBackend>(
     design: &Design,
     graph: &AssemblyGraph,
     solved: &SolveResult,
     solids: &[Option<Handle>],
-    backend: &mut impl GeometryBackend,
+    everywhere: bool,
+    backend: &mut B,
 ) -> Settled {
-    let bolts = Bolts::of(design, graph);
-    if bolts.loose.is_empty() {
-        return Settled::default();
+    let kind = std::any::type_name::<B>();
+    // (A printed leaf may be there as it is or as it works: the design does not say which.)
+    let is_told_by_design = design.printed_leaves.is_empty();
+    let known = MEMO.with(|memo| {
+        let memo = memo.borrow();
+        let known = memo
+            .as_ref()
+            .filter(|m| m.backend == kind && is_told_by_design)?;
+        let (own, its_graph, its_places) = &known.machine;
+        let is_asked = everywhere || known.is_asked_by_all;
+        let is_same = is_asked && its_graph == graph && its_places == solved && own == design;
+        is_same.then(|| known.settled.clone())
+    });
+    if let Some(known) = known {
+        return known;
+    }
+    let (settled, is_asked_by_all) = look(design, (graph, solved), solids, everywhere, backend);
+    if (everywhere || is_asked_by_all) && is_told_by_design {
+        let machine = (design.clone(), graph.clone(), solved.clone());
+        MEMO.with(|memo| {
+            *memo.borrow_mut() = Some(Memo {
+                backend: kind,
+                machine,
+                is_asked_by_all,
+                settled: settled.clone(),
+            });
+        });
+    }
+    settled
+}
+
+/// [`settle`], and whether another part comes near one of the bolts.
+fn look(
+    design: &Design,
+    (graph, solved): (&AssemblyGraph, &SolveResult),
+    solids: &[Option<Handle>],
+    everywhere: bool,
+    backend: &mut impl GeometryBackend,
+) -> (Settled, bool) {
+    let screws = fitted::list(design, graph, &[]).into_iter();
+    let screws = screws.filter(|f| matches!(f.piece, Piece::Screw(_)));
+    let (located, loose): (Vec<_>, Vec<_>) = screws.partition(|f| f.goes_with.fixed().is_some());
+    if loose.is_empty() {
+        return (Settled::default(), false);
     }
     let boxes: Vec<Option<BBox>> = (solids.iter())
         .map(|h| h.and_then(|h| member_box(backend, h)))
@@ -311,8 +306,11 @@ pub(crate) fn settle(
     let mut stacked = Stacked::default();
     let mut out: Vec<Loose> = Vec::new();
     let mut parts_of: Vec<[Option<Level>; 2]> = Vec::new();
-    for (e, conn, name) in &bolts.loose {
-        let members = [e.a, e.b];
+    let conns: Vec<&Connector> = (loose.iter())
+        .map(|f| &design.connectors[f.connector])
+        .collect();
+    for (bolt, &conn) in loose.into_iter().zip(&conns) {
+        let members = bolt.joins;
         let parts = members.map(|m| {
             let solid = solids.get(m).copied().flatten();
             level(design, graph, solved, m, solid, backend)
@@ -325,9 +323,6 @@ pub(crate) fn settle(
             let mut others = others.map(|m| is_aside(members.map(box_of), box_of(m), 0.5 * wide));
             others.all(|aside| aside)
         });
-        let Some(screw) = conn.fastener() else {
-            continue;
-        };
         let of_both = (
             (graph, solved),
             (members, members.map(|m| solids.get(m).copied().flatten())),
@@ -339,13 +334,9 @@ pub(crate) fn settle(
         }));
         parts_of.push(parts);
         out.push(Loose {
-            connector: e.connector,
-            kind: HardwareKind::Bolt {
-                screw,
-                washer: conn.washer(),
-                nut: conn.nut,
-            },
-            name: name.clone(),
+            connector: bolt.connector,
+            kind: HardwareKind::of(conn),
+            name: bolt.name,
             members,
             like,
             reach: Reach::Unknown(String::new()),
@@ -358,15 +349,15 @@ pub(crate) fn settle(
         });
     }
     let mut fixed: Vec<(Rod, String)> = Vec::new();
-    for (e, conn, name) in &bolts.located {
-        let rod = upright(design, (graph, solved), (e, conn), solids, backend);
+    for bolt in located {
+        let rod = upright(design, (graph, solved), &bolt, solids, backend);
         // (Whether two of these are in each other's way is not asked here.)
         let rod = rod.filter(|rod| !fixed.iter().any(|(o, _)| o.meets(rod)));
-        fixed.extend(rod.map(|rod| (rod, name.clone())));
+        fixed.extend(rod.map(|rod| (rod, bolt.name)));
     }
     // Where another part comes near one of them, or there seem to be too few places, it is asked whether these are all.
-    let mut everywhere = out.iter().any(|b| !b.clear);
-    let conns: Vec<&Connector> = bolts.loose.iter().map(|(_, conn, _)| *conn).collect();
+    let is_near = out.iter().any(|b| !b.clear);
+    let mut everywhere = everywhere || is_near;
     loop {
         // (By kind: the same for all that are alike.)
         let mut faces: BTreeMap<usize, Vec<Option<f64>>> = BTreeMap::new();
@@ -377,12 +368,12 @@ pub(crate) fn settle(
             let Some((reach, places)) = stacked.of(bolt.like) else {
                 continue;
             };
-            let sizes = Sizes::of(design, conn);
+            let sizes = Bolt::of(design, conn);
             let faces = faces.entry(bolt.like).or_insert_with(|| {
                 let nut = sizes.and_then(|z| z.nut);
                 let into = nut.and_then(|_| lower_of(*parts, backend));
                 let each = places.spots.iter();
-                each.map(|s| sizes.and_then(|z| z.face(into, s.at, true, backend)))
+                each.map(|s| sizes.and_then(|z| face(&z, into, s.at, true, backend)))
                     .collect()
             });
             bolt.takes(reach, places, sizes, faces);
@@ -409,7 +400,7 @@ pub(crate) fn settle(
                     bolt.spots.extend(spot);
                 }
             }
-            return found;
+            return (found, is_near);
         }
         everywhere = true;
     }
@@ -468,7 +459,7 @@ impl Loose {
         &mut self,
         reach: &Reach,
         places: &Whereabouts,
-        sizes: Option<Sizes>,
+        sizes: Option<Bolt>,
         faces: &[Option<f64>],
     ) {
         self.reach = reach.clone();
@@ -495,7 +486,7 @@ impl Loose {
             };
             self.rods.push(Rod {
                 play: play * nominal,
-                ..sizes.rod(*spot, true, *face)
+                ..rod(&sizes, *spot, true, *face)
             });
         }
         self.complete = matches!(places.all, Some(Ok(())));
@@ -509,7 +500,7 @@ impl Loose {
 
 /// The bolts that have a known place, those that are alike in one group, then each of the `fixed` ones in one of its own;
 /// and which bolts are in each.
-fn groups(bolts: &[Loose], fixed: &[(Rod, String)]) -> (Vec<Group>, Vec<Vec<usize>>) {
+pub(super) fn groups(bolts: &[Loose], fixed: &[(Rod, String)]) -> (Vec<Group>, Vec<Vec<usize>>) {
     let mut of_group: Vec<Vec<usize>> = Vec::new();
     for (i, bolt) in bolts.iter().enumerate().filter(|(_, b)| !b.rods.is_empty()) {
         match of_group.iter_mut().find(|g| bolts[g[0]].like == bolt.like) {
@@ -671,7 +662,7 @@ pub(super) fn wherever(
         each.collect()
     };
     let left_out = solve(&without(None));
-    if left_out.has_no_order() {
+    if left_out.is_stuck() {
         return left_out;
     }
     let first = |i: usize| !bolts[..i].iter().any(|o| o.like == bolts[i].like);
@@ -687,7 +678,7 @@ pub(super) fn wherever(
         let mut last = None;
         for (place, spot) in bolts[i].spots.iter().enumerate() {
             let found = solve(&without(Some((i, place))));
-            if found.has_no_order() {
+            if found.is_stuck() {
                 does_not.push(spot.at);
                 last = Some(found);
             } else {
@@ -749,6 +740,8 @@ pub(super) fn wherever(
         if let Some((b, (_, [goes_in, does_not]))) = of {
             let why = b.at_one_of_several(goes_in, does_not);
             order.detail = order.detail.replace(&stuck.why, &why);
+            let notes = order.no_way.iter_mut().flat_map(|n| &mut n.notes);
+            notes.for_each(|note| *note = note.replace(&stuck.why, &why));
             stuck.why = why;
         }
     }

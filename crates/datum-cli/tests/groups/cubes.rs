@@ -18,8 +18,10 @@ pub struct Body {
     /// `None`: the plate.
     cell: Option<Cell>,
     wide: bool,
-    /// The number of the member of the grouped machine that it is, or is in.
+    /// The number of the member of the grouped machine that it is, or is in. The parts of a group are members of
+    /// their own, but for one that is there more than once or is mirrored.
     pub member: usize,
+    is_in_one: bool,
     /// Its name in its group, and which copy of a pattern it is in.
     pub own: Option<(String, Option<usize>)>,
 }
@@ -274,6 +276,7 @@ pub fn machine(seed: usize) -> Machine {
         cell: None,
         wide: false,
         member: 0,
+        is_in_one: false,
         own: None,
     }];
     // Where an outer connector goes on a body: a part of a group that is there once, and its member.
@@ -349,6 +352,7 @@ pub fn machine(seed: usize) -> Machine {
                     cell: Some(shifted(cell, by)),
                     wide: wide[part],
                     member: names.len() - 1,
+                    is_in_one: matches!(kind, Kind::Mirrored | Kind::Twice | Kind::Pattern),
                     own: (kind != Kind::One).then(|| {
                         let copy = (kind == Kind::Pattern).then_some(copy + 1);
                         (told.to_string(), copy)
@@ -463,9 +467,12 @@ pub fn machine(seed: usize) -> Machine {
     let mut by_member: Vec<(usize, Body)> = bodies.into_iter().enumerate().collect();
     let place = |member: usize| order.iter().position(|&m| m == member).expect("a member");
     by_member.sort_by_key(|(_, body)| place(body.member));
+    let (mut before, mut members) = (None, 0);
     for (new, (old, body)) in by_member.iter_mut().enumerate() {
         number[*old] = new;
-        body.member = place(body.member);
+        members += usize::from(!body.is_in_one || before != Some(body.member));
+        before = Some(body.member);
+        body.member = members - 1;
         let _ = writeln!(listed.solids, "    let b{new} = {};", body.solid());
     }
     let bodies: Vec<Body> = by_member.into_iter().map(|(_, body)| body).collect();

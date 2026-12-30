@@ -157,7 +157,15 @@ fn prepare_compile<'a>(
         );
         return Err(d);
     }
-    if let Err(mut errors) = check_against_build(&compile) {
+    let in_a_group = match (&compile.design, compile.root) {
+        (Some(design), Some(root)) => datum_core::bodies::moving_in_a_group(design, root),
+        _ => None,
+    };
+    let checked = match in_a_group {
+        Some(refused) => Err(vec![refused]),
+        None => check_against_build(&compile),
+    };
+    if let Err(mut errors) = checked {
         let mut d: Vec<Diagnostic> = compile
             .diagnostics
             .iter()

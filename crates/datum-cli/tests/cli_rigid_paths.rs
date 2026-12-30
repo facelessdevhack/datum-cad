@@ -90,11 +90,10 @@ fn follows_a_shaft_with_two_bends() {
     assert!(path.matches(" → ").count() >= 3, "{path}");
 }
 
-// Value: protects=a part with no way out stays a determinate failure: the path search is
-// bounded, so finding nothing is no reason to call the order unverified (exit 3 can be waved
-// through with `--allow-indeterminate`); fails_when=a fruitless search turns NO-ORDER into
-// INDETERMINATE; why_new=it did when the path search was first added; seam=none; no_claim=a
-// proof that no path exists.
+// Value: protects=a part that is shut in is a determinate failure (exit 3 can be waved through with
+// `--allow-indeterminate`), by the proof that no motion gets it out; fails_when=it is only not found
+// (INDETERMINATE); why_new=it was so when the path search was first added; seam=none; no_claim=a part
+// that no proof is about.
 #[test]
 fn a_sealed_key_is_still_a_determinate_failure() {
     let out = assemble(&fixture("sealed.datum"), 1);
@@ -103,7 +102,8 @@ fn a_sealed_key_is_still_a_determinate_failure() {
         .find(|line| line.starts_with("NO-ORDER: "))
         .unwrap_or_else(|| panic!("{out}"));
     assert!(
-        verdict.contains("parts #1 are trapped") && verdict.contains("a path with turns"),
+        verdict.contains("parts #1 are trapped")
+            && verdict.contains("proven: `key` (part #1) never gets out of `frame` (part #0)"),
         "{verdict}"
     );
 }
@@ -273,7 +273,7 @@ fn a_bolt_under_the_frames_roof_goes_in_on_the_bench() {
 
 // Value: protects=bolts that hold a part to a `reference(…)`, which is not mounted: they go in where
 // the part stands in the end, past what is in by then and into the reference, so a roof over their
-// heads is no order (exit 1), and with holes in that roof they come after the part that is guided in;
+// heads leaves no way that is found (exit 3), and with holes in that roof they come after the part that is guided in;
 // fails_when=they are put in on the bench, where the reference is not (ORDERED, exit 0, for bolts that
 // nobody can drive), or the order says no word of them; why_new=it was so; seam=none; no_claim=a bolt
 // between two parts that are mounted (it may go in on the bench, the test above).
@@ -295,13 +295,15 @@ fn a_bolt_into_a_reference_goes_in_where_its_part_stays() {
     let open = format!(
         "cut({roof}, fuse(move({above}, -36mm, 40mm, 10mm), move({above}, -24mm, 40mm, 10mm)))"
     );
-    let closed = with(&[], 1);
-    assert_eq!(
-        closed.matches("OBSTRUCTED: fastener").count(),
-        2,
-        "{closed}"
-    );
-    assert!(!closed.contains("ORDERED: a collision-free"), "{closed}");
+    // (No proof: that the roof is there before the bolts is only so in the orders that were tried.)
+    let not_found = |changes: &[(&str, &str)]| {
+        let closed = with(changes, 3);
+        let bolts = "INDETERMINATE: fastener at connector #";
+        assert_eq!(closed.matches(bolts).count(), 2, "{closed}");
+        let what = "INDETERMINATE: no way found for `key` (part #1)";
+        assert!(closed.contains(what), "{closed}");
+    };
+    not_found(&[]);
     let after_the_key = |out: &str| {
         let at = |what: &str| {
             out.find(what)
@@ -316,13 +318,7 @@ fn a_bolt_into_a_reference_goes_in_where_its_part_stays() {
     after_the_key(&with(&[(roof, &open)], 0));
     // The same without the spring, which has a search of its own.
     let spring = "    spring(a, b, coil, spring_rod(rod, 0.7mm));\n";
-    let closed = with(&[(spring, "")], 1);
-    assert_eq!(
-        closed.matches("OBSTRUCTED: fastener").count(),
-        2,
-        "{closed}"
-    );
-    assert!(closed.contains("NO-ORDER"), "{closed}");
+    not_found(&[(spring, "")]);
     after_the_key(&with(&[(spring, ""), (roof, &open)], 0));
     // The reference itself has to have the hole, whatever else is in.
     let tapped = "reference(cut(move(box(20mm, 8mm, 3.5mm), -40mm, 36mm, 0mm), taps))";
@@ -343,7 +339,7 @@ fn a_bolt_into_a_reference_goes_in_where_its_part_stays() {
 // stall it is.
 #[test]
 fn a_stall_of_the_search_with_springs_names_its_spring_once() {
-    let said = assemble(&fixture("bolted_key.datum"), 1);
+    let said = assemble(&fixture("bolted_key.datum"), 3);
     let what = "spring #0 at 32.000000 mm: mounting search: ";
     let named = said.lines().filter(|l| l.contains(what));
     let named: Vec<&str> = named.collect();

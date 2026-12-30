@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use datum_core::assembly::{layout_warnings, leaf_members, member_display_names};
-use datum_core::assembly_export::{hardware, plan_deliverable, DeliverablePlan};
+use datum_core::assembly_export::{plan_deliverable, DeliverablePlan};
 use datum_core::ast::{self, Item};
 use datum_core::calibration::discover::{Loaded, Sought};
 use datum_core::configure::ConfigureError;
@@ -20,7 +20,7 @@ use datum_core::diag::SourceMap;
 use datum_core::geom::display::PlacedMesh;
 use datum_core::geom::origin::FaceOrigin;
 use datum_core::geom::{face_origins, lower_standard_part, GeometryBackend, GeometryError, Handle};
-use datum_core::ir::{Design, NutRef, ShapeId, ShapeKind};
+use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::joints::{JointReport, JointValues};
 use datum_core::module::{AssetPath, LoadedModule};
 use datum_core::profile::Stamp;
@@ -37,7 +37,7 @@ use super::packing::Packing;
 use super::protocol::{JointOwn, Missing, Summary};
 use super::source::{clean, Names, Places};
 use super::tree::{add_boxes, Tree};
-use super::ways::{self, Coil, Placed, PlacedFastener, PlacedNut, PlacedSpring};
+use super::ways::{self, Coil, Placed, PlacedSpring};
 use crate::sources::{name, Folder, Link, LookedFor, Program, Source, Sources};
 
 /// What to build.
@@ -55,6 +55,9 @@ pub(crate) struct BuildArgs {
     /// Positions of joints of the whole design in place of the source's. `Some`, also empty,
     /// asks what its joints are ([`Compiled::joints`]).
     pub joints: Option<JointValues>,
+    /// Take the parts of the groups that are moved as a whole one by one, as the checks do
+    /// ([`datum_core::pipeline::CompileResult::into_machine`]). Else they are shown as the source has them.
+    pub listed: bool,
 }
 
 pub(crate) enum Outcome {
@@ -142,6 +145,8 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                 |loaded| try_values(loaded, &args.sets),
                 args.joints.as_ref(),
             );
+            let r = if args.listed { r.into_machine() } else { r };
+            let not_looked_into = r.groups_not_looked_into();
             let project = r.project.as_ref();
             Compiled {
                 source: r.source_map(&name),
@@ -163,7 +168,7 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                     .collect(),
                 program: r.program,
                 asset_paths: r.asset_paths,
-                diagnostics: r.diagnostics,
+                diagnostics: r.diagnostics.into_iter().chain(not_looked_into).collect(),
                 design: r.design,
                 joints: r.joints,
                 sought: Vec::new(),
@@ -800,42 +805,27 @@ impl Assembling<'_> {
                 });
             }
         }
-        let named = hardware(tree.design(), &graph, display);
         let mut items = plan.items[plan.members..].iter();
-        for (fastener, item) in named.fasteners.iter().zip(&mut items) {
-            let part = &tree.design().standard_parts[fastener.part];
-            let (kind, span) = (part.designation.clone(), part.span);
-            let source = tree.places.at(span);
-            let node = tree.add_part(top.group, NodeRole::Part, &fastener.name, kind, source);
-            let conn = &tree.design().connectors[graph.edges[fastener.edge].connector];
-            placed.fasteners.push(PlacedFastener {
-                node,
-                edge: fastener.edge,
-                washer: conn.washer() == Some(fastener.part),
-            });
-            new.push(NewBody::of(node, None, item.handle));
-        }
-        for (nut, item) in named.nuts.iter().zip(&mut items) {
-            let (node, made_from) = match nut.site.nut.nut {
-                NutRef::Solid(shape) => {
-                    let node = tree.add_shape_part(top.group, shape, &nut.name);
+        let fitted = datum_core::fitted::bodies(tree.design(), &graph, &display);
+        for (piece, item) in fitted.into_iter().zip(&mut items) {
+            let part = piece.piece.bought();
+            let part = part.and_then(|i| tree.design().standard_parts.get(i));
+            let bought = part.map(|p| (p.designation.clone(), p.span));
+            let made = piece.piece.made();
+            let node = match made {
+                Some(shape) => {
+                    let node = tree.add_shape_part(top.group, shape, &piece.name);
                     tree.expand(node, shape);
-                    (node, Some(shape))
+                    node
                 }
-                NutRef::Standard(i) => {
-                    let part = tree.design().standard_parts.get(i);
-                    let kind = part.map_or("nut".to_string(), |p| p.designation.clone());
-                    let span = part.map_or(Span::new(0, 0), |p| p.span);
+                None => {
+                    let (kind, span) = bought.unwrap_or(("nut".to_string(), Span::new(0, 0)));
                     let source = tree.places.at(span);
-                    let node = tree.add_part(top.group, NodeRole::Part, &nut.name, kind, source);
-                    (node, None)
+                    tree.add_part(top.group, NodeRole::Part, &piece.name, kind, source)
                 }
             };
-            placed.nuts.push(PlacedNut {
-                node,
-                connector: nut.site.connector,
-            });
-            new.push(NewBody::of(node, made_from, item.handle));
+            placed.add(&piece, node);
+            new.push(NewBody::of(node, made, item.handle));
         }
         let sites = plan.spring_sites.iter().zip(&plan.coil_ends);
         for ((site, ends), item) in sites.zip(&mut items) {

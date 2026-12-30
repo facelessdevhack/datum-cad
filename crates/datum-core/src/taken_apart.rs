@@ -8,6 +8,7 @@
 //! All places are in mm, in the coordinates of a member's shape: where the member stands in the machine is the
 //! solver's ([`crate::assembly::solve`]).
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -19,6 +20,10 @@ use crate::bought::Way;
 use crate::ir::{ConnectorKind, Design, ShapeId, ShapeKind};
 use crate::seating::{connector_shapes, owners, Joined, Owner};
 use crate::tree_walk::step;
+
+mod listed;
+pub(crate) use listed::{listed, moving_inside};
+pub use listed::{Listed, Written};
 
 /// The most bodies of one assembly that are told apart.
 pub(crate) const MAX_BODIES: usize = 2_000;
@@ -40,6 +45,7 @@ pub(crate) struct Body {
     local: Transform,
     /// From its coordinates to those of the member.
     pub at: Transform,
+    /// Not of a group.
     pub bought: bool,
 }
 
@@ -157,6 +163,11 @@ fn moved_group(design: &Design, shape: ShapeId, way: Way) -> Option<Moved> {
     }
 }
 
+/// Whether the body `shape`, found on this way, is bought; no for a group, which is asked by its bodies.
+fn is_bought(design: &Design, shape: ShapeId, way: Way) -> bool {
+    moved_group(design, shape, way).is_none() && way.buys(design, shape)
+}
+
 /// Whether the member `shape` is several bodies.
 pub(crate) fn is_group(design: &Design, shape: ShapeId) -> bool {
     moved_group(design, shape, Way::to_a_member(true)).is_some()
@@ -241,7 +252,7 @@ impl Layout {
                     copy: None,
                     local: seat.unwrap_or(Transform::IDENTITY),
                     way,
-                    bought: way.buys(design, built),
+                    bought: is_bought(design, built, way),
                     slots,
                 });
             }
@@ -275,7 +286,7 @@ impl Machine {
             copy: None,
             local: Transform::IDENTITY,
             at: Transform::IDENTITY,
-            bought: way.buys(design, p.shape),
+            bought: is_bought(design, p.shape, way),
         };
         let members: Vec<Body> = graph.parts.iter().map(member).collect();
         Self::list(design, &members, way).unwrap_or_else(|| Machine {
@@ -437,27 +448,39 @@ impl Machine {
         roots: &[ShapeId],
         graph: &AssemblyGraph,
     ) -> Vec<Joint> {
-        let joined = Joined::new(design, roots);
-        let shapes = connector_shapes(design);
-        let inside = |graph: AssemblyGraph| Inside {
-            owners: owners(design, &graph, shapes.as_flattened()),
-            graph,
+        if design.connectors.is_empty() {
+            return Vec::new();
+        }
+        let joined = Joined::below(design, roots);
+        let inside = |graph: AssemblyGraph| {
+            let shapes = connector_shapes(design, &graph);
+            let owners = owners(design, &graph, shapes.as_flattened());
+            Inside {
+                graph,
+                shapes,
+                owners,
+            }
         };
         let assembly = inside(graph.clone());
-        let mut unions = BTreeMap::new();
-        for layout in &self.layouts {
-            if crate::seating::is_union(design, layout.of) {
-                let union = unions.entry(layout.of);
-                union.or_insert_with(|| inside(joined.holding_in(design, layout.of)));
-            }
-        }
-        let of_groups = self.groups.iter().filter_map(|group| {
-            let inside = unions.get(&self.layouts[group.layout].of)?;
-            Some((inside, &group.parts))
+        // (Most groups in groups have no connector, and none is looked for through them.)
+        let made: Vec<OnceCell<Inside>> = self.layouts.iter().map(|_| OnceCell::new()).collect();
+        let unions = |layout: usize| {
+            let of = self.layouts[layout].of;
+            let is_union = crate::seating::is_union(design, of);
+            is_union.then(|| made[layout].get_or_init(|| inside(joined.holding_in(design, of))))
+        };
+        let with_joints = self.groups.iter().filter(|group| {
+            let of = self.layouts[group.layout].of;
+            joined.is_joined(of)
         });
+        let of_groups = with_joints.filter_map(|group| Some((unions(group.layout)?, &group.parts)));
         let mut joints = Vec::new();
         for (inside, parts) in std::iter::once((&assembly, &self.members)).chain(of_groups) {
-            let Inside { graph, owners } = inside;
+            let Inside {
+                graph,
+                shapes,
+                owners,
+            } = inside;
             // (One with a side on several parts as a whole is no edge there.)
             let on_groups = graph.dangling.iter().filter(|&&c| {
                 let known = |o: &Owner| matches!(o, Owner::Member(_) | Owner::Group);
@@ -485,7 +508,7 @@ impl Machine {
         &'a self,
         design: &Design,
         (mut inside, mut parts): (&'a Inside, &'a Vec<Part>),
-        unions: &'a BTreeMap<ShapeId, Inside>,
+        unions: &impl Fn(usize) -> Option<&'a Inside>,
         (side, shape): (usize, ShapeId),
     ) -> Vec<usize> {
         let mut found = BTreeSet::new();
@@ -498,10 +521,7 @@ impl Machine {
                         Part::Group(group) => self.groups.get(group),
                     };
                     // (The copies of a pattern have no graph: any of them may have it.)
-                    let next = group.and_then(|g| {
-                        let of = self.layouts[g.layout].of;
-                        Some((unions.get(&of)?, &g.parts))
-                    });
+                    let next = group.and_then(|g| Some((unions(g.layout)?, &g.parts)));
                     let Some(next) = next else {
                         found.extend(self.bodies_in(part));
                         break;
@@ -568,6 +588,7 @@ impl Joint {
 /// What the connectors do in a group: its graph, and who has both sides of each connector there.
 struct Inside {
     graph: AssemblyGraph,
+    shapes: Vec<[ShapeId; 2]>,
     owners: Vec<Owner>,
 }
 

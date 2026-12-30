@@ -312,7 +312,8 @@ fn a_print_differs_from_its_step_by_the_reference_geometry_alone() {
             &[plate + pin],
             1080.0,
         ),
-        ("assembly(cut(plate, tools), moved)", &[plate, pin], 1080.0),
+        // (The pin is a print of its own, and what is bought beside it has no file.)
+        ("assembly(cut(plate, tools), moved)", &[plate, pin], 0.0),
         (
             "assembly(plate, move(union(field, move(field, 0mm, 40mm, 0mm)), 0mm, 0mm, 5mm))",
             &[6000.0],
@@ -342,6 +343,7 @@ fn a_print_differs_from_its_step_by_the_reference_geometry_alone() {
             .map(|o| o.volume().round())
             .collect();
         assert_eq!(volumes, printed, "{emit}");
+        assert_eq!(file(".stl").len(), printed.len(), "{emit}");
         if field > 0.0 {
             let inspect = |file: &Path| {
                 let mut datum = Command::new(env!("CARGO_BIN_EXE_datum"));
@@ -381,9 +383,9 @@ fn parts_that_differ_in_their_reference_geometry_are_two_prints() {
                 let plate = box(30mm, 30mm, 3mm);
                 rest(provide(table.top, S {{ d: 1mm }}, move(cylinder(1mm, 0.2mm, z), 10mm, 30mm, 5mm)),
                     provide(plate.foot, S {{ d: 1mm }}, cylinder(1mm, 0.2mm, z)));
-                let made = move(union(arm(), cap()), 0mm, 0mm, 50mm);
-                let made2 = move(union(arm(), cap()), 0mm, 0mm, 50mm);
-                let shown = move(union(arm(), reference(cap())), 0mm, 0mm, 50mm);
+                let made = mirror(union(arm(), cap()), 0, 1, 0);
+                let made2 = mirror(union(arm(), cap()), 0, 1, 0);
+                let shown = mirror(union(arm(), reference(cap())), 0, 1, 0);
                 emit assembly(table, plate, {order});
             }}"
         );

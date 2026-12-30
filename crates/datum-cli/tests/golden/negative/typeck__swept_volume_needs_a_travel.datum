@@ -1,0 +1,4 @@
+fn main() {
+    process fdm;
+    emit swept_volume(sphere(10mm), 0, 0, 1);
+}

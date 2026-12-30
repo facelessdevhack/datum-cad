@@ -4,10 +4,10 @@
 mod common;
 
 use common::bolts::{design, ordered};
+use common::orders::{says, Says, BOLTS, COLLIDE};
 use datum_core::assembly::{build_graph, solve};
 use datum_core::assembly_export::plan_assembly_export;
 use datum_core::geom::GeometryBackend;
-use datum_core::insertion::OrderOutcome;
 use datum_occt::OcctBackend;
 
 /// The round hole (diameter, from, to) at `x`.
@@ -53,9 +53,9 @@ const M3X12: &str = "cap_screw(M3, 12)";
 /// With a locator and without one.
 const BOTH: [Option<f64>; 2] = [None, Some(8.0)];
 
-fn is(body: &str, outcome: OrderOutcome, why: &str) {
+fn is(body: &str, outcome: Says, why: &str) {
     let order = ordered(body);
-    assert_eq!(order.outcome, outcome, "{body}: {}", order.detail);
+    assert_eq!(says(&order), outcome, "{body}: {}", order.detail);
     assert!(order.detail.contains(why), "{body}: {}", order.detail);
 }
 
@@ -101,7 +101,7 @@ fn a_bolt_with_no_place_at_all_is_refused() {
         bolted(&base, &lid, "cap_screw(M3, 8)", None)
     };
     let nowhere = "nowhere does its shank get through `lid`";
-    let blocked = OrderOutcome::Blocked;
+    let blocked = BOLTS;
     is(
         &bolted(&tapped, &lid(8.0, 8.0), M3X12, None),
         blocked,
@@ -118,7 +118,7 @@ fn a_bolt_with_no_place_at_all_is_refused() {
         nowhere,
     );
     is(&out_of_line(1.0), blocked, nowhere);
-    let ordered = OrderOutcome::Ordered;
+    let ordered = Says::Ordered;
     is(&bolted(&tapped, &lid(3.4, 8.0), M3X12, None), ordered, "");
     is(&bolted(&tapped, &lid(6.5, 8.0), washer, None), ordered, "");
     is(&out_of_line(0.2), ordered, "");
@@ -133,9 +133,9 @@ fn a_bolt_on_the_floor_of_its_hole_is_refused() {
     let floor = "from under its head to the floor it is 8 mm";
     for wide in [2.5, 3.4] {
         let short = stack([wide, -3.0, 1.0], 5.0, M3X12, None);
-        is(&short, OrderOutcome::Blocked, floor);
+        is(&short, BOLTS, floor);
         let deep = stack([wide, -7.0, 1.0], 5.0, M3X12, None);
-        is(&deep, OrderOutcome::Ordered, "");
+        is(&deep, Says::Ordered, "");
     }
     let two = [hole(8.0, [3.4, -3.0, 1.0]), hole(-8.0, [3.4, -15.0, 1.0])];
     let lid = [8.0, -8.0].map(|x| hole(x, [3.4, -1.0, 6.0]));
@@ -145,11 +145,7 @@ fn a_bolt_on_the_floor_of_its_hole_is_refused() {
         M3X12,
         None,
     );
-    is(
-        &body,
-        OrderOutcome::Indeterminate,
-        "it holds at one of the holes",
-    );
+    is(&body, Says::NotMeasured, "it holds at one of the holes");
 }
 
 // Value: protects=a bolt is refused with less than one turn in its thread and warned about with less than its diameter,
@@ -160,8 +156,8 @@ fn a_bolt_has_to_be_as_deep_in_its_thread_as_it_is_wide() {
     for at in BOTH {
         let lid = |thick: f64| stack(TAPPED, thick, M3X12, at);
         let shallow = "less than one turn (0.5 mm). It is 12 mm long: take a length of 16 mm";
-        is(&lid(11.9), OrderOutcome::Blocked, shallow);
-        is(&lid(11.501), OrderOutcome::Blocked, "less than one turn");
+        is(&lid(11.9), BOLTS, shallow);
+        is(&lid(11.501), BOLTS, "less than one turn");
         warns(
             &lid(11.5),
             &[
@@ -237,17 +233,9 @@ fn a_nut_or_an_insert_is_stated_or_missed() {
             ],
         );
         let nut = "of it are in the nut under `base`";
-        is(
-            &through(7.8, &with("hex_nut(M3)")),
-            OrderOutcome::Blocked,
-            nut,
-        );
+        is(&through(7.8, &with("hex_nut(M3)")), BOLTS, nut);
         let none = "nothing of it is in the nut under `base`";
-        is(
-            &through(8.5, &with("hex_nut(M3)")),
-            OrderOutcome::Blocked,
-            none,
-        );
+        is(&through(8.5, &with("hex_nut(M3)")), BOLTS, none);
         // A trap from below, 3 mm deep: the nut sits 1 mm under the top of the base.
         let trap = [hole(8.0, [3.4, -5.0, 1.0]), hole(8.0, [6.5, -5.0, -1.0])];
         let clear = plate([0.0, 8.5], &[hole(8.0, [3.4, -1.0, 9.5])]);
@@ -266,11 +254,7 @@ fn a_nut_or_an_insert_is_stated_or_missed() {
                 "take a length of 16 mm",
             ],
         );
-        is(
-            &insert(11.8, 5.7),
-            OrderOutcome::Blocked,
-            "in the insert in `base`",
-        );
+        is(&insert(11.8, 5.7), BOLTS, "in the insert in `base`");
     }
 }
 
@@ -380,7 +364,7 @@ fn a_ledge_under_a_bolt_is_in_its_way() {
         let base = plate([-20.0, 0.0], &[thread(8.0), pocket(8.0, by)]);
         bolted(&base, &lid(&[8.0]), bolt, at)
     };
-    let blocked = OrderOutcome::Blocked;
+    let blocked = BOLTS;
     is(
         &with(0.45, M3X12, None),
         blocked,
@@ -393,15 +377,11 @@ fn a_ledge_under_a_bolt_is_in_its_way() {
     );
     is(&with(0.45, M3X12, Some(8.0)), blocked, "");
     // (An M3x8 ends over it, and one that only just touches the core is none.)
-    is(
-        &with(0.45, "cap_screw(M3, 8)", None),
-        OrderOutcome::Ordered,
-        "",
-    );
-    is(&with(1.15, M3X12, None), OrderOutcome::Ordered, "");
+    is(&with(0.45, "cap_screw(M3, 8)", None), Says::Ordered, "");
+    is(&with(1.15, M3X12, None), Says::Ordered, "");
     let both = [thread(8.0), pocket(8.0, 0.45), hole(-8.0, TAPPED)];
     let both = bolted(&plate([-20.0, 0.0], &both), &lid(&[8.0, -8.0]), M3X12, None);
-    is(&both, OrderOutcome::Indeterminate, "and not at another");
+    is(&both, Says::NotMeasured, "and not at another");
 }
 
 // Value: protects=holes are alike only if the nut is met alike at them; fails_when=of two holes only the one is judged
@@ -423,18 +403,10 @@ fn a_nut_is_met_at_every_hole_or_the_bolt_is_undecided() {
         )
     };
     for one in [8.0, -8.0] {
-        is(
-            &with(&[one]),
-            OrderOutcome::Indeterminate,
-            "and not at another",
-        );
+        is(&with(&[one]), Says::NotMeasured, "and not at another");
     }
     warns(&with(&[8.0, -8.0]), &[]);
-    is(
-        &with(&[]),
-        OrderOutcome::Blocked,
-        "nothing of it is in the nut",
-    );
+    is(&with(&[]), BOLTS, "nothing of it is in the nut");
 }
 
 // Value: protects=one turn of thread is enough, in a hole that is no deeper either; fails_when=a hole counts from another
@@ -444,7 +416,7 @@ fn a_hole_of_one_turn_is_one() {
     for at in BOTH {
         let deep = |deep: f64| stack([2.5, -deep, 1.0], 11.45, M3X12, at);
         warns(&deep(0.65), &["only 0.55 mm in the thread in `base`"]);
-        is(&deep(0.45), OrderOutcome::Blocked, "");
+        is(&deep(0.45), BOLTS, "");
     }
 }
 
@@ -465,11 +437,7 @@ fn an_insert_holds_in_a_stepped_hole() {
             &with(11.0),
             &["only 1 mm in the insert", "take a length of 16 mm"],
         );
-        is(
-            &with(11.7),
-            OrderOutcome::Blocked,
-            "in the insert in `base`",
-        );
+        is(&with(11.7), BOLTS, "in the insert in `base`");
     }
 }
 
@@ -492,8 +460,8 @@ fn a_cover_over_the_head_in_its_hole_is_in_the_way() {
         let cover = block([4.0, 16.0], 40.0, [from, from + 3.5]);
         covered(&two, &cover)
     };
-    is(&under(4.5), OrderOutcome::Blocked, "`cover`");
-    is(&under(7.5), OrderOutcome::Ordered, "");
+    is(&under(4.5), COLLIDE, "`cover`");
+    is(&under(7.5), Says::Ordered, "");
     let after = ordered(&under(7.5))
         .hardware
         .iter()
@@ -510,7 +478,7 @@ fn a_cover_over_the_head_in_its_hole_is_in_the_way() {
     let two = bolted(&base, &lid, "cap_screw(M3, 10)", None);
     is(
         &covered(&two, &cover),
-        OrderOutcome::Indeterminate,
+        Says::NotMeasured,
         "at one of its holes",
     );
     // (No place for it is the other hole of the lid over a bore that is wider than the thread, or over none.)
@@ -525,7 +493,7 @@ fn a_cover_over_the_head_in_its_hole_is_in_the_way() {
         );
         is(
             &covered(&two, &cover),
-            OrderOutcome::Blocked,
+            COLLIDE,
             "`cover` (part #2) is in the way of its tool",
         );
     }
@@ -556,7 +524,12 @@ fn a_cover_over_one_of_two_holes_refuses_no_bolt() {
         let over = |x: f64| block([1.5 * x - 8.0, 16.0], 40.0, [5.5, 9.0]);
         let covered = [x, -x].map(|x| ordered(&with(&base, &nut, &over(x))));
         for order in &covered {
-            assert_ne!(order.outcome, OrderOutcome::Blocked, "{}", order.detail);
+            let said = says(order);
+            assert!(
+                matches!(said, Says::Ordered | Says::NotMeasured),
+                "{}",
+                order.detail
+            );
         }
         assert!(covered[0].detail.contains("at one of its holes"));
     }
@@ -568,7 +541,7 @@ fn a_cover_over_one_of_two_holes_refuses_no_bolt() {
     let between = block([-3.0, 6.0], 40.0, [5.5, 9.0]);
     is(
         &with(&plate([-20.0, 0.0], &deep), M3X12, &between),
-        OrderOutcome::Ordered,
+        Says::Ordered,
         "",
     );
 }
@@ -591,7 +564,7 @@ fn the_recommended_length_holds() {
         );
         // (An M3x16 is 2.3 mm in it, which is little; an M3x20 would stand on the floor.)
         if at.is_some() {
-            is(&gap(0.3), OrderOutcome::Blocked, "take a length of 16 mm");
+            is(&gap(0.3), BOLTS, "take a length of 16 mm");
         }
         // (In 5 mm an M3x16 would stand on the floor.)
         let short = stack([2.5, -5.0, 1.0], 10.0, M3X12, at);
@@ -622,7 +595,7 @@ fn the_recommended_length_holds() {
     }
     is(
         &stack(TAPPED, 11.7, M3X12, None),
-        OrderOutcome::Blocked,
+        BOLTS,
         "take a length of 16 mm",
     );
 }

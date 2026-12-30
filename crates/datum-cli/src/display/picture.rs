@@ -7,15 +7,19 @@
 //! even where a colour had to be used twice.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use datum_core::draw_png::font_glyph;
 use datum_core::geom::{GeometryError, GeometryResult};
+use datum_render::math::Aabb;
+use datum_render::model::{Cut, Model};
+use datum_render::palette::node_colors;
 use datum_render::pictures::{IdColored, Painter, RenderView};
-use datum_view_proto::{BBox, CameraSpec, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
+use datum_view_proto::{upright, BBox, ColorBy, NamedView, NodeRole, Scene, SectionPlane};
 
 use super::math::{cross, dot, norm};
 use super::paint::{hex, Canvas, Rgb, BACKGROUND, LINE, NOTHING, PALETTE};
-use super::protocol::{Legend, LegendEntry, LegendView, Missing, RenderSpec};
+use super::protocol::{Aim, Legend, LegendEntry, LegendView, Missing, RenderSpec};
 use super::query::{Exact, Solid};
 
 /// How many different colours a picture has.
@@ -40,39 +44,92 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
         ));
     }
     let started = datum_core::profile::Stamp::now();
-    let drawn = Drawn::new(exact, &spec.hidden, spec.section)?;
+    let hidden: BTreeSet<u32> = spec.hidden.iter().copied().collect();
+    let model = (spec.as_viewer || spec.section.is_some())
+        .then(|| Model::new(Arc::new(exact.scene.clone())));
+    let drawn = Drawn::new(exact, &hidden, spec.section, model.as_ref())?;
     let tiles = tiles(spec);
+    let mut views = Vec::with_capacity(tiles.len());
+    for t in &tiles {
+        views.push(camera(&exact.scene, &t.camera, &drawn, t, spec)?);
+    }
+    let mut canvas = Canvas::new(width, height);
+    let (ranked, color_of, pixels) = match &model {
+        Some(model) if spec.as_viewer => {
+            let seen = like_the_viewer(model, &hidden, &tiles, &views, &mut canvas)?;
+            let pixels: BTreeMap<u32, u64> = seen.iter().copied().collect();
+            (seen, BTreeMap::new(), pixels)
+        }
+        _ => by_colour(exact, spec, &drawn, &tiles, &views, &mut canvas)?,
+    };
+    for t in &tiles {
+        label(&mut canvas, t);
+    }
+    datum_core::ride_assembly::note("display: draw every view", started);
+
+    // A camera, a frame or a cut can leave nothing to see.
+    let aimed = spec.section.is_some()
+        || (tiles.iter()).any(|t| match &t.camera {
+            Aim::Exact { .. } => true,
+            Aim::Side { fit, .. } => !fit.is_empty(),
+        });
+    if aimed && ranked.is_empty() {
+        return Err(GeometryError::new(
+            "nothing of the design is in this picture: check the camera, `frame` and the \
+             section",
+        ));
+    }
+    let legend = legend(exact, spec, &tiles, &ranked, &color_of, &pixels);
+    Ok(Picture { canvas, legend })
+}
+
+/// What can be seen, biggest first, with its pixels; the colour of each; and the pixels that
+/// have exactly that colour.
+type Painted = (Vec<(u32, u64)>, BTreeMap<u32, usize>, BTreeMap<u32, u64>);
+
+fn ranked(seen: impl Iterator<Item = u32>) -> Vec<(u32, u64)> {
+    let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
+    for node in seen {
+        *counts.entry(node).or_default() += 1;
+    }
+    let mut ranked: Vec<(u32, u64)> = counts.into_iter().collect();
+    ranked.sort_by_key(|(node, pixels)| (std::cmp::Reverse(*pixels), *node));
+    ranked
+}
+
+/// The pictures told apart by colour: one flat colour per part or construction step.
+fn by_colour(
+    exact: &mut Exact,
+    spec: &RenderSpec,
+    drawn: &Drawn,
+    tiles: &[Tile],
+    views: &[(RenderView, bool)],
+    canvas: &mut Canvas,
+) -> GeometryResult<Painted> {
+    let width = canvas.width as usize;
     // Which face each pixel of the whole picture shows; numbers past the faces are the cut
     // surfaces of `drawn.items`.
-    let mut shown = vec![NOTHING; width as usize * height as usize];
+    let mut shown = vec![NOTHING; width * canvas.height as usize];
     if !drawn.items.is_empty() {
         let mut painter = Painter::new()?;
-        for t in &tiles {
-            let view = camera(&exact.scene, &t.camera, drawn.bbox, t, spec)?;
-            let pixels = drawn.faces_seen(&mut painter, exact, &view, t.width, t.height)?;
+        for (t, (view, _)) in tiles.iter().zip(views) {
+            let pixels = drawn.faces_seen(&mut painter, exact, view, t.width, t.height)?;
             for (row, line) in pixels.chunks(t.width as usize).enumerate() {
-                let start = (t.y as usize + row) * width as usize + t.x as usize;
+                let start = (t.y as usize + row) * width + t.x as usize;
                 shown[start..start + line.len()].copy_from_slice(line);
             }
         }
     }
 
-    datum_core::ride_assembly::note("display: draw every view", started);
-
-    let owner = owners(&exact.scene, &drawn, spec.color_by);
-    let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
-    for face in shown.iter().filter(|f| **f != NOTHING) {
-        *counts.entry(owner[*face as usize]).or_default() += 1;
-    }
-    let mut ranked: Vec<(u32, u64)> = counts.into_iter().collect();
-    ranked.sort_by_key(|(node, pixels)| (std::cmp::Reverse(*pixels), *node));
+    let owner = owners(&exact.scene, drawn, spec.color_by);
+    let ranked =
+        ranked((shown.iter().filter(|f| **f != NOTHING)).map(|face| owner[*face as usize]));
     let color_of: BTreeMap<u32, usize> = (ranked.iter().enumerate())
         .map(|(i, (node, _))| (*node, i % PALETTE.len()))
         .collect();
 
-    let mut canvas = Canvas::new(width, height);
     let mut pixels: BTreeMap<u32, u64> = BTreeMap::new();
-    for t in &tiles {
+    for t in tiles {
         let owner_of = |face: u32| owner.get(face as usize).copied();
         let color = |node: u32| match spec.color_by {
             ColorBy::Plain => NEUTRAL,
@@ -82,48 +139,109 @@ pub(crate) fn render(exact: &mut Exact, spec: &RenderSpec) -> GeometryResult<Pic
         for (node, n) in canvas.faces(area, &shown, owner_of, color, |_| false) {
             *pixels.entry(node).or_default() += n;
         }
-        label(&mut canvas, t);
     }
+    Ok((ranked, color_of, pixels))
+}
 
-    let legend = legend(exact, spec, &tiles, &ranked, &color_of, &pixels);
-    Ok(Picture { canvas, legend })
+/// The viewer's own drawing of the scene, and the parts that it shows with their pixels.
+fn like_the_viewer(
+    model: &Model,
+    hidden: &BTreeSet<u32>,
+    tiles: &[Tile],
+    views: &[(RenderView, bool)],
+    canvas: &mut Canvas,
+) -> GeometryResult<Vec<(u32, u64)>> {
+    let scene = &model.scene;
+    let colors = node_colors(scene, ColorBy::Part);
+    // Drawn flat, a colour that is the number of its part tells which parts are seen.
+    let ids: Vec<[u8; 3]> = (0..scene.nodes.len() as u32)
+        .map(|n| {
+            let [_, r, g, b] = (scene.part_of(n).unwrap_or(n) + 1).to_be_bytes();
+            [r, g, b]
+        })
+        .collect();
+    let mut painter = Painter::new()?;
+    let mut seen = Vec::new();
+    for (t, (view, perspective)) in tiles.iter().zip(views) {
+        let (w, h) = (t.width, t.height);
+        let flat = RenderView {
+            flat: true,
+            ..*view
+        };
+        let whose = painter.scene_picture(model, hidden, &ids, &flat, *perspective, w, h)?;
+        seen.extend(whose.as_chunks::<3>().0.iter().filter_map(|[r, g, b]| {
+            let n = u32::from_be_bytes([0, *r, *g, *b]);
+            (1..=scene.nodes.len() as u32).contains(&n).then(|| n - 1)
+        }));
+        let lit = RenderView {
+            flat: false,
+            ..*view
+        };
+        let rgb = painter.scene_picture(model, hidden, &colors, &lit, *perspective, w, h)?;
+        for (i, p) in rgb.as_chunks::<3>().0.iter().enumerate() {
+            let (x, y) = (i % w as usize, i / w as usize);
+            canvas.put(t.x as usize + x, t.y as usize + y, *p);
+        }
+    }
+    Ok(ranked(seen.into_iter()))
 }
 
 /// The solids to draw: the renderer takes whole shapes, so a solid is left out when every
 /// face of it is hidden.
 struct Drawn {
     items: Vec<Solid>,
-    bbox: Option<BBox>,
+    /// The box of what is left of every face that is drawn, under the node it belongs to.
+    left: Vec<(u32, BBox)>,
 }
 
 impl Drawn {
     fn new(
         exact: &mut Exact,
-        hidden: &[u32],
+        hidden: &BTreeSet<u32>,
         section: Option<SectionPlane>,
+        model: Option<&Model>,
     ) -> GeometryResult<Self> {
-        let hidden: BTreeSet<u32> = hidden.iter().copied().collect();
         let mut items = Vec::new();
         for i in 0..exact.body_count() {
             items.extend(exact.solids_of(i)?);
         }
         let scene = &exact.scene;
-        if !hidden.is_empty() {
-            let gone: Vec<bool> = (0..scene.nodes.len() as u32)
-                .map(|n| scene.path(n).iter().any(|p| hidden.contains(p)))
-                .collect();
-            let is_gone = |f: u32| gone[scene.faces[f as usize].node as usize];
-            items.retain(|s| !s.faces.clone().all(is_gone));
-        }
-        let bbox = (items.iter())
-            .flat_map(|s| &scene.faces[s.faces.start as usize..s.faces.end as usize])
-            .map(|f| f.bbox)
-            .reduce(BBox::joined);
-        let bbox = match (bbox, section) {
-            (Some(b), Some(plane)) => Some(kept(b, plane)),
-            _ => bbox,
-        };
-        Ok(Drawn { items, bbox })
+        let gone: Vec<bool> = (0..scene.nodes.len() as u32)
+            .map(|n| scene.path(n).iter().any(|p| hidden.contains(p)))
+            .collect();
+        let is_gone = |f: u32| gone[scene.faces[f as usize].node as usize];
+        items.retain(|s| !s.faces.clone().all(is_gone));
+        let cut = model
+            .zip(section)
+            .and_then(|(m, s)| Some((m, Cut::new(&s, m.size())?)));
+        let left = (items.iter())
+            .flat_map(|s| s.faces.clone())
+            .filter(|f| !is_gone(*f))
+            .filter_map(|f| {
+                let face = &scene.faces[f as usize];
+                let Some((model, cut)) = &cut else {
+                    return Some((face.node, face.bbox));
+                };
+                // The triangles say whether anything of the face is left; how far it reaches is
+                // read off its exact box.
+                let BBox { min, max } = face.bbox;
+                let whole = Aabb {
+                    min: min.map(|x| x as f32),
+                    max: max.map(|x| x as f32),
+                };
+                let there = !model.kept_box(f as usize, whole, Some(cut)).is_empty();
+                there.then(|| (face.node, section.map_or(face.bbox, |p| kept(face.bbox, p))))
+            })
+            .collect();
+        Ok(Drawn { items, left })
+    }
+
+    /// The box of what is drawn of the nodes `fit` and below them; empty `fit`: of all.
+    fn extent(&self, scene: &Scene, fit: &[u32]) -> Option<BBox> {
+        (self.left.iter())
+            .filter(|(node, _)| fit.is_empty() || scene.path(*node).iter().any(|p| fit.contains(p)))
+            .map(|(_, b)| *b)
+            .reduce(BBox::joined)
     }
 
     /// The face every pixel of one view shows.
@@ -219,10 +337,10 @@ fn legend(
     let entries: Vec<LegendEntry> = (ranked.iter().filter(|_| !plain))
         .map(|(node, _)| {
             let n = &scene.nodes[*node as usize];
-            let color = color_of[node];
+            let color = color_of.get(node).copied();
             LegendEntry {
-                color: PALETTE[color].0.to_string(),
-                hex: hex(PALETTE[color].1),
+                color: color.map_or_else(String::new, |c| PALETTE[c].0.to_string()),
+                hex: color.map_or_else(String::new, |c| hex(PALETTE[c].1)),
                 name: n.name.clone(),
                 part: scene
                     .part_of(*node)
@@ -233,7 +351,9 @@ fn legend(
                 chain: n.chain.clone(),
                 pixels: pixels.get(node).copied().unwrap_or(0),
                 same_color_as: (ranked.iter())
-                    .filter(|(other, _)| other != node && color_of[other] == color)
+                    .filter(|(other, _)| {
+                        color.is_some() && other != node && color_of.get(other).copied() == color
+                    })
                     .map(|(other, _)| short(*other))
                     .collect(),
             }
@@ -244,7 +364,11 @@ fn legend(
         .collect();
     Legend {
         color_by: spec.color_by,
-        background: hex(BACKGROUND),
+        as_viewer: spec.as_viewer,
+        background: match spec.as_viewer {
+            true => String::new(),
+            false => hex(BACKGROUND),
+        },
         views: tiles
             .iter()
             .map(|t| LegendView {
@@ -270,31 +394,16 @@ fn legend(
 /// One view's place in the picture.
 struct Tile {
     name: &'static str,
-    camera: CameraSpec,
+    camera: Aim,
     x: u32,
     y: u32,
     width: u32,
     height: u32,
 }
 
-/// The four views of `datum draw`, laid out as it does: the front view with the top view
-/// above it and the right view beside it.
-const SHEET: [NamedView; 4] = [
-    NamedView::Top,
-    NamedView::Iso,
-    NamedView::Front,
-    NamedView::Right,
-];
-
 fn tiles(spec: &RenderSpec) -> Vec<Tile> {
-    let cameras: Vec<CameraSpec> = if spec.cameras.is_empty() {
-        SHEET
-            .iter()
-            .map(|name| CameraSpec::Named {
-                name: *name,
-                fit: Vec::new(),
-            })
-            .collect()
+    let cameras = if spec.cameras.is_empty() {
+        Aim::from_side(None, Vec::new())
     } else {
         spec.cameras.clone()
     };
@@ -309,8 +418,11 @@ fn tiles(spec: &RenderSpec) -> Vec<Tile> {
         .enumerate()
         .map(|(i, camera)| Tile {
             name: match &camera {
-                CameraSpec::Named { name, .. } => view_name(*name),
-                CameraSpec::Exact { .. } => "given",
+                Aim::Side { side, .. } => NamedView::ALL
+                    .into_iter()
+                    .find(|v| v.side() == *side)
+                    .map_or("given", NamedView::name),
+                Aim::Exact { .. } => "given",
             },
             camera,
             x: (i % columns) as u32 * width,
@@ -321,70 +433,51 @@ fn tiles(spec: &RenderSpec) -> Vec<Tile> {
         .collect()
 }
 
-fn view_name(v: NamedView) -> &'static str {
-    match v {
-        NamedView::Iso => "iso",
-        NamedView::Front => "front",
-        NamedView::Back => "back",
-        NamedView::Left => "left",
-        NamedView::Right => "right",
-        NamedView::Top => "top",
-        NamedView::Bottom => "bottom",
-    }
-}
-
-/// The direction a named view looks along, and its page-up.
-fn look(v: NamedView) -> ([f64; 3], [f64; 3]) {
-    let z = [0.0, 0.0, 1.0];
-    match v {
-        NamedView::Iso => ([-1.0, 1.0, -1.0], z),
-        NamedView::Front => ([0.0, 1.0, 0.0], z),
-        NamedView::Back => ([0.0, -1.0, 0.0], z),
-        NamedView::Left => ([1.0, 0.0, 0.0], z),
-        NamedView::Right => ([-1.0, 0.0, 0.0], z),
-        NamedView::Top => ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
-        NamedView::Bottom => ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
-    }
-}
-
-/// The kernel's view for one tile. Pictures are always parallel projections, so lengths can
-/// be compared across them; a perspective camera keeps its direction and framing.
+/// The view for one tile, and whether it is in perspective: only an exact camera can ask for
+/// that. The coloured pictures are parallel projections, so lengths can be compared in them.
 fn camera(
     scene: &Scene,
-    spec: &CameraSpec,
-    all: Option<BBox>,
+    spec: &Aim,
+    drawn: &Drawn,
     tile: &Tile,
     render: &RenderSpec,
-) -> GeometryResult<RenderView> {
+) -> GeometryResult<(RenderView, bool)> {
     let aspect = f64::from(tile.width) / f64::from(tile.height);
+    let mut perspective = false;
     let (direction, up, frame) = match spec {
-        CameraSpec::Exact { camera } => {
+        Aim::Exact { camera } => {
+            perspective = camera.perspective;
             let direction = std::array::from_fn(|i| camera.target[i] - camera.eye[i]);
             (direction, camera.up, Some((camera.target, camera.height)))
         }
-        CameraSpec::Named { name, fit } => {
-            let (direction, up) = look(*name);
-            let mut wanted = None;
-            for node in fit {
-                let n = scene.nodes.get(*node as usize).ok_or_else(|| {
-                    GeometryError::new(format!("the scene has no node {node} to frame"))
-                })?;
-                wanted = n
-                    .bbox
-                    .map(|b| wanted.map_or(b, |a| BBox::joined(a, b)))
-                    .or(wanted);
+        Aim::Side { side, fit } => {
+            // (Not `-x`: the named views look along +0, not -0.)
+            let (direction, up) = (side.map(|x| 0.0 - x), upright(*side));
+            if let Some(node) = fit.iter().find(|n| **n as usize >= scene.nodes.len()) {
+                return Err(GeometryError::new(format!(
+                    "the scene has no node {node} to frame"
+                )));
             }
-            let frame = wanted.or(all).map(|b| frame(b, direction, up, aspect));
+            let wanted = drawn.extent(scene, fit);
+            if wanted.is_none() && !fit.is_empty() {
+                return Err(GeometryError::new(if render.section.is_some() {
+                    "the section takes away everything that `frame` names"
+                } else {
+                    "nothing that `frame` names is drawn"
+                }));
+            }
+            let frame = wanted.map(|b| frame(b, direction, up, aspect));
             (direction, up, frame)
         }
     };
-    Ok(RenderView {
+    let view = RenderView {
         direction,
         up,
         frame,
         clip: render.section.map(|s| (s.normal, s.offset)),
         flat: true,
-    })
+    };
+    Ok((view, perspective))
 }
 
 /// The box of what is left of `b` after the cut, so the rest fills the picture. All of `b`

@@ -16,7 +16,7 @@ use crate::closed::closed_triangles_of;
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Result};
 use crate::integral::area_integral;
-use crate::mesh_bounds::{flat, tolerance, Curved};
+use crate::mesh_bounds::{creased, flat, tolerance, Curved};
 use crate::meshed::{
     faces_missing, for_faces, mesh, mesh_coarsely, triangles_of, MeshedFace, Triangles,
 };
@@ -62,7 +62,7 @@ pub(crate) fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> 
         strayed = for_faces(&faces, |face| face.split_to(deflection))?
             .into_iter()
             .fold(0.0, f64::max);
-        let missing = faces_missing(&own)?;
+        let missing = faces_missing(&own)?.len();
         let mut open = None;
         if strayed <= deflection && (missing == 0 || round >= 4) {
             let out;
@@ -286,6 +286,10 @@ fn write_text(mesh: &Triangles, file: impl std::io::Write) -> std::io::Result<()
 /// off is not used.
 pub(crate) const COLLISION_LIMIT: f64 = 0.0125;
 
+/// A crease that brings a face no farther (mm) from its triangles than this does not count: the surface is smooth there, and
+/// its numbers are rounded.
+const CREASED: f64 = 1e-6;
+
 struct CollisionMesh {
     triangles: Triangles,
     /// By face `[1 proven, normal, inplane, tol]`, or four times 0.
@@ -294,8 +298,8 @@ struct CollisionMesh {
 }
 
 /// What is known of one face.
-struct FaceMesh {
-    off: f64,
+pub(crate) struct FaceMesh {
+    pub off: f64,
     band: [f64; 4],
 }
 
@@ -333,7 +337,7 @@ impl CollisionMesh {
 }
 
 impl FaceMesh {
-    fn of(face: &MeshedFace) -> Answer<FaceMesh> {
+    pub(crate) fn of(face: &MeshedFace) -> Answer<FaceMesh> {
         let seen = most(&face.strayed()?);
         // What the mesher saw itself: at the same places, but between points of the same parameters.
         let told = face.mesh.read().deflection;
@@ -345,10 +349,12 @@ impl FaceMesh {
             });
         }
         let mut off = seen.max(told);
-        if off > COLLISION_LIMIT {
-            if let Some(proven) = hold(face, COLLISION_LIMIT)? {
-                off = proven;
-            }
+        let creased = creased(face)?;
+        if off > COLLISION_LIMIT || creased > CREASED {
+            off = match hold(face, COLLISION_LIMIT)? {
+                Some(proven) => proven,
+                None => off.max(creased),
+            };
         }
         Ok(FaceMesh {
             off,
@@ -366,14 +372,14 @@ fn most(of: &[f64]) -> f64 {
 pub(crate) fn hold(face: &MeshedFace, limit: f64) -> Answer<Option<f64>> {
     for pass in 0.. {
         work::tick();
-        let Some(curved) = Curved::of(face)? else {
+        let Some(curved) = Curved::of(face, limit)? else {
             return Ok(None);
         };
         let Some(bounds) = curved.bounds(limit)? else {
             return Ok(None);
         };
         let bad: Vec<usize> = (0..bounds.len()).filter(|&t| bounds[t] > limit).collect();
-        if bad.is_empty() || pass >= 8 || !face.split(&bad)? {
+        if bad.is_empty() || pass >= 8 || curved.least > limit || !face.split(&bad)? {
             let bound = most(&bounds);
             if pass > 0 {
                 // (What the mesher said is about triangles that are gone.)
@@ -429,7 +435,7 @@ pub fn missing_without_small_faces(
                 Builder.update_face_triangulation(&Face::from_shape_unchecked(face), None, true)?;
             }
         }
-        faces_missing(&own)
+        Ok(faces_missing(&own)?.len())
     })
 }
 

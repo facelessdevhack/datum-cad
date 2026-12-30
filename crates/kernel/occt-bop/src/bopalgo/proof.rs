@@ -179,6 +179,11 @@ fn solids_of_faces(ds: &DS) -> HashMap<ShapeKey, Vec<Shape>> {
 
 /// An edge in which another face crosses a face and that does not divide it, though the other one bounds a solid and so does
 /// not end there. `idle`: such edges with the number of the face that they do not divide.
+///
+/// Two faces of one solid can cross the face in the same edge: where they meet at a flat angle and their own edge is loose, they
+/// cross each other before they reach it, and what is left of both lines is one edge. There the face goes into the solid and out
+/// of it at once, and nothing is to be divided. So it is a fault only if the solid is crossed an odd number of times, or if that
+/// can not be told of one of its faces.
 pub(crate) fn undivided(ds: &DS, idle: &[(i32, Shape)], ctx: &mut Context) -> Option<Shape> {
     if idle.is_empty() {
         return None;
@@ -187,10 +192,22 @@ pub(crate) fn undivided(ds: &DS, idle: &[(i32, Shape)], ctx: &mut Context) -> Op
     for (i, e) in idle {
         let (Some(edge), Some(f)) = (e.as_edge(), ds.shape(*i).as_face()) else { continue };
         let Some((_, faces)) = lines.iter().find(|(l, _)| l.is_same(e)) else { continue };
-        for j in faces.iter().filter(|j| *j != i && solids.contains_key(&ShapeKey(ds.shape(**j).clone()))) {
-            if ds.shape(*j).as_face().and_then(|g| cross([&f, &g], &edge, true, ctx)) == Some(true) {
-                return Some(e.clone());
+        // Per solid: how many of its faces cross in the edge, and whether there is one of which that is not known.
+        let mut crossed: Vec<(&Shape, usize, bool)> = Vec::new();
+        for j in faces.iter().filter(|j| *j != i) {
+            let Some(of) = solids.get(&ShapeKey(ds.shape(*j).clone())) else { continue };
+            let crosses = ds.shape(*j).as_face().and_then(|g| cross([&f, &g], &edge, true, ctx));
+            for solid in of {
+                let n = crossed.iter().position(|(s, ..)| s.is_same(solid)).unwrap_or(crossed.len());
+                if n == crossed.len() {
+                    crossed.push((solid, 0, false));
+                }
+                crossed[n].1 += usize::from(crosses == Some(true));
+                crossed[n].2 |= crosses.is_none();
             }
+        }
+        if crossed.iter().any(|(_, times, is_unsure)| times % 2 == 1 || (*times > 0 && *is_unsure)) {
+            return Some(e.clone());
         }
     }
     None

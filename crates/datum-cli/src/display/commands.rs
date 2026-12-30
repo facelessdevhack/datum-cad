@@ -8,12 +8,13 @@ use std::process::ExitCode;
 use datum_core::draw::SheetFormat;
 use datum_core::geom::GeometryError;
 use datum_core::joints::JointValues;
-use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, SectionPlane, Units};
+use datum_view_proto::{Answer, ColorBy, Diagnostic, Query, QueryError, Units};
 
 use super::build::{build, compile, compile_for_viewer, construct, BuildArgs, Built, Outcome};
 use super::motion::Motion;
 use super::mounting::{self, Made, Members};
 use super::packing::Packing;
+use super::protocol::{cut_towards, side_given, Aim};
 use super::protocol::{
     Ask, Legend, Missing, RenderSpec, Reply, SavedBody, BODIES_FILE, DESIGN_FILE, DIAGNOSTICS_FILE,
     MEMBERS_FILE, MISSING_FILE, SCENE_FILE, SOURCES_FILE, SUMMARY_FILE,
@@ -24,6 +25,7 @@ use super::{
     lookup, picture, ColorDrawArgs, DisplayBuildArgs, DisplayCommand, DisplayRenderArgs,
     LookupArgs, SheetArgs,
 };
+use crate::mcp::names;
 use crate::writes::{Inputs, NotWritten};
 use crate::{report, EXIT_INDETERMINATE};
 
@@ -142,6 +144,7 @@ fn display_build(a: &DisplayBuildArgs) -> Result<ExitCode, Failed> {
         sets: a.set.clone(),
         wrapper: a.wrapper.clone(),
         joints: a.joints.as_deref().map(joints).transpose()?,
+        listed: false,
     };
     let compiled = compile_for_viewer(&a.design, &args);
     // Before the kernel runs: it may crash, and the viewer still has to know what was read.
@@ -386,7 +389,10 @@ fn run_sheet(a: &SheetArgs) -> Result<ExitCode, Failed> {
     let format = SheetFormat::of(&a.output).map_err(usage)?;
     let mut out = own_stdout()?;
     exists(&a.file)?;
-    let args = BuildArgs::default();
+    let args = BuildArgs {
+        listed: true,
+        ..BuildArgs::default()
+    };
     let compiled = compile(&a.file, &args);
     let inputs = compiled.inputs(&a.file);
     keep(&inputs, std::slice::from_ref(&a.output))?;
@@ -485,24 +491,24 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
     if !png.is_some_and(|e| e.eq_ignore_ascii_case("png")) {
         return Err(usage("a picture with `--color-by` is a .png"));
     }
+    let from = a.from.map(side_given).transpose();
+    let from = from.map_err(|why| usage(format!("`--from` takes {why}")))?;
     let section = match a.sections.as_slice() {
         [] => None,
         [one] => {
             let spec = datum_core::draw::parse_section_spec(one).map_err(usage)?;
-            let mut normal = [0.0; 3];
-            // `datum draw` looks at a section from +X, -Y or +Z and shows what is behind it.
-            let sign = if spec.axis.index() == 1 { -1.0 } else { 1.0 };
-            normal[spec.axis.index()] = sign;
-            Some(SectionPlane {
-                normal,
-                offset: sign * spec.offset,
-            })
+            // `datum draw` looks at a section along its axis and shows what is behind it.
+            let (x, y, z) = spec.axis.dir();
+            Some(cut_towards(spec, from.unwrap_or([x, y, z])))
         }
         _ => return Err(usage("`--color-by` takes one `--section` at most")),
     };
     let mut out = own_stdout()?;
     exists(&a.file)?;
-    let args = BuildArgs::default();
+    let args = BuildArgs {
+        listed: true,
+        ..BuildArgs::default()
+    };
     let compiled = compile(&a.file, &args);
     let inputs = compiled.inputs(&a.file);
     let targets: Vec<_> = std::iter::once(&a.output)
@@ -518,11 +524,16 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
             why: format!("[E0484] `--section {}` misses the design", a.sections[0]),
         });
     }
+    let fit = match a.frame.is_empty() {
+        true => Vec::new(),
+        false => names::framed(&exact.scene, &a.frame, &[]).map_err(usage)?,
+    };
     let spec = RenderSpec {
         width: PICTURE.0,
         height: PICTURE.1,
-        cameras: Vec::new(),
+        cameras: Aim::from_side(from, fit),
         color_by: ColorBy::from(a.by),
+        as_viewer: a.by == super::ColorByArg::Viewer,
         section,
         hidden: Vec::new(),
     };
@@ -537,17 +548,23 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
     let mut files = vec![(a.output.clone(), png.as_ref())];
     files.extend((a.legend.clone()).zip(legend_json.as_deref()));
     write(&inputs, &files)?;
+    let colors = match legend.as_viewer {
+        true => "as the viewer shows it".to_string(),
+        false => format!(
+            "{} colours{}",
+            legend.entries.len().min(picture::colors()),
+            if legend.ambiguous {
+                ", some used more than once"
+            } else {
+                ""
+            }
+        ),
+    };
     let mut text = format!(
-        "OK: wrote {} (PNG, {}x{}, {} colours{})\n",
+        "OK: wrote {} (PNG, {}x{}, {colors})\n",
         a.output.display(),
         spec.width,
         spec.height,
-        legend.entries.len().min(picture::colors()),
-        if legend.ambiguous {
-            ", some used more than once"
-        } else {
-            ""
-        }
     );
     match &a.legend {
         Some(path) => {
@@ -556,7 +573,11 @@ fn run_draw(a: &ColorDrawArgs) -> Result<ExitCode, Failed> {
         // Without its legend the picture says nothing.
         None => {
             for e in legend.entries.iter().take(LISTED) {
-                text.push_str(&format!("  {:<8} {}\n", e.color, e.path.join(" > ")));
+                let color = match legend.as_viewer {
+                    true => String::new(),
+                    false => format!("{:<8} ", e.color),
+                };
+                text.push_str(&format!("  {color}{}\n", e.path.join(" > ")));
             }
             let more = legend.entries.len().saturating_sub(LISTED);
             if more > 0 {

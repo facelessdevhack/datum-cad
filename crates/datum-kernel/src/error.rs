@@ -121,9 +121,15 @@ pub(crate) fn message<T>(
     op: &str,
     work: impl FnOnce() -> Answer<T>,
 ) -> std::result::Result<T, String> {
+    within(op, LIMIT.load(Relaxed), work).map_err(|failure| failure.told(op))
+}
+
+/// For a part of an operation that may do `steps` of work, with the failure as it is: a stop has a code, E0519. What it does
+/// counts for the operation around it as well. If that has no steps left, that one is stopped, and not only this part of it.
+pub(crate) fn within<T>(op: &str, steps: u64, work: impl FnOnce() -> Answer<T>) -> Answer<T> {
     let (mut used, mut limit) = (0, 0);
     let limited = || {
-        work::limited(LIMIT.load(Relaxed), || {
+        work::limited(steps, || {
             let done = work();
             (used, limit) = (work::used(), work::used() + work::left());
             done
@@ -136,9 +142,9 @@ pub(crate) fn message<T>(
     match done {
         Ok(Ok(done)) => done,
         Ok(Err(stopped)) => Err(too_much(stopped)),
+        Err(panic) if panic.is::<work::TooMuchWork>() => resume_unwind(panic),
         Err(panic) => Err(Failure::Kernel(said_by(panic.as_ref()))),
     }
-    .map_err(|failure| failure.told(op))
 }
 
 /// Runs a part of an operation whose failure is one of the answers: in words, also where the kernel panics.
@@ -212,6 +218,12 @@ pub(crate) fn at_most<T>(steps: u64, part: impl FnOnce() -> Answer<T>) -> Answer
         .unwrap_or_else(|_| Err(too_much(work::TooMuchWork { limit })))
 }
 
+/// For an operation that shares out its steps itself.
+pub(crate) fn steps_for(pieces: usize) -> u64 {
+    let more = (pieces as u64).saturating_mul(PER_PIECE.load(Relaxed));
+    LIMIT.load(Relaxed).saturating_add(more)
+}
+
 /// What one of several tries of an operation on so many pieces may do: a quarter of all.
 pub(crate) fn a_try(pieces: usize) -> u64 {
     let more = (pieces as u64).saturating_mul(PER_PIECE.load(Relaxed));
@@ -223,7 +235,7 @@ pub(crate) fn allow_for_bytes(bytes: usize) {
     allow((bytes as u64).saturating_mul(PER_PIECE.load(Relaxed) / 500));
 }
 
-fn too_much(stopped: work::TooMuchWork) -> Failure {
+pub(crate) fn too_much(stopped: work::TooMuchWork) -> Failure {
     let steps = (stopped.limit + 500_000) / 1_000_000;
     Failure::Coded(
         "E0519",
@@ -235,8 +247,9 @@ fn too_much(stopped: work::TooMuchWork) -> Failure {
     )
 }
 
-/// With `OCCT_WORK` in the environment every operation writes its steps of work to stderr.
-fn is_logged() -> bool {
+/// With `OCCT_WORK` in the environment every operation writes its steps of work to stderr, and `swept_volume` what its
+/// attempts come to.
+pub(crate) fn is_logged() -> bool {
     static LOGGED: OnceLock<bool> = OnceLock::new();
     *LOGGED.get_or_init(|| std::env::var_os("OCCT_WORK").is_some())
 }
@@ -361,5 +374,28 @@ mod tests {
         for heard in ["outside, here", "outside, there"] {
             assert_eq!(said.matches(heard).count(), 1, "{said}");
         }
+    }
+
+    /// A part of an operation that uses up what the operation has left is no failure of its own, and no panic of the kernel:
+    /// the operation is what was stopped.
+    #[test]
+    fn the_limit_of_the_operation_ends_the_operation() {
+        let part = |steps: u64, does: usize| {
+            let work = || {
+                work::ticks(does);
+                Ok(())
+            };
+            within("a part", steps, work).map_err(|why| why.told("it"))
+        };
+        let whole = |steps: u64, does: usize| {
+            let mut after = None;
+            let ran = work::limited(1000, || after = Some(part(steps, does)));
+            (ran.is_ok(), after)
+        };
+        assert_eq!(whole(500, 400), (true, Some(Ok(()))));
+        let (ran, after) = whole(500, 600);
+        let said = after.expect("it goes on").expect_err("the part is stopped");
+        assert!(ran && said.starts_with("E0519: it: "), "{said}");
+        assert_eq!(whole(5000, 2000), (false, None));
     }
 }

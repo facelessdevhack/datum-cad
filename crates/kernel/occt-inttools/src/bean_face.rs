@@ -975,6 +975,8 @@ impl BeanFaceIntersector {
                 }
             }
             if !f_box_found {
+                // The thread keeps it: see `occt_parallel::work`.
+                let _aside = occt_parallel::work::Aside::begin();
                 f_box = get_surface_box(
                     &sa,
                     self.my_u_min,
@@ -986,6 +988,7 @@ impl BeanFaceIntersector {
                 surf_data.add_box(surf_range, f_box);
             }
         } else if !f_box_found {
+            let _aside = occt_parallel::work::Aside::begin();
             bnd_surface::add_surface(
                 &sa,
                 self.my_u_min,
@@ -1288,6 +1291,8 @@ impl BeanFaceIntersector {
                 let mut box_s = if let Some(b) = surf_data.find_box(&new_s) {
                     b
                 } else {
+                    // Kept as well, unless the edge does not come near it.
+                    let aside = occt_parallel::work::Aside::begin();
                     let mut b = BndBox::new();
                     if sa.get_type()? == SurfaceType::BSplineSurface {
                         b = get_surface_box(
@@ -1309,6 +1314,7 @@ impl BeanFaceIntersector {
                             &mut b,
                         )?;
                     }
+                    drop(aside);
                     if !main_box_found_c {
                         if let Some(mb) = curve_data.find_box(&root_c) {
                             main_box_c = mb;

@@ -117,6 +117,16 @@ pub struct PairGap {
     pub nearest: Nearest,
 }
 
+/// How near something comes to a screw or washer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FittedGap {
+    /// Both, as the report names them.
+    pub names: [String; 2],
+    /// The smallest gap seen (mm), and the driver value there.
+    pub gap: f64,
+    pub at: f64,
+}
+
 /// What the collision check knows of a pair at one sample.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sample {
@@ -199,7 +209,6 @@ struct Node {
 
 struct Pair {
     at: usize,
-    members: (usize, usize),
     task: PairTask,
     nodes: Vec<Node>,
     /// The meshes have been asked at the samples, up to [`GAP_MM`].
@@ -248,7 +257,7 @@ pub(super) fn gaps(
         let Some(Checked { task, told }) = checked else {
             continue;
         };
-        let nodes: Vec<Node> = (s.qs.iter().zip(&task.rel))
+        let nodes: Vec<Node> = (s.qs.iter().zip(task.rel.iter()))
             .filter_map(|(&q, r)| {
                 let sample = true;
                 let node = node(q, (*r)?, &task);
@@ -260,7 +269,6 @@ pub(super) fn gaps(
         }
         let mut pair = Pair {
             at: out.len() - 1,
-            members: (a, b),
             task,
             nodes,
             judged: told.samples.len() == s.qs.len(),
@@ -399,7 +407,7 @@ impl Pair {
 
     /// The pair at driver value `q`, with what the meshes say of the gap.
     fn posed(&self, s: &Swept<'_>, q: f64, pose_at: &mut PoseAt<'_>) -> Option<Node> {
-        let (a, b) = self.members;
+        let [a, b] = self.task.on;
         let rel = relative(s.base, &pose_at(q)?, a, b)?;
         let rel = if self.task.inv { rel.inverse() } else { rel };
         let mut n = node(q, rel, &self.task);

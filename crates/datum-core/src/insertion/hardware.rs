@@ -62,10 +62,11 @@ use super::{
 };
 use crate::accessibility::ToolRoom;
 use crate::assembly::{AssemblyEdge, AssemblyGraph, SolveResult, Transform};
-use crate::assembly_collision::{member_box, spring_hardware, PRESS_FIT_ALLOWANCE};
+use crate::assembly_collision::{member_box, PRESS_FIT_ALLOWANCE};
 use crate::discharge::Status;
+use crate::fitted;
 use crate::geom::{BBox, GeometryBackend, Handle, Placements};
-use crate::ir::{Design, Envelope, Quantity, Signature};
+use crate::ir::{Connector, Design, Envelope, Quantity, Signature};
 use crate::ride_assembly::Fitted;
 use crate::stacked_bolt::Spot;
 
@@ -82,6 +83,19 @@ pub enum HardwareKind {
     },
     /// The nut of a `panel_mount`.
     PanelNut,
+}
+
+impl HardwareKind {
+    pub(super) fn of(conn: &Connector) -> HardwareKind {
+        match conn.fastener() {
+            Some(screw) => HardwareKind::Bolt {
+                screw,
+                washer: conn.washer(),
+                nut: conn.nut,
+            },
+            None => HardwareKind::PanelNut,
+        }
+    }
 }
 
 /// One piece of hardware going in ([`super::InsertionOrder::hardware`]).
@@ -270,9 +284,10 @@ pub(crate) fn hardware(
     backend: &mut impl GeometryBackend,
 ) -> Vec<Hardware> {
     let mut out: Vec<Hardware> = Vec::new();
-    for h in spring_hardware(design, graph, solved, handles, backend) {
+    for h in fitted::placed(design, (graph, solved), handles, backend) {
+        let (pose, h, solid) = (h.pose, h.fitted, h.solid.ok());
         let own = loose.iter().find(|b| b.connector == h.connector);
-        let drawn = (h.handle.ok()).and_then(|solid| Some((solid, member_box(backend, solid)?)));
+        let drawn = solid.and_then(|solid| Some((solid, member_box(backend, solid)?)));
         // (A bolt whose holes differ is drawn on the stack's axis, which may be no place of its at all: that body
         // answers nothing. One that no part comes near is then judged in one of its places.)
         let everywhere = own.filter(|b| {
@@ -304,12 +319,13 @@ pub(crate) fn hardware(
             continue;
         };
         let frame =
-            crate::assembly::world_interface_frame(design, graph, solved, conn.a, h.members[0]);
+            crate::assembly::world_interface_frame(design, graph, solved, conn.a, h.joins[0]);
         let located = crate::assembly::connector_is_located(design, conn);
-        let (kind, axis, reach) = match conn.fastener() {
-            Some(screw) => {
-                let solids = h.members.map(|m| handles.get(m).copied().flatten());
-                let reach = match (solids, frame, h.pose) {
+        let kind = HardwareKind::of(conn);
+        let (axis, reach) = match kind {
+            HardwareKind::Bolt { .. } => {
+                let solids = h.joins.map(|m| handles.get(m).copied().flatten());
+                let reach = match (solids, frame, pose) {
                     _ if !located => {
                         let unknown = || Reach::Unknown("where it is is not known".into());
                         own.map_or_else(unknown, |b| b.reach.clone())
@@ -319,16 +335,10 @@ pub(crate) fn hardware(
                     }
                     _ => Reach::Unknown("it could not be placed".into()),
                 };
-                let kind = HardwareKind::Bolt {
-                    screw,
-                    washer: conn.washer(),
-                    nut: conn.nut,
-                };
-                (kind, frame, Some(reach))
+                (frame, Some(reach))
             }
             // Only the axis line and its outwards direction matter.
-            None => (
-                HardwareKind::PanelNut,
+            HardwareKind::PanelNut => (
                 frame.map(|mut f| {
                     for row in &mut f.rot {
                         row[1] = -row[1];
@@ -342,7 +352,7 @@ pub(crate) fn hardware(
         out.push(Hardware {
             connector: h.connector,
             kind,
-            members: h.members,
+            members: h.joins,
             axis,
             located,
             pieces: vec![piece],
@@ -375,12 +385,11 @@ pub(super) fn out_of_reach(
             })
         })
         .collect();
-    (!stuck.is_empty()).then(|| reach::no_order(stuck))
+    (!stuck.is_empty()).then(|| reach::no_order(design, graph, stuck))
 }
 
-/// The members at `placements` with `hardware` on them, each piece (the members it is fixed to, its solid)
-/// with the first of its members, but with what a ride's link carries rather than the link: of a link's own
-/// bodies the checks of the chain leave out its neighbours.
+/// The members at `placements` with `hardware` on them, each piece (the members it is fixed to, its solid) with its
+/// [`fitted::carrier`].
 pub(crate) fn on_members(
     design: &Design,
     graph: &AssemblyGraph,
@@ -392,10 +401,9 @@ pub(crate) fn on_members(
         .flatten()
         .flat_map(|s| s.links)
         .collect();
-    let owned = hardware.iter().filter_map(|(members, solid)| {
-        let carried = members.iter().find(|m| !links.contains(m));
-        Some((*carried.or(members.first())?, *solid))
-    });
+    let owned = hardware
+        .iter()
+        .filter_map(|(members, solid)| Some((fitted::carrier(members, &links)?, *solid)));
     Fitted {
         members: placements,
         hardware: owned.collect(),
@@ -465,7 +473,7 @@ pub(super) struct Item {
     /// sideways while the part it is threaded onto is in.
     off_thread: f64,
     /// The unit direction off along its axis.
-    off: [f64; 3],
+    pub(super) off: [f64; 3],
     /// What is wrong with a bolt that does not reach its thread: it has no way in.
     pub(super) short: Option<reach::Wrong>,
 }
@@ -508,6 +516,13 @@ impl Item {
             HardwareKind::Bolt { .. } => self.mounted.clone(),
             HardwareKind::PanelNut => vec![aboard.part(members[0]).unwrap_or(members[0])],
         };
+    }
+
+    /// The room its tool takes past its own two parts, as wide as its head. `None`: a nut, or a bolt without a place of
+    /// its own.
+    pub(super) fn own_tool(&self) -> Option<Boxed> {
+        let [_, own] = self.tool?;
+        self.places.is_none().then_some(own)
     }
 
     /// Whether `way` leads straight off along its axis, all the way out.
@@ -776,7 +791,7 @@ fn bolt(
     let clamped = h.axis.map_or(0.0, |w| under_head - dot(w.trans, room.axis));
     Some(Body {
         solid: (whole, bounds),
-        // (The head stands on the other one: [`crate::assembly_export::fastener_pose`].)
+        // (The head stands on the other one: [`crate::fitted::Fitted::pose`].)
         threaded: Some((h.members[0], boxed(backend, slim))),
         shank: h.axis.map(|foot| Shank {
             foot,
@@ -1116,7 +1131,7 @@ impl LocatedGeom<'_> {
         let i = self.item(x).filter(|_| judged)?;
         let [wide, own] = i.tool?;
         let near = self.item(o).is_some() || i.members.contains(&o);
-        let room = self.in_place(if near { own } else { wide }, o);
+        let room = self.in_place(x, if near { own } else { wide }, o);
         Some(SweepSpec {
             shares: Shares::AtMost(PRESS_FIT_ALLOWANCE),
             ..room
@@ -1155,7 +1170,7 @@ impl LocatedGeom<'_> {
                 axis: way.0,
                 travel: way.1,
                 samples: super::sample_count(way.1),
-                ..self.in_place((body, mbox), o)
+                ..self.in_place(h, (body, mbox), o)
             }
         };
         // (Up to the first that fails.)
@@ -1211,7 +1226,7 @@ impl LocatedGeom<'_> {
             return false;
         }
         let body = self.threaded(h, m);
-        let spec = self.in_place(body.unwrap_or((self.handles[h], self.sboxes[h])), m);
+        let spec = self.in_place(h, body.unwrap_or(self.body(h, m)), m);
         self.swept(backend, &spec) == Status::Fail
     }
 
@@ -1229,7 +1244,7 @@ impl LocatedGeom<'_> {
         let line = backend.cylinder(LINE_MM, shank.length);
         let gap = line
             .and_then(|l| crate::mechanism::place(backend, l, &shank.foot))
-            .and_then(|l| backend.separation(l, self.handles[m]));
+            .and_then(|l| backend.separation(l, self.body(m, h).0));
         backend.arena_truncate(mark).ok()?;
         // (In solid material it is nothing but the kernel's noise.)
         let gap = gap.ok().filter(|&g| g > LINE_MM)?;
@@ -1239,22 +1254,20 @@ impl LocatedGeom<'_> {
 
     /// The verdict of item `h` where it sits against `o`, which it is not fixed to.
     pub(super) fn seated(&self, backend: &mut impl GeometryBackend, h: usize, o: usize) -> Status {
-        self.swept(
-            backend,
-            &self.in_place((self.handles[h], self.sboxes[h]), o),
-        )
+        self.swept(backend, &self.in_place(h, self.body(h, o), o))
     }
 
-    /// `body` of a piece of hardware where it is against `o`, as a sweep of no length.
-    pub(super) fn in_place(&self, (body, bounds): Boxed, o: usize) -> SweepSpec {
+    /// `body` of a piece of hardware, `x`, where it is against `o`, as a sweep of no length.
+    pub(super) fn in_place(&self, x: usize, (body, bounds): Boxed, o: usize) -> SweepSpec {
+        let (stat, sbox) = self.body(o, x);
         SweepSpec {
             from: SweepFrom::Seat(body),
             mbox: bounds,
             axis: [0.0, 0.0, 1.0],
             travel: 0.0,
             samples: 1,
-            stat: self.handles[o],
-            sbox: self.sboxes[o],
+            stat,
+            sbox,
             shares: Shares::HARDWARE,
         }
     }

@@ -91,6 +91,7 @@ pub(crate) fn kind_slug(kind: &ShapeKind) -> &'static str {
         ShapeKind::PocketToFit { .. } => "pocket_to_fit",
         ShapeKind::InsertionBevel { .. } => "insertion_bevel",
         ShapeKind::InsertionChannel { .. } => "insertion_channel",
+        ShapeKind::SweptVolume { .. } => "swept_volume",
         ShapeKind::Opaque => "opaque",
     }
 }
@@ -338,6 +339,20 @@ pub(crate) fn extract_params(kind: &ShapeKind) -> BTreeMap<String, ParamVal> {
                 ChannelClearance::Fit(f) => {
                     out.insert("fit".to_string(), ParamVal::Str(f.as_str().to_string()));
                 }
+            }
+        }
+        ShapeKind::SweptVolume {
+            direction,
+            travel,
+            clearance,
+        } => {
+            out.insert(
+                "direction".to_string(),
+                ParamVal::VecF64(direction.iter().map(|q| q.value).collect()),
+            );
+            out.insert("travel_mm".to_string(), ParamVal::Float(travel.value));
+            if let Some(c) = clearance {
+                out.insert("clearance_mm".to_string(), ParamVal::Float(c.value));
             }
         }
         ShapeKind::Axis

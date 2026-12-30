@@ -45,7 +45,7 @@ The Rust API docs (rustdoc) describe the compiler's insides. They do not help wi
 | `0` | Accepted, and everything that was to be measured was measured and passed. |
 | `1` | Rejected, or a measured failure (obligation, collision, loose part). **Fix the design.** |
 | `2` | Wrong invocation: missing file, ambiguous `-o`, wrong option. **Fix the command.** |
-| `3` | INDETERMINATE: something could not be measured. **Not a pass**, and not a source error either. |
+| `3` | INDETERMINATE: something could not be measured, or no way in was found for a part. **Not a pass**, and no proven error either. |
 
 ## Working on the compiler
 

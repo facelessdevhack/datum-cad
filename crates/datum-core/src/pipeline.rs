@@ -91,9 +91,29 @@ pub struct CompileResult {
     /// The design's mechanism joints, when the compile was asked about them
     /// ([`compile_loaded_with_joints`]) and reached their evaluation.
     pub joints: Option<crate::joints::JointReport>,
+    /// The form of the design that the checks read, where it is another one ([`Self::into_machine`]).
+    pub listed: Option<Box<crate::taken_apart::Listed>>,
 }
 
 impl CompileResult {
+    /// With [`Self::design`] and [`Self::emits`] as the checks read them: an assembly has the parts of a
+    /// group that is moved as a whole as members of its own, and none of its members is such a group, but
+    /// for those that cannot be taken apart (LANGUAGE.md §9.1). Everything else is as the source has it, by the same
+    /// ids. A command that does not take this form has to say so ([`Self::groups_not_looked_into`]).
+    pub fn into_machine(mut self) -> Self {
+        if let Some(listed) = self.listed.take() {
+            self.design = Some(listed.design);
+            self.emits = listed.emits;
+        }
+        self
+    }
+
+    /// `W0418`, what a command has to say that reads the source, where [`Self::into_machine`] takes a group
+    /// apart: what is not measured is no pass.
+    pub fn groups_not_looked_into(&self) -> Option<Diagnostic> {
+        self.listed.as_ref()?.not_looked_into()
+    }
+
     /// Whether any hard error was produced.
     pub fn has_errors(&self) -> bool {
         self.diagnostics
@@ -264,17 +284,19 @@ fn run_semantic_phases(
     }
 
     // --- Phase: Check ---
-    result.deferred_obligations = check_evaluated_design(
+    let (deferred_obligations, listed) = check_evaluated_design_inner(
         &eval.design,
         &result.emits,
         &result.program,
         result.project.as_ref(),
         &mut result.diagnostics,
     );
+    result.deferred_obligations = deferred_obligations;
 
     result.reached = Some(Phase::Check);
     // Hand the evaluated IR to the caller (geometry lowering needs it). The
     // borrow above is finished, so we can move it out of `eval`.
+    result.listed = listed.map(Box::new);
     result.design = Some(eval.design);
 }
 
@@ -290,10 +312,25 @@ pub fn check_evaluated_design(
     project: Option<&crate::naming::LoadedProject>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> usize {
-    let check = crate::check::check_design_for_roots(
-        design,
-        emits.iter().filter_map(|emit| emit.shape),
-    );
+    check_evaluated_design_inner(design, emits, program, project, diagnostics).0
+}
+
+fn check_evaluated_design_inner(
+    source: &crate::ir::Design,
+    source_emits: &[crate::eval::EmittedDeliverable],
+    program: &Program,
+    project: Option<&crate::naming::LoadedProject>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (usize, Option<crate::taken_apart::Listed>) {
+    // The checks read the machine; what the author wrote about its parts is asked of the source.
+    let listed = crate::taken_apart::listed(source, source_emits);
+    let machine = listed.as_ref().filter(|listed| !listed.apart.is_empty());
+    let (design, emits) = match machine {
+        Some(machine) => (&machine.design, &machine.emits[..]),
+        None => (source, source_emits),
+    };
+    let roots: Vec<crate::ir::ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
+    let check = crate::check::check_design_for_roots(design, roots.iter().copied());
     let deferred_obligations = check.deferred_obligations;
     diagnostics.extend(check.diagnostics);
 
@@ -328,7 +365,6 @@ pub fn check_evaluated_design(
         // B4: with several `emit`s, an EARLIER deliverable's located connectors are
         // checked in its own graph too (the root graph above is the last one's); a
         // diagnostic two deliverables share is reported once.
-        let roots: Vec<crate::ir::ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
         let graphs = crate::joint::deliverable_graphs(design, &roots);
         let wrong = crate::position::wrong_places(design, &roots);
         diagnostics.extend(wrong);
@@ -400,17 +436,17 @@ pub fn check_evaluated_design(
         diagnostics.extend(crate::mechanism::check_diagnostics(design));
         // Printed screws: which part turns, when the declaration looks like the wrong one
         // (W0772, a hint only).
-        if !design.screws.is_empty() {
+        if !source.screws.is_empty() {
             let graphs = crate::joint::deliverable_graphs(design, &roots);
             diagnostics.extend(crate::mechanism::screw_turning_hints(design, &graphs));
         }
-        if !design.joints.is_empty() {
+        if !source.joints.is_empty() {
             diagnostics.extend(crate::joint::analytic_diagnostics(design, &graphs));
         }
         // Dovetails: the analytic proofs (cannot pull apart, the fit, the tail's strength,
         // printable) with each half's resolved tolerance, material and print orientation;
         // the measured ones run in `datum assembly`.
-        if !design.dovetails.is_empty() {
+        if !source.dovetails.is_empty() {
             let graphs = crate::joint::deliverable_graphs(design, &roots);
             diagnostics.extend(crate::dovetail::analytic_diagnostics(design, &graphs));
         }
@@ -432,16 +468,19 @@ pub fn check_evaluated_design(
     // --- Phase: Check / part names ---
     // LANGUAGE.md §7.5: every name names one distinct part, follows the project's
     // convention and agrees with its registry (kernel-free).
-    diagnostics.extend(crate::naming::check_design(design, program, project));
+    diagnostics.extend(crate::naming::check_design(source, program, project));
 
     // --- Phase: Check / DFM ---
     // Design-for-manufacture obligations (buildability pillar): measure each
     // emitted deliverable against its DECLARED process and reject an
     // unmanufacturable part (v1: a too-thin bored-cylinder wall) with a localized
-    // E-code.
+    // E-code. Runs in the same `Check` phase as the static composition checks, so
+    // `datum check`/`datum build` both honor it via `result.accepted()`. It reads
+    // the effective per-emit process from `result.emits` (set above) and traverses
+    // the evaluated IR deterministically.
     diagnostics.extend(crate::dfm::check_dfm(design, emits));
 
-    deferred_obligations
+    (deferred_obligations, listed)
 }
 
 /// Kernel-free manufacturing compatibility check (`E0702` unprintable FDM settings,
@@ -930,14 +969,16 @@ impl LoadedModule {
         if result.has_errors() {
             return result;
         }
-        result.deferred_obligations = check_evaluated_design(
+        let (deferred_obligations, listed) = check_evaluated_design_inner(
             &eval.design,
             &result.emits,
             &result.program,
             result.project.as_ref(),
             &mut result.diagnostics,
         );
+        result.deferred_obligations = deferred_obligations;
         result.reached = Some(Phase::Check);
+        result.listed = listed.map(Box::new);
         result.design = Some(eval.design);
         result
     }

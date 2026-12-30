@@ -92,6 +92,12 @@ impl Shapes {
         }
     }
 
+    /// `(member, node)` of each spring body that takes the pose of a member.
+    pub fn carried(&self) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let apart = self.springs.iter().filter(|s| !s.printed_on);
+        apart.map(|s| (s.between[0], s.node))
+    }
+
     /// What the scene shows when the members stand at `poses`, seen from their places in it, and the
     /// joints at `at`, which are at `home` in it.
     pub fn follow(&self, poses: &[Option<Pose>], home: &[Vec<f64>], at: &[Vec<f64>]) -> Followed {
@@ -428,6 +434,31 @@ fn main() { process fdm; emit press(32mm); }
             let p = squeezed.map_or(p, |s| s.point(p));
             pose.map_or(p, |m| m.pose.point(p))[2]
         })
+    }
+
+    #[test]
+    fn a_coil_glides_with_the_part_its_first_seat_is_on() {
+        // The base, which holds the first seat, slides on a sled.
+        let sled = r#"let sled = move(box(8mm, 8mm, 4mm), 60mm, 0mm, 0mm); sled.name = "sled";
+    slide(provide(sled.guide, Seat { d: 6mm }, dot(64mm, 4mm)), provide(base.shoe, Seat { d: 6.6mm }, dot(64mm, 4mm)), -5mm, 5mm, 0mm);
+    return assembly(sled, base,"#;
+        let source = PRESS
+            .replace("return assembly(base,", sled)
+            .replace(
+                "COIL",
+                "compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh)",
+            )
+            .replace("PLAY", "0.7");
+        let press = built_of(&source, BuildArgs::default());
+        let motion = press.motion().unwrap();
+        let glide = &motion.movable.machines[0].glide;
+        let link = |node| glide.iter().find(|l| l.node == node).unwrap();
+        let ((coil, _), base) = (spring(&press), link(press.node("base")));
+        assert_eq!(base.parent, press.node("sled"));
+        assert_eq!(
+            (link(coil).parent, link(coil).origin),
+            (base.parent, base.origin)
+        );
     }
 
     // Value: protects=in every pose of a drag a coil, of wire or printed, has the length and the ends

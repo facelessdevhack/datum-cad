@@ -34,8 +34,8 @@ fn write(dir: &std::path::Path, name: &str, src: &str) -> String {
 
 /// A link on a 10 mm pin of the base (from the plate's top at 10 mm), a roof of the base 12 mm
 /// above the link; a printed M6 bolt screwed into the link stands 4 mm above it, its Ø10 mm
-/// head `HEAD` (`cut(..., knurl)`: 12 grooves of a `circular_pattern` the retention view's
-/// turn core cannot trace — `W0771`; `fuse(head, thread)`: a plain round head).
+/// head `HEAD` (`cut(..., fuse(knurl, slit))`: a slit through the axis, so that nothing of it is there at
+/// every angle — `W0771`; `fuse(head, thread)`: a plain round head).
 const LINK_WITH_A_SCREW: &str = r#"
 struct Axle { d: Length }
 fn main() {
@@ -52,6 +52,7 @@ fn main() {
     let thread = printed_thread(6mm, 1mm, 5mm);
     let head = move(cylinder(10mm, 4mm, datum_z()), 0mm, 0mm, -4mm);
     let knurl = move(circular_pattern(cylinder(1mm, 4mm, datum_z()), 12, 5mm, datum_z()), 0mm, 0mm, -4mm);
+    let slit = move(box(13mm, 1mm, 20mm), -10mm, -0.5mm, -10mm);
     let bolt = HEAD;
     screw(hole, thread);
     let demo = assembly(base, link, bolt);
@@ -73,7 +74,7 @@ fn an_untraced_screw_riding_with_the_hub_proves_no_stop() {
     let grooves = write(
         &dir,
         "grooves.datum",
-        &LINK_WITH_A_SCREW.replace("HEAD", "cut(fuse(head, thread), knurl)"),
+        &LINK_WITH_A_SCREW.replace("HEAD", "cut(fuse(head, thread), fuse(knurl, slit))"),
     );
     // (Exit 1: the roof traps the link — no insertion order, not this test's question.)
     let (_, out) = run(&["assembly", &grooves]);
@@ -121,6 +122,7 @@ fn main() {
     let thread = printed_thread(6mm, 1mm, 5mm);
     let head = move(cylinder(10mm, 4mm, datum_z()), 0mm, 0mm, -4mm);
     let knurl = move(circular_pattern(cylinder(1mm, 4mm, datum_z()), 12, 5mm, datum_z()), 0mm, 0mm, -4mm);
+    let slit = move(box(13mm, 1mm, 20mm), -10mm, -0.5mm, -10mm);
     let bolt = HEAD;
     screw(hole, thread);
     let top = move(rotate(cylinder(1mm, 0.2mm, datum_z()), 1, 0, 0, 180deg), 0mm, 0mm, -4mm);
@@ -142,7 +144,7 @@ fn a_rest_on_an_untraced_screw_is_not_shown_to_touch() {
     let grooves = write(
         &dir,
         "grooves.datum",
-        &CAP_ON_A_SCREW.replace("HEAD", "cut(fuse(head, thread), knurl)"),
+        &CAP_ON_A_SCREW.replace("HEAD", "cut(fuse(head, thread), fuse(knurl, slit))"),
     );
     let (code, out) = run(&["assembly", &grooves]);
     assert_eq!(code, Some(3), "{out}");
@@ -600,8 +602,8 @@ fn a_slide_never_takes_its_guide_engagement_from_a_groove_capture() {
 }
 
 // Value: protects=in a group that is moved as a whole each body is asked for: an interface on the group is on the body
-// that it touches, the one beside it is `LOOSE` (exit 1) without a connector, held (exit 0) with a glue, and not decided
-// (exit 3) in a nest; fails_when=the report names the member only, or the body is guessed; why_new=#433; seam=-;
+// that it touches, the one beside it is `LOOSE` (exit 1) without a connector, held (exit 0) with a glue, and proven to
+// lift out of a nest that nothing closes (exit 1); fails_when=the report names the member only, or the body is guessed; why_new=#433; seam=-;
 // no_claim=-
 #[test]
 fn each_body_of_a_moved_group_is_asked_what_holds_it() {
@@ -638,18 +640,16 @@ fn main() {{
     let (code, out) = report("");
     let loose: Vec<&str> = out.lines().filter(|l| l.starts_with("LOOSE")).collect();
     assert_eq!((code, loose.len()), (Some(1), 1), "{out}");
-    assert!(loose[0].contains("part #1"), "{out}");
-    assert!(
-        loose[0].contains("no connector holds `lever` in the group `unit`"),
-        "{out}"
-    );
+    assert!(loose[0].contains("part #2 (no path to ground)"), "{out}");
+    let lever = "part #2 `unit/pair/lever`";
+    assert!(out.contains(lever), "{out}");
     let (code, out) = report(&between("glue"));
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("no loose parts"), "{out}");
     let (code, out) = report(&between("nest"));
-    assert_eq!(code, Some(3), "{out}");
+    assert_eq!(code, Some(1), "{out}");
     assert!(
-        out.contains("UNPROVEN: part #1 (not proven to be held): `lever` in the group `unit`"),
+        out.contains("LOOSE: part #2 (not retained in its nest)") && out.contains("[E0366]"),
         "{out}"
     );
     let _ = std::fs::remove_dir_all(&dir);

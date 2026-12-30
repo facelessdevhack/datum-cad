@@ -486,30 +486,25 @@ fn a_free_turn_behind_a_rib_is_none() {
     }
 }
 
-// Value: protects=a ring on one round rod is told that nothing of its guide stops its turn only where that
-// is so: up to the block it comes to nothing is beside it, or a bar is, 100 degrees from its finger, and
-// then the block does not hold it; fails_when=what stands beside the ring is overlooked (a false pass), or
-// the stop itself counts as in the way of the turn; why_new=a round guide was one that is free at two
-// angles; seam=none; no_claim=what is said of the ring that nothing keeps from turning
+// Value: protects=a ring on one round rod is not held by a block that its finger runs into only as it is
+// drawn, also where a bar beside it stops the turn far from there; fails_when=the word `rail` stands for a turn
+// that nothing stops (#546: a false pass); why_new=it was taken at its word where nothing was in the way of a
+// full turn; seam=none; no_claim=none
 #[test]
-fn a_bar_beside_a_round_rod_ends_the_turn_and_the_stop_itself_does_not() {
+fn a_block_before_the_finger_of_a_ring_on_a_round_rod_holds_nothing() {
     let ways = [8.0, 8.4].map(|d| {
         let of = if d == 8.0 { "base.way" } else { "car.bore" };
         format!("provide({of}, Fit {{ d: {d}mm }}, alongx({d}mm, 15mm, 0mm, 0mm, 0mm))")
     });
-    for (bar, barred) in [
-        ("", false),
-        (", slab(-20mm, 40mm, 10mm, 14mm, -4mm, -1mm)", true),
-    ] {
+    for bar in ["", ", slab(-20mm, 40mm, 10mm, 14mm, -4mm, -1mm)"] {
         let body = format!(
             "    let base = fuse(alongx(8mm, 110mm, -20mm, 0mm, 0mm), slab(-22mm, -18mm, -20mm, 20mm, -20mm, 30mm), slab(-20mm, 55mm, -5mm, 5mm, 25mm, 30mm), slab(50mm, 55mm, -5mm, 5mm, 12mm, 27mm){bar});
     let car = cut(fuse(alongx(16mm, 15mm, 0mm, 0mm, 0mm), slab(0mm, 15mm, -2mm, 2mm, 0mm, 16mm)), alongx(8.4mm, 40mm, -10mm, 0mm, 0mm));
 "
         );
         for [on, _] in either_way(&body, [&ways[0], &ways[1]], "base, car") {
-            let beside = on.1.contains("nor to leave it free all the way round");
-            assert_eq!(beside, barred, "{}", on.1);
-            assert!(!barred || on.0 == Indeterminate, "{}", on.1);
+            let why = "nothing shows that its guide stops its turn";
+            assert!(on.0 == Indeterminate && on.1.contains(why), "{}", on.1);
         }
     }
 }

@@ -4,6 +4,173 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.47.0.0] - 2026-12-29
+
+### Added
+
+- **`swept_volume(solid, dx, dy, dz, travel[, clearance])`** is the volume a part passes through on a straight move. Cut it
+  from a block, and the part slides in along that line and fits, undercuts and all. It keeps the part's own surfaces: a spline
+  face stays that spline face, nothing becomes a mesh. With a `clearance` the part gets that much play on every side. Every
+  result is held against the part, and a block is cut with it once, before it is returned. What does not pass, or leaves a
+  gap of the part open, is refused with the reason and the place (`E0967`).
+- **Single places that do not come out are mended, and told** (`W0967`): at how many places, how far (at most 0.002 mm outside
+  of the exact volume) and where. The geometry cache keeps the warning with the result.
+- Known limits: a part whose faces are more than about 0.00001 mm apart along their edges often does not come out; with a
+  clearance some shapes cannot be grown (narrow tubes, sharp kinks); a part ten times as large comes out less often; a scan
+  does not come out in every direction with a clearance (11 of 19 tried).
+
+### Fixed
+
+- **A wall over a spline curve is cut by a plane in closed form.** For a wall of some hundred spans that was cut askew the
+  boolean was refused.
+- The parallel of a plane, a cylinder and their like with a left-handed frame lies on the right side.
+- A cut is no longer refused (E0417) where two faces of the tool cross a wall in one and the same edge, in and out again.
+- A face could stay whole though a line goes across it, where an edge leaves its corner slowly.
+
+## [0.46.57.0] - 2026-12-30
+
+### Added
+
+- **Pictures from a direction of one's own choice** (#659). The tool `render` of the MCP server takes `camera_from: [1, 1, -1]`, or a whole `camera` as `layout`
+  does, and `frame: ["saddle"]`, which fills the picture with the named parts. `datum draw --color-by` takes `--from 1,1,-1` and `--frame saddle`. So an agent
+  can look at an underside, a groove or a hook without turning the view of the person at the viewer.
+
+- **Pictures as the person at the viewer sees them**: `render` with `"color_by": "viewer"`, `datum draw --color-by viewer`. Soft colours, shading and edges of
+  the viewer in place of one loud colour for each part, from any direction, also in perspective. The coloured pictures stay the default.
+
+### Changed
+
+- `layout` and `render` accept a camera that looks straight up or down without an `up`.
+- With a section, the framing of `render`, of `datum draw` and of the viewer goes by what is left after the cut.
+
+## [0.46.56.0] - 2026-12-30
+
+### Fixed
+
+- **The words `rail` and `nest` no longer prove that a part is held; the finished geometry has to show it.** A carriage on a round rail was taken as kept from
+  turning, so a stop held it that it passes turned (#546, #564, #565). Now a stop has to hold at every angle that the guide and the rest of the machine leave
+  the carriage. A nested part was held by a lid that catches it by less than its play (#653), by one far above a shallow pocket (#654), and without any pocket
+  (#655). Now it is held only where its pocket keeps it until its stop. Otherwise the answer is `INDETERMINATE` or, where a way out is shown, E0366.
+- **A printed screw with a conical head holds what is under it** (#628).
+- A nested part is held whichever of the two parts is named first.
+
+### Changed
+
+- A held carriage on a rail whose guide does not stop its turn says so: "nothing shows that its guide stops its turn".
+
+## [0.46.55.0] - 2026-12-30
+
+### Fixed
+
+- **What is fastened to the machine's place from its far side goes in when the machine stands there.** With `place(table)` the whole machine was taken as put
+  together outside of the table and then set into it. A disc under a closed table, held by a screw from below, was ORDERED although nobody gets it there
+  (#460), and so was a plate that only bolts through the table hold (#618). Now `datum assembly` asks what comes out of the place as one with the machine. The
+  rest has steps of its own: the machine is set into its place, then the disc and its screw go in from below; a washer that no longer gets there by then lies
+  there first. Where there is no way, the answer is `INDETERMINATE: no way found`. A place that nothing goes into (a field, a tower) comes last.
+
+## [0.46.54.0] - 2026-12-29
+
+### Fixed
+
+- **A gear stays on its shaft while its carriage is dragged in the viewer** (#573). Between two answers of the server every body was interpolated on
+  its own, and a pinion on a moving carriage jumped off its shaft: 31.8 mm in the middle of a 6 mm drag. A body now glides in the frame of the part it
+  is jointed to, and a coil spring goes with the part its first seat is on.
+
+## [0.46.52.0] - 2026-12-29
+
+### Fixed
+
+- **What is fixed to a part with a printed screw thread turns with it, in every check.** Nobody knows at which angle such a part ends when it is tight, so the
+  checks take it at every angle; what is glued, bolted or snapped to it stayed where it was drawn. A lever that hits the tag on a knob passed (#597), and a cap
+  bolted to a knob found no hole (#592). Now the part and all that is fixed to it, with its screws, washers and nuts, are one unit: inside of it bodies stand
+  as drawn, to everything else they are what they take up in a turn. What is held at a second place does not turn. Collision, motion, springs, retention, tool
+  access, the order and `verify` ask the same question.
+- **STEP files with units written in another way are read** (#616): degrees with `NAMED_UNIT(*)`, as Creo writes them, and the parts of the steradian in
+  another order. A unit that cannot be read is an error now; before, a damaged prefix could make a body a thousand times too large. By @facelessdevhack (#619).
+
+## [0.46.51.0] - 2026-12-29
+
+### Fixed
+
+- **The collision mesh of an imported body with a crease in a spline face is as near to it as it says.** The deviation was measured at a few points and
+  proven from second derivatives, which say nothing across a crease: a fin 0.1 mm wide and 3 mm high could be missing from the mesh, told as "deviation 0",
+  and a part that ran into it passed. The jump of the slope counts now, and triangles end at the crease; where nothing can be proven, the check is
+  `INDETERMINATE` or asks the exact geometry.
+- **A sound STEP body whose edges have a loose tolerance gets a collision mesh again.** The tolerance of the worst face at an edge was added to faces that fit
+  the edge exactly, and the whole body was refused a mesh. Everything past such a body was measured exactly: one foot of a machine on such a plate took over 25 minutes,
+  now about a minute.
+
+## [0.46.50.0] - 2026-12-29
+
+### Fixed
+
+- **Every check looks inside of a moved group.** A member of an assembly like `move(union(a, b), …)` was one part for most checks. That `b` slides off its pin
+  (#447), goes through `a` (#529), hits something when its joint moves (#550) or cannot be put in at all (#551) was not seen, exit 0. Now the parts of a group
+  that occurs once are members of the machine, with everything that joins them, for `check`, `assembly`, `verify`, `optimize`, `export`, `bom` and `draw`, and
+  the answer is the one for the same parts written as a list. Rests, nests and bolts in a group are proven and get their steps (#448, #449, #436); load cases on
+  a group work (#556).
+
+### Changed
+
+- **A group that datum does not look into says so**, exit 3, if anything but glue joins its parts: copies by a pattern or the same group twice, mirrored groups,
+  and turned groups with a connector without a locator. `simulate`, `robot-plan`, the viewer and the Fusion export say that they do not look into groups yet.
+- **Each part of a moved group has a print file of its own**, as in a list; a group that is emitted by itself stays one print.
+- Errors about the connectors and names of a part (E0336, E0338, E0339, E0358, E0368, E0499, E0500, E0707, E0782, E0783) are asked of the parts of a group, too.
+
+## [0.46.49.0] - 2026-12-29
+
+### Changed
+
+- **`NO-ORDER` only with a proof.** Where `datum assembly` finds no way in for a part, it said "no order" and exit 1, as if that were proven. Now it says
+  `INDETERMINATE: no way found for …`, exit 3: how far the part comes out of its place, in which direction, what is in its way there, what was tried, and
+  whether the search ended at its limit of work (#517, #574). The same holds for joints (W0721 instead of E0737), springs (W0832 instead of E0840) and chains
+  (W0750 instead of E0763 to E0767) without a proof. Every fault that is proven keeps exit 1. In scripts, exit 3 means "not verified", never "passed".
+- New proofs: a bolt or washer that stands in a part that it does not hold, more bolts than places for them, a coil's own seat in its closing stroke, a chain
+  whose way in runs into its own track.
+
+### Fixed
+
+- `datum help NO-ORDER` explains the verdict and its proofs.
+
+## [0.46.48.0] - 2026-12-29
+
+### Fixed
+
+- **A moving part that meets a screw fails.** `datum assembly` sweeps every bolt with its washer and its nut as a body that moves with its part, and names what
+  is hit: `` `lever` and the head of `ISO 4762 M3x10` on `lid` collide at driver -22.15° ``. Before, a lever could go through the head of a bolt and the motion
+  passed (#512). A bolt without a locator collides where it is hit in every hole that it may be in, or where bolts that are alike cannot all keep out of the
+  way; else it is undecided. A screw or washer that something passes nearer than 1 mm has a `gap:` line, and `near_hardware` in the record of the motion.
+- **A bolt and its nut are measured against the parts that they do not hold.** A nut that stands inside another part, or in the nut beside it, is a collision
+  or undecided; it may be turned as it fits, so a hexagonal room or a wall beside its flats is right (#543). A cover that sits on the heads of screws is told
+  as a collision, too, beside `OBSTRUCTED`.
+- **Springs see the nuts of bolts**: a coil that stands in one has no clearance (#596). `datum simulate --motion` sees them on a chain and on what it passes.
+- Of several collisions of two parts in a motion the first one is told, in whatever order the design declares them.
+
+## [0.46.47.0] - 2026-12-29
+
+### Added
+
+- **`NO-ORDER` says why there can be no order, where that is proven** ("proven: …"): a bolt is too short, has no hole or no room for its tool; a joint or a chain
+  runs into its own parts; two parts collide where they stand; a spring is refused for what it is; or no motion can part two bodies, because one is closed in or
+  threaded through the other. No verdict changes. Where nothing is proven, the way was only not found; the next step will say so (#517).
+
+## [0.46.46.0] - 2026-12-29
+
+### Changed
+
+- **The screws, washers, nuts and inserts of a machine are listed in one place** (`fitted.rs`): the assembled STEP, the viewer, the mounting steps, tool access,
+  the motion check, springs, `bom`, print files and the part list read one list instead of gathering them each in a way of its own. No answer changes; it is the
+  base for a motion check that sees every screw (#512, #532, #543).
+- `datum check` of a machine with thousands of parts and panel nuts takes about half the time: the names of the parts are numbered in one pass.
+
+## [0.46.45.0] - 2026-12-29
+
+### Fixed
+
+- **A machine whose parts collide or are stuck is told so soon again.** Since v0.46.42.0 every such part was searched for a way out for up to minutes. A part
+  that overlaps another one where it stands is not searched at all now, and `datum assembly` names the two that collide in the line on the order. All stuck
+  parts of a machine share one limit of work, whatever stands beside them (#572).
+
 ## [0.46.44.0] - 2026-12-28
 
 ### Changed

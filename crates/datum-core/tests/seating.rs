@@ -1693,12 +1693,10 @@ fn a_connector_holds_inside_each_placed_copy_of_its_pair() {
 fn copies_without_both_parts_still_do_not_say_which_one_is_seated() {
     let block = "move(box(60mm, 60mm, 30mm), -10mm, -10mm, -3mm)";
     for members in [
-        "move(pair, 50mm, 0mm, 0mm), move(lid, 90mm, 0mm, 0mm)".to_string(),
         "move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm), move(lid, 0mm, 90mm, 0mm)"
             .to_string(),
         "move(pair, 50mm, 0mm, 0mm), move(pair, 90mm, 0mm, 0mm), move(base, 0mm, 90mm, 0mm)"
             .to_string(),
-        "move(pair, 50mm, 0mm, 0mm), move(intersect(base, lid), 90mm, 0mm, 0mm)".to_string(),
         format!(
             "move(cut({block}, pair), 100mm, 0mm, 0mm), move(cut({block}, pair), 200mm, 0mm, 0mm)"
         ),
@@ -1711,6 +1709,19 @@ fn copies_without_both_parts_still_do_not_say_which_one_is_seated() {
             "{members}: {:?}",
             r.diagnostics
         );
+    }
+    // The pair that is there once is its two parts, and the bond is on these: the copy of one of them is loose.
+    for copy in ["lid", "intersect(base, lid)"] {
+        let copy = format!("move({copy}, 90mm, 0mm, 0mm)");
+        for pair in ["base, lid", "move(pair, 50mm, 0mm, 0mm)"] {
+            let source = format!("{BASE_AND_LID}{GLUED}    emit assembly({pair}, {copy});\n");
+            let r = design(&source).into_machine();
+            assert!(r.accepted(), "{source}: {:?}", r.diagnostics);
+            let design = r.design.as_ref().expect("an IR");
+            let graph = build_graph(design);
+            let solved = solve(design, &graph);
+            assert_eq!(solved.disconnected, [2], "{source}");
+        }
     }
 }
 

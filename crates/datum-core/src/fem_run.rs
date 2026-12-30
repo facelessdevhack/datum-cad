@@ -667,6 +667,8 @@ fn assemble_assembly_case(
             print,
         });
     }
+    let fitted = crate::fitted::list(design, &graph, &[]);
+    let solids = crate::fitted::solids(&graph, &placements);
     let mut fasteners: Vec<FemFastener> = Vec::new();
     let mut bonded: Vec<(usize, usize)> = Vec::new();
     let mut joined: Vec<(usize, usize, String)> = Vec::new();
@@ -781,12 +783,14 @@ fn assemble_assembly_case(
                 ) else {
                     return Err(invalid("its norm dimensions are incomplete"));
                 };
-                let solids = [e.a, e.b]
-                    .map(|m| crate::geom::placement_of(&placements, graph.parts[m].shape));
-                let pose = crate::assembly_export::fastener_pose(
-                    design, &graph, &solved, e, part, solids, backend,
-                )
-                .map_err(|why| invalid(&why))?;
+                let is_screw = |f: &&crate::fitted::Fitted| {
+                    f.connector == e.connector && f.piece == crate::fitted::Piece::Screw(fastener)
+                };
+                let screw = fitted.iter().find(is_screw);
+                let pose = screw
+                    .ok_or_else(|| failed("internal: no fastener".into()))?
+                    .pose(design, (&graph, &solved), &solids, backend)
+                    .map_err(|why| invalid(&why))?;
                 let w =
                     crate::assembly::world_interface_frame(design, &graph, &solved, conn.a, e.a)
                         .ok_or_else(|| invalid("its mate frame cannot be derived"))?;

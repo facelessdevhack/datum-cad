@@ -395,6 +395,42 @@ impl<'a> Scene<'a> {
         d.with_label(Label::new(shape.span, format!("mounting member #{member}")))
     }
 
+    /// A coil that is not pressed together between its two seats, because one of them is itself in its way with more than
+    /// `least` mm³ somewhere on the stroke: the number of the spring, and that member. Asked of the seats that are `known`
+    /// to stand in the scene as they are made. (Whichever seat closes the other one: at a length of the coil both are where
+    /// its ends are.)
+    pub(crate) fn blocked_stroke(
+        &self,
+        known: &dyn Fn(usize) -> bool,
+        least: f64,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<(usize, usize)> {
+        const POSES: usize = 4;
+        self.springs.iter().find_map(|s| {
+            let p = &s.pose;
+            let stroke = p.coil.free_length() - p.length();
+            [p.members.a, p.members.b]
+                .into_iter()
+                .enumerate()
+                .find_map(|(end, seat)| {
+                    let still = self.members.get(seat).filter(|_| known(seat))?.handle;
+                    let hits = (1..=POSES).rev().any(|k| {
+                        let on = stroke * k as f64 / POSES as f64;
+                        let mut frame = p.mount_frames[0];
+                        let up = frame.z_axis();
+                        if end == 1 {
+                            (0..3).for_each(|i| frame.trans[i] -= up[i] * on);
+                        }
+                        let mark = backend.arena_mark();
+                        let shared = coil_at(backend, p, &frame, p.length() + on)
+                            .and_then(|coil| backend.common_volume(coil, still));
+                        backend.arena_truncate(mark).is_ok() && shared.is_ok_and(|v| v > least)
+                    });
+                    hits.then_some((p.site.0, seat))
+                })
+        })
+    }
+
     pub(crate) fn rigid_members(&self) -> impl Iterator<Item = (Handle, BBox)> + '_ {
         self.members.iter().map(|s| (s.handle, s.bounds))
     }

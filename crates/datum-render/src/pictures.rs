@@ -219,29 +219,65 @@ impl Painter {
             cut: shown.cut,
             grid: None,
         };
+        let drawn = (&states, section.as_ref(), &caps[..]);
+        shoot(
+            &mut self.renderer,
+            self.device,
+            model,
+            drawn,
+            &shot,
+            view.flat,
+        )
+    }
+
+    /// A scene as the viewer draws it, seen as `view` says, as `w * h * 3` RGB bytes. `colors`
+    /// has one for each node; `hidden` nodes are left out with all below them. `view.flat`:
+    /// every pixel has exactly its node's colour, else light theme, lit and with all edges.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scene_picture(
+        &mut self,
+        model: &Model,
+        hidden: &BTreeSet<u32>,
+        colors: &[[u8; 3]],
+        view: &RenderView,
+        perspective: bool,
+        w: u32,
+        h: u32,
+    ) -> GeometryResult<Vec<u8>> {
+        let camera = View {
+            perspective,
+            ..camera(view, w, h)?
+        };
+        // The renderer holds one model: the shapes of `render_ids` have to be loaded again.
+        self.loaded = None;
         let renderer = &mut self.renderer;
-        let Device { device, queue, .. } = self.device;
-        let picture = offscreen::checked(device, || {
-            renderer.set_states(Layer::Scene, model, &states);
-            renderer.set_caps(Layer::Scene, section.as_ref(), &caps);
-            if view.flat {
-                renderer.draw_flat(&shot, BACKGROUND).cloned()
-            } else {
-                let picture = renderer.picture(shot.size).map(|(p, ..)| p.clone());
-                renderer.draw(&shot);
-                picture
-            }
+        offscreen::checked(&self.device.device, || {
+            renderer.set_model(Layer::Scene, model)
+        })
+        .and_then(|fits| fits)
+        .map_err(failed)?;
+        let shown = Shown::new(model, hidden, clip(view)?.as_ref());
+        let section = Section::new(model, &shown);
+        let states = marks::states(model, &shown, colors, &Marks::default());
+        let caps = section.as_ref().map_or_else(Vec::new, |s| {
+            let flips = marks::flips(model);
+            marks::cap_colors(model, s, colors, &flips, &Marks::default())
         });
-        let picture = picture.map_err(failed)?.ok_or_else(|| {
-            failed(format!(
-                "a picture of {w} x {h} pixels is too large for the graphics device"
-            ))
-        })?;
-        let pixels = offscreen::read_back(device, queue, &picture).map_err(failed)?;
-        Ok(pixels
-            .iter()
-            .flat_map(|[r, g, b, _]| [*r, *g, *b])
-            .collect())
+        let shot = Shot {
+            view: camera,
+            size: [w, h],
+            pixels_per_point: 1.0,
+            theme: if view.flat {
+                Theme::PAPER
+            } else {
+                Theme::new(false)
+            },
+            stale: false,
+            cut: shown.cut,
+            grid: None,
+        };
+        let drawn = (&states, section.as_ref(), &caps[..]);
+        shoot(renderer, self.device, model, drawn, &shot, view.flat)
     }
 
     /// Have these shapes on the graphics device.
@@ -305,6 +341,40 @@ impl Painter {
         });
         Ok(())
     }
+}
+
+/// Draw what is uploaded in `renderer` and read it back.
+fn shoot(
+    renderer: &mut Renderer,
+    device: &Device,
+    model: &Model,
+    (states, section, caps): (&marks::States, Option<&Section>, &[CapColor]),
+    shot: &Shot,
+    flat: bool,
+) -> GeometryResult<Vec<u8>> {
+    let [w, h] = shot.size;
+    let Device { device, queue, .. } = device;
+    let picture = offscreen::checked(device, || {
+        renderer.set_states(Layer::Scene, model, states);
+        renderer.set_caps(Layer::Scene, section, caps);
+        if flat {
+            renderer.draw_flat(shot, BACKGROUND).cloned()
+        } else {
+            let picture = renderer.picture(shot.size).map(|(p, ..)| p.clone());
+            renderer.draw(shot);
+            picture
+        }
+    });
+    let picture = picture.map_err(failed)?.ok_or_else(|| {
+        failed(format!(
+            "a picture of {w} x {h} pixels is too large for the graphics device"
+        ))
+    })?;
+    let pixels = offscreen::read_back(device, queue, &picture).map_err(failed)?;
+    Ok(pixels
+        .iter()
+        .flat_map(|[r, g, b, _]| [*r, *g, *b])
+        .collect())
 }
 
 /// The colour of the `index`-th solid of a shape in a shaded picture: that of the viewer's palette,

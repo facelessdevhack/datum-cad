@@ -36,7 +36,7 @@ use super::hardware::Hardware;
 use super::threading::{fixes, joined};
 use super::{
     box_union, retraction_along, shifted_box, worst, Handle, InsertionOrder, Judge, LocatedGeom,
-    Maneuver, OrderOutcome, PairMemo, SweepSpec,
+    Maneuver, PairMemo, SweepSpec,
 };
 use crate::assembly::{AssemblyEdge, AssemblyGraph};
 use crate::discharge::Status;
@@ -68,12 +68,8 @@ pub(super) struct Aboard {
 /// Whether `e` keeps two bodies in one place to each other: it holds them, or one sits in a pocket of
 /// the other. (What only lies there, turns or slides does not stay.)
 fn stays_on(design: &Design, e: &AssemblyEdge) -> bool {
-    let kind = design.connectors.get(e.connector).map(|c| c.kind);
-    let nested = matches!(
-        kind,
-        Some(ConnectorKind::Nested | ConnectorKind::Dovetail { .. })
-    );
-    fixes(design, e) || nested
+    let c = design.connectors.get(e.connector);
+    c.is_some_and(|c| crate::mechanism::turning::stays_on(c.kind))
 }
 
 /// The bought bodies counted in one search.
@@ -188,6 +184,11 @@ impl Aboard {
         read
     }
 
+    /// How many connectors `x` is away from the ground (hardware: as far as can be).
+    pub(super) fn depth(&self, x: usize) -> usize {
+        self.depth.get(x).copied().unwrap_or(usize::MAX)
+    }
+
     /// The one of `members` nearest to the ground.
     fn nearest(&self, members: impl IntoIterator<Item = usize>) -> Option<usize> {
         let members = members.into_iter();
@@ -196,7 +197,12 @@ impl Aboard {
 
     /// Which bought bodies the machine may stand in though the design does not say so, of those that
     /// were still there when nothing but the ground part and the members `stuck` was.
-    fn maybe_the_place(&self, design: &Design, stuck: &[usize]) -> Vec<usize> {
+    fn maybe_the_place(
+        &self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        stuck: &[usize],
+    ) -> Vec<usize> {
         let maybe = self.maybe_the_place.iter().copied();
         let own: Vec<usize> = maybe.clone().filter(|m| stuck.contains(m)).collect();
         if !own.is_empty() {
@@ -204,7 +210,7 @@ impl Aboard {
         }
         // (The search with springs says nothing of what goes along with a part; and a chain goes in
         // last, past all of them, as the last part does where they are lowered one by one.)
-        let past_all = !design.rides.is_empty() || !super::along_the_mates(design);
+        let past_all = !design.rides.is_empty() || !super::along_the_mates(design, graph);
         let there = |m: usize| match self.of[m] {
             Some(part) => part == 0 || stuck.contains(&part),
             None => past_all,
@@ -213,7 +219,7 @@ impl Aboard {
     }
 
     /// What is aboard, by the bodies that go along together.
-    fn clusters(&self, design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
+    pub(super) fn clusters(&self, design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
         let mut out = Vec::new();
         let mut seen = vec![false; self.on.len()];
         for m in 0..self.on.len() {
@@ -351,7 +357,7 @@ impl Aboard {
 
     /// Take the bodies of a cluster for a part like the others: the one nearest to the ground, and
     /// the others go along with that. Or, with `each`, every one of them. Which ones have a step then.
-    fn set_apart(&mut self, cluster: &[usize], each: bool) -> Vec<usize> {
+    pub(super) fn set_apart(&mut self, cluster: &[usize], each: bool) -> Vec<usize> {
         let Some(first) = self.nearest(cluster.iter().copied()) else {
             return Vec::new();
         };
@@ -427,7 +433,7 @@ pub(crate) fn on_the_parts(
     graph: &AssemblyGraph,
     mounted: &dyn Fn(usize) -> bool,
 ) -> Vec<Vec<usize>> {
-    if !super::along_the_mates(design) {
+    if !super::along_the_mates(design, graph) {
         // (Along `+Z` a bought part goes in like the others.)
         return vec![Vec::new(); graph.parts.len()];
     }
@@ -499,7 +505,7 @@ pub(super) fn in_a_place(
     // (Every round names one more at least.)
     while without.as_ref().is_none_or(|w| !w.is_ordered()) {
         let stuck = without.as_ref().map_or(&order.blocked, |w| &w.blocked);
-        let more = Aboard::read(&placed(&named), graph).maybe_the_place(design, stuck);
+        let more = Aboard::read(&placed(&named), graph).maybe_the_place(design, graph, stuck);
         if more.is_empty() {
             break;
         }
@@ -515,11 +521,11 @@ pub(super) fn in_a_place(
             }
         }
     }
-    let there_is = match without.map(|w| w.outcome) {
+    let there_is = match without {
         // (The search that lowers the parts one by one does not try every order.)
-        Some(OrderOutcome::Ordered) if !super::along_the_mates(design) => "there is an order",
-        Some(OrderOutcome::Ordered) => "there is an order only",
-        Some(OrderOutcome::Indeterminate) if order.has_no_order() => "that is not proven",
+        Some(w) if w.is_ordered() && !super::along_the_mates(design, graph) => "there is an order",
+        Some(w) if w.is_ordered() => "there is an order only",
+        Some(w) if !w.is_stuck() && order.is_stuck() => "that is not proven",
         // It does not go together for another reason. What gets in in no order for the sake of a bought
         // part is said all the same.
         _ => {
@@ -528,9 +534,7 @@ pub(super) fn in_a_place(
             let bought: Vec<usize> = bought.collect();
             if !bought.is_empty() {
                 let (all, calls) = named_places(design, graph, &bought);
-                order
-                    .detail
-                    .push_str(&format!("; if the machine stands in {all}, write {calls}"));
+                order.note(format!("if the machine stands in {all}, write {calls}"));
             }
             return order;
         }
@@ -547,8 +551,8 @@ pub(super) fn in_a_place(
         true => "for which no way in was found and ",
         false => "",
     };
-    order.detail.push_str(&format!(
-        "; {there_is} without {all}, {alone}which {counts} of the machine: if the machine stands in {one}, write {calls}"
+    order.note(format!(
+        "{there_is} without {all}, {alone}which {counts} of the machine: if the machine stands in {one}, write {calls}"
     ));
     order
 }
@@ -572,22 +576,41 @@ impl InsertionOrder {
             .collect();
         if self.is_ordered() && !place.is_empty() {
             let names = crate::assembly::member_display_names(design, graph);
-            let place: Vec<String> = place.iter().map(|&m| format!("`{}`", names[m])).collect();
+            let named = |all: &[usize]| {
+                let all: Vec<String> = all.iter().map(|&m| format!("`{}`", names[m])).collect();
+                crate::mounting::and_list(&all)
+            };
             self.detail.push_str(&format!(
                 "; the machine is put together outside {}, where it stands in the end (`place`), and how \
                  it gets in there is not searched",
-                crate::mounting::and_list(&place)
+                named(&place)
             ));
             let there = self.in_place.map_or(&[][..], |p| &self.order[p.members..]);
-            let there: Vec<String> = there
-                .iter()
-                .map(|&m| crate::assembly::member_in_words(&names, m))
-                .collect();
+            let in_words = |all: &[usize]| -> Vec<String> {
+                let all = all.iter();
+                all.map(|&m| crate::assembly::member_in_words(&names, m))
+                    .collect()
+            };
+            let there = in_words(there);
             if !there.is_empty() {
                 self.detail.push_str(&format!(
                     "; it stands there when {} {} in, past all of that",
                     crate::mounting::and_list(&there),
                     if there.len() == 1 { "goes" } else { "go" }
+                ));
+            }
+            let first = in_words(&self.there_first);
+            if !first.is_empty() {
+                self.detail.push_str(&format!(
+                    "; before that {} {} there: the machine is set into its place over it",
+                    crate::mounting::and_list(&first),
+                    if first.len() == 1 { "lies" } else { "lie" }
+                ));
+            }
+            if !self.there_last.is_empty() {
+                self.detail.push_str(&format!(
+                    "; the machine is set into {} last, with all the rest",
+                    named(&self.there_last)
                 ));
             }
         }
@@ -678,11 +701,11 @@ impl LocatedGeom<'_> {
     }
 
     /// The members in the state `present` that have a step of their own: not the ground, nor the place
-    /// the machine stands in.
+    /// the machine stands in, and what lies there before it.
     pub(super) fn steps(&self, present: &[bool]) -> Vec<usize> {
         let members = 1..self.graph.parts.len();
         let steps = members.filter(|&m| present[m] && self.aboard.has_a_step(m));
-        steps.collect()
+        steps.filter(|&m| !self.lies_there_first(m)).collect()
     }
 
     /// Whether `m` is a bought part with a step of its own. Those are tried first, so that they go
@@ -1077,7 +1100,7 @@ mod tests {
         let read = Aboard::read(&design, &graph);
         assert!(read.stands(4) && !read.stands(3));
         assert_eq!(read.part(3), Some(0));
-        assert_eq!(read.maybe_the_place(&design, &[]), [3]);
+        assert_eq!(read.maybe_the_place(&design, &graph, &[]), [3]);
     }
 
     // Value: protects=which bought parts are named where a machine does not go together, as what it may stand
@@ -1091,7 +1114,7 @@ mod tests {
         let maybe = |base: &str, joins: &str| {
             let (design, graph) = machine(base, joins);
             let read = Aboard::read(&design, &graph);
-            read.maybe_the_place(&design, &[1, 3])
+            read.maybe_the_place(&design, &graph, &[1, 3])
         };
         for (joins, wanted) in [
             ("attach(base.s, servo.s);", true),

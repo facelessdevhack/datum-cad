@@ -1,8 +1,7 @@
 //! Geometry checks shared by verification and the CAD export entry points.
 use datum_core::assembly::build_graph_for;
-use datum_core::assembly_export::panel_nut_sites;
 use datum_core::diag::SourceMap;
-use datum_core::ir::{Design, NutRef, ShapeId};
+use datum_core::ir::{Design, ShapeId};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
@@ -25,12 +24,8 @@ pub fn verify(design: &Design, roots: &[ShapeId], source: &SourceMap) -> Result<
     let mut plates = BTreeMap::new();
     for &root in roots {
         let graph = build_graph_for(design, root);
-        let nuts = panel_nut_sites(design, &graph)
-            .into_iter()
-            .filter_map(|s| match s.nut.nut {
-                NutRef::Solid(shape) => Some(shape),
-                NutRef::Standard(_) => None,
-            });
+        let fitted = datum_core::fitted::list(design, &graph, &[]);
+        let nuts = fitted.iter().filter_map(|f| f.piece.made());
         for shape in graph.parts.iter().map(|p| p.shape).chain(nuts) {
             let m = resolver.part(shape);
             if let Some(kerf) = m.laser_kerf.filter(|_| !design.is_reference(shape)) {

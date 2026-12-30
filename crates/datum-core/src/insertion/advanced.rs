@@ -185,8 +185,12 @@ impl RigidAssembly<'_, '_> {
         backend: &mut impl GeometryBackend,
     ) -> Result<Removal, NoPath> {
         let geom = self.geom;
-        let groups: Vec<_> = geom
-            .steps(self.present)
+        let steps = geom.steps(self.present);
+        let collide = match steps[..] == [self.base] {
+            true => Vec::new(),
+            false => geom.colliding(backend, self.present),
+        };
+        let groups: Vec<_> = steps
             .into_iter()
             .map(|m| vec![m])
             .chain(
@@ -199,6 +203,7 @@ impl RigidAssembly<'_, '_> {
                 let only = self.only;
                 only.is_none_or(|only| g.iter().any(|m| only.contains(m)))
             })
+            .filter(|g| !geom.ends_in_another(&collide, g))
             // A path's offsets are measured from the seated pose.
             .filter(|g| !g.iter().any(|&m| self.moved[m]))
             .filter_map(|g| {

@@ -1,7 +1,7 @@
 // Rust port of Open CASCADE Technology 8.0.2, changed for datum since 2026-12-25: see NOTICE.
 //! What the table of the entities cannot say: the `RWStep*` functions, or single parameters of them, that are like no other.
 
-use super::step_basic::{ProductDefinitionOrReference, UncertaintyMeasureWithUnit};
+use super::step_basic::{DimensionalExponents, ProductDefinitionOrReference, UncertaintyMeasureWithUnit};
 use super::step_geom::{CartesianPoint, Direction, PcurveOrSurface};
 use super::step_repr::{CharacterizedDefinition, DescriptiveRepresentationItem, ProductDefinitionShape, RepresentationItem};
 use super::step_shape::{ShapeDimensionRepresentation, ToleranceValue};
@@ -327,6 +327,23 @@ pub(super) fn read_curves(cx: &mut ReadCx, num: i32, nump: i32, name: &str) -> V
         }
     }
     out
+}
+
+/// A converted plane angle can give its dimensions by reference or leave them derived (`*`).
+pub(super) fn read_angle_dimensions(cx: &mut ReadCx, num: i32, nump: i32, name: &str) -> Handle<DimensionalExponents> {
+    if cx.data.param_value(num, nump) == b"*" {
+        None
+    } else {
+        cx.read_entity(num, nump, name)
+    }
+}
+
+pub(super) fn write_angle_dimensions(dimensions: &Handle<DimensionalExponents>, w: &mut StepWriter) {
+    if dimensions.is_some() {
+        w.send_handle(dimensions.to_any());
+    } else {
+        w.send_derived();
+    }
 }
 
 /// The dimensions of a unit of the SI: `StepBasic_SiUnit::Dimensions()` gives back a null handle, whatever was set.
