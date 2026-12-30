@@ -73,6 +73,128 @@ fn a_round_disc_is_retained_and_one_within_the_kernels_doubt_is_undecided() {
     assert_eq!(spin("0.02mm"), Status::Fail);
 }
 
+// Value: protects=a nest held by a fixed cover even when loose parts obscure it;
+// fails_when=the search gives up after removing sixteen stops, so the order of the
+// last two changes the answer (#668); why_new=seventeen loose lips along the lift;
+// seam=none; no_claim=whether the lips themselves can be assembled
+#[test]
+fn a_fixed_cover_holds_past_any_number_of_loose_lips_in_either_order() {
+    // Each lip is set down on a rest with air under it. The fixed cover, when
+    // present, reaches in from the other side at the height of the last lip.
+    let mut src = String::from(
+        r#"
+        struct Fit { d: Length }
+        fn pin(x: Length, z: Length) -> Solid {
+            return move(cylinder(1mm, 1mm, datum_z()), x, 0mm, z);
+        }
+        fn main() {
+            process fdm;
+            let pocket = move(cylinder(21mm, 34mm, datum_z()), 0mm, 0mm, 2mm);
+            let tray = cut(move(box(40mm, 40mm, 32mm), -20mm, -20mm, 0mm), pocket);
+            let disc = cylinder(20mm, 6mm, datum_z());
+            nest(provide(tray.seat, Fit {d: 1mm}, pocket), provide(disc.seat, Fit {d: 1mm}, disc));
+        "#,
+    );
+    let mut lips = Vec::new();
+    for z in 9..=25 {
+        src.push_str(&format!(
+            r#"
+            let lip{z} = move(box(8mm, 4mm, 0.6mm), -9mm, -2mm, {z}mm);
+            rest(provide(tray.s{z}, Fit {{d: 1mm}}, pin(-5mm, {z}mm)),
+                 provide(lip{z}.foot, Fit {{d: 1mm}}, pin(-5mm, {z}mm)));
+            "#,
+        ));
+        lips.push(format!("lip{z}"));
+    }
+    let lips = lips.join(", ");
+    let cover = r#"
+        let cover = move(box(15mm, 4mm, 0.6mm), 1mm, -2mm, 25mm);
+        glue(provide(tray.anchor, Fit {d: 1mm}, pin(12mm, 25mm)),
+             provide(cover.foot, Fit {d: 1mm}, pin(12mm, 25mm)));
+    "#;
+    let lift = |lid: &str, stops: &str| {
+        let d = design_of(&format!(
+            "{src}{lid} let demo = assembly(tray, disc, {stops}); emit demo; }}"
+        ));
+        let g = build_graph(&d);
+        let s = solve(&d, &g);
+        let loose = loose_parts(&d, &g, &s);
+        let report = prove_retention(&d, &g, &s, &loose, &mut OcctBackend::new());
+        assert_eq!(report.rests.len(), 17);
+        assert!(report.rests.iter().all(|r| r.status == Status::Fail));
+        let disc = report
+            .results
+            .iter()
+            .find(|r| r.member == 1 && r.claim.kind == ClaimKind::Lift)
+            .expect("the disc's lift");
+        (disc.status, disc.holder)
+    };
+    assert_eq!(lift("", &lips), (Status::Fail, None));
+    assert_eq!(
+        lift(cover, &format!("cover, {lips}")),
+        (Status::Pass, Some(2))
+    );
+    assert_eq!(
+        lift(cover, &format!("{lips}, cover")),
+        (Status::Pass, Some(19))
+    );
+}
+
+// Value: protects=a stop that becomes retained itself after an earlier retry;
+// fails_when=stops left out once stay out for good; why_new=both discs first
+// run into a floating lip; seam=none; no_claim=mounting order
+#[test]
+fn a_stop_excluded_on_the_first_retry_can_hold_on_the_next() {
+    // The fixed cover catches only the wider upper disc. It is that disc,
+    // once the cover holds it, that must keep the smaller one in the tray.
+    let d = design_of(
+        r#"
+        struct Fit { d: Length }
+        fn pin(x: Length, z: Length) -> Solid {
+            return move(cylinder(1mm, 1mm, datum_z()), x, 0mm, z);
+        }
+        fn main() {
+            process fdm;
+            let low = move(cylinder(11mm, 34mm, datum_z()), 0mm, 0mm, 2mm);
+            let high = move(cylinder(21mm, 24mm, datum_z()), 0mm, 0mm, 14mm);
+            let tray = cut(cut(move(box(40mm, 40mm, 32mm), -20mm, -20mm, 0mm), low), high);
+            let disc = cylinder(10mm, 6mm, datum_z());
+            let upper = cylinder(20mm, 6mm, datum_z());
+            nest(provide(tray.seat, Fit {d: 1mm}, low), provide(disc.seat, Fit {d: 1mm}, disc));
+            nest(provide(tray.rim, Fit {d: 1mm}, high), provide(upper.seat, Fit {d: 1mm}, upper));
+            let lip1 = move(box(4mm, 4mm, 0.6mm), -5mm, -2mm, 9mm);
+            let lip2 = move(box(8mm, 4mm, 0.6mm), -9mm, -2mm, 21mm);
+            rest(provide(tray.s1, Fit {d: 1mm}, pin(-3mm, 9mm)),
+                 provide(lip1.foot, Fit {d: 1mm}, pin(-3mm, 9mm)));
+            rest(provide(tray.s2, Fit {d: 1mm}, pin(-5mm, 21mm)),
+                 provide(lip2.foot, Fit {d: 1mm}, pin(-5mm, 21mm)));
+            let cover = move(box(10mm, 4mm, 0.6mm), 6mm, -2mm, 23mm);
+            glue(provide(tray.anchor, Fit {d: 1mm}, pin(12mm, 23mm)),
+                 provide(cover.foot, Fit {d: 1mm}, pin(12mm, 23mm)));
+            let demo = assembly(tray, disc, upper, lip1, lip2, cover);
+            emit demo;
+        }
+        "#,
+    );
+    let g = build_graph(&d);
+    let s = solve(&d, &g);
+    let loose = loose_parts(&d, &g, &s);
+    let report = prove_retention(&d, &g, &s, &loose, &mut OcctBackend::new());
+    assert_eq!(report.rests.len(), 2);
+    assert!(report.rests.iter().all(|r| r.status == Status::Fail));
+    let holder = |member| {
+        let lift = report
+            .results
+            .iter()
+            .find(|r| r.member == member && r.claim.kind == ClaimKind::Lift)
+            .expect("a disc's lift");
+        assert_eq!(lift.status, Status::Pass, "{lift:?}");
+        lift.holder
+    };
+    assert_eq!(holder(2), Some(5));
+    assert_eq!(holder(1), Some(2));
+}
+
 #[test]
 fn the_glued_assembly_example_is_fully_constrained_clear_ordered_and_reachable() {
     let path = PathBuf::from(format!(
