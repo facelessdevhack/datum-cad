@@ -1406,7 +1406,8 @@ pub trait GeometryBackend {
     /// plane, CCW) by `height` mm along `+Z`. A non-zero `twist` (radians, total
     /// over the height) produces a HELICAL solid (a lofted, progressively-rotated
     /// sweep); zero twist is a straight prism. This is how a real involute gear
-    /// (spur or helical) is built from [`crate::gear::involute_profile`].
+    /// (spur or helical) is built from [`crate::gear::involute_profile`]. The copies stand at most 0.12 rad
+    /// apart; more than 5120 of them are an error.
     ///
     /// The real backends ([`StubBackend`] and the OCCT backend) implement this; the
     /// default errors so a backend that builds no gears (e.g. a focused test mock)
@@ -4779,7 +4780,7 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                     }
                     _ => Ok(()),
                 };
-                if let Err(why) = gear.check_backlash().and(ring) {
+                if let Err(why) = gear.check_backlash().and(ring).and(gear.check_twist()) {
                     return reject(&why, "E0404");
                 }
             }

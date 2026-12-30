@@ -4100,7 +4100,7 @@ disambiguation.
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
 | E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
-| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth or more than 10000 / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / `bore_hole has no blank to drill into` |
+| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth or more than 10000 / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / teeth that turn too far over the width / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
 | E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
@@ -4203,7 +4203,8 @@ disambiguation.
   point. **Fix:** give a real tooth count (≥ 1; ≥ 8 is the usual
   `require`), positive module/width, a pressure angle like `20deg`, and a `backlash` up to what the error names.
   A `ring_gear` needs an `outer_d` of more than `module · (teeth + 2.5)`, enough teeth (7 at `20deg`) for spaces that are
-  open down to the roots, and with a `helix_angle` teeth that turn by no more over its width than the error names.
+  open down to the roots. The teeth of a helical gear or ring turn by no more over its width than the error names: make it
+  narrower, or its helix angle smaller.
 - **`E0421` (check / geom): helix angle too steep.** A helical gear's helix angle exceeds 45°. **Fix:** keep
   the helix angle ≤ 45°.
 - **`E0422` (check / geom): degenerate box, cylinder or bore.** A `box(x, y, z)` with a zero or negative

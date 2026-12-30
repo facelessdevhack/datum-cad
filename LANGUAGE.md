@@ -2249,7 +2249,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   is what `center_distance`/`mesh` read. `backlash` (default 0) makes every tooth that much thinner, measured along
   the pitch circle and taken half from each flank; the pitch circle, the tips and the roots stay. Two gears at
   `center_distance` have the `backlash` of both as play (`rack_along` counts its own the same way). It is `0` …
-  `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most).
+  `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most). The teeth of a helical gear
+  turn by at most 440° over its width, one with fewer than 80 teeth by at most `35200° / teeth`: at a helix angle of 45°
+  that is a width of 307 modules (a `ring_gear` half as much; `E0404` names the most).
 - `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` is an internal gear: a disc of the
   diameter `outer_d` from `z = 0` to `width` with teeth that point inward, their tips 1 module inside the pitch circle
   (in a small ring on the base circle, inside which a tooth has no involute flank), their roots 1.25 modules outside.

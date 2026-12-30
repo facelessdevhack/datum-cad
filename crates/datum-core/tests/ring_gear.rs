@@ -48,7 +48,7 @@ fn a_ring_that_cannot_be_is_refused_with_the_reason() {
         ("1mm, 60, 20deg, 0mm, 72mm", "E0404", "positive"),
         ("1mm, 60, 86deg, 6mm, 72mm", "E0404", "pressure angle"),
         ("1mm, 60, 20deg, 6mm, 72mm, 46deg", "E0421", "helix"),
-        ("1mm, 20, 20deg, 100mm, 40mm, 45deg", "E0404", "narrower"),
+        ("1mm, 20, 20deg, 400mm, 40mm, 45deg", "E0404", "narrower"),
         (
             "1mm, 60, 20deg, 6mm, 72mm, 0deg, -0.1mm",
             "E0404",

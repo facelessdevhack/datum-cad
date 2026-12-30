@@ -138,12 +138,11 @@ impl OcctCtx {
                 let solid = drawn(&flat_face(outline)?, [0.0, 0.0, height])?;
                 return self.push(solid, FaceHist::New);
             }
-            // Flat patches between copies about 7 degrees apart, and not more than 64 of them.
-            let steps = ((twist.abs() / 0.12).ceil() as usize).clamp(2, 64);
-            // (Halfway between two copies the outline is smaller by this factor.)
-            if (0.5 * twist / steps as f64).cos().abs() < 1e-6 {
-                fail!("a twist of {twist} rad shrinks the gear to a line between its layers");
+            // Flat patches between copies about 7 degrees apart. (`GearTeeth::check_twist` allows as many.)
+            if twist.abs() > 5120.0 * 0.12 {
+                fail!("a twist of {twist} rad takes more than 5120 copies of the outline");
             }
+            let steps = ((twist.abs() / 0.12).ceil() as usize).max(2);
             let mut loft = ThruSections::new(true, true, 1e-6);
             // The sections are copies of one wire: their edges match one by one, and are not to be matched anew.
             loft.check_compatibility(false);

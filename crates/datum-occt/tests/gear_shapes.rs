@@ -100,6 +100,31 @@ fn a_helical_gear_is_thinned_like_a_spur_gear() {
     );
 }
 
+// Value: protects=a long helical gear has the volume of its section, however far its teeth turn (#702: 3.7 % were missing);
+// fails_when=the number of turned copies that it is drawn from stops growing with the twist; why_new=the cap was
+// 64 copies without a word; seam=the kernel's volume; no_claim=the flats between two copies 0.12 rad apart, which take
+// 0.12² / 6 of the section
+#[test]
+fn a_helical_gear_does_not_get_thinner_the_further_its_teeth_turn() {
+    // The section with the exact involute, integrated outside of datum.
+    for (gear, section, width) in [
+        (
+            "helical_gear(1mm, 10, 20deg, 150mm, 45deg)",
+            74.487699,
+            150.0,
+        ),
+        (
+            "helical_gear(1mm, 10, 20deg, 60mm, -45deg)",
+            74.487699,
+            60.0,
+        ),
+    ] {
+        let shapes = format!("    let g = {gear};\n    emit g;");
+        let got = measured(&shapes, &["volume(g) >= 1mm * 1mm * 1mm"])[0] / (section * width);
+        assert!((0.9965..1.0).contains(&got), "{gear}: {got}");
+    }
+}
+
 // Value: protects=a ring gear is the textbook's internal gear: volume (from the exact involute, integrated outside of
 // datum), teeth on the pitch circle, tips 1 module inside it, roots 1.25 outside; fails_when=the outline of the
 // opening is that of an outer gear, thinning makes its teeth thicker, or a small ring gets teeth below its base circle;

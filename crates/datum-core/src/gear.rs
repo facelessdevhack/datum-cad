@@ -67,10 +67,13 @@ pub fn gear_radii(module: f64, teeth: u32, pressure_angle: f64) -> GearRadii {
 const LEAST_MM: f64 = 1e-3;
 /// More teeth than this are not drawn: the work and the memory for a gear go with them.
 pub const MOST_TEETH: f64 = 10_000.0;
-/// How far (rad) a twisted prism turns from one drawn copy of its outline to the next at most, and the most of
-/// these layers that it has: what [`crate::geom::GeometryBackend::gear_prism`] does.
+/// How far (rad) a twisted prism turns from one drawn copy of its outline to the next at most: what
+/// [`crate::geom::GeometryBackend::gear_prism`] does.
 const LAYER_RAD: f64 = 0.12;
-const MOST_LAYERS: f64 = 64.0;
+/// How many of these layers a gear may have, whatever its teeth, and how many teeth all layers together. (They cost
+/// 25 s and 2 GB. A ring is cut as well, which takes twice that for each tooth.)
+const ANY_LAYERS: f64 = 64.0;
+const MOST_LAYER_TEETH: f64 = 5120.0;
 
 /// A gear as its call gives it (mm, rad): what `spur_gear`, `helical_gear` and `ring_gear` have in common. It
 /// turns about its own `+Z` and stands on `z = 0`; a tooth, in a ring a space between two teeth, is centred on `+X`.
@@ -217,6 +220,29 @@ impl GearTeeth {
         ))
     }
 
+    /// Whether its teeth can be drawn as far as they turn over its width. The error names the most.
+    pub fn check_twist(&self) -> Result<(), String> {
+        // (What cuts a ring's teeth reaches past both its faces.)
+        let (drawn, in_all) = match self.ring {
+            true => (self.width + 2.0 * self.past(), MOST_LAYER_TEETH / 2.0),
+            false => (self.width, MOST_LAYER_TEETH),
+        };
+        let layers = (in_all / f64::from(self.teeth.max(1)))
+            .floor()
+            .max(ANY_LAYERS);
+        let most = LAYER_RAD * layers * self.width / drawn;
+        if self.twist().abs() <= most {
+            return Ok(());
+        }
+        Err(format!(
+            "the teeth of a gear with {} teeth and this width turn by at most {:.1}° from one face to the other, \
+             these turn by {:.1}°: make it narrower, or its helix angle smaller",
+            self.teeth,
+            (most.to_degrees() * 10.0).floor() / 10.0,
+            self.twist().abs().to_degrees()
+        ))
+    }
+
     /// Whether a ring with these teeth and the outer diameter `outer_d` (mm) can be: spaces that are open down to the
     /// roots and a wall round them. The error says what is wrong. (Its teeth keep a tip where its spaces are open, but
     /// for the `backlash`: [`Self::check_backlash`].)
@@ -234,15 +260,6 @@ impl GearTeeth {
         }
         // (All its teeth are the same.)
         let opening = self.opening_round(1);
-        let most = LAYER_RAD * MOST_LAYERS;
-        if opening.twist.abs() > most {
-            return Err(format!(
-                "the teeth of a ring gear of this width turn by at most {:.1}° from one face to the other, these \
-                 turn by {:.1}°: make it narrower, or its helix angle smaller",
-                (most * self.width / opening.height).to_degrees(),
-                self.twist().abs().to_degrees()
-            ));
-        }
         let widest = opening.outline.iter().map(|p| p.0.hypot(p.1));
         let least = 2.0 * (widest.fold(0.0, f64::max) + LEAST_MM);
         if outer_d < least {
@@ -261,12 +278,17 @@ impl GearTeeth {
         self.opening_round(self.teeth)
     }
 
+    /// How far (mm) the cutter of a ring reaches past each of its faces.
+    fn past(&self) -> f64 {
+        (0.1 * self.width).max(1.0)
+    }
+
     fn opening_round(&self, drawn: u32) -> Opening {
-        let past = (0.1 * self.width).max(1.0);
+        let past = self.past();
         let height = self.width + 2.0 * past;
         let per_mm = self.twist() / self.width;
         let twist = per_mm * height;
-        let layers = (twist.abs() / LAYER_RAD).ceil().clamp(2.0, MOST_LAYERS);
+        let layers = (twist.abs() / LAYER_RAD).ceil().max(2.0);
         // Half way between two copies of the outline the walls stand this much nearer to the axis.
         let nearer = (twist / layers / 2.0).cos();
         Opening {
