@@ -14,6 +14,7 @@ use datum_core::draw_png::font_glyph;
 use datum_core::geom::{GeometryBackend, Handle};
 use datum_core::ir::format_value;
 use datum_render::pictures::{solid_color, IdColored, Painter, RenderView};
+use datum_view_proto::{upright, NamedView};
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyList, PyString, PyTuple};
@@ -93,6 +94,8 @@ pub(crate) struct RenderOptions {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) exclude: Vec<String>,
+    pub(crate) frame: Vec<String>,
+    pub(crate) zoom: f64,
 }
 
 pub(crate) enum RenderError {
@@ -125,48 +128,30 @@ pub(crate) fn validate_dim(value: i64, name: &str) -> PyResult<u32> {
 }
 
 pub(crate) fn named_view(name: &str) -> Result<ViewSpec, String> {
-    let z = [0.0, 0.0, 1.0];
+    let from_proto = |nv: NamedView, label: &str| {
+        let side = nv.side();
+        ViewSpec {
+            label: label.to_string(),
+            direction: side.map(|x| 0.0 - x),
+            up: upright(side),
+        }
+    };
     match name.trim().to_ascii_lowercase().as_str() {
-        "front" => Ok(ViewSpec {
-            label: "FRONT".to_string(),
-            direction: [0.0, 1.0, 0.0],
-            up: z,
-        }),
-        "back" => Ok(ViewSpec {
-            label: "BACK".to_string(),
-            direction: [0.0, -1.0, 0.0],
-            up: z,
-        }),
-        "left" => Ok(ViewSpec {
-            label: "LEFT".to_string(),
-            direction: [1.0, 0.0, 0.0],
-            up: z,
-        }),
-        "right" => Ok(ViewSpec {
-            label: "RIGHT".to_string(),
-            direction: [-1.0, 0.0, 0.0],
-            up: z,
-        }),
-        "top" => Ok(ViewSpec {
-            label: "TOP".to_string(),
-            direction: [0.0, 0.0, -1.0],
-            up: [0.0, 1.0, 0.0],
-        }),
-        "bottom" => Ok(ViewSpec {
-            label: "BOTTOM".to_string(),
-            direction: [0.0, 0.0, 1.0],
-            up: [0.0, -1.0, 0.0],
-        }),
-        "iso" => Ok(ViewSpec {
-            label: "ISO".to_string(),
-            direction: [-1.0, 1.0, -1.0],
-            up: z,
-        }),
-        "iso_back" | "iso-back" => Ok(ViewSpec {
-            label: "ISO BACK".to_string(),
-            direction: [1.0, -1.0, -1.0],
-            up: z,
-        }),
+        "front" => Ok(from_proto(NamedView::Front, "FRONT")),
+        "back" => Ok(from_proto(NamedView::Back, "BACK")),
+        "left" => Ok(from_proto(NamedView::Left, "LEFT")),
+        "right" => Ok(from_proto(NamedView::Right, "RIGHT")),
+        "top" => Ok(from_proto(NamedView::Top, "TOP")),
+        "bottom" => Ok(from_proto(NamedView::Bottom, "BOTTOM")),
+        "iso" => Ok(from_proto(NamedView::Iso, "ISO")),
+        "iso_back" | "iso-back" => {
+            let side = [-1.0, 1.0, 1.0];
+            Ok(ViewSpec {
+                label: "ISO BACK".to_string(),
+                direction: side.map(|x| 0.0 - x),
+                up: upright(side),
+            })
+        }
         other => Err(format!(
             "unknown view {other:?}; expected one of 'front', 'back', 'left', 'right', \
              'top', 'bottom', 'iso', 'iso_back' (or a custom (dx, dy, dz) 3-vector)"
@@ -174,10 +159,9 @@ pub(crate) fn named_view(name: &str) -> Result<ViewSpec, String> {
     }
 }
 
-/// Build a custom camera view looking FROM `eye = (dx, dy, dz)` toward the origin.
-///
-/// Automatically picks `+Z` as page-up unless the sightline is nearly parallel to `Z`,
-/// in which case `+Y` (looking down from `+Z`) or `-Y` (looking up from `-Z`) is used.
+/// Build a custom camera view looking FROM `eye = (dx, dy, dz)` toward the origin,
+/// reusing `datum_view_proto::upright` so Python renders share the exact camera upright
+/// convention of `datum draw` and the viewer.
 pub(crate) fn custom_view(eye: [f64; 3]) -> Result<ViewSpec, String> {
     if !eye.iter().all(|v| v.is_finite()) {
         return Err("custom view direction components must be finite".to_string());
@@ -187,15 +171,7 @@ pub(crate) fn custom_view(eye: [f64; 3]) -> Result<ViewSpec, String> {
         return Err("custom view direction must be non-zero".to_string());
     }
     let dir = [-eye[0] / len, -eye[1] / len, -eye[2] / len];
-    let up = if dir[2].abs() > 0.999 {
-        if dir[2] < 0.0 {
-            [0.0, 1.0, 0.0]
-        } else {
-            [0.0, -1.0, 0.0]
-        }
-    } else {
-        [0.0, 0.0, 1.0]
-    };
+    let up = upright(eye);
     let label = format!(
         "({},{},{})",
         format_value(eye[0]),
@@ -497,6 +473,37 @@ fn extract_output_path(path: Option<&Bound<'_, PyAny>>) -> PyResult<Option<PathB
     Ok(Some(pb))
 }
 
+fn parse_frame_names(frame: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<String>> {
+    let Some(obj) = frame else {
+        return Ok(Vec::new());
+    };
+    if let Ok(s) = obj.cast::<PyString>() {
+        return Ok(vec![s.to_str()?.to_string()]);
+    }
+    if obj.is_instance_of::<PyBytes>() {
+        return Err(PyTypeError::new_err(
+            "frame must be a body name str, a sequence of body names, or None",
+        ));
+    }
+    let iter = obj.try_iter().map_err(|_| {
+        PyTypeError::new_err("frame must be a body name str, a sequence of body names, or None")
+    })?;
+    let mut out = Vec::new();
+    for item in iter {
+        let item = item?;
+        let s = item.cast::<PyString>().map_err(|_| {
+            PyTypeError::new_err("frame entries must be body name str values")
+        })?;
+        out.push(s.to_str()?.to_string());
+    }
+    if out.is_empty() {
+        return Err(PyValueError::new_err(
+            "frame must contain at least one body name when provided",
+        ));
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_render_options(
     path: Option<&Bound<'_, PyAny>>,
@@ -507,6 +514,8 @@ pub(crate) fn parse_render_options(
     width: i64,
     height: i64,
     exclude: Option<Vec<String>>,
+    frame: Option<&Bound<'_, PyAny>>,
+    zoom: f64,
 ) -> PyResult<RenderOptions> {
     let path = extract_output_path(path)?;
     let views = parse_views(views)?;
@@ -514,6 +523,12 @@ pub(crate) fn parse_render_options(
     let color_by = ColorMode::parse(color_by).map_err(PyValueError::new_err)?;
     let width = validate_dim(width, "width")?;
     let height = validate_dim(height, "height")?;
+    let frame = parse_frame_names(frame)?;
+    if !zoom.is_finite() || zoom <= 0.0 {
+        return Err(PyValueError::new_err(format!(
+            "zoom must be finite and positive, got {zoom}"
+        )));
+    }
     let (cols, rows) = grid_dims(views.len());
     if width < cols as u32 || height < rows as u32 {
         return Err(PyValueError::new_err(format!(
@@ -529,6 +544,8 @@ pub(crate) fn parse_render_options(
         width,
         height,
         exclude: exclude.unwrap_or_default(),
+        frame,
+        zoom,
     })
 }
 
@@ -743,10 +760,108 @@ fn write_png_atomic(path: &Path, bytes: &[u8]) -> Result<String, String> {
 // Core rendering execution (GIL-free)
 // ---------------------------------------------------------------------------
 
+type BBox3 = ([f64; 3], [f64; 3]);
+
+/// Clip axis-aligned bounding box `(bmin, bmax)` against the section plane
+/// `dot(normal, p) <= offset`, returning the kept portion's bounding box (matching
+/// `datum-cli`'s post-section camera framing).
+fn kept_bbox(
+    bmin: [f64; 3],
+    bmax: [f64; 3],
+    normal: [f64; 3],
+    offset: f64,
+) -> Option<BBox3> {
+    let corner = |i: usize| -> [f64; 3] {
+        std::array::from_fn(|k| if (i >> k) & 1 == 0 { bmin[k] } else { bmax[k] })
+    };
+    let side = |p: [f64; 3]| normal[0] * p[0] + normal[1] * p[1] + normal[2] * p[2] - offset;
+    let mut kept: Vec<[f64; 3]> = (0..8).map(corner).filter(|p| side(*p) <= 0.0).collect();
+    for i in 0..8 {
+        for k in (0..3).filter(|k| (i >> k) & 1 == 0) {
+            let (p, q) = (corner(i), corner(i | (1 << k)));
+            let (s, t) = (side(p), side(q));
+            if s * t < 0.0 {
+                kept.push(std::array::from_fn(|n| p[n] + (q[n] - p[n]) * s / (s - t)));
+            }
+        }
+    }
+    let first = *kept.first()?;
+    let mut out_min = first;
+    let mut out_max = first;
+    for p in kept.into_iter().skip(1) {
+        for k in 0..3 {
+            out_min[k] = out_min[k].min(p[k]);
+            out_max[k] = out_max[k].max(p[k]);
+        }
+    }
+    Some((out_min, out_max))
+}
+
+/// Compute camera `(center, height_mm)` framing `(bmin, bmax)` from `direction`/`up` at
+/// `aspect = width / height`, scaled by `zoom` (larger `zoom` = closer).
+fn compute_frame(
+    bmin: [f64; 3],
+    bmax: [f64; 3],
+    direction: [f64; 3],
+    up: [f64; 3],
+    aspect: f64,
+    zoom: f64,
+) -> ([f64; 3], f64) {
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let unit = |v: [f64; 3]| {
+        let n = norm(v).max(1e-12);
+        [v[0] / n, v[1] / n, v[2] / n]
+    };
+    let dir = unit(direction);
+    let right = unit(cross(dir, up));
+    let page_up = unit(cross(right, dir));
+    let size = [bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]];
+    let extent = |axis: [f64; 3]| {
+        size[0] * axis[0].abs() + size[1] * axis[1].abs() + size[2] * axis[2].abs()
+    };
+    let height = extent(page_up)
+        .max(extent(right) / aspect.max(1e-6))
+        .max(1e-3);
+    let center = [
+        0.5 * (bmin[0] + bmax[0]),
+        0.5 * (bmin[1] + bmax[1]),
+        0.5 * (bmin[2] + bmax[2]),
+    ];
+    (center, (1.1 * height) / zoom)
+}
+
+fn union_bboxes(
+    sess: &mut LoweredSession,
+    handles: &[Handle],
+) -> Result<Option<BBox3>, RenderError> {
+    let mut bmin = [f64::INFINITY; 3];
+    let mut bmax = [f64::NEG_INFINITY; 3];
+    for &h in handles {
+        let (mn, mx) = sess.bbox_for(h).map_err(RenderError::Runtime)?;
+        for k in 0..3 {
+            bmin[k] = bmin[k].min(mn[k]);
+            bmax[k] = bmax[k].max(mx[k]);
+        }
+    }
+    if bmin[0].is_finite() {
+        Ok(Some((bmin, bmax)))
+    } else {
+        Ok(None)
+    }
+}
+
 fn render_handles_to_png(
     sess: &mut LoweredSession,
     title: &str,
     handles: &[Handle],
+    frame_handles: Option<&[Handle]>,
     opts: &RenderOptions,
 ) -> Result<Vec<u8>, RenderError> {
     if handles.is_empty() {
@@ -778,6 +893,27 @@ fn render_handles_to_png(
         }
         return Ok(SheetFormat::Png.render(&drawing.layout()));
     }
+
+    let needs_explicit_frame =
+        frame_handles.is_some() || (opts.zoom - 1.0).abs() > 1e-12 || opts.section.is_some();
+    let frame_bbox = if needs_explicit_frame {
+        let target_handles = frame_handles.unwrap_or(handles);
+        let raw = union_bboxes(sess, target_handles)?;
+        match (raw, &opts.section) {
+            (Some((mn, mx)), Some(sec)) => match kept_bbox(mn, mx, sec.normal, sec.offset) {
+                Some(clipped) => Some(clipped),
+                None if frame_handles.is_some() => {
+                    return Err(RenderError::Value(
+                        "the section plane removes everything named in `frame`".to_string(),
+                    ));
+                }
+                None => Some((mn, mx)),
+            },
+            (raw, _) => raw,
+        }
+    } else {
+        None
+    };
 
     let items: Vec<IdColored> = handles
         .iter()
@@ -818,10 +954,13 @@ fn render_handles_to_png(
     let flat = opts.color_by == ColorMode::Flat;
 
     for (view, rect) in opts.views.iter().zip(rects.iter()) {
+        let aspect = f64::from(rect.w) / f64::from(rect.h.max(1));
+        let frame = frame_bbox
+            .map(|(mn, mx)| compute_frame(mn, mx, view.direction, view.up, aspect, opts.zoom));
         let rv = RenderView {
             direction: view.direction,
             up: view.up,
-            frame: None,
+            frame,
             clip,
             flat,
         };
@@ -875,9 +1014,9 @@ pub(crate) fn render_design_png(
                 .map_err(RenderError::Runtime)?;
             let mut sess = lock_session(&session).map_err(RenderError::Runtime)?;
 
+            let all_names: BTreeSet<&str> =
+                sess.bodies.iter().map(|b| b.name.as_str()).collect();
             if !opts.exclude.is_empty() {
-                let all_names: BTreeSet<&str> =
-                    sess.bodies.iter().map(|b| b.name.as_str()).collect();
                 for name in &opts.exclude {
                     if !all_names.contains(name.as_str()) {
                         let avail: Vec<String> =
@@ -889,17 +1028,48 @@ pub(crate) fn render_design_png(
                     }
                 }
             }
+            if !opts.frame.is_empty() {
+                for name in &opts.frame {
+                    if !all_names.contains(name.as_str()) {
+                        let avail: Vec<String> =
+                            all_names.iter().map(|n| format!("{n:?}")).collect();
+                        return Err(RenderError::Key(format!(
+                            "unknown body {name:?} in frame; available: [{}]",
+                            avail.join(", ")
+                        )));
+                    }
+                }
+            }
 
             let excluded: BTreeSet<&str> = opts.exclude.iter().map(String::as_str).collect();
-            let handles: Vec<Handle> = sess
-                .selected_bodies(opts.include_hardware, true)
-                .into_iter()
+            let frame_set: BTreeSet<&str> = opts.frame.iter().map(String::as_str).collect();
+            let selected = sess.selected_bodies(opts.include_hardware, true);
+            let handles: Vec<Handle> = selected
+                .iter()
                 .filter(|b| !excluded.contains(b.name.as_str()))
                 .map(|b| b.handle)
                 .collect();
+            let frame_handles: Option<Vec<Handle>> = if frame_set.is_empty() {
+                None
+            } else {
+                let fh: Vec<Handle> = selected
+                    .iter()
+                    .filter(|b| {
+                        !excluded.contains(b.name.as_str()) && frame_set.contains(b.name.as_str())
+                    })
+                    .map(|b| b.handle)
+                    .collect();
+                if fh.is_empty() {
+                    return Err(RenderError::Value(
+                        "none of the bodies named in `frame` are visible in this render"
+                            .to_string(),
+                    ));
+                }
+                Some(fh)
+            };
 
             let title = shared.effective_name();
-            render_handles_to_png(&mut sess, &title, &handles, &opts)
+            render_handles_to_png(&mut sess, &title, &handles, frame_handles.as_deref(), &opts)
         })
         .map_err(RenderError::into_py_err)?;
 
@@ -919,7 +1089,7 @@ pub(crate) fn render_body_png(
     let png_bytes = py
         .detach(move || -> Result<Vec<u8>, RenderError> {
             let mut sess = lock_session(&session).map_err(RenderError::Runtime)?;
-            render_handles_to_png(&mut sess, &title, &[handle], &opts)
+            render_handles_to_png(&mut sess, &title, &[handle], None, &opts)
         })
         .map_err(RenderError::into_py_err)?;
 
@@ -929,7 +1099,7 @@ pub(crate) fn render_body_png(
 /// Top-level `datum.render_png(target, ...)` dispatching on `Design` or `Body`.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature = (target, path=None, views=None, section=None, color_by="body", include_hardware=true, width=1200, height=900, exclude=None))]
+#[pyo3(signature = (target, path=None, views=None, section=None, color_by="body", include_hardware=true, width=1200, height=900, exclude=None, frame=None, zoom=1.0))]
 pub fn render_png(
     py: Python<'_>,
     target: &Bound<'_, PyAny>,
@@ -941,6 +1111,8 @@ pub fn render_png(
     width: i64,
     height: i64,
     exclude: Option<Vec<String>>,
+    frame: Option<&Bound<'_, PyAny>>,
+    zoom: f64,
 ) -> PyResult<Py<PyAny>> {
     if let Ok(design) = target.cast::<PyDesign>() {
         let opts = parse_render_options(
@@ -952,6 +1124,8 @@ pub fn render_png(
             width,
             height,
             exclude,
+            frame,
+            zoom,
         )?;
         return render_design_png(py, &design.borrow(), opts);
     }
@@ -959,6 +1133,11 @@ pub fn render_png(
         if exclude.as_ref().is_some_and(|e| !e.is_empty()) {
             return Err(PyValueError::new_err(
                 "exclude is only supported when rendering a Design, not a single Body",
+            ));
+        }
+        if frame.is_some() {
+            return Err(PyValueError::new_err(
+                "frame is only supported when rendering a Design, not a single Body",
             ));
         }
         let opts = parse_render_options(
@@ -970,6 +1149,8 @@ pub fn render_png(
             width,
             height,
             None,
+            None,
+            zoom,
         )?;
         return render_body_png(py, &body.borrow(), opts);
     }
@@ -1118,12 +1299,14 @@ mod tests {
                 width: 400,
                 height: 300,
                 exclude: Vec::new(),
+                frame: Vec::new(),
+                zoom: 1.0,
             };
-            let png = render_handles_to_png(&mut sess, "part", &handles, &opts)
+            let png = render_handles_to_png(&mut sess, "part", &handles, None, &opts)
                 .unwrap_or_else(|e| panic!("render failed for {mode:?}: {}", e.into_py_err()));
             assert_eq!(png_ihdr_dims(&png), (400, 300));
             // Deterministic: rendering a second time yields identical PNG bytes.
-            let png2 = render_handles_to_png(&mut sess, "part", &handles, &opts)
+            let png2 = render_handles_to_png(&mut sess, "part", &handles, None, &opts)
                 .unwrap_or_else(|e| panic!("second render failed: {}", e.into_py_err()));
             assert_eq!(png, png2);
         }
@@ -1138,15 +1321,17 @@ mod tests {
             width: 320,
             height: 240,
             exclude: Vec::new(),
+            frame: Vec::new(),
+            zoom: 1.0,
         };
         let opts_cut = RenderOptions {
             section: Some(parse_section_str("z=3").unwrap()),
             ..opts_uncut.clone()
         };
-        let png_uncut = render_handles_to_png(&mut sess, "part", &handles, &opts_uncut)
+        let png_uncut = render_handles_to_png(&mut sess, "part", &handles, None, &opts_uncut)
             .ok()
             .unwrap();
-        let png_cut = render_handles_to_png(&mut sess, "part", &handles, &opts_cut)
+        let png_cut = render_handles_to_png(&mut sess, "part", &handles, None, &opts_cut)
             .ok()
             .unwrap();
         assert_eq!(png_ihdr_dims(&png_cut), (320, 240));
@@ -1162,8 +1347,10 @@ mod tests {
             width: 400,
             height: 300,
             exclude: Vec::new(),
+            frame: Vec::new(),
+            zoom: 1.0,
         };
-        let png_wire = render_handles_to_png(&mut sess, "part", &handles, &opts_wire)
+        let png_wire = render_handles_to_png(&mut sess, "part", &handles, None, &opts_wire)
             .ok()
             .unwrap();
         let (ww, wh) = png_ihdr_dims(&png_wire);

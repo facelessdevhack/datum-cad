@@ -2,6 +2,7 @@
 //! dimensioned unit algebra, symbolic expression & parameter tracker, Python source
 //! mapper, Rust B-rep geometry kernel, verification engines, and CAD/Fusion exporters.
 
+mod audit;
 mod builder;
 mod bvh;
 mod checks;
@@ -63,9 +64,14 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<queries::PySectionResult>()?;
     m.add_class::<queries::PyRayHit>()?;
 
-    // Printability and overhang analysis
+    // Printability, overhang, wall-thickness, and no-op audits
     m.add_class::<printability::PyOverhangRegion>()?;
+    m.add_class::<printability::PyPartPrintability>()?;
     m.add_class::<printability::PyPrintabilityReport>()?;
+    m.add_class::<audit::PyThinWallInfo>()?;
+    m.add_class::<audit::PyWallAuditReport>()?;
+    m.add_class::<audit::PyNoopFinding>()?;
+    m.add_class::<audit::PyNoopAuditReport>()?;
 
     // Composable assembly check reports
     m.add_class::<checks::PyCollisionPairInfo>()?;
@@ -213,6 +219,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Offscreen & wireframe PNG rendering
     m.add_function(wrap_pyfunction!(render::render_png, m)?)?;
+
+    // One-call wall-thickness and no-op audits
+    m.add_function(wrap_pyfunction!(audit::thin_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(audit::audit_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(audit::audit_noops, m)?)?;
 
     Ok(())
 }

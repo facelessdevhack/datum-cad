@@ -116,6 +116,36 @@ pub(crate) struct BodyEntry {
     pub is_reference: bool,
     pub material: Option<String>,
     pub density_kg_m3: Option<f64>,
+    pub print_up: [f64; 3],
+}
+
+fn normalize_print_up(v: [f64; 3]) -> [f64; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l.is_finite() && l > 1e-12 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+fn rotate_dir(v: [f64; 3], axis: [f64; 3], angle_rad: f64) -> [f64; 3] {
+    let alen = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    if !alen.is_finite() || alen <= 1e-12 || !angle_rad.is_finite() {
+        return v;
+    }
+    let k = [axis[0] / alen, axis[1] / alen, axis[2] / alen];
+    let (s, c) = angle_rad.sin_cos();
+    let k_dot_v = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+    let k_cross_v = [
+        k[1] * v[2] - k[2] * v[1],
+        k[2] * v[0] - k[0] * v[2],
+        k[0] * v[1] - k[1] * v[0],
+    ];
+    normalize_print_up([
+        v[0] * c + k_cross_v[0] * s + k[0] * k_dot_v * (1.0 - c),
+        v[1] * c + k_cross_v[1] * s + k[1] * k_dot_v * (1.0 - c),
+        v[2] * c + k_cross_v[2] * s + k[2] * k_dot_v * (1.0 - c),
+    ])
 }
 
 /// Strip `<product>\t<instance>` STEP product prefix, returning the clean instance name.
@@ -210,9 +240,18 @@ impl LoweredSession {
                         "part"
                     }
                     .to_string();
-                    let mat = resolver.part(sid).material;
+                    let pm = resolver.part(sid);
+                    let mat = pm.material;
                     let material = mat.map(|m| m.ident.to_string());
                     let density_kg_m3 = mat.map(|m| m.density_g_per_cm3() * 1000.0);
+                    let print_up = normalize_print_up(
+                        dplan
+                            .solved
+                            .placements
+                            .get(idx)
+                            .and_then(|p| p.as_ref())
+                            .map_or(pm.print_up, |t| t.apply_dir(pm.print_up)),
+                    );
                     bodies.push(BodyEntry {
                         name,
                         kind,
@@ -224,6 +263,7 @@ impl LoweredSession {
                         is_reference,
                         material,
                         density_kg_m3,
+                        print_up,
                     });
                 } else {
                     let kind = if idx < fasteners_end {
@@ -245,6 +285,7 @@ impl LoweredSession {
                         is_reference: false,
                         material: Some("steel".to_string()),
                         density_kg_m3: Some(STEEL_DENSITY_KG_M3),
+                        print_up: [0.0, 0.0, 1.0],
                     });
                 }
             }
@@ -266,9 +307,11 @@ impl LoweredSession {
             }
             .to_string();
             let resolver = shared.design.manufacturing_resolver();
-            let mat = resolver.part(sid).material;
+            let pm = resolver.part(sid);
+            let mat = pm.material;
             let material = mat.map(|m| m.ident.to_string());
             let density_kg_m3 = mat.map(|m| m.density_g_per_cm3() * 1000.0);
+            let print_up = normalize_print_up(pm.print_up);
             bodies.push(BodyEntry {
                 name: shared.effective_name(),
                 kind,
@@ -280,6 +323,7 @@ impl LoweredSession {
                 is_reference,
                 material,
                 density_kg_m3,
+                print_up,
             });
         }
 
@@ -1003,6 +1047,7 @@ pub struct PyBody {
     pub(crate) is_environment: bool,
     pub(crate) material: Option<String>,
     pub(crate) density_kg_m3: Option<f64>,
+    pub(crate) print_up: [f64; 3],
 }
 
 impl PyBody {
@@ -1022,6 +1067,7 @@ impl PyBody {
             is_environment: entry.is_environment,
             material: entry.material.clone(),
             density_kg_m3: entry.density_kg_m3,
+            print_up: entry.print_up,
         }
     }
 }
@@ -1056,6 +1102,12 @@ impl PyBody {
     #[getter]
     pub fn material(&self) -> Option<&str> {
         self.material.as_deref()
+    }
+
+    /// Resolved unit print-orientation vector (`print_up`) in this body's current frame.
+    #[getter]
+    pub fn print_up(&self) -> Vec<f64> {
+        self.print_up.to_vec()
     }
 
     #[getter]
@@ -1223,6 +1275,7 @@ impl PyBody {
 
         let mut next = self.clone();
         next.handle = new_handle;
+        next.print_up = rotate_dir(self.print_up, ax, ang_rad);
         Ok(next)
     }
 
@@ -1394,9 +1447,9 @@ impl PyBody {
         )
     }
 
-    /// Analyze watertightness, manifoldness, bed-contact area, and unsupported overhangs
-    /// for this body.
-    #[pyo3(signature = (max_overhang_deg=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05))]
+    /// Analyze watertightness, manifoldness, bed-adhesion stability, and unsupported overhangs
+    /// for this body (defaults to this body's declared `print_up` when `build_dir=None`).
+    #[pyo3(signature = (max_overhang_deg=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05, max_stability_ratio=2.5))]
     pub fn printability(
         &self,
         py: Python<'_>,
@@ -1404,8 +1457,9 @@ impl PyBody {
         build_dir: Option<&Bound<'_, PyAny>>,
         deflection: f64,
         bed_tol_mm: f64,
+        max_stability_ratio: f64,
     ) -> PyResult<crate::printability::PyPrintabilityReport> {
-        let dir = crate::printability::extract_build_dir(build_dir)?;
+        let dir = crate::printability::extract_optional_build_dir(build_dir)?;
         crate::printability::printability_for_body(
             py,
             self,
@@ -1413,11 +1467,12 @@ impl PyBody {
             dir,
             deflection,
             bed_tol_mm,
+            max_stability_ratio,
         )
     }
 
     /// Return grouped unsupported overhang regions exceeding `max_angle` degrees from
-    /// vertical for this body.
+    /// vertical for this body (defaults to this body's declared `print_up` when `build_dir=None`).
     #[pyo3(signature = (max_angle=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05))]
     pub fn overhangs(
         &self,
@@ -1427,8 +1482,31 @@ impl PyBody {
         deflection: f64,
         bed_tol_mm: f64,
     ) -> PyResult<Vec<crate::printability::PyOverhangRegion>> {
-        let dir = crate::printability::extract_build_dir(build_dir)?;
+        let dir = crate::printability::extract_optional_build_dir(build_dir)?;
         crate::printability::overhangs_for_body(py, self, max_angle, dir, deflection, bed_tol_mm)
+    }
+
+    /// Find all solid walls thinner than `min_mm` mm on this body with exact `file:line`
+    /// provenance for both opposing faces.
+    #[pyo3(signature = (min_mm=2.0, deflection=DEFAULT_DEFLECTION))]
+    pub fn thin_walls(
+        &self,
+        py: Python<'_>,
+        min_mm: f64,
+        deflection: f64,
+    ) -> PyResult<Vec<crate::audit::PyThinWallInfo>> {
+        crate::audit::thin_walls_for_body(py, self, min_mm, deflection)
+    }
+
+    /// Audit all volume-modifying history operations on this body for silent no-ops
+    /// (`|volume_delta| <= tol_mm3`).
+    #[pyo3(signature = (tol_mm3=1e-4))]
+    pub fn audit_noops(
+        &self,
+        py: Python<'_>,
+        tol_mm3: f64,
+    ) -> PyResult<crate::audit::PyNoopAuditReport> {
+        crate::audit::audit_noops_for_body(py, self, tol_mm3)
     }
 
     /// Render this body (including any `moved()` / `rotated()` transform) to a PNG image.
@@ -1436,7 +1514,7 @@ impl PyBody {
     /// Returns raw PNG `bytes` when `path` is `None`, or writes the PNG file (creating parent
     /// directories as needed) and returns the resolved path `str`.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (path=None, views=None, section=None, color_by="body", width=1200, height=900))]
+    #[pyo3(signature = (path=None, views=None, section=None, color_by="body", width=1200, height=900, zoom=1.0))]
     pub fn render_png(
         &self,
         py: Python<'_>,
@@ -1446,6 +1524,7 @@ impl PyBody {
         color_by: &str,
         width: i64,
         height: i64,
+        zoom: f64,
     ) -> PyResult<Py<PyAny>> {
         let opts = crate::render::parse_render_options(
             path,
@@ -1456,6 +1535,8 @@ impl PyBody {
             width,
             height,
             None,
+            None,
+            zoom,
         )?;
         crate::render::render_body_png(py, self, opts)
     }

@@ -545,7 +545,7 @@ fn extract_params_with_design(kind: &ShapeKind, design: &Design) -> BTreeMap<Str
 /// Whether `kind` represents a volume-modifying or combining operation whose primary
 /// target solid is `inputs[0]` (so `volume_delta()` is meaningful and `is_noop()` does
 /// not falsely flag volume-preserving rigid transforms or leaf primitives).
-fn is_volume_modifying_kind(kind: &ShapeKind) -> bool {
+pub(crate) fn is_volume_modifying_kind(kind: &ShapeKind) -> bool {
     matches!(
         kind,
         ShapeKind::Cut
@@ -705,7 +705,7 @@ impl PyHistoryNode {
         self.kind.eq_ignore_ascii_case(wanted) || self.kind_detail.eq_ignore_ascii_case(wanted)
     }
 
-    fn compute_volume_delta(&self) -> Result<Option<f64>, String> {
+    pub(crate) fn compute_volume_delta(&self) -> Result<Option<f64>, String> {
         let Some(shape) = self.shared.design.shapes.get(self.shape_id.0) else {
             return Ok(None);
         };
@@ -1235,6 +1235,17 @@ impl PyDesignHistory {
             .filter(|n| is_cut_slug(&n.kind))
             .cloned()
             .collect()
+    }
+
+    /// Audit all volume-modifying history operations in this history DAG for silent no-ops
+    /// (`|volume_delta| <= tol_mm3`), returning a [`NoopAuditReport`].
+    #[pyo3(signature = (tol_mm3=1e-4))]
+    pub fn audit_noops(
+        &self,
+        py: Python<'_>,
+        tol_mm3: f64,
+    ) -> PyResult<crate::audit::PyNoopAuditReport> {
+        crate::audit::audit_noops_for_history(py, self, tol_mm3)
     }
 
     /// Concise human-readable summary: node count, counts by kind, and source lines covered.

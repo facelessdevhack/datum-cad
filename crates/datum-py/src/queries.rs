@@ -2617,7 +2617,7 @@ fn broadcast_ray_pairs(
 /// vertex-normal interpolation from `hit_tri = Some((tri_idx, u, v))` for general surfaces
 /// (Cone, Torus, BSpline), falling back to a face-wide triangle scan only if `hit_tri` is
 /// unavailable.
-fn outward_normal_on_face(
+pub(crate) fn outward_normal_on_face(
     placed: &PlacedMesh,
     face_idx: usize,
     world_pt: [f64; 3],

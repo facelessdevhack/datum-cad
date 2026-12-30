@@ -383,11 +383,51 @@ class TestRenderPng(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.part_design.render_png(views=bad_views, width=200, height=150)
 
-        # Invalid top-level target & exclude on Body
+        # Invalid top-level target & exclude/frame on Body
         with self.assertRaises(TypeError):
             datum.render_png("not_a_design")  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
             datum.render_png(self.asm_design.body("base_p"), exclude=["base_p"])
+        with self.assertRaises(ValueError):
+            datum.render_png(self.asm_design.body("base_p"), frame="base_p")
+        with self.assertRaises(KeyError):
+            self.asm_design.render_png(frame="no_such_body", width=200, height=150)
+        with self.assertRaises(ValueError):
+            self.part_design.render_png(zoom=0.0, width=200, height=150)
+        with self.assertRaises(ValueError):
+            self.part_design.render_png(zoom=-1.5, width=200, height=150)
+
+    def test_frame_and_zoom_camera_controls(self) -> None:
+        full_img = self.asm_design.render_png(
+            views="front", include_hardware=False, width=320, height=240
+        )
+        framed_top = self.asm_design.render_png(
+            views="front",
+            include_hardware=False,
+            frame="top_p",
+            width=320,
+            height=240,
+        )
+        framed_list = self.asm_design.render_png(
+            views="front",
+            include_hardware=False,
+            frame=["top_p"],
+            width=320,
+            height=240,
+        )
+        zoomed_in = self.asm_design.render_png(
+            views="front",
+            include_hardware=False,
+            zoom=2.0,
+            width=320,
+            height=240,
+        )
+        self.assertEqual(framed_top, framed_list)
+        self.assertNotEqual(full_img, framed_top)
+        self.assertNotEqual(full_img, zoomed_in)
+        w, h, ctype, pixels = parse_png(framed_top)
+        self.assertEqual((w, h), (320, 240))
+        self.assertGreater(count_non_white_pixels(w, h, ctype, pixels), 500)
 
 
 if __name__ == "__main__":

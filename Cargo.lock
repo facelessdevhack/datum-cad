@@ -1365,6 +1365,7 @@ dependencies = [
  "datum-occt",
  "datum-param",
  "datum-render",
+ "datum-view-proto",
  "flate2",
  "pyo3",
  "rayon",

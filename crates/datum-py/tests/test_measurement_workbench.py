@@ -31,13 +31,18 @@ from datum import (
     HistoryNode,
     InsertionCheckReport,
     MotionCheckReport,
+    NoopAuditReport,
+    NoopFinding,
     OverhangRegion,
     OverlapResult,
+    PartPrintability,
     PrintabilityReport,
     RayHit,
     RetentionCheckReport,
     SectionResult,
     Signature,
+    ThinWallInfo,
+    WallAuditReport,
     assembly,
     bolt,
     box,
@@ -1031,6 +1036,101 @@ class TestPrintabilityAndOverhangs(unittest.TestCase):
         self.assertEqual(pr_two.components, 2)
         self.assertAlmostEqual(pr_two.bed_contact_mm2, 200.0, delta=0.5)
 
+    def test_per_part_print_up_and_bed_adhesion_stability(self) -> None:
+        # 1. Tall slender knob (8x8 mm = 64 mm² contact, 26.5 mm tall => stability_ratio = 3.31 > 2.5)
+        #    matches PrusaSlicer's "Low bed adhesion" warning automatically.
+        knob_src = "\n".join(
+            [
+                "fn main() {",
+                "    process fdm;",
+                "    let knob = box(8mm, 8mm, 26.5mm);",
+                "    knob.material = pla;",
+                "    emit knob;",
+                "}",
+            ]
+        )
+        d_knob = datum.compile(knob_src)
+        pr_knob = d_knob.printability()
+        self.assertTrue(pr_knob.watertight)
+        self.assertAlmostEqual(pr_knob.bed_contact_mm2, 64.0, delta=0.5)
+        self.assertAlmostEqual(pr_knob.height_mm, 26.5, delta=0.1)
+        self.assertGreater(pr_knob.stability_ratio, 3.2)
+        self.assertTrue(pr_knob.cg_over_footprint)
+        self.assertTrue(pr_knob.low_bed_adhesion)
+        self.assertTrue(any("low bed adhesion" in w for w in pr_knob.warnings))
+        self.assertEqual(len(pr_knob.parts), 1)
+        self.assertIsInstance(pr_knob.parts[0], PartPrintability)
+        self.assertTrue(pr_knob.parts[0].low_bed_adhesion)
+
+        # Relaxing max_stability_ratio clears the slenderness warning
+        pr_relaxed = d_knob.printability(max_stability_ratio=4.0)
+        self.assertFalse(pr_relaxed.low_bed_adhesion)
+
+        # 2. Cantilevered L-part whose CG falls outside its base footprint => cg_over_footprint=False
+        tip_src = "\n".join(
+            [
+                "fn main() {",
+                "    process fdm;",
+                "    let foot = box(4mm, 10mm, 6mm);",
+                "    let beam = move(box(40mm, 10mm, 6mm), 0mm, 0mm, 6mm);",
+                "    let tipper = fuse(foot, beam);",
+                "    tipper.material = pla;",
+                "    emit tipper;",
+                "}",
+            ]
+        )
+        pr_tip = datum.compile(tip_src).printability()
+        self.assertFalse(pr_tip.cg_over_footprint)
+        self.assertTrue(pr_tip.low_bed_adhesion)
+        self.assertTrue(any("footprint" in w for w in pr_tip.warnings))
+
+        # 3. Multi-part assembly where each part has its OWN `print_up` orientation
+        #    (e.g. `base` prints on (0, 1, 0), `lid` sits stacked on top in assembly Z=[10..15]
+        #    and prints flat in its own +Z frame — neither part should show phantom overhangs!).
+        asm_up_src = "\n".join(
+            [
+                "struct MountFace { w: Length }",
+                "fn main() {",
+                "    process fdm;",
+                "    let stem = box(10mm, 10mm, 20mm);",
+                "    let flange = move(box(10mm, 25mm, 5mm), 0mm, 0mm, 15mm);",
+                "    let base = fuse(stem, flange);",
+                "    base.material = pla;",
+                "    base.print_up = (0, 1, 0);",
+                "    let lid = box(12mm, 12mm, 4mm);",
+                "    lid.material = pla;",
+                "    let m_base = move(cylinder(1mm, 1mm, datum_z()), 5mm, 5mm, 20mm);",
+                "    let m_lid = move(cylinder(1mm, 1mm, datum_z()), 6mm, 6mm, 0mm);",
+                "    let s = MountFace { w: 10mm };",
+                "    glue(provide(base.top, s, m_base), provide(lid.bot, s, m_lid));",
+                "    emit assembly(base, lid);",
+                "}",
+            ]
+        )
+        d_asm = datum.compile(asm_up_src)
+        self.assertTrue(d_asm.check().accepted, d_asm.check().rendered)
+        base_body = d_asm.body("base")
+        self.assertAlmostEqual(base_body.print_up[1], 1.0, delta=1e-6)
+        pr_asm = d_asm.printability()
+        self.assertEqual(len(pr_asm.parts), 2)
+        by_name = {p.body: p for p in pr_asm.parts}
+        self.assertAlmostEqual(by_name["base"].print_up[1], 1.0, delta=1e-6)
+        self.assertAlmostEqual(by_name["lid"].print_up[2], 1.0, delta=1e-6)
+        # lid prints flat on its own build plate (12x12 = 144 mm² contact, zero overhangs)
+        self.assertAlmostEqual(by_name["lid"].bed_contact_mm2, 144.0, delta=0.5)
+        self.assertEqual(by_name["lid"].overhangs, [])
+        # base prints along (0, 1, 0): flange sits at Y=[0..25], Z=[15..20], stem at Y=[0..10], Z=[0..20]
+        # => Y=0 bottom face has area 10*20 = 200 mm² and zero overhangs!
+        self.assertAlmostEqual(by_name["base"].bed_contact_mm2, 200.0, delta=1.0)
+        self.assertEqual(by_name["base"].overhangs, [])
+        self.assertEqual(pr_asm.overhangs, [])
+        self.assertFalse(pr_asm.low_bed_adhesion)
+
+        # Body.rotated() rotates `print_up` consistently
+        rot_base = base_body.rotated((0, 0, 1), 90 * deg)
+        self.assertAlmostEqual(rot_base.print_up[0], -1.0, delta=1e-6)
+        self.assertAlmostEqual(rot_base.print_up[1], 0.0, delta=1e-6)
+
 
 class TestDesignHistoryAndWallThickness(unittest.TestCase):
     """Design history DAG, lazy intermediate measurement, no-op detection, and wall-thickness check."""
@@ -1156,6 +1256,95 @@ class TestDesignHistoryAndWallThickness(unittest.TestCase):
         self.assertAlmostEqual(wall.distance_mm, 4.0, delta=1e-3)
         self.assertEqual(wall.face_a.line, lines["bore"])
         self.assertEqual(wall.face_b.line, lines["blank"])
+
+    def test_one_call_thin_walls_and_audit_noops(self) -> None:
+        # Compact base with:
+        #  - 1.4 mm counterbore screw seat floor (line 4 vs line 3)
+        #  - 1.0 mm through air slot (AIR gap, must NOT be flagged as thin wall!)
+        #  - silent no-op `cut_opt` (line 7)
+        src = "\n".join(
+            [
+                "fn main() {",
+                "    process fdm;",
+                "    let base = box(24mm, 14mm, 6mm);",
+                "    let seat = move(cylinder(6mm, 10mm, datum_z()), 6mm, 7mm, 1.4mm);",
+                "    let slot = move(box(1.0mm, 6mm, 10mm), 18mm, 4mm, -2mm);",
+                "    let carved = cut(cut(base, seat), slot);",
+                "    let miss = move(cylinder(2mm, 6mm, datum_z()), 90mm, 90mm, 0mm);",
+                "    let final_part = cut_opt(carved, miss);",
+                "    final_part.material = pla;",
+                "    emit final_part;",
+                "}",
+            ]
+        )
+        d = datum.compile(src)
+        body = d.body("final_part")
+
+        # 1. One-call wall audit catches the 1.4 mm screw seat and ignores the 1.0 mm air slot
+        rep = d.audit_walls(min_mm=2.0)
+        self.assertIsInstance(rep, WallAuditReport)
+        self.assertFalse(rep.passed)
+        self.assertEqual(rep.bodies_checked, 1)
+        self.assertIsNotNone(rep.worst_thickness_mm)
+        self.assertAlmostEqual(rep.worst_thickness_mm, 1.4, delta=1e-2)
+        self.assertEqual(len(rep), len(rep.findings))
+        first = list(rep)[0]
+        self.assertIsInstance(first, ThinWallInfo)
+        self.assertEqual(first.body, "final_part")
+        self.assertAlmostEqual(first.thickness_mm, 1.4, delta=1e-2)
+        # Exact file:line provenance on both faces of the 1.4 mm floor (base=line 3, seat=line 4)
+        self.assertIsNotNone(first.face_a_origin)
+        self.assertIsNotNone(first.face_b_origin)
+        self.assertEqual({first.face_a_origin.line, first.face_b_origin.line}, {3, 4})
+
+        # Body.thin_walls / datum.thin_walls / datum.audit_walls match
+        bw = body.thin_walls(min_mm=2.0)
+        self.assertEqual(len(bw), len(rep.findings))
+        self.assertAlmostEqual(bw[0].thickness_mm, 1.4, delta=1e-2)
+        self.assertEqual(len(datum.thin_walls(d, min_mm=2.0)), len(rep.findings))
+        self.assertFalse(datum.audit_walls(body, min_mm=2.0).passed)
+
+        # Threshold below 1.4 mm passes cleanly (proving the 1.0 mm air slot was NOT flagged!)
+        pass_rep = d.audit_walls(min_mm=1.2)
+        self.assertTrue(pass_rep.passed, pass_rep.rendered)
+        self.assertEqual(pass_rep.findings, [])
+
+        # 2. One-call no-op audit catches the silent `cut_opt` on line 8
+        noop_rep = d.audit_noops()
+        self.assertIsInstance(noop_rep, NoopAuditReport)
+        self.assertFalse(noop_rep.passed)
+        self.assertGreaterEqual(noop_rep.checked_count, 3)
+        self.assertEqual(len(noop_rep), 1)
+        nf = list(noop_rep)[0]
+        self.assertIsInstance(nf, NoopFinding)
+        self.assertEqual(nf.kind, "cut_opt")
+        self.assertEqual(nf.line, 8)
+        self.assertEqual(nf.body, "final_part")
+        self.assertAlmostEqual(nf.volume_delta_mm3, 0.0, delta=1e-4)
+        self.assertIsInstance(nf.node, HistoryNode)
+        self.assertEqual(nf.node.line, 8)
+
+        # Works identically via Body, DesignHistory, and top-level datum.audit_noops
+        self.assertEqual(len(body.audit_noops()), 1)
+        self.assertEqual(len(d.history.audit_noops()), 1)
+        self.assertEqual(len(datum.audit_noops(d)), 1)
+
+        # Clean part with real cuts passes audit_noops
+        clean = datum.compile(
+            """
+            fn main() {
+                process fdm;
+                let b = box(20mm, 10mm, 6mm);
+                let h = move(cylinder(4mm, 10mm, datum_z()), 10mm, 5mm, -2mm);
+                let p = cut(b, h);
+                p.material = pla;
+                emit p;
+            }
+            """
+        )
+        self.assertTrue(clean.audit_noops().passed)
+        self.assertTrue(clean.audit_walls(min_mm=2.5).passed)
+        self.assertFalse(clean.audit_walls(min_mm=3.5).passed)
 
 
 class TestTypeStubParityAndHelp(unittest.TestCase):

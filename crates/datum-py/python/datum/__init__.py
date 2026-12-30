@@ -62,12 +62,15 @@ from ._native import (
     MotionGapInfo,
     MotionPairInfo,
     MotionSweepInfo,
+    NoopAuditReport,
+    NoopFinding,
     ObligationOutcome,
     ObligationSpec,
     OriginStepInfo,
     OverhangRegion,
     OverlapResult,
     ParamInfo,
+    PartPrintability,
     Path,
     PlacedMesh,
     PrintabilityReport,
@@ -85,8 +88,10 @@ from ._native import (
     StandardPart,
     SweepCheckReport,
     SweepCollisionInfo,
+    ThinWallInfo,
     ThroughHole,
     VerifyReport,
+    WallAuditReport,
     import_datum,
     module_from_source,
 )
@@ -1576,11 +1581,14 @@ def render_png(
     width: int = 1200,
     height: int = 900,
     exclude: Sequence[str] | None = None,
+    frame: str | Sequence[str] | None = None,
+    zoom: float = 1.0,
 ) -> str | bytes:
     """Render a :class:`Design` or :class:`Body` to a deterministic PNG image.
 
     Reuses datum's offscreen renderer (`color_by="body" | "flat" | "plain"`) or pure-CPU
-    4-view engineering drawing pipeline (`color_by="wireframe"`).
+    4-view engineering drawing pipeline (`color_by="wireframe"`), with camera upright and
+    post-section framing aligned with `datum draw` and the viewer.
 
     Args:
         target: A :class:`Design` (single part or assembly) or :class:`Body` (including
@@ -1608,8 +1616,12 @@ def render_png(
         height: Output image height in pixels (`1..=8192`, default `900`).
         exclude: Optional sequence of body names to omit when rendering a `Design` (`KeyError`
             on unknown names).
+        frame: Optional body name or sequence of body names to zoom/frame tightly onto when
+            rendering a `Design` (`KeyError` on unknown names).
+        zoom: Positive zoom factor applied to camera framing (`> 1.0` zooms in, `< 1.0` zooms out;
+            default `1.0`).
 
-    Example: `design.render_png("out/iso.png", views="iso", section="z=5mm")`
+    Example: `design.render_png("out/iso.png", views="iso", frame="knob", section="z=5mm")`
     """
     excl = list(exclude) if exclude is not None else None
     return _native.render_png(
@@ -1622,7 +1634,72 @@ def render_png(
         width=width,
         height=height,
         exclude=excl,
+        frame=frame,
+        zoom=zoom,
     )
+
+
+def thin_walls(
+    target: Design | Body,
+    min_mm: float = 2.0,
+    include_hardware: bool = False,
+    exclude: Sequence[str] | None = None,
+    deflection: float = 0.05,
+) -> list[ThinWallInfo]:
+    """Find all solid walls thinner than `min_mm` mm on a :class:`Design` or :class:`Body`.
+
+    Measures exact opposing face-to-face wall thickness (verifying outward normals and
+    midpoint-in-solid so air gaps, slots, and corner fillets are not falsely flagged),
+    returning exact `file:line` provenance for both opposing faces.
+
+    Example: `walls = datum.thin_walls(design, min_mm=2.0)`
+    """
+    excl = list(exclude) if exclude is not None else None
+    return _native.thin_walls(
+        target,
+        min_mm=min_mm,
+        include_hardware=include_hardware,
+        exclude=excl,
+        deflection=deflection,
+    )
+
+
+def audit_walls(
+    target: Design | Body,
+    min_mm: float = 2.0,
+    include_hardware: bool = False,
+    exclude: Sequence[str] | None = None,
+    deflection: float = 0.05,
+) -> WallAuditReport:
+    """Audit a :class:`Design` or :class:`Body` for solid walls thinner than `min_mm` mm.
+
+    Returns a :class:`WallAuditReport` with `.passed`, `.worst_thickness_mm`, `.findings`,
+    and a human-readable `.rendered` summary.
+
+    Example: `rep = datum.audit_walls(design, min_mm=2.0); assert rep.passed, rep.rendered`
+    """
+    excl = list(exclude) if exclude is not None else None
+    return _native.audit_walls(
+        target,
+        min_mm=min_mm,
+        include_hardware=include_hardware,
+        exclude=excl,
+        deflection=deflection,
+    )
+
+
+def audit_noops(
+    target: Design | Body | DesignHistory,
+    tol_mm3: float = 1e-4,
+) -> NoopAuditReport:
+    """Audit all volume-modifying history operations for silent no-ops (`|volume_delta| <= tol_mm3`).
+
+    Returns a :class:`NoopAuditReport` with `.passed`, `.checked_count`, `.findings`
+    (each pointing to its exact `file:line` and `HistoryNode`), and `.rendered`.
+
+    Example: `rep = datum.audit_noops(design); assert rep.passed, rep.rendered`
+    """
+    return _native.audit_noops(target, tol_mm3=tol_mm3)
 
 
 # ---------------------------------------------------------------------------
@@ -1705,21 +1782,27 @@ _HELP_CATEGORIES: list[tuple[str, str]] = [
     ),
     (
         "history",
-        "Design Construction History DAG & Line-Number Attribution:\n"
+        "Design Construction History DAG, No-op & Wall-Thickness Audits:\n"
         "  Design.history / Body.history -> DesignHistory\n"
         "  DesignHistory: .nodes, .roots, .leaves, .by_id(id), .filter(kind=, line=, file=, body=),\n"
-        "                 .at_line(line, file=None), .by_kind(kind), .booleans(), .cuts(), .summary()\n"
+        "                 .at_line(line, file=None), .by_kind(kind), .booleans(), .cuts(),\n"
+        "                 .audit_noops(tol_mm3=1e-4), .summary()\n"
         "  HistoryNode: .id, .kind, .detail, .params, .inputs, .file, .line, .source_line, .body,\n"
         "               .measure(), .mesh(), .faces(), .volume_delta(), .is_noop(),\n"
-        "               .distance(other), .overlap_volume(other)",
+        "               .distance(other), .overlap_volume(other)\n"
+        "  One-call audits: Design.audit_walls(min_mm=2.0), Body.thin_walls(min_mm=2.0),\n"
+        "                   Design.audit_noops(tol_mm3=1e-4), Body.audit_noops(tol_mm3=1e-4)\n"
+        "  Types: ThinWallInfo, WallAuditReport, NoopFinding, NoopAuditReport",
     ),
     (
         "printability",
-        "Printability, Watertightness, Bed Contact & Overhang Analysis:\n"
-        "  Design.printability(max_overhang_deg=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05, include_hardware=False)\n"
+        "Printability, Per-Part print_up, Bed Adhesion & Overhang Analysis:\n"
+        "  Design.printability(max_overhang_deg=45.0, build_dir=None, deflection=0.05,\n"
+        "                      bed_tol_mm=0.05, include_hardware=False, max_stability_ratio=2.5)\n"
         "  Design.overhangs(max_angle=45.0, build_dir=None, ...) -> list[OverhangRegion]\n"
-        "  Body.printability(...) / Body.overhangs(...)\n"
-        "  Types: PrintabilityReport, OverhangRegion (grouped by body & file:line)",
+        "  Body.print_up / Body.printability(...) / Body.overhangs(...)\n"
+        "  Types: PrintabilityReport (.parts, .stability_ratio, .cg_over_footprint, .low_bed_adhesion),\n"
+        "         PartPrintability, OverhangRegion (grouped by body & file:line)",
     ),
     (
         "assembly_checks",
@@ -1977,9 +2060,17 @@ __all__ = [
     "section",
     "raycast",
     "render_png",
-    # Printability & overhang analysis types
+    "thin_walls",
+    "audit_walls",
+    "audit_noops",
+    # Printability, overhang, wall-thickness & no-op audit types
     "OverhangRegion",
+    "PartPrintability",
     "PrintabilityReport",
+    "ThinWallInfo",
+    "WallAuditReport",
+    "NoopFinding",
+    "NoopAuditReport",
     # Composable structured assembly check report types
     "CollisionPairInfo",
     "HardwareCollisionInfo",

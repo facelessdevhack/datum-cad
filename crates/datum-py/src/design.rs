@@ -2169,9 +2169,10 @@ impl PyDesign {
         )
     }
 
-    /// Analyze watertightness, manifoldness, bed-contact area, and unsupported overhangs
-    /// across this design's bodies.
-    #[pyo3(signature = (max_overhang_deg=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05, include_hardware=false))]
+    /// Analyze watertightness, manifoldness, bed-adhesion stability, and unsupported overhangs
+    /// across this design's bodies (each body uses its declared `print_up` when `build_dir=None`).
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (max_overhang_deg=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05, include_hardware=false, max_stability_ratio=2.5))]
     pub fn printability(
         &self,
         py: Python<'_>,
@@ -2180,8 +2181,9 @@ impl PyDesign {
         deflection: f64,
         bed_tol_mm: f64,
         include_hardware: bool,
+        max_stability_ratio: f64,
     ) -> PyResult<crate::printability::PyPrintabilityReport> {
-        let dir = crate::printability::extract_build_dir(build_dir)?;
+        let dir = crate::printability::extract_optional_build_dir(build_dir)?;
         crate::printability::printability_for_design(
             py,
             self,
@@ -2190,11 +2192,13 @@ impl PyDesign {
             deflection,
             bed_tol_mm,
             include_hardware,
+            max_stability_ratio,
         )
     }
 
     /// Return grouped unsupported overhang regions exceeding `max_angle` degrees from
-    /// vertical across this design's bodies.
+    /// vertical across this design's bodies (each body uses its declared `print_up` when
+    /// `build_dir=None`).
     #[pyo3(signature = (max_angle=45.0, build_dir=None, deflection=0.05, bed_tol_mm=0.05, include_hardware=false))]
     pub fn overhangs(
         &self,
@@ -2205,7 +2209,7 @@ impl PyDesign {
         bed_tol_mm: f64,
         include_hardware: bool,
     ) -> PyResult<Vec<crate::printability::PyOverhangRegion>> {
-        let dir = crate::printability::extract_build_dir(build_dir)?;
+        let dir = crate::printability::extract_optional_build_dir(build_dir)?;
         crate::printability::overhangs_for_design(
             py,
             self,
@@ -2215,6 +2219,60 @@ impl PyDesign {
             bed_tol_mm,
             include_hardware,
         )
+    }
+
+    /// Return all solid walls thinner than `min_mm` mm across this design's bodies with
+    /// exact `file:line` provenance for both opposing faces.
+    #[pyo3(signature = (min_mm=2.0, include_hardware=false, exclude=None, deflection=0.05))]
+    pub fn thin_walls(
+        &self,
+        py: Python<'_>,
+        min_mm: f64,
+        include_hardware: bool,
+        exclude: Option<Vec<String>>,
+        deflection: f64,
+    ) -> PyResult<Vec<crate::audit::PyThinWallInfo>> {
+        Ok(crate::audit::audit_walls_for_design(
+            py,
+            self,
+            min_mm,
+            include_hardware,
+            exclude,
+            deflection,
+        )?
+        .findings)
+    }
+
+    /// Audit all bodies in this design for solid walls thinner than `min_mm` mm, returning
+    /// a [`WallAuditReport`] with `.passed`, `.worst_thickness_mm`, `.findings`, and `.rendered`.
+    #[pyo3(signature = (min_mm=2.0, include_hardware=false, exclude=None, deflection=0.05))]
+    pub fn audit_walls(
+        &self,
+        py: Python<'_>,
+        min_mm: f64,
+        include_hardware: bool,
+        exclude: Option<Vec<String>>,
+        deflection: f64,
+    ) -> PyResult<crate::audit::PyWallAuditReport> {
+        crate::audit::audit_walls_for_design(
+            py,
+            self,
+            min_mm,
+            include_hardware,
+            exclude,
+            deflection,
+        )
+    }
+
+    /// Audit all volume-modifying history operations across this design for silent no-ops
+    /// (`|volume_delta| <= tol_mm3`), returning a [`NoopAuditReport`].
+    #[pyo3(signature = (tol_mm3=1e-4))]
+    pub fn audit_noops(
+        &self,
+        py: Python<'_>,
+        tol_mm3: f64,
+    ) -> PyResult<crate::audit::PyNoopAuditReport> {
+        crate::audit::audit_noops_for_design(py, self, tol_mm3)
     }
 
     /// Build/reuse the cached B-rep geometry and measure volume, area, mass, centroid,
@@ -2495,7 +2553,7 @@ impl PyDesign {
     /// Returns raw PNG `bytes` when `path` is `None`, or writes the PNG file (creating parent
     /// directories as needed) and returns the resolved path `str`.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (path=None, views=None, section=None, color_by="body", include_hardware=true, width=1200, height=900, exclude=None))]
+    #[pyo3(signature = (path=None, views=None, section=None, color_by="body", include_hardware=true, width=1200, height=900, exclude=None, frame=None, zoom=1.0))]
     pub fn render_png(
         &self,
         py: Python<'_>,
@@ -2507,6 +2565,8 @@ impl PyDesign {
         width: i64,
         height: i64,
         exclude: Option<Vec<String>>,
+        frame: Option<&Bound<'_, PyAny>>,
+        zoom: f64,
     ) -> PyResult<Py<PyAny>> {
         let opts = crate::render::parse_render_options(
             path,
@@ -2517,6 +2577,8 @@ impl PyDesign {
             width,
             height,
             exclude,
+            frame,
+            zoom,
         )?;
         crate::render::render_design_png(py, self, opts)
     }
