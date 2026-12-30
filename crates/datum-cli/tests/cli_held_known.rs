@@ -1141,6 +1141,15 @@ fn sides() -> Vec<Known> {
     {}", joint("rail", "sled", ("0mm", "0.5mm, 3.5mm"), ", 0mm, 0.3mm"), glued("cap", "45mm, 45mm, 4.45mm"));
         add(name, &[right, Held], body, "base, cap, sled");
     }
+    // Off a thin pin a housing takes its place that is as near as a third of the pin is thick: 0.67 mm.
+    for (name, gap, right) in [("thin_pin_near", 0.6, Held), ("thin_pin_far", 0.8, Off)] {
+        let body = format!("    let base = fuse(slab(-20mm, 20mm, -20mm, 20mm, -5mm, 0mm), up(2mm, -1mm, 4mm));
+    let cap = cut(slab(-20mm, 20mm, -20mm, 20mm, 0mm, 20mm), up({:?}mm, -1mm, 12mm));
+    let hub = cut(up(10mm, 1mm, 4mm), up(2.2mm, 0mm, 5mm));
+    pivot(provide(base.g, Fit {{ d: 2mm }}, up(2mm, 1mm, 4mm)), provide(hub.t, Fit {{ d: 2.2mm }}, up(2.2mm, 1mm, 4mm)));
+    {}", 10.0 + 2.0 * gap, glued("cap", "17mm, 17mm, 0mm"));
+        add(name, &[right, Held], body, "base, cap, hub");
+    }
     // Off its bar it is beside two walls as near as that, and far from others: neither held nor loose (`UNDECIDED`).
     let body = format!("    let base = fuse(slab(-50mm, 50mm, -50mm, 50mm, -5mm, 0mm), cut(slab(-50mm, 50mm, -50mm, 50mm, 0mm, 11.2mm), slab(-4.9mm, 4.9mm, -6.15mm, 6.15mm, -0.5mm, 12mm)), slab(-3.25mm, 3.25mm, -2.45mm, 2.45mm, -1mm, 11.2mm));
     let cap = cut(slab(-50mm, 50mm, -50mm, 50mm, 11.2mm, 23mm), fuse(slab(-16.85mm, 4.9mm, -6.8mm, 24.45mm, 10.7mm, 16.85mm), slab(-4.9mm, 20.6mm, -6.15mm, 6.15mm, 16.35mm, 21.3mm)));

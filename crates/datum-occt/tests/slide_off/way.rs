@@ -226,15 +226,21 @@ fn a_carriage_that_goes_back_or_turns_in_a_thin_place_is_held_only_where_it_cann
 
 // Value: protects=a plate in one of two flat slots that are one room behind it is not held by the end of
 // its own slot: it goes back, up, and out through the other one; it is held where that one ends too, and
-// where the room behind does not reach it; fails_when=each way is asked by itself, from where the plate is
+// where the room behind does not reach it; but not where it moves 2 mm out of its slot to get to the other
+// one, for then it is off its guide; fails_when=each way is asked by itself, from where the plate is
 // drawn, though it comes back from the other one beside it (a false pass); why_new=the room that holds it
 // was looked for one way at a time; seam=none; no_claim=none
 #[test]
 fn a_carriage_that_comes_back_beside_its_own_way_is_not_held_by_a_stop_in_it() {
-    for (other, room, held) in [(61.0, 2.6, false), (30.0, 2.6, true), (61.0, 0.6, true)] {
-        let slot = "-11.2mm, 11.2mm";
+    for (other, [from, to], room, held) in [
+        (61.0, [0.9, 2.1], 2.1, false),
+        (30.0, [0.9, 2.1], 2.1, true),
+        (61.0, [0.9, 2.1], 0.6, true),
+        (30.0, [1.4, 2.6], 2.6, false),
+    ] {
+        let slot = "-10.2mm, 10.2mm";
         let body = format!(
-            "    let base = cut(slab(-64mm, 60mm, -15.2mm, 15.2mm, -4.6mm, 6.6mm), fuse(slab(-24.5mm, 30mm, {slot}, -0.6mm, 0.6mm), slab(-24.5mm, {other}mm, {slot}, 1.4mm, 2.6mm), slab(-60mm, -24mm, {slot}, -0.6mm, {room}mm)));
+            "    let base = cut(slab(-64mm, 60mm, -15.2mm, 15.2mm, -4.6mm, 6.6mm), fuse(slab(-24.5mm, 30mm, {slot}, -0.6mm, 0.6mm), slab(-24.5mm, {other}mm, {slot}, {from}mm, {to}mm), slab(-60mm, -24mm, {slot}, -0.6mm, {room}mm)));
     let car = slab(-20mm, 0mm, -10mm, 10mm, -0.4mm, 0.4mm);
 "
         );
