@@ -661,7 +661,7 @@ pub fn symmetry_axis(s: &Survey) -> Result<Axis, String> {
 
 /// Unit vectors `(ex, ey)` completing `u` to a right-handed frame, `ex` normal to the
 /// coordinate axis least aligned with `u` (deterministic).
-fn transverse(u: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+pub(crate) fn transverse(u: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     let mut least = 0;
     for i in 1..3 {
         if u[i].abs() < u[least].abs() {

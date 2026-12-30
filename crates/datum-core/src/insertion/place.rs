@@ -8,8 +8,10 @@
 
 use super::dismantle::{called, cannot_leave, Dismantling};
 use super::{Judge, LocatedGeom, StuckHardware};
+use crate::assembly::AssemblyGraph;
 use crate::discharge::Status;
 use crate::geom::GeometryBackend;
+use crate::ir::{ConnectorKind, Design};
 
 /// What to do next with a machine that stands in its place.
 #[derive(Debug, PartialEq)]
@@ -38,9 +40,26 @@ impl LocatedGeom<'_> {
         movers.into_iter().any(|m| self.aboard.stands(m))
     }
 
-    /// The bodies of the place.
+    /// The bodies of the place, but for what comes last ([`that_come_last`]).
     pub(super) fn the_place(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.handles.len()).filter(|&x| self.is_of_the_place(x))
+        (0..self.handles.len()).filter(|&x| self.is_of_the_place(x) && !self.comes_last(x))
+    }
+
+    /// Whether `x` is of a place that the machine is set into when all of it is together.
+    fn comes_last(&self, x: usize) -> bool {
+        match self.item(x) {
+            Some(item) => item.members.iter().any(|m| self.out.last.contains(m)),
+            None => self.out.last.contains(&x),
+        }
+    }
+
+    /// The whole machine in its place, but for what comes last: every member, and the hardware that joins a
+    /// mounted one.
+    pub(super) fn everything(&self) -> Vec<bool> {
+        let members = self.graph.parts.len();
+        let is_in = |x: usize| x < members || self.is_in(x) || self.is_of_the_place(x);
+        let all = (0..self.handles.len()).map(|x| is_in(x) && !self.comes_last(x));
+        all.collect()
     }
 
     /// What is `present` and goes in when the machine stands in its place, the last one first.
@@ -51,15 +70,63 @@ impl LocatedGeom<'_> {
         all.sort_by_key(|&h| std::cmp::Reverse(self.rank(h)));
         let turned = self.aboard.turned_into_the_place().into_iter();
         all.extend(turned.filter(|&m| present[m]));
+        all.extend(self.out.left.iter().filter(|&&x| present[x]));
         all
     }
 
-    /// The state `present` without the place.
+    /// The state `present` without the place, and what lies in that before the machine does.
     pub(super) fn outside(&self, present: &[bool]) -> Vec<bool> {
         let mut out = present.to_vec();
-        self.the_place().for_each(|p| out[p] = false);
+        let first: Vec<usize> = self.out.first.iter().map(|(x, _)| *x).collect();
+        let gone = self.the_place().chain(self.with_load(&first));
+        gone.for_each(|p| out[p] = false);
         out
     }
+
+    /// Whether `m` lies in the place as long as that is there: the machine is set into it over that.
+    pub(super) fn lies_there_first(&self, m: usize) -> bool {
+        self.out.first.iter().any(|(x, _)| *x == m)
+    }
+}
+
+/// The members of the places that come last where something goes into another one from its far side
+/// ([`super::far_side`]): the machine is put together in that, and set into these with it. They are joined to
+/// nothing but the ground part, which only lies there, and nothing of the machine is kept in by them
+/// (`is_needed`). (Bodies of the place that are joined to each other are one.) Nothing where all of them are like
+/// that.
+pub(super) fn that_come_last(
+    design: &Design,
+    graph: &AssemblyGraph,
+    mut is_needed: impl FnMut(&[usize]) -> bool,
+) -> Vec<usize> {
+    let stands = |m: usize| design.is_place(graph.parts[m].shape);
+    let lies = |e: &crate::assembly::AssemblyEdge| {
+        use ConnectorKind::{Attach, Glued, Rest};
+        let kind = design.connectors.get(e.connector).map(|c| c.kind);
+        matches!(kind, Some(Attach | Glued | Rest { .. })) && [e.a, e.b].contains(&0)
+    };
+    let mut place: Vec<usize> = (0..graph.parts.len()).filter(|&m| stands(m)).collect();
+    let mut bodies = Vec::new();
+    while let Some(&m) = place.first() {
+        let of_it = super::threading::joined(graph, &[m], &stands, &|_, _| true);
+        let (body, others): (Vec<usize>, _) = place.into_iter().partition(|&o| of_it[o]);
+        let mut edges = graph.edges.iter();
+        let is_free = edges.all(|e| of_it[e.a] == of_it[e.b] || lies(e));
+        bodies.push((body, is_free));
+        place = others;
+    }
+    if bodies.len() > 1 {
+        for (body, is_free) in &mut bodies {
+            *is_free = *is_free && !is_needed(body);
+        }
+    }
+    if bodies.iter().all(|(_, is_free)| *is_free) {
+        return Vec::new();
+    }
+    let last = bodies.into_iter().filter(|(_, is_free)| *is_free);
+    let mut last: Vec<usize> = last.flat_map(|(body, _)| body).collect();
+    last.sort_unstable();
+    last
 }
 
 /// The search in one state of a machine that stands in its place.
@@ -88,7 +155,8 @@ impl<B: GeometryBackend> Ask<'_, '_, B> {
         let geom = self.geom;
         let part = geom.aboard.part(o).unwrap_or(o);
         let joins = |i: &super::hardware::Item| i.mounted.contains(&part);
-        part == 0 || geom.is_of_the_place(o) || geom.item(x).is_some_and(joins)
+        let there = geom.is_of_the_place(o) || geom.lies_there_first(part);
+        part == 0 || there || geom.item(x).is_some_and(joins)
     }
 
     fn blocks(&mut self, way: (usize, usize), o: usize) -> bool {
@@ -314,11 +382,25 @@ pub(super) fn why_stuck(
     let Some((x, over)) = covered else {
         // (What keeps a bolt out is said of that itself.)
         let x = waiting.into_iter().find(|&x| geom.item(x).is_none())?;
-        let there = ask.least_in_way(x).into_iter().map(who).collect::<Vec<_>>();
-        return Some(goes_in_there(&who(x), &there));
+        let there = ask.least_in_way(x);
+        let all: Vec<String> = there.iter().copied().map(who).collect();
+        return Some(goes_in_there(&who(x), &all) + all_at_once(geom, &there));
     };
-    let there: Vec<String> = ask.least_in_way(over).into_iter().map(who).collect();
-    Some(would_go_in_after([who(over), who(x)], &there))
+    let there = ask.least_in_way(over);
+    let all: Vec<String> = there.iter().copied().map(who).collect();
+    Some(would_go_in_after([who(over), who(x)], &all) + all_at_once(geom, &there))
+}
+
+/// A word on several places, where one of them is in the way.
+fn all_at_once(geom: &LocatedGeom<'_>, in_the_way: &[usize]) -> &'static str {
+    let several = geom.design.places.len() > 1 && geom.out.last.is_empty();
+    match several && in_the_way.iter().any(|&o| geom.is_of_the_place(o)) {
+        true => {
+            "; all that the design names with `place` is there at once, and whether it goes in where the machine \
+             is set into one after the other is not searched"
+        }
+        false => "",
+    }
 }
 
 /// Why there is no order where the part `x` goes into the place, and what is `there` is in its way.

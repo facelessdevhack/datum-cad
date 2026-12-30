@@ -301,6 +301,12 @@ struct OrderRec {
     /// in by then, and the steps of the hardware.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_place: Option<[usize; 2]>,
+    /// The members that lie there before ([`datum_core::insertion::InsertionOrder::there_first`]), and
+    /// those of the places that come last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    there_first: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    there_last: Vec<usize>,
 }
 
 /// Straight legs: axis and length, `f64::to_bits`.
@@ -981,6 +987,8 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     .map(|(&m, way)| (m, joint_way_rec(way)))
                     .collect(),
                 in_place: o.in_place.map(|p| [p.members, p.hardware]),
+                there_first: o.there_first.clone(),
+                there_last: o.there_last.clone(),
             })
             .collect(),
         motion: None,
@@ -1231,6 +1239,8 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                     members,
                     hardware,
                 }),
+                there_first: o.there_first,
+                there_last: o.there_last,
             },
         ));
     }
@@ -1812,6 +1822,8 @@ mod tests {
                         members: 2,
                         hardware: 1,
                     }),
+                    there_first: vec![3],
+                    there_last: vec![4],
                     chain_ways: vec![
                         datum_core::ride_assembly::ChainWay {
                             ride: 0,
