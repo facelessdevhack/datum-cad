@@ -4,6 +4,46 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.48.0.0] - 2026-12-31
+
+### Added
+
+- **`gear_drive(a, b)`: gears turn each other.** Name two gears that mesh, and datum reads teeth, distance, direction and phase from the gears themselves and
+  works out how the whole machine turns: gear trains, idlers, two gears on one shaft, planets on a carrier that turns, a differential with two drives, gears
+  behind a `rack_drive`. No ratio is typed. It takes spur gears, helical gears on parallel shafts and ring gears.
+  - `datum check` says what does not fit, with the number that repairs it: module, angles, distance, play (`E0526`), a tooth on a tooth (`E0527`), a planet at a
+    place where no turn of it fits both mates (with the two nearest places), a train that locks itself (`E0529`).
+  - `datum assembly` asks the finished parts for their teeth over the whole way of the machine: a bore through a flank, a missing tooth or a sector that is too
+    short is found, also between the poses that are looked at. The motion is swept with the real teeth. The report has the contact ratio, the play and the
+    turns of every gear for one turn of the drive.
+  - The outlines of the finished gears are rolled on each other: tips that go into the roots of a gear with few teeth and find no room in the play, and a ring
+    gear with too few teeth more than the gear in it, are refused with the numbers that repair it. Tips that only touch before the flanks do (10 teeth on 20) are told.
+  - A train without a range is swept until every gear stands as before, at most 24 turns of the fastest gear.
+  - Parts that gears turn are held, mounted and drawn with them, also a carriage that goes in with a gear train on it. A gear counts as held by its train
+    only while its finished teeth are in those of its mate, and the play of every pair on the way is counted.
+  - Springs, stops, loads and wanted drive forces in one assembly with a `gear_drive` are refused for now (`E0841`).
+- **`ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])`**: an internal gear with room at the tips. `connect` and
+  `center_distance` know it.
+- **`backlash`**, a last argument of `spur_gear`, `helical_gear` and `ring_gear`: every tooth that much thinner. `rack_drive` counts it too.
+- Example `gear_differential.datum`: a differential of spur gears to print and turn by hand.
+
+### Changed
+
+- An outer gear whose teeth overlap at their roots (many teeth at a pressure angle over about 34°) is `E0404` (#706); its outline crossed itself without a
+  word.
+
+### Fixed
+
+- A helical gear whose teeth turn by more than about 440° over its width was built too thin, without a word (#702): `helical_gear(1mm, 10, 20deg, 150mm, 45deg)`
+  had 10,765 mm³ instead of 11,140. It gets as many turned copies of its outline as it needs. Past 440° (with fewer than 80 teeth: 35200° / teeth) it is `E0404`.
+- `connect` of two gears compares the numbers of a `GearMesh` with the gear that is drawn (#700), `E0405`, and the helix angles of two drawn gears with each
+  other, mirror images included (`E0404`).
+- A gear with a part of a tooth, `spur_gear(1mm, 30.49, …)` or `teeth: 30.49` in a `GearMesh`, is `E0404`. It was drawn with 30 teeth and placed as one of 30.49.
+- `center_distance` of a part with a drawn gear counts its teeth, not a flange that is wider than they are, also where an `intersect` has faced the gear down.
+- `check` and `assembly` say `W0420` (a gear train by `connect` that is bent) as `verify` does.
+- The pinion of a `rack_drive` is counted over whole turns: where its `pivot` has a range, a carriage that rolls it past that range is `E0777`. Before, a pinion that
+  came round to an allowed angle again passed.
+
 ## [0.47.2.2] - 2026-12-30
 
 ### Fixed
