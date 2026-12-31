@@ -2643,7 +2643,7 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
 | `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
 | `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
-| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the `rail_along` on the rack's path ROLLS the pinion on the rack; it holds nothing (§9.5) |
+| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the travel along the rack (`rail_along`, or a parallel `rail`) ROLLS the pinion on it; holds nothing (§9.5) |
 | `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
@@ -4037,11 +4037,14 @@ it a DRIVER like a slide's. It removes all but the travel (keyed: no spin). Past
 end the frame runs straight on along the end tangent (the carriage leaving its guide). Loops
 through it are solved like any joint's (the frame is smooth along the spine).
 
-**`rack_drive(rack, pinion)`** — a pinion on the carriage DRIVEN by the travel: the pinion's
-`pivot` (free: no `at`; written before the `rack_drive`) turns so that it ROLLS on the rack. `rack`
+**`rack_drive(rack, pinion)`** — a pinion DRIVEN by the travel along a rack: the pinion's
+`pivot` (free: no `at`) turns so that it ROLLS on the rack. `rack`
 holds exactly one `rack_along` rack (the rack itself, or the part it is fused into), `pinion`
 exactly one `spur_gear` (the gear, or the pinion part) with the rack's module and pressure angle;
-the `rail_along` is the one on the rack's path. As the carriage goes from its home `s_h` to `s`,
+which joints it means is read in each assembly from the parts: the pinion turns on a `pivot` of the
+carriage, and the carriage travels on a `rail_along` on the rack's path. A STRAIGHT rack may also go
+past the pinion, or the pinion past it, on a `rail` parallel to it, or on a `slide` that a second `slide` or `rail`
+beside it keeps from turning; then the travel of that joint takes the place of `s` below. As the carriage goes from its home `s_h` to `s`,
 the pivot turns by `±(λ(s) − λ(s_h)) / r` — `λ` the ROLLING ADVANCE of the rack's pitch point
 (`rolling_stations`: the pitch point's velocity projected on the frame's tangent, how far a
 pinion carried in the frame rolls without slip on the rack standing still; the rack's teeth are

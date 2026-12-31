@@ -16,6 +16,7 @@ use super::plan_view::Arc;
 use super::slide_off::Scene;
 use crate::assembly::{world_interface_frame, AssemblyEdge, SolveResult, Transform};
 use crate::ir::{ConnectorKind, Dof, DofSet, MechKind};
+use crate::path_rail::seat::{is_rolled, tied};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
@@ -46,7 +47,7 @@ pub(super) fn of(scene: &Scene, ci: usize, trains: &BTreeMap<usize, [f64; 2]>) -
         return declared;
     }
     // (That a pinion stays in its rack is not shown: beside gears it is not taken for granted.)
-    let of_a_rack = |ci: usize| (scene.design.rack_drives.iter()).any(|d| d.pivot_connector == ci);
+    let of_a_rack = |ci: usize| tied(scene.graph).any(|(_, t)| t.connector == ci);
     let follow = scene.graph.gears.is_empty() || !of_a_rack(ci);
     let geared = geared(scene, ci, trains);
     let tied = geared.or_else(|| follow.then(|| driven(scene, ci)).flatten());
@@ -163,7 +164,7 @@ fn driven(scene: &Scene, ci: usize) -> Option<Arc> {
     let ties = Ties::read(scene, &loops, ci)?;
     let mut held = ties.held;
     // (A pinion does as its rack says: it is no drive.)
-    let geared = |j: usize| design.rack_drives.iter().any(|d| d.pivot_joint == j);
+    let geared = |j: usize| is_rolled(scene.graph, j);
     // The drives, those with a value of their own first: they lead, and what follows them is none.
     let ranged = |j: &usize| {
         design
@@ -344,15 +345,11 @@ fn loops_of(scene: &Scene, ci: usize) -> (Vec<usize>, bool) {
             next.extend((0..edges.len()).filter(|&f| blocks[f] == Some(block)));
         }
         let connector = edges[e].connector;
-        for rack in design
-            .rack_drives
-            .iter()
-            .filter(|d| d.pivot_connector == connector)
-        {
+        for (_, rack) in tied(scene.graph).filter(|(_, t)| t.connector == connector) {
             racked |= connector == ci;
             let rail = |f: &usize| {
                 let conn = design.connectors.get(edges[*f].connector);
-                conn.and_then(|c| c.kind.mech_joint()) == Some(rack.rail_joint)
+                conn.and_then(|c| c.kind.mech_joint()) == Some(rack.rail)
             };
             next.extend((0..edges.len()).find(rail));
         }
@@ -554,7 +551,7 @@ impl Ties {
         // (What a joint without a range does is not known either.)
         let known = |j: usize| {
             let ranged = design.mech_joints.get(j).is_some_and(|s| s.range.is_some());
-            Some(j) != own && (ranged || design.rack_drives.iter().any(|d| d.pivot_joint == j))
+            Some(j) != own && (ranged || is_rolled(scene.graph, j))
         };
         all.extend(
             ties.joints

@@ -1471,7 +1471,7 @@ carriage is stopped before it runs off either end of the path and captured in it
 way, and threads it in from an open end of the path when mounting. Its locator is a marker placed
 with `on_path` at the carriage's home `s` (in the track's coordinates), the carriage built there
 with `on_path` too. A pinion on the carriage that meshes a `rack_along` rack is a part on a free
-`pivot`, then `rack_drive(rack, pinion)`: the travel turns it so it rolls on the rack, and its
+`pivot`, and `rack_drive(rack, pinion)`: the travel turns it so it rolls on the rack, and its
 real teeth are checked against the rack's in the sweep. Put the home at a tooth station
 (`rolling_stations(path, (x, y, z), π·module, s0, s1)[k]`) and turn the gear half a tooth
 (`180° / teeth`) so a gap faces the rack (`E0527` names the turn when it does not); its centre

@@ -3734,12 +3734,13 @@ Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
 How gears carry a force from one shaft to another is not worked out yet: a
 spring, `spring_stop`, `load`, `drive_torque` or `drive_force` in an assembly
-with a `gear_drive` is refused. Another assembly of the file is not affected.
+with a `gear_drive`, or with a `rack_drive` beside a `rail` or `slide`, is refused.
+Another assembly of the file is not affected.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent
 load path or model separating contact with a rail or pivot and a separate
 `spring_stop`. Of a machine with gears, emit the springs and loads in an
-assembly without the `gear_drive`.
+assembly without the `gear_drive` or `rack_drive`.
 
 #### E0842 — no admissible spring equilibrium
 
@@ -4992,12 +4993,15 @@ outside it without `at` is `E0773`.)
 ### E0526 — a `rack_drive` or `gear_drive` that does not resolve, or teeth that do not mesh
 
 `rack_drive(rack, pinion)`: the rack must hold exactly one `rack_along` rack, the pinion exactly
-one `spur_gear` (a helical gear is refused) with the rack's module and pressure angle; exactly
-one `rail_along` must travel along the rack's path (the same path value), and exactly one
-`pivot` written BEFORE the `rack_drive` must have the gear's part on one side — a free pivot
-(no `at`) that no other `rack_drive` drives. On the assembled pose: the rack is part of the
-track's part and moved with the `rail_along`'s track solid (it is laid along the path the
-carriage travels); the gear's axis lies along the rack's face width, on its pivot's axis, its
+one `spur_gear` (a helical gear is refused) with the rack's module and pressure angle. In each
+assembly the pinion's part must turn on a `pivot` on the gear's axis (`the pinion turns on no
+`pivot``; no `at`, and no other `rack_drive` drives it), and between the part with that pivot's
+other side and the part of the rack there must be a joint that goes along the rack (`nothing
+moves the pinion along this rack`): on a bent path a `rail_along` on the rack's own path, the rack
+standing in the track where it was laid; past a straight rack also a `rail` parallel to it (to
+0.001 mm over the way, else `does not go along the rack`), or a `slide` with a second `slide` or
+`rail` beside it, between the same parts (alone it lets the rack turn out of the teeth). Which
+of the two parts moves does not matter. On the assembled pose: the gear's axis lies along the rack's face width, on its pivot's axis, its
 centre at the pitch point's `s` along the path — each within 0.001 mm, an angle counted by how far
 it moves the gear's farthest point (the tip circle over the face width: 0.008° on a 6 mm tip
 radius, 4 mm wide) — and the pitch radius `m·z/2` from the pitch line along the teeth's direction,

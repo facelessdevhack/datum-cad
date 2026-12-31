@@ -1,0 +1,273 @@
+//! `rack_drive` in each assembly on its own: which rail and which pivot it means there, and how far a pinion turns on a
+//! straight rack beside a plain `rail` or `slide`.
+//!
+//! The machine: a rack along world +X, its pitch line at y = 8, z = 6, its teeth pointing to -y; a pinion of 10 teeth of
+//! module 1 (pitch radius 5) on an axis along +Z, 0.15 mm farther off than that. The point of the pinion that touches the
+//! rack stands still against it, so where the carriage goes by `u` along +X the pinion turns by `+u / 5` about +Z, and
+//! where the rack goes by `u` and the axis stands, by `-u / 5`.
+
+use datum_core::assembly::{build_graph, solve, Transform};
+use datum_core::compile;
+use datum_core::diag::Diagnostic;
+
+const PI: f64 = std::f64::consts::PI;
+
+const PARTS: &str = "
+struct Seat { d: Length }
+struct Rod { d: Length }
+fn along(x: Length, y: Length, z: Length) -> Solid { return move(rotate(cylinder(4mm, 1mm, datum_z()), 0, 1, 0, 90deg), x, y, z); }
+fn wide(x: Length, y: Length, z: Length) -> Solid { return move(rotate(cylinder(4.6mm, 1mm, datum_z()), 0, 1, 0, 90deg), x, y, z); }
+fn line() -> Path { return point_path([(i * 10mm, 0mm, 0mm) for i in 0..11], (0, 0, 1)); }
+fn toothed() -> Solid { return rack_along(line(), 1mm, 20deg, 4mm, (8mm, 6mm), (-1, 0), 5mm, 95mm); }
+fn cog(x: Length, turn: Angle) -> Solid { return move(rotate(spur_gear(1mm, 10, 20deg, 4mm), 0, 0, 1, turn), x, 2.85mm, 4mm); }
+fn pin(x: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), x, 2.85mm, 4mm); }
+fn hole(x: Length) -> Solid { return move(cylinder(2.4mm, 1mm, datum_z()), x, 2.85mm, 4mm); }
+fn station(k: Dimensionless) -> Length { return 5mm + k * 3.14159265358979mm; }
+";
+
+/// The carriage goes past a standing rack; `rail` joins `base` and `sled`.
+fn carried(rail: &str, more: &str) -> String {
+    format!(
+        "{PARTS}
+fn main() {{ process fdm; emit machine(); }}
+fn machine() -> Part {{
+    let rack = toothed();
+    let base = fuse(rack, move(box(100mm, 4mm, 4mm), 0mm, 9mm, 4mm));
+    let sled = move(box(10mm, 6mm, 3mm), station(8), 0mm, 0mm);
+    let gear = cog(station(8), 0deg);
+    let pinion = cut(gear, move(cylinder(2.4mm, 4mm, datum_z()), station(8), 2.85mm, 4mm));
+    let a = provide(base.bar, Rod {{ d: 4mm }}, along(0mm, 0mm, 0mm));
+    let b = provide(sled.bore, Rod {{ d: 4.6mm }}, wide(0mm, 0mm, 0mm));
+    {rail}
+    pivot(provide(sled.post, Seat {{ d: 2mm }}, pin(station(8))), provide(pinion.hub, Seat {{ d: 2.4mm }}, hole(station(8))));
+    rack_drive(rack, pinion);
+    {more}
+    return assembly(base, sled, pinion);
+}}"
+    )
+}
+
+/// The rack goes past a pinion on the base.
+fn pushed(rail: &str) -> String {
+    format!(
+        "{PARTS}
+fn main() {{ process fdm; emit machine(); }}
+fn machine() -> Part {{
+    let base = move(box(10mm, 6mm, 3mm), station(8), 0mm, 0mm);
+    let jaw = fuse(toothed(), move(box(100mm, 4mm, 4mm), 0mm, 9mm, 4mm));
+    let pinion = cog(station(8), 0deg);
+    pivot(provide(base.post, Seat {{ d: 2mm }}, pin(station(8))), provide(pinion.hub, Seat {{ d: 2.4mm }}, hole(station(8))));
+    let a = provide(base.bar, Rod {{ d: 4mm }}, along(0mm, 0mm, 0mm));
+    let b = provide(jaw.bore, Rod {{ d: 4.6mm }}, wide(0mm, 0mm, 0mm));
+    {rail}
+    rack_drive(jaw, pinion);
+    return assembly(base, jaw, pinion);
+}}"
+    )
+}
+
+/// Where the parts stand against where they are drawn.
+fn placed(source: &str) -> Vec<Transform> {
+    let found = compile(source);
+    assert!(found.accepted(), "{:#?}", found.diagnostics);
+    let design = found.design.expect("a design");
+    let graph = build_graph(&design);
+    let solved = solve(&design, &graph);
+    let all = (0..graph.parts.len()).map(|m| solved.placement(m).expect("placed"));
+    all.collect()
+}
+
+fn refused(source: &str, code: &str) -> Diagnostic {
+    let found = compile(source).diagnostics;
+    let one = found.iter().find(|d| d.code.as_deref() == Some(code));
+    one.unwrap_or_else(|| panic!("no {code}: {found:#?}"))
+        .clone()
+}
+
+/// The turn about +Z (rad) in it.
+fn turn(t: &Transform) -> f64 {
+    t.rot[1][0].atan2(t.rot[0][0])
+}
+
+// Value: protects=a machine whose builder runs twice is right when one of the two is; fails_when=the rail of the other one
+// counts as well (#538); why_new=the rail was looked for in the whole source; seam=rack seats
+#[test]
+fn a_machine_that_is_built_a_second_time_is_accepted() {
+    let machine = include_str!("../../../examples/path_rail_drive.datum");
+    let twice = machine.replace(
+        "    let travel = drive(15deg);",
+        "    let spare = drive(15deg);\n    let travel = drive(15deg);",
+    );
+    assert_ne!(machine, twice);
+    let found = compile(&twice);
+    assert!(found.accepted(), "{:#?}", found.diagnostics);
+    // The spare one is wrong, and not emitted: nothing is said of it, as of its other joints.
+    let found = compile(&twice.replace("let spare = drive(15deg)", "let spare = drive(0deg)"));
+    assert!(found.accepted(), "{:#?}", found.diagnostics);
+    let found = compile(&twice.replace("let travel = drive(15deg)", "let travel = drive(0deg)"));
+    let codes: Vec<_> = found
+        .diagnostics
+        .iter()
+        .filter_map(|d| d.code.as_deref())
+        .collect();
+    assert!(codes.contains(&"E0527"), "{codes:?}");
+}
+
+// Value: protects=a pinion rolls on a straight rack beside a plain rail, the right way and as far as the way over its
+// pitch radius; fails_when=the rail is not found, or the pinion stands still or turns the other way; why_new=only a
+// `rail_along` was taken; seam=rack seats, Coupling::value
+#[test]
+fn a_pinion_on_a_plain_rail_rolls_on_a_straight_rack() {
+    for u in [12.5, -9.0] {
+        let rail = |a: &str, b: &str, by: f64| format!("rail({a}, {b}, -15mm, 15mm, {by}mm);");
+        // The rail named from either side: the sled goes along +X by `u` in both.
+        for rail in [rail("a", "b", u), rail("b", "a", -u)] {
+            let at = placed(&carried(&rail, ""));
+            assert!((at[1].trans[0] - u).abs() < 1e-9, "{:?}", at[1]);
+            assert!((turn(&at[2]) - u / 5.0).abs() < 1e-9, "{u}: {:?}", at[2]);
+        }
+        let at = placed(&pushed(&rail("a", "b", u)));
+        assert!((at[1].trans[0] - u).abs() < 1e-9);
+        assert!((turn(&at[2]) + u / 5.0).abs() < 1e-9, "{u}: {:?}", at[2]);
+    }
+}
+
+// Value: protects=a rack on a round rod may turn about it out of its pinion; fails_when=one `slide` alone is taken, or a
+// second rod beside it is not; why_new=slides are new for racks; seam=rack seats
+#[test]
+fn a_rack_on_a_round_slide_needs_something_that_keeps_it_from_turning() {
+    let alone = "slide(a, b, -15mm, 15mm, 5mm);";
+    let why = refused(&carried(alone, ""), "E0526").message;
+    assert!(why.contains("`slide`") && why.contains("turn"), "{why}");
+    let second = |y: &str| {
+        format!(
+            "slide(provide(base.rod, Rod {{ d: 4mm }}, along(0mm, {y}, 0mm)), provide(sled.eye, Rod {{ d: 4.6mm }}, \
+             wide(0mm, {y}, 0mm)), -15mm, 15mm);"
+        )
+    };
+    let at = placed(&carried(alone, &second("-20mm")));
+    assert!((turn(&at[2]) - 1.0).abs() < 1e-9, "{:?}", at[2]);
+    // A second one on the same axis keeps nothing.
+    refused(&carried(alone, &second("0mm")), "E0526");
+}
+
+// Value: protects=two carriages on one rack each turn their own pinion; fails_when=they are told apart by the path alone;
+// why_new=such a machine was refused; seam=rack seats
+#[test]
+fn two_carriages_on_one_rack_turn_their_own_pinions() {
+    let one = |name: &str, k: u32, at: f64| {
+        format!(
+            "    let {name}_sled = move(box(10mm, 6mm, 3mm), station({k}), 0mm, 0mm);
+    let {name} = cog(station({k}), 0deg);
+    rail_along(rack, provide({name}_sled.on, Seat {{ d: 1mm }}, on_path(cylinder(1mm, 1mm, datum_z()), path, station({k}))), path, station({k}) - 9mm, station({k}) + 9mm, station({k}) + {at}mm);
+    pivot(provide({name}_sled.post, Seat {{ d: 2mm }}, pin(station({k}))), provide({name}.hub, Seat {{ d: 2.4mm }}, hole(station({k}))));
+    rack_drive(rack, {name});
+"
+        )
+    };
+    let source = format!(
+        "{PARTS}
+fn main() {{ process fdm; emit machine(); }}
+fn machine() -> Part {{
+    let path = line();
+    let rack = toothed();
+{}{}    return assembly(rack, left_sled, left, right_sled, right);
+}}",
+        one("left", 6, 4.0),
+        one("right", 20, -7.0)
+    );
+    let at = placed(&source);
+    assert!((turn(&at[2]) - 4.0 / 5.0).abs() < 1e-9, "{:?}", at[2]);
+    assert!((turn(&at[4]) + 7.0 / 5.0).abs() < 1e-9, "{:?}", at[4]);
+}
+
+// Value: protects=what `rack_drive` cannot turn is refused and named; fails_when=a pinion without a pivot, a rack that
+// nothing moves, a rack askew to its rail or a way past its end passes; why_new=these were asked of the whole source, and
+// only of a `rail_along`; seam=rack seats, rack_drive_diagnostics
+#[test]
+fn a_rack_that_its_pinion_cannot_roll_on_is_refused() {
+    let rail = "rail(a, b, -15mm, 15mm);";
+    let good = carried(rail, "");
+    placed(&good);
+    let pivot = good.lines().find(|l| l.contains("pivot(")).unwrap();
+    let why = refused(&good.replace(pivot, ""), "E0526").message;
+    assert!(why.contains("turns on no `pivot`"), "{why}");
+    let why = refused(&carried("glue(a, b);", ""), "E0526").message;
+    assert!(why.contains("nothing moves the pinion along"), "{why}");
+    // 0.01 degrees askew: 0.017 mm over the 100 mm of the rack.
+    let askew = "along(0mm, 0mm, 0mm));\n    let b";
+    let turned = good
+        .replace(
+            askew,
+            "rotate(along(0mm, 0mm, 0mm), 0, 0, 1, 0.01deg));\n    let b",
+        )
+        .replace(
+            "sled.bore, Rod { d: 4.6mm }, wide(0mm, 0mm, 0mm))",
+            "sled.bore, Rod { d: 4.6mm }, rotate(wide(0mm, 0mm, 0mm), 0, 0, 1, 0.01deg))",
+        );
+    let why = refused(&turned, "E0526").message;
+    assert!(why.contains("does not go along the rack"), "{why}");
+    // The last tooth of the rack stands at 5 + 28 pi = 92.9646 mm, half a pitch on it ends: 94.5354. The pinion is drawn at
+    // 5 + 8 pi, so it may go 64.4026 mm.
+    let reach = 28.5 * PI - 8.0 * PI;
+    let far = |hi: f64| carried(&format!("rail(a, b, -15mm, {hi}mm);"), "");
+    placed(&far(reach - 0.01));
+    let why = refused(&far(reach + 0.01), "E0526").message;
+    assert!(
+        why.contains("64.4026mm") && why.contains("last tooth"),
+        "{why}"
+    );
+    // The same from the other side of the rail, where the way back is counted up.
+    let back = |lo: f64| carried(&format!("rail(b, a, {lo}mm, 15mm);"), "");
+    placed(&back(0.01 - reach));
+    let why = refused(&back(-0.01 - reach), "E0526").message;
+    assert!(why.contains("-64.4026mm"), "{why}");
+}
+
+// Value: protects=one pinion follows one rack; fails_when=its own pose or a second rack is passed over; why_new=both were
+// asked where the call stands, now in the assembly; seam=rack seats
+#[test]
+fn a_pinion_with_a_pose_of_its_own_or_a_second_rack_is_refused() {
+    let rail = "rail(a, b, -15mm, 15mm);";
+    let posed = carried(rail, "").replace(
+        "hole(station(8))));",
+        "hole(station(8))), -90deg, 90deg, 10deg);",
+    );
+    let why = refused(&posed, "E0526").message;
+    assert!(why.contains("has a pose `at`"), "{why}");
+    let why = refused(&carried(rail, "rack_drive(base, pinion);"), "E0526").message;
+    assert!(
+        why.contains("already driven by another `rack_drive`"),
+        "{why}"
+    );
+}
+
+// Value: protects=the order of the calls does not matter; fails_when=the drive is asked for a pivot before it is written;
+// why_new=it had to stand after the pivot; seam=rack seats
+#[test]
+fn a_rack_drive_may_stand_before_the_pivot() {
+    let source = carried(
+        "rack_drive(rack, pinion);\n    rail(a, b, -15mm, 15mm, 10mm);",
+        "",
+    );
+    let late = "sled.post";
+    let (head, tail) = source.split_once(late).unwrap();
+    let source = format!(
+        "{head}{late}{}",
+        tail.replacen("    rack_drive(rack, pinion);\n", "", 1)
+    );
+    let at = placed(&source);
+    assert!((turn(&at[2]) - 2.0).abs() < 1e-9, "{:?}", at[2]);
+}
+
+// Value: protects=no force is settled in a machine whose rack does not carry it to the pinion's shaft; fails_when=a load
+// beside a rack on a plain rail is settled as if the pinion stood free (#699); why_new=such racks are new; seam=pipeline
+#[test]
+fn forces_beside_a_rack_on_a_plain_rail_are_refused() {
+    let load = "load(provide(pinion.pressed, Seat { d: 2.4mm }, hole(station(8))), (0N, 0N, -5N));";
+    let why = refused(&carried("rail(a, b, -15mm, 15mm);", load), "E0841").message;
+    assert!(
+        why.contains("a `load` in an assembly with a `rack_drive`"),
+        "{why}"
+    );
+}

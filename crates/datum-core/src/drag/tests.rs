@@ -1125,7 +1125,10 @@ fn a_carriage_on_a_path_takes_its_pinion_along() {
     let drag = drive.drag();
     assert_eq!(drag.rows().len(), 1);
     let rail = drag.rows()[0].joint;
-    let pinion = drive.design.rack_drives[0].pivot_joint;
+    let pinion = crate::assembly::build_graph(&drive.design).racks[0]
+        .tied()
+        .expect("both joints")
+        .pivot;
     let home = &drag.home().coordinates;
     let (low, high) = drag.range(rail).expect("a range");
     let grab = drive.grab("carriage", [0.0; 3]);

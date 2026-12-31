@@ -21,6 +21,7 @@ use crate::diag::{Diagnostic, Label};
 use crate::gear_drive::planets::{self, Meshing};
 use crate::gear_drive::{GearDrive, ON_GEAR_MM};
 use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::path_rail::seat::RackTies;
 use crate::seating::GearSeat;
 use std::collections::BTreeMap;
 
@@ -37,12 +38,15 @@ pub(crate) struct Coupling {
 }
 
 /// `by` times the turn ([`crate::path_rail::RackDrive::turn`]) of the pinion of rack drive `drive` on
-/// the way of the `rail_along` joint `rail`.
+/// the way of the joint `rail`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rolled {
     pub(crate) drive: usize,
     pub(crate) rail: usize,
     pub(crate) by: f64,
+    /// [`RackTies::home`] and [`RackTies::way`].
+    pub(crate) home: f64,
+    pub(crate) way: f64,
 }
 
 /// One `gear_drive` whose gears are both in an assembly.
@@ -92,6 +96,9 @@ pub(crate) struct Pinion {
     pub(crate) pivot: usize,
     pub(crate) teeth: u32,
     pub(crate) sign: f64,
+    /// [`RackTies::home`] and [`RackTies::way`].
+    pub(crate) home: f64,
+    pub(crate) way: f64,
     /// How far (rad) it may turn either way in the play between it and its rack.
     pub(crate) play: f64,
 }
@@ -257,6 +264,8 @@ pub(crate) fn settle(
                 drive: p.drive,
                 rail: p.rail,
                 by: by as f64 * f64::from(p.teeth) / over,
+                home: p.home,
+                way: p.way,
             })
             .collect()
     };
@@ -418,7 +427,7 @@ pub(crate) fn rolled_by(
     rolled: &dyn Fn(usize) -> bool,
     whole: &dyn Fn(&[usize]) -> bool,
 ) -> Option<Vec<Coupling>> {
-    if design.rack_drives.is_empty() {
+    if graph.racks.is_empty() {
         return Some(Vec::new());
     }
     let mut train = Train::drawn(design, graph);
@@ -507,14 +516,8 @@ impl Coupling {
     pub(crate) fn value(&self, design: &Design, q: &[Vec<f64>]) -> f64 {
         let at = |j: usize| q.get(j).and_then(|v| v.first().copied()).unwrap_or(0.0);
         let racks = self.racks.iter().map(|r| {
-            let rail = match design.mech_joints.get(r.rail).map(|m| m.kind) {
-                Some(MechKind::PathRail { rail }) => design.path_rails.get(rail),
-                _ => None,
-            };
-            match rail.zip(design.rack_drives.get(r.drive)) {
-                Some((rail, d)) => d.turn(rail, at(r.rail), r.by),
-                None => f64::NAN,
-            }
+            let d = design.rack_drives.get(r.drive);
+            d.map_or(f64::NAN, |d| d.turn(r.home, r.way * at(r.rail), r.by))
         });
         let of = self.of.iter().map(|&(j, by)| by * at(j));
         let mut all = of.chain(racks);
@@ -539,7 +542,7 @@ impl Coupling {
         let mut bend = 0.0;
         for r in self.racks.iter().filter(|r| r.rail == j) {
             let d = design.rack_drives.get(r.drive)?;
-            let by = r.by / d.pitch_radius();
+            let by = r.way * r.by / d.pitch_radius();
             let (x, y) = d.pitch_point;
             run += by;
             bend += by.abs() * x.hypot(y).hypot(d.pitch_z);
@@ -927,12 +930,14 @@ impl Train {
             )
         };
         let seated = super::seated_drives(design, graph, solved);
-        let pinion = |(drive, sits): (usize, crate::path_rail::DriveGeometry)| {
+        let pinion = |(drive, ties, sits): (usize, &RackTies, crate::path_rail::DriveGeometry)| {
             let d = &design.rack_drives[drive];
             Pinion {
                 drive,
-                rail: d.rail_joint,
-                pivot: d.pivot_joint,
+                rail: ties.rail,
+                pivot: ties.pivot,
+                home: ties.home,
+                way: ties.way,
                 teeth: d.teeth,
                 sign: sits.sign,
                 play: (sits.play() + sits.phase.abs()) / d.pitch_radius(),
@@ -1227,27 +1232,33 @@ fn slip(design: &Design, racks: &[Rolled]) -> Option<String> {
         );
     }
     let told = || Some("the way of the rack cannot be read".to_string());
-    let joint = design.mech_joints.get(rail)?;
-    let (Some((lo, hi)), MechKind::PathRail { rail: k }) = (joint.range, joint.kind) else {
-        return told();
-    };
-    let Some(path) = design.path_rails.get(k) else {
+    let Some((lo, hi)) = design.mech_joints.get(rail)?.range else {
         return told();
     };
     // The roll at the pitch point `(x, y)` of the frame is `s − x·K1(s) − y·K2(s)`, with K1 and K2 those of the
     // path: nothing is left where the weights add up to nothing and so do the weighted pitch points.
+    // (Racks on one path and one lap of it have one K1 and one K2; a straight one has none.)
+    let mut bent = None;
     let (mut sum, mut lever, mut scale) = (0.0, [0.0; 2], 0.0_f64);
     for r in racks {
         let Some(d) = design.rack_drives.get(r.drive) else {
             return told();
         };
-        let by = r.by / d.pitch_radius();
+        let by = r.way * r.by / d.pitch_radius();
+        if !d.frames.straight() {
+            let own = (&d.frames, r.home, r.way);
+            if *bent.get_or_insert(own) != own {
+                return told();
+            }
+        }
         scale = scale.max(by.abs());
         sum += by;
         lever[0] += by * d.pitch_point.0;
         lever[1] += by * d.pitch_point.1;
     }
-    let turning = path.frames.0.turning(path.shown(lo), path.shown(hi));
+    let turning = bent.map_or(Some(0.0), |(path, home, way)| {
+        path.0.turning(home + way * lo, home + way * hi)
+    });
     let bend = lever[0].hypot(lever[1])
         * turning.unwrap_or(f64::INFINITY)
         * crate::motion_check::TURN_SLACK;

@@ -18,8 +18,8 @@
 //! Past an open path's end the frame runs straight on along the end tangent (the carriage
 //! leaving its guide: the retention proof and the threading sweep go there).
 //!
-//! A `rack_drive(rack, pinion)` couples a free `pivot` (the pinion's) to a `rail_along`
-//! ([`RackDrive`]): as the carriage travels, the pinion turns by its pitch point's ROLLING
+//! A `rack_drive(rack, pinion)` couples a free `pivot` (the pinion's) to the joint that moves it along the rack, a
+//! `rail_along`, or past a straight rack a `rail` or `slide` ([`RackDrive`], [`seat`]): as the carriage travels, the pinion turns by its pitch point's ROLLING
 //! ADVANCE over the pitch radius `m · z / 2`, in the sense that rolls it on the rack. The
 //! rolling advance `λ(s) = ∫ (dQ/ds · t) ds` is the frame-fixed pitch point `Q`'s velocity
 //! projected on the frame-fixed tangential direction `t` at the contact (the frame's `+Z`):
@@ -35,6 +35,8 @@
 //! the tooth pattern past the rack's ends.
 //!
 //! Kernel-free, deterministic (fixed iteration counts, `Vec`s), total (every loop bounded).
+
+pub mod seat;
 
 use std::sync::Arc;
 
@@ -72,6 +74,35 @@ impl std::fmt::Debug for RailFrames {
             self.0.length(),
             self.0.is_closed()
         )
+    }
+}
+
+impl RailFrames {
+    /// [`PathRailSpec::frame`].
+    pub fn frame(&self, s: f64) -> Option<Transform> {
+        let rail = &self.0;
+        if !s.is_finite() {
+            return None;
+        }
+        if rail.is_closed() {
+            return rail.frame(s).ok().map(|f| frame_transform(&f));
+        }
+        let len = rail.length();
+        let (at, over) = if s > len {
+            (len, s - len)
+        } else if s < 0.0 {
+            (0.0, s)
+        } else {
+            (s, 0.0)
+        };
+        let f = rail.frame(at).ok()?;
+        let mut t = frame_transform(&f);
+        if over != 0.0 {
+            for k in 0..3 {
+                t.trans[k] += f.z[k] * over;
+            }
+        }
+        Some(t)
     }
 }
 
@@ -129,29 +160,7 @@ impl PathRailSpec {
     /// the end frame carried straight on along its tangent. `None` where the frame is
     /// undefined (the evaluator samples the range for that, `E0521`).
     pub fn frame(&self, s: f64) -> Option<Transform> {
-        let rail = &self.frames.0;
-        if !s.is_finite() {
-            return None;
-        }
-        if rail.is_closed() {
-            return rail.frame(s).ok().map(|f| frame_transform(&f));
-        }
-        let len = rail.length();
-        let (at, over) = if s > len {
-            (len, s - len)
-        } else if s < 0.0 {
-            (0.0, s)
-        } else {
-            (s, 0.0)
-        };
-        let f = rail.frame(at).ok()?;
-        let mut t = frame_transform(&f);
-        if over != 0.0 {
-            for k in 0..3 {
-                t.trans[k] += f.z[k] * over;
-            }
-        }
-        Some(t)
+        self.frames.frame(s)
     }
 
     /// The joint's motion at coordinate `u`: the carriage frame seen from the track side's
@@ -218,18 +227,16 @@ pub(crate) fn range_grid(design: &crate::ir::Design, j: usize) -> impl Iterator<
     }))
 }
 
-/// One `rack_drive(rack, pinion)`: the pinion's pivot coordinate is DRIVEN by the travel of a
-/// `rail_along` along the rack's path.
+/// One `rack_drive(rack, pinion)`: the pinion's pivot coordinate is DRIVEN by the joint that moves it along the rack.
+/// Which joints these are is a question of the assembly ([`seat::RackSeat`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RackDrive {
-    /// The `rail_along`'s mechanism joint (index into [`crate::ir::Design::mech_joints`]).
-    pub rail_joint: usize,
-    /// The pinion's pivot (mechanism joint index) and its connector.
-    pub pivot_joint: usize,
-    pub pivot_connector: usize,
-    /// Whether the gear's part is the pivot's SECOND operand (the hub): its turn relative to
-    /// the other side is then `+θ`, else `−θ`.
-    pub pinion_is_hub: bool,
+    /// The solids that the call names.
+    pub rack_on: ShapeId,
+    pub gear_on: ShapeId,
+    /// The path that the rack is laid along (in its own coordinates), and its frames.
+    pub path: PathId,
+    pub frames: RailFrames,
     /// The rack as `rack_along` built it, and the gear as `spur_gear` built it (each before
     /// the moves / turns that place it in its part).
     pub rack: ShapeId,
@@ -293,8 +300,8 @@ impl RackDrive {
     /// The pitch point's ROLLING ADVANCE `λ` from the path's start to arc length `s` (mm): past
     /// an open path's ends the frame runs straight on (one mm per mm); a loop adds a whole
     /// lap's advance per lap.
-    pub fn rolled(&self, rail: &PathRailSpec, s: f64) -> Option<f64> {
-        let r = &rail.frames.0;
+    pub fn rolled(&self, s: f64) -> Option<f64> {
+        let r = &self.frames.0;
         let len = r.length();
         let table = &self.locus.0;
         if !s.is_finite() {
@@ -326,14 +333,14 @@ impl RackDrive {
     /// `rack_s0` on, across the path's seam if need be — and a contact between the last tooth
     /// and the first of the next lap belongs to the nearer one. The laps differ by a whole
     /// lap's advance, in general NO whole number of tooth pitches.
-    fn contact(&self, rail: &PathRailSpec, s: f64) -> Option<(f64, f64)> {
-        let first = self.rolled(rail, self.rack_s0)?;
-        let at = self.rolled(rail, s)? - first;
-        if !rail.closed() {
+    fn contact(&self, s: f64) -> Option<(f64, f64)> {
+        let first = self.rolled(self.rack_s0)?;
+        let at = self.rolled(s)? - first;
+        if !self.frames.0.is_closed() {
             return Some((0.0, at));
         }
         let lap = self.locus.0.length();
-        let span = self.rolled(rail, self.rack_s1)? - first;
+        let span = self.rolled(self.rack_s1)? - first;
         let k = ((at + 0.5 * (lap - span)) / lap).floor();
         Some((k, at - k * lap))
     }
@@ -357,14 +364,8 @@ impl RackDrive {
     /// on a curve leave a little less, and the motion sweep holds the real teeth to it, over the
     /// closure too. `None` = it stays on. Deterministic and bounded (a fixed-count bisection
     /// for where it leaves).
-    pub fn off_teeth(
-        &self,
-        rail: &PathRailSpec,
-        mesh: &DriveGeometry,
-        lo: f64,
-        hi: f64,
-    ) -> Option<OffTeeth> {
-        let at = |s: f64| self.contact(rail, s).ok_or(OffTeeth::Unreadable { s });
+    pub fn off_teeth(&self, mesh: &DriveGeometry, lo: f64, hi: f64) -> Option<OffTeeth> {
+        let at = |s: f64| self.contact(s).ok_or(OffTeeth::Unreadable { s });
         let read = || -> Result<Option<OffTeeth>, OffTeeth> {
             let half = self.pitch() / 2.0;
             // The rolling advance from the first tooth to the last.
@@ -376,7 +377,7 @@ impl RackDrive {
                 return Ok(None);
             }
             let lap = self.locus.0.length();
-            if rail.closed() {
+            if self.frames.0.is_closed() {
                 let excess = lap - span - 2.0 * half;
                 if excess.abs() <= LAP_CLOSED_MM {
                     return Ok(None);
@@ -401,21 +402,21 @@ impl RackDrive {
                     }));
                 }
             }
-            let first = self.rolled(rail, self.rack_s0);
+            let first = self.rolled(self.rack_s0);
             let first = first.ok_or(OffTeeth::Unreadable { s: self.rack_s0 })? + ka * lap;
             Ok(Some(if before {
                 OffTeeth::Off {
                     past_last: false,
                     end: lo,
                     by: -a,
-                    edge: self.s_at(rail, first - half, lo, hi),
+                    edge: self.s_at(first - half, lo, hi),
                 }
             } else {
                 OffTeeth::Off {
                     past_last: true,
                     end: hi,
                     by: b + (kb - ka) * lap - span,
-                    edge: self.s_at(rail, first + span + half, lo, hi),
+                    edge: self.s_at(first + span + half, lo, hi),
                 }
             }))
         };
@@ -427,11 +428,11 @@ impl RackDrive {
 
     /// The arc length in `[lo, hi]` where the rolling advance [`RackDrive::rolled`] reaches
     /// `target` (an end of the range when it lies outside): bisection, 64 steps.
-    fn s_at(&self, rail: &PathRailSpec, target: f64, lo: f64, hi: f64) -> f64 {
+    fn s_at(&self, target: f64, lo: f64, hi: f64) -> f64 {
         let (mut a, mut b) = (lo, hi);
         for _ in 0..64 {
             let m = 0.5 * (a + b);
-            match self.rolled(rail, m) {
+            match self.rolled(m) {
                 Some(l) if l < target => a = m,
                 Some(_) => b = m,
                 None => break,
@@ -440,14 +441,11 @@ impl RackDrive {
         0.5 * (a + b)
     }
 
-    /// The pinion's turn (rad, about its pivot's axis, as the pivot's coordinate) at the
-    /// rail's coordinate `u`, with the rolling sense `sign` ([`drive_geometry`]): `sign ·
-    /// (L(s_h + u) − L(s_h)) / r`.
-    pub fn turn(&self, rail: &PathRailSpec, u: f64, sign: f64) -> f64 {
-        match (
-            self.rolled(rail, rail.home + u),
-            self.rolled(rail, rail.home),
-        ) {
+    /// The pinion's turn (rad, about its pivot's axis, as the pivot's coordinate) where its contact has
+    /// gone from the arc length `home` to `home + u`, with the rolling sense `sign` ([`drive_geometry`]): `sign ·
+    /// (L(home + u) − L(home)) / r`.
+    pub fn turn(&self, home: f64, u: f64, sign: f64) -> f64 {
+        match (self.rolled(home + u), self.rolled(home)) {
             (Some(a), Some(b)) => sign * (a - b) / self.pitch_radius(),
             _ => f64::NAN,
         }
@@ -522,6 +520,8 @@ pub struct DrivePose {
     pub rack_frame: Transform,
     pub gear_frame: Transform,
     pub pivot_frame: Transform,
+    /// [`seat::RackTies::pinion_is_hub`]
+    pub pinion_is_hub: bool,
     pub s: f64,
 }
 
@@ -557,11 +557,7 @@ fn wrap(x: f64, p: f64) -> f64 {
 
 /// How the pinion of `drive` sits on its rack in one pose (see [`DriveGeometry`]); `None`
 /// when a frame or the locus cannot be evaluated.
-pub fn drive_geometry(
-    drive: &RackDrive,
-    rail: &PathRailSpec,
-    pose: &DrivePose,
-) -> Option<DriveGeometry> {
+pub fn drive_geometry(drive: &RackDrive, pose: &DrivePose) -> Option<DriveGeometry> {
     let f = &pose.rack_frame;
     let (px, py) = drive.pitch_point;
     let (dx, dy) = drive.dir;
@@ -598,13 +594,13 @@ pub fn drive_geometry(
     // +Z (`pinion_is_hub`), and the pinion's contact point (centre − r·d) must move with
     // the rack: r·φ'·((A × d) · z) = dL/ds.
     let s_a = dot(cross(pa, d), z).signum();
-    let sign = if drive.pinion_is_hub { s_a } else { -s_a };
+    let sign = if pose.pinion_is_hub { s_a } else { -s_a };
     // The phase: the pitch point's place past the nearest rack tooth centre (along +s), and
     // the nearest pinion tooth centre's place past the contact point (along +s, on the pitch
     // circle). In mesh a pinion GAP faces a rack TOOTH: e_p + e_r ≡ π·m/2 (mod π·m).
     let pitch = drive.pitch();
     // The rack tooth is looked for in the rack's own lap: a lap on, its teeth stand elsewhere.
-    let (_, at) = drive.contact(rail, pose.s)?;
+    let (_, at) = drive.contact(pose.s)?;
     let e_r = wrap(at, pitch);
     let inv = g.inverse();
     let toward = inv.apply_dir([-d[0], -d[1], -d[2]]);
@@ -768,10 +764,10 @@ mod tests {
     fn drive_on(rail: &PathRailSpec, s0: f64, s1: f64) -> RackDrive {
         let r = &rail.frames.0;
         RackDrive {
-            rail_joint: 0,
-            pivot_joint: 1,
-            pivot_connector: 0,
-            pinion_is_hub: true,
+            rack_on: ShapeId(0),
+            gear_on: ShapeId(1),
+            path: PathId(0),
+            frames: rail.frames.clone(),
             rack: ShapeId(0),
             gear: ShapeId(1),
             module: 1.0,
@@ -831,11 +827,11 @@ mod tests {
         // (The backlash is no part of it: a wide one moves neither end.)
         for backlash in [0.0, 0.7] {
             let m = mesh(0.0, backlash, 20.0);
-            assert_eq!(d.off_teeth(&rail, &m, s0 - 1.5, s1 + 1.5), None);
-            off(false, s0 - pi / 2.0, d.off_teeth(&rail, &m, s0 - 1.6, 30.0));
-            off(true, s1 + pi / 2.0, d.off_teeth(&rail, &m, 20.0, s1 + 1.6));
+            assert_eq!(d.off_teeth(&m, s0 - 1.5, s1 + 1.5), None);
+            off(false, s0 - pi / 2.0, d.off_teeth(&m, s0 - 1.6, 30.0));
+            off(true, s1 + pi / 2.0, d.off_teeth(&m, 20.0, s1 + 1.6));
             // A range wholly past the rack leaves it at its start.
-            off(true, 60.0, d.off_teeth(&rail, &m, 60.0, 90.0));
+            off(true, 60.0, d.off_teeth(&m, 60.0, 90.0));
         }
     }
 
@@ -873,21 +869,21 @@ mod tests {
         // Teeth all the way round (the last one a pitch short of the first, a lap on): any
         // range, even laps of it.
         let all = drive_on(&rail, 0.0, len - pi);
-        assert_eq!(all.off_teeth(&rail, &m, -50.0, 2.5 * len), None);
+        assert_eq!(all.off_teeth(&m, -50.0, 2.5 * len), None);
         // Teeth over 0 .. 100 only.
         let d = drive_on(&rail, 0.0, 100.0);
         // Across the seam, from just before the first tooth a lap on: on the teeth.
-        assert_eq!(d.off_teeth(&rail, &m, len - 1.0, len + 50.0), None);
+        assert_eq!(d.off_teeth(&m, len - 1.0, len + 50.0), None);
         // Starting in the untoothed stretch, 3 mm before the first tooth: on them half a pitch
         // before it.
-        let got = d.off_teeth(&rail, &m, len - 3.0, len + 50.0);
+        let got = d.off_teeth(&m, len - 3.0, len + 50.0);
         off(false, len - pi / 2.0, got);
         // Past the last tooth, and on round the loop through the stretch without teeth.
         let edge = 100.0 + pi / 2.0;
-        off(true, edge, d.off_teeth(&rail, &m, 20.0, 120.0));
-        off(true, edge, d.off_teeth(&rail, &m, 20.0, len + 10.0));
+        off(true, edge, d.off_teeth(&m, 20.0, 120.0));
+        off(true, edge, d.off_teeth(&m, 20.0, len + 10.0));
         // The whole untoothed stretch, from its middle: off from the start.
-        let got = d.off_teeth(&rail, &m, 150.0, len + 10.0);
+        let got = d.off_teeth(&m, 150.0, len + 10.0);
         off(true, 150.0, got);
     }
 
@@ -906,7 +902,7 @@ mod tests {
             for (rack, range) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (-2.0, 3.0)] {
                 let d = drive_on(&rail, s0 + rack * len, s1 + rack * len);
                 let (a, b) = (s0 + range * len, s1 + range * len);
-                let read = |lo: f64, hi: f64| d.off_teeth(&rail, &m, a - lo, b + hi);
+                let read = |lo: f64, hi: f64| d.off_teeth(&m, a - lo, b + hi);
                 assert_eq!(read(half + 5e-4, half + 5e-4), None, "{rack} {range}");
                 off(false, a - half, read(half + 0.01, 0.0));
                 off(true, b + half, read(0.0, half + 0.01));
@@ -934,47 +930,39 @@ mod tests {
         let at = 10.0;
         // One crossing shifts the teeth by 0.05: a backlash of 0.1 covers it from the middle.
         let r = rack(0.05);
-        assert_eq!(r.off_teeth(&rail, &mesh(0.0, 0.1, at), at, len + at), None);
-        assert_eq!(r.off_teeth(&rail, &mesh(0.0, 0.1, at), at - len, at), None);
+        assert_eq!(r.off_teeth(&mesh(0.0, 0.1, at), at, len + at), None);
+        assert_eq!(r.off_teeth(&mesh(0.0, 0.1, at), at - len, at), None);
         // Three laps shift them by 0.15: more than the 0.05 (and 1e-3) to either side.
-        let got = r.off_teeth(&rail, &mesh(0.0, 0.1, at), at, 3.0 * len + at);
+        let got = r.off_teeth(&mesh(0.0, 0.1, at), at, 3.0 * len + at);
         shifted(got, 0.15);
         // ... whatever way: the pinion already off the middle toward the shift, or away from it.
-        let got = r.off_teeth(&rail, &mesh(-0.04, 0.1, at), at, len + at);
+        let got = r.off_teeth(&mesh(-0.04, 0.1, at), at, len + at);
         shifted(got, 0.09);
-        assert_eq!(r.off_teeth(&rail, &mesh(0.04, 0.1, at), at, len + at), None);
-        let got = r.off_teeth(&rail, &mesh(0.04, 0.1, at), at - len, at);
+        assert_eq!(r.off_teeth(&mesh(0.04, 0.1, at), at, len + at), None);
+        let got = r.off_teeth(&mesh(0.04, 0.1, at), at - len, at);
         shifted(got, 0.09);
         // The range that does not cross the closure asks nothing of it.
         let edge = len - pi / 2.0 - 0.05;
-        assert_eq!(r.off_teeth(&rail, &mesh(-0.04, 0.1, at), at, edge), None);
+        assert_eq!(r.off_teeth(&mesh(-0.04, 0.1, at), at, edge), None);
         // No backlash: only the tolerance (1e-3) is left, and it adds up over the laps.
         let fine = rack(4e-4);
         assert_eq!(
-            fine.off_teeth(&rail, &mesh(0.0, 0.0, at), at, 2.0 * len + at),
+            fine.off_teeth(&mesh(0.0, 0.0, at), at, 2.0 * len + at),
             None
         );
         shifted(
-            fine.off_teeth(&rail, &mesh(0.0, 0.0, at), at, 3.0 * len + at),
+            fine.off_teeth(&mesh(0.0, 0.0, at), at, 3.0 * len + at),
             1.2e-3,
         );
-        off(
-            true,
-            edge,
-            r.off_teeth(&rail, &mesh(0.0, 0.0, at), at, len + at),
-        );
+        off(true, edge, r.off_teeth(&mesh(0.0, 0.0, at), at, len + at));
         // A gap wider than the whole backlash, a tooth missing (whole pitches: the phase alone
         // would read 0 again): off the teeth, however many laps.
         for (excess, laps) in [(0.2, 1.0), (pi, 1.0), (pi, 2.0), (3.0 * pi, 1.0)] {
             let edge = len - pi / 2.0 - excess;
-            let got = rack(excess).off_teeth(&rail, &mesh(0.0, 0.1, at), at, laps * len + at);
+            let got = rack(excess).off_teeth(&mesh(0.0, 0.1, at), at, laps * len + at);
             off(true, edge, got);
         }
         // A pinion pressed into the rack covers nothing.
-        off(
-            true,
-            edge,
-            r.off_teeth(&rail, &mesh(0.0, -0.1, at), at, len + at),
-        );
+        off(true, edge, r.off_teeth(&mesh(0.0, -0.1, at), at, len + at));
     }
 }

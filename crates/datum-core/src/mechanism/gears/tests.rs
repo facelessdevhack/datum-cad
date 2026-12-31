@@ -319,6 +319,8 @@ fn racks_that_agree_on_the_straight_only_are_not_shown_to_agree() {
         drive,
         rail: 0,
         by: way * d.rack_drives[drive].pitch_radius(),
+        home: d.path_rails[0].home,
+        way: 1.0,
     };
     let why = slip(&d, &[on(0, 1.0), on(1, -1.0)]).expect("they part");
     assert!(

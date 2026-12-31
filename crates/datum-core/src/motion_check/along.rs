@@ -506,10 +506,16 @@ impl Turned {
     }
 }
 
+/// Whether a pinion rolls on a straight rack beside a `rail` or `slide`.
+fn rolls_beside(graph: &AssemblyGraph) -> bool {
+    crate::path_rail::seat::tied(graph).any(|(_, t)| !t.on_path)
+}
+
 /// How far the train that joint `j` drives turns a pivot at most, `j` itself among them: `(rad per mm or rad of it,
-/// rad per rad that the frame of its path turns)`. Zero without gears.
+/// rad per rad that the frame of its path turns)`. Zero without gears and without racks beside a plain rail.
 pub(super) fn fastest(design: &Design, graph: &AssemblyGraph, j: usize) -> (f64, f64) {
-    if graph.gears.is_empty() {
+    // (A pinion on a `rail_along` is bounded by the path itself.)
+    if graph.gears.is_empty() && !rolls_beside(graph) {
         return (0.0, 0.0);
     }
     let walk = FastWalk::led_by(design, graph, &crate::mechanism::drawn(design), &[j]);
@@ -541,7 +547,7 @@ impl<'a> PathSweep<'a> {
         let joint = |e: &AssemblyEdge| design.connectors.get(e.connector)?.kind.mech_joint();
         // (Every other design's sweeps have nothing to ask a path or a train.)
         let is_path = |e: &AssemblyEdge| joint(e).is_some_and(|k| path_rail(design, k).is_some());
-        if graph.gears.is_empty() && !graph.edges.iter().any(is_path) {
+        if graph.gears.is_empty() && !rolls_beside(graph) && !graph.edges.iter().any(is_path) {
             return PathSweep::default();
         }
         let train = Turned::of(design, graph, (j, set), held, settled);
@@ -569,7 +575,7 @@ impl<'a> PathSweep<'a> {
             .map(|(i, e)| {
                 joint(e).is_some_and(|k| {
                     k == j
-                        || design.rack_drives.iter().any(|d| d.pivot_joint == k)
+                        || crate::path_rail::seat::is_rolled(graph, k)
                         || !train.is_still(k)
                         || loops(k, i)
                 })
