@@ -936,7 +936,8 @@ complete, with its stops and its mounting order, is `examples/gear_differential.
 | --- | --- |
 | `E0526 … the axes are 21.8000mm apart, 0.8000mm more than the two pitch radii` | the place of one gear: `center_distance(a, b)`, or up to half a module more |
 | `E0526 … the teeth are pressed into each other` | no play: give both gears a `backlash` (0.05 to 0.1 mm each), or 0.1 mm more distance |
-| `E0526 … the teeth go … into each other beside the place where they push` | more teeth on the small gear, fewer in a ring, or the `backlash` that is named |
+| `E0526 … the teeth go … into each other beside the place where their flanks push` | one of the numbers that it names: `backlash`, distance, teeth on the small gear, or tips turned down |
+| `E0526 … the tips of their teeth meet end on` | fewer teeth on the gear in the ring (about 9 fewer than the ring has); more play does not help |
 | `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range |
 | `E0527 … a tooth on a tooth. Turn the second gear by 10.0000°` | that `rotate`, before the gear is moved to its place |
 | `E0527 … no turn of it fits both` | the planet stands at a wrong place: carry it round by one of the two angles that are named |

@@ -9,7 +9,7 @@ use super::section::Room;
 use super::{GearDrive, Misfit, Pitch, ON_GEAR_MM};
 use crate::assembly::Transform;
 use crate::collide::{add, cross, dot, scale, sub};
-use crate::gear::roll::{Outline, Rolling};
+use crate::gear::roll::{Outline, Pushed, Rolling};
 use crate::mechanism::gears::gcd;
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
@@ -353,32 +353,45 @@ pub(super) fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<Misfit> {
 /// How deep (mm) the teeth of two gears may go into each other beside the place where they push.
 const DEEP_MM: f64 = 2.0 * ON_GEAR_MM;
 
+/// What the teeth of two gears do beside the place where their flanks push each other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rolls {
+    /// They pass. Some may touch before the flanks do: the driven gear is then ahead by up to `early` mm (along the pitch
+    /// circles).
+    Free { early: f64 },
+    /// With the play in equal parts on both sides they go so deep (mm) into each other.
+    Full { deep: f64 },
+    /// Where one gear pushes the other a tip comes on the end of a tooth, so far (mm) from its edge.
+    Stuck { off: f64 },
+}
+
 impl GearDrive {
-    /// How deep the outlines of the finished gears go into each other while the first one turns over `turn`, with the axes
-    /// as they are drawn or as a pivot beside its axis takes them, and the play in the middle or taken up to either
-    /// side: 0 up to [`DEEP_MM`]. `None`: too many teeth pass.
-    fn deep(
+    /// How the outlines of the finished gears pass each other while the first one turns over `turn`, with the axes as they
+    /// are drawn and as a pivot beside its axis takes them. [`DEEP_MM`] of overlap are none. `None`: too many teeth pass.
+    fn rolls(
         &self,
         outlines: [&Outline; 2],
         facing: &Facing,
         distance: f64,
         turn: Option<[f64; 2]>,
-    ) -> Option<f64> {
+    ) -> Option<Rolls> {
         let widest = outlines.map(Outline::widest);
         // (What the farthest teeth of both do not do, none does.)
-        match self.deep_of([&widest[0], &widest[1]], facing, distance, None) {
-            Some(deep) if deep > 0.0 => self.deep_of(outlines, facing, distance, turn),
-            free => free,
+        match self.rolls_as([&widest[0], &widest[1]], facing, distance, None) {
+            Some(free) if free == Rolls::Free { early: 0.0 } => Some(free),
+            Some(_) => self.rolls_as(outlines, facing, distance, turn),
+            None => None,
         }
     }
 
-    fn deep_of(
+    fn rolls_as(
         &self,
         gears: [&Outline; 2],
         facing: &Facing,
         distance: f64,
         turn: Option<[f64; 2]>,
-    ) -> Option<f64> {
+    ) -> Option<Rolls> {
+        let mut early: f64 = 0.0;
         for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
             let distance = distance + farther;
             let rolling = Rolling {
@@ -388,16 +401,20 @@ impl GearDrive {
                 over: facing.over,
             };
             let way = self.way(facing, distance, turn);
-            let to_side = 0.5 * self.play(distance).max(0.0) * self.count().abs() / distance;
-            let mut deep: f64 = 0.0;
-            for shift in [0.0, to_side, -to_side] {
-                deep = deep.max(rolling.depth(shift, way, DEEP_MM)?);
-            }
+            let deep = rolling.depth(0.0, way, DEEP_MM)?;
             if deep > 0.0 {
-                return Some(deep);
+                return Some(Rolls::Full { deep });
+            }
+            let to_side = 0.5 * self.play(distance).max(0.0) * self.count().abs() / distance;
+            for shift in [to_side, -to_side] {
+                match rolling.pushed(shift, way, DEEP_MM)? {
+                    Pushed::Stuck(off) => return Some(Rolls::Stuck { off }),
+                    Pushed::Ahead(by) if farther == 0.0 => early = early.max(by),
+                    Pushed::Ahead(_) => {}
+                }
             }
         }
-        Some(0.0)
+        Some(Rolls::Free { early })
     }
 
     /// The turns (rad) in which a section of the first gear passes its mate while the gear turns over `turn`, whichever of
@@ -442,103 +459,141 @@ impl GearDrive {
     }
 }
 
-/// Why teeth that go `deep` mm into each other do so, and what helps.
+/// The least number of hundredths of a millimetre, up to `most`, of which `enough` says so, if it says so of `most`.
+fn least_hundredths(most: f64, enough: impl Fn(f64) -> bool) -> Option<f64> {
+    let (mut lo, mut hi) = (0, (100.0 * most).floor() as u32);
+    if hi < 1 || !enough(0.01 * f64::from(hi)) {
+        return None;
+    }
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        match enough(0.01 * f64::from(mid)) {
+            true => hi = mid,
+            false => lo = mid,
+        }
+    }
+    Some(0.01 * f64::from(hi))
+}
+
+/// Why the teeth do not pass each other as `rolls` says, and what helps: each number is tried as the gears are.
 fn digs_in(
     drive: &GearDrive,
     facing: &Facing,
     distance: f64,
     outlines: [&Outline; 2],
-    deep: f64,
+    rolls: Rolls,
 ) -> String {
     let forms = drive.gears.map(|g| g.form);
     // The gear that is not the ring, or the smaller one.
     let small = usize::from(forms[0].ring || (!forms[1].ring && forms[1].teeth < forms[0].teeth));
     let farther = distance - drive.nominal_distance();
-    let rolls = |teeth: u32| {
+    let [low, high] = drive.common(facing);
+    // Whether they pass, and the next pair of teeth meets in time, with flanks that reach over `reach`.
+    let pass = |drive: &GearDrive, gears: [&Outline; 2], distance: f64, reach: [[f64; 2]; 2]| {
+        let far = distance + drive.apart() * RUN_OUT_MM;
+        distance > RUN_OUT_MM
+            && drive.ratio_of(drive.zone_of(far, reach), high - low) >= 1.0
+            && matches!(
+                drive.rolls(gears, facing, distance, None),
+                Some(Rolls::Free { .. })
+            )
+    };
+    let reach = |drive: &GearDrive| drive.gears.map(|g| g.flank_reach());
+    // As drawn, with the tips that are left.
+    let drawn = |drive: &GearDrive| {
+        [0, 1].map(|k| Outline::drawn(&drive.gears[k].form).with_tips(outlines[k].tips()))
+    };
+    let thinner = |by: f64| {
+        let mut drive = drive.clone();
+        drive
+            .gears
+            .iter_mut()
+            .for_each(|g| g.form.backlash += 0.5 * by);
+        let drawn = drawn(&drive);
+        pass(&drive, [&drawn[0], &drawn[1]], distance, reach(&drive))
+    };
+    let half = 0.5 * drive.form().0;
+    let more_play = least_hundredths(half, thinner).map(|by| {
+        let sum: f64 = drive.gears.iter().map(|g| g.backlash).sum();
+        format!("`backlash` of {:.3}mm in both gears together", sum + by)
+    });
+    let moved = |by: f64| distance + drive.apart() * by;
+    let away = |by: f64| pass(drive, outlines, moved(by), reach(drive));
+    let moved = least_hundredths(half - farther.abs(), away)
+        .map(|by| format!("the axes {:.4}mm apart", moved(by)));
+    let with_teeth = |teeth: u32| {
         let mut drive = drive.clone();
         drive.gears[small].form.teeth = teeth;
         let goes_in = drive.count() * drive.apart() > 0.0 && drive.unlike().is_none();
         let distance = drive.nominal_distance() + farther;
         let drawn = drive.gears.map(|g| Outline::drawn(&g.form));
-        goes_in
-            && distance > RUN_OUT_MM
-            && drive.deep([&drawn[0], &drawn[1]], facing, distance, None) == Some(0.0)
+        goes_in && pass(&drive, [&drawn[0], &drawn[1]], distance, reach(&drive))
     };
     let teeth = forms[small].teeth;
     let near = (1..=MOST_TEETH_AWAY)
         .flat_map(|k| [teeth.checked_sub(k).filter(|z| *z > 3), Some(teeth + k)]);
-    let other = near.flatten().find(|z| rolls(*z));
-    let instead = other.map_or(String::new(), |z| {
-        format!(" ({z} teeth on it would do, at the distance that belongs to them)")
+    let other = near.flatten().find(|z| with_teeth(*z)).map(|z| {
+        let name = ["first", "second"][small];
+        format!("{z} teeth on the {name} gear, at the distance that belongs to them")
     });
-    // Tips that are turned off so far that they no longer dig in, while the next pair of teeth still meets in time. (Of a
-    // gear in a ring its own ones first, beside each other those of the wheel.)
-    let ends = |side: usize, tip: f64| {
-        let mut reach = drive.gears.map(|g| g.flank_reach());
-        let end = usize::from(!forms[side].ring);
-        reach[side][end] = tip;
-        let far = distance + drive.apart() * RUN_OUT_MM;
-        let [low, high] = drive.common(facing);
-        drive.ratio_of(drive.zone_of(far, reach), high - low) >= 1.0
-    };
+    // Tips that are turned off so far that they pass. (Of a gear in a ring its own ones first, beside each other those of
+    // the wheel.)
     let turned = |side: usize| {
-        let out = if forms[side].ring { 1.0 } else { -1.0 };
+        let ring = forms[side].ring;
         let from = forms[side].radii().addendum;
-        let free = |off: f64| {
-            let mut cut = [outlines[0].clone(), outlines[1].clone()];
-            cut[side] = cut[side].with_tips(from + out * off);
-            drive.deep([&cut[0], &cut[1]], facing, distance, None) == Some(0.0)
-        };
-        // (In hundredths of a millimetre.)
-        let most = (50.0 * forms[side].module).floor() as u32;
-        let (mut lo, mut hi) = (0, most);
-        while hi - lo > 1 {
-            let mid = (lo + hi) / 2;
-            if free(0.01 * f64::from(mid)) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        let to = from + out * 0.01 * f64::from(hi);
         // (The radius that is written has two digits: rounded to where more is off.)
-        let to = if forms[side].ring {
-            (to * 100.0 - 1e-6).ceil()
-        } else {
-            (to * 100.0 + 1e-6).floor()
-        } / 100.0;
-        (most > 1 && free((to - from).abs()) && ends(side, to)).then_some((side, to))
+        let to = |off: f64| match ring {
+            true => ((from + off) * 100.0 - 1e-6).ceil() / 100.0,
+            false => ((from - off) * 100.0 + 1e-6).floor() / 100.0,
+        };
+        let off = least_hundredths(half, |off| {
+            let mut cut = [outlines[0].clone(), outlines[1].clone()];
+            cut[side] = cut[side].with_tips(to(off));
+            let mut reach = reach(drive);
+            reach[side][usize::from(!ring)] = to(off);
+            pass(drive, [&cut[0], &cut[1]], distance, reach)
+        })?;
+        Some(format!(
+            "the tips of the {} gear turned {} to a radius of {:.2}mm",
+            ["first", "second"][side],
+            if ring { "out" } else { "down" },
+            to(off)
+        ))
     };
-    let order = if forms[1 - small].ring {
-        [small, 1 - small]
-    } else {
-        [1 - small, small]
+    let order = match forms[1 - small].ring {
+        true => [small, 1 - small],
+        false => [1 - small, small],
     };
-    let tips = order
-        .into_iter()
-        .find_map(turned)
-        .map_or(String::new(), |(side, to)| {
-            format!(
-                ", or turn the tips of the {} gear {} to a radius of {to:.2}mm",
-                ["first", "second"][side],
-                if forms[side].ring { "out" } else { "down" }
-            )
-        });
-    let how = format!(
-        "the teeth go {deep:.4}mm into each other beside the place where they push each other"
-    );
-    match forms[1 - small].ring {
+    let tips = order.into_iter().find_map(turned);
+    let play = drive.play(distance);
+    let how = match rolls {
+        Rolls::Stuck { off } => format!(
+            "where one gear pushes the other the tips of their teeth meet end on, {off:.4}mm from their edges, beside the \
+             place where the flanks push, and the gears jam. More play does not help, since the flanks that push stand as \
+             without any"
+        ),
+        Rolls::Full { deep } | Rolls::Free { early: deep } => format!(
+            "the teeth go {deep:.4}mm into each other beside the place where their flanks push, with the play of {play:.4}mm \
+             in equal parts on both sides"
+        ),
+    };
+    let own = forms[1 - small].teeth;
+    let rule = match forms[1 - small].ring {
         true => format!(
-            "{how}: a gear with {teeth} teeth does not roll freely in a ring gear with {}. A ring needs about 9 teeth more \
-             than the gear in it, and that gear not too few{instead}{tips}",
-            forms[1 - small].teeth
+            "a gear with {teeth} teeth does not roll freely in a ring gear with {own}, which needs about 9 teeth more \
+             than the gear in it, and that gear not too few"
         ),
-        false => format!(
-            "{how}: the tips of a gear with {} teeth dig into the roots of one with {teeth}. Give the small gear more \
-             teeth{instead}{tips}",
-            forms[1 - small].teeth
-        ),
-    }
+        false => format!("the tips of the gear with {own} teeth go into the roots of the one with {teeth}"),
+    };
+    let helps: Vec<String> = [more_play, moved, other, tips]
+        .into_iter()
+        .flatten()
+        .collect();
+    let helps = match helps.is_empty() {
+        true => "Take other tooth counts".to_string(),
+        false => format!("Any of these is enough: {}", helps.join("; ")),
+    };
+    format!("{how}: {rule}. {helps}")
 }
 
 /// How many teeth more or fewer are tried for a gear that digs in.
@@ -551,7 +606,8 @@ const MOST_TOUCHES: usize = 1_000_000;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Hold {
     /// All the way. A pair of teeth touches over so many pitches, the mean of all pairs on the way: the contact ratio.
-    Whole { ratio: f64 },
+    /// Tips touch up to `early` mm (along the pitch circles) before the flanks would.
+    Whole { ratio: f64, early: f64 },
     /// Not all the way: the gap that is nearest to where the gears are drawn.
     Gap(Gap),
     /// They cannot turn: what the message says.
@@ -880,14 +936,15 @@ impl GearDrive {
         gap(0).min(gap(1))
     }
 
-    /// Whether material of the one gear comes where the other one has some: what the message says. `Err`: too many teeth.
+    /// How much (mm) tips touch before the flanks would, or what keeps the gears from turning: material of the one gear comes
+    /// where the other one has some.
     fn blocks(
         &self,
         facing: &Facing,
         distance: f64,
         outlines: [&Outline; 2],
         turn: Option<[f64; 2]>,
-    ) -> Result<Option<String>, ()> {
+    ) -> Result<f64, Hold> {
         let rolling = Rolling {
             gears: outlines,
             distance,
@@ -913,7 +970,7 @@ impl GearDrive {
                     tip.into_iter()
                 };
                 let which: Vec<String> = [0, 1].into_iter().flat_map(name).collect();
-                return Ok(Some(format!(
+                return Err(Hold::Blocked(format!(
                     "the tips of the teeth stand {:.4}mm in the roots of the other gear{when} (tips of {}, the axes \
                      {distance:.4}mm apart): move the axes {}, or turn the tips off",
                     -gap,
@@ -922,8 +979,14 @@ impl GearDrive {
                 )));
             }
         }
-        let deep = self.deep(outlines, facing, distance, turn).ok_or(())?;
-        Ok((deep > 0.0).then(|| digs_in(self, facing, distance, outlines, deep)))
+        match self.rolls(outlines, facing, distance, turn) {
+            None => Err(Hold::TooMany),
+            Some(Rolls::Free { early }) => Ok(early),
+            Some(rolls) => {
+                let why = digs_in(self, facing, distance, outlines, rolls);
+                Err(Hold::Blocked(why))
+            }
+        }
     }
 
     /// Whether the teeth of the finished gears hold each other while the first gear turns from `turn[0]` to
@@ -944,11 +1007,10 @@ impl GearDrive {
         let facing = self.facing(frames);
         let sits = self.geometry(frames);
         let distance = sits.distance;
-        match self.blocks(&facing, distance, outlines, turn) {
-            Err(()) => return Hold::TooMany,
-            Ok(Some(why)) => return Hold::Blocked(why),
-            Ok(None) => {}
-        }
+        let early = match self.blocks(&facing, distance, outlines, turn) {
+            Ok(early) => early,
+            Err(hold) => return hold,
+        };
         let off = sits.phase * self.working_angle(distance).cos();
         let mut ratio = f64::INFINITY;
         let mut gap: Option<Gap> = None;
@@ -968,7 +1030,7 @@ impl GearDrive {
         }
         match gap {
             Some(gap) => Hold::Gap(gap),
-            None => Hold::Whole { ratio },
+            None => Hold::Whole { ratio, early },
         }
     }
 

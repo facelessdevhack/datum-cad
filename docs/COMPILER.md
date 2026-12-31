@@ -22,7 +22,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     eval/text.rs             `Text` values: literals, `label`, the numbers printed in a text and their tracking (`ParamRecord::texts`)
     eval/font.rs             the fonts a module binds with `import_font`, read by module.rs (E0544)
     param/ (mod.rs expr.rs)  parametric export, phase 1: the hash-consed expression graph over a part fn's parameters + the evaluator's symbolic shadow of every number, guards, structural params (`Design::param`, `compile_parametric`, E0901); text_widths.rs: which numbers hold the width of a text, found by moving the width
-    gear.rs gear/            involute gears (spur, helical, ring): numbers, limits, outlines (roll.rs: whether two dig into each other while they roll)
+    gear.rs gear/            involute gears (spur, helical, ring): numbers, limits, outlines (roll.rs: whether two go into each other or jam while they roll)
     gear_drive.rs            `gear_drive(a, b)`: the two gears, the pitch point they share (`Pitch::senses`: the one rule for which way they turn each other); each kind of pair is a file that answers `pitch` and `misfit`
     gear_drive/              parallel.rs: gears on parallel axes, one formula for outer pairs, rings and helical teeth: distance, play, phase, the teeth that touch along the way; planets.rs: a part that meshes twice; flanks.rs: the flanks that the finished part still has, read off the kernel's triangles; section.rs: the outline of all its material where the other gear is; meshing.rs: whether the finished parts hold each other over the whole way (`Teeth`, E0526)
     module.rs                Go-style module loader (import, pub visibility)

@@ -5029,13 +5029,21 @@ the same helix angle by opposite hands, a gear in a ring gear the same angle by 
 play: a pivot beside the axis of its gear brings the axes up to 0.004 mm nearer to each other's teeth in a turn. The message has the number
 that is off and the one to write.
 
-`the teeth go … into each other beside the place where they push each other`: what `datum assembly` finds when it rolls the
-outlines of the finished gears on each other, with the play in the middle and taken up to either side, and with the axes 0.004 mm
-nearer and farther. A ring gear needs about 9 teeth more than the gear in it; the roots of a gear with few teeth stand where the
-tips of a large one go (12 teeth beside 60 are too few, 14 are enough). More `backlash` does not help: when one gear pushes the
-other, their flanks stand as without any. **Fix:** the tooth count that the message names, or tips turned down to the radius
-that it names (`intersect` with a cylinder; `cut` one out of a ring gear). Tips count as they are on the finished part, over the
-width that both gears share and on the teeth that come into mesh on the way of the train.
+`datum assembly` rolls the outlines of the finished gears on each other, also with the axes 0.004 mm nearer and farther. Two
+things are refused, each with numbers of which any one is enough:
+
+- `the teeth go … into each other beside the place where their flanks push`, with the play in equal parts on both sides: the tips
+  of a large gear go into the roots of one with few teeth, or a gear does not fit its ring. Up to 0.002 mm are let pass. **Fix:**
+  more `backlash`, or the axes at the distance that the message names; another tooth count; or tips turned down to the radius
+  that it names (`intersect` with a cylinder; `cut` one out of a ring gear).
+- `where one gear pushes the other the tips of their teeth meet end on`: a ring gear with too few teeth more than the gear in it (it
+  needs about 9 more). When the ring pushes, the next tip comes on the end of a tooth instead of into the space, and nothing there
+  turns the gears apart. More `backlash` does not help: the flanks that push stand as without any. **Fix:** the tooth count or the
+  tips that the message names.
+
+Tips that only touch before the flanks do are no error: the report says by how much (10 teeth on 20: 0.009 mm), and the driven
+gear is ahead by that at each tooth. Tips count as they are on the finished part, over the width that both gears share and on the
+teeth that come into mesh on the way of the train.
 
 `the tips of the teeth stand … in the roots of the other gear`: the same tips against the roots, also with the axes 0.004 mm nearer.
 

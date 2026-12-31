@@ -290,6 +290,50 @@ const DEPTH_MM: f64 = 1e-4;
 /// The most teeth that are rolled through the mesh.
 const MOST_PASSES: f64 = 1e6;
 
+/// What the corners of two gears do that go into the mate when one gear pushes the other, the play all on one side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pushed {
+    /// They push the driven gear ahead of where the flanks would hold it, by up to so much (mm along the pitch circles).
+    Ahead(f64),
+    /// One meets a face that goes round with its gear and gives way to nothing, such as the end of a tooth: the driven gear
+    /// would have to be so much (mm) ahead at once.
+    Stuck(f64),
+}
+
+/// The friction (tangent) against which a corner still has to push the driven gear aside.
+const FRICTION: f64 = 0.5;
+
+/// A corner this deep (mm) in the mate touches it.
+const TOUCHES_MM: f64 = 1e-6;
+
+/// The most steps out of the mate at one place.
+const MOST_STEPS_OUT: usize = 400;
+
+/// How many places of a tooth pitch are looked at, and into how many parts the way between two of them is cut where the
+/// gears move against each other in it.
+const PLACES: f64 = 400.0;
+const PARTS: f64 = 64.0;
+
+/// A corner of a gear on its way past the mate.
+#[derive(Clone, Copy, Debug)]
+struct Corner {
+    own: usize,
+    /// The teeth of the mate round the one that it meets.
+    beside: [usize; 2 * BESIDE as usize + 1],
+    angle: f64,
+    r: f64,
+    /// The turns of its gear in which it is where the mate has teeth.
+    turns: [f64; 2],
+}
+
+/// The corners of a tooth that go too deep into the mate while it passes. Its gear has turned by `from + rate · τ` from where
+/// the tooth is where the gears touch, when the first gear has by `τ`.
+struct Passing<'a> {
+    corners: &'a [Corner],
+    from: f64,
+    rate: f64,
+}
+
 impl Rolling<'_> {
     fn ring(&self, gear: usize) -> bool {
         self.gears[gear].ring
@@ -323,6 +367,27 @@ impl Rolling<'_> {
         k.rem_euclid(self.gears[own].of.len() as i64) as usize
     }
 
+    /// The angle (to either side of where the gears touch) up to which a tooth of gear `own` can be where the mate has some.
+    fn far(&self, own: usize) -> f64 {
+        let gear = self.gears[own];
+        let radii = gear.kinds.iter().flat_map(|k| &k.polar).map(|c| c[1]);
+        let windows = radii.filter_map(|r| self.window(own, r));
+        windows.fold(0.0, f64::max) + 0.5 * gear.pitch()
+    }
+
+    /// The `k`-th tooth of gear `own` and those that it meets.
+    fn meeting(&self, own: usize, shift: f64, k: i64) -> Meeting {
+        let (gear, mate) = (self.gears[own], self.gears[1 - own]);
+        // Where the mate has turned to when this tooth is there.
+        let turned =
+            -(self.angle[own] + k as f64 * gear.pitch()) * self.rate(1 - own) / self.rate(own);
+        let first = self.first(own, shift);
+        let facing = ((first - self.angle[1 - own] - turned) / mate.pitch()).round() as i64;
+        let beside =
+            std::array::from_fn(|j| mate.of[self.tooth(1 - own, facing + j as i64 - BESIDE)]);
+        (gear.of[self.tooth(own, k)], beside)
+    }
+
     /// The teeth of gear `own` that pass where the gears touch while the first gear turns over `way` (`None`: any
     /// angle), each with the turns of its gear in which it does so, counted from its middle. Each kind of meeting once
     /// where it is not at an end of the way. `None`: too many.
@@ -334,21 +399,7 @@ impl Rolling<'_> {
     ) -> Option<Vec<(Meeting, [f64; 2])>> {
         let (gear, mate) = (self.gears[own], self.gears[1 - own]);
         let any = [f64::NEG_INFINITY, f64::INFINITY];
-        let radii = || gear.kinds.iter().flat_map(|k| &k.polar).map(|c| c[1]);
-        let widest = radii()
-            .filter_map(|r| self.window(own, r))
-            .fold(0.0, f64::max);
-        let far = widest + 0.5 * gear.pitch();
-        let first = self.first(own, shift);
-        let meeting = |k: i64| -> Meeting {
-            // Where the mate has turned to when this tooth is there.
-            let turned =
-                -(self.angle[own] + k as f64 * gear.pitch()) * self.rate(1 - own) / self.rate(own);
-            let facing = ((first - self.angle[1 - own] - turned) / mate.pitch()).round() as i64;
-            let beside =
-                std::array::from_fn(|j| mate.of[self.tooth(1 - own, facing + j as i64 - BESIDE)]);
-            (gear.of[self.tooth(own, k)], beside)
-        };
+        let far = self.far(own);
         let of_way = way.map(|w| {
             let ends = w.map(|t| t * self.rate(own) + self.angle[own]);
             [ends[0].min(ends[1]), ends[0].max(ends[1])]
@@ -375,7 +426,7 @@ impl Rolling<'_> {
             if turns[1] < -far || turns[0] > far {
                 continue;
             }
-            let meeting = meeting(k);
+            let meeting = self.meeting(own, shift, k);
             if turns[0] > -far || turns[1] < far {
                 out.push((meeting, turns));
             } else if whole.insert(meeting, ()).is_none() {
@@ -432,25 +483,43 @@ impl Rolling<'_> {
         let mut deepest = enough;
         for own in [0, 1] {
             for (meeting, turns) in self.passes(own, shift, way)? {
-                self.pass(own, &meeting, self.first(own, shift), turns, &mut deepest);
+                for corner in self.corners(own, &meeting, turns) {
+                    self.pass(&corner, self.first(own, shift), &mut deepest);
+                }
             }
         }
         Some(if deepest > enough { deepest } else { 0.0 })
     }
 
-    /// Rolls one tooth of gear `own` past its mate.
-    fn pass(
-        &self,
+    /// The corners of a tooth of gear `own` that come where the mate has teeth in `turns`.
+    fn corners<'a>(
+        &'a self,
         own: usize,
-        (kind, beside): &Meeting,
-        first: f64,
+        (kind, beside): &'a Meeting,
         turns: [f64; 2],
-        deepest: &mut f64,
-    ) {
-        let d = self.distance;
-        let [own_teeth, others] = [own, 1 - own].map(|k| self.gears[k].count());
-        // (The mate turns so much for one turn of this gear.)
-        let rate = -own_teeth / others;
+    ) -> impl Iterator<Item = Corner> + 'a {
+        let corners = self.gears[own].kinds[*kind].polar.iter();
+        corners.filter_map(move |corner| {
+            let (angle, r) = (self.seen(own, corner[0]), corner[1]);
+            let window = self.window(own, r)?;
+            let turns = [
+                (-window - angle).max(turns[0]),
+                (window - angle).min(turns[1]),
+            ];
+            (turns[0] <= turns[1]).then_some(Corner {
+                own,
+                beside: *beside,
+                angle,
+                r,
+                turns,
+            })
+        })
+    }
+
+    /// How deep (mm) a corner lies in the mate when its gear has turned by `turn` and the mate stands at `mate`, how far it
+    /// is from the mate's axis, and how far from where the pitch circles touch.
+    fn place(&self, corner: &Corner, turn: f64, mate: f64) -> [f64; 3] {
+        let (own, d) = (corner.own, self.distance);
         let ahead = if self.is_ahead(own) { 1.0 } else { -1.0 };
         // The mate sees where it is touched the other way, but for a ring and the gear in it.
         let facing = if self.ring(0) != self.ring(1) {
@@ -458,33 +527,240 @@ impl Rolling<'_> {
         } else {
             -1.0
         };
+        let [x, y] = at([turn + corner.angle, corner.r]);
+        let seen = [facing * (x - ahead * d), facing * y];
+        let from_axis = seen[0].hypot(seen[1]);
+        let angle = seen[1].atan2(seen[0]) - mate;
+        let depth = self.depth_in(1 - own, &corner.beside, angle, from_axis);
         // The gears turn against each other about where their pitch circles touch.
-        let rolls = d * (own_teeth / (own_teeth + others)).abs();
-        for corner in &self.gears[own].kinds[*kind].polar {
-            let (angle, r) = (self.seen(own, corner[0]), corner[1]);
-            let Some(window) = self.window(own, r) else {
-                continue;
-            };
-            let from = (-window - angle).max(turns[0]);
-            let to = (window - angle).min(turns[1]);
-            if from > to {
+        [depth, from_axis, (x - self.rolls_at(own)).hypot(y)]
+    }
+
+    /// How far (mm along the pitch circles) the gears stand off each other for a `shift` of 1.
+    fn along_pitch(&self) -> f64 {
+        self.distance / (self.gears[0].count() + self.gears[1].count()).abs()
+    }
+
+    /// The radius (mm) at which gear `own` rolls on the other one.
+    fn rolls_at(&self, own: usize) -> f64 {
+        let [own_teeth, others] = [own, 1 - own].map(|k| self.gears[k].count());
+        self.distance * (own_teeth / (own_teeth + others)).abs()
+    }
+
+    /// The turn of the mate for one of gear `own`.
+    fn mate_rate(&self, own: usize) -> f64 {
+        -self.gears[own].count() / self.gears[1 - own].count()
+    }
+
+    /// Rolls a corner past the mate, which stands at `first` when the corner's tooth is where the gears touch.
+    fn pass(&self, corner: &Corner, first: f64, deepest: &mut f64) {
+        let rate = self.mate_rate(corner.own);
+        let [from, to] = corner.turns;
+        let mut left = vec![(0.5 * (from + to), 0.5 * (to - from))];
+        while let Some((turn, half)) = left.pop() {
+            let [depth, _, away] = self.place(corner, turn, first + rate * turn);
+            *deepest = deepest.max(depth);
+            // How far the corner gets against the mate over `half` more, either way.
+            let far = (1.0 - rate).abs() * (away + corner.r * half) * half;
+            if depth + far > *deepest + DEPTH_MM {
+                left.push((turn - 0.5 * half, 0.5 * half));
+                left.push((turn + 0.5 * half, 0.5 * half));
+            }
+        }
+    }
+
+    /// What the corners do that go deeper than `enough` (mm) into the mate with the gears `shift` off the middle of their
+    /// play (as in [`Self::depth`]), where one gear pushes the other at that end of it, whichever does and whichever way
+    /// they turn. `None`: too many teeth pass.
+    pub fn pushed(&self, shift: f64, way: Option<[f64; 2]>, enough: f64) -> Option<Pushed> {
+        let any = [f64::NEG_INFINITY, f64::INFINITY];
+        let pitch = self.gears[0].pitch();
+        let count = |k: usize| self.gears[k].of.len() as i128;
+        let (from, to) = match way {
+            Some([lo, hi]) => (lo / pitch, hi / pitch),
+            None if self.gears.iter().all(|g| g.kinds.len() == 1) => (0.0, 1.0),
+            None => (0.0, (count(0) / gcd(count(0), count(1)) * count(1)) as f64),
+        };
+        if !(to - from).is_finite() || to - from > MOST_PASSES {
+            return None;
+        }
+        // Where the tooth `k` of either gear is for a turn of the first one, the second one standing by `shift`.
+        let from_of = |own: usize, k: i64| {
+            let k = k as f64 * self.gears[own].pitch();
+            match own {
+                0 => self.angle[0] + k,
+                _ => {
+                    let drawn = self.angle[1];
+                    let there = self.first(0, shift) + self.rate(1) * self.angle[0];
+                    let mate = self.gears[1].pitch();
+                    there - ((there - drawn) / mate).round() * mate + k
+                }
+            }
+        };
+        let mut deep: BTreeMap<(usize, Meeting), Vec<Corner>> = BTreeMap::new();
+        let mut known: BTreeMap<Vec<(usize, Meeting)>, ()> = BTreeMap::new();
+        let mut ahead: f64 = 0.0;
+        for cell in from.floor() as i64..to.ceil() as i64 {
+            let whole = [cell as f64 * pitch, (cell + 1) as f64 * pitch];
+            // (A little more than a pitch, so that nothing happens between two of them.)
+            let begins = whole[0] - 0.02 * pitch;
+            let [least, most] = way.unwrap_or(any);
+            let part = [begins.max(least), whole[1].min(most)];
+            let mut teeth: Vec<(usize, Meeting, f64)> = Vec::new();
+            for own in [0, 1] {
+                let (far, rate) = (self.far(own), self.rate(own));
+                let turned = part.map(|turn| from_of(own, 0) + rate * turn);
+                let ends = [turned[0].min(turned[1]), turned[0].max(turned[1])];
+                let each = self.gears[own].pitch();
+                let first = ((-far - ends[1]) / each).ceil() as i64;
+                let last = ((far - ends[0]) / each).floor() as i64;
+                let there =
+                    (first..=last).map(|k| (own, self.meeting(own, shift, k), from_of(own, k)));
+                teeth.extend(there);
+            }
+            for (own, meeting, _) in &teeth {
+                deep.entry((*own, *meeting)).or_insert_with(|| {
+                    let mut corners: Vec<Corner> = self.corners(*own, meeting, any).collect();
+                    corners.retain(|corner| {
+                        let mut deepest = enough;
+                        self.pass(corner, self.first(*own, shift), &mut deepest);
+                        deepest > enough
+                    });
+                    corners
+                });
+            }
+            let is_whole = part == [begins, whole[1]];
+            let kinds = teeth.iter().map(|(own, meeting, _)| (*own, *meeting));
+            if is_whole && known.insert(kinds.collect(), ()).is_some() {
                 continue;
             }
-            let mut left = vec![(0.5 * (from + to), 0.5 * (to - from))];
-            while let Some((turn, half)) = left.pop() {
-                let [x, y] = at([turn + angle, r]);
-                let mate = [facing * (x - ahead * d), facing * y];
-                let seen = mate[1].atan2(mate[0]) - first - rate * turn;
-                let depth = self.depth_in(1 - own, beside, seen, mate[0].hypot(mate[1]));
-                *deepest = deepest.max(depth);
-                // How far the corner gets against the mate over `half` more, either way.
-                let far = (1.0 - rate).abs() * ((x - rolls).hypot(y) + r * half) * half;
-                if depth + far > *deepest + DEPTH_MM {
-                    left.push((turn - 0.5 * half, 0.5 * half));
-                    left.push((turn + 0.5 * half, 0.5 * half));
+            let passing: Vec<Passing> = (teeth.iter())
+                .map(|(own, meeting, from)| Passing {
+                    corners: &deep[&(*own, *meeting)],
+                    from: *from,
+                    rate: self.rate(*own),
+                })
+                .filter(|p| !p.corners.is_empty())
+                .collect();
+            if passing.is_empty() {
+                continue;
+            }
+            for on in [1.0, -1.0] {
+                match self.push(&passing, part, shift, on, enough) {
+                    Pushed::Ahead(by) => ahead = ahead.max(by),
+                    stuck => return Some(stuck),
                 }
             }
         }
+        Some(Pushed::Ahead(ahead))
+    }
+
+    /// Follows the corners while the first gear turns over `part` the way `on`. How far the driven gear has to be ahead for all
+    /// to be out of the mate may grow with the way that a corner makes against it: by no more than what a face lets it that
+    /// can still be pushed aside against [`FRICTION`].
+    fn push(
+        &self,
+        passing: &[Passing],
+        part: [f64; 2],
+        shift: f64,
+        on: f64,
+        enough: f64,
+    ) -> Pushed {
+        let whole = part[1] - part[0];
+        let start = if on > 0.0 { part[0] } else { part[1] };
+        let there = |gone: f64| self.ahead(passing, start + on * gone, shift, on);
+        let whole_play = 2.0 * shift.abs() * self.along_pitch();
+        let steepest = 1.0f64.hypot(1.0 / FRICTION);
+        let most = self.gears[0].pitch() / PLACES;
+        let least = most / PARTS;
+        // (Where the way begins the driven gear is ahead already.)
+        let (mut may, _) = there(0.0);
+        let (mut gone, mut step, mut ahead) = (0.0, most, may);
+        while gone < whole {
+            let next = (gone + step).min(whole);
+            let (by, speed) = there(next);
+            let let_by = may + steepest * speed * (next - gone);
+            if by > let_by + enough {
+                // (Up to where it is out of that face.)
+                let (mut by, mut at) = (by, next);
+                while at < whole {
+                    at += least;
+                    let (more, speed) = there(at);
+                    if more <= by + steepest * speed * least || more >= whole_play {
+                        break;
+                    }
+                    by = more;
+                }
+                return Pushed::Stuck(by);
+            }
+            if by - may > 0.5 * enough && step > least {
+                step *= 0.5;
+                continue;
+            }
+            ahead = ahead.max(by);
+            may = by.min(let_by);
+            gone = next;
+            step = (2.0 * step).min(most);
+        }
+        Pushed::Ahead(ahead)
+    }
+
+    /// How far (mm along the pitch circles) the driven gear has to be ahead for all corners to be out of the mate where the
+    /// first gear, turning the way `on`, has turned by `turn`; and how fast the corner that asks for it goes against the
+    /// mate (mm for a turn of 1).
+    fn ahead(&self, passing: &[Passing], turn: f64, shift: f64, on: f64) -> (f64, f64) {
+        // The gear that lags at this end of the play is the driven one.
+        let driven = if self.gears[0].count() * on * shift < 0.0 {
+            0
+        } else {
+            1
+        };
+        let mut most = (0.0, 0.0);
+        for tooth in passing {
+            let own_turn = tooth.from + tooth.rate * turn;
+            for corner in tooth.corners {
+                if !(corner.turns[0] <= own_turn && own_turn <= corner.turns[1]) {
+                    continue;
+                }
+                let rate = self.mate_rate(corner.own);
+                let mate = self.first(corner.own, shift) + rate * own_turn;
+                let by = self.out_of(corner, own_turn, mate, driven, shift);
+                if by > most.0 {
+                    let [_, _, away] = self.place(corner, own_turn, mate);
+                    most = (by, (tooth.rate * (1.0 - rate)).abs() * away);
+                }
+            }
+        }
+        most
+    }
+
+    /// How far (mm along the pitch circles, up to twice the way to the middle of the play) the gear `driven` has to be ahead
+    /// for one corner to be out of the mate.
+    fn out_of(&self, corner: &Corner, turn: f64, mate: f64, driven: usize, shift: f64) -> f64 {
+        let long = self.along_pitch();
+        let most = 2.0 * shift.abs() * long;
+        let teeth = self.gears[driven].count();
+        let mut by = 0.0;
+        for _ in 0..MOST_STEPS_OUT {
+            let turned = -shift.signum() * by / long / teeth;
+            let [depth, from_axis, _] = match driven == corner.own {
+                true => self.place(corner, turn + turned, mate),
+                false => self.place(corner, turn, mate + turned),
+            };
+            if depth <= TOUCHES_MM {
+                return by;
+            }
+            let lever = if driven == corner.own {
+                corner.r
+            } else {
+                from_axis
+            };
+            by += (depth * self.rolls_at(driven) / lever).max(DEPTH_MM);
+            if by >= most {
+                break;
+            }
+        }
+        most
     }
 
     /// How deep (mm) a point lies in gear `own`, negative outside of it: `r` mm from its axis and `angle` from the middle

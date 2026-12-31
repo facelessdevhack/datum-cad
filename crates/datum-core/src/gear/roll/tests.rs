@@ -144,3 +144,63 @@ fn a_corner_that_goes_in_between_two_places_is_found() {
     let deep = dig(&ring, &inside, 3.5).unwrap();
     assert!((deep - 0.00327).abs() < 1.5e-4, "{deep}");
 }
+
+/// `ring` (of module 1) with the edges of its tips cut off, `high` mm along the flank and `degrees` from the end of the tooth.
+fn bevelled(ring: &GearTeeth, high: f64, degrees: f64) -> Outline {
+    let mut of = Outline::drawn(ring);
+    let (tip, half) = (ring.radii().addendum, PI / f64::from(ring.teeth));
+    let whole = &of.kinds[0].polar;
+    let behind = whole.iter().rposition(|c| c[1] > tip + high).unwrap();
+    let [a, b] = [whole[behind], whole[behind + 1]];
+    let ends = a[0] + (a[1] - tip - high) / (a[1] - b[1]) * (b[0] - a[0]);
+    let land = ends + high / degrees.to_radians().tan() / tip;
+    let mut polar = vec![[-half, tip], [-land, tip], [-ends, tip + high]];
+    polar.extend(whole.iter().filter(|c| c[1] > tip + high));
+    polar.extend([[ends, tip + high], [land, tip], [half, tip]]);
+    of.kinds[0] = Tooth::new(polar);
+    of
+}
+
+// Value: protects=a tip that comes on the end of a tooth jams, one that meets a face it can push aside does not; fails_when=how
+// deep a corner goes in is asked instead of how it comes out; why_new=play at one end is let pass now; seam=Rolling::pushed
+// Expected: exact involutes outside of datum, the free turns of the ring at 1600 places of a pitch: 33 teeth in 40 take 0.0744 mm
+// of the play at once, 0.0384 mm bit by bit with edges cut off 0.1 mm high, and a step of 0.03 mm is left with 0.05 mm. By hand:
+// a face at the angle a to the end of a tooth is pushed aside against a friction of 0.5 if tan a > 0.5, from 26.6 degrees on.
+#[test]
+fn a_tip_that_meets_the_end_of_a_tooth_jams() {
+    let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.3, false));
+    let inside = Outline::drawn(&inside);
+    let pushed = |ring: &Outline| {
+        let both = |gears: [&Outline; 2]| {
+            let rolling = Rolling {
+                gears,
+                distance: 3.5,
+                angle: [0.0; 2],
+                over: false,
+            };
+            // Half of the play of 0.3 mm, as a turn times the teeth: 7 teeth, 3.5 mm.
+            [0.3, -0.3].map(|shift| rolling.pushed(shift, None, 0.002).unwrap())
+        };
+        let [a, b] = both([ring, &inside]);
+        let [c, d] = both([&inside, ring]);
+        [a, b, c, d]
+    };
+    for (outline, right) in [
+        (Outline::drawn(&ring), Pushed::Stuck(0.0744)),
+        (bevelled(&ring, 0.05, 45.0), Pushed::Stuck(0.03)),
+        (bevelled(&ring, 0.1, 20.0), Pushed::Stuck(0.0)),
+        (bevelled(&ring, 0.1, 30.0), Pushed::Ahead(0.0384)),
+        (bevelled(&ring, 0.1, 45.0), Pushed::Ahead(0.0384)),
+    ] {
+        for got in pushed(&outline) {
+            match (got, right) {
+                (Pushed::Stuck(_), Pushed::Stuck(0.0)) => {}
+                (Pushed::Stuck(got), Pushed::Stuck(right))
+                | (Pushed::Ahead(got), Pushed::Ahead(right)) => {
+                    assert!((got - right).abs() < 2e-3, "{got}, right is {right}")
+                }
+                _ => panic!("{got:?}, right is {right:?}"),
+            }
+        }
+    }
+}

@@ -415,15 +415,22 @@ fn a_shoulder_above_the_other_gear_is_no_tip_in_it() {
 
 // Value: protects=tips whose edges are cut off as they are in real gears are what is left of them; fails_when=a tooth is taken
 // for as wide at its tip as it is drawn; why_new=tips are read off the material; seam=MotionReport::teeth
-// Expected: 10 on 20 teeth go 0.0081 mm into each other, with the edges of the wheel's tips cut off 0.2 mm deep nowhere.
+// Expected: the drawn gears of 10 and 20 teeth lose 0.0085 mm of their play to the tips (`gear_drive/tests.rs`), with the edges
+// of the wheel's tips cut off 0.2 mm deep nothing.
 #[test]
-fn tips_with_their_edges_cut_off_do_not_dig_in() {
+fn tips_that_touch_first_are_told_and_with_their_edges_cut_off_are_not() {
     let mut pair = Pair::new([10, 20], 15.0).over(-20.0, 20.0);
     pair.then = [
         "return spur_gear(1mm, 10, 20deg, 4mm, 0.05mm);".into(),
         "return spur_gear(1mm, 20, 20deg, 4mm, 0.05mm);".into(),
     ];
-    pair.fails(&["dig into the roots"]);
+    pair.passes();
+    let says = "Tips touch up to 0.009mm before the flanks do";
+    assert!(
+        pair.teeth().detail.contains(says),
+        "{}",
+        pair.teeth().detail
+    );
     let edge = |tooth: i32, way: i32| {
         format!(
             "rotate(move(rotate(move(box(1mm, 2mm, 8mm), 0mm, -1mm, -2mm), 0, 0, 1, {}deg), 10.9mm, {}mm, 0mm), 0, 0, 1, {}deg)",
@@ -437,4 +444,5 @@ fn tips_with_their_edges_cut_off_do_not_dig_in() {
     let edges = format!("let t = spur_gear(1mm, 20, 20deg, 4mm, 0.05mm); return {cut};");
     pair.then[1] = edges;
     pair.passes();
+    assert!(!pair.teeth().detail.contains("Tips touch"));
 }

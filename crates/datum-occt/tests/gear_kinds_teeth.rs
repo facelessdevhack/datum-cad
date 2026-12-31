@@ -15,6 +15,8 @@ struct Pair {
     spin: f64,
     /// The range of the first pivot (deg).
     range: [f64; 2],
+    /// The diameter (mm) of the hole in an outer gear.
+    hole: f64,
 }
 
 impl Pair {
@@ -24,6 +26,7 @@ impl Pair {
             distance,
             spin: 0.0,
             range: [-3.0, 3.0],
+            hole: 5.6,
         }
     }
 
@@ -42,13 +45,13 @@ impl Pair {
              let pin_a = cylinder(5mm, 10mm, z); let pin_b = move(cylinder(5mm, 10mm, z), {d}mm, 0mm, 0mm);\n    \
              let plate = fuse(move(box(80mm, 40mm, 3mm), -20mm, -20mm, -4mm), move(cylinder(5mm, 12mm, z), 0mm, 0mm, -2mm), \
              move(cylinder(5mm, 12mm, z), {d}mm, 0mm, -2mm));\n    \
-             let hole = move(cylinder(5.6mm, 20mm, z), 0mm, 0mm, -5mm);\n    \
+             let hole = move(cylinder({}mm, 20mm, z), 0mm, 0mm, -5mm);\n    \
              let a = {a};\n    \
              let b = move(rotate({b}, 0, 0, 1, {}deg), {d}mm, 0mm, 0mm);\n    \
              pivot(provide(plate.a, Seat {{ d: 5mm }}, pin_a), provide(a.bore, Seat {{ d: 5.6mm }}, pin_a), {lo}deg, {hi}deg);\n    \
              pivot(provide(plate.b, Seat {{ d: 5mm }}, pin_b), provide(b.bore, Seat {{ d: 5.6mm }}, pin_b));\n    \
              gear_drive(a, b);\n    emit assembly(plate, a, b); }}\n",
-            self.spin
+            self.hole, self.spin
         );
         let result = compile(&source);
         assert!(result.accepted(), "{:#?}\n{source}", result.diagnostics);
@@ -251,5 +254,33 @@ fn a_helical_planet_holds_in_a_helical_ring_of_its_hand() {
 #[test]
 fn a_ring_gear_with_too_few_teeth_more_than_its_planet_is_refused_with_the_number() {
     let planet = "spur_gear(1mm, 53, 20deg, 4mm, 0.05mm)";
-    Pair::new(RING, planet, 3.5).fails(&["9 teeth more", "51 teeth on it would do"]);
+    Pair::new(RING, planet, 3.5).fails(&["9 teeth more", "51 teeth on the second gear"]);
+}
+
+/// 32 teeth thinned by 0.1 mm in a ring of 40, 4 mm apart, the tips turned down to 16.9 mm but for one tooth at `kept` (deg).
+fn in_forty(kept: Option<f64>) -> Pair {
+    let inside = "move(cylinder(33.8mm, 8mm, z), 0mm, 0mm, -2mm)";
+    let left = kept.map_or(inside.to_string(), |angle| {
+        format!("fuse({inside}, rotate(move(box(6mm, 3mm, 8mm), 14mm, -1.5mm, -2mm), 0, 0, 1, {angle}deg))")
+    });
+    let off = format!("cut(move(cylinder(40mm, 8mm, z), 0mm, 0mm, -2mm), {left})");
+    let planet = format!("cut(spur_gear(1mm, 32, 20deg, 4mm, 0.1mm), {off})");
+    let mut pair = Pair::new(&planet, "ring_gear(1mm, 40, 20deg, 4mm, 50mm)", 4.0);
+    pair.range = [-6.0, 6.0];
+    // (Room for the pin of the ring, too.)
+    pair.hole = 14.0;
+    pair
+}
+
+// Value: protects=a tip that comes on the end of a tooth is found on the finished part, on the teeth that come there; fails_when=
+// the drawn tips are asked, or those beside the line between the axes only; why_new=new; seam=MotionReport::teeth
+// Expected: exact involutes outside of datum: a tip at 17 mm meets the end of a ring's tooth 6.257 pitches of 11.25 degrees
+// (70.4) beside where the gears touch, on either side of it, and at 16.9 mm none does. They touch at 180 degrees.
+#[test]
+fn a_tip_that_comes_on_the_end_of_a_ring_s_tooth_is_refused() {
+    in_forty(None).passes();
+    in_forty(Some(0.0)).passes();
+    for side in [180.0 - 67.5, 180.0 + 67.5] {
+        in_forty(Some(side)).fails(&["end on", "9 teeth more"]);
+    }
 }

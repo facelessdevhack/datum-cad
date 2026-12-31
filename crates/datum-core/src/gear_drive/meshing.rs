@@ -126,7 +126,7 @@ fn teeth_of(
     }
     let (flanks, outlines) = ([&flanks[0], &flanks[1]], [&outlines[0], &outlines[1]]);
     match drive.hold(&way.frames, flanks, outlines, way.turn) {
-        Hold::Whole { ratio } => {
+        Hold::Whole { ratio, early } => {
             let how = match way.turn {
                 Some([lo, hi]) => format!(
                     "over the whole way ({:.2}° to {:.2}° of the first gear)",
@@ -148,9 +148,15 @@ fn teeth_of(
             let turn = |own: usize| {
                 (sits.play / drive.working_radius(own, sits.distance)).to_degrees()
             };
+            let uneven = match early > 0.0 {
+                true => format!(
+                    ". Tips touch up to {early:.3}mm before the flanks do: the drive is that much uneven"
+                ),
+                false => String::new(),
+            };
             let said_of = format!(
                 "the finished teeth hold each other {how}: contact ratio {ratio:.2}, {a} teeth on {b}, play \
-                 {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°)",
+                 {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°){uneven}",
                 sits.play,
                 turn(0),
                 turn(1)
