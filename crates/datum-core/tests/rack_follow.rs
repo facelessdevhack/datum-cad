@@ -247,6 +247,38 @@ fn a_pinion_with_a_pose_of_its_own_or_a_second_rack_is_refused() {
     );
 }
 
+// Value: protects=two stages from the same rack and gear, each with its own finished parts and its own `rack_drive`, are two
+// machines; fails_when=a drive whose parts are in the other machine takes that one's pinion, found by what they are both
+// made from; why_new=the second drive was told that its pinion is driven already; seam=rack seats
+#[test]
+fn two_stages_from_the_same_blanks_each_have_their_own_drive() {
+    let one = carried("rail(a, b, -15mm, 15mm);", "")
+        .replace("machine();", "machine(toothed(), cog(station(8), 0deg), 4mm); emit machine(toothed(), cog(station(8), 0deg), 6mm);")
+        .replace("fn machine()", "fn machine(rack: Solid, gear: Solid, high: Length)")
+        .replace("    let rack = toothed();\n", "")
+        .replace("    let gear = cog(station(8), 0deg);\n", "")
+        .replace("box(100mm, 4mm, 4mm)", "box(100mm, 4mm, high)")
+        .replace("rack_drive(rack, pinion)", "rack_drive(base, pinion)");
+    let shared = one.replace(
+        "emit machine(toothed(), cog(station(8), 0deg), 4mm); emit machine(toothed(), cog(station(8), 0deg), 6mm);",
+        "let rack = toothed(); let gear = cog(station(8), 0deg); emit machine(rack, gear, 4mm); emit machine(rack, gear, 6mm);",
+    );
+    assert_ne!(one, shared);
+    for source in [one, shared] {
+        let found = compile(&source);
+        assert!(found.accepted(), "{:#?}", found.diagnostics);
+        let design = found.design.expect("a design");
+        let driven = found.emits.iter().map(|emit| {
+            let graph =
+                datum_core::assembly::build_graph_for(&design, emit.shape.expect("an assembly"));
+            let coupled = graph.racks.iter().filter(|s| s.tied().is_some());
+            coupled.map(|s| s.drive).collect::<Vec<_>>()
+        });
+        let driven: Vec<Vec<usize>> = driven.collect();
+        assert_eq!(driven, [vec![0], vec![1]]);
+    }
+}
+
 // Value: protects=the order of the calls does not matter; fails_when=the drive is asked for a pivot before it is written;
 // why_new=it had to stand after the pivot; seam=rack seats
 #[test]

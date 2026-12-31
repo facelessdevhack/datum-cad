@@ -53,6 +53,9 @@ pub enum NoTies {
     Absent { joint: bool },
     /// It has both, but not what moves them: another assembly may ([`crate::mechanism::split_drive_diagnostics`]).
     Untied(String),
+    /// It has not what the call names, and what is made from the same rack and gear is driven by another call: the parts
+    /// that this one means may be in another assembly.
+    Taken(String),
     /// What it has is wrong. The second one: where, when it is not the call.
     Wrong(String, Option<Span>),
 }
@@ -122,30 +125,40 @@ pub(crate) fn rack_seats(design: &Design, graph: &AssemblyGraph) -> Vec<RackSeat
         cluster: crate::retention::rigid_clusters(design, graph),
         leads,
     };
-    let mut seats: Vec<RackSeat> = Vec::new();
+    // What a drive names counts before what is only made from the same rack or gear: two stages from the same blanks have
+    // each their own parts, and each its own drive.
+    let mut found: Vec<(bool, usize, [Option<Seated>; 2])> = Vec::new();
     for (drive, d) in design.rack_drives.iter().enumerate() {
+        let seat = |of, shape| crate::seating::seat_of(design, graph, of, shape);
+        let named = [seat(d.rack_on, d.rack), seat(d.gear_on, d.gear)];
+        let by_name = named.iter().all(Option::is_some);
+        let [rack, gear] = named;
         // (What the source names need not be a part itself: a gear that a part was made with.)
-        let seat = |of, shape| {
-            let named = crate::seating::seat_of(design, graph, of, shape);
-            named.or_else(|| crate::seating::seat_of(design, graph, shape, shape))
-        };
-        let on = [seat(d.rack_on, d.rack), seat(d.gear_on, d.gear)];
-        if on.iter().all(Option::is_none) {
-            continue;
+        let on = [
+            rack.or_else(|| seat(d.rack, d.rack)),
+            gear.or_else(|| seat(d.gear, d.gear)),
+        ];
+        if on.iter().any(Option::is_some) {
+            found.push((!by_name, drive, on));
         }
-        let mut ties = scene.ties(d, &on);
+    }
+    found.sort_by_key(|f| (f.0, f.1));
+    let mut seats: Vec<RackSeat> = Vec::new();
+    for (guessed, drive, on) in found {
+        let mut ties = scene.ties(&design.rack_drives[drive], &on);
         if let Ok(new) = &ties {
-            if seats
-                .iter()
-                .filter_map(RackSeat::tied)
-                .any(|t| t.pivot == new.pivot)
-            {
-                let why = "this pinion is already driven by another `rack_drive`";
-                ties = Err(NoTies::Wrong(why.into(), None));
+            let mut known = seats.iter().filter_map(RackSeat::tied);
+            if known.any(|t| t.pivot == new.pivot) {
+                let why = "this pinion is already driven by another `rack_drive`".to_string();
+                ties = Err(match guessed {
+                    true => NoTies::Taken(why),
+                    false => NoTies::Wrong(why, None),
+                });
             }
         }
         seats.push(RackSeat { drive, on, ties });
     }
+    seats.sort_by_key(|s| s.drive);
     seats
 }
 

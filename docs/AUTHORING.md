@@ -1508,7 +1508,8 @@ rack_drive(t.rack, pinion);
 ```
 
 **Printing a guide in sections.** Use one path for the full travel and give `rail_along` the
-part carrying the start of the guide. Clamp the guide sections together with rigid connectors
+part carrying the start of the guide. A rack on it is one `rack_along` over the whole travel, cut apart with
+`intersect` like the guide: `rack_drive` takes one rack, and reads the teeth of all the pieces. Clamp the guide sections together with rigid connectors
 such as `panel_mount`. Give the carriage two short pins spaced along the path so one still
 rides the first groove when the other enters the next. The guide must hold the carriage at every
 `s` it travels: an opening in the groove's walls that both pins fit into at once leaves the run-off

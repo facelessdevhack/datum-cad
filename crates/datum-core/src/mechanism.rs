@@ -1664,7 +1664,7 @@ pub(crate) fn split_drive_diagnostics(
             continue;
         }
         let why = seats().find_map(|s| match (&s.ties, &s.on) {
-            (Err(NoTies::Untied(why)), _) => Some(why.clone()),
+            (Err(NoTies::Untied(why) | NoTies::Taken(why)), _) => Some(why.clone()),
             (Err(NoTies::Absent { joint: true }), [rack, _]) => {
                 let rail = match design.path_rails.iter().any(|r| r.path == d.path) {
                     true => "its `rail_along`",
@@ -1727,7 +1727,7 @@ pub fn rack_drive_diagnostics(
             // A partial view, or a drive coupled nowhere. Which one depends on EVERY emitted
             // deliverable, so the pipeline decides it ([`split_drive_diagnostics`]): never skipped
             // silently.
-            Err(NoTies::Absent { .. } | NoTies::Untied(_)) => continue,
+            Err(NoTies::Absent { .. } | NoTies::Untied(_) | NoTies::Taken(_)) => continue,
         };
         let pose = match drive_pose(design, graph, solved, seat, ties) {
             Ok(x) => x,
@@ -1848,7 +1848,8 @@ pub fn rack_drive_diagnostics(
                     Some(format!(
                         "the range {from:.4}mm .. {to:.4}mm of the `{form}` takes the pinion off the rack: at \
                          {:.4}mm it passes the middle of the gap beyond the rack's {} tooth, where the rack ends — lay \
-                         the rack's teeth over the whole way (`rack_along`'s s0 .. s1), or end the range there",
+                         the rack's teeth over the whole way (`rack_along`'s s0 .. s1; a rack that is printed in pieces is one \
+                         `rack_along`, cut apart), or end the range there",
                         at(edge),
                         if past_last { "last" } else { "first" }
                     ))
@@ -1862,7 +1863,8 @@ pub fn rack_drive_diagnostics(
                      rack's last tooth (at s = {:.4}mm): {} its contact passes the middle of the \
                      gap after that tooth, where the rack ends (half a tooth pitch, {half:.4}mm, \
                      past it), and the range runs on to s = {hi:.4}mm — lay the rack's teeth \
-                     over the whole travel (`rack_along`'s s0 .. s1) or end the `rail_along`'s \
+                     over the whole travel (`rack_along`'s s0 .. s1; a rack that is printed in pieces is \
+                     one `rack_along`, cut apart) or end the `rail_along`'s \
                      range by s = {edge:.4}mm",
                     d.rack_s1,
                     if edge <= lo + 1e-9 {
