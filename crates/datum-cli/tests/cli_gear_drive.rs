@@ -261,7 +261,7 @@ fn the_planetary_gearbox_of_the_examples_is_whole() {
 #[test]
 fn the_worm_drive_of_the_examples_is_whole() {
     let example = include_str!("../../../examples/worm_drive.datum");
-    let (code, out) = assembly("worm", example);
+    let (code, out) = assembly_with(&[], "worm", example);
     assert_eq!(code, Some(0), "{out}");
     for line in [
         // One thread on 30 teeth.
