@@ -59,6 +59,7 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 | `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two, each with a hole and locator of its own |
 | `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw. Pass the same variables you `cut` and `fuse`d, not new calls |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns, counted right-handed from `axle` to `hub` |
+| `gear_drive(a, b)` | holds nothing: two gears that mesh turn each other. Each on a `pivot` of one part, a tooth in a gap, with `backlash`; helical ones are turned in, a `worm` is screwed in past its wheel (`datum help gear_drive`) |
 | `rail(guide, carriage, lo, hi[, at])` | travels and cannot turn: a square bar, a groove with lips, a sleeve; either side may be named first |
 | `slide(rod, part, lo, hi[, at])` | travels on a round rod and can spin: use two |
 | `nest(pocket, part)` · `rest(support, part)` | in a pocket that something closes · set down |
@@ -104,7 +105,7 @@ PASS: clearance(table, lamp) >= 1mm — measured clearance 34.5mm
 `PASS` is about the 34.5 mm as built: compare the 1.5 mm (or a lower `may be down to`) with your limit. Pairs without a requirement stand under
 `PASS: motion`, if nearer than 1 mm; 0 is contact, a stop or a face that slides.
 
-NOT checked: two drives moved TOGETHER, a pivot without a range turning, play, friction, weight
+NOT checked: two drives moved TOGETHER, a pivot without a range turning (but one that turns gears is swept), play, friction, weight
 without a `load`, strength (`--fem`, `datum help 9.2`).
 
 ## Poses and STL files for another program

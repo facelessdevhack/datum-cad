@@ -61,7 +61,8 @@
 //! it ([`Removal::left`]): where such a part is stuck in the end, the order is undecided.
 //!
 //! Only what leaves moves, and what its travel turns (a pinion on the carriage rolls on
-//! the track's rack): everything else still in stands where it is ([`RunView::Leaving`]). The
+//! the track's rack, the gears that a `gear_drive` names with it turn as their teeth say): everything else
+//! still in stands where it is ([`RunView::Leaving`]). The
 //! design's own solver is not asked: it still knows the connectors of the parts that are out,
 //! and a loop one of them closed makes it move the wrong side. A part an earlier maneuver of the
 //! search moved aside stands where that left it.
@@ -80,7 +81,8 @@ use crate::assembly::{
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
 use crate::ir::{ConnectorKind, Design, MechKind};
-use crate::motion_check::{Leaving, PairMotion, RunView, Side};
+use crate::mechanism::gears::Coupling;
+use crate::motion_check::{Leaving, PairMotion, Round, RunView, Side};
 
 /// The gap (mm) the leaving part's box keeps from every other present part's box where its run
 /// out ends ([`run_clear`]).
@@ -857,18 +859,19 @@ pub(crate) fn moved_aside(solved: &SolveResult, maneuvers: &[super::Maneuver]) -
 }
 
 /// One part's run along the path of `rail_along` joint `joint` (`edge`) with what goes with it,
-/// everything else still in standing still but the pinions the run rolls.
+/// everything else still in standing still but the pinions the run rolls and the gears those turn.
 ///
 /// The parts that leave move as ONE rigid body, but for a pinion on them that the standing rack
-/// rolls (and what hangs on it), which also turns about its pivot. That is all [`Side`] tells the
-/// path's bound ([`crate::motion_check`]'s `along`): seen from its own side of the path, a member
-/// moves not at all or turns about a pivot fixed there, by how far the pitch point runs over the
-/// pitch radius; two members of one side therefore move past each other by those turns alone, two
+/// rolls, the gears of its train and what hangs on these, which also turn about their pivots. That is all [`Side`]
+/// tells the path's bound ([`crate::motion_check`]'s `along`): seen from its own side of the path, a member
+/// moves not at all or turns about pivots, the first one fixed there, by how far the pitch points run over the
+/// pitch radii; two members of one side therefore move past each other by those turns alone, two
 /// of different sides by the path's run and turning as well. Which side stands is not asked: the
 /// bound is on their RELATIVE motion.
 ///
 /// The poses are one way to do it, held by hand where nothing forces a part (a pinion off the
-/// rack's teeth, a lever on the carriage): a run certified clear on them can be done.
+/// rack's teeth, a lever on the carriage, the carrier of a differential whose other gear is out): a run certified
+/// clear on them can be done.
 struct Run<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
@@ -885,25 +888,32 @@ struct Run<'a> {
     frames: (Transform, Transform),
     /// How each member moves.
     sides: Vec<Side>,
-    pinions: Vec<Rolled<'a>>,
+    /// Each after the one that holds its pivot.
+    turning: Vec<Turning<'a>>,
+    rails: Vec<Rolling<'a>>,
 }
 
-/// A pinion the leaving part's travel turns, with what hangs on it.
-struct Rolled<'a> {
-    drive: usize,
-    sign: f64,
-    /// Its `rail_along` (another one than the run's where the part rides several), and the
-    /// coordinate there before the run.
+/// A pinion or a gear that the leaving part's travel turns, with what is fixed to it.
+struct Turning<'a> {
+    by: Coupling,
+    /// Its pivot, where that is before the run (its axis the `+Z`), and the member that holds it.
+    pivot: &'a AssemblyEdge,
+    axis: Transform,
+    post: usize,
+    hub: usize,
+    body: Vec<bool>,
+}
+
+/// A `rail_along` whose rack rolls a pinion (another one than the run's where the part rides several), and the
+/// coordinate there before the run.
+struct Rolling<'a> {
     edge: &'a AssemblyEdge,
     joint: usize,
     u_b: f64,
-    /// Its pivot, where that is before the run, and the member that holds it.
-    pivot: &'a AssemblyEdge,
-    axis: [f64; 3],
-    post: usize,
-    pinion: usize,
-    body: Vec<bool>,
 }
+
+/// How far (mm, rad) a gear may stand from where its train has it before the run: far below any play.
+const IN_PLACE: f64 = 1e-4;
 
 /// The edge of `graph` that holds mechanism joint `j`.
 fn edge_of<'a>(design: &Design, graph: &'a AssemblyGraph, j: usize) -> Option<&'a AssemblyEdge> {
@@ -921,6 +931,129 @@ fn path_rail(design: &Design, j: usize) -> Option<&crate::path_rail::PathRailSpe
     match design.mech_joints.get(j)?.kind {
         MechKind::PathRail { rail } => design.path_rails.get(rail),
         _ => None,
+    }
+}
+
+/// Those of `turning` that turn member `k`, the outermost last.
+fn chain_of<'t, 'a>(turning: &'t [Turning<'a>], mut k: usize) -> Vec<&'t Turning<'a>> {
+    let mut chain: Vec<&Turning> = Vec::new();
+    // (Each hangs on an earlier one.)
+    for t in turning.iter().rev() {
+        if t.body[k] {
+            k = t.post;
+            chain.push(t);
+        }
+    }
+    chain.reverse();
+    chain
+}
+
+fn not_placed(pinion: usize) -> String {
+    format!("the pinion #{pinion} it rolls could not be placed")
+}
+
+/// The pinions that the run of what goes `out` rolls and the gears that these turn, each after the one that holds
+/// its pivot, of the members that are `on` and stand as in `now`. `Err`: why they cannot be posed.
+fn turned<'a>(
+    design: &Design,
+    graph: &'a AssemblyGraph,
+    now: &SolveResult,
+    on: &dyn Fn(usize) -> bool,
+    out: &[bool],
+) -> Result<Vec<Turning<'a>>, String> {
+    let together = |all: &[usize]| all.iter().all(|&k| on(k) && out[k] == out[all[0]]);
+    // The pivot, the post and the pinion of a rack drive that the run rolls. (Without its post, or with the
+    // post left behind by its carriage, it is turned by nothing and stands where it is, like any part whose
+    // holder is out.)
+    let rolled = |d: &crate::path_rail::RackDrive| {
+        let rail = edge_of(design, graph, d.rail_joint)?;
+        let pivot = edge_of(design, graph, d.pivot_joint)?;
+        let (post, pinion) = if d.pinion_is_hub {
+            (pivot.a, pivot.b)
+        } else {
+            (pivot.b, pivot.a)
+        };
+        let rolls = on(rail.a) && out[rail.a] != out[rail.b];
+        (rolls && together(&[rail.b, post, pinion])).then_some((pivot, post, pinion))
+    };
+    let drives = &design.rack_drives;
+    let is_rolled = |k: usize| drives.get(k).is_some_and(|d| rolled(d).is_some());
+    let left = crate::mechanism::gears::rolled_by(design, graph, &is_rolled, &together);
+    let mut left = left.ok_or("the gears that it turns hold each other")?;
+    // What goes together: these pivots turn, nothing else does.
+    let pivots: Vec<usize> = left.iter().map(|c| c.pivot).collect();
+    let turns = |e: &AssemblyEdge| {
+        let c = design.connectors.get(e.connector);
+        let joint = c.and_then(|c| c.kind.mech_joint());
+        joint.is_some_and(|j| pivots.contains(&j))
+    };
+    let body_of = |k: usize| {
+        let fast = |e: &AssemblyEdge, _: usize| !turns(e) && !rests(design, e);
+        joined(graph, &[k], &|m| on(m) && out[m] == out[k], &fast)
+    };
+    let mut turning: Vec<Turning> = Vec::new();
+    // First the pinions, then each gear once what holds it is known.
+    let mut pinions = (drives.iter()).filter_map(|d| Some((d.pivot_joint, rolled(d)?)));
+    loop {
+        let pinion = pinions.next();
+        let is_pinion = pinion.is_some();
+        let holds = |k: usize| turning.iter().any(|t| t.body[k] || body_of(t.post)[k]);
+        let gear = |c: &Coupling| {
+            let e = edge_of(design, graph, c.pivot)?;
+            match (holds(e.a), holds(e.b)) {
+                (true, _) => Some((c.pivot, (e, e.a, e.b))),
+                (_, true) => Some((c.pivot, (e, e.b, e.a))),
+                _ => None,
+            }
+        };
+        let next = pinion.or_else(|| left.iter().find_map(gear));
+        let Some((joint, (pivot, post, hub))) = next else {
+            return Ok(turning);
+        };
+        let Some(k) = left.iter().position(|c| c.pivot == joint) else {
+            continue;
+        };
+        let by = left.remove(k);
+        let body = body_of(hub);
+        // What that is tied to and does not turn with it: its own post, a part of the other side,
+        // another pinion or gear or its post.
+        let across = graph
+            .edges
+            .iter()
+            .filter(|e| on(e.a) && on(e.b) && out[e.a] != out[e.b] && !rests(design, e))
+            .find_map(|e| match (body[e.a], body[e.b]) {
+                (true, _) => Some(e.b),
+                (_, true) => Some(e.a),
+                _ => None,
+            });
+        let tied = Some(post).filter(|&k| body[k]).or(across).or_else(|| {
+            turning
+                .iter()
+                .find_map(|t| match (body[t.hub], body[t.post]) {
+                    (true, _) => Some(t.hub),
+                    (_, true) if !is_pinion => Some(t.post),
+                    (_, tied) => (tied || is_pinion && t.body[post]).then_some(t.hub),
+                })
+        });
+        if let Some(k) = tied {
+            let what = match is_pinion {
+                true => "rolls the pinion",
+                false => "turns the gear",
+            };
+            return Err(format!(
+                "it {what} #{hub}, and what that turns is tied to #{k}, which does not turn with it"
+            ));
+        }
+        let c = design.connectors.get(pivot.connector);
+        let axis = c.and_then(|c| world_interface_frame(design, graph, now, c.a, pivot.a));
+        turning.push(Turning {
+            by,
+            pivot,
+            axis: axis.ok_or_else(|| not_placed(hub))?,
+            post,
+            hub,
+            body,
+        });
     }
 }
 
@@ -964,87 +1097,49 @@ impl<'a> Run<'a> {
                 }
             })
             .collect();
-        let mut pinions: Vec<Rolled> = Vec::new();
-        for (drive, sign) in crate::mechanism::rack_signs(design, graph) {
-            let d = &design.rack_drives[drive];
-            let rail = edge_of(design, graph, d.rail_joint);
-            let pivot = edge_of(design, graph, d.pivot_joint);
-            let (Some(rail), Some(pivot)) = (rail, pivot) else {
-                continue;
-            };
-            let (post, pinion) = if d.pinion_is_hub {
-                (pivot.a, pivot.b)
-            } else {
-                (pivot.b, pivot.a)
-            };
-            // (Without its post, or with the post left behind by its carriage, it is turned by
-            // nothing and stands where it is, like any part whose holder is out.)
-            if out[rail.a] == out[rail.b]
-                || out[post] != out[rail.b]
-                || out[pinion] != out[post]
-                || ![rail.a, rail.b, post, pinion].map(on)[..]
-                    .iter()
-                    .all(|x| *x)
-            {
-                continue;
-            }
-            let body = joined(
-                graph,
-                &[pinion],
-                &|k| on(k) && out[k] == out[pinion],
-                &|e, _| !std::ptr::eq(e, pivot) && !rests(design, e),
-            );
-            // What that is tied to and does not turn with it: its own post, a part of the other side,
-            // another pinion or its post.
-            let across = graph
-                .edges
-                .iter()
-                .filter(|e| on(e.a) && on(e.b) && out[e.a] != out[e.b] && !rests(design, e))
-                .find_map(|e| match (body[e.a], body[e.b]) {
-                    (true, _) => Some(e.b),
-                    (_, true) => Some(e.a),
-                    _ => None,
+        let turning = turned(design, graph, now, &on, out)?;
+        let is_pinion = |t: &Turning| {
+            let mut drives = design.rack_drives.iter();
+            drives.any(|d| d.pivot_joint == t.by.pivot)
+        };
+        let geared = !turning.iter().all(is_pinion);
+        let mut rails: Vec<Rolling> = Vec::new();
+        for t in turning.iter().filter(|t| is_pinion(t)) {
+            for j in t.by.racks.iter().map(|r| r.rail) {
+                if rails.iter().any(|r| r.joint == j) {
+                    continue;
+                }
+                let rail = edge_of(design, graph, j).and_then(|e| Some((e, seat(e, j)?)));
+                let Some((edge, u_b)) = rail else {
+                    return Err(not_placed(t.hub));
+                };
+                rails.push(Rolling {
+                    edge,
+                    joint: j,
+                    u_b,
                 });
-            let tied = Some(post).filter(|&k| body[k]).or(across).or_else(|| {
-                let other = pinions
-                    .iter()
-                    .find(|p| p.body[post] || body[p.post] || body[p.pinion]);
-                other.map(|p| p.pinion)
-            });
-            if let Some(k) = tied {
+            }
+            if geared && rails.iter().any(|r| r.joint != joint) {
                 return Err(format!(
-                    "it rolls the pinion #{pinion}, and what that turns is tied to #{k}, which does \
-                     not turn with it"
+                    "another `rail_along` of it rolls the pinion #{}, and how far the gears turn with that between \
+                     two poses is not bounded",
+                    t.hub
                 ));
             }
-            let (Some((axis, _)), Some(at)) = (frames_of(pivot), seat(rail, d.rail_joint)) else {
-                return Err(format!("the pinion #{pinion} it rolls could not be placed"));
-            };
-            for (side, _) in sides.iter_mut().zip(&body).filter(|(_, b)| **b) {
-                *side = if d.rail_joint == joint {
-                    Side::Pinion {
-                        drive,
-                        axis,
-                        on_track: out[post] == on_track,
-                    }
-                } else {
-                    Side::Loose
-                };
-            }
-            pinions.push(Rolled {
-                drive,
-                sign,
-                edge: rail,
-                joint: d.rail_joint,
-                u_b: at,
-                pivot,
-                axis: axis.trans,
-                post,
-                pinion,
-                body,
-            });
         }
-        Ok(Run {
+        for (k, side) in sides.iter_mut().enumerate() {
+            let chain = chain_of(&turning, k);
+            let Some(first) = chain.first() else { continue };
+            let known = |t: &&Turning| t.by.racks.iter().all(|r| r.rail == joint);
+            *side = match chain.iter().all(known) {
+                true => Side::Turned {
+                    by: chain.iter().map(|t| (t.by.clone(), t.axis)).collect(),
+                    on_track: out[first.post] == on_track,
+                },
+                false => Side::Loose,
+            };
+        }
+        let run = Run {
             design,
             graph,
             now,
@@ -1055,13 +1150,30 @@ impl<'a> Run<'a> {
             u_b,
             frames,
             sides,
-            pinions,
-        })
+            turning,
+            rails,
+        };
+        if geared {
+            let begins = run.pose(u_b);
+            let stands = |k: usize| {
+                let at = begins.as_ref()?.get(k).copied().flatten()?;
+                let off = now.placement(k)?.inverse().compose(&at);
+                let angle = off.axis_angle().map_or(0.0, |(_, angle)| angle);
+                Some(off.distance_from_origin().max(angle.abs()) <= IN_PLACE)
+            };
+            if let Some(t) = run.turning.iter().find(|t| stands(t.hub) != Some(true)) {
+                return Err(format!(
+                    "the gear #{} that it turns is not where its `pivot` holds it",
+                    t.hub
+                ));
+            }
+        }
+        Ok(run)
     }
 
-    /// Whether member `k` moves on the run: what leaves, a pinion it rolls and what hangs on that.
+    /// Whether member `k` moves on the run: what leaves, a pinion it rolls, a gear that turns, what hangs on these.
     fn moves(&self, k: usize) -> bool {
-        self.out[k] || self.pinions.iter().any(|p| p.body[k])
+        self.out[k] || self.turning.iter().any(|t| t.body[k])
     }
 
     /// The run as the sweeps read it, for `f`.
@@ -1071,9 +1183,14 @@ impl<'a> Run<'a> {
         hardware: &[Fitting],
         f: impl FnOnce(RunView) -> R,
     ) -> R {
-        let turning: Vec<_> = (0..self.out.len())
-            .map(|k| self.pinions.iter().find(|p| p.body[k]).map(|p| p.axis))
-            .collect();
+        let round = |k: usize| {
+            let chain = chain_of(&self.turning, k);
+            Some(Round {
+                holder: chain.first()?.post,
+                axes: chain.iter().map(|t| t.axis.trans).collect(),
+            })
+        };
+        let turning: Vec<Option<Round>> = (0..self.out.len()).map(round).collect();
         f(RunView::Leaving(&Leaving {
             base: &solved.placements,
             now: &self.now.placements,
@@ -1115,8 +1232,9 @@ impl<'a> Run<'a> {
             *t = t.map(|t| run.compose(&t));
         }
         *p.get_mut(self.lead)? = Some(lead);
-        for r in &self.pinions {
-            let rail = path_rail(self.design, r.joint)?;
+        let mut q = self.now.coords.clone();
+        q.resize(self.design.mech_joints.len(), Vec::new());
+        for r in &self.rails {
             // Along another `rail_along` than the run's: read off where the part is.
             let at = if r.joint == self.joint {
                 u
@@ -1128,14 +1246,17 @@ impl<'a> Run<'a> {
                     Some(p.get(m).copied().flatten()?.compose(&f.ok()??))
                 };
                 let (wa, wb) = (frame(c.a, r.edge.a)?, frame(c.b, r.edge.b)?);
+                let rail = path_rail(self.design, r.joint)?;
                 rail.coordinate_on(&wa.inverse().compose(&wb), [r.u_b + (u - self.u_b)])?
             };
-            let d = self.design.rack_drives.get(r.drive)?;
-            let turn = (d.pivot_joint, d.turn(rail, at, r.sign));
-            let pinion = self.across(&p, r.pivot, r.post, turn)?;
-            let turned = pinion.compose(&self.now.placement(r.pinion)?.inverse());
-            for ((t, now), _) in p.iter_mut().zip(now).zip(&r.body).filter(|(_, b)| **b) {
-                *t = now.map(|now| turned.compose(&now));
+            *q.get_mut(r.joint)? = vec![at];
+        }
+        for t in &self.turning {
+            let turn = (t.by.pivot, t.by.value(self.design, &q));
+            let hub = self.across(&p, t.pivot, t.post, turn)?;
+            let turned = hub.compose(&self.now.placement(t.hub)?.inverse());
+            for ((at, now), _) in p.iter_mut().zip(now).zip(&t.body).filter(|(_, b)| **b) {
+                *at = now.map(|now| turned.compose(&now));
             }
         }
         Some(p)
@@ -1186,31 +1307,25 @@ impl<'a> Replay<'a> {
         })
     }
 
-    /// The threaded part with all that goes along like it, then each pinion the run rolls with
-    /// what hangs on that.
+    /// The threaded part with all that goes along like it, then each pinion the run rolls and each gear
+    /// that turns, with what is fixed to it.
     pub(crate) fn movers(&self) -> Vec<Mover> {
         let run = &self.run;
         let own = match run.lead == run.edge.a {
             true => run.frames.0,
             false => run.frames.1,
         };
-        let turns = |k: usize| run.pinions.iter().any(|p| p.body[k]);
+        let turns = |k: usize| run.turning.iter().any(|t| t.body[k]);
         let along = (0..run.out.len()).filter(|&k| k != run.lead && run.out[k] && !turns(k));
         let first = Mover {
             members: std::iter::once(run.lead).chain(along).collect(),
             pivot: own.trans,
             comes: true,
         };
-        let rolled = run.pinions.iter().map(|p| {
-            let c = run.design.connectors.get(p.pivot.connector);
-            let axis = c.and_then(|c| {
-                world_interface_frame(run.design, run.graph, run.now, c.a, p.pivot.a)
-            });
-            Mover {
-                members: (0..p.body.len()).filter(|&k| p.body[k]).collect(),
-                pivot: axis.unwrap_or(own).trans,
-                comes: run.out[p.pinion],
-            }
+        let rolled = run.turning.iter().map(|t| Mover {
+            members: (0..t.body.len()).filter(|&k| t.body[k]).collect(),
+            pivot: t.axis.trans,
+            comes: run.out[t.hub],
         });
         std::iter::once(first).chain(rolled).collect()
     }
@@ -1292,8 +1407,8 @@ pub(crate) fn run_clear(
     let moving = bodies.len();
     bodies.extend(bodies_of(others));
     // Each one's box in its member's own frame, and how far it reaches past that whichever way it
-    // is turned: a mover that turns is the point it turns about and all round it.
-    let mut local: Vec<(BBox, f64)> = Vec::with_capacity(bodies.len());
+    // is turned: a mover that turns is the point it turns about, on the member that holds that, and all round it.
+    let mut local: Vec<(usize, BBox, f64)> = Vec::with_capacity(bodies.len());
     for (i, &(k, h)) in bodies.iter().enumerate() {
         let b = h
             .and_then(|h| backend.measure_bbox(h).ok())
@@ -1301,22 +1416,22 @@ pub(crate) fn run_clear(
             .map(|(b, p)| crate::motion_check::moved_box(&b, &p.inverse()));
         let b = b.ok_or_else(|| format!("part #{k} could not be measured"))?;
         local.push(match view.turns_about(k).filter(|_| i < moving) {
-            Some(c) => {
-                let far = |i: usize| (b.min[i] - c[i]).abs().max((b.max[i] - c[i]).abs());
-                (BBox { min: c, max: c }, far(0).hypot(far(1)).hypot(far(2)))
+            Some((holder, c, own, arms)) => {
+                let far = |i: usize| (b.min[i] - own[i]).abs().max((b.max[i] - own[i]).abs());
+                let far = far(0).hypot(far(1)).hypot(far(2));
+                (holder, BBox { min: c, max: c }, arms + far)
             }
-            None => (b, 0.0),
+            None => (k, b, 0.0),
         });
     }
     // Every body's world box with the carriage at coordinate `u`.
     let boxes_at = |u: f64| -> Result<Vec<BBox>, String> {
         view.pose(design, graph, &base, u)
             .and_then(|p| {
-                bodies
+                local
                     .iter()
-                    .zip(&local)
-                    .map(|(&(k, _), (b, r))| {
-                        let t = p.get(k).copied().flatten()?;
+                    .map(|(k, b, r)| {
+                        let t = p.get(*k).copied().flatten()?;
                         let b = crate::motion_check::moved_box(b, &t);
                         Some(BBox {
                             min: b.min.map(|x| x - r),
@@ -1479,7 +1594,7 @@ mod tests {
         lying.connectors.push(rest);
         tied.edges.last_mut().expect("the tie").connector = d.connectors.len();
         let run = Run::new(&lying, &tied, &solved, &all, (edge, 0), (1, &group)).expect("a run");
-        assert_eq!(run.pinions[0].body, [false, false, true, true]);
+        assert_eq!(run.turning[0].body, [false, false, true, true]);
     }
 
     /// A track with a carriage on it (`rail_along` #0), a second pair of the same on that (#1), and
@@ -1827,5 +1942,371 @@ fn main() {
             .err()
             .expect("no run");
         assert!(why.contains("could not be read"), "{why}");
+    }
+
+    /// A carriage on a line and a bend with two pinions (10 and 20 teeth) that turn one planetary differential: suns of
+    /// 18 teeth on them, a carrier, two planets of 12 teeth on that.
+    const DIFFERENTIAL: &str = include_str!("../../tests/fixtures/gear_differential.datum");
+    const NAMES: [&str; 7] = ["track", "car", "left", "right", "carrier", "one", "two"];
+
+    /// Where the parts of [`DIFFERENTIAL`] are about, by [`NAMES`], the kernel's place taken.
+    fn differential_boxes() -> [Option<BBox>; 7] {
+        let block = |min: [f64; 3], max: [f64; 3]| Some(BBox { min, max });
+        [
+            block([0.0, 4.0, 4.0], [150.0, 160.0, 18.0]),
+            block([18.0, -5.0, 0.0], [22.0, 5.0, 40.0]),
+            block([10.0, -10.0, 4.0], [30.0, 10.0, 34.0]),
+            block([9.0, -11.0, 14.0], [31.0, 11.0, 24.0]),
+            block([7.0, -6.0, 20.0], [26.0, 17.0, 38.0]),
+            block([13.0, 8.3, 25.5], [27.0, 22.3, 33.5]),
+            block([1.7, 3.3, 20.5], [15.8, 17.4, 28.5]),
+        ]
+    }
+
+    /// How far (deg) member `m` has turned about the upright axis against member `by` since `base`, whole turns left out.
+    fn turned(base: &[Option<Transform>], p: &[Option<Transform>], (m, by): (usize, usize)) -> f64 {
+        let of = |p: &[Option<Transform>], k: usize| p[k].expect("placed");
+        // (Seen from `by`, about the axis that stood upright in the pose that the machine is drawn in.)
+        let rel = |p: &[Option<Transform>]| of(p, by).inverse().compose(&of(p, m));
+        let x = rel(p).compose(&rel(base).inverse());
+        let x = x.apply_dir([1.0, 0.0, 0.0]);
+        x[1].atan2(x[0]).to_degrees()
+    }
+
+    /// Whether two angles (deg) are one, whole turns left out.
+    fn is_one_angle(a: f64, b: f64) -> bool {
+        (a - b - 360.0 * ((a - b) / 360.0).round()).abs() < 1e-6
+    }
+
+    // Value: protects=the gears that the pinion of a run turns go with it, each by the teeth, planets on a carrier that
+    // turns itself too, with the track running off as with the carriage; fails_when=a gear stands still while its pinion
+    // turns, goes the wrong way, or is turned about where its axis was before the carrier went on; why_new=only the pinion
+    // and what is fixed to it turned; seam=Run::pose; no_claim=the clearance of the run
+    #[test]
+    fn a_run_turns_the_gears_that_its_pinions_turn() {
+        for order in [[0, 1, 2, 3, 4, 5, 6], [1, 0, 6, 5, 4, 3, 2]] {
+            let names = order.map(|k: usize| NAMES[k]);
+            let at = |name: &str| names.iter().position(|n| *n == name).expect("a member");
+            let d = design_of(&DIFFERENTIAL.replace(&NAMES.join(", "), &names.join(", ")));
+            let g = build_graph(&d);
+            let solved = crate::assembly::solve(&d, &g);
+            let edge = (g.edges.iter()).find(|e| (e.a, e.b) == (at("track"), at("car")));
+            let edge = edge.expect("the rail_along");
+            // The carriage leaves with all it carries, or the track leaves it.
+            let group: Vec<bool> = (0..7)
+                .map(|k| (k == at("track")) == (order[0] == 1))
+                .collect();
+            let lead = if order[0] == 1 {
+                at("track")
+            } else {
+                at("car")
+            };
+            let run = Run::new(&d, &g, &solved, &[true; 7], (edge, 0), (lead, &group));
+            let run = run.expect("a run");
+            assert!((0..7).all(|k| run.moves(k) == (k != 0)));
+            for u in [-30.0, -4.0, 0.0, 3.0, 17.0] {
+                let got = run.pose(u).expect("a pose");
+                // On the straight the pinions roll `u` over 5 mm and 10 mm; the carrier goes by the mean of the two suns,
+                // a planet on it by 18 teeth on 12 of what its sun turns against it.
+                let (left, right) = ((u / 5.0_f64).to_degrees(), (u / 10.0_f64).to_degrees());
+                let carrier = (left + right) / 2.0;
+                let of = |m: &str, by: &str| turned(&solved.placements, &got, (at(m), at(by)));
+                let sense = [1.0, -1.0]
+                    .into_iter()
+                    .find(|s| is_one_angle(of("left", "car"), s * left));
+                let sense =
+                    sense.unwrap_or_else(|| panic!("{u}: {} for {left}", of("left", "car")));
+                for (m, by, want) in [
+                    ("right", "car", right),
+                    ("carrier", "car", carrier),
+                    ("one", "carrier", -1.5 * (left - carrier)),
+                    ("two", "carrier", -1.5 * (right - carrier)),
+                ] {
+                    let is = of(m, by);
+                    assert!(
+                        is_one_angle(is, sense * want),
+                        "{u}: `{m}` {is} for {}",
+                        sense * want
+                    );
+                }
+            }
+            // On the bend and past both ends as the mechanism's own solver has them.
+            for u in [-30.0, 0.0, 41.0, 100.0, 190.0] {
+                let got = run.pose(u).expect("a pose");
+                let sol = crate::mechanism::solve_pose(&d, &g, &[(0, 0, u)]);
+                let (want, _) = crate::assembly::walk_with(&d, &g, &sol.coords);
+                let want = crate::motion_check::seen_from(0, &solved.placements, want.placements);
+                for (k, (a, b)) in got.iter().zip(&want.expect("placed")).enumerate() {
+                    let (a, b) = (a.expect("placed"), b.expect("placed"));
+                    assert!(close(&a, &b), "`{}` at {u}: {a:?} for {b:?}", names[k]);
+                }
+            }
+            let boxes: Vec<_> = order.iter().map(|&k| differential_boxes()[k]).collect();
+            run.seen(&solved, &[], |view| {
+                let RunView::Leaving(run) = view else {
+                    unreachable!("a run")
+                };
+                crate::motion_check::a_geared_run_is_bounded(
+                    &d,
+                    run,
+                    &boxes,
+                    (-30.0, 190.0),
+                    &|m| order[m] >= 2,
+                    names[0],
+                );
+            });
+        }
+    }
+
+    /// A carriage on a line with a pinion of 10 teeth, one with a helical sun of 18, in a ring gear of 42 that is part of the
+    /// carriage; between them a planet of 12 on a carrier.
+    const PLANETARY: &str = r#"
+struct Seat { d: Length }
+fn up(q: Solid, path: Path) -> Solid { return on_path(rotate(q, 1, 0, 0, -90deg), path, 20mm); }
+fn round(d: Length, from: Length, to: Length) -> Solid { return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from); }
+fn main() {
+    process fdm;
+    let path = segment_path((0mm, 0mm, 0mm), 0deg, [path_line(50mm), path_turn(90mm, 90deg)]);
+    let rack = rack_along(path, 1mm, 20deg, 4mm, (5.5mm, 6mm), (-1, 0), 20mm, 130mm);
+    let web = polygon_profile([(7mm, 4mm), (12mm, 4mm), (12mm, 8mm), (7mm, 8mm)]);
+    let track = fuse(sweep(web, path), rack);
+    let ring = move(ring_gear(1mm, 42, 20deg, 4mm, 50mm, 15deg, 0.05mm), 0mm, 0mm, 20mm);
+    let wall = cut(round(50mm, 17mm, 20mm), round(45mm, 17mm, 20mm));
+    let plate = cut(round(50mm, 14mm, 17mm), round(14mm, 14mm, 17mm));
+    let car = up(fuse(move(box(10mm, 4mm, 3mm), -5mm, -2mm, 0mm), round(3mm, 2mm, 32mm), plate, wall, ring), path);
+    let below = move(rotate(spur_gear(1mm, 10, 20deg, 4mm), 0, 0, 1, 18deg), 0mm, 0mm, 4mm);
+    let sun = move(rotate(helical_gear(1mm, 18, 20deg, 4mm, -15deg, 0.05mm), 0, 0, 1, 10deg), 0mm, 0mm, 20mm);
+    let wheel = up(cut(fuse(below, round(6mm, 7mm, 21mm), sun), round(3.6mm, 0mm, 50mm)), path);
+    let arm = fuse(round(12mm, 25mm, 28mm), move(box(15mm, 6mm, 3mm), 0mm, -3mm, 25mm),
+        move(round(3mm, 20mm, 27mm), 15mm, 0mm, 0mm));
+    let carrier = up(cut(arm, round(3.6mm, 0mm, 50mm)), path);
+    let tooth = move(helical_gear(1mm, 12, 20deg, 4mm, 15deg, 0.05mm), 15mm, 0mm, 20mm);
+    let planet = up(cut(tooth, move(round(3.6mm, 0mm, 50mm), 15mm, 0mm, 0mm)), path);
+    let axis = up(round(3mm, 4mm, 28mm), path);
+    let own = up(move(round(3mm, 20mm, 24mm), 15mm, 0mm, 0mm), path);
+    rail_along(track, provide(car.guide, Seat { d: 3mm }, on_path(cylinder(1mm, 1mm, datum_z()), path, 20mm)), path, 20mm, 120mm);
+    pivot(provide(car.a, Seat { d: 3mm }, axis), provide(wheel.bore, Seat { d: 3.6mm }, axis));
+    pivot(provide(car.b, Seat { d: 3mm }, axis), provide(carrier.bore, Seat { d: 3.6mm }, axis));
+    pivot(provide(carrier.a, Seat { d: 3mm }, own), provide(planet.bore, Seat { d: 3.6mm }, own));
+    rack_drive(rack, below);
+    gear_drive(sun, tooth);
+    gear_drive(ring, tooth);
+    emit assembly(ORDER);
+}
+"#;
+
+    // Value: protects=a ring gear on the carriage and helical gears turn on a run as Willis' formula says (the ring at rest:
+    // the carrier goes 18 of 18 + 42 of what the sun does), with the carriage and with the track running off; fails_when=a
+    // ring gear counts as an outer one there, or a helical gear by another ratio; why_new=runs and these kinds of gears were
+    // built apart; seam=Run::pose; no_claim=how a helical gear comes out of its mate by itself
+    #[test]
+    fn a_run_turns_a_planet_in_a_ring_gear() {
+        for names in [
+            ["track", "car", "wheel", "carrier", "planet"],
+            ["car", "planet", "carrier", "wheel", "track"],
+        ] {
+            let at = |name: &str| names.iter().position(|n| *n == name).expect("a member");
+            let d = design_of(&PLANETARY.replace("ORDER", &names.join(", ")));
+            let g = build_graph(&d);
+            let solved = crate::assembly::solve(&d, &g);
+            let edge = (g.edges.iter()).find(|e| (e.a, e.b) == (at("track"), at("car")));
+            // The first one stands: the carriage leaves with all it carries, or the track leaves it.
+            let (lead, track) = (if names[0] == "car" { "track" } else { "car" }, at("track"));
+            let group = [0, 1, 2, 3, 4].map(|k| (k == track) == (lead == "track"));
+            let edge = (edge.expect("the rail_along"), 0);
+            let run = Run::new(&d, &g, &solved, &[true; 5], edge, (at(lead), &group));
+            let run = run.expect("a run");
+            let mut senses = Vec::new();
+            for u in [-30.0, -4.0, 3.0, 17.0] {
+                let got = run.pose(u).expect("a pose");
+                let of = |m: &str, by: &str| turned(&solved.placements, &got, (at(m), at(by)));
+                // (The pinion rolls on a radius of 5 mm.)
+                let wheel = (u / 5.0_f64).to_degrees();
+                let sense = if is_one_angle(of("wheel", "car"), wheel) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                senses.push(sense);
+                let carrier = wheel * 18.0 / 60.0;
+                let planet = -(wheel - carrier) * 18.0 / 12.0;
+                let moves = [
+                    ("wheel", "car", wheel),
+                    ("carrier", "car", carrier),
+                    ("planet", "carrier", planet),
+                ];
+                for (m, by, want) in moves {
+                    assert!(
+                        is_one_angle(of(m, by), sense * want),
+                        "{u}: `{m}` {} for {}",
+                        of(m, by),
+                        sense * want
+                    );
+                }
+            }
+            assert!(senses.iter().all(|s| *s == senses[0]), "{senses:?}");
+            let block = |[x, y]: [f64; 2], r: f64, [lo, hi]: [f64; 2]| {
+                Some(BBox {
+                    min: [20.0 + x - r, y - r, lo],
+                    max: [20.0 + x + r, y + r, hi],
+                })
+            };
+            let boxes: Vec<_> = names
+                .iter()
+                .map(|name| match *name {
+                    "track" => Some(BBox {
+                        min: [0.0, 4.0, 4.0],
+                        max: [150.0, 160.0, 8.0],
+                    }),
+                    "car" => block([0.0; 2], 25.0, [0.0, 32.0]),
+                    "wheel" => block([0.0; 2], 10.0, [4.0, 24.0]),
+                    "carrier" => block([0.0; 2], 16.5, [20.0, 28.0]),
+                    _ => block([15.0, 0.0], 7.0, [20.0, 24.0]),
+                })
+                .collect();
+            run.seen(&solved, &[], |view| {
+                let RunView::Leaving(run) = view else {
+                    unreachable!("a run")
+                };
+                let turns = |m: usize| !["track", "car"].contains(&names[m]);
+                crate::motion_check::a_geared_run_is_bounded(
+                    &d,
+                    run,
+                    &boxes,
+                    (-30.0, 190.0),
+                    &turns,
+                    names[0],
+                );
+            });
+        }
+    }
+
+    // Value: protects=where a run ends clear of everything a gear is clear whichever way it is turned, a planet wherever its
+    // carrier has it; fails_when=a planet is boxed about its own pin alone, or where it stands as drawn; why_new=only one
+    // axis turned a part; seam=RunView::turns_about, what run_clear boxes; no_claim=run_clear itself
+    #[test]
+    fn a_gear_stays_within_reach_of_what_it_goes_round() {
+        let d = design_of(DIFFERENTIAL);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let edge = g.edges.iter().find(|e| (e.a, e.b) == (0, 1));
+        let edge = (edge.expect("the rail_along"), 0);
+        let group: [bool; 7] = std::array::from_fn(|k| k != 0);
+        let run = Run::new(&d, &g, &solved, &[true; 7], edge, (1, &group)).expect("a run");
+        run.seen(&solved, &[], |view| {
+            assert!(view.turns_about(0).is_none() && view.turns_about(1).is_none());
+            for k in 2..7 {
+                let (holder, point, own, arms) = view.turns_about(k).expect("it turns");
+                assert_eq!(holder, 1);
+                let b = differential_boxes()[k].expect("a box");
+                let corners: Vec<[f64; 3]> = (0..8)
+                    .map(|c| {
+                        std::array::from_fn(|i| if c >> i & 1 == 0 { b.min[i] } else { b.max[i] })
+                    })
+                    .collect();
+                let off =
+                    |p: [f64; 3], q: [f64; 3]| (p[0] - q[0]).hypot(p[1] - q[1]).hypot(p[2] - q[2]);
+                let home = solved.placement(k).expect("placed").inverse();
+                let far = corners
+                    .iter()
+                    .map(|&c| off(home.apply(c), own))
+                    .fold(0.0, f64::max);
+                let mut most = 0.0_f64;
+                for i in 0..=400 {
+                    let p = run.pose(-30.0 + 0.5 * f64::from(i)).expect("a pose");
+                    let center = p[holder].expect("placed").apply(point);
+                    let at = p[k].expect("placed").compose(&home);
+                    let now = corners.iter().map(|&c| off(at.apply(c), center));
+                    most = now.fold(most, f64::max);
+                }
+                assert!(
+                    most <= arms + far + 1e-9,
+                    "`{}`: {most} > {arms} + {far}",
+                    NAMES[k]
+                );
+                // (The pins of the planets are 15.3 mm off the middle.)
+                assert_eq!(arms > 15.3, k >= 5, "`{}`: {arms}", NAMES[k]);
+            }
+        });
+    }
+
+    // Value: protects=a run turns only the gears that what is in turns: with the gear between them out, the one behind it
+    // stands, one whose carrier nothing turns any more goes round on it as it stands; fails_when=a gear is posed by teeth
+    // that are not there; why_new=new; seam=Run::pose
+    #[test]
+    fn a_run_turns_no_gear_past_one_that_is_out() {
+        let d = design_of(DIFFERENTIAL);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let edge = g.edges.iter().find(|e| (e.a, e.b) == (0, 1));
+        let edge = (edge.expect("the rail_along"), 0);
+        let run = |on: [bool; 7]| {
+            let group: [bool; 7] = std::array::from_fn(|k| on[k] && k != 0);
+            Run::new(&d, &g, &solved, &on, edge, (1, &group)).expect("a run")
+        };
+        let turns = |run: &Run, m: usize, by: usize| {
+            turned(&solved.placements, &run.pose(7.0).expect("a pose"), (m, by))
+        };
+        // Without the first planet: the carrier is held by hand, the second planet (12) turns on the right sun (18).
+        let rest = run([true, true, true, true, true, false, true]);
+        assert!(is_one_angle(turns(&rest, 4, 1), 0.0));
+        let right = turns(&rest, 3, 1);
+        assert!(is_one_angle(right.abs(), 0.7_f64.to_degrees()), "{right}");
+        assert!(is_one_angle(turns(&rest, 6, 4), -1.5 * right));
+        // Without the right pinion as well: nothing turns the second planet.
+        let rest = run([true, true, true, false, true, false, true]);
+        assert!(is_one_angle(turns(&rest, 6, 1), 0.0) && is_one_angle(turns(&rest, 4, 1), 0.0));
+        assert!(!is_one_angle(turns(&rest, 2, 1), 0.0));
+        // Without the carrier the planets lie loose: nothing holds them at the suns.
+        let rest = run([true, true, true, true, false, true, true]);
+        assert!(is_one_angle(turns(&rest, 5, 1), 0.0) && is_one_angle(turns(&rest, 6, 1), 0.0));
+    }
+
+    // Value: protects=no pose is made up where the gears of a run cannot turn as their teeth say: one that is held stiff on
+    // the carriage as well, one that was moved off its pin; fails_when=a run is certified with a gear that goes through what
+    // holds it, or that jumps back to its seat; why_new=only the pinion's own ties were asked; seam=Run::new
+    #[test]
+    fn a_run_whose_gears_are_held_is_undecided() {
+        let d = design_of(DIFFERENTIAL);
+        let g = build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let group: [bool; 7] = std::array::from_fn(|k| k != 0);
+        let run = |d: &Design, g: &AssemblyGraph, now: &SolveResult| {
+            let edge = g.edges.iter().find(|e| (e.a, e.b) == (0, 1));
+            let edge = (edge.expect("the rail_along"), 0);
+            Run::new(d, g, now, &[true; 7], edge, (1, &group)).err()
+        };
+        assert_eq!(run(&d, &g, &solved), None);
+        // The planet `one` glued to the car (its other gears cannot turn round it), or to the other planet.
+        let of = g.edges.iter().find(|e| (e.a, e.b) == (4, 5));
+        let of = *of.expect("the planet's pivot");
+        let mut stiff = d.clone();
+        let mut glue = d.connectors[of.connector].clone();
+        glue.kind = ConnectorKind::Glued;
+        stiff.connectors.push(glue);
+        let connector = d.connectors.len();
+        let tied = |a: usize, b: usize| {
+            let mut tied = build_graph(&d);
+            tied.edges.push(AssemblyEdge { a, b, connector });
+            run(&stiff, &tied, &solved).expect("no run")
+        };
+        let why = tied(1, 5);
+        assert!(why.contains("hold each other"), "{why}");
+        let why = tied(5, 6);
+        assert!(
+            why.contains("tied to #5, which does not turn with it"),
+            "{why}"
+        );
+        let aside = Maneuver {
+            members: vec![6],
+            axis: [0.0, 0.0, 1.0],
+            distance: 2.0,
+            ..Maneuver::default()
+        };
+        let why = run(&d, &g, &moved_aside(&solved, &[aside])).expect("no run");
+        assert!(
+            why.contains("#6") && why.contains("not where its `pivot` holds it"),
+            "{why}"
+        );
     }
 }

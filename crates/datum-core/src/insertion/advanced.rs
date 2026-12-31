@@ -143,6 +143,9 @@ impl Removal {
     }
 }
 
+/// Parts that may leave, the hardware that leaves before them (`(item, way)`), and the state without that.
+pub(super) type Loosened = (Vec<usize>, Vec<(usize, usize)>, Vec<bool>);
+
 /// How the search for a path with turns ended without one.
 #[derive(Clone, PartialEq)]
 pub(super) enum NoPath {
@@ -178,19 +181,19 @@ pub(super) struct RigidAssembly<'a, 'g> {
 }
 
 impl RigidAssembly<'_, '_> {
-    /// The first certified removal, or how the search for one ended.
-    pub(super) fn withdraw(
+    /// The parts, and the parts fastened together, that may leave from their place.
+    pub(super) fn groups(
         &self,
         judge: &mut Judge,
         backend: &mut impl GeometryBackend,
-    ) -> Result<Removal, NoPath> {
+    ) -> Vec<Loosened> {
         let geom = self.geom;
         let steps = geom.steps(self.present);
         let collide = match steps[..] == [self.base] {
             true => Vec::new(),
             false => geom.colliding(backend, self.present),
         };
-        let groups: Vec<_> = steps
+        steps
             .into_iter()
             .map(|m| vec![m])
             .chain(
@@ -210,16 +213,51 @@ impl RigidAssembly<'_, '_> {
                 let (first, present) = self.unfasten(judge, backend, &g)?;
                 free_to_remove(geom, &present, &g).then_some((g, first, present))
             })
-            .collect();
+            .collect()
+    }
+
+    /// `group` with what goes along with it (`unit`) out along `path`, after the hardware `first`. `None`: its parts cannot be
+    /// put together on the bench.
+    pub(super) fn put_together(
+        &self,
+        backend: &mut impl GeometryBackend,
+        (group, unit): (&[usize], &[usize]),
+        first: &[(usize, usize)],
+        path: RigidPath,
+    ) -> Option<Removal> {
+        let base = super::group_base(self.geom, group);
+        let mut bench = Workbench::new(self.geom, base, unit, Vec::new());
+        bench.take_apart(backend).then(|| Removal {
+            first: first.to_vec(),
+            base,
+            bench: bench.off,
+            path: Some(path),
+            threadings: Vec::new(),
+            left: Vec::new(),
+        })
+    }
+
+    /// The first certified removal, or how the search for one ended.
+    pub(super) fn withdraw(
+        &self,
+        judge: &mut Judge,
+        backend: &mut impl GeometryBackend,
+    ) -> Result<Removal, NoPath> {
+        let geom = self.geom;
+        let groups = self.groups(judge, backend);
         if groups.is_empty() {
             return Err(NoPath::NotSearched);
         }
         // Each has a work limit of its own: what one spends must not decide, by the order of
         // the parts, whether another is found.
+        let slow = crate::mechanism::gears::crossed(geom.design, geom.graph);
+        let slow: Vec<_> = slow.iter().map(|w| w.map(|m| geom.handles[m])).collect();
         let budgets: Vec<_> = groups
             .iter()
             .take(MAX_GROUPS)
-            .map(|_| rigid_path::Budget::one_of(groups.len().min(MAX_GROUPS)))
+            .map(|_| {
+                rigid_path::Budget::one_of(groups.len().min(MAX_GROUPS)).with_slow(slow.clone())
+            })
             .collect();
         let turned: Vec<_> = budgets.iter().map(rigid_path::Budget::same).collect();
         let displaced = self.moved.contains(&true);
@@ -331,17 +369,9 @@ impl RigidAssembly<'_, '_> {
                     let Some(path) = path else {
                         continue;
                     };
-                    let base = super::group_base(geom, group);
-                    let mut bench = Workbench::new(geom, base, &unit, Vec::new());
-                    if bench.take_apart(backend) {
-                        return Ok(Removal {
-                            first: first.clone(),
-                            base,
-                            bench: bench.off,
-                            path: Some(path),
-                            threadings: Vec::new(),
-                            left: Vec::new(),
-                        });
+                    let removal = self.put_together(backend, (group, &unit), first, path);
+                    if let Some(removal) = removal {
+                        return Ok(removal);
                     }
                     not_on_the_bench = true;
                 }

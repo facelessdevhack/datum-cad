@@ -8,6 +8,7 @@ mod apart;
 #[path = "../../datum-view/examples/viewport/demo.rs"]
 mod demo;
 mod other_website;
+mod own_address;
 #[path = "../src/mcp/sample.rs"]
 mod sample;
 
@@ -2469,7 +2470,7 @@ async fn a_viewer_that_cannot_start_says_what_is_missing() {
     agent.ok("open", open).await;
     agent.close().await;
 
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = own_address::listener();
     let address = taken.local_addr().unwrap().to_string();
     let agent = Agent::started(true, false, &["--bind", &address]).await;
     let open = json!({"design": agent.design()});

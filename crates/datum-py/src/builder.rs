@@ -396,6 +396,7 @@ pub fn make_gear(
                 pressure_angle: qpa.inner,
                 width: qw.inner,
                 helix_angle: qh.inner,
+                backlash: None,
             },
             span,
             Vec::new(),

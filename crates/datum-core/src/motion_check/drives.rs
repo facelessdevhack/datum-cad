@@ -17,7 +17,7 @@
 //! more than one): the motion check sweeps every one of them. One that the others cannot follow
 //! to its ends is swept as far as they can, where it gets to poses that no other sweep has.
 
-use super::{along, continuous_turns, initial_samples, SweepSample};
+use super::{along, continuous_turns, geared_samples, initial_samples, SweepSample};
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::ir::{Design, MechKind};
 use crate::mechanism::{CoordOverride, Halt, Route, Stop};
@@ -34,9 +34,16 @@ pub(super) struct Posing<'a> {
     pub base: &'a SolveResult,
     /// Set where the forces settle the poses.
     pub finished: Option<&'a FinishedStatics>,
+    /// [`crate::mechanism::geared_pivots`].
+    pub geared: &'a [bool],
 }
 
 impl Posing<'_> {
+    /// The coordinates of the joints in the pose `solved`.
+    fn values(&self, solved: &SolveResult) -> Vec<Option<Vec<f64>>> {
+        crate::mechanism::values_of(self.design, self.graph, solved, self.geared)
+    }
+
     /// The parts with the driver of `route` at `v`, where the linkage gets there.
     pub(super) fn at(&self, route: &Route, v: f64) -> SweepSample {
         super::settled_pose(
@@ -107,14 +114,16 @@ pub fn motions(design: &Design, graph: &AssemblyGraph) -> Vec<Motion> {
     }
     let base = crate::mechanism::solve_pose(design, graph, &[]);
     let (solved, _) = crate::assembly::walk_with(design, graph, &base.coords);
-    let base_values = crate::mechanism::joint_values(design, graph, &solved);
+    let geared = crate::mechanism::geared_pivots(design, graph);
     let posing = Posing {
         design,
         actual: design,
         graph,
         base: &solved,
         finished: None,
+        geared: &geared,
     };
+    let base_values = posing.values(&solved);
     choose(&posing, &ranged, &base_values, usize::MAX)
         .0
         .into_iter()
@@ -194,9 +203,13 @@ pub(super) struct Drive {
     pub route: Arc<Route>,
     /// Why these samples cannot resolve the motion ([`initial_samples`]).
     pub undersampled: Option<String>,
+    /// Why they do not resolve what a linkage behind a train of gears does ([`geared_samples`]).
+    pub unspun: Option<String>,
     pub poses: Vec<SweepSample>,
     /// The ranged joints that move with it, itself included, ascending.
     pub moved_with: Vec<usize>,
+    /// How many times as many samples as others its sweep may take.
+    pub laps: usize,
     /// The coordinate of every joint at every sample, a pivot's turn as it runs.
     values: Vec<Vec<Option<f64>>>,
     /// Some sample has no pose for a reason that is no failure ([`super::Undecided`]).
@@ -403,7 +416,7 @@ impl Probe<'_> {
         let (_, solved) = self
             .posing
             .at(&Route::new(j, Vec::new(), (from, from)), from);
-        let base_values = &crate::mechanism::joint_values(self.design, self.posing.graph, &solved);
+        let base_values = &self.posing.values(&solved);
         let range = (from.min(to), from.max(to));
         Probe {
             base_values,
@@ -576,10 +589,12 @@ impl Probe<'_> {
     fn pushed_out(&self, fixed: &[CoordOverride]) -> Option<Vec<(usize, f64, f64)>> {
         let design = self.design;
         let solved = self.posing.closed(fixed)?;
-        let values = crate::mechanism::joint_values(design, self.posing.graph, &solved);
+        let values = self.posing.values(&solved);
         let out = values.iter().enumerate().filter_map(|(k, v)| {
             let (lo, hi) = design.mech_joints[k].range?;
-            let v = counted(design, k, v.as_ref()?.first().copied()?);
+            let v = v.as_ref()?.first().copied()?;
+            let is_counted = self.posing.geared.get(k).is_some_and(|g| *g);
+            let v = if is_counted { v } else { counted(design, k, v) };
             (v < lo - SAME || v > hi + SAME).then_some((k, v, v.clamp(lo, hi)))
         });
         Some(out.collect())
@@ -604,7 +619,7 @@ impl Probe<'_> {
     }
 }
 
-fn at_samples(
+pub(super) fn at_samples(
     posing: &Posing<'_>,
     ranged: &[usize],
     base_values: &[Option<Vec<f64>>],
@@ -616,6 +631,10 @@ fn at_samples(
     let route = Arc::new(Route::new(j, Vec::new(), range));
     // (Along a path as many more as its turning asks for: whole laps are one pose.)
     let (qs, undersampled) = initial_samples(design, j, range);
+    let (qs, unspun) = match undersampled {
+        Some(_) => (qs, None),
+        None => geared_samples(design, graph, j, qs),
+    };
     // Where the path bends to and fro between two samples, what moves with it is looked for
     // there too.
     let between = along::path_rail(design, j)
@@ -627,9 +646,7 @@ fn at_samples(
         .filter(|(_, (p, _))| p.is_none())
         .filter_map(|(&v, _)| posing.stop(&route, v))
         .any(|s| !matches!(s.why, Halt::Ends | Halt::OutOfRange));
-    let raw = |solved: &crate::assembly::SolveResult| {
-        crate::mechanism::joint_values(design, graph, solved)
-    };
+    let raw = |solved: &SolveResult| posing.values(solved);
     let probes: Vec<_> = poses
         .iter()
         .map(|(_, solved)| raw(solved))
@@ -638,25 +655,17 @@ fn at_samples(
     // A joint that comes back to where it was at the far end (a slider-crank's slide over a
     // symmetric crank range, a pivot turned a full turn) still moves in between. A pivot's turn
     // is compared modulo a full turn.
-    let moved_with = ranged
-        .iter()
-        .copied()
+    let moved_with = (ranged.iter().copied())
+        .chain((!ranged.contains(&j)).then_some(j))
         .filter(|&k| {
             let at: Vec<f64> = probes
                 .iter()
                 .filter_map(|p| p.get(k)?.as_ref()?.first().copied())
                 .collect();
-            let pivot = design.mech_joints[k].kind.is_angular();
+            let first = at.first().copied();
             k == j
-                || at.iter().any(|&b| {
-                    at.first().is_some_and(|&a| {
-                        if pivot {
-                            turned(a, b)
-                        } else {
-                            (a - b).abs() > SAME
-                        }
-                    })
-                })
+                || (at.iter())
+                    .any(|&b| first.is_some_and(|a| moved(design, posing.geared, k, (a, b))))
         })
         .collect();
     let solved: Vec<Option<Vec<Option<Vec<f64>>>>> = poses
@@ -664,15 +673,17 @@ fn at_samples(
         .zip(&probes)
         .map(|((p, _), v)| p.as_ref().map(|_| v.clone()))
         .collect();
-    let values = running_values(design, j, &qs, &solved, base_values);
+    let values = running_values((design, posing.geared), j, &qs, &solved, base_values);
     Drive {
         joint: j,
         range,
         qs,
         route,
         undersampled,
+        unspun,
         poses,
         moved_with,
+        laps: 1,
         values,
         undecided,
     }
@@ -708,8 +719,18 @@ pub(super) fn partly(
         .collect()
 }
 
+/// Whether joint `k` stands elsewhere at `b` than at `a`. A turn read off the frames is the same a whole turn on;
+/// that of a `geared` pivot is counted.
+pub(super) fn moved(design: &Design, geared: &[bool], k: usize, (a, b): (f64, f64)) -> bool {
+    let counts = geared.get(k).is_some_and(|g| *g);
+    match design.mech_joints.get(k) {
+        Some(m) if m.kind.is_angular() && !counts => turned(a, b),
+        _ => (a - b).abs() > SAME,
+    }
+}
+
 /// Whether two turns (rad) are different angles.
-pub(super) fn turned(a: f64, b: f64) -> bool {
+fn turned(a: f64, b: f64) -> bool {
     let d = (a - b).rem_euclid(std::f64::consts::TAU);
     d.min(std::f64::consts::TAU - d) > SAME
 }
@@ -717,13 +738,13 @@ pub(super) fn turned(a: f64, b: f64) -> bool {
 /// The coordinate of every joint at every sample: a pivot's turn as it runs along the sweep (not
 /// wrapped into ±180°). `None` where the sample has no pose.
 pub(super) fn running_values(
-    design: &Design,
+    (design, geared): (&Design, &[bool]),
     driver: usize,
     qs: &[f64],
     values: &[Option<Vec<Option<Vec<f64>>>>],
     base_values: &[Option<Vec<f64>>],
 ) -> Vec<Vec<Option<f64>>> {
-    let turns = continuous_turns(design, driver, qs, values, base_values);
+    let turns = continuous_turns(design, driver, qs, values, base_values, geared);
     values
         .iter()
         .zip(turns)

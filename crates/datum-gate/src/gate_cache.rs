@@ -457,6 +457,7 @@ struct RigidPathRec {
     member: usize,
     pivot: [u64; 3],
     threaded_lead: bool,
+    along_teeth: usize,
     joints: Vec<PathJointRec>,
     poses: Vec<([u64; 3], [u64; 3], [u64; 2])>,
 }
@@ -704,6 +705,7 @@ fn rigid_path_rec(member: usize, path: &datum_core::insertion::RigidPath) -> Rig
         member,
         pivot: vec_bits(path.pivot),
         threaded_lead: path.threaded_lead,
+        along_teeth: path.along_teeth,
         joints: path
             .joints
             .iter()
@@ -733,6 +735,7 @@ fn rigid_path_of(path: RigidPathRec) -> datum_core::insertion::RigidPath {
     datum_core::insertion::RigidPath {
         pivot: vec_of_bits(path.pivot),
         threaded_lead: path.threaded_lead,
+        along_teeth: path.along_teeth,
         joints: path
             .joints
             .into_iter()
@@ -1775,6 +1778,7 @@ mod tests {
                             path: Some(datum_core::insertion::RigidPath {
                                 pivot: [tight, 0.0, 1.0],
                                 threaded_lead: true,
+                                along_teeth: 0,
                                 joints: Vec::new(),
                                 poses: vec![datum_core::insertion::RigidWaypoint {
                                     offset: [0.0, tight, 0.0],
@@ -1852,6 +1856,7 @@ mod tests {
                         datum_core::insertion::RigidPath {
                             pivot: [0.0, tight, 3.0],
                             threaded_lead: false,
+                            along_teeth: 1,
                             joints: vec![datum_core::insertion::PathJoint {
                                 members: vec![4],
                                 connector: 1,

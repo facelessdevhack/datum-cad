@@ -184,6 +184,73 @@ fn a_pinion_out_of_phase_is_e0527_and_a_drive_without_a_pivot_e0526() {
     assert!(d.message.contains("does not fit the rack"), "{}", d.message);
 }
 
+// Value: protects=what `rack_drive` takes as rack and pinion, what it refuses and what it says, to the letter and the
+// place; fails_when=the search that it shares with `gear_drive` changes any of it; why_new=only one of the seven
+// messages was tested; seam=none
+#[test]
+fn what_a_rack_drive_takes_for_a_rack_and_a_pinion() {
+    let second = "let other = rack_along(path, 1.0mm, 20deg, 4.0mm, (-8.0mm, 6.0mm), (1, 0), 5.0mm, 95.0mm);\n    \
+                  let two = fuse(rack, other);\n    let wheel = spur_gear(1.0mm, 12, 20deg, 4.0mm);\n    ";
+    let of = |drive: &str| src(ON, "", "18deg", &format!("{second}{drive}"));
+    for drive in [
+        "rack_drive(track, pinion);",
+        "rack_drive(rack, gear);",
+        "rack_drive(track, fuse(pinion, move(box(1mm, 1mm, 1mm), 200mm, 0mm, 0mm)));",
+        // (A rack with a gear on it is a rack as well.)
+        "rack_drive(fuse(rack, wheel), pinion);",
+        "rack_drive(rack, cut(cylinder(60mm, 4mm, datum_z()), gear));",
+    ] {
+        let found = compile(&of(drive)).diagnostics;
+        assert!(
+            found.iter().all(|d| d.code.as_deref() != Some("E0526")),
+            "{drive}: {found:#?}"
+        );
+    }
+    for (drive, at, says) in [
+        (
+            "rack_drive(gear, pinion);",
+            "gear",
+            "the first argument of `rack_drive` holds no rack built by `rack_along`: pass the rack (or the part it \
+             is fused into)",
+        ),
+        (
+            "rack_drive(two, pinion);",
+            "two",
+            "the first argument of `rack_drive` holds 2 racks built by `rack_along`: pass the one the pinion meshes",
+        ),
+        (
+            "rack_drive(track, rack);",
+            "rack",
+            "the second argument of `rack_drive` holds no gear: pass the pinion's `spur_gear` (or the part it is in)",
+        ),
+        (
+            "rack_drive(track, fuse(gear, wheel));",
+            "fuse(gear, wheel)",
+            "the second argument of `rack_drive` holds 2 gears: pass the one that meshes the rack",
+        ),
+        (
+            "rack_drive(track, helical_gear(1.0mm, 10, 20deg, 4.0mm, 15deg));",
+            "helical_gear(1.0mm, 10, 20deg, 4.0mm, 15deg)",
+            "`rack_drive` rolls a SPUR gear on a straight-toothed `rack_along`: this pinion is a helical gear",
+        ),
+        (
+            "rack_drive(track, spur_gear(1.0mm, 10, 25deg, 4.0mm));",
+            "rack_drive(track, spur_gear(1.0mm, 10, 25deg, 4.0mm))",
+            "the pinion (module 1mm, 25.000°) does not fit the rack (module 1mm, 20.000°): `rack_drive` needs the \
+             same module and pressure angle",
+        ),
+    ] {
+        let source = of(drive);
+        let found = compile(&source).diagnostics;
+        let [d] = &found[..] else {
+            panic!("{drive}: {found:#?}");
+        };
+        assert_eq!(d.code.as_deref(), Some("E0526"), "{d:#?}");
+        assert_eq!(d.message, says);
+        assert_eq!(&source[d.span.start..d.span.end], at, "{drive}");
+    }
+}
+
 /// Two carriages' worth of guide on ONE part: a sled on two parallel straight paths 30 mm
 /// apart, one `rail_along` each — a loop (the second closes it). Driven to s = 40 on the
 /// first, the second reads 40 too and closes.

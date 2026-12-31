@@ -80,6 +80,8 @@ pub(crate) fn kind_slug(kind: &ShapeKind) -> &'static str {
         ShapeKind::Stitch => "stitch",
         ShapeKind::Thicken { .. } => "thicken",
         ShapeKind::Gear { .. } => "gear",
+        ShapeKind::RingGear { .. } => "ring_gear",
+        ShapeKind::Worm { .. } => "worm",
         ShapeKind::Union => "union",
         ShapeKind::Cut => "cut",
         ShapeKind::CutOpt => "cut_opt",
@@ -255,22 +257,45 @@ pub(crate) fn extract_params(kind: &ShapeKind) -> BTreeMap<String, ParamVal> {
         }
         ShapeKind::Gear {
             module,
-            teeth,
+            teeth: count,
             pressure_angle,
-            width,
-            helix_angle,
+            width: length,
+            helix_angle: angle,
+            backlash,
+        }
+        | ShapeKind::RingGear {
+            module,
+            teeth: count,
+            pressure_angle,
+            width: length,
+            helix_angle: angle,
+            backlash,
+            ..
+        }
+        | ShapeKind::Worm {
+            module,
+            starts: count,
+            pressure_angle,
+            length,
+            lead_angle: angle,
+            backlash,
         } => {
-            out.insert("module_mm".to_string(), ParamVal::Float(module.value));
-            out.insert("teeth".to_string(), count_param(teeth.value));
-            out.insert(
-                "pressure_angle_deg".to_string(),
-                ParamVal::Float(pressure_angle.value.to_degrees()),
-            );
-            out.insert("width_mm".to_string(), ParamVal::Float(width.value));
-            out.insert(
-                "helix_angle_deg".to_string(),
-                ParamVal::Float(helix_angle.value.to_degrees()),
-            );
+            let [counted, long, turned] = match kind {
+                ShapeKind::Worm { .. } => ["starts", "length_mm", "lead_angle_deg"],
+                _ => ["teeth", "width_mm", "helix_angle_deg"],
+            };
+            let mut number = |name: &str, v: f64| out.insert(name.to_string(), ParamVal::Float(v));
+            number("module_mm", module.value);
+            number(long, length.value);
+            number("pressure_angle_deg", pressure_angle.value.to_degrees());
+            number(turned, angle.value.to_degrees());
+            if let Some(backlash) = backlash {
+                number("backlash_mm", backlash.value);
+            }
+            if let ShapeKind::RingGear { outer_diameter, .. } = kind {
+                number("outer_diameter_mm", outer_diameter.value);
+            }
+            out.insert(counted.to_string(), count_param(count.value));
         }
         ShapeKind::LinearPattern { count, spacing } => {
             out.insert("count".to_string(), count_param(count.value));

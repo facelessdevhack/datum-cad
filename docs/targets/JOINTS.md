@@ -55,6 +55,7 @@ pose(placed) = pose(base) ∘ F_base ∘ K ∘ F_placed⁻¹        K = T(offset
 | `slide(…)` / `rail(…)` | slider along `+Z` (a rail's spin is held; a round slide's spin is held by datum's other connectors) | located frames | `offset` = the pose; `limits` = `lo, hi` |
 | `rail_along(track, carriage, path, lo, hi [, at])` | rigid at its pose: no joint kind follows a path (`W0941`; also as a loop joint) | the path frame at the carriage's home `s`, the carriage's located frame | — |
 | `rack_drive(rack, pinion)` | no joint of its own: the pinion's `pivot` is the revolute above, its turn not coupled to the travel | — | a spin of the `spur_gear` about its own `+Z` (its checked tooth phase) is held at its value by a guard (`rack drive tooth phase`) |
+| `gear_drive(a, b)` | no joint of its own: the `pivot`s of the two gears (also of a `worm` and its wheel, whose axes cross) are the revolutes above, their turns not coupled | — | — |
 | `rest(support, part)` | planar about `+Z` | located frames (the in-plane pose folded into `F_base`) | `angle` = the pose turn |
 | retained `ball_joint` / `hinge_joint` | ball / revolute about `+X` | located frames (the joint builder's) | — |
 | ride link (`ride(…)`) | rigid at the solved chain's relative pose (constant frames) | — | — |

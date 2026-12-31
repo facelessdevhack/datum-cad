@@ -35,7 +35,7 @@ use kernel::{insertion_order_with, kernel_version, loose_report, motion_report};
 #[cfg(feature = "occt")]
 use kernel::{release_check_backend, with_check_backend};
 use requirements::print_obligation_results;
-use sweeps::print_motion;
+use sweeps::{print_motion, print_teeth};
 pub use undecided::Undecided;
 
 /// Exit code `3` — INDETERMINATE: an obligation could not be MEASURED (the

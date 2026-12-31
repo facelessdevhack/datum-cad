@@ -1,4 +1,4 @@
-# `datum-py` — Python bindings for datum CAD (PyO3)
+# `datum-py` — Python bindings for datum CAD (PyO3), experimental
 
 Call `.datum` modules directly from Python, author parametric parts and mechanisms in Python, verify geometry and full-range assembly motion, and bridge directly into NumPy, Trimesh, PyVista, B-rep tools, and STEP/STL/Fusion pipelines — all executing on datum's Rust compiler and B-rep kernel.
 

@@ -51,7 +51,7 @@ fn main() {
 - **Per-part properties** (set before `assembly(…)` or `emit`; `move`, `cut`, `fillet` keep them, `fuse` and `mirror` make a new part): `p.material = pla;` (`petg`, `abs`, `mild_steel`, `aluminium_6061`), `p.process = fdm;`, `p.print_up = (0, 1, 0);` (direction pointing away from the build plate in `p`'s modeling frame).
 - **Norm hardware** inside `bolt(a, b, …)`: `cap_screw(M3, 10)`, `hex_nut(M3)`, `plain_washer(M3)`, `ball_bearing(608)`. Designation arguments are static tokens (`M3`, `10`), not struct fields.
 - **Sibling modules**: `import "parts.datum";` (or `import "parts";`) loads `parts.datum` in the same folder; call its `pub fn` items as `parts::bracket(…)`. Each file has its own scope (`pub struct` / `pub fn` to share).
-- **Multi-variant `context` pattern**: declare `context cfg: Cfg = Cfg { wall: 2mm, … };` in a shared module, read `cfg.wall` in any function, and override from a variant file or `fn main` with `with cfg = Cfg { wall: 3mm, … } { emit machine(); }` (or from Python via `mod.machine.with_context(cfg=...)`).
+- **Multi-variant `context` pattern**: declare `context cfg: Cfg = Cfg { wall: 2mm, … };` in a shared module, read `cfg.wall` in any function, and override from a variant file or `fn main` with `with cfg = Cfg { wall: 3mm, … } { emit machine(); }`.
 
 ## Commands
 

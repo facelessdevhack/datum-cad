@@ -63,8 +63,8 @@ use crate::builder::{pop_builder, push_builder};
 use crate::checks::{
     check_accessibility_on, check_collisions_on, check_collisions_override, check_insertion_on,
     check_motion_on, check_retention_on, check_sweep_on, extract_body_name_list, extract_move_map,
-    run_accessibility, run_collisions, run_insertion, run_motion, run_retention, CheckError,
-    PyAccessibilityCheckReport, PyCollisionCheckReport, PyInsertionCheckReport,
+    gear_findings, run_accessibility, run_collisions, run_insertion, run_motion, run_retention,
+    CheckError, PyAccessibilityCheckReport, PyCollisionCheckReport, PyInsertionCheckReport,
     PyMotionCheckReport, PyRetentionCheckReport, PySweepCheckReport,
 };
 use crate::quantity::PyQuantity;
@@ -1428,6 +1428,14 @@ impl PyDesign {
             report_lines.push(msg.clone());
             all_diags.push(Diagnostic::warning(msg, datum_core::span::Span::new(0, 0)));
         }
+        for (line, found) in gear_findings(&scoped, &names, &motion) {
+            motion_details.push(line.clone());
+            report_lines.push(line.clone());
+            if let Some(found) = found {
+                failures.push(line);
+                all_diags.push(found);
+            }
+        }
         for s in &motion.sweeps {
             let spec = &scoped.mech_joints[s.joint];
             let shown = Shown::of(&scoped, s.joint);
@@ -1543,6 +1551,7 @@ impl PyDesign {
             all_diags.extend(s.spring_diagnostics.clone());
         }
         all_diags.extend(motion.spring_diagnostics.clone());
+        all_diags.extend(motion.statics.diagnostics.clone());
 
         // 6. Discharge all obligations (just like `datum assembly`).
         let oblig_report = discharge::discharge_with(
@@ -3517,6 +3526,8 @@ pub(crate) fn shape_kind_label(kind: &ShapeKind) -> String {
         ShapeKind::Sweep { .. } | ShapeKind::SweepSections { .. } => "sweep",
         ShapeKind::Loft { .. } | ShapeKind::PlacedLoft { .. } => "loft",
         ShapeKind::Gear { .. } => "gear",
+        ShapeKind::RingGear { .. } => "ring_gear",
+        ShapeKind::Worm { .. } => "worm",
         ShapeKind::Union => "union",
         ShapeKind::Cut => "cut",
         ShapeKind::CutOpt => "cut_opt",

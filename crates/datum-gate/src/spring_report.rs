@@ -514,6 +514,7 @@ impl RootReport<'_> {
         if several {
             crate::report::line(format_args!("Springs in emitted pose #{}:", self.index + 1));
         }
+        crate::print_teeth(self.scoped, self.graph, self.motion, source);
         let ways = match self.motion.sweeps.is_empty() {
             true => Vec::new(),
             false => crate::print_motion(self.scoped, self.graph, self.motion, self.emit),

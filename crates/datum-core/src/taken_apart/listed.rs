@@ -1288,6 +1288,8 @@ fn rename(design: &mut Design, mut new: impl FnMut(&mut ShapeId)) {
     let cases = design.fem_cases.iter_mut();
     let cases = cases.filter(|case| case.assembly.is_some());
     cases.for_each(|case| new(&mut case.part));
+    let gears = design.gear_drives.iter_mut().flat_map(|d| &mut d.gears);
+    gears.for_each(|gear| new(&mut gear.operand));
     let mut places = std::mem::take(&mut design.places);
     for place in &mut places {
         new(&mut place.shape);

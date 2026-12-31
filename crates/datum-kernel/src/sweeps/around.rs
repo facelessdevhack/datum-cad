@@ -70,6 +70,13 @@ impl Around {
         transformed(outline, &place)
     }
 
+    /// The outline of a profile that lies across the axis, drawn round the origin, where the path has turned by `angle`.
+    pub fn across(&self, outline: &Shape, angle: f64) -> Answer<Shape> {
+        let rise = self.pitch.unwrap_or(0.0) * angle / TAU;
+        let place = Trsf::translation(&Vec3::new(-self.radius, 0.0, rise));
+        transformed(outline, &place.multiplied(&Trsf::rotation(&gp::OZ, angle)))
+    }
+
     /// The edge of the path between two angles.
     fn edge(&self, from: f64, to: f64) -> Answer<Edge> {
         let Some(pitch) = self.pitch else {

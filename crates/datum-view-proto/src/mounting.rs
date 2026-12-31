@@ -296,19 +296,20 @@ impl Arrangement {
     }
 
     /// A drag between solved poses. Interpolate each joint in its parent's
-    /// frame about the joint origin in the build. Links must be parent first.
+    /// frame about the joint origin in the build. Links must be parent first, each with how far it
+    /// turns on the way ([`crate::Stand::turns`] there less here): with 0 it takes the shorter way round.
     pub fn toward_linked<'a>(
         &self,
         to: &Arrangement,
         t: f64,
-        links: impl Iterator<Item = &'a crate::GlideLink>,
+        links: impl Iterator<Item = (&'a crate::GlideLink, f64)>,
     ) -> Arrangement {
         let mut next = self.toward(to, t);
         if !(0.0 < t && t < 1.0) {
             return next;
         }
         let mut poses: BTreeMap<_, _> = next.moved.iter().map(|m| (m.node, m.pose)).collect();
-        for link in links {
+        for (link, by) in links {
             let relative = |a: &Self| {
                 let pose = |n| a.pose(n).copied().unwrap_or(Pose::STILL);
                 pose(link.node).then(&pose(link.parent).inverse())
@@ -317,7 +318,10 @@ impl Arrangement {
             let pivot = link.origin;
             let [p, q] = [a, b].map(|pose| pose.point(pivot));
             let shift = std::array::from_fn(|i| p[i] - pivot[i] + t * (q[i] - p[i]));
-            let joint = Pose::about(pivot, a.toward(&b, t).turn, shift);
+            let turned = |t: f64| a.then(&Pose::turned(link.axis.map(|v| v * by * t)));
+            let rest = turned(1.0).inverse().then(&b);
+            let rest = Pose::STILL.toward(&rest, t);
+            let joint = Pose::about(pivot, turned(t).then(&rest).turn, shift);
             let parent = poses.get(&link.parent).copied().unwrap_or(Pose::STILL);
             poses.insert(link.node, joint.then(&parent));
         }

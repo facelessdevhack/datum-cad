@@ -248,20 +248,19 @@ impl Drag {
     /// Say which unknowns are in which loop, and put together what can only move together
     /// ([`Block`]).
     fn find_blocks(&mut self, loops: &[Vec<usize>]) {
-        // By joint, the first unknown it moves with: its own, or the one its loop has.
-        let own = |joint: usize| -> Option<usize> {
-            let rail = self.walk.couplings.iter().find(|c| c.pivot == joint);
-            let joint = rail.map_or(joint, |c| c.rail);
-            self.unknowns.of.iter().position(|&(j, _)| j == joint)
+        // By joint, the first unknown of each joint it moves with: its own, or those it follows.
+        let own = |joint: usize| -> Vec<usize> {
+            let follower = self.walk.couplings.iter().find(|c| c.pivot == joint);
+            let joints = follower.map_or(vec![joint], |c| c.sources().collect());
+            let first = |j: &usize| self.unknowns.of.iter().position(|(k, _)| k == j);
+            joints.iter().filter_map(first).collect()
         };
         let mut in_loop: Vec<Vec<usize>> = Vec::new();
         for edges in loops {
-            let joints = edges
-                .iter()
-                .filter_map(|&e| match self.walk.tree[e].motion {
-                    EdgeMotion::Joint { joint, .. } => own(joint),
-                    EdgeMotion::Fixed(_) => None,
-                });
+            let joints = edges.iter().flat_map(|&e| match self.walk.tree[e].motion {
+                EdgeMotion::Joint { joint, .. } => own(joint),
+                EdgeMotion::Fixed(_) => Vec::new(),
+            });
             in_loop.push(joints.collect());
         }
         // Every component of a joint is in the loops the joint is in.
@@ -295,9 +294,12 @@ impl Drag {
         for unknowns in &in_loop {
             join(unknowns);
         }
+        for c in &self.walk.couplings {
+            join(&own(c.pivot));
+        }
         // Where a joint is: with its own unknown, or in the loop it closes.
         let with = |joint: usize| -> Option<usize> {
-            own(joint).or_else(|| {
+            own(joint).first().copied().or_else(|| {
                 let cut = self.walk.cuts.iter().position(|c| c.joint == Some(joint))?;
                 in_loop[cut].first().copied()
             })

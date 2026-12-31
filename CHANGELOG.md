@@ -4,6 +4,110 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.50.0.0] - 2026-12-31
+
+### Added
+
+- **`gear_drive` on shafts that cross: worm drives and crossed helical gears.** `gear_drive(worm, wheel)` turns the wheel by starts over teeth, the right way
+  round for either hand; you type no ratio. `datum check` compares the teeth where they touch (module and pressure angle ACROSS the teeth, which two helix
+  angles make different numbers in the two gears) and names the numbers, the hand, the angle of the shafts, the distance or the turn that is
+  right. Two worms, a worm with a ring gear and a worm on a parallel shaft are refused by name (`E0526`).
+- `worm(module, starts, pressure_angle, length, lead_angle [, backlash])`: the screw that turns a `helical_gear` of the same numbers.
+- `datum assembly` looks at the finished teeth of crossed gears and worm drives, too: every point at which the teeth touch on the way that the ranges allow has to
+  be on the finished flanks of both, so a worm that is cut too short, threads that are turned down too far or a tooth that the wheel lacks are `E0526` with the
+  tooth, the radius and the height. A sector of a wheel passes when it has the teeth for its way. The teeth have to touch wherever the stops let the two gears slide to (a short worm
+  with much end float is INDETERMINATE), and the finished tips have to pass the finished mate beside its flanks: a worm jams on a wheel of 8 teeth, and on one
+  of 10 teeth the report says by how much the drive is uneven.
+- **A worm is screwed into its wheel in the mounting order.** `datum assembly` finds the way in of a worm along its thread, of its wheel along its own axis or from
+  the side, and the instructions say how a person does it: ``Hold `screw` turned back from its seat by 135.17° counterclockwise, seen the way it goes, and slide it toward −X to 20.62 mm before
+  its seat … Then screw it in, 4 turns and 135.17° clockwise, while it slides on for 20.62 mm``.
+- Example `worm_drive.datum`: a small winch with a crank, 30 : 1, printed, every part held and mounted.
+
+### Changed
+
+- The motion check looks at the poses of one pair of parts side by side: a machine whose time goes into one pair (gears, threads) is swept several times faster. What
+  it reports is the same.
+
+## [0.49.0.0] - 2026-12-31
+
+### Added
+
+- **A mounting order for machines with helical gears.** A helical gear comes out of its mate only when it turns while it slides. datum tries that way along
+  the teeth for a part and for the parts fastened to it, judges every body on the whole of it, and the instructions say how the part is held when the teeth
+  begin to meet, how far it is turned and which way round: ``Hold `planet` turned back from its seat by 9.27° counterclockwise, seen the way it goes, and slide
+  it down (−Z) until its teeth begin to meet the others. Then turn it 9.27° clockwise, while it slides on for 4.00 mm``. Such machines were INDETERMINATE
+  before, after minutes of search.
+- Example `planetary_gearbox.datum`: two planetary stages in one ring gear, 12.25 : 1, to print and turn by hand. `datum assembly` shows it held, in mesh,
+  clear while it turns, and names a mounting order.
+
+### Changed
+
+- **Gearboxes with high ratios are decided over their whole range.** Two parts that only turn with a train of gears stand to each other as before after a
+  number of turns that follows from the teeth. datum looks at that stretch of the range and not at every repetition of it. The gearbox of the example over a
+  whole turn of its output, which had not ended after nine minutes, takes one. A pair gets samples for every turn that the gears between its parts make, up to
+  24, also where a rack drives them.
+- A pair that is left open names the limit that ended the search: `after 16 halvings`, or `after the 20000 samples that the pair may add`. It always spoke of
+  halvings.
+
+### Fixed
+
+- **A helical gear that slides on its pin turns, and the teeth for that are asked for.** The way between two stops was not counted: a gear with only some of its
+  teeth, driven by a helical one, passed though 2 mm of way brought it 5° past its last tooth. Where a gear lacks teeth, datum measures now how far the parts
+  get on their pins; what is not shown is INDETERMINATE and says how far the gear turns. Whole gears are judged as before.
+- The viewer draws a gear on the way that it turns (#640). A gear that turned more than half a turn between two answers of a drag, as those of a gearbox do
+  when its slow side is pulled fast, was drawn turning backwards, or not at all after a whole turn.
+- The viewer leaves a train without a range where it was let go. Its first gear was numbered within half a turn, and the gears behind it jumped: with 24 teeth
+  on 18, pulled by 370° and let go, the second one by 120°. A typed angle past half a turn is kept with all its digits as well.
+
+## [0.48.0.0] - 2026-12-31
+
+### Added
+
+- **`gear_drive(a, b)`: gears turn each other.** Name two gears that mesh, and datum reads teeth, distance, direction and phase from the gears themselves and
+  works out how the whole machine turns: gear trains, idlers, two gears on one shaft, planets on a carrier that turns, a differential with two drives, gears
+  behind a `rack_drive`. No ratio is typed. It takes spur gears, helical gears on parallel shafts and ring gears.
+  - `datum check` says what does not fit, with the number that repairs it: module, angles, distance, play (`E0526`), a tooth on a tooth (`E0527`), a planet at a
+    place where no turn of it fits both mates (with the two nearest places), a train that locks itself (`E0529`).
+  - `datum assembly` asks the finished parts for their teeth over the whole way of the machine: a bore through a flank, a missing tooth or a sector that is too
+    short is found, also between the poses that are looked at. The motion is swept with the real teeth. The report has the contact ratio, the play and the
+    turns of every gear for one turn of the drive.
+  - The outlines of the finished gears are rolled on each other: tips that go into the roots of a gear with few teeth and find no room in the play, and a ring
+    gear with too few teeth more than the gear in it, are refused with the numbers that repair it. Tips that only touch before the flanks do (10 teeth on 20) are told.
+  - A train without a range is swept until every gear stands as before, at most 24 turns of the fastest gear.
+  - Parts that gears turn are held, mounted and drawn with them, also a carriage that goes in with a gear train on it. A gear counts as held by its train
+    only while its finished teeth are in those of its mate, and the play of every pair on the way is counted.
+  - Springs, stops, loads and wanted drive forces in one assembly with a `gear_drive` are refused for now (`E0841`).
+- **`ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])`**: an internal gear with room at the tips. `connect` and
+  `center_distance` know it.
+- **`backlash`**, a last argument of `spur_gear`, `helical_gear` and `ring_gear`: every tooth that much thinner. `rack_drive` counts it too.
+- Example `gear_differential.datum`: a differential of spur gears to print and turn by hand.
+
+### Changed
+
+- An outer gear whose teeth overlap at their roots (many teeth at a pressure angle over about 34°) is `E0404` (#706); its outline crossed itself without a
+  word.
+
+### Fixed
+
+- A helical gear whose teeth turn by more than about 440° over its width was built too thin, without a word (#702): `helical_gear(1mm, 10, 20deg, 150mm, 45deg)`
+  had 10,765 mm³ instead of 11,140. It gets as many turned copies of its outline as it needs. Past 440° (with fewer than 80 teeth: 35200° / teeth) it is `E0404`.
+- `connect` of two gears compares the numbers of a `GearMesh` with the gear that is drawn (#700), `E0405`, and the helix angles of two drawn gears with each
+  other, mirror images included (`E0404`).
+- A gear with a part of a tooth, `spur_gear(1mm, 30.49, …)` or `teeth: 30.49` in a `GearMesh`, is `E0404`. It was drawn with 30 teeth and placed as one of 30.49.
+- `center_distance` of a part with a drawn gear counts its teeth, not a flange that is wider than they are, also where an `intersect` has faced the gear down.
+- `check` and `assembly` say `W0420` (a gear train by `connect` that is bent) as `verify` does.
+- The pinion of a `rack_drive` is counted over whole turns: where its `pivot` has a range, a carriage that rolls it past that range is `E0777`. Before, a pinion that
+  came round to an allowed angle again passed.
+
+## [0.47.2.2] - 2026-12-30
+
+### Fixed
+
+- **`swept_volume` of a scan with clearance comes out in more directions**: with `0.3mm` a scan of 15,917 faces did in 34 of 37 directions tried. Borders
+  no longer cross beside a loosely cut flat face, a border does not run past its corner and back, and the two borders of a wall are compared at the same
+  place of it.
+- A patch that does not go on at one of its corners no longer refuses the volume with a fault near "NaN NaN NaN".
+
 ## [0.47.2.1] - 2026-12-30
 
 ### Fixed

@@ -446,6 +446,14 @@ fn check_evaluated_design_inner(
                 diagnostics.push(d);
             }
         }
+        let geared = |g| crate::spring_statics::geared_diagnostic(design, g);
+        let geared: Vec<_> = emitted_graphs.iter().filter_map(geared).collect();
+        let split = crate::mechanism::gears::split_diagnostics(design, emitted_graphs);
+        for d in split.into_iter().chain(geared) {
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
+            }
+        }
         // Mechanism joints (pivot / slide / rail / rest): the kernel-free fit warnings.
         diagnostics.extend(crate::mechanism::check_diagnostics(design));
         // Printed screws: which part turns, when the declaration looks like the wrong one

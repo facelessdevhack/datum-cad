@@ -1569,8 +1569,10 @@ All take **positional arguments only**.
 | `insertion_channel_fit(base, insert, entry_face, depth, fit)` | `(Solid, Solid, FaceSet, Length, FitClass)` | `Solid` |
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `swept_volume(solid, dx, dy, dz, travel[, clearance])` | `(Solid, n, n, n, Length[, Length])` | `Solid` |
-| `spur_gear(module, teeth, pressure_angle, width)` | `(Length, Count, Angle, Length)` | `Solid` |
-| `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
+| `spur_gear(module, teeth, pressure_angle, width[, backlash])` | `(Length, Count, Angle, Length[, Length])` | `Solid` |
+| `helical_gear(module, teeth, pressure_angle, width, helix_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
+| `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` | `(Length, Count, Angle, Length, Length[, Angle[, Length]])` | `Solid` |
+| `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_iso(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2251,7 +2253,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       programs, often does not come out.
     - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
     - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
-    - A scan does not come out in every direction: the one above did in 11 of 19 with `0.3mm`. Try one a few
+    - A scan does not come out in every direction: the one above did in 34 of 37 with `0.3mm`. Try one a few
       degrees off.
     - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
       lies on a face of the volume. Make the block a little larger or smaller.
@@ -2261,7 +2263,57 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
-  is what `center_distance`/`mesh` read.
+  is what `center_distance`/`mesh` read. `backlash` (default 0) makes every tooth that much thinner, measured along
+  the pitch circle and taken half from each flank; the pitch circle, the tips and the roots stay. Two gears at
+  `center_distance` have the `backlash` of both as play (`rack_along` counts its own the same way). It is `0` …
+  `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most). The teeth of a helical gear
+  turn by at most 440° over its width, one with fewer than 80 teeth by at most `35200° / teeth`: at a helix angle of 45°
+  that is a width of 307 modules (a `ring_gear` half as much; `E0404` names the most).
+- `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` is an internal gear: a disc of the
+  diameter `outer_d` from `z = 0` to `width` with teeth that point inward, their tips 1 module inside the pitch circle
+  (in a small ring on the base circle, inside which a tooth has no involute flank), their roots 1.25 modules outside.
+  `outer_d` must be more than `module · (teeth + 2.5)`. Use it, and not a `cut` with a `spur_gear`: that leaves no room
+  between the tips of one gear and the roots of the other.
+  - A **space** of the ring is on its `+X`, where a `spur_gear` has a tooth: `move(spur_gear(…), center_distance(ring,
+    planet), 0mm, 0mm)` stands in the ring's teeth without being turned. `center_distance` is the difference of the pitch
+    radii here. `connect` puts a gear inside its ring the same way, and a sun that meshes with that gear on the ring's
+    axis (name the ring first).
+  - A helical planet has the **same** `helix_angle` as its ring (two outer gears: the opposite one).
+  - The gear in it needs fewer teeth than the ring, at a pressure angle of 20° about 8 fewer, or their tips meet beside
+    the mesh.
+- `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` is the screw of a worm drive, from `z = 0` to
+  `length` on `+Z`, with 1 to 12 threads (`starts`). Its wheel is
+  `helical_gear(module, teeth, pressure_angle, width, lead_angle[, backlash])`: **the same numbers in both**, the lead angle of
+  the worm is the helix angle of the wheel. `teeth / starts` turns of the worm turn the wheel once.
+  - The numbers are measured along the axis of the worm, which on shafts at 90° lies in the plane of the wheel: two threads
+    stand `π · module` apart, a thread rises `π · module · starts` in a turn, `backlash` makes each thread that much thinner
+    along the axis. The threads end 1 module outside the pitch radius, their roots lie 1.25 modules inside.
+  - The pitch radius follows from the lead angle: `starts · module / (2 · tan(lead_angle))`, so `worm(1mm, 1, 20deg, 16mm,
+    5deg)` has 5.715 mm. `center_distance(screw, wheel)` is the sum of both. A smaller lead angle makes a thicker worm; one
+    that leaves no core is `E0404`.
+  - `lead_angle` is 0.5° to 45°, positive for a right-hand thread (as the helix angle of a gear), negative for a left-hand
+    one. Worm and wheel have the same sign.
+  - The middle of a thread is on `+X` at `z = 0`; at the height `z` it stands at the angle `2 · z / (module · starts)`
+    (radians) further round in the hand of the thread.
+  - The flanks are involute helicoids (form ZI), not straight lines along the axis: only these turn a `helical_gear`, which is
+    not hollow, evenly.
+  - `gear_drive(screw, wheel)` turns the one by the other and looks at their teeth (§9.5); `examples/worm_drive.datum` is a whole
+    machine. `connect` and `rack_drive` refuse a worm: place both parts with `move` and `rotate`. Here the middles of both stand on the
+    line between the shafts, a thread of the worm in a space of the wheel (for an odd number of teeth without the
+    `180deg / teeth`). Turned by `a` about its `+Z`, the worm turns the wheel by `a · starts / teeth` about its own:
+    ```
+    fn main() {
+        process fdm;
+        let screw = rotate(move(worm(1mm, 2, 20deg, 16mm, 10deg, 0.05mm), 0mm, 0mm, -8mm),
+                           0, 0, 1, -8mm * 2 / (1mm * 2) * 1rad);
+        let wheel = rotate(move(helical_gear(1mm, 30, 20deg, 8mm, 10deg, 0.05mm), 0mm, 0mm, -4mm),
+                           0, 0, 1, 180deg / 30 - 4mm * 2 * tan(10deg) / (1mm * 30) * 1rad);
+        let placed = move(rotate(wheel, 1, 0, 0, 90deg), center_distance(screw, wheel), 0mm, 0mm);
+        obligation(interference(screw, placed) <= 0.0, fdm);
+        obligation(clearance(screw, placed) >= 0.02mm, fdm);
+        emit union(screw, placed);
+    }
+    ```
 - `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
   (FDM) metric thread pair** with clearances taken from tested printable threads (M5×0.8 … M12×1.75).
   Both are the ISO 68-1 external profile (crest flat P/8, root radius H/6, minor d3) scaled
@@ -2338,7 +2390,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | Builtin | Signature | Returns | Notes |
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
-| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
+| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | the sum of the pitch radii (also of a `worm` and its wheel, whose shafts cross), for a `ring_gear` and the gear inside it their difference; `E0312` if there is none |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: of that `datum assembly` proves that nothing collides, and the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
@@ -2537,8 +2589,8 @@ Results are plain `f64` std-library math (deterministic). A wrong dimension or a
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
 The exception is the forms added after user programs existed — `label`, `text_profile`, `text_width`, `screw`, `turning`, `pivot`, `slide`,
-`rail`, `rest`, `attach`, `reference`, `place`, `line_to`, `arc_through`, `outline_profile` and
-`sector_profile`. A user function of one of those names takes precedence
+`rail`, `rack_drive`, `gear_drive`, `ring_gear`, `rest`, `attach`, `reference`, `place`, `line_to`, `arc_through`,
+`outline_profile` and `sector_profile`. A user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
 
@@ -2641,7 +2693,8 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
 | `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
 | `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
-| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (holding one `rack_along` / one `spur_gear`) | the pinion's free `pivot` is turned by the `rail_along` on the rack's path so it ROLLS on the rack; it holds nothing, those two do (§9.5) |
+| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the `rail_along` on the rack's path ROLLS the pinion on the rack; it holds nothing (§9.5) |
+| `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 | `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, and what goes in after the first bolt into `x` has to pass it (§9.5); joins nothing |
@@ -4047,11 +4100,11 @@ pose). Proven on the assembled pose (`datum check`): the gear's axis lies along 
 width, on its pivot's axis, its centre at the pitch point's `s` — each within 0.001 mm, an angle
 by what it moves at the gear's farthest point — and `r` (plus at most half a
 module of backlash offset; closer only as far as the rack's own `backlash` keeps the flanks
-apart, and at most a quarter of the module) from the pitch line along the teeth's direction, its face over the
+apart, together with the pinion's, and at most a quarter of the module) from the pitch line along the teeth's direction, its face over the
 rack's (`E0526`); over the `rail_along`'s whole range the pinion stays on the rack's teeth, at
 most half a tooth pitch past its first and last tooth,
 and the `rail_along` and the `pivot` are in one emitted assembly (both `E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
-within the backlash the centre offset and the rack's own `backlash` leave, else `E0527` (a tooth on a tooth), naming the turn
+within the backlash the centre offset and the own `backlash` of rack and pinion leave, else `E0527` (a tooth on a tooth), naming the turn
 that fixes it. On a closed path the rack's teeth are read in the rack's own lap, which may cross
 the path's seam. A rack all round the loop closes with its last tooth a pitch before its first:
 size the loop so its pitch line rolls a whole number of pitches a lap (within 0.001 mm the rack is
@@ -4063,6 +4116,58 @@ station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1
 pinion turns with the travel, so its real teeth are checked against the rack's at every sample.
 In parametric exports, an angle used to spin the spur gear directly about its local Z axis
 is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
+
+**`gear_drive(a, b)`** — two gears that mesh turn each other. `a` and `b` hold exactly one `spur_gear`, `helical_gear`,
+`ring_gear` or `worm` each: the gear itself, or the part that it is fused into or that a bore was cut from. Name every pair that
+meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
+
+- **You type no ratio.** datum reads teeth, module, distance, direction and phase from the gears as they are drawn. One
+  part has to carry the axes of both: between it and each gear lies a `pivot` on the axis of that gear. It may turn itself: a
+  carrier with planets, on a pivot in the axis of a ring gear that stands still. All pairs and `rack_drive`s together say how
+  the machine turns. A pivot with an `at` leads, then one with a range; the others follow. A differential has two that lead.
+- **`datum check`** compares module, pressure angle and helix angle (gears beside each other: opposite hands; a gear in a ring:
+  the same hand), and asks that the axes are parallel and as far apart as the pitch radii say (`center_distance(a, b)`) or up to half a module
+  more, in a ring gear up to half a module less (`E0526`); that a tooth stands in a gap (`E0527`, with the turn that is
+  missing); and that the train can turn (`E0529`).
+- **Shafts that cross:** two helical gears, or a `worm` and its wheel. On shafts at 90° write the same module, pressure angle and
+  angle (lead angle of the worm, helix angle of the wheel) in both. Otherwise the numbers have to agree ACROSS THE TEETH:
+  `module · cos(helix)` and `tan(pressure_angle) · cos(helix)`, and the shafts stand at the sum of the two helix angles (that of a
+  worm is 90° less its lead angle), a left hand counted negative; 0.1° beside that is refused. The shafts are as far apart as the two pitch radii, and the teeth touch
+  in one point that has to stay inside both faces. `E0526` names the numbers that would be right.
+- **Give the teeth play:** `backlash` in the gears, or 0.1 to 0.2 mm more distance. Two gears without any play are refused:
+  a pivot that sits 0.004 mm beside the axis of its gear would jam them.
+- **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with
+  both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the
+  motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns, and by how much
+  tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
+  On crossed shafts, too, the finished tips have to pass the finished mate beside its flanks (a worm on a wheel of fewer than some 17
+  teeth comes to its roots), and the teeth have to touch wherever the two gears slide to on their pins: a short worm with much end
+  float is INDETERMINATE until it is longer or its stops are closer.
+- **A train without a range** is swept until every gear stands as before, at most 24 turns of the fastest gear; past that it is
+  INDETERMINATE until a `pivot` has a range. If the machine really turns through a part of that only, write this range: without
+  it a collision anywhere on the way is a FAIL.
+- **Not checked:** two drives that move at the same time (sun and carrier), as in every machine; gears that are drawn in
+  mesh but named in no `gear_drive` (nothing turns the second one, so only a sweep that runs them into each other
+  finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses, and shafts do not
+  tilt in loose bores: a worm wants two bearings far apart. How much the
+  teeth carry, friction, and whether a worm locks itself: datum turns the worm by its wheel in the same way as the wheel by the worm.
+- **Refused or undecided today:** a
+  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`); a pinion that moves a rack (the travel
+  turns the pinion, never the other way round); a
+  `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
+  that load in an assembly without it).
+- **A helical gear goes in between teeth that are in already** as they lead it: it turns while it slides along its axis, right-handed
+  teeth like a right-handed screw. datum tries that way for the part and for the parts fastened to it, wherever no straight way
+  is free, judges everything on it, and the instructions say how far and which way round it is turned. Where two mates ask for
+  different turns there is no such way: herringbone gears in one piece stay `no way found for …`, so make one of each two halves
+  a part of its own. Not tried: a carrier that slides in while its planets turn on it, and a gear that goes straight while its
+  mate turns.
+- **A worm is screwed in** past its wheel, which stands still meanwhile: along its axis by as much as its thread rises in a turn,
+  and the instructions say how many turns and degrees that are, which way round, and how it is held to begin with. Its wheel goes in
+  along its own axis with the little turn that its teeth lean (a degree or two), or straight from the side where its bearings are
+  open there. So leave one of the two a way: a bearing of the worm in a bush that is wider than its threads, or a wheel that goes on its
+  pin before a lid. What the worm carries (a shaft, a collar) comes along; on its way it may turn past nothing that is not round
+  about its axis. Not tried: a worm that is pushed in straight while the wheel turns.
 
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
   travel, a `rail_along`'s arc length, a rest's in-plane `x, y, turn`); 0 is the modeled pose

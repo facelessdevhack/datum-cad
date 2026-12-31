@@ -112,6 +112,28 @@ fn along_helix(face: &Shape, radius: f64, pitch: f64, turns: f64) -> Answer<Shap
     path.solid(&sections.collect::<Answer<Vec<Shape>>>()?, angle, false)
 }
 
+/// The profile of `face`, which lies across the Z axis round the origin, raised by `height` and turned about Z by
+/// `twist` (rad) on the way.
+fn along_screw(face: &Shape, height: f64, twist: f64) -> Answer<Shape> {
+    if !positive(&[height, twist]) || twist > 10000.0 * TAU {
+        fail!("degenerate screw parameters");
+    }
+    // (The path is a helix beside the axis; the profile keeps its place to it wherever that is.)
+    let (_, _, _, reach, _, _) = tight_box(face)?.get()?;
+    if !positive(&[reach]) {
+        fail!("the profile does not lie round the axis");
+    }
+    let path = Around {
+        radius: reach,
+        pitch: Some(height * TAU / twist),
+    };
+    let outline = outline(face)?;
+    let halves = ((2.0 * twist / TAU - 1e-9).ceil() as usize).max(1);
+    let sections = (0..=halves).map(|k| path.across(&outline, twist * k as f64 / halves as f64));
+    let solid = path.solid(&sections.collect::<Answer<Vec<Shape>>>()?, twist, false)?;
+    transformed(&solid, &Trsf::translation(&Vec3::new(reach, 0.0, 0.0)))
+}
+
 impl OcctCtx {
     /// A closed polygon (x and y each) drawn up along Z, turned by `twist` (rad) in all on the way.
     pub fn gear_prism(&mut self, pts: &[f64], height: f64, twist: f64) -> Result<usize> {
@@ -138,12 +160,11 @@ impl OcctCtx {
                 let solid = drawn(&flat_face(outline)?, [0.0, 0.0, height])?;
                 return self.push(solid, FaceHist::New);
             }
-            // Flat patches between copies about 7 degrees apart, and not more than 64 of them.
-            let steps = ((twist.abs() / 0.12).ceil() as usize).clamp(2, 64);
-            // (Halfway between two copies the outline is smaller by this factor.)
-            if (0.5 * twist / steps as f64).cos().abs() < 1e-6 {
-                fail!("a twist of {twist} rad shrinks the gear to a line between its layers");
+            // Flat patches between copies about 7 degrees apart. (`GearTeeth::check_twist` allows as many.)
+            if twist.abs() > 5120.0 * 0.12 {
+                fail!("a twist of {twist} rad takes more than 5120 copies of the outline");
             }
+            let steps = ((twist.abs() / 0.12).ceil() as usize).max(2);
             let mut loft = ThruSections::new(true, true, 1e-6);
             // The sections are copies of one wire: their edges match one by one, and are not to be matched anew.
             loft.check_compatibility(false);
@@ -161,9 +182,9 @@ impl OcctCtx {
         })
     }
 
-    /// Face `h` swept along an arc (`kind` 0: `radius`, `angle`) or a helix (`kind` 1: `radius`,
-    /// `pitch`, `turns`). Along a helix the profile stays in the plane through the axis, so a V
-    /// makes a true thread. (`path_pts` are points on the path, which the numbers give exactly.)
+    /// Face `h` swept along an arc (`kind` 0: `radius`, `angle`), a helix (`kind` 1: `radius`,
+    /// `pitch`, `turns`) or, lying across the Z axis, along a screw (`kind` 2: `pitch` the height, `angle` the
+    /// turn). Along a helix the profile stays in the plane through the axis, so a V makes a true thread. (`path_pts` are points on the path, which the numbers give exactly.)
     pub fn sweep(
         &mut self,
         h: usize,
@@ -178,6 +199,7 @@ impl OcctCtx {
             let face = self.at(h)?;
             let solid = match kind {
                 0 => along_arc(face, radius, angle)?,
+                2 => along_screw(face, pitch, angle)?,
                 _ => along_helix(face, radius, pitch, turns)?,
             };
             self.push(solid, FaceHist::New)

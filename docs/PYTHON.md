@@ -1,5 +1,7 @@
 # datum from Python: test, measure, export
 
+Experimental: names and results may change without notice.
+
 The module `datum` loads `.datum` files, calls their functions, and checks and measures what they make, in memory. Write the
 design in `.datum` ([QUICKSTART.md](QUICKSTART.md), [MECHANISMS.md](MECHANISMS.md)), with an `obligation(…)` for all that it must do.
 Take Python for the rest: many sizes, many positions, numbers for a report, a test suite. How to install it, more options of the

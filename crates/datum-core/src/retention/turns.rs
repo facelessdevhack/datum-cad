@@ -4,7 +4,9 @@
 //! A `pivot` with a range turns over it, one without a range and the carriage of a `slide` or `rail`
 //! to any angle: that something holds the turn of a `rail` is its word alone. Where the rest of the machine ties the turn to its
 //! drives (a link of a four-bar, a carriage on two rods, a pinion on its rack) it takes only the
-//! angles those give it: the drives are moved over their ranges and the turn is followed.
+//! angles those give it: the drives are moved over their ranges and the turn is followed. A gear of a train
+//! takes those that the teeth and the ranges of the train give it, as long as it is in its mate ([`super::meshed`]);
+//! without a range in the train that is any angle.
 //!
 //! Tied is what every connector together leaves no freedom to: with the drives held still, a turn
 //! about the axis breaks one of them. A `rest` holds by weight only, so it ties nothing, and a `rail`
@@ -14,7 +16,7 @@ use super::plan_view::Arc;
 use super::slide_off::Scene;
 use crate::assembly::{world_interface_frame, AssemblyEdge, SolveResult, Transform};
 use crate::ir::{ConnectorKind, Dof, DofSet, MechKind};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 /// The angles any part takes that turns freely.
@@ -36,17 +38,25 @@ const MORE: f64 = 1e-3;
 const ARM_MM: f64 = 10.0;
 
 /// The angles of connector `ci`: what the machine leaves of those its own kind and range allow.
-pub(super) fn of(scene: &Scene, ci: usize) -> Vec<Arc> {
+///
+/// `trains`: the least and the greatest coordinate (rad) of the pivots that gears turn and hold ([`super::meshed`]).
+pub(super) fn of(scene: &Scene, ci: usize, trains: &BTreeMap<usize, [f64; 2]>) -> Vec<Arc> {
     let declared = declared(scene, ci);
     if declared.iter().all(|a| a.0 == a.1) {
         return declared;
     }
-    let Some((from, to)) = driven(scene, ci) else {
+    // (That a pinion stays in its rack is not shown: beside gears it is not taken for granted.)
+    let of_a_rack = |ci: usize| (scene.design.rack_drives.iter()).any(|d| d.pivot_connector == ci);
+    let follow = scene.graph.gears.is_empty() || !of_a_rack(ci);
+    let geared = geared(scene, ci, trains);
+    let tied = geared.or_else(|| follow.then(|| driven(scene, ci)).flatten());
+    let Some((from, to)) = tied else {
         return declared;
     };
     let slack = slack(scene, ci).unwrap_or(0.0);
     let (from, to) = (from - slack, to + slack);
-    if declared == [ANY] && to - from >= TAU {
+    // (A full turn has no ends that a stop could be compared with.)
+    if to - from >= TAU {
         return declared;
     }
     if declared == [ANY] {
@@ -82,7 +92,7 @@ fn slack(scene: &Scene, ci: usize) -> Option<f64> {
 }
 
 /// The angles connector `ci` allows by itself.
-fn declared(scene: &Scene, ci: usize) -> Vec<Arc> {
+pub(super) fn declared(scene: &Scene, ci: usize) -> Vec<Arc> {
     let connector = scene.design.connectors.get(ci);
     let joint = connector.and_then(|c| Some((c.kind, c.kind.mech_joint()?)));
     let Some((ConnectorKind::Pivot { .. }, j)) = joint else {
@@ -127,6 +137,18 @@ fn turn(scene: &Scene, ci: usize, solved: &SolveResult) -> Option<f64> {
     let b = world_interface_frame(design, graph, solved, conn.b, e.b)?;
     let m = a.inverse().compose(&b);
     Some(m.rot[1][0].atan2(m.rot[0][0]))
+}
+
+/// The angles that `trains` give connector `ci`. `None`: no gear turns it, or nothing bounds what does.
+fn geared(scene: &Scene, ci: usize, trains: &BTreeMap<usize, [f64; 2]>) -> Option<Arc> {
+    let (design, graph) = (scene.design, scene.graph);
+    let own = design.connectors.get(ci)?.kind.mech_joint()?;
+    let [lo, hi] = *trains.get(&own)?;
+    let counted = crate::mechanism::geared_pivots(design, graph);
+    let values = crate::mechanism::values_of(design, graph, scene.solved, &counted);
+    let at = values.get(own)?.as_ref()?.first().copied()?;
+    let (from, to) = ((lo - at).min(0.0) - MORE, (hi - at).max(0.0) + MORE);
+    Some(if to - from >= TAU { ANY } else { (from, to) })
 }
 
 /// The angles the drives of the machine give connector `ci`. `None`: nothing ties its turn to them,

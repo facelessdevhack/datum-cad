@@ -9,9 +9,11 @@
 //! range with the loop solver ([`crate::mechanism::solve_pose`]) placing every other part at
 //! every sample. Only the joints of the assembly that is checked count. The other ranged joints stay at
 //! their pose. Several INDEPENDENT motions are each swept with the others at their pose;
-//! their combinations are not (the report says so). A FREE (unranged) pivot is never swept
+//! their combinations are not (the report says so). A FREE (unranged) pivot is not swept
 //! on its own: one a sweep turns (driven through a loop) is checked with that sweep; one no
-//! sweep turns is listed ([`MotionReport::unswept_free`], a note each).
+//! sweep turns is listed ([`MotionReport::unswept_free`], a note each). But a free pivot that LEADS
+//! a train of gears is swept, over as many whole turns as it takes until every gear of the train stands
+//! as before ([`free`]).
 //! A `panel_mount(hole, part, nut)`'s NUT is swept with its panel: the panel's body is the
 //! panel with its nuts (a nut that cannot be placed leaves the panel's pairs INDETERMINATE).
 //! The screws, washers and nuts of the BOLTS are bodies of their own beside it ([`hardware`]).
@@ -27,6 +29,9 @@
 //! INDETERMINATE, never a pass). At every sample every ranged joint is checked against its range
 //! (`E0777`). A long motion can reach the cap with steps still above [`MOTION_STEP_MM`]: such
 //! an interval is COARSE for a pair one of whose members moves more than the step across it.
+//!
+//! Two parts that only pivots of one train of gears move past each other stand as before once each of these has made whole
+//! turns: such a pair has samples of its own over that stretch, where it is shorter than the range ([`period`]).
 //!
 //! A sample counts only when the linkage can be FOLLOWED to it from the built pose
 //! ([`crate::mechanism::Stop`]). Where no closed pose is found, or none with every joint in its
@@ -119,8 +124,10 @@ pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 mod along;
 pub mod drives;
 pub(crate) mod effort;
+mod free;
 mod hardware;
 mod nearest;
+mod period;
 mod poses;
 pub mod position;
 mod shown;
@@ -129,9 +136,10 @@ mod springs;
 mod statics;
 mod undecided;
 #[cfg(test)]
-pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
+pub(crate) use along::tests::{a_geared_run_is_bounded, a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
+pub use free::WRITE_A_RANGE;
 pub use nearest::{required_gaps, FittedGap, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
 pub(crate) use poses::standing;
 pub use poses::{NoPose, SteppedPose, NO_REST};
@@ -249,13 +257,17 @@ pub struct MotionReport {
     /// sample of every sweep (a pivot a loop drives with the swept joint, a link pivot
     /// of a swept yoke, is not one): their turn is not checked. Joint indices, ascending.
     pub unswept_free: Vec<usize>,
-    /// The drives that were not swept: `error`, `statics` or `spring_diagnostics` say why.
+    /// The drives that were not swept: `error`, `statics`, `spring_diagnostics` or `unturned` say why.
     pub unswept: Vec<usize>,
+    /// The free pivots that lead a train of gears and were not swept, and why.
+    pub unturned: Vec<(usize, String)>,
     /// A failure that prevented the check (geometry could not be built).
     pub error: Option<String>,
     /// Spring checks that could not be assigned to a ranged driver.
     pub spring_diagnostics: Vec<crate::diag::Diagnostic>,
     pub statics: crate::spring_statics::StaticsProof,
+    /// Per `gear_drive`, whether its teeth are on the finished parts.
+    pub teeth: Vec<crate::gear_drive::meshing::Teeth>,
 }
 
 impl MotionReport {
@@ -267,8 +279,12 @@ impl MotionReport {
             self.statics.status(),
             crate::spring_pose::status(&self.spring_diagnostics),
         );
-        for s in &self.sweeps {
-            match s.status() {
+        if !self.unturned.is_empty() {
+            st = crate::joint::worst(st, Status::Indeterminate);
+        }
+        let sweeps = self.sweeps.iter().map(Sweep::status);
+        for s in sweeps.chain(self.teeth.iter().map(|t| t.status)) {
+            match s {
                 Status::Fail => return Status::Fail,
                 Status::Indeterminate => st = Status::Indeterminate,
                 Status::Pass => {}
@@ -378,6 +394,53 @@ fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>
             out.push(b);
         }
         out.push(w[1]);
+    }
+    (out, None)
+}
+
+/// The samples `qs` of [`initial_samples`] with as many more as it takes for no gear to turn more than
+/// [`SAMPLE_TURN`] between two ([`along::fastest`]): one that turns sixteen times as far as its drive stands the same
+/// at 17 even samples. The bound of a pair on the gears themselves rests on their ratio, not on the samples;
+/// a linkage that hangs on them has only its poses. With the why for these where [`MAX_SAMPLES`] is not enough.
+fn geared_samples(
+    design: &Design,
+    graph: &AssemblyGraph,
+    j: usize,
+    qs: Vec<f64>,
+) -> (Vec<f64>, Option<String>) {
+    let (run, bend) = along::fastest(design, graph, j);
+    if run <= 0.0 && bend <= 0.0 {
+        return (qs, None);
+    }
+    let rail = along::path_rail(design, j).filter(|_| bend > 0.0);
+    let turning = |a: f64, b: f64| {
+        let turning = rail.map(|r| r.frames.0.turning(r.shown(a), r.shown(b)));
+        turning.map_or(0.0, |t| t.unwrap_or(f64::INFINITY))
+    };
+    let turn = |w: &[f64]| run * (w[1] - w[0]).abs() + bend * turning(w[0], w[1]);
+    let pieces = |w: &[f64]| (turn(w) / SAMPLE_TURN - 1e-9).ceil().max(1.0);
+    let need: f64 = qs.windows(2).map(pieces).sum();
+    if !need.is_finite() || need >= MAX_SAMPLES as f64 {
+        let ends = (qs.first().copied(), qs.last().copied());
+        let (Some(lo), Some(hi)) = ends else {
+            return (qs, None);
+        };
+        let even = |i: usize| crate::range_sample::sample(lo, hi, i, MAX_SAMPLES - 1);
+        return (
+            (0..MAX_SAMPLES).map(even).collect(),
+            Some(format!(
+                "a gear turns up to {:.1} times round over the travel: samples at most {:.0}° of that apart would \
+                 take more than {MAX_SAMPLES}, and what a linkage behind the gears does between the samples is not \
+                 resolved; left indeterminate, not reported clear",
+                turn(&[lo, hi]) / std::f64::consts::TAU,
+                SAMPLE_TURN.to_degrees()
+            )),
+        );
+    }
+    let mut out: Vec<f64> = qs.first().copied().into_iter().collect();
+    for w in qs.windows(2) {
+        let n = pieces(w) as usize;
+        out.extend((1..=n).map(|k| crate::range_sample::sample(w[0], w[1], k, n)));
     }
     (out, None)
 }
@@ -517,10 +580,18 @@ pub(crate) struct Leaving<'a> {
     pub(crate) frames: (Transform, Transform),
     /// How each member moves on the run.
     pub(crate) sides: &'a [Side],
-    /// The point (world, where `now` has it) a member turns about on the run, if it does.
-    pub(crate) turning: &'a [Option<[f64; 3]>],
+    /// What a member turns about on the run, if it does.
+    pub(crate) turning: &'a [Option<Round>],
     /// The bolts, washers and nuts that are in, each on a member it moves with.
     pub(crate) hardware: &'a [Fitting],
+}
+
+/// What a member turns about on a run: a point (world, where [`Leaving::now`] has it) on each of the axes, from the one
+/// that the member `holder` holds outward to its own.
+#[derive(Clone, Debug)]
+pub(crate) struct Round {
+    pub(crate) holder: usize,
+    pub(crate) axes: Vec<[f64; 3]>,
 }
 
 impl RunView<'_> {
@@ -567,15 +638,25 @@ impl RunView<'_> {
         }
     }
 
-    /// The point of its own frame member `k` turns about on the run ([`Leaving::turning`]).
-    pub(crate) fn turns_about(&self, k: usize) -> Option<[f64; 3]> {
-        match self {
-            RunView::Mechanism(..) => None,
-            RunView::Leaving(run) => {
-                let about = run.turning.get(k).copied().flatten()?;
-                Some(run.now.get(k).copied().flatten()?.inverse().apply(about))
-            }
-        }
+    /// What member `k` turns about on the run ([`Leaving::turning`]): the member that holds the first axis with the
+    /// point on that, the point on its own axis, both in the frame of their member, and how far (mm) the one gets from
+    /// the other at most.
+    pub(crate) fn turns_about(&self, k: usize) -> Option<(usize, [f64; 3], [f64; 3], f64)> {
+        let RunView::Leaving(run) = self else {
+            return None;
+        };
+        let round = run.turning.get(k)?.as_ref()?;
+        let on = |m: usize, p: &[f64; 3]| {
+            let at = run.now.get(m).copied().flatten()?;
+            Some(at.inverse().apply(*p))
+        };
+        let off = |w: &[[f64; 3]]| {
+            let [x, y, z]: [f64; 3] = std::array::from_fn(|i| w[1][i] - w[0][i]);
+            x.hypot(y).hypot(z)
+        };
+        let (first, own) = (round.axes.first()?, round.axes.last()?);
+        let arms = round.axes.windows(2).map(off).sum();
+        Some((round.holder, on(round.holder, first)?, on(k, own)?, arms))
     }
 }
 
@@ -706,9 +787,9 @@ pub(crate) fn travel_clearance(
                     .map(|(m, b)| Some(moved_box(b.as_ref()?, &aside(m)?)))
                     .collect();
                 let sides: Vec<Side> = (0..n)
-                    .map(|k| run.sides.get(owner(k)).copied().unwrap_or(Side::Loose))
+                    .map(|k| run.sides.get(owner(k)).cloned().unwrap_or(Side::Loose))
                     .collect();
-                PathSweep::of_run(design, rail, run.frames, &boxes, &sides)
+                PathSweep::of_run(design, (j, rail), run.frames, &boxes, &sides)
             }
             None => return indeterminate("the joint is no `rail_along`".into()),
         },
@@ -722,14 +803,16 @@ pub(crate) fn travel_clearance(
                 graph,
                 (&base_pl, &world_boxes),
                 &base.coords,
-                j,
+                (j, &[j]),
                 &held,
                 crate::spring_statics::requested(design),
             )
         }
     };
-    let (mut qs, undersampled) = initial_samples(design, j, (u0, u1));
-    if let Some(why) = undersampled {
+    let (qs, undersampled) = initial_samples(design, j, (u0, u1));
+    let (mut qs, unspun) = geared_samples(design, graph, j, qs);
+    let open = undersampled.or(unspun.filter(|_| path.loose));
+    if let Some(why) = open.or_else(|| path.tied()) {
         return indeterminate(why);
     }
     let mut poses: Vec<Option<Vec<Option<Transform>>>> = {
@@ -748,10 +831,11 @@ pub(crate) fn travel_clearance(
         }
         d
     };
-    refine(&mut qs, &mut poses, &at, &|[u0, u1], a, b| {
+    let step = |[u0, u1]: [f64; 2], a: &_, b: &_| {
         let seen = travel(a, b);
         seen + path.unseen(u0, u1, seen)
-    });
+    };
+    refine(&mut qs, &mut poses, &at, &step, MAX_SAMPLES);
     if let Some(k) = poses.iter().position(Option::is_none) {
         return indeterminate(format!(
             "the mechanism could not be posed at driver {}",
@@ -975,7 +1059,9 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
 ) -> MotionReport {
     let t_fn = crate::profile::Stamp::now();
     let mut report = MotionReport::default();
-    let wants_statics = crate::spring_statics::requested(actual);
+    // (Forces of another assembly settle no gears.)
+    let wants_statics = crate::spring_statics::requested(actual)
+        && (graph.gears.is_empty() || crate::spring_statics::has_forces(actual, graph));
     if graph.parts.is_empty()
         || (!wants_statics
             && (graph.parts.len() < 2
@@ -990,10 +1076,12 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
     report.unswept_free.retain(|&j| {
         design.mech_joints[j].kind == MechKind::Pivot && design.mech_joints[j].range.is_none()
     });
+    let frees = crate::mechanism::gears::frees(design, graph);
     // The build pose (the handles are lowered there).
     let base_sol = crate::mechanism::solve_pose(design, graph, &[]);
     let (base_solved, _) = crate::assembly::walk_with(design, graph, &base_sol.coords);
-    let base_values = crate::mechanism::joint_values(design, graph, &base_solved);
+    let geared = crate::mechanism::geared_pivots(design, graph);
+    let base_values = crate::mechanism::values_of(design, graph, &base_solved, &geared);
     if crate::ride_assembly::profiling() {
         eprintln!(
             "[assembly-profile]   motion: the build pose: {}",
@@ -1020,6 +1108,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
+    let of = (design, graph, &base_solved);
+    report.teeth = crate::gear_drive::meshing::check(of, (&handles, &untraced), backend);
     if crate::ride_assembly::profiling() {
         eprintln!(
             "[assembly-profile]   motion: the check view lowered: {}",
@@ -1162,16 +1252,16 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             let mut joints = graph.edges.iter().filter(moves);
             shared.is_empty() || joints.any(|e| standing.turns.goes_along([e.a, e.b], shared))
         });
-        scopes.truncate(if ranged.is_empty() { 1 } else { usize::MAX });
+        let moves = !ranged.is_empty() || !frees.is_empty();
+        scopes.truncate(if moves { usize::MAX } else { 1 });
         let at = (graph, base_solved);
         let mut each = Vec::new();
         for shared in scopes {
-            let hardware = !ranged.is_empty();
             each.push(Past::of(
                 design,
                 at,
                 (&handles, &standing, &untraced),
-                (shared, hardware),
+                (shared, moves),
                 backend,
             ));
         }
@@ -1210,6 +1300,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             graph,
             base: base_solved,
             finished,
+            geared: &geared,
         };
         let t_sub = crate::profile::Stamp::now();
         // A parallel guide the loop solver sweeps through the same coordinate is covered.
@@ -1233,6 +1324,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         }
         note_motion("the drives", t_sub);
         let asked = nearest::held_apart(actual, graph);
+        let crossed = crate::mechanism::gears::crossed(actual, graph).into_iter();
+        let crossed = crossed.map(|[a, b]| (a.min(b), a.max(b))).collect();
         let mut with = vec![""; n];
         if design.check_view {
             for m in (0..n).filter(|&m| standing.turns.is_round(m)) {
@@ -1242,10 +1335,29 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         for (with, _) in with.iter_mut().zip(&nuts.carried).filter(|(_, &c)| c) {
             *with = " with its panel nut";
         }
-        for drive in motions.into_iter().flat_map(|(_, drives)| drives) {
+        let mut drives = motions.into_iter().flat_map(|(_, drives)| drives);
+        let mut frees = frees.iter();
+        loop {
+            let drive = match drives.next() {
+                Some(drive) => drive,
+                None => {
+                    // (What a loop turned has been swept with it.)
+                    let Some(free) = frees.find(|f| !free_turned[f.pivot]) else {
+                        break;
+                    };
+                    match free::drive(&posing, &ranged, &base_values, free) {
+                        Ok(drive) => drive,
+                        Err(why) => {
+                            report.unswept.push(free.pivot);
+                            report.unturned.push((free.pivot, why));
+                            continue;
+                        }
+                    }
+                }
+            };
             let (j, (lo, hi)) = (drive.joint, drive.range);
             let t_sub = crate::profile::Stamp::now();
-            let (mut qs, undersampled) = (drive.qs, drive.undersampled);
+            let (mut qs, undersampled, unspun) = (drive.qs, drive.undersampled, drive.unspun);
             let (initial_poses, moved_with, alone) = (drive.poses, drive.moved_with, drive.route);
             // The other ranged joints stay at their pose.
             let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
@@ -1280,19 +1392,23 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     || fixed.iter().any(|&(f, _, _)| f == k)
             };
             let own = (&handles[..], &world_boxes[..], &local_boxes[..]);
-            let all = hardware.with(own, &base_pl, (&names, &nuts), backend);
+            let mut all = hardware.with(own, &base_pl, (&names, &nuts), backend);
+            all.bodies.samples *= drive.laps;
+            let set: Vec<usize> = fixed.iter().map(|f| f.0).chain([j]).collect();
             let mut path = PathSweep::of_mechanism(
                 design,
                 graph,
                 (&base_pl, &all.around),
                 &base_solved.coords,
-                j,
+                (j, &set),
                 &held,
                 finished.is_some(),
             );
-            refine(&mut qs, &mut poses, &at, &|between, a, b| {
+            let most = MAX_SAMPLES * drive.laps;
+            let step = |between: [f64; 2], a: &SweepSample, b: &SweepSample| {
                 step_travel(&local_boxes, &path, between, a, b)
-            });
+            };
+            refine(&mut qs, &mut poses, &at, &step, most);
             // A loop's parts and a spring's seats are bounded by the poses alone.
             let sprung = !actual.spring_sites.is_empty() || finished.is_some();
             let hidden = (sprung || path.loose)
@@ -1300,8 +1416,10 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     let seen: Vec<_> = poses.iter().map(|(p, _)| p.as_ref()).collect();
                     path.unresolved(&qs, &seen, &local_boxes)
                 })
-                .flatten();
+                .flatten()
+                .or(unspun.filter(|_| path.loose));
             path.open = hidden.is_some();
+            let tied = path.tied();
             note_motion(&format!("joint {j}: samples ({} poses)", qs.len()), t_sub);
             let t_sub = crate::profile::Stamp::now();
             let mut sweep = Sweep {
@@ -1330,10 +1448,10 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 .iter()
                 .map(|(pl, solved)| {
                     pl.as_ref()
-                        .map(|_| crate::mechanism::joint_values(design, graph, solved))
+                        .map(|_| crate::mechanism::values_of(design, graph, solved, &geared))
                 })
                 .collect();
-            let running = drives::running_values(design, j, &qs, &values, &base_values);
+            let running = drives::running_values((design, &geared), j, &qs, &values, &base_values);
             if design.mech_joints[j].at.is_none() {
                 sweep.partly = drives::partly(design, (j, lo, hi), &moved_with, &running);
             }
@@ -1345,7 +1463,9 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 };
                 for (k, v) in v.iter().enumerate() {
                     if let (Some(v), Some(b)) = (v, base_values.get(k).cloned().flatten()) {
-                        if report.unswept_free.contains(&k) && drives::turned(v[0], b[0]) {
+                        if report.unswept_free.contains(&k)
+                            && drives::moved(design, &geared, k, (v[0], b[0]))
+                        {
                             free_turned[k] = true;
                         }
                     }
@@ -1515,7 +1635,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             for past in along.iter_mut().filter(|_| pls.len() >= 2) {
                 let own = (&past.handles[..], &past.boxes[..], &past.local[..]);
                 let nuts = (&names[..], &past.nuts);
-                let all = past.hardware.with(own, &base_pl, nuts, backend);
+                let mut all = past.hardware.with(own, &base_pl, nuts, backend);
+                all.bodies.samples *= drive.laps;
                 let mut seen = nearest::Left::new();
                 let mut pairs = check_pairs(
                     backend,
@@ -1555,6 +1676,10 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 let open = |a: usize, b: usize| sprung || !path.bounds(a, b);
                 undersampled_sweep(design, graph, &mut sweep, why, &open);
             }
+            if let Some(why) = &tied {
+                let open = |a: usize, b: usize| path.is_tied(a, b);
+                undersampled_sweep(design, graph, &mut sweep, why, &open);
+            }
             // (A sample past the range of a joint has no pose either.)
             sweep.others_apart = pls.len() >= 2
                 && pls.len() == qs.len()
@@ -1562,7 +1687,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 && sweep.unsettled.is_empty()
                 && sweep.undecided.is_empty()
                 && undersampled.is_none()
-                && hidden.is_none();
+                && hidden.is_none()
+                && tied.is_none();
             note_motion(&format!("joint {j}: pairs"), t_sub);
             let t_sub = crate::profile::Stamp::now();
             if !pls.is_empty() {
@@ -1571,6 +1697,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     qs: &qv,
                     shown: Shown::of(design, j),
                     asked: &asked,
+                    crossed: &crossed,
                     with: &with,
                 };
                 sweep.gaps = nearest::gaps(backend, &swept, left, &sweep.pairs, &mut pose_at);
@@ -1621,7 +1748,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             report.spring_diagnostics = unswept;
         }
         // Only the free pivots no sweep turned stay unchecked.
-        report.unswept_free.retain(|&k| !free_turned[k]);
+        let told = |k: usize| report.unturned.iter().any(|u| u.0 == k);
+        (report.unswept_free).retain(|&k| !free_turned[k] && !told(k));
         report.independent = report.sweeps.len();
         for p in report.sweeps.iter_mut().flat_map(|s| s.pairs.iter_mut()) {
             if p.status != Status::Pass {
@@ -2103,7 +2231,7 @@ fn step_travel(
 }
 
 /// Refine a sweep's samples `qs` (with their `poses`, `pose_at` solving a new one) until no
-/// interval's `travel` (of its two driver values and their poses) exceeds [`MOTION_STEP_MM`] or there are [`MAX_SAMPLES`] of them,
+/// interval's `travel` (of its two driver values and their poses) exceeds [`MOTION_STEP_MM`] or there are `most` of them,
 /// halving the WIDEST interval first (the first of those within a part in 10⁹ of it): a
 /// sweep that reaches the cap spends its samples where the parts move furthest, never
 /// from the start of the range on. Below the cap the order changes nothing (each interval
@@ -2117,6 +2245,7 @@ fn refine<P: Send>(
     poses: &mut Vec<P>,
     pose_at: &(dyn Fn(f64) -> P + Sync),
     travel: &dyn Fn([f64; 2], &P, &P) -> f64,
+    most: usize,
 ) {
     use rayon::prelude::*;
     let mut ahead: std::collections::BTreeMap<u64, P> = std::collections::BTreeMap::new();
@@ -2125,7 +2254,7 @@ fn refine<P: Send>(
         .zip(qs.windows(2))
         .map(|(p, q)| travel([q[0], q[1]], &p[0], &p[1]))
         .collect();
-    while qs.len() < MAX_SAMPLES {
+    while qs.len() < most {
         let widest = travels.iter().copied().fold(0.0, f64::max);
         if widest <= MOTION_STEP_MM {
             break;
@@ -2144,7 +2273,7 @@ fn refine<P: Send>(
                 .filter(|m| !ahead.contains_key(&m.to_bits()));
             let wanted: Vec<f64> = std::iter::once(mid)
                 .chain(others)
-                .take(MAX_SAMPLES - qs.len())
+                .take(most - qs.len())
                 .collect();
             let solved: Vec<(f64, P)> = wanted.into_par_iter().map(|m| (m, pose_at(m))).collect();
             ahead.extend(solved.into_iter().map(|(m, p)| (m.to_bits(), p)));
@@ -2168,13 +2297,15 @@ fn refine<P: Send>(
 /// other pivot starts from its build-pose turn — taken inside its range nearest its declared
 /// pose (else nearest the range's middle, as the build-pose check `E0777` reads it) — at the
 /// solved sample nearest the driver's build-pose value, then runs outward sample by sample,
-/// each the turn nearest the last. `None`: not a pivot, or no turn at that sample.
+/// each the turn nearest the last. A `geared` one ([`crate::mechanism::geared_pivots`]) is counted
+/// already: it may turn further than that between two samples. `None`: not a pivot, or no turn at that sample.
 fn continuous_turns(
     design: &Design,
     driver: usize,
     qs: &[f64],
     values: &[Option<Vec<Option<Vec<f64>>>>],
     base_values: &[Option<Vec<f64>>],
+    geared: &[bool],
 ) -> Vec<Vec<Option<f64>>> {
     let tau = std::f64::consts::TAU;
     let wrap = |a: f64| a - tau * (a / tau).round();
@@ -2212,6 +2343,12 @@ fn continuous_turns(
         if k == driver {
             for (s, row) in out.iter_mut().enumerate() {
                 row[k] = raw(s, k).map(|x| qs[s] + wrap(x - qs[s]));
+            }
+            continue;
+        }
+        if geared.get(k).is_some_and(|g| *g) {
+            for (s, row) in out.iter_mut().enumerate() {
+                row[k] = raw(s, k);
             }
             continue;
         }
@@ -2328,6 +2465,7 @@ fn check_pairs(
         // (Of the bodies of these two alone, in either order: thousands of poses for each two of hundreds of members are
         // gigabytes.)
         let mut known: [Option<Option<Relative>>; 2] = [None, None];
+        let mut own: Option<Option<std::sync::Arc<period::Own>>> = None;
         let [first, second] = both.map(|m| &of_each[m]);
         let pairs = first
             .iter()
@@ -2337,10 +2475,20 @@ fn check_pairs(
             if !include(i, j) {
                 continue;
             }
+            if own.is_none() {
+                own = Some(
+                    period::Own::of(path, (both[0], both[1]), qs, pose_at).map(std::sync::Arc::new),
+                );
+            }
+            let own = own.as_ref().and_then(Option::as_ref);
+            let spans = own.map_or(&spans, |o| &o.spans);
             let of_these =
                 known[usize::from(on != both)].get_or_insert_with(|| {
                     let of = |p: &Vec<Option<Transform>>| relative(base, p, on[0], on[1]);
-                    let rel: Vec<_> = poses.iter().map(|p| of(p)).collect();
+                    let rel: Vec<_> = match own {
+                        Some(own) => own.poses.iter().map(of).collect(),
+                        None => poses.iter().map(|p| of(p)).collect(),
+                    };
                     // The relative motion over the samples; skip a pair that never moves. Without
                     // the moving member's box its corners are a unit box's (any rigid motion other
                     // than the identity moves some corner of it).
@@ -2361,7 +2509,10 @@ fn check_pairs(
                             });
                     moves.then(|| Relative {
                         at: std::sync::Arc::new(rel),
-                        mids: mids.iter().map(|p| of(p.as_ref()?)).collect(),
+                        mids: match own {
+                            Some(own) => own.mids.iter().map(of).collect(),
+                            None => mids.iter().map(|p| of(p.as_ref()?)).collect(),
+                        },
                     })
                 });
             let Some(Relative { at: rel, mids: mid }) = of_these else {
@@ -2432,7 +2583,7 @@ fn check_pairs(
             let slack = rel_m
                 .windows(2)
                 .zip(mid.iter())
-                .zip(&spans)
+                .zip(spans)
                 .map(|((w, mid), span)| {
                     let rm = mid.map(|r| if inv { r.inverse() } else { r });
                     match (w[0], rm, w[1]) {
@@ -2458,6 +2609,8 @@ fn check_pairs(
                 mbox,
                 swept,
                 rel: rel_m,
+                own: own.cloned(),
+                samples: samples_for(path, on, own.map_or(qs, |o| &o.qs)).max(bodies.samples),
                 inv,
                 slack,
             };
@@ -2618,6 +2771,24 @@ fn check_pairs(
 /// The most samples one pair's subdivision adds to a sweep ([`certify`]; a bound, never a
 /// hang).
 pub const SUBDIVISION_BUDGET: usize = 20_000;
+/// Two bodies that come nearer than this (mm) without touching get [`SUBDIVISION_BUDGET`] once, however far they turn: at such
+/// a gap that is used up within 40 mm of their way, less than any gear goes in a turn.
+const TOO_CLOSE_MM: f64 = 1e-3;
+
+/// How many samples a subdivision may add ([`certify`]).
+#[derive(Clone, Copy)]
+struct Budget {
+    most: usize,
+    /// For a pair nearer than [`TOO_CLOSE_MM`].
+    close: usize,
+}
+
+impl From<usize> for Budget {
+    fn from(most: usize) -> Budget {
+        Budget { most, close: most }
+    }
+}
+
 /// The most times one sweep interval is halved for one pair ([`certify`]).
 pub const SUBDIVISION_DEPTH: usize = 16;
 
@@ -2685,6 +2856,15 @@ struct Pt {
     probe: Probe,
 }
 
+impl Certification {
+    /// Leaves an interval uncertified, the first one if there are several.
+    fn leave(&mut self, interval: (f64, f64, Gap), ran_out: bool) {
+        if self.uncertified.is_none() {
+            (self.uncertified, self.ran_out) = (Some(interval), ran_out);
+        }
+    }
+}
+
 /// Why [`certify`] left an interval uncertified.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Gap {
@@ -2708,6 +2888,8 @@ struct Certification {
     unmeasured: Option<f64>,
     /// The first interval left uncertified (its ends' driver values) and why.
     uncertified: Option<(f64, f64, Gap)>,
+    /// It was left since the pair had no samples any more, not since it was halved as often as it may be.
+    ran_out: bool,
     /// The fine, resolved intervals whose two ends both TOUCH, `[a, midpoint, b]` (the
     /// midpoint posed, not measured): finer samples touch as well, so they are not halved —
     /// only a split of the contact ([`split_contacts`]) certifies them.
@@ -2886,10 +3068,12 @@ fn certify(
     pts: &[Pt],
     mbox: &BBox,
     lb: [Option<BBox>; 2],
-    budget: usize,
+    budget: impl Into<Budget>,
     allowance: f64,
     sampler: &mut dyn Sampler,
 ) -> Certification {
+    let Budget { most, close } = budget.into();
+    let mut budget = most;
     let mut out = Certification::default();
     // Whether a member's path across `a`–`b` (through the midpoint when it is placed) is
     // longer than the step.
@@ -2932,7 +3116,7 @@ fn certify(
                     if !last && out.added + halve.len() < budget {
                         halve.push((a, m, b));
                     } else {
-                        out.uncertified.get_or_insert((a.q, b.q, Gap::Unresolved));
+                        out.leave((a.q, b.q, Gap::Unresolved), !last);
                     }
                 }
                 continue;
@@ -2976,7 +3160,8 @@ fn certify(
                     vb,
                     t,
                     lim,
-                    last || out.added + halve.len() >= budget,
+                    // (With one interval left open nothing that a costly look at another one finds counts any more.)
+                    out.uncertified.is_none() && (last || out.added + halve.len() >= budget),
                 ) {
                     continue;
                 }
@@ -2993,7 +3178,7 @@ fn certify(
                 } else {
                     Gap::Close
                 };
-                out.uncertified.get_or_insert((a.q, b.q, gap));
+                out.leave((a.q, b.q, gap), !last);
             }
         }
         if halve.is_empty() {
@@ -3021,6 +3206,9 @@ fn certify(
             }
             open.push((a, m));
             open.push((m, b));
+        }
+        if out.nearest.is_some_and(|s| s > 0.0 && s < TOO_CLOSE_MM) {
+            budget = budget.min(close);
         }
     }
     out
@@ -3086,6 +3274,14 @@ impl Bodies {
         }
         out
     }
+}
+
+/// How many samples the subdivision of members `on` may take: [`SUBDIVISION_BUDGET`] for each turn that the fastest pivot
+/// between them makes over the samples `qs`, [`free::MOST_TURNS`] at most. (Every turn is as many teeth again.)
+fn samples_for(path: &PathSweep, on: [usize; 2], qs: &[f64]) -> usize {
+    let ends = qs.first().zip(qs.last()).filter(|_| path.geared);
+    let turns = ends.map_or(0.0, |(a, b)| path.turns(on[0], on[1], [*a, *b]).ceil());
+    SUBDIVISION_BUDGET * turns.clamp(1.0, free::MOST_TURNS as f64) as usize
 }
 
 /// The relative poses of two members that move past each other over a sweep, at its samples and halfway between them.
@@ -3818,19 +4014,23 @@ fn resolve_pair<B: GeometryBackend>(
         .filter_map(|(r, d)| if d.is_none() { *r } else { None })
         .collect();
     let mut measured = kernel.probes(backend, t, &asked, true).into_iter();
+    let qs = t.qs(ctx.qs);
     for (k, (r, decided)) in t.rel.iter().zip(decided).enumerate() {
         let by_kernel = decided.is_none();
         // (A sample the kernel left unmeasured lies past a collision: never read.)
         let probe =
             decided.unwrap_or_else(|| measured.next().flatten().unwrap_or(Probe::Unmeasured));
         if let Probe::Collide(v) = probe {
-            return Resolved::Done(collided(result, t, ctx, ctx.qs[k], v));
+            return Resolved::Done(collided(result, t, ctx, qs[k], v));
         }
         unmeasured |= probe == Probe::Unmeasured;
         told.samples.push(nearest::Sample::of(&probe, by_kernel));
-        let world = |m: usize| ctx.poses.get(k).and_then(|p| p.get(m).copied().flatten());
+        let world = |m: usize| {
+            t.pose(ctx.poses, k)
+                .and_then(|p| p.get(m).copied().flatten())
+        };
         pts.push(Pt {
-            q: ctx.qs[k],
+            q: qs[k],
             rel: *r,
             world: t.on.map(world),
             probe,
@@ -3869,7 +4069,10 @@ fn resolve_pair<B: GeometryBackend>(
             &pts,
             &t.mbox,
             lb,
-            ctx.samples,
+            Budget {
+                most: t.samples,
+                close: ctx.samples,
+            },
             MOTION_ALLOWANCE_MM3,
             &mut sampler,
         )
@@ -3898,15 +4101,27 @@ fn resolve_pair<B: GeometryBackend>(
     if let Some((a, b, gap)) = c.uncertified {
         result.status = Status::Indeterminate;
         result.certified = false;
+        // (Two limits: whichever it was that ended the search is named.)
+        let [limit, coarse] = match c.ran_out {
+            true => [
+                format!("the {} samples that the pair may add", t.samples),
+                format!("{} samples, as many as it may add", t.samples),
+            ],
+            false => [
+                format!("{SUBDIVISION_DEPTH} halvings"),
+                format!("{} samples, {SUBDIVISION_DEPTH} halvings", t.samples),
+            ],
+        };
         let why = match gap {
             Gap::Coarse => format!(
-                "the sweep reached its {MAX_SAMPLES}-sample cap and the pair's subdivision ({SUBDIVISION_BUDGET} samples, {SUBDIVISION_DEPTH} halvings) still leaves a step there above {MOTION_STEP_MM}mm"
+                "the sweep reached its {}-sample cap and the pair's subdivision ({coarse}) still leaves a step there above {MOTION_STEP_MM}mm",
+                MAX_SAMPLES * (ctx.samples / SUBDIVISION_BUDGET).max(1)
             ),
             Gap::Unresolved => format!(
-                "the samples do not resolve the motion there (the pose halfway between does not lie on one motion with them) after {SUBDIVISION_DEPTH} halvings"
+                "the samples do not resolve the motion there (the pose halfway between does not lie on one motion with them) after {limit}"
             ),
             Gap::Close => format!(
-                "their clearance does not cover the travel between them after {SUBDIVISION_DEPTH} halvings"
+                "their clearance does not cover the travel between them after {limit}"
             ),
         };
         result.detail = format!(
@@ -4586,6 +4801,10 @@ struct PairTask {
     mbox: BBox,
     swept: BBox,
     rel: std::sync::Arc<Vec<Option<Transform>>>,
+    /// The samples that `rel` is of, where they are not those of the sweep.
+    own: Option<std::sync::Arc<period::Own>>,
+    /// How many more its subdivision may take ([`certify`]).
+    samples: usize,
     /// Whether `m` is `i` (the relative poses are inverted).
     inv: bool,
     /// How far (mm) the moving body may leave its samples' swept box between two samples
@@ -4596,6 +4815,23 @@ struct PairTask {
 }
 
 impl PairTask {
+    /// The driver values of its samples, `all` those of the sweep.
+    fn qs<'a>(&'a self, all: &'a [f64]) -> &'a [f64] {
+        self.own.as_ref().map_or(all, |o| &o.qs)
+    }
+
+    /// Every member's placement at sample `k`, `all` those of the sweep.
+    fn pose<'a>(
+        &'a self,
+        all: &[&'a Vec<Option<Transform>>],
+        k: usize,
+    ) -> Option<&'a Vec<Option<Transform>>> {
+        match &self.own {
+            Some(own) => own.poses.get(k),
+            None => all.get(k).copied(),
+        }
+    }
+
     /// How the moving body moves past the still one between samples `a` and `b` by the sweep's
     /// paths ([`PathSweep::between`]).
     fn along(&self, path: &PathSweep, a: &Pt, b: &Pt) -> Option<PathTravel> {
@@ -4623,11 +4859,12 @@ enum MeshSample {
     Kernel,
 }
 
-/// The mesh verdict of every sample of `t` (pure: runs in parallel over the pairs).
+/// The mesh verdict of every sample of `t` (pure: runs in parallel over the pairs and their samples).
 fn mesh_samples(t: &PairTask, m: &PairMeshes) -> Vec<MeshSample> {
     use crate::collide::Verdict;
+    use rayon::prelude::*;
     t.rel
-        .iter()
+        .par_iter()
         .map(|r| {
             let Some(r) = r else {
                 return MeshSample::Missing;
@@ -4913,6 +5150,8 @@ fn main() {
     struct Scripted<F: FnMut(f64) -> Pt> {
         pose: F,
         area: Option<f64>,
+        /// How often it was asked for the area.
+        asked: usize,
         measured: Vec<f64>,
     }
 
@@ -4932,6 +5171,7 @@ fn main() {
             }
         }
         fn near_area(&mut self, _p: &Pt, _reach: f64) -> Option<f64> {
+            self.asked += 1;
             self.area
         }
     }
@@ -4940,8 +5180,81 @@ fn main() {
         Scripted {
             pose,
             area: None,
+            asked: 0,
             measured: Vec::new(),
         }
+    }
+
+    // Value: protects=a pair whose samples are used up is given up at once; fails_when=every interval that is left is still
+    // measured for a contact, which decides nothing (thousands of them for gears: minutes); why_new=it was so; seam=certify
+    #[test]
+    fn with_one_interval_open_no_contact_is_measured_any_more() {
+        let samples: Vec<Pt> = (0..50).map(|k| slid(f64::from(k), clear(0.1))).collect();
+        let mut s = scripted(|q| slid(q, clear(0.1)));
+        let c = certify(
+            &samples,
+            &TAB,
+            [Some(TAB); 2],
+            0,
+            MOTION_ALLOWANCE_MM3,
+            &mut s,
+        );
+        assert_eq!(c.uncertified, Some((0.0, 1.0, Gap::Coarse)));
+        // Both ends of the first interval.
+        assert_eq!(s.asked, 2);
+        assert!(c.ran_out);
+    }
+
+    // Value: protects=a pair that is left open is told the limit that it met; fails_when=its samples are used up and the report
+    // speaks of halvings; why_new=it always did, found by a second reader; seam=certify
+    #[test]
+    fn the_limit_that_ended_the_search_is_the_one_that_is_told() {
+        let samples: Vec<Pt> = (0..2)
+            .map(|k| slid(0.1 * f64::from(k), clear(1e-7)))
+            .collect();
+        let out_of = |most: usize| {
+            let mut s = scripted(|q| slid(q, clear(1e-7)));
+            let budget = Budget { most, close: most };
+            certify(&samples, &TAB, [None; 2], budget, 0.0, &mut s)
+        };
+        let few = out_of(100);
+        assert!(
+            few.uncertified.is_some() && few.ran_out && few.added <= 100,
+            "{few:?}"
+        );
+        // One interval halved 16 times, both halves each time: 2^16 - 1 samples.
+        let many = out_of(1 << 20);
+        assert!(many.uncertified.is_some() && !many.ran_out, "{many:?}");
+        assert_eq!(many.added, (1 << 16) - 1);
+    }
+
+    // Value: protects=a pair that turns often gets its samples unless it is hopeless; fails_when=teeth that nearly touch are
+    // measured by the hundred thousand (minutes of the kernel); why_new=new; seam=certify
+    #[test]
+    fn two_bodies_that_nearly_touch_get_no_more_samples_for_their_turns() {
+        let added = |gap: f64| {
+            let at = move |q: f64| slid(q, Probe::apart(gap, Some(gap)));
+            let samples: Vec<Pt> = (0..5).map(|k| at(f64::from(k))).collect();
+            let budget = Budget {
+                most: 500,
+                close: 10,
+            };
+            let c = certify(
+                &samples,
+                &TAB,
+                [Some(TAB); 2],
+                budget,
+                MOTION_ALLOWANCE_MM3,
+                &mut scripted(at),
+            );
+            assert!(c.uncertified.is_some() == (gap < 0.01));
+            c.added
+        };
+        // 4 mm of way: at 0.01 mm of gap 0.02 mm are certified at a time, 256 pieces are made of it.
+        assert_eq!(added(0.01), 252);
+        assert_eq!(added(0.0011), 500);
+        // The first halving (four samples) shows it, the ten are used up in the next one.
+        assert_eq!(added(0.0009), 10);
     }
 
     /// A 10 µm tab (x `q`..`q` + 0.01) moving along x past a 10 µm stop at x 0.125..0.135:
@@ -5326,7 +5639,13 @@ fn main() {
         let x = |q: f64| 1000.0 * q.powi(3);
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.iter().map(|&q| x(q)).collect();
-        refine(&mut qs, &mut poses, &x, &|_, a, b| (b - a).abs());
+        refine(
+            &mut qs,
+            &mut poses,
+            &x,
+            &|_, a, b| (b - a).abs(),
+            MAX_SAMPLES,
+        );
         assert_eq!(qs.len(), MAX_SAMPLES);
         assert!(qs.windows(2).all(|w| w[0] < w[1]), "{qs:?}");
         let widest = poses.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
@@ -5340,7 +5659,8 @@ fn main() {
         // Below the cap the samples are each interval halved until fine, in any order.
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.clone();
-        refine(&mut qs, &mut poses, &|q| q, &|_, a, b| (b - a).abs() * 10.0);
+        let steps = |_: [f64; 2], a: &f64, b: &f64| (b - a).abs() * 10.0;
+        refine(&mut qs, &mut poses, &|q| q, &steps, MAX_SAMPLES);
         assert_eq!(qs.len(), 65, "1/16 of 10 mm halved twice: 0.625 → 0.156 mm");
     }
 
@@ -5582,6 +5902,8 @@ fn main() {
             mbox: unit,
             swept: unit,
             rel: Default::default(),
+            own: None,
+            samples: SUBDIVISION_BUDGET,
             inv: false,
             slack: 0.0,
         };
@@ -5675,6 +5997,8 @@ fn main() {
                 mbox: unit,
                 swept: unit,
                 rel: vec![Some(Transform::IDENTITY)].into(),
+                own: None,
+                samples: SUBDIVISION_BUDGET,
                 inv: false,
                 slack: 0.0,
             };
@@ -5807,6 +6131,8 @@ fn main() {
                 mbox: unit,
                 swept: unit,
                 rel: rel.into(),
+                own: None,
+                samples: SUBDIVISION_BUDGET,
                 inv: false,
                 slack: 0.0,
             }

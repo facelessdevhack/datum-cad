@@ -552,3 +552,54 @@ pub fn bolted(thick: Length = 9mm, seat: Length = 5mm) -> Part {{
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Value: protects=the parametric export puts a gear inside its ring and the sun on the ring's axis, where datum has
+// them, whichever is named first; fails_when=it places them by the sum of the pitch radii; why_new=`ring_gear` is new;
+// seam=the replay (OCCT); no_claim=real Fusion
+#[test]
+fn a_gear_in_its_ring_stands_where_datum_has_it() {
+    let dir = std::env::temp_dir().join(format!("datum_ring_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, joined, order, x) in [
+        (
+            "ring_first",
+            "ring), mesh(planet",
+            "ring, planet, sun",
+            [0.0, 6.0, 0.0],
+        ),
+        (
+            "planet_first",
+            "planet), mesh(ring",
+            "planet, ring, sun",
+            [0.0, -6.0, -6.0],
+        ),
+    ] {
+        let path = dir.join(format!("{name}.datum"));
+        let source = format!(
+            "struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+fn main() {{ process fdm; emit gearbox(); }}
+fn gearbox(d: Length = 45mm) -> Part {{
+    let ring = ring_gear(1mm, 36, 20deg, 6mm, d);
+    let planet = spur_gear(1mm, 24, 20deg, 6mm);
+    let sun = cylinder(3mm, 6mm, datum_z());
+    provide(ring.axis, GearMesh {{ module: 1mm, pa: 20deg, teeth: 36 }});
+    provide(planet.axis, GearMesh {{ module: 1mm, pa: 20deg, teeth: 24 }});
+    provide(sun.axis, GearMesh {{ module: 1mm, pa: 20deg, teeth: 12 }});
+    connect(mesh({joined}));
+    connect(mesh(planet), mesh(sun), 6mm);
+    return assembly({order});
+}}
+"
+        );
+        std::fs::write(&path, source).unwrap();
+        let l = lowered(&path).expect("lowered");
+        let poses: Vec<f64> = l.plan.occurrences.iter().map(|o| o.pose.trans[0]).collect();
+        assert_eq!(poses.len(), 3, "{poses:?}");
+        for (got, right) in poses.iter().zip(x) {
+            assert!((got - right).abs() < 1e-9, "{name}: {poses:?}");
+        }
+        let failures = follows(name, &path).expect("checked");
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

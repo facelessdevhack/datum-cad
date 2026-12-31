@@ -26,7 +26,9 @@ use nalgebra::Vector3;
 
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::ir::{Design, MechKind};
-use crate::mechanism::{near_range, read_coordinates, wrap_angle, CoordinateReach, FastWalk};
+use crate::mechanism::{
+    near_range, read_coordinates, wrap_angle, CoordinateReach, EdgeMotion, FastWalk,
+};
 
 mod model;
 mod release;
@@ -121,6 +123,31 @@ pub enum Mobility {
     /// It could only slide on what it is set down on.
     SetDown,
     Fixed,
+}
+
+/// A member as the drawing between two poses moves it: seen from the member it hangs on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlideEdge {
+    pub parent: usize,
+    pub child: usize,
+    /// The origin of the joint in scene coordinates, mm.
+    pub origin: [f64; 3],
+    /// Its +Z there, a unit vector.
+    pub axis: [f64; 3],
+    /// The pivot that turns it about that, and its sense seen from the parent.
+    turn: Option<(usize, f64)>,
+}
+
+impl GlideEdge {
+    /// How far it turns about its axis on the way between two poses, seen from its parent: rad,
+    /// right-handed, whole turns counted. 0 for one that does not turn on a pivot.
+    pub fn turned(&self, from: &Coordinates, to: &Coordinates) -> f64 {
+        let Some((joint, sense)) = self.turn else {
+            return 0.0;
+        };
+        let at = |q: &Coordinates| q.get(joint).and_then(|c| c.first()).copied();
+        at(from).zip(at(to)).map_or(0.0, |(a, b)| sense * (b - a))
+    }
 }
 
 /// Why there is no answer.
@@ -230,16 +257,32 @@ impl Drag {
         &self.home
     }
 
-    /// Parent, child and the child's joint origin in scene coordinates (mm),
-    /// in parent-first order. A fixed child uses its own origin.
-    pub fn glide_tree(&self) -> impl Iterator<Item = (usize, usize, [f64; 3])> + '_ {
+    /// What the drawing between two poses goes by, parent before child. A fixed child uses its own
+    /// origin.
+    pub fn glide_tree(&self) -> impl Iterator<Item = GlideEdge> + '_ {
         self.walk.tree.iter().filter_map(|edge| {
             let home = self.home.members.get(edge.child)?.as_ref()?;
-            let origin = match &edge.motion {
-                crate::mechanism::EdgeMotion::Joint { f_to, .. } => home.apply(f_to.trans),
-                crate::mechanism::EdgeMotion::Fixed(_) => home.trans,
+            let (at, turn) = match &edge.motion {
+                EdgeMotion::Joint {
+                    joint,
+                    from_is_a,
+                    f_to,
+                    ..
+                } => {
+                    let sense = if *from_is_a { 1.0 } else { -1.0 };
+                    let kind = self.design.mech_joints.get(*joint).map(|j| j.kind);
+                    let turn = (kind == Some(MechKind::Pivot)).then_some((*joint, sense));
+                    (home.compose(f_to), turn)
+                }
+                EdgeMotion::Fixed(_) => (*home, None),
             };
-            Some((edge.parent, edge.child, origin))
+            Some(GlideEdge {
+                parent: edge.parent,
+                child: edge.child,
+                origin: at.trans,
+                axis: at.rot.map(|row| row[2]),
+                turn,
+            })
         })
     }
 

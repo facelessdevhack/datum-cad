@@ -542,6 +542,28 @@ impl Checker<'_> {
             _ => return,
         };
 
+        for side in [lhs, rhs] {
+            if crate::assembly::means_two(self.design, side) {
+                self.error_labeled(
+                    "the part of this `GearMesh` holds both a ring gear and an outer gear with these numbers: which one meshes is \
+                     not known. Write the `GearMesh` on that gear (`provide(gear.axis, …)`, `mesh(gear)`) instead of on the part made with both"
+                        .to_string(),
+                    conn.span,
+                    Label::new(side.span, "written here"),
+                    "E0405",
+                );
+                return;
+            }
+            if let Some(why) = crate::assembly::not_as_drawn(self.design, side) {
+                self.error_labeled(
+                    why,
+                    conn.span,
+                    Label::new(side.span, "written here"),
+                    "E0405",
+                );
+            }
+        }
+
         if !quantity_eq(lm, rm) {
             self.error_labeled(
                 format!(
@@ -566,6 +588,39 @@ impl Checker<'_> {
                 "E0406",
             );
         }
+        use crate::assembly::GearMate;
+        let misfit = match crate::assembly::gear_mates(self.design, [lhs, rhs]) {
+            [Some(GearMate::Crossed { word }), _] | [_, Some(GearMate::Crossed { word })] => {
+                Some(format!(
+                    "`connect` puts two gears on parallel shafts, and the shaft of a `{word}` crosses \
+                     that of the gear it meshes with: place both with `move` and `rotate`"
+                ))
+            }
+            [Some(GearMate::Ring { .. }), Some(GearMate::Ring { .. })] => {
+                let why =
+                    "two ring gears do not mesh: what meshes with a ring gear stands inside it";
+                Some(why.to_string())
+            }
+            [Some(GearMate::Ring { teeth: ring }), Some(GearMate::Outside { teeth })]
+            | [Some(GearMate::Outside { teeth }), Some(GearMate::Ring { teeth: ring })]
+                if teeth >= ring =>
+            {
+                Some(format!(
+                    "a gear of {teeth} teeth does not stand inside a ring gear of {ring}: it needs \
+                     fewer teeth than the ring"
+                ))
+            }
+            _ => crate::assembly::hands_misfit(self.design, [lhs, rhs]),
+        };
+        let Some(why) = misfit else {
+            return;
+        };
+        self.error_labeled(
+            why,
+            conn.span,
+            Label::new(rhs.span, "second mesh declared here"),
+            "E0404",
+        );
     }
 
     /// Press-fit unification: mechanism 1 checks the nominal diameters are

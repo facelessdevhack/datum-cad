@@ -17,6 +17,9 @@ const FIRST: usize = 8;
 /// mm. Beside a cusp the height of a point is a cube root of its place: this much is left for the curve itself to close it.
 const CALM: f64 = 0.02;
 
+/// mm. Room for a straight or shape-preserving fit where a cubic doubles back.
+const TURNED: f64 = 2e-3;
+
 /// So often four times less is left, where the curve is too far from the surfaces there.
 const CLOSER: usize = 10;
 
@@ -206,7 +209,16 @@ impl Fitter<'_> {
                 return Ok(g);
             }
         }
-        let best = self.refined(&mut s, &ends, calm)?;
+        let mut best = self.refined(&mut s, &ends, calm)?;
+        if self.known.is_none() && best.swings {
+            let start = self.trim_return(&mut s, 0, best.dev);
+            s.reverse();
+            let finish = self.trim_return(&mut s, 1, best.dev);
+            s.reverse();
+            if start || finish {
+                best = self.refined(&mut s, &ends, calm)?;
+            }
+        }
         if let Some(g) = self.as_good_as_straight(&s, &ends, best.swings)? {
             if best.swings || g.dev <= f64::max(best.dev, self.tol) {
                 return Ok(g);
@@ -218,7 +230,7 @@ impl Fitter<'_> {
         // Kinks or very uneven spacing: a shape-preserving C1 cubic cannot overshoot.
         if best.dev > self.tol || best.swings {
             if let Some(g) = self.shape_preserving(&s, &best)? {
-                if g.dev < best.dev || (best.swings && g.dev < f64::max(1e-4, 4.0 * best.dev)) {
+                if g.dev < best.dev || (best.swings && g.dev < f64::max(TURNED, 4.0 * best.dev)) {
                     return Ok(g);
                 }
             }
@@ -304,6 +316,50 @@ impl Fitter<'_> {
             }
             s.remove(s.len() - 2);
         }
+    }
+
+    /// The last step to a given corner can jump back to an earlier
+    /// place of the same curve. Keep that corner at the earlier parameter.
+    fn trim_return(&self, s: &mut Vec<Sample>, end: usize, dev: f64) -> bool {
+        let (Some(room), Some(wall)) = (self.given[end], self.wall_at) else {
+            return false;
+        };
+        if s.len() <= FEWEST || self.tips[end] {
+            return false;
+        }
+        let (a, b, c) = (&s[0], &s[1], &s[2]);
+        let back = Vec3::from_points(&a.p, &b.p);
+        if back.magnitude() <= UNEVEN * b.p.distance(&c.p)
+            || back.dot(&Vec3::from_points(&b.p, &c.p)) >= 0.0
+        {
+            return false;
+        }
+        let u = |x: &Sample| x.q[wall].x();
+        let along = |x: &Sample| (u(x) - u(a)) * (u(b) - u(a)).signum();
+        if along(b) <= 0.0 || along(&s[s.len() - 1]) >= 0.0 {
+            return false;
+        }
+        for i in 2..=s.len() - FEWEST + 1 {
+            occt_parallel::tick();
+            let (left, right) = (&s[i - 1], &s[i]);
+            if along(right) > 0.0 {
+                continue;
+            }
+            let w = along(left) / (along(left) - along(right));
+            let p = left
+                .p
+                .translated(&(Vec3::from_points(&left.p, &right.p) * w));
+            if !(0.0..1.0).contains(&w)
+                || p.distance(&a.p) > room.max(self.tol).max(dev).min(TURNED)
+            {
+                return false;
+            }
+            let t = left.t + (right.t - left.t) * w;
+            s.drain(1..i);
+            s[0].t = t;
+            return true;
+        }
+        false
     }
 
     fn clear_tips(&self, s: &mut Vec<Sample>, calm: f64) -> Step {
@@ -464,7 +520,7 @@ impl Fitter<'_> {
                 away = away.max(off(on, between(qa, qb, w), &p)?);
             }
         }
-        if away > 2e-3 {
+        if away > TURNED {
             return Ok(None);
         }
         let mut g = ends.clone();
@@ -574,9 +630,10 @@ impl Fitter<'_> {
                 && s[i].p.distance(&s[i + 1].p) < 2.0 * calm;
             if !tip && e > self.tol + 1.5 * f64::max(own[i], own[i + 1]) {
                 far[i] = true;
-            } else if self.swings(&s[i..i + 2], &p[i..i + 2], &c, &flat)? {
+            }
+            if self.swings(&s[i..i + 2], &p[i..i + 2], &c, &flat)? {
                 swings = true;
-                far[i] = n < 400 && p[i + 1] - p[i] > 1e-6;
+                far[i] |= n < 400 && p[i + 1] - p[i] > 1e-6;
             }
         }
         let g = Fitted {
@@ -752,6 +809,72 @@ mod tests {
         let g = fitted(ground(), 2e-5, zigzag);
         assert!(matches!(**g.c.as_ref().unwrap(), Curve::Line(_)), "{g:?}");
         assert_eq!(g.t0, 0.0);
+    }
+
+    #[test]
+    fn the_last_step_returns_to_a_given_corner() {
+        let fitter = Fitter {
+            places: &|_, _| Ok(None),
+            ta: 0.0,
+            tb: 1.0,
+            on: vec![Arc::new(ground())],
+            known: None,
+            start: None,
+            given: [Some(1e-6), None],
+            tips: [false; 2],
+            wall_at: Some(0),
+            tol: 2e-5,
+        };
+        let path = |y| {
+            let places = [
+                (0.0, 0.0),
+                (0.01, 0.0),
+                (0.009, y),
+                (-0.009, y),
+                (-0.02, y),
+                (-0.03, y),
+            ];
+            places
+                .into_iter()
+                .enumerate()
+                .map(|(i, (x, y))| at(i as f64 / 5.0, Pnt::new(x, y, 0.0), Pnt2d::new(x, y)))
+                .collect::<Vec<_>>()
+        };
+        let mut points = path(0.0);
+        assert!(fitter.trim_return(&mut points, 0, 0.0));
+        assert_eq!(points.len(), 4);
+        assert_eq!(points[0].t, 0.5);
+        assert_eq!(points[0].p, gp::ORIGIN);
+        assert!(!fitter.trim_return(&mut path(0.001), 0, 0.0));
+    }
+
+    #[test]
+    fn a_fit_that_misses_the_wall_can_also_double_back() {
+        let axes = Ax3::new(gp::ORIGIN, gp::DZ, gp::DX).unwrap();
+        let on = Surface::from(CylindricalSurface::new(axes, 2.0).unwrap());
+        let samples: Vec<_> = [0.0, 0.0001, 0.0002, 0.8]
+            .into_iter()
+            .enumerate()
+            .map(|(i, u)| {
+                let v = i as f64;
+                at(u, on.d0(u, v).unwrap(), Pnt2d::new(u, v))
+            })
+            .collect();
+        let fitter = Fitter {
+            places: &|_, _| Ok(None),
+            ta: 0.0,
+            tb: 0.8,
+            on: vec![Arc::new(on)],
+            known: None,
+            start: None,
+            given: [None; 2],
+            tips: [false; 2],
+            wall_at: Some(0),
+            tol: 2e-5,
+        };
+        let (g, far) = fitter.through(&samples, &Fitted::default(), CALM).unwrap();
+        assert!(far[..3].iter().all(|&bad| bad));
+        assert!(g.swings);
     }
 
     #[test]

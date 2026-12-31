@@ -8,7 +8,13 @@ use crate::ir::{Design, Metric, ShapeId};
 /// The most drives one line names.
 const NAMED: usize = 4;
 
-/// The emitted assemblies `roots` (each once) that move, with the drives of each.
+/// Whether nothing of `design` moves: no joint has a range, and no gears make a train of free ones.
+fn stands(design: &Design) -> bool {
+    design.gear_drives.is_empty() && design.mech_joints.iter().all(|j| j.range.is_none())
+}
+
+/// The emitted assemblies `roots` (each once) that move, with the drives of each: joints with a range, and the
+/// pivots that lead a train of gears without one.
 fn moving<'d>(
     design: &'d Design,
     roots: &[ShapeId],
@@ -29,6 +35,8 @@ fn moving<'d>(
                 .into_iter()
                 .flat_map(|m| m.drives)
                 .collect();
+            let frees = crate::mechanism::gears::frees(&scoped, &graph);
+            drives.extend(frees.iter().map(|f| f.pivot));
             drives.sort_unstable();
             (!drives.is_empty()).then_some((root, scoped, graph, drives))
         })
@@ -58,8 +66,7 @@ pub fn say_where_measured(
 ) {
     let gap = |m: Metric| matches!(m, Metric::Clearance | Metric::Interference);
     let asked = |o: &crate::ir::Obligation| o.predicate.as_ref().is_some_and(|p| gap(p.metric));
-    if !design.obligations.iter().any(asked) || design.mech_joints.iter().all(|j| j.range.is_none())
-    {
+    if !design.obligations.iter().any(asked) || stands(design) {
         return;
     }
     let machines: Vec<_> = moving(design, roots)
@@ -104,13 +111,13 @@ pub fn say_where_measured(
 }
 
 /// The motions of those emitted assemblies that `unswept` holds for: `rail #0 from 0.000mm to
-/// 5.000mm`. `None`: there are none.
+/// 5.000mm, pivot #3 all the way round`. `None`: there are none.
 pub fn motions_text(
     design: &Design,
     roots: &[ShapeId],
     unswept: impl Fn(&Design, &AssemblyGraph) -> bool,
 ) -> Option<String> {
-    if design.mech_joints.iter().all(|j| j.range.is_none()) {
+    if stands(design) {
         return None;
     }
     let mut all: Vec<usize> = moving(design, roots)
@@ -122,9 +129,11 @@ pub fn motions_text(
     all.dedup();
     (!all.is_empty()).then(|| {
         named(design, &all, |j| {
-            let (lo, hi) = design.mech_joints[j].range.unwrap_or_default();
             let shown = Shown::of(design, j);
-            format!("from {} to {}", shown.text(lo), shown.text(hi))
+            match design.mech_joints[j].range {
+                Some((lo, hi)) => format!("from {} to {}", shown.text(lo), shown.text(hi)),
+                None => "all the way round".into(),
+            }
         })
     })
 }

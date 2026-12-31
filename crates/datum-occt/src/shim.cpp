@@ -1818,12 +1818,13 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
           BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0.0, 0.0, height)).Shape();
     } else {
       // Helical gear: loft progressively rotated + raised copies of the profile.
+      // One section per 7° of twist. (`GearTeeth::check_twist` allows as many as this.)
+      if (std::fabs(twist) > 5120.0 * 0.12) {
+        throw std::runtime_error(
+            "gear_prism: the twist takes more than 5120 copies of the outline");
+      }
       int sections = static_cast<int>(std::ceil(std::fabs(twist) / 0.12));
       if (sections < 2) sections = 2;
-      // Bound the loft work: ~one section per 7° of twist is plenty smooth, and a
-      // hard cap keeps a large-twist / many-tooth gear from a runaway ThruSections.
-      // (The caller also limits the helix angle, so a sane gear stays well under 64.)
-      if (sections > 64) sections = 64;
       BRepOffsetAPI_ThruSections loft(/*isSolid=*/Standard_True,
                                       /*ruled=*/Standard_True);
       // The sections are copies, so each corner goes to its own image. OCCT's check would start each section at the
@@ -6740,7 +6741,7 @@ static void declare_pipe_error(const TopoDS_Shape& s, double err, bool fitted_on
 // The exact helical sweep of a `sweep(profile, helix_path(...))` (defined with the
 // point-path stretch helpers it shares).
 static TopoDS_Shape helix_sweep(const TopoDS_Face& face, double radius, double pitch,
-                                double turns);
+                                double turns, bool across);
 
 std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
                            double angle, double pitch, double turns,
@@ -6818,6 +6819,26 @@ std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
       declare_pipe_error(solid, err);
       return push(solid, FaceHist::made());
     }
+    if (kind == 2) {
+      // SCREW: the profile lies across +Z round the origin, raised by `pitch` and turned by `angle` on the way. (The
+      // spine is a helix beside the axis; the profile keeps its place to it wherever that is.)
+      if (!std::isfinite(pitch) || pitch <= 0.0 || !std::isfinite(angle) || angle <= 0.0 ||
+          angle > 10000.0 * 2.0 * M_PI) {
+        throw std::runtime_error("degenerate screw parameters");
+      }
+      Bnd_Box box;
+      BRepBndLib::AddOptimal(face, box, Standard_False, Standard_False);
+      double x0, y0, z0, reach, y1, z1;
+      box.Get(x0, y0, z0, reach, y1, z1);
+      if (!(reach > 0.0)) {
+        throw std::runtime_error("the profile does not lie round the axis");
+      }
+      const double all_turns = angle / (2.0 * M_PI);
+      const TopoDS_Shape solid = helix_sweep(TopoDS::Face(face), reach, pitch / all_turns, all_turns, true);
+      gp_Trsf back;
+      back.SetTranslation(gp_Vec(reach, 0.0, 0.0));
+      return push(BRepBuilderAPI_Transform(solid, back, /*copy=*/true).Shape(), FaceHist::made());
+    }
     // HELIX: about the axis through (-radius, 0, 0) parallel to +Z, starting at the
     // origin, rising `pitch` per turn for `turns` turns — see `helix_sweep`. (The previous
     // spine — a B-spline through samples, swept in a Frenet frame with the z = 0 profile
@@ -6852,7 +6873,7 @@ std::size_t OcctCtx::sweep(std::size_t h, std::size_t kind, double radius,
           "the pitch, so each turn would run into the next — reduce the profile or raise "
           "the pitch");
     }
-    return push(helix_sweep(TopoDS::Face(face), radius, pitch, turns), FaceHist::made());
+    return push(helix_sweep(TopoDS::Face(face), radius, pitch, turns, false), FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT sweep: ") + e.GetMessageString());
   } catch (const std::exception& e) {
@@ -7218,8 +7239,9 @@ static const double HELIX_PIECES_PER_TURN = 2.0;
 // section in the plane through the axis; the volume is exactly the profile area times
 // 2·pi·(centroid radius)·turns (Pappus). Consecutive pieces share one section wire, so
 // their lateral shells sew exactly; the two end sections cap the solid.
+// `across`: the profile lies across the axis instead, drawn round the origin.
 static TopoDS_Shape helix_sweep(const TopoDS_Face& face, double radius, double pitch,
-                                double turns) {
+                                double turns, bool across) {
   TopExp_Explorer wexp(face, TopAbs_WIRE);
   if (!wexp.More()) {
     throw std::runtime_error("profile face has no wire");
@@ -7238,7 +7260,11 @@ static TopoDS_Shape helix_sweep(const TopoDS_Face& face, double radius, double p
   // then carry it to every piece boundary by the screw motion (turn theta about the axis,
   // rise pitch·theta/2pi): the exact section there.
   gp_Trsf seat;
-  seat.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), M_PI / 2.0);
+  if (across) {
+    seat.SetTranslation(gp_Vec(-radius, 0.0, 0.0));
+  } else {
+    seat.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), M_PI / 2.0);
+  }
   const TopoDS_Shape base = BRepBuilderAPI_Transform(profile_wire, seat, /*copy=*/true).Shape();
   std::vector<TopoDS_Wire> sections;
   sections.reserve(static_cast<std::size_t>(n) + 1);

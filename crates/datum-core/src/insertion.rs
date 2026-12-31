@@ -112,6 +112,12 @@
 //! Finding no path proves nothing new, so the verdict stays what the straight search said.
 //! Only where a measurement failed on a leg nothing else blocks is it INDETERMINATE.
 //!
+//! ## A helical gear along its teeth
+//!
+//! A helical gear comes out of its mate only when it turns while it slides, so where no part leaves along a mate
+//! axis the parts with such gears are taken out as their teeth lead them ([`teeth`]), before anything else is tried.
+//! No other part gets a way by it.
+//!
 //! What is stuck even then is tried where the faces round it lead ([`leads`]), straight on and with
 //! turns: last, so that an order found without stays as it is.
 //!
@@ -241,6 +247,8 @@ mod shares;
 pub(crate) mod spots;
 mod stack;
 mod stuck;
+mod teeth;
+mod thread;
 pub mod threading;
 mod together;
 use aboard::{Aboard, Count};
@@ -1858,6 +1866,7 @@ fn solve_order_located_on(
     // The parts that lost their hold when another one was threaded out, each with that one.
     let mut left_behind: Vec<(usize, usize)> = Vec::new();
     let held_together = crate::retention::rigid_clusters(design, graph);
+    let helical = teeth::helical(design, graph);
     // W6b: a ride's chain is assembled OPEN (snapped together one joint at a time, laid
     // into the track, closed by one snap — `ride_assembly`), never part by part in its
     // closed pose: its links and the parts they carry go in LAST, in chain order, and this
@@ -2242,6 +2251,13 @@ fn solve_order_located_on(
                 state.take_hardware(&geom, h, way, maneuvers.len());
                 continue;
             }
+        }
+        if removal.is_none() && chain.is_empty() && !helical.is_empty() {
+            let t_teeth = std::time::Instant::now();
+            let there = (&state.present[..], &maneuvers[..]);
+            let found = teeth::out(&geom, solved, &mut judge, backend, &helical, there);
+            crate::ride_assembly::note("  structure: along the teeth of helical gears", t_teeth);
+            removal = found.unwrap_or_default();
         }
         let there = (geom.steps(&state.present), &state.present[..]);
         if aside && removal.is_none() && geom.turn_aside(solved, &mut judge, backend, there) {
@@ -2684,6 +2700,7 @@ fn solve_order_located_on(
             notes.extend(whys);
             let tried = match on_the_run {
                 true => ON_ITS_RAIL,
+                false if !helical.is_empty() => ALONG_TEETH_TOO,
                 false => EVERY_WAY,
             };
             result.no_way = Some(NoWay {
@@ -2715,6 +2732,9 @@ const WITH_SPRINGS: &str =
 
 /// Where the search along the mates looks for ways.
 const EVERY_WAY: &str = "straight along the mates, round a corner, and on a path with turns";
+/// The same in a machine with helical gears.
+const ALONG_TEETH_TOO: &str =
+    "straight along the mates, turned as the teeth of a helical gear lead it, round a corner, and on a path with turns";
 
 /// Take member `m` out, the hardware it waits for first ([`Judge::leave`]): its way.
 fn take_out(
@@ -7699,31 +7719,23 @@ fn slide_split(
     let Some((n, c)) = plane else {
         return Status::Indeterminate;
     };
-    // The moving body's shadow on the plane (its box's), and how far the plane drifts for
-    // it over the travel.
-    let ext: [f64; 3] = std::array::from_fn(|k| mbox.max[k] - mbox.min[k]);
-    let shadow =
-        n[0].abs() * ext[1] * ext[2] + n[1].abs() * ext[0] * ext[2] + n[2].abs() * ext[0] * ext[1];
     // Only a motion INTO the still body (against `n`) widens the slab; leaving it narrows it.
     let drift = (-(n[0] * axis[0] + n[1] * axis[1] + n[2] * axis[2])).max(0.0) * travel;
-    // An eighth of the allowance per slab (`(2ε + δ)·A ≤ 3ε·A`), never thinner than the
-    // kernel's tolerance; the slab actually cut is charged to the tree's budget.
-    let eps = (allowance / (8.0 * 3.0 * shadow.max(1e-9))).max(SLIDE_SLAB_MIN_MM);
-    let slab = (2.0 * eps + drift) * shadow;
-    if !(eps.is_finite() && slab.is_finite() && drift <= eps && slab <= *budget) {
-        return Status::Indeterminate;
-    }
-    *budget -= slab;
-    let clip = |backend: &mut _, h: Handle, around: &BBox, n: [f64; 3], c: f64| {
-        slide_clip(backend, h, around, n, c)
-    };
-    let neg = n.map(|x| -x);
-    let (Ok(upper), Ok(lower)) = (
-        clip(backend, stat, &sbox, n, c + eps),
-        clip(backend, moving, &mbox, neg, -(c - eps)),
-    ) else {
-        *failed = true;
-        return Status::Indeterminate;
+    let cut = cut_apart(
+        backend,
+        (moving, mbox),
+        (stat, sbox),
+        (n, c, drift),
+        allowance,
+        budget,
+    );
+    let [upper, lower] = match cut {
+        Ok(Some(parts)) => parts,
+        Ok(None) => return Status::Indeterminate,
+        Err(()) => {
+            *failed = true;
+            return Status::Indeterminate;
+        }
     };
     planes.push((n, c));
     let mut st = Status::Pass;
@@ -7757,6 +7769,34 @@ fn slide_split(
     }
     planes.pop();
     st
+}
+
+/// What of `stat` is beyond the plane `n · x = c` that `moving` touches it in, and what of `moving` is before it: apart from a
+/// slab about the plane, which is taken off `budget` (mm³), the two can share nothing else as long as `moving` goes into the
+/// plane by no more than `drift` (mm). `Ok(None)`: the slab is too much. `Err`: the kernel failed.
+fn cut_apart(
+    backend: &mut impl GeometryBackend,
+    (moving, mbox): rigid_path::Solid,
+    (stat, sbox): rigid_path::Solid,
+    (n, c, drift): ([f64; 3], f64, f64),
+    allowance: f64,
+    budget: &mut f64,
+) -> Result<Option<[Option<rigid_path::Solid>; 2]>, ()> {
+    // The moving body's shadow on the plane (its box's).
+    let ext: [f64; 3] = std::array::from_fn(|k| mbox.max[k] - mbox.min[k]);
+    let shadow =
+        n[0].abs() * ext[1] * ext[2] + n[1].abs() * ext[0] * ext[2] + n[2].abs() * ext[0] * ext[1];
+    // An eighth of the allowance per slab (`(2ε + δ)·A ≤ 3ε·A`), never thinner than the
+    // kernel's tolerance; the slab actually cut is charged to the tree's budget.
+    let eps = (allowance / (8.0 * 3.0 * shadow.max(1e-9))).max(SLIDE_SLAB_MIN_MM);
+    let slab = (2.0 * eps + drift) * shadow;
+    if !(eps.is_finite() && slab.is_finite() && drift <= eps && slab <= *budget) {
+        return Ok(None);
+    }
+    *budget -= slab;
+    let upper = slide_clip(backend, stat, &sbox, n, c + eps)?;
+    let lower = slide_clip(backend, moving, &mbox, n.map(|x| -x), -(c - eps))?;
+    Ok(Some([upper, lower]))
 }
 
 /// Body `h` (box `around`) clipped to the half-space `n · x ≥ c`, with its box: `None` when

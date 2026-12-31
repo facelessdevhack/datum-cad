@@ -75,14 +75,16 @@ pub(super) fn unswept(
     if crate::spring_statics::requested(actual) {
         drives::retain_driven(design, &mut ranged);
     }
+    let geared = crate::mechanism::geared_pivots(design, graph);
     let posing = drives::Posing {
         design,
         actual: design,
         graph,
         base,
         finished: None,
+        geared: &geared,
     };
-    let values = crate::mechanism::joint_values(design, graph, base);
+    let values = crate::mechanism::values_of(design, graph, base, &geared);
     let (motions, _) = drives::choose(&posing, &ranged, &values, usize::MAX);
     motions.into_iter().flat_map(|(m, _)| m.drives).collect()
 }
@@ -94,10 +96,11 @@ pub(crate) fn standing(
     graph: &AssemblyGraph,
     solved: &SolveResult,
 ) -> Vec<Option<f64>> {
-    let values = crate::mechanism::joint_values(design, graph, solved);
+    let geared = crate::mechanism::geared_pivots(design, graph);
+    let values = crate::mechanism::values_of(design, graph, solved, &geared);
     let one = [Some(values.clone())];
     // (No joint drives it.)
-    let rows = drives::running_values(design, usize::MAX, &[0.0], &one, &values);
+    let rows = drives::running_values((design, &geared), usize::MAX, &[0.0], &one, &values);
     rows.into_iter().next().unwrap_or_default()
 }
 
@@ -127,6 +130,7 @@ pub(super) fn even(
         return;
     }
     let (joint, lo, hi) = (sweep.joint, sweep.lo, sweep.hi);
+    let geared = crate::mechanism::geared_pivots(design, graph);
     let last = steps.saturating_sub(1).max(1);
     let qs: Vec<f64> = (0..steps)
         .map(|i| crate::range_sample::sample(lo, hi, i, last))
@@ -139,7 +143,7 @@ pub(super) fn even(
         .filter(|(q, _)| !qs.contains(q))
         .map(|(q, v)| (*q, None, v.clone()))
         .chain(qs.iter().zip(&poses).enumerate().map(|(i, (q, pose))| {
-            let read = |_| crate::mechanism::joint_values(design, graph, &pose.1);
+            let read = |_| crate::mechanism::values_of(design, graph, &pose.1, &geared);
             (*q, Some(i), pose.0.as_ref().map(read))
         }))
         .collect();
@@ -147,7 +151,8 @@ pub(super) fn even(
     let at_values: Vec<f64> = row.iter().map(|r| r.0).collect();
     let steps_in_row: Vec<Option<usize>> = row.iter().map(|r| r.1).collect();
     let values: Values = row.into_iter().map(|r| r.2).collect();
-    let running = drives::running_values(design, joint, &at_values, &values, base_values);
+    let running =
+        drives::running_values((design, &geared), joint, &at_values, &values, base_values);
     sweep.travels = travels(&running);
 
     let mut out: Vec<SteppedPose> = (qs.into_iter().zip(poses))

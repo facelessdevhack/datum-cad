@@ -87,7 +87,7 @@ use datum_gate::joints::{gate_verdict, insertion_verdict, joint_gate, uncertifie
 pub(crate) use datum_gate::kernel::with_check_backend;
 use datum_gate::kernel::{insertion_order_with, loose_report, motion_report};
 use datum_gate::requirements::{print_obligation_results, Within};
-use datum_gate::sweeps::print_motion;
+use datum_gate::sweeps::{print_motion, print_teeth};
 pub(crate) use datum_gate::{
     combine_exit, emit_number, gaps, gate_cache, laser, memory, mounting_pose, phases, report,
     sources, spring_report, status_exit, verdict_cache, COMPILE_STACK_BYTES, EXIT_INDETERMINATE,
@@ -1545,6 +1545,9 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
         // "N obligations deferred" note rendered with its source caret) so the
         // user sees where the deferral originates.
         report::diagnostics(&result.diagnostics, source);
+        if let Some(design) = result.design.as_ref() {
+            emit_layout_warnings(design, &emit_roots(result), source);
+        }
         // Report EVERY emitted deliverable with its name and EFFECTIVE process (the
         // per-part `process` if set, else `main`'s default), so the M6 per-part
         // process is observable, not just the first emit.
@@ -2701,6 +2704,7 @@ fn run_assembly(
     // they are checked here).
     let digest = verdict_cache::Digest::of(design, &source);
     let roots = emit_roots(&result);
+    emit_layout_warnings(design, &roots, &source);
     let left_out = say_not_checked(design, &roots);
     if let Err(code) = verdict_cache::laser_verify(design, &roots, &source, digest.as_ref()) {
         return code;
@@ -3346,6 +3350,7 @@ fn report_checks(
         has_motion.then(|| unsettled_motion.unwrap_or_else(unsettled))
     });
     if let Some(r) = &motion {
+        print_teeth(design, graph, r, source);
         ways.extend(print_motion(design, graph, r, asked.number));
     }
     machine.report(motion.as_ref(), &loose);
@@ -3640,10 +3645,16 @@ fn report_checks(
         .as_ref()
         .is_some_and(|m| m.status() == datum_core::discharge::Status::Fail)
     {
-        report::error(
-            "the mechanism's motion fails (parts collide along it, a joint leaves its \
-             range, or a loop does not close)",
-        );
+        let of_teeth = |m: &datum_core::motion_check::MotionReport| {
+            (m.teeth.iter()).any(|t| t.status == datum_core::discharge::Status::Fail)
+        };
+        report::error(match motion.as_ref().is_some_and(of_teeth) {
+            true => "a `gear_drive` lacks teeth where its gears need them",
+            false => {
+                "the mechanism's motion fails (parts collide along it, a joint leaves its \
+                 range, or a loop does not close)"
+            }
+        });
         ExitCode::FAILURE
     } else if access.has_obstruction() {
         report::error(
@@ -5766,9 +5777,8 @@ fn export(
 type Built = (String, Vec<datum_core::Diagnostic>);
 
 /// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
-/// so `build`/`verify` no longer SILENTLY emit a bent train when an even-tooth
-/// driven gear phases the closed-form layout off-axis (only `datum assembly`'s
-/// insertion check noticed it before). It looks at what is emitted, each of the `roots` on its
+/// so no command SILENTLY emits a bent train when an even-tooth
+/// driven gear phases the closed-form layout off-axis. It looks at what is emitted, each of the `roots` on its
 /// own, never at the last shape of the source. Kernel-free; never flips the exit code (a
 /// warning, not an error) — the meshes themselves stay interference-free.
 fn emit_layout_warnings(
@@ -5777,7 +5787,8 @@ fn emit_layout_warnings(
     source: &SourceMap,
 ) {
     use datum_core::assembly::{layout_warnings, solve};
-    if roots.is_empty() {
+    let is_mesh = |c: &datum_core::ir::Connector| c.kind == datum_core::ir::ConnectorKind::GearMesh;
+    if roots.is_empty() || !design.connectors.iter().any(is_mesh) {
         return;
     }
     let mut diags = Vec::new();

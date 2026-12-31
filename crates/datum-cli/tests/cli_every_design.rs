@@ -76,11 +76,23 @@ const SHORTCUTS: [Shortcut; 5] = [
     },
 ];
 
+/// Designs of which the reference says other gaps, by file name: without the collision meshes the kernel finds no distance for
+/// two pairs of `gear_differential` (`gap not measured`), and of several poses with the same gap it names another one. All
+/// other lines are compared.
+const OTHER_GAPS: [&str; 1] = ["gear_differential.datum"];
+
 /// The designs left out. The fixture `chain_bend` takes ten minutes here: `bolted_chain`,
 /// `threaded_chain` and the example `stand_in_chain` are rides too, and `cli_ride.rs` simulates
 /// this one. The example `gripper` takes minutes per run: `path_rail_drive` moves a rack
-/// past a pinion, too, and `cli_path_rail.rs` runs the gripper once.
-const LEFT_OUT: [&str; 2] = ["chain_bend", "gripper.datum"];
+/// past a pinion, too, and `cli_path_rail.rs` runs the gripper once. So does the example
+/// `planetary_gearbox`, some eight runs of 150 CPU seconds here: `gear_differential` has planets on a carrier, too,
+/// and `cli_gear_drive.rs` runs the gearbox once, and `worm_drive`, whose worm has a hundred thousand triangles and more.
+const LEFT_OUT: [&str; 4] = [
+    "chain_bend",
+    "gripper.datum",
+    "planetary_gearbox.datum",
+    "worm_drive.datum",
+];
 
 /// Every check lane, whatever memory is free: the default run.
 const LANES: (&str, &str) = ("DATUM_ASSEMBLY_LANES", "3");
@@ -147,11 +159,17 @@ impl Run {
         done.collect()
     }
 
-    /// The report for the comparison with one made without collision meshes.
-    fn without_bounds(&self) -> Run {
+    /// The report on `design` for the comparison with one made without collision meshes.
+    fn beside_no_meshes(&self, design: &Path) -> Run {
+        let name = design.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let mut stdout = gap_bounds::left_out(&self.stdout);
+        if OTHER_GAPS.contains(&name) {
+            let lines = stdout.lines().filter(|l| !l.starts_with("  gap: "));
+            stdout = lines.map(|l| format!("{l}\n")).collect();
+        }
         Run {
             code: self.code,
-            stdout: gap_bounds::left_out(&self.stdout),
+            stdout,
             stderr: self.stderr.clone(),
             cache: Vec::new(),
             gate_reused: self.gate_reused,
@@ -198,7 +216,7 @@ fn blame(design: &Path, off: &[(&str, &str)], default: &Run) -> Vec<String> {
         let alone = datum("assembly", design, None, &[LANES, switch]);
         let how = format!("{}={} alone", switch.0, switch.1);
         out.extend(if switch.0 == "DATUM_MESH_COLLISION" {
-            (alone.without_bounds()).differences(&how, &plain.without_bounds())
+            (alone.beside_no_meshes(design)).differences(&how, &plain.beside_no_meshes(design))
         } else {
             alone.differences(&how, &plain)
         });
@@ -299,9 +317,9 @@ fn compare(design: &Path, dir: &Path, spread: bool) -> Vec<String> {
             }
         }
         let reference = reference.join().expect("the reference run");
-        let differs = (default.without_bounds()).differences(
+        let differs = (default.beside_no_meshes(design)).differences(
             "the default run against the reference",
-            &reference.without_bounds(),
+            &reference.beside_no_meshes(design),
         );
         if !differs.is_empty() {
             out.extend(differs);

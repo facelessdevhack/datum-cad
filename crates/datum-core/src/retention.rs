@@ -65,6 +65,7 @@ mod bore;
 mod cage;
 mod follow;
 mod groove;
+pub(crate) mod meshed;
 mod nest;
 mod plan_view;
 mod slid;
@@ -1007,6 +1008,35 @@ fn measure_memoized<B: GeometryBackend>(
     known(Some(new)).map_err(|_| "a claim was not measured".to_string())
 }
 
+/// How far the parts of a machine with gears get on the pins of its trains, as they stand in `solved`. `untraced`: those that
+/// are not there at every angle.
+pub(crate) fn rooms_in_trains(
+    (design, graph, solved): (&Design, &AssemblyGraph, &SolveResult),
+    (handles, untraced): (&[Option<Handle>], &[crate::mechanism::UntracedTurn]),
+    backend: &mut impl GeometryBackend,
+) -> meshed::Rooms {
+    let loose = crate::assembly::loose_parts(design, graph, solved);
+    let claims = loose.loose.iter();
+    let claims = claims.flat_map(|l| l.claims.iter().map(move |c| (l.member, c)));
+    let claims = meshed::claims(graph, claims);
+    let boxed = |h: &Option<Handle>| h.and_then(|h| backend.measure_bbox(h).ok());
+    let bboxes: Vec<Option<BBox>> = handles.iter().map(boxed).collect();
+    let (cluster, guided) = (rigid_clusters(design, graph), BTreeMap::new());
+    let scene = slide_off::Scene {
+        design,
+        graph,
+        solved,
+        handles,
+        bboxes: &bboxes,
+        untraced,
+        cluster: &cluster,
+        names: crate::assembly::member_display_names(design, graph),
+        guided: &guided,
+    };
+    let mut shared = slide_off::AxialShared::of(&claims);
+    meshed::trains(&scene, backend, &mut shared, &claims).rooms
+}
+
 /// Lower the view and measure every rest contact and every claim's probe (`Err`: the
 /// geometry could not be built, the reason).
 fn measure<B: GeometryBackend>(
@@ -1082,7 +1112,8 @@ fn measure<B: GeometryBackend>(
         .collect();
     confirm_rest_gaps(design, graph, backend, &mut rests);
     let cluster = rigid_clusters(design, graph);
-    let mut shared = slide_off::AxialShared::default();
+    let in_trains = meshed::claims(graph, claims.iter().map(|c| (c.member, &c.claim)));
+    let mut shared = slide_off::AxialShared::of(&in_trains);
     let names = crate::assembly::member_display_names(design, graph);
     // What turns with a printed screw stands to a claim between two that turn with it as it is drawn. The machine for each
     // claim, by its two members.
@@ -1136,7 +1167,7 @@ fn measure<B: GeometryBackend>(
             handles[m] = handles[m].and_then(|h| backend.translate(h, x, y, z).ok());
             bboxes[m] = handles[m].and_then(|h| backend.measure_bbox(h).ok());
         }
-        let mut elsewhere = slide_off::AxialShared::default();
+        let mut elsewhere = slide_off::AxialShared::of(&in_trains);
         let (scene, shared) = match moved.is_empty() {
             true => (scene, &mut shared),
             false => (
@@ -1219,7 +1250,7 @@ fn measure<B: GeometryBackend>(
         let stop = probe.ways.iter().flatten().flatten().next().copied();
         if let (Some(stop), Some(to), false) = (stop, probe.slid.held, asked.moved.is_empty()) {
             let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[member]).collect();
-            let at = slide_off::touches(&scene, backend, (&own, stop), claim.axis, to);
+            let at = slide_off::touches(&scene, backend, (&own, stop), claim.axis, (to, 20));
             probe.touches = Some((stop, at));
         }
         if t_claim.elapsed().as_secs_f64() > 1.0 {

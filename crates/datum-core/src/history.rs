@@ -62,7 +62,10 @@ pub(crate) fn shape_height(design: &Design, id: ShapeId) -> Option<f64> {
             // top at `Z = height`), so its intrinsic axial height is `height`,
             // exactly like a cylinder.
             ShapeKind::Cone { height, .. } => return Some(height.value),
-            ShapeKind::Gear { width, .. } => return Some(width.value),
+            ShapeKind::Gear { width, .. } | ShapeKind::RingGear { width, .. } => {
+                return Some(width.value)
+            }
+            ShapeKind::Worm { length, .. } => return Some(length.value),
             // A rectangular blank/part's axial height is its `dz` extent.
             ShapeKind::Box { dz, .. } => return Some(dz.value),
             ShapeKind::BoreHole { .. } => {
@@ -105,7 +108,7 @@ pub(crate) fn widest_bore(design: &Design, id: ShapeId) -> Option<f64> {
         match &s.kind {
             ShapeKind::BoreHole { bore } => widest = widest.max(bore.value),
             ShapeKind::Translate { .. } | ShapeKind::Rotate { .. } => {}
-            ShapeKind::Cone { .. } => return None,
+            ShapeKind::Cone { .. } | ShapeKind::RingGear { .. } => return None,
             _ => return Some(widest),
         }
         cur = *s.inputs.first()?;
@@ -157,10 +160,12 @@ fn z_slots(design: &Design, id: ShapeId, holds: bool) -> Option<(Vec<Slot>, Slot
         let slot = |field| Slot::Shape { shape: cur, field };
         match &s.kind {
             // (All of them stand on the `Z = 0` plane where they are built.)
-            ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => {
+            ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } | ShapeKind::Worm { .. } => {
                 return Some((moves, slot(ShapeField::Height)));
             }
-            ShapeKind::Gear { .. } => return Some((moves, slot(ShapeField::Width))),
+            ShapeKind::Gear { .. } | ShapeKind::RingGear { .. } => {
+                return Some((moves, slot(ShapeField::Width)))
+            }
             ShapeKind::Box { .. } => return Some((moves, slot(ShapeField::Dz))),
             ShapeKind::BoreHole { .. } => {}
             // (An XY move takes the blank off the bore axis.)
@@ -305,6 +310,8 @@ pub fn construction_frame(design: &Design, id: ShapeId) -> Result<crate::ir::Mat
             | ShapeKind::TrimSurface { .. }
             | ShapeKind::PlacedLoft { .. }
             | ShapeKind::Gear { .. }
+            | ShapeKind::RingGear { .. }
+            | ShapeKind::Worm { .. }
             | ShapeKind::ImportedSolid { .. }
             | ShapeKind::Opaque => break,
             // Every other op keeps its base operand's coordinates.
@@ -455,6 +462,7 @@ mod tests {
                 pressure_angle: Quantity::rad(0.349),
                 helix_angle: Quantity::rad(0.0),
                 width: Quantity::mm(8.0),
+                backlash: None,
             },
             sp(),
             vec![],

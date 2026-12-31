@@ -78,7 +78,9 @@ impl Coord {
 /// | `Mirror` | `Nx`, `Ny`, `Nz` |
 /// | `Extrude`, `Loft` | `Height` |
 /// | `Shell` | `Thickness` |
-/// | `Gear` | `Module`, `Teeth`, `PressureAngle`, `Width`, `HelixAngle` |
+/// | `Gear` | `Module`, `Teeth`, `PressureAngle`, `Width`, `HelixAngle`, then `Backlash` where one is given |
+/// | `RingGear` | `Module`, `Teeth`, `PressureAngle`, `Width`, `Diameter` (the outer one), `HelixAngle`, then `Backlash` where one is given |
+/// | `Worm` | `Module`, `Teeth` (its starts), `PressureAngle`, `Height` (its length), `HelixAngle` (its lead angle), then `Backlash` where one is given |
 /// | `LinearPattern` | `Count`, `Spacing` |
 /// | `CircularPattern` | `Count`, `Radius` |
 /// | `InsertionBevel` | `Clearance`, `LeadIn` |
@@ -133,6 +135,7 @@ pub enum ShapeField {
     Depth,
     /// The way a `swept_volume` moves its solid.
     Travel,
+    Backlash,
 }
 
 /// A number of a profile, in the order each variant yields them: `Rect` `W`, `H`;
@@ -524,12 +527,52 @@ fn visit_shape(kind: &mut ShapeKind, f: &mut dyn FnMut(ShapeField, &mut Quantity
             pressure_angle,
             width,
             helix_angle,
+            backlash,
         } => {
             f(F::Module, module);
             f(F::Teeth, teeth);
             f(F::PressureAngle, pressure_angle);
             f(F::Width, width);
             f(F::HelixAngle, helix_angle);
+            if let Some(backlash) = backlash {
+                f(F::Backlash, backlash);
+            }
+        }
+        ShapeKind::RingGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            outer_diameter,
+            helix_angle,
+            backlash,
+        } => {
+            f(F::Module, module);
+            f(F::Teeth, teeth);
+            f(F::PressureAngle, pressure_angle);
+            f(F::Width, width);
+            f(F::Diameter, outer_diameter);
+            f(F::HelixAngle, helix_angle);
+            if let Some(backlash) = backlash {
+                f(F::Backlash, backlash);
+            }
+        }
+        ShapeKind::Worm {
+            module,
+            starts,
+            pressure_angle,
+            length,
+            lead_angle,
+            backlash,
+        } => {
+            f(F::Module, module);
+            f(F::Teeth, starts);
+            f(F::PressureAngle, pressure_angle);
+            f(F::Height, length);
+            f(F::HelixAngle, lead_angle);
+            if let Some(backlash) = backlash {
+                f(F::Backlash, backlash);
+            }
         }
         ShapeKind::LinearPattern { count, spacing } => {
             f(F::Count, count);

@@ -718,7 +718,7 @@ pub enum ShapeKind {
     Thicken { distance: Quantity },
     /// A through-sections solid in independently placed section planes.
     PlacedLoft { sections: Vec<LoftSection> },
-    /// An involute gear blank: `spur_gear(module, teeth, pa, width)` or
+    /// An involute gear blank: `spur_gear(module, teeth, pa, width [, backlash])` or
     /// `helical_gear(module, teeth, pa, width, helix)`. The backend extrudes the
     /// involute tooth profile (straight, or twisted for a non-zero helix angle).
     /// The pitch diameter is `module * teeth` (what `center_distance` reads).
@@ -729,6 +729,32 @@ pub enum ShapeKind {
         width: Quantity,
         /// The helix angle (zero for a spur gear).
         helix_angle: Quantity,
+        /// How much thinner than half the pitch every tooth is (a length along the pitch
+        /// circle, both flanks together); `None`: not given, 0.
+        backlash: Option<Quantity>,
+    },
+    /// `ring_gear(module, teeth, pa, width, outer_d [, helix [, backlash]])`: a disc with involute teeth
+    /// that point inward, a space between two of them centred on `+X`. The other numbers as in
+    /// [`ShapeKind::Gear`]; its pitch circle lies inside it ([`crate::gear::GearTeeth`]).
+    RingGear {
+        module: Quantity,
+        teeth: Quantity,
+        pressure_angle: Quantity,
+        width: Quantity,
+        outer_diameter: Quantity,
+        helix_angle: Quantity,
+        backlash: Option<Quantity>,
+    },
+    /// `worm(module, starts, pa, length, lead_angle [, backlash])`: a screw whose wheel is a helical gear
+    /// ([`crate::gear::worm::Worm`]), the middle of a thread on `+X` at `z = 0`.
+    Worm {
+        module: Quantity,
+        starts: Quantity,
+        pressure_angle: Quantity,
+        length: Quantity,
+        /// Positive: a right-hand thread.
+        lead_angle: Quantity,
+        backlash: Option<Quantity>,
     },
     /// `union(a, b, ...)`.
     Union,
@@ -2979,6 +3005,8 @@ pub struct Design {
     /// Every `rack_drive(rack, pinion)`: a pinion's pivot driven by a `rail_along`'s
     /// travel. Rendered only when non-empty.
     pub rack_drives: Vec<crate::path_rail::RackDrive>,
+    /// Every `gear_drive(a, b)`: two spur gears that turn each other. Rendered only when non-empty.
+    pub gear_drives: Vec<crate::gear_drive::GearDrive>,
     /// Every `dovetail_joint(...)` built, in evaluation order (index of
     /// [`ConnectorKind::Dovetail`]; see [`crate::dovetail`]). Rendered only when non-empty.
     pub dovetails: Vec<crate::dovetail::DovetailSpec>,
@@ -3276,6 +3304,7 @@ impl std::fmt::Debug for Design {
             mech_joints,
             path_rails,
             rack_drives,
+            gear_drives,
             dovetails,
             check_view: _,
             view_subset: _,
@@ -3381,6 +3410,9 @@ impl std::fmt::Debug for Design {
         }
         if !rack_drives.is_empty() {
             d.field("rack_drives", rack_drives);
+        }
+        if !gear_drives.is_empty() {
+            d.field("gear_drives", gear_drives);
         }
         if !dovetails.is_empty() {
             d.field("dovetails", dovetails);

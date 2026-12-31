@@ -606,9 +606,43 @@ fn kind_atoms(
             pressure_angle,
             width,
             helix_angle,
+            backlash,
         } => {
             k.push(Atom::Tag("gear"));
             quantities(k, &[module, teeth, pressure_angle, width, helix_angle]);
+            if let Some(backlash) = backlash {
+                quantities(k, &[backlash]);
+            }
+        }
+        ShapeKind::RingGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            outer_diameter,
+            helix_angle,
+            backlash,
+        } => {
+            k.push(Atom::Tag("ring_gear"));
+            quantities(k, &[module, teeth, pressure_angle, width, outer_diameter]);
+            quantities(k, &[helix_angle]);
+            if let Some(backlash) = backlash {
+                quantities(k, &[backlash]);
+            }
+        }
+        ShapeKind::Worm {
+            module,
+            starts,
+            pressure_angle,
+            length,
+            lead_angle,
+            backlash,
+        } => {
+            k.push(Atom::Tag("worm"));
+            quantities(k, &[module, starts, pressure_angle, length, lead_angle]);
+            if let Some(backlash) = backlash {
+                quantities(k, &[backlash]);
+            }
         }
         ShapeKind::SweptVolume {
             direction,

@@ -1,7 +1,11 @@
 //! Bounded search over rigid poses, optionally with independently moving joints.
 
 use super::between::Straight;
-use super::{retraction_along, sample_count, slide_out_of_the_place, slide_status, Shares};
+use super::thread::{self, Thread};
+use super::{
+    cut_apart, retraction_along, sample_count, slide_out_of_the_place, slide_status, Shares,
+    MOTION_CLEARANCE_ALLOWANCE, SLIDE_SLABS_MM3, SLIDE_SPLIT_DEPTH,
+};
 use crate::assembly::Transform;
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::collide::MeshInstance;
@@ -10,7 +14,7 @@ use crate::geom::{BBox, GeometryBackend, Handle};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-const MARGIN: f64 = 2e-6;
+pub(super) const MARGIN: f64 = 2e-6;
 /// How often an interval of a path is halved before it stays unproven.
 const MAX_SPLITS: u32 = 11;
 /// The same for an interval only the kernel can tell from contact.
@@ -57,6 +61,9 @@ pub struct RigidPath {
     pub pivot: [f64; 3],
     /// The seated pose is reached from the last one by turning it into a thread.
     pub threaded_lead: bool,
+    /// So many of the first legs (from the seat) turn as the teeth of a helical gear lead: evenly, about the line
+    /// through the pivot that they go along.
+    pub along_teeth: usize,
     pub joints: Vec<PathJoint>,
     pub poses: Vec<RigidWaypoint>,
 }
@@ -71,7 +78,15 @@ pub(super) const SLIDE_WORK: usize = 500;
 
 /// The work limit of one search, counted in mesh judgements weighted by the bodies' size
 /// (never in time: the same design always gets the same answer).
-pub(super) struct Budget(std::cell::Cell<usize>);
+#[derive(Clone)]
+pub(super) struct Budget {
+    left: std::cell::Cell<usize>,
+    /// The pairs of bodies whose distance takes the kernel seconds: a worm and its wheel.
+    slow: Vec<[Handle; 2]>,
+}
+
+/// Work of one kernel distance of such a pair, in those of others.
+const SLOW: usize = 20;
 
 /// The first two bodies whose distance could not be measured where nothing else was in the way: a path
 /// may lead past them, so finding none says nothing.
@@ -81,39 +96,50 @@ impl Budget {
     /// The two-bend shaft of `cli_rigid_paths` takes about two thirds of it.
     const FULL: usize = 400_000;
 
+    fn of(work: usize) -> Self {
+        Self {
+            left: std::cell::Cell::new(work),
+            slow: Vec::new(),
+        }
+    }
+
     pub(super) fn full() -> Self {
-        Self(std::cell::Cell::new(Self::FULL))
+        Self::of(Self::FULL)
+    }
+
+    pub(super) fn with_slow(self, slow: Vec<[Handle; 2]>) -> Self {
+        Self { slow, ..self }
     }
 
     /// `n` full ones.
     pub(super) fn full_ones(n: usize) -> Self {
-        Self(std::cell::Cell::new(Self::FULL * n))
+        Self::of(Self::FULL * n)
     }
 
     /// The limit of one of `n` searches: a full one each for two, the same together for more.
     pub(super) fn one_of(n: usize) -> Self {
-        Self(std::cell::Cell::new(Self::FULL * 2 / n.max(2)))
+        Self::of(Self::FULL * 2 / n.max(2))
     }
 
     /// Another one, with as much left as this has.
     pub(super) fn same(&self) -> Self {
-        Self(self.0.clone())
+        self.clone()
     }
 
     pub(super) fn spent(&self) -> bool {
-        self.0.get() == 0
+        self.left.get() == 0
     }
 
     /// What one of the searches that share this may spend, `n` full ones at most. ([`Self::settle`]
     /// takes it off.)
     pub(super) fn share(&self, n: usize) -> Self {
-        Self(std::cell::Cell::new(self.0.get().min(Self::FULL * n)))
+        Self::of(self.left.get().min(Self::FULL * n)).with_slow(self.slow.clone())
     }
 
     /// Take off what one search spent of its `share` of `n` full ones.
     pub(super) fn settle(&self, n: usize, share: &Self) {
-        let spent = self.0.get().min(Self::FULL * n) - share.0.get();
-        self.0.set(self.0.get() - spent);
+        let spent = self.left.get().min(Self::FULL * n) - share.left.get();
+        self.left.set(self.left.get() - spent);
     }
 
     /// Take `work` done on bodies `a` and `b`. `false` when that much is not left, and then
@@ -124,12 +150,13 @@ impl Budget {
             .filter_map(|h| meshes.get(h))
             .map(|m| m.mesh.triangle_count())
             .sum();
-        self.spend(price(work, triangles))
+        let slow = work >= KERNEL_WORK && self.slow.iter().any(|p| *p == [a, b] || *p == [b, a]);
+        self.spend(price(work, triangles) * if slow { SLOW } else { 1 })
     }
 
     pub(super) fn spend(&self, work: usize) -> bool {
-        let left = self.0.get().checked_sub(work);
-        self.0.set(left.unwrap_or(0));
+        let left = self.left.get().checked_sub(work);
+        self.left.set(left.unwrap_or(0));
         left.is_some()
     }
 }
@@ -270,6 +297,8 @@ struct Leg {
     start: Transform,
     axis: [f64; 3],
     sweep: f64,
+    /// Whether it goes along the axis that it turns about, all the way.
+    screw: bool,
 }
 
 impl Leg {
@@ -280,6 +309,7 @@ impl Leg {
         start: Transform::IDENTITY,
         axis: [0.0, 0.0, 1.0],
         sweep: 0.0,
+        screw: false,
     };
 
     fn rigid(pivot: [f64; 3], a: RigidWaypoint, b: RigidWaypoint) -> Option<Self> {
@@ -297,6 +327,7 @@ impl Leg {
             start,
             axis,
             sweep,
+            screw: false,
         })
     }
 
@@ -329,6 +360,15 @@ impl Leg {
     }
 
     fn speed(self, bounds: BBox) -> f64 {
+        if self.screw {
+            // (What goes round and what goes along are square to each other, and every point keeps its radius.)
+            let radius = |p| {
+                let from = sub(p, self.pivot);
+                norm(sub(from, scale(self.axis, dot(from, self.axis))))
+            };
+            let radius = corners(bounds).map(radius).fold(0.0, f64::max);
+            return norm(self.travel).hypot(radius * self.sweep);
+        }
         let radius = corners(bounds)
             .map(|p| norm(sub(p, self.pivot)))
             .fold(0.0, f64::max);
@@ -435,7 +475,187 @@ fn envelope_clear(bounds: BBox, leg: Leg, obstacle: BBox) -> bool {
     intervals.is_empty()
 }
 
+/// A way along a line that turns evenly about it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Screw {
+    /// A point of the line, and its direction (of length 1).
+    pub point: [f64; 3],
+    pub along: [f64; 3],
+    /// How far it goes (mm), and how far it turns about `along` meanwhile (rad).
+    pub length: f64,
+    pub turn: f64,
+    /// The worm that is turned out, whose thread leads like this.
+    pub thread: Option<Thread>,
+}
+
+/// Whether a body goes off the faces that it stands on when it leaves by the screw `leg`: the two are cut at the plane, square to
+/// the way, in which they touch (as in [`super::continuous_slide_status`]: turning in that plane goes into nothing), and what
+/// is beyond it has to be clear by itself. `planes`: those cut at so far; `slabs`: what is left of [`SLIDE_SLABS_MM3`].
+fn off_a_face(
+    backend: &mut impl GeometryBackend,
+    (body, leg): (Solid, Leg),
+    still: Solid,
+    budget: &Budget,
+    (planes, slabs): (&mut Vec<([f64; 3], f64)>, &mut f64),
+) -> Past {
+    let length = norm(leg.travel);
+    if planes.len() >= SLIDE_SPLIT_DEPTH || length == 0.0 {
+        return Past::Blocked;
+    }
+    let along = scale(leg.travel, 1.0 / length);
+    let (Some(own), Some(its)) = (
+        backend.collision_mesh(body.0),
+        backend.collision_mesh(still.0),
+    ) else {
+        return Past::Blocked;
+    };
+    let Some((n, c)) = crate::collide::contact_plane(&own, &its, planes) else {
+        return Past::Blocked;
+    };
+    if dot(n, along) < 1.0 - 1e-12 {
+        return Past::Blocked;
+    }
+    let cut = cut_apart(
+        backend,
+        body,
+        still,
+        (n, c, 0.0),
+        MOTION_CLEARANCE_ALLOWANCE,
+        slabs,
+    );
+    let [beyond, before] = match cut {
+        Ok(Some(parts)) => parts,
+        Ok(None) => return Past::Blocked,
+        Err(()) => return Past::Unknown,
+    };
+    planes.push((n, c));
+    let pairs = [beyond.map(|b| (body, b)), before.map(|a| (a, still))];
+    let mut found = Past::Clear;
+    for (a, b) in pairs.into_iter().flatten() {
+        let meshes: Meshes = [a.0, b.0]
+            .into_iter()
+            .filter_map(|h| backend.collision_mesh(h).map(|m| (h, m)))
+            .collect();
+        found = match pair_clear(backend, (a, leg), (b, Leg::STILL), &meshes, budget) {
+            Past::Blocked => off_a_face(backend, (a, leg), b, budget, (&mut *planes, &mut *slabs)),
+            known => known,
+        };
+        if found != Past::Clear {
+            break;
+        }
+    }
+    planes.pop();
+    found
+}
+
 impl Search<'_> {
+    /// The poses out along `screw`, each no more than a quarter turn from the one before.
+    fn along(screw: &Screw) -> Vec<RigidWaypoint> {
+        let legs = (screw.turn.abs() / std::f64::consts::FRAC_PI_2)
+            .ceil()
+            .max(1.0);
+        let pose = |i: usize| {
+            let part = i as f64 / legs;
+            RigidWaypoint {
+                offset: scale(screw.along, screw.length * part),
+                rotation: scale(screw.along, screw.turn * part),
+                joints: [0.0; MAX_PATH_JOINTS],
+            }
+        };
+        (0..=legs as usize).map(pose).collect()
+    }
+
+    /// The first of `fixed` that is in the way of the parts on their way along `screw`, whose line goes through the pivot. (What
+    /// cannot be measured is in the way.)
+    pub(super) fn in_the_way(
+        &self,
+        backend: &mut impl GeometryBackend,
+        screw: &Screw,
+    ) -> Option<Handle> {
+        let legs = |screw: &Screw| -> Option<Vec<Leg>> {
+            (Self::along(screw).windows(2))
+                .map(|ends| {
+                    let leg = Leg::rigid(self.pivot, ends[0], ends[1])?;
+                    Some(Leg { screw: true, ..leg })
+                })
+                .collect()
+        };
+        let bodies = self.moving.iter().chain(self.fixed);
+        let meshes: Meshes = bodies
+            .filter_map(|&(h, _)| backend.collision_mesh(h).map(|m| (h, m)))
+            .collect();
+        let mut clear = |still: Solid| {
+            // What is to be looked at step by step: the whole way of some bodies, the first part of it of others.
+            let (mut whole, mut first) = ((*screw, Vec::new()), (*screw, Vec::new()));
+            for &body in self.moving {
+                let past = (screw.thread.as_ref())
+                    .map(|t| t.past(backend, (body, still), screw, self.budget));
+                match past {
+                    Some(thread::Past::Clear) => {}
+                    Some(thread::Past::ClearFrom(far)) => {
+                        first.0.length = far.min(screw.length);
+                        first.0.turn = screw.turn * first.0.length / screw.length;
+                        first.1.push(body);
+                    }
+                    Some(thread::Past::Blocked) => return None,
+                    Some(thread::Past::Unknown) | None => whole.1.push(body),
+                }
+            }
+            for (screw, moving) in [whole, first] {
+                self.step_by_step(backend, (&legs(&screw)?, &moving), still, &meshes)?;
+            }
+            Some(())
+        };
+        let blocks = |f: &&Solid| clear(**f).is_none();
+        self.fixed.iter().find(blocks).map(|f| f.0)
+    }
+
+    /// Whether nothing of `still` is in the way of the bodies `moving` on any of the `legs` from their seat (`Some`).
+    fn step_by_step(
+        &self,
+        backend: &mut impl GeometryBackend,
+        (legs, moving): (&[Leg], &[Solid]),
+        still: Solid,
+        meshes: &Meshes,
+    ) -> Option<()> {
+        for (i, &leg) in legs.iter().enumerate() {
+            for &body in moving {
+                let there = (still, Leg::STILL);
+                let past = match pair_clear(backend, (body, leg), there, meshes, self.budget) {
+                    Past::Blocked if i == 0 => {
+                        let mut slabs = SLIDE_SLABS_MM3;
+                        let cut = (&mut Vec::new(), &mut slabs);
+                        off_a_face(backend, (body, leg), still, self.budget, cut)
+                    }
+                    known => known,
+                };
+                if past != Past::Clear {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Out along `screw`, which nothing is in the way of ([`Self::in_the_way`]), and on from there without turning as the teeth
+    /// do.
+    pub(super) fn on_from(
+        &self,
+        backend: &mut impl GeometryBackend,
+        screw: &Screw,
+    ) -> Option<RigidPath> {
+        let mut poses = Self::along(screw);
+        let along_teeth = poses.len() - 1;
+        let mut path = self.find(backend, *poses.last()?, false, true)?;
+        poses.pop();
+        poses.append(&mut path.poses);
+        Some(RigidPath {
+            along_teeth,
+            poses,
+            ..path
+        })
+    }
+
     pub(super) fn find(
         &self,
         backend: &mut impl GeometryBackend,
@@ -499,6 +719,7 @@ impl Search<'_> {
         let certified = |poses| RigidPath {
             pivot: self.pivot,
             threaded_lead,
+            along_teeth: 0,
             joints: self.joints.iter().map(|j| j.motion.clone()).collect(),
             poses,
         };
@@ -1180,7 +1401,7 @@ mod tests {
                 ([10.5, 0.0, -3.0], [12.0, 10.5, 12.0]),
                 ([from, -3.0, -40.0], [60.0, 0.001, 60.0]),
             ]);
-            let budget = Budget(std::cell::Cell::new(100_000));
+            let budget = Budget::of(100_000);
             let unmeasured = Default::default();
             let scene = alone(&bodies, &budget, &unmeasured);
             scene.find(&mut backend, RigidWaypoint::default(), false, false)
@@ -1188,6 +1409,73 @@ mod tests {
         let path = found(-40.0).expect("up and over the sill");
         assert!(path.poses.len() > 2, "{:?}", path.poses);
         assert_eq!(found(2.0), None);
+    }
+
+    // Value: protects=the first hundredths of a millimetre of a worm's way, where the meshes of faces that it stands on say nothing;
+    // fails_when=what is clear from there on is told clear from the seat on; why_new=worms are looked at in one go for the whole way;
+    // seam=a worm that stands on a face leaves it (kernel, `gear_worm_insertion.rs`)
+    #[test]
+    fn a_worm_does_not_leave_what_it_stands_in() {
+        let worm = crate::gear::worm::Worm {
+            module: 1.0,
+            starts: 1,
+            pressure_angle: 20f64.to_radians(),
+            length: 10.0,
+            lead_angle: 5f64.to_radians(),
+            backlash: 0.0,
+        };
+        let screw = Screw {
+            point: [0.0; 3],
+            along: [0.0, 0.0, 1.0],
+            length: 12.0,
+            turn: 24.0,
+            thread: Some(Thread {
+                worm,
+                at: Transform::IDENTITY,
+            }),
+        };
+        // A block of 6 mm (much thinner than the worm's core) over a plate whose upper face is at `top`; a roof at `roof`.
+        let blocks = |top: f64, roof: f64| {
+            let (mut backend, bodies) = world(&[
+                ([-3.0, -3.0, 0.0], [3.0, 3.0, 10.0]),
+                ([-9.0, -9.0, -5.0], [9.0, 9.0, top]),
+                ([-9.0, -9.0, roof], [9.0, 9.0, 60.0]),
+            ]);
+            let (budget, unmeasured) = (Budget::full(), Default::default());
+            let scene = alone(&bodies, &budget, &unmeasured);
+            let scene = Search {
+                pivot: [0.0; 3],
+                ..scene
+            };
+            let found = scene.in_the_way(&mut backend, &screw);
+            found.and_then(|h| bodies.iter().position(|b| b.0 == h))
+        };
+        assert_eq!(blocks(-1.0, 23.0), None);
+        assert_eq!(blocks(0.02, 23.0), Some(1));
+        assert_eq!(blocks(-1.0, 21.0), Some(2));
+    }
+
+    // Value: protects=the search for a way in a machine with a worm drive ends within a minute or two; fails_when=a distance between worm and
+    // wheel, which takes the kernel seconds, costs what any other does; why_new=no two bodies were that slow; seam=none
+    #[test]
+    fn a_kernel_distance_between_a_worm_and_its_wheel_costs_more() {
+        let (mut backend, bodies) = world(&[
+            ([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]),
+            ([20.0, 0.0, 0.0], [30.0, 10.0, 10.0]),
+        ]);
+        let [a, b] = [bodies[0].0, bodies[1].0];
+        let meshes: Meshes = (bodies.iter())
+            .filter_map(|b| Some((b.0, backend.collision_mesh(b.0)?)))
+            .collect();
+        let spent = |work: usize, pair| {
+            let budget = Budget::full().with_slow(vec![[a, b]]).same();
+            assert!(budget.take(work, pair, &meshes));
+            Budget::FULL - budget.left.get()
+        };
+        let other = spent(KERNEL_WORK, (a, a));
+        assert_eq!(spent(KERNEL_WORK, (a, b)), SLOW * other);
+        assert_eq!(spent(KERNEL_WORK, (b, a)), SLOW * other);
+        assert_eq!(spent(1, (a, b)), spent(1, (a, a)));
     }
 
     // Value: protects=the search pays for each query of the kernel, however long the leg is it asks them
@@ -1217,10 +1505,10 @@ mod tests {
             let budget = Budget::full();
             let (clear, asked) = slide(length, &budget);
             assert!(clear && asked > least, "{length}: {asked}");
-            let spent = Budget::FULL - budget.0.get();
+            let spent = Budget::FULL - budget.left.get();
             assert!(spent >= asked * KERNEL_WORK, "{spent} for {asked}");
         }
-        let little = Budget(std::cell::Cell::new(4_000));
+        let little = Budget::of(4_000);
         let (clear, asked) = slide(200.0, &little);
         assert!(!clear && asked < 100 && little.spent(), "{asked}");
     }

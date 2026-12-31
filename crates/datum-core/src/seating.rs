@@ -138,6 +138,8 @@ pub(crate) fn step(design: &Design, shape: &Shape, operand: usize) -> Step {
         | ShapeKind::Loft { .. }
         | ShapeKind::PlacedLoft { .. }
         | ShapeKind::Gear { .. }
+        | ShapeKind::RingGear { .. }
+        | ShapeKind::Worm { .. }
         | ShapeKind::ImportedSolid { .. }
         | ShapeKind::ImportedAssembly { .. } => Step::Tool,
     }
@@ -342,9 +344,77 @@ pub fn construction_of(design: &Design, roots: &[ShapeId]) -> Vec<bool> {
     found
 }
 
-/// All members of `graph` that are related to `shape` in the closest way, in member order.
-fn closest_members(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Vec<usize> {
-    // Per shape the kinships it has to `shape`, one bit for each; its operands have smaller ids.
+/// Where the gears of a `gear_drive` are in an assembly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GearSeat {
+    /// Index into [`Design::gear_drives`].
+    pub drive: usize,
+    /// Per gear the member that has its teeth, and the gear's own frame on it (or why that cannot be told).
+    pub on: [Option<(usize, Result<Transform, String>)>; 2],
+}
+
+impl GearSeat {
+    /// The members of both, where the assembly has both.
+    pub fn members(&self) -> Option<[usize; 2]> {
+        match &self.on {
+            [Some(a), Some(b)] => Some([a.0, b.0]),
+            _ => None,
+        }
+    }
+}
+
+/// The [`GearSeat`] of every `gear_drive` of which `graph` has a gear.
+pub(crate) fn gear_seats(design: &Design, graph: &AssemblyGraph) -> Vec<GearSeat> {
+    let seat = |of: ShapeId, gear: ShapeId| {
+        // (A group is no member, its parts are.)
+        let found = closest_kin(design, graph, of).map(|found| (of, found));
+        let (of, (kinship, members)) = found.or_else(|| {
+            let part = part_with(design, of, gear)?;
+            Some((part, closest_kin(design, graph, part)?))
+        })?;
+        let member = *members.first()?;
+        let shape = graph.parts.get(member)?.shape;
+        let frame = if members.len() > 1 {
+            Err("several parts of the assembly are made from this gear alike: name the one that is meant".into())
+        } else if kinship > MOVED || !is_made_with(design, of, gear) {
+            Err("its part only has a mirror image, a pattern or the cut of this gear, not its teeth".into())
+        } else {
+            crate::assembly::path_transform(design, shape, of)
+                .and_then(|on| Ok(on.compose(&crate::assembly::path_transform(design, of, gear)?)))
+                .map_err(|why| {
+                    format!(
+                        "where the teeth of a gear stand in its part cannot be told: {why}. (Turned copies of a gear, \
+                         cut to one another, stand at two places, and their teeth are thinner than the drawn ones: \
+                         take one gear.)"
+                    )
+                })
+        };
+        Some((member, frame))
+    };
+    let drives = design.gear_drives.iter().enumerate();
+    let all = drives.map(|(drive, d)| GearSeat {
+        drive,
+        on: d.gears.map(|gear| seat(gear.operand, gear.shape)),
+    });
+    all.filter(|s| s.on.iter().any(Option::is_some)).collect()
+}
+
+/// The part of the group `of` that is made with `shape`. `None`: `of` is no group.
+fn part_with(design: &Design, of: ShapeId, shape: ShapeId) -> Option<ShapeId> {
+    let mut at = of;
+    // (Its operands have smaller ids.)
+    while is_union(design, at) {
+        let inputs = design.shapes[at.0].inputs.iter();
+        at = *inputs
+            .into_iter()
+            .find(|&&i| construction_of(design, &[i])[shape.0])?;
+    }
+    (at != of).then_some(at)
+}
+
+/// Per shape the kinships it has to `shape`, one bit for each.
+fn kin_of(design: &Design, shape: ShapeId) -> Vec<u32> {
+    // (Its operands have smaller ids.)
     let mut kin = vec![0u32; design.shapes.len()];
     for (id, made) in design.shapes.iter().enumerate().skip(shape.0) {
         let mut found = u32::from(id == shape.0) << ITSELF;
@@ -354,6 +424,27 @@ fn closest_members(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Ve
         }
         kin[id] = found;
     }
+    kin
+}
+
+/// Whether `shape` is `root` or a part of it, at most moved: no tool that it was cut with, no copy.
+pub(crate) fn is_made_with(design: &Design, root: ShapeId, shape: ShapeId) -> bool {
+    let kin = kin_of(design, shape).get(root.0).copied().unwrap_or(0);
+    kin != 0 && kin.trailing_zeros() as Kinship <= MOVED
+}
+
+/// All members of `graph` that are related to `shape` in the closest way, in member order.
+fn closest_members(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Vec<usize> {
+    closest_kin(design, graph, shape).map_or(Vec::new(), |found| found.1)
+}
+
+/// [`closest_members`] with how closely they are related; `None` where no member is.
+fn closest_kin(
+    design: &Design,
+    graph: &AssemblyGraph,
+    shape: ShapeId,
+) -> Option<(Kinship, Vec<usize>)> {
+    let kin = kin_of(design, shape);
     let closest = |p: &SubPart| {
         let kin = kin.get(p.shape.0).copied().filter(|k| *k != 0)?;
         Some((kin.trailing_zeros(), p.index))
@@ -361,7 +452,8 @@ fn closest_members(design: &Design, graph: &AssemblyGraph, shape: ShapeId) -> Ve
     let found: Vec<(u32, usize)> = graph.parts.iter().filter_map(closest).collect();
     let least = found.iter().map(|(k, _)| *k).min();
     let is_least = found.into_iter().filter(|(k, _)| Some(*k) == least);
-    is_least.map(|(_, m)| m).collect()
+    let members = is_least.map(|(_, m)| m).collect();
+    Some((least? as Kinship, members))
 }
 
 /// The connector graph over the parts of `graph`, which has these only (all of the `roots`): who owns the

@@ -7,6 +7,7 @@
 //! footprint. A mesh (an STL) is no solid a boolean could take; it is read off its triangles, exactly.
 
 mod along;
+pub(crate) use along::off_axis;
 
 pub(crate) use along::{along, any_of_triangles, of_triangles, Stretch, ON_THE_LINE};
 

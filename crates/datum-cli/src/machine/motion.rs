@@ -18,6 +18,9 @@ pub(super) fn why_not_swept(m: &MotionReport) -> Option<String> {
     if let Some(why) = &m.error {
         return Some(why.clone());
     }
+    if let Some((_, why)) = m.unturned.first() {
+        return Some(why.clone());
+    }
     if !m.sweeps.is_empty() {
         // (Swept are as many as the budget lets.)
         let left_out = m.spring_diagnostics.first();

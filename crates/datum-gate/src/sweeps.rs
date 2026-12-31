@@ -1,6 +1,43 @@
 //! How the motions of a machine are told.
 
+use datum_core::diag::SourceMap;
+
 use crate::{gaps, report};
+
+/// Whether the gears of every `gear_drive` have their teeth on the finished parts: a line for each that has or that
+/// nobody could look at, the error (`E0526`) where they are missing.
+pub fn print_teeth(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    r: &datum_core::motion_check::MotionReport,
+    source: &SourceMap,
+) {
+    if r.teeth.is_empty() {
+        return;
+    }
+    let names = datum_core::assembly::member_display_names(design, graph);
+    for t in &r.teeth {
+        match t.error(design) {
+            Some(error) => report::diagnostics(&[error], source),
+            None => {
+                let [a, b] = t.members.map(|m| names.get(m).map_or("?", String::as_str));
+                report::finding(
+                    "gears",
+                    t.status,
+                    t.status.tag(),
+                    format_args!("gears `{a}` / `{b}` — {}", t.detail),
+                );
+            }
+        }
+    }
+    for (drive, others) in datum_core::gear_drive::turns_with(design, graph) {
+        let turns = others.iter().map(|(k, by)| format!("pivot #{k} {by:.4}"));
+        let turns = turns.collect::<Vec<_>>().join(", ");
+        report::line(format_args!(
+            "gears: turns for one turn of pivot #{drive}: {turns}"
+        ));
+    }
+}
 
 /// Print the motion report: one line per swept motion, then every pair that collides or
 /// could not be measured, every joint pushed out of range. Returned is what the sweeps have seen
@@ -103,6 +140,15 @@ pub fn print_motion(
                 format_args!("{}", u.text(unit)),
             );
         }
+        if spec.range.is_none() && s.status() != Status::Pass {
+            report::line(format_args!(
+                "  note: {} #{} turns a train of gears and has no range, so it is turned until all gears stand as \
+                 before. {}",
+                spec.kind.form(),
+                s.joint,
+                datum_core::motion_check::WRITE_A_RANGE
+            ));
+        }
         gaps::Others::of(s, &named).print(design, s, nm);
         ways.extend(gaps::ways(design, s, &required, emit, nm));
         // No `at` names the drive: say how far the one taken for it takes the others.
@@ -127,6 +173,10 @@ pub fn print_motion(
                 parts.join(", ")
             ));
         }
+    }
+    for (_, why) in &r.unturned {
+        let left = Status::Indeterminate;
+        report::finding("motion", left, left.tag(), format_args!("motion — {why}"));
     }
     if r.sweeps.len() > 1 {
         report::line(format_args!(

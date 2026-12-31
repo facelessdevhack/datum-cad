@@ -1205,6 +1205,35 @@ pub(crate) fn run_accessibility(
     (py_report, access, covered)
 }
 
+/// What the motion report says beside its sweeps: the teeth of every `gear_drive`, and the trains of gears that were
+/// not turned. Each is a line, and a diagnostic where it is no pass.
+pub(crate) fn gear_findings(
+    scoped: &Design,
+    names: &[String],
+    motion: &MotionReport,
+) -> Vec<(String, Option<Diagnostic>)> {
+    let teeth = motion.teeth.iter().map(|t| {
+        let [a, b] = t.members.map(|m| member_name(names, m));
+        let line = format!("gears {}: `{a}` and `{b}` — {}", t.status.tag(), t.detail);
+        let found = match t.status {
+            Status::Pass => None,
+            Status::Fail => t.error(scoped),
+            Status::Indeterminate => {
+                let drive = scoped.gear_drives.get(t.drive);
+                let span = drive.map_or(datum_core::span::Span::new(0, 0), |d| d.span);
+                Some(Diagnostic::warning(line.clone(), span))
+            }
+        };
+        (line, found)
+    });
+    let unturned = motion.unturned.iter().map(|(pivot, why)| {
+        let spec = &scoped.mech_joints[*pivot];
+        let line = format!("motion INDETERMINATE: {} #{pivot}: {why}", spec.kind.form());
+        (line.clone(), Some(Diagnostic::warning(line, spec.span)))
+    });
+    teeth.chain(unturned).collect()
+}
+
 pub(crate) fn run_motion(
     shared: &DesignShared,
     scoped: &Design,
@@ -1232,6 +1261,11 @@ pub(crate) fn run_motion(
         let msg = format!("motion INDETERMINATE: {err}");
         lines.push(msg.clone());
         core_diags.push(Diagnostic::warning(msg, datum_core::span::Span::new(0, 0)));
+    }
+
+    for (line, found) in gear_findings(scoped, names, &motion) {
+        lines.push(line);
+        core_diags.extend(found);
     }
 
     let mut unswept = Vec::new();
@@ -1405,6 +1439,7 @@ pub(crate) fn run_motion(
     }
 
     core_diags.extend(motion.spring_diagnostics.clone());
+    core_diags.extend(motion.statics.diagnostics.clone());
 
     let diagnostics: Vec<PyDiagnostic> = core_diags
         .iter()
