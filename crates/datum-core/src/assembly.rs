@@ -1921,22 +1921,15 @@ pub(crate) fn connector_frame_diagnostics(
             continue;
         };
         let want = wa.compose(&located_twist(design, conn, &solved.coords));
-        let d = [
-            want.trans[0] - wb.trans[0],
-            want.trans[1] - wb.trans[1],
-            want.trans[2] - wb.trans[2],
-        ];
-        let off = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let (za, zb) = (want.z_axis(), wb.z_axis());
-        let dot = (za[0] * zb[0] + za[1] * zb[1] + za[2] * zb[2]).clamp(-1.0, 1.0);
-        let mut tilt = dot.acos();
-        // A BOND fixes the full orientation: compare the spin too (the relative
-        // rotation angle), not just the axis.
-        if conn.kind == ConnectorKind::Glued {
-            if let Some((_, a)) = want.inverse().compose(&wb).axis_angle() {
-                tilt = tilt.max(a);
-            }
-        }
+        let (off, rotation) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
+        let tilt = if conn.kind.removed_dof().contains(Dof::Rz) {
+            rotation
+        } else {
+            let (za, zb) = (want.z_axis(), wb.z_axis());
+            (za[0] * zb[0] + za[1] * zb[1] + za[2] * zb[2])
+                .clamp(-1.0, 1.0)
+                .acos()
+        };
         if off > 1e-3 || tilt > 1e-6 {
             let name = |i: usize| {
                 design

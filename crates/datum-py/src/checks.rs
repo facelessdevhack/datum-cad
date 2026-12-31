@@ -1270,11 +1270,7 @@ pub(crate) fn run_motion(
 
     let mut unswept = Vec::new();
     for &j in motion.unswept.iter().chain(&motion.unswept_free) {
-        let label = scoped
-            .mech_joints
-            .get(j)
-            .map(|spec| format!("{} #{j}", spec.kind.form()))
-            .unwrap_or_else(|| format!("joint #{j}"));
+        let label = scoped.motion_name(j);
         if !unswept.contains(&label) {
             unswept.push(label);
         }
@@ -1284,7 +1280,7 @@ pub(crate) fn run_motion(
     for s in &motion.sweeps {
         let spec = &scoped.mech_joints[s.joint];
         let shown = Shown::of(scoped, s.driver().slot(scoped));
-        let joint_label = format!("{} #{}", spec.kind.form(), s.joint);
+        let joint_label = scoped.motion_name(s.driver().slot(scoped));
         let sweep_status = s.status().tag().to_string();
 
         let certified = s
@@ -1346,7 +1342,7 @@ pub(crate) fn run_motion(
             let msg = format!(
                 "{} #{} reaches {} (out of range) at driver {}",
                 jspec.kind.form(),
-                j_idx,
+                scoped.motion_ref(j_idx).number(scoped),
                 Shown::of(scoped, j_idx).text(coord_v),
                 shown.text(drive_v)
             );

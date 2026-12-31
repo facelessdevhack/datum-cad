@@ -253,8 +253,20 @@ impl JointTable {
         DofSet::ALL.difference(free)
     }
 
+    fn middle_turn(self) -> Option<usize> {
+        let mut turns = self
+            .motions()
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.angular());
+        let (middle, _) = turns.nth(1)?;
+        turns.next().map(|_| middle)
+    }
+
     pub(crate) fn periodic(self, component: usize) -> bool {
-        self.law == Law::Axes && self.motions().get(component).is_some_and(|m| m.angular())
+        self.law == Law::Axes
+            && self.motions().get(component).is_some_and(|m| m.angular())
+            && self.middle_turn() != Some(component)
     }
 
     pub(crate) fn axial_turn(self) -> bool {
@@ -282,6 +294,11 @@ pub(crate) fn rotation(k: usize, angle: f64) -> Transform {
 }
 
 const SINGULAR: f64 = 1e-10;
+
+/// Middle angle of three local turns, radians. Allow roundoff at the two ends.
+fn middle_allowed(angle: f64) -> bool {
+    angle.abs() <= 80_f64.to_radians() + 1e-12
+}
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -322,9 +339,31 @@ impl JointTable {
         (axes, n)
     }
 
-    /// The middle of three distinct turns is in (−π/2, π/2). At singular poses there is
-    /// no unique set of coordinates to compare with the drivers or the stops.
+    /// Check the prescribed branch before reducing the pose to a frame. A middle
+    /// turn of 100° has the same frame as 80° with both outer turns reversed.
+    pub(crate) fn accepts(self, values: &[f64]) -> bool {
+        if !self.may_be_singular() {
+            return true;
+        }
+        if self
+            .middle_turn()
+            .and_then(|i| values.get(i))
+            .is_some_and(|&a| !middle_allowed(a))
+        {
+            return false;
+        }
+        self.local(&self.transform(values)).is_some()
+    }
+
     fn local(self, e: &Transform) -> Option<Local> {
+        let q = self.decompose(e)?;
+        let ([_, j, _], turns) = self.turn_axes();
+        (turns != 3 || middle_allowed(q.turn[j])).then_some(q)
+    }
+
+    /// The Jacobian needs the equations just beyond both ends of a permitted
+    /// interval. Accepted poses and coordinate reads go through `local`.
+    fn decompose(self, e: &Transform) -> Option<Local> {
         let mut q = Local {
             slide: e.trans,
             ..Local::default()
@@ -403,7 +442,7 @@ impl JointTable {
     /// Rows of held translation, held rotation and then each driven coordinate in list order.
     /// A path has already taken its travel out of the error frame, a flexure its bend.
     pub(crate) fn components(self, e: &Transform, at: &[Option<f64>], out: &mut Vec<f64>) {
-        let Some(q) = self.local(e) else {
+        let Some(q) = self.decompose(e) else {
             out.extend(std::iter::repeat_n(
                 f64::INFINITY,
                 self.held().count() as usize + at.iter().flatten().count(),
@@ -416,22 +455,9 @@ impl JointTable {
                 out.push(q.slide[i]);
             }
         }
-        let r = e.rot;
-        let ([a, b, _], turns) = self.turn_axes();
         let scale = ROT_SCALE_MM;
-        let skew = |i: usize, j: usize| (r[j][i] - r[i][j]) / 2.0 * scale;
-        if turns == 1 || self.straight_guide() {
-            let k = if turns == 1 { a } else { 2 };
-            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-            out.extend([r[i][k] * scale, r[j][k] * scale]);
-            if turns == 0 {
-                out.push(skew(i, j));
-            }
-        } else if turns == 0 {
-            out.extend([skew(1, 2), skew(2, 0), skew(0, 1)]);
-        } else if turns == 2 {
-            out.push(r[a][b] * scale);
-        }
+        let angular = self.angular_error(e);
+        out.extend(angular.into_iter().take(self.rows().1).map(|a| a * scale));
         if self.law == Law::Path {
             return;
         }
@@ -449,8 +475,41 @@ impl JointTable {
         }
     }
 
-    fn straight_guide(self) -> bool {
-        self.law == Law::Axes && self.ways.as_slice() == [Along(2)]
+    /// Rotation errors in radians. A half turn has no skew direction, so the
+    /// axis of a full rotation comes from the diagonal there. Opposite normals
+    /// can tilt back in either direction, choose the first transverse axis.
+    fn angular_error(self, e: &Transform) -> [f64; 3] {
+        let Some((axis, angle)) = e.axis_angle() else {
+            return [f64::INFINITY; 3];
+        };
+        let r = e.rot;
+        let ([a, b, _], turns) = self.turn_axes();
+        match turns {
+            0 => {
+                let v = [r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]];
+                let n = dot(v, v).sqrt();
+                let trace = r[0][0] + r[1][1] + r[2][2] - 1.0;
+                if n < 1e-6 && trace < 0.0 {
+                    axis.map(|u| u * angle)
+                } else if n == 0.0 {
+                    [0.0; 3]
+                } else {
+                    v.map(|u| u * (n.atan2(trace) / n))
+                }
+            }
+            1 => {
+                let [x, y, z] = [r[(a + 1) % 3][a], r[(a + 2) % 3][a], r[a][a]];
+                let sin = x.hypot(y);
+                let tilt = sin.atan2(z);
+                if sin == 0.0 {
+                    [tilt, 0.0, 0.0]
+                } else {
+                    [x * (tilt / sin), y * (tilt / sin), 0.0]
+                }
+            }
+            2 => [r[a][b].clamp(-1.0, 1.0).asin(), 0.0, 0.0],
+            _ => [0.0; 3],
+        }
     }
 
     pub(crate) fn rows(self) -> (usize, usize) {
@@ -472,7 +531,6 @@ impl JointTable {
             _ => &[],
         };
         let rotation: &[usize] = match r {
-            3 if self.straight_guide() => &[0, 1],
             3 => &[0, 1, 2],
             2 => match self.turn_axes().0[0] {
                 0 => &[1, 2],
@@ -489,27 +547,13 @@ impl JointTable {
         let d = [0, 1, 2].map(|i| got.trans[i] - want.trans[i]);
         let full = dot(d, d).sqrt();
         let e = want.inverse().compose(got);
-        let Some((_, angle)) = e.axis_angle() else {
-            return (full, f64::INFINITY);
-        };
+        let rotation = self.angular_error(&e);
+        let ang = dot(rotation, rotation).sqrt();
         if self.law != Law::Axes {
-            return (full, angle);
+            return (full, ang);
         }
         let Some(q) = self.local(&e) else {
             return (full, f64::INFINITY);
-        };
-        let ([a, b, _], turns) = self.turn_axes();
-        let tilt = |k: usize| {
-            dot(want.rot.map(|r| r[k]), got.rot.map(|r| r[k]))
-                .clamp(-1.0, 1.0)
-                .acos()
-        };
-        let ang = match turns {
-            0 if self.straight_guide() => angle.max(tilt(2)),
-            0 => angle,
-            1 => tilt(a),
-            2 => e.rot[a][b].abs().min(1.0).asin(),
-            _ => 0.0,
         };
         let held = self.held();
         let offset = if self.rows().0 == 3 {

@@ -159,12 +159,18 @@ impl Drag {
     /// nothing has a position.
     pub fn no_numbers(&self, at: &Coordinates) -> Option<Diagnostic> {
         let outside = self.joints_here().into_iter().find_map(|j| {
-            let spec = &self.design.mech_joints[self.design.motion_ref(j).joint];
+            let motion = self.design.motion_ref(j);
+            let spec = &self.design.mech_joints[motion.joint];
             let now = super::coordinate(at, j)?;
             let (low, high) = self.range(j).filter(|_| !self.inside(j, now))?;
             // As the source writes it: a `rail_along`'s lengths along the path.
-            let drawn = mechanism::shown_value(&self.design, j, 0.0);
-            let why = pose_outside_range(spec.kind, (low + drawn, high + drawn), now + drawn)?;
+            let drawn = mechanism::shown_value(&self.design, motion.joint, 0.0);
+            let why = pose_outside_range(
+                spec.kind,
+                motion.component,
+                (low + drawn, high + drawn),
+                now + drawn,
+            )?;
             Some(Diagnostic::error(why, spec.span).with_code("E0773"))
         });
         outside.or_else(|| {
@@ -172,7 +178,11 @@ impl Drag {
             let j = closing.or_else(|| self.joints_here().first().copied())?;
             let why = "no rounded numbers give this pose: the loops of the linkage do not close, \
                        or a joint they move leaves its range";
-            let span = self.design.mech_joints.get(j)?.span;
+            let span = self
+                .design
+                .mech_joints
+                .get(self.design.motion_ref(j).joint)?
+                .span;
             Some(Diagnostic::error(why, span).with_code("E0776"))
         })
     }
@@ -208,15 +218,23 @@ impl Drag {
     /// Over how many turns, half of them to either side, a pivot without a range is numbered: after so many every gear that
     /// turns with it stands as before. `None`: as far as it was turned.
     pub fn numbered_over(&self, joint: usize) -> Option<f64> {
-        let home = mechanism::gears::turns_until_home(&self.design, &self.graph, joint);
+        let motion = self.design.motion_ref(joint);
+        if motion.component != 0 {
+            return None;
+        }
+        let home = mechanism::gears::turns_until_home(&self.design, &self.graph, motion.joint);
         home.map(|turns| turns as f64)
     }
 
     /// A coordinate as the source writes it: millimetres or degrees, of a `rail_along` the length
     /// along the path.
     pub fn shown(&self, joint: usize, coordinate: f64) -> f64 {
-        let shown = mechanism::shown_value(&self.design, joint, coordinate);
-        if self.weight(joint) != 1.0 {
+        let shown = mechanism::shown_value(
+            &self.design,
+            self.design.motion_ref(joint).joint,
+            coordinate,
+        );
+        if self.design.motion_angular(joint) {
             shown.to_degrees()
         } else {
             shown
@@ -225,10 +243,10 @@ impl Drag {
 
     /// The other way round: the coordinate the compiler makes of a value in the source.
     pub fn coordinate(&self, joint: usize, shown: f64) -> f64 {
-        if self.weight(joint) != 1.0 {
+        if self.design.motion_angular(joint) {
             crate::units::quantity_from_literal(shown, "deg").map_or(f64::NAN, |q| q.value)
         } else {
-            shown - mechanism::shown_value(&self.design, joint, 0.0)
+            shown - mechanism::shown_value(&self.design, self.design.motion_ref(joint).joint, 0.0)
         }
     }
 
@@ -262,7 +280,7 @@ impl Drag {
         if !held.iter().all(stands) {
             return None;
         }
-        let pose = self.pose(found.coords, Some(near));
+        let pose = self.pose(found.coords, Some(near))?;
         let open = self.how_open(&pose.coordinates);
         let closed = open.iter().zip(&self.open).all(|(is, may)| is <= may);
         (closed && pose.members.iter().flatten().all(Transform::is_finite)).then_some(pose)

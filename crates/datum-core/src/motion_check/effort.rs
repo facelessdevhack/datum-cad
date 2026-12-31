@@ -11,7 +11,7 @@ use super::{
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
-use crate::ir::{Design, MechKind};
+use crate::ir::{Design, MotionRef};
 use crate::spring_statics::{Equilibrium, FinishedStatics};
 
 /// One emitted machine with its finished statics model.
@@ -25,7 +25,7 @@ pub(crate) struct Machine<'a> {
 
 /// The machine settled along the range of one drive, the other drives as built.
 pub(crate) struct EffortSweep {
-    drive: usize,
+    drive: MotionRef,
     range: (f64, f64),
     /// The poses that settle, in order, the ends among them.
     pub samples: Vec<(f64, Equilibrium)>,
@@ -45,7 +45,7 @@ enum Bounded {
 impl EffortSweep {
     /// The two ends, where the effort of drive `of` (`None`: a stop's reaction) lies between those
     /// at the ends everywhere in the range.
-    pub(crate) fn ends(&self, of: Option<usize>) -> Option<[&Equilibrium; 2]> {
+    pub(crate) fn ends(&self, of: Option<MotionRef>) -> Option<[&Equilibrium; 2]> {
         let known = match self.bounded {
             Bounded::Nothing => false,
             Bounded::Drive => of == Some(self.drive),
@@ -60,22 +60,18 @@ impl EffortSweep {
         format!(
             "{} at {}",
             self.drive(design),
-            Shown::of(design, self.drive).text(q)
+            Shown::of(design, self.drive.slot(design)).text(q)
         )
     }
 
     /// `rail #0`.
     pub(crate) fn drive(&self, design: &Design) -> String {
-        format!(
-            "{} #{}",
-            design.mech_joints[self.drive].kind.form(),
-            self.drive
-        )
+        design.motion_name(self.drive.slot(design))
     }
 
     /// `rail #0 from 0.000mm to 5.000mm`.
     pub(crate) fn motion(&self, design: &Design) -> String {
-        let shown = Shown::of(design, self.drive);
+        let shown = Shown::of(design, self.drive.slot(design));
         let (lo, hi) = self.range;
         let (lo, hi) = (shown.text(lo), shown.text(hi));
         format!("{} from {lo} to {hi}", self.drive(design))
@@ -87,8 +83,8 @@ const CLOSER: usize = 24;
 
 impl Machine<'_> {
     /// The balance with drive `j` at `q` (the model keeps the settles it has).
-    fn settle(&self, j: usize, q: f64) -> Option<Equilibrium> {
-        let settled = self.model.settle(self.design, self.graph, &[(j, 0, q)]);
+    fn settle(&self, j: MotionRef, q: f64) -> Option<Equilibrium> {
+        let settled = self.model.settle(self.design, self.graph, &[j.at(q)]);
         settled.ok()?
     }
 
@@ -187,13 +183,12 @@ impl Machine<'_> {
         let mut scene = None;
         let mut out = Vec::new();
         for drive in drives {
-            let (j, range) = (drive.joint, drive.range);
+            let (motion, range) = (drive.motion, drive.range);
+            let j = motion.joint;
             let (mut qs, mut poses) = (drive.qs, drive.poses);
-            if swept.contains(&j) {
-                let held = |k: usize| {
-                    let m = &design.mech_joints[k];
-                    m.at.is_some() && m.kind != MechKind::Rest
-                };
+            if swept.contains(&motion.slot(design)) {
+                let fixed = held_joints(design, j, &[]);
+                let held = |k: usize| fixed[k];
                 let at_home = (&self.base.placements[..], &world[..]);
                 let coords = &self.base.coords;
                 let path =
@@ -213,17 +208,17 @@ impl Machine<'_> {
             let samples: Vec<(f64, Equilibrium)> = {
                 use rayon::prelude::*;
                 qs.par_iter()
-                    .filter_map(|&q| Some((q, self.settle(j, q)?)))
+                    .filter_map(|&q| Some((q, self.settle(motion, q)?)))
                     .collect()
             };
             let mut sweep = EffortSweep {
-                drive: j,
+                drive: motion,
                 range,
                 bounded: Bounded::Nothing,
                 samples,
             };
             if sweep.samples.len() == qs.len() {
-                sweep.bounded = self.bounded(j, range, &ranged, &mut scene, backend);
+                sweep.bounded = self.bounded(motion, range, &ranged, &mut scene, backend);
                 let ends = [sweep.samples.first(), sweep.samples.last()];
                 if sweep.bounded != Bounded::Nothing
                     && !ends
@@ -241,13 +236,14 @@ impl Machine<'_> {
 
     fn bounded<'s>(
         &'s self,
-        j: usize,
+        driver: MotionRef,
         (lo, hi): (f64, f64),
         ranged: &[usize],
         scene: &mut Option<Option<springs::Scene<'s>>>,
         backend: &mut impl GeometryBackend,
     ) -> Bounded {
         let (design, graph) = (self.design, self.graph);
+        let j = driver.joint;
         let mut context = SweepContext {
             design,
             graph,
@@ -257,7 +253,7 @@ impl Machine<'_> {
             drivers: ranged,
             affine_translation: false,
         };
-        if lo == hi || context.affine_rail(j) {
+        if lo == hi || context.affine_rail(driver) {
             return Bounded::Every;
         }
         if !context.springs_only_add() {
@@ -270,7 +266,7 @@ impl Machine<'_> {
             .as_ref()
             .and_then(|scene| scene.bounded_motion(j, &held_joints(design, j, &[])))
             .is_some_and(|m| m.translates_loads(design.mech_joints[j].kind, design, graph));
-        if context.branch_bounded(j, lo, hi) {
+        if context.branch_bounded(driver, lo, hi) {
             Bounded::Drive
         } else {
             Bounded::Nothing

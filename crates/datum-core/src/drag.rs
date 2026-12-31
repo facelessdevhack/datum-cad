@@ -55,7 +55,8 @@ const DEPENDENT: f64 = 1e-4;
 /// that closes a loop, as its frames show it.
 pub type Coordinates = Vec<Vec<f64>>;
 
-fn coordinate(q: &[Vec<f64>], slot: usize) -> Option<f64> {
+/// The value of a drag row in a pose, in mm or radians.
+pub fn coordinate(q: &[Vec<f64>], slot: usize) -> Option<f64> {
     let m = MotionRef::from_slot(slot, q.len());
     q.get(m.joint)?.get(m.component).copied()
 }
@@ -345,7 +346,10 @@ impl Drag {
 
     /// The pose at the solver's coordinates `q`. The turn of a follower is the one next to `near`,
     /// so that it does not jump by a full turn; without one it is the one next to its range.
-    fn pose(&self, mut q: Coordinates, near: Option<&Coordinates>) -> Pose {
+    fn pose(&self, mut q: Coordinates, near: Option<&Coordinates>) -> Option<Pose> {
+        if !self.valid_coordinates(&q) {
+            return None;
+        }
         self.walk.couple(&self.design, &mut q);
         let members = self.walk.place(&self.design, &q);
         for f in &self.followers {
@@ -356,12 +360,18 @@ impl Drag {
             let before = near.and_then(|n| n.get(f.joint));
             if let Some(read) = self.read(f, &members, before.map(Vec::as_slice)) {
                 q[f.joint] = read;
+            } else if self.design.mech_joints[f.joint]
+                .kind
+                .table()
+                .may_be_singular()
+            {
+                return None;
             }
         }
-        Pose {
+        self.valid_coordinates(&q).then_some(Pose {
             coordinates: q,
             members,
-        }
+        })
     }
 
     /// A follower's coordinates in this arrangement.
@@ -411,7 +421,8 @@ impl Drag {
         if of == to {
             return value;
         }
-        let home = |j| crate::mechanism::shown_value(&self.design, j, 0.0);
+        let home =
+            |j| crate::mechanism::shown_value(&self.design, self.design.motion_ref(j).joint, 0.0);
         value + (home(of) - home(to))
     }
 
@@ -465,6 +476,14 @@ impl Drag {
         }
     }
 
+    fn valid_coordinates(&self, coordinates: &Coordinates) -> bool {
+        self.design
+            .mech_joints
+            .iter()
+            .zip(coordinates)
+            .all(|(m, q)| m.kind.table().accepts(q))
+    }
+
     /// The pose with these coordinates, if it is one.
     pub fn pose_of(&self, coordinates: &Coordinates) -> Result<Pose, Refused> {
         let fits = coordinates.len() == self.home.coordinates.len()
@@ -473,7 +492,9 @@ impl Drag {
         if !fits {
             return Err(Refused::NoPose);
         }
-        let pose = self.pose(coordinates.clone(), Some(coordinates));
+        let pose = self
+            .pose(coordinates.clone(), Some(coordinates))
+            .ok_or(Refused::NoPose)?;
         let open = self.how_open(&pose.coordinates);
         let closed = open.iter().zip(&self.open).all(|(is, may)| is <= may);
         closed.then_some(pose).ok_or(Refused::NoPose)

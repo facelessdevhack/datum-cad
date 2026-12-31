@@ -242,11 +242,11 @@ pub(crate) fn construct(
     let report = compiled.joints.as_ref().filter(|_| args.function.is_none());
     let joints = report.map(|report| {
         let one = |(name, j): &(datum_core::joints::JointName, usize)| {
-            let (kind, source) = (ir.mech_joints.get(*j)?.kind, report.sources.get(*j)?);
-            let shown = |at| datum_core::mechanism::shown_value(ir, *j, at);
+            let source = report.sources.get(*j)?;
+            let shown = |at| datum_core::mechanism::shown_value(ir, ir.motion_ref(*j).joint, at);
             Some(JointOwn {
                 name: name.clone(),
-                angular: kind.is_angular(),
+                angular: name.angular,
                 position: source.own.map(shown),
                 source: places.at(source.position.unwrap_or(source.joint)),
             })

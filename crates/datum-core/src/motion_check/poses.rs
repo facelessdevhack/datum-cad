@@ -197,11 +197,11 @@ fn not_found(design: &Design, sweep: &mut Sweep, q: f64, find: &Finder<'_>) -> N
     if failed.is_empty() && !beyond.is_empty() {
         let out: Vec<String> = (beyond.iter())
             .map(|&(k, _, v)| {
-                let (kind, value) = (
-                    design.mech_joints[design.motion_ref(k).joint].kind,
-                    Shown::of(design, k).text(v),
-                );
-                format!("{} #{k} would be out of its range, at {value}", kind.form())
+                let value = Shown::of(design, k).text(v);
+                format!(
+                    "{} would be out of its range, at {value}",
+                    design.motion_name(k)
+                )
             })
             .collect();
         for left in beyond {

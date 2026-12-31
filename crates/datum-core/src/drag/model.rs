@@ -89,7 +89,7 @@ impl Drag {
             design: free,
             walk,
         };
-        drag.home = drag.pose(drag.home.coordinates.clone(), None);
+        drag.home = drag.pose(drag.home.coordinates.clone(), None)?;
         drag.turn_followers_home();
         for (s, given) in drag.given.iter().enumerate() {
             let Some(v) = given else { continue };

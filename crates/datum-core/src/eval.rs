@@ -257,23 +257,28 @@ pub(crate) fn evaluate_entry_with_joints(
 /// Why `at` is no pose of a `kind` joint with the range `lo .. hi` (`E0773`).
 pub(crate) fn pose_outside_range(
     kind: crate::ir::MechKind,
+    component: usize,
     (lo, hi): (f64, f64),
     at: f64,
 ) -> Option<String> {
     (at < lo - 1e-12 || at > hi + 1e-12).then(|| {
         format!(
             "the pose `at` = {} of `{}` lies outside its range {} .. {}",
-            show_coordinate(kind, at),
-            kind.form(),
-            show_coordinate(kind, lo),
-            show_coordinate(kind, hi)
+            show_coordinate(kind, component, at),
+            kind.table()
+                .motions()
+                .get(component)
+                .filter(|_| kind.table().motions().len() > 1)
+                .map_or(kind.form(), |m| m.name()),
+            show_coordinate(kind, component, lo),
+            show_coordinate(kind, component, hi)
         )
     })
 }
 
 /// A joint's coordinate as source has it.
-fn show_coordinate(kind: crate::ir::MechKind, v: f64) -> String {
-    if kind.is_angular() {
+fn show_coordinate(kind: crate::ir::MechKind, component: usize, v: f64) -> String {
+    if kind.angular(component) {
         format!("{}deg", fmt_mm(v.to_degrees()))
     } else {
         format!("{}mm", fmt_mm(v))
@@ -12814,7 +12819,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let show = |v: f64| show_coordinate(kind, v);
+        let show = |v: f64| show_coordinate(kind, 0, v);
         let range = if nums.len() >= 2 {
             Some((nums[0], nums[1]))
         } else {
@@ -12847,7 +12852,7 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
-            if let Some(why) = at.and_then(|v| pose_outside_range(kind, (lo, hi), v)) {
+            if let Some(why) = at.and_then(|v| pose_outside_range(kind, 0, (lo, hi), v)) {
                 self.fatal(why, span, "E0773");
                 return Err(Abort);
             }

@@ -243,3 +243,244 @@ fn main() { process fdm; let spare = make(); emit make(); }
     d.mech_joints[0].additional[0].at = Some(0.1);
     assert!(!repeated(&d));
 }
+
+fn ordered(
+    d: &mut Design,
+    i: usize,
+    ways: &[datum_core::joint_table::Motion],
+    values: &[Coordinate],
+) {
+    let kind = MechKind::Motions(Motions::new(ways).expect("distinct axes"));
+    let m = &mut d.mech_joints[i];
+    m.kind = kind;
+    m.set_coordinates(values);
+    let c = d
+        .connectors
+        .iter_mut()
+        .find(|c| c.kind.mech_joint() == Some(i))
+        .expect("connector");
+    c.kind = kind.connector(i);
+    c.intended_free = kind.table().intended();
+}
+
+fn held_pair() -> Design {
+    let r = compile(
+        r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let a = box(1mm,2mm,3mm);
+    let b = box(2mm,3mm,4mm);
+    let x = cylinder(1mm,10mm,datum_z());
+    let y = cylinder(1mm,2mm,datum_z());
+    let s = Seat { d: 1mm };
+    glue(provide(a.a,s,x),provide(b.b,s,x));
+    rest(provide(a.u,s,x),provide(b.v,s,y));
+    emit assembly(a,b);
+}
+"#,
+    );
+    r.design.expect("rigid tree and cut")
+}
+
+#[test]
+fn review_half_turn_cannot_close_a_held_axis() {
+    use datum_core::ir::ConnectorKind;
+    let mut d = held_pair();
+    let b = d.connectors[1].b;
+    // Rx(pi) reverses both Y and Z, despite its zero skew vector.
+    d.interfaces[b].frame.as_mut().expect("frame").rot =
+        [[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]];
+    let mut accepted = Vec::new();
+    for kind in [
+        MechKind::Motions(Motions::new(&[Along(0)]).expect("slide")),
+        MechKind::Pivot,
+        MechKind::Rail,
+        MechKind::Rest,
+        MechKind::Slide,
+    ] {
+        d.mech_joints[0].kind = kind;
+        d.connectors[1].kind = kind.connector(0);
+        if solve_pose(&d, &build_graph(&d), &[]).reached() {
+            accepted.push(kind.form());
+        }
+    }
+    d.connectors[1].kind = ConnectorKind::Glued;
+    if solve_pose(&d, &build_graph(&d), &[]).reached() {
+        accepted.push("glue");
+    }
+    assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[test]
+fn review_whole_turns_have_intermediate_samples() {
+    let (mut d, j) = machine(false, false);
+    d.mech_joints[j].range = None;
+    d.mech_joints[j].at = Some(0.);
+    d.mech_joints[j].additional[0].range = Some((0., 16. * std::f64::consts::TAU));
+    let r = check_motion(&d, &build_graph(&d), &mut StubBackend::new());
+    // Each half turn carries a point at radius 10 mm to the opposite side.
+    assert!(r.sweeps[0].samples >= 33, "{} samples", r.sweeps[0].samples);
+}
+
+fn load_member(d: &mut Design) {
+    let c = &d.connectors[0];
+    d.applied_loads
+        .push(datum_core::spring_statics::AppliedLoad {
+            site: datum_core::spring::PartFrame {
+                interface: c.b,
+                span: c.span,
+            },
+            span: c.span,
+            force: [1., 0., 0.],
+            couple: [0.; 3],
+        });
+}
+
+#[test]
+fn review_statics_keeps_the_driven_turn() {
+    let (mut d, j) = machine(false, false);
+    d.mech_joints[j].set_coordinates(&[
+        Coordinate {
+            range: Some((0., 0.1)),
+            at: Some(0.),
+        },
+        Coordinate {
+            range: Some((-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2)),
+            at: Some(30_f64.to_radians()),
+        },
+    ]);
+    load_member(&mut d);
+    let g = build_graph(&d);
+    let eq = datum_core::spring_statics::solve(&d, &g, &[])
+        .expect("30 degrees is inside the turn range")
+        .expect("loaded");
+    assert!(eq.drivers.iter().any(|e| e.component == 1 && e.rotational));
+    let c = &d.connectors[0];
+    assert_eq!(
+        datum_core::spring_statics::drive_joint(
+            &d,
+            &g,
+            datum_core::ir::Metric::DriveTorque(c.a, c.b),
+            c.span
+        )
+        .expect("one driven turn"),
+        Some(j)
+    );
+    let r = check_motion(&d, &g, &mut StubBackend::new());
+    let turn = r.sweeps.iter().find(|s| s.component == 1).expect("turn");
+    assert!(
+        turn.unsettled.is_empty()
+            && turn
+                .spring_diagnostics
+                .iter()
+                .all(|e| !e.message.contains("outside")),
+        "{turn:?}"
+    );
+}
+
+#[test]
+fn review_budget_uses_the_omitted_motions_joint() {
+    let r = compile(
+        r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let a=box(1mm,1mm,1mm);
+    let b=box(1mm,2mm,1mm);
+    let c=box(1mm,3mm,1mm);
+    let s=Seat { d: 1mm };
+    let p=cylinder(1mm,2mm,datum_z());
+    rest(provide(a.u,s,p),provide(b.u,s,p));
+    rest(provide(a.v,s,p),provide(c.v,s,p));
+    emit assembly(a,b,c);
+}
+"#,
+    );
+    let mut d = r.design.expect("two joints");
+    for i in 0..2 {
+        ordered(
+            &mut d,
+            i,
+            &[Along(0), Along(1), About(0), About(1), About(2)],
+            &[Coordinate {
+                at: Some(0.),
+                range: Some((0., 0.001)),
+            }; 5],
+        );
+    }
+    load_member(&mut d);
+    let report = check_motion(&d, &build_graph(&d), &mut StubBackend::new());
+    // Two times five drives less the eight swept leaves two.
+    assert_eq!(report.unswept.len(), 2, "{:?}", report.spring_diagnostics);
+    assert!(report
+        .spring_diagnostics
+        .iter()
+        .any(|d| d.code.as_deref() == Some("W0830")));
+}
+
+#[test]
+fn review_middle_turn_excludes_both_euler_branches_beyond_eighty() {
+    let (mut d, j) = machine(false, false);
+    ordered(
+        &mut d,
+        j,
+        &[About(0), About(1), About(2)],
+        &[Coordinate::default(); 3],
+    );
+    let g = build_graph(&d);
+    let drag = Drag::new(&d, &g, &[]).expect("drag");
+    for angle in [80_f64, -80., 81., 90., 100., -100., 360.] {
+        let v = angle.to_radians();
+        let pose = solve_pose(&d, &g, &[(j, 1, v)]);
+        let good = angle.abs() <= 80.;
+        assert_eq!(pose.reached(), good, "solver {angle}");
+        assert_eq!(
+            drag.pose_of(&vec![vec![0., v, 0.]]).is_ok(),
+            good,
+            "drag {angle}"
+        );
+        let mut built = d.clone();
+        built.mech_joints[j].additional[0].at = Some(v);
+        assert_eq!(
+            joint_values(&built, &g, &solve(&built, &g))[j].is_some(),
+            good,
+            "read {angle}"
+        );
+    }
+}
+
+#[test]
+fn review_drag_names_an_angle_outside_the_second_range() {
+    let (mut d, j) = machine(false, false);
+    d.mech_joints[j].additional[0].range = Some((0., 0.5));
+    let drag = Drag::new(&d, &build_graph(&d), &[]).expect("drag");
+    let diag = drag
+        .no_numbers(&vec![vec![0., 1.]])
+        .expect("1 radian exceeds 0.5");
+    assert!(
+        diag.message.contains("deg") && !diag.message.contains("mm"),
+        "{}",
+        diag.message
+    );
+}
+
+#[test]
+fn review_rest_override_does_not_pin_a_cut() {
+    let d = held_pair();
+    let pose = solve_pose(&d, &build_graph(&d), &[(0, 1, 1.)]);
+    assert!(pose.reached() && pose.equations == 3, "{pose:?}");
+}
+
+#[test]
+fn review_arc_length_is_not_a_straight_shift() {
+    let mut d = held_pair();
+    let kind = MechKind::PathRail { rail: 0 };
+    d.mech_joints[0].kind = kind;
+    d.connectors[1].kind = kind.connector(0);
+    // The upper end of [0,10] is 10 mm from the lower end of [0,2].
+    assert_eq!(
+        datum_core::mechanism::disengage_travel(&d, 1, 3., 1.),
+        Some(10.)
+    );
+}

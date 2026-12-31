@@ -189,8 +189,8 @@ fn swept(ranges: [(f64, f64); 3], order: [usize; 3]) -> Vec<(f64, f64, bool)> {
     };
     let (motions, _) = choose(&posing, &ranged, &values, usize::MAX);
     let mut drives: Vec<&Drive> = motions.iter().flat_map(|(_, d)| d).collect();
-    drives.sort_by_key(|d| order[d.joint]);
-    let joints: Vec<usize> = drives.iter().map(|d| order[d.joint]).collect();
+    drives.sort_by_key(|d| order[d.motion.joint]);
+    let joints: Vec<usize> = drives.iter().map(|d| order[d.motion.joint]).collect();
     assert_eq!(joints, [0, 1, 2], "{ranges:?} {order:?}");
     let told = |d: &&Drive| (d.range.0, d.range.1, d.undersampled.is_some());
     drives.iter().map(told).collect()

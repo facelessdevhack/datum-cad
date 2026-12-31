@@ -183,7 +183,9 @@ pub fn disengage_travel(design: &Design, ci: usize, q: f64, dir: f64) -> Option<
     let conn = design.connectors.get(ci)?;
     let (g0, g1) = engaged_span(design, conn.a)?;
     let (c0, c1) = engaged_span(design, conn.b)?;
-    let shift = if conn.kind.table().intended().contains(crate::ir::Dof::Tz) {
+    let shift = if conn.kind.table().ways().is_some()
+        && conn.kind.table().intended().contains(crate::ir::Dof::Tz)
+    {
         q
     } else {
         0.0
@@ -1281,7 +1283,7 @@ impl StaticsWalk {
 
     /// The joints whose own coordinate changes when `coordinates` do, ascending: those they are of,
     /// and one that closes a loop when one of them moves only one of its sides.
-    pub fn joints_moved_by(&self, coordinates: &BTreeSet<usize>) -> Vec<usize> {
+    pub fn joints_moved_by(&self, design: &Design, coordinates: &BTreeSet<usize>) -> Vec<usize> {
         let own = coordinates.iter().filter_map(|&i| self.coordinates.get(i));
         let parted = |a: usize, b: usize| {
             coordinates.iter().any(|&i| {
@@ -1291,8 +1293,18 @@ impl StaticsWalk {
         };
         let closing = (self.walk.cuts.iter())
             .filter(|c| parted(c.member_a, c.member_b))
-            .filter_map(|c| c.joint);
-        let all: BTreeSet<usize> = own.map(|&(joint, _)| joint).chain(closing).collect();
+            .filter_map(|c| c.joint)
+            .flat_map(|j| design.motion_slots(j));
+        let all: BTreeSet<usize> = own
+            .map(|&(joint, component)| {
+                if design.mech_joints[joint].kind.table().support {
+                    joint
+                } else {
+                    crate::ir::MotionRef { joint, component }.slot(design)
+                }
+            })
+            .chain(closing)
+            .collect();
         all.into_iter().collect()
     }
 
@@ -1483,7 +1495,11 @@ pub(crate) fn values_of(
             continue;
         };
         let m = wa.inverse().compose(&wb);
-        let guess = solved.coords.get(j).and_then(|q| q.first().copied());
+        let coords = solved.coords.get(j);
+        if coords.is_some_and(|q| !conn.kind.table().accepts(q)) {
+            continue;
+        }
+        let guess = coords.and_then(|q| q.first().copied());
         let Some(mut read) = read_coordinates(design, j, &m, guess) else {
             continue;
         };
@@ -1589,7 +1605,7 @@ pub fn range_diagnostics(
             {
                 out.push(
                     Diagnostic::error(
-                        "the joint coordinates cannot be read uniquely at this pose",
+                        "the joint coordinates are singular or the middle of three turns is outside -80° to 80°",
                         spec.span,
                     )
                     .with_code("E0626"),
@@ -2159,10 +2175,6 @@ fn geometric_pose(
 
 /// The coordinate of joint `spec` read as `x` off two frames: a pivot's turn shows there only up
 /// to whole turns, so it is taken in its range.
-fn standing(spec: &crate::ir::MechJoint, x: f64) -> f64 {
-    standing_at(spec, 0, x)
-}
-
 fn standing_at(spec: &crate::ir::MechJoint, c: usize, x: f64) -> f64 {
     if holds(spec, c, x) {
         x

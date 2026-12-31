@@ -256,7 +256,7 @@ impl<'a> Leg<'a> {
         for cut in &mut walk.cuts {
             if let Some(j) = cut.joint {
                 for (i, a) in cut.at.iter_mut().enumerate() {
-                    *a = fixed[j][i].then_some(from[j][i]);
+                    *a = (fixed[j][i] && !cut.kind.table().support).then_some(from[j][i]);
                 }
             }
         }
@@ -375,7 +375,7 @@ impl<'a> Leg<'a> {
                 continue;
             };
             let table = self.design.mech_joints[joint].kind.table();
-            if table.may_be_singular() && table.read(&table.transform(&q[joint])).is_none() {
+            if !table.accepts(&q[joint]) {
                 residual = f64::INFINITY;
             }
         }
@@ -387,6 +387,10 @@ impl<'a> Leg<'a> {
                 continue;
             }
             let p = placed.get_or_insert_with(|| walk.place(self.design, &q));
+            if !spec.kind.table().accepts(&q[j]) {
+                residual = f64::INFINITY;
+                continue;
+            }
             let Some(read) = cut.read_all(self.design, j, p, 0.0) else {
                 residual = f64::INFINITY;
                 continue;

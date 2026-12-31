@@ -1098,15 +1098,19 @@ fn joint_stands(
         crate::mechanism::PoseSolution,
     )],
 ) -> Vec<Option<f64>> {
-    let mut stands = vec![None; design.mech_joints.len()];
+    let mut stands = vec![None; design.slot_count()];
     for g in machines {
         let solved = stand.iter().find(|(of, _)| *of == g);
         let joints =
             (g.edges.iter()).filter_map(|e| design.connectors.get(e.connector)?.kind.mech_joint());
         for j in joints {
-            let drawn = || design.mech_joints[j].at.unwrap_or(0.0);
-            let coords = solved.and_then(|(_, pose)| pose.coords.get(j)?.first().copied());
-            stands[j] = stands[j].or_else(|| Some(coords.unwrap_or_else(drawn)));
+            for slot in design.motion_slots(j) {
+                let motion = design.motion_ref(slot);
+                let drawn = || design.motion_coordinate(slot).at.unwrap_or(0.0);
+                let coords =
+                    solved.and_then(|(_, pose)| pose.coords.get(j)?.get(motion.component).copied());
+                stands[slot].get_or_insert_with(|| coords.unwrap_or_else(drawn));
+            }
         }
     }
     stands

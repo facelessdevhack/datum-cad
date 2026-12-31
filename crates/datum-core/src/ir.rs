@@ -2270,6 +2270,21 @@ impl From<usize> for MotionRef {
 }
 
 impl MotionRef {
+    /// The part after `#` in a report. A single coordinate keeps the joint's number.
+    pub fn number(self, design: &Design) -> String {
+        let mut number = self.joint.to_string();
+        if let Some(spec) = design.mech_joints.get(self.joint) {
+            let table = spec.kind.table();
+            if !table.support && table.motions().len() > 1 {
+                if let Some(way) = table.motions().get(self.component) {
+                    number.push('.');
+                    number.push_str(way.name());
+                }
+            }
+        }
+        number
+    }
+
     pub(crate) fn from_slot(slot: usize, joints: usize) -> Self {
         let n = joints.max(1);
         Self {
@@ -2325,15 +2340,7 @@ impl Design {
         let Some(kind) = self.mech_joints.get(m.joint).map(|j| j.kind) else {
             return "joint".into();
         };
-        let mut name = format!("{} #{}", kind.form(), m.joint);
-        let table = kind.table();
-        if !table.support && table.motions().len() > 1 {
-            if let Some(way) = table.motions().get(m.component) {
-                name.push('.');
-                name.push_str(way.name());
-            }
-        }
-        name
+        format!("{} #{}", kind.form(), m.number(self))
     }
 
     pub fn motion_coordinate(&self, slot: usize) -> Coordinate {

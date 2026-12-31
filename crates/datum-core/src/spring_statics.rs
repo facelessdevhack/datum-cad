@@ -133,6 +133,15 @@ pub struct DriverEffort {
     pub effort: Effort,
 }
 
+impl DriverEffort {
+    pub fn motion(&self) -> crate::ir::MotionRef {
+        crate::ir::MotionRef {
+            joint: self.joint,
+            component: self.component,
+        }
+    }
+}
+
 /// Numerical stability disposition of a successful solve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stability {
@@ -203,7 +212,10 @@ pub fn requested(design: &Design) -> bool {
             .spring_sites
             .iter()
             .any(|site| is_elastic(design, site))
-            && design.mech_joints.iter().any(|j| j.at.is_none()))
+            && design
+                .mech_joints
+                .iter()
+                .any(|j| j.drivers().any(|a| a.is_none())))
         || design.obligations.iter().any(|o| {
             o.predicate
                 .as_ref()
@@ -286,6 +298,15 @@ pub fn drive_joint(
     metric: Metric,
     span: Span,
 ) -> Result<Option<usize>, Diagnostic> {
+    Ok(drive_motion(design, graph, metric, span)?.map(|motion| motion.joint))
+}
+
+pub(crate) fn drive_motion(
+    design: &Design,
+    graph: &AssemblyGraph,
+    metric: Metric,
+    span: Span,
+) -> Result<Option<crate::ir::MotionRef>, Diagnostic> {
     let Some((a, b, rotational)) = drive_metric(metric) else {
         return Ok(None);
     };
@@ -308,7 +329,7 @@ fn resolve_drive(
     b: usize,
     rotational: bool,
     span: Span,
-) -> Result<Option<usize>, Diagnostic> {
+) -> Result<Option<crate::ir::MotionRef>, Diagnostic> {
     let frames = [a, b].map(|interface| PartFrame { interface, span });
     let owners = frames.map(|frame| bindings.owner(frame));
     if owners.contains(&Owner::Missing) {
@@ -349,19 +370,32 @@ fn resolve_drive(
             "E0841",
         ));
     };
-    if spec.kind == MechKind::Rest || spec.at.is_none() {
+    if !spec.drivers().any(|a| a.is_some()) {
         return Err(diagnostic(
             "the drive metric requires a rail, slide or pivot with an explicit at",
             "E0841",
         ));
     }
-    if spec.kind.is_angular() != rotational {
+    let mut matching = spec
+        .drivers()
+        .enumerate()
+        .filter(|(i, a)| a.is_some() && spec.kind.angular(*i) == rotational);
+    let Some((component, _)) = matching.next() else {
         return Err(diagnostic(
             "use drive_torque for a pivot and drive_force for a rail or slide",
             "E0846",
         ));
+    };
+    if matching.next().is_some() {
+        return Err(diagnostic(
+            "the drive metric selects more than one prescribed motion",
+            "E0841",
+        ));
     }
-    Ok(Some(j))
+    Ok(Some(crate::ir::MotionRef {
+        joint: j,
+        component,
+    }))
 }
 
 fn at_frames(
@@ -755,7 +789,7 @@ fn solve_root(
             .get(edge.connector)
             .and_then(|c| c.kind.mech_joint())
             .and_then(|j| design.mech_joints.get(j))
-            .is_some_and(|j| j.at.is_none())
+            .is_some_and(|j| j.drivers().any(|a| a.is_none()))
     });
     if source.is_none()
         && (!passive
@@ -1588,12 +1622,12 @@ impl Model<'_> {
             .collect();
         seed.resize(coordinate_count, 0.0);
         let mut x = seed.clone();
-        for &(j, _, at) in &self.walk.drivers {
+        for &(j, component, at) in &self.walk.drivers {
             if self
                 .design
                 .mech_joints
                 .get(j)
-                .and_then(|joint| joint.range)
+                .and_then(|joint| joint.coordinate(component).range)
                 .is_some_and(|(lo, hi)| !(lo..=hi).contains(&at))
             {
                 return Err(fail("a prescribed driver is outside its coordinate range"));
@@ -1822,13 +1856,10 @@ impl Model<'_> {
 
     fn clamp_ranges(&self, x: &mut [f64], probe_flexures: bool) {
         for (&(joint, component), v) in self.walk.coordinates.iter().zip(x) {
-            if component != 0 {
-                continue;
-            }
             let Some(spec) = self.design.mech_joints.get(joint) else {
                 continue;
             };
-            let Some((mut lo, mut hi)) = spec.range else {
+            let Some((mut lo, mut hi)) = spec.coordinate(component).range else {
                 continue;
             };
             if probe_flexures
@@ -2294,7 +2325,7 @@ impl Model<'_> {
                 let StaticsConstraint::Driver { joint, component } = *kind else {
                     return None;
                 };
-                let rotational = self.design.mech_joints.get(joint)?.kind.is_angular();
+                let rotational = self.design.mech_joints.get(joint)?.kind.angular(component);
                 let effort = if all.basis.unique(&all.rows, i) {
                     Effort::Unique(*system.multipliers.get(i)?)
                 } else {
@@ -2516,7 +2547,7 @@ impl Model<'_> {
             let of = |&i: &usize| self.walk.coordinates.get(i).copied();
             let neutral = Undecided {
                 members: members.into_iter().collect(),
-                joints: self.walk.joints_moved_by(&moving),
+                joints: self.walk.joints_moved_by(self.design, &moving),
                 coordinates: moving.iter().filter_map(of).collect(),
             };
             Ok((

@@ -404,7 +404,7 @@ impl Drag {
                 return None;
             }
         }
-        let mut pose = self.pose(q, Some(&near.coordinates));
+        let mut pose = self.pose(q, Some(&near.coordinates))?;
         for (&j, &v) in held {
             // A follower was read back from its frames: the same number but for the last digits.
             let m = self.design.motion_ref(j);

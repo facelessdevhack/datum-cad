@@ -108,7 +108,7 @@ use crate::geom::{
     lower_with_placements_with_warnings, placement_of, BBox, GeometryBackend, Handle,
 };
 use crate::insertion::hardware::Fitting;
-use crate::ir::{Design, MechKind};
+use crate::ir::{Design, MechKind, MotionRef};
 use crate::mechanism::turning::Standing;
 use crate::mechanism::{Route, UntracedTurn};
 
@@ -343,14 +343,29 @@ const SAMPLE_TURN: f64 = std::f64::consts::FRAC_PI_4;
 /// INDETERMINATE, never a pass).
 ///
 /// [`Rail::turning`]: crate::path_frame::Rail::turning
-fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>, Option<String>) {
+fn initial_samples(
+    design: &Design,
+    driver: impl Into<crate::ir::MotionRef>,
+    (lo, hi): (f64, f64),
+) -> (Vec<f64>, Option<String>) {
     let even = |intervals: usize| -> Vec<f64> {
         (0..=intervals)
             .map(|i| crate::range_sample::sample(lo, hi, i, intervals))
             .collect()
     };
+    let driver = driver.into();
+    if design.motion_angular(driver.slot(design)) {
+        // The unwrapped angular travel, even when both endpoint frames coincide.
+        let need = ((hi - lo).abs() / SAMPLE_TURN - 1e-9).ceil();
+        if !need.is_finite() || need >= MAX_SAMPLES as f64 {
+            return (even(MAX_SAMPLES-1),Some(format!(
+                "the turn needs more than {MAX_SAMPLES} samples to keep successive frames at most {:.0}° apart",
+                SAMPLE_TURN.to_degrees())));
+        }
+        return (even((need as usize).max(16)), None);
+    }
     let start = even(16);
-    let spec = along::path_rail(design, j);
+    let spec = along::path_rail(design, driver.joint);
     let Some(spec) = spec else {
         return (start, None);
     };
@@ -801,7 +816,7 @@ pub(crate) fn travel_clearance(
         RunView::Mechanism(..) => {
             let held = |k: usize| {
                 let m = &design.mech_joints[k];
-                m.at.is_some() && !m.kind.table().support
+                !m.kind.table().support && m.drivers().all(|v| v.is_some())
             };
             PathSweep::of_mechanism(
                 design,
@@ -1322,7 +1337,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             report.spring_diagnostics.push(
                 crate::diag::Diagnostic::warning(
                     format!("settled motion exceeds the {MAX_SETTLED_SWEEPS}-driver sweep budget"),
-                    design.mech_joints[j].span,
+                    design.mech_joints[design.motion_ref(j).joint].span,
                 )
                 .with_code("W0830"),
             );
@@ -1360,8 +1375,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     }
                 }
             };
-            let (slot, (lo, hi)) = (drive.joint, drive.range);
-            let driver = design.motion_ref(slot);
+            let (driver, (lo, hi)) = (drive.motion, drive.range);
+            let slot = driver.slot(design);
             let j = driver.joint;
             let t_sub = crate::profile::Stamp::now();
             let (mut qs, undersampled, unspun) = (drive.qs, drive.undersampled, drive.unspun);
@@ -1526,7 +1541,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 &base_values,
             );
             let mut plan = SweepPlan {
-                joint: j,
+                driver,
                 lo,
                 hi,
                 fixed: fixed.clone(),
@@ -1838,7 +1853,7 @@ fn settled_pose(
 /// poses already solved between them.
 #[derive(Clone)]
 struct SweepPlan {
-    joint: usize,
+    driver: MotionRef,
     lo: f64,
     hi: f64,
     /// The other ranged joints at their pose (the sweep's poses are solved with them).
@@ -1861,7 +1876,7 @@ struct SweepPlan {
 
 impl SweepPlan {
     fn held(&self, design: &Design) -> Vec<bool> {
-        held_joints(design, self.joint, &self.fixed)
+        held_joints(design, self.driver.joint, &self.fixed)
     }
 }
 
@@ -1878,7 +1893,10 @@ fn held_joints(
     let held = |(k, joint): (usize, &crate::ir::MechJoint)| {
         k != driver
             && !joint.kind.table().support
-            && (joint.at.is_some() || fixed.iter().any(|&(f, _, _)| f == k))
+            && joint
+                .drivers()
+                .enumerate()
+                .all(|(c, at)| at.is_some() || fixed.iter().any(|&(f, i, _)| (f, i) == (k, c)))
     };
     design.mech_joints.iter().enumerate().map(held).collect()
 }
@@ -1974,7 +1992,8 @@ impl SpringSide<'_, '_> {
         pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
         backend: &mut impl GeometryBackend,
     ) -> SpringSweep {
-        let (actual, graph, j) = (self.actual, self.graph, plan.joint);
+        let driver = plan.driver;
+        let (actual, graph, j) = (self.actual, self.graph, driver.joint);
         let (lo, hi) = (plan.lo, plan.hi);
         let kind = actual.mech_joints[j].kind;
         let mut out = SpringSweep::default();
@@ -2040,7 +2059,7 @@ impl SpringSide<'_, '_> {
                     })
                 }) {
                     let (bounds, diagnostics) =
-                        context(model).check(j, &plan.qs, plan.first_unsolved, false, backend);
+                        context(model).check(driver, &plan.qs, plan.first_unsolved, false, backend);
                     out.statics = bounds;
                     out.spring_diagnostics.extend(diagnostics);
                 }
@@ -2054,12 +2073,12 @@ impl SpringSide<'_, '_> {
         // member a neutral mode does not move (`determined`).
         let determined: Option<Vec<bool>> = self.finished.and_then(|model| {
             (lo != hi)
-                .then(|| context(model).kinematic_branch(j, &plan.qs))
+                .then(|| context(model).kinematic_branch(driver, &plan.qs))
                 .flatten()
         });
         if let Some(scene) = self.scene {
             (out.springs, out.spring_diagnostics) = scene.check_sweep(
-                j,
+                driver,
                 spring_motion.as_ref(),
                 (&plan.qs, &plan.poses),
                 determined.as_deref(),
@@ -2072,7 +2091,7 @@ impl SpringSide<'_, '_> {
         if let Some(model) = self.finished {
             let context = context(model);
             let kinematic = determined.is_some();
-            if lo != hi && !context.affine_rail(j) && !kinematic {
+            if lo != hi && !context.affine_rail(driver) && !kinematic {
                 out.unbounded = true;
                 // Printed intervals bound both seats kinematically and enclose
                 // the full travel of every other body, including passive ones.
@@ -2096,7 +2115,7 @@ impl SpringSide<'_, '_> {
                 }
             }
             let (bounds, diagnostics) =
-                context.check(j, &plan.qs, plan.first_unsolved, kinematic, backend);
+                context.check(driver, &plan.qs, plan.first_unsolved, kinematic, backend);
             out.statics = bounds;
             out.spring_diagnostics.extend(diagnostics);
         }
