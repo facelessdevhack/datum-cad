@@ -2230,7 +2230,7 @@ class StepRepr_ReprItemAndLengthMeasureWithUnit : StepRepr_ReprItemAndMeasureWit
   wpart MEASURE_REPRESENTATION_ITEM
   part MEASURE_WITH_UNIT/MSWTUN value_component, unit_component
   part REPRESENTATION_ITEM/RPRITM name
-  share nothing
+  share unit_component
 
 class StepRepr_ReprItemAndLengthMeasureWithUnitAndQRI : StepRepr_ReprItemAndMeasureWithUnitAndQRI
   complex LENGTH_MEASURE_WITH_UNIT MEASURE_REPRESENTATION_ITEM MEASURE_WITH_UNIT QUALIFIED_REPRESENTATION_ITEM REPRESENTATION_ITEM
@@ -2240,7 +2240,7 @@ class StepRepr_ReprItemAndLengthMeasureWithUnitAndQRI : StepRepr_ReprItemAndMeas
   part MEASURE_WITH_UNIT/MSWTUN value_component, unit_component
   part QUALIFIED_REPRESENTATION_ITEM/QLRPIT qualifiers
   part REPRESENTATION_ITEM/RPRITM name
-  share nothing
+  share unit_component
 
 class StepRepr_ReprItemAndMeasureWithUnit : StepRepr_RepresentationItem
   value_component: member
@@ -2256,7 +2256,7 @@ class StepRepr_ReprItemAndPlaneAngleMeasureWithUnit : StepRepr_ReprItemAndMeasur
   part MEASURE_WITH_UNIT/MSWTUN value_component, unit_component
   wpart PLANE_ANGLE_MEASURE_WITH_UNIT
   part REPRESENTATION_ITEM/RPRITM name
-  share nothing
+  share unit_component
 
 class StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI : StepRepr_ReprItemAndMeasureWithUnitAndQRI
   complex MEASURE_REPRESENTATION_ITEM MEASURE_WITH_UNIT PLANE_ANGLE_MEASURE_WITH_UNIT QUALIFIED_REPRESENTATION_ITEM REPRESENTATION_ITEM
@@ -2266,7 +2266,7 @@ class StepRepr_ReprItemAndPlaneAngleMeasureWithUnitAndQRI : StepRepr_ReprItemAnd
   wpart PLANE_ANGLE_MEASURE_WITH_UNIT
   part QUALIFIED_REPRESENTATION_ITEM/QLRPIT qualifiers
   part REPRESENTATION_ITEM/RPRITM name
-  share nothing
+  share unit_component
 
 class StepRepr_Representation
   name: str
