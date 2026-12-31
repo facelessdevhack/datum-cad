@@ -538,10 +538,7 @@ pub(crate) fn with_laws(
     {
         let follower = law.follower;
         for (drive, ties) in crate::path_rail::seat::tied(graph) {
-            let pinion = design.mech_joints[ties.pivot]
-                .kind
-                .motion(ties.pivot, About(2))
-                == Some(follower);
+            let pinion = turn(design, ties.pivot) == Some(follower);
             if ties.travel() == follower
                 || (pinion
                     && (ties.travel() == law.leader
@@ -573,9 +570,10 @@ pub(crate) fn with_laws(
     let order = super::couple::dependency_order(&targets, inputs).map_err(|remaining| {
         let at = crate::path_rail::seat::tied(graph)
             .find(|(_, t)| {
-                remaining
-                    .iter()
-                    .any(|&i| train[i].follower.joint == t.pivot || train[i].follower == t.travel())
+                remaining.iter().any(|&i| {
+                    Some(train[i].follower) == turn(design, t.pivot)
+                        || train[i].follower == t.travel()
+                })
             })
             .map(|(k, _)| design.rack_drives[k].span);
         if let Some((i, _)) = remaining.iter().find_map(|&i| train[i].prescribed) {
@@ -869,7 +867,7 @@ impl Coupling {
         }
     }
 
-    /// The joints whose coordinate it follows.
+    /// The motions that determine the follower.
     pub(crate) fn sources(&self) -> impl Iterator<Item = MotionRef> + '_ {
         let of = self.of.iter().map(|s| s.0);
         of.chain(self.racks.iter().map(|r| r.rail))
@@ -998,9 +996,9 @@ impl Coupling {
         &self,
         design: &Design,
         j: MotionRef,
-        still: &dyn Fn(usize) -> bool,
+        still: &dyn Fn(MotionRef) -> bool,
     ) -> Option<(f64, f64)> {
-        if self.prescribed.is_some() || self.sources().any(|s| s != j && !still(s.joint)) {
+        if self.prescribed.is_some() || self.sources().any(|s| s != j && !still(s)) {
             return None;
         }
         // (Both pitch points ride on one frame: what it runs is common to them, what it swings is not.)
@@ -1792,7 +1790,7 @@ pub(crate) fn diagnostics(
             mesh.as_ref().is_ok_and(|m| {
                 m.row
                     .iter()
-                    .any(|&(j, _)| design.mech_joints[j].kind.motion(j, About(2)) == Some(follower))
+                    .any(|&(j, _)| turn(design, j) == Some(follower))
             })
         }) else {
             continue;

@@ -95,7 +95,7 @@ fn drive_lines(design: &Design, train: &Turned) -> BTreeMap<MotionRef, f64> {
 
 /// A train is monotone in one moving pivot or one moving rack.
 fn single_input(c: &Coupling, train: &Turned) -> Option<MotionRef> {
-    let mut moving = c.sources().filter(|&j| !train.is_still(j.joint));
+    let mut moving = c.sources().filter(|&j| !train.fixed(j));
     let j = moving.next()?;
     moving.next().is_none().then_some(j)
 }
@@ -141,13 +141,7 @@ impl<'a> Curves<'a> {
             let mut curve = Vec::new();
             for w in source.windows(2) {
                 let [(a, u), (b, v)] = [w[0], w[1]];
-                let at = |x| {
-                    if let Some((i, _)) = c.prescribed {
-                        design.couples[i].law.value(x)
-                    } else {
-                        c.at(design, base, Some((input, x)))
-                    }
-                };
+                let at = |x| c.at(design, base, Some((input, x)));
                 if curve.is_empty() {
                     curve.push((a, at(u).ok_or(UNBOUNDED)?));
                 }
@@ -408,7 +402,7 @@ impl Curves<'_> {
     ) -> bool {
         let missing = train.walk.couplings.iter().filter_map(|c| {
             let (i, m) = c.prescribed?;
-            if self.by_motion.contains_key(&m) || train.is_still(m.joint) {
+            if self.by_motion.contains_key(&m) || train.fixed(m) {
                 return None;
             }
             let law = &design.couples[i].law;

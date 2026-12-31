@@ -496,3 +496,44 @@ pub fn assumptions(
 ) -> Vec<crate::basis::OpenPoint> {
     in_assembly(design, graph).map(Couple::assumption).collect()
 }
+
+#[test]
+fn the_selected_coordinate_supplies_the_table_domain_and_the_stop() {
+    use crate::ir::{Coordinate, MechJoint, MechKind};
+    use crate::joint_table::{Motion::Along, Motions};
+
+    let span = Span::new(0, 0);
+    let mut design = Design::default();
+    design.mech_joints.push(MechJoint {
+        kind: MechKind::Motions(Motions::new(&[Along(0), Along(1)]).expect("two slides")),
+        range: Some((0., 4.)),
+        at: None,
+        additional: vec![Coordinate {
+            range: Some((0., 2.)),
+            at: None,
+        }],
+        fit: None,
+        span,
+    });
+    design.couples.push(Couple {
+        leader: MotionRef {
+            joint: 0,
+            component: 1,
+        },
+        follower: MotionRef {
+            joint: 0,
+            component: 0,
+        },
+        law: Law::Table(vec![(0., 0.), (2., 4.)]),
+        names: ["y".into(), "x".into()],
+        span,
+    });
+    // 2 mm on y covers the whole 4 mm on x. Reversing the law drives y, so y cannot have an at.
+    order(&mut design, &mut 100_000).expect("the table covers y");
+    let c = &mut design.couples[0];
+    std::mem::swap(&mut c.leader, &mut c.follower);
+    c.law = Law::Ratio(0.5);
+    design.mech_joints[0].additional[0].at = Some(1.);
+    let error = order(&mut design, &mut 100_000).expect_err("two drivers for y");
+    assert!(error.message.contains("at"), "{error:?}");
+}

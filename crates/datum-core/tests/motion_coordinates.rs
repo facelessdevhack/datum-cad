@@ -484,3 +484,49 @@ fn review_arc_length_is_not_a_straight_shift() {
         Some(10.)
     );
 }
+
+#[test]
+fn a_table_corner_on_the_second_motion_does_not_drive_the_first() {
+    use datum_core::mechanism::couple::{Couple, Law};
+
+    let (mut d, j) = machine(false, false);
+    let x = MotionRef {
+        joint: j,
+        component: 0,
+    };
+    let turn = MotionRef {
+        joint: j,
+        component: 1,
+    };
+    let coordinates = [
+        Coordinate {
+            range: Some((0., 1.)),
+            at: Some(0.),
+        },
+        Coordinate {
+            range: Some((0., 1.)),
+            at: None,
+        },
+    ];
+    ordered(&mut d, j, &[Along(0), About(2)], &coordinates);
+    d.couples.push(Couple {
+        leader: x,
+        follower: turn,
+        law: Law::Table(vec![
+            (0., 0.),
+            (0.312, 0.),
+            (0.313, 2.),
+            (0.314, 0.),
+            (1., 0.),
+        ]),
+        names: ["x".into(), "turn".into()],
+        span: d.mech_joints[j].span,
+    });
+    let g = build_graph(&d);
+    // Only x is free. At 0.313 mm the table asks for 2 rad, twice the stop.
+    let report = check_motion(&d, &g, &mut StubBackend::new());
+    assert_eq!(report.sweeps.len(), 1, "{report:?}");
+    let s = &report.sweeps[0];
+    assert_eq!(s.driver(), x);
+    assert_eq!(s.out_of_range, [(turn.slot(&d), 0.313, 2.)]);
+}
