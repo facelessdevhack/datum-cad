@@ -28,12 +28,17 @@ fn main() {
 "#;
 
 fn assembly(name: &str, source: &str) -> (Option<i32>, String) {
+    assembly_with(&["--brief"], name, source)
+}
+
+fn assembly_with(options: &[&str], name: &str, source: &str) -> (Option<i32>, String) {
     let dir = std::env::temp_dir().join(format!("datum_cli_gear_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let file = dir.join("gearbox.datum");
     std::fs::write(&file, source).expect("write source");
     let out = Command::new(env!("CARGO_BIN_EXE_datum"))
-        .args(["assembly", "--brief"])
+        .arg("assembly")
+        .args(options)
         .arg(&file)
         .env("NO_COLOR", "1")
         .output()
@@ -81,6 +86,20 @@ fn a_gearbox_passes_with_its_teeth_and_fails_without_them() {
         assert!(out.contains(said), "{said:?} is not in:\n{out}");
     }
     assert!(!out.contains("PASS: gears"), "{out}");
+}
+
+// Value: protects=the second gear of a pair goes in along its own axis, its teeth between those of the one that is in;
+// fails_when=the teeth of a gear that is in count as a wall round it; why_new=only the exit code said so; seam=the program
+#[test]
+fn a_gear_is_laid_between_the_teeth_of_the_one_that_is_in() {
+    let (code, out) = assembly_with(&[], "order", GEARBOX);
+    assert_eq!(code, Some(0), "{out}");
+    for gear in ["a", "b"] {
+        let lays = |l: &&str| l.contains(&format!("Lay `{gear}` onto its pin on `plate`"));
+        let step = out.lines().find(lays);
+        let step = step.unwrap_or_else(|| panic!("no step for `{gear}`: {out}"));
+        assert!(step.ends_with("moving down (\u{2212}Z)."), "{step}");
+    }
 }
 
 // Value: protects=a gear is held on its pin where the angles that its train gives it are held; fails_when=a gear without a
