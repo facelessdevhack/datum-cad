@@ -568,6 +568,12 @@ impl Checker<'_> {
         }
         use crate::assembly::GearMate;
         let why = match crate::assembly::gear_mates(self.design, [lhs, rhs]) {
+            [Some(GearMate::Crossed { word }), _] | [_, Some(GearMate::Crossed { word })] => {
+                format!(
+                    "`connect` puts two gears on parallel shafts, and the shaft of a `{word}` crosses \
+                     that of the gear it meshes with: place both with `move` and `rotate`"
+                )
+            }
             [Some(GearMate::Ring { .. }), Some(GearMate::Ring { .. })] => {
                 "two ring gears do not mesh: what meshes with a ring gear stands inside it"
                     .to_string()

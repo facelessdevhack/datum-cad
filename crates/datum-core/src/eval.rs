@@ -7227,6 +7227,22 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(Some(Value::Shape(id)))
             }
+            // A worm: the screw that turns a `helical_gear`.
+            "worm" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let starts = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let length = self.arg_number(name, argv, 3, span)?;
+                let lead = self.arg_number(name, argv, 4, span)?;
+                let backlash = match argv.len() {
+                    6.. => Some(self.arg_number(name, argv, 5, span)?),
+                    _ => None,
+                };
+                let design = &mut self.design;
+                let id = geom_stub::worm(design, module, starts, pa, length, lead, backlash, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4, 5], span);
+                Ok(Some(Value::Shape(id)))
+            }
             "union" => {
                 let mut ids = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
@@ -13262,13 +13278,29 @@ impl<'a> Evaluator<'a> {
         let gear = match gears.as_slice() {
             [one] => *one,
             [] => {
+                let any = |me: &Self, id: ShapeId| {
+                    let shape = me.design.shapes.get(id.0)?;
+                    crate::gear::AnyGear::of(&shape.kind)
+                };
+                let others =
+                    self.history_picks(pinion_v, argv[1].1, |me, id| any(me, id).is_some())?;
+                if let Some(other) = others.first().and_then(|&id| any(self, id)) {
+                    return bad(
+                        self,
+                        format!(
+                            "`rack_drive` rolls a `spur_gear` on the rack: this pinion is a `{}`",
+                            other.word()
+                        ),
+                        argv[1].1,
+                    );
+                }
                 return bad(
                     self,
                     "the second argument of `rack_drive` holds no gear: pass the pinion's \
                      `spur_gear` (or the part it is in)"
                         .into(),
                     argv[1].1,
-                )
+                );
             }
             _ => {
                 return bad(
@@ -16331,6 +16363,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
             | "spur_gear"
             | "helical_gear"
             | "ring_gear"
+            | "worm"
             | "printed_thread"
             | "printed_thread_hole"
             | "printed_thread_iso"

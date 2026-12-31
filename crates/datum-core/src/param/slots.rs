@@ -80,6 +80,7 @@ impl Coord {
 /// | `Shell` | `Thickness` |
 /// | `Gear` | `Module`, `Teeth`, `PressureAngle`, `Width`, `HelixAngle`, then `Backlash` where one is given |
 /// | `RingGear` | `Module`, `Teeth`, `PressureAngle`, `Width`, `Diameter` (the outer one), `HelixAngle`, then `Backlash` where one is given |
+/// | `Worm` | `Module`, `Teeth` (its starts), `PressureAngle`, `Height` (its length), `HelixAngle` (its lead angle), then `Backlash` where one is given |
 /// | `LinearPattern` | `Count`, `Spacing` |
 /// | `CircularPattern` | `Count`, `Radius` |
 /// | `InsertionBevel` | `Clearance`, `LeadIn` |
@@ -552,6 +553,23 @@ fn visit_shape(kind: &mut ShapeKind, f: &mut dyn FnMut(ShapeField, &mut Quantity
             f(F::Width, width);
             f(F::Diameter, outer_diameter);
             f(F::HelixAngle, helix_angle);
+            if let Some(backlash) = backlash {
+                f(F::Backlash, backlash);
+            }
+        }
+        ShapeKind::Worm {
+            module,
+            starts,
+            pressure_angle,
+            length,
+            lead_angle,
+            backlash,
+        } => {
+            f(F::Module, module);
+            f(F::Teeth, starts);
+            f(F::PressureAngle, pressure_angle);
+            f(F::Height, length);
+            f(F::HelixAngle, lead_angle);
             if let Some(backlash) = backlash {
                 f(F::Backlash, backlash);
             }

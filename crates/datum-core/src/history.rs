@@ -65,6 +65,7 @@ pub(crate) fn shape_height(design: &Design, id: ShapeId) -> Option<f64> {
             ShapeKind::Gear { width, .. } | ShapeKind::RingGear { width, .. } => {
                 return Some(width.value)
             }
+            ShapeKind::Worm { length, .. } => return Some(length.value),
             // A rectangular blank/part's axial height is its `dz` extent.
             ShapeKind::Box { dz, .. } => return Some(dz.value),
             ShapeKind::BoreHole { .. } => {
@@ -159,7 +160,7 @@ fn z_slots(design: &Design, id: ShapeId, holds: bool) -> Option<(Vec<Slot>, Slot
         let slot = |field| Slot::Shape { shape: cur, field };
         match &s.kind {
             // (All of them stand on the `Z = 0` plane where they are built.)
-            ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => {
+            ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } | ShapeKind::Worm { .. } => {
                 return Some((moves, slot(ShapeField::Height)));
             }
             ShapeKind::Gear { .. } | ShapeKind::RingGear { .. } => {
@@ -313,6 +314,7 @@ pub(crate) fn construction_frame(
             | ShapeKind::PlacedLoft { .. }
             | ShapeKind::Gear { .. }
             | ShapeKind::RingGear { .. }
+            | ShapeKind::Worm { .. }
             | ShapeKind::ImportedSolid { .. }
             | ShapeKind::Opaque => break,
             // Every other op keeps its base operand's coordinates.

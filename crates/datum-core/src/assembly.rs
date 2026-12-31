@@ -1261,10 +1261,12 @@ pub enum GearMate {
     Outside { teeth: f64 },
     /// A ring gear: what meshes with it stands inside.
     Ring { teeth: f64 },
+    /// A gear whose shaft crosses that of its mate, by the word that builds it.
+    Crossed { word: &'static str },
 }
 
 /// The gears whose teeth `shape` is made with (not those that it is cut with).
-fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
+fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::AnyGear> {
     let mut seen = std::collections::BTreeSet::new();
     let mut open = vec![shape];
     let mut gears = Vec::new();
@@ -1272,7 +1274,7 @@ fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
         let Some(shape) = design.shapes.get(id.0).filter(|_| seen.insert(id)) else {
             continue;
         };
-        gears.extend(crate::gear::GearTeeth::of(&shape.kind));
+        gears.extend(crate::gear::AnyGear::of(&shape.kind));
         let made = crate::seating::operands(design, shape);
         open.extend(made.filter_map(|(how, of)| (how != crate::seating::Step::Tool).then_some(of)));
     }
@@ -1281,22 +1283,32 @@ fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
 
 /// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
 /// made with one and with no outer gear; of a part with both kinds those count that have the module and teeth of the
-/// interface.
+/// interface. In the same way it is a crossed one where it is made with a worm.
 pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
+    use crate::gear::AnyGear;
     sides.map(|side| {
         let (module, teeth) = gear_params(&side.signature)?;
         let gears = gears_in(design, side.face.shape);
-        let is_meant = |g: &&crate::gear::GearTeeth| {
-            (g.module - module).abs() < 1e-9 && f64::from(g.teeth) == teeth.round()
+        let is_meant = |g: &&AnyGear| {
+            let (its_module, its_teeth) = match g {
+                AnyGear::Round(gear) => (gear.module, gear.teeth),
+                AnyGear::Worm(worm) => (worm.module, worm.starts),
+            };
+            (its_module - module).abs() < 1e-9 && f64::from(its_teeth) == teeth.round()
         };
         let mut meant: Vec<_> = gears.iter().filter(is_meant).collect();
         if meant.is_empty() {
             meant = gears.iter().collect();
         }
-        Some(if !meant.is_empty() && meant.iter().all(|g| g.ring) {
-            GearMate::Ring { teeth }
-        } else {
-            GearMate::Outside { teeth }
+        let all = |is: fn(&AnyGear) -> bool| meant.iter().all(|g| is(g));
+        Some(match meant.first() {
+            Some(first) if all(|g| !matches!(g, AnyGear::Round(_))) => {
+                GearMate::Crossed { word: first.word() }
+            }
+            Some(_) if all(|g| matches!(g, AnyGear::Round(gear) if gear.ring)) => {
+                GearMate::Ring { teeth }
+            }
+            _ => GearMate::Outside { teeth },
         })
     })
 }

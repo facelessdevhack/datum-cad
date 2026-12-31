@@ -4445,6 +4445,21 @@ fn builtin(name: &str) -> Option<Builtin> {
                 Type::Solid,
             )
         },
+        // `worm(module, starts, pressure_angle, length, lead_angle [, backlash])`
+        "worm" => Builtin {
+            required: Some(5),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::count(),
+                    Type::angle(),
+                    Type::length(),
+                    Type::angle(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
         "union" => Builtin {
             params: vec![Type::Solid],
             ret: Type::Solid,

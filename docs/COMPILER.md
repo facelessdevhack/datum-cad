@@ -22,7 +22,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     eval/text.rs             `Text` values: literals, `label`, the numbers printed in a text and their tracking (`ParamRecord::texts`)
     eval/font.rs             the fonts a module binds with `import_font`, read by module.rs (E0544)
     param/ (mod.rs expr.rs)  parametric export, phase 1: the hash-consed expression graph over a part fn's parameters + the evaluator's symbolic shadow of every number, guards, structural params (`Design::param`, `compile_parametric`, E0901); text_widths.rs: which numbers hold the width of a text, found by moving the width
-    gear.rs gear/            involute gears (spur, helical, ring): numbers, limits, outlines (roll.rs: whether two dig into each other while they roll)
+    gear.rs gear/            involute gears (spur, helical, ring): numbers, limits, outlines (roll.rs: whether two dig into each other while they roll; worm.rs: worms)
     module.rs                Go-style module loader (import, pub visibility)
     naming.rs                part names (`part.name = "…"`): plain-name rule, distinct-part checks, the project file `datum.toml` (convention; `[tree]` folder rules, E0950), the name registry (E0200–E0210, W0200–W0202)
     partlist.rs              the part list `datum names csv`: `[partlist]` columns of datum.toml (E0965), rows, CSV for Excel, registry dates (W0965, W0966)

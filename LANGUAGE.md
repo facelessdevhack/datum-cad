@@ -1556,6 +1556,7 @@ All take **positional arguments only**.
 | `spur_gear(module, teeth, pressure_angle, width[, backlash])` | `(Length, Count, Angle, Length[, Length])` | `Solid` |
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` | `(Length, Count, Angle, Length, Length[, Angle[, Length]])` | `Solid` |
+| `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_iso(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2264,6 +2265,38 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   - A helical planet has the **same** `helix_angle` as its ring (two outer gears: the opposite one).
   - The gear in it needs fewer teeth than the ring, at a pressure angle of 20° about 8 fewer, or their tips meet beside
     the mesh.
+- `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` is the screw of a worm drive, from `z = 0` to
+  `length` on `+Z`, with 1 to 12 threads (`starts`). Its wheel is
+  `helical_gear(module, teeth, pressure_angle, width, lead_angle[, backlash])`: **the same numbers in both**, the lead angle of
+  the worm is the helix angle of the wheel. `teeth / starts` turns of the worm turn the wheel once.
+  - The numbers are measured along the axis of the worm, which on shafts at 90° lies in the plane of the wheel: two threads
+    stand `π · module` apart, a thread rises `π · module · starts` in a turn, `backlash` makes each thread that much thinner
+    along the axis. The threads end 1 module outside the pitch radius, their roots lie 1.25 modules inside.
+  - The pitch radius follows from the lead angle: `starts · module / (2 · tan(lead_angle))`, so `worm(1mm, 1, 20deg, 16mm,
+    5deg)` has 5.715 mm. `center_distance(screw, wheel)` is the sum of both. A smaller lead angle makes a thicker worm; one
+    that leaves no core is `E0404`.
+  - `lead_angle` is 0.5° to 45°, positive for a right-hand thread (as the helix angle of a gear), negative for a left-hand
+    one. Worm and wheel have the same sign.
+  - The middle of a thread is on `+X` at `z = 0`; at the height `z` it stands at the angle `2 · z / (module · starts)`
+    (radians) further round in the hand of the thread.
+  - The flanks are involute helicoids (form ZI), not straight lines along the axis: only these turn a `helical_gear`, which is
+    not hollow, evenly.
+  - `connect` and `rack_drive` refuse a worm: place both parts with `move` and `rotate`. Here the middles of both stand on the
+    line between the shafts, a thread of the worm in a space of the wheel (for an odd number of teeth without the
+    `180deg / teeth`). Turned by `a` about its `+Z`, the worm turns the wheel by `a · starts / teeth` about its own:
+    ```
+    fn main() {
+        process fdm;
+        let screw = rotate(move(worm(1mm, 2, 20deg, 16mm, 10deg, 0.05mm), 0mm, 0mm, -8mm),
+                           0, 0, 1, -8mm * 2 / (1mm * 2) * 1rad);
+        let wheel = rotate(move(helical_gear(1mm, 30, 20deg, 8mm, 10deg, 0.05mm), 0mm, 0mm, -4mm),
+                           0, 0, 1, 180deg / 30 - 4mm * 2 * tan(10deg) / (1mm * 30) * 1rad);
+        let placed = move(rotate(wheel, 1, 0, 0, 90deg), center_distance(screw, wheel), 0mm, 0mm);
+        obligation(interference(screw, placed) <= 0.0, fdm);
+        obligation(clearance(screw, placed) >= 0.02mm, fdm);
+        emit union(screw, placed);
+    }
+    ```
 - `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
   (FDM) metric thread pair** with clearances taken from tested printable threads (M5×0.8 … M12×1.75).
   Both are the ISO 68-1 external profile (crest flat P/8, root radius H/6, minor d3) scaled
@@ -2340,7 +2373,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | Builtin | Signature | Returns | Notes |
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
-| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | the sum of the pitch radii, for a `ring_gear` and the gear inside it their difference; `E0312` if there is none |
+| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | the sum of the pitch radii (also of a `worm` and its wheel, whose shafts cross), for a `ring_gear` and the gear inside it their difference; `E0312` if there is none |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: of that `datum assembly` proves that nothing collides, and the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |

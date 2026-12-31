@@ -3983,6 +3983,7 @@ impl GeometryBackend for OcctBackend {
                 pitch,
                 turns,
             } => (1usize, radius, 0.0, pitch, turns),
+            PathSpecKind::Screw { height, twist } => (2usize, 0.0, twist, height, 0.0),
         };
         let mut flat = Vec::with_capacity(path.points.len() * 3);
         for (x, y, z) in &path.points {
@@ -4084,6 +4085,11 @@ impl GeometryBackend for OcctBackend {
                 pitch,
                 turns,
             } => (radius, turns * std::f64::consts::TAU, pitch),
+            PathSpecKind::Screw { .. } => {
+                return Err(GeometryError::new(
+                    "a sweep through several profiles follows an arc or a helix",
+                ))
+            }
         };
         self.ctx
             .pin_mut()

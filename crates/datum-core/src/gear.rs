@@ -29,9 +29,10 @@
 //! `ψ(r)` is smaller by `backlash / (2·r_p)`. Two gears at the sum of their pitch radii then have the
 //! backlash of both as play. (A ring: its spaces are that much wider, `ψ(r)` of a space is larger by as much.)
 //!
-//! Whether two gears roll on each other without digging in: [`roll`].
+//! Whether two gears roll on each other without digging in: [`roll`]. The screw that turns a helical gear: [`worm`].
 
 pub mod roll;
+pub mod worm;
 
 use crate::ir::ShapeKind;
 use std::f64::consts::PI;
@@ -301,6 +302,33 @@ impl GearTeeth {
             twist,
             foot: -past,
             turn: -per_mm * past,
+        }
+    }
+}
+
+/// A gear of any kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnyGear {
+    /// `spur_gear`, `helical_gear` or `ring_gear`.
+    Round(GearTeeth),
+    Worm(worm::Worm),
+}
+
+impl AnyGear {
+    /// The gear that a shape is, by itself (not one that is in its history).
+    pub fn of(kind: &ShapeKind) -> Option<AnyGear> {
+        GearTeeth::of(kind)
+            .map(AnyGear::Round)
+            .or_else(|| worm::Worm::of(kind).map(AnyGear::Worm))
+    }
+
+    /// The word that builds it.
+    pub fn word(&self) -> &'static str {
+        match self {
+            AnyGear::Round(gear) if gear.ring => "ring_gear",
+            AnyGear::Round(gear) if gear.helix_angle != 0.0 => "helical_gear",
+            AnyGear::Round(_) => "spur_gear",
+            AnyGear::Worm(_) => "worm",
         }
     }
 }
