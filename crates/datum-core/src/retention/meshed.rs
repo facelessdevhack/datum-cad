@@ -157,7 +157,7 @@ pub(super) fn trains(
             .collect();
     }
     for (j, (member, claim)) in open {
-        rooms.0.remove(&j);
+        rooms.0.remove(j);
         let any = turns::declared(scene, claim.connector);
         on_its_pin(scene, backend, shared, (*member, claim), any);
     }
