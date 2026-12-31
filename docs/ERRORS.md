@@ -1847,6 +1847,11 @@ together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the g
 joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
 parts.
 
+#### E0625 — unavailable or ambiguous joint motion (eval)
+A field names a motion the joint does not have, or a `JointRef` with several motions was
+used where a single `MotionRef` was expected. Choose a field from the list in the error.
+For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.slide_z`.
+
 #### E0770 — `screw` operands are not a printed screw and its hole (eval)
 `screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
 receiving part) and the PLACED `printed_thread(…)` (the one fused into the screwed part), moved /

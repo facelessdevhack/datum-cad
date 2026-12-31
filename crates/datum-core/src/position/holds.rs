@@ -7,7 +7,7 @@
 
 use super::chain::ONE_LINE;
 use crate::assembly::{twist_rank, twist_row, AssemblyGraph, Transform, TwistRow};
-use crate::ir::{ConnectorKind, Design, Dof, DofSet, MechKind};
+use crate::ir::{ConnectorKind, Design, Dof, DofSet};
 use crate::mechanism::FastWalk;
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -81,6 +81,7 @@ pub(super) fn held(kind: ConnectorKind) -> DofSet {
         | ConnectorKind::Slide { .. }
         | ConnectorKind::Rail { .. }
         | ConnectorKind::PathRail { .. }
+        | ConnectorKind::Motions { .. }
         | ConnectorKind::Rest { .. } => DofSet::EMPTY,
     }
 }
@@ -169,12 +170,9 @@ impl Holds {
                         return false;
                     };
                     let full = |r: (f64, f64)| r.1 - r.0 >= TAU - super::chain::ON_RANGE;
-                    match joint.kind {
-                        MechKind::Slide => true,
-                        MechKind::Pivot if driven(j) => turned && hangs,
-                        MechKind::Pivot => turned || joint.range.is_none_or(full),
-                        _ => false,
-                    }
+                    let table = joint.kind.table();
+                    table.spin || (table.axial_turn() && if driven(j) { turned && hangs }
+                        else { turned || joint.range.is_none_or(full) })
                 };
                 let only_spins = graph.edges.iter().all(|e| {
                     let on = [e.a, e.b].map(|x| holds.group.get(x) == Some(&of));

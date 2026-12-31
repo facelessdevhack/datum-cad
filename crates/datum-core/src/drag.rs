@@ -358,7 +358,7 @@ impl Drag {
         let a = members.get(f.a.0).copied().flatten()?.compose(&f.a.1);
         let b = members.get(f.b.0).copied().flatten()?.compose(&f.b.1);
         let motion = a.inverse().compose(&b);
-        let mut read = read_coordinates(&self.design, f.joint, &motion, near);
+        let mut read = read_coordinates(&self.design, f.joint, &motion, near)?;
         let spec = &self.design.mech_joints[f.joint];
         if let (true, Some(turn)) = (spec.kind.is_angular(), read.first_mut()) {
             *turn = match near {

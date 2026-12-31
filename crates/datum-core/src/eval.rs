@@ -1262,6 +1262,8 @@ enum Value {
     SpringStrip(crate::spring::strip::StripStock, bool),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
     Joint(usize),
+    JointRef(crate::ir::JointRef),
+    MotionRef(crate::ir::MotionRef),
     /// A dovetail spec, by index into [`Design::dovetails`].
     Dovetail(usize),
     /// A norm-referenced, PURCHASED standard part, by index into
@@ -1335,6 +1337,8 @@ impl Value {
             Value::SpringGuide(_) => "spring guide",
             Value::SpringStrip(..) => "spring strip stock",
             Value::Joint(_) => "joint",
+            Value::JointRef(_) => "JointRef",
+            Value::MotionRef(_) => "MotionRef",
             Value::Dovetail(_) => "dovetail",
             Value::StandardPart(_) => "standard part",
             Value::FemFixture { .. } => "fixture",
@@ -1396,6 +1400,7 @@ struct Evaluator<'a> {
     overrides: BTreeMap<String, Quantity>,
     /// Function declarations, by name, for call dispatch.
     fns: BTreeMap<String, &'a FnDecl>,
+    motion_fields: BTreeMap<&'a str, BTreeMap<&'a str, &'a crate::ast::TypeExpr>>,
     /// Module-scoped `import_geometry` bindings (Pillar 5): name -> the
     /// [`ShapeId`] of its immutable [`crate::ir::ShapeKind::ImportedSolid`] leaf.
     /// Populated once, before `main`, in [`Evaluator::run`]. Key-ordered for
@@ -1635,7 +1640,13 @@ enum BlockOutcome {
 impl<'a> Evaluator<'a> {
     fn new(program: &'a Program, fuel: u64) -> Self {
         let mut fns = BTreeMap::new();
+        let mut motion_fields = BTreeMap::new();
         for item in program {
+            if let Item::Struct(s) = item {
+                let fields: BTreeMap<_,_> = s.fields.iter().filter(|f| Self::expects_motion(&f.ty))
+                    .map(|f| (f.name.node.as_str(), &f.ty)).collect();
+                if !fields.is_empty() { motion_fields.insert(s.name.node.as_str(), fields); }
+            }
             if let Item::Fn(f) = item {
                 fns.entry(f.name.node.clone()).or_insert(f);
             }
@@ -1660,6 +1671,7 @@ impl<'a> Evaluator<'a> {
             program,
             overrides: BTreeMap::new(),
             fns,
+            motion_fields,
             imports: BTreeMap::new(),
             fonts: BTreeMap::new(),
             design,
@@ -2335,6 +2347,63 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    fn expects_motion(t: &crate::ast::TypeExpr) -> bool {
+        use crate::ast::TypeExpr;
+        match t {
+            TypeExpr::Named { name, .. } => name == "MotionRef",
+            TypeExpr::List { elem, .. } => Self::expects_motion(elem),
+            TypeExpr::Tuple { elems, .. } => elems.iter().any(Self::expects_motion),
+            TypeExpr::Path { .. } => false,
+        }
+    }
+
+    fn as_declared(&mut self, v: &mut Value, t: &crate::ast::TypeExpr, span: Span) -> EvalOut<()> {
+        use crate::ast::TypeExpr;
+        if !Self::expects_motion(t) { return Ok(()); }
+        self.spend(span)?;
+        match (v, t) {
+            (v, TypeExpr::Named { .. }) => {
+                let motion = match v {
+                    Value::JointRef(j) => self.joint_motion_ref(*j, None, span)?,
+                    Value::MotionRef(m) => *m,
+                    _ => return Ok(()),
+                };
+                *v = Value::MotionRef(motion);
+            }
+            (Value::List(xs), TypeExpr::List { elem, .. }) => {
+                for x in xs { self.as_declared(x, elem, span)?; }
+            }
+            (Value::Tuple(xs), TypeExpr::Tuple { elems, .. }) => {
+                for (x, t) in xs.iter_mut().zip(elems) { self.as_declared(x, t, span)?; }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn joint_motion_ref(&mut self, j: crate::ir::JointRef, field: Option<&str>, span: Span) -> EvalOut<crate::ir::MotionRef> {
+        let Some(spec) = self.design.mech_joints.get(j.0) else {
+            self.fatal("this joint is unavailable", span, "E0625");
+            return Err(Abort);
+        };
+        let table = spec.kind.table();
+        let motions = table.motions();
+        let component = match field {
+            Some(name) => motions.iter().position(|m| m.name() == name),
+            None => (motions.len() == 1).then_some(0),
+        };
+        if let Some(component) = component {
+            return Ok(crate::ir::MotionRef { joint: j.0, component });
+        }
+        let choices = motions.iter().map(|m| format!("`{}`", m.name())).collect::<Vec<_>>().join(", ");
+        let why = match field {
+            Some(name) => format!("has no motion `{name}`"),
+            None => "has more than one motion".into(),
+        };
+        self.fatal(format!("this `{}` {why}. Choose one of {choices}", spec.kind.form()), span, "E0625");
+        Err(Abort)
+    }
+
     // -- statements ---------------------------------------------------------
 
     /// Evaluate a block. Returns [`BlockOutcome::Returned`] with the value of a
@@ -2343,19 +2412,17 @@ impl<'a> Evaluator<'a> {
     fn eval_block(&mut self, block: &Block, scope: &mut Scope) -> EvalOut<BlockOutcome> {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let { name, value, .. } => {
-                    if self.prov_active {
-                        // Classify BEFORE evaluating (reads scope tags only), then bind
-                        // the value with its provenance tag so later uses propagate it.
-                        let prov = self.classify_prov(value, scope);
-                        let v = self.eval_expr(value, scope)?;
-                        self.name_load_case(&name.node, &v);
-                        self.note_named(&v);
+                Stmt::Let { name, ty, value, .. } => {
+                    let prov = self.prov_active.then(|| self.classify_prov(value, scope));
+                    let mut v = self.eval_expr(value, scope)?;
+                    if let Some(t) = ty {
+                        self.as_declared(&mut v, t, value.span())?;
+                    }
+                    self.name_load_case(&name.node, &v);
+                    self.note_named(&v);
+                    if let Some(prov) = prov {
                         scope.bind_prov(name.node.clone(), v, prov);
                     } else {
-                        let v = self.eval_expr(value, scope)?;
-                        self.name_load_case(&name.node, &v);
-                        self.note_named(&v);
                         scope.bind(name.node.clone(), v);
                     }
                 }
@@ -4852,6 +4919,9 @@ impl<'a> Evaluator<'a> {
         scope: &mut Scope,
     ) -> EvalOut<Value> {
         let base_v = self.eval_expr(base, scope)?;
+        if let Value::JointRef(j) = base_v {
+            return self.joint_motion_ref(j, Some(field), span).map(Value::MotionRef);
+        }
         // `part.process` reads the per-part process (a process target, or the
         // default when null).
         if field == "process" {
@@ -5296,7 +5366,10 @@ impl<'a> Evaluator<'a> {
         }
         let mut values: BTreeMap<String, (Value, Span)> = BTreeMap::new();
         for fi in fields {
-            let v = self.eval_expr(&fi.value, scope)?;
+            let mut v = self.eval_expr(&fi.value, scope)?;
+            if let Some(&ty) = self.motion_fields.get(name).and_then(|fs| fs.get(fi.name.node.as_str())) {
+                self.as_declared(&mut v, ty, fi.value.span())?;
+            }
             values.insert(fi.name.node.clone(), (v, fi.value.span()));
         }
         let sig = self.normalize_signature(name, &values, span)?;
@@ -7861,8 +7934,8 @@ impl<'a> Evaluator<'a> {
         let call = self.call_chain(f, span);
         let watched = self.watch_call(f, span);
         let mut callee_scope = Scope::new();
-        for (param_name, src) in sources {
-            let (v, prov) = match src {
+        for ((param_name, src), param) in sources.into_iter().zip(params) {
+            let (mut v, prov) = match src {
                 Source::Caller(expr) => {
                     // Classify the caller's arg expression in the CALLER's scope so a
                     // param bound to a tunable arg inherits its provenance (multi-hop).
@@ -7897,6 +7970,7 @@ impl<'a> Evaluator<'a> {
                     (v?, crate::ir::Provenance::None)
                 }
             };
+            self.as_declared(&mut v, &param.ty, span)?;
             if let (Some(key), Value::Number(q, _)) = (&watched, &v) {
                 if let Some(Some(seen)) = self.watched_calls.get_mut(key) {
                     seen.insert(param_name.clone(), *q);
@@ -8124,10 +8198,14 @@ impl<'a> Evaluator<'a> {
         self.block_nesting = saved_nesting;
         self.depth -= 1;
         // A `return <v>` yields its value; falling off the end yields `Unit`.
-        result.map(|outcome| match outcome {
+        let mut value = match result? {
             BlockOutcome::Returned(v) => v,
             BlockOutcome::Fell => Value::Unit,
-        })
+        };
+        if let Some(t) = &f.ret {
+            self.as_declared(&mut value, t, f.name.span)?;
+        }
+        Ok(value)
     }
 
     /// Whether the call of `f` at `span` is the EXPORTED call of a parametric compile
@@ -12685,7 +12763,7 @@ impl<'a> Evaluator<'a> {
                 matches!(exprs.len(), 4 | 5),
                 "4 or 5 arguments (guide, carriage, lo, hi[, at])",
             ),
-            MechKind::Flexure { .. } | MechKind::PathRail { .. } => return Err(Abort),
+            MechKind::Flexure { .. } | MechKind::PathRail { .. } | MechKind::Motions(_) => return Err(Abort),
             MechKind::Rest => (exprs.len() == 2, "2 arguments (support, part)"),
         };
         if !arity_ok {
@@ -12827,15 +12905,9 @@ impl<'a> Evaluator<'a> {
             fit,
             span,
         });
-        let ck = match kind {
-            MechKind::Pivot => ConnectorKind::Pivot { joint: j },
-            MechKind::Slide => ConnectorKind::Slide { joint: j },
-            MechKind::Rail => ConnectorKind::Rail { joint: j },
-            MechKind::Rest => ConnectorKind::Rest { joint: j },
-            MechKind::Flexure { .. } | MechKind::PathRail { .. } => return Err(Abort),
-        };
+        let ck = kind.connector(j);
         self.design.add_connector(Connector::new(ck, a, b, span));
-        Ok(Value::Unit)
+        Ok(Value::JointRef(crate::ir::JointRef(j)))
     }
 
     /// `rail_along(track, carriage, path, lo, hi [, at])` — a KEYED carriage that travels
@@ -13164,7 +13236,7 @@ impl<'a> Evaluator<'a> {
             carriage,
             span,
         ));
-        Ok(Value::Unit)
+        Ok(Value::JointRef(crate::ir::JointRef(j)))
     }
 
     /// The shapes of `root`'s construction history (itself included) that `pick` keeps,

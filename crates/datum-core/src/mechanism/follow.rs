@@ -241,7 +241,7 @@ fn stretch(k: &DMatrix<f64>) -> f64 {
 
 /// Whether coordinate `c` of a joint is an angle.
 fn turns(kind: MechKind, c: usize) -> bool {
-    kind.is_angular() || (kind == MechKind::Rest && c == 2)
+    kind.angular(c)
 }
 
 impl<'a> Leg<'a> {

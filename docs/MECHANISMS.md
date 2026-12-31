@@ -73,6 +73,10 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
   the loop closed, not stretched out flat.
 - **Play:** draw it: in FDM a bore 0.6 mm wider than its pin (`W0770`), the pin in its middle. **Springs:** `datum help 9.6`.
 
+A joint call also returns a `JointRef`. For example, bind the rail above with
+`let j = rail(guide, hub, 0mm, 33mm, 0mm);` and refer to its travel as `j.slide_z` (a
+`MotionRef`). A pivot has `turn_z`. A rest has `slide_x`, `slide_y` and `turn_z`.
+
 ## Say what it must do
 
 `obligation(<one measurement> <= <value>, fdm)`, also `<`, `>=`, `>`:

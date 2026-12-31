@@ -277,6 +277,8 @@ type := Ident                              ; a named type
 | ForceLoad | `ForceLoad` | `force(region, (Fx, Fy, Fz))` — a FEM load (§9.2) |
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
 | JointModel | `JointModel` | `contact()` / `contact(friction)` / `tied()` — how an assembly load case's touching faces behave (§9.2) |
+| Joint reference | `JointRef` | a mechanism joint made by a call in §9.5 |
+| Motion reference | `MotionRef` | one named motion of a `JointRef` (§9.5) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
 | Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
 | SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
@@ -2667,9 +2669,9 @@ See `examples/text_label.datum`.
 
 ## 9. Contracts and connectors
 
-Reserved callee names, parsed as ordinary calls; **positional args only**; all return `Unit`
-(so they are written as statements) except `provide`, which returns the interface it registers
-(`let seat = provide(...);`, §9.5) and may still be written as a statement.
+These calls take **positional arguments only**. They can all be written as statements.
+`provide` returns the interface it registers (`let seat = provide(...);`). The mechanism joints
+`pivot`, `slide`, `rail`, `rail_along` and `rest` return a `JointRef` (§9.5).
 
 Every call of a builder function makes a new shape: bind a feature once with `let` and use that name
 both where it is cut or fused into its part and in the connector (else `E0368` / `W0368`).
@@ -4040,6 +4042,27 @@ that each hold all six DOF (a panel mount, a bond, …; no screw) — while the 
 `check` prints the hint `W0772` (a nut on a stud?); `turning(thread)` silences it. So does
 `turning(hole)` on a HELD hole part while the thread's part is free (the part that really turns is
 then never swept); `turning(hole, thread)` silences that one.
+
+**Naming a joint and its motions.** Bind the result of a joint call to refer to the joint
+already made. Both `JointRef` and `MotionRef` can be used as annotations, list elements,
+struct fields, parameters and function results.
+
+```datum
+fn turn(j: JointRef) -> MotionRef { return j.turn_z; }
+```
+
+With two located interfaces `axle` and `hub`, write `let j: JointRef = pivot(axle, hub);`
+and `let m: MotionRef = turn(j);`. Calling `turn` makes no further joint.
+
+| Joint | Motions in the first interface's frame |
+| --- | --- |
+| `pivot` | `j.turn_z` |
+| `slide`, `rail`, `rail_along` | `j.slide_z` (travel along the path for `rail_along`) |
+| `rest` | `j.slide_x`, `j.slide_y`, `j.turn_z` |
+
+Where a `MotionRef` is expected, `j` alone selects the only motion of a single-motion joint.
+A round slide's possible spin is uncontrolled. It has no `turn_z` to select. For a `rest`,
+choose one of the three motions explicitly. An unavailable or ambiguous choice gives `E0625`.
 
 **`pivot(axle, hub [, lo, hi [, at]])`** — the hub's part turns about the axle frame's `+Z`. At
 angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely and follows

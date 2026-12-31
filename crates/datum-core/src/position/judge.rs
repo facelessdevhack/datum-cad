@@ -10,7 +10,7 @@ use crate::assembly::{build_graph, AssemblyGraph};
 use crate::diag::Diagnostic;
 use crate::discharge::{indeterminate_obligation, ObligationResult, Status};
 use crate::ir::{
-    CompareOp, ConnectorKind, Design, DriveAt, MechKind, Metric, ObligationPredicate, PositionSpec,
+    CompareOp, ConnectorKind, Design, DriveAt, Metric, ObligationPredicate, PositionSpec,
     ShapeId,
 };
 use crate::motion_check::drives::{motions, Motion};
@@ -162,10 +162,7 @@ impl Assembly<'_> {
             .get(j)
             .map_or("joint", |m| m.kind.form());
         // (The side of a path has a name of its own only inside.)
-        let path = matches!(
-            self.design.mech_joints.get(j).map(|m| m.kind),
-            Some(MechKind::PathRail { .. })
-        );
+        let path = self.design.mech_joints.get(j).and_then(|m| m.kind.path()).is_some();
         match of {
             Some((_, b)) if path => format!("{form} #{j} (`{b}`)"),
             Some((a, b)) => format!("{form} #{j} (`{a}` / `{b}`)"),
@@ -223,10 +220,10 @@ impl Assembly<'_> {
             Dimension::Length
         };
         let name = self.sides(j);
-        let Some((lo, hi)) = joint.range.filter(|_| joint.kind != MechKind::Rest) else {
-            let says = match joint.kind {
-                MechKind::Pivot => "give it a range (a full turn: `0deg, 360deg`)",
-                MechKind::Rest => "a part that rests is not driven",
+        let Some((lo, hi)) = joint.range.filter(|_| !joint.kind.table().support) else {
+            let says = match joint.kind.table() {
+                table if table.axial_turn() => "give it a range (a full turn: `0deg, 360deg`)",
+                table if table.support => "a part that rests is not driven",
                 _ => "give it a range",
             };
             return Err(("E0788", format!("{name} has no range: {says}")));
@@ -490,7 +487,7 @@ impl Assembly<'_> {
         for &j in &reach {
             let of = &self.design.mech_joints[j];
             if let (Some(v), None) = (of.at, of.range) {
-                if of.kind != MechKind::Rest {
+                if !of.kind.table().support {
                     held.push((j, v));
                 }
             }

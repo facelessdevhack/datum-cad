@@ -9,7 +9,7 @@ use super::step::Linear;
 use super::{Block, Coordinates, Drag, Follower, Mobility, Pose, Row, Scope, Unknowns};
 use super::{CLOSED_MM, DEPENDENT, RANGE_SLACK};
 use crate::assembly::AssemblyGraph;
-use crate::ir::{Design, MechKind};
+use crate::ir::Design;
 use crate::joints::{JointSource, SetBy};
 use crate::mechanism::{coordinate_count, wrap_angle, EdgeMotion, FastWalk, FD_STEP};
 
@@ -104,13 +104,13 @@ impl Drag {
                 continue;
             };
             let kind = drag.design.mech_joints[joint].kind;
-            let rest = kind == MechKind::Rest;
+            let rest = kind.table().support;
             let driven = drag.walk.couplings.iter().any(|c| c.pivot == joint);
             if driven || (rest && !every_rest && !sliding.contains(&joint)) {
                 continue;
             }
             for component in 0..coordinate_count(kind) {
-                let turns = kind.is_angular() || component == 2;
+                let turns = kind.angular(component);
                 drag.unknowns.of.push((joint, component));
                 drag.unknowns.reach.push(drag.walk.reach(joint));
                 drag.unknowns.loops.push(Vec::new());
@@ -215,7 +215,7 @@ impl Drag {
         let closing = self.walk.cuts.iter().filter_map(|c| c.joint);
         let all: BTreeSet<usize> = on_the_way.chain(closing).collect();
         (all.into_iter())
-            .filter(|&j| self.design.mech_joints[j].kind != MechKind::Rest)
+            .filter(|&j| !self.design.mech_joints[j].kind.table().support)
             .collect()
     }
 
@@ -418,7 +418,7 @@ impl Drag {
         let mut locked = BTreeSet::new();
         for (k, &(j, _)) in scope.unknowns.of.iter().enumerate() {
             let along = free_beside.row(k).into_owned();
-            if self.design.mech_joints[j].kind == MechKind::Rest && chosen.adds(&along) {
+            if self.design.mech_joints[j].kind.table().support && chosen.adds(&along) {
                 chosen.add(along);
                 locked.insert(k);
                 self.resting.push(j);
@@ -530,7 +530,7 @@ impl Drag {
         let mut set_down = vec![false; members];
         for e in &self.walk.tree {
             let rests = matches!(e.motion, EdgeMotion::Joint { joint, .. }
-                if self.design.mech_joints[joint].kind == MechKind::Rest
+                if self.design.mech_joints[joint].kind.table().support
                     && !unknowns.of.contains(&(joint, 0)));
             set_down[e.child] = rests || set_down[e.parent];
         }
@@ -584,7 +584,7 @@ fn rests_in_loops(design: &Design, walk: &FastWalk, loops: &[Vec<usize>]) -> BTr
         groups = without;
         groups.push(group);
     }
-    let rests = |j: &usize| design.mech_joints[*j].kind == MechKind::Rest;
+    let rests = |j: &usize| design.mech_joints[*j].kind.table().support;
     (groups.into_iter())
         .filter(|(_, joints)| !joints.iter().all(rests))
         .flat_map(|(_, joints)| joints.into_iter().filter(rests).collect::<Vec<_>>())

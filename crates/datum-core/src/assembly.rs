@@ -1019,6 +1019,7 @@ pub(crate) fn relative_transform(
         | ConnectorKind::Slide { .. }
         | ConnectorKind::Rail { .. }
         | ConnectorKind::PathRail { .. }
+        | ConnectorKind::Motions { .. }
         | ConnectorKind::Rest { .. }
         | ConnectorKind::Attach
         // A dovetail's two features are always located (eval builds both frames).
@@ -1985,7 +1986,7 @@ fn mechanism_closure_diagnostic(
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
     let wb = world_interface_frame(design, graph, solved, conn.b, edge.b)?;
-    let k = if let ConnectorKind::Flexure { joint } = conn.kind {
+    let k = if let Some(joint) = conn.kind.mech_joint().filter(|_| conn.kind.table().law == crate::joint_table::Law::Flexure) {
         let local = wa.inverse().compose(&wb);
         let measured = local.rot[1][0].atan2(local.rot[0][0]);
         let angle = design
@@ -1994,12 +1995,10 @@ fn mechanism_closure_diagnostic(
             .and_then(|j| j.at)
             .unwrap_or(measured);
         crate::mechanism::joint_motion(design, joint, &[angle])
-    } else if let ConnectorKind::PathRail { joint } = conn.kind {
+    } else if let Some(joint) = conn.kind.mech_joint().filter(|_| conn.kind.table().law == crate::joint_table::Law::Path) {
         // The travel its frames show (or its driver): only the rest is a closure error.
         let spec = design.mech_joints.get(joint)?;
-        let crate::ir::MechKind::PathRail { rail } = spec.kind else {
-            return None;
-        };
+        let rail = spec.kind.path()?;
         let path = design.path_rails.get(rail)?;
         let e = wa.inverse().compose(&wb);
         let u = path.coordinate(&e, spec.at.unwrap_or(e.trans[2]));
@@ -2008,7 +2007,8 @@ fn mechanism_closure_diagnostic(
         located_twist(design, conn, &solved.coords)
     };
     let want = wa.compose(&k);
-    let (off, ang) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
+    let reference = if matches!(conn.kind, ConnectorKind::Motions { .. }) { &wa } else { &want };
+    let (off, ang) = crate::mechanism::closure_residual(conn.kind, reference, &wb);
     let name = |i: usize| {
         design
             .interfaces
@@ -2099,7 +2099,7 @@ fn driver_conflict_diagnostic(
             );
         }
         // A rest's pose is not a driver.
-        MechKind::Rest => return None,
+        MechKind::Rest | MechKind::Motions(_) => return None,
     };
     let tol = if spec.kind.is_angular() { 1e-6 } else { 1e-3 };
     if !err.is_finite() || err.abs() <= tol {
@@ -2711,44 +2711,18 @@ fn located_dof_held(
                 .iter()
                 .any(|e| e.connector == *ci)
         };
-        // A carriage on a path: it must be stopped before it runs off either end of the
-        // path (and stay captured in its guide on the way). Claimed from the side that moves,
-        // like a rail's: the carriage, or the TRACK when the carriage holds without it (a
-        // carriage fixed to the base, the track travelling over it) — never from neither.
-        if matches!(conn.kind, ConnectorKind::PathRail { .. })
-            && (*member_is_b || !bore_side_proves())
-        {
-            // (The way either moves is the tangent where the carriage IS: the track's own frame
-            // is the path's at the modeled pose, which an `at` leaves.)
-            let at = if *member_is_b {
-                Some(*w)
-            } else {
-                world_interface_frame(design, graph, solved, conn.b, *partner)
-            }
-            .unwrap_or(*w);
+        if let Some(kind) = conn.kind.table().claim.filter(|_| *member_is_b || !bore_side_proves()) {
+            // On a path the tangent is the carriage's axis, even when the track moves.
+            let at = if kind == ClaimKind::Travel && !*member_is_b {
+                world_interface_frame(design, graph, solved, conn.b, *partner).unwrap_or(*w)
+            } else { *w };
             let z = at.z_axis();
             for axis in [z, [-z[0], -z[1], -z[2]]] {
                 mandatory.push(RetentionClaim {
                     connector: *ci,
-                    kind: ClaimKind::Travel,
+                    kind,
                     axis,
                     point: at.trans,
-                    partner: *partner,
-                });
-            }
-        }
-        if matches!(
-            conn.kind,
-            ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
-        ) && (*member_is_b || !bore_side_proves())
-        {
-            let z = w.z_axis();
-            for axis in [z, [-z[0], -z[1], -z[2]]] {
-                mandatory.push(RetentionClaim {
-                    connector: *ci,
-                    kind: ClaimKind::Axial,
-                    axis,
-                    point: w.trans,
                     partner: *partner,
                 });
             }

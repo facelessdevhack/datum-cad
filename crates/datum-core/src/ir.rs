@@ -1661,6 +1661,7 @@ pub enum ConnectorKind {
     /// support face (its `+Z` up): no sinking in, no tilting; it may slide in the plane
     /// and turn about the normal (its in-plane coordinates) unless other connectors
     /// hold it.
+    Motions { joint: usize, motions: crate::joint_table::Motions },
     Rest {
         /// Index into [`Design::mech_joints`].
         joint: usize,
@@ -1707,6 +1708,7 @@ impl ConnectorKind {
             ConnectorKind::Rail { .. } => "rail",
             ConnectorKind::PathRail { .. } => "rail_along",
             ConnectorKind::Rest { .. } => "rest",
+            ConnectorKind::Motions { .. } => "joint",
             ConnectorKind::Attach => "attached reference",
             ConnectorKind::Dovetail { .. } => "dovetail",
         }
@@ -1721,7 +1723,8 @@ impl ConnectorKind {
             | ConnectorKind::Slide { joint }
             | ConnectorKind::Rail { joint }
             | ConnectorKind::PathRail { joint }
-            | ConnectorKind::Rest { joint } => Some(joint),
+            | ConnectorKind::Rest { joint }
+            | ConnectorKind::Motions { joint, .. } => Some(joint),
             _ => None,
         }
     }
@@ -1822,27 +1825,12 @@ impl ConnectorKind {
             // A tightened printed thread holds the screwed part completely; an attached
             // reference moves with its part.
             ConnectorKind::Screw { .. } | ConnectorKind::Attach => DofSet::ALL,
-            // A pivot holds the hub on its axis (the axial hold is a retention claim the
-            // geometry must prove, `crate::retention`); the turn about +Z is free.
-            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
-            }
-            // A round slide holds the carriage on the axis; travel and spin stay free.
-            ConnectorKind::Slide { .. } => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
-            }
-            // A keyed rail also holds the spin; a rail along a path the same, in the path
-            // frame at its pose (its travel is the path's tangent there).
-            ConnectorKind::Rail { .. } | ConnectorKind::PathRail { .. } => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
-            }
-            // A rest holds the part ON its support: no sinking, no tilt.
-            ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
             // A dovetail holds everything but the slide back out along its axis (+Z):
             // that is another connector's job, or a lift-out claim (like a nest's).
             ConnectorKind::Dovetail { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
             }
+            joint => joint.table().held(),
         }
     }
 }
@@ -1926,16 +1914,6 @@ impl Connector {
             // because the joint proofs show the parts cannot come apart.
             ConnectorKind::Ball { .. } => DofSet::from_slice(&[Dof::Rx, Dof::Ry, Dof::Rz]),
             ConnectorKind::Hinge { .. } => DofSet::from_slice(&[Dof::Rx]),
-            // A mechanism joint's coordinates are its purpose: the pivot's turn, the
-            // travel of a slide / rail (NOT a round slide's spin), a rest's in-plane
-            // freedom (set down — reported as such, not loose).
-            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
-                DofSet::from_slice(&[Dof::Rz])
-            }
-            ConnectorKind::Slide { .. }
-            | ConnectorKind::Rail { .. }
-            | ConnectorKind::PathRail { .. } => DofSet::from_slice(&[Dof::Tz]),
-            ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rz]),
             // A bayonet's spin is LOCKED by the twist, not an intended freedom — so,
             // like every non-gear kind, it declares nothing intentionally free.
             ConnectorKind::Coaxial
@@ -1952,6 +1930,7 @@ impl Connector {
             | ConnectorKind::Screw { .. }
             | ConnectorKind::Attach
             | ConnectorKind::Dovetail { .. } => DofSet::EMPTY,
+            joint => joint.table().intended(),
         }
     }
 
@@ -2150,6 +2129,17 @@ impl ScrewSpec {
     }
 }
 
+/// Index in [`Design::mech_joints`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct JointRef(pub usize);
+
+/// A coordinate in [`Design::mech_joints`], in the joint table's product order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MotionRef {
+    pub joint: usize,
+    pub component: usize,
+}
+
 /// The kind of a [`MechJoint`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MechKind {
@@ -2164,11 +2154,12 @@ pub enum MechKind {
         rail: usize,
     },
     Rest,
+    Motions(crate::joint_table::Motions),
 }
 
 impl MechKind {
     pub fn is_angular(self) -> bool {
-        matches!(self, Self::Pivot | Self::Flexure { .. })
+        self.angular(0)
     }
 
     /// The source form (`pivot`, `slide`, …).
@@ -2180,6 +2171,7 @@ impl MechKind {
             MechKind::Rail => "rail",
             MechKind::PathRail { .. } => "rail_along",
             MechKind::Rest => "rest",
+            MechKind::Motions(_) => "joint",
         }
     }
 }

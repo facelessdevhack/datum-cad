@@ -342,10 +342,7 @@ fn initial_samples(design: &Design, j: usize, (lo, hi): (f64, f64)) -> (Vec<f64>
             .collect()
     };
     let start = even(16);
-    let spec = match design.mech_joints.get(j).map(|m| m.kind) {
-        Some(MechKind::PathRail { rail }) => design.path_rails.get(rail),
-        _ => None,
-    };
+    let spec = along::path_rail(design, j);
     let Some(spec) = spec else {
         return (start, None);
     };
@@ -796,7 +793,7 @@ pub(crate) fn travel_clearance(
         RunView::Mechanism(..) => {
             let held = |k: usize| {
                 let m = &design.mech_joints[k];
-                m.at.is_some() && m.kind != MechKind::Rest
+                m.at.is_some() && !m.kind.table().support
             };
             PathSweep::of_mechanism(
                 design,
@@ -1074,7 +1071,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
     let mut ranged = drives::ranged_joints(design, graph);
     report.unswept_free = drives::joints_of(design, graph);
     report.unswept_free.retain(|&j| {
-        design.mech_joints[j].kind == MechKind::Pivot && design.mech_joints[j].range.is_none()
+        design.mech_joints[j].kind.table().axial_turn() && design.mech_joints[j].range.is_none()
     });
     let frees = crate::mechanism::gears::frees(design, graph);
     // The build pose (the handles are lowered there).
@@ -1388,7 +1385,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             // What the paths say of the motion between the samples.
             let held = |k: usize| {
                 let m = &design.mech_joints[k];
-                (m.at.is_some() && m.kind != MechKind::Rest)
+                (m.at.is_some() && !m.kind.table().support)
                     || fixed.iter().any(|&(f, _, _)| f == k)
             };
             let own = (&handles[..], &world_boxes[..], &local_boxes[..]);
@@ -1861,7 +1858,7 @@ fn held_joints(
 ) -> Vec<bool> {
     let held = |(k, joint): (usize, &crate::ir::MechJoint)| {
         k != driver
-            && joint.kind != MechKind::Rest
+            && !joint.kind.table().support
             && (joint.at.is_some() || fixed.iter().any(|&(f, _, _)| f == k))
     };
     design.mech_joints.iter().enumerate().map(held).collect()
@@ -2314,7 +2311,7 @@ fn continuous_turns(
         design
             .mech_joints
             .get(k)
-            .is_some_and(|m| m.kind == MechKind::Pivot)
+            .is_some_and(|m| m.kind.table().axial_turn())
     };
     let raw = |s: usize, k: usize| {
         values

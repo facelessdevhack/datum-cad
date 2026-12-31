@@ -23,14 +23,7 @@ const APART: f64 = 1e-3;
 /// How far past its range a joint counts as inside (mm, rad), as for `E0777`.
 pub(super) const ON_RANGE: f64 = 1e-7;
 
-/// The one way a coordinate moves the frame behind it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Motion {
-    /// Along axis 0, 1 or 2.
-    Along(usize),
-    /// About axis 2.
-    About,
-}
+use crate::joint_table::Motion;
 
 /// Where a coordinate gets its value from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,7 +86,7 @@ impl Chain {
         let arm = |r: &Rigid| r.0.iter().map(|row| row[3].size()).sum::<f64>();
         let link = |l: &Link| match l.way {
             Motion::Along(_) => arm(&l.before) + SIZE.0,
-            Motion::About => arm(&l.before),
+            Motion::About(_) => arm(&l.before),
         };
         self.links.iter().map(link).sum::<f64>() + arm(&self.last)
     }
@@ -107,16 +100,19 @@ impl Chain {
             let q = at(l.source) * Num::exact(l.sign);
             match l.way {
                 Motion::Along(k) => {
+                    let k = k as usize;
                     for row in &mut a.0 {
                         row[3] = row[3] + row[k] * q;
                     }
                 }
-                Motion::About => {
+                Motion::About(k) => {
+                    let k = k as usize;
+                    let (u,v) = ((k+1)%3, (k+2)%3);
                     let (s, c) = q.sin_cos();
                     for row in &mut a.0 {
-                        let [x, y, ..] = *row;
-                        row[0] = dot([(x, c), (y, s)]);
-                        row[1] = dot([(y, c), (x, -s)]);
+                        let (x, y) = (row[u],row[v]);
+                        row[u] = dot([(x, c), (y, s)]);
+                        row[v] = dot([(y, c), (x, -s)]);
                     }
                 }
             }
@@ -131,24 +127,26 @@ impl Chain {
             let mut turn = [Num::ZERO; 3];
             match l.way {
                 Motion::Along(k) => {
+                    let k = k as usize;
                     for (to, row) in d.0.iter_mut().zip(&a.0) {
                         to[3] = row[k] * sign;
                     }
                     b.0[k][3] = b.0[k][3] + *q;
                 }
-                Motion::About => {
-                    // d(turn about z) = turn · [z]×, and [z]×·b = (−b₁, b₀, 0) by rows.
+                Motion::About(k) => {
+                    let k = k as usize;
+                    let (u,v) = ((k+1)%3, (k+2)%3);
                     for (to, row) in d.0.iter_mut().zip(&a.0) {
                         for (j, to) in to.iter_mut().enumerate() {
-                            *to = dot([(row[1], b.0[0][j]), (row[0], -b.0[1][j])]) * sign;
+                            *to = dot([(row[v], b.0[u][j]), (row[u], -b.0[v][j])]) * sign;
                         }
                     }
-                    turn = [0, 1, 2].map(|j| b.0[2][j] * sign);
+                    turn = [0, 1, 2].map(|j| b.0[k][j] * sign);
                     let (s, c) = q.sin_cos();
                     for j in 0..4 {
-                        let (x, y) = (b.0[0][j], b.0[1][j]);
-                        b.0[0][j] = dot([(x, c), (y, -s)]);
-                        b.0[1][j] = dot([(x, s), (y, c)]);
+                        let (x, y) = (b.0[u][j], b.0[v][j]);
+                        b.0[u][j] = dot([(x, c), (y, -s)]);
+                        b.0[v][j] = dot([(x, s), (y, c)]);
                     }
                 }
             }
@@ -226,18 +224,6 @@ pub(super) struct Machine<'a> {
     pub(super) hidden: f64,
 }
 
-/// The coordinates of a joint kind in the order they move, `None` for one with no straight or round
-/// way of its own. A `slide` is round: it can turn.
-fn ways(kind: MechKind) -> Option<&'static [Motion]> {
-    match kind {
-        MechKind::Pivot => Some(&[Motion::About]),
-        MechKind::Slide => Some(&[Motion::Along(2), Motion::About]),
-        MechKind::Rail => Some(&[Motion::Along(2)]),
-        MechKind::Rest => Some(&[Motion::Along(0), Motion::Along(1), Motion::About]),
-        MechKind::Flexure { .. } | MechKind::PathRail { .. } => None,
-    }
-}
-
 fn root(of: &mut [usize], mut m: usize) -> usize {
     while of[m] != m {
         of[m] = of[of[m]];
@@ -254,7 +240,7 @@ impl<'a> Machine<'a> {
         drives: Vec<Drive>,
     ) -> Result<Machine<'a>, Why> {
         let kind = |j: usize| design.mech_joints.get(j).map(|s| s.kind);
-        let moves = |k: MechKind| ways(k).is_some() && k != MechKind::Rest;
+        let moves = |k: MechKind| k.table().ways().is_some() && !k.table().support;
         if let Some(d) = drives.iter().find(|d| !kind(d.joint).is_some_and(moves)) {
             return Err(Why::Untreated(d.joint));
         }
@@ -307,15 +293,15 @@ impl<'a> Machine<'a> {
                 }
                 m.first.insert(j, m.unknowns.len());
                 let spec = &design.mech_joints[j];
-                for (k, &way) in ways(spec.kind).ok_or(Why::Untreated(j))?.iter().enumerate() {
-                    if (k == 0 && m.driven(j)) || (way == Motion::About && m.spun.contains(&j)) {
+                for (k, &way) in spec.kind.table().ways().ok_or(Why::Untreated(j))?.iter().enumerate() {
+                    if (k == 0 && m.driven(j)) || (way == Motion::About(2) && m.spun.contains(&j)) {
                         continue;
                     }
                     let range = spec.range.filter(|_| k == 0);
                     if range.is_some_and(|(lo, hi)| !(m.fits(j, lo) && m.fits(j, hi))) {
                         return Err(Why::Beyond);
                     }
-                    let full = |r: &(f64, f64)| way == Motion::About && r.1 - r.0 >= TAU - ON_RANGE;
+                    let full = |r: &(f64, f64)| way.angular() && r.1 - r.0 >= TAU - ON_RANGE;
                     let range = range.filter(|r| !full(r));
                     m.unknowns.push(Unknown {
                         joint: j,
@@ -438,7 +424,7 @@ impl<'a> Machine<'a> {
     /// Whether all coordinates are.
     pub(super) fn within(&self, z: &[f64]) -> bool {
         let most = |u: &Unknown| {
-            if u.way == Motion::About {
+            if u.way.angular() {
                 SIZE.1
             } else {
                 SIZE.0
@@ -465,7 +451,7 @@ impl<'a> Machine<'a> {
 
     /// Whether a drive leaves nothing open at joint `j`: a round `slide` can still turn.
     fn settled(&self, j: usize) -> bool {
-        self.driven(j) && self.kind(j) != Some(MechKind::Slide)
+        self.driven(j) && self.kind(j).is_some_and(|k| k.table().ways().is_some_and(|ways| ways.len() == 1))
     }
 
     /// The tree edges from `a` up to where the ways meet and down to `b`, `true` going down.
@@ -537,10 +523,8 @@ impl<'a> Machine<'a> {
             }
         }
         let spins = |j: usize| {
-            let turns = matches!(self.kind(j), Some(MechKind::Pivot | MechKind::Slide));
-            let ranged =
-                self.kind(j) == Some(MechKind::Pivot) && self.design.mech_joints[j].range.is_some();
-            turns && !ranged && !self.driven(j)
+            let Some(table) = self.kind(j).map(MechKind::table) else { return false; };
+            (table.spin || (table.axial_turn() && self.design.mech_joints[j].range.is_none())) && !self.driven(j)
         };
         let one_line = |side: &[(usize, Transform)]| {
             (side.iter()).all(|(_, e)| side.iter().all(|(_, f)| one_line(e, f)))
@@ -574,7 +558,8 @@ impl<'a> Machine<'a> {
     /// Append joint `j`, its first side first where `forward`. `loose`: a body beside it spins.
     fn joint(&self, chain: &mut Chain, j: usize, forward: bool, loose: bool) -> Result<(), Why> {
         let kind = self.kind(j).ok_or(Why::Untreated(j))?;
-        let list = ways(kind).ok_or(Why::Untreated(j))?;
+        let table = kind.table();
+        let list = table.ways().ok_or(Why::Untreated(j))?;
         if let Some(c) = self.walk.couplings.iter().find(|c| c.pivot == j) {
             return Err(Why::Untreated(c.sources().next().unwrap_or(j)));
         }
@@ -584,7 +569,7 @@ impl<'a> Machine<'a> {
         for (k, &way) in list.iter().enumerate() {
             let source = match (drive.filter(|_| k == 0), &mut next) {
                 (Some(d), _) => Source::Drive(d),
-                (None, Some(_)) if way == Motion::About && self.spun.contains(&j) => continue,
+                (None, Some(_)) if way == Motion::About(2) && self.spun.contains(&j) => continue,
                 (None, Some(i)) => {
                     *i += 1;
                     Source::Unknown(*i - 1)
@@ -592,7 +577,7 @@ impl<'a> Machine<'a> {
                 (None, None) => {
                     let range = self.design.mech_joints[j].range.filter(|_| k == 0);
                     let full = match way {
-                        Motion::About => PI,
+                        Motion::About(_) => PI,
                         Motion::Along(_) => f64::INFINITY,
                     };
                     let up_to = range.map_or(full, |(lo, hi)| lo.abs().max(hi.abs()));
@@ -606,7 +591,7 @@ impl<'a> Machine<'a> {
         }
         if loose {
             moves.push((
-                Motion::About,
+                Motion::About(2),
                 Source::Free {
                     by: Why::Loose(j),
                     up_to: PI,
@@ -694,7 +679,7 @@ impl<'a> Machine<'a> {
         let at = self.placed[m].ok_or(Why::Apart)?.inverse().compose(line);
         let by = Why::Unheld(c);
         chain.fixed(&frame(&at)?);
-        chain.moving(Motion::About, 1.0, Source::Free { by, up_to: PI });
+        chain.moving(Motion::About(2), 1.0, Source::Free { by, up_to: PI });
         chain.fixed(&frame(&at)?.inverse());
         Ok(())
     }

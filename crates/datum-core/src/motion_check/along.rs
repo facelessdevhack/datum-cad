@@ -19,7 +19,7 @@
 use super::{corner_travel, MOTION_STEP_MM, RESOLVED};
 use crate::assembly::{interface_member_frame, AssemblyEdge, AssemblyGraph, Transform};
 use crate::geom::BBox;
-use crate::ir::{Design, MechKind};
+use crate::ir::Design;
 use crate::mechanism::gears::{gcd, Coupling};
 use crate::mechanism::FastWalk;
 use crate::path_rail::PathRailSpec;
@@ -396,10 +396,7 @@ impl<'a> Driven<'a> {
 
 /// The `rail_along` a mechanism joint is.
 pub(super) fn path_rail(design: &Design, j: usize) -> Option<&PathRailSpec> {
-    match design.mech_joints.get(j)?.kind {
-        MechKind::PathRail { rail } => design.path_rails.get(rail),
-        _ => None,
-    }
+    design.path_rails.get(design.mech_joints.get(j)?.kind.path()?)
 }
 
 /// Whether the members of edge `e` are joined by the other edges too: a joint on a loop.
@@ -481,13 +478,13 @@ impl Turned {
 
     /// Whether the drive turns another pivot through gears or racks.
     fn turns_others(&self, design: &Design) -> bool {
-        design.mech_joints[self.j].kind == MechKind::Pivot
+        design.mech_joints[self.j].kind.table().axial_turn()
             && self.walk.couplings.iter().any(|c| c.follows(self.j))
     }
 
     /// How far pivot `k` turns with the drive. `None`: no bound.
     fn spin(&self, design: &Design, k: usize) -> Option<Spin> {
-        if design.mech_joints.get(k)?.kind != MechKind::Pivot {
+        if !design.mech_joints.get(k)?.kind.table().axial_turn() {
             return None;
         }
         if k == self.j {
@@ -500,7 +497,7 @@ impl Turned {
         let rate = c.rate(design, self.j, &|s| self.is_still(s))?;
         let spin = Spin::of(k, rate, c.racks.len() > 1);
         Some(match design.mech_joints[self.j].kind {
-            MechKind::Pivot => spin.exactly(c.turns_with(self.j)),
+            kind if kind.table().axial_turn() => spin.exactly(c.turns_with(self.j)),
             _ => spin,
         })
     }
@@ -555,7 +552,7 @@ pub(super) fn fastest(design: &Design, graph: &AssemblyGraph, j: usize) -> (f64,
     let walk = FastWalk::led_by(design, graph, &crate::mechanism::drawn(design), &[j]);
     let rates = walk.couplings.iter().filter(|c| c.follows(j));
     let own = match design.mech_joints.get(j).map(|m| m.kind) {
-        Some(MechKind::Pivot) => 1.0,
+        Some(kind) if kind.table().axial_turn() => 1.0,
         _ => 0.0,
     };
     rates

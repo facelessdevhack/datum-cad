@@ -25,6 +25,7 @@ use crate::assembly::Transform;
 use crate::diag::{Diagnostic, Label};
 use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
 use crate::path_rail::ON_RACK_MM;
+use crate::joint_table::Law;
 
 mod follow;
 pub(crate) mod gears;
@@ -36,14 +37,7 @@ use gears::Coupling;
 
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
-    match kind {
-        MechKind::Pivot
-        | MechKind::Flexure { .. }
-        | MechKind::Slide
-        | MechKind::Rail
-        | MechKind::PathRail { .. } => 1,
-        MechKind::Rest => 3,
-    }
+    kind.table().motions().len()
 }
 
 /// The POSE coordinates of mechanism joint `j`: its `at` value, else `0` (the modeled
@@ -55,7 +49,7 @@ pub fn pose_value(design: &Design, j: usize) -> Vec<f64> {
     let n = coordinate_count(spec.kind);
     let mut q = vec![0.0; n];
     if let (Some(at), Some(slot)) = (spec.at, q.first_mut()) {
-        if spec.kind != MechKind::Rest {
+        if !spec.kind.table().support {
             *slot = at;
         }
     }
@@ -69,47 +63,36 @@ pub fn joint_motion(design: &Design, j: usize, q: &[f64]) -> Transform {
     let Some(spec) = design.mech_joints.get(j) else {
         return Transform::IDENTITY;
     };
-    let at = |i: usize| q.get(i).copied().unwrap_or(0.0);
-    match spec.kind {
-        MechKind::Pivot => rot_z_transform(at(0)),
-        MechKind::Flexure { .. } => crate::spring::flexure::for_joint(design, j)
-            .map_or(Transform::IDENTITY, |hinge| hinge.motion(at(0))),
-        MechKind::Slide | MechKind::Rail => Transform::translation(0.0, 0.0, at(0)),
-        MechKind::PathRail { rail } => design
-            .path_rails
-            .get(rail)
-            .map_or(Transform::IDENTITY, |r| r.motion(at(0))),
-        MechKind::Rest => {
-            Transform::translation(at(0), at(1), 0.0).compose(&rot_z_transform(at(2)))
-        }
+    let table = spec.kind.table();
+    let first = q.first().copied().unwrap_or(0.0);
+    match table.law {
+        Law::Axes => table.transform(q),
+        Law::Flexure => crate::spring::flexure::for_joint(design, j)
+            .map_or(Transform::IDENTITY, |hinge| hinge.motion(first)),
+        Law::Path => spec.kind.path().and_then(|i| design.path_rails.get(i))
+            .map_or(Transform::IDENTITY, |r| r.motion(first)),
     }
 }
 
 /// The SHOWN value of joint `j`'s first coordinate `v`: a `rail_along`'s absolute arc length
 /// (its coordinate is the travel from the modeled pose), every other joint's `v` itself.
 pub fn shown_value(design: &Design, j: usize, v: f64) -> f64 {
-    match design.mech_joints.get(j).map(|m| m.kind) {
-        Some(MechKind::PathRail { rail }) => design.path_rails.get(rail).map_or(v, |r| r.shown(v)),
-        _ => v,
-    }
+    design.mech_joints.get(j).and_then(|m| m.kind.path())
+        .and_then(|rail| design.path_rails.get(rail)).map_or(v, |r| r.shown(v))
 }
 
 /// The value `v` of joint `j`'s first coordinate in the words of a report.
 fn reported(design: &Design, j: usize, v: f64) -> String {
     match design.mech_joints.get(j).map(|m| m.kind) {
         Some(kind) if kind.is_angular() => format!("{:.3}°", v.to_degrees()),
-        Some(MechKind::PathRail { .. }) => format!("s = {:.4}mm", shown_value(design, j, v)),
+        Some(kind) if kind.path().is_some() => format!("s = {:.4}mm", shown_value(design, j, v)),
         _ => format!("{v:.4}mm"),
     }
 }
 
 /// A pure rotation by `angle` radians about `+Z`.
 pub fn rot_z_transform(angle: f64) -> Transform {
-    let (s, c) = angle.sin_cos();
-    Transform {
-        rot: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
-        trans: [0.0, 0.0, 0.0],
-    }
+    crate::joint_table::rotation(2, angle)
 }
 
 /// How far a loop-closing connector is from closed: the second operand's WORLD mate frame
@@ -129,29 +112,7 @@ pub fn rot_z_transform(angle: f64) -> Transform {
 /// A relative rotation that is no proper rotation ([`Transform::axis_angle`] is `None`) has
 /// no angle to read: it is `f64::INFINITY` (the loop never reads closed), never `0`.
 pub fn closure_residual(kind: ConnectorKind, want: &Transform, got: &Transform) -> (f64, f64) {
-    let d = [
-        got.trans[0] - want.trans[0],
-        got.trans[1] - want.trans[1],
-        got.trans[2] - want.trans[2],
-    ];
-    let z = want.z_axis();
-    let along = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
-    let full = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    let lateral = (full * full - along * along).max(0.0).sqrt();
-    let zg = got.z_axis();
-    let tilt = (z[0] * zg[0] + z[1] * zg[1] + z[2] * zg[2])
-        .clamp(-1.0, 1.0)
-        .acos();
-    let Some((_, rel_angle)) = want.inverse().compose(got).axis_angle() else {
-        return (full, f64::INFINITY);
-    };
-    match kind {
-        ConnectorKind::Pivot { .. } => (full, tilt),
-        ConnectorKind::Slide { .. } => (lateral, tilt),
-        ConnectorKind::Rail { .. } => (lateral, tilt.max(rel_angle)),
-        ConnectorKind::Rest { .. } => (along.abs(), tilt),
-        _ => (full, rel_angle),
-    }
+    kind.table().residual(want, got)
 }
 
 /// Trace a `screw(...)` operand back to the printed-thread feature it was placed from,
@@ -222,10 +183,7 @@ pub fn disengage_travel(design: &Design, ci: usize, q: f64, dir: f64) -> Option<
     let conn = design.connectors.get(ci)?;
     let (g0, g1) = engaged_span(design, conn.a)?;
     let (c0, c1) = engaged_span(design, conn.b)?;
-    let shift = match conn.kind {
-        ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => q,
-        _ => 0.0,
-    };
+    let shift = if conn.kind.table().intended().contains(crate::ir::Dof::Tz) { q } else { 0.0 };
     let (c0, c1) = (c0 + shift, c1 + shift);
     Some(if dir > 0.0 { g1 - c0 } else { c1 - g0 }.max(0.0))
 }
@@ -279,7 +237,7 @@ pub fn check_diagnostics(design: &Design) -> Vec<crate::diag::Diagnostic> {
 
 /// The characteristic length (mm) that weighs a rotation residual against a position
 /// residual (an angle error of 1e-3 rad counts like 0.01 mm).
-const ROT_SCALE_MM: f64 = 10.0;
+pub(crate) const ROT_SCALE_MM: f64 = 10.0;
 /// Converged when every position residual is below this (mm) and every scaled rotation
 /// residual too.
 const CONVERGED_MM: f64 = 1e-9;
@@ -412,7 +370,7 @@ impl CutEdge {
     fn read(&self, design: &Design, j: usize, p: &[Option<Transform>], guess: f64) -> Option<f64> {
         let a = p.get(self.member_a).copied()??.compose(&self.f_a);
         let b = p.get(self.member_b).copied()??.compose(&self.f_b);
-        let read = read_coordinates(design, j, &a.inverse().compose(&b), Some(guess));
+        let read = read_coordinates(design, j, &a.inverse().compose(&b), Some(guess))?;
         read.first().copied()
     }
 
@@ -480,7 +438,7 @@ pub(crate) fn drive_pose<'d>(
     String,
 > {
     use crate::assembly::{path_transform, world_interface_frame};
-    let Some(MechKind::PathRail { rail }) = design.mech_joints.get(d.rail_joint).map(|m| m.kind)
+    let Some(rail) = design.mech_joints.get(d.rail_joint).and_then(|m| m.kind.path())
     else {
         return Err("its rail is not a `rail_along`".into());
     };
@@ -675,7 +633,7 @@ impl FastWalk {
                 .kind
                 .mech_joint()
                 .and_then(|j| design.mech_joints.get(j))
-                .filter(|m| m.kind != MechKind::Rest)
+                .filter(|m| !m.kind.table().support)
                 .and_then(|m| m.at);
             cuts.push(CutEdge {
                 connector: ci,
@@ -691,10 +649,8 @@ impl FastWalk {
                     .kind
                     .mech_joint()
                     .and_then(|j| crate::spring::flexure::for_joint(design, j)),
-                path: match conn.kind.mech_joint().map(|j| design.mech_joints[j].kind) {
-                    Some(MechKind::PathRail { rail }) => design.path_rails.get(rail).cloned(),
-                    _ => None,
-                },
+                path: conn.kind.mech_joint().and_then(|j| design.mech_joints.get(j)?.kind.path())
+                    .and_then(|rail| design.path_rails.get(rail)).cloned(),
             });
         }
         let couplings = if design.rack_drives.is_empty() && graph.gears.is_empty() {
@@ -1039,10 +995,10 @@ impl StaticsWalk {
                 use VirtualAxis::*;
                 let axes: &[_] = match conn.kind {
                     ConnectorKind::Nested => &[NestLift, Spin],
-                    ConnectorKind::Rest { .. } => &[Lift, TiltX, TiltY],
+                    kind if kind.table().support => &[Lift, TiltX, TiltY],
                     ConnectorKind::Dovetail { .. } => &[Lift],
-                    ConnectorKind::Slide { .. }
-                    | ConnectorKind::Bolted { .. }
+                    kind if kind.table().spin => &[Spin],
+                    ConnectorKind::Bolted { .. }
                     | ConnectorKind::BoltedWithWasher { .. } => &[Spin],
                     _ => &[],
                 };
@@ -1080,7 +1036,7 @@ impl StaticsWalk {
                     continue;
                 }
                 coordinates.push((joint, c));
-                if spec.kind != MechKind::Rest {
+                if !spec.kind.table().support {
                     if let Some(target) = driver(joint, c, spec.at) {
                         drivers.push((joint, c, target));
                     }
@@ -1092,7 +1048,7 @@ impl StaticsWalk {
                 if design
                     .mech_joints
                     .get(j)
-                    .is_some_and(|s| s.kind != MechKind::Rest)
+                    .is_some_and(|s| !s.kind.table().support)
                 {
                     cut.at = driver(j, 0, cut.at);
                 }
@@ -1240,61 +1196,23 @@ impl StaticsWalk {
             rows.clear();
             constrained_components(c.kind, &e, c.at, rows);
             for (i, &v) in rows.iter().enumerate() {
-                let (kind, scale) = match (c.kind, c.joint, i) {
-                    (ConnectorKind::Nested, _, 2) => (
-                        StaticsConstraint::NestLift {
-                            connector: c.connector,
-                        },
-                        1.0,
-                    ),
-                    (ConnectorKind::Dovetail { .. }, _, 2) => (
-                        StaticsConstraint::UnmodeledReaction {
-                            connector: c.connector,
-                        },
-                        1.0,
-                    ),
-                    (ConnectorKind::Nested, _, 5)
-                    | (
-                        ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. },
-                        _,
-                        5,
-                    )
-                    | (ConnectorKind::Rest { .. }, _, _) => (
-                        StaticsConstraint::UnmodeledReaction {
-                            connector: c.connector,
-                        },
-                        if i == 0 { 1.0 } else { ROT_SCALE_MM },
-                    ),
-                    (
-                        ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. },
-                        Some(joint),
-                        5,
-                    ) => (
-                        StaticsConstraint::Driver {
-                            joint,
-                            component: 0,
-                        },
-                        ROT_SCALE_MM,
-                    ),
-                    (ConnectorKind::Slide { .. }, Some(joint), 4)
-                    | (ConnectorKind::Rail { .. }, Some(joint), 5) => (
-                        StaticsConstraint::Driver {
-                            joint,
-                            component: 0,
-                        },
-                        1.0,
-                    ),
-                    _ => {
-                        let rotational = match c.kind {
-                            ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => i >= 2,
-                            _ => i >= 3,
-                        };
-                        (
-                            StaticsConstraint::Closure,
-                            if rotational { ROT_SCALE_MM } else { 1.0 },
-                        )
+                let table = c.kind.table();
+                let (p, r) = table.rows();
+                let mut angular = i >= p;
+                let kind = match (c.kind, c.joint, i) {
+                    (ConnectorKind::Nested, _, 2) => StaticsConstraint::NestLift { connector: c.connector },
+                    (ConnectorKind::Dovetail { .. }, _, 2)
+                    | (ConnectorKind::Nested | ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. }, _, 5) =>
+                        StaticsConstraint::UnmodeledReaction { connector: c.connector },
+                    _ if table.support => StaticsConstraint::UnmodeledReaction { connector: c.connector },
+                    (_, Some(joint), _) if i >= p+r => {
+                        let component = i-p-r;
+                        angular = table.motions().get(component).is_some_and(|m| m.angular());
+                        StaticsConstraint::Driver { joint, component }
                     }
+                    _ => StaticsConstraint::Closure,
                 };
+                let scale = if angular { ROT_SCALE_MM } else { 1.0 };
                 out.push((kind, v / scale));
             }
         }
@@ -1436,58 +1354,13 @@ fn relative(solved: &crate::assembly::SolveResult, a: usize, b: usize) -> Transf
 /// to close (positions in mm, rotations × `ROT_SCALE_MM`). A cut joint with a pose `at`
 /// also pins its coordinate.
 fn constrained_components(kind: ConnectorKind, e: &Transform, at: Option<f64>, out: &mut Vec<f64>) {
-    let p = e.trans;
-    let m = &e.rot;
-    let l = ROT_SCALE_MM;
-    let tilt = [m[0][2] * l, m[1][2] * l];
-    let spin = (m[1][0] - m[0][1]) / 2.0 * l;
-    match kind {
-        ConnectorKind::Flexure { .. } => {
-            out.extend_from_slice(&[p[0], p[1], p[2], tilt[0], tilt[1]]);
-            if at.is_some() {
-                out.push(m[1][0].atan2(m[0][0]) * l);
-            }
-        }
-        ConnectorKind::Pivot { .. } => {
-            out.extend_from_slice(&[p[0], p[1], p[2], tilt[0], tilt[1]]);
-            if let Some(a) = at {
-                let th = m[1][0].atan2(m[0][0]);
-                out.push(wrap_angle(th - a) * l);
-            }
-        }
-        ConnectorKind::Slide { .. } => {
-            out.extend_from_slice(&[p[0], p[1], tilt[0], tilt[1]]);
-            if let Some(a) = at {
-                out.push(p[2] - a);
-            }
-        }
-        ConnectorKind::Rail { .. } => {
-            out.extend_from_slice(&[p[0], p[1], tilt[0], tilt[1], spin]);
-            if let Some(a) = at {
-                out.push(p[2] - a);
-            }
-        }
-        ConnectorKind::Rest { .. } => out.extend_from_slice(&[p[2], tilt[0], tilt[1]]),
-        _ => {
-            let rv = [
-                (m[2][1] - m[1][2]) / 2.0 * l,
-                (m[0][2] - m[2][0]) / 2.0 * l,
-                (m[1][0] - m[0][1]) / 2.0 * l,
-            ];
-            out.extend_from_slice(&[p[0], p[1], p[2], rv[0], rv[1], rv[2]]);
-        }
-    }
+    kind.table().components(e, &[at], out);
 }
 
 /// Which rows of [`constrained_components`] are the components of one vector in the frame the
 /// error is read in: `(first row, how many)`.
 fn row_vectors(kind: ConnectorKind) -> [(usize, usize); 2] {
-    match kind {
-        ConnectorKind::Flexure { .. } | ConnectorKind::Pivot { .. } => [(0, 3), (3, 2)],
-        ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => [(0, 2), (2, 2)],
-        ConnectorKind::Rest { .. } => [(1, 2), (1, 0)],
-        _ => [(0, 3), (3, 3)],
-    }
+    kind.table().vectors()
 }
 
 /// An angle wrapped into `(−π, π]`.
@@ -1555,7 +1428,7 @@ pub(crate) fn values_of(
         };
         let m = wa.inverse().compose(&wb);
         let guess = solved.coords.get(j).and_then(|q| q.first().copied());
-        let mut read = read_coordinates(design, j, &m, guess);
+        let Some(mut read) = read_coordinates(design, j, &m, guess) else { continue; };
         if let (Some(true), Some(count), [x]) = (geared.get(j), guess, &mut read[..]) {
             let turns = (count - *x) / std::f64::consts::TAU;
             *x += std::f64::consts::TAU * turns.round();
@@ -1572,24 +1445,20 @@ pub(crate) fn read_coordinates(
     j: usize,
     m: &Transform,
     guess: Option<f64>,
-) -> Vec<f64> {
-    let turn = m.rot[1][0].atan2(m.rot[0][0]);
-    match design.mech_joints[j].kind {
-        MechKind::Pivot | MechKind::Flexure { .. } => vec![turn],
-        MechKind::Slide | MechKind::Rail => vec![m.trans[2]],
-        MechKind::PathRail { rail } => match design.path_rails.get(rail) {
-            Some(r) => vec![r.coordinate(m, guess.unwrap_or(m.trans[2]))],
-            None => vec![m.trans[2]],
-        },
-        MechKind::Rest => vec![m.trans[0], m.trans[1], turn],
+) -> Option<Vec<f64>> {
+    let kind = design.mech_joints.get(j)?.kind;
+    if let Some(rail) = kind.path() {
+        let r = design.path_rails.get(rail)?;
+        return Some(vec![r.coordinate(m, guess.unwrap_or(m.trans[2]))]);
     }
+    kind.table().read(m)
 }
 
 /// A coordinate `x` of joint `spec` as its range has it: a pivot's turn is the same a full turn
 /// further, so it is taken nearest to the middle of the range.
 pub(crate) fn near_range(spec: &crate::ir::MechJoint, x: f64) -> f64 {
     match spec.range {
-        Some((lo, hi)) if spec.kind == MechKind::Pivot => {
+        Some((lo, hi)) if spec.kind.table().periodic(0) => {
             let mid = (lo + hi) / 2.0;
             mid + wrap_angle(x - mid)
         }
@@ -1616,7 +1485,7 @@ pub fn range_diagnostics(
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
         };
-        let ConnectorKind::Rest { joint } = conn.kind else {
+        let Some(joint) = conn.kind.mech_joint().filter(|_| conn.kind.table().support) else {
             continue;
         };
         let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)
@@ -2054,7 +1923,7 @@ fn geometric_pose(
 ) -> PoseSolution {
     let drawn = drawn(design);
     let mut fixed: Vec<Vec<bool>> = (design.mech_joints.iter().zip(&drawn))
-        .map(|(m, q)| vec![m.at.is_some() && m.kind != MechKind::Rest; q.len()])
+        .map(|(m, q)| vec![m.at.is_some() && !m.kind.table().support; q.len()])
         .collect();
     let set: Vec<usize> = overrides.iter().map(|o| o.0).collect();
     let walk = FastWalk::led_by(design, graph, &drawn, &set);
@@ -2091,7 +1960,7 @@ fn geometric_pose(
             let way = |cut: &CutEdge| {
                 let j = cut.joint?;
                 let driven =
-                    design.mech_joints.get(j)?.kind != MechKind::Rest && *fixed.get(j)?.first()?;
+                    !design.mech_joints.get(j)?.kind.table().support && *fixed.get(j)?.first()?;
                 driven.then_some((*from.get(j)?.first()?, *to.get(j)?.first()?))
             };
             walk.cuts.iter().map(way).collect()
@@ -2207,7 +2076,7 @@ fn standing(spec: &crate::ir::MechJoint, x: f64) -> f64 {
 fn asked(spec: &crate::ir::MechJoint, x: f64, v: f64) -> f64 {
     let next = x + wrap_angle(v - x);
     let meant = match spec.range {
-        _ if spec.kind != MechKind::Pivot => true,
+        _ if !spec.kind.table().periodic(0) => true,
         Some(_) => holds(spec, v),
         None => (next - x).abs() > 1e-9,
     };
@@ -2428,7 +2297,7 @@ pub(crate) fn solve_dense(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
 
 /// The numeric rank of a row-major `m × n` matrix (Gaussian elimination with full
 /// column pivot search per step; tolerance relative to the largest entry).
-fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
+pub(crate) fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
     let mut w = a.to_vec();
     let scale = w.iter().fold(0.0_f64, |s, v| s.max(v.abs()));
     if scale == 0.0 {

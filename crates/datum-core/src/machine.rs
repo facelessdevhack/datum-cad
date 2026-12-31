@@ -74,10 +74,10 @@ pub fn joints(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> V
                 interfaces: [name(c.a), name(c.b)],
                 point: frame.map(|f| f.trans),
                 axis: frame
-                    .filter(|_| !matches!(spec.kind, MechKind::PathRail { .. }))
+                    .filter(|_| spec.kind.path().is_none())
                     .map(|f| std::array::from_fn(|i| f.rot[i][2])),
                 value: (values.get(joint).copied().flatten())
-                    .filter(|_| spec.kind != MechKind::Rest),
+                    .filter(|_| !spec.kind.table().support),
                 span: spec.span,
             })
         })

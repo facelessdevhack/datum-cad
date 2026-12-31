@@ -1655,6 +1655,7 @@ impl Checker {
                 }
             },
             // A retained joint's features and attachment dimensions (W5).
+            Type::JointRef => Type::MotionRef,
             Type::Joint => match field_name {
                 "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" | "tongue" | "seat"
                 | "slot" => Type::Solid,
@@ -2994,12 +2995,11 @@ impl Checker {
             }
             _ => unreachable!("is_reserved_callee gate is exhaustive"),
         }
-        // `provide(...)` returns the interface it registers (`let seat = provide(...);`),
-        // so a face that carries several LOCATED interfaces can name each one.
-        if name == "provide" {
-            return Type::Face;
+        match name {
+            "provide" => Type::Face,
+            "pivot" | "slide" | "rail" | "rail_along" | "rest" => Type::JointRef,
+            _ => Type::Unit,
         }
-        Type::Unit
     }
 
     /// Type-check a retained-joint builder (W5):
