@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use datum_core::assembly::Transform;
-use datum_core::drag::{self, Drag, End, Grab, Mobility, Moved, Numbers, Refused};
+use datum_core::drag::{self, Drag, End, GlideEdge, Grab, Mobility, Moved, Numbers, Refused};
 use datum_core::ir::ShapeId;
 use datum_core::joints::{JointName, JointReport, JointValue, SetBy};
 use datum_core::mechanism::joint_values;
@@ -76,6 +76,8 @@ struct Mechanism {
     /// The joints of the emitted assemblies by number, with their names.
     joints: BTreeMap<usize, JointName>,
     limits: BTreeMap<usize, Limit>,
+    /// One for each of [`Machine::glide`].
+    glide: Vec<GlideEdge>,
     /// `None`: nothing in it moves.
     shapes: Option<Shapes>,
 }
@@ -559,6 +561,9 @@ impl Mechanism {
             moved: with_parts,
             squeezed,
             pale,
+            turns: (self.glide.iter())
+                .map(|edge| edge.turned(&drag.home().coordinates, &at))
+                .collect(),
             values: drag.rows().iter().map(|row| value(row.joint)).collect(),
             left: moved.left,
             end,
@@ -658,6 +663,7 @@ fn mechanism(
             .map(|(name, j)| (*j, name.clone()))
             .collect(),
         limits: BTreeMap::new(),
+        glide: Vec::new(),
         shapes: None,
     };
     let mut machine = Machine {
@@ -753,15 +759,17 @@ fn mechanism(
                 with.push(node);
             }
         }
-        for (parent, child, origin) in drag.glide_tree() {
-            if let Some(&parent) = mechanism.nodes[parent].first() {
-                machine
-                    .glide
-                    .extend(along[child].iter().map(|&node| proto::GlideLink {
+        for edge in drag.glide_tree() {
+            if let Some(&parent) = mechanism.nodes[edge.parent].first() {
+                for &node in &along[edge.child] {
+                    machine.glide.push(proto::GlideLink {
                         parent,
                         node,
-                        origin,
-                    }));
+                        origin: edge.origin,
+                        axis: edge.axis,
+                    });
+                    mechanism.glide.push(edge.clone());
+                }
             }
         }
         mechanism.shapes = Some(shapes);
@@ -1033,11 +1041,13 @@ fn main() {
             value: 26.0,
             from: machine.home.clone(),
         });
+        let Stand { moved, turns, .. } = stand.unwrap();
         let goal = Arrangement {
-            moved: stand.unwrap().moved,
+            moved,
             ..Arrangement::default()
         };
-        let mid = Arrangement::default().toward_linked(&goal, 0.5, machine.glide.iter());
+        let links = machine.glide.iter().zip(turns);
+        let mid = Arrangement::default().toward_linked(&goal, 0.5, links);
         for node in [carriage, pinion] {
             let axis = mid.pose(node).unwrap().point([260.0, 0.0, 5.0]);
             for (got, want) in axis.into_iter().zip([263.0, 0.0, 5.0]) {
@@ -1047,6 +1057,53 @@ fn main() {
         // 6 mm on a 6 mm pitch radius: half a radian by the middle.
         let turn = mid.pose(pinion).unwrap().turn[2].abs();
         assert!((turn - 0.25f64.sin()).abs() < 1e-3, "{turn}");
+    }
+
+    /// Between two answers every part is drawn where an answer for that value of the row has it.
+    fn glides_as_it_moves(motion: &Motion, [a, b]: [f64; 2]) {
+        let machine = &motion.movable.machines[0];
+        let to = |value: f64| {
+            let stand = row_to(motion, 0, 0, value, &machine.home);
+            assert_eq!(stand.end, StandEnd::Reached, "{value}: {}", stand.left);
+            let moved = stand.moved.clone();
+            let there = Arrangement {
+                moved,
+                ..Arrangement::default()
+            };
+            (there, stand.turns)
+        };
+        let ((from, before), (goal, after)) = (to(a), to(b));
+        let by = after.iter().zip(&before).map(|(b, a)| b - a);
+        let links: Vec<_> = machine.glide.iter().zip(by).collect();
+        for t in [0.1, 0.5, 0.77] {
+            let drawn = from.toward_linked(&goal, t, links.iter().copied());
+            let (stands, _) = to(a + (b - a) * t);
+            for part in &machine.parts {
+                let [drawn, stands] =
+                    [&drawn, &stands].map(|a| a.pose(part.node).copied().unwrap_or(Pose::STILL));
+                for point in [[0.0; 3], [30.0, 0.0, 5.0], [0.0, 30.0, -5.0]] {
+                    let (got, want) = (drawn.point(point), stands.point(point));
+                    let off = (0..3).map(|k| (got[k] - want[k]).abs()).fold(0.0, f64::max);
+                    assert!(off < 1e-4, "{a} to {b} at {t}: {part:?} is {off} mm off");
+                }
+            }
+        }
+    }
+
+    // Value: protects=a pinion, a planet and the shaft of a gearbox are drawn on the way they turn, however far one answer
+    // is from the next; fails_when=the turns of an answer are missing, in another order than the links or of the wrong
+    // sense; why_new=#640; seam=the motion child, with the real kernel
+    #[test]
+    fn between_two_answers_gears_are_drawn_the_way_they_turn_640() {
+        // The rail as drawn stands at 20 mm: 22 mm is the way of the issue, 210 degrees.
+        let rack = built_of(GEAR, BuildArgs::default()).motion().unwrap();
+        glides_as_it_moves(&rack, [20.0, 42.0]);
+        glides_as_it_moves(&rack, [45.0, 15.0]);
+        // The hand of the example; its crank turns 12.25 times as far.
+        let example = include_str!("../../../../examples/planetary_gearbox.datum");
+        let gearbox = built_of(example, BuildArgs::default()).motion().unwrap();
+        glides_as_it_moves(&gearbox, [0.0, 25.0]);
+        glides_as_it_moves(&gearbox, [28.0, 3.0]);
     }
 
     // Value: protects=after a release the yoke still moves over its whole lift, a motor whose range

@@ -1270,3 +1270,78 @@ fn main() {{
         assert_eq!(shut.end, End::Reached, "{of}");
     }
 }
+
+/// Ring 60 on the base, sun 24 and a planet of 18 between them. The planet's axle turns in the carrier, about an axis that
+/// points down, so the joint is seen from its other side.
+const PLANETARY: &str = r#"
+fn low(d: Length) -> Solid { return cylinder(d, 4mm, datum_z()); }
+fn down(d: Length) -> Solid { return move(rotate(low(d), 1, 0, 0, 180deg), 21mm, 0mm, 14mm); }
+fn main() {
+    process fdm;
+    let ring = ring_gear(1mm, 60, 20deg, 4mm, 72mm, 0deg, 0.05mm);
+    let base = fuse(cylinder(72mm, 3mm, datum_z()), ring, cylinder(4mm, 20mm, datum_z())); base.name = "base";
+    let teeth = rotate(spur_gear(1mm, 24, 20deg, 4mm, 0.05mm), 0, 0, 1, 7.5deg);
+    let sun = cut(teeth, low(4.6mm)); sun.name = "sun";
+    let carrier = move(cylinder(56mm, 4mm, datum_z()), 0mm, 0mm, 10mm); carrier.name = "carrier";
+    let planet = fuse(move(spur_gear(1mm, 18, 20deg, 4mm, 0.05mm), 21mm, 0mm, 0mm), down(4mm)); planet.name = "planet";
+    let high = move(low(4mm), 0mm, 0mm, 10mm);
+    pivot(provide(base.c, Seat { d: 4mm }, high), provide(carrier.c, Seat { d: 4.6mm }, high), 0deg, 360deg);
+    pivot(provide(base.s, Seat { d: 4mm }, low(4mm)), provide(sun.s, Seat { d: 4.6mm }, low(4mm)));
+    pivot(provide(planet.p, Seat { d: 4mm }, down(4mm)), provide(carrier.p, Seat { d: 4.6mm }, down(4mm)));
+    gear_drive(sun, planet);
+    gear_drive(ring, planet);
+    emit assembly(base, carrier, sun, planet);
+}
+"#;
+
+// Value: protects=the page is told how far every gear has turned, whole turns with it, the right way round also for a joint
+// that is seen from its other side; fails_when=a turn is read off the frames, or its sense is that of the joint;
+// why_new=#640; seam=Drag
+#[test]
+fn a_glide_tree_counts_the_turns_of_every_gear_640() {
+    let machine = machine(PLANETARY);
+    let drag = machine.drag();
+    let edges: Vec<GlideEdge> = drag.glide_tree().collect();
+    let home = &drag.home().coordinates;
+    let edge = |name: &str| {
+        let member = machine.member(name);
+        edges.iter().find(|e| e.child == member).expect("an edge")
+    };
+    // Willis with the ring held: the sun turns 1 + 60 / 24 times for the carrier, the planet 60 / 18 times back
+    // against it. About +Z that is; its axis here points down.
+    let wanted = [
+        ("carrier", "base", 1.0, 1.0),
+        ("sun", "base", 1.0, 3.5),
+        ("planet", "carrier", -1.0, 60.0 / 18.0),
+    ];
+    for degrees in [30.0, 100.0, 360.0] {
+        let turned: f64 = f64::to_radians(degrees);
+        let mut there = home.clone();
+        there[0][0] = turned;
+        let pose = drag.pose_of(&there).expect("a pose");
+        for (name, parent, up, ratio) in wanted {
+            let edge = edge(name);
+            assert_eq!(edge.parent, machine.member(parent));
+            assert!((edge.axis[2] - up).abs() < 1e-12, "{name}: {:?}", edge.axis);
+            let by = edge.turned(home, &pose.coordinates);
+            assert!(
+                (by - ratio * turned).abs() < 1e-9,
+                "{name}: {by} for {turned}"
+            );
+            let back = edge.turned(&pose.coordinates, home);
+            assert!((back + by).abs() < 1e-12, "{name}: {back}");
+        }
+        // And it is where the parts are: the planet's far tooth, turned about the middle and about its own pin by hand.
+        let planet = pose.members[machine.member("planet")].expect("placed");
+        let home = drag.home().members[machine.member("planet")].expect("placed");
+        let own = turned - 60.0 / 18.0 * turned;
+        let got = planet.compose(&home.inverse()).apply([31.0, 0.0, 0.0]);
+        let want = [
+            21.0 * turned.cos() + 10.0 * own.cos(),
+            21.0 * turned.sin() + 10.0 * own.sin(),
+            0.0,
+        ];
+        let off = (0..3).map(|k| (got[k] - want[k]).abs()).fold(0.0, f64::max);
+        assert!(off < 1e-9, "{degrees}: {got:?}, by hand {want:?}");
+    }
+}

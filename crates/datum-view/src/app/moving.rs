@@ -17,12 +17,13 @@
 //! glides from one answer to the next.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use datum_view_proto::{
-    read_from_file, Answer, Arrangement, ClientMsg, Coordinates, JointPin, MachineRow, Movable,
-    MoveRow, Moves, PartMoves, Pull, Query, QueryError, RowOf, Scene, Settle, Settled, Sight,
-    Stand, StandEnd,
+    read_from_file, Answer, Arrangement, ClientMsg, Coordinates, JointPin, Machine, MachineRow,
+    Movable, MoveRow, Moves, PartMoves, Pull, Query, QueryError, RowOf, Scene, Settle, Settled,
+    Sight, Stand, StandEnd,
 };
 
 use super::toasts::Tone;
@@ -147,7 +148,7 @@ enum By {
 struct Before {
     at: Option<Coordinates>,
     values: Option<Vec<f64>>,
-    stands: Option<Arrangement>,
+    stands: Option<Stands>,
     led: BTreeMap<String, usize>,
     /// [`Moving::wanted`] of its rows.
     wanted: Vec<(u32, f64)>,
@@ -188,10 +189,58 @@ struct Settling {
     start: Coordinates,
 }
 
+/// What of a machine is not as the scene has it.
+#[derive(Clone, Debug, Default)]
+struct Stands {
+    parts: Arrangement,
+    turns: Turns,
+}
+
+/// [`Stand::turns`]
+type Turns = Vec<f64>;
+
+/// How the whole view stands.
+#[derive(Clone, Debug, Default)]
+struct Posed {
+    parts: Arrangement,
+    /// Per machine. One that is not here is as the scene has it.
+    turns: BTreeMap<usize, Turns>,
+}
+
+impl Posed {
+    fn turn(&self, machine: usize, link: usize) -> f64 {
+        let turns = self.turns.get(&machine);
+        turns.and_then(|t| t.get(link)).copied().unwrap_or(0.0)
+    }
+
+    /// Part of the way to another one, from 0 to 1.
+    fn toward(&self, to: &Posed, t: f64, machines: &[Machine]) -> Posed {
+        let links = machines.iter().enumerate().flat_map(|(m, machine)| {
+            let links = machine.glide.iter().enumerate();
+            links.map(move |(k, link)| (link, to.turn(m, k) - self.turn(m, k)))
+        });
+        let turns = machines.iter().enumerate().map(|(m, machine)| {
+            let at = |k| self.turn(m, k) + (to.turn(m, k) - self.turn(m, k)) * t;
+            (m, (0..machine.glide.len()).map(at).collect())
+        });
+        Posed {
+            turns: turns.collect(),
+            parts: self.parts.toward_linked(&to.parts, t, links),
+        }
+    }
+}
+
 struct Glide {
-    from: Arrangement,
+    from: Posed,
     start: f64,
     over: f64,
+}
+
+impl Glide {
+    /// How much of it is done.
+    fn part(&self, now: f64) -> f64 {
+        ((now - self.start) / self.over).clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Default)]
@@ -213,11 +262,11 @@ pub struct Moving {
     /// Per machine, where it is now, what its rows are, and what stands apart.
     at: BTreeMap<usize, Coordinates>,
     values: BTreeMap<usize, Vec<f64>>,
-    stands: BTreeMap<usize, Arrangement>,
+    stands: BTreeMap<usize, Stands>,
     /// By parameter, the machine it was changed in last. In the others only a build changes it.
     led: BTreeMap<String, usize>,
     glide: Option<Glide>,
-    goal: Arrangement,
+    goal: Posed,
     /// Per machine, what moves it: the hand, which has one at most, or a row, and what was let go
     /// and is still on its way.
     drags: BTreeMap<usize, Drag>,
@@ -722,14 +771,14 @@ impl Moving {
         self.stands.clear();
         self.led.clear();
         self.glide = None;
-        self.goal = Arrangement::default();
+        self.goal = Posed::default();
         std::mem::take(&mut self.shown).displaces()
     }
 
     /// Move there from where it is now, in `over` seconds.
     fn stand_at(&mut self, now: f64, over: f64) {
         let mut goal = Arrangement::default();
-        for stands in self.stands.values() {
+        for Stands { parts: stands, .. } in self.stands.values() {
             goal.moved.extend(&stands.moved);
             goal.squeezed.extend(&stands.squeezed);
             goal.pale.extend(&stands.pale);
@@ -739,32 +788,41 @@ impl Moving {
         goal.squeezed.sort_by_key(|s| s.node);
         goal.pale.sort_unstable();
         goal.pale.dedup();
+        let turns = self.stands.iter().map(|(m, s)| (*m, s.turns.clone()));
+        let goal = Posed {
+            parts: goal,
+            turns: turns.collect(),
+        };
         self.glide = (over > 0.0).then(|| Glide {
-            from: self.arrangement(now),
+            from: self.posed(now),
             start: now,
             over,
         });
         self.goal = goal;
     }
 
-    fn arrangement(&self, now: f64) -> Arrangement {
-        match &self.glide {
-            Some(g) => {
-                let links = self
-                    .movable
-                    .iter()
-                    .flat_map(|m| &m.machines)
-                    .flat_map(|m| &m.glide);
-                g.from
-                    .toward_linked(&self.goal, ((now - g.start) / g.over).max(0.0), links)
-            }
-            None => self.goal.clone(),
+    /// A build counts turns anew: the whole ones by which its numbers differ from those `before` are no
+    /// way that anything turns.
+    fn count_anew(&mut self, machine: usize, before: &[f64]) {
+        let Some(glide) = &mut self.glide else { return };
+        let there = self.goal.turns.get(&machine).into_iter().flatten();
+        let from = glide.from.turns.entry(machine).or_default();
+        for ((from, before), there) in from.iter_mut().zip(before).zip(there) {
+            *from += ((there - before) / TAU).round() * TAU;
         }
+    }
+
+    fn posed(&self, now: f64) -> Posed {
+        let Some(glide) = &self.glide else {
+            return self.goal.clone();
+        };
+        let machines = self.movable.as_ref().map_or(&[][..], |m| &m.machines);
+        glide.from.toward(&self.goal, glide.part(now), machines)
     }
 
     /// How the view is to stand, if that is another way than it was last told.
     pub fn pose(&mut self, now: f64) -> Option<Arrangement> {
-        let next = self.arrangement(now);
+        let next = self.posed(now).parts;
         if self.glide.as_ref().is_some_and(|g| now - g.start >= g.over) {
             self.glide = None;
         }
@@ -907,11 +965,14 @@ impl Moving {
         }
         self.at.insert(machine, stand.at);
         self.values.insert(machine, stand.values);
-        let stands = Arrangement {
-            moved: stand.moved,
-            squeezed: stand.squeezed,
-            pale: stand.pale,
-            ..Arrangement::default()
+        let stands = Stands {
+            parts: Arrangement {
+                moved: stand.moved,
+                squeezed: stand.squeezed,
+                pale: stand.pale,
+                ..Arrangement::default()
+            },
+            turns: stand.turns,
         };
         self.stands.insert(machine, stands);
         self.stand_at(now, over);
@@ -995,7 +1056,9 @@ impl Moving {
                 other_side,
             })) => {
                 self.set_no_more(machine);
+                let before = self.goal.turns.get(&machine).cloned().unwrap_or_default();
                 self.take(machine, (**stands).clone(), now, GLIDE[1]);
+                self.count_anew(machine, &before);
                 Some(Effect::Build {
                     machine,
                     numbers: Numbers {
