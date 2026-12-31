@@ -2281,7 +2281,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     (radians) further round in the hand of the thread.
   - The flanks are involute helicoids (form ZI), not straight lines along the axis: only these turn a `helical_gear`, which is
     not hollow, evenly.
-  - `connect` and `rack_drive` refuse a worm: place both parts with `move` and `rotate`. Here the middles of both stand on the
+  - `gear_drive(screw, wheel)` turns the one by the other and looks at their teeth (§9.5); `examples/worm_drive.datum` is a whole
+    machine. `connect` and `rack_drive` refuse a worm: place both parts with `move` and `rotate`. Here the middles of both stand on the
     line between the shafts, a thread of the worm in a space of the wheel (for an odd number of teeth without the
     `180deg / teeth`). Turned by `a` about its `+Z`, the worm turns the wheel by `a · starts / teeth` about its own:
     ```
@@ -4130,7 +4131,8 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   it a collision anywhere on the way is a FAIL.
 - **Not checked:** two drives that move at the same time (sun and carrier), as in every machine; gears that are drawn in
   mesh but named in no `gear_drive` (nothing turns the second one, so only a sweep that runs them into each other
-  finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses.
+  finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses. How much the
+  teeth carry, friction, and whether a worm locks itself: datum turns the worm by its wheel in the same way as the wheel by the worm.
 - **Refused or undecided today:** a
   ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`); a pinion that moves a rack (the travel
   turns the pinion, never the other way round); a
@@ -4142,6 +4144,12 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   different turns there is no such way: herringbone gears in one piece stay `no way found for …`, so make one of each two halves
   a part of its own. Not tried: a carrier that slides in while its planets turn on it, and a gear that goes straight while its
   mate turns.
+- **A worm is screwed in** past its wheel, which stands still meanwhile: along its axis by as much as its thread rises in a turn,
+  and the instructions say how many turns and degrees that are, which way round, and how it is held to begin with. Its wheel goes in
+  along its own axis with the little turn that its teeth lean (a degree or two), or straight from the side where its bearings are
+  open there. So leave one of the two a way: a bearing of the worm in a bush that is wider than its threads, or a wheel that goes on its
+  pin before a lid. What the worm carries (a shaft, a collar) comes along; on its way it may turn past nothing that is not round
+  about its axis. Not tried: a worm that is pushed in straight while the wheel turns.
 
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
   travel, a `rail_along`'s arc length, a rest's in-plane `x, y, turn`); 0 is the modeled pose

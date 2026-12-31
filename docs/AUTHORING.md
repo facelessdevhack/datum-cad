@@ -930,7 +930,7 @@ gears: turns for one turn of pivot #1: pivot #0 3.5000, pivot #2 -3.3333, pivot 
 
 These are the gears only: nothing keeps the parts on their pins yet, and the report says so. Two that are complete, with
 their stops and a mounting order: `examples/planetary_gearbox.datum`, two stages in one ring gear, 12.25 : 1, and
-`examples/gear_differential.datum`.
+`examples/gear_differential.datum`. A worm drive: §6.3b.
 
 **Helical teeth** (a `helix_angle` in all of them: opposite signs side by side, the same sign in a ring) run quieter and push along
 their axis, so give every gear a stop on both sides. A helical gear goes in between teeth that are in already only if it turns
@@ -955,6 +955,84 @@ in one piece it has no way in.
 | `E0527 … no turn of it fits both` | the planet stands at a wrong place: carry it round by one of the two angles that are named |
 | `E0529 … lock each other` | outer gears in a closed ring need an even number; or a gear stands still that should have a `pivot` |
 | INDETERMINATE, `pivot(a, b, lo, hi)` is named | the train takes more than 24 turns of its fastest gear to come back: give the pivot that drives a range |
+
+### 6.3b A worm drive, and helical gears on shafts that cross
+
+A worm is a screw that turns a gear on a shaft across its own: a large ratio in one step. With one thread (`starts`) on 40 teeth the
+worm turns 40 times for one turn of the wheel.
+
+- **The same numbers in both:** `worm(module, starts, pressure_angle, length, lead, backlash)` and
+  `helical_gear(module, teeth, pressure_angle, width, lead, backlash)`. The lead angle of the worm is the helix angle of its wheel, the sign (the
+  hand) is the same, too.
+- **The lead angle makes the worm thick or thin:** its pitch radius is `starts · module / (2 · tan(lead))`. Choose the radius and
+  take the angle from it: `lead = atan2(starts · module, 2 · radius)`. The shafts are this radius and that of the wheel,
+  `module · teeth / 2`, apart; `center_distance(worm, wheel)` says the same.
+- **Drawn in place:** the worm on its shaft, the wheel on one across it, the middle of both faces on the line between the shafts. A
+  tooth has to stand in the thread's gap: if it does not, `E0527` says by how much to turn the wheel before it is moved.
+- **Long enough:** the teeth of a worm with one thread at 20° touch within 1.5 modules to either side of its middle, so 5 modules of
+  length do. `datum assembly` looks at the finished parts and says which tooth is missing.
+
+```datum
+struct Fit { d: Length }
+
+// What is drawn on `+Z`, moved to the shaft of the wheel: along `-Y`, 26 mm beside the worm.
+fn on_wheel(s: Solid) -> Solid { return move(rotate(s, 1, 0, 0, 90deg), 26mm, 0mm, 0mm); }
+
+fn main() {
+    process fdm;
+    let z = datum_z();
+    // The worm is to have a pitch radius of 6 mm, starts * module / (2 * tan(lead)); the wheel has 40 * 1 / 2 = 20 mm.
+    let lead = atan2(1mm, 12mm);
+    let thread = move(worm(1mm, 1, 20deg, 16mm, lead, 0.05mm), 0mm, 0mm, -8mm);
+    let teeth = on_wheel(move(helical_gear(1mm, 40, 20deg, 4mm, lead, 0.05mm), 0mm, 0mm, -2mm));
+
+    let pin = move(cylinder(4mm, 18mm, z), 0mm, 0mm, -9mm);
+    let post = move(cylinder(8mm, 20mm, z), 0mm, 0mm, -28mm);
+    let wall = move(box(12mm, 4mm, 36mm), 20mm, 8mm, -31mm);
+    let base = fuse(move(box(60mm, 30mm, 3mm), -10mm, -15mm, -31mm), post, pin, wall, on_wheel(pin));
+
+    let bore = move(cylinder(4.6mm, 18mm, z), 0mm, 0mm, -9mm);
+    let screw = cut(thread, bore);
+    let wheel = cut(teeth, on_wheel(bore));
+    pivot(provide(base.a, Fit { d: 4mm }, pin), provide(screw.bore, Fit { d: 4.6mm }, bore), -180deg, 180deg);
+    pivot(provide(base.b, Fit { d: 4mm }, on_wheel(pin)), provide(wheel.bore, Fit { d: 4.6mm }, on_wheel(bore)));
+    gear_drive(thread, teeth);
+    emit assembly(base, screw, wheel);
+}
+```
+
+`datum assembly` says of the gears, and of putting them in:
+
+```
+PASS: gears `screw` / `wheel` — the finished teeth hold each other over the whole way (-180.00° to 180.00° of the first gear), in one point at a time: contact ratio 1.85, 1 start on 40 teeth, play 0.100mm across the teeth (the first gear turns 11.46° in it, the second 0.29°)
+gears: turns for one turn of pivot #0: pivot #1 0.0250
+2. Lay `wheel` onto its pin on `base` (it turns freely), moving toward +Y.
+3. Hold `screw` turned back from its seat by 141.67° counterclockwise, seen the way it goes, and slide it down (−Z) until its thread begins to meet the teeth of the others. Then screw it in, 5 turns and 141.67° clockwise, while it slides on for 16.94 mm and the others stand still: the thread leads it to its seat. Lay `screw` onto its pin on `base` (it turns from -180° to 180°).
+```
+
+These are the gears only: nothing keeps the two on their pins yet, and the report says so. A worm in a housing, with a crank,
+bearings and stops: `examples/worm_drive.datum`.
+
+- **Put together:** the worm is screwed in past the wheel, or the wheel goes in along its own axis or from the side. Leave one of
+  them a way: in the example the bearing at one end of the worm is a bush wider than its threads.
+- **Held:** a worm needs a stop on both sides, since it pushes along its shaft; the wheel, too. The teeth hold the wheel's angle, not its
+  place on the pin.
+- **A range for the worm:** without one datum would have to turn it as many times as the wheel has teeth, more than it does by itself
+  (INDETERMINATE). One turn (`0deg, 360deg`) brings the next tooth to the place of the last one.
+- **Helical gears on crossed shafts** work in the same way: two `helical_gear`s of the same hand, on shafts at the sum of their helix
+  angles (45° and 45° on shafts at 90°). They touch in a point only. With equal helix angles both have the same numbers; with
+  unequal ones module and pressure angle differ as typed, and `E0526` names those that go with each other.
+- **Not looked at:** how much the teeth carry, friction and wear, and whether the wheel can turn the worm (a worm with a small
+  lead angle usually locks itself). datum turns either of them by the other.
+
+| Message | Change |
+| --- | --- |
+| `E0526 … across its teeth the first gear has a module of …` | the numbers of one gear, as named; on shafts at 90° a worm and its wheel have the same ones |
+| `E0526 … the teeth of the two gears stand … to each other where they touch` | the hand of one gear, or the turn of its shaft that the message names |
+| `E0526 … the shafts are … apart` | the place of the wheel: `center_distance(worm, wheel)` |
+| `E0526 … its drawn flank is there from …` | the worm is too short there, or threads or teeth were cut off: the message has the tooth, the radius and the height |
+| `E0527 … Turn the second gear by …` | that `rotate`, before the gear is moved to its place |
+| `no way found for …` | neither the worm nor the wheel has a way in: open one bearing |
 
 ### 6.4 A bolted two-plate assembly via connectors
 

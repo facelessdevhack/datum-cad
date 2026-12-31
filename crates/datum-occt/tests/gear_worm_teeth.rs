@@ -309,7 +309,7 @@ fn helical_gears_on_crossed_shafts_hold_where_their_faces_meet() {
     assert!(ratio > 2.85 && ratio < 2.95, "{ratio}");
     pair().cut(0, &beyond(0.84)).holds();
     let detail = pair().cut(0, &beyond(0.77)).refused();
-    assert!(detail.contains("the first gear"), "{detail}");
+    assert!(detail.contains("the tooth of the first gear"), "{detail}");
 }
 
 /// A worm of 40 mm with a peg that reaches 9.6 mm out at 17.1 mm above its middle, drawn at the angle `peg` (deg), and a wheel with a
@@ -341,4 +341,30 @@ fn a_peg_on_a_worm_meets_a_finger_on_its_wheel_in_one_turn_only() {
     // before that, and away from it if it was drawn on the other side (where a worm that turned the other way would meet it).
     assert_eq!(finger_and_peg(-108.6), Status::Fail);
     assert_eq!(finger_and_peg(71.4), Status::Pass);
+}
+
+// Value: protects=the finished flanks of a left-handed worm are read as they lie, and those of a mirror image are not taken for those of
+// the worm that it was made of; fails_when=the hand is lost on the way to the finished part; why_new=only right-handed worms were
+// read there; seam=none
+#[test]
+fn a_left_handed_worm_holds_and_a_mirrored_one_is_refused() {
+    let mut left = forty();
+    left.gears[0].0 = "worm(1mm, 1, 20deg, 16mm, -5deg, 0.05mm)".into();
+    left.gears[1].0 = "helical_gear(1mm, 40, 20deg, 4mm, -5deg, 0.05mm)".into();
+    // The wheel is seen from its other face: its lower face has the teeth where the upper one had them, 4 mm * tan(5 deg) on.
+    left.spin += (4.0 * 5f64.to_radians().tan() / 20.0).to_degrees();
+    let ratio = left.holds().contact_ratio.expect("a ratio");
+    assert!((ratio - 1.855).abs() < 0.01, "{ratio}");
+    // (The limit of the right-handed one.)
+    let short = left.cut(0, &beyond(1.46));
+    let detail = short.refused();
+    assert!(detail.contains("the tooth of the first gear"), "{detail}");
+    let mut mirrored = short;
+    mirrored.gears[0].0 = "mirror(worm(1mm, 1, 20deg, 16mm, 5deg, 0.05mm), 0, 1, 0)".into();
+    let result = compile(&mirrored.source());
+    let said = format!("{:?}", result.diagnostics);
+    assert!(
+        !result.accepted() && said.contains("mirror image"),
+        "{said}"
+    );
 }
