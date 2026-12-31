@@ -56,6 +56,7 @@ mod tests {
     use super::*;
     use crate::geom::BBox;
     use crate::mechanism::gears::tests::wheels;
+    use crate::motion_check::rolling::tests::is_foretold;
     use std::f64::consts::TAU;
 
     /// 24 teeth on the plate (part 0) that stand still, a carrier (part 1, the drive) round them, a planet of 18 on it (part 2).
@@ -74,9 +75,10 @@ mod tests {
     /// Two members and the turns of the drive after which they stand as before.
     type Turns = (usize, usize, f64);
 
-    // Value: protects=two parts are looked at until they stand to each other as before, no shorter; fails_when=a pivot between
-    // them is left out, one that both hang on is counted, or the numbers are taken for something else than turns;
-    // why_new=new; seam=PathSweep::period
+    // Value: protects=two parts are looked at until they stand to each other as before, no shorter, and are taken to turn past
+    // each other as they do; fails_when=a pivot between them is left out, one that both hang on is counted, one is taken for
+    // its opposite, or the numbers are taken for something else than turns; why_new=new; seam=PathSweep::period,
+    // PathSweep::rolling
     #[test]
     fn two_parts_stand_as_before_after_their_period_and_not_sooner() {
         // 30 teeth turn 20 by 3/2 and those turn 45 by 2/3 of the first; the planet makes 24/18 turns on its carrier for one
@@ -87,7 +89,13 @@ mod tests {
             ("c", 45, 4.0, 57.7, ""),
         ];
         let train = wheels(&of, "    gear_drive(a, b);\n    gear_drive(b, c);");
-        let cases: [(&str, &[Turns]); 2] = [
+        // The same with the pin on the part that is carried, so with that one named first.
+        let backwards = PLANET.replace(
+            "provide(carrier.pin, Seat { d: 5mm }, far), provide(planet.bore, Seat { d: 5.6mm }, far)",
+            "provide(planet.pin, Seat { d: 5mm }, far), provide(carrier.hole, Seat { d: 5.6mm }, far)",
+        );
+        assert_ne!(backwards, PLANET);
+        let cases: [(&str, &[Turns]); 3] = [
             (
                 &train,
                 &[
@@ -100,6 +108,7 @@ mod tests {
                 ],
             ),
             (PLANET, &[(0, 1, 1.0), (1, 2, 0.75), (0, 2, 3.0)]),
+            (&backwards, &[(0, 1, 1.0), (1, 2, 0.75), (0, 2, 3.0)]),
         ];
         for (source, pairs) in cases {
             let design = crate::motion_check::tests::design_of(source);
@@ -138,6 +147,7 @@ mod tests {
                 };
                 assert!(off(12) < 1e-6, "{m}, {other}: {}", off(12));
                 assert!((1..12).all(|k| off(k) > 0.1), "{m}, {other}: sooner");
+                is_foretold(&path, &base, &|u| posed(u).0, (m, other));
             }
         }
     }

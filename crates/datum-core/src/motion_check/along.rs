@@ -16,6 +16,7 @@
 //! the path does not bend back between two samples ([`PathSweep::unresolved`]); a sweep whose
 //! samples leave that open is INDETERMINATE.
 
+use super::rolling::Rolling;
 use super::{corner_travel, MOTION_STEP_MM, RESOLVED};
 use crate::assembly::{interface_member_frame, AssemblyEdge, AssemblyGraph, Transform};
 use crate::geom::BBox;
@@ -78,6 +79,8 @@ struct Rider {
     /// The pivots between the track or the carriage and it, in this order. (Where no path is driven every
     /// rider counts as on the track: the body that all chains start from.)
     spins: Vec<Spin>,
+    /// The axis of each, the `+Z` of a frame (world, build pose).
+    axes: Vec<Transform>,
     /// The points that bound it, on the track's side in the path's coordinates, on the
     /// carriage's from the path frame's origin; every point of it lies within `grow` of their hull.
     points: Vec<[f64; 3]>,
@@ -95,7 +98,8 @@ struct Spin {
     bend: f64,
     /// Several racks turn it: it may turn back on a bend, which its ends do not show.
     mixed: bool,
-    /// How many turns it makes for one of the pivot that is driven, exactly: a fraction with nothing left to divide by.
+    /// How many turns the body it carries makes about its axis for one of the pivot that is driven, exactly: a fraction
+    /// with nothing left to divide by.
     turns: Option<(i128, i128)>,
 }
 
@@ -114,6 +118,14 @@ impl Spin {
     fn exactly(self, turns: (i128, i128)) -> Spin {
         Spin {
             turns: Some(turns),
+            ..self
+        }
+    }
+
+    /// The same pivot where its second part carries its first one.
+    fn back(self) -> Spin {
+        Spin {
+            turns: self.turns.map(|(turns, of)| (-turns, of)),
             ..self
         }
     }
@@ -343,6 +355,7 @@ impl<'a> Driven<'a> {
             Some(Rider {
                 on_track: *on_track,
                 spins,
+                axes: chain.iter().map(|(_, axis)| *axis).collect(),
                 points: match reach.axis {
                     Some(axis) => vec![place(*on_track, axis.trans)],
                     None => vertices.iter().map(|&p| place(*on_track, p)).collect(),
@@ -672,9 +685,9 @@ impl<'a> PathSweep<'a> {
         for _ in 0..n {
             let mut grown = false;
             for &(a, b, spin, axis) in &spins {
-                let (from, to) = match (&chains[a], &chains[b]) {
-                    (Some(_), None) => (a, b),
-                    (None, Some(_)) => (b, a),
+                let (from, to, spin) = match (&chains[a], &chains[b]) {
+                    (Some(_), None) => (a, b, spin),
+                    (None, Some(_)) => (b, a, spin.back()),
                     _ => continue,
                 };
                 let mut chain = chains[from].clone();
@@ -815,6 +828,25 @@ impl<'a> PathSweep<'a> {
         let rider = |m: usize| driven.riders.get(m)?.as_ref();
         let (turns, of) = rider(m)?.period(rider(other)?)?;
         Some(turns as f64 / of as f64 * std::f64::consts::TAU)
+    }
+
+    /// How `m` turns past `other` where all pivots between them turn at constant rates about two lines, or about one.
+    pub(super) fn rolling(&self, m: usize, other: usize) -> Option<Rolling> {
+        let driven = self.driven.as_ref().filter(|d| d.rail.is_none())?;
+        let rider = |m: usize| driven.riders.get(m)?.as_ref();
+        let (m, other) = (rider(m)?, rider(other)?);
+        let common = m.common(other);
+        let of = |r: &Rider, sign: f64| -> Option<Vec<(Transform, f64)>> {
+            let turns = r.spins[common..].iter().zip(&r.axes[common..]);
+            let turns =
+                turns.map(|(s, axis)| s.turns.map(|(t, of)| (*axis, sign * t as f64 / of as f64)));
+            turns.collect()
+        };
+        // From `m` inward, then outward to `other`: each the turn of what is on `m`'s side past what is on the other's.
+        let mut way = of(m, 1.0)?;
+        way.reverse();
+        way.extend(of(other, -1.0)?);
+        Rolling::of(&way)
     }
 
     /// How many turns the fastest pivot between `m` and `other` makes at most while the driven coordinate goes from `u0` to
@@ -1469,6 +1501,10 @@ fn main() {
                 (period - turns * TAU).abs() < 1e-9,
                 "#{m} past #{other}: {period}"
             );
+        }
+        let at = |u: f64| posed(&d, &g, &[(0, 0, u)]).0;
+        for pair in [(2, 1), (2, 0), (1, 0)] {
+            super::super::rolling::tests::is_foretold(&path, &base, &at, pair);
         }
         for end in [quarter, 4.0 * quarter, 40.0 * quarter] {
             let poses: Vec<_> = (0..=400)
