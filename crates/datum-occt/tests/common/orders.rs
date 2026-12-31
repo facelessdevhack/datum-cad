@@ -32,6 +32,9 @@ pub fn says(order: &InsertionOrder) -> Says {
         (OrderOutcome::Blocked(proof), _) => Says::Never(proof.reason()),
         (OrderOutcome::Indeterminate, Some(_)) => Says::NotFound,
         (OrderOutcome::Indeterminate, None) => Says::NotMeasured,
+        (OrderOutcome::StatedBlocked | OrderOutcome::NotChecked, _) => {
+            unreachable!("these orders are searched, not stated")
+        }
     }
 }
 
