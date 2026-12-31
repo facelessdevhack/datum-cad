@@ -922,7 +922,7 @@ fn main() {
 `datum assembly` says of the gears:
 
 ```
-PASS: gears `sun` / `planets 1` — the finished teeth hold each other over the whole way (0.00° to 150.00° of the first gear): contact ratio 1.57, 24 teeth on 18, play 0.100mm (the first gear turns 0.48° in it, the second 0.64°)
+PASS: gears `sun` / `planets 1` — the finished teeth hold each other over the whole way (-0.27° to 150.27° of the first gear): contact ratio 1.57, 24 teeth on 18, play 0.100mm (the first gear turns 0.48° in it, the second 0.64°)
 PASS: gears `base` / `planets 1` — the finished teeth hold each other over the whole way (-60.00° to 0.00° of the first gear): contact ratio 1.81, 60 teeth on 18, play 0.100mm (the first gear turns 0.19° in it, the second 0.64°)
 gears: turns for one turn of pivot #1: pivot #0 3.5000, pivot #2 -3.3333, pivot #3 -3.3333, pivot #4 -3.3333
 ```
