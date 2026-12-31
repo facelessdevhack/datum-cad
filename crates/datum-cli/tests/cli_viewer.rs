@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 mod other_website;
+mod own_address;
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -433,7 +434,7 @@ async fn closed_pipes_do_not_end_the_viewer() {
     let design = dir.path().join("plate.datum");
     std::fs::write(&design, DESIGN).unwrap();
     // A free port: the address is not told.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = own_address::listener();
     let address = free.local_addr().unwrap().to_string();
     drop(free);
     let closed = || {

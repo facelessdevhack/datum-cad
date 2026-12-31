@@ -429,8 +429,9 @@ fn rings_and_chains_come_to_an_end() {
 fn same_shapes_as_occt_for_many_files() {
     // One has a whole ball with its seam as border, of which OCCT makes a face without area (`tests/poles.rs`). In one a shell
     // touches itself and OCCT turns it inside out (`tests/again/touching.rs`). In two a half of a ball has a wrong flag: OCCT makes
-    // both halves the same one, with nothing in between (`step_control/other_side.rs`).
-    read_golden("step_read_files", 4);
+    // both halves the same one, with nothing in between (`step_control/other_side.rs`). In one a design has a drawing: the
+    // shape is the same, but the units of the design are asked once less, with one warning less.
+    read_golden("step_read_files", 5);
 }
 
 /// The files that the names in a golden lead to, for a look at a folder of files (`oracle/step_corpus.py`):
