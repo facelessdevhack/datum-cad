@@ -927,8 +927,9 @@ PASS: gears `base` / `planets 1` — the finished teeth hold each other over the
 gears: turns for one turn of pivot #1: pivot #0 3.5000, pivot #2 -3.3333, pivot #3 -3.3333, pivot #4 -3.3333
 ```
 
-These are the gears only: nothing keeps the parts on their pins yet, and the report says so. A gearbox that is
-complete, with its stops and its mounting order, is `examples/gear_differential.datum`.
+These are the gears only: nothing keeps the parts on their pins yet, and the report says so. Two that are complete, with
+their stops and a mounting order: `examples/planetary_gearbox.datum`, two stages in one ring gear, 12.25 : 1, and
+`examples/gear_differential.datum`.
 
 **Helical teeth** (a `helix_angle` in all of them: opposite signs side by side, the same sign in a ring) run quieter and push along
 their axis, so give every gear a stop on both sides. A helical gear goes in between teeth that are in already only if it turns
