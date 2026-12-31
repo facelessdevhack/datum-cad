@@ -1,5 +1,5 @@
 use super::flanks::{Flank, Flanks, Strip};
-use super::parallel::Hold;
+use super::held::Hold;
 use super::*;
 use crate::gear::roll::Outline;
 use crate::mechanism::rot_z_transform;

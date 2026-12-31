@@ -11,7 +11,7 @@ use super::plan_view::Arc;
 use super::slide_off::{on_its_pin, AxialShared, OnItsPin, Scene};
 use super::turns;
 use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim};
-use crate::collide::dot;
+use crate::collide::{cross, dot};
 use crate::gear_drive::flanks::Flanks;
 use crate::gear_drive::meshing::flanks_of;
 use crate::geom::GeometryBackend;
@@ -54,6 +54,35 @@ impl Rooms {
             aside += room.aside;
         }
         Some((aside, slid))
+    }
+
+    /// The same of two gears on crossed shafts: from where to where each slides along its own `+Z`, and how far besides the
+    /// shafts get from where they are drawn, any way.
+    pub(crate) fn across(&self, way: &Way) -> Option<(f64, [[f64; 2]; 2])> {
+        let axes = [0, 1].map(|k| way.frames[k].z_axis());
+        let square = cross(axes[0], axes[1]);
+        let sine = dot(square, square);
+        let (mut aside, mut slid) = (0.0, [[0.0; 2]; 2]);
+        for (j, far) in &way.pivots {
+            let (moves, room) = self.0.get(j)?;
+            let sign = if moves == far { 1.0 } else { -1.0 };
+            // The way of the second gear's side as one along either axis, and what is left between the shafts. (Moved along
+            // the first axis it is as if the first gear slid back.)
+            let along = [
+                -sign * dot(cross(room.d, axes[1]), square) / sine,
+                sign * dot(cross(axes[0], room.d), square) / sine,
+            ];
+            for (slid, up) in slid.iter_mut().zip(along) {
+                let ends = room.along.map(|s| s * up);
+                *slid = [
+                    slid[0] + ends[0].min(ends[1]),
+                    slid[1] + ends[0].max(ends[1]),
+                ];
+            }
+            let apart = dot(room.d, square).abs() / sine.sqrt();
+            aside += room.aside + apart * room.along[0].abs().max(room.along[1].abs());
+        }
+        (sine > 1e-12).then_some((aside, slid))
     }
 }
 
@@ -167,8 +196,12 @@ pub(super) fn trains(
 /// How far the gears of `way` may be off its equation wherever `rooms` let the parts between them be
 /// ([`crate::gear_drive::GearDrive::off_held`]).
 fn off_in(design: &Design, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Option<f64> {
-    let (aside, slid) = rooms.between(way)?;
     let drive = design.gear_drives.get(way.drive)?;
+    if drive.crosses(&way.frames) {
+        let slides = rooms.across(way)?;
+        return drive.off_held_across(&way.frames, [&flanks[0], &flanks[1]], way.turn, slides);
+    }
+    let (aside, slid) = rooms.between(way)?;
     drive.off_held(
         &way.frames,
         [&flanks[0], &flanks[1]],

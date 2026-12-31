@@ -5078,7 +5078,9 @@ width in all (or the narrower finished gear), with both flanks there. (Helical t
 sector of a gear that has every tooth it needs. The message names the turn where the first gap is, the teeth
 that are missing there and how far their flanks go. In a train with helical gears a gear that lacks teeth is INDETERMINATE
 (no error, no PASS) where a helical one turns it past them by sliding on its pin: it then needs more teeth, or the
-helical part less way between its stops. **Fix:** keep the bore, the relief or the cut away from
+helical part less way between its stops. On crossed shafts (a worm and its wheel) teeth touch in one point after the other: each of them
+has to be on the finished flanks of both gears, 0.1 modules away from the ends of the face, so that one pair of teeth takes over before the last one lets go;
+the message then names the radius and the height at which the tooth is missing. **Fix:** keep the bore, the relief or the cut away from
 these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.
 
 ### E0527 — teeth out of phase (a tooth on a tooth)

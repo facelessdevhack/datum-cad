@@ -1,3 +1,5 @@
+use super::super::flanks::Flanks;
+use super::super::held::Hold;
 use super::super::*;
 use crate::gear::worm::Worm;
 use crate::gear::AnyGear;
@@ -417,5 +419,90 @@ fn a_worm_turns_its_wheel_by_starts_over_teeth() {
             of.gears.map(|g| g.count()),
             [f64::from(starts), f64::from(teeth)]
         );
+    }
+}
+
+/// The flanks of a gear, there only between two heights and up to a radius.
+fn kept(gear: &Gear, z: [f64; 2], tip: f64) -> Flanks {
+    let mut flanks = Flanks::drawn(gear);
+    for strip in flanks.kinds.iter_mut().flatten() {
+        (strip.r[1], strip.z) = (strip.r[1].min(tip), vec![z]);
+    }
+    flanks
+}
+
+// Value: protects=a gear that slides needs its teeth where it slides to, and turns the other one by that; fails_when=a slide, its
+// turn or the play of the shafts is left out; why_new=only pairs on parallel axes had this; seam=longest_gap_across,
+// turned_by_slides, off_held_across
+#[test]
+fn a_worm_that_slides_needs_more_of_its_length() {
+    let of = pair([worm(1, 5.0), helical(40, 5.0, 1.0, 0.05)]);
+    let distance = 5.715026 + 20.0;
+    let frames = posed(&of, distance, 90.0, [0.0, meshing_turn(&of, distance)]);
+    let middle = 0.5 * of.gears[0].width;
+    let still = [[0.0; 2]; 2];
+    let gap = |half: f64, turn: Option<[f64; 2]>, slides: (f64, [[f64; 2]; 2])| {
+        let short = kept(&of.gears[0], [middle - half, middle + half], 1e9);
+        let whole = Flanks::drawn(&of.gears[1]);
+        let found = of.longest_gap_across(&frames, [&short, &whole], turn, slides);
+        found.expect("lines").is_some()
+    };
+    // By the books 1.4774 mm of it have to be there on either side (`tests/gear_worm_teeth.rs`), and where it slides so much more.
+    let slid = [[-0.05, 0.05], [0.0; 2]];
+    assert!(gap(1.46, None, (0.0, still)) && !gap(1.495, None, (0.0, still)));
+    assert!(gap(1.51, None, (0.0, slid)) && !gap(1.545, None, (0.0, slid)));
+    // On shafts at 90 degrees the worm slides along its wheel's plane as far as its shaft gets beside where it is drawn.
+    assert!(gap(1.51, None, (0.05, still)));
+    // Along its axis the worm moves its thread as a turn does: 2π for its lead of π mm. The wheel's teeth lie at 5 degrees.
+    let by = |slides| of.turned_by_slides(&frames, slides).expect("lines");
+    let wheel = 0.05 * 5.0_f64.to_radians().tan() / 20.0 * 40.0;
+    assert!((by((0.0, slid)) - 0.1).abs() < 1e-6, "{}", by((0.0, slid)));
+    let both = by((0.0, [[-0.05, 0.02], [0.0, 0.05]]));
+    assert!(
+        (both - 0.1 - wheel).abs() < 1e-6,
+        "{both} for {}",
+        0.1 + wheel
+    );
+    // Off by half of the play of 0.1 mm along the worm, 0.004 mm of run-out and some flats, and by the slides.
+    let drawn = [0, 1].map(|k| Flanks::drawn(&of.gears[k]));
+    let held = |slides| {
+        of.off_held_across(&frames, [&drawn[0], &drawn[1]], None, slides)
+            .expect("held")
+    };
+    let (least, more) = (held((0.0, still)), held((0.0, slid)));
+    assert!(least > 0.1 && least < 0.13, "{least}");
+    assert!((more - least - 0.1).abs() < 1e-6, "{more}");
+    // Where teeth are missing it is not told how far the gears are off.
+    let short = kept(&of.gears[0], [middle - 1.4, middle + 1.4], 1e9);
+    assert_eq!(
+        of.off_held_across(&frames, [&short, &drawn[1]], None, (0.0, still)),
+        None
+    );
+}
+
+// Value: protects=thin teeth may stand so close that tips come into roots; fails_when=that is not asked, or asked of tips that are
+// turned off; why_new=only pairs on parallel axes had this; seam=hold_across; no_claim=what stands beside the drawn flanks
+#[test]
+fn tips_that_stand_in_the_roots_of_crossed_gears_are_refused() {
+    let thin = AnyGear::Worm(Worm {
+        backlash: 0.4,
+        ..match worm(1, 5.0) {
+            AnyGear::Worm(worm) => worm,
+            AnyGear::Round(_) => unreachable!(),
+        }
+    });
+    let of = pair([thin, helical(40, 5.0, 1.0, 0.4)]);
+    let hold = |distance: f64, tip: f64| {
+        let frames = posed(&of, distance, 90.0, [0.0, meshing_turn(&of, distance)]);
+        let [a, b] = &of.gears;
+        let worm = kept(a, [0.0, a.width], tip);
+        of.hold_across(&frames, [&worm, &Flanks::drawn(b)], None)
+    };
+    // The tips end 1 module outside of the pitch circles, the roots lie 1.25 modules inside.
+    let nominal = 5.715026 + 20.0;
+    assert!(matches!(hold(nominal - 0.2, 1e9), Hold::Whole { .. }));
+    match hold(nominal - 0.3, 1e9) {
+        Hold::Blocked(why) => assert!(why.contains("0.0540mm in the roots"), "{why}"),
+        other => panic!("{other:?}"),
     }
 }

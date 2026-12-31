@@ -230,3 +230,67 @@ fn steps_finer_than_the_shrinkage_are_not_counted_twice() {
         "{got:?}"
     );
 }
+
+/// Rectangles in `(r, z)`, each as two triangles with corners of its own.
+fn tiles(of: &[[[f64; 2]; 2]]) -> Vec<Piece> {
+    let two = |[[a, b], [lo, hi]]: &[[f64; 2]; 2]| {
+        [
+            [[*a, *lo], [*b, *lo], [*b, *hi]],
+            [[*a, *lo], [*b, *hi], [*a, *hi]],
+        ]
+    };
+    of.iter().flat_map(two).collect()
+}
+
+// Value: protects=what of the threads of a worm is there ends where its triangles end, and a seam between two faces is no end;
+// fails_when=a slit is passed over, a seam cuts the flank, or a slanted end counts at a height where only part of a strip is
+// there; why_new=threads are read by their ends, not by areas; seam=tiled
+#[test]
+fn a_thread_is_there_as_far_as_its_triangles_go() {
+    let whole = [[4.0, 6.0], [0.0, 10.0]];
+    let strip = |r: [f64; 2], z: Vec<[f64; 2]>| Strip { r, z };
+    let seam = tiles(&[[[4.0, 6.0], [0.0, 3.0]], [[4.0, 6.0], [3.00002, 10.0]]]);
+    assert_eq!(tiled(&seam, whole), [strip([4.0, 6.0], vec![[0.0, 10.0]])]);
+    // (The one face has a corner in the middle of the seam, the other one none.)
+    let corner = tiles(&[
+        [[4.0, 6.0], [0.0, 3.0]],
+        [[4.0, 5.0], [3.0, 10.0]],
+        [[5.0, 6.0], [3.0, 10.0]],
+    ]);
+    assert_eq!(
+        tiled(&corner, whole),
+        [strip([4.0, 6.0], vec![[0.0, 10.0]])]
+    );
+    assert_eq!(tiled(&[], whole), []);
+    // A slit of 0.01 mm all across, and a groove 1 mm wide down to the radius 5.
+    let slit = tiles(&[
+        [[4.0, 6.0], [0.0, 3.0]],
+        [[4.0, 5.0], [3.01, 10.0]],
+        [[5.0, 6.0], [3.01, 7.0]],
+        [[5.0, 6.0], [8.0, 10.0]],
+    ]);
+    let want = [
+        strip([4.0, 5.0], vec![[0.0, 3.0], [3.01, 10.0]]),
+        strip([5.0, 6.0], vec![[0.0, 3.0], [3.01, 7.0], [8.0, 10.0]]),
+    ];
+    assert_eq!(tiled(&slit, whole), want);
+    // Cut off on a slant from (4, 10) to (6, 6): at a radius r all below 18 - 2 r is there, and no strip says more.
+    let slant = [
+        [[4.0, 0.0], [6.0, 0.0], [6.0, 6.0]],
+        [[4.0, 0.0], [6.0, 6.0], [4.0, 10.0]],
+    ];
+    let read = tiled(&slant, whole);
+    assert_eq!(
+        (read[0].r[0], read.last().expect("strips").r[1]),
+        (4.0, 6.0)
+    );
+    for s in &read {
+        let [z] = s.z[..] else { panic!("{s:?}") };
+        let (least, most) = (18.0 - 2.0 * s.r[1], 18.0 - 2.0 * s.r[0]);
+        assert_eq!(z[0], 0.0);
+        assert!(
+            z[1] <= least + 2.1e-4 && z[1] > least - 0.01 && most - least < 0.26,
+            "{s:?}"
+        );
+    }
+}
