@@ -819,7 +819,8 @@ impl GearDrive {
                         short.push(Short {
                             side,
                             tooth: teeth[side],
-                            angle: (teeth[side] as f64 + beside) * TAU / f64::from(gear.teeth),
+                            angle: ((teeth[side] as f64 + beside) * TAU / f64::from(gear.teeth))
+                                .rem_euclid(TAU),
                             at,
                             there: there.first().zip(there.last()).map(|(a, b)| [a[0], b[1]]),
                         });

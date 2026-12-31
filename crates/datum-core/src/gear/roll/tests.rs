@@ -108,3 +108,22 @@ fn gears_pressed_into_each_other_dig_in() {
     assert!(dig(&ring, &ring, 0.0).is_none());
     assert!(dig(&planet, &ring, f64::NAN).is_none());
 }
+
+// Value: protects=tips that were turned off, of an outer gear and of a ring, no longer dig in; fails_when=the drawn tips are
+// rolled, or the tips of a ring are taken for its roots; why_new=new; seam=dig_with_tips
+#[test]
+fn tips_that_are_turned_off_do_not_dig_in() {
+    // 33 in 40 meet with their tips beside the mesh, 0.058 mm deep. Both turned to near their pitch circles reach nothing.
+    let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.0, false));
+    let with = |tips: [f64; 2]| dig_with_tips([&ring, &inside], tips, 3.5).unwrap().depth;
+    assert!((with([19.0, 17.5]) - 0.058).abs() < 3e-3);
+    assert!(with([19.8, 16.7]) <= 1e-3, "{}", with([19.8, 16.7]));
+    // The tips of a wheel in the roots of a pinion.
+    let (pinion, wheel) = (gear(1.0, 10, 0.0, false), gear(1.0, 60, 0.0, false));
+    let with = |tip: f64| {
+        dig_with_tips([&pinion, &wheel], [6.0, tip], 35.0)
+            .unwrap()
+            .depth
+    };
+    assert!(with(31.0) > 0.015 && with(30.4) <= 1e-3, "{}", with(30.4));
+}
