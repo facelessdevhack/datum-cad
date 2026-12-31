@@ -2338,7 +2338,9 @@ impl Checker {
             }
         }
 
+        let has_spread = args.iter().any(|a| matches!(a.value, Expr::Spread { .. }));
         let arity_ok = match (b.variadic_min, b.required) {
+            (Some(_), _) if has_spread => true,
             (Some(min), _) => args.len() >= min,
             (None, Some(req)) => (req..=b.params.len()).contains(&args.len()),
             (None, None) => args.len() == b.params.len(),
@@ -7269,6 +7271,39 @@ mod tests {
             "a spread whose element is not assignable to the variadic param must be \
              E0119, got: {:?}",
             r.diagnostics
+        );
+    }
+
+    #[test]
+    fn fuse_accepts_single_spread_argument_but_still_rejects_single_non_spread() {
+        let ok = r#"
+            fn rib(i: Count) -> Solid {
+                return move(box(6mm, 6mm, 6mm), i * 4mm, 0mm, 0mm);
+            }
+            fn main() {
+                let ribs: [Solid] = [rib(i) for i in 0..3];
+                let welded = fuse(..ribs);
+                emit welded;
+            }
+        "#;
+        let r_ok = typeck(ok);
+        assert!(
+            r_ok.diagnostics.is_empty(),
+            "fuse(..list) must pass static typecheck before spread expansion, got: {:?}",
+            r_ok.diagnostics
+        );
+
+        let bad = r#"
+            fn main() {
+                let one = box(6mm, 6mm, 6mm);
+                emit fuse(one);
+            }
+        "#;
+        let r_bad = typeck(bad);
+        assert!(
+            error_codes(&r_bad).iter().any(|c| c == "E0100"),
+            "fuse(one) without spread must still fail static arity check, got: {:?}",
+            r_bad.diagnostics
         );
     }
 }

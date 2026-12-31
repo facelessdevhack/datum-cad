@@ -25,7 +25,7 @@
 //!   opened, so an existing `<stem>.3mf` is replaced only when [`written_by_datum`] says datum
 //!   wrote it — its model names `datum` as the `Application`.
 
-use datum_core::geom::TriMesh;
+use datum_core::geom::{BBox, TriMesh};
 use std::fmt::Write as _;
 
 /// The weld grid (mm): vertices that round to the same multiple of it are one vertex; also
@@ -51,25 +51,8 @@ impl PrintMesh {
     /// 3MF object mesh. `Err` for an empty mesh, a non-finite coordinate or an index out of
     /// range.
     pub fn new(mesh: &TriMesh) -> Result<PrintMesh, String> {
-        if mesh.tris.is_empty() {
-            return Err("the mesh has no triangles".into());
-        }
+        let BBox { min: lo, max: hi } = mesh.bounds().map_err(|e| e.message)?;
         let n = mesh.positions.len();
-        if mesh.tris.iter().flatten().any(|&i| i as usize >= n) {
-            return Err("a triangle names a vertex that does not exist".into());
-        }
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for &i in mesh.tris.iter().flatten() {
-            let p = mesh.positions[i as usize];
-            if p.iter().any(|c| !c.is_finite()) {
-                return Err("the mesh has a non-finite coordinate".into());
-            }
-            for k in 0..3 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
         // Rest on z = 0, centred in X and Y.
         let origin = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]];
         let key = |p: &[f64; 3]| -> [i64; 3] {

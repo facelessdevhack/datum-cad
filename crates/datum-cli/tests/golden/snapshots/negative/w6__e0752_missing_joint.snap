@@ -4,15 +4,13 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w6__e0752_missing_joint.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1367 bytes, sha256 e3af15a814396cc5b9af59319570132008ebd416bfb8c2cd02bf7de8a0d02bd6
+stderr: 1029 bytes, sha256 5cbe57b9a18350a87648a773687e80d29139639fe62d9236c11ba5a82da6deb4
 ----- stdout -----
 ----- stderr -----
 [W0723] Warning: a placed `socket` of this ball snap Ø10mm is built into a part but never joined with `joint(...)`, so the joint is not proven in this design: INDETERMINATE — `build -o` / `export` / `assembly -o` write nothing (exit 3) unless `--allow-indeterminate`. Join it, or drop the feature
   at crates/datum-cli/tests/golden/negative/w6__e0752_missing_joint.datum:59:13-65
     59 |     let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
-[W0723] Warning: a placed `ball` of this ball snap Ø10mm is built into a part but never joined with `joint(...)`, so the joint is not proven in this design: INDETERMINATE — `build -o` / `export` / `assembly -o` write nothing (exit 3) unless `--allow-indeterminate`. Join it, or drop the feature
-  at crates/datum-cli/tests/golden/negative/w6__e0752_missing_joint.datum:59:13-65
-    59 |     let j = ball_joint(10mm, 15deg, 80deg, snap, pla, 0.5N, 80N);
+[W0723] Warning again at crates/datum-cli/tests/golden/negative/w6__e0752_missing_joint.datum:59:13-65: placed `ball`
 [E0752] Error: links 4 and 5 (a4 / b5) are consecutive in this ride but not joined: join every consecutive pair (and the last link to the first) with one retained joint (`joint(socket, ball)`)
   at crates/datum-cli/tests/golden/negative/w6__e0752_missing_joint.datum:82:5-68
     82 |     ride(track, path, [a0, b1, a2, b3, a4, b5, a6, b7], 0mm, slide);

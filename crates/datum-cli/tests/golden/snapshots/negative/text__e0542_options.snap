@@ -4,15 +4,16 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/text__e0542_options.datum
 exit: 1
 stdout: 0 bytes
-stderr: 4441 bytes, sha256 bd72354ea1411f634bc08c216edef7e106c8768250b8c1fcf08ca686925638fe
+stderr: 4216 bytes, sha256 c34659059e20b05a510ae6b959a866e639bc4f6ee727ce753fafc952bccb362a
 ----- stdout -----
 ----- stderr -----
 [E0542] Error: `text_profile` takes its options by name: write `text_profile("M6", 5mm, stroke: 0.8mm)`
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:3:37-42
     3 |     let a = text_profile("M6", 5mm, 0.8mm);
-[E0542] Error: `text_profile` takes its options by name: write `text_profile("M6", 5mm, stroke: 0.8mm, align: center)`
-  at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:4:37-42
+[E0542] Error again at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:4:37-42: `text_profile`, write `text_profile("M6", 5mm, stroke: 0.8mm, align: center)`
     4 |     let b = text_profile("M6", 5mm, 0.8mm, center);
+[E0542] Error again at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:15:35-40: `text_width`, write `text_width("M6", 5mm, stroke: 0.8mm)`
+    15 |     let m = text_width("M6", 5mm, 0.8mm);
 [E0542] Error: `text_profile` takes its options by name: the options are `stroke: 0.8mm`, `font: brand`, `align: center`
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:5:37-38
     5 |     let c = text_profile("M6", 5mm, 3);
@@ -30,35 +31,28 @@ stderr: 4441 bytes, sha256 bd72354ea1411f634bc08c216edef7e106c8768250b8c1fcf08ca
 [E0542] Error: `align:` takes one of the words `left`, `center` and `right`, not `middle`
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:9:44-50
     9 |     let g = text_profile("M6", 5mm, align: middle);
-[E0542] Error: `align:` takes one of the words `left`, `center` and `right`, not `"center"`
-  at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:10:44-52
+[E0542] Error again at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:10:44-52: not `"center"`
     10 |     let h = text_profile("M6", 5mm, align: "center");
 [E0542] Error: `text_profile` takes the text and the letter height first, without names: `text_profile("M6", 5mm)`
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:11:32-43
     11 |     let i = text_profile("M6", height: 5mm);
+[E0542] Error again at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:13:13-31
+    13 |     let k = text_profile("M6");
 [E0542] Error: `text_profile` takes the text and the letter height first, without names: write `text_profile("M6", 5mm, stroke: 0.8mm)`
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:12:32-45
     12 |     let j = text_profile("M6", stroke: 0.8mm, 5mm);
-[E0542] Error: `text_profile` takes the text and the letter height first, without names: `text_profile("M6", 5mm)`
-  at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:13:13-31
-    13 |     let k = text_profile("M6");
 [E0542] Error: `text_width` has no option `align`: the width is the same with every `align`
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:14:35-40
     14 |     let l = text_width("M6", 5mm, align: center);
-[E0542] Error: `text_width` takes its options by name: write `text_width("M6", 5mm, stroke: 0.8mm)`
-  at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:15:35-40
-    15 |     let m = text_width("M6", 5mm, 0.8mm);
 [E0100] Error: argument 1 of `text_profile` expects `Text`, found `Count`
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:17:26-27
     17 |     let n = text_profile(6, 5deg, stroke: 2);
-[E0100] Error: argument 2 of `text_profile` expects `Length`, found `Angle`
-  at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:17:29-33
+[E0100] Error again at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:17:29-33: argument 2, expects `Length`, found `Angle`
     17 |     let n = text_profile(6, 5deg, stroke: 2);
 [E0100] Error: `stroke:` of `text_profile` expects `Length`, found `Count`
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:17:43-44
     17 |     let n = text_profile(6, 5deg, stroke: 2);
-[E0100] Error: `font:` of `text_profile` expects `Font`, found `Text`
-  at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:18:43-50
+[E0100] Error again at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:18:43-50: `font:`, expects `Font`, found `Text`
     18 |     let o = text_profile("M6", 5mm, font: "Arial");
 [E0100] Error: built-in `extrude` does not take named arguments
   at crates/datum-cli/tests/golden/negative/text__e0542_options.datum:20:20-27

@@ -77,6 +77,25 @@ impl OcctBackend {
         written.map_err(not_written)
     }
 
+    /// Lets `write` make in-memory STEP bytes of the shapes `handles`, returning them only when
+    /// `step_count` confirms they hold every solid, shell, face, and outline of `handles`.
+    #[cfg(any(not(feature = "opencascade"), test))]
+    pub(crate) fn whole_step_bytes(
+        &mut self,
+        handles: &[usize],
+        names: &[String],
+        write: impl FnOnce(Pin<&mut ffi::OcctCtx>) -> GeometryResult<Vec<u8>>,
+    ) -> GeometryResult<Vec<u8>> {
+        let written = self.step_contents(handles, names).and_then(|has| {
+            let bytes = write(self.ctx.pin_mut())?;
+            let holds =
+                contents(bytes.as_slice()).map_err(|e| GeometryError::new(e.to_string()))?;
+            has.all_in(holds).map_err(GeometryError::new)?;
+            Ok(bytes)
+        });
+        written.map_err(not_written)
+    }
+
     /// The same for an STL, whose triangles `write` counts.
     pub(crate) fn write_whole_stl(
         &mut self,
@@ -218,5 +237,101 @@ mod tests {
             assert!(e.message.contains("would break off"), "{whole}: {e:?}");
             assert_eq!(std::fs::read_to_string(&path).expect("read"), "before");
         }
+    }
+
+    // Value: protects=in-memory STEP bytes match file exports bit-for-bit and enforce the same
+    // completeness check (E0518) as `write_step`, `write_step_named`, and `write_step_assembly`;
+    // fails_when=in-memory STEP encoding diverges from file writing or skips `step_count`;
+    // why_new=in-memory STEP API (`step_bytes`, `step_named_bytes`, `step_assembly_bytes`);
+    // seam=none; no_claim=kernel STEP syntax details beyond byte identity with file output.
+    #[test]
+    fn in_memory_step_bytes_match_written_files_and_check_completeness() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut b = OcctBackend::new();
+        let block = b.box3(20.0, 20.0, 10.0).expect("block");
+        let drill = b.cylinder(5.0, 30.0).expect("drill");
+        let drill = b.translate(drill, 10.0, 10.0, -10.0).expect("place");
+        let drilled = b.cut(block, drill).expect("drilled");
+        let beside = b.translate(drilled, 50.0, 0.0, 0.0).expect("beside");
+        let two = b.compound(&[drilled, beside]).expect("both");
+
+        // 1. Plain STEP bytes match `write_step` byte-for-byte.
+        let plain_path = dir.path().join("part.step");
+        b.write_step(drilled, &plain_path).expect("write_step");
+        let file_bytes = std::fs::read(&plain_path).expect("read plain");
+        let mem_bytes = b.step_bytes(drilled, "part.step").expect("step_bytes");
+        assert_eq!(mem_bytes, file_bytes);
+
+        // 2. Named STEP bytes match `write_step_named` byte-for-byte.
+        let named_path = dir.path().join("named.step");
+        let tree = NamedNode {
+            name: "pair".into(),
+            children: vec![
+                NamedNode {
+                    name: "left".into(),
+                    children: Vec::new(),
+                },
+                NamedNode {
+                    name: "right".into(),
+                    children: Vec::new(),
+                },
+            ],
+        };
+        b.write_step_named(two, &tree, &named_path)
+            .expect("write_step_named");
+        let named_file = std::fs::read(&named_path).expect("read named");
+        let named_mem = b
+            .step_named_bytes(two, &tree, "named.step")
+            .expect("step_named_bytes");
+        assert_eq!(named_mem, named_file);
+
+        // 3. Assembly STEP bytes match `write_step_assembly` byte-for-byte.
+        let asm_path = dir.path().join("machine.step");
+        let items = [
+            AssemblyStepItem {
+                handle: drilled,
+                name: "plate\tplate 1".into(),
+                rgb: [0.6, 0.7, 0.8],
+            },
+            AssemblyStepItem {
+                handle: beside,
+                name: "plate\tplate 2".into(),
+                rgb: [0.8, 0.7, 0.6],
+            },
+        ];
+        b.write_step_assembly(&items, "machine", &asm_path)
+            .expect("write_step_assembly");
+        let asm_file = std::fs::read(&asm_path).expect("read asm");
+        let asm_mem = b
+            .step_assembly_bytes(&items, "machine")
+            .expect("step_assembly_bytes");
+        assert_eq!(asm_mem, asm_file);
+
+        // 4. Incomplete bytes are rejected by `whole_step_bytes` with E0518.
+        let e = b
+            .whole_step_bytes(&[two.0], &[], |_ctx| Ok(mem_bytes.clone()))
+            .expect_err("missing second solid");
+        assert_eq!(e.code.as_deref(), Some("E0518"), "{e:?}");
+        assert!(e.message.contains("1 of 2 solids"), "{e:?}");
+
+        // 5. Empty part is rejected with E0518 and named.
+        let nothing = b.intersect(block, beside).expect("empty");
+        let bad_items = [
+            AssemblyStepItem {
+                handle: block,
+                name: "plate\tplate".into(),
+                rgb: [0.5; 3],
+            },
+            AssemblyStepItem {
+                handle: nothing,
+                name: "lid\tlid 1".into(),
+                rgb: [0.5; 3],
+            },
+        ];
+        let e = b
+            .step_assembly_bytes(&bad_items, "machine")
+            .expect_err("lid has no face");
+        assert_eq!(e.code.as_deref(), Some("E0518"), "{e:?}");
+        assert!(e.message.contains("`lid`"), "{e:?}");
     }
 }

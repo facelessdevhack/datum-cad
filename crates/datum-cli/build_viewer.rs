@@ -219,7 +219,7 @@ fn hash<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
 /// and one hash over all of them.
 fn asset_table(pages: &Path) -> Result<String, String> {
     let mut files = Vec::new();
-    crate::collect(pages, &mut files);
+    crate::build_files::collect(pages, &mut files);
     files.sort();
 
     let mut hashes = String::new();

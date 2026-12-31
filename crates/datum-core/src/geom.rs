@@ -298,6 +298,70 @@ pub struct TriMesh {
     pub tris: Vec<[u32; 3]>,
 }
 
+impl TriMesh {
+    /// The box round its triangles. An error for a mesh without a triangle, with a corner that is not finite or
+    /// with a triangle that names one that is not there.
+    pub fn bounds(&self) -> GeometryResult<BBox> {
+        let mut b = BBox {
+            min: [f64::INFINITY; 3],
+            max: [f64::NEG_INFINITY; 3],
+        };
+        if self.tris.is_empty() {
+            return Err(GeometryError::new("the mesh has no triangles"));
+        }
+        for &i in self.tris.iter().flatten() {
+            let p = self.positions.get(i as usize).ok_or_else(|| {
+                GeometryError::new("a triangle names a vertex that does not exist")
+            })?;
+            if p.iter().any(|c| !c.is_finite()) {
+                return Err(GeometryError::new("the mesh has a non-finite coordinate"));
+            }
+            for k in 0..3 {
+                b.min[k] = b.min[k].min(p[k]);
+                b.max[k] = b.max[k].max(p[k]);
+            }
+        }
+        Ok(b)
+    }
+
+    /// Moves it along Z alone, so that its lowest corner is at `z = 0`: it stands on the bed of a printer.
+    /// Whether it had to move.
+    pub fn stand_on_bed(&mut self) -> GeometryResult<bool> {
+        let low = self.bounds()?.min[2];
+        if low == 0.0 {
+            return Ok(false);
+        }
+        for p in &mut self.positions {
+            p[2] -= low;
+        }
+        Ok(true)
+    }
+}
+
+/// How a print STL is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StlOptions {
+    /// The largest distance (mm) between the triangles and the exact surface.
+    pub deflection: f64,
+    /// Text, asked for. (Text also stands in where 32-bit coordinates are too coarse.)
+    pub ascii: bool,
+    /// Whether it is moved onto the print bed ([`TriMesh::stand_on_bed`]).
+    pub on_bed: bool,
+}
+
+/// `part` turned about its origin so that its `print_up` direction (a unit vector) points to `+Z`
+/// ([`crate::process::print_rotation`]): `part` itself where it does already.
+pub fn turned_to_print(
+    backend: &mut impl GeometryBackend,
+    part: Handle,
+    print_up: [f64; 3],
+) -> GeometryResult<Handle> {
+    match crate::process::print_rotation(print_up) {
+        Some(([x, y, z], angle)) => backend.rotate(part, x, y, z, angle),
+        None => Ok(part),
+    }
+}
+
 /// Whether a projected drawing edge is directly VISIBLE or HIDDEN behind material.
 /// Hidden edges (a through-bore seen edge-on, the back corners of an iso box) are drawn
 /// DASHED — the engineering convention — so an occluded feature is shown, never dropped.
@@ -6627,6 +6691,17 @@ impl LoweringMemo {
     }
 }
 
+/// `E0480`: a `fuse` with fewer than two solids.
+pub(crate) fn fuse_of_one(span: Span) -> Diagnostic {
+    Diagnostic::error(
+        "fuse needs at least two solids to weld into one body — a fuse of a \
+         single solid is meaningless. Pass 2+ overlapping solids, or use the \
+         solid directly.",
+        span,
+    )
+    .with_code("E0480")
+}
+
 #[cfg(test)]
 mod lowering_memo_tests {
     use super::*;
@@ -11499,13 +11574,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             self.placements.push((input, member));
         }
         if placed.len() < 2 {
-            return Err(Diagnostic::error(
-                "fuse needs at least two solids to weld into one body — a fuse of a \
-                 single solid is meaningless. Pass 2+ overlapping solids, or use the \
-                 solid directly.",
-                span,
-            )
-            .with_code("E0480"));
+            return Err(fuse_of_one(span));
         }
         // One welded body: a single n-ary boolean union (the stub folds binary fuses).
         self.memoized_boolean_result(shape, |backend| {
@@ -11844,6 +11913,41 @@ mod tests {
     "#;
 
     // ---- StubBackend smoke tests -----------------------------------------
+
+    // Value: protects=a mesh stands on the bed by the corners its triangles have, moved along Z alone; fails_when=a
+    // corner that no triangle has counts, or X or Y move; why_new=print STLs are put on the bed; seam=none;
+    // no_claim=which files are.
+    #[test]
+    fn a_mesh_stands_on_the_bed_by_the_corners_of_its_triangles() {
+        let unused = [0.0, 0.0, -100.0];
+        let mesh = |low: f64| TriMesh {
+            positions: vec![
+                [1.0, 2.0, low + 0.5],
+                [4.0, 2.0, low],
+                [1.0, 9.0, low],
+                unused,
+            ],
+            tris: vec![[0, 1, 2]],
+        };
+        for low in [0.3, -27.0, 1e-16] {
+            let mut moved = mesh(low);
+            assert!(moved.stand_on_bed().unwrap());
+            let b = moved.bounds().unwrap();
+            assert_eq!((b.min, [b.max[0], b.max[1]]), ([1.0, 2.0, 0.0], [4.0, 9.0]));
+            assert!((b.max[2] - 0.5).abs() < 1e-15, "{b:?}");
+        }
+        let mut there = mesh(0.0);
+        assert!(!there.stand_on_bed().unwrap());
+        assert_eq!(there, mesh(0.0));
+        let mut nowhere = mesh(f64::NAN);
+        assert!(nowhere.stand_on_bed().is_err());
+        assert!(TriMesh::default().bounds().is_err());
+        let missing = TriMesh {
+            tris: vec![[0, 1, 4]],
+            ..mesh(0.0)
+        };
+        assert!(missing.bounds().is_err());
+    }
 
     #[test]
     fn stub_records_calls_in_order() {

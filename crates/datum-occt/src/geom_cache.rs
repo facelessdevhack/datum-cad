@@ -62,6 +62,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
@@ -77,6 +78,7 @@ const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
     ("src/measure_batch.rs", include_bytes!("measure_batch.rs")),
     ("src/pair_batch.rs", include_bytes!("pair_batch.rs")),
+    ("src/part_files.rs", include_bytes!("part_files.rs")),
     ("src/shared_meshes.rs", include_bytes!("shared_meshes.rs")),
     ("src/written.rs", include_bytes!("written.rs")),
     ("src/written/stl.rs", include_bytes!("written/stl.rs")),
@@ -500,6 +502,252 @@ fn evict(dir: &Path, max_bytes: u64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// In-memory geometry cache (shared across multiple OcctBackend instances)
+// ---------------------------------------------------------------------------
+
+/// Default entry count cap for [`MemoryGeomCache`].
+const DEFAULT_MEMORY_MAX_ENTRIES: usize = 4096;
+
+/// Default byte cap for [`MemoryGeomCache`] (256 MiB).
+const DEFAULT_MEMORY_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+/// Counters and current occupancy of a [`MemoryGeomCache`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryGeomCacheStats {
+    /// Lookups served from the in-memory cache.
+    pub hits: u64,
+    /// Lookups not present in the in-memory cache.
+    pub misses: u64,
+    /// Shapes inserted into the in-memory cache.
+    pub stores: u64,
+    /// Current number of cached shapes.
+    pub entries: usize,
+    /// Current serialized bytes held across all cached shapes.
+    pub bytes: usize,
+}
+
+/// One cached shape payload cloned out of [`MemoryGeomCache`] before releasing the lock.
+pub(crate) struct MemoryShapeEntry {
+    pub(crate) brep: Arc<[u8]>,
+    pub(crate) origins: Arc<[u8]>,
+    pub(crate) mends: Arc<[u8]>,
+    pub(crate) verified: bool,
+}
+
+struct StoredMemoryShape {
+    brep: Arc<[u8]>,
+    origins: Arc<[u8]>,
+    mends: Arc<[u8]>,
+    verified: bool,
+    last_used: u64,
+    bytes: usize,
+}
+
+struct MemoryCacheInner {
+    entries: BTreeMap<[u8; 32], StoredMemoryShape>,
+    clock: u64,
+    max_entries: usize,
+    max_bytes: usize,
+    total_bytes: usize,
+    hits: u64,
+    misses: u64,
+    stores: u64,
+}
+
+/// Thread-safe, deterministic, LRU-bounded in-memory B-rep cache keyed by content digest
+/// ([`datum_core::geom::memo::GeomDigest`]).
+///
+/// Designed to be shared via `Arc<MemoryGeomCache>` across multiple [`crate::OcctBackend`]
+/// instances (e.g. repeated calls into a loaded `.datum` module with varying pose angles)
+/// so unchanged part geometry is restored directly from RAM with its exact face-origin
+/// provenance and zero disk I/O.
+pub struct MemoryGeomCache {
+    inner: Mutex<MemoryCacheInner>,
+}
+
+impl std::fmt::Debug for MemoryGeomCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.stats();
+        f.debug_struct("MemoryGeomCache")
+            .field("entries", &s.entries)
+            .field("bytes", &s.bytes)
+            .field("hits", &s.hits)
+            .field("misses", &s.misses)
+            .field("stores", &s.stores)
+            .finish()
+    }
+}
+
+impl Default for MemoryGeomCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemoryGeomCache {
+    /// Create a fresh empty cache with default bounds (4096 entries, 256 MiB).
+    pub fn new() -> Self {
+        Self::with_limits(DEFAULT_MEMORY_MAX_ENTRIES, DEFAULT_MEMORY_MAX_BYTES)
+    }
+
+    /// Create a fresh empty cache capped at `max_entries` entries and `max_bytes` bytes.
+    pub fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            inner: Mutex::new(MemoryCacheInner {
+                entries: BTreeMap::new(),
+                clock: 0,
+                max_entries,
+                max_bytes,
+                total_bytes: 0,
+                hits: 0,
+                misses: 0,
+                stores: 0,
+            }),
+        }
+    }
+
+    /// Snapshot current hit/miss/store counters and occupancy.
+    pub fn stats(&self) -> MemoryGeomCacheStats {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        MemoryGeomCacheStats {
+            hits: guard.hits,
+            misses: guard.misses,
+            stores: guard.stores,
+            entries: guard.entries.len(),
+            bytes: guard.total_bytes,
+        }
+    }
+
+    /// Remove all cached entries and reset counters.
+    pub fn clear(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.entries.clear();
+        guard.total_bytes = 0;
+        guard.clock = 0;
+        guard.hits = 0;
+        guard.misses = 0;
+        guard.stores = 0;
+    }
+
+    /// Whether `key` is currently cached (does not update counters or LRU recency).
+    pub(crate) fn contains(&self, key: &[u8; 32]) -> bool {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.entries.contains_key(key)
+    }
+
+    /// Look up `key`, returning cheap `Arc` payload slices on hit and updating LRU recency.
+    pub(crate) fn load(&self, key: &[u8; 32]) -> Option<MemoryShapeEntry> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let next_tick = guard.clock.saturating_add(1);
+        if let Some(entry) = guard.entries.get_mut(key) {
+            entry.last_used = next_tick;
+            let out = MemoryShapeEntry {
+                brep: Arc::clone(&entry.brep),
+                origins: Arc::clone(&entry.origins),
+                mends: Arc::clone(&entry.mends),
+                verified: entry.verified,
+            };
+            guard.clock = next_tick;
+            guard.hits += 1;
+            Some(out)
+        } else {
+            guard.misses += 1;
+            None
+        }
+    }
+
+    /// Mark a cached entry as having passed round-trip exactness verification.
+    pub(crate) fn mark_verified(&self, key: &[u8; 32]) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = guard.entries.get_mut(key) {
+            entry.verified = true;
+        }
+    }
+
+    /// Drop a cached entry whose bytes the kernel refused to load, reverting its hit count.
+    pub(crate) fn invalidate(&self, key: &[u8; 32]) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(removed) = guard.entries.remove(key) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes);
+        }
+        guard.hits = guard.hits.saturating_sub(1);
+        guard.misses += 1;
+    }
+
+    /// Store `(brep, origins, mends)` under `key`, evicting least-recently-used entries if needed.
+    pub(crate) fn store(
+        &self,
+        key: &[u8; 32],
+        brep: Vec<u8>,
+        origins: Vec<u8>,
+        mends: Vec<u8>,
+        verified: bool,
+    ) {
+        let size = brep
+            .len()
+            .saturating_add(origins.len())
+            .saturating_add(mends.len());
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.max_entries == 0 || size > guard.max_bytes {
+            return;
+        }
+        if let Some(prev) = guard.entries.remove(key) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(prev.bytes);
+        }
+        guard.clock = guard.clock.saturating_add(1);
+        let tick = guard.clock;
+        guard.entries.insert(
+            *key,
+            StoredMemoryShape {
+                brep: Arc::from(brep),
+                origins: Arc::from(origins),
+                mends: Arc::from(mends),
+                verified,
+                last_used: tick,
+                bytes: size,
+            },
+        );
+        guard.total_bytes = guard.total_bytes.saturating_add(size);
+        guard.stores += 1;
+
+        while guard.entries.len() > guard.max_entries || guard.total_bytes > guard.max_bytes {
+            let victim = guard
+                .entries
+                .iter()
+                .min_by_key(|(k, v)| (v.last_used, **k))
+                .map(|(k, _)| *k);
+            let Some(victim_key) = victim else {
+                break;
+            };
+            if let Some(removed) = guard.entries.remove(&victim_key) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,5 +972,48 @@ mod tests {
     fn off_and_empty_switch_the_cache_off() {
         let c = GeomCache::new(None, u64::MAX, "test");
         assert!(!c.enabled());
+    }
+
+    #[test]
+    fn memory_geom_cache_round_trips_lru_evicts_and_clears() {
+        let cache = MemoryGeomCache::with_limits(2, 1024);
+        let k1 = [1u8; 32];
+        let k2 = [2u8; 32];
+        let k3 = [3u8; 32];
+
+        assert!(cache.load(&k1).is_none());
+        cache.store(
+            &k1,
+            b"brep1".to_vec(),
+            b"orig1".to_vec(),
+            b"mend1".to_vec(),
+            false,
+        );
+        cache.store(&k2, b"brep2".to_vec(), b"orig2".to_vec(), Vec::new(), true);
+
+        let e1 = cache.load(&k1).expect("hit k1");
+        assert_eq!(&*e1.brep, b"brep1");
+        assert_eq!(&*e1.origins, b"orig1");
+        assert_eq!(&*e1.mends, b"mend1");
+        assert!(!e1.verified);
+        cache.mark_verified(&k1);
+        assert!(cache.load(&k1).expect("hit k1 again").verified);
+
+        // k2 is now least recently used; storing k3 evicts k2 and keeps k1 & k3.
+        cache.store(&k3, b"brep3".to_vec(), Vec::new(), Vec::new(), false);
+        assert!(cache.contains(&k1));
+        assert!(!cache.contains(&k2));
+        assert!(cache.contains(&k3));
+
+        let stats = cache.stats();
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.hits, 2);
+        assert_eq!(stats.misses, 1);
+        assert_eq!(stats.stores, 3);
+
+        cache.clear();
+        let cleared = cache.stats();
+        assert_eq!(cleared, MemoryGeomCacheStats::default());
+        assert!(!cache.contains(&k1));
     }
 }

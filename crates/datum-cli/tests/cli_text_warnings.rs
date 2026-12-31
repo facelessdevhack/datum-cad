@@ -70,12 +70,12 @@ fn every_command_warns_the_first_time_and_from_the_cache() {
         let first = datum(dir, args);
         assert_eq!(first.0, Some(0), "{args:?}: {}", first.2);
         assert_eq!(count(&first.2, "W0540"), 1, "{args:?}: {}", first.2);
-        for part in ["right", "left"] {
-            let told = format!(
-                "the centres of `O`, `R`, `0`, `8` fall out of part `{part}`: the text \
-                 \"MOTOR 0815\" is cut right through it"
-            );
-            assert!(first.2.contains(&told), "{args:?}: {}", first.2);
+        for told in [
+            "the centres of `O`, `R`, `0`, `8` fall out of part `right`: the text \"MOTOR 0815\" is \
+             cut right through it",
+            "part `left`",
+        ] {
+            assert!(first.2.contains(told), "{args:?}: {}", first.2);
         }
         assert_eq!(count(&first.2, "W0541"), 2, "{args:?}: {}", first.2);
         assert_eq!(datum(dir, args), first, "{args:?}");

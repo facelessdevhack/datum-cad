@@ -3640,7 +3640,7 @@ impl ObservedManufacturing {
     fn from_context(m: &Manufacturing, c: &MfgContext) -> Self {
         Self {
             manufacturing: resolve_context(m, c),
-            material_span: c.material_span,
+            material_span: c.made.material_span,
         }
     }
 }
@@ -3678,22 +3678,14 @@ impl std::fmt::Debug for PartManufacturing {
 /// [`resolve_context`]).
 #[derive(Clone, Debug, Default)]
 struct MfgContext {
-    /// The innermost assigned process ident.
-    process: Option<String>,
-    /// The settings assigned with [`Self::process`], layered outermost-first (inner
-    /// wins), keyed by that process ident. Only the process IN FORCE keeps its layers:
-    /// a nearer assignment of another process drops the outer ones (W3a review: stale
-    /// layers of overridden processes made equal contexts compare unequal).
-    settings: BTreeMap<String, BTreeMap<String, Quantity>>,
-    /// The innermost assigned material ident.
-    material: Option<String>,
-    /// The span of the assignment that gave [`Self::material`] (diagnostics only — not
-    /// part of [`Self::equivalent`]).
-    material_span: Option<Span>,
-    /// The innermost assigned print orientation (W7 B7).
-    print_up: Option<[f64; 3]>,
+    /// The innermost assigned process, material and print orientation. The settings are those
+    /// assigned with the process IN FORCE, layered outermost-first (inner wins): a nearer
+    /// assignment of another process drops the outer ones ([`PartSpec::over`]; W3a review:
+    /// stale layers of overridden processes made equal contexts compare unequal). The span
+    /// of the material is for diagnostics only, not part of [`Self::equivalent`].
+    made: PartSpec,
     /// Diagnostics only (not part of [`Self::equivalent`]): the assembly whose own
-    /// assignment gave [`Self::process`] / the innermost settings / [`Self::material`]
+    /// assignment gave the process / the innermost settings / the material
     /// (`None` for the part's own assignment, or when unset) …
     process_src: Option<ShapeId>,
     settings_src: Option<ShapeId>,
@@ -3706,10 +3698,11 @@ struct MfgContext {
 impl MfgContext {
     /// Whether two contexts carry the same assignments (spans aside).
     fn equivalent(&self, other: &MfgContext) -> bool {
-        self.process == other.process
-            && self.settings == other.settings
-            && self.material == other.material
-            && self.print_up == other.print_up
+        let (mine, theirs) = (&self.made, &other.made);
+        mine.process == theirs.process
+            && mine.settings == theirs.settings
+            && mine.material == theirs.material
+            && mine.print_up == theirs.print_up
     }
 
     /// This context with `spec` (a node's own assignments) layered on top; `src` is the
@@ -3718,30 +3711,24 @@ impl MfgContext {
         let Some(spec) = spec else {
             return self.clone();
         };
-        let mut c = self.clone();
-        if let Some(p) = &spec.process {
-            if c.process.as_deref() != Some(p.as_str()) {
-                // Another process: the settings layered for the outer one do not apply.
-                c.settings.retain(|k, _| k == p);
-                c.settings_src = None;
-            }
-            c.process = Some(p.clone());
+        let mut c = MfgContext {
+            made: spec.over(&self.made),
+            ..self.clone()
+        };
+        if spec.process.is_some() {
             c.process_src = src;
-            let layer = c.settings.entry(p.clone()).or_default();
-            for (k, v) in &spec.settings {
-                layer.insert(k.clone(), *v);
+            if spec.process != self.made.process {
+                // Another process: the settings layered for the outer one do not apply.
+                c.settings_src = None;
             }
             if !spec.settings.is_empty() {
                 c.settings_src = src;
             }
         }
-        if let Some(m) = &spec.material {
-            c.material = Some(m.clone());
-            c.material_span = spec.material_span;
+        if spec.material.is_some() {
             c.material_src = src;
         }
-        if let Some(up) = spec.print_up {
-            c.print_up = Some(up);
+        if spec.print_up.is_some() {
             c.print_up_src = src;
         }
         c
@@ -3775,15 +3762,10 @@ impl MfgContext {
 
     /// A short `[process, material]` description for a conflict diagnostic.
     fn describe(&self, m: &Manufacturing) -> String {
-        let process = self
-            .process
-            .as_deref()
-            .or(m.default_process.as_deref())
-            .unwrap_or("no process");
-        let settings = self
-            .process
-            .as_ref()
-            .and_then(|p| self.settings.get(p))
+        let made = &self.made;
+        let process = made.process.as_deref().or(m.default_process.as_deref());
+        let process = process.unwrap_or("no process");
+        let settings = Some(&made.settings)
             .filter(|s| !s.is_empty())
             .map(|s| {
                 let fields: Vec<String> = s
@@ -3796,9 +3778,9 @@ impl MfgContext {
                 format!(" {{ {} }}", fields.join(", "))
             })
             .unwrap_or_default();
-        let material = self.material.as_deref().unwrap_or("no material");
+        let material = made.material.as_deref().unwrap_or("no material");
         // (Only a set print orientation is named: every pre-W7 message is unchanged.)
-        let up = self
+        let up = made
             .print_up
             .map(|u| format!(", printed up {}", crate::process::describe_up(u)))
             .unwrap_or_default();
@@ -3809,6 +3791,7 @@ impl MfgContext {
 /// Resolve a context against the design's defaults (see [`Design::part_manufacturing`]).
 fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
     use crate::process::{BuiltinProcess, FdmSettings};
+    let c = &c.made;
     let ident = c.process.as_deref().or(m.default_process.as_deref());
     let process = ident.and_then(BuiltinProcess::from_ident);
     let mut printer = None;
@@ -3819,10 +3802,8 @@ fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
                 s.apply(&m.default_settings);
                 printer = m.default_settings.get(PRINTER_SETTING).copied();
             }
-            if let Some(layer) = c.settings.get(ident) {
-                s.apply(layer);
-                printer = layer.get(PRINTER_SETTING).copied().or(printer);
-            }
+            s.apply(&c.settings);
+            printer = c.settings.get(PRINTER_SETTING).copied().or(printer);
             Some(s)
         }
         _ => None,
@@ -3835,7 +3816,7 @@ fn resolve_context(m: &Manufacturing, c: &MfgContext) -> PartManufacturing {
         .and_then(crate::material::material_by_ident);
     let laser_kerf = process
         .filter(|p| *p == BuiltinProcess::LaserCut)
-        .map(|p| m.setting(p, &crate::process::LASER_KERF, c.settings.get(p.ident())));
+        .map(|p| m.setting(p, &crate::process::LASER_KERF, Some(&c.settings)));
     PartManufacturing {
         process,
         laser_kerf,
@@ -3921,6 +3902,10 @@ impl<'d> ManufacturingResolver<'d> {
             }
         }
         let root = Rc::new(MfgContext::default());
+        let settings = crate::part_settings::PartSettings::new(design);
+        // The contexts of the parts that nothing reaches, by their settings: the states of one
+        // part mostly have the same.
+        let mut alone: BTreeMap<usize, Rc<MfgContext>> = BTreeMap::new();
         let mut ctx: Vec<Vec<Rc<MfgContext>>> = vec![vec![root.clone()]; n];
         // Whether a container hands its contexts on: an assembly always; a union only
         // when it carries assignments of its own or sits in a container that hands
@@ -3930,7 +3915,7 @@ impl<'d> ManufacturingResolver<'d> {
         let mut conflicts = Vec::new();
         for i in (0..n).rev() {
             let id = ShapeId(i);
-            let spec = m.parts.get(&id);
+            let spec = settings.get(id);
             let is_assembly = m.assemblies.contains(&id);
             let container = is_container(i);
             let src = container.then_some(id);
@@ -3940,10 +3925,14 @@ impl<'d> ManufacturingResolver<'d> {
             if !reached {
                 // Nothing reaches it: only its own assignments (a container is the
                 // origin of what it hands down).
-                if spec.is_some() || is_assembly {
+                if container && (spec.is_some() || is_assembly) {
                     let mut c = root.with(spec, src);
                     c.origin = src;
                     ctx[i] = vec![Rc::new(c)];
+                } else if let Some(at) = settings.index(id) {
+                    let c = alone.entry(at);
+                    let c = c.or_insert_with(|| Rc::new(root.with(spec, None)));
+                    ctx[i] = vec![c.clone()];
                 }
                 continue;
             }
@@ -4121,11 +4110,14 @@ impl Design {
         ManufacturingResolver::new(self, Some(&included))
     }
 
-    /// The assignments and build default of a leaf emitted on its own.
-    pub(crate) fn emitted_leaf_manufacturing(&self, part: ShapeId) -> ObservedManufacturing {
-        let m = &self.manufacturing;
-        let c = MfgContext::default().with(m.parts.get(&part), None);
-        ObservedManufacturing::from_context(m, &c)
+    /// The assignments (of all parts: `settings`) and build default of a leaf emitted on its own.
+    pub(crate) fn emitted_leaf_manufacturing(
+        &self,
+        settings: &crate::part_settings::PartSettings,
+        part: ShapeId,
+    ) -> ObservedManufacturing {
+        let c = MfgContext::default().with(settings.get(part), None);
+        ObservedManufacturing::from_context(&self.manufacturing, &c)
     }
 
     /// Allocate a new shape, returning its id. Deterministic: ids are assigned

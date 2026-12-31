@@ -43,8 +43,15 @@ fn main() {
 - Most builtin names cannot be your function's name (`E0100`, "shadows the builtin"): not `fixture`, `box`, `cut`, `move`,
   `joint`, `mesh` or `bolt`. `datum check` tells you.
 - Lists `[T]` hold one type and are never empty; tuples `(a, b)` have two or more parts. `..xs` stands only in the argument list
-  of `union`, `fuse`, `assembly` and `label`.
+  of `union`, `fuse`, `assembly` and `label` (including `fuse(..[f(i) for i in 0..n])`).
 - `clearance(a, b)` and `interference(a, b)` stand only inside `obligation(…)`.
+
+## Per-part settings, modules & multi-variant `context`
+
+- **Per-part properties** (set before `assembly(…)` or `emit`; `move`, `cut`, `fillet` keep them, `fuse` and `mirror` make a new part): `p.material = pla;` (`petg`, `abs`, `mild_steel`, `aluminium_6061`), `p.process = fdm;`, `p.print_up = (0, 1, 0);` (direction pointing away from the build plate in `p`'s modeling frame).
+- **Norm hardware** inside `bolt(a, b, …)`: `cap_screw(M3, 10)`, `hex_nut(M3)`, `plain_washer(M3)`, `ball_bearing(608)`. Designation arguments are static tokens (`M3`, `10`), not struct fields.
+- **Sibling modules**: `import "parts.datum";` (or `import "parts";`) loads `parts.datum` in the same folder; call its `pub fn` items as `parts::bracket(…)`. Each file has its own scope (`pub struct` / `pub fn` to share).
+- **Multi-variant `context` pattern**: declare `context cfg: Cfg = Cfg { wall: 2mm, … };` in a shared module, read `cfg.wall` in any function, and override from a variant file or `fn main` with `with cfg = Cfg { wall: 3mm, … } { emit machine(); }`.
 
 ## Commands
 
@@ -57,12 +64,13 @@ datum export machine.datum -o out           # one STL and STEP for each part, an
 datum inspect part.stl                      # volume, box, faces; --section z=5, --ray x,y,z:dx,dy,dz
 datum draw part.datum -o part.png           # four views to look at
 datum help cylinder                         # a builtin, an error code (E0422) or a command
+datum help builtins                         # all builtins with their signatures, 8 KB
 ```
 
 - Exit `0` passed, `1` fix the design, `2` fix the command, `3` something could not be measured: not a pass.
 - `--brief` keeps every failure, warning and measured requirement and only counts datum's own checks that passed. `--json` prints JSON Lines.
 - `build` and `export` write **binary STL** by default. When rounding would lose detail, datum writes ASCII and warns
-  with `W0517`. Use `--ascii-stl` for text. The default deflection is 0.01 mm. A part's STL is written the way up it is drawn, or as `lid.print_up = (0, 0, -1);` says; its STEP stays as drawn.
+  with `W0517`. Use `--ascii-stl` for text. The default deflection is 0.01 mm. The STL of one printed part stands on the bed, its lowest point at z = 0 (`--no-bed` leaves its height), the way up it is drawn or as `lid.print_up = (0, 0, -1);` says; its STEP stays as drawn.
   Measure with `datum inspect` instead of a script of your own.
 - Look things up with `datum help <name>`. The manuals (`LANGUAGE.md`, `AUTHORING.md`, `ERRORS.md`) are too long to read whole.
 
