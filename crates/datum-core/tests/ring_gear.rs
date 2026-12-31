@@ -23,6 +23,22 @@ fn refused(src: &str, r: &CompileResult, code: &str, place: &str) -> String {
     errors[0].message.clone()
 }
 
+// Value: protects=a design from before `ring_gear` that has a function of its own by that name stays what it was;
+// fails_when=the builtin takes the name; why_new=designs with such a function exist, E0100 refused them;
+// seam=typeck::is_yielding_builtin
+#[test]
+fn a_function_named_ring_gear_keeps_its_meaning() {
+    let result = compile(
+        "fn ring_gear(d: Length) -> Solid { return cylinder(d, 3mm, datum_z()); }\n\
+         fn main() { process fdm; emit ring_gear(20mm); }\n",
+    );
+    assert!(result.accepted(), "{:#?}", result.diagnostics);
+    let shapes = result.design.expect("a design").shapes;
+    let is_ring =
+        |s: &datum_core::ir::Shape| matches!(s.kind, datum_core::ir::ShapeKind::RingGear { .. });
+    assert!(!shapes.iter().any(is_ring), "{shapes:#?}");
+}
+
 // Value: protects=numbers that make no ring are refused with what to change; fails_when=one of them is built;
 // why_new=`ring_gear` is new; seam=none
 #[test]

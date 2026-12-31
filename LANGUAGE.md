@@ -2539,8 +2539,8 @@ Results are plain `f64` std-library math (deterministic). A wrong dimension or a
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
 The exception is the forms added after user programs existed — `label`, `text_profile`, `text_width`, `screw`, `turning`, `pivot`, `slide`,
-`rail`, `rest`, `attach`, `reference`, `place`, `line_to`, `arc_through`, `outline_profile` and
-`sector_profile`. A user function of one of those names takes precedence
+`rail`, `rack_drive`, `gear_drive`, `ring_gear`, `rest`, `attach`, `reference`, `place`, `line_to`, `arc_through`,
+`outline_profile` and `sector_profile`. A user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
 

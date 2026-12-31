@@ -3769,6 +3769,7 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "rail_along"
             | "rack_drive"
             | "gear_drive"
+            | "ring_gear"
             | "rest"
             | "attach"
             | "reference"
