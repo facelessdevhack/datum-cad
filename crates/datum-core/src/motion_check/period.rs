@@ -31,8 +31,7 @@ impl Own {
     ) -> Option<Own> {
         let (lo, hi) = (*qs.first()?, *qs.last()?);
         let end = lo + path.period(m, other)?;
-        // (`>=` also where the end is no number.)
-        if !(end < hi) {
+        if end.is_nan() || end >= hi {
             return None;
         }
         let way = path.between(m, other, path.span(lo, end).as_ref())?.travel;
@@ -72,6 +71,9 @@ mod tests {
         pivot(provide(carrier.pin, Seat { d: 5mm }, far), provide(planet.bore, Seat { d: 5.6mm }, far));\n    \
         gear_drive(sun, teeth);\n    emit assembly(plate, carrier, planet);\n}\n";
 
+    /// Two members and the turns of the drive after which they stand as before.
+    type Turns = (usize, usize, f64);
+
     // Value: protects=two parts are looked at until they stand to each other as before, no shorter; fails_when=a pivot between
     // them is left out, one that both hang on is counted, or the numbers are taken for something else than turns;
     // why_new=new; seam=PathSweep::period
@@ -85,7 +87,7 @@ mod tests {
             ("c", 45, 4.0, 57.7, ""),
         ];
         let train = wheels(&of, "    gear_drive(a, b);\n    gear_drive(b, c);");
-        let cases: [(&str, &[(usize, usize, f64)]); 2] = [
+        let cases: [(&str, &[Turns]); 2] = [
             (
                 &train,
                 &[

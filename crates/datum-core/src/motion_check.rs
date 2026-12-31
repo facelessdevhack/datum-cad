@@ -2768,6 +2768,24 @@ fn check_pairs(
 /// The most samples one pair's subdivision adds to a sweep ([`certify`]; a bound, never a
 /// hang).
 pub const SUBDIVISION_BUDGET: usize = 20_000;
+/// Two bodies that come nearer than this (mm) without touching get [`SUBDIVISION_BUDGET`] once, however far they turn: at such
+/// a gap that is used up within 40 mm of their way, less than any gear goes in a turn.
+const TOO_CLOSE_MM: f64 = 1e-3;
+
+/// How many samples a subdivision may add ([`certify`]).
+#[derive(Clone, Copy)]
+struct Budget {
+    most: usize,
+    /// For a pair nearer than [`TOO_CLOSE_MM`].
+    close: usize,
+}
+
+impl From<usize> for Budget {
+    fn from(most: usize) -> Budget {
+        Budget { most, close: most }
+    }
+}
+
 /// The most times one sweep interval is halved for one pair ([`certify`]).
 pub const SUBDIVISION_DEPTH: usize = 16;
 
@@ -3036,10 +3054,12 @@ fn certify(
     pts: &[Pt],
     mbox: &BBox,
     lb: [Option<BBox>; 2],
-    budget: usize,
+    budget: impl Into<Budget>,
     allowance: f64,
     sampler: &mut dyn Sampler,
 ) -> Certification {
+    let Budget { most, close } = budget.into();
+    let mut budget = most;
     let mut out = Certification::default();
     // Whether a member's path across `a`–`b` (through the midpoint when it is placed) is
     // longer than the step.
@@ -3172,6 +3192,9 @@ fn certify(
             }
             open.push((a, m));
             open.push((m, b));
+        }
+        if out.nearest.is_some_and(|s| s > 0.0 && s < TOO_CLOSE_MM) {
+            budget = budget.min(close);
         }
     }
     out
@@ -4032,7 +4055,10 @@ fn resolve_pair<B: GeometryBackend>(
             &pts,
             &t.mbox,
             lb,
-            t.samples,
+            Budget {
+                most: t.samples,
+                close: ctx.samples,
+            },
             MOTION_ALLOWANCE_MM3,
             &mut sampler,
         )
@@ -5151,6 +5177,35 @@ fn main() {
         assert_eq!(c.uncertified, Some((0.0, 1.0, Gap::Coarse)));
         // Both ends of the first interval.
         assert_eq!(s.asked, 2);
+    }
+
+    // Value: protects=a pair that turns often gets its samples unless it is hopeless; fails_when=teeth that nearly touch are
+    // measured by the hundred thousand (minutes of the kernel); why_new=new; seam=certify
+    #[test]
+    fn two_bodies_that_nearly_touch_get_no_more_samples_for_their_turns() {
+        let added = |gap: f64| {
+            let at = move |q: f64| slid(q, Probe::apart(gap, Some(gap)));
+            let samples: Vec<Pt> = (0..5).map(|k| at(f64::from(k))).collect();
+            let budget = Budget {
+                most: 500,
+                close: 10,
+            };
+            let c = certify(
+                &samples,
+                &TAB,
+                [Some(TAB); 2],
+                budget,
+                MOTION_ALLOWANCE_MM3,
+                &mut scripted(at),
+            );
+            assert!(c.uncertified.is_some() == (gap < 0.01));
+            c.added
+        };
+        // 4 mm of way: at 0.01 mm of gap 0.02 mm are certified at a time, 256 pieces are made of it.
+        assert_eq!(added(0.01), 252);
+        assert_eq!(added(0.0011), 500);
+        // The first halving (four samples) shows it, the ten are used up in the next one.
+        assert_eq!(added(0.0009), 10);
     }
 
     /// A 10 µm tab (x `q`..`q` + 0.01) moving along x past a 10 µm stop at x 0.125..0.135:
