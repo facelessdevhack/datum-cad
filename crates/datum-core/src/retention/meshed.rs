@@ -267,6 +267,9 @@ fn on_racks(
     out
 }
 
+/// How far (modules) a pinion may lag in its rack and still be held by it: far less than a tooth is thick (1.57).
+const LAG_IN_RACK: f64 = 0.3;
+
 /// What a rack does to the turn of its pinion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum InRack {
@@ -294,6 +297,7 @@ fn in_rack(
         aside: aside.max(AS_DRAWN.aside),
         part: 0.5,
         beyond: 0.5 * drive.pitch(),
+        lag: LAG_IN_RACK,
     };
     let wider = [way[0] - aside, way[1] + aside];
     let loose = match mesh.held(wider, (&teeth.pinion, slid), &teeth.rack, ask) {

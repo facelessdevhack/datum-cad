@@ -226,6 +226,8 @@ pub(crate) struct Ask {
     pub(crate) part: f64,
     /// How far past the ends of the way (mm) a stretch without contact is followed that reaches into it.
     pub(crate) beyond: f64,
+    /// The most (modules) that what is driven may lag where no flanks touch.
+    pub(crate) lag: f64,
 }
 
 /// As a sweep has it: the axis as a pivot beside the axis of its gear takes it.
@@ -233,6 +235,7 @@ pub(crate) const AS_DRAWN: Ask = Ask {
     aside: RUN_OUT_MM,
     part: 1.0,
     beyond: 0.0,
+    lag: MOST_LAG,
 };
 
 /// One place on the way: the frame that the drawn gear is carried to (it does not turn), and how far (rad) the pinion has
@@ -538,7 +541,7 @@ impl Mesh<'_> {
     /// Whether the teeth hold each other while the pinion goes from `way[0]` to `way[1]` (arc lengths of the rack's path),
     /// with its axis as far from the rack as it is drawn and as `ask` has it, and wherever it slides from `slid[0]` to `slid[1]`
     /// mm along its own `+Z`. The flanks on both sides are asked: which part pushes the other is not known.
-    /// Where none touch, the edge of a tooth may push on with little lag ([`MOST_LAG`]).
+    /// Where none touch, the edge of a tooth may push on with little lag.
     pub(crate) fn held(
         &self,
         way: [f64; 2],
@@ -609,7 +612,7 @@ impl Mesh<'_> {
                 gaps.retain(|g| g[1] - g[0] > resolved || to - from <= resolved);
                 gaps.retain(|g| g[0] <= way[1] && g[1] >= way[0]);
                 for gap in gaps {
-                    let of = (farther, side, least, resolved);
+                    let of = (farther, side, least, resolved, ask.lag);
                     match self.lag_over(gap, of, &read) {
                         Some(by) => lag = lag.max(by),
                         None => loose.push(gap),
@@ -644,7 +647,7 @@ impl Mesh<'_> {
     fn lag_over(
         &self,
         gap: [f64; 2],
-        (farther, side, least, resolved): (f64, usize, f64, f64),
+        (farther, side, least, resolved, most): (f64, usize, f64, f64, f64),
         read: &Read,
     ) -> Option<f64> {
         let step = self.drive.pitch() / PIECES;
@@ -664,7 +667,7 @@ impl Mesh<'_> {
         let flanked = flanked.into_iter().map(|(k, z)| (k, joined(z))).collect();
         let pieces = ((gap[1] - gap[0]) / step).ceil().max(1.0);
         let at = |k: usize| gap[0] + (gap[1] - gap[0]) * (k as f64 / pieces);
-        least_lag(MOST_LAG * self.drive.module, |lag| {
+        least_lag(most * self.drive.module, |lag| {
             let edges = Edges {
                 lag,
                 flanked: &flanked,
