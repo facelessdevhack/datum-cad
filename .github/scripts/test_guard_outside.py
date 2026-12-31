@@ -84,6 +84,7 @@ class Guard(unittest.TestCase):
             "cargo's settings deeper": BEFORE | {"crates/kernel/.cargo/config.toml": "runner = 'true'"},
             "toolchain": BEFORE | {"rust-toolchain.toml": "x"},
             "lint rules": BEFORE | {"crates/kernel/clippy.toml": "x"},
+            "the compiler cache's settings": BEFORE | {".kache.toml": "x"},
             "how git checks files out": BEFORE | {".gitattributes": "* working-tree-encoding=UTF-16"},
             "a list of tests in place of the built one": BEFORE | {"target/ci-tests.json": "[]"},
             "other case": BEFORE | {".GitHub/workflows/ci.yml": "x"},
