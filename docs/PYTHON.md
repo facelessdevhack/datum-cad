@@ -57,6 +57,12 @@ table / lamp: 1.50 mm, rail #0 at 33
 
 `rendered` says what is wrong and in which line, so `assert report.passed, report.rendered` is a whole test.
 
+`report.joints`, `report.bodies`, `report.motions` and `report.held` give typed objects with the
+[assembly record fields](CLI.md#what-datum-assembly-hands-out). Read a motion's `from_` and `to`,
+then each pair's `smallest_gap_mm` and `gap_at_least_mm` in `motion.pairs`. Missing values are `None`.
+`report.poses(n)` reruns the sweep at 2 to 1000 evenly spaced positions per drive, including both ends.
+Check each pose's `status` before using its `bodies`. A stationary assembly returns one indeterminate pose with a reason.
+
 ## The calls
 
 `d` is a `Design`, what a function gives that returns a `Solid` or a `Part`. `b` is a `Body`, one part of it.

@@ -49,6 +49,9 @@ use datum_core::writes::{self, MadeFrom, NotWritten};
 use datum_gate::export::admit;
 use datum_gate::gate::{names_gate, Checks};
 use datum_gate::joints::{gate_verdict, joint_gate};
+use datum_gate::records::{
+    AssemblyBody, AssemblyJoint, AssemblyMotion, AssemblyPose, RetentionClaim,
+};
 use datum_gate::report::hear;
 use datum_gate::{laser, Undecided};
 use datum_occt::part_files::{build_parts, stage_parts, Folders, NotStaged};
@@ -65,8 +68,8 @@ use crate::checks::{
     check_accessibility_on, check_collisions_on, check_collisions_override, check_insertion_on,
     check_motion_on, check_retention_on, check_sweep_on, extract_body_name_list, extract_move_map,
     gear_findings, run_accessibility, run_collisions, run_insertion, run_motion, run_retention,
-    CheckError, PyAccessibilityCheckReport, PyCollisionCheckReport, PyInsertionCheckReport,
-    PyMotionCheckReport, PyRetentionCheckReport, PySweepCheckReport,
+    AssemblyRecords, CheckError, PyAccessibilityCheckReport, PyCollisionCheckReport,
+    PyInsertionCheckReport, PyMotionCheckReport, PyRetentionCheckReport, PySweepCheckReport,
 };
 use crate::quantity::PyQuantity;
 use crate::session::{
@@ -357,6 +360,7 @@ impl PyVerifyReport {
 #[pyclass(name = "AssemblyReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyAssemblyReport {
+    records: Option<Arc<AssemblyRecords>>,
     /// `False` also where something could not be measured.
     #[pyo3(get)]
     pub passed: bool,
@@ -436,6 +440,45 @@ pub struct PyAssemblyReport {
 
 #[pymethods]
 impl PyAssemblyReport {
+    #[getter]
+    fn joints(&self) -> Vec<AssemblyJoint> {
+        self.records
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.joints.clone())
+    }
+
+    #[getter]
+    fn bodies(&self) -> Vec<AssemblyBody> {
+        self.records
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.bodies.clone())
+    }
+
+    #[getter]
+    fn motions(&self) -> Vec<AssemblyMotion> {
+        self.records
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.motions.clone())
+    }
+
+    #[getter]
+    fn held(&self) -> Vec<RetentionClaim> {
+        self.records
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.held.clone())
+    }
+
+    /// Take each drive through n evenly spaced positions, including both ends.
+    fn poses(&self, py: Python<'_>, n: i64) -> PyResult<Vec<AssemblyPose>> {
+        if !(2..=1000).contains(&n) {
+            return Err(PyValueError::new_err("poses requires 2 to 1000 positions"));
+        }
+        let records = self.records.as_ref().ok_or_else(|| {
+            PyValueError::new_err("no poses available because the assembly check was skipped")
+        })?;
+        Ok(py.detach(|| records.poses(n as usize)))
+    }
+
     fn __bool__(&self) -> bool {
         self.passed
     }
@@ -1224,6 +1267,7 @@ impl PyDesign {
                 insertion_report: None,
                 accessibility_report: None,
                 motion_report: None,
+                records: None,
             };
             let said = Said {
                 diagnostics: checked,
@@ -1668,6 +1712,14 @@ impl PyDesign {
             insertion_report: Some(insertion_report),
             accessibility_report: Some(accessibility_report),
             motion_report: Some(motion_report),
+            records: Some(Arc::new(AssemblyRecords::new(
+                scoped,
+                self.shared.root,
+                &graph,
+                &solved,
+                &motion,
+                &ret,
+            ))),
         };
         (report, said)
     }
@@ -2647,6 +2699,7 @@ impl PyDesign {
                     insertion_report: None,
                     accessibility_report: None,
                     motion_report: None,
+                    records: None,
                 })
         }))
     }

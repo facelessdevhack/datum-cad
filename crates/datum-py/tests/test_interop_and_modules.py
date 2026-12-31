@@ -72,6 +72,84 @@ def _bbox_almost_equal(
     tc.assertAlmostEqual(a.volume_mm3, b.volume_mm3, delta=max(delta, 1e-2))
 
 
+class TestStandardLinks(unittest.TestCase):
+    source = Path(__file__).resolve().parents[2] / "datum-cli/tests/fixtures/links/pin.datum"
+
+    def test_import_std_links(self) -> None:
+        module = datum.import_datum(str(self.source))
+        design = module.eval_main()
+        self.assertTrue(design.check().accepted)
+
+    def test_assembly_records(self) -> None:
+        report = datum.import_datum(str(self.source)).eval_main().check_assembly()
+        self.assertTrue(report.passed, report.rendered)
+        joint, = report.joints
+        self.assertIsInstance(joint, datum.AssemblyJoint)
+        self.assertEqual((joint.form, joint.unit, joint.range), ("pivot", "deg", [-30, 30]))
+        self.assertTrue(joint.is_drive)
+        self.assertEqual((joint.a.part, joint.b.interface, joint.b.body), ("base", "bore", "hub"))
+        self.assertEqual(joint.axis, [0, 0, 1])
+        ground, hub = report.bodies
+        self.assertTrue(ground.ground)
+        self.assertEqual(ground.parts, ["base", "cap"])
+        self.assertEqual(hub.part_numbers, [1])
+        motion, = report.motions
+        self.assertEqual((motion.drive, motion.from_, motion.to), (joint.joint, -30, 30))
+        self.assertEqual(motion.status, "pass")
+        # 4.6 mm bore round a 4 mm pin. The cap starts at 6 mm and the hub ends at 5.5 mm.
+        self.assertEqual([(p.a, p.b, p.smallest_gap_mm) for p in motion.pairs],
+                         [("base", "hub", 0.3), ("hub", "cap", 0.5)])
+        self.assertTrue(all(p.clear_between_samples for p in motion.pairs))
+        self.assertEqual({(h.part, h.held_by, h.status) for h in report.held},
+                         {("hub", "base", "pass"), ("hub", "cap", "pass")})
+        self.assertTrue(all(h.in_the_way[0].part == h.held_by for h in report.held))
+        poses = report.poses(3)
+        self.assertEqual([p.step for p in poses], [1, 2, 3])
+        for pose, angle in zip(poses, [-30, 0, 30]):
+            self.assertEqual((pose.status, pose.drive_value), ("pass", angle))
+            self.assertEqual(pose.joints[0].value, angle)
+            self.assertEqual(pose.bodies[1].turn_deg, angle)
+        for n in [0, 1, 1001]:
+            with self.assertRaises(ValueError):
+                report.poses(n)
+
+    def test_missing_cap_fails_retention_even_when_motion_passes(self) -> None:
+        without_cap = "\n".join(
+            line for line in self.source.read_text().splitlines()
+            if "let cap =" not in line and "glue(" not in line
+        ).replace("assembly(base, hub, cap)", "assembly(base, hub)")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "loose.datum"
+            path.write_text(without_cap)
+            report = datum.import_datum(str(path)).eval_main().check_assembly()
+        self.assertFalse(report.passed)
+        self.assertEqual(report.motions[0].status, "pass")
+        failed, = [claim for claim in report.held if claim.status == "fail"]
+        self.assertEqual((failed.part, failed.way_out), ("hub", "slide-off"))
+        self.assertIsNone(failed.held_by)
+        self.assertTrue(failed.reason)
+
+    def test_no_drive_has_no_measured_pose(self) -> None:
+        program = """struct Fit { d: Length }
+        fn main() {
+            process fdm;
+            let a = box(5mm, 5mm, 5mm);
+            let b = box(5mm, 5mm, 5mm);
+            let m = cylinder(2mm, 1mm, datum_z());
+            glue(provide(a.top, Fit { d: 2mm }, move(m, 0mm, 0mm, 5mm)),
+                 provide(b.foot, Fit { d: 2mm }, m));
+            emit assembly(a, b);
+        }"""
+        report = datum.module_from_source(program).eval_main().check_assembly()
+        self.assertEqual(report.joints, [])
+        self.assertEqual(report.motions, [])
+        pose, = report.poses(2)
+        self.assertEqual(pose.status, "indeterminate")
+        self.assertIsNone(pose.drive_value)
+        self.assertEqual(pose.bodies, [])
+        self.assertTrue(pose.reason)
+
+
 class TestDatumModuleBridge(unittest.TestCase):
     """Tests for `datum.import_datum` and `datum.module_from_source`."""
 

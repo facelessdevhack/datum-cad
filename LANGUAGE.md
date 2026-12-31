@@ -261,7 +261,7 @@ type := Ident                              ; a named type
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
 | Axis | `Axis` | `datum_z()` |
-| Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)`; `provide(...)` (the interface it registers) |
+| Face | `Face` | field access on a Solid/Part (`body.inner`), `mesh(...)`, or the interface registered by `provide(...)` |
 | FaceSet | *(not writable as an annotation)* | a `.face_<tag>` access on a Solid/Part (`b.face_top`) — a deterministic set of faces |
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
 | Surface | `Surface` | a 3D patch built by `surface_patch` or `trim_surface`, finished with `stitch` or `thicken` |
@@ -289,11 +289,11 @@ type := Ident                              ; a named type
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
-`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`,
+`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`, `Face`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
 `Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, `Font`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
-`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
+`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
 `Profile` and `Path` *are* writable (like `Solid`), so a helper may declare
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
@@ -404,6 +404,15 @@ import "lib/parts.datum";    // alias = parts       (trailing .datum stripped)
 
 The **alias** is the path's last `/`-segment with a trailing `.datum` stripped. Qualify
 imported `pub` names with `::`. `import` binds nothing exportable (always private).
+
+**Bundled module.** `import "std/links";` gives the alias `links`. The program includes
+`std/links.datum` as source. Its `links::hinge_pin(axle, hub, lo, hi)` calls `pivot` with
+two located `Face` interfaces and two `Angle` limits. Errors in the helper point into
+`std/links.datum`. If the importing directory has its own `std` entry, the ordinary
+project import wins, including errors for a missing `links` module or a sandbox escape.
+Only the exact spelling `"std/links"` selects the bundled module.
+`datum help std/links` shows its public functions and comments. Use
+`datum help links::hinge_pin` for just that function.
 
 **Sandbox.** Imports are project-relative. A resolved path that leaves the project root — an
 absolute path, a `../..` that climbs out, or a symlink pointing outside — is rejected with
@@ -516,6 +525,13 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> So
   tuple type.
 - A non-unit function **must contain a `return`** (bodies are flat). Unit functions need none.
 - `pub` exports the function to importing modules; the default is private (module-local).
+
+A `Face` parameter or result carries the interface returned by `provide(...)`, including
+its locator. It can also be stored in a struct field, a list `[Face]` or a tuple `(Face, Face)`.
+
+```datum
+fn turning(a: Face, b: Face) { pivot(a, b, -30deg, 30deg); }
+```
 
 ### 3.4 Visibility and the entry point
 
@@ -3984,6 +4000,11 @@ links are checked against the structure, not against each other.
 ---
 
 ### 9.5 Mechanism assemblies — printed screws, pivots, slides, rests, poses
+
+For joint choices use `datum help mechanisms`. For mechanisms without a dedicated
+operation, try the usual name, for example `datum help pin slot` or `datum help "cam follower"`.
+The answer names available operations and their limits. `datum help slot` also covers
+rounding the slot entry. An unknown word returns nearby names and the joint guide.
 
 A MACHINE is written as parts in their own frames joined by connectors and composed with
 `assembly(...)` — never as solids moved into place and `union`ed (that only gets the clearances

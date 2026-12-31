@@ -1,0 +1,4 @@
+/// Turn the hub about the axle between lo and hi. Both interfaces need locators.
+pub fn hinge_pin(axle: Face, hub: Face, lo: Angle, hi: Angle) {
+    pivot(axle, hub, lo, hi);
+}

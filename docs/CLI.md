@@ -156,6 +156,10 @@ them with their signatures, by section of the language reference), a code
 (`datum help E0422`), a section of the language reference (`datum help 9.6`), a command (`datum help assembly`), a whole short guide (`datum help quickstart`, `datum help mechanisms`), or [what `datum assembly` hands out](#what-datum-assembly-hands-out) (`datum help records`).
 It prints the few that say most, and of a long section its beginning and the list of what is in it; `--all` prints everything. The manuals are part of the program, so it needs no checkout. An unknown name is exit `2`, with the names that come close.
 
+`datum help std/links` shows the bundled helpers with their comments. Use `datum help links::hinge_pin` for one.
+Mechanism names such as `datum help pin slot` and `datum help "cam follower"` give short suggestions.
+`datum help slot` covers the joint first, then rounding the edges.
+
 ## Exit codes
 
 | Code | Meaning |

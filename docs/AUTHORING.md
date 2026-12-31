@@ -88,6 +88,18 @@ Pass the **directory** to the CLI: `datum check gear_pair`. Imports are sandboxe
 the project root: an absolute path, a `..` escape, or a symlink out is `E0389`; an
 import cycle is `E0387`.
 
+To turn a hub on a pin, put `import "std/links";` at the top of the file. Pass the
+two located interfaces from `provide(...)` to `links::hinge_pin(axle, hub, -30deg, 30deg);`.
+It calls `pivot` with those limits. The program carries the module with it. A local
+`std/` beside the importing file takes precedence, even if it lacks `links`.
+Read the bundled source with `datum help std/links` or just the helper with
+`datum help links::hinge_pin`.
+
+If you know the mechanism by another name, try `datum help pin slot` or
+`datum help "pin slot"`. Both give the same suggestions. `datum help slot` explains
+the joint first and then how to round the slot. An unfamiliar word gives nearby
+names and points to `datum help mechanisms` for the joint guide.
+
 **Sharing helpers between single-file deliverables.** A single file is a module too:
 `import "common.datum";` binds the alias `common`. Keep the shared builders in one file
 (mark them `pub`) and import it from each deliverable:
@@ -367,14 +379,18 @@ pub fn maschine(
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
-`Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
+`Bool`, `Solid`, `Part`, `Axis`, `Face`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
 `Spring`, `SpringGuide`, `SpringSite`, `StopSite`, any declared
 **struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
 list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
 `s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
-one `pub struct` + one constructor instead of a `pub fn` per value. `Face`, `Target` (process)
+one `pub struct` + one constructor instead of a `pub fn` per value. `FaceSet`, `EdgeSet`, `Target` (process)
 and `ProcessSettings` (`fdm { … }`) exist but are **not** writable annotations — they only
 arise from expressions.
+
+Pass the result of `provide(...)` to a helper as a `Face`. For example,
+`fn turning(a: Face, b: Face) { pivot(a, b, -30deg, 30deg); }` takes two located interfaces.
+The same types work in a `pub fn`, in struct fields and in results such as `[Face]` or `(Face, Face)`.
 
 Where a value of type `S` is usable where `E` is expected:
 

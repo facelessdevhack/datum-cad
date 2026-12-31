@@ -20,10 +20,13 @@ use datum_core::diag::{render_all_mapped, Diagnostic, Style};
 use datum_core::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use datum_core::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use datum_core::insertion::{self, HardwareKind, InsertionOrder, OrderOutcome};
-use datum_core::ir::Design;
+use datum_core::ir::{Design, ShapeId};
 use datum_core::mechanism;
 use datum_core::motion_check::{self, MotionReport, Nearest, Shown};
 use datum_core::retention::{self, RetentionReport};
+use datum_gate::records::{
+    self, AssemblyBody, AssemblyJoint, AssemblyMotion, AssemblyPose, Records, RetentionClaim,
+};
 use datum_occt::OcctBackend;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -1234,6 +1237,77 @@ pub(crate) fn gear_findings(
     teeth.chain(unturned).collect()
 }
 
+#[derive(Debug)]
+pub(crate) struct AssemblyRecords {
+    pub joints: Vec<AssemblyJoint>,
+    pub bodies: Vec<AssemblyBody>,
+    pub motions: Vec<AssemblyMotion>,
+    pub held: Vec<RetentionClaim>,
+    design: Design,
+    root: ShapeId,
+}
+
+impl AssemblyRecords {
+    pub fn new(
+        design: Design,
+        root: ShapeId,
+        graph: &AssemblyGraph,
+        solved: &SolveResult,
+        motion: &MotionReport,
+        retention: &RetentionReport,
+    ) -> Self {
+        let records = Records::new(&design, graph, solved);
+        let drives = records::drives(Some(motion));
+        let joints = datum_core::machine::joints(&design, graph, solved)
+            .iter()
+            .map(|j| records.joint(j, &drives))
+            .collect();
+        let bodies = records.bodies.iter().map(|b| records.body(b)).collect();
+        let mut motions = Vec::new();
+        records.motions(motion, false, |_, m| motions.push(m));
+        let held = retention
+            .results
+            .iter()
+            .map(|r| records.claim(r).1)
+            .collect();
+        Self {
+            joints,
+            bodies,
+            motions,
+            held,
+            design,
+            root,
+        }
+    }
+
+    pub fn poses(&self, n: usize) -> Vec<AssemblyPose> {
+        let graph = assembly::build_graph_for(&self.design, self.root);
+        let solved = assembly::solve(&self.design, &graph);
+        let motion = measure_motion(&self.design, &graph, &mut OcctBackend::new(), n);
+        let records = Records::new(&self.design, &graph, &solved);
+        let mut poses = Vec::new();
+        records.poses(Some(&motion), false, |_, pose| poses.push(pose));
+        poses
+    }
+}
+
+fn measure_motion(
+    scoped: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut OcctBackend,
+    steps: usize,
+) -> MotionReport {
+    let view = (!scoped.threads.is_empty()).then(|| mechanism::check_view(scoped));
+    let active = view.as_ref().unwrap_or(scoped);
+    if steps > 0 {
+        motion_check::check_motion_with_poses::<datum_core::geom::StubBackend>(
+            active, scoped, graph, backend, None, steps,
+        )
+    } else {
+        motion_check::check_motion_in_view(active, scoped, graph, backend)
+    }
+}
+
 pub(crate) fn run_motion(
     shared: &DesignShared,
     scoped: &Design,
@@ -1242,16 +1316,7 @@ pub(crate) fn run_motion(
     backend: &mut OcctBackend,
     steps: usize,
 ) -> (PyMotionCheckReport, MotionReport) {
-    let view = (!scoped.threads.is_empty()).then(|| mechanism::check_view(scoped));
-    let active = view.as_ref().unwrap_or(scoped);
-    let motion = if steps > 0 {
-        motion_check::check_motion_with_poses::<datum_core::geom::StubBackend>(
-            active, scoped, graph, backend, None, steps,
-        )
-    } else {
-        motion_check::check_motion_in_view(active, scoped, graph, backend)
-    };
-
+    let motion = measure_motion(scoped, graph, backend, steps);
     let status = motion.status().tag().to_string();
     let passed = motion.status() == Status::Pass;
     let mut lines = Vec::new();

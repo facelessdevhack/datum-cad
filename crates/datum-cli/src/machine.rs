@@ -2,7 +2,7 @@
 //! can move, its joints and bodies, every motion with its pairs, and where everything stands at
 //! even steps of a drive (`--poses`). With `--json` one record each, else a line.
 
-use std::collections::BTreeSet;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use datum_core::assembly::{AssemblyGraph, LooseReport, SolveResult};
@@ -12,11 +12,13 @@ use datum_core::ir::{Design, MechKind};
 use datum_core::machine::{self, Joint};
 use datum_core::motion_check::MotionReport;
 use datum_core::Span;
-use datum_gate::told::{exact, joint_name, status, Scale};
+pub(crate) use datum_gate::records::Body;
+use datum_gate::records::{drives, Records};
+use datum_gate::told::{exact, status, Scale};
 use serde_json::{json, Value};
 
 use crate::bodies::{Own, Written};
-use crate::{gaps, report};
+use crate::report;
 
 mod motion;
 mod retention;
@@ -52,40 +54,20 @@ impl Asked<'_> {
     }
 }
 
-/// The parts that move as one.
-pub(crate) struct Body {
-    pub(crate) name: String,
-    /// The stem of its file.
-    pub(crate) stem: String,
-    pub(crate) members: Vec<usize>,
-}
-
-impl Body {
-    pub(crate) fn file(&self) -> String {
-        format!("{}.stl", self.stem)
-    }
-}
-
 /// One emitted assembly.
 pub(crate) struct Machine<'a> {
-    pub(crate) design: &'a Design,
-    pub(crate) graph: &'a AssemblyGraph,
-    /// The machine as it is emitted.
-    pub(crate) solved: &'a SolveResult,
+    records: Records<'a>,
     pub(crate) source: &'a SourceMap,
     assembly: &'a str,
     asked: Asked<'a>,
-    /// By member.
-    names: Vec<String>,
-    /// The pairs of every `clearance` requirement.
-    required: gaps::Required,
-    /// All of them together, the smaller index first.
-    held_apart: BTreeSet<(usize, usize)>,
-    pub(crate) bodies: Vec<Body>,
 }
 
-fn exact_all(v: [f64; 3]) -> [f64; 3] {
-    v.map(exact)
+impl<'a> Deref for Machine<'a> {
+    type Target = Records<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.records
+    }
 }
 
 impl<'a> Machine<'a> {
@@ -95,52 +77,17 @@ impl<'a> Machine<'a> {
         assembly: &'a str,
         asked: Asked<'a>,
     ) -> Machine<'a> {
-        let names = datum_core::assembly::member_display_names(design, graph);
-        let required = datum_core::motion_check::required_gaps(design, graph);
-        let members = machine::bodies(design, graph);
-        let first: Vec<String> = members.iter().map(|m| names[m[0]].clone()).collect();
-        let stems = datum_core::part_plan::file_stems(&first);
-        let bodies = (first.into_iter().zip(stems).zip(members))
-            .map(|((name, stem), members)| Body {
-                name,
-                stem,
-                members,
-            })
-            .collect();
         Machine {
-            design,
-            graph,
-            solved,
+            records: Records::new(design, graph, solved),
             source,
             assembly,
             asked,
-            names,
-            held_apart: required.values().flatten().copied().collect(),
-            required,
-            bodies,
         }
-    }
-
-    pub(crate) fn name(&self, member: usize) -> String {
-        let name = self.names.get(member).cloned();
-        name.unwrap_or_else(|| format!("part #{member}"))
-    }
-
-    /// Where a part is made in the source.
-    pub(crate) fn span(&self, member: usize) -> Span {
-        let shape = self.graph.parts.get(member).map(|p| p.shape.0);
-        let node = shape.and_then(|s| self.design.shapes.get(s));
-        node.map_or(Span::new(0, 0), |n| n.span)
     }
 
     /// Where `--bodies dir` has its files.
     pub(crate) fn body_files(&self, dir: &Path) -> Vec<PathBuf> {
         self.bodies.iter().map(|b| dir.join(b.file())).collect()
-    }
-
-    fn body_of(&self, member: usize) -> &str {
-        let body = self.bodies.iter().find(|b| b.members.contains(&member));
-        body.map_or("", |b| &b.name)
     }
 
     fn record(&self, kind: &str, span: Span, mut value: Value) {
@@ -149,53 +96,29 @@ impl<'a> Machine<'a> {
         report::record(kind, Some((self.source, span)), value);
     }
 
-    fn joint_name(&self, joint: usize) -> String {
-        joint_name(self.design, joint)
-    }
-
     /// How it can move, its joints, its motions and its poses, once the motion check is through
     /// (`None`: nothing in it can move).
     pub(crate) fn report(&self, motion: Option<&MotionReport>, loose: &LooseReport) {
-        let none = Vec::new();
-        let sweeps = motion.map_or(&none, |m| &m.sweeps);
-        let unswept = motion.map_or(&[][..], |m| &m.unswept);
-        let drives: Vec<usize> = (sweeps.iter().map(|s| s.joint))
-            .chain(unswept.iter().copied())
-            .collect();
+        let drives = drives(motion);
         self.freedom(&drives, motion, loose);
         if self.asked.parts_list() {
             for joint in machine::joints(self.design, self.graph, self.solved) {
                 self.joint(&joint, &drives);
             }
         }
-        for sweep in sweeps {
-            self.motion(sweep);
-        }
-        let why = motion.and_then(motion::why_not_swept);
-        if let (Some(why), Some(m)) = (&why, motion) {
-            let verdict = match sweeps.is_empty() {
-                true => m.status(),
-                false => Status::Indeterminate,
-            };
-            if sweeps.is_empty() && unswept.is_empty() {
-                self.no_motion(None, verdict, why);
-            }
-            for &drive in unswept {
-                let own = m.unturned.iter().find(|u| u.0 == drive);
-                self.no_motion(Some(drive), verdict, own.map_or(why, |u| &u.1));
-            }
+        if let Some(m) = motion.filter(|_| report::json()) {
+            self.records.motions(m, report::brief(), |span, record| {
+                self.record("motion", span, json!(record));
+            });
         }
         if self.asked.poses > 0 {
-            for sweep in sweeps {
-                self.poses(sweep);
-            }
-            let why = why.as_deref().unwrap_or("no joint drives it");
-            if sweeps.is_empty() && unswept.is_empty() {
-                self.no_poses(None, why);
-            }
-            for &drive in unswept {
-                self.no_poses(Some(drive), why);
-            }
+            self.records.poses(motion, !report::json(), |span, pose| {
+                if report::json() {
+                    self.record("pose", span, json!(pose));
+                } else {
+                    motion::print_pose(&pose);
+                }
+            });
         }
     }
 
@@ -249,39 +172,17 @@ impl<'a> Machine<'a> {
     }
 
     fn joint(&self, j: &Joint, drives: &[usize]) {
-        let spec = &self.design.mech_joints[j.joint];
         let scale = Scale::of(self.design, j.joint);
-        let range = spec
-            .range
-            .map(|(lo, hi)| (scale.value(lo), scale.value(hi)));
-        let drives_it = drives.contains(&j.joint);
-        let [a, b] = [0, 1].map(|i| self.name(j.members[i]));
+        let record = self.records.joint(j, drives);
         if report::json() {
-            let side = |i: usize| {
-                json!({
-                    "part": self.name(j.members[i]),
-                    "interface": j.interfaces[i],
-                    "body": self.body_of(j.members[i]),
-                })
-            };
-            let value = json!({
-                "joint": self.joint_name(j.joint),
-                "form": j.kind.form(),
-                "a": side(0),
-                "b": side(1),
-                "unit": scale.unit(),
-                "range": range.map(|(lo, hi)| [lo, hi]),
-                "value": j.value.map(|v| scale.value(v)),
-                "is_drive": drives_it,
-                "point_mm": j.point.map(exact_all),
-                "axis": j.axis.map(exact_all),
-            });
-            self.record("joint", j.span, value);
+            self.record("joint", j.span, json!(record));
             return;
         }
+        let a = &record.a.part;
+        let b = &record.b.part;
         let sign = scale.sign();
-        let range = match range {
-            Some((lo, hi)) => format!("{lo}{sign} to {hi}{sign}"),
+        let range = match record.range {
+            Some([lo, hi]) => format!("{lo}{sign} to {hi}{sign}"),
             None if j.kind == MechKind::Rest => "set down".to_string(),
             None => "no range".to_string(),
         };
@@ -296,10 +197,10 @@ impl<'a> Machine<'a> {
         };
         report::line(format_args!(
             "joint {}: `{a}.{}` / `{b}.{}`, {range}{}{place}",
-            self.joint_name(j.joint),
-            j.interfaces[0],
-            j.interfaces[1],
-            if drives_it { ", the drive" } else { "" },
+            record.joint,
+            record.a.interface,
+            record.b.interface,
+            if record.is_drive { ", the drive" } else { "" },
         ));
     }
 
@@ -323,20 +224,8 @@ impl<'a> Machine<'a> {
                 Some(Err(why)) => Some(none(why)),
                 None => None,
             };
-            let parts: Vec<String> = b.members.iter().map(|&m| self.name(m)).collect();
-            // `parts[0]` of the graph is the ground.
-            let ground = b.members.contains(&0);
+            let mut value = self.records.body(b);
             if report::json() {
-                let mut value = json!({
-                    "body": b.name,
-                    "parts": parts,
-                    "part_numbers": b.members,
-                    "ground": ground,
-                    "stl": Value::Null,
-                    "volume_mm3": Value::Null,
-                    "triangles": Value::Null,
-                    "reason": Value::Null,
-                });
                 match file {
                     Some(Written::File {
                         path,
@@ -344,14 +233,14 @@ impl<'a> Machine<'a> {
                         triangles,
                         ..
                     }) => {
-                        value["stl"] = path.display().to_string().into();
-                        value["volume_mm3"] = exact(volume).into();
-                        value["triangles"] = triangles.into();
+                        value.stl = Some(path.display().to_string());
+                        value.volume_mm3 = Some(exact(volume));
+                        value.triangles = Some(triangles);
                     }
-                    Some(Written::Left { why }) => value["reason"] = why.into(),
+                    Some(Written::Left { why }) => value.reason = Some(why),
                     None => {}
                 }
-                self.record("body", self.span(b.members[0]), value);
+                self.record("body", self.span(b.members[0]), json!(value));
                 continue;
             }
             if !moves && self.asked.bodies.is_none() {
@@ -362,11 +251,11 @@ impl<'a> Machine<'a> {
                 Some(Written::Left { why }) => format!(", NOT WRITTEN: {why}"),
                 None => String::new(),
             };
-            let parts: Vec<String> = parts.iter().map(|p| format!("`{p}`")).collect();
+            let parts: Vec<String> = value.parts.iter().map(|p| format!("`{p}`")).collect();
             report::line(format_args!(
                 "body `{}`{}: {}{file}",
                 b.name,
-                if ground { " (ground)" } else { "" },
+                if value.ground { " (ground)" } else { "" },
                 parts.join(", ")
             ));
         }
