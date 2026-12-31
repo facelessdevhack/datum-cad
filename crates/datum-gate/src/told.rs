@@ -24,7 +24,7 @@ impl Scale {
     pub fn of(design: &Design, joint: usize) -> Scale {
         Scale {
             shown: Shown::of(design, joint),
-            angular: design.mech_joints[joint].kind.is_angular(),
+            angular: design.motion_angular(joint),
         }
     }
 
@@ -56,5 +56,5 @@ impl Scale {
 
 /// A joint as the texts name it: `rail #0`.
 pub fn joint_name(design: &Design, joint: usize) -> String {
-    format!("{} #{joint}", design.mech_joints[joint].kind.form())
+    design.motion_name(joint)
 }

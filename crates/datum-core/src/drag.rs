@@ -25,9 +25,9 @@ use std::collections::BTreeSet;
 use nalgebra::Vector3;
 
 use crate::assembly::{AssemblyGraph, Transform};
-use crate::ir::{Design, MechKind};
+use crate::ir::{Design, MotionRef};
 use crate::mechanism::{
-    near_range, read_coordinates, wrap_angle, CoordinateReach, EdgeMotion, FastWalk,
+    near_component, read_coordinates, wrap_angle, CoordinateReach, EdgeMotion, FastWalk,
 };
 
 mod model;
@@ -54,6 +54,20 @@ const DEPENDENT: f64 = 1e-4;
 /// The coordinates of every mechanism joint, as [`Design::mech_joints`] has them: also of one
 /// that closes a loop, as its frames show it.
 pub type Coordinates = Vec<Vec<f64>>;
+
+fn coordinate(q: &[Vec<f64>], slot: usize) -> Option<f64> {
+    let m = MotionRef::from_slot(slot, q.len());
+    q.get(m.joint)?.get(m.component).copied()
+}
+
+fn at(q: &[Vec<f64>], slot: usize) -> f64 {
+    coordinate(q, slot).unwrap_or(f64::NAN)
+}
+
+fn set_at(q: &mut [Vec<f64>], slot: usize, value: f64) {
+    let m = MotionRef::from_slot(slot, q.len());
+    q[m.joint][m.component] = value;
+}
 
 /// Where everything is.
 #[derive(Clone, Debug, PartialEq)]
@@ -271,7 +285,9 @@ impl Drag {
                 } => {
                     let sense = if *from_is_a { 1.0 } else { -1.0 };
                     let kind = self.design.mech_joints.get(*joint).map(|j| j.kind);
-                    let turn = (kind == Some(MechKind::Pivot)).then_some((*joint, sense));
+                    let turn = kind
+                        .is_some_and(|k| k.table().axial_turn())
+                        .then_some((*joint, sense));
                     (home.compose(f_to), turn)
                 }
                 EdgeMotion::Fixed(_) => (*home, None),
@@ -305,7 +321,7 @@ impl Drag {
     /// The range of a joint as the drag knows it: the design's, or a wider one
     /// ([`Drag::widen`]).
     pub fn range(&self, joint: usize) -> Option<(f64, f64)> {
-        self.design.mech_joints.get(joint)?.range
+        self.design.motion_coordinate(joint).range
     }
 
     fn scope(&self, wanted: impl Fn(&Block) -> bool) -> Scope {
@@ -338,7 +354,7 @@ impl Drag {
                 continue;
             }
             let before = near.and_then(|n| n.get(f.joint));
-            if let Some(read) = self.read(f, &members, before.and_then(|v| v.first().copied())) {
+            if let Some(read) = self.read(f, &members, before.map(Vec::as_slice)) {
                 q[f.joint] = read;
             }
         }
@@ -353,18 +369,25 @@ impl Drag {
         &self,
         f: &Follower,
         members: &[Option<Transform>],
-        near: Option<f64>,
+        near: Option<&[f64]>,
     ) -> Option<Vec<f64>> {
         let a = members.get(f.a.0).copied().flatten()?.compose(&f.a.1);
         let b = members.get(f.b.0).copied().flatten()?.compose(&f.b.1);
         let motion = a.inverse().compose(&b);
-        let mut read = read_coordinates(&self.design, f.joint, &motion, near)?;
+        let mut read = read_coordinates(
+            &self.design,
+            f.joint,
+            &motion,
+            near.and_then(|q| q.first().copied()),
+        )?;
         let spec = &self.design.mech_joints[f.joint];
-        if let (true, Some(turn)) = (spec.kind.is_angular(), read.first_mut()) {
-            *turn = match near {
-                Some(near) => near + wrap_angle(*turn - near),
-                None => near_range(spec, *turn),
-            };
+        for (c, turn) in read.iter_mut().enumerate() {
+            if spec.kind.angular(c) {
+                *turn = match near.and_then(|q| q.get(c)) {
+                    Some(near) => near + wrap_angle(*turn - near),
+                    None => near_component(spec, c, *turn),
+                };
+            }
         }
         Some(read)
     }
@@ -394,7 +417,7 @@ impl Drag {
 
     /// The factor that makes a coordinate of `joint` an `x`.
     fn weight(&self, joint: usize) -> f64 {
-        if self.design.mech_joints[joint].kind.is_angular() {
+        if self.design.motion_angular(joint) {
             self.arm
         } else {
             1.0
@@ -435,7 +458,7 @@ impl Drag {
         let joints = coordinates.iter_mut().zip(near);
         for (joint, (q, near)) in self.design.mech_joints.iter().zip(joints) {
             for (c, (v, near)) in q.iter_mut().zip(near).enumerate() {
-                if joint.kind.is_angular() || (joint.kind == MechKind::Rest && c == 2) {
+                if joint.kind.angular(c) {
                     *v = near + wrap_angle(*v - near);
                 }
             }
@@ -490,7 +513,7 @@ impl Drag {
         // them looks like a limit: only a joint that stands at an end is at one.
         if let End::Stopped { by } = &mut end {
             by.retain(|&j| {
-                let now = pose.coordinates[j][0];
+                let now = at(&pose.coordinates, j);
                 (self.range(j))
                     .is_some_and(|(low, high)| now - low <= NAMED_END || high - now <= NAMED_END)
             });

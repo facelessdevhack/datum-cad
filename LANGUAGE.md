@@ -4056,9 +4056,9 @@ and `let m: MotionRef = turn(j);`. Calling `turn` makes no further joint.
 
 | Joint | Motions in the first interface's frame |
 | --- | --- |
-| `pivot` | `j.turn_z` |
-| `slide`, `rail`, `rail_along` | `j.slide_z` (travel along the path for `rail_along`) |
-| `rest` | `j.slide_x`, `j.slide_y`, `j.turn_z` |
+| pivot | `j.turn_z` |
+| slide, rail, rail_along | `j.slide_z` (travel along the path for `rail_along`) |
+| rest | `j.slide_x`, `j.slide_y`, `j.turn_z` |
 
 Where a `MotionRef` is expected, `j` alone selects the only motion of a single-motion joint.
 A round slide's possible spin is uncontrolled. It has no `turn_z` to select. For a `rest`,

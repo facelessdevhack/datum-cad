@@ -10,8 +10,7 @@ use crate::assembly::{build_graph, AssemblyGraph};
 use crate::diag::Diagnostic;
 use crate::discharge::{indeterminate_obligation, ObligationResult, Status};
 use crate::ir::{
-    CompareOp, ConnectorKind, Design, DriveAt, Metric, ObligationPredicate, PositionSpec,
-    ShapeId,
+    CompareOp, ConnectorKind, Design, DriveAt, Metric, ObligationPredicate, PositionSpec, ShapeId,
 };
 use crate::motion_check::drives::{motions, Motion};
 use crate::motion_check::Shown;
@@ -150,7 +149,8 @@ impl Assembly<'_> {
     }
 
     /// The faces of a joint as the reports name them.
-    fn sides(&self, j: usize) -> String {
+    fn sides(&self, slot: usize) -> String {
+        let j = self.design.motion_ref(slot).joint;
         let on = |i: usize| self.design.interfaces.get(i).map(|i| i.face.name.as_str());
         let of = self.graph.edges.iter().find_map(|e| {
             let c = self.design.connectors.get(e.connector)?;
@@ -162,7 +162,12 @@ impl Assembly<'_> {
             .get(j)
             .map_or("joint", |m| m.kind.form());
         // (The side of a path has a name of its own only inside.)
-        let path = self.design.mech_joints.get(j).and_then(|m| m.kind.path()).is_some();
+        let path = self
+            .design
+            .mech_joints
+            .get(j)
+            .and_then(|m| m.kind.path())
+            .is_some();
         match of {
             Some((_, b)) if path => format!("{form} #{j} (`{b}`)"),
             Some((a, b)) => format!("{form} #{j} (`{a}` / `{b}`)"),
@@ -259,7 +264,7 @@ impl Assembly<'_> {
 
     /// The joint whose drive takes `j` along: its position is the one to state.
     fn follows(&self, j: usize) -> Option<usize> {
-        let stated = |&k: &usize| self.design.mech_joints[k].at.is_some();
+        let stated = |&k: &usize| self.design.motion_coordinate(k).at.is_some();
         let own = |m: &&Motion| m.joints.contains(&j);
         if self.motions.iter().any(|m| m.drives.contains(&j)) {
             return None;
@@ -485,17 +490,25 @@ impl Assembly<'_> {
         }
         // A joint that is held for good.
         for &j in &reach {
-            let of = &self.design.mech_joints[j];
-            if let (Some(v), None) = (of.at, of.range) {
-                if !of.kind.table().support {
-                    held.push((j, v));
+            if self.design.mech_joints[j].kind.table().support {
+                continue;
+            }
+            for s in self.design.motion_slots(j) {
+                let of = self.design.motion_coordinate(s);
+                if let (Some(v), None) = (of.at, of.range) {
+                    held.push((s, v));
                 }
             }
         }
         let is_held = |m: &Motion| held.iter().any(|(j, _)| m.joints.contains(j));
-        let counts = |m: &&Motion| m.joints.iter().any(|j| reach.contains(j)) && !is_held(m);
+        let counts = |m: &&Motion| {
+            m.joints
+                .iter()
+                .any(|j| reach.contains(&self.design.motion_ref(*j).joint))
+                && !is_held(m)
+        };
         let open: Vec<&Motion> = self.motions.iter().filter(counts).collect();
-        let range = |j: usize| self.design.mech_joints[j].range.unwrap_or((0.0, 0.0));
+        let range = |j: usize| self.design.motion_coordinate(j).range.unwrap_or((0.0, 0.0));
         match (&open[..], held.split_first()) {
             ([], Some((&(j, v), rest))) => self.along(ask, (j, (v, v)), rest),
             ([], None) => {
@@ -526,13 +539,17 @@ impl Assembly<'_> {
                     let mut still = held.clone();
                     still.extend(others.filter_map(|(_, o)| {
                         let j = o.drives.first()?;
-                        Some((*j, self.design.mech_joints[*j].at.unwrap_or(0.0)))
+                        Some((*j, self.design.motion_coordinate(*j).at.unwrap_or(0.0)))
                     }));
                     // (Where a loop ties a drive to another open one, that one can make way for it.)
                     let ties = |j: usize| {
                         let tied = machine.tied(j).unwrap_or_else(|_| reach.clone());
                         let mut others = several.iter().enumerate().filter(|(k, _)| *k != i);
-                        others.any(|(_, o)| o.joints.iter().any(|k| tied.contains(k)))
+                        others.any(|(_, o)| {
+                            o.joints
+                                .iter()
+                                .any(|k| tied.contains(&self.design.motion_ref(*k).joint))
+                        })
                     };
                     for &j in &m.drives {
                         names.push(self.sides(j));

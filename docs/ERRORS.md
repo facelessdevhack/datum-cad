@@ -1852,6 +1852,11 @@ A field names a motion the joint does not have, or a `JointRef` with several mot
 used where a single `MotionRef` was expected. Choose a field from the list in the error.
 For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.slide_z`.
 
+#### E0626 — joint coordinates are not unique (check)
+The joint frame does not determine all its coordinates at this pose. At a right angle
+in the middle of three turns the two outer axes coincide. Move the pose away from this
+position or change the order of the motions.
+
 #### E0770 — `screw` operands are not a printed screw and its hole (eval)
 `screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
 receiving part) and the PLACED `printed_thread(…)` (the one fused into the screwed part), moved /

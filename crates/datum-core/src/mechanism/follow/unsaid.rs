@@ -56,12 +56,9 @@ pub(crate) fn unsaid(
     }
     let drawn: Vec<Vec<f64>> = pose.coords.iter().map(|q| vec![0.0; q.len()]).collect();
     let walk = FastWalk::build(design, graph, &drawn);
-    let fixed = (design.mech_joints.iter().zip(&drawn))
-        .map(|(m, q)| vec![m.at.is_some() && m.kind != MechKind::Rest; q.len()])
-        .collect();
-    let cuts = walk.cuts.iter().map(|c| c.at.map(|at| (at, at))).collect();
+    let fixed = fixed_coordinates(design);
     let q = &pose.coords;
-    let whole = Leg::new(design, &walk, fixed, q.clone(), q.clone(), cuts);
+    let whole = Leg::new(design, &walk, fixed, q.clone(), q.clone());
     let felt = whole.felt();
     let mut done: Vec<usize> = Vec::new();
     for (k, cut) in walk.cuts.iter().enumerate() {
@@ -83,9 +80,9 @@ pub(crate) fn unsaid(
 /// was not followed through.
 fn two_ways(design: &Design, pose: &PoseSolution) -> Option<(usize, Diagnostic)> {
     let stop = pose.stop.as_ref()?;
-    let (&(joint, _, at), more) = stop.at.split_first()?;
+    let (&(joint, component, at), more) = stop.at.split_first()?;
     let spec = design.mech_joints.get(joint)?;
-    let there = reported(design, joint, at);
+    let there = reported(design, joint, component, at);
     let way = match stop.why {
         Halt::TwoWays => format!(
             "on the way from the drawn pose to this `at` the linkage comes to a pose it can leave in \
@@ -113,8 +110,11 @@ fn two_ways(design: &Design, pose: &PoseSolution) -> Option<(usize, Diagnostic)>
         spec.span,
     )
     .with_code("W0773");
-    for &(j, _, at) in more.iter().take(LISTED) {
-        let text = format!("this joint is close to {} there", reported(design, j, at));
+    for &(j, c, at) in more.iter().take(LISTED) {
+        let text = format!(
+            "this joint is close to {} there",
+            reported(design, j, c, at)
+        );
         said = said.with_label(Label::new(design.mech_joints.get(j)?.span, text));
     }
     Some((joint, said))
@@ -198,12 +198,16 @@ impl Leg<'_> {
         }
         let leading = |loops: &Leg<'_>| -> Vec<usize> {
             let leads = |&j: &usize| {
-                let cut = |(cut, way): (&CutEdge, &Option<(f64, f64)>)| {
-                    cut.joint == Some(j) && way.is_some_and(|(from, to)| from != to)
+                let cut = |cut: &CutEdge| {
+                    cut.joint == Some(j)
+                        && cut
+                            .at
+                            .iter()
+                            .enumerate()
+                            .any(|(c, a)| a.is_some() && self.from[j][c] != self.to[j][c])
                 };
                 let tree = self.fixed[j].iter().any(|f| *f) && self.from[j] != self.to[j];
-                (tree && !loops.felt_by(j).is_empty())
-                    || loops.walk.cuts.iter().zip(&loops.cuts).any(cut)
+                (tree && !loops.felt_by(j).is_empty()) || loops.walk.cuts.iter().any(cut)
             };
             (0..self.fixed.len()).filter(leads).collect()
         };
@@ -223,9 +227,7 @@ impl Leg<'_> {
         let placed = |j: usize| {
             let spec = &design.mech_joints[j];
             let cut = || self.walk.cuts.iter().any(|c| c.joint == Some(j));
-            spec.at.is_some()
-                && spec.kind != MechKind::Rest
-                && (cut() || !self.felt_by(j).is_empty())
+            spec.drivers().any(|a| a.is_some()) && (cut() || !self.felt_by(j).is_empty())
         };
         if (0..q.len()).any(placed) {
             return None;
@@ -322,13 +324,8 @@ impl Leg<'_> {
         for &(j, v) in held {
             (fixed[j][0], there[j][0]) = (true, v);
         }
-        let given = |c: &CutEdge| {
-            let given = held.iter().find(|(j, _)| c.joint == Some(*j));
-            given.map(|&(_, v)| (v, v))
-        };
-        let cuts = self.walk.cuts.iter().map(given).collect();
         let to = there.clone();
-        let leg = Leg::new(self.design, &self.walk, fixed, to.clone(), to, cuts);
+        let leg = Leg::new(self.design, &self.walk, fixed, to.clone(), to);
         let walk = leg.at(1.0, &mut there);
         leg.close(&walk, &mut there, HALVED_ITERATIONS);
         let closes = largest(&walk.residuals(self.design, &there)) <= 1.01 * gap + CLOSED_MM;
@@ -340,20 +337,22 @@ impl Leg<'_> {
         let mut q = q.to_vec();
         self.walk.couple(self.design, &mut q);
         let placed = self.walk.place(self.design, &q);
-        let past = |j: usize, x: f64| {
+        let past = |j: usize, c: usize, x: f64| {
             let spec = &self.design.mech_joints[j];
-            let x = near_range(spec, x);
-            (spec.range).is_some_and(|(lo, hi)| x < lo - 1e-7 || x > hi + 1e-7)
+            let x = near_component(spec, c, x);
+            (spec.coordinate(c).range).is_some_and(|(lo, hi)| x < lo - 1e-7 || x > hi + 1e-7)
         };
         let tree = self.walk.tree.iter().any(|e| match e.motion {
-            EdgeMotion::Joint { joint, .. } => q[joint].first().is_some_and(|&x| past(joint, x)),
+            EdgeMotion::Joint { joint, .. } => {
+                q[joint].iter().enumerate().any(|(i, &x)| past(joint, i, x))
+            }
             _ => false,
         });
         tree || self.walk.cuts.iter().any(|c| {
             c.joint.is_some_and(|j| {
                 let near = q[j].first().copied().unwrap_or(0.0);
-                let read = c.read(self.design, j, &placed, near);
-                read.is_some_and(|x| past(j, x))
+                let read = c.read_all(self.design, j, &placed, near);
+                read.is_some_and(|xs| xs.into_iter().enumerate().any(|(i, x)| past(j, i, x)))
             })
         })
     }

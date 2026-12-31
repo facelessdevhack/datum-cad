@@ -190,6 +190,7 @@ impl PairMotion {
 /// One swept motion.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sweep {
+    pub component: usize,
     /// The driving joint (index into [`Design::mech_joints`]).
     pub joint: usize,
     pub lo: f64,
@@ -227,6 +228,13 @@ pub struct Sweep {
 }
 
 impl Sweep {
+    pub fn driver(&self) -> crate::ir::MotionRef {
+        crate::ir::MotionRef {
+            joint: self.joint,
+            component: self.component,
+        }
+    }
+
     pub fn status(&self) -> Status {
         let mut st = Status::Pass;
         let none = self.unsolved.is_empty() && self.unsettled.is_empty();
@@ -1352,7 +1360,9 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     }
                 }
             };
-            let (j, (lo, hi)) = (drive.joint, drive.range);
+            let (slot, (lo, hi)) = (drive.joint, drive.range);
+            let driver = design.motion_ref(slot);
+            let j = driver.joint;
             let t_sub = crate::profile::Stamp::now();
             let (mut qs, undersampled, unspun) = (drive.qs, drive.undersampled, drive.unspun);
             let (initial_poses, moved_with, alone) = (drive.poses, drive.moved_with, drive.route);
@@ -1363,16 +1373,18 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     continue;
                 }
                 // (Its `at` says which turn it is on, what is read off the parts does not.)
-                let read = base_values
-                    .get(k)
-                    .and_then(|v| v.as_ref()?.first().copied());
-                if let Some(v) = design.mech_joints[k].at.or(read) {
-                    fixed.push((k, 0, v));
+                let m = design.motion_ref(k);
+                if let Some(v) = design
+                    .motion_coordinate(k)
+                    .at
+                    .or_else(|| m.value(&base_values))
+                {
+                    fixed.push(m.at(v));
                 }
             }
             let route = match fixed.is_empty() {
                 true => alone.clone(),
-                false => std::sync::Arc::new(Route::new(j, fixed.clone(), (lo, hi))),
+                false => std::sync::Arc::new(Route::for_motion(driver, fixed.clone(), (lo, hi))),
             };
             let at = |v: f64| posing.at(&route, v);
             // Samples: 17 even, refined until no part moves more than the step (widest first).
@@ -1385,8 +1397,10 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             // What the paths say of the motion between the samples.
             let held = |k: usize| {
                 let m = &design.mech_joints[k];
-                (m.at.is_some() && !m.kind.table().support)
-                    || fixed.iter().any(|&(f, _, _)| f == k)
+                !m.kind.table().support
+                    && m.drivers().enumerate().all(|(i, a)| {
+                        a.is_some() || fixed.iter().any(|&(f, c, _)| (f, c) == (k, i))
+                    })
             };
             let own = (&handles[..], &world_boxes[..], &local_boxes[..]);
             let mut all = hardware.with(own, &base_pl, (&names, &nuts), backend);
@@ -1421,6 +1435,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             let t_sub = crate::profile::Stamp::now();
             let mut sweep = Sweep {
                 joint: j,
+                component: driver.component,
                 lo,
                 hi,
                 moved_with: moved_with.clone(),
@@ -1448,9 +1463,10 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                         .map(|_| crate::mechanism::values_of(design, graph, solved, &geared))
                 })
                 .collect();
-            let running = drives::running_values((design, &geared), j, &qs, &values, &base_values);
-            if design.mech_joints[j].at.is_none() {
-                sweep.partly = drives::partly(design, (j, lo, hi), &moved_with, &running);
+            let running =
+                drives::running_values((design, &geared), slot, &qs, &values, &base_values);
+            if design.motion_coordinate(slot).at.is_none() {
+                sweep.partly = drives::partly(design, (slot, lo, hi), &moved_with, &running);
             }
             sweep.travels = poses::travels(&running);
             for (s, (q, v)) in qs.iter().zip(&values).enumerate() {
@@ -1466,13 +1482,12 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                             free_turned[k] = true;
                         }
                     }
-                    let (Some(v), Some((lo_k, hi_k))) = (v, design.mech_joints[k].range) else {
+                }
+                for (k, x) in running[s].iter().enumerate() {
+                    let (Some(x), Some((lo_k, hi_k))) = (*x, design.motion_coordinate(k).range)
+                    else {
                         continue;
                     };
-                    let x = running
-                        .get(s)
-                        .and_then(|t| t.get(k).copied().flatten())
-                        .unwrap_or(v[0]);
                     if outside(x, (lo_k, hi_k))
                         && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
                     {
@@ -1482,8 +1497,12 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             }
             if !sweep.unsolved.is_empty() {
                 let stop = |q: f64| posing.stop(&route, q);
-                (sweep.unsolved, sweep.undecided) =
-                    undecided::sorted_out(j, (&qs, &sweep.unsolved), &mut sweep.out_of_range, stop);
+                (sweep.unsolved, sweep.undecided) = undecided::sorted_out(
+                    driver,
+                    (&qs, &sweep.unsolved),
+                    &mut sweep.out_of_range,
+                    stop,
+                );
             }
             let first_unsolved = sweep.unsolved.first().copied();
             let unsettled = |q: f64| posing.unsettled(&route, q);
@@ -1599,7 +1618,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     &untraced,
                     &mut pose_at,
                     &path,
-                    Shown::of(design, j),
+                    Shown::of(design, slot),
                     &|a, b| hardware.asks(&all, a, b),
                     Some(&mut left),
                 );
@@ -1612,7 +1631,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 qs: &qv,
                 untraced: &untraced,
                 path: &path,
-                shown: Shown::of(design, j),
+                shown: Shown::of(design, slot),
             };
             let (mut left, mut beside): (nearest::Left, nearest::Left) =
                 left.into_iter().partition(|(at, _)| at.1 < n);
@@ -1648,7 +1667,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     &past.untraced,
                     &mut pose_at,
                     &path,
-                    Shown::of(design, j),
+                    Shown::of(design, slot),
                     &|a, b| past.hardware.asks(&all, a, b),
                     Some(&mut seen),
                 );
@@ -1692,7 +1711,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 let swept = nearest::Swept {
                     base: &base_pl,
                     qs: &qv,
-                    shown: Shown::of(design, j),
+                    shown: Shown::of(design, slot),
                     asked: &asked,
                     crossed: &crossed,
                     with: &with,
@@ -2306,24 +2325,16 @@ fn continuous_turns(
 ) -> Vec<Vec<Option<f64>>> {
     let tau = std::f64::consts::TAU;
     let wrap = |a: f64| a - tau * (a / tau).round();
-    let nj = design.mech_joints.len();
+    let nj = design.slot_count();
     let pivot = |k: usize| {
-        design
-            .mech_joints
-            .get(k)
-            .is_some_and(|m| m.kind.table().axial_turn())
+        let m = design.motion_ref(k);
+        let table = design.mech_joints[m.joint].kind.table();
+        !table.support && table.periodic(m.component)
     };
-    let raw = |s: usize, k: usize| {
-        values
-            .get(s)
-            .and_then(|v| v.as_ref())
-            .and_then(|v| v.get(k).cloned().flatten())
-            .and_then(|v| v.first().copied())
-    };
-    let first = |v: Option<Vec<f64>>| v.and_then(|v| v.first().copied());
+    let raw = |s: usize, k: usize| design.motion_ref(k).value(values.get(s)?.as_ref()?);
     let in_range = |k: usize, b: f64| drives::counted(design, k, b);
     let mut out = vec![vec![None; nj]; qs.len()];
-    let q0 = first(base_values.get(driver).cloned().flatten()).map(|b| {
+    let q0 = design.motion_ref(driver).value(base_values).map(|b| {
         if pivot(driver) {
             in_range(driver, b)
         } else {
@@ -2351,7 +2362,7 @@ fn continuous_turns(
         }
         let Some(a) = anchor else { continue };
         let Some(xa) = raw(a, k) else { continue };
-        let start = match first(base_values.get(k).cloned().flatten()) {
+        let start = match design.motion_ref(k).value(base_values) {
             Some(b) => {
                 let r = in_range(k, b);
                 r + wrap(xa - r)

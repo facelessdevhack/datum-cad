@@ -396,7 +396,9 @@ impl<'a> Driven<'a> {
 
 /// The `rail_along` a mechanism joint is.
 pub(super) fn path_rail(design: &Design, j: usize) -> Option<&PathRailSpec> {
-    design.path_rails.get(design.mech_joints.get(j)?.kind.path()?)
+    design
+        .path_rails
+        .get(design.mech_joints.get(j)?.kind.path()?)
 }
 
 /// Whether the members of edge `e` are joined by the other edges too: a joint on a loop.

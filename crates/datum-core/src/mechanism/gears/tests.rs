@@ -197,6 +197,7 @@ fn poses_given_twice_in_a_train_have_to_agree() {
 fn which_of_two_given_poses_gives_way_is_never_chosen_silently() {
     let mut d = Design::default();
     let joint = |at: Option<f64>| crate::ir::MechJoint {
+        additional: Vec::new(),
         kind: MechKind::Pivot,
         range: Some((-1.0, 1.0)),
         at,

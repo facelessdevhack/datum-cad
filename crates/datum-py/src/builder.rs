@@ -1736,6 +1736,7 @@ fn add_mech_joint(
 
         let j = b.design.mech_joints.len();
         b.design.mech_joints.push(MechJoint {
+            additional: Vec::new(),
             kind,
             range,
             at: at_val,

@@ -48,6 +48,9 @@ impl Drag {
         let mut free = design.clone();
         for joint in &mut free.mech_joints {
             joint.at = None;
+            for c in &mut joint.additional {
+                c.at = None;
+            }
         }
         let zero: Coordinates = (design.mech_joints.iter())
             .map(|m| vec![0.0; coordinate_count(m.kind)])
@@ -60,11 +63,13 @@ impl Drag {
         let sliding = rests_in_loops(&free, &walk, &loops);
 
         let mut drag = Drag {
-            given: design.mech_joints.iter().map(|m| m.at).collect(),
-            placed: (design.mech_joints.iter().enumerate())
-                .map(|(j, m)| match sources.get(j) {
+            given: (0..design.slot_count())
+                .map(|s| design.motion_coordinate(s).at)
+                .collect(),
+            placed: (0..design.slot_count())
+                .map(|s| match sources.get(s) {
                     Some(source) => source.position.is_some(),
-                    None => m.at.is_some(),
+                    None => design.motion_coordinate(s).at.is_some(),
                 })
                 .collect(),
             graph: graph.clone(),
@@ -86,12 +91,10 @@ impl Drag {
         };
         drag.home = drag.pose(drag.home.coordinates.clone(), None);
         drag.turn_followers_home();
-        for (read, given) in drag.home.coordinates.iter_mut().zip(&drag.given) {
-            // A joint that closes a loop was read from its frames, not to the last digit.
-            if let (Some(read), Some(given)) = (read.first_mut(), given) {
-                if (*read - given).abs() <= RANGE_SLACK {
-                    *read = *given;
-                }
+        for (s, given) in drag.given.iter().enumerate() {
+            let Some(v) = given else { continue };
+            if (super::at(&drag.home.coordinates, s) - v).abs() <= RANGE_SLACK {
+                super::set_at(&mut drag.home.coordinates, s, *v);
             }
         }
         drag.arm = drag.size();
@@ -143,17 +146,15 @@ impl Drag {
     /// the joints it turns with.
     fn turn_followers_home(&mut self) {
         for f in &self.followers {
-            let joint = f.joint;
-            if !self.design.mech_joints[joint].kind.is_angular() {
-                continue;
-            }
-            let at = self.given[joint].unwrap_or(0.0);
-            let Some(now) = self.home.coordinates[joint].first().copied() else {
-                continue;
-            };
-            let turn = at + wrap_angle(now - at);
-            if self.inside(joint, turn) {
-                self.home.coordinates[joint][0] = turn;
+            for s in self.design.motion_slots(f.joint) {
+                if !self.design.motion_angular(s) {
+                    continue;
+                }
+                let at = self.given[s].unwrap_or(0.0);
+                let turn = at + wrap_angle(super::at(&self.home.coordinates, s) - at);
+                if self.inside(s, turn) {
+                    super::set_at(&mut self.home.coordinates, s, turn);
+                }
             }
         }
     }
@@ -162,7 +163,11 @@ impl Drag {
     /// and at the wrong one the hinge blocks the only way the other can go: then one without a
     /// position goes to the other end.
     fn turn_hinges_home(&mut self, home: &Linear) {
-        let mut closing: Vec<usize> = self.followers.iter().map(|f| f.joint).collect();
+        let mut closing: Vec<usize> = self
+            .followers
+            .iter()
+            .flat_map(|f| self.design.motion_slots(f.joint))
+            .collect();
         // Of three hinges the one with a position says it to both others.
         closing.sort_by_key(|&j| !self.is_given(j));
         for f in closing {
@@ -173,17 +178,18 @@ impl Drag {
             let (Some(k), None) = (with.next(), with.next()) else {
                 continue;
             };
-            let on_the_way = self.unknowns.of[k].0;
+            let (joint, component) = self.unknowns.of[k];
+            let on_the_way = crate::ir::MotionRef { joint, component }.slot(&self.design);
             let (says, goes) = match (self.is_given(f), self.is_given(on_the_way)) {
                 (false, _) => (on_the_way, f),
                 (true, false) => (f, on_the_way),
                 (true, true) => continue,
             };
-            let turns = |j: usize| self.design.mech_joints[j].kind.is_angular();
+            let turns = |j: usize| self.design.motion_angular(j);
             let (Some((low, high)), Some((from, to))) = (self.range(says), self.range(goes)) else {
                 continue;
             };
-            let at = |j: usize| self.home.coordinates[j][0];
+            let at = |j: usize| super::at(&self.home.coordinates, j);
             let up = match (
                 at(says) - low <= RANGE_SLACK,
                 high - at(says) <= RANGE_SLACK,
@@ -201,7 +207,7 @@ impl Drag {
             let blocked = room <= RANGE_SLACK || !self.inside(goes, now);
             let same = turns(says) && turns(goes) && wrap_angle(end - now).abs() <= RANGE_SLACK;
             if blocked && same {
-                self.home.coordinates[goes][0] = end;
+                super::set_at(&mut self.home.coordinates, goes, end);
             }
         }
     }
@@ -216,6 +222,7 @@ impl Drag {
         let all: BTreeSet<usize> = on_the_way.chain(closing).collect();
         (all.into_iter())
             .filter(|&j| !self.design.mech_joints[j].kind.table().support)
+            .flat_map(|j| self.design.motion_slots(j))
             .collect()
     }
 
@@ -313,7 +320,9 @@ impl Drag {
             out.entry(b).or_default().unknowns.push(k);
         }
         for joint in self.joints_here() {
-            if let Some(b) = with(joint).and_then(|k| out.get_mut(&block[k])) {
+            if let Some(b) =
+                with(self.design.motion_ref(joint).joint).and_then(|k| out.get_mut(&block[k]))
+            {
                 b.joints.push(joint);
             }
         }

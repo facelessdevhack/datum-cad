@@ -46,7 +46,7 @@ impl Machine<'_> {
     /// The record of a motion that was not swept.
     pub(super) fn no_motion(&self, drive: Option<usize>, verdict: Status, why: &str) {
         let scale = drive.map(|j| Scale::of(self.design, j));
-        let range = drive.and_then(|j| self.design.mech_joints[j].range);
+        let range = drive.and_then(|j| self.design.motion_coordinate(j).range);
         let end = |of: fn((f64, f64)) -> f64| Some(scale?.value(of(range?)));
         let value = json!({
             "drive": drive.map(|j| self.joint_name(j)),
@@ -65,7 +65,9 @@ impl Machine<'_> {
             "not_settled_at_drive": [],
             "undecided": [],
         });
-        let span = drive.map_or(self.span(0), |j| self.design.mech_joints[j].span);
+        let span = drive.map_or(self.span(0), |j| {
+            self.design.mech_joints[self.design.motion_ref(j).joint].span
+        });
         self.record("motion", span, value);
     }
 
@@ -74,7 +76,7 @@ impl Machine<'_> {
         if !report::json() {
             return;
         }
-        let scale = Scale::of(self.design, s.joint);
+        let scale = Scale::of(self.design, s.driver().slot(self.design));
         let mut pairs: Vec<(usize, usize)> = (s.pairs.iter().map(|p| (p.a, p.b)))
             .chain(s.gaps.iter().map(|g| (g.a, g.b)))
             .map(|(a, b)| (a.min(b), a.max(b)))
@@ -133,7 +135,7 @@ impl Machine<'_> {
             })
             .collect();
         let value = json!({
-            "drive": self.joint_name(s.joint),
+            "drive": self.joint_name(s.driver().slot(self.design)),
             "unit": scale.unit(),
             "from": scale.value(s.lo),
             "to": scale.value(s.hi),
@@ -242,7 +244,10 @@ impl Machine<'_> {
             self.pose(s, (i + 1, s.poses.len()), pose);
         }
         if s.poses.is_empty() {
-            self.no_poses(Some(s.joint), "the motion was not swept");
+            self.no_poses(
+                Some(s.driver().slot(self.design)),
+                "the motion was not swept",
+            );
         }
     }
 
@@ -259,7 +264,9 @@ impl Machine<'_> {
                 "joints": [],
                 "bodies": [],
             });
-            let span = drive.map_or(self.span(0), |j| self.design.mech_joints[j].span);
+            let span = drive.map_or(self.span(0), |j| {
+                self.design.mech_joints[self.design.motion_ref(j).joint].span
+            });
             self.record("pose", span, value);
         } else {
             let of = drive.map_or(String::new(), |j| format!(" of {}", self.joint_name(j)));
@@ -268,12 +275,14 @@ impl Machine<'_> {
     }
 
     fn pose(&self, s: &Sweep, (step, steps): (usize, usize), pose: &SteppedPose) {
-        let scale = Scale::of(self.design, s.joint);
+        let scale = Scale::of(self.design, s.driver().slot(self.design));
         let joints: Vec<(usize, Scale, f64)> = (pose.values.iter().enumerate())
             .filter_map(|(k, v)| {
                 let scale = Scale::of(self.design, k);
-                (*v).filter(|_| self.design.mech_joints[k].kind != MechKind::Rest)
-                    .map(|v| (k, scale, scale.value(v)))
+                (*v).filter(|_| {
+                    self.design.mech_joints[self.design.motion_ref(k).joint].kind != MechKind::Rest
+                })
+                .map(|v| (k, scale, scale.value(v)))
             })
             .collect();
         let outside: Vec<String> = (pose.out_of_range(self.design).into_iter())
@@ -326,7 +335,7 @@ impl Machine<'_> {
                 })
                 .collect();
             let value = json!({
-                "drive": self.joint_name(s.joint),
+                "drive": self.joint_name(s.driver().slot(self.design)),
                 "step": step,
                 "steps": steps,
                 "drive_value": scale.value(pose.q),
@@ -340,12 +349,12 @@ impl Machine<'_> {
             return;
         }
         let others: Vec<String> = (joints.iter())
-            .filter(|(k, ..)| *k != s.joint)
+            .filter(|(k, ..)| *k != s.driver().slot(self.design))
             .map(|(k, scale, v)| format!("{} {v}{}", self.joint_name(*k), scale.sign()))
             .collect();
         report::line(format_args!(
             "pose {step} of {steps}, {} at {}{}: {}",
-            self.joint_name(s.joint),
+            self.joint_name(s.driver().slot(self.design)),
             scale.value(pose.q),
             scale.sign(),
             match &reason {

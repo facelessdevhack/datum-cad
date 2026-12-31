@@ -37,6 +37,7 @@ pub fn bodies(design: &Design, graph: &AssemblyGraph) -> Vec<Vec<usize>> {
 pub struct Joint {
     /// Index into [`Design::mech_joints`].
     pub joint: usize,
+    pub component: usize,
     pub kind: MechKind,
     /// The two members, in the order of the joint's call.
     pub members: [usize; 2],
@@ -55,33 +56,49 @@ pub struct Joint {
 /// is emitted.
 pub fn joints(design: &Design, graph: &AssemblyGraph, solved: &SolveResult) -> Vec<Joint> {
     let values = crate::motion_check::standing(design, graph, solved);
-    let mut out: Vec<Joint> = graph
-        .edges
-        .iter()
-        .filter_map(|e| {
-            let c = design.connectors.get(e.connector)?;
-            let joint = c.kind.mech_joint()?;
-            let spec = design.mech_joints.get(joint)?;
-            let frame = world_interface_frame(design, graph, solved, c.a, e.a);
-            let name = |iface: usize| {
-                let of = design.interfaces.get(iface);
-                of.map_or_else(String::new, |i| i.face.name.clone())
-            };
-            Some(Joint {
+    let mut out = Vec::new();
+    for e in &graph.edges {
+        let Some(c) = design.connectors.get(e.connector) else {
+            continue;
+        };
+        let Some(joint) = c.kind.mech_joint() else {
+            continue;
+        };
+        let Some(spec) = design.mech_joints.get(joint) else {
+            continue;
+        };
+        let mut frame = world_interface_frame(design, graph, solved, c.a, e.a);
+        let name = |iface: usize| {
+            let of = design.interfaces.get(iface);
+            of.map_or_else(String::new, |i| i.face.name.clone())
+        };
+        let table = spec.kind.table();
+        for (slot, &way) in design.motion_slots(joint).zip(table.motions()) {
+            let component = design.motion_ref(slot).component;
+            let value = values
+                .get(slot)
+                .copied()
+                .flatten()
+                .filter(|_| !table.support);
+            let k = if table.support { 2 } else { way.axis() };
+            out.push(Joint {
                 joint,
+                component,
                 kind: spec.kind,
                 members: [e.a, e.b],
                 interfaces: [name(c.a), name(c.b)],
                 point: frame.map(|f| f.trans),
                 axis: frame
                     .filter(|_| spec.kind.path().is_none())
-                    .map(|f| std::array::from_fn(|i| f.rot[i][2])),
-                value: (values.get(joint).copied().flatten())
-                    .filter(|_| !spec.kind.table().support),
+                    .map(|f| f.rot.map(|r| r[k])),
+                value,
                 span: spec.span,
-            })
-        })
-        .collect();
+            });
+            if component + 1 < table.motions().len() && !table.support {
+                frame = frame.zip(value).map(|(f, x)| f.compose(&way.transform(x)));
+            }
+        }
+    }
     out.sort_by_key(|j| j.joint);
     out
 }

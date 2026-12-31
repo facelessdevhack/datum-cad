@@ -1454,7 +1454,7 @@ impl PyDesign {
         }
         for s in &motion.sweeps {
             let spec = &scoped.mech_joints[s.joint];
-            let shown = Shown::of(&scoped, s.joint);
+            let shown = Shown::of(&scoped, s.driver().slot(&scoped));
             let certified = s
                 .pairs
                 .iter()
@@ -1501,7 +1501,7 @@ impl PyDesign {
                 }
             }
             for &(j_idx, drive_v, coord_v) in &s.out_of_range {
-                let jspec = &scoped.mech_joints[j_idx];
+                let jspec = &scoped.mech_joints[scoped.motion_ref(j_idx).joint];
                 let msg = format!(
                     "motion FAIL: {} #{} reaches {} (out of range) at driver {}",
                     jspec.kind.form(),

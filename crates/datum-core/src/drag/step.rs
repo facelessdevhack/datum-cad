@@ -44,7 +44,7 @@ impl Goal<'_> {
                 aside(grab, sight, &pose.members).map_or(f64::INFINITY, |d| d.norm())
             }
             Goal::Value { row, value } => {
-                let now = pose.coordinates.get(row.joint).and_then(|q| q.first());
+                let now = super::coordinate(&pose.coordinates, row.joint);
                 now.map_or(f64::INFINITY, |now| (now - value).abs())
             }
         }
@@ -112,23 +112,42 @@ impl Drag {
         let mut out = BTreeMap::new();
         for &j in joints {
             let mut row = RowDVector::zeros(n);
-            if let Some(k) = unknowns.of.iter().position(|&of| of == (j, 0)) {
+            let m = self.design.motion_ref(j);
+            if let Some(k) = unknowns
+                .of
+                .iter()
+                .position(|&of| of == (m.joint, m.component))
+            {
                 row[k] = 1.0;
             }
             out.insert(j, row);
         }
-        let followers: Vec<(&Follower, f64)> = (self.followers.iter())
-            .filter(|f| joints.contains(&f.joint))
-            .filter_map(|f| Some((f, *at.coordinates.get(f.joint)?.first()?)))
+        let followers: Vec<&Follower> = self
+            .followers
+            .iter()
+            .filter(|f| {
+                self.design
+                    .motion_slots(f.joint)
+                    .any(|s| joints.contains(&s))
+            })
             .collect();
         if !followers.is_empty() {
             self.each_nudged(at, unknowns, |k, members| {
-                for &(f, value) in &followers {
-                    let moved = self.read(f, members, Some(value));
-                    if let (Some(v), Some(row)) = (moved, out.get_mut(&f.joint)) {
-                        let slope = (v[0] - value) / FD_STEP * self.weight(f.joint);
-                        if slope.abs() > ROUNDING {
-                            row[k] = slope / unknowns.weight[k];
+                for f in &followers {
+                    let before = &at.coordinates[f.joint];
+                    let Some(moved) = self.read(f, members, Some(before)) else {
+                        continue;
+                    };
+                    for (s, (v, value)) in self
+                        .design
+                        .motion_slots(f.joint)
+                        .zip(moved.iter().zip(before))
+                    {
+                        if let Some(row) = out.get_mut(&s) {
+                            let slope = (v - value) / FD_STEP * self.weight(s);
+                            if slope.abs() > ROUNDING {
+                                row[k] = slope / unknowns.weight[k];
+                            }
                         }
                     }
                 }
@@ -178,7 +197,7 @@ impl Drag {
                 }
                 let slope = &linear.joints[&row.joint];
                 h += slope.transpose() * slope;
-                let now = at.coordinates[row.joint][0];
+                let now = super::at(&at.coordinates, row.joint);
                 slope.transpose() * ((now - value) * self.weight(row.joint))
             }
         };
@@ -198,7 +217,7 @@ impl Drag {
         }
         for &j in &scope.joints {
             if let Some((low, high)) = self.range(j) {
-                let (now, w) = (at.coordinates[j][0], self.weight(j));
+                let (now, w) = (super::at(&at.coordinates, j), self.weight(j));
                 between.push(Between {
                     row: linear.joints[&j].clone(),
                     low: (low - now) * w,
@@ -264,7 +283,8 @@ impl Drag {
         linear: &Linear,
         x: &DVector<f64>,
     ) -> BTreeMap<usize, f64> {
-        let after = |j: usize| at.coordinates[j][0] + (&linear.joints[&j] * x)[0] / self.weight(j);
+        let after =
+            |j: usize| super::at(&at.coordinates, j) + (&linear.joints[&j] * x)[0] / self.weight(j);
         let mut held = BTreeMap::new();
         for &j in &scope.joints {
             if let Some((low, high)) = self.range(j) {
@@ -279,7 +299,7 @@ impl Drag {
         if let Goal::Value { row, value } = goal {
             for other in &self.rows {
                 if scope.joints.contains(&other.joint) && other.joint != row.joint {
-                    let now = at.coordinates[other.joint][0];
+                    let now = super::at(&at.coordinates, other.joint);
                     held.extend(
                         other
                             .joints
@@ -289,7 +309,7 @@ impl Drag {
                 }
             }
             // What the other costs left of the way is gone too, unless a limit ended the step.
-            let (after, now) = (after(row.joint), at.coordinates[row.joint][0]);
+            let (after, now) = (after(row.joint), super::at(&at.coordinates, row.joint));
             let near = (after - value).abs() <= 0.1 * (now - value).abs();
             let to = if near { *value } else { after };
             for &j in &row.joints {
@@ -322,7 +342,7 @@ impl Drag {
             let known = held.len();
             for &j in &scope.joints {
                 if let Some((low, high)) = self.range(j) {
-                    let now = pose.coordinates[j][0];
+                    let now = super::at(&pose.coordinates, j);
                     if now < low - RANGE_SLACK || now > high + RANGE_SLACK {
                         held.entry(j).or_insert(now.clamp(low, high));
                     }
@@ -330,14 +350,14 @@ impl Drag {
             }
             for joints in &shared {
                 let one = joints.iter().find_map(|&j| Some((j, *held.get(&j)?)));
-                let (of, one) = one.unwrap_or((joints[0], pose.coordinates[joints[0]][0]));
+                let (of, one) = one.unwrap_or((joints[0], super::at(&pose.coordinates, joints[0])));
                 for &j in *joints {
                     held.entry(j).or_insert(self.beside(of, one, j));
                 }
             }
             if held.len() == known {
                 let kept = |(&j, &v): (&usize, &f64)| {
-                    (pose.coordinates[j][0] - v).abs() <= RANGE_SLACK && self.inside(j, v)
+                    (super::at(&pose.coordinates, j) - v).abs() <= RANGE_SLACK && self.inside(j, v)
                 };
                 return held.iter().all(kept).then_some(pose);
             }
@@ -362,14 +382,17 @@ impl Drag {
         let mut q = q.clone();
         let mut walk = std::borrow::Cow::Borrowed(&self.walk);
         for (&j, &v) in held {
-            q[j][0] = v;
-            if let Some(cut) = self.walk.cuts.iter().position(|c| c.joint == Some(j)) {
-                walk.to_mut().cuts[cut].at = Some(v);
+            let m = self.design.motion_ref(j);
+            super::set_at(&mut q, j, v);
+            if let Some(cut) = self.walk.cuts.iter().position(|c| c.joint == Some(m.joint)) {
+                *walk.to_mut().cuts[cut].at.get_mut(m.component)? = Some(v);
             }
         }
         if !scope.cuts.is_empty() {
             let free = scope.unknowns.only(|k| {
-                let held = held.contains_key(&scope.unknowns.of[k].0);
+                let (joint, component) = scope.unknowns.of[k];
+                let held = held
+                    .contains_key(&crate::ir::MotionRef { joint, component }.slot(&self.design));
                 !held && !scope.unknowns.loops[k].is_empty()
             });
             let of = (&free.of[..], &free.reach[..]);
@@ -384,7 +407,8 @@ impl Drag {
         let mut pose = self.pose(q, Some(&near.coordinates));
         for (&j, &v) in held {
             // A follower was read back from its frames: the same number but for the last digits.
-            let read = &mut pose.coordinates[j][0];
+            let m = self.design.motion_ref(j);
+            let read = &mut pose.coordinates[m.joint][m.component];
             if (*read - v).abs() <= RANGE_SLACK {
                 *read = v;
             }

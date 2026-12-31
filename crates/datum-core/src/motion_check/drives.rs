@@ -146,20 +146,23 @@ pub(super) fn joints_of(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
 
 /// Of those the ones with a range (a rest and a free pivot have none), ascending.
 pub(super) fn ranged_joints(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
-    let mut joints = joints_of(design, graph);
-    joints.retain(|&j| {
-        let m = &design.mech_joints[j];
-        m.range.is_some() && m.kind != MechKind::Rest
-    });
-    joints
+    joints_of(design, graph)
+        .into_iter()
+        .filter(|&j| !design.mech_joints[j].kind.table().support)
+        .flat_map(|j| design.motion_slots(j))
+        .filter(|&s| design.motion_coordinate(s).range.is_some())
+        .collect()
 }
 
 /// Keeps those of the `ranged` joints that are driven where the forces of the machine settle: a
 /// range without an `at` limits a coordinate that the balance finds.
 pub(super) fn retain_driven(design: &Design, ranged: &mut Vec<usize>) {
     ranged.retain(|&j| {
-        let of = design.mech_joints.get(j);
-        of.is_some_and(|j| j.at.is_some() || matches!(j.kind, MechKind::Flexure { .. }))
+        design.motion_coordinate(j).at.is_some()
+            || matches!(
+                design.mech_joints[design.motion_ref(j).joint].kind,
+                MechKind::Flexure { .. }
+            )
     });
 }
 
@@ -176,15 +179,14 @@ pub(crate) fn moves(design: &Design, graph: &AssemblyGraph) -> bool {
 /// ±180°, the source may count on past that, by any number of turns: the one meant lies in the
 /// joint's range, nearest its declared pose (none does: nearest the middle of the range).
 pub(super) fn counted(design: &Design, k: usize, v: f64) -> f64 {
-    let joint = design.mech_joints.get(k).filter(|j| j.kind.is_angular());
-    let Some((lo, hi)) = joint.and_then(|j| j.range) else {
+    let joint = design.motion_coordinate(k);
+    let Some((lo, hi)) = joint.range.filter(|_| design.motion_angular(k)) else {
         return v;
     };
     let turns = |to: f64| (to - v) / std::f64::consts::TAU;
     let (first, last) = (turns(lo - 1e-9).ceil(), turns(hi + 1e-9).floor());
     let n = if first <= last {
-        let pose = crate::mechanism::pose_value(design, k);
-        let pose = pose.first().copied().unwrap_or(0.0);
+        let pose = joint.at.unwrap_or(0.0);
         turns(pose).round().clamp(first, last)
     } else {
         turns(0.5 * (lo + hi)).round()
@@ -282,7 +284,8 @@ impl Drive {
     /// Whether every other joint is in its range at sample `s`.
     fn followed_at(&self, design: &Design, s: usize) -> bool {
         self.poses.get(s).is_some_and(|(p, _)| p.is_some())
-            && design.mech_joints.iter().enumerate().all(|(k, m)| {
+            && (0..design.slot_count()).all(|k| {
+                let m = design.motion_coordinate(k);
                 let at = self.values.get(s).and_then(|v| v.get(k).copied().flatten());
                 match (m.range, at) {
                     (Some((lo, hi)), Some(v)) => v >= lo - SAME && v <= hi + SAME,
@@ -313,7 +316,7 @@ impl Drive {
 
     /// Whether it takes joint `k` over the whole of that one's range.
     fn covers(&self, design: &Design, k: usize) -> bool {
-        match (design.mech_joints[k].range, self.travel(k)) {
+        match (design.motion_coordinate(k).range, self.travel(k)) {
             (Some(range), Some(t)) => t.covers(range),
             _ => false,
         }
@@ -332,7 +335,7 @@ pub(super) fn choose(
     most: usize,
 ) -> Chosen {
     let design = posing.design;
-    let stated = |j: usize| design.mech_joints[j].at.is_some();
+    let stated = |j: usize| design.motion_coordinate(j).at.is_some();
     let probe = Probe {
         design,
         posing,
@@ -403,7 +406,7 @@ struct Probe<'a> {
 
 impl Probe<'_> {
     fn whole(&self, j: usize) -> Drive {
-        let range = self.design.mech_joints[j].range.unwrap_or((0.0, 0.0));
+        let range = self.design.motion_coordinate(j).range.unwrap_or((0.0, 0.0));
         self.over(j, range)
     }
 
@@ -413,9 +416,10 @@ impl Probe<'_> {
 
     /// [`Probe::over`] a short range beside the pose at `from`: the turns are counted on from there.
     fn beside(&self, j: usize, from: f64, to: f64) -> Drive {
-        let (_, solved) = self
-            .posing
-            .at(&Route::new(j, Vec::new(), (from, from)), from);
+        let (_, solved) = self.posing.at(
+            &Route::for_motion(self.design.motion_ref(j), Vec::new(), (from, from)),
+            from,
+        );
         let base_values = &self.posing.values(&solved);
         let range = (from.min(to), from.max(to));
         Probe {
@@ -433,23 +437,27 @@ impl Probe<'_> {
             let (Some(&q), Some(v)) = (d.qs.get(s), at) else {
                 return false;
             };
-            self.can_step(&[(d.joint, 0, q)], k, v)
+            self.can_step(&[self.design.motion_ref(d.joint).at(q)], k, v)
         })
     }
 
     /// Whether joint `k` can move from its coordinate `v` where the joints of `held` stand still.
     /// (Two steps: one alone could lead to the other way of closing the loop.)
     fn can_step(&self, held: &[CoordOverride], k: usize, v: f64) -> bool {
-        let joint = &self.design.mech_joints[k];
+        let joint = self.design.motion_coordinate(k);
         let Some((lo, hi)) = joint.range else {
             return false;
         };
-        let least = if joint.kind.is_angular() { 0.01 } else { 0.05 };
+        let least = if self.design.motion_angular(k) {
+            0.01
+        } else {
+            0.05
+        };
         let step = (0.05 * (hi - lo)).max(least);
         let step = if v > 0.5 * (lo + hi) { -step } else { step };
         [step, 0.6 * step].iter().all(|by| {
             let mut at = held.to_vec();
-            at.push((k, 0, v + by));
+            at.push(self.design.motion_ref(k).at(v + by));
             self.posing.closed(&at).is_some()
         })
     }
@@ -498,11 +506,12 @@ impl Probe<'_> {
                 let mut cut = self.over(d.joint, part);
                 if open {
                     let shown = super::Shown::of(design, d.joint);
-                    cut.undersampled = Some(format!(
+                    cut.undersampled =
+                        Some(format!(
                         "{} #{} is swept from {} to {} only: farther on in its range other joints \
                          have to make way for it, and those poses are not looked at; put `at` on \
                          each joint that drives the machine",
-                        design.mech_joints[d.joint].kind.form(),
+                        design.mech_joints[design.motion_ref(d.joint).joint].kind.form(),
                         d.joint,
                         shown.text(part.0),
                         shown.text(part.1)
@@ -526,20 +535,25 @@ impl Probe<'_> {
         let outside = |q: f64| q < looked.0 - SAME || q > looked.1 + SAME;
         let ends = [(looked.0 - BEYOND).max(lo), (looked.1 + BEYOND).min(hi)];
         let beside = |q: f64| {
-            self.may_reach(&[(d.joint, 0, q)])
+            self.may_reach(&[self.design.motion_ref(d.joint).at(q)])
                 || (self.held()).any(|h| {
-                    (self.along(h).into_iter())
-                        .any(|v| self.may_reach(&[(d.joint, 0, q), (h, 0, v)]))
+                    (self.along(h).into_iter()).any(|v| {
+                        self.may_reach(&[
+                            self.design.motion_ref(d.joint).at(q),
+                            self.design.motion_ref(h).at(v),
+                        ])
+                    })
                 })
         };
         ends.into_iter().any(|q| outside(q) && beside(q))
             || (0..d.qs.len()).filter(|&s| outside(d.qs[s])).any(|s| {
-                let mut fixed: Vec<CoordOverride> = vec![(d.joint, 0, d.qs[s])];
+                let mut fixed: Vec<CoordOverride> =
+                    vec![self.design.motion_ref(d.joint).at(d.qs[s])];
                 for (k, v) in d.values[s].iter().enumerate() {
-                    let range = self.design.mech_joints[k].range;
+                    let range = self.design.motion_coordinate(k).range;
                     if let (Some((lo, hi)), Some(v)) = (range, *v) {
                         if k != d.joint && (v < lo - SAME || v > hi + SAME) {
-                            fixed.push((k, 0, v.clamp(lo, hi)));
+                            fixed.push(self.design.motion_ref(k).at(v.clamp(lo, hi)));
                         }
                     }
                 }
@@ -549,19 +563,22 @@ impl Probe<'_> {
 
     /// The joints that stand at their `at` unless they are driven.
     fn held(&self) -> impl Iterator<Item = usize> + '_ {
-        let stated = |j: &usize| self.design.mech_joints[*j].at.is_some();
+        let stated = |j: &usize| self.design.motion_coordinate(*j).at.is_some();
         self.ranged.iter().copied().filter(stated)
     }
 
     /// Where a joint that an `at` holds may go to make way: a little to each side, and far.
     fn along(&self, h: usize) -> Vec<f64> {
-        let joint = &self.design.mech_joints[h];
+        let joint = self.design.motion_coordinate(h);
         let Some((lo, hi)) = joint.range else {
             return Vec::new();
         };
-        let at = crate::mechanism::pose_value(self.design, h);
-        let at = at.first().copied().unwrap_or(0.0);
-        let little = if joint.kind.is_angular() { 0.01 } else { 0.05 };
+        let at = joint.at.unwrap_or(0.0);
+        let little = if self.design.motion_angular(h) {
+            0.01
+        } else {
+            0.05
+        };
         let far = (0..=4).map(|k| crate::range_sample::sample(lo, hi, k, 4));
         let near = [at - little, at + little].map(|v| v.clamp(lo, hi));
         near.into_iter().chain(far).collect()
@@ -578,7 +595,7 @@ impl Probe<'_> {
         out.is_empty()
             || out.iter().any(|&(k, _, end)| {
                 let mut held = fixed.to_vec();
-                held.push((k, 0, end));
+                held.push(self.design.motion_ref(k).at(end));
                 self.pushed_out(&held)
                     .is_some_and(|still| still.iter().all(|&(m, v, _)| self.can_step(&held, m, v)))
             })
@@ -590,9 +607,9 @@ impl Probe<'_> {
         let design = self.design;
         let solved = self.posing.closed(fixed)?;
         let values = self.posing.values(&solved);
-        let out = values.iter().enumerate().filter_map(|(k, v)| {
-            let (lo, hi) = design.mech_joints[k].range?;
-            let v = v.as_ref()?.first().copied()?;
+        let out = (0..design.slot_count()).filter_map(|k| {
+            let (lo, hi) = design.motion_coordinate(k).range?;
+            let v = design.motion_ref(k).value(&values)?;
             let is_counted = self.posing.geared.get(k).is_some_and(|g| *g);
             let v = if is_counted { v } else { counted(design, k, v) };
             (v < lo - SAME || v > hi + SAME).then_some((k, v, v.clamp(lo, hi)))
@@ -603,7 +620,7 @@ impl Probe<'_> {
     /// The stretch of its range round the built pose that the others can follow drive `d` through.
     fn as_far_as_followed(&self, d: &Drive) -> Option<(f64, f64)> {
         let design = self.design;
-        let from = self.base_values.get(d.joint)?.as_ref()?.first().copied()?;
+        let from = design.motion_ref(d.joint).value(self.base_values)?;
         let from = counted(design, d.joint, from);
         let [(mut lo, mut below), (mut hi, mut above)] = d.stretch(design, from);
         // The ends lie between two samples: look closer there, until no way is left.
@@ -628,16 +645,17 @@ pub(super) fn at_samples(
 ) -> Drive {
     use rayon::prelude::*;
     let (design, graph) = (posing.design, posing.graph);
-    let route = Arc::new(Route::new(j, Vec::new(), range));
+    let driver = design.motion_ref(j);
+    let route = Arc::new(Route::for_motion(driver, Vec::new(), range));
     // (Along a path as many more as its turning asks for: whole laps are one pose.)
-    let (qs, undersampled) = initial_samples(design, j, range);
+    let (qs, undersampled) = initial_samples(design, driver.joint, range);
     let (qs, unspun) = match undersampled {
         Some(_) => (qs, None),
-        None => geared_samples(design, graph, j, qs),
+        None => geared_samples(design, graph, driver.joint, qs),
     };
     // Where the path bends to and fro between two samples, what moves with it is looked for
     // there too.
-    let between = along::path_rail(design, j)
+    let between = along::path_rail(design, driver.joint)
         .filter(|_| ranged.len() > 1)
         .map(|rail| along::off_phase(rail, &qs))
         .unwrap_or_default();
@@ -660,7 +678,7 @@ pub(super) fn at_samples(
         .filter(|&k| {
             let at: Vec<f64> = probes
                 .iter()
-                .filter_map(|p| p.get(k)?.as_ref()?.first().copied())
+                .filter_map(|p| design.motion_ref(k).value(p))
                 .collect();
             let first = at.first().copied();
             k == j
@@ -713,7 +731,7 @@ pub(super) fn partly(
                 slack: (0.0, 0.0),
             };
             let t = if k == j { whole } else { travel(k)? };
-            let range = design.mech_joints[k].range?;
+            let range = design.motion_coordinate(k).range?;
             (!t.covers(range)).then_some((k, t.lo, t.hi))
         })
         .collect()
@@ -723,9 +741,10 @@ pub(super) fn partly(
 /// that of a `geared` pivot is counted.
 pub(super) fn moved(design: &Design, geared: &[bool], k: usize, (a, b): (f64, f64)) -> bool {
     let counts = geared.get(k).is_some_and(|g| *g);
-    match design.mech_joints.get(k) {
-        Some(m) if m.kind.is_angular() && !counts => turned(a, b),
-        _ => (a - b).abs() > SAME,
+    if design.motion_angular(k) && !counts {
+        turned(a, b)
+    } else {
+        (a - b).abs() > SAME
     }
 }
 
@@ -750,11 +769,19 @@ pub(super) fn running_values(
         .zip(turns)
         .map(|(v, turns)| {
             let Some(v) = v else { return Vec::new() };
-            v.iter()
+            turns
+                .into_iter()
                 .enumerate()
-                .map(|(k, v)| {
-                    let v = v.as_ref()?.first().copied()?;
-                    Some(turns.get(k).copied().flatten().unwrap_or(v))
+                .map(|(k, t)| {
+                    t.or_else(|| {
+                        let motion = design.motion_ref(k);
+                        if motion.component != 0
+                            && design.mech_joints[motion.joint].kind.table().support
+                        {
+                            return None;
+                        }
+                        motion.value(v)
+                    })
                 })
                 .collect()
         })

@@ -1283,7 +1283,7 @@ pub(crate) fn run_motion(
     let mut sweeps = Vec::with_capacity(motion.sweeps.len());
     for s in &motion.sweeps {
         let spec = &scoped.mech_joints[s.joint];
-        let shown = Shown::of(scoped, s.joint);
+        let shown = Shown::of(scoped, s.driver().slot(scoped));
         let joint_label = format!("{} #{}", spec.kind.form(), s.joint);
         let sweep_status = s.status().tag().to_string();
 
@@ -1342,7 +1342,7 @@ pub(crate) fn run_motion(
 
         let mut out_of_range = Vec::with_capacity(s.out_of_range.len());
         for &(j_idx, drive_v, coord_v) in &s.out_of_range {
-            let jspec = &scoped.mech_joints[j_idx];
+            let jspec = &scoped.mech_joints[scoped.motion_ref(j_idx).joint];
             let msg = format!(
                 "{} #{} reaches {} (out of range) at driver {}",
                 jspec.kind.form(),
