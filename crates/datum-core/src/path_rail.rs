@@ -18,7 +18,7 @@
 //! Past an open path's end the frame runs straight on along the end tangent (the carriage
 //! leaving its guide: the retention proof and the threading sweep go there).
 //!
-//! A `rack_drive(rack, pinion)` couples a free `pivot` (the pinion's) to the joint that moves it along the rack, a
+//! A `rack_drive(rack, pinion)` couples a `pivot` (the pinion's) to the joint that moves it along the rack, a
 //! `rail_along`, or past a straight rack a `rail` or `slide` ([`RackDrive`], [`seat`]): as the carriage travels, the pinion turns by its pitch point's ROLLING
 //! ADVANCE over the pitch radius `m · z / 2`, in the sense that rolls it on the rack. The
 //! rolling advance `λ(s) = ∫ (dQ/ds · t) ds` is the frame-fixed pitch point `Q`'s velocity
@@ -27,10 +27,10 @@
 //! line — on a climbing turn with a fixed `up` the frame twists, and `Q` picks up sideways
 //! and axial motion that does not roll the pinion (on a real ramp the line is 0.6 %, locally
 //! 8 %, longer: more than half a tooth over its length). `rack_along` spaces its teeth by
-//! the same `λ` ([`crate::path_frame::Rail::rolling_stations`]), so the two agree. The solver treats the
-//! pivot's coordinate as a dependent one ([`crate::mechanism`]); the sense is read from the
+//! the same `λ` ([`crate::path_frame::Rail::rolling_stations`]), so the two agree. Either coordinate
+//! may lead ([`crate::mechanism`]); the sense is read from the
 //! assembled pose ([`drive_geometry`]), which also proves the pinion sits on the rack's
-//! pitch line and meshes it in phase (`E0526`, `E0527`); the carriage's whole range must keep
+//! pitch line and meshes it in phase (`E0526`, `E0527`); the carriage's travel must keep
 //! it on the rack's teeth ([`RackDrive::off_teeth`], `E0526`) — the phase alone extrapolates
 //! the tooth pattern past the rack's ends.
 //!
@@ -465,6 +465,34 @@ impl RackDrive {
         0.5 * (a + b)
     }
 
+    /// Travel (mm) for a signed rolling advance from home. The bracket is in joint coordinates.
+    pub(crate) fn travel(
+        &self,
+        home: f64,
+        way: f64,
+        advance: f64,
+        (lo, hi): (f64, f64),
+    ) -> Option<f64> {
+        if !advance.is_finite() {
+            return None;
+        }
+        let target = self.rolled(home)? + advance;
+        let [a, b] = [lo, hi].map(|u| home + way * u);
+        let (a, b) = (a.min(b), a.max(b));
+        if target < self.rolled(a)? - 1e-9 || target > self.rolled(b)? + 1e-9 {
+            return None;
+        }
+        let u = if self.frames.straight() {
+            way * advance
+        } else if advance == 0.0 && lo <= 0.0 && hi >= 0.0 {
+            0.0
+        } else {
+            way * (self.s_at(target, a, b) - home)
+        };
+        let error = self.rolled(home + way * u)? - target;
+        (u >= lo - 1e-9 && u <= hi + 1e-9 && error.abs() <= 1e-8).then_some(u)
+    }
+
     /// The pinion's turn (rad, about its pivot's axis, as the pivot's coordinate) where its contact has
     /// gone from the arc length `home` to `home + u`, with the rolling sense `sign` ([`drive_geometry`]): `sign ·
     /// (L(home + u) − L(home)) / r`.
@@ -881,6 +909,23 @@ mod tests {
             home_frame: frame_transform(&r.frame(0.0).expect("frame")),
             frames: RailFrames(r),
             span: Span::new(0, 0),
+        }
+    }
+
+    #[test]
+    fn inverse_roll_counts_the_lap_and_open_run_out() {
+        // Two laps of a 100 mm radius bend cover about 1257 mm. The straight path
+        // ends at 50. Roll the 5 mm pinion from 15 with the guide facing backwards.
+        for rail in [ring_rail(100.0), straight_rail(50.0)] {
+            let d = drive_on(&rail, 0.0, 40.0);
+            for u in [-1400.0, -50.0, 0.0, 91.25, 1375.0] {
+                let advance = 5.0 * d.turn(15.0, -u, 1.0);
+                let v = d
+                    .travel(15.0, -1.0, advance, (-1400.0, 1375.0))
+                    .unwrap_or_else(|| panic!("unreachable {u} at {advance} mm"));
+                assert!((v - u).abs() < 1e-6, "{u} came back at {v}");
+            }
+            assert!(d.travel(15.0, -1.0, 1400.001, (-1400.0, 1375.0)).is_none());
         }
     }
 

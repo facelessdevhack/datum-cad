@@ -168,6 +168,18 @@ pub(super) struct OnItsPin {
 }
 
 impl OnItsPin {
+    /// One that only says how far it slides.
+    #[cfg(test)]
+    pub(super) fn slides(d: [f64; 3], along: [f64; 2]) -> Self {
+        Self {
+            d,
+            along,
+            read: Vec::new(),
+            hub: [0.0; 2],
+            is_hub: false,
+        }
+    }
+
     /// How far (mm) at most the axis of the claimant is from that of what it is on, at the heights `at` over `frame` (in the
     /// world, `+Z` along the pin). `with_it`: they go with the claimant. `None`: nothing shows it.
     pub(super) fn aside_at(&self, frame: &Transform, at: [f64; 2], with_it: bool) -> Option<f64> {

@@ -404,3 +404,112 @@ fn a_spring_beside_gears_is_refused_where_every_joint_has_its_pose() {
         ],
     );
 }
+
+#[test]
+fn a_gear_slides_along_its_shaft_while_it_turns() {
+    for beta in [0.0_f64, 15.0] {
+        let src = sliding_pair(
+            [16, 24],
+            20.1,
+            beta,
+            7.5,
+            "-5mm, 5mm, 3mm",
+            Some(", -180deg, 180deg"),
+        );
+        accepted(&src);
+        let d = compile(&src).design.expect("gear pair");
+        let g = datum_core::assembly::build_graph(&d);
+        let pose = datum_core::assembly::solve(&d, &g);
+        // z=3 mm on the 12 mm pitch radius, with the mate at rest.
+        let angle = pose.coords[2][0];
+        assert!(
+            (angle - 3.0 * beta.to_radians().tan() / 12.0).abs() < 1e-9,
+            "{angle}"
+        );
+        // Faces 6 mm wide, overlap at the worst end = 6 - 5.2 = 0.8 mm < 1 module.
+        refused(
+            &src.replace("-5mm, 5mm, 3mm", "-5mm, 5.2mm, 3mm"),
+            "E0526",
+            &["0.800", "1.000"],
+        );
+    }
+}
+
+fn sliding_pair(
+    [first, second]: [u32; 2],
+    distance: f64,
+    hand: f64,
+    phase: f64,
+    range: &str,
+    pivot: Option<&str>,
+) -> String {
+    let source = Train {
+        wheels: &[
+            ("a", first, 0.0, 0.0, 0.0, 10.0),
+            ("b", second, phase, distance, 0.0, 10.0),
+        ],
+        range: pivot.unwrap_or_default(),
+        then: "gear_drive(a, b);",
+        parts: ", sled",
+    }
+    .source()
+    .replace(
+        "    let b =",
+        &format!(
+            "
+    let sled = box(10mm, 8mm, 2mm);
+    rail(provide(frame.guide, Seat {{ d: 6mm }}, pin({distance}mm, 0mm)),
+         provide(sled.guide, Seat {{ d: 6.6mm }}, pin({distance}mm, 0mm)), {range});
+    let b ="
+        ),
+    )
+    .replace("provide(frame.p1", "provide(sled.p1");
+    let source = if hand == 0.0 {
+        source
+    } else {
+        source
+            .replace(
+                "spur_gear(1mm, n, 20deg, 6mm)",
+                "helical_gear(1mm, n, 20deg, 6mm, hand)",
+            )
+            .replace("fn cog(n:", "fn cog(hand: Angle, n:")
+            .replace("let a = cog(", &format!("let a = cog(-{hand}deg, "))
+            .replace("let b = cog(", &format!("let b = cog({hand}deg, "))
+    };
+    if pivot.is_none() {
+        source
+            .replace("pivot(provide(frame.p0", "glue(provide(frame.p0")
+            .replace("a.bore, Seat { d: 6.6mm }", "a.bore, Seat { d: 6mm }")
+    } else {
+        source
+    }
+}
+
+#[test]
+fn an_axial_helix_can_turn_against_a_fixed_gear() {
+    let source = sliding_pair([16, 24], 20.1, 15.0, 7.5, "-4mm, 4mm, 3mm", None);
+    for pair in ["gear_drive(a, b)", "gear_drive(b, a)"] {
+        let src = source.replace("gear_drive(a, b)", pair);
+        accepted(&src);
+        let d = compile(&src).design.expect("gear pair");
+        let g = datum_core::assembly::build_graph(&d);
+        let pose = datum_core::assembly::solve(&d, &g);
+        // z=3 mm on r=12 with the first gear fixed.
+        assert!((pose.coords[1][0] - 3.0 * 15f64.to_radians().tan() / 12.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn the_teeth_must_still_push_at_both_ends_of_the_stroke() {
+    // At 7.49 mm a pair of 7-tooth gears has a transverse ratio of about 0.86.
+    // 6 tan(5°)/π adds 0.167, but 1 tan(5°)/π adds only 0.028.
+    let src = |range| sliding_pair([7, 7], 7.49, 5.0, 0.0, range, Some(""));
+    accepted(&src("-1mm, 1mm, 0mm"));
+    for range in ["-5mm, 0mm, 0mm", "0mm, 5mm, 0mm"] {
+        refused(
+            &src(range),
+            "E0526",
+            &["contact ratio", "0.0200mm", "axial"],
+        );
+    }
+}

@@ -306,3 +306,20 @@ fn the_teeth_of_the_pinion_that_come_to_the_rack_are_asked_for() {
     let said = without("216deg");
     assert_eq!(said.status, Status::Pass, "{}", said.detail);
 }
+
+#[test]
+fn the_finished_rack_needs_only_the_teeth_the_pivot_reaches() {
+    // At r = 5 mm the pivot reaches ±1 mm. Tooth 6 (2π mm from home) is missed there,
+    // but lies in the way at ±1.6 rad = ±8 mm.
+    let source = JAW
+        .replace(
+            "RACK",
+            "cut(rack, teeth(station(6) - 1.4mm, 2.8mm, 3mm, 9mm))",
+        )
+        .replace("PINION", "gear")
+        .replace("hole(at)));", "hole(at)), -0.2rad, 0.2rad);");
+    let short = teeth_of(&source);
+    assert_eq!(short.status, Status::Pass, "{}", short.detail);
+    let far = teeth_of(&source.replace("0.2rad", "1.6rad"));
+    assert_eq!(far.status, Status::Fail, "{}", far.detail);
+}

@@ -41,8 +41,8 @@ const ARM_MM: f64 = 10.0;
 
 /// The angles of connector `ci`: what the machine leaves of those its own kind and range allow.
 ///
-/// `trains`: the least and the greatest coordinate (rad) of the pivots that gears turn and hold, `racks`: by the connector
-/// of its pivot, how far (rad) each pinion that its rack holds may stand off that ([`super::meshed`]).
+/// `trains`: the least and the greatest coordinate (rad) of the pivots that gears turn and hold, `racks`: by rack drive,
+/// how far (rad) each pinion that its rack holds may stand off that ([`super::meshed`]).
 pub(super) fn of(
     scene: &Scene,
     ci: usize,
@@ -53,11 +53,15 @@ pub(super) fn of(
     if declared.iter().all(|a| a.0 == a.1) {
         return declared;
     }
-    let of_a_rack = tied(scene.graph).any(|(_, t)| t.connector == ci);
     let follows = || {
-        let off = match of_a_rack {
-            true => *racks.get(&ci)?,
-            false => 0.0,
+        let mut own = tied(scene.graph)
+            .filter(|(_, t)| t.connector == ci)
+            .peekable();
+        let off = if own.peek().is_some() {
+            own.filter_map(|(drive, _)| racks.get(&drive).copied())
+                .min_by(f64::total_cmp)?
+        } else {
+            0.0
         };
         let (from, to) = driven(scene, ci)?;
         Some((from - off, to + off))
@@ -175,8 +179,8 @@ fn driven(scene: &Scene, ci: usize) -> Option<Arc> {
     }
     let ties = Ties::read(scene, &loops, ci)?;
     let mut held = ties.held;
-    // (A pinion does as its rack says: it is no drive.)
-    let geared = |j: usize| is_rolled(scene.graph, j);
+    let ways = crate::mechanism::gears::RackWays::of(design, scene.graph);
+    let geared = |j: usize| is_rolled(scene.graph, j) || ways.follows(j);
     // The drives, those with a value of their own first: they lead, and what follows them is none.
     let ranged = |j: &usize| {
         design
@@ -206,6 +210,9 @@ fn driven(scene: &Scene, ci: usize) -> Option<Arc> {
     let pinions = ties.joints.iter().filter(|t| geared(t.0));
     held.extend(pinions.map(|t| t.1.clone()));
     if !racked && !depends(held, ties.asked?) {
+        return None;
+    }
+    if racked && drives.is_empty() {
         return None;
     }
     if drives.is_empty() || ties.straight {

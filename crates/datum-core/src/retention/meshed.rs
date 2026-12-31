@@ -36,7 +36,7 @@ pub(super) struct Trains {
     pub held: BTreeMap<usize, [f64; 2]>,
     /// As the gears are drawn.
     drawn: BTreeMap<usize, [f64; 2]>,
-    /// How far (rad) a pinion may stand off its rack that is shown to be held by it, by the connector of its pivot. Those that
+    /// How far (rad) a pinion may stand off its rack that is shown to be held by it, by rack drive. Those that
     /// are held at any angle, or are out of the rack somewhere on their pin, are in neither.
     pub racks: BTreeMap<usize, f64>,
     /// The angles that its rack would give a pinion that is not shown to be held by it.
@@ -49,8 +49,8 @@ pub(super) struct Trains {
 pub(crate) struct Rooms(BTreeMap<usize, (usize, OnItsPin)>);
 
 impl Rooms {
-    /// From where to where (mm) the second gear of `way` slides along the first one's `+Z` seen from that one. `None`: it is not
-    /// shown that both stay on their pins.
+    /// Play on the pins (mm) along the first gear's `+Z`, beyond the guide stroke: from where to where the second gear gets
+    /// seen from the first one. `None`: it is not shown that both stay on their pins.
     pub(crate) fn between(&self, way: &Way) -> Option<[f64; 2]> {
         let axis = way.frames[0].z_axis();
         let mut slid = [0.0; 2];
@@ -96,7 +96,17 @@ impl Rooms {
                     let mate = way.frames[k].inverse().compose(&way.frames[1 - k]);
                     let ends =
                         [0.0, drive.gears[1 - k].width].map(|z| mate.apply([0.0, 0.0, z])[2]);
-                    [ends[0].min(ends[1]), ends[0].max(ends[1])]
+                    // Wherever the guides take the mate along the axis. (`height` is of the second gear along the first
+                    // one's `+Z`.)
+                    let up = match k {
+                        0 => 1.0,
+                        _ => -dot(way.frames[0].z_axis(), way.frames[1].z_axis()),
+                    };
+                    let by = way.height.map(|h| h * up);
+                    [
+                        ends[0].min(ends[1]) + by[0].min(by[1]),
+                        ends[0].max(ends[1]) + by[0].max(by[1]),
+                    ]
                 }
             };
             let face = [-own, drive.gears[k].width + own];
@@ -261,12 +271,14 @@ fn off_in(scene: &Scene, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Opti
         let slides = (aside + apart, slid);
         return drive.off_held_across(&way.frames, [&flanks[0], &flanks[1]], way.turn, slides);
     }
-    let slid = rooms.between(way)?;
+    let play = rooms.between(way)?;
+    let slid = way.with_float(play);
     drive.off_held(
         &way.frames,
         [&flanks[0], &flanks[1]],
         way.turn_slid(drive.gears[0].turn_per_mm(), slid)?,
         (aside, slid),
+        play,
     )
 }
 
@@ -295,7 +307,7 @@ fn on_racks(
             ..*scene
         };
         let with = |off: f64| {
-            let racks = BTreeMap::from([(ci, off)]);
+            let racks = BTreeMap::from([(seat.drive, off)]);
             turns::of(&ruled, ci, &BTreeMap::new(), &racks)
         };
         if with(0.0) == any {
@@ -365,7 +377,7 @@ fn on_racks(
         }
         match holds {
             InRack::Off(_) => {
-                out.racks.insert(ci, off);
+                out.racks.insert(seat.drive, off);
             }
             InRack::Out if on_guide.is_none() => {}
             _ => {
@@ -498,4 +510,30 @@ fn in_rack(
         true => InRack::Out,
         false => InRack::Unshown,
     }
+}
+
+#[test]
+fn a_commanded_stroke_is_not_end_float() {
+    use crate::mechanism::gears::tests::wheels;
+    let src = wheels(
+        &[("a", 16, 0.0, 0.0, ""), ("b", 24, 7.5, 20.1, "")],
+        "gear_drive(a, b);",
+    );
+    let design = crate::pipeline::compile(&src).design.expect("gear pair");
+    let graph = crate::assembly::build_graph(&design);
+    let mut way = ways(&design, &graph).remove(0);
+    way.height = [0.0, 3.0];
+    let room = |along| {
+        let mut rooms = Rooms::default();
+        for &(j, member) in &way.pivots {
+            rooms
+                .0
+                .insert(j, (member, OnItsPin::slides([0.0, 0.0, 1.0], along)));
+        }
+        rooms.between(&way).expect("both pins")
+    };
+    // Two pins without play add zero, two with 0.1 mm each side add ±0.2.
+    assert_eq!(room([0.0; 2]), [0.0; 2]);
+    assert_eq!(room([-0.1, 0.1]), [-0.2, 0.2]);
+    assert_eq!(way.with_float(room([-0.1, 0.1])), [-0.2, 3.2]);
 }

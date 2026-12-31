@@ -11,7 +11,7 @@ fn turns(rows: &[&[(usize, i128)]]) -> (Vec<Follows>, Vec<Fault>) {
     };
     let (couplings, faults) = settle(&order, rows, &[]);
     (
-        couplings.into_iter().map(|c| (c.pivot, c.of)).collect(),
+        couplings.into_iter().map(|c| (c.follower, c.of)).collect(),
         faults,
     )
 }
@@ -46,21 +46,20 @@ fn a_differential_of_two_planets_turns_its_carrier_by_the_mean() {
     assert_eq!(got[2], (4, both(0.75, -0.75)));
 }
 
+fn locked_pairs(pairs: &[(&[(usize, i128)], usize)]) -> Vec<usize> {
+    let order = Order {
+        design: &Design::default(),
+        set: &[],
+    };
+    let rows: Vec<_> = pairs.iter().map(|p| p.0).collect();
+    let (couplings, _) = settle(&order, &rows, &[]);
+    locked(pairs, &couplings)
+}
+
 #[test]
 fn a_ring_of_three_locks_and_one_of_four_does_not() {
     let mesh = |a: usize, b: usize| [(a, 20), (b, 20)];
-    let still = |pairs: &[(&[(usize, i128)], usize)]| {
-        let (design, set) = (Design::default(), &[]);
-        locked(
-            &Order {
-                design: &design,
-                set,
-            },
-            pairs,
-            &[],
-        )
-        .len()
-    };
+    let still = |pairs: &[(&[(usize, i128)], usize)]| locked_pairs(pairs).len();
     assert_eq!(
         still(&[(&mesh(0, 1), 1), (&mesh(1, 2), 1), (&mesh(2, 0), 1)]),
         3
@@ -224,7 +223,10 @@ fn which_of_two_given_poses_gives_way_is_never_chosen_silently() {
         &[row],
         &[],
     );
-    assert!(all[0].pivot == 2 && !all[0].is_held(&d, &[0, 1]), "{all:?}");
+    assert!(
+        all[0].follower == 2 && !all[0].is_held(&d, &[0, 1]),
+        "{all:?}"
+    );
 }
 
 // Value: protects=E0777 of a follower that is whole turns past its range; fails_when=its turn is read off the frames,
@@ -687,17 +689,7 @@ fn a_joint_that_turns_as_it_likes_carries_no_gear() {
 // lock; seam=train_diagnostics
 #[test]
 fn a_pair_is_locked_when_its_gears_cannot_turn() {
-    type Pair<'a> = (&'a [(usize, i128)], usize);
-    let of = |pairs: &[Pair]| {
-        locked(
-            &Order {
-                design: &Design::default(),
-                set: &[],
-            },
-            pairs,
-            &[],
-        )
-    };
+    let of = locked_pairs;
     // Gears of 20 teeth, each on two pivots in a row: three in a ring, four in a ring.
     let mesh = |a: usize, b: usize| [(2 * a, 20), (2 * a + 1, 20), (2 * b, 20), (2 * b + 1, 20)];
     assert_eq!(

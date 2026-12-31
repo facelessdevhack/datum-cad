@@ -28,15 +28,16 @@ use std::collections::BTreeMap;
 /// Two turns (rad) no farther apart than this are one pose.
 const SAME_POSE: f64 = 1e-7;
 
-/// The coordinate of a pivot that others settle: `Σ by · (coordinate of joint) + Σ by · (roll of a rack)`.
+/// A joint that follows. A rail's column counts the roll of its pinion in radians.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Coupling {
-    pub(crate) pivot: usize,
-    /// The pivots it follows, none of which follows another one.
+    pub(crate) follower: usize,
+    /// For a carriage, the rack whose roll gives its travel.
+    pub(crate) inverse: Option<Rolled>,
+    /// Independent coordinates, with their coefficients.
     pub(crate) of: Vec<(usize, f64)>,
     pub(crate) racks: Vec<Rolled>,
-    /// The numbers of [`Coupling::of`] as they are counted: a fraction for each, nothing left to divide by, the lower
-    /// number positive.
+    /// Exact ratios for the initial pivot terms of [`Coupling::of`]. Axial terms follow them in mm or radians.
     pub(crate) whole: Vec<(i128, i128)>,
 }
 
@@ -52,6 +53,13 @@ pub(crate) struct Rolled {
     pub(crate) way: f64,
 }
 
+impl Rolled {
+    fn turn(&self, design: &Design, u: f64) -> f64 {
+        let d = design.rack_drives.get(self.drive);
+        d.map_or(f64::NAN, |d| d.turn(self.home, self.way * u, self.by))
+    }
+}
+
 /// One `gear_drive` whose gears are both in an assembly.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mesh {
@@ -63,10 +71,45 @@ pub(crate) struct Mesh {
     pub(crate) frames: [Transform; 2],
     /// Its equation: the pivots and their coefficients, those on the axis of gear 0 first.
     row: Vec<(usize, i128)>,
+    slides: Vec<Axial>,
     /// Of each of them the member on the side of gear 1.
     far: Vec<usize>,
     /// How many of them are on the axis of gear 0.
     first: usize,
+}
+
+/// A guide on the way from gear 0 to gear 1, in gear 0's frame.
+#[derive(Clone, Debug, PartialEq)]
+struct Axial {
+    joint: usize,
+    at: f64,
+    along: f64,
+    across: f64,
+    /// Tooth radians per mm, on the right hand side of the equation.
+    rate: f64,
+}
+
+impl Mesh {
+    /// Displacement (mm) of the second gear along the first gear's +Z, relative to `frames`.
+    fn height(&self, design: &Design, ways: &RackWays) -> Result<[f64; 2], String> {
+        let mut height = [0.0; 2];
+        for slide in &self.slides {
+            let Some((lo, hi)) = ways.range(design, slide.joint)? else {
+                return Err("give the axial guide a range to check the face overlap".into());
+            };
+            let drift = slide.across * (hi - lo);
+            if drift > ON_GEAR_MM {
+                let form = design.mech_joints[slide.joint].kind.form();
+                return Err(format!(
+                    "the `{form}` moves the gear {drift:.4}mm across its shaft over its travel (at most {ON_GEAR_MM}mm): make the guide parallel to the shaft"
+                ));
+            }
+            let [a, b] = [lo, hi].map(|u| slide.along * (u - slide.at));
+            height[0] += a.min(b);
+            height[1] += a.max(b);
+        }
+        Ok(height)
+    }
 }
 
 /// Why the equation of a `gear_drive` cannot be set up.
@@ -83,6 +126,8 @@ pub(crate) enum NoMesh {
 pub(crate) enum Fault {
     /// Neither gear of this pair (of the equations given) can ever turn against the part that carries both.
     Locked(usize),
+    Axial,
+    AxialLoop,
     /// The rolls of these racks (drive, rail, coefficient of the turn) have to cancel each other.
     Racks(Vec<Rolled>),
     /// The pose of the pivot (its `at`) is settled by the others already: it has to agree.
@@ -106,7 +151,19 @@ pub(crate) struct Pinion {
     pub(crate) play: f64,
 }
 
-/// How a caller wants the pivots settled: those it sets itself lead.
+impl Pinion {
+    fn rolled(&self, by: f64) -> Rolled {
+        Rolled {
+            drive: self.drive,
+            rail: self.rail,
+            home: self.home,
+            way: self.way,
+            by,
+        }
+    }
+}
+
+/// How a caller wants the joints settled: those it sets itself lead.
 pub(crate) struct Order<'a> {
     pub(crate) design: &'a Design,
     pub(crate) set: &'a [usize],
@@ -169,34 +226,8 @@ fn reduce(rows: &mut [Vec<i128>], leads: usize) -> Option<Vec<(usize, usize)>> {
     Some(settled)
 }
 
-impl Solved {
-    /// Whether `Σ by · coordinate` over `row` is nothing whatever the pivots that lead and the racks do.
-    fn stands_still(&self, row: &[(usize, i128)]) -> bool {
-        let of = |j: usize| self.joints.iter().position(|&k| k == j);
-        let mut sum = vec![(0.0_f64, 0.0_f64); self.table.first().map_or(0, Vec::len)];
-        for &(joint, by) in row {
-            let Some(c) = of(joint) else {
-                return false;
-            };
-            let mut add = |k: usize, x: f64| {
-                sum[k] = (sum[k].0 + x, sum[k].1 + x.abs());
-            };
-            match self.settled.iter().find(|s| s.1 == c) {
-                None => add(c, by as f64),
-                Some(&(r, _)) => {
-                    let line = &self.table[r];
-                    let others = line.iter().enumerate().filter(|(k, _)| *k != c);
-                    others.for_each(|(k, &x)| add(k, -(by as f64) * x as f64 / line[c] as f64));
-                }
-            }
-        }
-        // (What rounding leaves of numbers that cancel.)
-        sum.iter().all(|(x, all)| x.abs() <= 1e-12 * all)
-    }
-}
-
 /// The equations of a train, solved: `table` has a column for each of `joints`, then one for each pinion and, where they
-/// are asked for, one for what each mesh is off its equation. `settled`: the `(row, column)` of every pivot that follows.
+/// are asked for, one for what each mesh is off its equation. `settled`: the `(row, column)` of every joint that follows.
 struct Solved {
     joints: Vec<usize>,
     table: Vec<Vec<i128>>,
@@ -210,13 +241,30 @@ fn solve(
     pinions: &[Pinion],
     loose: bool,
 ) -> Option<Solved> {
+    // A stack on one shaft has one unknown when its signed rolls agree on the
+    // carriage's way. Otherwise retain all the rolls for the slip diagnostic.
+    let mut rails = BTreeMap::<usize, &Pinion>::new();
+    for p in pinions {
+        rails.entry(p.rail).or_insert(p);
+    }
+    rails.retain(|&rail, first| {
+        pinions.iter().filter(|p| p.rail == rail).all(|p| {
+            p.drive == first.drive
+                || (p.pivot == first.pivot
+                    && slip(order.design, &[first.rolled(first.sign), p.rolled(-p.sign)]).is_none())
+        })
+    });
     let mut joints: Vec<usize> = (rows.iter().flat_map(|r| r.iter().map(|t| t.0)))
         .chain(pinions.iter().map(|p| p.pivot))
+        .chain(rails.keys().copied())
         .collect();
     joints.sort_unstable();
     joints.dedup();
-    // (A pinion does as its rack says.)
-    joints.sort_by_key(|&j| (pinions.iter().all(|p| p.pivot != j), order.rank(j)));
+    joints.sort_by_key(|&j| {
+        let (set, at, ranged, index) = order.rank(j);
+        let rail = rails.contains_key(&j);
+        (set, at, ranged, !rail, index)
+    });
     let leads = joints.len();
     let mut table = Vec::new();
     let meshes = if loose { rows.len() } else { 0 };
@@ -239,7 +287,15 @@ fn solve(
         if let Some(c) = column(p.pivot) {
             line[c] = i128::from(p.teeth);
         }
-        line[leads + k] = if p.sign < 0.0 { 1 } else { -1 };
+        let sense = rails.get(&p.rail).map_or(p.sign, |first| first.sign);
+        let sign = if sense < 0.0 { 1 } else { -1 };
+        let rail = column(p.rail);
+        if let Some(c) = rail {
+            line[c] = sign * i128::from(p.teeth);
+        }
+        if loose || rail.is_none() {
+            line[leads + k] = sign;
+        }
         table.push(line);
     }
     let settled = reduce(&mut table, leads)?;
@@ -256,7 +312,18 @@ pub(crate) fn settle(
     rows: &[&[(usize, i128)]],
     pinions: &[Pinion],
 ) -> (Vec<Coupling>, Vec<Fault>) {
-    let Some(solved) = solve(order, rows, pinions, false) else {
+    settle_with_slides(order, rows, pinions, &[])
+}
+
+/// `slides`: the right hand side of each mesh, in radians times teeth per mm of each axial joint.
+fn settle_with_slides(
+    order: &Order,
+    rows: &[&[(usize, i128)]],
+    pinions: &[Pinion],
+    slides: &[&[Axial]],
+) -> (Vec<Coupling>, Vec<Fault>) {
+    let driven = slides.iter().any(|s| s.iter().any(|g| g.rate != 0.0));
+    let Some(solved) = solve(order, rows, pinions, driven) else {
         return (Vec::new(), vec![Fault::TooLarge]);
     };
     let Solved {
@@ -265,18 +332,26 @@ pub(crate) fn settle(
         settled,
     } = solved;
     let leads = joints.len();
+    let rail = |joint, by| {
+        let p = pinions.iter().find(|p| p.rail == joint)?;
+        Some(p.rolled(by))
+    };
     // One turn of a pinion is as many teeth of its rack as it has.
     let rolled = |row: &[i128], over: f64| -> Vec<Rolled> {
         (pinions.iter().zip(&row[leads..]))
-            .filter(|(_, by)| **by != 0)
-            .map(|(p, &by)| Rolled {
-                drive: p.drive,
-                rail: p.rail,
-                by: by as f64 * f64::from(p.teeth) / over,
-                home: p.home,
-                way: p.way,
-            })
+            .filter(|(p, by)| **by != 0 && !joints.contains(&p.rail))
+            .map(|(p, &by)| p.rolled(by as f64 * f64::from(p.teeth) / over))
             .collect()
+    };
+    let shifted = |row: &[i128], over: f64| {
+        let mut offsets = BTreeMap::<usize, f64>::new();
+        for (slide, &by) in slides.iter().zip(&row[leads + pinions.len()..]) {
+            for g in *slide {
+                *offsets.entry(g.joint).or_default() += by as f64 / over * g.rate;
+            }
+        }
+        offsets.retain(|_, by| *by != 0.0);
+        offsets
     };
     let mut faults = Vec::new();
     let mut couplings = Vec::new();
@@ -287,16 +362,31 @@ pub(crate) fn settle(
             .map(|(_, (&j, &by))| (j, by))
             .collect();
         by.sort_by_key(|s| s.0);
-        let of = by.iter().map(|&(j, by)| (j, by as f64 / over)).collect();
-        let whole = by.iter().map(|&(_, by)| fraction(by, -row[c])).collect();
-        let racks = rolled(row, over);
-        let pivot = joints[c];
-        let posed = (order.design.mech_joints.get(pivot)).is_some_and(|m| m.at.is_some());
-        if posed {
-            faults.push(Fault::Posed(pivot));
+        let mut racks = rolled(row, over);
+        let mut of = Vec::new();
+        let mut whole = Vec::new();
+        for (j, weight) in by {
+            let ratio = weight as f64 / over;
+            if let Some(r) = rail(j, ratio) {
+                racks.push(r);
+            } else {
+                of.push((j, ratio));
+                whole.push(fraction(weight, -row[c]));
+            }
+        }
+        of.extend(shifted(row, over));
+        let follower = joints[c];
+        if order
+            .design
+            .mech_joints
+            .get(follower)
+            .is_some_and(|m| m.at.is_some())
+        {
+            faults.push(Fault::Posed(follower));
         }
         couplings.push(Coupling {
-            pivot,
+            follower,
+            inverse: rail(follower, 1.0),
             of,
             racks,
             whole,
@@ -304,12 +394,92 @@ pub(crate) fn settle(
     }
     for row in &table[settled.len()..] {
         let racks = rolled(row, 1.0);
+        if !shifted(row, 1.0).is_empty() {
+            faults.push(Fault::Axial);
+        }
         if !racks.is_empty() {
             faults.push(Fault::Racks(racks));
         }
     }
-    couplings.sort_by_key(|c| c.pivot);
+    couplings.sort_by_key(|c| c.follower);
+    if driven && !resolve_guides(order.design, &mut couplings) {
+        faults.push(Fault::AxialLoop);
+    }
     (couplings, faults)
+}
+
+/// The independent coordinates of a sum of turns. Rolls count in radians, guides in mm.
+#[derive(Default)]
+struct Terms {
+    linear: BTreeMap<usize, f64>,
+    rolls: BTreeMap<usize, Rolled>,
+}
+
+impl Terms {
+    /// Round-off when contributions from the same input cancel.
+    fn accumulate(value: &mut f64, by: f64) {
+        let scale = value.abs() + by.abs();
+        *value += by;
+        if scale.is_finite() && value.abs() <= 1e-12 * scale {
+            *value = 0.0;
+        }
+    }
+
+    fn add(&mut self, c: &Coupling, scale: f64) {
+        for &(j, by) in &c.of {
+            Self::accumulate(self.linear.entry(j).or_default(), scale * by);
+        }
+        for r in &c.racks {
+            let roll = self
+                .rolls
+                .entry(r.drive)
+                .or_insert(Rolled { by: 0.0, ..*r });
+            Self::accumulate(&mut roll.by, scale * r.by);
+        }
+    }
+
+    fn of(row: &[(usize, i128)], couplings: &[Coupling]) -> Terms {
+        let mut terms = Terms::default();
+        for &(j, by) in row {
+            match couplings.iter().find(|c| c.follower == j) {
+                Some(c) => terms.add(c, by as f64),
+                None => Self::accumulate(terms.linear.entry(j).or_default(), by as f64),
+            }
+        }
+        terms
+    }
+}
+
+/// Axial guides are straight. Substitute their signed mm per rad only after
+/// the tooth equations have been reduced, in dependency order.
+fn resolve_guides(design: &Design, couplings: &mut [Coupling]) -> bool {
+    for i in 0..couplings.len() {
+        let (known, pending) = couplings.split_at_mut(i);
+        let ready = pending.iter().position(|c| {
+            c.of[c.whole.len()..]
+                .iter()
+                .all(|(j, _)| !pending.iter().any(|d| d.follower == *j))
+        });
+        let Some(k) = ready else { return false };
+        pending[..=k].rotate_right(1);
+        let c = &mut pending[0];
+        let mut terms = Terms::default();
+        for (j, by) in c.of.drain(c.whole.len()..) {
+            if let Some(guide) = known.iter().find(|g| g.follower == j) {
+                let Some(r) = guide.inverse else { return false };
+                let Some(rack) = design.rack_drives.get(r.drive) else {
+                    return false;
+                };
+                terms.add(guide, by * r.way * rack.pitch_radius());
+            } else {
+                Terms::accumulate(terms.linear.entry(j).or_default(), by);
+            }
+        }
+        c.of.extend(terms.linear.into_iter().filter(|&(_, by)| by != 0.0));
+        c.racks
+            .extend(terms.rolls.into_values().filter(|r| r.by != 0.0));
+    }
+    true
 }
 
 /// A pivot of a train that leads and that no range bounds: none of its own and none of what it turns.
@@ -357,10 +527,13 @@ fn turns_in(
         return BTreeMap::new();
     };
     let ends = |c: &Coupling| {
-        let row = [(c.pivot, 1)];
+        if c.inverse.is_some() {
+            return None;
+        }
+        let row = [(c.follower, 1)];
         let [lo, hi] = reached(design, &row, &couplings)?;
         let play = loose.of_row(&row);
-        Some((c.pivot, [lo - play, hi + play]))
+        Some((c.follower, [lo - play, hi + play]))
     };
     couplings.iter().filter_map(ends).collect()
 }
@@ -437,8 +610,15 @@ pub fn turns_with(design: &Design, graph: &AssemblyGraph) -> Vec<(usize, Vec<(us
         set: &ranged(design),
     });
     for c in &couplings {
-        for &(leader, by) in &c.of {
-            leads.entry(leader).or_default().push((c.pivot, by));
+        if c.inverse.is_some() {
+            continue;
+        }
+        let mut terms = Terms::default();
+        terms.add(c, 1.0);
+        for (leader, by) in terms.linear {
+            if by != 0.0 && design.mech_joints[leader].kind == MechKind::Pivot {
+                leads.entry(leader).or_default().push((c.follower, by));
+            }
         }
     }
     leads.into_iter().collect()
@@ -461,11 +641,22 @@ pub(crate) fn rolled_by(
     let is_there = |m: &Result<Mesh, NoMesh>| m.as_ref().is_ok_and(|m| whole(&m.way));
     train.meshes.retain(|(_, m)| is_there(m));
     let rows: Vec<_> = train.rows().into_iter().map(|r| r.1).collect();
-    let (mut couplings, faults) = settle(&Order { design, set: &[] }, &rows, &train.pinions);
+    let rails: Vec<_> = train.pinions.iter().map(|p| p.rail).collect();
+    let (mut couplings, faults) = settle(
+        &Order {
+            design,
+            set: &rails,
+        },
+        &rows,
+        &train.pinions,
+    );
+    if couplings.iter().any(|c| c.inverse.is_some()) {
+        return None;
+    }
     let holds = |f: &Fault| match f {
         Fault::Racks(racks) => slip(design, racks).is_some(),
         Fault::Posed(_) => false,
-        Fault::Locked(_) | Fault::TooLarge => true,
+        Fault::Locked(_) | Fault::Axial | Fault::AxialLoop | Fault::TooLarge => true,
     };
     couplings.retain(|c| !c.racks.is_empty());
     (!faults.iter().any(holds)).then_some(couplings)
@@ -536,6 +727,13 @@ pub(crate) fn turns_until_home(
         design,
         set: &[pivot],
     };
+    if train
+        .couplings(&order)
+        .iter()
+        .any(|c| c.inverse.is_some() && c.follows(pivot))
+    {
+        return None;
+    }
     let free = frees_of(&order, &rows, &train.pinions);
     free.iter().find(|f| f.pivot == pivot)?.turns.map(|t| t.0)
 }
@@ -555,27 +753,54 @@ impl Coupling {
     /// moved has a say in it, so which of the two gives way is not known. One that only moved joints and racks
     /// turn goes along with them.
     pub(crate) fn is_held(&self, design: &Design, set: &[usize]) -> bool {
-        let posed = (design.mech_joints.get(self.pivot)).is_some_and(|m| m.at.is_some());
-        posed && !set.contains(&self.pivot) && self.of.iter().any(|(j, _)| !set.contains(j))
+        let posed = (design.mech_joints.get(self.follower)).is_some_and(|m| m.at.is_some());
+        posed && !set.contains(&self.follower) && self.of.iter().any(|(j, _)| !set.contains(j))
     }
 
-    /// Its value where the joints stand at `q`.
-    pub(crate) fn value(&self, design: &Design, q: &[Vec<f64>]) -> f64 {
-        let at = |j: usize| q.get(j).and_then(|v| v.first().copied()).unwrap_or(0.0);
-        let racks = self.racks.iter().map(|r| {
-            let d = design.rack_drives.get(r.drive);
-            d.map_or(f64::NAN, |d| d.turn(r.home, r.way * at(r.rail), r.by))
-        });
+    /// Its turn (rad), before inverting a roll for a carriage.
+    fn turn(&self, design: &Design, at: impl Fn(usize) -> f64) -> f64 {
+        let racks = self.racks.iter().map(|r| r.turn(design, at(r.rail)));
         let of = self.of.iter().map(|&(j, by)| by * at(j));
         let mut all = of.chain(racks);
         let first = all.next().unwrap_or(0.0);
         all.fold(first, |sum, x| sum + x)
     }
 
-    /// How far it turns with pivot `j` alone, exactly.
-    pub(crate) fn turns_with(&self, j: usize) -> (i128, i128) {
+    fn coordinate(&self, design: &Design, turn: f64) -> Option<f64> {
+        let Some(r) = self.inverse else {
+            return turn.is_finite().then_some(turn);
+        };
+        let d = design.rack_drives.get(r.drive)?;
+        let range = design.mech_joints.get(r.rail)?.range?;
+        d.travel(r.home, r.way, d.pitch_radius() * turn, range)
+    }
+
+    pub(crate) fn value(&self, design: &Design, q: &[Vec<f64>]) -> Option<f64> {
+        self.at(design, q, None)
+    }
+
+    pub(crate) fn at(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        driver: Option<(usize, f64)>,
+    ) -> Option<f64> {
+        let at = |j: usize| {
+            if let Some((_, v)) = driver.filter(|&(k, _)| k == j) {
+                return v;
+            }
+            q.get(j).and_then(|v| v.first().copied()).unwrap_or(0.0)
+        };
+        self.coordinate(design, self.turn(design, at))
+    }
+
+    /// How far it turns with pivot `j` alone, exactly. Axial terms need not have a period.
+    pub(crate) fn turns_with(&self, j: usize) -> Option<(i128, i128)> {
+        if self.of[self.whole.len()..].iter().any(|s| s.0 == j) {
+            return None;
+        }
         let mut each = self.of.iter().zip(&self.whole);
-        each.find(|(s, _)| s.0 == j).map_or((0, 1), |(_, by)| *by)
+        Some(each.find(|(s, _)| s.0 == j).map_or((0, 1), |(_, by)| *by))
     }
 
     /// How fast it can turn at most where joint `j` is driven and the joints that are not `still` move in a way
@@ -611,8 +836,9 @@ fn mesh(
     (graph, cluster): (&AssemblyGraph, &[usize]),
     seat: &GearSeat,
     tree: &[TreeEdge],
-    placed: &[Option<Transform>],
+    solved: &SolveResult,
 ) -> Result<Mesh, NoMesh> {
+    let placed = &solved.placements;
     let wrong = |why: String| NoMesh::Wrong(why);
     let drive = design.gear_drives.get(seat.drive).ok_or(NoMesh::Absent)?;
     let members = seat.members().ok_or(NoMesh::Absent)?;
@@ -635,6 +861,7 @@ fn mesh(
     // Along the way first pivots on the axis of gear 0, then on that of gear 1.
     let mut row: Vec<(usize, i128)> = Vec::new();
     let mut far = Vec::new();
+    let mut slides = Vec::new();
     let (mut first, mut side) = (0, 0);
     for (edge, down) in way {
         if let EdgeMotion::Fixed(_) = &edge.motion {
@@ -659,6 +886,25 @@ fn mesh(
             .ok_or(NoMesh::Absent)?
             .compose(f_from);
         let is_on = |k: usize| off_axis(drive, k, &frames[k], &axis) <= ON_GEAR_MM;
+        if matches!(kind, MechKind::Slide | MechKind::Rail) && !drive.crosses(&frames) {
+            let own = frames[0].inverse().apply_dir(axis.z_axis());
+            let along = if *from_is_a == down { own[2] } else { -own[2] };
+            let at = solved
+                .coords
+                .get(*joint)
+                .and_then(|v| v.first())
+                .copied()
+                .ok_or(NoMesh::Absent)?;
+            let gear = drive.gears[0];
+            slides.push(Axial {
+                joint: *joint,
+                at,
+                along,
+                across: own[0].hypot(own[1]),
+                rate: -along * senses[0] as f64 * f64::from(gear.teeth) * gear.turn_per_mm(),
+            });
+            continue;
+        }
         if kind != MechKind::Pivot || !(is_on(side) || is_on(1)) {
             return Err(wrong(no_carrier(drive, kind, &frames, &axis, side)));
         }
@@ -690,6 +936,7 @@ fn mesh(
         way: passed,
         frames,
         row,
+        slides,
         far,
         first,
     })
@@ -817,6 +1064,8 @@ pub(crate) struct Way {
     /// The turns of the first gear about its own `+Z` against the part that carries both, from where it is
     /// drawn (rad), that the ranges of the train allow and the play of the other pairs between it and those. `None`: any.
     pub(crate) turn: Option<[f64; 2]>,
+    /// Travel (mm) of the second gear along the first one's +Z, from the guides.
+    pub(crate) height: [f64; 2],
     /// What of it the pivots on the side of the first gear leave, and those on the side of the second one.
     sides: [Option<[f64; 2]>; 2],
     /// The pivots between the two gears, each with the member on the side of the second one, and how many of them, the first
@@ -826,9 +1075,17 @@ pub(crate) struct Way {
 }
 
 impl Way {
+    /// Actual axial displacement (mm) including end float on the pins.
+    pub(crate) fn with_float(&self, play: [f64; 2]) -> [f64; 2] {
+        [self.height[0] + play[0], self.height[1] + play[1]]
+    }
+
     /// [`Self::turn`] where the second gear stands from `slid[0]` to `slid[1]` mm higher along the first one's `+Z`, and
     /// the first one turns by `turn_per_mm` with its teeth.
     pub(crate) fn turn_slid(&self, turn_per_mm: f64, slid: [f64; 2]) -> Option<[f64; 2]> {
+        if slid == [0.0; 2] {
+            return both(self.sides[0], self.sides[1]);
+        }
         let by = slid.map(|s| -turn_per_mm * s);
         let other = self.sides[1];
         let other = other.map(|[lo, hi]| [lo + by[0].min(by[1]), hi + by[0].max(by[1])]);
@@ -902,6 +1159,7 @@ fn ways_of(
     let order = Order { design, set: &set };
     let couplings = train.couplings(&order);
     let loose = Loose::of(design, train, &order, off);
+    let racks = train.axial_ways(design, graph);
     let way = |mesh: &Mesh| {
         let [own, other] = [&mesh.row[..mesh.first], &mesh.row[mesh.first..]];
         // The same teeth pass on both gears, so whatever bounds the one bounds the other.
@@ -930,61 +1188,103 @@ fn ways_of(
             let [a, b] = teeth?.map(|x| x / count);
             Some([a.min(b), a.max(b)])
         });
-        Some(Way {
+        let mut way = Way {
             drive: mesh.drive,
+            height: mesh.height(design, &racks).ok()?,
             members: mesh.members,
             on: [on(0)?, on(1)?],
             frames: mesh.frames,
-            turn: both(sides[0], sides[1]),
+            turn: None,
             sides,
             pivots: (mesh.row.iter().map(|r| r.0))
                 .zip(mesh.far.iter().copied())
                 .collect(),
             first: mesh.first,
-        })
+        };
+        way.turn = way.turn_slid(gear.gears[0].turn_per_mm(), way.height);
+        Some(way)
     };
     let meshes = train.meshes.iter();
     meshes.filter_map(|(_, m)| way(m.as_ref().ok()?)).collect()
 }
 
+/// The travel (mm) of each following carriage over the ranges of the train's leaders.
+#[derive(Default)]
+pub(crate) struct RackWays {
+    followers: BTreeMap<usize, Result<(f64, f64), String>>,
+}
+
+impl RackWays {
+    pub(crate) fn follows(&self, rail: usize) -> bool {
+        self.followers.contains_key(&rail)
+    }
+
+    pub(crate) fn range(&self, design: &Design, rail: usize) -> Result<Option<(f64, f64)>, &str> {
+        match self.followers.get(&rail) {
+            Some(Ok(range)) => Ok(Some(*range)),
+            Some(Err(why)) => Err(why),
+            None => Ok(design.mech_joints.get(rail).and_then(|m| m.range)),
+        }
+    }
+
+    pub(crate) fn of(design: &Design, graph: &AssemblyGraph) -> RackWays {
+        if graph.racks.is_empty() {
+            return RackWays::default();
+        }
+        let couplings = Train::drawn(design, graph).couplings(&Order { design, set: &[] });
+        let way = |c: &Coupling| {
+            let r = c.inverse?;
+            let d = design.rack_drives.get(r.drive)?;
+            let joint = design.mech_joints.get(r.rail)?;
+            let (lo, hi) = joint.range?;
+            let [a, b] = reached(design, &[(c.follower, 1)], &couplings)?;
+            let end = |turn: f64| {
+                c.coordinate(design, turn).ok_or_else(|| {
+                    let show = |u| super::reported(design, r.rail, u);
+                    let advance = turn * d.pitch_radius();
+                    let wanted = if d.frames.straight() {
+                        show(r.way * advance)
+                    } else {
+                        let allowed =
+                            [lo, hi].map(|u| d.turn(r.home, r.way * u, 1.0) * d.pitch_radius());
+                        format!(
+                            "{advance:.4}mm of roll (available {:.4}mm .. {:.4}mm)",
+                            allowed[0], allowed[1]
+                        )
+                    };
+                    format!(
+                        "the train asks the `{}` for {wanted}, outside its range {} .. {}",
+                        joint.kind.form(),
+                        show(lo),
+                        show(hi)
+                    )
+                })
+            };
+            let range = end(a).and_then(|x| end(b).map(|y| (x.min(y), x.max(y))));
+            Some((r.rail, range))
+        };
+        RackWays {
+            followers: couplings.iter().filter_map(way).collect(),
+        }
+    }
+}
+
 /// The least and the greatest value of `Σ by · coordinate` over `row`, each pivot in `couplings` going as the
 /// others turn it and every other one anywhere in its range. `None`: one that has none is among them.
 fn reached(design: &Design, row: &[(usize, i128)], couplings: &[Coupling]) -> Option<[f64; 2]> {
-    let mut leads: BTreeMap<usize, f64> = BTreeMap::new();
+    let terms = Terms::of(row, couplings);
     let mut sum = [0.0; 2];
     let mut add = |[a, b]: [f64; 2]| sum = [sum[0] + a.min(b), sum[1] + a.max(b)];
-    for &(joint, by) in row {
-        let by = by as f64;
-        let Some(c) = couplings.iter().find(|c| c.pivot == joint) else {
-            *leads.entry(joint).or_default() += by;
-            continue;
-        };
-        for (lead, of) in &c.of {
-            *leads.entry(*lead).or_default() += by * of;
+    for r in terms.rolls.into_values() {
+        let (lo, hi) = design.mech_joints.get(r.rail)?.range?;
+        let ends = [lo, hi].map(|u| r.turn(design, u));
+        if !ends.iter().all(|v| v.is_finite()) {
+            return None;
         }
-        for r in &c.racks {
-            // (A rack rolls its pinion one way all along.)
-            let of = Coupling {
-                pivot: joint,
-                of: Vec::new(),
-                racks: vec![Rolled {
-                    by: by * r.by,
-                    ..*r
-                }],
-                whole: Vec::new(),
-            };
-            let (lo, hi) = design.mech_joints.get(r.rail)?.range?;
-            let at = |v: f64| {
-                let mut q = vec![Vec::new(); r.rail + 1];
-                q[r.rail] = vec![v];
-                of.value(design, &q)
-            };
-            add([at(lo), at(hi)]);
-        }
+        add(ends);
     }
-    for (joint, by) in leads {
-        // (Rounding leaves nothing of a pivot whose turns cancel.)
-        if by.abs() < 1e-9 {
+    for (joint, by) in terms.linear {
+        if by == 0.0 {
             continue;
         }
         let (lo, hi) = design.mech_joints.get(joint)?.range?;
@@ -1022,11 +1322,10 @@ impl Train {
             true => Vec::new(),
             false => crate::retention::rigid_clusters(design, graph),
         };
-        let placed = &solved.placements;
         let mesh = |seat: &GearSeat| {
             (
                 seat.drive,
-                mesh(design, (graph, &cluster), seat, tree, placed),
+                mesh(design, (graph, &cluster), seat, tree, solved),
             )
         };
         let seated = super::seated_drives(design, graph, solved);
@@ -1075,7 +1374,12 @@ impl Train {
         };
         for (drive, mesh) in &self.meshes {
             if let Ok(of) = mesh {
-                let pivots = of.row.iter().map(|r| r.0).collect();
+                let pivots = of
+                    .row
+                    .iter()
+                    .map(|r| r.0)
+                    .chain(of.slides.iter().map(|s| s.joint))
+                    .collect();
                 let meshes = vec![(*drive, mesh.clone())];
                 add(
                     pivots,
@@ -1089,7 +1393,7 @@ impl Train {
         for pinion in &self.pinions {
             let pinions = vec![*pinion];
             add(
-                vec![pinion.pivot],
+                vec![pinion.pivot, pinion.rail],
                 Train {
                     pinions,
                     ..Train::default()
@@ -1099,6 +1403,19 @@ impl Train {
         trains.into_iter().map(|t| t.1).collect()
     }
 
+    /// The commanded travel also for retention, where the train may omit some meshes.
+    fn axial_ways(&self, design: &Design, graph: &AssemblyGraph) -> RackWays {
+        if self
+            .meshes
+            .iter()
+            .any(|(_, m)| m.as_ref().is_ok_and(|m| !m.slides.is_empty()))
+        {
+            RackWays::of(design, graph)
+        } else {
+            RackWays::default()
+        }
+    }
+
     fn rows(&self) -> Vec<(usize, &[(usize, i128)])> {
         let meshes = self.meshes.iter();
         let good = meshes.filter_map(|(drive, m)| Some((*drive, &m.as_ref().ok()?.row[..])));
@@ -1106,23 +1423,35 @@ impl Train {
     }
 
     pub(crate) fn couplings(&self, order: &Order) -> Vec<Coupling> {
-        let rows: Vec<_> = self.rows().into_iter().map(|r| r.1).collect();
-        settle(order, &rows, &self.pinions).0
+        let meshes: Vec<_> = self
+            .meshes
+            .iter()
+            .filter_map(|(_, m)| m.as_ref().ok())
+            .collect();
+        self.settle(order, &meshes).0
+    }
+
+    fn settle(&self, order: &Order, meshes: &[&Mesh]) -> (Vec<Coupling>, Vec<Fault>) {
+        let rows: Vec<_> = meshes.iter().map(|m| &m.row[..]).collect();
+        let slides: Vec<_> = meshes.iter().map(|m| &m.slides[..]).collect();
+        settle_with_slides(order, &rows, &self.pinions, &slides)
     }
 }
 
-/// Of each of `pairs` whether its two gears can never turn against the part that carries both: the pivots on the axis of
-/// the first gear (so many of its equation) add up to nothing, however many they are.
-fn locked(order: &Order, pairs: &[(&[(usize, i128)], usize)], pinions: &[Pinion]) -> Vec<usize> {
-    let rows: Vec<_> = pairs.iter().map(|p| p.0).collect();
-    let Some(solved) = solve(order, &rows, pinions, false) else {
-        return Vec::new();
+/// A pair is locked only if both gears stand still against the carrier.
+/// An axial stroke may turn one helical gear against a stationary mate.
+fn locked(pairs: &[(&[(usize, i128)], usize)], couplings: &[Coupling]) -> Vec<usize> {
+    let still = |row: &[(usize, i128)]| {
+        let terms = Terms::of(row, couplings);
+        terms.linear.values().all(|&x| x == 0.0) && terms.rolls.values().all(|r| r.by == 0.0)
     };
-    let still = |k: &usize| {
-        let (row, first) = pairs[*k];
-        solved.stands_still(&row[..first])
-    };
-    (0..pairs.len()).filter(still).collect()
+    pairs
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &(row, first))| {
+            (still(&row[..first]) && still(&row[first..])).then_some(k)
+        })
+        .collect()
 }
 
 /// What is wrong with the `gear_drive`s that `graph` holds, as they stand in `solved`: `E0526` where two
@@ -1134,12 +1463,13 @@ pub(crate) fn diagnostics(
     graph: &AssemblyGraph,
     solved: &SolveResult,
 ) -> Vec<Diagnostic> {
-    if graph.gears.is_empty() {
+    if graph.gears.is_empty() && graph.racks.is_empty() {
         return Vec::new();
     }
     let tree = FastWalk::build(design, graph, &super::drawn(design)).tree;
     let train = Train::of(design, graph, &tree, solved);
     let turns = super::turning::Turns::of(design, graph, solved);
+    let racks = train.axial_ways(design, graph);
     let mut out = Vec::new();
     // The pairs with something wrong: what their train does is asked once they mesh. Those of other trains are not kept back.
     let mut unfit: Vec<usize> = Vec::new();
@@ -1177,7 +1507,17 @@ pub(crate) fn diagnostics(
                     members: mesh.members,
                     frames: mesh.frames,
                 };
-                let misfit = drive.misfit(&mesh.frames);
+                let misfit = drive.misfit(&mesh.frames).or_else(|| {
+                    if mesh.slides.is_empty() {
+                        return None;
+                    }
+                    match mesh.height(design, &racks) {
+                        Ok(height) => drive
+                            .axial_misfit(&mesh.frames, height)
+                            .map(|why| ("E0526", why)),
+                        Err(why) => Some(("E0526", why)),
+                    }
+                });
                 unfit.extend(misfit.is_some().then_some(*k));
                 match misfit {
                     Some((code @ "E0527", why)) => phases.push((meshing, Some(say(code, why)))),
@@ -1195,7 +1535,7 @@ pub(crate) fn diagnostics(
         let fits =
             |m: &Mesh| !unfit.contains(&m.drive) && !m.members.iter().any(|p| parts.contains(p));
         if train.meshes.iter().all(|(_, m)| m.as_ref().is_ok_and(fits)) {
-            out.extend(train_diagnostics(design, &train, solved));
+            out.extend(train_diagnostics(design, graph, &train, solved));
         }
     }
     out
@@ -1228,7 +1568,12 @@ fn phase_diagnostics(phases: Vec<(Meshing, Option<Diagnostic>)>) -> Vec<Diagnost
 }
 
 /// `E0529`: what the equations of the whole train ask for cannot be.
-fn train_diagnostics(design: &Design, train: &Train, solved: &SolveResult) -> Vec<Diagnostic> {
+fn train_diagnostics(
+    design: &Design,
+    graph: &AssemblyGraph,
+    train: &Train,
+    solved: &SolveResult,
+) -> Vec<Diagnostic> {
     let order = Order { design, set: &[] };
     let all: Vec<&Mesh> = (train.meshes.iter().filter_map(|(_, m)| m.as_ref().ok())).collect();
     // Every pivot with an `at` as that says.
@@ -1240,21 +1585,19 @@ fn train_diagnostics(design: &Design, train: &Train, solved: &SolveResult) -> Ve
     }
     // Where the pairs `of` have pivot `j`, and its `at`.
     let stands = |of: &[&Mesh], j: usize| {
-        let rows: Vec<_> = of.iter().map(|m| &m.row[..]).collect();
-        let (couplings, _) = settle(&order, &rows, &train.pinions);
-        let own = couplings.iter().find(|c| c.pivot == j)?;
-        Some((own.value(design, &asked), design.mech_joints.get(j)?.at?))
+        let (couplings, _) = train.settle(&order, of);
+        let own = couplings.iter().find(|c| c.follower == j)?;
+        Some((own.value(design, &asked)?, design.mech_joints.get(j)?.at?))
     };
     let faults_of = |of: &[&Mesh]| {
-        let rows: Vec<_> = of.iter().map(|m| &m.row[..]).collect();
-        let (_, faults) = settle(&order, &rows, &train.pinions);
+        let (couplings, faults) = train.settle(&order, of);
         let is_real = |f: &Fault| match f {
             Fault::Racks(racks) => slip(design, racks).is_some(),
             Fault::Posed(j) => stands(of, *j).is_none_or(|(is, at)| (is - at).abs() > SAME_POSE),
             _ => true,
         };
         let pairs: Vec<_> = of.iter().map(|m| (&m.row[..], m.first)).collect();
-        let still = locked(&order, &pairs, &train.pinions).into_iter();
+        let still = locked(&pairs, &couplings).into_iter();
         let still = still.map(|k| Fault::Locked(of[k].drive));
         still.chain(faults).find(is_real)
     };
@@ -1283,23 +1626,62 @@ fn train_diagnostics(design: &Design, train: &Train, solved: &SolveResult) -> Ve
              one pair apart",
             left.len()
         ),
-        Fault::Racks(racks) => slip(design, racks).unwrap_or_default(),
-        Fault::Posed(j) => {
-            let (is, at) = stands(&left, *j).unwrap_or((f64::NAN, f64::NAN));
-            format!(
-                "the other poses and racks of the train turn a `pivot` to {:.3}°, but its `at` says {:.3}°: drop that \
-                 `at`, or give it the angle of the train",
-                is.to_degrees(),
-                at.to_degrees()
-            )
+        Fault::Racks(racks) => {
+            let names = crate::assembly::member_display_names(design, graph);
+            let mut parts = Vec::new();
+            for rack in racks {
+                if let Some(seat) = graph.racks.iter().find(|s| s.drive == rack.drive) {
+                    for (member, _) in seat.on.iter().flatten() {
+                        if let Some(name) = names.get(*member) {
+                            if !parts.contains(name) {
+                                parts.push(name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            format!("{} lock each other: {}", parts.join(", "), slip(design, racks).unwrap_or_default())
         }
+        Fault::Posed(j) => match stands(&left, *j) {
+            None => "the train cannot reach the requested pose within the travel of its guides".into(),
+            Some((is, at)) => {
+                let m = &design.mech_joints[*j];
+                if m.kind.is_angular() {
+                    format!(
+                        "the other poses and racks of the train turn a `pivot` to {:.3}°, but its `at` says {:.3}°: drop that \
+                         `at`, or give it the angle of the train",
+                        is.to_degrees(), at.to_degrees()
+                    )
+                } else {
+                    format!("the train moves the `{}` to {}, but its `at` says {}",
+                        m.kind.form(), super::reported(design, *j, is), super::reported(design, *j, at))
+                }
+            }
+        },
+        Fault::Axial => "the slides of these gears ask for incompatible turns".into(),
+        Fault::AxialLoop => "the axial travel of a gear depends on its own turn through a rack. This feedback cannot be solved".into(),
         Fault::TooLarge => "the tooth counts of this train multiply past what is worked out exactly: use fewer \
              pairs"
             .into(),
     };
     let first = left.first().and_then(|m| design.gear_drives.get(m.drive));
-    let span = first.map_or(crate::span::Span::new(0, 0), |d| d.span);
-    let mut out = Diagnostic::error(format!("`gear_drive`: {why}"), span).with_code("E0529");
+    let rack = train
+        .pinions
+        .first()
+        .and_then(|p| design.rack_drives.get(p.drive));
+    let span = first.map(|d| d.span).or_else(|| rack.map(|d| d.span));
+    let Some(span) = span else { return Vec::new() };
+    let form = if first.is_some() {
+        "gear_drive"
+    } else {
+        "rack_drive"
+    };
+    let mut out = Diagnostic::error(format!("`{form}`: {why}"), span).with_code("E0529");
+    for p in &train.pinions {
+        if let Some(d) = design.rack_drives.get(p.drive).filter(|d| d.span != span) {
+            out = out.with_label(Label::new(d.span, "together with this rack"));
+        }
+    }
     for m in left.iter().skip(1) {
         if let Some(d) = design.gear_drives.get(m.drive) {
             out = out.with_label(Label::new(d.span, "together with these gears"));
