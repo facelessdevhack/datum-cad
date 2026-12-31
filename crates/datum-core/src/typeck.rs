@@ -1849,7 +1849,7 @@ impl Checker {
                     let delta = Type::Tuple(vec![Type::length(); 3]);
                     let turn =
                         Type::Tuple(vec![delta.clone(), Type::Tuple(vec![Type::angle(); 3])]);
-                    for (member, legs) in entries {
+                    for (i, (member, legs)) in entries.into_iter().enumerate() {
                         if let Expr::Spread { list, span } = member {
                             let ty = self.infer_expr(list, scope);
                             if !matches!(ty, Type::List(t) if t.assignable_to(&Type::Part)) {
@@ -1859,8 +1859,15 @@ impl Checker {
                                     "E0611",
                                 );
                             }
-                        } else if !self.infer_expr(member, scope).assignable_to(&Type::Part) {
-                            self.error_code("expected a solid or a part", member.span(), "E0611");
+                        } else {
+                            let ty = self.infer_expr(member, scope);
+                            let direct = i > 0 && legs.is_empty();
+                            let site = ty == Type::SpringSite;
+                            let chain =
+                                matches!(&ty, Type::List(t) if t.assignable_to(&Type::Part));
+                            if !(ty.assignable_to(&Type::Part) || direct && (site || chain)) {
+                                self.error_code("expected a part, a spring site or a chain list. The base and `way` need a part", member.span(), "E0611");
+                            }
                         }
                         for leg in legs {
                             let ty = self.infer_expr(&leg.value, scope);

@@ -366,6 +366,19 @@ impl<'a> Scene<'a> {
                 backend,
             )?);
         }
+        let sites = design
+            .stated_orders
+            .iter()
+            .filter(|o| graph.groups.contains(&o.root))
+            .flat_map(|o| &o.members)
+            .flat_map(|step| &step.springs);
+        let positions: std::collections::BTreeMap<_, _> =
+            sites.enumerate().map(|(i, (site, _))| (*site, i)).collect();
+        if !positions.is_empty() {
+            scene
+                .general
+                .sort_by_key(|s| positions.get(&s.pose.site).copied());
+        }
         Ok(scene)
     }
 
@@ -383,7 +396,14 @@ impl<'a> Scene<'a> {
         )
     }
 
-    fn member_label(&self, d: Diagnostic, member: usize) -> Diagnostic {
+    fn member_label(&self, mut d: Diagnostic, member: usize) -> Diagnostic {
+        if crate::insertion::has_stated_order(self.design, self.graph) {
+            let names = crate::assembly::member_display_names(self.design, self.graph);
+            d.message.push_str(&format!(
+                " ({})",
+                crate::assembly::member_in_words(&names, member)
+            ));
+        }
         let Some(shape) = self
             .graph
             .parts
@@ -585,6 +605,25 @@ impl<'a> Scene<'a> {
             .any(|ends| [ends.a, ends.b].contains(&member))
     }
 
+    pub(crate) fn site_count(&self) -> usize {
+        self.springs.len() + self.general.len()
+    }
+
+    /// The sites installed by the change from `before` to `present` in mounting order.
+    pub(crate) fn closing_sites(&self, before: &[bool], present: &[bool]) -> Vec<usize> {
+        let coils = self
+            .springs
+            .iter()
+            .filter(|s| Self::installed(s, present) && !Self::installed(s, before))
+            .map(|s| s.pose.site.0);
+        let other = self
+            .general
+            .iter()
+            .filter(|s| s.installed(present) && !s.installed(before))
+            .map(|s| s.pose.site.0);
+        coils.chain(other).collect()
+    }
+
     /// Whether every spring is as installed in `after` as in `present`, and no leaf relaxes.
     /// A withdrawal that certifies no spring step must leave them so: the keeper of an
     /// extension spring's hook is no seat, yet the spring goes on with it.
@@ -706,6 +745,9 @@ impl<'a> Scene<'a> {
             rigid_clear,
         };
         self.general_transition(backend, transition, &mut steps)?;
+        if !steps.is_empty() {
+            self.check_hands(after, Some(moving))?;
+        }
         Ok(steps)
     }
 
@@ -837,6 +879,14 @@ impl<'a> Scene<'a> {
             self.member_label(self.diagnostic(p, phase, why, witnessed), closer)
         };
         let out = p.mount_frames[0].z_axis().map(|x| x * sign);
+        self.reaction(
+            backend,
+            after,
+            seat,
+            p.mount_frames[end].trans,
+            out.map(|x| -x),
+        )
+        .map_err(|why| self.diagnostic(p, "closing stroke", why, false))?;
         let gap = AxialGap::between(p.mount_frames[0], p.mount_frames[1]);
         let error = |direction: [f64; 3]| {
             axis.into_iter()
@@ -1580,7 +1630,14 @@ impl<'a> Scene<'a> {
                 .map_err(|e| self.diagnostic(p, phase, e.message, false))?;
             if let Ok(v) = overlap {
                 if v.is_finite() && v > SPRING_OVERLAP_EPS {
-                    return Err(self.diagnostic(p, phase, format!("coil overlaps the obstacle by {v:.6} mm³ at length {length:.6} mm and {:.6} mm along the checked path", path.shift[0].hypot(path.shift[1]).hypot(path.shift[2]) * t), true));
+                    let d = self.diagnostic(p, phase, format!("coil overlaps the obstacle by {v:.6} mm³ at length {length:.6} mm and {:.6} mm along the checked path", path.shift[0].hypot(path.shift[1]).hypot(path.shift[2]) * t), true);
+                    return Err(
+                        if crate::insertion::has_stated_order(self.design, self.graph) {
+                            d.with_code("E0615")
+                        } else {
+                            d
+                        },
+                    );
                 }
             }
         }

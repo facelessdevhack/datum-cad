@@ -109,8 +109,14 @@ then each member in the order you put it on. For a corner, write
 outside the machine. The last reaches the seat or the start of the joint's own motion.
 
 An assembly inside the list goes together on the bench and goes in as a unit.
-See [stated_steps.datum](../examples/stated_steps.datum). For a machine with springs or
-a chain, leave out `steps:`. The search runs by default. `datum assembly --no-order` can
+See [stated_steps.datum](../examples/stated_steps.datum).
+Name the value returned by `spring(...)` and put it immediately before the closing part.
+In `assembly(base, steps: [left, right, lid, clamp])`, the lid presses both springs
+and stays held until the clamp takes the load.
+For a ride, use `assembly(track, steps: [post, links, cover])` where `links` is the
+list given to `ride`. The chain enters and closes before the cover goes on.
+
+The search runs by default. `datum assembly --no-order` can
 skip an unstated order when no joint needs that proof. Read the `NOT CHECKED` lines.
 
 ## Drive one motion with another

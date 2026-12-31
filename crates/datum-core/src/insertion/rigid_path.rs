@@ -1001,6 +1001,7 @@ impl Search<'_> {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Stop {
     pub other: Option<Handle>,
+    pub spring_envelope: bool,
     pub leg: usize,
     pub distance: f64,
     pub blocked: bool,
@@ -1185,9 +1186,12 @@ impl Search<'_> {
                     return Err(stop);
                 };
                 let mut best = 1.;
-                for fixed in self.fixed {
+                // Isolate spring bounds from the individual rigid bodies when locating a stop.
+                let springs = (!self.envelopes.is_empty()).then_some(None);
+                for fixed in self.fixed.iter().map(Some).chain(springs) {
                     let one = Search {
-                        fixed: std::slice::from_ref(fixed),
+                        fixed: fixed.map_or(&[][..], std::slice::from_ref),
+                        envelopes: if fixed.is_none() { self.envelopes } else { &[] },
                         ..*self
                     };
                     if one.stated_interval(backend, prior, b, &meshes) {
@@ -1217,10 +1221,11 @@ impl Search<'_> {
                         }
                     }
                     if lo < best || !stop.blocked {
-                        let hit = self.witnessed(backend, leg, hi, fixed.0);
+                        let hit = fixed.is_some_and(|f| self.witnessed(backend, leg, hi, f.0));
                         if hit || (!stop.blocked && lo < best) {
                             best = lo;
-                            stop.other = Some(fixed.0);
+                            stop.other = fixed.map(|f| f.0);
+                            stop.spring_envelope = fixed.is_none();
                             stop.distance = distance + lo * length;
                             stop.blocked = hit;
                         }

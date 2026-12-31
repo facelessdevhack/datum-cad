@@ -669,3 +669,35 @@ fn a_part_that_is_only_a_line_on_the_paper_is_drawn() {
     fits(&paper::layout(&picture, title).unwrap());
     assert!(paper::layout(&Picture::default(), title).is_none());
 }
+
+#[test]
+fn stated_spring_in_viewer_and_exploded_list() {
+    let source = include_str!("../../../../../examples/disc_spring.datum")
+        .replace("assembly(base, lid)", "assembly(base, steps: [bias, lid])");
+    let mut fixture = Fixture::of(&source);
+    let settled = |orders: &crate::mounting_pose::Orders<'_>, i| orders.settled(i);
+    fixture.mountings =
+        mounting::settle(&fixture.compiled, &fixture.members, &settled).expect("mounting");
+    let m = &fixture.mountings.assemblies[0];
+    assert!(m.no_order.is_none(), "{:?}", m.no_order);
+    let steps: Vec<_> = m.steps.iter().map(|step| step.text.as_str()).collect();
+    assert!(
+        matches!(steps.as_slice(), [base, seat, lid]
+        if base.contains("base") && seat.contains("Seat spring #0")
+            && lid.contains("Bond `lid`")),
+        "{steps:?}"
+    );
+    let rows = fixture.with(Units::Parts, |built, subject| {
+        let root = ShapeId(subject.assembled.shape);
+        let emitted = Deliverable::new(subject.design, Some(root));
+        listed(subject, &emitted, &built.scene)
+            .into_iter()
+            .map(|l| l.name)
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        matches!(rows.as_slice(), [base, spring, lid]
+        if base.contains("base") && spring.contains("disc spring") && lid.contains("lid")),
+        "{rows:?}"
+    );
+}

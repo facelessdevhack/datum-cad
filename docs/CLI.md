@@ -111,7 +111,9 @@ is refused before the report begins, as text and with exit `2`.
 
 `datum assembly` searches for an order by default. `--find-order` selects that same behaviour.
 After a successful search, look for `steps: [...]` to paste after the base argument of
-`assembly`. If a step needs an operation the list cannot express, the report identifies it.
+`assembly`. The list places named spring sites before their closing part and groups the
+links of a ride in one entry. Bind each spring site with `let` in scope at the assembly
+call. If a step needs an operation the list cannot express, the report identifies it.
 Give the base separately and bind a list of parts to a name before spreading it. This lets
 the report refer to each element without repeating the call that made the parts.
 
@@ -121,7 +123,8 @@ See [Stating the mounting order](../LANGUAGE.md#stating-the-mounting-order-with-
 
 `--no-order` skips the search where the source omits an order. The other checks still count,
 including bolt length, hole and thread engagement. A covered bolt leaves tool access open.
-A joint that needs an insertion proof, a spring or a chain still requires a search.
+An unstated order still needs a search for a joint that requires an insertion proof,
+a spring or a chain.
 A skipped search can exit 0. Look for `NOT CHECKED: mounting order` near the end, even
 with `--brief`. With `--json`, each skipped check is a `check` with status `not_checked`.
 The final `result` includes their count as `not_checked` when any were skipped, including

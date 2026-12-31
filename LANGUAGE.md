@@ -3991,7 +3991,17 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
    carved by the snap's certified region, the mover's other joint partner left out: that joint
    tilts as the end is lifted) — blocked = `E0767`.
 
-The insertion-order search orders the rest of the assembly (the structure) and puts the
+With `steps:` (§9.5), give the whole chain as **one list**, in the order of the links in
+`ride`. Append any lock collars and parts carried by the links to that list. Put the track
+in first. For example, with `let links = [a0, b1, a2, b3, a4, b5, a6, b7];` write
+`assembly(track, steps: [post, links, cover])`. The open chain enters and closes past
+the post and the fastenings already in place. The cover must then pass the finished
+chain. The full operating circulation still includes the cover.
+The track, physical tensioner, wheels and their seats must be in before the chain.
+An accessory fitted to a wheel later is absent during threading. A link can receive
+its load after the open chain is snapped together if the load clears the other links.
+
+Without a stated order the search orders the rest of the assembly (the structure) and puts the
 chain in LAST. A part pressed into SEVERAL snap joints at once elsewhere (a plate with two
 balls onto two sockets) still has their insertion forces summed against the smallest
 `max_insert`.
@@ -4043,7 +4053,15 @@ thread begins to mesh. A keyed part turns into its seat after the straight push.
 An entry without `way` uses its straight joint directions. A nested assembly is built separately
 on the bench before it moves in as one body, including its bought parts and internal fastenings.
 A later step has to clear all of these. Other bolts and washers go in when their parts are in
-place, later if necessary for clearance. Springs and chains still require an unstated order.
+place, later if necessary for clearance. Give each spring site just before the part that
+closes it, as in `assembly(base, steps: [stand, left, right, lid, keeper, clamp])`.
+Here `left` and `right` are the results of two calls to `spring` (§9.6).
+They share one lid and one release after the last fastening that takes their load.
+For a ride, put its list of links directly in `steps:` as one entry (§9.4).
+Spreading it with `..` would ask for separate link insertions.
+Put the chain in the outer order. Datum cannot yet certify moving a bench group
+with an installed chain or a loaded spring. For a spring between groups, give
+the closing part a separate step so its loading stroke can be checked (`E0616`).
 A failure of this order leaves other orders possible. See [the example](examples/stated_steps.datum).
 
 
@@ -4750,6 +4768,26 @@ force. It supplies no rigid constraint and leaves every declared driver pose `at
 `Spring` has read-only fields `free_length`, `solid_length`, `min_length`, `inner_d`, and
 `outer_d` (all `Length`), `rate` (`Stiffness`), and `active_coils` (`Count`). The two
 diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite` are opaque.
+
+For a stated mounting order (§9.5), bind the installation to a name, for example
+`let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));`. Write
+`assembly(base, steps: [bias, cap])`. Give the site once, directly in the list.
+Consecutive sites are seated in list order before the next part presses them together.
+During each entry, the earlier springs under that part are still relaxed. Their
+loading envelopes must also clear one another throughout the closing stroke.
+Before pressing, fasten the first seat to the base or back it with a fixed bearing
+surface under the load. The hand pressing the lid cannot also hold a loose seat.
+Only one closing member can be held at once, including while its bolts go in.
+An unresolved reaction or hold is indeterminate (`W0832`).
+Use the site returned by other spring forms such as `torsion_on` in the same list. Datum checks
+the approach, loading stroke and release with the parts and fastenings in place at
+that step. A missing site or a run with no closing member is `E0616`.
+Two emitted poses can share a verified flat order if the members, legs and spring
+sequences agree and the existing motion proof connects the poses. Other stated
+orders are checked separately.
+The site returned by `flexure_joint` can be used to measure torque. A living hinge
+is printed with both halves and has no separate mounting step. Use an ordinary
+`assembly` for that print.
 
 - **Stock and working range.** Use `spring_wire_dh` or `spring_wire_14310`. Both expose
   `density`, `youngs_modulus` and `shear_modulus`. Lengths must be finite and positive,

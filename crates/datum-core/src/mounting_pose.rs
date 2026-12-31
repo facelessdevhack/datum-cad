@@ -217,6 +217,9 @@ pub fn reached_from(
         return None;
     }
     let redrawn = same_machine(here, there)?;
+    if !redrawn.is_empty() && crate::insertion::has_stated_order(&here.design, &here.graph) {
+        return None;
+    }
     let (mine, theirs) = (here.travels(&here.solved), there.travels(&there.solved));
     here.graph
         .edges
@@ -286,6 +289,43 @@ fn same_springs(here: &Deliverable<'_>, there: &Deliverable<'_>, moved: &SolveRe
     let (Some(mine), Some(theirs)) = (springs(here, &here.solved), springs(there, moved)) else {
         return false;
     };
+    if crate::insertion::has_stated_order(&here.design, &here.graph) {
+        let steps = |d: &Deliverable<'_>, sites: &[Placed]| {
+            let mut plans = d
+                .design
+                .stated_orders
+                .iter()
+                .filter(|o| d.graph.groups.contains(&o.root));
+            let plan = plans.next()?;
+            if plans.next().is_some() || plan.members.len() != d.graph.parts.len() {
+                return None;
+            }
+            plan.members
+                .iter()
+                .enumerate()
+                .map(|(i, step)| {
+                    let crate::ir::StepMember::Part(id) = step.member else {
+                        return None;
+                    };
+                    if d.design.seated.get(&id).copied().unwrap_or(id) != d.graph.parts[i].shape {
+                        return None;
+                    }
+                    let run: Option<Vec<_>> = step
+                        .springs
+                        .iter()
+                        .map(|(id, _)| sites.iter().position(|p| p.0 == *id))
+                        .collect();
+                    Some((step.legs.clone(), run?))
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        let Some(order) = steps(here, &mine) else {
+            return false;
+        };
+        if steps(there, &theirs).as_ref() != Some(&order) {
+            return false;
+        }
+    }
     mine.len() == theirs.len()
         && mine.iter().zip(&theirs).all(|(a, b)| {
             a.1 == b.1

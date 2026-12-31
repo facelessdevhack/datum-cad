@@ -3086,10 +3086,34 @@ pub struct Leg {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum StepMember {
+    Part(ShapeId),
+    Chain(Vec<ShapeId>),
+}
+
+#[derive(Clone, PartialEq)]
 pub struct Step {
-    pub member: ShapeId,
+    pub member: StepMember,
+    /// Sites seated immediately before this member, in mounting order.
+    pub springs: Vec<(crate::spring::SpringSiteId, Span)>,
     pub legs: Vec<Leg>,
     pub span: Span,
+}
+
+impl std::fmt::Debug for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Step");
+        match &self.member {
+            StepMember::Part(id) => d.field("member", id),
+            StepMember::Chain(links) => d.field("chain", links),
+        };
+        if !self.springs.is_empty() {
+            d.field("springs", &self.springs);
+        }
+        d.field("legs", &self.legs)
+            .field("span", &self.span)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3142,6 +3166,8 @@ pub struct Design {
     pub stated_orders: Vec<StatedOrder>,
     /// Source expressions for pasting an order, with element index for spreads.
     pub assembly_sources: BTreeMap<ShapeId, Vec<(Span, Option<usize>)>>,
+    /// Visible site bindings at the call to `assembly`, for pasting the order.
+    pub assembly_springs: BTreeMap<ShapeId, BTreeMap<crate::spring::SpringSiteId, String>>,
     /// A request of `datum assembly`. Other callers always need an order.
     pub order_policy: Option<crate::insertion::OrderPolicy>,
     /// All statically-evaluated `require(...)` predicates, in source order. The
@@ -3522,6 +3548,7 @@ impl std::fmt::Debug for Design {
             stated_orders,
             order_policy: _,
             assembly_sources: _,
+            assembly_springs: _,
             requirements,
             ensures,
             obligations,
