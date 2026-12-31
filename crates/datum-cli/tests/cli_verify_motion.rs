@@ -127,3 +127,51 @@ fn a_spring_in_another_assembly_does_not_hide_an_unchecked_motion() {
         "{text}"
     );
 }
+
+// Value: protects=a gear train that no range bounds is named like one that has a range: where it stood, and that its motion
+// was not checked; fails_when=a machine that turns freely reads as one that stands; why_new=only ranges were asked;
+// seam=position::moving; no_claim=none
+#[test]
+fn a_free_gear_train_is_named_where_it_stood() {
+    let machine = |a: &str, b: &str, drive: &str| {
+        verify(&format!(
+            "struct Fit {{ d: Length }}
+             fn pin(x: Length) -> Solid {{ return move(cylinder(5mm, 4mm, datum_z()), x, 0mm, 0mm); }}
+             fn main() {{
+                 process fdm;
+                 let plate = fuse(move(box(60mm, 40mm, 3mm), -20mm, -20mm, -4mm), move(cylinder(5mm, 5.2mm, datum_z()), 0mm, 0mm, -1.1mm),
+                     move(cylinder(5mm, 5.2mm, datum_z()), 21.1mm, 0mm, -1.1mm));
+                 let a = cut(spur_gear(1mm, 24, 20deg, 4mm), cylinder(5.6mm, 4mm, datum_z()));
+                 let b = move(cut(rotate(spur_gear(1mm, 18, 20deg, 4mm), 0, 0, 1, 10deg), cylinder(5.6mm, 4mm, datum_z())), 21.1mm, 0mm, 0mm);
+                 pivot(provide(plate.a, Fit {{ d: 5mm }}, pin(0mm)), provide(a.bore, Fit {{ d: 5.6mm }}, pin(0mm)){a});
+                 pivot(provide(plate.b, Fit {{ d: 5mm }}, pin(21.1mm)), provide(b.bore, Fit {{ d: 5.6mm }}, pin(21.1mm)){b});
+                 {drive}
+                 obligation(clearance(a, b) >= 0.01mm, fdm);
+                 emit assembly(plate, a, b);
+             }}"
+        ))
+    };
+    let meshing = "gear_drive(a, b);";
+    let free = machine("", "", meshing);
+    let ends = |text: &str, end: &str| {
+        let line = clearances(text)[0];
+        assert!(line.ends_with(end), "{line}");
+    };
+    ends(&free, "; as built, with pivot #0 at 0.00°");
+    assert!(
+        free.contains("NOT CHECKED: the motion of pivot #0 all the way round."),
+        "{free}"
+    );
+    let ranged = machine("", ", -5deg, 30deg, 20deg", meshing);
+    ends(&ranged, "; as built, with pivot #1 at 20.00°");
+    assert!(
+        ranged.contains("NOT CHECKED: the motion of pivot #1 from -5.00° to 30.00°."),
+        "{ranged}"
+    );
+    // (Nothing drives a pivot alone.)
+    let alone = machine("", "", "");
+    assert!(
+        !alone.contains("as built") && !alone.contains("NOT CHECKED: the motion"),
+        "{alone}"
+    );
+}
