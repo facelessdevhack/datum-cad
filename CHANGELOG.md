@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.50.1.0] - 2026-12-31
+
+### Added
+
+- Experimental Python module.
+
+## [0.50.0.1] - 2026-12-31
+
+### Fixed
+
+- `swept_volume` with clearance can now follow more directions past the steep edges of a scan. The sweep keeps
+  tapered walls and closed folds, follows the trimmed side of a loose seam and draws a wall edge up to its
+  projected height. Some directions take longer and can now report a local repair (`W0967`).
+
 ## [0.50.0.0] - 2026-12-31
 
 ### Added

@@ -676,6 +676,8 @@ Notes:
   full list and sources in [`MATERIALS.md`](MATERIALS.md). An `fdm` part needs a filament
   (`pla`/`petg`/`abs`, else `E0708`); an unknown material is `E0705`. (The
   `datum optimize --material` selector uses the same table.)
+  A part that you move, rotate, cut, round or shell keeps its material, process and `print_up`;
+  a fused, intersected, mirrored or patterned one is new and has none (LANGUAGE.md §7.4).
 
 ---
 
@@ -2011,7 +2013,7 @@ is `E0119`. A spread anywhere else (`let x = ..xs;`, `[..xs]`) is a parse error
   `part.process = <process>;`, `part.material = <material>;`,
   `part.print_up = (x, y, z);` (the print orientation: the part-local direction that points
   up when printed — the FEM / snap-joint build axis; `datum export` writes the STL turned so
-  it points `+Z`) and `part.name = "<literal>";` (see *Part names* below).
+  it points `+Z`, standing on the bed) and `part.name = "<literal>";` (see *Part names* below).
 - **No absolute coordinates for *part placement*.** A `Part`'s position in an
   assembly derives from connectors (`connect`/`bolt`/`mesh`), never x/y/z. (You
   *may* rigidly `move`/`rotate` a **`Solid`** to re-frame its own geometry — e.g.

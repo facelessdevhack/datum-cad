@@ -4,29 +4,26 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum
 exit: 1
 stdout: 0 bytes
-stderr: 2810 bytes, sha256 18cd74bece3dd98b664033b3fbff3643341129265951ab1ccb1b0d9120c3a76a
+stderr: 2509 bytes, sha256 8746782e8a18578ee2e523fe033a768d34ceb1787c5a6e41bec68c595a69ef3d
 ----- stdout -----
 ----- stderr -----
 [E0541] Error: `\t` is a tab here, and a path has none: write paths with `/`
   at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:2:12-13
     2 | import "lib\teil";
+[E0541] Error again at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:5:25-26
+    5 | import_font brand "fonts\times.ttf";
 [E0541] Error: `\p` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
   at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:3:14-15
     3 | import "parts\plate";
 [E0541] Error: `\n` is a new line here, and a path has none: write paths with `/`
   at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:4:25-26
     4 | import_geometry cube "C:\new\cube.step";
-[E0541] Error: `\t` is a tab here, and a path has none: write paths with `/`
-  at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:5:25-26
-    5 | import_font brand "fonts\times.ttf";
 [E0541] Error: `\x` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
   at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:9:20-21
     9 |     let one = "Maß \x Größe";
-[E0541] Error: `\'` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
-  at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:10:18-19
+[E0541] Error again at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:10:18-19: `\'`
     10 |     let two = "it\'s";
-[E0541] Error: `\ä` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash
-  at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:11:19-20
+[E0541] Error again at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:11:19-20: `\ä`
     11 |     let three = "ü\ä\q";
 [E0541] Error: the string is not closed: this quote is escaped (`\"`); a backslash at the end of a string is written `\\`
   at crates/datum-cli/tests/golden/negative/text__e0541_escapes.datum:12:18-20

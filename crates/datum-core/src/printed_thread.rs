@@ -915,6 +915,20 @@ pub fn reaches(
     false
 }
 
+/// [`iso_export_view`] for the STEP files of an export, refused with `E0517`.
+pub fn iso_step_view(design: &Design) -> Result<Option<IsoView>, Vec<crate::Diagnostic>> {
+    iso_export_view(design).map_err(|why| {
+        vec![crate::Diagnostic::error(
+            format!(
+                "cannot write the ISO 68-1 thread into the STEP: {why} — write the printed \
+                 thread with `--printed-threads`"
+            ),
+            crate::Span::new(0, 0),
+        )
+        .with_code("E0517")]
+    })
+}
+
 /// The EXPORT VIEW of `design` for CAD exchange files (a STEP, LANGUAGE.md §11.4): every
 /// printed thread as the ISO 68-1 basic thread of clearance 0 ([`Basis::Iso`]) — no pretuned
 /// scaling, no printer clearance, because those belong to one printer while a STEP may be

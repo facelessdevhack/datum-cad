@@ -2787,6 +2787,7 @@ impl<'a> Evaluator<'a> {
             .saturating_add(self.design.connectors.len());
         self.spend_n(scan.saturating_mul(1 + compounds) as u64, span)?;
         let has_panel_nuts = self.design.connectors.iter().any(|c| c.panel_nut.is_some());
+        let settings = crate::part_settings::PartSettings::new(&self.design);
         for (root, emit_span) in roots {
             let mut members = crate::assembly::leaf_members(&self.design, root);
             let mut groups = members.iter();
@@ -2815,7 +2816,7 @@ impl<'a> Evaluator<'a> {
             for member in members {
                 let made = match &scoped {
                     Some(resolver) => resolver.observation(member),
-                    None => self.design.emitted_leaf_manufacturing(member),
+                    None => self.design.emitted_leaf_manufacturing(&settings, member),
                 };
                 let (prior, first) = self
                     .captured_parts
@@ -3073,32 +3074,48 @@ impl<'a> Evaluator<'a> {
         s
     }
 
+    /// Pay for the walk through the earlier states of `part` that finds what it keeps of their settings
+    /// ([`crate::part_settings`]).
+    fn spend_on_states(&mut self, part: ShapeId, span: Span) -> EvalOut<()> {
+        if self.design.manufacturing.parts.is_empty() {
+            return Ok(());
+        }
+        let states = self.design.states_of(part).count();
+        self.spend_n(states as u64, span)
+    }
+
     /// A part value consumed (emitted / joined into an assembly) must agree with the
     /// manufacturing record of its geometry: two names bound to ONE part that were
     /// given different processes cannot both hold (`E0707`) — the record is keyed by
-    /// the geometry, so it would silently follow the last assignment.
+    /// the geometry, so it would silently follow the last assignment. The process that it
+    /// has without the build default: its `own`, else the one it keeps of its earlier states.
     fn check_part_process_consistent(
         &mut self,
         shape: ShapeId,
-        own: Option<&str>,
+        own: Option<String>,
         span: Span,
-    ) -> EvalOut<()> {
+    ) -> EvalOut<Option<String>> {
+        self.spend_on_states(shape, span)?;
         let recorded = self
             .design
             .manufacturing
             .parts
             .get(&shape)
             .and_then(|p| p.process.clone());
+        let kept = self.design.settings_kept_by(shape).and_then(|s| s.process);
         if let Some(recorded) = recorded {
-            // A name that assigned nothing makes the part by the BUILD DEFAULT — which
-            // agrees with a recorded assignment of that very process (W2 review: `process
-            // fdm; let b = a; b.process = fdm; emit a;` is one fdm part, not a conflict).
-            let effective = own.or(self.default_process.as_deref());
+            // A name that assigned nothing makes the part as it was before (`let b = move(a,
+            // …);`), else by the BUILD DEFAULT — which agrees with a recorded assignment of
+            // that very process (W2 review: `process fdm; let b = a; b.process = fdm; emit a;`
+            // is one fdm part, not a conflict).
+            let own = own.as_deref();
+            let effective = own.or(kept.as_deref()).or(self.default_process.as_deref());
             if effective != Some(recorded.as_str()) {
-                let here = match (own, &self.default_process) {
-                    (Some(p), _) => format!("`{p}`"),
-                    (None, Some(d)) => format!("the build default `{d}`"),
-                    (None, None) => "unassigned (no build default)".to_string(),
+                let here = match (own, &kept, &self.default_process) {
+                    (Some(p), ..) => format!("`{p}`"),
+                    (None, Some(p), _) => format!("`{p}`, as that of the part it is made from"),
+                    (None, None, Some(d)) => format!("the build default `{d}`"),
+                    (None, None, None) => "unassigned (no build default)".to_string(),
                 };
                 self.fatal(
                     format!(
@@ -3113,7 +3130,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         }
-        Ok(())
+        Ok(own.or(kept))
     }
 
     /// The checks after a DIRECT run of one function (`datum configure`, a parametric export
@@ -3948,71 +3965,12 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let m = &self.design.manufacturing;
-        let mut has_parent = vec![false; self.design.shapes.len()];
-        for a in &m.assemblies {
-            if let Some(s) = self.design.shapes.get(a.0) {
-                for input in &s.inputs {
-                    if let Some(f) = has_parent.get_mut(input.0) {
-                        *f = true;
-                    }
-                }
-            }
-        }
-        let mut reported: std::collections::BTreeSet<Span> = std::collections::BTreeSet::new();
-        for (i, member) in has_parent.iter().enumerate() {
-            let id = ShapeId(i);
-            let is_part = listed.is_some_and(|listed| listed.parts.contains(&id));
-            let is_taken_apart = listed.is_some_and(|listed| listed.replaced.contains(&id));
-            let is_asked = *member || is_part || m.parts.contains_key(&id);
-            if !is_asked || is_taken_apart || m.assemblies.contains(&id) {
-                continue;
-            }
-            let of_part = of_parts.as_ref().filter(|_| is_part);
-            let resolver = of_part.unwrap_or(&of_design);
-            let pm = resolver.part(id);
-            // A part whose settings only clash once the declared block, its assemblies'
-            // and its own `fdm { … }` fields layer (each literal alone was consistent).
-            if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
-                if let Some(shape) = self.design.shapes.get(i) {
-                    if reported.insert(shape.span) {
-                        out.push(
-                            Diagnostic::error(
-                                format!(
-                                    "this part's resolved FDM settings (the declared block, \
-                                     its assemblies' and its own) are unprintable: {msg}"
-                                ),
-                                shape.span,
-                            )
-                            .with_code("E0702"),
-                        );
-                    }
-                }
-            }
-            let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
-                continue;
-            };
-            if mat.fdm_filament() {
-                continue;
-            }
-            let Some((ident, Some(span))) = resolver.material_source(id) else {
-                continue;
-            };
-            if reported.insert(span) {
-                out.push(
-                    Diagnostic::error(
-                        format!(
-                            "material `{}` cannot be printed by `fdm` (an FDM part needs a \
-                             filament: pla, petg or abs); give the part an FDM material or \
-                             a process that can make it (`cnc_mill`, `turning`, `casting`)",
-                            ident
-                        ),
-                        span,
-                    )
-                    .with_code("E0708"),
-                );
-            }
-        }
+        let resolvers = (&of_design, of_parts.as_ref());
+        out.extend(crate::part_settings::unmakeable(
+            &self.design,
+            listed,
+            resolvers,
+        ));
         if !out.is_empty() {
             self.diagnostics.extend(out);
             self.aborted = true;
@@ -4031,26 +3989,17 @@ impl<'a> Evaluator<'a> {
         // emitted geometry's `ShapeId` (`None` for a pure purchased part, which has
         // no made solid) so `build -o` exports EXACTLY this deliverable, not the
         // design's last unconsumed shape.
-        match &v {
+        let process = match &v {
             Value::Part { process, shape, .. } => {
-                let own = process.clone();
-                self.check_part_process_consistent(*shape, own.as_deref(), value.span())?;
+                self.check_part_process_consistent(*shape, process.clone(), value.span())?
             }
             Value::Shape(id) => self.check_part_process_consistent(*id, None, value.span())?,
-            _ => {}
-        }
+            _ => None,
+        };
+        let process = process.or_else(|| self.default_process.clone());
         let (process, part, shape, standard_part) = match &v {
-            Value::Part {
-                process,
-                part,
-                shape,
-            } => (
-                process.clone().or_else(|| self.default_process.clone()),
-                *part,
-                Some(*shape),
-                None,
-            ),
-            Value::Shape(id) => (self.default_process.clone(), None, Some(*id), None),
+            Value::Part { part, shape, .. } => (process, *part, Some(*shape), None),
+            Value::Shape(id) => (process, None, Some(*id), None),
             Value::StandardPart(idx) => (Some("purchased".to_string()), None, None, Some(*idx)),
             other => {
                 self.fatal(
@@ -4913,10 +4862,14 @@ impl<'a> Evaluator<'a> {
                         None => Ok(Value::Unit),
                     }
                 }
-                Value::Shape(_) => match self.default_process.clone() {
-                    Some(p) => Ok(Value::Target(p)),
-                    None => Ok(Value::Unit),
-                },
+                Value::Shape(id) => {
+                    self.spend_on_states(*id, span)?;
+                    let kept = self.design.settings_kept_by(*id).and_then(|s| s.process);
+                    match kept.or_else(|| self.default_process.clone()) {
+                        Some(p) => Ok(Value::Target(p)),
+                        None => Ok(Value::Unit),
+                    }
+                }
                 other => {
                     self.fatal(
                         format!("cannot read `.process` of a {}", other.kind_name()),
@@ -4927,16 +4880,13 @@ impl<'a> Evaluator<'a> {
                 }
             };
         }
-        // W2: `part.material` reads the part's OWN material (an enclosing assembly's
-        // is only known once it is assembled — see `Design::part_manufacturing`).
+        // W2: `part.material` reads the part's OWN material, or the one it keeps of its
+        // earlier states (an enclosing assembly's is only known once it is assembled — see
+        // `Design::part_manufacturing`).
         if field == "material" {
             if let Some(shape) = base_v.as_shape() {
-                let ident = self
-                    .design
-                    .manufacturing
-                    .parts
-                    .get(&shape)
-                    .and_then(|p| p.material.clone());
+                self.spend_on_states(shape, span)?;
+                let ident = self.design.settings_of(shape).and_then(|s| s.material);
                 return match ident
                     .as_deref()
                     .and_then(crate::material::material_by_ident)
@@ -7320,6 +7270,12 @@ impl<'a> Evaluator<'a> {
                 for i in 0..argv.len() {
                     ids.push(self.arg_shape(name, argv, i, span)?);
                 }
+                // (How many a `..list` has is known only here.)
+                if ids.len() < 2 {
+                    self.diagnostics.push(crate::geom::fuse_of_one(span));
+                    self.aborted = true;
+                    return Err(Abort);
+                }
                 let id = geom_stub::fuse(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))
             }
@@ -7473,17 +7429,18 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 self.design.member_names.extend(new_names);
+                let mut made_by = Vec::with_capacity(argv.len());
                 for (v, vspan) in argv.iter() {
-                    match v {
+                    made_by.push(match v {
                         Value::Part { process, shape, .. } => {
-                            let own = process.clone();
-                            self.check_part_process_consistent(*shape, own.as_deref(), *vspan)?;
+                            self.check_part_process_consistent(*shape, process.clone(), *vspan)?
                         }
                         Value::Shape(s) => self.check_part_process_consistent(*s, None, *vspan)?,
-                        _ => {}
-                    }
+                        _ => None,
+                    });
                 }
-                for (i, (v, vspan)) in argv.iter().enumerate() {
+                for (i, ((v, vspan), process)) in argv.iter().zip(made_by).enumerate() {
+                    let process = process.map(|target| Process::Fabricated { target });
                     let (sid, child) = match v {
                         // A composite-Part member: a NESTED assembly. Its union shape
                         // becomes an input of this assembly's union (the solver's
@@ -7495,24 +7452,14 @@ impl<'a> Evaluator<'a> {
                             shape,
                             ..
                         } => (*shape, *pid),
-                        // A solid-with-process leaf: record it as a leaf made part,
-                        // carrying any per-part process override it acquired.
+                        // A solid: record it as a leaf made part, with the process it has
+                        // or keeps, if any.
                         Value::Part {
-                            shape,
-                            process,
-                            part: None,
-                        } => {
-                            let p = process
-                                .as_ref()
-                                .map(|t| Process::Fabricated { target: t.clone() });
-                            (
-                                *shape,
-                                self.design.add_part(PartKind::Solid(*shape), p, *vspan),
-                            )
+                            shape, part: None, ..
                         }
-                        // A bare solid: record it as a leaf made part.
-                        Value::Shape(s) => {
-                            (*s, self.design.add_part(PartKind::Solid(*s), None, *vspan))
+                        | Value::Shape(shape) => {
+                            let kind = PartKind::Solid(*shape);
+                            (*shape, self.design.add_part(kind, process, *vspan))
                         }
                         // A purchased part joins through a connector, not as a member.
                         Value::StandardPart(_) => {
@@ -16577,6 +16524,952 @@ fn name_stem(e: &Expr) -> Option<String> {
     }
 }
 
+/// A public, owned value returned by (or passed into) direct `.datum` function evaluation
+/// ([`evaluate_fn_call`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EvalValue {
+    /// A dimensioned physical quantity (`Length`, `Angle`, `Count`, `Force`, etc.).
+    Number(Quantity),
+    /// A boolean value.
+    Bool(bool),
+    /// A text string (`Text`).
+    Str(String),
+    /// A fixed-arity heterogeneous tuple.
+    Tuple(Vec<EvalValue>),
+    /// A homogeneous list.
+    List(Vec<EvalValue>),
+    /// A struct record (`type_name` is the unmangled struct name; `fields` are key-ordered).
+    Struct {
+        type_name: String,
+        fields: BTreeMap<String, EvalValue>,
+    },
+    /// A solid/axis shape handle inside [`FnCallResult::design`].
+    Shape(ShapeId),
+    /// A part (solid or composite assembly) handle inside [`FnCallResult::design`].
+    Part {
+        shape: ShapeId,
+        process: Option<String>,
+        part: Option<PartId>,
+    },
+    /// A purchased standard part index inside [`FnCallResult::design`].
+    StandardPart(usize),
+    /// A 2D profile handle inside [`FnCallResult::design`].
+    Profile(ProfileId),
+    /// A sweep path handle inside [`FnCallResult::design`].
+    Path(PathId),
+    /// The unit value `()`.
+    Unit,
+}
+
+impl EvalValue {
+    /// The underlying [`ShapeId`] if this value is a `Shape` or `Part`.
+    pub fn as_shape(&self) -> Option<ShapeId> {
+        match self {
+            EvalValue::Shape(id) => Some(*id),
+            EvalValue::Part { shape, .. } => Some(*shape),
+            _ => None,
+        }
+    }
+
+    /// Whether this value (or any nested element/field) contains an IR handle
+    /// (`Shape`, `Part`, `StandardPart`, `Profile`, `Path`) tied to a specific [`Design`].
+    pub fn contains_ir_handle(&self) -> bool {
+        match self {
+            EvalValue::Shape(_)
+            | EvalValue::Part { .. }
+            | EvalValue::StandardPart(_)
+            | EvalValue::Profile(_)
+            | EvalValue::Path(_) => true,
+            EvalValue::Tuple(xs) | EvalValue::List(xs) => xs.iter().any(Self::contains_ir_handle),
+            EvalValue::Struct { fields, .. } => fields.values().any(Self::contains_ir_handle),
+            EvalValue::Number(_) | EvalValue::Bool(_) | EvalValue::Str(_) | EvalValue::Unit => {
+                false
+            }
+        }
+    }
+}
+
+/// A replayable call to a `.datum` function so shapes, parts, interfaces, and
+/// connectors can be reconstructed inside a single [`Design`] / `Evaluator`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallReplay {
+    /// Function symbol name (unmangled entry-module name, or mangled symbol).
+    pub fn_name: String,
+    /// Positional arguments in call order (context parameters are skipped).
+    pub pos_args: Vec<CallArg>,
+    /// Named keyword arguments by parameter name (may also bind a module context).
+    pub kw_args: BTreeMap<String, CallArg>,
+    /// Explicit module `context` overrides by context name.
+    pub context: BTreeMap<String, CallArg>,
+}
+
+impl CallReplay {
+    /// Construct a zero-argument call replay for `fn_name`.
+    pub fn new(fn_name: impl Into<String>) -> Self {
+        CallReplay {
+            fn_name: fn_name.into(),
+            pos_args: Vec::new(),
+            kw_args: BTreeMap::new(),
+            context: BTreeMap::new(),
+        }
+    }
+}
+
+/// An argument supplied to direct `.datum` function evaluation ([`evaluate_fn_call`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallArg {
+    /// A concrete owned value (number, bool, text, list, tuple, struct, etc.).
+    Value(EvalValue),
+    /// Replay another function call inside the same `Evaluator` / `Design`.
+    Replay(CallReplay),
+    /// Read a named field off an evaluated struct argument (e.g. `nema17().body`).
+    Field { base: Box<CallArg>, field: String },
+    /// Read an element by 0-based index off a tuple or list argument (e.g. `jaw(...)[0]`).
+    Index { base: Box<CallArg>, index: usize },
+    /// A tuple whose elements may themselves include replays.
+    Tuple(Vec<CallArg>),
+    /// A list whose elements may themselves include replays.
+    List(Vec<CallArg>),
+    /// A struct whose fields may themselves include replays (`type_name` may be empty
+    /// to infer from the target parameter's declared struct type).
+    Struct {
+        type_name: String,
+        fields: BTreeMap<String, CallArg>,
+    },
+}
+
+/// The outcome of evaluating a single `.datum` function directly via [`evaluate_fn_call`].
+#[derive(Debug)]
+pub struct FnCallResult {
+    /// The returned value, or `None` if evaluation aborted with a hard error.
+    pub value: Option<EvalValue>,
+    /// The evaluated IR design. When the return value is a `Shape` or `Part`,
+    /// `design.scope_root` is set to that shape.
+    pub design: Design,
+    /// Deliverable records derived from any returned shape(s)/part(s), in source/value order.
+    pub emits: Vec<EmittedDeliverable>,
+    /// The active default process (seeded from `fn main`'s `process` statement, if any).
+    pub default_process: Option<String>,
+    /// Diagnostics produced by evaluation and invariant checks (`require` / `ensure` /
+    /// primitive dimension checks / connection checks).
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl FnCallResult {
+    /// Whether any hard error diagnostic was produced.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error)
+    }
+}
+
+/// Evaluate a single named function of `program` directly with typed arguments,
+/// replayable shape/part arguments, and optional module `context` overrides, using
+/// [`DEFAULT_FUEL`].
+///
+/// Unlike [`evaluate_entry_with_overrides`], this does NOT require `fn main` to exist.
+/// If `fn main` is present and declares a top-level `process <ident> [{ ... }];`, that
+/// default process is seeded before the function runs so `fdm.<setting>` reads and
+/// manufacturing checks match the module's build context.
+pub fn evaluate_fn_call(program: &Program, call: &CallReplay) -> FnCallResult {
+    evaluate_fn_call_calibrated(program, call, DEFAULT_FUEL, &None)
+}
+
+/// [`evaluate_fn_call`] with an explicit fuel budget and printer calibration.
+pub fn evaluate_fn_call_calibrated(
+    program: &Program,
+    call: &CallReplay,
+    fuel: u64,
+    calibration: &crate::calibration::Calibration,
+) -> FnCallResult {
+    let mut out_value: Option<EvalValue> = None;
+    let mut ev = settled(|again| {
+        let mut ev = Evaluator::new(program, fuel);
+        ev.calibration = calibration.clone();
+        ev.built_with(again);
+        ev.seed_imports();
+        ev.seed_main_process();
+        let fn_span = ev
+            .fns
+            .get(&call.fn_name)
+            .map_or(Span::new(0, 0), |f| f.span);
+        let returned = ev.eval_call_replay(call).ok();
+        out_value = returned.as_ref().map(value_to_eval_value);
+        if let Some(ref val) = returned {
+            if let Some(shape) = val.as_shape() {
+                ev.design.scope_root = Some(shape);
+            }
+            let base_name = unmangle_name(&call.fn_name).to_string();
+            ev.collect_direct_emits(val, &base_name, fn_span);
+        }
+        if !ev.aborted {
+            ev.buy_by_group();
+        }
+        if !ev.aborted {
+            let listed = crate::taken_apart::listed(&ev.design, &ev.emits);
+            ev.check_material_process_compatibility(listed.as_ref(), false);
+        }
+        if !ev.aborted {
+            let roots: Vec<ShapeId> = ev.emits.iter().filter_map(|e| e.shape).collect();
+            ev.direct_run_checks_for_roots(&roots);
+        }
+        if !ev.aborted {
+            ev.check_fem_cases();
+        }
+        if !ev.aborted {
+            ev.check_mass_obligations();
+        }
+        ev
+    });
+
+    if !ev.has_errors() {
+        let check = crate::check::check_design_for_roots(
+            &ev.design,
+            ev.emits.iter().filter_map(|e| e.shape),
+        );
+        for d in check.diagnostics {
+            if !ev.diagnostics.contains(&d) {
+                ev.diagnostics.push(d);
+            }
+        }
+    }
+
+    FnCallResult {
+        value: out_value,
+        design: ev.design,
+        emits: ev.emits,
+        default_process: ev.default_process,
+        diagnostics: ev.diagnostics,
+    }
+}
+
+fn signature_type_name(sig: &Signature) -> &str {
+    match sig {
+        Signature::Bore { .. } => "Bore",
+        Signature::Shaft { .. } => "Shaft",
+        Signature::GearMesh { .. } => "GearMesh",
+        Signature::Generic { struct_name, .. } => unmangle_name(struct_name),
+    }
+}
+
+fn value_to_eval_value(v: &Value) -> EvalValue {
+    match v {
+        Value::Number(q, _) => EvalValue::Number(*q),
+        Value::Bool(b, _) => EvalValue::Bool(*b),
+        Value::Text(t) => EvalValue::Str(t.content().to_string()),
+        Value::Tuple(xs) => EvalValue::Tuple(xs.iter().map(value_to_eval_value).collect()),
+        Value::List(xs) => EvalValue::List(xs.iter().map(value_to_eval_value).collect()),
+        Value::Signature(sig, fields) => EvalValue::Struct {
+            type_name: signature_type_name(sig).to_string(),
+            fields: fields
+                .iter()
+                .map(|(k, v)| (k.clone(), value_to_eval_value(v)))
+                .collect(),
+        },
+        Value::Shape(id) => EvalValue::Shape(*id),
+        Value::Part {
+            shape,
+            process,
+            part,
+        } => EvalValue::Part {
+            shape: *shape,
+            process: process.clone(),
+            part: *part,
+        },
+        Value::StandardPart(idx) => EvalValue::StandardPart(*idx),
+        Value::Profile(id) => EvalValue::Profile(*id),
+        Value::Path(id) => EvalValue::Path(*id),
+        Value::FitClass(f) => EvalValue::Str(f.as_str().to_string()),
+        Value::Target(s) => EvalValue::Str(s.clone()),
+        Value::Unit => EvalValue::Unit,
+        other => EvalValue::Str(format!("<{}>", other.kind_name())),
+    }
+}
+
+impl<'a> Evaluator<'a> {
+    /// Seed `default_process` and `default_settings` from top-level `process ...;`
+    /// statements in `fn main`, if present, without running `main`'s body or `emit`s.
+    fn seed_main_process(&mut self) {
+        let Some(main) = self.fns.get("main").copied() else {
+            return;
+        };
+        let saved_in_main = self.in_main;
+        self.in_main = true;
+        let mut scope = Scope::new();
+        for stmt in &main.body.stmts {
+            if let Stmt::Process {
+                process,
+                settings,
+                span,
+            } = stmt
+            {
+                let diag_before = self.diagnostics.len();
+                if self
+                    .eval_process_stmt(&process.node, process.span, settings, *span, &mut scope)
+                    .is_err()
+                {
+                    // If a process settings block depended on a `main` local, roll back
+                    // the transient diagnostic and still honor the bare process ident.
+                    self.diagnostics.truncate(diag_before);
+                    self.aborted = false;
+                    if is_process(&process.node) {
+                        self.default_process = Some(process.node.clone());
+                        self.design.manufacturing.default_process = Some(process.node.clone());
+                    }
+                }
+            }
+        }
+        self.in_main = saved_in_main;
+    }
+
+    /// Collect [`EmittedDeliverable`] records for any returned `Shape`, `Part`, or
+    /// `StandardPart` (including shapes nested in tuples, lists, or structs).
+    fn collect_direct_emits(&mut self, val: &Value, name: &str, span: Span) {
+        match val {
+            Value::Shape(id) => {
+                let kept = self.design.settings_of(*id).and_then(|s| s.process);
+                self.emits.push(EmittedDeliverable {
+                    name: name.to_string(),
+                    process: kept.or_else(|| self.default_process.clone()),
+                    part: None,
+                    shape: Some(*id),
+                    standard_part: None,
+                    span,
+                });
+            }
+            Value::Part {
+                shape,
+                process,
+                part,
+            } => {
+                self.emits.push(EmittedDeliverable {
+                    name: name.to_string(),
+                    process: process.clone().or_else(|| self.default_process.clone()),
+                    part: *part,
+                    shape: Some(*shape),
+                    standard_part: None,
+                    span,
+                });
+            }
+            Value::StandardPart(idx) => {
+                self.emits.push(EmittedDeliverable {
+                    name: name.to_string(),
+                    process: None,
+                    part: None,
+                    shape: None,
+                    standard_part: Some(*idx),
+                    span,
+                });
+            }
+            Value::Tuple(xs) | Value::List(xs) => {
+                for (i, x) in xs.iter().enumerate() {
+                    self.collect_direct_emits(x, &format!("{name}_{i}"), span);
+                }
+            }
+            Value::Signature(_, fields) => {
+                for (k, v) in fields {
+                    self.collect_direct_emits(v, &format!("{name}_{k}"), span);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Direct-run post-checks generalized over multiple returned root shapes.
+    fn direct_run_checks_for_roots(&mut self, roots: &[ShapeId]) {
+        if self.aborted {
+            return;
+        }
+        self.check_printed_thread_processes(roots, true);
+        if self.aborted {
+            return;
+        }
+        self.settle_thread_orientations(roots);
+        if self.aborted || self.thread_rerun.is_some() {
+            return;
+        }
+        self.diagnostics
+            .extend(crate::text::mirrored::warnings(&self.design, roots));
+        self.check_calibrated_pairs();
+        if self.aborted {
+            return;
+        }
+        self.check_screw_engagement();
+    }
+
+    /// Evaluate a [`CallReplay`] directly inside this evaluator, binding positional args,
+    /// keyword args, explicit context overrides, and `.datum` default expressions
+    /// (including dependent defaults) left-to-right.
+    fn eval_call_replay(&mut self, replay: &CallReplay) -> EvalOut<Value> {
+        let Some(f) = self.fns.get(&replay.fn_name).copied() else {
+            self.fatal(
+                format!("unknown function `{}`", unmangle_name(&replay.fn_name)),
+                Span::new(0, 0),
+                "E0314",
+            );
+            return Err(Abort);
+        };
+        if self.depth >= MAX_CALL_DEPTH {
+            self.fatal(
+                "recursion too deep: call depth limit exceeded",
+                f.span,
+                "E0315",
+            );
+            return Err(Abort);
+        }
+
+        let params = &f.params;
+        let mut slot: Vec<Option<&CallArg>> = vec![None; params.len()];
+
+        // 1. Bind explicit `context` overrides.
+        for (ctx_name, ctx_arg) in &replay.context {
+            if let Some(i) = params
+                .iter()
+                .position(|p| p.context && p.name.node == *ctx_name)
+            {
+                slot[i] = Some(ctx_arg);
+            } else {
+                // Allow passing a valid module-level context to a function that does not
+                // read it (e.g. a shared module context), but reject unknown names.
+                let declared_in_module = self
+                    .program
+                    .iter()
+                    .any(|item| matches!(item, Item::Context(c) if c.name.node == *ctx_name));
+                if !declared_in_module {
+                    self.fatal(
+                        format!(
+                            "unknown context `{ctx_name}` for `{}`",
+                            unmangle_name(&f.name.node)
+                        ),
+                        f.name.span,
+                        "E0124",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+
+        // 2. Bind positional arguments (skipping lowered context parameters).
+        let mut next_pos = 0usize;
+        for arg in &replay.pos_args {
+            while next_pos < slot.len() && (slot[next_pos].is_some() || params[next_pos].context) {
+                next_pos += 1;
+            }
+            if next_pos >= slot.len() {
+                let positional_count = params.iter().filter(|p| !p.context).count();
+                self.fatal(
+                    format!(
+                        "`{}` takes at most {} positional argument(s), but {} were given",
+                        unmangle_name(&f.name.node),
+                        positional_count,
+                        replay.pos_args.len()
+                    ),
+                    f.name.span,
+                    "E0314",
+                );
+                return Err(Abort);
+            }
+            slot[next_pos] = Some(arg);
+            next_pos += 1;
+        }
+
+        // 3. Bind keyword arguments (may bind ordinary parameters OR context parameters).
+        for (kw_name, kw_arg) in &replay.kw_args {
+            match params.iter().position(|p| p.name.node == *kw_name) {
+                Some(i) => {
+                    if slot[i].is_some() {
+                        self.fatal(
+                            format!("argument `{kw_name}` is given more than once"),
+                            params[i].name.span,
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    }
+                    slot[i] = Some(kw_arg);
+                }
+                None => {
+                    self.fatal(
+                        format!(
+                            "`{}` has no parameter `{kw_name}`",
+                            unmangle_name(&f.name.node)
+                        ),
+                        f.name.span,
+                        "E0314",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+
+        // 4. Evaluate arguments and defaults in declaration order so dependent defaults
+        //    (e.g. `arm` reading `widest`, `folded`, `spread`) see earlier bound params.
+        let call = self.call_chain(f, f.name.span);
+        let mut callee_scope = Scope::new();
+        for (i, p) in params.iter().enumerate() {
+            let v = match slot[i] {
+                Some(call_arg) => self.eval_call_arg(call_arg, Some(&p.ty), p.name.span)?,
+                None => match &p.default {
+                    Some(default) => {
+                        self.in_callee(f, &call, |me| me.eval_expr(default, &mut callee_scope))?
+                    }
+                    None => {
+                        self.fatal(
+                            format!(
+                                "`{}` is missing required argument `{}`",
+                                unmangle_name(&f.name.node),
+                                p.name.node
+                            ),
+                            p.name.span,
+                            "E0314",
+                        );
+                        return Err(Abort);
+                    }
+                },
+            };
+            self.note_named(&v);
+            callee_scope.bind(p.name.node.clone(), v);
+        }
+
+        self.run_fn_body(f, callee_scope, &call)
+    }
+
+    fn eval_call_arg(
+        &mut self,
+        arg: &CallArg,
+        expected: Option<&crate::ast::TypeExpr>,
+        span: Span,
+    ) -> EvalOut<Value> {
+        self.spend(span)?;
+        let val = match arg {
+            CallArg::Replay(replay) => self.eval_call_replay(replay)?,
+            CallArg::Field { base, field } => {
+                let base_val = self.eval_call_arg(base, None, span)?;
+                match base_val {
+                    Value::Signature(_, mut fields) => match fields.remove(field) {
+                        Some(v) => v,
+                        None => {
+                            self.fatal(format!("struct has no field `{field}`"), span, "E0308");
+                            return Err(Abort);
+                        }
+                    },
+                    other => {
+                        self.fatal(
+                            format!("cannot access field `{field}` on {}", other.kind_name()),
+                            span,
+                            "E0308",
+                        );
+                        return Err(Abort);
+                    }
+                }
+            }
+            CallArg::Index { base, index } => {
+                let base_val = self.eval_call_arg(base, None, span)?;
+                match base_val {
+                    Value::Tuple(mut xs) | Value::List(mut xs) => {
+                        if *index < xs.len() {
+                            xs.swap_remove(*index)
+                        } else {
+                            self.fatal(
+                                format!("index {index} out of bounds for length {}", xs.len()),
+                                span,
+                                "E0308",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                    other => {
+                        self.fatal(format!("cannot index {}", other.kind_name()), span, "E0308");
+                        return Err(Abort);
+                    }
+                }
+            }
+            CallArg::Tuple(elems) => {
+                let exp_elems = match expected {
+                    Some(crate::ast::TypeExpr::Tuple { elems: ex, .. }) => {
+                        if ex.len() != elems.len() {
+                            self.fatal(
+                                format!(
+                                    "expected tuple of length {}, got {}",
+                                    ex.len(),
+                                    elems.len()
+                                ),
+                                span,
+                                "E0305",
+                            );
+                            return Err(Abort);
+                        }
+                        Some(ex.as_slice())
+                    }
+                    Some(other) => {
+                        self.fatal(
+                            format!("expected `{}`, got tuple", crate::context::type_text(other)),
+                            span,
+                            "E0305",
+                        );
+                        return Err(Abort);
+                    }
+                    None => None,
+                };
+                let mut out = Vec::with_capacity(elems.len());
+                for (i, e) in elems.iter().enumerate() {
+                    let ety = exp_elems.and_then(|ex| ex.get(i));
+                    out.push(self.eval_call_arg(e, ety, span)?);
+                }
+                return Ok(Value::Tuple(out));
+            }
+            CallArg::List(elems) => {
+                let exp_elem = match expected {
+                    Some(crate::ast::TypeExpr::List { elem, .. }) => Some(elem.as_ref()),
+                    Some(other) => {
+                        self.fatal(
+                            format!("expected `{}`, got list", crate::context::type_text(other)),
+                            span,
+                            "E0305",
+                        );
+                        return Err(Abort);
+                    }
+                    None => None,
+                };
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems {
+                    out.push(self.eval_call_arg(e, exp_elem, span)?);
+                }
+                return Ok(Value::List(out));
+            }
+            CallArg::Struct { type_name, fields } => {
+                return self.eval_call_arg_struct(type_name, fields, expected, span);
+            }
+            CallArg::Value(ev) => {
+                return self.eval_value_to_value(ev, expected, span);
+            }
+        };
+
+        if let Some(exp) = expected {
+            self.check_value_matches_type(&val, exp, span)?;
+        }
+        Ok(val)
+    }
+
+    fn eval_call_arg_struct(
+        &mut self,
+        type_name: &str,
+        fields: &BTreeMap<String, CallArg>,
+        expected: Option<&crate::ast::TypeExpr>,
+        span: Span,
+    ) -> EvalOut<Value> {
+        let effective_name = if !type_name.is_empty() {
+            type_name.to_string()
+        } else if let Some(crate::ast::TypeExpr::Named { name, .. }) = expected {
+            name.clone()
+        } else {
+            self.fatal(
+                "cannot infer struct type for anonymous struct argument",
+                span,
+                "E0305",
+            );
+            return Err(Abort);
+        };
+
+        if let Some(exp) = expected {
+            match exp {
+                crate::ast::TypeExpr::Named { name, .. }
+                    if unmangle_name(&effective_name) == unmangle_name(name) => {}
+                other => {
+                    self.fatal(
+                        format!(
+                            "expected `{}`, got struct `{}`",
+                            crate::context::type_text(other),
+                            unmangle_name(&effective_name)
+                        ),
+                        span,
+                        "E0305",
+                    );
+                    return Err(Abort);
+                }
+            }
+        }
+
+        let decl = self.program.iter().find_map(|item| match item {
+            Item::Struct(s)
+                if s.name.node == effective_name
+                    || unmangle_name(&s.name.node) == unmangle_name(&effective_name) =>
+            {
+                Some(s)
+            }
+            _ => None,
+        });
+
+        let mut values: BTreeMap<String, (Value, Span)> = BTreeMap::new();
+        if let Some(s) = decl {
+            for k in fields.keys() {
+                if !s.fields.iter().any(|sf| sf.name.node == *k) {
+                    self.fatal(
+                        format!(
+                            "struct `{}` has no field `{k}`",
+                            unmangle_name(&s.name.node)
+                        ),
+                        span,
+                        "E0308",
+                    );
+                    return Err(Abort);
+                }
+            }
+            for sf in &s.fields {
+                let Some(arg) = fields.get(&sf.name.node) else {
+                    self.fatal(
+                        format!(
+                            "struct `{}` is missing field `{}`",
+                            unmangle_name(&s.name.node),
+                            sf.name.node
+                        ),
+                        span,
+                        "E0308",
+                    );
+                    return Err(Abort);
+                };
+                let v = self.eval_call_arg(arg, Some(&sf.ty), sf.span)?;
+                values.insert(sf.name.node.clone(), (v, sf.span));
+            }
+        } else {
+            let unmangled = unmangle_name(&effective_name);
+            for (k, arg) in fields {
+                let v = if matches!(unmangled, "Bore" | "Shaft") && k == "fit" {
+                    if let CallArg::Value(EvalValue::Str(fit)) = arg {
+                        Value::FitClass(FitSymbol::new(fit.clone()))
+                    } else {
+                        self.eval_call_arg(arg, None, span)?
+                    }
+                } else {
+                    self.eval_call_arg(arg, None, span)?
+                };
+                values.insert(k.clone(), (v, span));
+            }
+        }
+
+        let sig = self.normalize_signature(&effective_name, &values, span)?;
+        let field_map = values.into_iter().map(|(k, (v, _))| (k, v)).collect();
+        Ok(Value::Signature(sig, field_map))
+    }
+
+    fn eval_value_to_value(
+        &mut self,
+        ev: &EvalValue,
+        expected: Option<&crate::ast::TypeExpr>,
+        span: Span,
+    ) -> EvalOut<Value> {
+        match ev {
+            EvalValue::Number(q) => {
+                if !q.value.is_finite() {
+                    self.fatal("argument number must be finite", span, "E0305");
+                    return Err(Abort);
+                }
+                let q = if let Some(exp) = expected {
+                    match dimension_of_type(exp) {
+                        Some(exp_dim) if q.dim == exp_dim => *q,
+                        Some(exp_dim) if q.dim.is_scalar_like() && exp_dim.is_scalar_like() => {
+                            Quantity::new(q.value, exp_dim)
+                        }
+                        _ => {
+                            self.fatal(
+                                format!(
+                                    "argument expects `{}`, got `{}` ({})",
+                                    crate::context::type_text(exp),
+                                    q.dim.type_name(),
+                                    crate::ir::format_quantity(q)
+                                ),
+                                span,
+                                "E0305",
+                            );
+                            return Err(Abort);
+                        }
+                    }
+                } else {
+                    *q
+                };
+                Ok(Value::konst(q))
+            }
+            EvalValue::Bool(b) => {
+                let v = Value::Bool(*b, Sym::Const);
+                if let Some(exp) = expected {
+                    self.check_value_matches_type(&v, exp, span)?;
+                }
+                Ok(v)
+            }
+            EvalValue::Str(s) => {
+                if let Some(crate::ast::TypeExpr::Named { name, .. }) = expected {
+                    if name == "FitClass" {
+                        return Ok(Value::FitClass(FitSymbol::new(s.clone())));
+                    }
+                }
+                let v = self.eval_str(s, span)?;
+                if let Some(exp) = expected {
+                    self.check_value_matches_type(&v, exp, span)?;
+                }
+                Ok(v)
+            }
+            EvalValue::Tuple(elems) => {
+                let args: Vec<CallArg> = elems.iter().cloned().map(CallArg::Value).collect();
+                self.eval_call_arg(&CallArg::Tuple(args), expected, span)
+            }
+            EvalValue::List(elems) => {
+                let args: Vec<CallArg> = elems.iter().cloned().map(CallArg::Value).collect();
+                self.eval_call_arg(&CallArg::List(args), expected, span)
+            }
+            EvalValue::Struct { type_name, fields } => {
+                let call_fields: BTreeMap<String, CallArg> = fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), CallArg::Value(v.clone())))
+                    .collect();
+                self.eval_call_arg_struct(type_name, &call_fields, expected, span)
+            }
+            EvalValue::Shape(id) => {
+                if id.0 >= self.design.shapes.len() {
+                    self.fatal(
+                        "cannot pass a shape handle from another design directly; pass a CallReplay instead",
+                        span,
+                        "E0305",
+                    );
+                    return Err(Abort);
+                }
+                let v = Value::Shape(*id);
+                if let Some(exp) = expected {
+                    self.check_value_matches_type(&v, exp, span)?;
+                }
+                Ok(v)
+            }
+            EvalValue::Part {
+                shape,
+                process,
+                part,
+            } => {
+                if shape.0 >= self.design.shapes.len() {
+                    self.fatal(
+                        "cannot pass a part handle from another design directly; pass a CallReplay instead",
+                        span,
+                        "E0305",
+                    );
+                    return Err(Abort);
+                }
+                let v = Value::Part {
+                    shape: *shape,
+                    process: process.clone(),
+                    part: *part,
+                };
+                if let Some(exp) = expected {
+                    self.check_value_matches_type(&v, exp, span)?;
+                }
+                Ok(v)
+            }
+            EvalValue::StandardPart(idx) => {
+                if *idx >= self.design.standard_parts.len() {
+                    self.fatal(
+                        "cannot pass a standard part handle from another design directly; pass a CallReplay instead",
+                        span,
+                        "E0305",
+                    );
+                    return Err(Abort);
+                }
+                Ok(Value::StandardPart(*idx))
+            }
+            EvalValue::Profile(id) => {
+                if id.0 >= self.design.profiles.len() {
+                    self.fatal(
+                        "cannot pass a profile handle from another design directly; pass a CallReplay instead",
+                        span,
+                        "E0305",
+                    );
+                    return Err(Abort);
+                }
+                let v = Value::Profile(*id);
+                if let Some(exp) = expected {
+                    self.check_value_matches_type(&v, exp, span)?;
+                }
+                Ok(v)
+            }
+            EvalValue::Path(id) => {
+                if id.0 >= self.design.paths.len() {
+                    self.fatal(
+                        "cannot pass a path handle from another design directly; pass a CallReplay instead",
+                        span,
+                        "E0305",
+                    );
+                    return Err(Abort);
+                }
+                let v = Value::Path(*id);
+                if let Some(exp) = expected {
+                    self.check_value_matches_type(&v, exp, span)?;
+                }
+                Ok(v)
+            }
+            EvalValue::Unit => Ok(Value::Unit),
+        }
+    }
+
+    fn check_value_matches_type(
+        &mut self,
+        val: &Value,
+        expected: &crate::ast::TypeExpr,
+        span: Span,
+    ) -> EvalOut<()> {
+        let ok = match (val, expected) {
+            (Value::Number(q, _), te) => dimension_of_type(te).is_some_and(|exp_dim| {
+                q.dim == exp_dim || (q.dim.is_scalar_like() && exp_dim.is_scalar_like())
+            }),
+            (Value::Bool(..), crate::ast::TypeExpr::Named { name, .. }) => name == "Bool",
+            (Value::Text(_), crate::ast::TypeExpr::Named { name, .. }) => name == "Text",
+            (Value::Shape(_), crate::ast::TypeExpr::Named { name, .. }) => {
+                matches!(name.as_str(), "Solid" | "Part" | "Axis")
+            }
+            (Value::Part { .. }, crate::ast::TypeExpr::Named { name, .. }) => {
+                matches!(name.as_str(), "Part" | "Solid")
+            }
+            (Value::Profile(_), crate::ast::TypeExpr::Named { name, .. }) => name == "Profile",
+            (Value::Path(_), crate::ast::TypeExpr::Named { name, .. }) => name == "Path",
+            (Value::FitClass(_), crate::ast::TypeExpr::Named { name, .. }) => name == "FitClass",
+            (Value::StandardPart(_), crate::ast::TypeExpr::Named { name, .. }) => {
+                matches!(name.as_str(), "StandardPart" | "Part")
+            }
+            (Value::Signature(sig, _), crate::ast::TypeExpr::Named { name, .. }) => {
+                signature_type_name(sig) == unmangle_name(name)
+            }
+            (Value::Tuple(xs), crate::ast::TypeExpr::Tuple { elems, .. })
+                if xs.len() == elems.len() =>
+            {
+                for (x, e) in xs.iter().zip(elems.iter()) {
+                    self.check_value_matches_type(x, e, span)?;
+                }
+                true
+            }
+            (Value::List(xs), crate::ast::TypeExpr::List { elem, .. }) => {
+                for x in xs {
+                    self.check_value_matches_type(x, elem, span)?;
+                }
+                true
+            }
+            (Value::Unit, _) => false,
+            _ => false,
+        };
+        if !ok {
+            let got = match val {
+                Value::Number(q, _) => q.dim.type_name().into_owned(),
+                Value::Signature(sig, _) => signature_type_name(sig).to_string(),
+                other => other.kind_name().to_string(),
+            };
+            self.fatal(
+                format!(
+                    "argument expects `{}`, got `{got}`",
+                    crate::context::type_text(expected)
+                ),
+                span,
+                "E0305",
+            );
+            return Err(Abort);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -20540,5 +21433,263 @@ fn fmt_mm(v: f64) -> String {
         "0".to_string()
     } else {
         t.to_string()
+    }
+}
+
+#[cfg(test)]
+mod direct_fn_call_tests {
+    use super::*;
+    use crate::pipeline::{check_evaluated_design, LoadedModule};
+    use crate::units::Dimension;
+    use std::path::PathBuf;
+
+    fn gripper_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/gripper.datum")
+    }
+
+    #[test]
+    fn gripper_introspection_and_contexts() {
+        let loaded = LoadedModule::from_path(&gripper_path());
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+        assert!(loaded.has_main());
+
+        // Public functions: gripper, size
+        let pub_names: Vec<&str> = loaded
+            .public_functions()
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(pub_names, vec!["gripper", "size"]);
+
+        // Context declaration: context g: Size = size();
+        assert_eq!(loaded.contexts.len(), 1);
+        assert_eq!(loaded.contexts[0].name, "g");
+        assert_eq!(loaded.contexts[0].type_str, "Size");
+        assert!(loaded.contexts[0].readers.contains(&"gripper".to_string()));
+        assert!(loaded.contexts[0].readers.contains(&"head_y".to_string()));
+
+        // Doc comments and params on `gripper`
+        let gripper = loaded.function("gripper").expect("gripper fn");
+        assert!(gripper.is_pub);
+        assert_eq!(
+            gripper.doc.as_deref(),
+            Some("The gripper with its pads `opening` apart")
+        );
+        assert_eq!(gripper.return_type_str, "Part");
+        let non_ctx: Vec<(&str, &str, Option<&str>)> = gripper
+            .params
+            .iter()
+            .filter(|p| !p.is_context)
+            .map(|p| (p.name.as_str(), p.type_str.as_str(), p.doc.as_deref()))
+            .collect();
+        assert_eq!(
+            non_ctx,
+            vec![
+                (
+                    "adapter_on_robot",
+                    "Solid",
+                    Some("What the finished gripper goes onto")
+                ),
+                (
+                    "opening",
+                    "Length",
+                    Some("Gap between the pads, from 0 (closed) to `g.widest`")
+                ),
+            ]
+        );
+        assert!(gripper.params.iter().any(|p| p.is_context && p.name == "g"));
+    }
+
+    #[test]
+    fn gripper_size_dependent_defaults_and_require() {
+        let loaded = LoadedModule::from_path(&gripper_path());
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+
+        // Call size(widest: 80mm) — dependent defaults (arm, lever, inner, link, shut_y, wide_y)
+        let mut call = CallReplay::new("size");
+        call.kw_args.insert(
+            "widest".to_string(),
+            CallArg::Value(EvalValue::Number(Quantity::mm(80.0))),
+        );
+        let res = loaded.call(&call);
+        assert!(!res.has_errors(), "{:?}", res.diagnostics);
+
+        let Some(EvalValue::Struct { type_name, fields }) = res.value else {
+            panic!("expected Size struct, got {:?}", res.value);
+        };
+        assert_eq!(type_name, "Size");
+        let get_mm = |k: &str| match fields.get(k) {
+            Some(EvalValue::Number(q)) if q.dim == Dimension::Length => q.value,
+            other => panic!("expected Length for `{k}`, got {other:?}"),
+        };
+        assert!((get_mm("widest") - 80.0).abs() < 1e-9);
+        // arm = widest / 2 / (sin(24deg) - sin(-12deg))
+        let expected_arm =
+            80.0 / 2.0 / (24.0_f64.to_radians().sin() - (-12.0_f64).to_radians().sin());
+        assert!((get_mm("arm") - expected_arm).abs() < 1e-9);
+        assert!((get_mm("lever") - 0.65 * expected_arm).abs() < 1e-9);
+        let expected_inner = 20.0 - expected_arm * (-12.0_f64).to_radians().sin();
+        assert!((get_mm("inner") - expected_inner).abs() < 1e-9);
+        assert!(get_mm("wide_y") > get_mm("shut_y"));
+
+        // Violating `require(widest >= 60mm)` produces a hard error diagnostic
+        let mut bad = CallReplay::new("size");
+        bad.kw_args.insert(
+            "widest".to_string(),
+            CallArg::Value(EvalValue::Number(Quantity::mm(40.0))),
+        );
+        let bad_res = loaded.call(&bad);
+        assert!(bad_res.has_errors(), "expected require failure for 40mm");
+    }
+
+    #[test]
+    fn gripper_head_y_and_context_override() {
+        let loaded = LoadedModule::from_path(&gripper_path());
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+
+        let mut call = CallReplay::new("head_y");
+        call.pos_args
+            .push(CallArg::Value(EvalValue::Number(Quantity::mm(30.0))));
+        let res = loaded.call(&call);
+        assert!(!res.has_errors(), "{:?}", res.diagnostics);
+        let Some(EvalValue::Number(q_default)) = res.value else {
+            panic!("expected Length quantity, got {:?}", res.value);
+        };
+        assert_eq!(q_default.dim, Dimension::Length);
+        assert!(q_default.value.is_finite());
+
+        // Override `context g` with `size(widest: 80mm)` via CallReplay
+        let mut size_80 = CallReplay::new("size");
+        size_80.kw_args.insert(
+            "widest".to_string(),
+            CallArg::Value(EvalValue::Number(Quantity::mm(80.0))),
+        );
+        let mut call_80 = CallReplay::new("head_y");
+        call_80
+            .pos_args
+            .push(CallArg::Value(EvalValue::Number(Quantity::mm(30.0))));
+        call_80
+            .context
+            .insert("g".to_string(), CallArg::Replay(size_80));
+        let res_80 = loaded.call(&call_80);
+        assert!(!res_80.has_errors(), "{:?}", res_80.diagnostics);
+        let Some(EvalValue::Number(q_80)) = res_80.value else {
+            panic!("expected Length quantity, got {:?}", res_80.value);
+        };
+        assert_eq!(q_80.dim, Dimension::Length);
+        assert!((q_80.value - q_default.value).abs() > 1.0);
+    }
+
+    #[test]
+    fn gripper_pivots_returns_four_tuples() {
+        let loaded = LoadedModule::from_path(&gripper_path());
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+
+        let res = loaded.call(&CallReplay::new("pivots"));
+        assert!(!res.has_errors(), "{:?}", res.diagnostics);
+        let Some(EvalValue::List(items)) = res.value else {
+            panic!("expected list, got {:?}", res.value);
+        };
+        assert_eq!(items.len(), 4);
+        for item in &items {
+            match item {
+                EvalValue::Tuple(pair) => {
+                    assert_eq!(pair.len(), 2);
+                    assert!(matches!(
+                        pair[0],
+                        EvalValue::Number(q) if q.dim == Dimension::Length
+                    ));
+                    assert!(matches!(
+                        pair[1],
+                        EvalValue::Number(q) if q.dim == Dimension::Length
+                    ));
+                }
+                other => panic!("expected (Length, Length) tuple, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn gripper_adapter_and_assembly_via_call_replay() {
+        let loaded = LoadedModule::from_path(&gripper_path());
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+
+        // 1. adapter() returns a valid Solid in a Design
+        let adapter_res = loaded.call(&CallReplay::new("adapter"));
+        assert!(!adapter_res.has_errors(), "{:?}", adapter_res.diagnostics);
+        let adapter_shape = adapter_res
+            .value
+            .as_ref()
+            .and_then(EvalValue::as_shape)
+            .expect("adapter returns a shape");
+        assert_eq!(adapter_res.design.scope_root, Some(adapter_shape));
+        assert!(!adapter_res.design.shapes.is_empty());
+
+        // 2. gripper(CallReplay("adapter"), opening=30*mm) produces a valid assembly
+        let mut gripper_call = CallReplay::new("gripper");
+        gripper_call
+            .pos_args
+            .push(CallArg::Replay(CallReplay::new("adapter")));
+        gripper_call.kw_args.insert(
+            "opening".to_string(),
+            CallArg::Value(EvalValue::Number(Quantity::mm(30.0))),
+        );
+        let gripper_res = loaded.call(&gripper_call);
+        assert!(!gripper_res.has_errors(), "{:?}", gripper_res.diagnostics);
+        let gripper_shape = gripper_res
+            .value
+            .as_ref()
+            .and_then(EvalValue::as_shape)
+            .expect("gripper returns a Part");
+        assert_eq!(gripper_res.design.scope_root, Some(gripper_shape));
+        assert_eq!(gripper_res.default_process.as_deref(), Some("fdm"));
+        assert!(!gripper_res.design.connectors.is_empty());
+
+        let mut check_diags = Vec::new();
+        let deferred = check_evaluated_design(
+            &gripper_res.design,
+            &gripper_res.emits,
+            &loaded.program,
+            None,
+            &mut check_diags,
+        );
+        let hard_errors: Vec<_> = check_diags
+            .iter()
+            .filter(|d| d.severity == crate::diag::Severity::Error)
+            .collect();
+        assert!(hard_errors.is_empty(), "{hard_errors:?}");
+        assert!(deferred >= 1, "gripper declares a clearance obligation");
+    }
+
+    #[test]
+    fn library_module_without_main_loads_and_evaluates() {
+        let src = r#"
+            /// Compute a bracket block
+            pub fn block(w: Length = 20mm, h: Length = w / 2) -> Solid {
+                require(w > 5mm);
+                return box(w, w, h);
+            }
+        "#;
+        let loaded = LoadedModule::from_source(src, "lib.datum");
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+        assert!(!loaded.has_main());
+
+        let mut call = CallReplay::new("block");
+        call.kw_args.insert(
+            "w".to_string(),
+            CallArg::Value(EvalValue::Number(Quantity::mm(30.0))),
+        );
+        let res = loaded.call(&call);
+        assert!(!res.has_errors(), "{:?}", res.diagnostics);
+        assert!(res.value.as_ref().and_then(EvalValue::as_shape).is_some());
+
+        // Type mismatch: passing Count instead of Length
+        let mut bad_type = CallReplay::new("block");
+        bad_type.kw_args.insert(
+            "w".to_string(),
+            CallArg::Value(EvalValue::Number(Quantity::count(30.0))),
+        );
+        let bad_res = loaded.call(&bad_type);
+        assert!(bad_res.has_errors());
     }
 }

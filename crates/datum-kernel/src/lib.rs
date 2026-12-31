@@ -77,7 +77,7 @@ pub use bounds::{measure_bbox, measure_bbox_tight};
 pub use context::{new_ctx, occt_version, Digests, OcctCtx, ShapeBundle, UniquePtr};
 pub use error::{Exception, Result};
 pub use import::{import_step_product, import_step_product_with, import_stl, xcaf_open_documents};
-pub use meshes::{all_solid, mesh_triangles, missing_without_small_faces};
+pub use meshes::{all_solid, mesh_triangles, missing_without_small_faces, write_stl_of};
 pub use pairs::{least_shared, new_solid_facts, SolidFacts};
 pub use swept::Mend;
 pub use test_hooks::*;

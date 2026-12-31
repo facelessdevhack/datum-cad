@@ -283,7 +283,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         ));
         return ExitCode::FAILURE;
     }
-    if let Err(code) = crate::names_gate(&result, &source) {
+    if let Err(code) = crate::names_gate(&result.diagnostics, &source) {
         return code;
     }
     let t0 = Instant::now();
@@ -461,8 +461,11 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         design,
         &roots,
         &source,
-        args.check_obligations,
-        args.fem,
+        crate::Checks {
+            obligations: args.check_obligations,
+            fem: args.fem,
+        },
+        &crate::UNDECIDED,
         None,
     );
     let ways = match gate {
@@ -846,7 +849,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         if written.len() == 1 { "" } else { "s" },
         output.display()
     ));
-    crate::gated_exit(ExitCode::SUCCESS)
+    crate::UNDECIDED.exit(ExitCode::SUCCESS)
 }
 
 /// The files of a `--documents` export: every part's own scripts (`<stem>.<part>.<tag>*`, built

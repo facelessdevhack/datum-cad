@@ -13,6 +13,8 @@ ariadne.workspace = true
 serde.workspace = true
 sha2 = "0.11.1"
 rayon.workspace = true
+# The staging folder of an export (`src/export_files.rs`).
+tempfile = "3.27.0"
 cavalier_contours = "0.9"
 # Font files (`import_font`): which letters a text needs, where they stand, and their outlines.
 harfrust = { version = "0.15", default-features = false, features = ["std"] }

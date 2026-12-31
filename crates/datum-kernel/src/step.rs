@@ -35,12 +35,60 @@ fn save(path: &str, text: &[u8]) -> Answer<()> {
     Ok(())
 }
 
+fn assembly_items(
+    ctx: &OcctCtx,
+    handles: &[usize],
+    names: &str,
+    rgb: &[f64],
+) -> Answer<Vec<AssemblyItem>> {
+    if rgb.len() != 3 * handles.len() {
+        fail!(whole "assembly STEP: one RGB triple per member is required");
+    }
+    let names: Vec<&str> = names.split('\n').collect();
+    if !handles.is_empty() && names.len() != handles.len() {
+        fail!(whole "assembly STEP: one name per member is required");
+    }
+    let items = handles.iter().zip(names).zip(rgb.as_chunks::<3>().0);
+    items
+        .map(|((&h, name), rgb)| {
+            Ok(AssemblyItem {
+                shape: ctx.shape(h)?.clone(),
+                name: name.to_string(),
+                rgb: *rgb,
+            })
+        })
+        .collect()
+}
+
 impl OcctCtx {
+    /// Returns the STEP bytes of `h`, with `name` in the STEP header.
+    pub fn step_bytes(&self, h: usize, name: &str) -> Result<Vec<u8>> {
+        called("step_bytes", || {
+            for_datum::write_step(self.shape(h)?, base_name(name)).map_err(failure)
+        })
+    }
+
     /// Writes a STEP file of `h`.
     pub fn write_step(&self, h: usize, path: &str) -> Result<()> {
         called("write_step", || {
             let text = for_datum::write_step(self.shape(h)?, base_name(path)).map_err(failure)?;
             save(path, &text)
+        })
+    }
+
+    /// Returns the STEP bytes of compound `h` as a tree of named products, with `name` in the
+    /// STEP header.
+    pub fn step_named_bytes(
+        &self,
+        h: usize,
+        counts: &[u32],
+        names: &str,
+        name: &str,
+    ) -> Result<Vec<u8>> {
+        called("step_named_bytes", || {
+            let names: Vec<String> = names.split('\n').map(String::from).collect();
+            let shape = self.shape(h)?;
+            for_datum::write_step_named(shape, counts, &names, base_name(name)).map_err(failure)
         })
     }
 
@@ -61,6 +109,20 @@ impl OcctCtx {
         })
     }
 
+    /// Returns the STEP bytes of one product for each handle, named and coloured, in one assembly.
+    pub fn step_assembly_bytes(
+        &self,
+        handles: &[usize],
+        names: &str,
+        rgb: &[f64],
+        top_name: &str,
+    ) -> Result<Vec<u8>> {
+        called("step_assembly_bytes", || {
+            let items = assembly_items(self, handles, names, rgb)?;
+            for_datum::write_step_assembly(&items, top_name).map_err(failure)
+        })
+    }
+
     /// Writes one product for each handle, named and coloured, in one assembly.
     pub fn write_step_assembly(
         &self,
@@ -71,22 +133,7 @@ impl OcctCtx {
         path: &str,
     ) -> Result<()> {
         called("write_step_assembly", || {
-            if rgb.len() != 3 * handles.len() {
-                fail!(whole "assembly STEP: one RGB triple per member is required");
-            }
-            let names: Vec<&str> = names.split('\n').collect();
-            if !handles.is_empty() && names.len() != handles.len() {
-                fail!(whole "assembly STEP: one name per member is required");
-            }
-            let items = handles.iter().zip(names).zip(rgb.as_chunks::<3>().0);
-            let items = items.map(|((&h, name), rgb)| {
-                Ok(AssemblyItem {
-                    shape: self.shape(h)?.clone(),
-                    name: name.to_string(),
-                    rgb: *rgb,
-                })
-            });
-            let items = items.collect::<Answer<Vec<_>>>()?;
+            let items = assembly_items(self, handles, names, rgb)?;
             let text = for_datum::write_step_assembly(&items, top_name).map_err(failure)?;
             save(path, &text)
         })

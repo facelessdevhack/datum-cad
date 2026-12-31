@@ -4,7 +4,7 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check examples/vendor
 exit: 1
 stdout: 0 bytes
-stderr: 492 bytes, sha256 734e862e912f3fbfe9d6791f302257f694f0df2ea3c8571068035e803961539a
+stderr: 446 bytes, sha256 7fab5b587c70bfddfe30989d966cbb5f20056aea3d4d0bc8140d4ad33c449715
 ----- stdout -----
 ----- stderr -----
 [E0383] Error: `main` is declared more than once in this module
@@ -12,8 +12,7 @@ stderr: 492 bytes, sha256 734e862e912f3fbfe9d6791f302257f694f0df2ea3c8571068035e
     14 | fn main() {
   at examples/vendor/_cube_source.datum:12:4-8: first declared here
     12 | fn main() {
-[E0383] Error: `main` is declared more than once in this module
-  at examples/vendor/_widget_source.datum:23:4-8
+[E0383] Error again at examples/vendor/_widget_source.datum:23:4-8
     23 | fn main() {
   at examples/vendor/_cube_source.datum:12:4-8: first declared here
     12 | fn main() {

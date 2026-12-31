@@ -32,12 +32,15 @@ mod fem;
 mod geom_cache;
 mod measure_batch;
 mod pair_batch;
+pub mod part_files;
 pub mod shared_meshes;
 mod viewer;
 mod written;
 
 pub use display_meshes::DisplayMeshStats;
-pub use geom_cache::{geom_source_hash, GeomCacheStats, GEOM_CACHE_ENTRY_DIR};
+pub use geom_cache::{
+    geom_source_hash, GeomCacheStats, MemoryGeomCache, MemoryGeomCacheStats, GEOM_CACHE_ENTRY_DIR,
+};
 pub use written::{not_written, stl_bytes, write_print_stl, PrintStl, STL_HEADER};
 
 /// The XCAF documents open in this process's OCCT application session. Every STEP inspect,
@@ -241,9 +244,6 @@ pub use fem::{
 mod bridge_types {
     #[cfg(feature = "opencascade")]
     pub(crate) use cxx::{Exception, UniquePtr};
-    // (A feature cannot take datum-kernel out of the dependencies.)
-    #[cfg(feature = "opencascade")]
-    use datum_kernel as _;
     #[cfg(not(feature = "opencascade"))]
     pub(crate) use datum_kernel::{Exception, UniquePtr};
 }
@@ -1382,6 +1382,9 @@ pub struct OcctBackend {
     /// The P4 persistent geometry cache (`src/geom_cache.rs`): on unless
     /// `DATUM_GEOM_CACHE=off` when the backend is created.
     geom_cache: geom_cache::GeomCache,
+    /// Optional shared in-memory geometry cache consulted before the disk cache and
+    /// inherited by parallel lowering workers.
+    memory_cache: Option<std::sync::Arc<geom_cache::MemoryGeomCache>>,
     /// The shortest build the geometry cache stores (`GEOM_CACHE_MIN_BUILD` unless a test
     /// lowers it).
     geom_cache_min_build: std::time::Duration,
@@ -1919,6 +1922,7 @@ impl OcctBackend {
             fem: fem::FemState::default(),
             memo: GeomMemo::from_env(),
             geom_cache: geom_cache::GeomCache::from_env(&ffi::occt_version()),
+            memory_cache: None,
             geom_cache_min_build: datum_core::geom::GEOM_CACHE_MIN_BUILD,
             meshes: std::collections::BTreeMap::new(),
             moves: std::collections::BTreeMap::new(),
@@ -2662,6 +2666,12 @@ impl OcctBackend {
         self.geom_cache.stats()
     }
 
+    /// Attach or clear an in-memory B-rep cache shared across multiple `OcctBackend`
+    /// instances (and inherited by parallel lowering workers).
+    pub fn set_memory_cache(&mut self, cache: Option<std::sync::Arc<MemoryGeomCache>>) {
+        self.memory_cache = cache;
+    }
+
     /// Switch the P2 geometry memo on or off for later lowerings (overrides the
     /// `DATUM_GEOM_MEMO` environment default). Results are identical either way; only
     /// the kernel work differs.
@@ -2953,6 +2963,110 @@ impl OcctBackend {
         Ok(raw.into_iter().map(SurfaceType::from_geomabs).collect())
     }
 
+    /// Returns the STEP bytes of `h` with `name` in the STEP header, checked by `step_count`
+    /// just like [`GeometryBackend::write_step`], with zero disk I/O on the default Rust kernel.
+    pub fn step_bytes(&mut self, h: Handle, name: &str) -> GeometryResult<Vec<u8>> {
+        #[cfg(not(feature = "opencascade"))]
+        {
+            self.whole_step_bytes(&[h.0], &[], |ctx| ctx.step_bytes(h.0, name).map_err(err))
+        }
+        #[cfg(feature = "opencascade")]
+        {
+            let dir = tempfile::tempdir().map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not create temp directory for STEP bytes: {e}"
+                )))
+            })?;
+            let path = step_temp_file(dir.path(), name);
+            self.write_step(h, &path)?;
+            std::fs::read(&path).map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not read back STEP bytes: {e}"
+                )))
+            })
+        }
+    }
+
+    /// Returns the named-tree STEP bytes of compound `h` with `name` in the STEP header,
+    /// checked by `step_count` just like [`GeometryBackend::write_step_named`], with zero disk
+    /// I/O on the default Rust kernel.
+    pub fn step_named_bytes(
+        &mut self,
+        h: Handle,
+        tree: &datum_core::step_names::NamedNode,
+        name: &str,
+    ) -> GeometryResult<Vec<u8>> {
+        #[cfg(not(feature = "opencascade"))]
+        {
+            let (names, counts) = tree.preorder();
+            let names: Vec<String> = names.into_iter().map(|n| n.replace('\n', " ")).collect();
+            self.whole_step_bytes(&[h.0], &[], |ctx| {
+                ctx.step_named_bytes(h.0, &counts, &names.join("\n"), name)
+                    .map_err(err)
+            })
+        }
+        #[cfg(feature = "opencascade")]
+        {
+            let dir = tempfile::tempdir().map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not create temp directory for STEP bytes: {e}"
+                )))
+            })?;
+            let path = step_temp_file(dir.path(), name);
+            self.write_step_named(h, tree, &path)?;
+            std::fs::read(&path).map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not read back STEP bytes: {e}"
+                )))
+            })
+        }
+    }
+
+    /// Returns the assembled STEP bytes for `items` under `top_name`, checked by `step_count`
+    /// and canonically style-ordered just like [`GeometryBackend::write_step_assembly`], with
+    /// zero disk I/O on the default Rust kernel.
+    pub fn step_assembly_bytes(
+        &mut self,
+        items: &[datum_core::geom::AssemblyStepItem],
+        top_name: &str,
+    ) -> GeometryResult<Vec<u8>> {
+        #[cfg(not(feature = "opencascade"))]
+        {
+            let handles: Vec<usize> = items.iter().map(|i| i.handle.0).collect();
+            let names: Vec<String> = items
+                .iter()
+                .map(|i| i.name.replace(['\n', '\r'], " "))
+                .collect();
+            let rgb: Vec<f64> = items.iter().flat_map(|i| i.rgb).collect();
+            self.whole_step_bytes(&handles, &names, |ctx| {
+                let bytes = ctx
+                    .step_assembly_bytes(&handles, &names.join("\n"), &rgb, top_name)
+                    .map_err(err)?;
+                Ok(match String::from_utf8(bytes) {
+                    Ok(text) => {
+                        datum_core::assembly_export::canonicalize_step_styles(&text).into_bytes()
+                    }
+                    Err(e) => e.into_bytes(),
+                })
+            })
+        }
+        #[cfg(feature = "opencascade")]
+        {
+            let dir = tempfile::tempdir().map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not create temp directory for STEP bytes: {e}"
+                )))
+            })?;
+            let path = step_temp_file(dir.path(), top_name);
+            self.write_step_assembly(items, top_name, &path)?;
+            std::fs::read(&path).map_err(|e| {
+                not_written(GeometryError::new(format!(
+                    "could not read back STEP bytes: {e}"
+                )))
+            })
+        }
+    }
+
     /// For every face of `h`, in the order of [`Self::face_surface_types`], the smallest angle
     /// (degrees) of its exact surface against `way`: 90 where it faces along it, 0 where it stands
     /// upright, below 0 where it leans over what comes that way. For tests and diagnostics.
@@ -2960,6 +3074,16 @@ impl OcctBackend {
     pub fn face_leans(&mut self, h: Handle, way: [f64; 3]) -> GeometryResult<Vec<f64>> {
         self.ctx.face_leans(h.0, way).map_err(err)
     }
+}
+
+#[cfg(feature = "opencascade")]
+fn step_temp_file(dir: &Path, name: &str) -> PathBuf {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .unwrap_or("part.step");
+    dir.join(base)
 }
 
 /// The kind of a face's underlying surface (OCCT `GeomAbs_SurfaceType`).
@@ -4252,10 +4376,12 @@ impl GeometryBackend for OcctBackend {
         let (dir, max_bytes) = self.geom_cache.settings();
         let min_build = self.geom_cache_min_build;
         let memo = self.memo.enabled();
+        let memory_cache = self.memory_cache.clone();
         Some(Box::new(move || {
             let mut worker = OcctBackend::new();
             worker.geom_cache =
                 geom_cache::GeomCache::new(dir.clone(), max_bytes, &ffi::occt_version());
+            worker.memory_cache = memory_cache.clone();
             worker.geom_cache_min_build = min_build;
             worker.memo.set_enabled(memo);
             worker
@@ -4404,18 +4530,44 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_enabled(&self) -> bool {
-        self.geom_cache.enabled()
+        self.memory_cache.is_some() || self.geom_cache.enabled()
     }
 
     fn geom_cache_min_build(&self) -> std::time::Duration {
-        self.geom_cache_min_build
+        if self.memory_cache.is_some() {
+            std::time::Duration::ZERO
+        } else {
+            self.geom_cache_min_build
+        }
     }
 
     fn geom_cache_load(&mut self, key: &GeomDigest) -> Option<(Handle, MendTable)> {
+        if let Some(mem) = self.memory_cache.clone() {
+            if let Some(entry) = mem.load(key) {
+                if let Some(mends) = MendTable::from_bytes(&entry.mends) {
+                    let loaded = self
+                        .ctx
+                        .pin_mut()
+                        .brep_load(&entry.brep, !entry.verified)
+                        .ok()
+                        .map(Handle);
+                    if let Some(h) = loaded {
+                        if !entry.verified {
+                            mem.mark_verified(key);
+                        }
+                        if let Some(table) = OriginTable::from_bytes(&entry.origins) {
+                            self.give_origins(h, std::sync::Arc::new(table));
+                        }
+                        return Some((h, mends));
+                    }
+                }
+                mem.invalidate(key);
+            }
+        }
         let mut entry = self.geom_cache.load_shape(key)?;
         let loaded = geom_cache::unpack_shape(&entry.payload).and_then(|(brep, origins, mends)| {
             // Without them the user would not hear that the shape is not the exact one.
-            let mends = MendTable::from_bytes(mends)?;
+            let mends_table = MendTable::from_bytes(mends)?;
             // The first time an entry is read, the shape has to write the same bytes again.
             let h = (self.ctx.pin_mut())
                 .brep_load(brep, !entry.exact())
@@ -4424,7 +4576,10 @@ impl GeometryBackend for OcctBackend {
             if let Some(table) = OriginTable::from_bytes(origins) {
                 self.give_origins(h, std::sync::Arc::new(table));
             }
-            Some((h, mends))
+            if let Some(mem) = &self.memory_cache {
+                mem.store(key, brep.to_vec(), origins.to_vec(), mends.to_vec(), true);
+            }
+            Some((h, mends_table))
         });
         match loaded {
             Some(_) => entry.found_exact(),
@@ -4434,7 +4589,7 @@ impl GeometryBackend for OcctBackend {
     }
 
     fn geom_cache_contains(&self, key: &GeomDigest) -> bool {
-        self.geom_cache.contains(key)
+        self.memory_cache.as_ref().is_some_and(|m| m.contains(key)) || self.geom_cache.contains(key)
     }
 
     fn compound_children(&mut self, h: Handle) -> GeometryResult<Vec<Handle>> {
@@ -4447,6 +4602,22 @@ impl GeometryBackend for OcctBackend {
         // (`geom_cache_load`): most of what a changed value builds never is. The bytes hold no
         // triangles, so a shape that carries some (a STEP file can bring them) is not stored.
         if self.ctx.has_mesh(h.0).unwrap_or(true) {
+            return;
+        }
+        if let Some(mem) = &self.memory_cache {
+            // Trivial rigid transforms (`translate`, `rotate`, `locate`) are cheap to reapply
+            // on top of their already-cached unplaced child; skip serializing a copy per pose.
+            if self.moves.contains_key(&h.0) {
+                return;
+            }
+            if let Ok(bytes) = self.ctx.brep_write(h.0) {
+                let origins = self
+                    .origins
+                    .current(h)
+                    .map(|table| table.to_bytes())
+                    .unwrap_or_default();
+                mem.store(key, bytes, origins, mends.to_bytes(), false);
+            }
             return;
         }
         if let Ok(bytes) = self.ctx.brep_write(h.0) {

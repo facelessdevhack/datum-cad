@@ -138,7 +138,9 @@ fn owner_of(curve: usize, sides: [&End; 2]) -> Option<(usize, [usize; 2])> {
 /// Parameter on a border at column `u` of its wall.
 fn parameter_at(c: &HCurve2d, mut a: f64, mut b: f64, u: f64) -> f64 {
     let up = flat_at(c, b).x() > flat_at(c, a).x();
-    for _ in 0..50 {
+    const HALVINGS: usize = 50;
+    occt_parallel::ticks(HALVINGS);
+    for _ in 0..HALVINGS {
         let t = (a + b) / 2.0;
         if (flat_at(c, t).x() < u) == up {
             a = t;
@@ -377,6 +379,10 @@ impl Sweep {
     pub(super) fn is_stale(&self, i: usize) -> bool {
         let c = &self.chains[i];
         c.drawn != Some((c.ta, c.tb))
+            || (c.kind == Kind::Wall
+                && self.wall_height(i).is_some_and(|h| {
+                    c.flat.is_some() || (c.split.is_none() && Self::reversed_at_tip(c, h))
+                }))
             || self
                 .ends_of(i)
                 .into_iter()
@@ -457,6 +463,19 @@ impl Sweep {
         Ok(r)
     }
 
+    /// Two fitted edges of the grown part can describe one seam within the fitting error.
+    fn wall_height(&self, i: usize) -> Option<f64> {
+        let c = &self.chains[i];
+        let h = self.table.tip_height(i, c.m)?;
+        let fitted = self.options.grown && c.e[c.m].iter().all(|e| e.o.k.is_some());
+        (!fitted || h.abs() > self.options.fit).then_some(h)
+    }
+
+    /// Whether the order of the borders disagrees with the open end of a tapered wall.
+    fn reversed_at_tip(c: &Chain, height: f64) -> bool {
+        (height > 0.0) != (c.inside_left == (c.m == 1))
+    }
+
     fn draw_wall(&self, i: usize, r: &mut Chain) -> Step {
         let c = &self.chains[i];
         let m = c.m;
@@ -495,17 +514,22 @@ impl Sweep {
         let (mut ge, mut gf) = (front(1.0)?, behind(1.0)?);
         // Where the two leave one point in nearly the same direction they are closer than they are exact: they must not
         // cross for that.
+        let height = self.wall_height(i);
+        let reversed = height.map(|h| Self::reversed_at_tip(c, h));
+        let tall = height.is_some_and(|h| h.abs() > self.length(c));
         let order = |a: &Fitted, b: &Fitted| {
             let (lo, hi) = if m == 0 { (a, b) } else { (b, a) };
-            let head = self.stands_on_its_head(lo, hi);
-            (
-                head,
-                if head {
-                    crossing(hi, lo)
-                } else {
-                    crossing(lo, hi)
-                },
-            )
+            let head = reversed
+                .filter(|_| tall)
+                .unwrap_or_else(|| self.stands_on_its_head(lo, hi));
+            let (lo, hi) = if head { (hi, lo) } else { (lo, hi) };
+            let meet = crossing(lo, hi);
+            // A crossing confined to one end does not reverse a long wall.
+            if reversed == Some(!head) && meet.is_some() && meet == end_on_wall(lo) {
+                (!head, crossing(hi, lo))
+            } else {
+                (head, meet)
+            }
         };
         let mut finer = 1.0;
         let (mut head, mut meet) = order(&ge, &gf);
@@ -541,17 +565,18 @@ impl Sweep {
             std::mem::swap(&mut r.lo, &mut r.hi);
             r.inside_left = !r.inside_left;
         }
-        let sides = if is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
+        // Drawing to the corner can shorten a crossing that originally covered the entire wall.
+        // Keep that seam only if the new borders still cross over the same parameter interval.
+        let still_crosses = c.drawn == r.drawn
+            && c.split.is_some_and(|t| t >= c.tb - 1e-6 * (c.tb - c.ta))
+            && r.split.is_some();
+        r.flat = if is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
             Some(r.e[m].map(|e| e.o))
+        } else if still_crosses && c.flat.is_some() {
+            c.flat
         } else {
             self.without_height(i, r)
         };
-        if let Some(sides) = sides {
-            r.flat = true;
-            for (e, o) in r.e[m].iter_mut().zip(sides) {
-                e.o = o;
-            }
-        }
         r.w = w;
         Ok(())
     }
@@ -560,7 +585,7 @@ impl Sweep {
     /// face, not by the height: a face can lie over itself by less than a ten-thousandth of a mm, and then there is a wall.
     ///
     /// None if it has one. Else per side of the wall what it is a border of there.
-    fn without_height(&self, i: usize, c: &Chain) -> Option<[Side; 2]> {
+    pub(super) fn without_height(&self, i: usize, c: &Chain) -> Option<[Side; 2]> {
         let e = &c.e[c.m];
         // What is carried on over a spot lies a thousandth of a mm above the rest, on purpose.
         let is_post = |e: &End| e.h.is_some_and(|h| h.face >= self.own_faces);
@@ -568,17 +593,42 @@ impl Sweep {
             return None;
         }
         let off = self.missed_at(i);
-        let is_nothing = |n: u32| {
+        let separation = |n: u32| {
             let [lo, hi] = [&c.lo, &c.hi].map(|g| drawn_at(g, part_of(n)));
-            is_one(lo.distance(&hi), off)
+            lo.distance(&hi)
         };
+        let common_edge = || Some([self.own_side(c, 0)?, self.own_side(c, 1)?]);
+        if let Some(h) = self.table.tip_height(i, c.m) {
+            if !self.options.grown {
+                return None;
+            }
+            // Without a crossing, the measured curve deviations must also account for the opening.
+            let (limit, uncertainty) = if c.split.is_some() {
+                (self.options.zeps, off)
+            } else {
+                (self.options.fit, off.min(c.lo.dev + c.hi.dev))
+            };
+            if h.abs() <= limit
+                && (0..=PLACES).all(|n| {
+                    let d = separation(n);
+                    d <= limit && is_one(d, uncertainty)
+                })
+            {
+                return Some(e.map(|end| end.o));
+            }
+            if e.iter().all(|end| end.o.k.is_some()) || h.abs() <= 2.0 * self.options.fit {
+                return common_edge();
+            }
+            return None;
+        }
+        let is_nothing = |n: u32| is_one(separation(n), off);
         if (0..=PLACES).all(is_nothing)
             || self.lies_on_the_other(i, c)
             || (is_nothing(0) && is_nothing(PLACES) && coincident(&c.lo, &c.hi))
         {
             return Some([e[0].o, e[1].o]);
         }
-        Some([self.own_side(c, 0)?, self.own_side(c, 1)?])
+        common_edge()
     }
 
     /// Whether a wall over a curve that is a border of the face on the one side of it lies on the face on the other side:

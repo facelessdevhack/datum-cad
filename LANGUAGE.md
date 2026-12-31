@@ -883,7 +883,7 @@ any name is accepted, resolved pre-kernel). Field access on a `StandardPart` yie
 access on a **struct** value yields that field's declared type (unknown field → `E0121`);
 reading a bound struct copies it, its lists charged cell by cell like any list copy. `.process`
 is the soft-keyword field used for the per-part process; `.material` on a `Solid`/`Part` is
-the part's material (reading it before any `part.material = …;` is `E0709`). Field access on a
+the part's material (reading it on a part that has none is `E0709`). Field access on a
 **process** (`fdm.infill`, `(fdm { infill: 1.0 }).infill`) reads a resolved setting
 ([§11.2](#112-process-settings-fdm); unknown → `E0700`), and on a **material**
 (`petg.youngs_modulus`) a typed property ([§11.3](#113-materials); unknown → `E0706`).
@@ -931,6 +931,11 @@ let parts:   [Part]   = [a, b];          // a: Solid, b: Part  → joins to [Par
 - index not `Count` → `E0116`; indexing a tuple → `E0117` (destructure instead); indexing a
   non-list → `E0118`. At eval, an out-of-bounds index is a bounds-checked error (`E0396`–`E0398`
   band); there is no silent wraparound.
+
+| Builtin | Signature | Returns |
+|---|---|---|
+| `len(list)` | `([T])` | `Count` |
+| `concat(xs, ys, …)` | `([T], [T], …)`, two or more | `[T]` |
 
 **`len(list)`** takes exactly one positional list argument and returns `Count`. `len` is a
 builtin and wins over any user `fn len`. Wrong arity or a non-list argument → `E0118`.
@@ -1192,8 +1197,9 @@ expr_or_assign := expr ( '=' expr )? ';'
   depends on the layers: the FEM print model (§9.2), the snap joints' across-layer strain
   (§9.3) — and every exported STL is WRITTEN IN PRINT ORIENTATION: `datum export` (and
   `build -o part.stl` of a single part) turns the part by the smallest rotation about its
-  origin that brings `print_up` to `+Z` (`(0, 0, -1)`: half a turn about `+X`), so the STL
-  needs no rotating in the slicer (which only drops it onto the bed). The STEP stays in the
+  origin that brings `print_up` to `+Z` (`(0, 0, -1)`: half a turn about `+X`), and moves a 3-D
+  printed one along Z until its lowest point is at `z = 0`, on the bed (`--no-bed`: not), so the
+  STL needs no rotating and no dropping in the slicer. The STEP stays in the
   modeling frame — it is the B-rep CAD deliverable (`build -o part.step` writes the same
   file), not a print file.
 - `part.process`, `part.material`, `part.print_up` and `part.name`
@@ -1203,6 +1209,15 @@ expr_or_assign := expr ( '=' expr )? ';'
   statement or part assignment applies to subsequent emits. If two emits include the
   same part with different manufacturing settings, the compiler reports `E0707` at
   the second emit and labels the first. Call the builder again for a separate part.
+- **A changed part stays that part.** `move`, `cut`, `cut_opt`, `bore_hole`, `fillet*`,
+  `chamfer*`, `shell`, `pocket_to_fit`, `insertion_bevel` and `insertion_channel` keep the
+  process with its settings, the material and `print_up` of the part they change (of the base
+  only: a tool, insert or region gives nothing). `rotate` keeps them too and turns `print_up`
+  with the part. `fuse`, `intersect`, `mirror` and the patterns make a new part, which has
+  none; a `union` has none of its own, its members keep theirs. What is written on the changed
+  part wins, and the original keeps its own. What is written on the original later reaches the
+  changed part too, unless that has its own. A kept setting is the part's own: it beats the
+  assembly's.
 - **A part's process, settings, material and print orientation belong to its geometry.** Two
   names bound to the same geometry (`let b = a;`) are one part: an assignment through either
   applies to both; two BINDINGS that WRITE different processes, settings, materials or print
@@ -1211,8 +1226,9 @@ expr_or_assign := expr ( '=' expr )? ';'
   different values are `E0707` whatever their parameters are called; one binding may
   re-assign its own value only while no other binding has written that field — and so is a
   name emitted or assembled with another process than the one assigned through the other
-  name (a name that assigned nothing is made by the build default, which agrees with an
-  assignment of that same process). An assignment on an **assembly** (the `assembly(...)` result) is inherited by
+  name (a name that assigned nothing is made as the part it is changed from, else by the build
+  default, which agrees with an assignment of that same process). An assignment on an
+  **assembly** (the `assembly(...)` result) is inherited by
   its members that do not set their own (nearest assignment wins; FDM settings layer
   outermost-first, and only those of the process in force — a nearer assignment of ANOTHER
   process drops the outer settings). A `union(...)` groups geometry whose members stay the
@@ -1277,8 +1293,8 @@ fn main() {
   with `-`, not a Windows device name (`E0201`): it is used UNCHANGED as a file name, a STEP
   product and a Fusion document name. Write umlauts as `ae` / `oe` / `ue` / `ss`.
 - **The base** is a named part (`Solid` / `Part`), an `assembly(...)`, a `printed_coil(...)`, or
-  a LIST of them (each element is named). A solid's name belongs to its geometry, like the
-  material: a rigid copy (`move` / `rotate`) carries it; a mirror is another part.
+  a LIST of them (each element is named). A solid's name belongs to its geometry: a rigid copy
+  (`move` / `rotate`) carries it; a mirror is another part.
 - **One name = one distinct part.** Distinct is `datum export`'s DISTINCT-PRINT rule: the same
   geometry (content digest), made and printed the same way (resolved process + settings, material,
   `print_up`). An assembly is one distinct assembly when its leaf members — environment geometry
@@ -2205,8 +2221,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     At three places of each wall all of the part goes by. On the faces there are up to about 20,000 places more. What is
     too near between these places, in the middle of a face above all, is not seen. Too much play is not measured on the result.
     The grown faces and roundings are held one by one against the same 1 % and 0.002 mm, and what would stay empty by no
-    more than 0.002 mm is filled. Measured on a scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to
-    0.3016 mm on the faces, at least 0.2997 mm beside the walls.
+    more than 0.002 mm is filled. In a development test on a scan of 15,917 faces with `0.3mm` clearance, all 37
+    directions tested gave valid volumes and cavities. The sampled clearance was 0.2997 to 0.3016 mm on the faces
+    and at least 0.2984 mm beside the walls. Of those sweeps, 31 needed local repairs (`W0967`).
   - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
     the part begins, end where the part ends plus the travel, and be solid in between, and there the travel must have
     closed every gap of the part. The places are the middles of up
@@ -2222,8 +2239,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     places, how far and where.
   - **A gap of the part must be closed by the travel**: a void in it, a groove or a hole across the move, the way from
     one body to the next one over it or beside it. With a shorter travel something in the middle would stay empty, and a
-    volume with a hollow in it is not built: that is `E0967`. The gap is measured where it is widest, and the message
-    names the travel that closes it. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
+    volume with a hollow in it is not built: that is `E0967`. The message gives the travel needed for the widest gap found.
+    A longer travel can reveal another gap. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
     volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. Where
     two bodies, or two parts of one, only touch beside each other, seen along the move, the travel has to close the gap
     wholly, or the volume would hang together in a line there. With a clearance the gaps of the grown part count: a void
@@ -2237,13 +2254,13 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       programs, often does not come out.
     - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
     - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
-    - A scan does not come out in every direction: the one above did in 34 of 37 with `0.3mm`. Try one a few
-      degrees off.
+    - The sweep keeps the requested direction. A scan can still be refused where the move runs nearly parallel
+      to a face or where a curved surface folds back on itself. If the design permits, try a direction a few degrees off.
     - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
       lies on a face of the volume. Make the block a little larger or smaller.
     - `datum assembly` does not check the fit of such a cavity.
-  - **Time.** Most parts take seconds. The scan took 5 to 18 minutes of processor time and more than 5 GB of memory
-    along those four directions. The geometry cache keeps the result, with its warning.
+  - **Time.** Most parts take seconds. The scan took several minutes per direction and could use more than 5 GB of
+    memory. The geometry cache keeps the result, with its warning.
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
@@ -5852,10 +5869,10 @@ Subcommands (each accepts a `.datum` file or a module directory):
   where a part is (`point_distance`, `frame_angle`, `backtrack`, §9.8) and exits `1` where one is broken; all other
   obligations wait for `verify` / `build`.
 - `datum build FILE -o out.stl|.step [--fem]` — compile, lower, export, discharge obligations.
-  (An `.stl` of a single part is written in its print orientation, §7.4.) A STEP or STL that would not
+  (An `.stl` of a single part is written in its print orientation, on the bed, §7.4.) A STEP or STL that would not
   hold the whole part is not written: `E0518` (`export`: below an `E0510`; `assembly -o`: `E0502`).
 - `datum export FILE -o DIR` — one `<part>.step` (modeling frame) + `<part>.stl` (IN PRINT
-  ORIENTATION: turned so the part's `print_up` points `+Z`, §7.4) per fabricated part, plus ONE
+  ORIENTATION: turned so the part's `print_up` points `+Z`, and on the bed, §7.4) per fabricated part, plus ONE
   `<deliverable>.3mf` per deliverable with 3-D printed parts: every printed part of it (not a
   laser-cut plate, a `cnc_mill` / `turning` / `casting` part or `reference(…)` geometry; no
   process named counts as printed) as one object in print orientation, resting on the bed, with

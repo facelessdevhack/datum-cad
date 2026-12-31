@@ -1126,6 +1126,25 @@ pub fn canonicalize_existing_prefix(p: &Path) -> PathBuf {
     out
 }
 
+/// `path` without `.` and with `a/..` folded, so `examples/../lib` reads `lib`. A `..` with nothing
+/// before it stays.
+pub fn clean(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// A dependency-free lexical path cleanup (resolve `.` / `..` textually) for the
 /// fallback when `canonicalize` cannot stat the path.
 fn lexical_clean(p: &Path) -> PathBuf {
