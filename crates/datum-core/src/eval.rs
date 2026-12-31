@@ -52,6 +52,7 @@ use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
 pub(crate) mod call_texts;
+pub mod curve;
 mod font;
 mod outline;
 mod params;
@@ -1180,6 +1181,8 @@ fn assembly_manufacturing_conflict(
 /// one of these (or to a diagnostic).
 #[derive(Clone, Debug)]
 enum Value {
+    /// A direct builtin argument, resolved in the program's function table.
+    Function(String),
     /// A dimensioned scalar (`Length`/`Angle`/`Count`/`Dimensionless`) and how the
     /// parametric shadow tracks it ([`crate::param`]): a constant, an expression over the
     /// part function's parameters, or untracked. Only a parametric evaluation ever
@@ -1313,6 +1316,7 @@ impl Value {
     /// A short type name for diagnostics.
     fn kind_name(&self) -> &'static str {
         match self {
+            Value::Function(_) => "function",
             Value::Number(..) => "number",
             Value::Bool(..) => "boolean",
             Value::Shape(_) => "solid",
@@ -1389,6 +1393,7 @@ impl Value {
 // ---------------------------------------------------------------------------
 
 struct Evaluator<'a> {
+    curve: Option<curve::Graph>,
     /// The program being evaluated (for `import_geometry` item discovery).
     program: &'a Program,
     /// Runtime ARGUMENT overrides for `fn main`'s emitted calls (Milestone 5), by
@@ -1657,6 +1662,7 @@ impl<'a> Evaluator<'a> {
                 .next_back()
         });
         Evaluator {
+            curve: None,
             program,
             overrides: BTreeMap::new(),
             fns,
@@ -2249,6 +2255,9 @@ impl<'a> Evaluator<'a> {
     /// Record that the number `q` (tracked as `sym`) fixed a structure — a range bound
     /// or an index (parametric mode, while the exported function runs).
     fn pin(&mut self, kind: GuardKind, q: Quantity, sym: Sym<ExprId>, span: Span) -> EvalOut<()> {
+        if self.curve.is_some() && sym.tracked().is_some() {
+            return self.refuse_curve("loop bound or list index depends on the curve input", span);
+        }
         if !self.param_live {
             return Ok(());
         }
@@ -2343,6 +2352,14 @@ impl<'a> Evaluator<'a> {
     fn eval_block(&mut self, block: &Block, scope: &mut Scope) -> EvalOut<BlockOutcome> {
         for stmt in &block.stmts {
             match stmt {
+                Stmt::Assign { span, .. }
+                | Stmt::Name { span, .. }
+                | Stmt::Process { span, .. }
+                | Stmt::Emit { span, .. }
+                    if self.curve.is_some() =>
+                {
+                    return self.refuse_curve("a curve cannot change or emit a part", *span)
+                }
                 Stmt::Let { name, value, .. } => {
                     if self.prov_active {
                         // Classify BEFORE evaluating (reads scope tags only), then bind
@@ -2455,6 +2472,9 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<BlockOutcome> {
         let c = self.eval_expr(cond, scope)?;
         let take_then = match c {
+            Value::Bool(_, Sym::Tracked(test)) if self.curve.is_some() => {
+                self.curve_branch(test, cond.span())?
+            }
             Value::Bool(b, sym) => {
                 self.guard(GuardKind::IfBranch, sym, b, cond.span())?;
                 b
@@ -4448,6 +4468,10 @@ impl<'a> Evaluator<'a> {
     // -- expressions --------------------------------------------------------
 
     fn eval_expr(&mut self, expr: &Expr, scope: &mut Scope) -> EvalOut<Value> {
+        self.eval_at(expr, scope, false)
+    }
+
+    fn eval_at(&mut self, expr: &Expr, scope: &mut Scope, builtin_arg: bool) -> EvalOut<Value> {
         self.spend(expr.span())?;
         self.expr_depth += 1;
         if self.expr_depth > MAX_EXPR_DEPTH {
@@ -4460,10 +4484,18 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         let result = match expr {
+            Expr::Field { .. } | Expr::StructLit { .. } | Expr::Str { .. }
+                if self.curve.is_some() =>
+            {
+                self.refuse_curve(
+                    "fields, structs and text cannot be represented in a numeric curve",
+                    expr.span(),
+                )
+            }
             Expr::Number { value, unit, span } => self.eval_number(*value, unit, *span),
             Expr::Int { value, .. } => Ok(Value::konst(Quantity::count(*value as f64))),
             Expr::Str { value, span } => self.eval_str(value, *span),
-            Expr::Ident { name, span } => self.eval_ident(name, *span, scope),
+            Expr::Ident { name, span } => self.eval_ident(name, *span, scope, builtin_arg),
             Expr::Path {
                 module, name, span, ..
             } => {
@@ -4705,7 +4737,13 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    fn eval_ident(&mut self, name: &str, span: Span, scope: &Scope) -> EvalOut<Value> {
+    fn eval_ident(
+        &mut self,
+        name: &str,
+        span: Span,
+        scope: &Scope,
+        builtin_arg: bool,
+    ) -> EvalOut<Value> {
         if let Some(v) = scope.lookup(name) {
             // Reading a binding COPIES its value: a bound list is paid for per cell.
             self.charge_copy(v, span)?;
@@ -4734,6 +4772,9 @@ impl<'a> Evaluator<'a> {
         if crate::units::is_fit_class(name) {
             return Ok(Value::FitClass(FitSymbol::new(name)));
         }
+        if builtin_arg && self.fns.contains_key(name) {
+            return Ok(Value::Function(name.to_string()));
+        }
         self.fatal(format!("unbound name `{}`", name), span, "E0302");
         Err(Abort)
     }
@@ -4748,6 +4789,9 @@ impl<'a> Evaluator<'a> {
         let v = self.eval_expr(operand, scope)?;
         match op {
             UnOp::Neg => match v {
+                Value::Number(q, Sym::Tracked(a)) if self.curve.is_some() => {
+                    self.curve_neg(a, q.dim, span)
+                }
                 Value::Number(q, sym) => {
                     let r = Quantity::new(-q.value, q.dim);
                     let sym = self.track(Op::Neg, &[(q, sym)], r, span)?;
@@ -4792,6 +4836,9 @@ impl<'a> Evaluator<'a> {
             }
         };
 
+        if self.curve.is_some() && (a.1.tracked().is_some() || b.1.tracked().is_some()) {
+            return self.curve_binary(op, a, b, span);
+        }
         let (result, kind) = match op {
             BinOp::Add => (a.0.checked_add(b.0), Op::Add),
             BinOp::Sub => (a.0.checked_sub(b.0), Op::Sub),
@@ -4820,7 +4867,21 @@ impl<'a> Evaluator<'a> {
         (b, sb): (Quantity, Sym<ExprId>),
         span: Span,
     ) -> EvalOut<Value> {
-        if a.dim.add_sub(b.dim).is_none() {
+        let cmp = match op {
+            BinOp::Ge => CmpOp::Ge,
+            BinOp::Gt => CmpOp::Gt,
+            BinOp::Le => CmpOp::Le,
+            BinOp::Lt => CmpOp::Lt,
+            BinOp::Eq => CmpOp::Eq,
+            _ => {
+                self.fatal("expected a comparison", span, "E0306");
+                return Err(Abort);
+            }
+        };
+        if self.curve.is_some() && (sa.tracked().is_some() || sb.tracked().is_some()) {
+            return self.curve_comparison(cmp, (a, sa), (b, sb), span);
+        }
+        let Some(r) = cmp.holds(a, b) else {
             self.fatal(
                 format!(
                     "cannot compare {} with {}: incompatible dimensions",
@@ -4831,14 +4892,6 @@ impl<'a> Evaluator<'a> {
                 "E0306",
             );
             return Err(Abort);
-        }
-        let (r, cmp) = match op {
-            BinOp::Ge => (a.value >= b.value, CmpOp::Ge),
-            BinOp::Gt => (a.value > b.value, CmpOp::Gt),
-            BinOp::Le => (a.value <= b.value, CmpOp::Le),
-            BinOp::Lt => (a.value < b.value, CmpOp::Lt),
-            BinOp::Eq => (crate::units::quantity_approx_eq(a, b), CmpOp::Eq),
-            _ => unreachable!("eval_comparison only handles comparisons"),
         };
         let sym = self.track_cond(cmp, (a, sa), (b, sb), r, span)?;
         Ok(Value::Bool(r, sym))
@@ -5433,6 +5486,16 @@ impl<'a> Evaluator<'a> {
         let user_shadows = crate::typeck::is_yielding_builtin(&name)
             && self.module.is_empty()
             && self.fns.contains_key(&name);
+        if self.curve.is_some()
+            && !crate::units::is_math_builtin(&name)
+            && !matches!(name.as_str(), "len" | "concat")
+            && !(self.fns.contains_key(&name) && (user_shadows || !is_builtin(&name)))
+        {
+            return self.refuse_curve(
+                format!("`{name}` cannot be represented in a numeric curve"),
+                span,
+            );
+        }
         // Reserved contract forms receive SOME arguments un-evaluated, and take
         // positional arguments only. Each stores IR numbers it binds itself (a `provide`'s
         // signature, a `connect`'s center distance, a `bayonet`'s lock angle) and numbers
@@ -5677,7 +5740,7 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
-            argv.push((self.eval_expr(&a.value, scope)?, a.value.span()));
+            argv.push((self.eval_at(&a.value, scope, true)?, a.value.span()));
         }
         Ok(argv)
     }
@@ -5974,6 +6037,13 @@ impl<'a> Evaluator<'a> {
                 let mut qs = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
                     qs.push(self.arg_number(name, argv, i, span)?);
+                }
+                if self.curve.is_some()
+                    && argv
+                        .iter()
+                        .any(|(v, _)| matches!(v, Value::Number(_, Sym::Tracked(_))))
+                {
+                    return self.curve_math(name, argv, span).map(Some);
                 }
                 match crate::units::math_builtin(name, &qs) {
                     Some(Ok(q)) => {

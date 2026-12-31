@@ -101,6 +101,12 @@ impl Num {
     }
 }
 
+/// Outward bounds for sine and cosine of a point in radians.
+pub(crate) fn trig_at(x: f64) -> [(f64, f64); 2] {
+    let (s, c) = Num::exact(x).sin_cos();
+    [s, c].map(|n| (n.low().max(-1.0), n.high().min(1.0)))
+}
+
 impl Neg for Num {
     type Output = Num;
     fn neg(self) -> Num {

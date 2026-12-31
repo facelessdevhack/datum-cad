@@ -112,6 +112,7 @@ pub mod standard;
 pub mod check;
 pub mod configure;
 pub mod eval;
+pub use eval::curve;
 pub mod export_files;
 /// What the kernel reads for the imports of a design.
 pub mod imported_files;

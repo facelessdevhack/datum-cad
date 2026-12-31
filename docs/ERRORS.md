@@ -1312,6 +1312,20 @@ list in parts.
 
 ---
 
+#### E0665 — cannot build or bound a numeric curve
+
+The function must take one number and return one number. Keep loop sizes and list indices
+independent of the input. The diagnostic marks the unsupported operation or the arithmetic
+whose value or slope has no finite bound. Use an ordered, finite interval in the function's
+domain and keep divisors away from zero. Simplify a formula that exceeds 10,000 nodes.
+Exhausting evaluation fuel is `E0300`.
+
+#### E0666 — jump in a numeric curve
+
+At a branch boundary the two formulas differ by more than 1e-9 in canonical output units.
+The diagnostic gives the input, both values and the jump. Make the two formulas meet there.
+Use a comparison of the input with a constant so the compiler can locate the boundary.
+
 ## 4b. Process settings and materials — the `E07xx` band (W2)
 
 `process fdm { … };` (the design's settings block, first statement of `fn main`),

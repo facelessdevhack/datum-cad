@@ -299,7 +299,12 @@ annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
 
 Tuple types require **≥ 2** elements; `(T)` is not a tuple type. List elements may nest:
-`[[Count]]`. There are no generics, function types, optional/nullable types, or map types.
+`[[Count]]`. There are no generics, optional/nullable types, or map types.
+
+A function name can stand alone only as a direct argument to a builtin whose parameter
+expects a function. No current builtin has such a parameter. For example, `sin(lift)`
+expects an `Angle` and reports a function. You cannot write a function type, bind a function
+to a variable, store it in a list or struct, or call through a variable.
 
 ### 2.2 Assignability (`Type::assignable_to`)
 

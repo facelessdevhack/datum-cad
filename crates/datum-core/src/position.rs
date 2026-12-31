@@ -94,6 +94,7 @@ mod holds;
 mod judge;
 mod measure;
 mod number;
+pub(crate) use number::trig_at;
 mod proof;
 #[cfg(test)]
 mod tests;

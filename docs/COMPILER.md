@@ -16,6 +16,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker (typeck/text.rs: what `label` prints, what a `Text` is not)
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
+    eval/curve.rs            owned expressions over one input, with value and slope bounds in canonical units
     eval/segments.rs         `segment_path` (`path_line` / `path_turn` / `path_bend`, optional clothoid transitions) kept as authored in `Path::Segments` (E0528)
     eval/params.rs           the parameters of the exported function in a parametric run: free, or derived by a default formula
     eval/call_texts.rs       the texts the calls of a function pass, by value (which emits differ in more than numbers)
@@ -252,6 +253,21 @@ crates/datum-param/   parametric export to other CAD programs (no OCCT; depends 
 examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference
 ```
+
+### Numeric curves
+
+`curve::Curve::compile` runs the numeric subset of a checked function with a symbolic
+input. Each branch has a graph in evaluation order. The graph reuses `param::Node`
+and its point operations. Curves also retain `hypot` and `atan2`. A comparison with
+a constant cuts the input range. Both formulas are evaluated at each join.
+`Curve::bounds` returns the hull of the values and signed slopes for the active pieces.
+Include `join_error` when turning the slope into a displacement bound.
+
+Interval operations round outwards. Reusing an input can widen an enclosure because
+different occurrences can take different values in the interval calculation. For
+example, `x - x` on [0, 1] encloses [-1, 1]. Each subsequent multiplication can
+magnify this excess. A shorter input interval usually reduces it. Missing finite
+bounds are errors, never evidence for a successful sweep.
 
 ## Build / test / lint
 
