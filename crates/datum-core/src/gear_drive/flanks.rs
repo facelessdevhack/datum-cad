@@ -236,13 +236,16 @@ fn area_in(piece: &Piece, r: [f64; 2], z: [f64; 2]) -> f64 {
     0.5 * twice.abs()
 }
 
-/// How much of a rectangle the pieces cover: all of it, nothing or a part.
-fn covered(pieces: &[&Piece], r: [f64; 2], z: [f64; 2]) -> Option<bool> {
+/// How much of a rectangle may be missing (part of it) where it lies between corners of the finished flank.
+const MISSING: f64 = 1e-3;
+
+/// How much of a rectangle the pieces cover: all of it but this part (`missing`), nothing or a part.
+fn covered(pieces: &[&Piece], r: [f64; 2], z: [f64; 2], missing: f64) -> Option<bool> {
     let sides = [r[1] - r[0], z[1] - z[0]];
     let whole = sides[0] * sides[1];
     let there: f64 = pieces.iter().map(|p| area_in(p, r, z)).sum();
     // (Corners are where the kernel has them, some 1e-7 mm beside the drawn ones.)
-    let nothing = 1e-3 * whole + 1e-6 * (sides[0] + sides[1]);
+    let nothing = missing * whole + 1e-6 * (sides[0] + sides[1]);
     match (whole - there <= nothing, there <= nothing) {
         (true, _) => Some(true),
         (_, true) => Some(false),
@@ -264,7 +267,8 @@ fn stops(values: impl Iterator<Item = f64>, range: [f64; 2]) -> Vec<f64> {
 /// What the pieces of a flank leave of it, `whole` as it is drawn.
 fn strips(pieces: &[Piece], [r, z]: [[f64; 2]; 2]) -> Flank {
     let all: Vec<&Piece> = pieces.iter().collect();
-    match covered(&all, r, z) {
+    // (A small part of a large flank can be a groove all across the other gear.)
+    match covered(&all, r, z, 0.0) {
         Some(true) => return vec![Strip { r, z: vec![z] }],
         Some(false) => return Vec::new(),
         None => {}
@@ -311,7 +315,7 @@ fn heights_of(
     halvings: u32,
     out: &mut Vec<[f64; 2]>,
 ) -> bool {
-    match covered(pieces, r, z) {
+    match covered(pieces, r, z, MISSING) {
         Some(true) => {
             match out.last_mut() {
                 Some(last) if last[1] == z[0] => last[1] = z[1],

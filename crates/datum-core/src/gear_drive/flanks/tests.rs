@@ -131,3 +131,30 @@ fn a_slanting_cut_leaves_less_than_is_there_and_not_much_less() {
     }
     assert!(area > 1.7 && area < 2.0, "{area}");
 }
+
+// Value: protects=a hole in a long flank is seen however small a part of the flank it is; fails_when=what may be missing
+// grows with the whole flank; why_new=a groove across the whole face of a narrow mate was not seen; seam=none
+#[test]
+fn a_small_groove_in_a_long_flank_is_not_overlooked() {
+    // 1.6 mm by 40 mm without 0.18 mm by 0.3 mm: 0.08 % of it.
+    let (r, z) = ([9.4, 11.0], [0.0, 40.0]);
+    let (gone_r, gone_z) = ([9.99, 10.17], [10.0, 10.3]);
+    let rect = |r: [f64; 2], z: [f64; 2]| -> [Piece; 2] {
+        [
+            [[r[0], z[0]], [r[1], z[0]], [r[1], z[1]]],
+            [[r[0], z[0]], [r[1], z[1]], [r[0], z[1]]],
+        ]
+    };
+    let left = [
+        rect([r[0], gone_r[0]], z),
+        rect([gone_r[1], r[1]], z),
+        rect(gone_r, [z[0], gone_z[0]]),
+        rect(gone_r, [gone_z[1], z[1]]),
+    ];
+    let got = strips(&left.concat(), [r, z]);
+    let in_it = got.iter().filter(|s| s.r[0] < 10.16 && s.r[1] > 10.0);
+    for s in in_it.clone() {
+        assert_eq!(s.z, [[0.0, 10.0], [10.3, 40.0]], "{got:?}");
+    }
+    assert_eq!(in_it.count(), 1, "{got:?}");
+}
