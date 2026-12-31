@@ -541,12 +541,13 @@ impl Way<'_> {
     fn rates(
         &self,
         rates: &[Rate],
+        z: &[Num],
         chord: &[Num],
         off: &[f64],
     ) -> ([Num; 3], [f64; 3], [Num; 3], f64) {
         let known = || {
             rates.iter().filter_map(|r| {
-                let (col, per) = self.machine.column(r.source)?;
+                let (col, per) = self.machine.column(r.source, z)?;
                 Some((r, col, per))
             })
         };
@@ -581,7 +582,7 @@ impl Way<'_> {
             What::Angle => {
                 let middle = p.middle();
                 let (at, _) = chain.end(|s| self.machine.value(&middle, s));
-                let (.., turn, turned) = self.rates(&rates, &p.chord(), &p.off);
+                let (.., turn, turned) = self.rates(&rates, &all, &p.chord(), &p.off);
                 let bent = length(turn.map(Num::spread)) / 2.0;
                 let off = up(bent + turned + around(&at) + free + slip.1);
                 on_turn(&at, turn.map(|w| w.c), off)
@@ -603,7 +604,7 @@ impl Way<'_> {
         } else {
             &s.play
         };
-        let (_, astray, _, turned) = self.rates(&rates, &none, wide);
+        let (_, astray, _, turned) = self.rates(&rates, &near, &none, wide);
         let off = [0, 1, 2].map(|i| up(at.0[i][3].r + astray[i]));
         let slip = self.machine.slip(chain);
         let solved = solved(&at, what);
@@ -624,7 +625,7 @@ impl Way<'_> {
         let (_, rates) = chain.end(|s| self.machine.value(&all, s));
         let free = Self::free(What::Along(u), &rates)?;
         let speed: Vec<Num> = (0..p.a.z.len()).map(|i| p.rate(i)).collect();
-        let (shift, share, ..) = self.rates(&rates, &speed, &p.share);
+        let (shift, share, ..) = self.rates(&rates, &all, &speed, &p.share);
         let x = dot((0..3).map(|i| (shift[i], Num::exact(u[i]))));
         Ok(Step {
             rate: (x.low(), x.high()),

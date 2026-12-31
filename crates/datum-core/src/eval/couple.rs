@@ -10,7 +10,7 @@ impl Evaluator<'_> {
         };
         let n = self.design.couples.len() as u64;
         self.spend_n(n * u64::from(n.ilog2() + 1), first.span)?;
-        if let Err(d) = crate::mechanism::couple::order(&mut self.design) {
+        if let Err(d) = crate::mechanism::couple::order(&mut self.design, &mut self.fuel) {
             self.diagnostics.push(d);
             self.aborted = true;
             return Err(Abort);
@@ -38,7 +38,7 @@ impl Evaluator<'_> {
         let argv = self.eval_positional_args("couple", args, scope)?;
         let [a, b, (law, at)] = argv.as_slice() else {
             self.fatal(
-                "`couple` needs two motions and a ratio or table",
+                "`couple` needs two motions and a ratio, table or function",
                 span,
                 "E0645",
             );
@@ -69,6 +69,14 @@ impl Evaluator<'_> {
                 if Some(q.dim) == y.combine_div(x) || x == y && q.dim.is_scalar_like() =>
             {
                 Law::Ratio(q.value)
+            }
+            Value::Function(_) => {
+                let curve = self.curve_argument(law, *at, Some((x, y))).map_err(|d| {
+                    self.diagnostics.push(d);
+                    self.aborted = true;
+                    Abort
+                })?;
+                Law::Formula(std::sync::Arc::new(curve))
             }
             Value::List(items) => {
                 self.spend_n(items.len() as u64, *at)?;

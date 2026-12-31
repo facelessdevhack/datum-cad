@@ -475,13 +475,17 @@ impl<'a> Driven<'a> {
             }
             for spin in &r.spins[common..] {
                 let far = across.unwrap_or_else(|| reach.past(spin, &opposite.vertices));
-                let turn = self
+                let (turn, bend) = self
                     .curves
                     .as_ref()
                     .and_then(|curves| curves.travel(spin.motion, span.from_to))
-                    .unwrap_or_else(|| span.run * spin.run + swing(span.turning, spin.bend));
+                    .unwrap_or_else(|| (span.run * spin.run + swing(span.turning, spin.bend),0.));
+                if !turn.is_finite() {
+                    return PathTravel {travel:f64::INFINITY, approach:f64::INFINITY, hidden:f64::INFINITY};
+                }
                 let arm = spin.arm.max(far);
                 if spin.stroke.is_some() {
+                    out.hidden += bend;
                     if let Some(path) = self.paths.iter().find(|p| p.by.follower == spin.motion) {
                         let (run, turning, back) = path.across(span, self.curves.as_ref());
                         let way = run + swing(turning, arm + run);
@@ -502,6 +506,8 @@ impl<'a> Driven<'a> {
                 out.approach += swing(turn, spin.arm);
                 if turn > SPIN_SEEN || (spin.mixed && span.turning > 0.0) {
                     out.hidden += swung;
+                } else {
+                    out.hidden += swing(bend, arm);
                 }
             }
         }
@@ -1091,7 +1097,7 @@ impl<'a> PathSweep<'a> {
                     .curves
                     .as_ref()
                     .and_then(|curves| curves.travel(s.motion, span.from_to))
-                    .unwrap_or_else(|| far(s, &span))
+                    .map_or_else(|| far(s, &span),|(run,_)|run)
             };
             Some(
                 spins
@@ -1110,6 +1116,13 @@ impl<'a> PathSweep<'a> {
                 .iter()
                 .all(|&m| d.riders.get(m).is_some_and(Option::is_some))
         })
+    }
+
+    pub(super) fn nonlinear(&self) -> bool {
+        self.driven
+            .as_ref()
+            .and_then(|d| d.curves.as_ref())
+            .is_some_and(|c| c.nonlinear())
     }
 
     /// Whether `m` and `other` may move past each other between samples that do not show it: the
@@ -1143,7 +1156,23 @@ impl<'a> PathSweep<'a> {
     /// anyway ([`MOTION_STEP_MM`], [`RESOLVED`] of what is seen).
     pub(super) fn unseen(&self, u0: f64, u1: f64, seen: f64) -> f64 {
         let Some(d) = &self.driven else { return 0.0 };
-        (d.rail).map_or(0.0, |rail| unseen(rail, d.reach, u0, u1, seen))
+        let track = (d.rail).map_or(0.0, |rail| unseen(rail, d.reach, u0, u1, seen));
+        let Some(curves) = d.curves.as_ref().filter(|c| c.nonlinear()) else {
+            return track;
+        };
+        d.riders
+            .iter()
+            .flatten()
+            .flat_map(|r| &r.spins)
+            .filter_map(|s| {
+                let (_, bend) = curves.travel(s.motion, [u0,u1])?;
+                Some(if s.stroke.is_some() {
+                    bend
+                } else {
+                    swing(bend, s.arm)
+                })
+            })
+            .fold(track, f64::max)
     }
 
     /// Why the samples `qs` with the members' placements `poses` leave open how a path runs

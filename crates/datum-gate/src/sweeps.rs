@@ -128,22 +128,11 @@ pub fn print_motion_on(
             }
         }
         for (k, q, v) in &s.out_of_range {
-            let mut witness = unit(*q);
-            if design
-                .couples
-                .iter()
-                .any(|c| c.follower == design.motion_ref(*k))
-            {
-                let (x, scale, suffix) = if design.motion_angular(driver) {
-                    (q.to_degrees(), 100., "°")
-                } else {
-                    (Shown::of(design, driver).value(*q), 1000., "mm")
-                };
-                if (x - (x * scale).round() / scale).abs() > 1e-9 {
-                    let shown = format!("{x:.9}");
-                    witness = format!("{}{suffix}", shown.trim_end_matches('0'));
-                }
-            }
+            let witness = if design.couples.iter().any(|c| c.follower == design.motion_ref(*k)) {
+                Shown::of(design, driver).witness(*q)
+            } else {
+                unit(*q)
+            };
             report::finding(
                 "motion",
                 Status::Fail,

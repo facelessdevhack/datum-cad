@@ -128,14 +128,22 @@ On a joint with several motions, name the coordinate, as in `couple(j.turn_z, tr
 For a rise, a rest and a return, use
 `couple(cam.turn_z, lifter.slide_z, [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);`.
 The straight segments meet at corners. Set the pose on the leader.
+For a continuous cam, define `fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }`
+and write `couple(cam.turn_z, lifter.slide_z, lift);`. Give the lifter 20 mm of travel.
+Choose a ratio for constant speed, a table for measured positions or straight pieces,
+and a function to follow a formula exactly. A function can have a dwell if both
+branches meet. See `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).
 The motion is **ASSUMED**. The follower's range still limits travel, and a collision still fails.
 A pinion can pull a rack whose travel leads another motion. A couple can also
 turn the pinion that pulls the rack. Keep the `at` on the independent driver.
 Give the leader a range. A leader whose travel cannot be swept leaves the result
-INDETERMINATE. Dragging the follower uses the slope at the current position.
-A flat stretch holds still. To sample a formula, see `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).
-An assembly with loads or springs and a couple is refused because the effort
-cannot be calculated. Fusion export holds the follower at the solved pose
+INDETERMINATE. Dragging uses the slope at the pose. A flat stretch holds still.
+A unique monotone branch can be dragged even from zero slope. A function may have
+defaulted parameters after the leader coordinate. For a load, multiply by each
+signed slope at the pose along the chain of functions, tables and ratios.
+If the assembly also uses a gear or rack drive, statics refuses the combined
+load case with `E0841`.
+Fusion export holds the follower at the solved pose
 and warns about the lost motion (`W0920`). Use `--strict` to refuse that export.
 
 ## Say what it must do

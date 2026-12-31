@@ -1,15 +1,18 @@
 //! Monotone stretches of follower motion in the swept driver's coordinates (mm or radians).
 
 use super::along::Turned;
-use super::MAX_SAMPLES;
+use super::{MAX_SAMPLES, SUBDIVISION_DEPTH};
+use crate::curve::{Bounds, Interval};
 use crate::ir::{Design, MotionRef};
-use crate::mechanism::couple::{slope, Law};
+use crate::mechanism::couple::{segment_rate, Law};
 use crate::mechanism::gears::Coupling;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Curves<'a> {
     by_motion: BTreeMap<MotionRef, Vec<(f64, f64)>>,
     nonlinear: BTreeSet<MotionRef>,
+    // Formula descendants, indexed into the same dependency-ordered couplings.
+    analytic: BTreeMap<MotionRef, (MotionRef, usize)>,
     design: &'a Design,
     base: Vec<Vec<f64>>,
     lines: BTreeMap<MotionRef, f64>,
@@ -111,12 +114,13 @@ impl<'a> Curves<'a> {
                 .map(|(&m, &by)| (m, vec![(lo, lo * by), (hi, hi * by)]))
                 .collect(),
             nonlinear: BTreeSet::new(),
+            analytic: BTreeMap::new(),
             design,
             base: base.to_vec(),
             lines,
             couplings: train.walk.couplings.clone(),
         };
-        for c in &train.walk.couplings {
+        for (index, c) in train.walk.couplings.iter().enumerate() {
             let input = match c.prescribed {
                 Some((_, m)) => m,
                 None => match single_input(c, train) {
@@ -127,6 +131,13 @@ impl<'a> Curves<'a> {
             let Some(source) = out.by_motion.get(&input) else {
                 continue;
             };
+            let formula = c
+                .prescribed
+                .is_some_and(|(i, _)| matches!(design.couples[i].law, Law::Formula(_)));
+            if formula || out.analytic.contains_key(&input) {
+                out.analytic.insert(c.follower, (input, index));
+                out.nonlinear.insert(c.follower);
+            }
             let mut curve = Vec::new();
             for w in source.windows(2) {
                 let [(a, u), (b, v)] = [w[0], w[1]];
@@ -135,30 +146,27 @@ impl<'a> Curves<'a> {
                     curve.push((a, at(u).ok_or(UNBOUNDED)?));
                 }
                 if let Some((i, _)) = c.prescribed {
-                    if let Law::Table(points) = &design.couples[i].law {
-                        let start = points.partition_point(|p| p.0 <= u.min(v));
-                        let end = points.partition_point(|p| p.0 < u.max(v));
-                        for k in start..end {
-                            let (x, y) = points[if u < v { k } else { end - 1 - (k - start) }];
-                            let q = if out.nonlinear.contains(&input) {
-                                crossing([(a, u), (b, v)], x, |q| out.at(input, q))
-                                    .ok_or(UNBOUNDED)?
-                            } else {
-                                a + (b - a) * ((x - u) / (v - u))
-                            };
-                            if !(q > a.min(b) && q < a.max(b)) {
-                                return Err(UNBOUNDED);
-                            }
-                            curve.push((q, y));
-                            if curve.len() >= MAX_SAMPLES {
-                                return Err(TOO_MANY);
-                            }
+                    let law = &design.couples[i].law;
+                    let mut cuts = law.breakpoints(u.min(v), u.max(v));
+                    while let Some(x) = if u < v { cuts.next() } else { cuts.next_back() } {
+                        let y = law.value(x).ok_or(UNBOUNDED)?;
+                        let q = if out.nonlinear.contains(&input) {
+                            crossing([(a, u), (b, v)], x, |q| out.at(input, q)).ok_or(UNBOUNDED)?
+                        } else {
+                            a + (b - a) * ((x - u) / (v - u))
+                        };
+                        if !(q > a.min(b) && q < a.max(b)) {
+                            return Err(UNBOUNDED);
+                        }
+                        curve.push((q, y));
+                        if curve.len() >= MAX_SAMPLES {
+                            return Err(TOO_MANY);
                         }
                     }
                 }
                 curve.push((b, at(v).ok_or(UNBOUNDED)?));
             }
-            if curve.windows(2).any(|w| !slope(w).is_finite()) {
+            if curve.windows(2).any(|w| !segment_rate(w).is_finite()) {
                 return Err(UNBOUNDED);
             }
             let curved = c
@@ -187,6 +195,10 @@ impl<'a> Curves<'a> {
     pub fn positions(&self, motion: MotionRef, [a, b]: [f64; 2]) -> Option<Vec<f64>> {
         let points = self.by_motion.get(&motion)?;
         let (lo, hi) = (a.min(b), a.max(b));
+        if self.analytic.contains_key(&motion) {
+            let v = self.enclose(motion, lo, hi)?.value;
+            return Some(vec![v.lo, v.hi, v.lo]);
+        }
         let mut values = vec![self.at(motion, lo)?];
         let k = points.partition_point(|p| p.0 <= lo);
         values.extend(points[k..].iter().take_while(|p| p.0 < hi).map(|p| p.1));
@@ -194,8 +206,15 @@ impl<'a> Curves<'a> {
         Some(values)
     }
 
-    pub fn split(&self, qs: &mut Vec<f64>) -> Result<(), &'static str> {
+    pub fn nonlinear(&self) -> bool {
+        !self.analytic.is_empty()
+    }
+
+    pub fn split(&self, design: &Design, qs: &mut Vec<f64>) -> Result<(), &'static str> {
         let backwards = qs.first() > qs.last();
+        if backwards {
+            qs.reverse();
+        }
         for curve in self.by_motion.values() {
             if curve.len() <= 2 {
                 continue;
@@ -207,22 +226,153 @@ impl<'a> Curves<'a> {
                 return Err(TOO_MANY);
             }
         }
+        if self.analytic.is_empty() {
+            if backwards {
+                qs.reverse();
+            }
+            return Ok(());
+        }
+        // Every subdivision used to decide a joint limit becomes a sweep sample.
+        let mut pending = qs.windows(2).map(|w| (w[0], w[1], 0)).collect::<Vec<_>>();
+        let mut open = false;
+        while let Some((a, b, depth)) = pending.pop() {
+            let needs_cut = self.analytic.keys().any(|&m| {
+                let Some(Bounds { value: v, .. }) = self.enclose(m, a, b) else {
+                    return true;
+                };
+                let Some((lo, hi)) = design.motion_coordinate(m.slot(design)).range
+                else {
+                    return false;
+                };
+                let outside = |x| super::outside(x, (lo, hi));
+                (outside(v.lo) || outside(v.hi))
+                    && ![a, b]
+                        .into_iter()
+                        .any(|x| self.at(m, x).is_some_and(outside))
+            });
+            if needs_cut {
+                let mid = a.midpoint(b);
+                if depth >= SUBDIVISION_DEPTH || qs.len() >= MAX_SAMPLES || mid <= a || mid >= b {
+                    open = true;
+                    continue;
+                }
+                qs.push(mid);
+                pending.push((mid, b, depth + 1));
+                pending.push((a, mid, depth + 1));
+            }
+        }
+        qs.sort_by(f64::total_cmp);
         if backwards {
             qs.reverse();
         }
-        Ok(())
+        if open {
+            Err(UNBOUNDED)
+        } else {
+            Ok(())
+        }
     }
 }
 
 impl Curves<'_> {
+    fn enclose(&self, mut m: MotionRef, a: f64, b: f64) -> Option<Bounds> {
+        let mut path = Vec::new();
+        for _ in 0..self.analytic.len() {
+            let Some(&(parent, i)) = self.analytic.get(&m) else {
+                break;
+            };
+            path.push((parent, &self.couplings[i]));
+            m = parent;
+        }
+        let mut value = Interval::point(self.at(m, a)?).hull(Interval::point(self.at(m, b)?));
+        for &(x, y) in self.by_motion.get(&m)? {
+            if x > a && x < b {
+                value = value.hull(Interval::point(y));
+            }
+        }
+        let mut total = Bounds {
+            value,
+            slope: Interval::point(1.),
+            join_error: 0.,
+        };
+        for (input, c) in path.into_iter().rev() {
+            let v = total.value;
+            let next = if let Some((i, _)) = c.prescribed {
+                self.design.couples[i].law.bounds(v.lo, v.hi)?
+            } else {
+                let at = |x| c.at(self.design, &self.base, Some((input, x)));
+                let value = Interval::point(at(v.lo)?).hull(Interval::point(at(v.hi)?));
+                if c.racks
+                    .iter()
+                    .chain(&c.inverse)
+                    .any(|r| !self.design.rack_drives[r.drive].frames.straight())
+                {
+                    Bounds {
+                        value,
+                        slope: Interval::point(0.),
+                        join_error: (value.hi - value.lo).next_up(),
+                    }
+                } else {
+                    let mut rates = crate::mechanism::drawn(self.design);
+                    *rates.get_mut(input.joint)?.get_mut(input.component)? = 1.;
+                    let rate = c.tangent(self.design, &self.base, &rates)?;
+                    Bounds {
+                        value,
+                        slope: Interval::point(rate),
+                        join_error: 0.,
+                    }
+                }
+            };
+            total = Bounds {
+                value: next.value,
+                slope: total.slope * next.slope,
+                join_error: ((next.slope.abs_max() * total.join_error).next_up() + next.join_error)
+                    .next_up(),
+            };
+        }
+        (total.slope.finite() && total.join_error.is_finite()).then_some(total)
+    }
+
     pub fn excursion(&self, motion: MotionRef) -> Option<f64> {
         let points = self.by_motion.get(&motion)?;
+        if self.analytic.contains_key(&motion) {
+            return Some(
+                self.enclose(motion, points.first()?.0, points.last()?.0)
+                    .map_or(f64::INFINITY, |b| (b.value.hi - b.value.lo).next_up()),
+            );
+        }
         let lo = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
         let hi = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
         Some(hi - lo)
     }
 
-    pub fn travel(&self, motion: MotionRef, [a, b]: [f64; 2]) -> Option<f64> {
+    pub fn travel(&self, motion: MotionRef, [a, b]: [f64; 2]) -> Option<(f64, f64)> {
+        let m = motion;
+        if self.analytic.contains_key(&m) {
+            let mut root = m;
+            for _ in 0..self.analytic.len() {
+                let Some(&(parent, _)) = self.analytic.get(&root) else {
+                    break;
+                };
+                root = parent;
+            }
+            let Some(bounds) = self.enclose(m, a.min(b), a.max(b)) else {
+                return Some((f64::INFINITY, f64::INFINITY));
+            };
+            let width = self.piece_travel(root, [a, b])?.next_up();
+            let speed = bounds.slope.abs_max();
+            let run = ((width * speed).next_up() + 2. * bounds.join_error).next_up();
+            let bend = if self.nonlinear.contains(&root) {
+                run
+            } else {
+                ((bounds.slope.hi - bounds.slope.lo).next_up() * width * 0.25 + bounds.join_error)
+                    .next_up()
+            };
+            return Some((run, bend));
+        }
+        self.piece_travel(motion, [a, b]).map(|t| (t, 0.))
+    }
+
+    fn piece_travel(&self, motion: MotionRef, [a, b]: [f64; 2]) -> Option<f64> {
         let points = self.by_motion.get(&motion)?;
         let k = points
             .partition_point(|p| p.0 <= a.min(b))
@@ -236,7 +386,7 @@ impl Curves<'_> {
             };
             return Some(values.windows(2).map(|w| (w[1] - w[0]).abs()).sum());
         }
-        Some(run * pieces.map(|w| slope(w).abs()).fold(0., f64::max))
+        Some(run * pieces.map(|w| segment_rate(w).abs()).fold(0., f64::max))
     }
 }
 
@@ -255,14 +405,12 @@ impl Curves<'_> {
             if self.by_motion.contains_key(&m) || train.fixed(m) {
                 return None;
             }
-            match &design.couples[i].law {
-                Law::Table(points) => Some((m, points)),
-                _ => None,
-            }
+            let law = &design.couples[i].law;
+            (!matches!(law, Law::Ratio(_))).then_some((m, law))
         });
         let mut open = false;
         let mut budget = super::MAX_SAMPLES * 8;
-        for (m, points) in missing {
+        for (m, law) in missing {
             if !open {
                 let mid: Vec<_> = qs
                     .windows(2)
@@ -283,8 +431,7 @@ impl Curves<'_> {
                 let [Some(a), Some(b)] = [v[0], v[1]] else {
                     continue;
                 };
-                let start = points.partition_point(|p| p.0 <= a.min(b));
-                for &(target, _) in points[start..].iter().take_while(|p| p.0 < a.max(b)) {
+                for target in law.breakpoints(a.min(b), a.max(b)) {
                     if qs.len() + extra.len() >= super::MAX_SAMPLES {
                         break 'interval;
                     }

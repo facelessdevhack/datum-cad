@@ -1467,8 +1467,9 @@ fn input_range(design: &Design, motion: MotionRef) -> Option<(f64, f64)> {
             }
         }
         let mut ranges = BTreeMap::new();
+        let mut fuel = crate::eval::DEFAULT_FUEL;
         for law in laws.into_iter().rev() {
-            law.propagate(design, &mut ranges).ok()?;
+            law.propagate(design, &mut ranges, &mut fuel).ok()?;
         }
         return ranges.get(&motion).copied();
     }
@@ -1776,9 +1777,10 @@ pub(crate) fn diagnostics(
             }
         }
     }
+    let mut fuel = crate::eval::DEFAULT_FUEL;
     for law in super::couple::in_assembly(design, graph) {
         if !design.rack_drives.is_empty() || ranges.contains_key(&law.leader) {
-            if let Err(d) = law.propagate(design, &mut ranges) {
+            if let Err(d) = law.propagate(design, &mut ranges,&mut fuel) {
                 out.push(d);
             }
         }
@@ -1827,12 +1829,14 @@ pub(crate) fn diagnostics(
             out.push(law.conflict("a `gear_drive` already ties this motion", drive.span));
             continue;
         };
-        let same = match &law.law {
-            super::couple::Law::Ratio(r) => (r - by).abs() <= 1e-9,
-            super::couple::Law::Table(points) => points
-                .windows(2)
-                .all(|w| (super::couple::slope(w) - by).abs() <= 1e-9),
-        };
+        let (lo, hi) = design.motion_coordinate(leader.slot(design))
+            .range
+            .unwrap_or((0., std::f64::consts::TAU));
+        let same = law
+            .law
+            .full_table()
+            .or_else(|| law.law.bounds(lo, hi))
+            .is_some_and(|b| (b.slope.lo - by).abs().max((b.slope.hi - by).abs()) <= 1e-9);
         let (code, why) = if same {
             ("E0648", "this `couple` is not needed")
         } else {

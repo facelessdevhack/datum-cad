@@ -773,3 +773,47 @@ fn the_prescribed_idler_turns_both_pinions() {
     assert!((turn(&at[1])-1.).abs()<1e-8 && (turn(&at[5])-0.5).abs()<1e-8);
     assert!((at[2].trans[0]+6.).abs()<1e-8 && (at[3].trans[0]-6.).abs()<1e-8);
 }
+
+fn formula_jaws() -> String {
+    let source = coupled_jaws(", -1rad, 1rad, 0.5rad", "-6mm, 6mm", "-12mm,12mm");
+    let source = with_law(source, "couple(lower_way, probe, twice);");
+    format!("fn twice(x: Length) -> Length {{ return 2*x; }} {source}")
+}
+
+#[test]
+fn a_pulled_rack_can_lead_a_formula_but_not_transmit_its_load() {
+    // At 0.5 rad the rack travels 3 mm and the probe twice that far.
+    let source = formula_jaws();
+    let at = placed(&source);
+    assert!((at[4].trans[0] - 6.).abs() < 1e-8);
+    let load = "load(provide(tip.pressed, Rod { d: 4.6mm }, guide), (-100N, 0N, 0N));";
+    let why = refused(&with_law(source, load), "E0841").message;
+    assert!(
+        why.contains("rack_drive") && why.contains("couple") && why.contains("force"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_reversing_function_drives_both_racks_between_equal_endpoints() {
+    let source = coupled_jaws("", "-6mm,6mm", "-4mm,4mm,2mm");
+    let source = with_law(source, "couple(probe, shaft, swing);");
+    let source =
+        format!("fn swing(x: Length) -> Angle {{ let t=x/4mm; return 1rad*t*t; }} {source}");
+    // At 2 mm the pinion turns 1/4 radian. The radius is 6 mm.
+    let at = placed(&source);
+    assert!((at[2].trans[0] + 1.5).abs() < 1e-8 && (at[3].trans[0] - 1.5).abs() < 1e-8);
+    let d = compile(&source).design.expect("design");
+    let g = build_graph(&d);
+    let boxes = vec![
+        Some(datum_core::geom::BBox {
+            min: [-10.; 3],
+            max: [10.; 3]
+        });
+        g.parts.len()
+    ];
+    let travel = datum_core::motion_check::test_travel_bound(&d, &g, &boxes, 3, [3, 0], [-4., 4.])
+        .expect("bound");
+    // From −4 to 4 mm, the lower rack goes 6 mm to zero and 6 mm back.
+    assert!(travel.is_finite() && travel >= 12. - 1e-8, "{travel}");
+}

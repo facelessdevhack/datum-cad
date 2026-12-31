@@ -15,6 +15,8 @@ pub enum Type {
     /// A dimensioned scalar: `Length`, `Angle`, `Count`, `Force`, `Stress`, … or
     /// any derived dimension (`N·mm/rad`) — see [`crate::units`].
     Scalar(Dimension),
+    /// A named design function, only in a direct builtin argument position.
+    Function,
     /// A boolean (the result of a comparison; argument to require/ensure).
     Bool,
     /// A finite parametric surface face. Stitch or thicken it to produce a solid.
@@ -287,6 +289,7 @@ impl Type {
     pub fn display(&self) -> String {
         match self {
             Type::Scalar(d) => d.type_name().to_string(),
+            Type::Function => "function".to_string(),
             Type::Bool => "Bool".to_string(),
             Type::Solid => "Solid".to_string(),
             Type::Part => "Part".to_string(),

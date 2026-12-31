@@ -887,6 +887,34 @@ impl FastWalk {
         true
     }
 
+    fn backdrive_cuts(&self, design: &Design, q: &mut [Vec<f64>], unknowns: &[(usize, usize)]) {
+        for c in &self.couplings {
+            let Some((i, m)) = c.prescribed else {
+                continue;
+            };
+            let law = &design.couples[i].law;
+            if !matches!(law, couple::Law::Formula(_))
+                || !unknowns.contains(&(m.joint, m.component))
+            {
+                continue;
+            }
+            let Some(cut) = self.cuts.iter().find(|e| e.joint == Some(c.follower.joint)) else {
+                continue;
+            };
+            let Some(range) = design.motion_coordinate(m.slot(design)).range else {
+                continue;
+            };
+            let placed = self.place(design, q);
+            let Some(target) = cut.read_all(design, c.follower.joint, &placed, q[c.follower.joint][0]).and_then(|v|v.get(c.follower.component).copied()) else {
+                continue;
+            };
+            let from = q[m.joint][m.component];
+            if let Some(x) = law.inverse(from, target, range) {
+                q[m.joint][m.component] = x;
+            }
+        }
+    }
+
     /// Append one cut's closure residuals at placements `p` to `r`; `false` (nothing
     /// appended) when one of its members is unplaced.
     pub(crate) fn cut_residuals(c: &CutEdge, p: &[Option<Transform>], r: &mut Vec<f64>) -> bool {
@@ -1128,6 +1156,8 @@ pub(crate) struct StaticsWalk {
     pub coordinates: Vec<(usize, usize)>,
     pub drivers: Vec<(usize, usize, f64)>,
     pub virtual_count: usize,
+    /// (Law index, leader column, follower column) for the virtual-work equations.
+    pub prescribed: Vec<(usize, usize, usize)>,
     /// Per coordinate (joint coordinates, then virtual ones): what it can move.
     reach: Vec<CoordinateReach>,
 }
@@ -1252,6 +1282,32 @@ impl StaticsWalk {
                 }
             }
         }
+        let mut prescribed = Vec::new();
+        if walk.couplings.iter().any(|c| c.prescribed.is_some()) {
+            let column = |m: crate::ir::MotionRef| {
+                coordinates
+                    .iter()
+                    .position(|&jc| jc == (m.joint, m.component))
+            };
+            for c in walk.couplings.drain(..) {
+                let Some((i, m)) = c.prescribed else {
+                    return Err(Diagnostic::error(
+                        "statics cannot transmit a coupled load through a gear or rack",
+                        source,
+                    )
+                    .with_code("E0841"));
+                };
+                let call = &design.couples[i];
+                let Some((leader, follower)) = column(m).zip(column(call.follower)) else {
+                    return Err(Diagnostic::error(
+                        "statics needs both motions of a couple in the placement tree",
+                        call.span,
+                    )
+                    .with_code("E0841"));
+                };
+                prescribed.push((i, leader, follower));
+            }
+        }
         let reach = (0..coordinates.len() + virtual_count)
             .map(|i| {
                 let turns = |e: &TreeEdge| match (coordinates.get(i), &e.motion) {
@@ -1284,6 +1340,7 @@ impl StaticsWalk {
             coordinates,
             drivers,
             virtual_count,
+            prescribed,
             reach,
         })
     }
@@ -1486,9 +1543,13 @@ impl StaticsWalk {
         let Some(reach) = self.reach.get(index) else {
             return true;
         };
-        self.drivers
+        self.prescribed
             .iter()
-            .any(|&(j, c, _)| (j, c) == (joint, component))
+            .any(|&(_, a, b)| index == a || index == b)
+            || self
+                .drivers
+                .iter()
+                .any(|&(j, c, _)| (j, c) == (joint, component))
             || !reach.cuts.is_empty()
             || reach.edges.iter().any(|&e| {
                 self.walk
@@ -2535,6 +2596,7 @@ pub(crate) fn levenberg_marquardt(
     iterations: usize,
 ) -> usize {
     let n = unknowns.len();
+    walk.backdrive_cuts(design,q,unknowns);
     let mut r = walk.residuals(design, q);
     let mut cost: f64 = r.iter().map(|v| v * v).sum();
     let mut lambda = 1e-6;
@@ -2573,6 +2635,27 @@ pub(crate) fn levenberg_marquardt(
             let mut trial = q.to_vec();
             for (k, &(j, c)) in unknowns.iter().enumerate() {
                 trial[j][c] += delta[k];
+            }
+            let reverses = walk.couplings.iter().any(|c| {
+                let Some((i, m)) = c.prescribed else {
+                    return false;
+                };
+                let law = &design.couples[i].law;
+                if !matches!(law, couple::Law::Formula(_)) {
+                    return false;
+                }
+                let (a, b) = (q[m.joint][m.component], trial[m.joint][m.component]);
+                a != b
+                    && (design.motion_coordinate(m.slot(design))
+                        .range
+                        .is_some_and(|(lo, hi)| b < lo || b > hi)
+                        || law
+                            .bounds(a.min(b), a.max(b))
+                            .is_none_or(|v| v.slope.lo < 0. && v.slope.hi > 0.))
+            });
+            if reverses {
+                lambda *= 10.;
+                continue;
             }
             let rt = walk.residuals(design, &trial);
             let ct: f64 = rt.iter().map(|v| v * v).sum();

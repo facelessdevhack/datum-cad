@@ -279,21 +279,35 @@ impl Drag {
             }
         }
 
-        // Less than that is what the solver leaves of nothing.
-        if x.amax() < STILL
-            && (self.design.couples.is_empty()
-                || linear
-                    .joints
-                    .values()
-                    .all(|row| (row * &x)[0].abs() < STILL))
-        {
-            return Err(by);
-        }
         let before = goal.left(at);
         let mut part = 1.0;
         for _ in 0..HALVINGS {
-            let x = &x * part;
-            let held = self.held(at, scope, goal, &linear, &x);
+            let mut x = &x * part;
+            if let Goal::Point(grab, sight) = goal {
+                self.pull_followers(at, scope, grab, sight, part, &mut x);
+            }
+            if x.amax() < STILL
+                && (self.design.couples.is_empty()
+                    || linear
+                        .joints
+                        .values()
+                        .all(|row| (row * &x)[0].abs() < STILL))
+            {
+                return Err(by);
+            }
+            let mut held = self.held(at, scope, goal, &linear, &x);
+            if matches!(goal, Goal::Point(..)) {
+                for c in &self.walk.couplings {
+                    if c.prescribed.is_some_and(|(i, _)| {
+                        matches!(
+                            self.design.couples[i].law,
+                            crate::mechanism::couple::Law::Formula(_)
+                        )
+                    }) {
+                        held.remove(&c.follower.slot(&self.design));
+                    }
+                }
+            }
             if let Some(pose) = self.closed(at, scope, &x, held) {
                 if goal.left(&pose) < before {
                     return Ok((pose, by));
@@ -302,6 +316,95 @@ impl Drag {
             part /= 2.0;
         }
         Err(by)
+    }
+
+    fn pull_followers(
+        &self,
+        at: &Pose,
+        scope: &Scope,
+        grab: &Grab,
+        sight: &Sight,
+        part: f64,
+        x: &mut DVector<f64>,
+    ) {
+        for c in &self.walk.couplings {
+            let Some((i, m)) = c.prescribed else {
+                continue;
+            };
+            let law = &self.design.couples[i].law;
+            if !matches!(law, crate::mechanism::couple::Law::Formula(_)) {
+                continue;
+            }
+            let Some(k) = scope
+                .unknowns
+                .of
+                .iter()
+                .position(|&jc| jc == (m.joint, m.component))
+            else {
+                continue;
+            };
+            if !self
+                .walk
+                .reach(c.follower.joint)
+                .edges
+                .iter()
+                .any(|&e| self.walk.tree[e].child == grab.member)
+            {
+                continue;
+            }
+            let w = scope.unknowns.weight[k];
+            let from = at.coordinates[m.joint][m.component];
+            let step = x[k] / w;
+            let delta = || {
+                let slope = law.derivative(from)?;
+                let range = self
+                    .range(m.slot(&self.design))
+                    .unwrap_or((from - step.abs() * 2., from + step.abs() * 2.));
+                let requested = if slope.abs() < ROUNDING {
+                    let s = law
+                        .bounds((from - FD_STEP).max(range.0), (from + FD_STEP).min(range.1))?
+                        .slope;
+                    if s.lo < 0. && s.hi > 0. {
+                        return None;
+                    }
+                    self.follower_pull(at, grab, sight, c.follower.joint, c.follower.component)? * part
+                } else {
+                    step * slope
+                };
+                let goal = law.value(from)? + requested;
+                let to = law.inverse(from, goal, range)?;
+                let limit = STEP_LIMIT * self.arm;
+                Some(((to - from) * w).clamp(-limit, limit))
+            };
+            x[k] = delta().unwrap_or(0.);
+        }
+    }
+
+    /// Project the pointer onto the follower's own motion at a stationary input.
+    fn follower_pull(
+        &self,
+        at: &Pose,
+        grab: &Grab,
+        sight: &Sight,
+        j: usize,
+        k: usize,
+    ) -> Option<f64> {
+        let residual = aside(grab, sight, &at.members)?;
+        let mut q = at.coordinates.clone();
+        q[j][k] += FD_STEP;
+        let mut members = at.members.clone();
+        let mut tangent = None;
+        self.walk.sample_edges(
+            &self.design,
+            &q,
+            &self.walk.reach(j),
+            (&at.members, &mut members),
+            |p| {
+                tangent = aside(grab, sight, p).map(|d| (d - residual) / FD_STEP);
+            },
+        );
+        let t = tangent?;
+        (t.norm_squared() > ROUNDING * ROUNDING).then(|| -residual.dot(&t) / t.norm_squared())
     }
 
     /// How the point that is held moves with each unknown.

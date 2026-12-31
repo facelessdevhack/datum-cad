@@ -714,18 +714,25 @@ pub(super) fn at_samples(
         range_failures = super::coupled::range_failures(design, &train, range, base);
         let result = super::coupled::Curves::of(design, &train, range, base)
             .and_then(|curves| {
-                curves.split(&mut qs)?;
+                curves.split(design,&mut qs)?;
                 if curves.probe_unknown(design, &train, &mut qs, |x| {
                     let p = crate::mechanism::solve_pose_on(design, graph, &route, x);
                     p.reached().then_some(p.coords)
                 }) {
-                    undersampled = Some("the table is driven through a loop or a mixed gear train. Halving the intervals cannot rule out other crossings between samples".into());
+                    undersampled = Some("the coupling is driven through a loop or a mixed gear train. Halving the intervals cannot rule out other crossings between samples".into());
                 }
                 Ok(())
             });
         if let Err(why) = result {
             undersampled = Some(why.into());
-            qs = initial_samples(design, driver, range).0;
+            if qs.len() > super::MAX_SAMPLES
+                || !design
+                    .couples
+                    .iter()
+                    .any(|c| matches!(c.law, crate::mechanism::couple::Law::Formula(_)))
+            {
+                qs = initial_samples(design, driver, range).0;
+            }
         }
     }
     // Where the path bends to and fro between two samples, what moves with it is looked for

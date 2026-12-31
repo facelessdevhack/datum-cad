@@ -2336,12 +2336,14 @@ impl Design {
         (0..n).map(move |component| MotionRef { joint, component }.slot(self))
     }
 
+    /// Storage includes every addressable coordinate, even when a support
+    /// occupies just one row in the report.
     pub(crate) fn slot_count(&self) -> usize {
         self.mech_joints.len()
             * self
                 .mech_joints
                 .iter()
-                .map(MechJoint::reported_count)
+                .map(|j| crate::mechanism::coordinate_count(j.kind))
                 .max()
                 .unwrap_or(0)
                 .max(1)
