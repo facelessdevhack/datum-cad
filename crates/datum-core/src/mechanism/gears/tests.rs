@@ -587,28 +587,30 @@ fn a_joint_that_turns_as_it_likes_carries_no_gear() {
         &[("a", 16, 0.0, 0.0, ""), ("b", 24, 7.5, 20.1, "")],
         "    gear_drive(a, b);",
     );
-    let glue = |k: usize| {
+    let glue = |k: usize, onto: &str| {
         let seat = format!(
             "Seat {{ d: 6mm }}, move(cylinder(6mm, 5mm, datum_z()), 20.1mm, {}mm, -5mm)",
             7 * k
         );
-        format!("    glue(provide(plate.h{k}, {seat}), provide(half.h{k}, {seat}));\n")
+        format!("    glue(provide(plate.h{k}, {seat}), provide({onto}.h{k}, {seat}));\n")
     };
-    let halves = |glues: usize| {
-        let half = "    let half = move(box(20mm, 20mm, 5mm), 10.1mm, -10mm, -10mm);\n";
+    let halves = |glued_to: &[&str]| {
+        let half = "    let half = move(box(20mm, 20mm, 5mm), 10.1mm, -10mm, -10mm);\n    \
+                    let collar = move(box(9mm, 9mm, 5mm), 16mm, 0mm, -10mm);\n";
+        let glues = glued_to.iter().enumerate().map(|(k, onto)| glue(k, onto));
         source
             .replace("provide(plate.b, ", "provide(half.b, ")
             .replace(
                 "    let b = ",
-                &format!(
-                    "{half}{}    let b = ",
-                    (0..glues).map(glue).collect::<String>()
-                ),
+                &format!("{half}{}    let b = ", glues.collect::<String>()),
             )
-            .replace("assembly(plate, a, b)", "assembly(plate, half, a, b)")
+            .replace(
+                "assembly(plate, a, b)",
+                "assembly(plate, half, collar, a, b)",
+            )
     };
-    let of = |glues: usize, kinds: &[Kind]| {
-        let mut design = crate::motion_check::tests::design_of(&halves(glues));
+    let of = |glued_to: &[&str], kinds: &[Kind]| {
+        let mut design = crate::motion_check::tests::design_of(&halves(glued_to));
         let glued = design
             .connectors
             .iter_mut()
@@ -621,16 +623,17 @@ fn a_joint_that_turns_as_it_likes_carries_no_gear() {
             Err(NoMesh::Absent) => panic!("no gears"),
         }
     };
-    assert_eq!(of(1, &[Kind::Glued]), "");
+    assert_eq!(of(&["half"], &[Kind::Glued]), "");
     for kind in [Kind::Hinge { joint: 0 }, Kind::Ball { joint: 0 }] {
-        let why = of(1, &[kind]);
+        let why = of(&["half", "collar"], &[kind, Kind::Glued]);
         assert!(
             why.contains(kind.name()) && why.contains("lock that joint"),
             "{why}"
         );
         // Locked by its collar, or glued as well, it is stiff.
-        assert_eq!(of(2, &[kind, Kind::Lock { joint: 0 }]), "");
-        assert_eq!(of(2, &[kind, Kind::Glued]), "");
+        let lock = Kind::Lock { joint: 0 };
+        assert_eq!(of(&["half", "collar"], &[kind, lock]), "");
+        assert_eq!(of(&["half", "half"], &[kind, Kind::Glued]), "");
     }
 }
 

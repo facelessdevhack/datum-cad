@@ -131,26 +131,26 @@ fn few_teeth_far_apart_let_go_of_each_other() {
 #[test]
 fn three_gears_in_a_ring_lock_each_other_and_four_do_not() {
     let side = 20.05;
-    let high = side * 3f64.sqrt() / 2.0;
+    // Of 21 teeth 60 deg are 3 1/2 and 120 deg are 7: as drawn, each of the three pairs has a tooth in a gap.
+    let (wide, up) = (21.05, 21.05 * 3f64.sqrt() / 2.0);
     let three = Train {
-        // (Turned so that each of the three meshes has a tooth in a gap: 60° is 3 1/3 teeth of 18°.)
         wheels: &[
-            ("a", 18, 0.0, 0.0, 0.0, 10.0),
-            ("b", 18, 10.0, 18.05, 0.0, 10.0),
-            ("c", 18, 10.0, 9.025, high * 0.9, 10.0),
+            ("a", 21, 0.0, 0.0, 0.0, 10.0),
+            ("b", 21, 0.0, wide, 0.0, 10.0),
+            ("c", 21, 0.0, 0.5 * wide, up, 10.0),
         ],
         range: ", -90deg, 90deg",
         then: "    gear_drive(a, b);\n    gear_drive(b, c);\n    gear_drive(c, a);",
         parts: "",
     };
-    let found = codes(&three.source());
-    assert!(
-        found
-            .iter()
-            .all(|(code, _)| code == "E0527" || code == "E0529"),
-        "{found:?}"
+    refused(
+        &three.source(),
+        "E0529",
+        &[
+            "these 3 pairs of gears lock each other",
+            "none of them can turn against the part that carries it",
+        ],
     );
-    assert!(!found.is_empty());
     let four = Train {
         wheels: &[
             ("a", 20, 0.0, 0.0, 0.0, 10.0),

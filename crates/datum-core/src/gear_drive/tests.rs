@@ -984,12 +984,13 @@ fn a_gear_is_never_farther_off_than_is_told() {
 // mixed up; why_new=gears lift on their pins; seam=none
 #[test]
 fn teeth_hold_as_long_as_they_reach_over_each_other() {
-    // Faces of 4 mm and 6 mm, the second one from -1 to 5 mm: 4.5 mm higher or lower it still shares 0.5 mm with the first.
+    // Faces of 4 mm and 6 mm, both from 0 up: 3.5 mm higher or 5.5 mm lower the second one still shares 0.5 mm with the
+    // first.
     let of = pair(1.0, 20.0, [24, 18]);
     let level = |of: &GearDrive, over: bool, up: f64| {
         let turn = rot_z_transform(PI / 18.0);
         let mut second = Transform {
-            trans: [21.1, 0.0, -1.0 + up],
+            trans: [21.1, 0.0, up],
             ..turn
         };
         if over {
@@ -999,7 +1000,7 @@ fn teeth_hold_as_long_as_they_reach_over_each_other() {
                 trans: [0.0; 3],
             };
             second.rot = turn.compose(&head).rot;
-            second.trans[2] = 5.0 + up;
+            second.trans[2] = 6.0 + up;
         }
         let frames = [Transform::IDENTITY, second];
         assert!(of.geometry(&frames).phase.abs() < 1e-9);
@@ -1008,10 +1009,10 @@ fn teeth_hold_as_long_as_they_reach_over_each_other() {
     for over in [false, true] {
         let holds = |slid: [f64; 2]| off_by(&of, &level(&of, over, 0.0), 0.0, slid).is_some();
         for (slid, held) in [
-            ([0.0, 4.4], true),
-            ([0.0, 4.6], false),
-            ([-4.4, 0.0], true),
-            ([-4.6, 0.0], false),
+            ([0.0, 3.4], true),
+            ([0.0, 3.6], false),
+            ([-5.4, 0.0], true),
+            ([-5.6, 0.0], false),
             // One height has to be there for both ends.
             ([-3.0, 3.0], false),
             ([-2.0, 3.4], true),
@@ -1025,4 +1026,50 @@ fn teeth_hold_as_long_as_they_reach_over_each_other() {
     let more = at(1.0).expect("held") - at(0.0).expect("held");
     let by_hand = (20f64.to_radians().tan() / 9.0).to_degrees();
     assert!((more / by_hand - 1.0).abs() < 1e-6, "{more}, {by_hand}");
+}
+
+// Value: protects=teeth that leave a stretch without contact let a gear lag by that stretch, and long ones free it;
+// fails_when=the stretch is not added, or a pair that may slip a tooth still holds; why_new=tips are turned off and gears
+// lift; seam=none
+#[test]
+fn a_gear_lags_by_the_stretch_without_contact() {
+    // By hand: 24 on 18 teeth of module 1 at 21.1 mm, cos a' = 21 cos 20 / 21.1; with the tips at so many mm the flanks touch
+    // over the two pieces of the line of contact, less 21.1 sin a', of a base pitch of pi cos 20.
+    let of = pair(1.0, 20.0, [24, 18]);
+    let frames = beside(21.1, PI / 18.0);
+    let cos = 20f64.to_radians().cos();
+    let line = 21.1 * (21.0 * cos / 21.1).acos().sin();
+    let lags = |tips: [f64; 2]| {
+        let turned = [0, 1].map(|k| {
+            let gear = &of.gears[k];
+            let mut flanks = Flanks::drawn(gear);
+            flanks.kinds[0][0].r[1] = tips[k];
+            flanks
+        });
+        let off = of.off_held(
+            &frames,
+            [&turned[0], &turned[1]],
+            [-0.5, 0.5],
+            (0.0, [0.0; 2]),
+        );
+        off.map(|off| (off / 18.0).to_degrees())
+    };
+    let whole = lags([13.0, 10.0]).expect("whole teeth");
+    for (tips, held) in [
+        ([12.5, 9.5], true),
+        ([12.4, 9.4], true),
+        ([12.2, 9.2], false),
+    ] {
+        let reach = |k: usize| (tips[k] * tips[k] - [144.0, 81.0][k] * cos * cos).sqrt();
+        let ratio = (reach(0) + reach(1) - line) / (PI * cos);
+        assert!(ratio < 1.0 && (ratio > 0.55) == held, "{ratio} at {tips:?}");
+        let more = lags(tips).map(|off| off - whole);
+        assert_eq!(more.is_some(), held, "{more:?} at {tips:?}, {ratio}");
+        if let Some(more) = more {
+            assert!(
+                (more - (1.0 - ratio) * 20.0).abs() < 1e-6,
+                "{more} at {tips:?}, {ratio}"
+            );
+        }
+    }
 }
