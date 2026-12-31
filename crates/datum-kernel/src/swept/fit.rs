@@ -565,8 +565,15 @@ impl Sweep {
             std::mem::swap(&mut r.lo, &mut r.hi);
             r.inside_left = !r.inside_left;
         }
+        // Drawing to the corner can shorten a crossing that originally covered the entire wall.
+        // Keep that seam only if the new borders still cross over the same parameter interval.
+        let still_crosses = c.drawn == r.drawn
+            && c.split.is_some_and(|t| t >= c.tb - 1e-6 * (c.tb - c.ta))
+            && r.split.is_some();
         r.flat = if is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
             Some(r.e[m].map(|e| e.o))
+        } else if still_crosses && c.flat.is_some() {
+            c.flat
         } else {
             self.without_height(i, r)
         };

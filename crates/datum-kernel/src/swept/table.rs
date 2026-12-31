@@ -1131,6 +1131,27 @@ mod tests {
     }
 
     #[test]
+    fn a_redrawn_crossing_keeps_the_seam_only_while_the_borders_still_cross() -> super::super::Step
+    {
+        for crosses in [true, false] {
+            let mut s = if crosses {
+                crossing_wall(0.004, -1e-5, 0.01)?
+            } else {
+                tapered_wall(0.004, 0.01)
+            };
+            let c = &mut s.chains[0];
+            c.drawn = Some((c.ta, c.tb));
+            c.flat = Some(c.e[0].map(|e| e.o));
+            c.split = Some(c.tb);
+            s.geometry()?;
+            let c = &s.chains[0];
+            assert_eq!(c.split.is_some(), crosses);
+            assert_eq!(c.flat.is_some(), crosses);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_crossing_near_the_open_end_keeps_the_order_in_the_middle() -> super::super::Step {
         let mut s = crossing_wall(0.04, -1e-5, 0.01)?;
         s.geometry()?;
