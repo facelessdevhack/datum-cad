@@ -351,7 +351,9 @@ fn check_evaluated_design_inner(
     // Manufacturing validity (E0702, E0708): native `.datum` runs this at eval end;
     // re-checking here (deduplicated) guarantees external frontends reject steel-in-FDM
     // and unprintable FDM settings with the exact same E-codes.
-    for d in check_manufacturing(design) {
+    let of_parts = (listed.as_ref()).map(|listed| listed.design.resolver_without(&listed.replaced));
+    let resolvers = (&source.manufacturing_resolver(), of_parts.as_ref());
+    for d in crate::part_settings::unmakeable(source, listed.as_ref(), resolvers) {
         if !diagnostics.contains(&d) {
             diagnostics.push(d);
         }
@@ -503,61 +505,6 @@ fn check_evaluated_design_inner(
     diagnostics.extend(crate::dfm::check_dfm(design, emits));
 
     (deferred_obligations, listed)
-}
-
-/// Kernel-free manufacturing compatibility check (`E0702` unprintable FDM settings,
-/// `E0708` non-filament material with `fdm` process).
-fn check_manufacturing(design: &crate::ir::Design) -> Vec<Diagnostic> {
-    use crate::ir::ShapeId;
-    use crate::process::BuiltinProcess;
-    use std::collections::BTreeSet;
-
-    let resolver = design.manufacturing_resolver();
-    let mut out = Vec::new();
-    let mut reported: BTreeSet<crate::span::Span> = BTreeSet::new();
-    for i in 0..design.shapes.len() {
-        let id = ShapeId(i);
-        let pm = resolver.part(id);
-        if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
-            if let Some(shape) = design.shapes.get(i) {
-                if reported.insert(shape.span) {
-                    out.push(
-                        Diagnostic::error(
-                            format!(
-                                "this part's resolved FDM settings (the declared block, \
-                                 its assemblies' and its own) are unprintable: {msg}"
-                            ),
-                            shape.span,
-                        )
-                        .with_code("E0702"),
-                    );
-                }
-            }
-        }
-        let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
-            continue;
-        };
-        if mat.fdm_filament() {
-            continue;
-        }
-        let Some((ident, Some(span))) = resolver.material_source(id) else {
-            continue;
-        };
-        if reported.insert(span) {
-            out.push(
-                Diagnostic::error(
-                    format!(
-                        "material `{ident}` cannot be printed by `fdm` (an FDM part needs a \
-                         filament: pla, petg or abs); give the part an FDM material or \
-                         a process that can make it (`cnc_mill`, `turning`, `casting`)"
-                    ),
-                    span,
-                )
-                .with_code("E0708"),
-            );
-        }
-    }
-    out
 }
 
 /// Run the full M0 pipeline (lex → check). Convenience wrapper.

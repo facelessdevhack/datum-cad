@@ -6691,6 +6691,17 @@ impl LoweringMemo {
     }
 }
 
+/// `E0480`: a `fuse` with fewer than two solids.
+pub(crate) fn fuse_of_one(span: Span) -> Diagnostic {
+    Diagnostic::error(
+        "fuse needs at least two solids to weld into one body — a fuse of a \
+         single solid is meaningless. Pass 2+ overlapping solids, or use the \
+         solid directly.",
+        span,
+    )
+    .with_code("E0480")
+}
+
 #[cfg(test)]
 mod lowering_memo_tests {
     use super::*;
@@ -11679,13 +11690,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             self.placements.push((input, member));
         }
         if placed.len() < 2 {
-            return Err(Diagnostic::error(
-                "fuse needs at least two solids to weld into one body — a fuse of a \
-                 single solid is meaningless. Pass 2+ overlapping solids, or use the \
-                 solid directly.",
-                span,
-            )
-            .with_code("E0480"));
+            return Err(fuse_of_one(span));
         }
         // One welded body: a single n-ary boolean union (the stub folds binary fuses).
         self.memoized_boolean_result(shape, |backend| {

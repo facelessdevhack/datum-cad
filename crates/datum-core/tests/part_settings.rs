@@ -265,3 +265,25 @@ fn a_load_case_and_a_mass_read_the_kept_material() {
          obligation(mass(b) <= 1N / standard_gravity(), fdm); emit b;";
     assert_eq!(errors(mass), ["E0709"]);
 }
+
+#[test]
+fn an_assembly_is_judged_by_its_members() {
+    // The settings of an assembly are those of members that have none of their own.
+    let machined = "let a = box(10mm, 10mm, 10mm); a.process = cnc_mill;
+        let asm = assembly(a); asm.material = aluminium_6061; emit asm;";
+    accepted(machined);
+    assert_eq!(
+        errors(&machined.replace("a.process = cnc_mill;", "")),
+        ["E0708"]
+    );
+}
+
+#[test]
+fn a_fuse_of_a_list_with_one_solid_is_refused_by_check() {
+    let of = |n: usize| {
+        format!("emit fuse(..[move(box(6mm, 6mm, 6mm), i * 4mm, 0mm, 0mm) for i in 0..{n}]);")
+    };
+    accepted(&of(2));
+    assert_eq!(errors(&of(1)), ["E0480"]);
+    assert_eq!(errors(&of(0)), ["E0480"]);
+}

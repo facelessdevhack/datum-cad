@@ -48,8 +48,9 @@ use datum_core::units::Quantity;
 use datum_core::writes::{self, MadeFrom, NotWritten};
 use datum_gate::export::admit;
 use datum_gate::gate::{names_gate, Checks};
+use datum_gate::joints::{gate_verdict, joint_gate};
 use datum_gate::report::hear;
-use datum_gate::Undecided;
+use datum_gate::{laser, Undecided};
 use datum_occt::part_files::{build_parts, stage_parts, Folders, NotStaged};
 use datum_occt::{MemoryGeomCache, OcctBackend};
 use datum_param::lower::assembly::{lower_deliverable, plan_deliverable, DeliverableOptions};
@@ -926,6 +927,21 @@ impl PyDesign {
         self.shared.is_assembly()
     }
 
+    /// The same design with another of its deliverables as the one that is looked at.
+    fn at_root(&self, root: ShapeId) -> PyDesign {
+        let shared = DesignShared {
+            name: self.shared.name.clone(),
+            design: self.shared.design.clone(),
+            root,
+            source_map: self.shared.source_map.clone(),
+            made_from: self.shared.made_from.clone(),
+        };
+        let roots = self.emitted_roots.clone();
+        let mut design = PyDesign::new_internal(shared, roots, Vec::new(), None, None);
+        design.module_cache.clone_from(&self.module_cache);
+        design
+    }
+
     fn as_query_target(&self, py: Python<'_>) -> PyResult<crate::queries::QueryTarget> {
         let (shared, session) = py.detach(|| self.get_or_init_session())?;
         Ok(crate::queries::QueryTarget::Design { shared, session })
@@ -1720,7 +1736,7 @@ impl PyDesign {
         let report = discharge::discharge_with(
             &shared.design,
             &mut *sess.backend,
-            &discharge::DischargeOptions::on_emitted(vec![shared.root]),
+            &discharge::DischargeOptions::on_emitted(self.emitted_roots.clone()),
         );
 
         let mut all_diags = self.compile_diagnostics.clone();
@@ -1780,7 +1796,46 @@ impl PyDesign {
             None
         };
 
-        let passed = report.is_all_pass() && assembly_report.as_ref().is_none_or(|a| a.passed);
+        // The other deliverables of a source with several `emit`s.
+        let mut others_passed = true;
+        for &root in self.emitted_roots.iter().filter(|&&r| r != shared.root) {
+            let other = self.at_root(root);
+            let mut found = Vec::new();
+            if shared.design.manufacturing.assemblies.contains(&root) {
+                let (asm, said) = other.check_assembly_with_backend(&mut OcctBackend::new());
+                add_new(&mut all_diags, said.diagnostics);
+                report_lines.extend(said.lines);
+                others_passed &= asm.passed;
+                found = asm.failures;
+            } else if let Err(why) = other.get_or_init_session() {
+                others_passed = false;
+                found.push(why.to_string());
+            }
+            for f in found {
+                if !failures.contains(&f) {
+                    failures.push(f);
+                }
+            }
+        }
+
+        // What `datum verify` asks of every design: plates that a laser can cut, joints that are proven.
+        let (gate, said) = hear(|| {
+            let (design, roots) = (&shared.design, &self.emitted_roots[..]);
+            laser::verify(design, roots, &shared.source_map)?;
+            let (joints, orders) = gate_verdict(design, roots);
+            let undecided = Undecided::default();
+            joint_gate(&joints, &orders, &shared.source_map, false, &undecided)
+        });
+        if gate.is_err() {
+            let said = said.trim_end().to_string();
+            report_lines.push(said.clone());
+            failures.push(said);
+        }
+
+        let passed = report.is_all_pass()
+            && assembly_report.as_ref().is_none_or(|a| a.passed)
+            && others_passed
+            && gate.is_ok();
 
         let diagnostics = all_diags
             .iter()
@@ -3058,6 +3113,12 @@ impl PyDesign {
         // Perturbation checks may invoke the Python `re_eval` callback, so run while holding GIL.
         let report = self.build_dependency_report(py)?;
         let dir = Path::new(out_dir).to_path_buf();
+        let stem = stem.unwrap_or_else(|| self.effective_name());
+        if Path::new(&stem).file_name() != Some(stem.as_ref()) {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "`stem` is the name of the files in `out_dir`, without a folder; got `{stem}`"
+            )));
+        }
 
         py.detach(|| -> Result<_, GeometryError> {
             if report.has_internal_errors() {
@@ -3095,7 +3156,7 @@ impl PyDesign {
 
             let target = FusionTarget;
             let opts = EmitOptions {
-                stem: stem.unwrap_or_else(|| model_name.clone()),
+                stem,
                 scope: Scope::Assembly,
                 report: true,
                 parameters: None,

@@ -7,9 +7,15 @@
 //! [`Manufacturing::parts`] has only what the source assigns. This is read on top of it, by the evaluator and by the
 //! Python builder alike, so the order of the statements does not matter: like a name, a setting belongs to the part.
 
+use std::collections::BTreeSet;
+
 use crate::assembly::Transform;
-use crate::ir::{Design, PartSpec, Shape, ShapeId, ShapeKind};
+use crate::diag::Diagnostic;
+use crate::ir::{Design, ManufacturingResolver, PartSpec, Shape, ShapeId, ShapeKind};
+use crate::process::BuiltinProcess;
 use crate::seating::{step, Step};
+use crate::span::Span;
+use crate::taken_apart::Listed;
 
 /// The part that `shape` is another state of; `None` for a new part.
 fn changed_part(design: &Design, shape: &Shape) -> Option<ShapeId> {
@@ -163,4 +169,79 @@ impl Design {
             (None, _) => kept,
         }
     }
+}
+
+/// The parts that cannot be made as they are set: with settings of `fdm` that do not go together (`E0702`), or by `fdm`
+/// of what is no filament (`E0708`), once per assignment. Parts are the members of the assemblies, those of the groups
+/// that `listed` took apart, and what has settings of its own; an assembly is judged by its members.
+///
+/// The resolvers are the one of `design` and, with `listed`, the one of its parts.
+pub(crate) fn unmakeable(
+    design: &Design,
+    listed: Option<&Listed>,
+    (of_design, of_parts): (&ManufacturingResolver, Option<&ManufacturingResolver>),
+) -> Vec<Diagnostic> {
+    let m = &design.manufacturing;
+    let mut out = Vec::new();
+    let mut has_parent = vec![false; design.shapes.len()];
+    for a in &m.assemblies {
+        if let Some(s) = design.shapes.get(a.0) {
+            for input in &s.inputs {
+                if let Some(f) = has_parent.get_mut(input.0) {
+                    *f = true;
+                }
+            }
+        }
+    }
+    let mut reported: BTreeSet<Span> = BTreeSet::new();
+    for (shape, member) in design.shapes.iter().zip(has_parent) {
+        let id = shape.id;
+        let is_part = listed.is_some_and(|listed| listed.parts.contains(&id));
+        let is_taken_apart = listed.is_some_and(|listed| listed.replaced.contains(&id));
+        let is_asked = member || is_part || m.parts.contains_key(&id);
+        if !is_asked || is_taken_apart || m.assemblies.contains(&id) {
+            continue;
+        }
+        let resolver = of_parts.filter(|_| is_part).unwrap_or(of_design);
+        let pm = resolver.part(id);
+        // A part whose settings only clash once the declared block, its assemblies'
+        // and its own `fdm { … }` fields layer (each literal alone was consistent).
+        if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
+            if reported.insert(shape.span) {
+                out.push(
+                    Diagnostic::error(
+                        format!(
+                            "this part's resolved FDM settings (the declared block, \
+                             its assemblies' and its own) are unprintable: {msg}"
+                        ),
+                        shape.span,
+                    )
+                    .with_code("E0702"),
+                );
+            }
+        }
+        let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
+            continue;
+        };
+        if mat.fdm_filament() {
+            continue;
+        }
+        let Some((ident, Some(span))) = resolver.material_source(id) else {
+            continue;
+        };
+        if reported.insert(span) {
+            out.push(
+                Diagnostic::error(
+                    format!(
+                        "material `{ident}` cannot be printed by `fdm` (an FDM part needs a \
+                         filament: pla, petg or abs); give the part an FDM material or \
+                         a process that can make it (`cnc_mill`, `turning`, `casting`)"
+                    ),
+                    span,
+                )
+                .with_code("E0708"),
+            );
+        }
+    }
+    out
 }

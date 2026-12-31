@@ -3965,71 +3965,12 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let m = &self.design.manufacturing;
-        let mut has_parent = vec![false; self.design.shapes.len()];
-        for a in &m.assemblies {
-            if let Some(s) = self.design.shapes.get(a.0) {
-                for input in &s.inputs {
-                    if let Some(f) = has_parent.get_mut(input.0) {
-                        *f = true;
-                    }
-                }
-            }
-        }
-        let mut reported: std::collections::BTreeSet<Span> = std::collections::BTreeSet::new();
-        for (i, member) in has_parent.iter().enumerate() {
-            let id = ShapeId(i);
-            let is_part = listed.is_some_and(|listed| listed.parts.contains(&id));
-            let is_taken_apart = listed.is_some_and(|listed| listed.replaced.contains(&id));
-            let is_asked = *member || is_part || m.parts.contains_key(&id);
-            if !is_asked || is_taken_apart || m.assemblies.contains(&id) {
-                continue;
-            }
-            let of_part = of_parts.as_ref().filter(|_| is_part);
-            let resolver = of_part.unwrap_or(&of_design);
-            let pm = resolver.part(id);
-            // A part whose settings only clash once the declared block, its assemblies'
-            // and its own `fdm { … }` fields layer (each literal alone was consistent).
-            if let Some(msg) = pm.fdm.as_ref().and_then(|f| f.consistency_error()) {
-                if let Some(shape) = self.design.shapes.get(i) {
-                    if reported.insert(shape.span) {
-                        out.push(
-                            Diagnostic::error(
-                                format!(
-                                    "this part's resolved FDM settings (the declared block, \
-                                     its assemblies' and its own) are unprintable: {msg}"
-                                ),
-                                shape.span,
-                            )
-                            .with_code("E0702"),
-                        );
-                    }
-                }
-            }
-            let (Some(BuiltinProcess::Fdm), Some(mat)) = (pm.process, pm.material) else {
-                continue;
-            };
-            if mat.fdm_filament() {
-                continue;
-            }
-            let Some((ident, Some(span))) = resolver.material_source(id) else {
-                continue;
-            };
-            if reported.insert(span) {
-                out.push(
-                    Diagnostic::error(
-                        format!(
-                            "material `{}` cannot be printed by `fdm` (an FDM part needs a \
-                             filament: pla, petg or abs); give the part an FDM material or \
-                             a process that can make it (`cnc_mill`, `turning`, `casting`)",
-                            ident
-                        ),
-                        span,
-                    )
-                    .with_code("E0708"),
-                );
-            }
-        }
+        let resolvers = (&of_design, of_parts.as_ref());
+        out.extend(crate::part_settings::unmakeable(
+            &self.design,
+            listed,
+            resolvers,
+        ));
         if !out.is_empty() {
             self.diagnostics.extend(out);
             self.aborted = true;
@@ -7328,6 +7269,11 @@ impl<'a> Evaluator<'a> {
                 let mut ids = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
                     ids.push(self.arg_shape(name, argv, i, span)?);
+                }
+                // (How many a `..list` has is known only here.)
+                if ids.len() < 2 {
+                    self.diagnostics.push(crate::geom::fuse_of_one(span));
+                    return Err(Abort);
                 }
                 let id = geom_stub::fuse(&mut self.design, &ids, span);
                 Ok(Some(Value::Shape(id)))

@@ -152,6 +152,15 @@ class TestFilesOfTheDesign(unittest.TestCase):
             with self.subTest(name=name):
                 self.refused(lambda: design.export_stl(str(path)), path)
 
+    def test_the_fusion_export_stays_in_its_folder(self) -> None:
+        design = datum.compile("fn main() { process fdm; emit box(30mm, 20mm, 5mm); }")
+        beside = self.at / "bracket.ts"
+        beside.write_text("mine")
+        for stem in ("../bracket", str(self.at / "bracket"), "..", ""):
+            with self.subTest(stem=stem), self.assertRaisesRegex(ValueError, "without a folder"):
+                design.export_fusion(str(self.at / "out"), stem=stem)
+        self.assertEqual(beside.read_text(), "mine")
+
     def test_a_python_source_stays(self) -> None:
         script = self.at / "spacer.py"
         script.write_text(
@@ -308,6 +317,44 @@ UNDECIDED = {
         "a spring check is INDETERMINATE",
     ),
 }
+
+
+# One link of a chain, its socket and ball built in: nothing here proves the joint.
+LINK = """fn main() {
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 360deg, snap, pla);
+    let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let ball = move(j.ball, 30mm, 0mm, 4mm);
+    let link = fuse(move(box(40mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock, ball);
+    link.material = pla;
+    emit link;
+}"""
+
+# The second deliverable cannot be built: its hole misses it.
+SECOND = """fn main() {
+    process fdm;
+    let good = box(10mm, 10mm, 10mm);
+    let bad = cut(box(10mm, 10mm, 10mm), move(box(1mm, 1mm, 1mm), 100mm, 0mm, 0mm));
+    emit good;
+    emit bad;
+}"""
+
+
+class TestVerify(unittest.TestCase):
+    """`verify().passed` is no more than `datum verify` says."""
+
+    def test_what_the_command_does_not_pass(self) -> None:
+        for source, why in ((LINK, "INDETERMINATE"), (POCKET, "E0512"), (SECOND, "E0468")):
+            for parametric in (True, False):
+                with self.subTest(why=why, parametric=parametric):
+                    said = datum.compile(source, parametric=parametric).verify()
+                    self.assertFalse(said.passed)
+                    self.assertIn(why, "\n".join(said.failures))
+
+    def test_two_good_deliverables_pass(self) -> None:
+        source = SECOND.replace("100mm, 0mm, 0mm", "2mm, 2mm, 9.5mm")
+        said = datum.compile(source, parametric=False).verify()
+        self.assertTrue(said.passed, said.failures)
 
 
 class TestGate(unittest.TestCase):

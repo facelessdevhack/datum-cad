@@ -78,6 +78,7 @@ const OTHER_SOURCES: &[(&str, &[u8])] = &[
     ("src/geom_cache.rs", include_bytes!("geom_cache.rs")),
     ("src/measure_batch.rs", include_bytes!("measure_batch.rs")),
     ("src/pair_batch.rs", include_bytes!("pair_batch.rs")),
+    ("src/part_files.rs", include_bytes!("part_files.rs")),
     ("src/shared_meshes.rs", include_bytes!("shared_meshes.rs")),
     ("src/written.rs", include_bytes!("written.rs")),
     ("src/written/stl.rs", include_bytes!("written/stl.rs")),

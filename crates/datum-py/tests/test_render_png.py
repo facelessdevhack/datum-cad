@@ -169,6 +169,15 @@ class TestRenderPng(unittest.TestCase):
             self.assertEqual(Path(ret_path).resolve(), path_out.resolve())
             self.assertEqual(path_out.read_bytes(), raw)
 
+    def test_a_file_with_the_name_of_the_scratch_file_stays(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            mine = [Path(folder, f".view.png.datum_tmp_{os.getpid()}_{n}") for n in range(200)]
+            for path in mine:
+                path.write_text("mine")
+            self.part_design.render_png(str(Path(folder, "view.png")), views="iso", width=64, height=48)
+            self.assertEqual([path.read_text() for path in mine], ["mine"] * len(mine))
+            self.assertEqual(len(os.listdir(folder)), len(mine) + 1)
+
     def test_single_named_views_and_custom_vectors(self) -> None:
         # All named views
         iso_png = self.part_design.render_png(views="iso", width=320, height=240)

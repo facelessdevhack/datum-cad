@@ -732,19 +732,24 @@ fn write_png_atomic(target: &Target, bytes: &[u8]) -> Result<String, String> {
             })?;
         }
     }
-    let seq = TMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("render.png");
-    let tmp_name = format!(".{file_name}.datum_tmp_{pid}_{seq}");
-    let tmp_path = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-        _ => PathBuf::from(tmp_name),
+    // A new file: one of this name that is there already is somebody's.
+    let (tmp_path, mut file) = loop {
+        let seq = TMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = path.with_file_name(format!(".{file_name}.datum_tmp_{pid}_{seq}"));
+        match fs::File::create_new(&tmp_path) {
+            Ok(file) => break (tmp_path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("could not write {}: {e}", path.display())),
+        }
     };
-
-    if let Err(e) = fs::write(&tmp_path, bytes) {
+    let written = file.write_all(bytes);
+    drop(file);
+    if let Err(e) = written {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("could not write {}: {e}", path.display()));
     }
