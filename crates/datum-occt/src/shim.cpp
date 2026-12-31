@@ -1818,12 +1818,13 @@ std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
           BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0.0, 0.0, height)).Shape();
     } else {
       // Helical gear: loft progressively rotated + raised copies of the profile.
+      // One section per 7° of twist. (`GearTeeth::check_twist` allows as many as this.)
+      if (std::fabs(twist) > 5120.0 * 0.12) {
+        throw std::runtime_error(
+            "gear_prism: the twist takes more than 5120 copies of the outline");
+      }
       int sections = static_cast<int>(std::ceil(std::fabs(twist) / 0.12));
       if (sections < 2) sections = 2;
-      // Bound the loft work: ~one section per 7° of twist is plenty smooth, and a
-      // hard cap keeps a large-twist / many-tooth gear from a runaway ThruSections.
-      // (The caller also limits the helix angle, so a sane gear stays well under 64.)
-      if (sections > 64) sections = 64;
       BRepOffsetAPI_ThruSections loft(/*isSolid=*/Standard_True,
                                       /*ruled=*/Standard_True);
       // The sections are copies, so each corner goes to its own image. OCCT's check would start each section at the

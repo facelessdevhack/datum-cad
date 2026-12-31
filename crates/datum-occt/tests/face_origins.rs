@@ -109,6 +109,10 @@ census! {
     ShapeKind::Gear { .. } => gear, NONE,
         "emit spur_gear(2mm, 12, 20deg, 6mm);",
         Faces(&[(446, "Plane", "gear")]);
+    ShapeKind::RingGear { .. } => ring_gear, NONE,
+        "emit ring_gear(2mm, 12, 20deg, 6mm, 36mm);",
+        // Each tooth and its space: 2 flanks of 14 flats, 4 at the roots, 3 on the tip.
+        Faces(&[(1, "Cylinder", "ring_gear"), (2 + 12 * 35, "Plane", "ring_gear")]);
     ShapeKind::SurfacePatch { .. } => surface_patch, NONE,
         "emit \
          thicken(surface_patch([[(0mm,0mm,0mm),(10mm,0mm,0mm)],[(0mm,8mm,0mm),(10mm,8mm,2mm)]]), \

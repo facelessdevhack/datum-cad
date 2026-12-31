@@ -7214,9 +7214,42 @@ impl<'a> Evaluator<'a> {
                 let pa = self.arg_number(name, argv, 2, span)?;
                 let width = self.arg_number(name, argv, 3, span)?;
                 let helix = self.arg_number(name, argv, 4, span)?;
+                let backlash = match argv.len() {
+                    6.. => Some(self.arg_number(name, argv, 5, span)?),
+                    _ => None,
+                };
                 let design = &mut self.design;
-                let id = geom_stub::gear(design, module, teeth, pa, width, helix, None, span);
-                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4], span);
+                let id = geom_stub::gear(design, module, teeth, pa, width, helix, backlash, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4, 5], span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // A ring gear: teeth inside a disc. Its helix angle is 0 where none is given.
+            "ring_gear" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let teeth = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let width = self.arg_number(name, argv, 3, span)?;
+                let outer = self.arg_number(name, argv, 4, span)?;
+                let straight = Quantity::new(0.0, crate::units::Dimension::Angle);
+                let helix = match argv.len() {
+                    6.. => self.arg_number(name, argv, 5, span)?,
+                    _ => straight,
+                };
+                let backlash = match argv.len() {
+                    7.. => Some(self.arg_number(name, argv, 6, span)?),
+                    _ => None,
+                };
+                let design = &mut self.design;
+                let id = geom_stub::ring_gear(
+                    design, module, teeth, pa, width, outer, helix, backlash, span,
+                );
+                if self.param.is_some() {
+                    let mut src = arg_nums(argv, &[0, 1, 2, 3, 4, 5, 6]);
+                    if argv.len() < 6 {
+                        src.push(Some((straight, Sym::Const)));
+                    }
+                    self.bind_obj(IrObject::Shape(id), &src, span);
+                }
                 Ok(Some(Value::Shape(id)))
             }
             "union" => {
@@ -7519,13 +7552,9 @@ impl<'a> Evaluator<'a> {
                 let a = self.arg_shape(name, argv, 0, span)?;
                 let b = self.arg_shape(name, argv, 1, span)?;
                 match geom_stub::center_distance(&self.design, a, b) {
-                    Some(q) => Ok(Some(Value::opaque(q))),
-                    None => {
-                        self.fatal(
-                            "center_distance(...): the parts have no derivable pitch diameter",
-                            span,
-                            "E0312",
-                        );
+                    Ok(q) => Ok(Some(Value::opaque(q))),
+                    Err(why) => {
+                        self.fatal(format!("center_distance(...): {why}"), span, "E0312");
                         Err(Abort)
                     }
                 }
@@ -16407,6 +16436,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
             | "edge_between"
             | "spur_gear"
             | "helical_gear"
+            | "ring_gear"
             | "printed_thread"
             | "printed_thread_hole"
             | "printed_thread_iso"

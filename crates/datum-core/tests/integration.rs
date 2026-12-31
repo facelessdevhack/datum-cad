@@ -1134,8 +1134,13 @@ fn a_degenerate_primitive_is_rejected_alike_by_check_and_lowering() {
         ("spur_gear(-2mm, 17, 20deg, 6mm)", "E0404"),
         ("spur_gear(2mm, 17, 20deg, 6mm, -0.1mm)", "E0404"),
         ("spur_gear(2mm, 400, 20deg, 6mm, 1.58mm)", "E0404"),
+        // (It took all the memory there is, and the build died.)
+        ("spur_gear(1mm, 100000000, 20deg, 5mm)", "E0404"),
         ("spur_gear(1mm, 18, 20deg, 6mm, 0.62mm)", "E0404"),
         ("helical_gear(2mm, 17, 20deg, 6mm, 60deg)", "E0421"),
+        // Its teeth turn 512 · 0.12 rad at most: 307.2 mm at 45°.
+        ("helical_gear(1mm, 10, 20deg, 308mm, 45deg)", "E0404"),
+        ("helical_gear(1mm, 10, 20deg, 308mm, -45deg)", "E0404"),
     ] {
         let src = format!("fn main() {{ process fdm; let z = datum_z(); emit {call}; }}");
         let r = compile(&src);

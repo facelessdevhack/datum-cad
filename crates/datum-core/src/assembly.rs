@@ -965,14 +965,15 @@ pub(crate) fn relative_transform(
             let cd = conn
                 .cd_override
                 .unwrap_or_else(|| gear_center_distance(design, conn).unwrap_or(0.0));
+            let side = mesh_side(design, graph, edge, from);
             // Phase the placed gear so a tooth GAP faces the driver along the line of
             // centres (+X) — a tooth interleaves into the mate's gap (conjugate mesh).
             // Without this, only fortuitous tooth-count parities avoid a head-on tooth
             // collision; the phase makes ANY valid pair mesh (interference ~0).
-            let phase = gear_mesh_phase(design, edge, to, conn);
+            let phase = gear_mesh_phase(design, edge, to, conn, side);
             Transform {
                 rot: rot_z(phase),
-                trans: [cd, 0.0, 0.0],
+                trans: [side * cd, 0.0, 0.0],
             }
         }
         ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::FaceMate => {
@@ -1037,11 +1038,41 @@ fn rot_z(angle: f64) -> [[f64; 3]; 3] {
 /// centred on its own −X (angle π). Gap centres are at `(k+0.5)·(2π/z)`; we rotate to
 /// bring the nearest one to π — ≈0 for an odd tooth count, ±π/z for an even one.
 /// Returns 0 when the placed gear's tooth count is not derivable.
-fn gear_mesh_phase(design: &Design, edge: &AssemblyEdge, to: usize, conn: &Connector) -> f64 {
+///
+/// A ring gear has a space on +X, where what stands inside it has a tooth: neither is turned.
+/// A gear on the other side (`side` −1, [`mesh_side`]) has +X towards the driver: a gap goes
+/// there where the driver has a tooth on its −X, which an even tooth count has.
+fn gear_mesh_phase(
+    design: &Design,
+    edge: &AssemblyEdge,
+    to: usize,
+    conn: &Connector,
+    side: f64,
+) -> f64 {
     use std::f64::consts::PI;
+    let of = |i: usize| design.interfaces.get(i);
+    if let (Some(a), Some(b)) = (of(conn.a), of(conn.b)) {
+        if gear_mates(design, [a, b])
+            .iter()
+            .any(|m| matches!(m, Some(GearMate::Ring { .. })))
+        {
+            return 0.0;
+        }
+    }
     // `edge.a` was built from `conn.a`, so the placed gear's interface is whichever
     // matches `to`.
-    let to_iface = if edge.a == to { conn.a } else { conn.b };
+    let (to_iface, from_iface) = if edge.a == to {
+        (conn.a, conn.b)
+    } else {
+        (conn.b, conn.a)
+    };
+    if side < 0.0 {
+        let teeth = |i: usize| of(i).and_then(|i| gear_params(&i.signature)).map(|p| p.1);
+        return match (teeth(from_iface), teeth(to_iface)) {
+            (Some(from), Some(to)) if to >= 1.0 && from.rem_euclid(2.0) == 0.0 => PI / to,
+            _ => 0.0,
+        };
+    }
     let Some(sig) = design.interfaces.get(to_iface).map(|i| &i.signature) else {
         return 0.0;
     };
@@ -1227,15 +1258,101 @@ impl AlsoFinite for Transform {
     }
 }
 
+/// A gear as one side of a mesh, with the tooth count that its `GearMesh` interface says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GearMate {
+    /// Its teeth point outward.
+    Outside { teeth: f64 },
+    /// A ring gear: what meshes with it stands inside.
+    Ring { teeth: f64 },
+}
+
+/// The gears whose teeth `shape` is made with (not those that it is cut with).
+fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut open = vec![shape];
+    let mut gears = Vec::new();
+    while let Some(id) = open.pop() {
+        let Some(shape) = design.shapes.get(id.0).filter(|_| seen.insert(id)) else {
+            continue;
+        };
+        gears.extend(crate::gear::GearTeeth::of(&shape.kind));
+        let made = crate::seating::operands(design, shape);
+        open.extend(made.filter_map(|(how, of)| (how != crate::seating::Step::Tool).then_some(of)));
+    }
+    gears
+}
+
+/// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
+/// made with one and with no outer gear; of a part with both kinds those count that have the module and teeth of the
+/// interface.
+pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
+    sides.map(|side| {
+        let (module, teeth) = gear_params(&side.signature)?;
+        let gears = gears_in(design, side.face.shape);
+        let is_meant = |g: &&crate::gear::GearTeeth| {
+            (g.module - module).abs() < 1e-9 && f64::from(g.teeth) == teeth.round()
+        };
+        let mut meant: Vec<_> = gears.iter().filter(is_meant).collect();
+        if meant.is_empty() {
+            meant = gears.iter().collect();
+        }
+        Some(if !meant.is_empty() && meant.iter().all(|g| g.ring) {
+            GearMate::Ring { teeth }
+        } else {
+            GearMate::Outside { teeth }
+        })
+    })
+}
+
+/// On which side of member `from`, along its X, the other gear of the mesh `edge` stands: `1` or `-1`.
+///
+/// Two outer gears: on `+X`. A gear stands on the `+X` of its ring, so the ring on the `−X` of the gear, and so does
+/// every other gear that meshes with a gear in a ring: a sun, which shares the ring's axis.
+pub fn mesh_side(design: &Design, graph: &AssemblyGraph, edge: &AssemblyEdge, from: usize) -> f64 {
+    let is_ring = |edge: &AssemblyEdge, member: usize| {
+        let conn = design.connectors.get(edge.connector)?;
+        if conn.kind != ConnectorKind::GearMesh {
+            return None;
+        }
+        let of = |i: usize| design.interfaces.get(i);
+        let mates = gear_mates(design, [of(conn.a)?, of(conn.b)?]);
+        // (`edge.a` was built from `conn.a`.)
+        let mate = mates[usize::from(edge.a != member)];
+        Some(matches!(mate, Some(GearMate::Ring { .. })))
+    };
+    if is_ring(edge, from) == Some(true) {
+        return 1.0;
+    }
+    let in_a_ring = graph.edges.iter().any(|e| {
+        let other = match from {
+            f if f == e.a => e.b,
+            f if f == e.b => e.a,
+            _ => return false,
+        };
+        is_ring(e, other) == Some(true)
+    });
+    if in_a_ring {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 /// The gear-mesh center distance `module*(z_a + z_b)/2` from a [`Connector`]'s two
-/// `GearMesh` interface signatures (mm). `None` if either side is not a gear mesh
-/// with length-dimensioned module values.
+/// `GearMesh` interface signatures (mm), of a ring gear and a gear in it the difference.
+/// `None` if either side is not a gear mesh with length-dimensioned module values.
 fn gear_center_distance(design: &Design, conn: &Connector) -> Option<f64> {
-    let sig_a = &design.interfaces.get(conn.a)?.signature;
-    let sig_b = &design.interfaces.get(conn.b)?.signature;
-    let (ma, za) = gear_params(sig_a)?;
-    let (mb, zb) = gear_params(sig_b)?;
-    Some((ma * za + mb * zb) / 2.0)
+    let a = design.interfaces.get(conn.a)?;
+    let b = design.interfaces.get(conn.b)?;
+    let (ma, za) = gear_params(&a.signature)?;
+    let (mb, zb) = gear_params(&b.signature)?;
+    let twice = match gear_mates(design, [a, b]) {
+        [Some(GearMate::Ring { .. }), _] => ma * za - mb * zb,
+        [_, Some(GearMate::Ring { .. })] => mb * zb - ma * za,
+        _ => ma * za + mb * zb,
+    };
+    Some(twice / 2.0)
 }
 
 /// `(module_mm, teeth)` from a `GearMesh` signature whose module is a length.

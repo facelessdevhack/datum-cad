@@ -3,7 +3,8 @@
 //! Produces the 2D cross-section polygon of a standard full-depth involute gear in
 //! the XY plane, centred on the origin, as a closed CCW point loop. The geometry
 //! backend extrudes it — straight for a spur gear, with a progressive twist for a
-//! helical gear (see [`helix_twist`]). There is NO geometry-kernel dependency here,
+//! helical gear (see [`helix_twist`]). A ring gear is a disc less the outline of its
+//! opening ([`GearTeeth::opening`]). There is NO geometry-kernel dependency here,
 //! so the involute math is unit-tested on its own.
 //!
 //! ## The involute flank
@@ -26,8 +27,13 @@
 //!
 //! `backlash` (mm, along the pitch circle) makes every tooth that much thinner, half of it on each flank:
 //! `ψ(r)` is smaller by `backlash / (2·r_p)`. Two gears at the sum of their pitch radii then have the
-//! backlash of both as play.
+//! backlash of both as play. (A ring: its spaces are that much wider, `ψ(r)` of a space is larger by as much.)
+//!
+//! Whether two gears roll on each other without digging in: [`roll`].
 
+pub mod roll;
+
+use crate::ir::ShapeKind;
 use std::f64::consts::PI;
 
 /// The involute function `inv(a) = tan(a) − a`.
@@ -57,39 +63,257 @@ pub fn gear_radii(module: f64, teeth: u32, pressure_angle: f64) -> GearRadii {
     }
 }
 
-/// How wide (mm) the tip of a tooth stays that `backlash` thins.
-const TIP_LAND_MM: f64 = 1e-3;
+/// The least width (mm) of a tooth's tip, of the space between two roots, and of the wall round a ring's roots.
+const LEAST_MM: f64 = 1e-3;
+/// More teeth than this are not drawn: the work and the memory for a gear go with them.
+pub const MOST_TEETH: f64 = 10_000.0;
+/// How far (rad) a twisted prism turns from one drawn copy of its outline to the next at most: what
+/// [`crate::geom::GeometryBackend::gear_prism`] does.
+const LAYER_RAD: f64 = 0.12;
+/// How many of these layers a gear may have, whatever its teeth, and how many teeth all layers together. (They cost
+/// 25 s and 2 GB. A ring is cut as well, which takes twice that for each tooth.)
+const ANY_LAYERS: f64 = 64.0;
+const MOST_LAYER_TEETH: f64 = 5120.0;
 
-/// Whether every tooth can be `backlash` (mm, along the pitch circle) thinner: by half of it at most, as in a
-/// rack, and only as far as it keeps a tip. The error says what is wrong with it.
-pub fn check_backlash(
-    module: f64,
-    teeth: u32,
-    pressure_angle: f64,
-    backlash: f64,
-) -> Result<(), String> {
-    let half = PI * module / 4.0;
-    if backlash == 0.0 {
-        return Ok(());
+/// A gear as its call gives it (mm, rad): what `spur_gear`, `helical_gear` and `ring_gear` have in common. It
+/// turns about its own `+Z` and stands on `z = 0`; a tooth, in a ring a space between two teeth, is centred on `+X`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GearTeeth {
+    pub module: f64,
+    pub teeth: u32,
+    pub pressure_angle: f64,
+    pub width: f64,
+    /// The angle of the teeth to the axis at the pitch circle, positive for teeth that turn by the right hand about
+    /// `+Z` going up; 0: straight.
+    pub helix_angle: f64,
+    /// How much thinner than half of the pitch every tooth is, along the pitch circle.
+    pub backlash: f64,
+    /// Whether its teeth point inward (`ring_gear`).
+    pub ring: bool,
+}
+
+impl GearTeeth {
+    /// The gear that a shape is, by itself (not one that is in its history).
+    pub fn of(kind: &ShapeKind) -> Option<GearTeeth> {
+        let (ShapeKind::Gear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            helix_angle,
+            backlash,
+        }
+        | ShapeKind::RingGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            helix_angle,
+            backlash,
+            ..
+        }) = kind
+        else {
+            return None;
+        };
+        Some(GearTeeth {
+            module: module.value,
+            teeth: teeth.value.round() as u32,
+            pressure_angle: pressure_angle.value,
+            width: width.value,
+            helix_angle: helix_angle.value,
+            backlash: backlash.map_or(0.0, |b| b.value),
+            ring: matches!(kind, ShapeKind::RingGear { .. }),
+        })
     }
-    let r = gear_radii(module, teeth, pressure_angle);
-    let at_tip =
-        PI / (2.0 * teeth.max(1) as f64) + inv(pressure_angle) - inv((r.base / r.addendum).acos());
-    let to_a_point = 2.0 * r.pitch * at_tip - TIP_LAND_MM * r.pitch / r.addendum;
-    let most = half.min(to_a_point);
-    if backlash > 0.0 && backlash <= most {
-        return Ok(());
+
+    /// Its radii: `addendum` that of the tips, `dedendum` that of the roots. In a ring the tips are the inner ones, 1
+    /// module inside the pitch circle, but not inside the base circle, where no involute is; the roots lie 1.25
+    /// modules outside.
+    pub fn radii(&self) -> GearRadii {
+        let r = gear_radii(self.module, self.teeth, self.pressure_angle);
+        if !self.ring {
+            return r;
+        }
+        GearRadii {
+            addendum: (r.pitch - self.module).max(r.base),
+            dedendum: r.pitch + 1.25 * self.module,
+            ..r
+        }
     }
-    let why = if to_a_point < half {
-        "past that they end in a point"
-    } else {
-        "half of the tooth"
-    };
-    Err(format!(
-        "a gear's backlash (how much thinner each tooth is, along the pitch circle) must be 0 to \
-         {:.4}mm for {teeth} teeth of module {module}mm ({why}), found {backlash}mm",
-        (most.max(0.0) * 1e4).floor() / 1e4
-    ))
+
+    /// Its section as a closed CCW outline (XY, mm): of a ring the opening, whose flats touch the exact curve from
+    /// outside. So flats take from the teeth and never add to them, as those of an outer gear, whose corners lie on it.
+    pub fn outline(&self) -> Vec<(f64, f64)> {
+        if self.ring {
+            self.ring_outline(self.teeth)
+        } else {
+            involute_profile(self.module, self.teeth, self.pressure_angle, self.backlash)
+        }
+    }
+
+    /// The outline of a ring's opening round the first `drawn` of its teeth.
+    fn ring_outline(&self, drawn: u32) -> Vec<(f64, f64)> {
+        let r = self.radii();
+        let spaces = GearRadii {
+            addendum: r.dedendum,
+            dedendum: r.addendum,
+            ..r
+        };
+        let half_space = self.quarter_pitch() + self.backlash / (2.0 * r.pitch);
+        let teeth = [self.teeth, drawn];
+        outline(&spaces, teeth, self.pressure_angle, half_space, true)
+    }
+
+    /// How far (rad) it turns over its width: [`helix_twist`].
+    pub fn twist(&self) -> f64 {
+        helix_twist(self.width, self.helix_angle, self.radii().pitch)
+    }
+
+    /// Half of the angle (rad) of a tooth, and of a space, on the pitch circle without backlash.
+    fn quarter_pitch(&self) -> f64 {
+        PI / (2.0 * f64::from(self.teeth.max(1)))
+    }
+
+    /// How much more (rad) half of a tooth of an outer gear, or half of a space of a ring, has on the pitch circle than at
+    /// `radius`.
+    fn narrower_at(&self, radius: f64) -> f64 {
+        inv((self.radii().base / radius).min(1.0).acos()) - inv(self.pressure_angle)
+    }
+
+    /// The most `backlash` (mm) that leaves its teeth a tip, whatever it has.
+    fn backlash_to_a_point(&self) -> f64 {
+        let r = self.radii();
+        let narrower = self.narrower_at(r.addendum);
+        // (A tooth of a ring is what its spaces leave: narrower at its tip where they are wider. The flats of both its
+        // flanks take up to a hundredth of the module there.)
+        let (narrower, tip) = match self.ring {
+            true => (-narrower, LEAST_MM + 0.02 * self.module),
+            false => (narrower, LEAST_MM),
+        };
+        2.0 * r.pitch * (self.quarter_pitch() - narrower) - tip * r.pitch / r.addendum
+    }
+
+    /// Whether every tooth can be `backlash` thinner: by half of it at most, as in a rack, and only as far as it keeps
+    /// a tip. The error says what is wrong with it.
+    pub fn check_backlash(&self) -> Result<(), String> {
+        let GearTeeth {
+            module,
+            teeth,
+            backlash,
+            ..
+        } = *self;
+        let half = PI * module / 4.0;
+        let to_a_point = self.backlash_to_a_point();
+        let most = half.min(to_a_point);
+        if backlash == 0.0 || (backlash > 0.0 && backlash <= most) {
+            return Ok(());
+        }
+        let why = if to_a_point < half {
+            "past that they end in a point"
+        } else {
+            "half of the tooth"
+        };
+        Err(format!(
+            "a gear's backlash (how much thinner each tooth is, along the pitch circle) must be 0 to \
+             {:.4}mm for {teeth} teeth of module {module}mm ({why}), found {backlash}mm",
+            (most.max(0.0) * 1e4).floor() / 1e4
+        ))
+    }
+
+    /// Whether its teeth can be drawn as far as they turn over its width. The error names the most.
+    pub fn check_twist(&self) -> Result<(), String> {
+        // (What cuts a ring's teeth reaches past both its faces.)
+        let (drawn, in_all) = match self.ring {
+            true => (self.width + 2.0 * self.past(), MOST_LAYER_TEETH / 2.0),
+            false => (self.width, MOST_LAYER_TEETH),
+        };
+        let layers = (in_all / f64::from(self.teeth.max(1)))
+            .floor()
+            .max(ANY_LAYERS);
+        let most = LAYER_RAD * layers * self.width / drawn;
+        if self.twist().abs() <= most {
+            return Ok(());
+        }
+        Err(format!(
+            "the teeth of a gear with {} teeth and this width turn by at most {:.1}° from one face to the other, \
+             these turn by {:.1}°: make it narrower, or its helix angle smaller",
+            self.teeth,
+            (most.to_degrees() * 10.0).floor() / 10.0,
+            self.twist().abs().to_degrees()
+        ))
+    }
+
+    /// Whether a ring with these teeth and the outer diameter `outer_d` (mm) can be: spaces that are open down to the
+    /// roots and a wall round them. The error says what is wrong. (Its teeth keep a tip where its spaces are open, but
+    /// for the `backlash`: [`Self::check_backlash`].)
+    pub fn check_ring(&self, outer_d: f64) -> Result<(), String> {
+        let teeth = self.teeth;
+        let angle = self.pressure_angle.to_degrees();
+        let r = self.radii();
+        let half_space = self.quarter_pitch() + self.backlash / (2.0 * r.pitch);
+        let half_at_root = half_space - self.narrower_at(r.dedendum);
+        if 2.0 * r.dedendum * half_at_root < LEAST_MM {
+            return Err(format!(
+                "the spaces of a ring gear with {teeth} teeth at a pressure angle of {angle:.4}° close before \
+                 they reach its roots: give it more teeth or a smaller pressure angle"
+            ));
+        }
+        // (All its teeth are the same.)
+        let opening = self.opening_round(1);
+        let widest = opening.outline.iter().map(|p| p.0.hypot(p.1));
+        let least = 2.0 * (widest.fold(0.0, f64::max) + LEAST_MM);
+        if outer_d < least {
+            return Err(format!(
+                "a ring gear with {teeth} teeth of module {}mm needs an outer diameter of more than {:.3}mm, where its \
+                 roots are (and a wall beside them), found {outer_d}mm",
+                self.module,
+                (least * 1e3).ceil() / 1e3
+            ));
+        }
+        Ok(())
+    }
+
+    /// What a disc of its width loses to be this ring. It reaches past both faces.
+    pub fn opening(&self) -> Opening {
+        self.opening_round(self.teeth)
+    }
+
+    /// How far (mm) the cutter of a ring reaches past each of its faces.
+    fn past(&self) -> f64 {
+        (0.1 * self.width).max(1.0)
+    }
+
+    fn opening_round(&self, drawn: u32) -> Opening {
+        let past = self.past();
+        let height = self.width + 2.0 * past;
+        let per_mm = self.twist() / self.width;
+        let twist = per_mm * height;
+        let layers = (twist.abs() / LAYER_RAD).ceil().max(2.0);
+        // Half way between two copies of the outline the walls stand this much nearer to the axis.
+        let nearer = (twist / layers / 2.0).cos();
+        Opening {
+            outline: self
+                .ring_outline(drawn)
+                .into_iter()
+                .map(|(x, y)| (x / nearer, y / nearer))
+                .collect(),
+            height,
+            twist,
+            foot: -past,
+            turn: -per_mm * past,
+        }
+    }
+}
+
+/// The teeth and the hole of a ring gear as one body: `outline` drawn up by `height` and turned by `twist` on the way,
+/// its lower end at `z = foot` turned by `turn` (mm, rad).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    pub outline: Vec<(f64, f64)>,
+    pub height: f64,
+    pub twist: f64,
+    pub foot: f64,
+    pub turn: f64,
 }
 
 /// Generate the closed CCW cross-section polygon (XY, millimetres) of a standard
@@ -104,10 +328,22 @@ pub fn involute_profile(
     backlash: f64,
 ) -> Vec<(f64, f64)> {
     let teeth = teeth.max(1);
-    let z = teeth as f64;
     let r = gear_radii(module, teeth, pressure_angle);
-    // Half tooth-thickness angle at the pitch circle.
-    let half_pitch = PI / (2.0 * z) - backlash / (2.0 * r.pitch);
+    let half_tooth = PI / (2.0 * teeth as f64) - backlash / (2.0 * r.pitch);
+    outline(&r, [teeth; 2], pressure_angle, half_tooth, false)
+}
+
+/// The first `drawn` of `teeth` teeth that point outward from `r.dedendum` to `r.addendum` as a CCW outline, closed where
+/// all are drawn; `half_pitch` (rad): half of one on the pitch circle. Its corners lie on the exact curves; `outside`: its flats touch them from outside.
+fn outline(
+    r: &GearRadii,
+    [teeth, drawn]: [u32; 2],
+    pressure_angle: f64,
+    half_pitch: f64,
+    outside: bool,
+) -> Vec<(f64, f64)> {
+    let teeth = teeth.max(1);
+    let z = teeth as f64;
     let inv_a = inv(pressure_angle);
 
     // Half-angle from a tooth centreline to its flank at radius `rad` (>= base).
@@ -126,22 +362,49 @@ pub fn involute_profile(
     let flank_radii: Vec<f64> = (0..=n_flank)
         .map(|i| r_start + (r.addendum - r_start) * (i as f64 / n_flank as f64))
         .collect();
+    let polar = |rad: f64, a: f64| (rad * a.cos(), rad * a.sin());
+
+    // How far (rad) the corner at each of these radii goes out: at least as far as the flats beside it lie inside
+    // the curve.
+    let mut out = [0.0_f64; 15];
+    if outside {
+        let inside = |k: usize| {
+            let [p, q] = [flank_radii[k], flank_radii[k + 1]].map(|rad| polar(rad, psi(rad)));
+            (1..8)
+                .map(|i| {
+                    let t = i as f64 / 8.0;
+                    let (x, y) = (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
+                    psi(x.hypot(y)) - y.atan2(x)
+                })
+                .fold(0.0, f64::max)
+        };
+        for k in 0..n_flank {
+            let by = inside(k);
+            out[k] = out[k].max(by);
+            out[k + 1] = by;
+        }
+    }
+    let flank: Vec<(f64, f64)> = flank_radii
+        .iter()
+        .zip(out)
+        .map(|(&rad, out)| (rad, psi(rad) + out))
+        .collect();
+    // The corners inside an arc cut into `flats` of this angle (rad).
+    let arc_radius = |rad: f64, flat: f64| if outside { rad / flat.cos() } else { rad };
 
     let ang_pitch = 2.0 * PI / z;
-    let polar = |rad: f64, a: f64| (rad * a.cos(), rad * a.sin());
     let mut pts: Vec<(f64, f64)> = Vec::new();
 
-    for k in 0..teeth {
+    for k in 0..drawn {
         let theta = k as f64 * ang_pitch; // this tooth's centreline angle
-        let psi_root = psi(r_start).max(0.0);
-        let psi_tip = psi(r.addendum);
+        let psi_root = (psi(r_start) + out[0]).max(0.0);
+        let psi_tip = psi(r.addendum) + out[n_flank];
 
         // Leading (−) flank, root -> tip: polar angle theta − ψ(r), increasing.
         if r.dedendum < r_start {
             pts.push(polar(r.dedendum, theta - psi_root)); // radial root point
         }
-        for &rad in &flank_radii {
-            let p = psi(rad);
+        for &(rad, p) in &flank {
             if p <= 0.0 {
                 break; // pointed tooth: flanks already met
             }
@@ -149,14 +412,14 @@ pub fn involute_profile(
         }
         // Tip land arc: interior points from −ψ_tip to +ψ_tip at the tip radius.
         if psi_tip > 0.0 {
+            let rad = arc_radius(r.addendum, 2.0 * psi_tip / n_tip as f64);
             for i in 1..n_tip {
                 let a = -psi_tip + 2.0 * psi_tip * (i as f64 / n_tip as f64);
-                pts.push(polar(r.addendum, theta + a));
+                pts.push(polar(rad, theta + a));
             }
         }
         // Trailing (+) flank, tip -> root: polar angle theta + ψ(r), increasing.
-        for &rad in flank_radii.iter().rev() {
-            let p = psi(rad);
+        for &(rad, p) in flank.iter().rev() {
             if p <= 0.0 {
                 continue;
             }
@@ -169,9 +432,10 @@ pub fn involute_profile(
         let next = (k + 1) as f64 * ang_pitch;
         let from = theta + psi_root;
         let to = next - psi_root;
+        let rad = arc_radius(r.dedendum, (to - from) / n_root as f64);
         for i in 1..n_root {
             let a = from + (to - from) * (i as f64 / n_root as f64);
-            pts.push(polar(r.dedendum, a));
+            pts.push(polar(rad, a));
         }
     }
     pts
@@ -247,6 +511,44 @@ mod tests {
             }
         }
         assert_eq!(tips as u32, teeth, "one tip per tooth, got {tips}");
+    }
+
+    // Value: protects=the opening of every ring that is accepted, with the most backlash too, goes once round the axis
+    // and never back: its teeth keep a tip as they are drawn; fails_when=the flats of two flanks meet before the tip and
+    // the outline crosses itself; why_new=`ring_gear` is new; seam=none
+    #[test]
+    fn the_opening_of_a_ring_goes_round_once() {
+        let mut thinnest = f64::INFINITY;
+        let mut rings = 0;
+        for (module, teeth) in [0.3, 1.0, 5.0, 20.0]
+            .into_iter()
+            .flat_map(|m| [7, 9, 12, 20, 33, 34, 60, 200, 900].map(|teeth| (m, teeth)))
+        {
+            for angle in [8.0_f64, 14.5, 20.0, 25.0, 30.0, 35.0, 45.0] {
+                let mut ring = GearTeeth {
+                    module,
+                    teeth,
+                    pressure_angle: angle.to_radians(),
+                    width: 5.0,
+                    helix_angle: 0.0,
+                    backlash: 0.0,
+                    ring: true,
+                };
+                ring.backlash = ring.backlash_to_a_point().min(PI * module / 4.0);
+                if ring.check_backlash().and(ring.check_ring(1e9)).is_err() {
+                    continue;
+                }
+                rings += 1;
+                let outline = ring.outline();
+                let next = outline.iter().cycle().skip(1);
+                for (a, b) in outline.iter().zip(next) {
+                    let forward = (a.0 * b.1 - a.1 * b.0) / a.0.hypot(a.1);
+                    thinnest = thinnest.min(forward / module);
+                }
+            }
+        }
+        assert!(rings > 100, "{rings}");
+        assert!(thinnest > 0.0, "{thinnest}");
     }
 
     #[test]
