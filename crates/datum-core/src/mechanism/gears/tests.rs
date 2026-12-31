@@ -289,6 +289,7 @@ fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
             ring: false,
         },
         worm: None,
+        bevel: None,
     };
     let drive = GearDrive {
         gears: [gear; 2],

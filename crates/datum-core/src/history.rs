@@ -315,6 +315,7 @@ pub(crate) fn construction_frame(
             | ShapeKind::Gear { .. }
             | ShapeKind::RingGear { .. }
             | ShapeKind::Worm { .. }
+            | ShapeKind::BevelGear { .. }
             | ShapeKind::ImportedSolid { .. }
             | ShapeKind::Opaque => break,
             // Every other op keeps its base operand's coordinates.

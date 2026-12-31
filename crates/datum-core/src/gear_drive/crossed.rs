@@ -801,19 +801,7 @@ pub(super) fn misfit(drive: &GearDrive, frames: &[Transform; 2]) -> Option<Misfi
     if least([true; 2]) < 1.0 {
         return wrong(beside_the_faces(drive, frames, least([true, false]) < 1.0));
     }
-    let play = 0.5 * sits.play.max(0.0);
-    (sits.phase.abs() > play + ON_GEAR_MM).then(|| {
-        let part = sits.phase.abs() / (PI * module);
-        let why = format!(
-            "a tooth stands {:.4}mm ({part:.3} of a tooth pitch, across the teeth) off the middle of the other gear's gap, more \
-             than the {play:.4}mm that the play leaves{}. Turn the second gear by {:.4}° about its own axis (`rotate(gear, 0, \
-             0, 1, …)` before it is moved)",
-            sits.phase.abs(),
-            if part > 0.35 { ": a tooth on a tooth" } else { "" },
-            sits.repair.to_degrees()
-        );
-        ("E0527", why)
-    })
+    super::phase_misfit(sits.phase, PI * module, sits.play, sits.repair, true)
 }
 
 /// What is told of teeth that do not lie along each other, by the angle `tilt`.

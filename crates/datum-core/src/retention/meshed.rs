@@ -68,10 +68,7 @@ impl Rooms {
             let sign = if moves == far { 1.0 } else { -1.0 };
             // The way of the second gear's side as one along either axis, and what is left between the shafts. (Moved along
             // the first axis it is as if the first gear slid back.)
-            let along = [
-                -sign * dot(cross(room.d, axes[1]), square) / sine,
-                sign * dot(cross(axes[0], room.d), square) / sine,
-            ];
+            let along = crate::gear_drive::axial_travel(axes, room.d).map(|d| d * sign);
             for (slid, up) in slid.iter_mut().zip(along) {
                 let ends = room.along.map(|s| s * up);
                 *slid = [
@@ -197,6 +194,9 @@ pub(super) fn trains(
 /// ([`crate::gear_drive::GearDrive::off_held`]).
 fn off_in(design: &Design, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Option<f64> {
     let drive = design.gear_drives.get(way.drive)?;
+    if let Some(pair) = drive.bevel_pair() {
+        return pair.off_held(&way.frames, [&flanks[0], &flanks[1]], rooms.across(way)?);
+    }
     if drive.crosses(&way.frames) {
         let slides = rooms.across(way)?;
         return drive.off_held_across(&way.frames, [&flanks[0], &flanks[1]], way.turn, slides);

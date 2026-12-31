@@ -65,6 +65,7 @@ pub(crate) fn check(
                 .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend));
         }
         let (teeth, flanks) = match read(drive, &way, &meshes, placements) {
+            Ok((flanks, Across::Cones(pair))) => (teeth_on_cones(pair, &way, &flanks), None),
             Ok((flanks, Across::Outlines(outlines))) => {
                 (teeth_of(drive, &way, (&flanks, &outlines)), Some(flanks))
             }
@@ -287,7 +288,8 @@ fn said(way: &Way, status: Status, contact_ratio: Option<f64>, detail: String) -
 }
 
 /// What two finished gears are beside their flanks.
-enum Across {
+enum Across<'a> {
+    Cones(super::bevel::Pair<'a>),
     /// On parallel axes.
     Outlines([Outline; 2]),
     /// On crossed shafts.
@@ -295,12 +297,12 @@ enum Across {
 }
 
 /// The flanks of both gears of `way` on the finished parts and what they are beside these, or why they cannot be read.
-fn read(
-    drive: &GearDrive,
+fn read<'a>(
+    drive: &'a GearDrive,
     way: &Way,
     meshes: &BTreeMap<usize, Result<TriMesh, String>>,
     placements: &[Option<Transform>],
-) -> Result<([Flanks; 2], Across), String> {
+) -> Result<([Flanks; 2], Across<'a>), String> {
     let of = |side: usize| {
         let m = way.members[side];
         let mesh = match meshes.get(&m) {
@@ -311,6 +313,9 @@ fn read(
             )),
             None => Err("a gear is not built".to_string()),
         }?;
+        if drive.gears[side].bevel.is_some() && mesh.tris.is_empty() {
+            return Err("the finished bevel gear has no surface mesh to read".into());
+        }
         let at = placements.get(m).copied().flatten();
         let own = at
             .ok_or("a gear has no place in the assembly")?
@@ -321,6 +326,9 @@ fn read(
     let flanks = of
         .each_ref()
         .map(|(gear, mesh, own)| Flanks::of(gear, mesh, own));
+    if let Some(pair) = drive.bevel_pair() {
+        return Ok((flanks, Across::Cones(pair)));
+    }
     if drive.crosses(&way.frames) {
         let body = |side: usize| {
             let (gear, mesh, own) = &of[side];
@@ -334,6 +342,20 @@ fn read(
         section::outline(gear, mesh, own, &rooms[side])
     };
     Ok((flanks, Across::Outlines([outline(0), outline(1)])))
+}
+
+fn teeth_on_cones(pair: super::bevel::Pair<'_>, way: &Way, flanks: &[Flanks; 2]) -> Teeth {
+    let ratio = match pair.hold(&way.frames, [&flanks[0], &flanks[1]], way.turn) {
+        Ok(Hold::Whole { ratio, .. }) => ratio,
+        Ok(other) => return holds_not(way, other),
+        Err(why) => return said(way, Status::Indeterminate, None, why),
+    };
+    let [small, large] = pair.play_at_ends(&way.frames);
+    let detail = format!(
+        "the finished bevel teeth hold each other {}: virtual spur contact ratio {ratio:.2}, play {large:.3}mm at the large end and {small:.3}mm at the small end",
+        over(way)
+    );
+    said(way, Status::Pass, Some(ratio), detail)
 }
 
 fn teeth_of(

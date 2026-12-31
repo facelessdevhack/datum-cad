@@ -410,3 +410,159 @@ fn a_worm_turns_the_helical_gear_of_its_lead_angle() {
         assert!(common > 1.0, "{common}");
     }
 }
+
+// Value: protects=a bevel gear is the textbook's: the volume of the spherical involute (integrated outside of datum) between
+// two planes for each tooth, across the pitch cone in its middle, the tip of the cone in the origin, a tooth on +X, the outer diameter `module · (teeth + 2 · cos(cone angle))`;
+// fails_when=the module is taken in the middle of the teeth, the width along the axis, the teeth roll in a plane instead of on a
+// sphere, or the teeth end across the axis; why_new=`bevel_gear` is new; seam=the kernel's volume and distance; no_claim=how two
+// mesh (below)
+#[test]
+fn a_bevel_gear_has_the_teeth_of_the_textbook() {
+    for (gear, volume) in [
+        ("bevel_gear(1mm, 18, 20deg, 4mm, 45deg)", 637.4355),
+        (
+            "bevel_gear(2mm, 14, 20deg, 8mm, 26.565051177deg)",
+            3581.2992,
+        ),
+        (
+            "bevel_gear(2mm, 28, 20deg, 8mm, 63.434948823deg)",
+            9699.1262,
+        ),
+        ("bevel_gear(1.5mm, 20, 25deg, 5mm, 30deg, 0.1mm)", 2754.5821),
+    ] {
+        let shapes = format!("    let g = {gear};\n    emit g;");
+        let got = measured(&shapes, &["volume(g) >= 1mm * 1mm * 1mm"])[0];
+        // (The flats of the teeth lie inside.)
+        assert!(
+            (-5e-4..0.0).contains(&(got / volume - 1.0)),
+            "{gear}: {got}, right is {volume}"
+        );
+    }
+    // 18 teeth at 45°: the pitch circle 9 mm from the axis and 9 mm above the tip of the cone. The tips of the teeth are 1 mm
+    // further along the back cone, the roots 1.25 mm the other way; both ends are smaller by 4 / 12.728 at the front.
+    let along = 0.5f64.sqrt();
+    let tip = [9.0 + along, 9.0 - along];
+    let front = 1.0 - 4.0 / (9.0 / along);
+    let above = 9.0 + 1.25 * along;
+    // A thin plate 0.05 mm above the back, one as far below the middle of the front, and a small block as far outside the tip of
+    // the tooth on +X, along its back cone.
+    let shapes = format!(
+        "    let g = bevel_gear(1mm, 18, 20deg, 4mm, 45deg);
+            let back = move(cylinder(4mm, 0.1mm, z), 0mm, 0mm, {}mm);
+            let front = move(cylinder(4mm, 0.1mm, z), 0mm, 0mm, {}mm);
+            let block = move(rotate(box(0.1mm, 0.02mm, 0.1mm), 0, 1, 0, 45deg), {}mm, -0.01mm, {}mm);
+            emit union(g, back, front, block);",
+        above + 0.05,
+        front * above - 0.15,
+        tip[0] + 0.05 * along,
+        tip[1] - 0.05 * along
+    );
+    let whats = ["back", "front", "block"].map(|x| format!("clearance(g, {x}) >= 0mm"));
+    let whats = whats.each_ref().map(String::as_str);
+    for (gap, what) in measured(&shapes, &whats).into_iter().zip(whats) {
+        assert!((gap - 0.05).abs() < 1e-3, "{what}: {gap}");
+    }
+}
+
+/// What the kernel measures as `what(a, b)` at these places (parts of a tooth pitch) of two bevel gears of module 1 whose shafts
+/// meet at `shafts` degrees, 5 mm wide, both thinned by `backlash`: the first on `+Z`, the tips of both cones in the origin.
+/// `sense`: 1 where the second one turns as the teeth of the first one push it.
+fn bevel_pair(what: &str, teeth: [u32; 2], shafts: f64, sense: f64, places: &[f64]) -> Vec<f64> {
+    let [a, b] = teeth.map(f64::from);
+    // The pitch cones roll on each other: sin(first) / sin(second) = a / b, and both angles make up that of the shafts.
+    let angle = shafts.to_radians();
+    let first = angle.sin().atan2(b / a + angle.cos()).to_degrees();
+    let mut shapes = format!(
+        "    let a = bevel_gear(1mm, {a}, 20deg, 5mm, {first}deg, 0.1mm);
+            let b = bevel_gear(1mm, {b}, 20deg, 5mm, {}deg, 0.1mm);\n",
+        shafts - first
+    );
+    let mut whats = Vec::new();
+    for (k, place) in places.iter().enumerate() {
+        let turn = 360.0 / a * place;
+        // The second one has a space where the first one has its tooth on +X: on its own -X.
+        let space = if teeth[1].is_multiple_of(2) {
+            180.0 / b
+        } else {
+            0.0
+        };
+        shapes += &format!(
+            "    let a{k} = rotate(a, 0, 0, 1, {turn}deg);
+                let b{k} = rotate(rotate(b, 0, 0, 1, {}deg), 0, 1, 0, {shafts}deg);\n",
+            space - sense * turn * a / b
+        );
+        whats.push(what.replace("(a, b)", &format!("(a{k}, b{k})")));
+    }
+    let all: Vec<_> = (0..places.len()).map(|k| format!("a{k}, b{k}")).collect();
+    shapes += &format!("    emit union({});", all.join(", "));
+    let whats: Vec<&str> = whats.iter().map(String::as_str).collect();
+    measured(&shapes, &whats)
+}
+
+// Value: protects=two bevel gears whose cone angles make up the angle of the shafts, and whose sines are as their teeth, roll on
+// each other with the tips of their cones in one point: apart by the play of the textbook at every place of a tooth pitch;
+// fails_when=the teeth do not roll on the sphere, the flats dig in, or the backlash is taken elsewhere than at the large
+// end; why_new=`bevel_gear` is new; seam=the kernel's distance and common volume; no_claim=contact ratio
+#[test]
+fn two_bevel_gears_roll_with_their_cones_tip_to_tip() {
+    let places = [0.0, 0.25, 0.5, 0.75];
+    for (teeth, shafts) in [
+        ([18, 18], 90.0),
+        ([14, 28], 90.0),
+        ([17, 23], 60.0),
+        ([17, 30], 100.0),
+    ] {
+        // Each flank has half of the play of both, 0.1 mm at the large end; across the flanks it is shorter by cos 20°, and at
+        // the small end smaller as everything is.
+        let [a, b] = teeth.map(f64::from);
+        let angle = f64::to_radians(shafts);
+        let distance = a / 2.0 / angle.sin().atan2(b / a + angle.cos()).sin();
+        let right = 0.1 * (1.0 - 5.0 / distance) * 20f64.to_radians().cos();
+        for gap in bevel_pair("clearance(a, b) >= 0mm", teeth, shafts, 1.0, &places) {
+            assert!(
+                (-1e-4..2e-3).contains(&(gap - right)),
+                "{teeth:?} at {shafts}°: {gap}, right is {right}"
+            );
+        }
+        let wrong = bevel_pair(
+            "interference(a, b) <= 1.0",
+            teeth,
+            shafts,
+            -1.0,
+            &[0.25, 0.75],
+        );
+        assert!(
+            wrong.iter().all(|&common| common >= 12.0),
+            "{teeth:?} at {shafts}°: {wrong:?}"
+        );
+    }
+}
+
+// Value: protects=the module and both backlashes are measured at the large end;
+// fails_when=the gap across the flanks does not taper; why_new=bevel drive; seam=kernel
+#[test]
+fn small_end_gaps_of_bevel_pairs() {
+    // At the toe: half the sum of the backlashes times (1 - width/R) cos 20°.
+    // Split the thinning unequally without changing the sum.
+    for (a, b, shafts, cone, module, width, gap) in [
+        (18, 18, 90.0, 45.0, 1, 4, 0.0644),
+        (14, 28, 90.0, 26.565051177, 2, 8, 0.1399),
+        (17, 23, 60.0, 25.050389317, 1, 5, 0.0706),
+        (17, 30, 100.0, 31.756024405, 1, 5, 0.0649),
+    ] {
+        let phase = if b % 2 == 0 {
+            180.0 / f64::from(b)
+        } else {
+            0.0
+        };
+        let src = format!(
+            "let a = bevel_gear({module}mm, {a}, 20deg, {width}mm, {cone}deg, 0.08mm * {module});
+             let wheel = bevel_gear({module}mm, {b}, 20deg, {width}mm, {}deg, 0.12mm * {module});
+             let b = rotate(rotate(wheel, 0, 0, 1, {phase}deg), 0, 1, 0, {shafts}deg);
+             emit union(a, b);",
+            shafts - cone
+        );
+        let actual = measured(&src, &["clearance(a, b) >= 0mm"])[0];
+        assert!((actual - gap).abs() < 0.002, "{a} on {b}: {actual}");
+    }
+}

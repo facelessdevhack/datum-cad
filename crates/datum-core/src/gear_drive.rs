@@ -2,18 +2,20 @@
 //!
 //! What the two gears are ([`GearDrive`]), where and how they touch ([`Pitch`]) and what keeps them from
 //! meshing ([`Misfit`]). A kind of pair is a file of its own that answers these two questions: gears on parallel axes
-//! ([`parallel`]) and on shafts that cross ([`crossed`]). How a train of them turns: [`crate::mechanism::gears`].
+//! ([`parallel`]), shafts that cross ([`crossed`]) and intersecting axes ([`bevel`]). How a train of them turns: [`crate::mechanism::gears`].
 //!
 //! Frames: a gear's own frame is that of `spur_gear` (axis on `+Z`, face from `z = 0` to its width,
 //! the middle of tooth 0 on `+X`). Lengths in mm, angles in rad.
 
 use crate::assembly::Transform;
 use crate::collide::{cross, dot, sub};
+use crate::gear::bevel::BevelGear;
 use crate::gear::worm::Worm;
 use crate::gear::{AnyGear, GearRadii, GearTeeth, Section};
 use crate::ir::ShapeId;
 use crate::span::Span;
 
+pub(crate) mod bevel;
 pub(crate) mod crossed;
 pub(crate) mod flanks;
 mod held;
@@ -29,8 +31,19 @@ pub use crate::mechanism::gears::turns_with;
 /// by how far it moves the gear's farthest point.
 pub const ON_GEAR_MM: f64 = crate::path_rail::ON_RACK_MM;
 
+/// Relative travel of the second shaft resolved along two nonparallel axes (mm).
+/// Positive means a gear moves along its own +Z, away from the intersection.
+pub(crate) fn axial_travel([u, v]: [[f64; 3]; 2], by: [f64; 3]) -> [f64; 2] {
+    let square = cross(u, v);
+    let sine2 = dot(square, square);
+    [
+        -dot(cross(by, v), square) / sine2,
+        dot(cross(u, by), square) / sine2,
+    ]
+}
+
 /// One gear of a `gear_drive`, with the numbers it is drawn from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Gear {
     /// The gear, before the moves that place it in its part.
     pub shape: ShapeId,
@@ -39,6 +52,21 @@ pub struct Gear {
     /// Its teeth by the numbers in its own plane; of a worm those across its axis.
     pub form: GearTeeth,
     pub worm: Option<Worm>,
+    pub bevel: Option<BevelGear>,
+}
+
+impl std::fmt::Debug for Gear {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut gear = f.debug_struct("Gear");
+        gear.field("shape", &self.shape)
+            .field("operand", &self.operand)
+            .field("form", &self.form)
+            .field("worm", &self.worm);
+        if let Some(bevel) = self.bevel {
+            gear.field("bevel", &bevel);
+        }
+        gear.finish()
+    }
 }
 
 impl std::ops::Deref for Gear {
@@ -50,27 +78,47 @@ impl std::ops::Deref for Gear {
 
 impl Gear {
     pub fn new(shape: ShapeId, operand: ShapeId, gear: AnyGear) -> Gear {
-        let (form, worm) = match gear {
-            AnyGear::Round(gear) => (gear, None),
-            AnyGear::Worm(worm) => (worm.across(), Some(worm)),
+        let (form, worm, bevel) = match gear {
+            AnyGear::Round(gear) => (gear, None, None),
+            AnyGear::Worm(worm) => (worm.across(), Some(worm), None),
+            AnyGear::Bevel(b) => (
+                GearTeeth {
+                    module: b.module,
+                    teeth: b.teeth,
+                    pressure_angle: b.pressure_angle,
+                    width: b.width,
+                    helix_angle: 0.0,
+                    backlash: b.backlash,
+                    ring: false,
+                },
+                None,
+                Some(b),
+            ),
         };
         Gear {
             shape,
             operand,
             form,
             worm,
+            bevel,
         }
     }
 
     pub fn radii(&self) -> GearRadii {
+        if let Some(b) = self.bevel {
+            return AnyGear::Bevel(b).radii();
+        }
         self.worm.map_or(self.form.radii(), |worm| worm.radii())
     }
 
     /// The radii over which its flanks are involutes at every height.
     pub fn flank_reach(&self) -> [f64; 2] {
-        let of_worm = |radii: GearRadii| [radii.dedendum.max(radii.base), radii.addendum];
+        let reach = |radii: GearRadii| [radii.dedendum.max(radii.base), radii.addendum];
+        if let Some(b) = self.bevel {
+            return reach(b.radii());
+        }
         match self.worm {
-            Some(worm) => of_worm(worm.radii()),
+            Some(worm) => reach(worm.radii()),
             None => self.form.flank_reach(),
         }
     }
@@ -88,6 +136,9 @@ impl Gear {
 
     /// [`GearTeeth::stands_back`]. (A worm is not built of flats.)
     pub fn stands_back(&self) -> f64 {
+        if let Some(b) = self.bevel {
+            return b.flats() * b.pressure_angle.cos();
+        }
         self.worm.map_or(self.form.stands_back(), |_| 0.0)
     }
 
@@ -97,6 +148,9 @@ impl Gear {
 
     /// The farthest point of its teeth from its frame's origin.
     pub fn reach(&self) -> f64 {
+        if let Some(b) = self.bevel {
+            return b.cone_distance().hypot(2.0 * b.module);
+        }
         let radii = self.radii();
         radii.addendum.max(radii.dedendum).hypot(self.width)
     }
@@ -131,6 +185,25 @@ pub(crate) struct Pitch {
 /// The code of what keeps two gears from meshing, and what the message says after "`gear_drive`: ".
 pub(crate) type Misfit = (&'static str, String);
 
+/// Offset and pitch in mm. The repair turns the second gear about its own +Z (rad).
+fn phase_misfit(offset: f64, pitch: f64, play: f64, repair: f64, across: bool) -> Option<Misfit> {
+    let play = 0.5 * play.max(0.0);
+    let offset = offset.abs();
+    (offset > play + ON_GEAR_MM).then(|| {
+        let part = offset / pitch;
+        let plane = if across { ", across the teeth" } else { "" };
+        let on_tooth = if across { part > 0.35 } else { offset > 0.35 * pitch };
+        let why = format!(
+            "a tooth stands {offset:.4}mm ({part:.3} of a tooth pitch{plane}) off the middle of the other gear's gap, more \
+             than the {play:.4}mm that the play leaves{}. Turn the second gear by {:.4}° about its own axis \
+             (`rotate(gear, 0, 0, 1, …)` before it is moved)",
+            if on_tooth { ": a tooth on a tooth" } else { "" },
+            repair.to_degrees()
+        );
+        ("E0527", why)
+    })
+}
+
 impl Pitch {
     /// Which way each gear turns about its own `+Z` to push along the normal. Their teeth pass at one speed:
     /// `teeth · sense · turn` against the part that carries both axes is the same for both.
@@ -149,6 +222,16 @@ impl GearDrive {
     /// What the numbers of the two gears say by themselves, however they stand: why no such gears mesh.
     pub(crate) fn unlike(&self) -> Option<String> {
         let [a, b] = &self.gears;
+        if a.bevel.is_some() != b.bevel.is_some() {
+            let other = if a.bevel.is_none() { a } else { b };
+            let name = other
+                .worm
+                .map_or(AnyGear::Round(other.form), AnyGear::Worm)
+                .word();
+            return Some(format!(
+                "a `bevel_gear` meshes with another `bevel_gear`, not a `{name}`"
+            ));
+        }
         if a.worm.is_some() || b.worm.is_some() {
             return crossed::unlike(self);
         }
@@ -192,6 +275,9 @@ impl GearDrive {
     /// Where the gears touch, their own frames at `frames` in one common frame. `None`: nowhere, whichever way
     /// they turn.
     pub(crate) fn pitch(&self, frames: &[Transform; 2]) -> Option<Pitch> {
+        if let Some(pair) = self.bevel_pair() {
+            return pair.pitch(frames);
+        }
         match self.crosses(frames) {
             true => crossed::pitch(self, frames),
             false => parallel::pitch(self, frames),
@@ -200,6 +286,9 @@ impl GearDrive {
 
     /// The first thing that keeps them from meshing.
     pub(crate) fn misfit(&self, frames: &[Transform; 2]) -> Option<Misfit> {
+        if let Some(pair) = self.bevel_pair() {
+            return pair.misfit(frames);
+        }
         match self.crosses(frames) {
             true => crossed::misfit(self, frames),
             false => parallel::misfit(self, &self.geometry(frames)),

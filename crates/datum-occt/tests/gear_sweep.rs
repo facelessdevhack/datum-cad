@@ -231,3 +231,96 @@ fn a_crank_that_a_loop_turns_leaves_its_gears_undecided() {
     assert_eq!(m.sweeps[0].joint, 1);
     assert_eq!(m.status(), Status::Pass, "{:?}", m.sweeps);
 }
+
+fn miters(a: &str, b: &str, travel: f64) -> String {
+    format!(
+        "struct Fit {{ d: Length }}
+        fn post(lo: Length, hi: Length) -> Solid {{
+            return move(cylinder(4mm, hi - lo, datum_z()), 0mm, 0mm, lo);
+        }}
+        fn right(s: Solid) -> Solid {{ return rotate(s, 0, 1, 0, 90deg); }}
+        fn main() {{
+            process fdm;
+            let frame = move(box(5mm, 5mm, 5mm), -10mm, -10mm, -30mm);
+            let first = bevel_gear(1mm, 18, 20deg, 4mm, 45deg, 0.1mm);
+            let second = right(rotate(bevel_gear(1mm, 18, 20deg, 4mm, 45deg, 0.1mm), 0, 0, 1, 10deg));
+            let a = {a};
+            let b = {b};
+            let rod = Fit {{ d: 4mm }};
+            let hole = Fit {{ d: 4.6mm }};
+            let mark = post(7mm, 10mm);
+            pivot(provide(frame.pin, rod, mark), provide(a.bore, hole, mark), 0deg, {travel}deg);
+            pivot(provide(frame.axle, rod, right(mark)), provide(b.bore, hole, right(mark)));
+            gear_drive(a, b);
+            emit assembly(frame, a, b);
+        }}"
+    )
+}
+
+// Value: protects=the swept bound for intersecting axes between two clear sampled poses;
+// fails_when=only the poses count or relative motion is underestimated; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_flag_between_poses() {
+    // At 0.025° the flag at x = 199 has y = 0.0868. The post turns about X by -0.025°
+    // and gains 20 sin(0.025°) = 0.0087 at z = 20. Both are 0.06 wide, clear at 0 and 0.05°.
+    let a = "fuse(first, post(9mm, 17mm), move(box(201mm, 0.06mm, 8mm), 0mm, -0.03mm, 16mm))";
+    let b = "fuse(second, right(post(9mm, 201mm)), move(box(1mm, 0.06mm, 25mm), 198.5mm, 0.0481mm, 0mm))";
+    let m = motion_of(&miters(a, b, 0.8));
+    assert_eq!(m.teeth[0].status, Status::Pass, "{:?}", m.teeth);
+    assert_eq!(m.sweeps[0].samples, 17);
+    let at = hit(&m, 0, (1, 2)).expect("the flag hits the post");
+    assert!(at > 0.0 && at < 0.05, "{at}");
+    assert_eq!(m.status(), Status::Fail);
+}
+
+// Value: protects=the sweep certifies a rolling bevel pair, and detects the same gears going tooth on tooth;
+// fails_when=the pair is skipped or the normal has the wrong sign; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_sweep_sees_wrong_sense() {
+    let source = miters("first", "second", 5.0);
+    let good = motion_of(&source);
+    assert_eq!(good.status(), Status::Pass, "{good:?}");
+    // Hold the second at +5°, a quarter pitch in the wrong direction. The first runs into it on its way to +5°.
+    let wrong = source.replace("gear_drive(a, b);", "").replace(
+        "hole, right(mark)));",
+        "hole, right(mark)), 0deg, 5deg, 5deg);",
+    );
+    let bad = motion_of(&wrong);
+    assert_eq!(bad.status(), Status::Fail, "{bad:?}");
+    assert!(hit(&bad, 0, (1, 2)).is_some());
+}
+
+// Value: protects=the contact ratio alone does not clear a tip beyond the base cone;
+// fails_when=8 on 8 simply passes; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_eight_does_not_pass() {
+    let source = miters("first", "second", 1.0)
+        .replace("18, 20deg, 4mm", "8, 20deg, 2mm")
+        .replace("1, 10deg", "1, 22.5deg");
+    let m = motion_of(&source);
+    assert_eq!(m.teeth[0].status, Status::Indeterminate, "{:?}", m.teeth);
+    assert!(m.teeth[0].detail.contains("roots"));
+    assert_ne!(m.status(), Status::Pass);
+}
+
+// Value: protects=the mesh cannot promise the teeth turn with a separate piece of the part;
+// fails_when=just the gear blank earns a pass; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_in_a_split_body_is_indeterminate() {
+    let a = "fuse(first, move(box(2mm, 2mm, 2mm), 0mm, 0mm, 20mm))";
+    let m = motion_of(&miters(a, "second", 1.0));
+    assert_eq!(m.teeth[0].status, Status::Indeterminate, "{:?}", m.teeth);
+    assert_ne!(m.status(), Status::Pass);
+}
+
+// Value: protects=material in the roots of the finished gear is an obstacle to the mate's tips;
+// fails_when=the sweep overlooks added material; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_tips_hit_filled_roots() {
+    // At the heel the mate's tip reaches inward to (R - 1) sin 45 = 8.29 mm
+    // and up to (R + 1) cos 45 = 9.71 mm. A disc up to radius 9 fills its way.
+    let a = "fuse(first, move(cylinder(18mm, 1mm, datum_z()), 0mm, 0mm, 8.8mm))";
+    let m = motion_of(&miters(a, "second", 20.0));
+    assert_eq!(m.status(), Status::Fail, "{m:?}");
+    assert!(hit(&m, 0, (1, 2)).is_some());
+}

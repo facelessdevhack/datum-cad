@@ -71,6 +71,15 @@ fn along(base: f64, r: f64) -> f64 {
     base.signum() * (r * r - base * base).max(0.0).sqrt()
 }
 
+/// The common part of two involutes along the line between their base circles (mm).
+pub(super) fn spur_zone(whole: f64, base: [f64; 2], reach: [[f64; 2]; 2]) -> [f64; 2] {
+    let [a, b] = [0, 1].map(|k| {
+        let ends = reach[k].map(|r| along(base[k], r));
+        [ends[0].min(ends[1]), ends[0].max(ends[1])]
+    });
+    [a[0].max(whole - b[1]), a[1].min(whole - b[0])]
+}
+
 impl GearDrive {
     /// The module and the pressure angle, which both gears have.
     fn form(&self) -> (f64, f64) {
@@ -142,13 +151,8 @@ impl GearDrive {
     /// The same of flanks that reach over the radii `reach` (mm).
     fn zone_of(&self, distance: f64, reach: [[f64; 2]; 2]) -> [f64; 2] {
         let whole = self.apart() * distance * self.working_angle(distance).sin();
-        let [a, b] = [0, 1].map(|k| {
-            let gear = &self.gears[k];
-            let base = gear.count().signum() * gear.radii().base;
-            let ends = reach[k].map(|r| along(base, r));
-            [ends[0].min(ends[1]), ends[0].max(ends[1])]
-        });
-        [a[0].max(whole - b[1]), a[1].min(whole - b[0])]
+        let base = self.gears.map(|g| g.count().signum() * g.radii().base);
+        spur_zone(whole, base, reach)
     }
 
     /// [`MeshGeometry::contact_ratio`] with the axes `distance` apart and the faces `overlap` over each other: the part
@@ -159,7 +163,7 @@ impl GearDrive {
     }
 
     /// The same where the flanks touch along `zone`.
-    fn ratio_of(&self, [from, to]: [f64; 2], overlap: f64) -> f64 {
+    pub(super) fn ratio_of(&self, [from, to]: [f64; 2], overlap: f64) -> f64 {
         // (Teeth that touch at no height do so at none for being helical.)
         if to <= from {
             return 0.0;
@@ -167,6 +171,13 @@ impl GearDrive {
         let (module, angle) = self.form();
         let helix = self.gears[0].helix_angle.tan().abs();
         (to - from) / (PI * module * angle.cos()) + overlap.max(0.0) * helix / (PI * module)
+    }
+
+    /// Signed offset in radians times teeth, from each tooth zero's angle relative to contact.
+    pub(super) fn phase_error(&self, [own, other]: [f64; 2]) -> f64 {
+        let [z0, z1] = self.gears.map(|g| g.count());
+        let gap = if z0 * z1 < 0.0 { 0.0 } else { PI };
+        wrap(-(z0 * own + z1 * other) - gap, TAU)
     }
 
     /// The gears with their own frames at `frames`, in one common frame.
@@ -184,13 +195,8 @@ impl GearDrive {
         let [low, high] = facing.height([0.0, self.gears[1].width]);
         let overlap = high.min(self.gears[0].width) - low.max(0.0);
 
-        // The teeth of a gear where it faces the other one, counted about its own axis: 0 where a tooth (in a ring a
-        // space) stands there, half a turn where a gap does. (Helical teeth that go with each other do so at every height.)
-        let [z0, z1] = self.gears.map(|g| g.count());
-        let [own, other] = facing.angle;
-        // Both about the axis of A: a tooth of the one meets a gap of the other.
-        let gap = if z0 * z1 < 0.0 { 0.0 } else { PI };
-        let off = wrap(-(z0 * own + z1 * other) - gap, TAU);
+        let z1 = self.gears[1].count();
+        let off = self.phase_error(facing.angle);
         let turned = if facing.over { -1.0 } else { 1.0 };
         MeshGeometry {
             tilt,
@@ -317,23 +323,8 @@ pub(super) fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<Misfit> {
             },
         ));
     }
-    let play = 0.5 * g.play.max(0.0);
-    if g.phase.abs() > play + ON_GEAR_MM {
-        let pitch = TAU * g.distance / drive.count().abs();
-        return Some((
-            "E0527",
-            format!(
-                "a tooth stands {:.4}mm ({:.3} of a tooth pitch) off the middle of the other gear's gap, more \
-                 than the {play:.4}mm that the play leaves{}. Turn the second gear by {:.4}° about its own axis \
-                 (`rotate(gear, 0, 0, 1, …)` before it is moved)",
-                g.phase.abs(),
-                g.phase.abs() / pitch,
-                if g.phase.abs() > 0.35 * pitch { ": a tooth on a tooth" } else { "" },
-                g.repair.to_degrees()
-            ),
-        ));
-    }
-    None
+    let pitch = TAU * g.distance / drive.count().abs();
+    super::phase_misfit(g.phase, pitch, g.play, g.repair, false)
 }
 
 /// How deep (mm) the teeth of two gears may go into each other beside the place where they push.
@@ -587,7 +578,7 @@ const MOST_TEETH_AWAY: u32 = 12;
 
 /// Along the line of contact (mm): from where it leaves the base circle of the first gear to that of the second. The
 /// base radii are signed as [`Gear::count`], and a gear with a negative one is counted backwards from its own end.
-struct Line {
+pub(super) struct Line {
     /// The distance of the axes it belongs to.
     distance: f64,
     length: f64,
@@ -606,13 +597,13 @@ struct Line {
 }
 
 /// What two gears on parallel axes are to each other, about the axis of the first one.
-struct Facing {
+pub(super) struct Facing {
     /// Where the tooth on `+X` of each gear stands at height 0 of the first gear, from where the gears touch (rad).
-    angle: [f64; 2],
+    pub(super) angle: [f64; 2],
     /// Whether the second gear's own `+Z` points the other way.
-    over: bool,
+    pub(super) over: bool,
     /// The height of the second gear's frame.
-    along: f64,
+    pub(super) along: f64,
 }
 
 impl Facing {
@@ -662,12 +653,24 @@ impl GearDrive {
         let base = self.gears.map(|g| g.count().signum() * g.radii().base);
         let working = self.working_angle(distance);
         let length = self.apart() * distance * working.sin();
-        let pitch = (TAU * base[0] / f64::from(self.gears[0].teeth)).abs();
         let [first, other] = [0, 1]
             .map(|k| base[k] * (way * facing.angle[k] + self.gears[k].half_at_base() + working));
         // The teeth that meet are those of the gap that a tooth stands in: with much play it is farther to them than to
         // the next ones.
         let there = 0.5 * self.play(distance) * working.cos() + way * off;
+        self.contact_line((distance, length), way, [first, other], there)
+    }
+
+    /// The line of contact, straight or on a sphere, measured from the first base circle (mm).
+    pub(super) fn contact_line(
+        &self,
+        (distance, length): (f64, f64),
+        way: f64,
+        [first, other]: [f64; 2],
+        there: f64,
+    ) -> Line {
+        let base = self.gears.map(|g| g.count().signum() * g.radii().base);
+        let pitch = (TAU * base[0] / f64::from(self.gears[0].teeth)).abs();
         let meets = ((length - first - other - there) / pitch).round();
         Line {
             distance,
@@ -686,6 +689,9 @@ impl GearDrive {
     /// play, with the axes [`RUN_OUT_MM`] beside where they are. (The turn of a gear in rad, times its teeth: the same
     /// for both.)
     pub(crate) fn off_drawn(&self, frames: &[Transform; 2]) -> f64 {
+        if let Some(pair) = self.bevel_pair() {
+            return pair.off(frames);
+        }
         match self.crosses(frames) {
             true => self.off_drawn_across(frames),
             false => self.off(&self.geometry(frames), RUN_OUT_MM, 0.0),
@@ -874,14 +880,33 @@ impl GearDrive {
             Err(hold) => return hold,
         };
         let off = sits.phase * self.working_angle(distance).cos();
+        self.follow_lines(
+            &facing,
+            flanks,
+            turn,
+            early,
+            &[0.0, -RUN_OUT_MM, RUN_OUT_MM],
+            |farther, way| self.line(&facing, distance + farther, way, off),
+        )
+    }
+
+    pub(super) fn follow_lines(
+        &self,
+        facing: &Facing,
+        flanks: [&Flanks; 2],
+        turn: Option<[f64; 2]>,
+        early: f64,
+        offsets: &[f64],
+        line: impl Fn(f64, f64) -> Line,
+    ) -> Hold {
         let mut ratio = f64::INFINITY;
         let mut gap: Option<Gap> = None;
-        for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
+        for &farther in offsets {
             for way in [1.0, -1.0] {
-                let line = self.line(&facing, distance + farther, way, off);
+                let line = line(farther, way);
                 let passing = InMesh {
                     drive: self,
-                    facing: &facing,
+                    facing,
                     line: &line,
                 };
                 let ask = (turn, self.least_width(flanks), Wanted::Nearest);
@@ -906,6 +931,9 @@ impl GearDrive {
         if !(touch.at[0] <= at && at <= touch.at[3]) {
             return None;
         }
+        if line.rise == 0.0 {
+            return Some(at);
+        }
         let h = facing.height([0.0, self.gears[1].width]);
         let h = [h[0].max(0.0), h[1].min(self.gears[0].width)];
         let zone = self.zone(line.distance);
@@ -916,13 +944,17 @@ impl GearDrive {
     /// How two flanks touch, where the pair of teeth passes height 0 of the first gear at 0 on the line.
     fn touches(&self, facing: &Facing, line: &Line, of: [&Flank; 2]) -> Vec<Touch> {
         let ends = |a: f64, b: f64| [a.min(b), a.max(b)];
+        let roll = |i: usize, r: f64| match self.gears[i].bevel {
+            Some(b) => b.cone_distance() * b.roll((r / b.cone_distance()).clamp(0.0, 1.0).asin()),
+            None => along(line.base[i], r),
+        };
         let own = of[0].iter().map(|s| {
-            let [a, b] = s.r.map(|r| along(line.base[0], r));
+            let [a, b] = s.r.map(|r| roll(0, r));
             (ends(a, b), &s.z)
         });
         let own: Vec<_> = own.collect();
         let other = of[1].iter().map(|s| {
-            let [a, b] = s.r.map(|r| line.length - along(line.base[1], r));
+            let [a, b] = s.r.map(|r| line.length - roll(1, r));
             let z = s.z.iter().map(|z| facing.height(*z));
             (ends(a, b), z.collect::<Vec<_>>())
         });
@@ -989,7 +1021,17 @@ impl Passing for InMesh<'_> {
         let line = self.line;
         let contact = |t| self.drive.contact_at(self.facing, line, t, at);
         let at = whole.iter().find_map(contact)?;
-        let r = |side: usize| line.base[side].hypot([at, line.length - at][side]);
+        let r = |side: usize| {
+            let roll = [at, line.length - at][side];
+            match self.drive.gears[side].bevel {
+                Some(b) => {
+                    let distance = b.cone_distance();
+                    let cos = b.cones().base.cos() * (roll / distance).cos();
+                    distance * (1.0 - cos * cos).max(0.0).sqrt()
+                }
+                None => line.base[side].hypot(roll),
+            }
+        };
         Some([0, 1].map(|side| Spot {
             r: r(side),
             z: None,

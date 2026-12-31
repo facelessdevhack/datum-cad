@@ -1604,13 +1604,16 @@ enum NoGear {
     Helical,
     Ring,
     Worm,
+    Bevel,
     /// A gear without a tooth.
     Bare,
 }
 
 impl NoGear {
     fn unless_spur(gear: crate::gear_drive::Gear) -> Result<crate::gear_drive::Gear, NoGear> {
-        if gear.worm.is_some() {
+        if gear.bevel.is_some() {
+            Err(NoGear::Bevel)
+        } else if gear.worm.is_some() {
             Err(NoGear::Worm)
         } else if gear.ring {
             Err(NoGear::Ring)
@@ -7299,6 +7302,23 @@ impl<'a> Evaluator<'a> {
                 let design = &mut self.design;
                 let id =
                     geom_stub::worm(design, [module, starts, pa, length, lead], backlash, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4, 5], span);
+                Ok(Some(Value::Shape(id)))
+            }
+            // A bevel gear: straight teeth on a cone whose tip is the origin.
+            "bevel_gear" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let teeth = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let width = self.arg_number(name, argv, 3, span)?;
+                let cone = self.arg_number(name, argv, 4, span)?;
+                let backlash = match argv.len() {
+                    6.. => Some(self.arg_number(name, argv, 5, span)?),
+                    _ => None,
+                };
+                let design = &mut self.design;
+                let id =
+                    geom_stub::bevel_gear(design, module, teeth, pa, width, cone, backlash, span);
                 self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4, 5], span);
                 Ok(Some(Value::Shape(id)))
             }
@@ -13412,6 +13432,10 @@ impl<'a> Evaluator<'a> {
                         "`rack_drive` rolls a `spur_gear` on its rack: this pinion is a `worm`"
                             .into()
                     }
+                    NoGear::Bevel => {
+                        "`rack_drive` rolls a `spur_gear` on its rack: this pinion is a `bevel_gear`"
+                            .into()
+                    }
                     NoGear::Bare => "the pinion has no teeth".into(),
                 };
                 return bad(self, msg, argv[1].1);
@@ -13660,7 +13684,7 @@ impl<'a> Evaluator<'a> {
                     "this solid holds {n} gears: name the one that meshes, before it is joined to the \
                      others"
                 ),
-                NoGear::Bare | NoGear::Helical | NoGear::Ring | NoGear::Worm => "this gear has no teeth".into(),
+                NoGear::Bare | NoGear::Helical | NoGear::Ring | NoGear::Worm | NoGear::Bevel => "this gear has no teeth".into(),
             };
             return bad(self, msg, at);
         }
@@ -16510,6 +16534,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
             | "helical_gear"
             | "ring_gear"
             | "worm"
+            | "bevel_gear"
             | "printed_thread"
             | "printed_thread_hole"
             | "printed_thread_iso"

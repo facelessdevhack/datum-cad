@@ -49,6 +49,9 @@ impl Flanks {
         }
         let own = at.inverse();
         let straight = |[x, y, z]: [f64; 3]| {
+            if gear.bevel.is_some() {
+                return [x, y, z];
+            }
             let section = gear.section(z);
             let (sin, cos) = section.turn.sin_cos();
             let [x, y] = [cos * x + sin * y, cos * y - sin * x].map(|v| v / section.scale);
@@ -56,7 +59,16 @@ impl Flanks {
         };
         let points: Vec<[f64; 3]> =
             (mesh.positions.iter().map(|p| straight(own.apply(*p)))).collect();
-        let drawn = gear.flank();
+        let cone = gear.bevel.map(super::bevel::Projection::new);
+        let ordinary;
+        let drawn = match &cone {
+            None => {
+                ordinary = gear.flank();
+                &ordinary
+            }
+            Some(c) => &c.flank,
+        };
+        let radial = |[x, y]: [f64; 2]| if cone.is_some() { x } else { x.hypot(y) };
         let teeth = gear.teeth.max(1) as usize;
         let pitch = TAU / teeth as f64;
         let mut pieces: Vec<[Vec<Piece>; 2]> = vec![Default::default(); teeth];
@@ -73,19 +85,39 @@ impl Flanks {
                 let y_there = cos * y - sin * x;
                 [cos * x + sin * y, if back { -y_there } else { y_there }]
             };
-            if let Some(piece) = piece_of(&drawn, [a, b, c].map(|p| (ahead([p[0], p[1]]), p[2]))) {
+            let section = |[x, y, z]: [f64; 3]| {
+                let xy = ahead([x, y]);
+                match &cone {
+                    None => Some((xy, z)),
+                    Some(c) => c.project(xy, z),
+                }
+            };
+            let [Some(a), Some(b), Some(c)] = [a, b, c].map(section) else {
+                continue;
+            };
+            if let Some(piece) = piece_of(drawn, [a, b, c], radial) {
                 // (Outside is where the flank looks.)
-                let out = ahead([normal[0], normal[1]]);
-                let of = drawn_normal(&drawn).map(|x| if gear.ring { -x } else { x });
+                let mut out = ahead([normal[0], normal[1]]);
+                if let Some(cone) = &cone {
+                    out[0] = cone.across(out[0], normal[2]);
+                }
+                let of = drawn_normal(drawn).map(|x| if gear.ring { -x } else { x });
                 if dot(normal, normal) > 0.0 && out[0] * of[0] + out[1] * of[1] > 0.0 {
                     let tooth = (tooth as i64).rem_euclid(teeth as i64) as usize;
                     pieces[tooth][usize::from(back)].push(piece);
                 }
             }
         }
-        let r = |p: Option<&[f64; 2]>| p.map_or(0.0, |p| p[0].hypot(p[1]));
-        let whole = [[r(drawn.last()), r(drawn.first())], [0.0, gear.width]];
-        Flanks::sorted(&pieces, |pieces| built(strips(pieces, whole), gear))
+        let r = |p: Option<&[f64; 2]>| p.copied().map_or(0.0, radial);
+        let width = cone.as_ref().map_or(gear.width, |c| c.width);
+        let whole = [[r(drawn.last()), r(drawn.first())], [0.0, width]];
+        Flanks::sorted(&pieces, |pieces| {
+            let flank = strips(pieces, whole);
+            match &cone {
+                Some(c) => c.on_sphere(flank),
+                None => built(flank, gear),
+            }
+        })
     }
 
     /// Of the `pieces` of all flanks, `read` one by one.
@@ -384,7 +416,11 @@ fn drawn_normal(drawn: &[[f64; 2]]) -> [f64; 2] {
 }
 
 /// A triangle in `(r, z)` where all of it lies on one of the plane faces of the drawn flank.
-fn piece_of(drawn: &[[f64; 2]], corners: [([f64; 2], f64); 3]) -> Option<Piece> {
+fn piece_of(
+    drawn: &[[f64; 2]],
+    corners: [([f64; 2], f64); 3],
+    radial: impl Fn([f64; 2]) -> f64,
+) -> Option<Piece> {
     let on = |[p, q]: &[[f64; 2]; 2]| {
         let along = [q[0] - p[0], q[1] - p[1]];
         let length = along[0].hypot(along[1]);
@@ -396,7 +432,7 @@ fn piece_of(drawn: &[[f64; 2]], corners: [([f64; 2], f64); 3]) -> Option<Piece> 
         })
     };
     let found = drawn.array_windows().any(on);
-    found.then(|| corners.map(|([x, y], z)| [x.hypot(y), z]))
+    found.then(|| corners.map(|(p, z)| [radial(p), z]))
 }
 
 /// The area (mm²) of a triangle inside `r[0]..r[1]`, `z[0]..z[1]`.
