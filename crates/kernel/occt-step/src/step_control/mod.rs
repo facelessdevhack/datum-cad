@@ -10,6 +10,7 @@ mod reader;
 mod writer;
 
 pub use actor_read::ActorRead;
+pub(crate) use actor_read::ShapeSource;
 pub use actor_write::ActorWrite;
 pub use reader::Reader;
 pub use writer::Writer;
