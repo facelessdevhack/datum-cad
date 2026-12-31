@@ -1,5 +1,5 @@
 use super::super::flanks::Flanks;
-use super::super::held::Hold;
+use super::super::tips::{Body, Tips};
 use super::super::*;
 use crate::gear::worm::Worm;
 use crate::gear::AnyGear;
@@ -31,13 +31,22 @@ fn alike(teeth: u32, degrees: f64) -> AnyGear {
 
 fn worm(starts: u32, degrees: f64) -> AnyGear {
     AnyGear::Worm(Worm {
-        module: 1.0,
-        starts,
-        pressure_angle: 20f64.to_radians(),
-        length: 24.0,
         lead_angle: degrees.to_radians(),
-        backlash: 0.05,
+        ..Worm::of_starts(starts)
     })
+}
+
+impl Worm {
+    fn of_starts(starts: u32) -> Worm {
+        Worm {
+            module: 1.0,
+            starts,
+            pressure_angle: 20f64.to_radians(),
+            length: 24.0,
+            lead_angle: 5f64.to_radians(),
+            backlash: 0.05,
+        }
+    }
 }
 
 fn pair(gears: [AnyGear; 2]) -> GearDrive {
@@ -431,32 +440,44 @@ fn kept(gear: &Gear, z: [f64; 2], tip: f64) -> Flanks {
     flanks
 }
 
-// Value: protects=a gear that slides needs its teeth where it slides to, and turns the other one by that; fails_when=a slide, its
-// turn or the play of the shafts is left out; why_new=only pairs on parallel axes had this; seam=longest_gap_across,
-// turned_by_slides, off_held_across
+// Value: protects=a gear that slides needs its teeth where it slides to, at each place those that touch there, and turns the other
+// one by that; fails_when=a slide, its turn or the play of the shafts is left out, or only what of the teeth all places have in
+// common is asked; why_new=only pairs on parallel axes had this; seam=gap_across, turned_by_slides, off_held_across
 #[test]
-fn a_worm_that_slides_needs_more_of_its_length() {
+fn a_worm_that_slides_needs_its_teeth_at_each_place() {
     let of = pair([worm(1, 5.0), helical(40, 5.0, 1.0, 0.05)]);
     let distance = 5.715026 + 20.0;
     let frames = posed(&of, distance, 90.0, [0.0, meshing_turn(&of, distance)]);
     let middle = 0.5 * of.gears[0].width;
     let still = [[0.0; 2]; 2];
-    let gap = |half: f64, turn: Option<[f64; 2]>, slides: (f64, [[f64; 2]; 2])| {
+    let whole = Flanks::drawn(&of.gears[1]);
+    let slips = |half: f64, turn: Option<[f64; 2]>, slides: (f64, [[f64; 2]; 2])| {
         let short = kept(&of.gears[0], [middle - half, middle + half], 1e9);
-        let whole = Flanks::drawn(&of.gears[1]);
-        let found = of.longest_gap_across(&frames, [&short, &whole], turn, slides);
-        found.expect("lines").is_some()
+        of.gap_across(&frames, [&short, &whole], turn, slides)
+            .expect("lines")
     };
-    // By the books 1.4774 mm of it have to be there on either side (`tests/gear_worm_teeth.rs`), and where it slides so much more.
-    let slid = [[-0.05, 0.05], [0.0; 2]];
-    assert!(gap(1.46, None, (0.0, still)) && !gap(1.495, None, (0.0, still)));
-    assert!(gap(1.51, None, (0.0, slid)) && !gap(1.545, None, (0.0, slid)));
-    // On shafts at 90 degrees the worm slides along its wheel's plane as far as its shaft gets beside where it is drawn.
-    assert!(gap(1.51, None, (0.05, still)));
+    let gap = |half: f64, slides: (f64, [[f64; 2]; 2])| slips(half, None, slides).is_some();
+    let slid = |by: f64| (0.0, [[-by, by], [0.0; 2]]);
+    // By the books 1.4774 mm of it have to be there on either side (`tests/gear_worm_teeth.rs`): 2.7555 mm for one pitch, and
+    // 0.0996 mm at either end. Moved a little, what goes on the one side comes on the other.
+    assert!(gap(1.46, (0.0, still)) && !gap(1.495, (0.0, still)));
+    assert!(gap(1.46, slid(0.05)) && !gap(1.495, slid(0.05)));
+    // Along the worm the teeth touch up to 2.9212 mm and 2.5378 mm of the line beyond the pitch point, 2.7360 mm and 2.3768 mm of
+    // the axis. With the worm's end past the nearer one what is left is `2.3768 + half - 0.0996 - by`.
+    assert!(!gap(1.6, slid(1.10)) && gap(1.6, slid(1.14)));
+    // It is told where: the way of the worm to either side.
+    let at = slips(1.6, None, slid(2.0)).expect("a gap").at;
+    assert!(
+        at[0].abs() > 1.11 && at[0].abs() < 2.0 && at[1] == 0.0,
+        "{at:?}"
+    );
+    // On shafts at 90 degrees the worm slides along its wheel's plane as far as its shaft gets beside where it is drawn, and as much
+    // farther away the teeth reach less far into each other.
+    assert!(gap(1.6, (0.05, slid(1.10).1)));
     // Along its axis the worm moves its thread as a turn does: 2π for its lead of π mm. The wheel's teeth lie at 5 degrees.
     let by = |slides| of.turned_by_slides(&frames, slides).expect("lines");
     let wheel = 0.05 * 5.0_f64.to_radians().tan() / 20.0 * 40.0;
-    assert!((by((0.0, slid)) - 0.1).abs() < 1e-6, "{}", by((0.0, slid)));
+    assert!((by(slid(0.05)) - 0.1).abs() < 1e-6, "{}", by(slid(0.05)));
     let both = by((0.0, [[-0.05, 0.02], [0.0, 0.05]]));
     assert!(
         (both - 0.1 - wheel).abs() < 1e-6,
@@ -469,7 +490,7 @@ fn a_worm_that_slides_needs_more_of_its_length() {
         of.off_held_across(&frames, [&drawn[0], &drawn[1]], None, slides)
             .expect("held")
     };
-    let (least, more) = (held((0.0, still)), held((0.0, slid)));
+    let (least, more) = (held((0.0, still)), held(slid(0.05)));
     assert!(least > 0.1 && least < 0.13, "{least}");
     assert!((more - least - 0.1).abs() < 1e-6, "{more}");
     // Where teeth are missing it is not told how far the gears are off.
@@ -480,31 +501,216 @@ fn a_worm_that_slides_needs_more_of_its_length() {
     );
 }
 
-// Value: protects=thin teeth may stand so close that tips come into roots; fails_when=that is not asked, or asked of tips that are
-// turned off; why_new=only pairs on parallel axes had this; seam=hold_across; no_claim=what stands beside the drawn flanks
-#[test]
-fn tips_that_stand_in_the_roots_of_crossed_gears_are_refused() {
-    let thin = AnyGear::Worm(Worm {
-        backlash: 0.4,
-        ..match worm(1, 5.0) {
-            AnyGear::Worm(worm) => worm,
-            AnyGear::Round(_) => unreachable!(),
-        }
-    });
-    let of = pair([thin, helical(40, 5.0, 1.0, 0.4)]);
-    let hold = |distance: f64, tip: f64| {
-        let frames = posed(&of, distance, 90.0, [0.0, meshing_turn(&of, distance)]);
-        let [a, b] = &of.gears;
-        let worm = kept(a, [0.0, a.width], tip);
-        of.hold_across(&frames, [&worm, &Flanks::drawn(b)], None)
-    };
-    // The tips end 1 module outside of the pitch circles, the roots lie 1.25 modules inside.
-    let nominal = 5.715026 + 20.0;
-    assert!(matches!(hold(nominal - 0.2, 1e9), Hold::Whole { .. }));
-    match hold(nominal - 0.3, 1e9) {
-        Hold::Blocked(why) => assert!(why.contains("0.0540mm in the roots"), "{why}"),
-        other => panic!("{other:?}"),
+/// How far out the drawn gear goes at an angle (rad) from the middle of a tooth.
+fn drawn_out(gear: &Gear, angle: f64) -> f64 {
+    let radii = gear.radii();
+    let (mut lo, mut hi) = (radii.dedendum, radii.addendum);
+    if angle <= half_tooth(gear, hi) {
+        return hi;
     }
+    // (Inside of its base circle a tooth is as wide as there.)
+    if angle > half_tooth(gear, lo) {
+        return lo;
+    }
+    for _ in 0..40 {
+        let r = 0.5 * (lo + hi);
+        match half_tooth(gear, r) >= angle {
+            true => lo = r,
+            false => hi = r,
+        }
+    }
+    hi
+}
+
+/// Whether the tips pass: the gears `distance` apart on shafts at 90 degrees, `tips` and `grounds` of their finished teeth by
+/// tooth and height, and between which heights the first one has teeth.
+struct Passes<'a> {
+    of: GearDrive,
+    distance: f64,
+    turn: Option<[f64; 2]>,
+    first: [f64; 2],
+    tips: [&'a dyn Fn(f64) -> f64; 2],
+    grounds: [&'a dyn Fn(usize) -> f64; 2],
+}
+
+impl Passes<'_> {
+    fn told(&self) -> Tips {
+        let turns = [0.0, meshing_turn(&self.of, self.distance)];
+        let frames = posed(&self.of, self.distance, 90.0, turns);
+        let steps = 60;
+        let of = [0, 1].map(|k| {
+            let gear = &self.of.gears[k];
+            let (drawn, reach) = (gear.radii(), gear.flank_reach());
+            let z = [self.first, [0.0, gear.width]][k];
+            let tip = |h: f64| (self.tips[k])(h).min(drawn.addendum);
+            // One strip for each radius that some height has.
+            let part = (z[1] - z[0]) / f64::from(steps);
+            let all = (0..steps).map(|n| [n, n + 1].map(|n| z[0] + part * f64::from(n)));
+            let mut parts: Vec<(f64, [f64; 2])> =
+                all.map(|h| (tip(0.5 * (h[0] + h[1])), h)).collect();
+            parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut radii: Vec<f64> = parts.iter().map(|p| p.0).collect();
+            radii.dedup();
+            let mut flank = Vec::new();
+            for (n, r) in radii.iter().enumerate() {
+                let from = n.checked_sub(1).map_or(reach[0], |n| radii[n]);
+                let z = parts.iter().filter(|p| p.0 >= *r).map(|p| p.1);
+                flank.push(super::super::flanks::Strip {
+                    r: [from, *r],
+                    z: z.collect(),
+                });
+            }
+            let flanks = Flanks {
+                kinds: vec![flank],
+                of: vec![[0, 0]; gear.teeth as usize],
+            };
+            let heights = self.of.body_heights(&frames, k);
+            let known = std::cell::RefCell::new(std::collections::BTreeMap::new());
+            let body = Body::told(gear, heights, |tooth, angle, h| {
+                let angle = angle.abs();
+                let out = *(known.borrow_mut().entry(angle.to_bits()))
+                    .or_insert_with(|| drawn_out(gear, angle));
+                match (z[0]..=z[1]).contains(&h) {
+                    true => out.min(tip(h)).max((self.grounds[k])(tooth)),
+                    false => 0.0,
+                }
+            });
+            (flanks, body)
+        });
+        let (flanks, bodies) = ([&of[0].0, &of[1].0], [&of[0].1, &of[1].1]);
+        self.of
+            .tips_across(&frames, (flanks, bodies), self.turn, 0.0)
+            .expect("a line")
+    }
+
+    fn early(&self) -> f64 {
+        match self.told() {
+            Tips::Free { early } => early,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn wheel(teeth: u32) -> Passes<'static> {
+    Passes {
+        of: pair([worm(1, 5.0), helical(teeth, 5.0, 1.0, 0.05)]),
+        distance: 5.715026 + 0.5 * f64::from(teeth),
+        turn: None,
+        first: [0.0, 24.0],
+        tips: [&|_| 1e9; 2],
+        grounds: [&|_| 0.0; 2],
+    }
+}
+
+// Value: protects=tips that come to what lies between the roots of a gear and the beginning of its flanks pass there or do not;
+// fails_when=only the radius of the roots is asked, or the play is not; why_new=found by a second reader (a wheel of 8 teeth passed);
+// seam=tips_across. Expected: the free turns of a wheel on its worm from the points of both exact surfaces (Python, nothing of datum):
+// with 40 teeth all of the play is free at every turn, with 12 and 10 teeth its ends move by 0.0127 mm and 0.0290 mm along the
+// pitch circle, with 8 teeth nothing is free at some turns.
+#[test]
+fn tips_take_as_much_of_the_play_as_the_exact_surfaces_say() {
+    assert_eq!(wheel(40).early(), 0.0);
+    for (teeth, early) in [(12, 0.0127), (10, 0.0290)] {
+        let found = wheel(teeth).early();
+        assert!((found - early).abs() < 0.0035, "{teeth} teeth: {found}");
+    }
+    let Tips::Blocked(stands) = wheel(8).told() else {
+        panic!("{:?}", wheel(8).told());
+    };
+    // Inside of its flanks, which begin at 4 mm * cos 20 = 3.7588 mm, and outside of its roots.
+    assert!(stands.near > 2.75 && stands.near < 3.7588, "{stands:?}");
+    assert_eq!(stands.side, 0);
+    // The drive passes as long as it does not come there.
+    let pitch = TAU;
+    let at = stands.turn.rem_euclid(pitch);
+    let mut short = wheel(8);
+    short.turn = Some([at + 1.0, at + 1.5]);
+    assert!(
+        matches!(short.told(), Tips::Free { .. }),
+        "{:?}",
+        short.told()
+    );
+    short.turn = Some([at - 0.2, at + 0.2]);
+    assert!(matches!(short.told(), Tips::Blocked(_)));
+}
+
+// Value: protects=the ground between the teeth of the finished wheel counts, not that of the drawn one, and only between the teeth
+// that the worm comes to; fails_when=the drawn root is asked, or the highest ground of all teeth; why_new=found by a second
+// reader; seam=tips_across. By hand: the tips of the worm come to 10.715 - 6.715 = 4 mm from the axis of a wheel of 10 teeth.
+#[test]
+fn the_ground_of_the_finished_wheel_counts() {
+    let filled = |ground: f64| {
+        Passes {
+            grounds: [&|_| 0.0, &move |_| ground],
+            ..wheel(10)
+        }
+        .told()
+    };
+    assert!(matches!(filled(3.98), Tips::Free { .. }));
+    let Tips::Blocked(stands) = filled(4.15) else {
+        panic!("{:?}", filled(4.15));
+    };
+    assert!(
+        (stands.ground - stands.near - 0.15).abs() < 2e-3,
+        "{stands:?}"
+    );
+    assert!((stands.tip - 6.715026).abs() < 1e-6 && stands.side == 0);
+    // Between two teeth of 40 only. A turn of the worm takes the wheel on by one tooth, so in three turns to either side it comes to
+    // it if it stands there within three teeth, whatever way they are counted.
+    let one = |at: usize| {
+        Passes {
+            turn: Some([-3.0 * TAU, 3.0 * TAU]),
+            grounds: [&|_| 0.0, &move |tooth| if tooth == at { 19.3 } else { 0.0 }],
+            ..wheel(40)
+        }
+        .told()
+    };
+    // (The wheel's axis is on the worm's +X, so the worm is on the wheel's -X, where the tooth 20 is.)
+    let passes = |at: usize| matches!(one(at), Tips::Free { .. });
+    assert!(passes(0) && passes(14) && passes(26));
+    assert!(!passes(18) && !passes(20) && !passes(22));
+}
+
+// Value: protects=the tips that count are those that come to the mate, at the height where they are; fails_when=the farthest tip
+// anywhere on the gear is asked; why_new=found by a second reader; seam=tips_across. By hand, with the shafts 25.415 mm apart: a tip of
+// 6.6 mm stands 25.415 - 6.6 - 18.75 = 0.065 mm before the wheel's roots in the middle; one of 6.715 mm would stand 0.05 mm in them there,
+// and 3 mm along the worm's axis it is hypot(18.7, 3) - 18.75 = 0.189 mm before them.
+#[test]
+fn tips_beside_the_mesh_do_not_count() {
+    let relieved = |half: f64| {
+        let thin = AnyGear::Worm(Worm {
+            backlash: 0.4,
+            ..Worm::of_starts(1)
+        });
+        let mut passes = wheel(40);
+        passes.of = pair([thin, helical(40, 5.0, 1.0, 0.4)]);
+        passes.distance = 25.415;
+        let low = move |h: f64| if (h - 12.0).abs() < half { 6.6 } else { 1e9 };
+        Passes {
+            tips: [&low, &|_| 20.88],
+            ..passes
+        }
+        .told()
+    };
+    assert_eq!(relieved(3.0), Tips::Free { early: 0.0 });
+    let Tips::Blocked(stands) = relieved(0.0) else {
+        panic!("{:?}", relieved(0.0));
+    };
+    assert!(
+        (stands.ground - stands.near - 0.05).abs() < 2e-3,
+        "{stands:?}"
+    );
+}
+
+// Value: protects=nothing is told of tips that would push where the worm has ended; fails_when=only radii are asked, not heights;
+// why_new=found by a second reader; seam=tips_across. By the books the tips of the worm come past the beginning of the flanks of 10
+// teeth when they are 5 mm * sin 20 on the line of contact beyond the pitch point, 1.60 mm along the worm; by the exact surfaces (as
+// above) one that goes 1.4 mm to either side takes 0.001 mm of the play at most.
+#[test]
+fn tips_push_only_where_the_worm_goes() {
+    let mut short = wheel(10);
+    short.first = [12.0 - 1.4, 12.0 + 1.4];
+    assert_eq!(short.early(), 0.0);
 }
 
 // Value: protects=a worm or a gear is turned on its shaft until it is past its mate, and not much farther; fails_when=the mate is

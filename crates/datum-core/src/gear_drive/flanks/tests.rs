@@ -1,6 +1,7 @@
 use super::*;
-use crate::gear::GearTeeth;
+use crate::gear::{AnyGear, GearTeeth};
 use crate::ir::ShapeId;
+use std::f64::consts::PI;
 
 fn gear(teeth: u32, backlash: f64) -> Gear {
     Gear {
@@ -293,4 +294,45 @@ fn a_thread_is_there_as_far_as_its_triangles_go() {
             "{s:?}"
         );
     }
+}
+
+// Value: protects=a flat that is cut across a thread is not its flank, though its corners lie on it; fails_when=only the corners are asked;
+// why_new=found by a second reader; seam=threads. The corners (radius, height in mm) are those of the flat, which lies 0.12 mm inside of the
+// thread in the middle; the small triangle lies some 0.0005 mm beside the flank.
+#[test]
+fn a_flat_on_a_thread_is_not_its_flank() {
+    let worm = Worm {
+        module: 1.0,
+        starts: 1,
+        pressure_angle: 20f64.to_radians(),
+        length: 3.2,
+        lead_angle: 5f64.to_radians(),
+        backlash: 0.05,
+    };
+    let gear = Gear::new(ShapeId(0), ShapeId(0), AnyGear::Worm(worm));
+    // On the flank behind the thread: half of the thread is `(π/2 - 0.05) / 2` mm high at the pitch radius, and by the involute of
+    // the base circle more inside of it. One turn is π mm.
+    let across = (20f64.to_radians().tan() / 5f64.to_radians().tan()).atan();
+    let pitch = 0.5 / 5f64.to_radians().tan();
+    let inv = |a: f64| a.tan() - a;
+    let on = |[r, z]: [f64; 2]| {
+        let half =
+            (PI / 2.0 - 0.05) / 2.0 + 0.5 * (inv(across) - inv((pitch * across.cos() / r).acos()));
+        let angle = 2.0 * z - 2.0 * half;
+        [r * angle.cos(), r * angle.sin(), z]
+    };
+    let read = |corners: [[f64; 2]; 3]| {
+        let positions = corners.map(on).to_vec();
+        [[0u32, 1, 2], [0, 2, 1]].map(|tri| {
+            let mesh = TriMesh {
+                positions: positions.clone(),
+                tris: vec![tri],
+            };
+            let flanks = Flanks::of(&gear, &mesh, &Transform::IDENTITY);
+            flanks.kinds.iter().any(|k| !k.is_empty())
+        })
+    };
+    let small = [[5.56, 1.32], [5.62, 1.35], [5.58, 1.40]];
+    assert!(read(small).contains(&true), "the flank itself is read");
+    assert_eq!(read([[5.56, 1.32], [6.10, 1.76], [5.75, 2.13]]), [false; 2]);
 }

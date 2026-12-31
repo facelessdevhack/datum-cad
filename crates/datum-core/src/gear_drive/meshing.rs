@@ -3,6 +3,7 @@
 use super::flanks::Flanks;
 use super::held::{Gap, Hold};
 use super::parallel::RUN_OUT_MM;
+use super::tips::Body;
 use super::{section, GearDrive};
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::Diagnostic;
@@ -52,7 +53,7 @@ pub(crate) fn check(
     let placements = &solved.placements[..];
     let mut meshes: BTreeMap<usize, Result<TriMesh, String>> = BTreeMap::new();
     let mut out = Vec::new();
-    // Those that need more teeth when a gear before them turns farther.
+    // Those that need more teeth when a gear before them turns farther, or slides.
     let mut open: Vec<(usize, Way, [Flanks; 2])> = Vec::new();
     for way in ways(design, graph) {
         let Some(drive) = design.gear_drives.get(way.drive) else {
@@ -64,22 +65,26 @@ pub(crate) fn check(
                 .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend));
         }
         let (teeth, flanks) = match read(drive, &way, &meshes, placements) {
-            Ok((flanks, Some(outlines))) => {
+            Ok((flanks, Across::Outlines(outlines))) => {
                 (teeth_of(drive, &way, (&flanks, &outlines)), Some(flanks))
             }
-            Ok((flanks, None)) => (teeth_across(drive, &way, &flanks), Some(flanks)),
+            Ok((flanks, Across::Bodies(bodies))) => {
+                (teeth_across(drive, &way, (&flanks, &bodies)), Some(flanks))
+            }
             Err(why) => (said(&way, Status::Indeterminate, None, why), None),
         };
-        let bounded = teeth.status == Status::Pass && way.turn.is_some();
-        for flanks in flanks.into_iter().filter(|_| bounded) {
-            let of = [&flanks[0], &flanks[1]];
-            let gap = match drive.crosses(&way.frames) {
-                true => {
-                    drive.longest_gap_across(&way.frames, of, None, (RUN_OUT_MM, [[0.0; 2]; 2]))
-                }
-                false => drive.longest_gap(&way.frames, of, None, (RUN_OUT_MM, [0.0; 2])),
-            };
-            if gap != Some(None) {
+        let passed = teeth.status == Status::Pass;
+        for flanks in flanks.into_iter().filter(|_| passed) {
+            // (On crossed shafts it hangs on where the gears slide to whether any teeth touch.)
+            let all_there = !drive.crosses(&way.frames)
+                && (way.turn.is_none()
+                    || drive.longest_gap(
+                        &way.frames,
+                        [&flanks[0], &flanks[1]],
+                        None,
+                        (RUN_OUT_MM, [0.0; 2]),
+                    ) == Some(None));
+            if !all_there {
                 open.push((out.len(), way.clone(), flanks));
             }
         }
@@ -126,7 +131,8 @@ pub(crate) fn check(
                 true => (SLIDES_ACROSS, STOPS_ACROSS),
                 false => (SLIDES, STOPS),
             };
-            out[k].detail = format!("{slides}, and it is not shown how far these get. {stops}");
+            let and = if across { ":" } else { ", and" };
+            out[k].detail = format!("{slides}{and} it is not shown how far these get. {stops}");
             continue;
         };
         let as_drawn = way.turn;
@@ -155,9 +161,9 @@ const SLIDES: &str =
 const STOPS: &str = "Give the parts with helical gears stops on both sides, close to each other, or the gears more teeth";
 
 const SLIDES_ACROSS: &str =
-    "not every tooth is there, and gears on crossed shafts turn each other as they slide on their pins";
+    "gears on crossed shafts turn each other as they slide on their pins, and touch at another place of their teeth";
 const STOPS_ACROSS: &str =
-    "Give the parts with these gears stops on both sides, close to each other, or the gears more teeth";
+    "Give the parts with these gears stops on both sides, close to each other, or make the gears longer";
 
 /// Whether the finished teeth are there, too, where the gears of a train get by sliding on their pins: the second gear of this
 /// pair from `slid[0]` to `slid[1]` mm along the first one, which turns it by `leans` on each mm. `as_drawn`: the way of the
@@ -204,16 +210,22 @@ fn slide_across(
     teeth: &mut Teeth,
 ) {
     let of = [&flanks[0], &flanks[1]];
-    let gap = drive.longest_gap_across(&way.frames, of, way.turn, (RUN_OUT_MM, slid));
-    let why = match (gap, way.turn) {
-        (Some(None), Some(turn)) => return tell_farther("the gears", as_drawn, Some(turn), teeth),
-        (Some(Some(gap)), Some([lo, hi])) => format!(
-            "{SLIDES_ACROSS}, and it is not shown that the first gear finds its teeth from {:.2}° to {:.2}°: {}. {STOPS_ACROSS}",
-            shown(lo),
-            shown(hi),
-            why_not(way, &gap)
+    let gap = drive.gap_across(&way.frames, of, way.turn, (RUN_OUT_MM, slid));
+    let far = slid.map(|s| s.map(|x| (x * 100.0).round() / 100.0 + 0.0));
+    let slides = format!(
+        "{SLIDES_ACROSS} (the first one from {}mm to {}mm along its axis, the second one from {}mm to {}mm)",
+        far[0][0], far[0][1], far[1][0], far[1][1]
+    );
+    let why = match gap {
+        Some(None) => return tell_farther("the gears", as_drawn, way.turn, teeth),
+        Some(Some(found)) => format!(
+            "{slides}: it is not shown that they hold each other wherever they get. With the first one {:.2}mm along its axis from \
+             where it is drawn and the second one {:.2}mm, {}. {STOPS_ACROSS}",
+            found.at[0] + 0.0,
+            found.at[1] + 0.0,
+            why_not(way, &found.gap)
         ),
-        _ => format!("{SLIDES_ACROSS}, and it is not shown how far this one turns then. {STOPS_ACROSS}"),
+        None => format!("{slides}, and it is not shown that they hold each other wherever they get. {STOPS_ACROSS}"),
     };
     teeth.status = Status::Indeterminate;
     teeth.detail = why;
@@ -274,15 +286,21 @@ fn said(way: &Way, status: Status, contact_ratio: Option<f64>, detail: String) -
     }
 }
 
-/// The flanks of both gears of `way` on the finished parts, and for gears on parallel axes their outlines, or why they cannot
-/// be read.
+/// What two finished gears are beside their flanks.
+enum Across {
+    /// On parallel axes.
+    Outlines([Outline; 2]),
+    /// On crossed shafts.
+    Bodies([Body; 2]),
+}
+
+/// The flanks of both gears of `way` on the finished parts and what they are beside these, or why they cannot be read.
 fn read(
     drive: &GearDrive,
     way: &Way,
     meshes: &BTreeMap<usize, Result<TriMesh, String>>,
     placements: &[Option<Transform>],
-) -> Result<([Flanks; 2], Option<[Outline; 2]>), String> {
-    let rooms = (!drive.crosses(&way.frames)).then(|| drive.rooms(&way.frames));
+) -> Result<([Flanks; 2], Across), String> {
     let of = |side: usize| {
         let m = way.members[side];
         let mesh = match meshes.get(&m) {
@@ -297,16 +315,25 @@ fn read(
         let own = at
             .ok_or("a gear has no place in the assembly")?
             .compose(&way.on[side]);
-        let gear = &drive.gears[side];
-        let rooms = rooms.as_ref();
-        let outline = rooms.map(|rooms| section::outline(gear, mesh, &own, &rooms[side]));
-        Ok::<_, String>((Flanks::of(gear, mesh, &own), outline))
+        Ok::<_, String>((&drive.gears[side], mesh, own))
     };
-    let [first, second] = [of(0)?, of(1)?];
-    Ok((
-        [first.0, second.0],
-        first.1.zip(second.1).map(<[_; 2]>::from),
-    ))
+    let of = [of(0)?, of(1)?];
+    let flanks = of
+        .each_ref()
+        .map(|(gear, mesh, own)| Flanks::of(gear, mesh, own));
+    if drive.crosses(&way.frames) {
+        let body = |side: usize| {
+            let (gear, mesh, own) = &of[side];
+            Body::of(gear, mesh, own, drive.body_heights(&way.frames, side))
+        };
+        return Ok((flanks, Across::Bodies([body(0), body(1)])));
+    }
+    let rooms = drive.rooms(&way.frames);
+    let outline = |side: usize| {
+        let (gear, mesh, own) = &of[side];
+        section::outline(gear, mesh, own, &rooms[side])
+    };
+    Ok((flanks, Across::Outlines([outline(0), outline(1)])))
 }
 
 fn teeth_of(
@@ -331,22 +358,27 @@ fn teeth_of(
             // (What the play is of the whole turn of a gear whose teeth touch at that distance.)
             let turn =
                 |own: usize| (sits.play / drive.working_radius(own, sits.distance)).to_degrees();
-            let uneven = match early > 0.0 {
-                true => format!(
-                    ". Tips touch up to {early:.3}mm before the flanks do: the drive is that much uneven"
-                ),
-                false => String::new(),
-            };
             let said_of = format!(
                 "the finished teeth hold each other {how}: contact ratio {ratio:.2}, {a} teeth on {b}, play \
-                 {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°){uneven}",
+                 {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°){}",
                 sits.play,
                 turn(0),
-                turn(1)
+                turn(1),
+                uneven(early)
             );
             said(Status::Pass, Some(ratio), said_of)
         }
         hold => holds_not(way, hold),
+    }
+}
+
+/// What is told of tips that push before the flanks do.
+fn uneven(early: f64) -> String {
+    match early > 0.0 {
+        true => format!(
+            ". Tips touch up to {early:.3}mm before the flanks do: the drive is that much uneven"
+        ),
+        false => String::new(),
     }
 }
 
@@ -375,10 +407,14 @@ fn holds_not(way: &Way, hold: Hold) -> Teeth {
 }
 
 /// [`teeth_of`] for gears on crossed shafts.
-fn teeth_across(drive: &GearDrive, way: &Way, flanks: &[Flanks; 2]) -> Teeth {
-    let of = [&flanks[0], &flanks[1]];
-    let ratio = match drive.hold_across(&way.frames, of, way.turn) {
-        Hold::Whole { ratio, .. } => ratio,
+fn teeth_across(
+    drive: &GearDrive,
+    way: &Way,
+    (flanks, bodies): (&[Flanks; 2], &[Body; 2]),
+) -> Teeth {
+    let of = ([&flanks[0], &flanks[1]], [&bodies[0], &bodies[1]]);
+    let (ratio, early) = match drive.hold_across(&way.frames, of, way.turn) {
+        Hold::Whole { ratio, early } => (ratio, early),
         hold => return holds_not(way, hold),
     };
     let [a, b] = drive.gears.map(|g| match (g.worm.is_some(), g.teeth) {
@@ -389,22 +425,13 @@ fn teeth_across(drive: &GearDrive, way: &Way, flanks: &[Flanks; 2]) -> Teeth {
     let play = drive.crossing(&way.frames).map_or(0.0, |sits| sits.play);
     let module = drive.normal_form().0;
     let turn = |k: usize| (2.0 * play / (f64::from(drive.gears[k].teeth) * module)).to_degrees();
-    let name = |k: usize| ["first", "second"][k];
-    let uneven = drive.reaches_past(&way.frames, of).map(|k| {
-        format!(
-            ". Tips of the {} gear reach past the beginning of the {} one's flanks: with the play to one side they push there, \
-             and the drive runs unevenly",
-            name(k),
-            name(1 - k)
-        )
-    });
     let detail = format!(
         "the finished teeth hold each other {}, in one point at a time: contact ratio {ratio:.2}, {a} on {b}, play {play:.3}mm \
          across the teeth (the first gear turns {:.2}° in it, the second {:.2}°){}",
         over(way),
         turn(0),
         turn(1),
-        uneven.unwrap_or_default()
+        uneven(early)
     );
     said(way, Status::Pass, Some(ratio), detail)
 }

@@ -740,7 +740,7 @@ impl GearDrive {
         turn: Option<[f64; 2]>,
         (aside, slid): (f64, [f64; 2]),
     ) -> Option<Option<Gap>> {
-        // (On crossed shafts it is [`Self::longest_gap_across`].)
+        // (On crossed shafts it is [`Self::gap_across`].)
         if self.crosses(frames) {
             return None;
         }

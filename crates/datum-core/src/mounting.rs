@@ -168,9 +168,9 @@ fn rigid_path_line(
         let meets = straight && far - along <= 1e-9;
         if meets && led.turns > 0 {
             return format!(
-                "Hold {what} turned back from its seat by {back}, seen the way it goes, and slide it {} until its thread begins to \
-                 meet the teeth of the others. Then screw it in, {}, while it slides on for {length:.2} mm and the others stand \
-                 still: the thread leads it to its seat.",
+                "Hold {what} turned back from its seat by {back}, seen the way it goes, and slide it {} to {length:.2} mm before \
+                 its seat, where its thread is about to meet the teeth of the others. Then screw it in, {}, while it slides on for \
+                 these {length:.2} mm and the others stand still: the thread leads it to its seat.",
                 direction_words(*inward),
                 screwed((led.turns, how))
             );

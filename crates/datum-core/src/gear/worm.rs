@@ -274,10 +274,15 @@ impl Worm {
             backlash: 0.0,
             ..*self
         };
-        if pitch - 2.0 * whole.half_thread(r.dedendum) < LEAST_MM {
+        // (Thinner threads leave wider grooves.)
+        let thinned = Worm {
+            backlash: backlash.max(0.0),
+            ..*self
+        };
+        if pitch - 2.0 * thinned.half_thread(r.dedendum) < LEAST_MM {
             return Err(format!(
                 "the grooves of a worm at a pressure angle of {:.4}° close before they reach its roots: make the \
-                 pressure angle smaller",
+                 pressure angle smaller or the backlash larger",
                 self.pressure_angle.to_degrees()
             ));
         }
@@ -349,6 +354,17 @@ mod tests {
                 "{worm:?}: {got}, right is {area}"
             );
         }
+    }
+
+    // Value: protects=the groove of a worm is as wide as its thin threads leave it; fails_when=it is worked out without the backlash;
+    // why_new=found by a second reader; seam=check. By hand (the involute functions of the angles 74.812° at the pitch radius and, at
+    // the roots, 69.876°): 9.4248 mm - 2 * 4.6107 mm = 0.203 mm are left with 0.33 mm of backlash, and -0.127 mm without any.
+    #[test]
+    fn a_groove_is_as_wide_as_thin_threads_leave_it() {
+        let steep = |backlash: f64| worm(3.0, 3, [33.0, -10.0], backlash).check();
+        assert_eq!(steep(0.33), Ok(()));
+        assert!(steep(0.0).is_err_and(|why| why.contains("the grooves of a worm")));
+        assert!(steep(0.12).is_err_and(|why| why.contains("the grooves of a worm")));
     }
 
     // Value: protects=the curves of a flank lie on the involute within 0.0005 modules along the axis, for every worm;

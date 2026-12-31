@@ -12,6 +12,7 @@
 use super::flanks::{Flank, Flanks, Strip};
 use super::held::{Gap, Hold, Passing, Spot, Touch, Wanted};
 use super::parallel::{wrap, FLATS, RUN_OUT_MM};
+use super::tips::{Body, Stands, Tips};
 use super::{Gear, GearDrive, Misfit, Pitch, ON_GEAR_MM};
 use crate::assembly::Transform;
 use crate::collide::{add, cross, dot, scale, sub};
@@ -106,18 +107,18 @@ fn shared(parts: impl IntoIterator<Item = [f64; 2]>) -> [f64; 2] {
 }
 
 /// Two shafts that cross.
-struct Shafts {
+pub(super) struct Shafts {
     axes: [[f64; 3]; 2],
     /// Square to both, from the first one to the second one.
-    apart: [f64; 3],
-    distance: f64,
+    pub(super) apart: [f64; 3],
+    pub(super) distance: f64,
     /// The angle from the first axis to the second one about `apart`.
     angle: f64,
 }
 
 impl Shafts {
     /// How high (mm) in the frame of gear `k` its shaft is nearest to the other one.
-    fn nearest(&self, frames: &[Transform; 2], k: usize) -> f64 {
+    pub(super) fn nearest(&self, frames: &[Transform; 2], k: usize) -> f64 {
         let [own, other] = [self.axes[k], self.axes[1 - k]];
         let between = sub(frames[1 - k].trans, frames[k].trans);
         let along = dot(own, other);
@@ -126,7 +127,7 @@ impl Shafts {
 }
 
 /// `None`: they are parallel, or they meet.
-fn shafts(frames: &[Transform; 2]) -> Option<Shafts> {
+pub(super) fn shafts(frames: &[Transform; 2]) -> Option<Shafts> {
     let axes = [0, 1].map(|k| frames[k].z_axis());
     let square = cross(axes[0], axes[1]);
     let sine = dot(square, square).sqrt();
@@ -267,7 +268,7 @@ impl GearDrive {
     }
 
     /// [`Crossing::play`] with the shafts `distance` apart.
-    fn play_across(&self, distance: f64) -> f64 {
+    pub(super) fn play_across(&self, distance: f64) -> f64 {
         let thinner = |g: &Gear| g.backlash * g.helix_angle.cos();
         self.gears.iter().map(thinner).sum::<f64>()
             + 2.0 * (distance - self.pitch_distance()) * self.normal_form().1.tan()
@@ -396,15 +397,27 @@ impl GearDrive {
     }
 
     /// As [`GearDrive::hold`], for gears on crossed shafts: whether the finished `flanks` hold each other at one point after
-    /// the other of their lines of contact. Whether tips dig into roots is left to the sweep of the finished parts.
+    /// the other of their lines of contact, and whether the tips pass what the finished mate is besides (`bodies`, over
+    /// [`Self::body_heights`]).
     pub(super) fn hold_across(
         &self,
         frames: &[Transform; 2],
-        flanks: [&Flanks; 2],
+        (flanks, bodies): ([&Flanks; 2], [&Body; 2]),
         turn: Option<[f64; 2]>,
     ) -> Hold {
-        if let Some(why) = self.tips_in_roots(frames, flanks) {
-            return Hold::Blocked(why);
+        let mut early = 0.0;
+        for farther in [0.0, -RUN_OUT_MM] {
+            match self.tips_across(frames, (flanks, bodies), turn, farther) {
+                None => return Hold::Blocked(NO_LINE.into()),
+                Some(Tips::TooMany) => return Hold::TooMany,
+                Some(Tips::Blocked(stands)) => {
+                    let sits = self.crossing(frames);
+                    let distance = sits.map_or(0.0, |sits| sits.distance);
+                    return Hold::Blocked(self.in_the_way(&stands, distance));
+                }
+                Some(Tips::Free { early: by }) if farther == 0.0 => early = by,
+                Some(Tips::Free { .. }) => {}
+            }
         }
         let mut ratio = f64::INFINITY;
         let mut gap: Option<Gap> = None;
@@ -426,85 +439,86 @@ impl GearDrive {
         }
         match gap {
             Some(gap) => Hold::Gap(gap),
-            None => Hold::Whole { ratio, early: 0.0 },
+            None => Hold::Whole { ratio, early },
         }
     }
 
-    /// What is told of finished tips that stand in the roots of the other gear, also with the shafts 0.004 mm nearer, where
-    /// the shafts pass each other between the faces of both gears.
-    fn tips_in_roots(&self, frames: &[Transform; 2], flanks: [&Flanks; 2]) -> Option<String> {
-        let shafts = shafts(frames)?;
-        let inside = |k: usize| (0.0..=self.gears[k].width).contains(&shafts.nearest(frames, k));
-        if !(inside(0) && inside(1)) {
-            return None;
+    /// What is told of finished tips that do not pass, with the shafts `distance` apart or [`RUN_OUT_MM`] nearer.
+    fn in_the_way(&self, stands: &Stands, distance: f64) -> String {
+        let [own, mate] = [stands.side, 1 - stands.side].map(|k| NAMES[k]);
+        let Stands {
+            tip, near, ground, ..
+        } = stands;
+        let when = format!(
+            "with the shafts {distance:.4}mm apart and a pivot up to {RUN_OUT_MM}mm beside the axis of its gear"
+        );
+        if *ground - *near > ON_GEAR_MM {
+            return format!(
+                "the tips of the {own} gear at {tip:.4}mm stand {:.4}mm in the roots of the {mate} one ({ground:.4}mm on the \
+                 finished part) {when}: move the shafts apart, or turn the tips off",
+                ground - near
+            );
         }
-        (0..2).find_map(|k| {
-            let tip = flanks[k].tip()?;
-            let root = self.gears[1 - k].radii().dedendum;
-            let gap = shafts.distance - RUN_OUT_MM - tip - root;
-            (gap < -ON_GEAR_MM).then(|| {
-                format!(
-                    "the tips of the {} gear at {tip:.4}mm stand {:.4}mm in the roots of the {} one ({root:.4}mm) with the \
-                     shafts {:.4}mm apart and a pivot up to {RUN_OUT_MM}mm beside the axis of its gear: move the shafts \
-                     apart, or turn the tips off",
-                    NAMES[k],
-                    -gap,
-                    NAMES[1 - k],
-                    shafts.distance
-                )
-            })
-        })
+        format!(
+            "the tips of the {own} gear at {tip:.4}mm do not pass the {mate} one: with the first gear turned by {:.2}° from where \
+             it is drawn, {near:.3}mm from the axis of the {mate} gear, beside the place where the flanks push, its material leaves them no room \
+             in the play ({when}). Take more teeth, move the shafts apart, or turn the tips off",
+            stands.turn.to_degrees()
+        )
     }
 
-    /// The gear whose finished tips reach past the beginning of the other one's flanks: there they rub on what is drawn
-    /// inside of these.
-    pub(super) fn reaches_past(
-        &self,
-        frames: &[Transform; 2],
-        flanks: [&Flanks; 2],
-    ) -> Option<usize> {
-        let lines = self.lines(frames, 0.0)?;
-        let least = 0.02 * self.normal_form().0;
-        (0..2).find(|&k| {
-            let Some(tip) = flanks[k].tip() else {
-                return false;
-            };
-            let begins = self.gears[1 - k].flank_reach()[0];
-            lines.iter().any(|line| {
-                let end = line.over(k, [tip; 2])[0];
-                let start = line.over(1 - k, [begins; 2])[0];
-                match k {
-                    0 => end - start > least,
-                    _ => start - end > least,
-                }
-            })
-        })
-    }
-
-    /// As [`GearDrive::longest_gap`] for gears on crossed shafts, each of which slides over its own `slid` (mm, along its own
-    /// `+Z`) while the shafts get up to `aside` mm from where they are drawn, any way.
-    pub(crate) fn longest_gap_across(
+    /// Whether the finished teeth of gears on crossed shafts let go of each other, each of which slides over its own `slid` (mm,
+    /// along its own `+Z`) while the shafts get up to `aside` mm from where they are drawn, any way. Each place that the two
+    /// slide to is asked by itself. `None`: that cannot be told.
+    pub(crate) fn gap_across(
         &self,
         frames: &[Transform; 2],
         flanks: [&Flanks; 2],
         turn: Option<[f64; 2]>,
         (aside, slid): (f64, [[f64; 2]; 2]),
-    ) -> Option<Option<Gap>> {
+    ) -> Option<Option<Slipped>> {
         let slid = self.slid_across(frames, (aside, slid))?;
-        let lasting = [0, 1].map(|k| flanks[k].lasting(slid[k]));
-        let mut gap: Option<Gap> = None;
+        let mut ways = Vec::new();
         for farther in [0.0, aside, -aside] {
-            for way in &self.passing(frames, farther)? {
+            ways.extend(self.passing(frames, farther)?);
+        }
+        let gap_in = |place: &[[f64; 2]; 2]| -> Option<Option<Gap>> {
+            let lasting = [0, 1].map(|k| flanks[k].lasting(place[k]));
+            for way in &ways {
                 // (A gear that slides moves its flanks along the line as a turn does.)
                 let more = way.line.moved_by(slid) / way.line.rate[0].abs();
                 let turn = turn.map(|[lo, hi]| [lo - more, hi + more]);
                 let ask = (turn, TOUCHES, Wanted::Longest);
                 let (_, found) = self.held(way, [&lasting[0], &lasting[1]], ask)?;
-                let longer = |g: &Gap| gap.as_ref().is_none_or(|h| g.pitches > h.pitches);
-                gap = found.filter(longer).or(gap);
+                if found.is_some() {
+                    return Some(found);
+                }
+            }
+            Some(None)
+        };
+        let mut open = vec![slid];
+        for _ in 0..MOST_PLACES {
+            let Some(place) = open.pop() else {
+                return Some(None);
+            };
+            let Some(gap) = gap_in(&place)? else {
+                continue;
+            };
+            let long = place.map(|[lo, hi]| hi - lo);
+            let k = usize::from(long[1] > long[0]);
+            let [lo, hi] = place[k];
+            let middle = 0.5 * (lo + hi);
+            if long[k] <= PLACE_MM {
+                let at = place.map(|[lo, hi]| 0.5 * (lo + hi));
+                return Some(Some(Slipped { gap, at }));
+            }
+            for half in [[lo, middle], [middle, hi]] {
+                let mut part = place;
+                part[k] = half;
+                open.push(part);
             }
         }
-        Some(gap)
+        None
     }
 
     /// How far each gear gets along its own axis where the shafts get `aside`, too: one that moves along the other shaft is
@@ -532,7 +546,7 @@ impl GearDrive {
         Some(by[0].max(by[1]) * TAU)
     }
 
-    /// As [`GearDrive::off_held`] for gears on crossed shafts, the slides as [`Self::longest_gap_across`] has them.
+    /// As [`GearDrive::off_held`] for gears on crossed shafts, the slides as [`Self::gap_across`] has them.
     pub(crate) fn off_held_across(
         &self,
         frames: &[Transform; 2],
@@ -541,7 +555,7 @@ impl GearDrive {
         (aside, slid): (f64, [[f64; 2]; 2]),
     ) -> Option<f64> {
         // (Where no flanks touch for a while it is not worked out how far a gear lags.)
-        let whole = self.longest_gap_across(frames, flanks, turn, (aside, slid))?;
+        let whole = self.gap_across(frames, flanks, turn, (aside, slid))?;
         whole.is_none().then_some(())?;
         let slides = self.turned_by_slides(frames, (aside, slid))?;
         Some(self.off_across(frames, aside) + slides)
@@ -589,6 +603,18 @@ impl GearDrive {
         along * TAU / (PI * module * angle.cos())
     }
 }
+
+/// Where the finished teeth of two gears on crossed shafts let go of each other.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Slipped {
+    pub(crate) gap: Gap,
+    /// How far (mm) each gear has slid there along its own `+Z`.
+    pub(crate) at: [f64; 2],
+}
+
+/// How long (mm) a stretch of the slides is that is asked for at once, if a longer one does not hold, and how many are.
+const PLACE_MM: f64 = 0.01;
+const MOST_PLACES: usize = 4000;
 
 const NO_LINE: &str =
     "the shafts are so close that the teeth have no line on which they touch: move them apart";

@@ -126,10 +126,17 @@ impl Flanks {
         strips.map(width).fold(0.0, f64::max)
     }
 
-    /// How far out (mm) any flank goes.
-    pub(crate) fn tip(&self) -> Option<f64> {
-        let ends = self.kinds.iter().filter_map(|k| Some(k.last()?.r[1]));
-        ends.reduce(f64::max)
+    /// With every tooth as far out at each height as any of them; what is missing below its tip is not told.
+    pub(crate) fn farthest(&self) -> Flanks {
+        if self.kinds.len() == 1 {
+            return self.clone();
+        }
+        let mut all: Flank = self.kinds.iter().flatten().cloned().collect();
+        all.sort_by(|a, b| a.r[1].total_cmp(&b.r[1]));
+        Flanks {
+            kinds: vec![all],
+            of: vec![[0, 0]; self.of.len()],
+        }
     }
 
     /// As drawn, nothing taken away.
@@ -205,6 +212,11 @@ pub(crate) fn beside_the_involute(worm: &Worm) -> f64 {
     ON_GEAR_MM + 5e-4 * worm.module
 }
 
+/// How far (mm) a triangle of a thread may lie beside its flank between the corners, and into how many parts its sides are cut
+/// to see it.
+const CHORD_MM: f64 = 0.01;
+const BETWEEN: u32 = 4;
+
 /// The triangles of the flanks of a worm, by thread, each corner turned back along the thread to height 0: there they fill
 /// the rectangle of radii and heights that is drawn.
 fn threads(gear: &Gear, worm: &Worm, mesh: &TriMesh, at: &Transform) -> Vec<[Vec<Piece>; 2]> {
@@ -217,13 +229,25 @@ fn threads(gear: &Gear, worm: &Worm, mesh: &TriMesh, at: &Transform) -> Vec<[Vec
     // (What a turn about the axis is across the flank.)
     let across = base / (TAU * base / lead).hypot(1.0);
     let near = beside_the_involute(worm);
-    // The thread whose flank on that side (`1.0`: the one ahead) a point is on.
-    let on = |[x, y, z]: [f64; 3], side: f64| {
+    // How far a point is beside the flank on that side (`1.0`: the one ahead) of the thread that is nearest there, and which it is.
+    let beside = |[x, y, z]: [f64; 3], side: f64| {
         let half = worm.half_thread(x.hypot(y)) * TAU / lead;
         let angle = y.atan2(x) - turn * z - side * half;
         let thread = (angle / pitch).round();
-        ((angle - thread * pitch).abs() * across <= near)
-            .then(|| (thread as i64).rem_euclid(i64::from(count)))
+        ((angle - thread * pitch).abs() * across, thread as i64)
+    };
+    let on = |p: [f64; 3], side: f64| {
+        let (off, thread) = beside(p, side);
+        (off <= near).then(|| thread.rem_euclid(i64::from(count)))
+    };
+    // Whether the triangle goes along with the flank between its corners, too.
+    let goes_along = |[a, b, c]: [[f64; 3]; 3], side: f64| {
+        let parts = (0..=BETWEEN).flat_map(|i| (0..=BETWEEN - i).map(move |j| [i, j]));
+        parts.into_iter().all(|of| {
+            let [u, v] = of.map(|k| f64::from(k) / f64::from(BETWEEN));
+            let p = [0, 1, 2].map(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]));
+            beside(p, side).0 <= near + CHORD_MM
+        })
     };
     let mut pieces: Vec<[Vec<Piece>; 2]> = vec![Default::default(); count as usize];
     for tri in &mesh.tris {
@@ -243,7 +267,7 @@ fn threads(gear: &Gear, worm: &Worm, mesh: &TriMesh, at: &Transform) -> Vec<[Vec
                 (y * steep + side * x) / r,
                 -side * turn * r,
             ];
-            if dot(normal, out) > 0.0 {
+            if dot(normal, out) > 0.0 && goes_along(corners, side) {
                 let piece = corners.map(|[x, y, z]| [x.hypot(y), z]);
                 pieces[thread as usize][k].push(piece);
             }

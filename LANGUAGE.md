@@ -4116,7 +4116,7 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **Shafts that cross:** two helical gears, or a `worm` and its wheel. On shafts at 90° write the same module, pressure angle and
   angle (lead angle of the worm, helix angle of the wheel) in both. Otherwise the numbers have to agree ACROSS THE TEETH:
   `module · cos(helix)` and `tan(pressure_angle) · cos(helix)`, and the shafts stand at the sum of the two helix angles (that of a
-  worm is 90° less its lead angle), a left hand counted negative. The shafts are as far apart as the two pitch radii, and the teeth touch
+  worm is 90° less its lead angle), a left hand counted negative; 0.1° beside that is refused. The shafts are as far apart as the two pitch radii, and the teeth touch
   in one point that has to stay inside both faces. `E0526` names the numbers that would be right.
 - **Give the teeth play:** `backlash` in the gears, or 0.1 to 0.2 mm more distance. Two gears without any play are refused:
   a pivot that sits 0.004 mm beside the axis of its gear would jam them.
@@ -4124,14 +4124,16 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the
   motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns, and by how much
   tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
-  On crossed shafts it says only whether tips reach past the beginning of the other flanks (a worm on a wheel of fewer than some 17 teeth):
-  the sweep, with the play in the middle, finds whether they stand in each other.
+  On crossed shafts, too, the finished tips have to pass the finished mate beside its flanks (a worm on a wheel of fewer than some 17
+  teeth comes to its roots), and the teeth have to touch wherever the two gears slide to on their pins: a short worm with much end
+  float is INDETERMINATE until it is longer or its stops are closer.
 - **A train without a range** is swept until every gear stands as before, at most 24 turns of the fastest gear; past that it is
   INDETERMINATE until a `pivot` has a range. If the machine really turns through a part of that only, write this range: without
   it a collision anywhere on the way is a FAIL.
 - **Not checked:** two drives that move at the same time (sun and carrier), as in every machine; gears that are drawn in
   mesh but named in no `gear_drive` (nothing turns the second one, so only a sweep that runs them into each other
-  finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses. How much the
+  finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses, and shafts do not
+  tilt in loose bores: a worm wants two bearings far apart. How much the
   teeth carry, friction, and whether a worm locks itself: datum turns the worm by its wheel in the same way as the wheel by the worm.
 - **Refused or undecided today:** a
   ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`); a pinion that moves a rack (the travel

@@ -5069,6 +5069,12 @@ too much.
 
 `the tips of the teeth stand … in the roots of the other gear`: the same tips against the roots, also with the axes 0.004 mm nearer.
 
+On crossed shafts (a worm and its wheel): `the tips of the … gear do not pass the … one`: at the turn that is named the tips come beside
+the place where the flanks push into the finished mate, whatever part of the play the gears stand in; `… stand … in the roots of the
+… one (… on the finished part)`: into the ground between its teeth. Both are asked at the heights where the tips come to the mate, and
+only for the teeth that come there on the way. **Fix:** more teeth on the wheel, a little more distance or `backlash`, tips turned off, or
+no material in the roots.
+
 `nearer than their base circles allow`: a gear so close to the axis of its ring gear that the flanks have no line on which they
 could push each other, however thin the teeth are.
 
@@ -5080,7 +5086,9 @@ that are missing there and how far their flanks go. In a train with helical gear
 (no error, no PASS) where a helical one turns it past them by sliding on its pin: it then needs more teeth, or the
 helical part less way between its stops. On crossed shafts (a worm and its wheel) teeth touch in one point after the other: each of them
 has to be on the finished flanks of both gears, 0.1 modules away from the ends of the face, so that one pair of teeth takes over before the last one lets go;
-the message then names the radius and the height at which the tooth is missing. **Fix:** keep the bore, the relief or the cut away from
+the message then names the radius and the height at which the tooth is missing. Wherever the two get on their pins is asked by itself: where they
+lose each other so, it is INDETERMINATE (`it is not shown that they hold each other wherever they get`, with the place): closer stops, or
+longer gears. **Fix:** keep the bore, the relief or the cut away from
 these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.
 
 ### E0527 — teeth out of phase (a tooth on a tooth)

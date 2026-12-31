@@ -1004,19 +1004,25 @@ fn main() {
 `datum assembly` says of the gears, and of putting them in:
 
 ```
-PASS: gears `screw` / `wheel` — the finished teeth hold each other over the whole way (-180.00° to 180.00° of the first gear), in one point at a time: contact ratio 1.85, 1 start on 40 teeth, play 0.100mm across the teeth (the first gear turns 11.46° in it, the second 0.29°)
+INDETERMINATE: gears `screw` / `wheel` — gears on crossed shafts turn each other as they slide on their pins, and touch at another place of their teeth: it is not shown how far these get. Give the parts with these gears stops on both sides, close to each other, or make the gears longer
 gears: turns for one turn of pivot #0: pivot #1 0.0250
 2. Lay `wheel` onto its pin on `base` (it turns freely), moving toward +Y.
-3. Hold `screw` turned back from its seat by 141.67° counterclockwise, seen the way it goes, and slide it down (−Z) until its thread begins to meet the teeth of the others. Then screw it in, 5 turns and 141.67° clockwise, while it slides on for 16.94 mm and the others stand still: the thread leads it to its seat. Lay `screw` onto its pin on `base` (it turns from -180° to 180°).
+3. Hold `screw` turned back from its seat by 141.67° counterclockwise, seen the way it goes, and slide it down (−Z) to 16.94 mm before its seat, where its thread is about to meet the teeth of the others. Then screw it in, 5 turns and 141.67° clockwise, while it slides on for these 16.94 mm and the others stand still: the thread leads it to its seat. Lay `screw` onto its pin on `base` (it turns from -180° to 180°).
 ```
 
-These are the gears only: nothing keeps the two on their pins yet, and the report says so. A worm in a housing, with a crank,
-bearings and stops: `examples/worm_drive.datum`.
+These are the gears only: nothing keeps the two on their pins yet, so the report does not say PASS of the teeth either: a worm that
+slides off its pin has left its wheel. A worm in a housing, with a crank, bearings and stops: `examples/worm_drive.datum`, where it says
+
+```
+PASS: gears `screw` / `wheel` — the finished teeth hold each other over the whole way (-360.00° to 0.00° of the first gear), in one point at a time: contact ratio 1.42, 1 start on 30 teeth, play 0.299mm across the teeth (the first gear turns 22.92° in it, the second 0.76°)
+```
 
 - **Put together:** the worm is screwed in past the wheel, or the wheel goes in along its own axis or from the side. Leave one of
   them a way: in the example the bearing at one end of the worm is a bush wider than its threads.
 - **Held:** a worm needs a stop on both sides, since it pushes along its shaft; the wheel, too. The teeth hold the wheel's angle, not its
-  place on the pin.
+  place on the pin. They have to touch wherever the stops let the two slide to, so the more end float a worm has the longer it has to be.
+- **Two bearings far apart** for the worm: datum does not count that a pin tilts in a loose bore, and with a single short bearing the worm
+  can lean away from its wheel.
 - **A range for the worm:** without one datum would have to turn it as many times as the wheel has teeth, more than it does by itself
   (INDETERMINATE). One turn (`0deg, 360deg`) brings the next tooth to the place of the last one.
 - **Helical gears on crossed shafts** work in the same way: two `helical_gear`s of the same hand, on shafts at the sum of their helix
@@ -1030,6 +1036,8 @@ bearings and stops: `examples/worm_drive.datum`.
 | `E0526 … across its teeth the first gear has a module of …` | the numbers of one gear, as named; on shafts at 90° a worm and its wheel have the same ones |
 | `E0526 … the teeth of the two gears stand … to each other where they touch` | the hand of one gear, or the turn of its shaft that the message names |
 | `E0526 … the shafts are … apart` | the place of the wheel: `center_distance(worm, wheel)` |
+| INDETERMINATE, `… touch at another place of their teeth …` | stops on both sides of the worm and the wheel, close to them, or a longer worm |
+| `E0526 … do not pass the … one`, `… in the roots of …` | more teeth on the wheel, a little more distance, or tips that are turned off: the thread meets what lies inside of the wheel's flanks |
 | `E0526 … its drawn flank is there from …` | the worm is too short there, or threads or teeth were cut off: the message has the tooth, the radius and the height |
 | `E0527 … Turn the second gear by …` | that `rotate`, before the gear is moved to its place |
 | `no way found for …` | neither the worm nor the wheel has a way in: open one bearing |

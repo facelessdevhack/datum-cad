@@ -10,7 +10,7 @@
 use crate::assembly::Transform;
 use crate::collide::{cross, dot, sub};
 use crate::gear::worm::Worm;
-use crate::gear::{AnyGear, GearRadii, GearTeeth};
+use crate::gear::{AnyGear, GearRadii, GearTeeth, Section};
 use crate::ir::ShapeId;
 use crate::span::Span;
 
@@ -21,6 +21,7 @@ pub mod meshing;
 pub(crate) mod parallel;
 pub(crate) mod planets;
 pub(crate) mod section;
+pub(crate) mod tips;
 
 pub use crate::mechanism::gears::turns_with;
 
@@ -71,6 +72,17 @@ impl Gear {
         match self.worm {
             Some(worm) => of_worm(worm.radii()),
             None => self.form.flank_reach(),
+        }
+    }
+
+    /// [`GearTeeth::section`]. (That of a worm turns evenly, and is as large everywhere.)
+    pub fn section(&self, z: f64) -> Section {
+        match self.worm {
+            Some(_) => Section {
+                scale: 1.0,
+                turn: self.turn_per_mm() * z,
+            },
+            None => self.form.section(z),
         }
     }
 
