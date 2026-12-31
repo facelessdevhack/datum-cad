@@ -146,7 +146,12 @@ fn a_helical_gear_is_turned_out_of_its_mate() {
     let (order, told) = order_of(&PLAIN.source());
     is_turned_out(&order, 1, turn_over_4mm(24.0));
     // Right-handed teeth go in like a right-handed screw.
-    assert!(told.contains("6.95° clockwise"), "{told}");
+    // (Which tooth goes in matters to a gear that carries something: how it is held when the teeth begin to meet is told.)
+    assert!(
+        told.contains("turned back from its seat by 6.95° counterclockwise"),
+        "{told}"
+    );
+    assert!(told.contains("Then turn it 6.95° clockwise"), "{told}");
     assert!(told.contains("seen the way it goes"), "{told}");
 }
 
@@ -159,7 +164,14 @@ fn a_post_beside_the_way_out_blocks_the_gear_that_turns_past_it() {
     is_turned_out(&order, 1, turn_over_4mm(24.0));
     let (order, told) = with([Post::InTheWay, Post::None]);
     is_turned_out(&order, 2, -turn_over_4mm(18.0));
-    assert!(told.contains("9.27° counterclockwise"), "{told}");
+    assert!(
+        told.contains("turned back from its seat by 9.27° clockwise"),
+        "{told}"
+    );
+    assert!(
+        told.contains("Then turn it 9.27° counterclockwise"),
+        "{told}"
+    );
     let (order, _) = with([Post::InTheWay, Post::InTheWay]);
     assert!(!order.is_ordered(), "{}", order.detail);
     assert!(order.is_indeterminate(), "{}", order.detail);

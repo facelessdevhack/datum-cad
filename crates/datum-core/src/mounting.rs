@@ -103,7 +103,7 @@ pub fn direction_words(d: [f64; 3]) -> String {
 
 /// How the teeth of a helical gear lead `what` in on the last part of its `path`: the direction it goes, how far that is (mm) and
 /// how it turns. `None`: nothing leads it.
-fn along_teeth(path: &crate::insertion::RigidPath) -> Option<([f64; 3], f64, String)> {
+fn along_teeth(path: &crate::insertion::RigidPath) -> Option<([f64; 3], f64, [String; 2])> {
     let apart = path.poses.get(path.along_teeth)?;
     let length = apart.offset.iter().map(|x| x * x).sum::<f64>().sqrt();
     if path.along_teeth == 0 || length == 0.0 {
@@ -112,14 +112,11 @@ fn along_teeth(path: &crate::insertion::RigidPath) -> Option<([f64; 3], f64, Str
     let inward = apart.offset.map(|x| -x / length);
     // (On the way in it turns back, about the way that it goes.)
     let turn: f64 = (0..3).map(|k| -apart.rotation[k] * inward[k]).sum();
-    let round = match turn > 0.0 {
-        true => "clockwise",
-        false => "counterclockwise",
+    let rounds = match turn > 0.0 {
+        true => ["clockwise", "counterclockwise"],
+        false => ["counterclockwise", "clockwise"],
     };
-    let how = format!(
-        "{:.2}° {round}, seen the way it goes",
-        turn.abs().to_degrees()
-    );
+    let how = rounds.map(|round| format!("{:.2}° {round}", turn.abs().to_degrees()));
     Some((inward, length, how))
 }
 
@@ -129,7 +126,7 @@ fn rigid_path_line(
     name: &impl Fn(usize) -> String,
 ) -> String {
     let teeth = along_teeth(path);
-    if let Some((inward, length, how)) = &teeth {
+    if let Some((inward, length, [how, back])) = &teeth {
         // Straight on from where the teeth meet.
         let ends = [path.poses.last(), path.poses.get(path.along_teeth)];
         let [from, to] = ends.map(|p| p.copied().unwrap_or_default());
@@ -139,8 +136,10 @@ fn rigid_path_line(
         let straight = path.poses.len() <= path.along_teeth + 2 && from.rotation == to.rotation;
         if straight && far - along <= 1e-9 {
             return format!(
-                "Slide {what} {} until its teeth meet the others, then turn it {how}, while it slides on for {length:.2} mm: the \
-                 helical teeth lead it.",
+                "Hold {what} turned back from its seat by {}, seen the way it goes, and slide it {} until its teeth begin to meet \
+                 the others. Then turn it {how}, while it slides on for {length:.2} mm: the helical teeth lead it to its seat. (Begun \
+                 with other teeth it ends up turned by a tooth.)",
+                back,
                 direction_words(*inward)
             );
         }
@@ -188,9 +187,9 @@ fn rigid_path_line(
         .collect::<Vec<_>>()
         .join(" → ");
     line.push_str(&format!(" {poses}."));
-    if let Some((_, length, how)) = teeth {
+    if let Some((_, length, [how, _])) = teeth {
         line.push_str(&format!(
-            " On the last {length:.2} mm the helical teeth lead it: it turns {how}."
+            " On the last {length:.2} mm the helical teeth lead it: it turns {how}, seen the way it goes."
         ));
     }
     if path.threaded_lead {
