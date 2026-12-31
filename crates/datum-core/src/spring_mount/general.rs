@@ -248,6 +248,15 @@ impl GeneralInstalled {
                 true,
             ));
         }
+        scene
+            .reaction(
+                backend,
+                &Scene::without(present, moving),
+                p.members.a,
+                p.frame.trans,
+                up.map(|x| -x),
+            )
+            .map_err(|why| fail(why, false))?;
         let release = if scene.secured(present, p.members.a, p.members.b) {
             None
         } else {
@@ -406,6 +415,7 @@ impl GeneralInstalled {
         scene: &Scene<'_>,
         transition: Transition<'_>,
         backend: &mut impl GeometryBackend,
+        seated: &mut Vec<(usize, Handle)>,
     ) -> Result<SpringStep, Diagnostic> {
         let Transition {
             present,
@@ -431,6 +441,15 @@ impl GeneralInstalled {
                 false,
             ));
         }
+        scene
+            .reaction(
+                backend,
+                &Scene::without(present, moving),
+                p.members.a,
+                p.frame.trans,
+                up.map(|x| -x),
+            )
+            .map_err(|why| fail(why, false))?;
         // A HELD closing member ([`super::hold`]): it goes in compressing the spring and is
         // held there until a later part takes the push. That part's withdrawal (where the
         // hold began, in this reverse search) proved the release. The hold replaces only the
@@ -543,19 +562,22 @@ impl GeneralInstalled {
                 }
             }
             scene.hardware_clear(backend, present, &[sweep, entry, relative])?;
-            for other in scene
+            let before = Scene::without(present, moving);
+            let standing = scene
                 .general
                 .iter()
-                .filter(|s| s.pose.site != p.site && s.installed(present))
-            {
-                if overlap(backend, sweep, other.body.handle)?
-                    || overlap(backend, entry, other.body.handle)?
-                {
-                    return Ok(Some(format!(
-                        "installation envelope meets spring #{}",
-                        other.pose.site.0
-                    )));
+                .filter(|s| s.installed(&before) || (!s.closes_axially() && s.installed(present)))
+                .map(|s| (s.pose.site.0, s.body.handle));
+            for (site, body) in standing.chain(seated.iter().copied()) {
+                if overlap(backend, sweep, body)? || overlap(backend, entry, body)? {
+                    return Ok(Some(format!("installation envelope meets spring #{site}")));
                 }
+            }
+            // Until the closer arrives each earlier seat carries the relaxed stock.
+            // Its band also encloses the axial loading stroke.
+            seated.push((p.site.0, sweep));
+            if let Some(relaxed) = entry_profile {
+                seated.push((p.site.0, relaxed.build(backend, &p.frame)?));
             }
             for other in scene
                 .springs
@@ -1238,6 +1260,7 @@ impl Scene<'_> {
                 }
             }
         }
+        let mut seated = Vec::new();
         for (index, s) in self
             .general
             .iter()
@@ -1286,7 +1309,7 @@ impl Scene<'_> {
                 match s.mount {
                     Mount::Leaf(leaf, _) => s.leaf_path(self, transition, leaf, backend)?,
                     Mount::PrintedCoil(_) | Mount::Strip(_) | Mount::Ring(_) => {
-                        s.axial_path(self, transition, backend)?
+                        s.axial_path(self, transition, backend, &mut seated)?
                     }
                     Mount::Hooks { ref pins, keepers } => {
                         s.hook_path(self, pins, keepers, transition, backend)?

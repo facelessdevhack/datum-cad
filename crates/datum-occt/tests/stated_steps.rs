@@ -222,16 +222,33 @@ fn only_the_bench_reaches_the_inner_bolts() {
     assert!(!bad.is_ordered(), "{text}");
 }
 
-#[test]
-fn stated_twin_lid_is_released_once_after_the_clamp() {
-    let source = include_str!("../../datum-cli/tests/fixtures/twin_lid.datum")
+fn twin_lid() -> String {
+    include_str!("../../datum-cli/tests/fixtures/twin_lid.datum")
         .replace("spring(provide(base", "let left = spring(provide(base")
         .replace("spring(provide(stand", "let right = spring(provide(stand")
         .replace(
             "base, stand, lid, keeper1, keeper2, clamp);",
             "base, steps: [stand, right, left, lid, keeper1, keeper2, clamp]);",
-        );
-    let (order, text) = check(&source);
+        )
+}
+
+#[test]
+fn the_first_seat_cannot_be_pushed_back_out() {
+    // Removing the ledge below z=0 leaves the stand free to drop until the clamp arrives.
+    let src = twin_lid().replace(
+        "let base = fuse(base, move(box(62mm, 40mm, 2mm), 0mm, -10mm, -2mm));",
+        "",
+    );
+    let (order, text) = check(&src);
+    assert!(
+        order.is_indeterminate() && text.contains("first seat") && text.contains("stand"),
+        "{text}"
+    );
+}
+
+#[test]
+fn stated_twin_lid_is_released_once_after_the_clamp() {
+    let (order, text) = check(&twin_lid());
     assert!(order.is_ordered(), "{text}");
     assert_eq!(
         text.matches("HOLD `lid` there until `clamp` is in (step 8)")
@@ -244,6 +261,7 @@ fn stated_twin_lid_is_released_once_after_the_clamp() {
             && text.contains("4. Seat spring #0 on `base`"),
         "{text}"
     );
+    assert!(!text.contains("nothing holds it until"), "{text}");
     assert_eq!(text.matches("Release the hold on").count(), 1, "{text}");
     assert!(
         text.contains("9. Release the hold on `lid`: with `clamp` in"),
@@ -448,5 +466,108 @@ fn the_chain_list_cannot_repeat_a_computed_spread() {
     assert!(
         line.starts_with("steps: cannot express") && line.contains("computed list"),
         "{line}"
+    );
+}
+
+#[test]
+fn closing_the_chain_needs_the_idler_in_place() {
+    let src = include_str!("../../../examples/stand_in_chain.datum").replace(
+        "assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7)",
+        "assembly(track, steps: [[a0, b1, a2, b3, a4, b5, a6, b7], post])",
+    );
+    let (order, text) = check(&src);
+    assert!(
+        !order.is_ordered()
+            && text.contains("tensioner")
+            && text.contains("post")
+            && text.contains("before"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_bolt_cannot_hide_a_second_hold() {
+    // A is pressed until its keeper arrives. B is pressed before either M3 bolt is in.
+    let src = include_str!("../../datum-cli/tests/fixtures/stated/two_holds.datum");
+    let (bad, text) = check(src);
+    assert!(
+        bad.is_indeterminate() && text.contains("held at once"),
+        "{text}"
+    );
+    let (good, text) = check(&src.replace("lid_a,b,lid_b,keeper", "lid_a,keeper,b,lid_b"));
+    assert!(good.is_ordered(), "{text}");
+}
+
+#[test]
+fn the_lower_disc_goes_in_before_the_upper_coil() {
+    // At x=10..12 the spring footprints overlap. The lower disc is only
+    // 1.75 mm tall at rest. The second seat begins at z=10, its ledge at x=13.
+    let src = include_str!("../../datum-cli/tests/fixtures/stated/stepped_springs.datum");
+    let (good, text) = check(src);
+    assert!(good.is_ordered(), "{text}");
+    assert!(
+        text.find("Seat spring #1").expect("disc") < text.find("Seat spring #0").expect("coil")
+    );
+    let (bad, text) = check(&src.replace("[lower,upper,lid]", "[upper,lower,lid]"));
+    assert!(
+        bad.is_indeterminate() && text.contains("meets spring #0"),
+        "{text}"
+    );
+}
+
+#[test]
+fn threading_leaves_out_the_later_wheel_knob() {
+    let source = include_str!("../../../examples/stand_in_chain.datum")
+        .replace(
+            "    let path = track_path(l, r);",
+            "    let roll = move(cylinder(10mm, 4mm, datum_z()), -l / 2, 0mm, 16mm);
+    let knob = move(box(4mm,4mm,3mm), -l / 2 - 2mm,-2mm,20mm);
+    let marker = box(1mm,1mm,1mm);
+    glue(provide(track.bearing,Seat {d:1mm},marker),provide(roll.hub,Seat {d:1mm},marker));
+    glue(provide(roll.end,Seat {d:1mm},marker),provide(knob.hub,Seat {d:1mm},marker));
+    let path = track_path(l, r);",
+        )
+        .replace(
+            "0mm, slide);",
+            "0mm, slide, [wheel(roll, (-l / 2, 0mm, 0mm), (0, 0, 1), r)], thread_from(200mm));",
+        )
+        .replace(
+            "assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7)",
+            "assembly(track, steps: [post,roll,[a0,b1,a2,b3,a4,b5,a6,b7],knob])",
+        );
+    let (order, text) = check(&source);
+    assert!(order.is_ordered(), "{text}");
+    assert!(
+        text.find("that closes the chain").expect("closure")
+            < text.find("Bond `knob`").expect("knob"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_link_hood_goes_on_after_the_snaps() {
+    let source = include_str!("../../../examples/stand_in_chain.datum")
+        .replace(
+            "    let path = track_path(l, r);",
+            "    let over = 4mm + j.receiver_bottom + j.mover_top + 4.5mm;
+    let foot = move(box(8mm, 13mm, 3mm), 9mm, -9mm, -3mm);
+    let column = move(box(8mm, 4mm, over + 6mm), 9mm, -9mm, -3mm);
+    let plate = move(box(23mm, 13mm, 3mm), 9mm, -9mm, over);
+    let hood = fuse(foot,column,plate);
+    let pin = move(rotate(cylinder(1mm,1mm,datum_z()),0,1,0,90deg),10mm,0mm,0mm);
+    glue(provide(a4.pin,Seat {d:1mm},pin),provide(hood.pin,Seat {d:1mm},pin));
+    let path = track_path(l, r);",
+        )
+        .replace(
+            "assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7)",
+            "assembly(track, steps: [post,[a0,b1,a2,b3,a4,b5,a6,b7,hood]])",
+        );
+    let (order, text) = check(&source);
+    assert!(order.is_ordered(), "{text}");
+    assert!(
+        text.find("Snap the 8 links").expect("snap") < text.find("Bond `hood`").expect("hood")
+            && text.find("Bond `hood`").expect("hood")
+                < text.find("Lay the open chain").expect("lower"),
+        "{text}"
     );
 }

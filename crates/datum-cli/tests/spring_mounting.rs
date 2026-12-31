@@ -1037,13 +1037,7 @@ fn a_closing_member_held_for_two_springs_is_released_once_after_the_last_part() 
     );
 }
 
-// Value: protects=a pad that one leaf pushes against a rail stop only the last part (the keeper)
-// brings is held until that part is in, also when the pad's other spring is secured as the pad
-// goes in; fails_when=the first declared leaf decides for the pad ("5. Release the preload on
-// `pad`" before "6. Bond `keeper`", as printed with exit 0), or a coil beside the leaf says "hold
-// until the closure is secured"; why_new=the leaf tests close one leaf per pad, and the kernel-free
-// test takes the steps as given; seam=`release_at_stop` in `mark_holds`; no_claim=the other
-// declaration order (`springs_on_one_closing_member_are_released_together`).
+// Two springs share the pad. Both bases are fastened before the pad is pressed.
 #[test]
 fn a_pad_is_held_for_the_leaf_that_waits_for_its_rail_stop() {
     let example = include_str!("../../../examples/printed_leaf_spring.datum");
@@ -1056,12 +1050,33 @@ fn a_pad_is_held_for_the_leaf_that_waits_for_its_rail_stop() {
     {stand}
     stand.material = petg;
     stand.print_up = (0, 0, 1);
-    glue(provide(stand.pad, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 31.5mm, 39.5mm, 4.5mm)),
-         provide(pad.stand, Seat {{ d: 1mm }}, move(cylinder(1mm, 1mm, datum_z()), 31.5mm, 39.5mm, 0mm)));
+    let bond = move(cylinder(1mm,1mm,datum_z()),31.5mm,38mm,0mm);
+    glue(provide(base.stand,Seat {{d:1mm}},bond), provide(stand.base,Seat {{d:1mm}},bond));
     {spring}"
                 ),
             )
-            .replace("assembly(base, pad, keeper)", "assembly(base, stand, pad, keeper)");
+            .replace(
+                "deck, key, leaf);",
+                "deck, key, leaf, move(box(5mm,16mm,2mm),30mm,22mm,-2mm));",
+            )
+            .replace(
+                "let slide_a =",
+                "let eye2 = move(cylinder(3.6mm,6mm,datum_z()),44mm,15mm,-1.5mm);
+    let pad = cut(pad,eye2);
+    let slide_a =",
+            )
+            .replace(
+                "let keeper_seat =",
+                "let stud = move(cylinder(3mm,5mm,datum_z()),44mm,15mm,-4.5mm);
+    let bar = cut(move(box(5mm,14mm,3mm),33mm,4mm,0mm),keeper_bore);
+    let keeper = fuse(keeper,bar, move(box(11mm,5mm,3mm),36mm,13mm,0mm),stud);
+    slide(provide(keeper.stud,Seat {d:3mm},stud),provide(pad.eye2,Seat {d:3.6mm},eye2),-0.5mm,0mm);
+    let keeper_seat =",
+            )
+            .replace(
+                "assembly(base, pad, keeper)",
+                "assembly(base, stand, pad, keeper)",
+            );
         assert!(src.contains(pad) && src.contains("(base, stand, pad"));
         src
     };
@@ -1082,7 +1097,9 @@ fn a_pad_is_held_for_the_leaf_that_waits_for_its_rail_stop() {
         );
         let releases = lines_with(steps, "elease the ");
         assert!(
-            steps.contains(&format!("\n{keeper}. Bond `keeper` to `base`"))
+            steps.contains(&format!(
+                "\n{keeper}. Push `keeper` into `pad` as its guide"
+            )) && steps.contains("`keeper` is also joined to `base` (adhesive bond)")
                 && releases.len() == 1
                 && releases[0].starts_with(&format!(
                     "{}. Release the hold on `pad`: with `keeper` in, ",
@@ -1092,26 +1109,26 @@ fn a_pad_is_held_for_the_leaf_that_waits_for_its_rail_stop() {
             "{steps}"
         );
     };
-    // A second leaf, on a stand bonded to the pad: declared first, so it is spring #0.
+    // A second leaf, on a stand bonded to the base: declared first, so it is spring #0.
     check(
         &design(
             "cut(cut(fuse(move(box(21mm, 60mm, 3mm), 28mm, 0mm, 0mm),
                           move(box(32mm, 30mm, 3mm), 28mm, 30mm, 0mm)), bore), slot);",
             "let leaf2 = move(printed_leaf(18mm, 8mm, 1.2mm, 4mm, 1.5mm, 4mm), 36mm, 45mm, 0mm);
-    let stand = fuse(move(box(6mm, 14mm, 8.5mm), 30mm, 38mm, -4mm), leaf2);",
+    let stand = fuse(move(box(6mm, 14mm, 7.5mm), 30mm, 38mm, -4mm), leaf2);",
             "let tip2 = move(cylinder(1mm, 1mm, datum_z()), 54mm, 45mm, 0mm);
     leaf_between(leaf2, provide(pad.tip2, Seat { d: 3mm }, tip2));",
         ),
         &["3. Bring `pad` in down (−Z) to preload the integral leaf #0 on `stand` by 1 mm"],
     );
-    // A coil on the stand instead: secured with the bond, while the leaf still waits.
+    // A coil on the stand, the keeper's stud through the pad.
     check(
         &design(
             "cut(cut(fuse(move(box(21mm, 60mm, 3mm), 28mm, 0mm, 0mm),
                           move(box(36mm, 32mm, 3mm), 28mm, 29mm, 0mm)), bore), slot);
     let pad = cut(pad, move(cylinder(17mm, 5mm, datum_z()), 50mm, 45mm, -1mm));",
             "let rod = move(cylinder(16.3mm, 13mm, datum_z()), 50mm, 45mm, -7.5mm);
-    let stand = fuse(move(box(7mm, 14mm, 15mm), 30mm, 38mm, -10.5mm),
+    let stand = fuse(move(box(7mm, 14mm, 14mm), 30mm, 38mm, -10.5mm),
                      move(box(32mm, 32mm, 3mm), 30mm, 29mm, -10.5mm), rod);",
             "let eye = move(cylinder(17mm, 5mm, datum_z()), 50mm, 45mm, 0mm);
     spring(provide(stand.seat, Seat { d: 20mm }, rod), provide(pad.seat, Seat { d: 20mm }, eye),

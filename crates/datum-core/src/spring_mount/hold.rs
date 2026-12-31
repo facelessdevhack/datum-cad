@@ -83,6 +83,65 @@ pub(crate) fn mark_holds(
 }
 
 impl Scene<'_> {
+    /// Reaction at the stationary seat before the closer has made its fastening.
+    pub(super) fn reaction(
+        &self,
+        backend: &mut impl GeometryBackend,
+        before: &[bool],
+        seat: usize,
+        origin: [f64; 3],
+        push: [f64; 3],
+    ) -> Result<(), String> {
+        let anchored = |m| {
+            Self::present(before, m)
+                && (m == 0 || self.of_the_place(m) || self.secured(before, m, 0))
+        };
+        if anchored(seat) {
+            return Ok(());
+        }
+        let mut supported = || -> Option<()> {
+            let axis = push.iter().position(|v| (v.abs() - 1.).abs() <= 1e-12)?;
+            let body = self.members.get(seat)?.handle;
+            let bounds = backend.measure_bbox_tight(body).ok()?;
+            let mut center = origin;
+            center[axis] = if push[axis] > 0. {
+                bounds.max[axis]
+            } else {
+                bounds.min[axis]
+            };
+            let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+            let room = |k: usize| (center[k] - bounds.min[k]).min(bounds.max[k] - center[k]);
+            let radius = room(u).min(room(v));
+            if radius <= 0. {
+                return None;
+            }
+            // A line through the load outside the bearing would leave at least half
+            // the inscribed disc on the unsupported side (areas in mm²).
+            let area = (bounds.max[u] - bounds.min[u]) * (bounds.max[v] - bounds.min[v]);
+            let needed = area - std::f64::consts::FRAC_PI_2 * radius * radius;
+            self.members.iter().enumerate().find_map(|(m, support)| {
+                if m == seat || !anchored(m) {
+                    return None;
+                }
+                let (contact, _) = crate::spring_pose::seated_bearing(
+                    backend,
+                    body,
+                    support.handle,
+                    center,
+                    push,
+                    push,
+                )
+                .ok()??;
+                (contact.is_finite() && contact > needed + 1e-6).then_some(())
+            })
+        };
+        if supported().is_some() {
+            return Ok(());
+        }
+        let names = crate::assembly::member_display_names(self.design, self.graph);
+        Err(format!("the first seat {} has no verified support against the spring force while the closing member is pressed", crate::assembly::member_in_words(&names, seat)))
+    }
+
     /// Decide once, on the finished assembly (`full`), which general springs may be held and
     /// which end stops take their push ([`Self::released`]).
     pub(crate) fn enable_holds(&mut self, backend: &mut impl GeometryBackend, full: &[bool]) {
@@ -336,6 +395,40 @@ impl Scene<'_> {
         held
     }
 
+    pub(super) fn check_hands(
+        &self,
+        present: &[bool],
+        pressing: Option<usize>,
+    ) -> Result<(), Diagnostic> {
+        let mut hands = self.held(present);
+        for s in &self.general {
+            let m = s.pose.members;
+            if s.installed(present)
+                && s.relaxed_leaf(&Self::without(present, m.b))
+                && !self.secured(present, m.a, m.b)
+            {
+                hands.push(m.b);
+            }
+        }
+        for s in &self.springs {
+            let m = s.pose.members;
+            if Self::installed(s, present) && !self.secured(present, m.a, m.b) {
+                hands.push(m.b);
+            }
+        }
+        hands.extend(pressing);
+        hands.sort_unstable();
+        hands.dedup();
+        if hands.len() > MAX_HELD {
+            if let Some(d) = self.unresolved(&format!(
+                "more than {MAX_HELD} closing member would have to be held at once"
+            )) {
+                return Err(d);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the withdrawal from `present` to `after` BEGINS a hold (in the mounting
     /// order: the withdrawn parts going in end it) — a spring released before and held
     /// after. The search tries such withdrawals last, so a hold spans few steps.
@@ -382,19 +475,7 @@ impl Scene<'_> {
             }
             releases.push(s.pose.site.0);
         }
-        if !releases.is_empty() && self.held(after).len() > MAX_HELD {
-            let first = self
-                .general
-                .iter()
-                .find(|s| releases.contains(&s.pose.site.0));
-            if let Some(s) = first {
-                return Err(s.pose.diagnostic(
-                    self.design,
-                    format!("more than {MAX_HELD} closing member would have to be held at once"),
-                    "W0832",
-                ));
-            }
-        }
+        self.check_hands(after, None)?;
         Ok(releases)
     }
 

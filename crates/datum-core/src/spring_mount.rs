@@ -366,6 +366,19 @@ impl<'a> Scene<'a> {
                 backend,
             )?);
         }
+        let sites = design
+            .stated_orders
+            .iter()
+            .filter(|o| graph.groups.contains(&o.root))
+            .flat_map(|o| &o.members)
+            .flat_map(|step| &step.springs);
+        let positions: std::collections::BTreeMap<_, _> =
+            sites.enumerate().map(|(i, (site, _))| (*site, i)).collect();
+        if !positions.is_empty() {
+            scene
+                .general
+                .sort_by_key(|s| positions.get(&s.pose.site).copied());
+        }
         Ok(scene)
     }
 
@@ -732,6 +745,9 @@ impl<'a> Scene<'a> {
             rigid_clear,
         };
         self.general_transition(backend, transition, &mut steps)?;
+        if !steps.is_empty() {
+            self.check_hands(after, Some(moving))?;
+        }
         Ok(steps)
     }
 
@@ -863,6 +879,14 @@ impl<'a> Scene<'a> {
             self.member_label(self.diagnostic(p, phase, why, witnessed), closer)
         };
         let out = p.mount_frames[0].z_axis().map(|x| x * sign);
+        self.reaction(
+            backend,
+            after,
+            seat,
+            p.mount_frames[end].trans,
+            out.map(|x| -x),
+        )
+        .map_err(|why| self.diagnostic(p, "closing stroke", why, false))?;
         let gap = AxialGap::between(p.mount_frames[0], p.mount_frames[1]);
         let error = |direction: [f64; 3]| {
             axis.into_iter()

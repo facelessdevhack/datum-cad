@@ -2986,8 +2986,20 @@ pub fn check_threading<B: GeometryBackend>(
     // Parts symmetric only OUTSIDE a core about the axis (a pin hole in a sprocket's shaft):
     // (member, its body without the core, the core's cylinder).
     let mut split: Vec<(usize, usize, usize)> = Vec::new();
-    for (m, &c) in carriers.iter().enumerate().take(nm) {
-        let Carrier::Wheel(w) = c else {
+    let stated = crate::insertion::has_stated_order(design, graph);
+    let structure: Vec<usize> = (0..nm)
+        .filter(|&m| {
+            !stated || crate::geom::placement_of(&fitted.members, graph.parts[m].shape).is_some()
+        })
+        .filter(|&m| {
+            matches!(
+                carriers[m],
+                Carrier::Static | Carrier::Idler | Carrier::Wheel(_)
+            )
+        })
+        .collect();
+    for &m in &structure {
+        let Carrier::Wheel(w) = carriers[m] else {
             continue;
         };
         let h = ctx.bodies[m].map(|b| b.0);
@@ -3113,18 +3125,6 @@ pub fn check_threading<B: GeometryBackend>(
                     .is_some_and(|c| c.kind.ride().is_none())
         })
     };
-    let stated = crate::insertion::has_stated_order(design, graph);
-    let structure: Vec<usize> = (0..nm)
-        .filter(|&m| {
-            !stated || crate::geom::placement_of(&fitted.members, graph.parts[m].shape).is_some()
-        })
-        .filter(|&m| {
-            matches!(
-                carriers[m],
-                Carrier::Static | Carrier::Idler | Carrier::Wheel(_)
-            )
-        })
-        .collect();
     // The partition's size over the path passes (the largest) and whether one was capped,
     // or why the chain could not be posed along the path.
     // Where the tensioner moves the path (see [`SHARED_PATH_EPS`]).

@@ -1,0 +1,24 @@
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let floor = move(box(56mm,30mm,3mm),-15mm,-15mm,-3mm);
+    let post = move(box(6mm,30mm,22mm),35mm,-15mm,0mm);
+    let ledge = move(box(24mm,30mm,3mm),13mm,-15mm,7mm);
+    let rod = move(cylinder(16.3mm,14mm,datum_z()),21.5mm,0mm,10mm);
+    let base = fuse(floor,post,ledge,rod);
+    let low = move(box(22mm,30mm,3mm),-15mm,-15mm,1.5mm);
+    let column = move(box(2mm,30mm,21mm),-15mm,-15mm,2mm);
+    let roof = move(box(56mm,30mm,3mm),-15mm,-15mm,22mm);
+    let bore = move(cylinder(17mm,5mm,datum_z()),21.5mm,0mm,22mm);
+    let lid = cut(fuse(low,column,roof),bore);
+    let origin = cylinder(1mm,1mm,datum_z());
+    let contact = move(origin,36mm,0mm,22mm);
+    glue(provide(base.post, Seat {d:1mm},contact),provide(lid.mount, Seat {d:1mm},contact));
+    let stock = spring_strip(206000MPa,0.30,1600MPa);
+    let washer = disc_spring(25mm,12.5mm,1.25mm,0.5mm,stock);
+    let coil = printed_coil(20mm,3mm,1.2mm,14mm,5,pla,(0,0,1));
+    let upper = spring(provide(base.b,Seat {d:20mm},rod),provide(lid.b,Seat {d:20mm},bore),coil,
+        spring_rod(provide(base.rod,Seat {d:16.3mm},rod),0.6mm));
+    let lower = spring(provide(base.a,Seat {d:25mm},origin),provide(lid.a,Seat {d:12.5mm},move(origin,0mm,0mm,1.5mm)),washer);
+    emit assembly(base,steps:[lower,upper,lid]);
+}

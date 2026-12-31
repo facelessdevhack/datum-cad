@@ -3970,6 +3970,9 @@ in first. For example, with `let links = [a0, b1, a2, b3, a4, b5, a6, b7];` writ
 `assembly(track, steps: [post, links, cover])`. The open chain enters and closes past
 the post and the fastenings already in place. The cover must then pass the finished
 chain. The full operating circulation still includes the cover.
+The track, physical tensioner, wheels and their seats must be in before the chain.
+An accessory fitted to a wheel later is absent during threading. A link can receive
+its load after the open chain is snapped together if the load clears the other links.
 
 Without a stated order the search orders the rest of the assembly (the structure) and puts the
 chain in LAST. A part pressed into SEVERAL snap joints at once elsewhere (a plate with two
@@ -4577,9 +4580,18 @@ For a stated mounting order (§9.5), bind the installation to a name, for exampl
 `let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));`. Write
 `assembly(base, steps: [bias, cap])`. Give the site once, directly in the list.
 Consecutive sites are seated in list order before the next part presses them together.
-The same applies to sites from other spring forms such as `torsion_on`. Datum checks
+During each entry, the earlier springs under that part are still relaxed. Their
+loading envelopes must also clear one another throughout the closing stroke.
+Before pressing, fasten the first seat to the base or back it with a fixed bearing
+surface under the load. The hand pressing the lid cannot also hold a loose seat.
+Only one closing member can be held at once, including while its bolts go in.
+An unresolved reaction or hold is indeterminate (`W0832`).
+Use the site returned by other spring forms such as `torsion_on` in the same list. Datum checks
 the approach, loading stroke and release with the parts and fastenings in place at
 that step. A missing site or a run with no closing member is `E0616`.
+Two emitted poses can share a verified flat order if the members, legs and spring
+sequences agree and the existing motion proof connects the poses. Other stated
+orders are checked separately.
 The site returned by `flexure_joint` can be used to measure torque. A living hinge
 is printed with both halves and has no separate mounting step. Use an ordinary
 `assembly` for that print.

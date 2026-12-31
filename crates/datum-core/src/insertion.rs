@@ -3167,7 +3167,7 @@ fn solve_spring_order(
     }
     let traced_screws = geom.screw_cuts.iter().map(|cut| cut.connector).collect();
     let t_scene = std::time::Instant::now();
-    let mut scene = match crate::spring_mount::Scene::new(
+    let scene = match crate::spring_mount::Scene::new(
         geom.design,
         geom.graph,
         solved,
@@ -3202,10 +3202,7 @@ fn solve_spring_order(
     if let Some(d) = scene.fixed_seats(&fixed) {
         return failure(d);
     }
-    if stated::applies(geom.design, geom.graph) {
-        scene.enable_holds(backend, &geom.everything());
-        return stated::check(geom, solved, policy, Some(scene), &[], backend);
-    }
+    let prescribed = stated::applies(geom.design, geom.graph);
     fixed.resize(bodies, false);
     geom.out.first.iter().for_each(|(x, _)| fixed[*x] = true);
     let attached: Vec<Vec<usize>> = (0..bodies).map(|x| geom.aboard.on(x).to_vec()).collect();
@@ -3265,7 +3262,7 @@ fn solve_spring_order(
             });
         }
     }
-    if crate::mounting::applies(geom.design) {
+    if !prescribed && crate::mounting::applies(geom.design) {
         fastener_exits(geom, &screws, &scene);
     }
     let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
@@ -3318,6 +3315,10 @@ fn solve_spring_order(
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
+    if prescribed {
+        search.scene.enable_holds(backend, &geom.everything());
+        return stated::check(geom, solved, policy, Some(Box::new(search)), &[], backend);
+    }
     search.states_left = search.states();
     // The place the machine stands in is there as long as something goes into it, as in the rigid search
     // ([`place`]), and all the time where a spring bears on it, whose seat must stay where the spring is
@@ -6698,6 +6699,9 @@ impl SpringSearch<'_> {
         present: &[bool],
         h: usize,
     ) -> Result<Option<usize>, crate::diag::Diagnostic> {
+        let mut after = present.to_vec();
+        after[h] = false;
+        self.scene.hold_transition(present, &after)?;
         let geom = &*self.geom.clone();
         let springs = self.scene.standing_springs(present);
         let there = &geom.with_own_reference(h, present);

@@ -5,6 +5,7 @@ fn main() {
     let rod_a = move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm);
     let rod_b = move(cylinder(16.3mm, 14mm, datum_z()), 47mm, 15mm, 3mm);
     let base = fuse(move(box(36mm, 40mm, 3mm), 0mm, -10mm, 0mm), rod_a);
+    let base = fuse(base, move(box(62mm, 40mm, 2mm), 0mm, -10mm, -2mm));
     let stand = fuse(move(box(25mm, 40mm, 3mm), 37mm, -10mm, 0mm), rod_b);
     let bore_a = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
     let bore_b = move(cylinder(17mm, 4mm, datum_z()), 47mm, 15mm, 0mm);

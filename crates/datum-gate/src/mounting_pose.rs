@@ -38,9 +38,8 @@ pub fn settle(
         return own;
     }
     let mut may_go_together = false;
-    let stated = datum_core::insertion::has_stated_order(design, &here.graph);
     for (k, &other) in roots.iter().enumerate() {
-        if stated || other == root {
+        if other == root {
             continue;
         }
         let there = Deliverable::new(design, other);
@@ -245,5 +244,37 @@ mod tests {
             Some(InsertionOrder::default())
         });
         assert_eq!(order.outcome, OrderOutcome::StatedBlocked);
+    }
+
+    #[test]
+    fn only_the_same_spring_steps_can_use_a_resting_emit() {
+        let source = include_str!("../../datum-cli/tests/fixtures/twin_lid.datum")
+            .replace("fn main() {\n    process fdm;", "fn pack(at: Length) -> Part {")
+            .replace("-2mm, 0mm, 0mm);", "-2mm, 0mm, at);")
+            .replace("spring(provide(base", "let left = spring(provide(base")
+            .replace("spring(provide(stand", "let right = spring(provide(stand")
+            .replace("emit assembly(base, stand, lid, keeper1, keeper2, clamp);",
+                "return assembly(base,steps:[stand,right,left,lid,keeper1,keeper2,clamp]);")
+            + "fn main(){process fdm; let resting=pack(0mm); let pressed=pack(-1mm); emit resting; emit pressed;}";
+        let r = datum_core::pipeline::compile(&source);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        let mut d = r.design.expect("design");
+        let roots: Vec<_> = r.emits.iter().map(|e| e.shape).collect();
+        let settled = |d: &Design| {
+            settle(
+                d,
+                &roots,
+                1,
+                InsertionOrder {
+                    outcome: OrderOutcome::Indeterminate,
+                    ..Default::default()
+                },
+                &[],
+                |_| Some(InsertionOrder::default()),
+            )
+        };
+        assert_eq!(settled(&d).mounting_pose.and_then(|p| p.emitted), Some(1));
+        d.stated_orders[1].members[2].springs.reverse();
+        assert!(settled(&d).is_indeterminate());
     }
 }
