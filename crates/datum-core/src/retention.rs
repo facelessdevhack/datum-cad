@@ -65,6 +65,7 @@ mod bore;
 mod cage;
 mod follow;
 mod groove;
+mod meshed;
 mod nest;
 mod plan_view;
 mod slid;
@@ -1082,7 +1083,8 @@ fn measure<B: GeometryBackend>(
         .collect();
     confirm_rest_gaps(design, graph, backend, &mut rests);
     let cluster = rigid_clusters(design, graph);
-    let mut shared = slide_off::AxialShared::default();
+    let in_trains = meshed::claims(graph, claims.iter().map(|c| (c.member, &c.claim)));
+    let mut shared = slide_off::AxialShared::of(&in_trains);
     let names = crate::assembly::member_display_names(design, graph);
     // What turns with a printed screw stands to a claim between two that turn with it as it is drawn. The machine for each
     // claim, by its two members.
@@ -1136,7 +1138,7 @@ fn measure<B: GeometryBackend>(
             handles[m] = handles[m].and_then(|h| backend.translate(h, x, y, z).ok());
             bboxes[m] = handles[m].and_then(|h| backend.measure_bbox(h).ok());
         }
-        let mut elsewhere = slide_off::AxialShared::default();
+        let mut elsewhere = slide_off::AxialShared::of(&in_trains);
         let (scene, shared) = match moved.is_empty() {
             true => (scene, &mut shared),
             false => (
@@ -1219,7 +1221,7 @@ fn measure<B: GeometryBackend>(
         let stop = probe.ways.iter().flatten().flatten().next().copied();
         if let (Some(stop), Some(to), false) = (stop, probe.slid.held, asked.moved.is_empty()) {
             let own: Vec<usize> = (0..n).filter(|&m| cluster[m] == cluster[member]).collect();
-            let at = slide_off::touches(&scene, backend, (&own, stop), claim.axis, to);
+            let at = slide_off::touches(&scene, backend, (&own, stop), claim.axis, (to, 20));
             probe.touches = Some((stop, at));
         }
         if t_claim.elapsed().as_secs_f64() > 1.0 {

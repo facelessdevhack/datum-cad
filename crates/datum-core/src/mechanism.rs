@@ -443,15 +443,15 @@ pub(crate) struct FastWalk {
     pub(crate) couplings: Vec<Coupling>,
 }
 
-/// The rolling sense of every `rack_drive` of `design` whose geometry reads in the placed
-/// pose `solved` (the modeled one: every coordinate `0`), as `(drive, sign)`. A drive whose
+/// How the pinion of every `rack_drive` of `design` whose geometry reads in the placed
+/// pose `solved` (the modeled one: every coordinate `0`) sits on its rack, as `(drive, geometry)`. A drive whose
 /// geometry cannot be read is left out (its pinion stays at its modeled angle; the check's
 /// `E0526` names why).
-fn drive_signs(
+fn seated_drives(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
     solved: &crate::assembly::SolveResult,
-) -> Vec<(usize, f64)> {
+) -> Vec<(usize, crate::path_rail::DriveGeometry)> {
     design
         .rack_drives
         .iter()
@@ -459,7 +459,7 @@ fn drive_signs(
         .filter_map(|(k, d)| {
             let (rail, pose) = drive_pose(design, graph, solved, d).ok()?;
             let g = crate::path_rail::drive_geometry(d, rail, &pose)?;
-            Some((k, g.sign))
+            Some((k, g))
         })
         .collect()
 }
@@ -479,7 +479,8 @@ pub(crate) fn rack_signs(
         .map(|m| vec![0.0; coordinate_count(m.kind)])
         .collect();
     let (modeled, _) = crate::assembly::walk_with(design, graph, &zero);
-    drive_signs(design, graph, &modeled)
+    let seated = seated_drives(design, graph, &modeled).into_iter();
+    seated.map(|(k, g)| (k, g.sign)).collect()
 }
 
 /// The world frames a `rack_drive`'s geometry is read from in a placed pose (see

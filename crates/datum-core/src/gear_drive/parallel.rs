@@ -17,6 +17,9 @@ use std::f64::consts::{PI, TAU};
 /// beside the axis of its gear, drawn on the near side of it.
 const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
 
+/// How far the flanks of two gears may stand behind their curves together, each a row of flats (as a part of the module).
+const FLATS: f64 = 1e-3;
+
 /// How the two gears of a [`GearDrive`] sit to each other in one pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshGeometry {
@@ -402,6 +405,14 @@ pub(crate) enum Hold {
     TooMany,
 }
 
+/// Which of the gaps on a way is asked for.
+#[derive(Clone, Copy)]
+enum Wanted {
+    /// The nearest to where the gears are drawn.
+    Nearest,
+    Longest,
+}
+
 /// A stretch of the way on which too little of the teeth touches.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Gap {
@@ -618,6 +629,69 @@ impl GearDrive {
         }
     }
 
+    /// How far (either way) the two gears may stand off the angles that their teeth ask for, as they are drawn: in their
+    /// play, with the axes [`RUN_OUT_MM`] beside where they are. (The turn of a gear in rad, times its teeth: the same
+    /// for both.)
+    pub(crate) fn off_drawn(&self, frames: &[Transform; 2]) -> f64 {
+        self.off(&self.geometry(frames), RUN_OUT_MM, 0.0)
+    }
+
+    /// The same where the axes get up to `aside` mm from where they are drawn, any way, and one gear slides up to `slid`
+    /// mm along the other one, either way: helical teeth turn it.
+    fn off(&self, sits: &MeshGeometry, aside: f64, slid: f64) -> f64 {
+        let apart = sits.distance + self.apart() * aside;
+        let play = 0.5 * self.play(apart).max(0.0) * self.working_angle(apart).cos();
+        let phase = sits.phase.abs() * self.working_angle(sits.distance).cos();
+        let twisted: f64 = self.gears.iter().map(|g| g.stands_back()).sum();
+        let behind = twisted + FLATS * self.form().0;
+        // (Moved by `aside`, a flank gets at most that far along the line of contact.)
+        let own = &self.gears[0];
+        let along =
+            play + phase + behind + aside + slid * own.turn_per_mm().abs() * own.radii().base;
+        along * f64::from(own.teeth) / own.radii().base
+    }
+
+    /// As [`Self::off_drawn`], for the finished gears while the first one turns over `turn`, the axes get up to `aside`
+    /// mm from where they are drawn and the second gear stands from `slid[0]` to `slid[1]` mm higher along the first
+    /// one's `+Z`. `None`: it is not shown that their teeth hold each other all the while.
+    pub(crate) fn off_held(
+        &self,
+        frames: &[Transform; 2],
+        flanks: [&Flanks; 2],
+        turn: [f64; 2],
+        (aside, slid): (f64, [f64; 2]),
+    ) -> Option<f64> {
+        let facing = self.facing(frames);
+        let sits = self.geometry(frames);
+        let least = 0.5 * self.least_width(flanks);
+        // What of the second gear is there wherever it slides to.
+        let own = if facing.over {
+            [-slid[1], -slid[0]]
+        } else {
+            slid
+        };
+        let lasting = flanks[1].lasting(own);
+        let off = sits.phase * self.working_angle(sits.distance).cos();
+        let mut gap: f64 = 0.0;
+        for farther in [0.0, self.apart() * aside] {
+            for way in [1.0, -1.0] {
+                let line = self.line(&facing, sits.distance + farther, way, off);
+                let ask = (Some(turn), least, Wanted::Longest);
+                let (_, found) = self.held(&facing, &line, [flanks[0], &lasting], ask)?;
+                gap = found.map_or(gap, |found| gap.max(found.pitches));
+            }
+        }
+        // Where no flanks touch, a tooth still stands in the way of the next one as soon as it lags by the length of that
+        // stretch, as long as it is thicker than that along the line. (That is told of outer teeth only.)
+        let thick = self.gears.iter().map(|g| match g.ring {
+            true => 0.0,
+            false => (0.45 - g.backlash / (PI * g.module)).max(0.0),
+        });
+        let slides = slid[0].abs().max(slid[1].abs());
+        (gap <= thick.fold(f64::INFINITY, f64::min))
+            .then(|| self.off(&sits, aside, slides) + gap * TAU)
+    }
+
     /// How much width (mm) the teeth that touch at one time have to share: that of `least_overlap`, of the finished gears.
     fn least_width(&self, flanks: [&Flanks; 2]) -> f64 {
         let [a, b] = flanks.map(Flanks::width);
@@ -676,7 +750,8 @@ impl GearDrive {
         for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
             for way in [1.0, -1.0] {
                 let line = self.line(&facing, distance + farther, way, off);
-                let Some((mean, found)) = self.held(&facing, &line, flanks, turn) else {
+                let ask = (turn, self.least_width(flanks), Wanted::Nearest);
+                let Some((mean, found)) = self.held(&facing, &line, flanks, ask) else {
                     return Hold::TooMany;
                 };
                 if farther == 0.0 {
@@ -692,13 +767,14 @@ impl GearDrive {
         }
     }
 
-    /// The contact ratio ([`Hold::Whole`]) and the nearest gap. `None`: too much to look at.
+    /// The contact ratio ([`Hold::Whole`]) and the gap that is `wanted`: where the teeth share less than `least` mm of
+    /// width. `None`: too much to look at.
     fn held(
         &self,
         facing: &Facing,
         line: &Line,
         flanks: [&Flanks; 2],
-        turn: Option<[f64; 2]>,
+        (turn, least, wanted): (Option<[f64; 2]>, f64, Wanted),
     ) -> Option<(f64, Option<Gap>)> {
         let teeth = self.gears.map(|g| i64::from(g.teeth.max(1)));
         let common = gcd(teeth[0].into(), teeth[1].into());
@@ -783,8 +859,11 @@ impl GearDrive {
             }
         }
         let ratio = length / f64::from(pairs.max(1)) / line.pitch;
-        let least = self.least_width(flanks);
-        let near = |g: &[f64; 2]| if g[0] > 0.0 { g[0] } else { (-g[1]).max(0.0) };
+        let near = |g: &[f64; 2]| match wanted {
+            Wanted::Longest => g[0] - g[1],
+            Wanted::Nearest if g[0] > 0.0 => g[0],
+            Wanted::Nearest => (-g[1]).max(0.0),
+        };
         let gaps = too_little(all, [from, to], least);
         let nearest = gaps.into_iter().min_by(|a, b| near(a).total_cmp(&near(b)));
         let gap = nearest.map(|g| {

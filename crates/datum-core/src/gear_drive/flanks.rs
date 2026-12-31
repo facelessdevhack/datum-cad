@@ -93,6 +93,20 @@ impl Flanks {
         Flanks { kinds, of }
     }
 
+    /// What of the flanks is there at one height wherever the gear slides from `lo` to `hi` (mm along its own `+Z`).
+    pub(crate) fn lasting(&self, [lo, hi]: [f64; 2]) -> Flanks {
+        let strip = |s: &Strip| Strip {
+            r: s.r,
+            z: (s.z.iter().map(|z| [z[0] + hi, z[1] + lo]))
+                .filter(|z| z[1] > z[0])
+                .collect(),
+        };
+        Flanks {
+            kinds: (self.kinds.iter().map(|k| k.iter().map(strip).collect())).collect(),
+            of: self.of.clone(),
+        }
+    }
+
     /// The width (mm) of the widest flank: that of the finished gear.
     pub(crate) fn width(&self) -> f64 {
         let strips = self.kinds.iter().flatten();

@@ -1100,6 +1100,12 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   collisions.
 - ``… it is not shown that it can turn that far``: the way round to that angle is too long to be looked at
   finely enough. Give the `pivot` the range it has.
+- ``… it is not shown that its gears stay in their mates and keep it from that angle …``: a gear of a `gear_drive` (or
+  what is fixed to one) may lie below its stop at the angles that its train gives it and beside it at others. The teeth
+  give it these angles only as long as they reach over each other, by half a module of width at least, with every part
+  between the two gears wherever it can slide on its pin; and it may be off them by the play between the teeth and by
+  that of the pins in their bores. The teeth of a rack are not taken for this. Make the stop reach all round, or farther
+  over the part, leave the part less way along its pin, or make the gears wider.
 - ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
@@ -5027,7 +5033,7 @@ pitch as they stand, dig into each other (`datum assembly`, with the tips that t
 with few teeth stand where the tips of a large one go. **Fix:** the tooth count or the `backlash` that the message names.
 
 `datum assembly` asks the FINISHED parts as well: `the teeth on the finished parts let go of each other`. On
-the whole way that the ranges of the train allow, the teeth that touch at one time have to share a module of
+the whole way that the ranges of the train allow, and what the play of the other pairs on the way there adds, the teeth that touch at one time have to share a module of
 width in all (or the narrower finished gear), with both flanks there. (Helical teeth touch at another height at another time.) Tips that were turned down on purpose are fine as long as that holds, and so is a
 sector of a gear that has every tooth it needs. The message names the turn where the first gap is, the teeth
 that are missing there and how far their flanks go. **Fix:** keep the bore, the relief or the cut away from
