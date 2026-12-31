@@ -139,7 +139,7 @@ pub(super) struct AxialShared {
     pub(super) nests: super::nest::Lifted,
     /// What holds a member on the guide of a mechanism connector.
     caged: BTreeMap<(usize, usize), Caged>,
-    /// The claims on the pins of a machine with gears, and the angles that its trains give it ([`super::meshed`]), once
+    /// The claims on the pins of a machine with gears or racks, and the angles that its trains give it ([`super::meshed`]), once
     /// they were asked for.
     in_trains: Vec<(usize, RetentionClaim)>,
     trains: Option<super::meshed::Trains>,
@@ -763,7 +763,8 @@ fn both_ways(
     let stops = [0, 1].map(|k| in_order(scene, &drawn[k].sampled.stops, drawn[k].met));
     // (The samples are far apart. How far a gear gets out of its mate has to be known better.)
     let mut met = drawn.each_ref().map(|drawn| drawn.met);
-    if !scene.graph.gears.is_empty() {
+    let rolls = |joint| crate::path_rail::seat::is_rolled(scene.graph, joint);
+    if !scene.graph.gears.is_empty() || conn.kind.mech_joint().is_some_and(rolls) {
         for (k, met) in met.iter_mut().enumerate() {
             let d = drawn_way(d, k);
             let Some((stop, at)) = met else {
@@ -1215,22 +1216,35 @@ fn turns_of(
     if let Some(known) = shared.turns.get(&ci) {
         return known.clone();
     }
+    let guided = guided_beside(scene, backend, shared, ci);
+    let scene = Scene {
+        guided: &guided,
+        names: Vec::new(),
+        ..*scene
+    };
+    let (none, no_racks) = (BTreeMap::new(), BTreeMap::new());
+    let trains = shared.trains.as_ref();
+    let held = trains.map_or(&none, |t| &t.held);
+    let racks = trains.map_or(&no_racks, |t| &t.racks);
+    let turns = turns::of(&scene, ci, held, racks);
+    shared.turns.insert(ci, turns.clone());
+    turns
+}
+
+/// [`Scene::guided`] with the `rail`s that may tie the turn of connector `ci`.
+pub(super) fn guided_beside(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    ci: usize,
+) -> BTreeMap<usize, Option<f64>> {
     for rail in turns::rails_beside(scene, ci) {
         if !shared.guided.contains_key(&rail) {
             let by = guided_turn(scene, backend, &mut shared.seen, rail);
             shared.guided.insert(rail, by);
         }
     }
-    let scene = Scene {
-        guided: &shared.guided,
-        names: Vec::new(),
-        ..*scene
-    };
-    let none = BTreeMap::new();
-    let held = shared.trains.as_ref().map_or(&none, |t| &t.held);
-    let turns = turns::of(&scene, ci, held);
-    shared.turns.insert(ci, turns.clone());
-    turns
+    shared.guided.clone()
 }
 
 /// [`Scene::guided`] of the `rail` that is connector `ci`.

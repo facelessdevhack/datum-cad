@@ -82,13 +82,18 @@ fn held_on(
     change(&mut rack);
     let mesh = Mesh {
         drive: &drive,
-        laid: &laid,
+        laid,
         gear,
         local,
         home,
         sits,
     };
-    mesh.held([home - 2.0 * PI, home + 2.0 * PI], &pinion, &rack)
+    mesh.held(
+        [home - 2.0 * PI, home + 2.0 * PI],
+        (&pinion, [0.0; 2]),
+        &rack,
+        AS_DRAWN,
+    )
 }
 
 // Value: protects=how long a pair of teeth touches on a bend; fails_when=the rack is taken for a straight one, hollow and

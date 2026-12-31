@@ -5,7 +5,8 @@
 //! to any angle: that something holds the turn of a `rail` is its word alone. Where the rest of the machine ties the turn to its
 //! drives (a link of a four-bar, a carriage on two rods, a pinion on its rack) it takes only the
 //! angles those give it: the drives are moved over their ranges and the turn is followed. A gear of a train
-//! takes those that the teeth and the ranges of the train give it, as long as it is in its mate ([`super::meshed`]);
+//! takes those that the teeth and the ranges of the train give it, as long as it is in its mate ([`super::meshed`]), and so
+//! does a pinion with its rack;
 //! without a range in the train that is any angle.
 //!
 //! Tied is what every connector together leaves no freedom to: with the drives held still, a turn
@@ -40,17 +41,28 @@ const ARM_MM: f64 = 10.0;
 
 /// The angles of connector `ci`: what the machine leaves of those its own kind and range allow.
 ///
-/// `trains`: the least and the greatest coordinate (rad) of the pivots that gears turn and hold ([`super::meshed`]).
-pub(super) fn of(scene: &Scene, ci: usize, trains: &BTreeMap<usize, [f64; 2]>) -> Vec<Arc> {
+/// `trains`: the least and the greatest coordinate (rad) of the pivots that gears turn and hold, `racks`: by the connector
+/// of its pivot, how far (rad) each pinion that its rack holds may stand off that ([`super::meshed`]).
+pub(super) fn of(
+    scene: &Scene,
+    ci: usize,
+    trains: &BTreeMap<usize, [f64; 2]>,
+    racks: &BTreeMap<usize, f64>,
+) -> Vec<Arc> {
     let declared = declared(scene, ci);
     if declared.iter().all(|a| a.0 == a.1) {
         return declared;
     }
-    // (That a pinion stays in its rack is not shown: beside gears it is not taken for granted.)
-    let of_a_rack = |ci: usize| tied(scene.graph).any(|(_, t)| t.connector == ci);
-    let follow = scene.graph.gears.is_empty() || !of_a_rack(ci);
-    let geared = geared(scene, ci, trains);
-    let tied = geared.or_else(|| follow.then(|| driven(scene, ci)).flatten());
+    let of_a_rack = tied(scene.graph).any(|(_, t)| t.connector == ci);
+    let follows = || {
+        let off = match of_a_rack {
+            true => *racks.get(&ci)?,
+            false => 0.0,
+        };
+        let (from, to) = driven(scene, ci)?;
+        Some((from - off, to + off))
+    };
+    let tied = geared(scene, ci, trains).or_else(follows);
     let Some((from, to)) = tied else {
         return declared;
     };

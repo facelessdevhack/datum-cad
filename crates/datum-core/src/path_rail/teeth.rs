@@ -172,6 +172,10 @@ pub(crate) struct Loose {
     /// The arc lengths of the rack's path between which too little touches.
     pub(crate) from: f64,
     pub(crate) to: f64,
+    /// The longest stretch that reaches into the way, as the pinion rolls on it (mm).
+    pub(crate) longest: f64,
+    /// As [`Held::Whole`] has it.
+    pub(crate) uneven: f64,
     /// The width (mm) that the touching teeth have to share.
     pub(crate) least: f64,
     /// The flanks that would touch in the middle of it and are not there.
@@ -205,13 +209,31 @@ pub(crate) enum Held {
 /// A pinion on its way along a rack.
 pub(crate) struct Mesh<'a> {
     pub(crate) drive: &'a RackDrive,
-    pub(crate) laid: &'a Laid,
+    pub(crate) laid: Laid,
     pub(crate) gear: Gear,
     /// The frame of the gear, as it is drawn, in the path's frame at `home`.
     pub(crate) local: Transform,
     pub(crate) home: f64,
     pub(crate) sits: DriveGeometry,
 }
+
+/// How [`Mesh::held`] is asked.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ask {
+    /// How far (mm) the axis of the pinion gets nearer to the rack and farther off than it is drawn.
+    pub(crate) aside: f64,
+    /// Which part of the width that teeth are asked for has to touch.
+    pub(crate) part: f64,
+    /// How far past the ends of the way (mm) a stretch without contact is followed that reaches into it.
+    pub(crate) beyond: f64,
+}
+
+/// As a sweep has it: the axis as a pivot beside the axis of its gear takes it.
+pub(crate) const AS_DRAWN: Ask = Ask {
+    aside: RUN_OUT_MM,
+    part: 1.0,
+    beyond: 0.0,
+};
 
 /// One place on the way: the frame that the drawn gear is carried to (it does not turn), and how far (rad) the pinion has
 /// then turned about its own `+Z`.
@@ -514,13 +536,22 @@ impl Mesh<'_> {
     }
 
     /// Whether the teeth hold each other while the pinion goes from `way[0]` to `way[1]` (arc lengths of the rack's path),
-    /// with its axis as far from the rack as it is drawn and as a pivot beside the axis of its gear takes it. The flanks on
-    /// both sides are asked: which part pushes the other is not known.
+    /// with its axis as far from the rack as it is drawn and as `ask` has it, and wherever it slides from `slid[0]` to `slid[1]`
+    /// mm along its own `+Z`. The flanks on both sides are asked: which part pushes the other is not known.
     /// Where none touch, the edge of a tooth may push on with little lag ([`MOST_LAG`]).
-    pub(crate) fn held(&self, [from, to]: [f64; 2], pinion: &Flanks, rack: &RackFlanks) -> Held {
+    pub(crate) fn held(
+        &self,
+        way: [f64; 2],
+        (pinion, slid): (&Flanks, [f64; 2]),
+        rack: &RackFlanks,
+        ask: Ask,
+    ) -> Held {
         let m = self.drive.module;
         let least = m.min(pinion.width()).min(width_of(rack));
-        let least = (least - ON_GEAR_MM).max(0.5 * least).max(1e-6);
+        let least = ask.part * (least - ON_GEAR_MM).max(0.5 * least).max(1e-6);
+        let lasting = pinion.lasting(slid);
+        let pinion = if slid == [0.0; 2] { pinion } else { &lasting };
+        let [from, to] = [way[0] - ask.beyond, way[1] + ask.beyond];
         let pieces = ((to - from) / self.drive.pitch() * PIECES).ceil().max(1.0);
         if pieces > MOST_PIECES {
             return Held::Unknown("its way is too long");
@@ -531,7 +562,7 @@ impl Mesh<'_> {
         let mut loose: Vec<[f64; 2]> = Vec::new();
         let (mut lag, mut uneven): (f64, f64) = (0.0, 0.0);
         let mut ratio = f64::INFINITY;
-        for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
+        for farther in [0.0, -ask.aside, ask.aside] {
             for side in [0, 1] {
                 let touch = |s: f64| {
                     let place = self.place(s, farther)?;
@@ -576,6 +607,7 @@ impl Mesh<'_> {
                 // (Where one pair takes over from the next the last halves say nothing.)
                 let resolved = 2.5 * (to - from) / pieces / f64::from(1u32 << HALVINGS);
                 gaps.retain(|g| g[1] - g[0] > resolved || to - from <= resolved);
+                gaps.retain(|g| g[0] <= way[1] && g[1] >= way[0]);
                 for gap in gaps {
                     let of = (farther, side, least, resolved);
                     match self.lag_over(gap, of, &read) {
@@ -585,16 +617,23 @@ impl Mesh<'_> {
                 }
             }
         }
+        let rolls = |g: &[f64; 2]| {
+            let [a, b] = [self.drive.rolled(g[0]), self.drive.rolled(g[1])];
+            a.zip(b).map_or(f64::INFINITY, |(a, b)| (b - a).abs())
+        };
+        let longest = loose.iter().map(rolls).fold(0.0, f64::max);
         let near = |g: &[f64; 2]| (g[0] - self.home).max(self.home - g[1]).max(0.0);
+        // (By trying up to a tenth more than between the pairs whose flanks touch, or down to half of it.)
+        let uneven = 1.2 * uneven;
         let Some([from, to]) = loose.into_iter().min_by(|a, b| near(a).total_cmp(&near(b))) else {
-            // (By trying up to a tenth more than between the pairs whose flanks touch, or down to half of it.)
-            let uneven = 1.2 * uneven;
             return Held::Whole { ratio, lag, uneven };
         };
         Held::Loose(Loose {
             ratio,
             from,
             to,
+            longest,
+            uneven,
             least,
             short: self.short(0.5 * (from + to), pinion, rack),
         })

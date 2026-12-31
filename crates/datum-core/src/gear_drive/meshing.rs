@@ -22,7 +22,7 @@ const SLIDE_MM: f64 = 0.1;
 const LOOKS: f64 = 100.0;
 
 /// The surfaces of finished parts, by member; why one could not be read.
-pub(super) type Surfaces = BTreeMap<usize, Result<TriMesh, String>>;
+pub(crate) type Surfaces = BTreeMap<usize, Result<TriMesh, String>>;
 
 /// The call that puts teeth into each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

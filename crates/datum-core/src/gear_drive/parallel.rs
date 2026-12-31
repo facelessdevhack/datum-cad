@@ -650,8 +650,13 @@ struct Ask {
 enum Wanted {
     /// The nearest to where the gears are drawn.
     Nearest,
+    /// The longest one, with what of it lies up to [`BEYOND`] past the ends of the way.
     Longest,
 }
+
+/// How far (tooth pitches) a gap is followed past the end of the way that it reaches into. A longer one lets a tooth past the
+/// next one of the mate ([`GearDrive::off_held`]).
+const BEYOND: f64 = 0.5;
 
 /// How far teeth let go of each other on a way.
 #[derive(Clone, Debug, PartialEq)]
@@ -1166,7 +1171,11 @@ impl GearDrive {
         let behind: f64 = self.gears.iter().map(|g| g.stands_back()).sum();
         let ahead = line.apart.max(0.0) + behind + lag + ON_GEAR_MM;
         let half = 0.5 * around as f64 * line.pitch;
-        let (from, to) = match turn {
+        let beyond = match wanted {
+            Wanted::Longest => BEYOND * line.pitch,
+            Wanted::Nearest => 0.0,
+        };
+        let way = match turn {
             Some(turn) => {
                 let ends = turn.map(|t| line.way * line.seen.base[0] * t);
                 let lo = ends[0].min(ends[1]) + line.apart.min(0.0) - ON_GEAR_MM;
@@ -1179,6 +1188,7 @@ impl GearDrive {
             }
             None => (-half, half),
         };
+        let (from, to) = (way.0 - beyond, way.1 + beyond);
         // The pair that passes the line `step` pitches after the first one touches it at `first + step · pitch` where the
         // flanks have run on by 0.
         let drawn = self.gears.map(|gear| Flanks::drawn(&gear));
@@ -1263,7 +1273,8 @@ impl GearDrive {
             Wanted::Nearest => (-g[1]).max(0.0),
         };
         let gaps = too_little(all, [from, to], least);
-        let nearest = gaps.into_iter().min_by(|a, b| near(a).total_cmp(&near(b)));
+        let gaps = gaps.into_iter().filter(|g| g[1] > way.0 && g[0] < way.1);
+        let nearest = gaps.min_by(|a, b| near(a).total_cmp(&near(b)));
         let gap = nearest.map(|g| {
             let middle = 0.5 * (g[0] + g[1]);
             let begins = if g[0] > 0.0 { g[0] } else { g[1].min(0.0) };

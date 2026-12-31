@@ -1100,11 +1100,12 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   collisions.
 - ``… it is not shown that it can turn that far``: the way round to that angle is too long to be looked at
   finely enough. Give the `pivot` the range it has.
-- ``… it is not shown that its gears stay in their mates and keep it from that angle …``: a gear of a `gear_drive` (or
-  what is fixed to one) may lie below its stop at the angles that its train gives it and beside it at others. The teeth
+- ``… it is not shown that its gears stay in their mates and keep it from that angle …``: a gear of a `gear_drive`, or the
+  pinion of a `rack_drive` (or what is fixed to one), may lie below its stop at the angles that its train or its rack gives it and beside it at others. The teeth
   give it these angles only as long as they reach over each other, by half a module of width at least, with every part
   between the two gears wherever it can slide on its pin; and it may be off them by the play between the teeth and by
-  that of the pins in their bores. The teeth of a rack are not taken for this. Make the stop reach all round, or farther
+  that of the pins in their bores. (In a machine with a `gear_drive` no rack is taken to hold its pinion.) Where the part
+  comes out of its mate altogether, the stop is told to let it off (`NOT RETAINED`). Make the stop reach all round, or farther
   over the part, leave the part less way along its pin, or make the gears wider.
 - ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
   more than its play, or only here and there. Make it reach farther.

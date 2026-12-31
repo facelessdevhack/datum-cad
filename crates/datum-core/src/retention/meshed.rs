@@ -5,18 +5,21 @@
 //! turn to there. So the angles are taken as the teeth leave them, with some play, the rooms on the pins are asked for
 //! at these angles, and then the teeth are, wherever those rooms let the gears be. What comes out no larger holds: the
 //! first gear that left its room or its mate would have done so with all others still in theirs. Teeth that do not hold
-//! give no angle, and more play is asked again.
+//! give no angle, and more play is asked again. The same holds for a pinion and its rack.
 
 use super::plan_view::Arc;
-use super::slide_off::{on_its_pin, AxialShared, OnItsPin, Scene};
+use super::slide_off::{guided_beside, on_its_pin, AxialShared, OnItsPin, Scene};
 use super::turns;
 use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim};
 use crate::collide::dot;
 use crate::gear_drive::flanks::Flanks;
 use crate::gear_drive::meshing::flanks_of;
+use crate::gear_drive::racks::{as_drawn, finished, Finished};
 use crate::geom::GeometryBackend;
 use crate::ir::Design;
 use crate::mechanism::gears::{turns_drawn, turns_held, ways, ways_held, Way};
+use crate::path_rail::seat::{tied, RackTies};
+use crate::path_rail::teeth::{way_of, Ask, Held, AS_DRAWN};
 use std::collections::BTreeMap;
 
 /// How often it is asked with more play, and how much more than was found.
@@ -24,11 +27,17 @@ const ROUNDS: usize = 4;
 const MORE: f64 = 1.05;
 
 /// The least and the greatest coordinate (rad) that the trains of a machine give its pivots.
+#[derive(Default)]
 pub(super) struct Trains {
     /// Of those that are shown to be held at these angles, and on their pins there.
     pub held: BTreeMap<usize, [f64; 2]>,
     /// As the gears are drawn.
     drawn: BTreeMap<usize, [f64; 2]>,
+    /// How far (rad) a pinion may stand off its rack that is shown to be held by it, by the connector of its pivot. Those that
+    /// are held at any angle, or are out of the rack somewhere on their pin, are in neither.
+    pub racks: BTreeMap<usize, f64>,
+    /// The angles that its rack would give a pinion that is not shown to be held by it.
+    racks_unshown: BTreeMap<usize, Vec<Arc>>,
     pub rooms: Rooms,
 }
 
@@ -62,16 +71,17 @@ impl Trains {
     pub(super) fn unshown(&self, scene: &Scene, ci: usize) -> Option<Vec<Arc>> {
         let joint = scene.design.connectors.get(ci)?.kind.mech_joint()?;
         let given = self.drawn.contains_key(&joint) && !self.held.contains_key(&joint);
-        given.then(|| turns::of(scene, ci, &self.drawn))
+        let geared = given.then(|| turns::of(scene, ci, &self.drawn, &BTreeMap::new()));
+        geared.or_else(|| self.racks_unshown.get(&ci).cloned())
     }
 }
 
-/// One of the `claims` on each pin, in a machine with gears.
+/// One of the `claims` on each pin, in a machine with gears or racks.
 pub(super) fn claims<'c>(
     graph: &AssemblyGraph,
     claims: impl Iterator<Item = (usize, &'c RetentionClaim)>,
 ) -> Vec<(usize, RetentionClaim)> {
-    if graph.gears.is_empty() {
+    if graph.gears.is_empty() && tied(graph).next().is_none() {
         return Vec::new();
     }
     let mut each: BTreeMap<usize, (usize, RetentionClaim)> = BTreeMap::new();
@@ -89,6 +99,9 @@ pub(super) fn trains(
     claims: &[(usize, RetentionClaim)],
 ) -> Trains {
     let (design, graph) = (scene.design, scene.graph);
+    if graph.gears.is_empty() {
+        return on_racks(scene, backend, shared, claims);
+    }
     let all = ways(design, graph);
     let joint = |c: &RetentionClaim| design.connectors.get(c.connector)?.kind.mech_joint();
     let pivots = |j: usize| all.iter().any(|way| way.pivots.iter().any(|p| p.0 == j));
@@ -109,9 +122,9 @@ pub(super) fn trains(
         .filter(|p| !rooms.0.contains_key(&p.0))
         .collect();
     let unknown = |drawn, rooms| Trains {
-        held: BTreeMap::new(),
         drawn,
         rooms,
+        ..Trains::default()
     };
     if open.is_empty() {
         return unknown(drawn, rooms);
@@ -125,7 +138,7 @@ pub(super) fn trains(
     for _ in 0..ROUNDS {
         let turns = turns_held(design, graph, &off);
         for (j, (member, claim)) in &open {
-            let given = turns::of(scene, claim.connector, &turns);
+            let given = turns::of(scene, claim.connector, &turns, &BTreeMap::new());
             let room = on_its_pin(scene, backend, shared, (*member, claim), given);
             rooms.0.remove(j);
             rooms.0.extend(room.map(|r| (*j, (*member, r))));
@@ -149,6 +162,7 @@ pub(super) fn trains(
                 held: turns,
                 drawn,
                 rooms,
+                ..Trains::default()
             };
         }
         // (Never less than before: then it comes to an end.)
@@ -175,4 +189,135 @@ fn off_in(design: &Design, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Op
         way.turn_slid(drive.gears[0].turn_per_mm(), slid)?,
         (aside, slid),
     )
+}
+
+/// The same of the racks of a machine without gears: each one gives its pinion the angles of the carriage's way only as far as
+/// the teeth hold each other wherever the pinion gets on its pin.
+fn on_racks(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    claims: &[(usize, RetentionClaim)],
+) -> Trains {
+    let mut out = Trains::default();
+    let (design, graph) = (scene.design, scene.graph);
+    let drawn = as_drawn(design, graph);
+    let mut meshes = BTreeMap::new();
+    for seat in &graph.racks {
+        let Some(ties) = seat.tied() else {
+            continue;
+        };
+        let ci = ties.connector;
+        let any = turns::declared(scene, ci);
+        let guided = guided_beside(scene, backend, shared, ci);
+        let ruled = Scene {
+            guided: &guided,
+            names: Vec::new(),
+            ..*scene
+        };
+        let with = |off: f64| {
+            let racks = BTreeMap::from([(ci, off)]);
+            turns::of(&ruled, ci, &BTreeMap::new(), &racks)
+        };
+        if with(0.0) == any {
+            continue;
+        }
+        let claim = claims.iter().find(|c| c.1.connector == ci);
+        let of = (design, graph, &drawn);
+        let placed = (scene.handles, &scene.solved.placements[..]);
+        let teeth = finished(of, seat, placed, &mut meshes, backend).ok();
+        let (Some((member, claim)), Some(teeth), Some(pinion)) = (claim, teeth, &seat.on[1]) else {
+            out.racks_unshown.insert(ci, with(0.0));
+            continue;
+        };
+        let mut off = teeth.off((0.0, 0.0));
+        let mut holds = InRack::Unshown;
+        for _ in 0..ROUNDS {
+            let room = on_its_pin(scene, backend, shared, (*member, claim), with(off));
+            let own = scene.solved.placements.get(pinion.0).copied().flatten();
+            let (Some(room), Some(own), Ok(on)) = (room, own, &pinion.1) else {
+                break;
+            };
+            // The way of the pinion along its own axis.
+            let moves = scene.cluster[*member] == scene.cluster[pinion.0];
+            let up = dot(room.d, own.compose(on).z_axis()) * if moves { 1.0 } else { -1.0 };
+            let ends = room.along.map(|s| s * up);
+            let slid = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+            holds = in_rack(design, ties, &teeth, (room.aside, slid));
+            let InRack::Off(by) = holds else {
+                break;
+            };
+            let now = teeth.off((room.aside, by));
+            if now <= off {
+                out.racks.insert(ci, off);
+                break;
+            }
+            // (Never less than before: then it comes to an end.)
+            (off, holds) = (now * MORE, InRack::Unshown);
+        }
+        if out.racks.contains_key(&ci) {
+            continue;
+        }
+        // On its pin at every angle: then the teeth need not say anything of it.
+        let anywhere = on_its_pin(scene, backend, shared, (*member, claim), any);
+        if anywhere.is_none() && holds == InRack::Unshown {
+            out.racks_unshown.insert(ci, with(off));
+        }
+    }
+    out
+}
+
+/// What a rack does to the turn of its pinion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum InRack {
+    /// It holds it, up to so many mm (along the pitch line) more than the play.
+    Off(f64),
+    Unshown,
+    /// Nothing: the pinion gets out of it.
+    Out,
+}
+
+/// With the axis of the pinion up to `aside` mm from where it is drawn, and the pinion from `slid[0]` to `slid[1]` mm along
+/// its own `+Z`.
+fn in_rack(
+    design: &Design,
+    ties: &RackTies,
+    teeth: &Finished,
+    (aside, slid): (f64, [f64; 2]),
+) -> InRack {
+    let Some(range) = design.mech_joints.get(ties.rail).and_then(|m| m.range) else {
+        return InRack::Unshown;
+    };
+    let (mesh, drive) = (&teeth.mesh, teeth.mesh.drive);
+    let way = way_of(ties, range);
+    let ask = Ask {
+        aside: aside.max(AS_DRAWN.aside),
+        part: 0.5,
+        beyond: 0.5 * drive.pitch(),
+    };
+    let wider = [way[0] - aside, way[1] + aside];
+    let loose = match mesh.held(wider, (&teeth.pinion, slid), &teeth.rack, ask) {
+        Held::Whole { lag, uneven, .. } => return InRack::Off(lag + uneven),
+        Held::Unknown(_) => return InRack::Unshown,
+        Held::Loose(loose) => loose,
+    };
+    // Where no flanks touch, a tooth still stands in the way of the next one as soon as it lags by the length of that stretch,
+    // as long as it is thicker than that.
+    let thinner = drive.rack_backlash.max(mesh.gear.backlash);
+    if loose.longest <= 0.45 * drive.pitch() - thinner {
+        return InRack::Off(loose.longest + loose.uneven);
+    }
+    let gone = |at: f64| {
+        let there = mesh.held(way, (&teeth.pinion, [at; 2]), &teeth.rack, AS_DRAWN);
+        matches!(there, Held::Loose(loose) if loose.ratio == 0.0)
+    };
+    // (A little less than the farthest: that is where it touches its stop.)
+    match slid
+        .map(|s| s - s.signum() * s.abs().min(0.01))
+        .into_iter()
+        .any(gone)
+    {
+        true => InRack::Out,
+        false => InRack::Unshown,
+    }
 }

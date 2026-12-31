@@ -18,7 +18,7 @@ pub(crate) mod lag;
 pub mod meshing;
 pub(crate) mod parallel;
 pub(crate) mod planets;
-mod racks;
+pub(crate) mod racks;
 pub(crate) mod section;
 
 pub use crate::mechanism::gears::turns_with;

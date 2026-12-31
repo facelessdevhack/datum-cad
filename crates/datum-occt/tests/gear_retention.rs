@@ -6,8 +6,8 @@ use datum_core::pipeline::compile;
 use datum_core::retention::prove_retention;
 use datum_occt::OcctBackend;
 
-/// Whether part `member` of the machine is held both ways on its pins.
-fn is_held(source: &str, member: usize) -> bool {
+/// What is said of the two ways along its pin of part `member` of the machine.
+fn told(source: &str, member: usize) -> [(Status, String); 2] {
     let result = compile(source);
     assert!(!result.has_errors(), "{:?}\n{source}", result.diagnostics);
     let design = result.design.expect("a design");
@@ -15,14 +15,17 @@ fn is_held(source: &str, member: usize) -> bool {
     let solved = solve(&design, &graph);
     let loose = loose_parts(&design, &graph, &solved);
     let report = prove_retention(&design, &graph, &solved, &loose, &mut OcctBackend::new());
-    let own: Vec<_> = (report.results.iter())
-        .filter(|r| r.member == member)
-        .collect();
-    assert_eq!(own.len(), 2, "{:?}", report.results);
-    for r in &own {
-        println!("#{member} {:?}: {} {:?}", r.status, r.detail, r.slid.met);
+    let own = (report.results.iter()).filter(|r| r.member == member);
+    let own: Vec<_> = own.map(|r| (r.status, r.detail.clone())).collect();
+    for (status, detail) in &own {
+        println!("#{member} {status:?}: {detail}");
     }
-    own.iter().all(|r| r.status == Status::Pass)
+    own.try_into().expect("two ways along the pin")
+}
+
+/// Whether part `member` of the machine is held both ways on its pins.
+fn is_held(source: &str, member: usize) -> bool {
+    told(source, member).iter().all(|r| r.0 == Status::Pass)
 }
 
 /// 24 teeth on 18, both on pins of 5 mm in bores of 5.6 mm, the second one at +21.1 mm in x and `up` mm higher. The first gear
@@ -105,6 +108,23 @@ fn a_gear_that_lifts_out_of_its_mate_turns_freely() {
         .holds()
     });
     assert_eq!(held, [true, false, false]);
+}
+
+// Value: protects=a gear that is out of its mate is not taken to be held by it on a way of less than a tooth pitch;
+// fails_when=the stretch without contact is counted only as long as the way; why_new=v0.49.0.0 told it retained;
+// seam=retention
+#[test]
+fn a_gear_that_lifts_out_on_a_short_way_turns_freely() {
+    let held = [0.3, 2.5].map(|lift| {
+        Roof {
+            up: 2.0,
+            lift,
+            range: ", -2deg, 2deg",
+            ..ROOF
+        }
+        .holds()
+    });
+    assert_eq!(held, [true, false]);
 }
 
 // Value: protects=what the gears turn in their play and in that of their pins counts for the angles at which a gear is
@@ -228,4 +248,104 @@ fn main() {
 #[test]
 fn a_pinion_that_lifts_off_its_rack_is_not_held_by_its_angle() {
     assert!(!is_held(&ON_A_RACK.replace("TURN", "0deg"), 2));
+}
+
+/// The same pinion without the second gear: its tab meets the roof `lift` mm up, and the carriage goes `way` mm either way.
+struct Lifts {
+    lift: f64,
+    way: f64,
+    rail: &'static str,
+}
+
+const LIFTS: Lifts = Lifts {
+    lift: 4.5,
+    way: 0.8,
+    rail: "rail_along(track, provide(carriage.rail, Seat { d: 1mm }, frame), path, home - WAY, home + WAY);",
+};
+
+const PLAIN_RAIL: &str = "rail(provide(track.way, Seat { d: 1mm }, mark), provide(carriage.rail, Seat { d: 1mm }, mark), -WAY, WAY);";
+/// (The second one keeps the carriage from turning on the first one.)
+const TWO_SLIDES: &str = "slide(provide(track.way, Seat { d: 1mm }, mark), provide(carriage.rail, Seat { d: 1.4mm }, mark), -WAY, WAY); \
+     slide(provide(track.key, Seat { d: 1mm }, beside), provide(carriage.key, Seat { d: 1.4mm }, beside), -WAY, WAY);";
+
+impl Lifts {
+    fn source(&self) -> String {
+        let second = ON_A_RACK.find("    let mate").expect("the second gear");
+        let source = format!(
+            "{}    emit assembly(track, carriage, pinion);\n}}\n",
+            &ON_A_RACK[..second]
+        );
+        let rail = LIFTS.rail.replace("WAY", "0.8mm");
+        assert!(source.contains(&rail) && source.contains("9.3mm)"));
+        // A square bar on the track, along the path, in a square hole of the carriage: that keeps it from turning on a `rail`.
+        let frame = "    let frame = on_path(cylinder(1mm, 1mm, z), path, home);\n";
+        let guided = "    let carriage = cut(fuse(standing, move(box(10mm, 8mm, 8mm), home - 5mm, -21mm, -8mm)), \
+            move(box(20mm, 4.6mm, 4.6mm), home - 10mm, -19.3mm, -6.3mm));\n    \
+            let mark = move(rotate(cylinder(1mm, 1mm, z), 0, 1, 0, 90deg), home, -17mm, -4mm); let beside = move(mark, 0mm, 0mm, 20mm);\n";
+        let source = source
+            .replace(
+                "let track = fuse(sweep(",
+                "let track = fuse(move(box(104mm, 4mm, 4mm), -4mm, -19mm, -6mm), \
+                move(box(6mm, 8mm, 4mm), -4mm, -19mm, -9mm), sweep(",
+            )
+            .replace("let carriage =", "let standing =")
+            .replace(frame, &format!("{guided}{frame}"));
+        source
+            .replace(&rail, &self.rail.replace("WAY", &format!("{}mm", self.way)))
+            .replace("9.3mm)", &format!("{}mm)", 4.8 + self.lift))
+    }
+}
+
+// Value: protects=a pinion that can lift out of its rack is not told to stay on its pin, and one whose roof is lower than
+// that still is; fails_when=the angle of a pinion is that of its rack at any height, or the rack holds none;
+// why_new=#710: exit 0 for a pinion that falls out; seam=prove_retention
+#[test]
+fn a_rack_holds_the_angle_of_its_pinion_while_the_teeth_overlap() {
+    for rail in [LIFTS.rail, PLAIN_RAIL, TWO_SLIDES] {
+        let at = |lift: f64| {
+            told(
+                &Lifts {
+                    lift,
+                    rail,
+                    ..LIFTS
+                }
+                .source(),
+                2,
+            )
+            .map(|r| r.0)
+        };
+        // Both are 4 mm wide and lie beside each other: 4.5 mm up nothing is left of that.
+        let out = at(4.5);
+        assert!(out.contains(&Status::Fail), "{rail}: {out:?}");
+        assert_eq!(at(2.0), [Status::Pass; 2], "{rail}");
+    }
+    // The same on a way much shorter than a tooth pitch.
+    let short = told(&Lifts { way: 0.1, ..LIFTS }.source(), 2).map(|r| r.0);
+    assert!(short.contains(&Status::Fail), "{short:?}");
+    // 0.2 mm of the teeth still stand in each other's way: not free, and not enough to be held.
+    let little = told(&Lifts { lift: 3.8, ..LIFTS }.source(), 2).map(|r| r.0);
+    assert!(little.contains(&Status::Indeterminate), "{little:?}");
+    assert!(!little.contains(&Status::Fail), "{little:?}");
+}
+
+// Value: protects=a pinion turns past the angle of its rack by the play of the teeth and of its pin; fails_when=its angle is
+// that of the rolling alone; why_new=only gears were asked with their play; seam=prove_retention
+#[test]
+fn the_play_of_a_rack_and_the_pin_belongs_to_the_angle_of_a_pinion() {
+    // The tab gets past the roof when the pinion has turned by 36.2 deg from the rack's way alone, and the teeth
+    // (2 * 0.25 mm * tan 20 deg) and the pin (0.3 mm to each side) give it the rest: 3.16 mm of way at a radius of 5 mm, and 3.51 mm
+    // when the axis only moves aside (polygons clipped at each other, outside of datum).
+    let at = |way: f64| {
+        is_held(
+            &Lifts {
+                lift: 2.0,
+                way,
+                ..LIFTS
+            }
+            .source(),
+            2,
+        )
+    };
+    // (datum counts 0.5 mm of play for this pin, so it says so from less way on.)
+    assert_eq!([2.5, 3.35].map(at), [true, false]);
 }

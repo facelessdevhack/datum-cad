@@ -4067,6 +4067,8 @@ the shift stays within the backlash (`E0526`). Model the pinion at the carriage'
 station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the
 `spur_gear` (tooth 0 on its `+X`) half a tooth so a gap points at the rack. In the motion sweep the
 pinion turns with the travel, so its real teeth are checked against the rack's at every sample.
+What stops the pinion from coming off its pin is asked at the angles that the rack gives it only as long as it cannot lift
+out of the rack: a pinion that can go farther along its pin than the teeth overlap turns freely there.
 In parametric exports, an angle used to spin the spur gear directly about its local Z axis
 is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
 
