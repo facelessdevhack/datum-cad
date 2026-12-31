@@ -139,6 +139,44 @@ fn the_play_of_the_teeth_and_the_pins_belongs_to_the_angles_of_a_gear() {
     assert_eq!(held, [true, false]);
 }
 
+/// 24 teeth on 18 of module 0.5, on pins of 3 mm in bores of 3.2 mm. The second one, at x = 10.6 mm, has an arm, 1 mm off its
+/// middle to each side, under a roof that spans `half` mm to each side from 11.5 mm off its axis on.
+fn fine_gears(half: f64) -> String {
+    let wide = 2.0 * half;
+    format!(
+        "struct Seat {{ d: Length }}\n\
+         fn main() {{ process fdm; let z = datum_z();\n    \
+         let pin_a = cylinder(3mm, 4mm, z); let pin_b = move(cylinder(3mm, 4mm, z), 10.6mm, 0mm, 0mm);\n    \
+         let plate = fuse(move(box(47mm, 40mm, 3mm), -16mm, -20mm, -4mm), move(cylinder(3mm, 5.4mm, z), 0mm, 0mm, -1.1mm), \
+         move(cylinder(3mm, 9.1mm, z), 10.6mm, 0mm, -1.1mm), move(cylinder(5mm, 0.9mm, z), 0mm, 0mm, -1.1mm), \
+         move(cylinder(5mm, 0.9mm, z), 10.6mm, 0mm, -1.1mm), move(box(2mm, {wide}mm, 10.3mm), 26.1mm, -{half}mm, -1.1mm), \
+         move(box(6mm, {wide}mm, 2mm), 22.1mm, -{half}mm, 7.2mm));\n    \
+         let first = spur_gear(0.5mm, 24, 20deg, 4mm);\n    \
+         let second = move(rotate(spur_gear(0.5mm, 18, 20deg, 4mm), 0, 0, 1, 10deg), 10.6mm, 0mm, 0mm);\n    \
+         let a = cut(first, cylinder(3.2mm, 4mm, z));\n    \
+         let b = cut(fuse(second, move(cylinder(6mm, 2.8mm, z), 10.6mm, 0mm, 4mm), move(box(14.5mm, 2mm, 0.8mm), 10.6mm, -1mm, 6mm)), \
+         move(cylinder(3.2mm, 9mm, z), 10.6mm, 0mm, -1mm));\n    \
+         pivot(provide(plate.a, Seat {{ d: 3mm }}, pin_a), provide(a.bore, Seat {{ d: 3.2mm }}, pin_a), -10deg, 10deg);\n    \
+         pivot(provide(plate.b, Seat {{ d: 3mm }}, pin_b), provide(b.bore, Seat {{ d: 3.2mm }}, pin_b));\n    \
+         gear_drive(first, second);\n    \
+         let cap = move(cylinder(5mm, 1.5mm, z), 0mm, 0mm, 4.3mm); let top = move(cylinder(1mm, 1mm, z), 0mm, 0mm, 4.3mm);\n    \
+         glue(provide(plate.top, Seat {{ d: 1mm }}, top), provide(cap.under, Seat {{ d: 1mm }}, top));\n    \
+         emit assembly(plate, a, b, cap); }}\n"
+    )
+}
+
+// Value: protects=gears of a small module on pins with little play are held by the angles of their train; fails_when=a pin is
+// said to get farther to the side than its bore lets it; why_new=0.5 mm and more were counted where 0.1 mm is true, and a
+// right machine was INDETERMINATE (v0.49.0.0); seam=prove_retention
+#[test]
+fn gears_with_little_play_on_their_pins_are_held_by_their_train() {
+    // The second gear turns 13.33 deg with the first one and 0.48 deg in the play of the teeth. Both pins 0.1 mm aside are
+    // 0.2 mm / cos 20 deg at a radius of 4.5 mm: 2.7 deg, 16.5 deg in all. The arm is under the roof as long as
+    // 11.5 tan x - 1 / cos x is less than `half` (and 0.1 mm of play): up to 21.6 deg and 15.3 deg.
+    let held = [3.6, 2.2].map(|half| is_held(&fine_gears(half), 2));
+    assert_eq!(held, [true, false]);
+}
+
 // Value: protects=the angles of a gear are all that its own stop leaves where the play of the train makes them a full turn and
 // more; fails_when=a full turn is cut with the stop as the numbers from 0 to 360 deg; why_new=the half below 0 deg was never
 // asked, found by a second reader; seam=retention
@@ -346,6 +384,5 @@ fn the_play_of_a_rack_and_the_pin_belongs_to_the_angle_of_a_pinion() {
             2,
         )
     };
-    // (datum counts 0.5 mm of play for this pin, so it says so from less way on.)
-    assert_eq!([2.5, 3.35].map(at), [true, false]);
+    assert_eq!([3.0, 3.35].map(at), [true, false]);
 }

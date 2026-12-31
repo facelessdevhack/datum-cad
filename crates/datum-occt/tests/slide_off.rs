@@ -1551,6 +1551,11 @@ fn a_pinion_turns_as_far_as_its_carriage_rolls_it() {
         let [(up, why), (down, _)] = slides_off_of(2, &pinion_under_a_tab(turns, None), 2);
         assert_eq!((up, down), (right, Pass), "{turns}: {why}");
     }
+    // With its axis 0.25 mm off the pitch line, half a module: in its play and 0.3 mm aside on its pin it turns 7.8 deg past
+    // the 7.2 deg of its carriage's way, and the tab holds it up to 28 deg.
+    let farther = pinion_under_a_tab(0.02, None).replace("(5.85mm, 12mm)", "(6mm, 12mm)");
+    let [(up, why), (down, _)] = slides_off_of(2, &farther, 2);
+    assert_eq!((up, down), (Pass, Pass), "{why}");
     // Without the collar it goes 6 mm down: its teeth, 10 to 14 mm up, are out of the rack then, 9 to 15 mm up, and it turns
     // beside the tab.
     let falls = pinion_under_a_tab(0.02, None).replace(COLLAR, "");

@@ -120,6 +120,8 @@ pub(super) struct AxialShared {
     rest: BTreeMap<(Handle, Handle), Result<f64, ()>>,
     /// Mechanism connector → its engagement, measured once for both of its claims.
     engagement: BTreeMap<usize, Option<Rc<Guided>>>,
+    /// The pins of those whose play was asked for, read close to the wall ([`Rod::closer`]).
+    close: BTreeMap<usize, Option<Rod>>,
     /// Of a connector's hub along the pin's `+Z` or against it, from so much (mm, its bits) on: where it is off.
     off: BTreeMap<(usize, bool, u64), Option<f64>>,
     /// Every sampled and every certified slide so far: a carriage on several parallel guides (a
@@ -197,7 +199,13 @@ pub(super) fn on_its_pin(
         let z = on.rod.frame().z_axis();
         let up = ((0..3).map(|i| z[i] * d[i]).sum::<f64>() > 0.0) == (member != on.inner);
         let hub = if up { along } else { [-along[1], -along[0]] };
-        aside = on.rod.play_over(hub).map_or(aside, |play| play.min(aside));
+        let bodies = (&on.guide, &on.carriage);
+        let close = shared.close.entry(ci);
+        let close = close.or_insert_with(|| on.rod.closer(backend, bodies, scene.bboxes));
+        let read = [Some(&on.rod), close.as_ref()].into_iter().flatten();
+        aside = read
+            .filter_map(|rod| rod.play_over(hub))
+            .fold(aside, f64::min);
     }
     Some(OnItsPin { d, along, aside })
 }

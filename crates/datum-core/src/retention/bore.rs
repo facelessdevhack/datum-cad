@@ -54,6 +54,10 @@ const WALL_MM: f64 = 0.3;
 const WALL_GROWTH: f64 = 1.15;
 const WALL_RINGS: i32 = 6;
 const WALL_RAYS: usize = 64;
+/// The rings of [`Rod::closer`]: parts of the pin's radius, mm outside the bore, and the rays of each.
+const CLOSE_PIN: [f64; 3] = [0.998, 0.99, 0.97];
+const CLOSE_WALL_MM: [f64; 3] = [0.005, 0.03, 0.1];
+const CLOSE_RAYS: usize = 64;
 /// The widest slit of a round bore, in rays ([`Rod::reach_in_bore`]).
 const SLIT_STEPS: usize = 4;
 /// How far (mm) a pin must reach into a bore to be in it at all, and how much wider than an
@@ -116,22 +120,76 @@ fn half_opening(ring: f64, steps: usize, n: usize) -> f64 {
     ring * (PI * steps as f64 / n as f64).sin()
 }
 
-/// The disc a full ring of rays in the pin shows: what lies inside the polygon of its rays.
-fn disc(ring: f64) -> f64 {
-    ring * (PI / PIN_RAYS as f64).cos()
+/// The disc a full ring of `n` rays in the pin shows: what lies inside the polygon of its rays.
+fn disc(ring: f64, n: usize) -> f64 {
+    ring * (PI / n as f64).cos()
+}
+
+/// The levels at which each of some rays is in material, from its stretches.
+fn common(rays: impl Iterator<Item = Spans>) -> Spans {
+    rays.reduce(|a, b| intersect_spans(&a, &b))
+        .unwrap_or_default()
+}
+
+/// Rays along the `+Z` of `frame`, all from `start` (mm from its origin), which is outside every part.
+struct Rays<'a> {
+    frame: &'a Transform,
+    start: f64,
+    spent: usize,
+}
+
+impl<'a> Rays<'a> {
+    /// `all`: the boxes of the whole assembly.
+    fn along(frame: &'a Transform, all: &[Option<BBox>]) -> Option<Self> {
+        let z = frame.z_axis();
+        let (lo, hi) = extent(all.iter().flatten(), z)?;
+        let start = lo - dot(frame.trans, z) - 1.0;
+        (start.is_finite() && (hi - lo).is_finite()).then_some(Rays {
+            frame,
+            start,
+            spent: 0,
+        })
+    }
+
+    /// `n` rays round the axis.
+    fn ring(&self, radius: f64, n: usize) -> impl Iterator<Item = [f64; 6]> + 'a {
+        let (frame, start, z) = (self.frame, self.start, self.frame.z_axis());
+        (0..n).map(move |k| {
+            let (s, c) = (TAU * k as f64 / n as f64).sin_cos();
+            let p = frame.apply([radius * c, radius * s, start]);
+            [p[0], p[1], p[2], z[0], z[1], z[2]]
+        })
+    }
+
+    /// The stretches of each of `rays` in the material of `body`. One that cannot be read has none.
+    fn read(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        body: &Body,
+        rays: Vec<[f64; 6]>,
+    ) -> Option<Vec<Spans>> {
+        let start = self.start;
+        let spans = |t: Option<Vec<f64>>| {
+            let t = t.filter(|t| t.len().is_multiple_of(2)).unwrap_or_default();
+            merge_spans(
+                super::spans_of(&t)
+                    .iter()
+                    .map(|s| (start + s.0, start + s.1))
+                    .collect(),
+            )
+        };
+        let hits = body.hits(backend, &rays, &mut self.spent)?;
+        Some(hits.into_iter().map(spans).collect())
+    }
 }
 
 /// The discs a pin of radius `r` fills, and at which levels, from its rays' stretches in material
 /// (ring by ring).
 fn discs(r: f64, rays: &[Spans]) -> Vec<Disc> {
-    let all = |of: &mut dyn Iterator<Item = usize>| {
-        let each = of.map(|k| rays[k].clone());
-        each.reduce(|a, b| intersect_spans(&a, &b))
-            .unwrap_or_default()
-    };
+    let all = |of: &mut dyn Iterator<Item = usize>| common(of.map(|k| rays[k].clone()));
     let ring = |(n, f): (usize, &f64)| Disc {
         off: 0.0,
-        radius: disc(f * r),
+        radius: disc(f * r, PIN_RAYS),
         slit: 0.0,
         levels: all(&mut (n * PIN_RAYS..(n + 1) * PIN_RAYS)),
     };
@@ -278,45 +336,21 @@ impl Rod {
         radii: (f64, f64),
         all: &[Option<BBox>],
     ) -> Option<Rod> {
-        let z = frame.z_axis();
-        let origin = dot(frame.trans, z);
-        let (lo, hi) = extent(all.iter().flatten(), z)?;
-        // Every ray starts outside every part.
-        let u0 = lo - origin - 1.0;
         let (r_pin, r_bore) = radii;
-        let sound = u0.is_finite() && (hi - lo).is_finite() && r_pin > 0.0 && r_bore > 0.0;
-        if !sound {
+        if !(r_pin > 0.0 && r_bore > 0.0) {
             return None;
         }
-        let ring = |radius: f64, n: usize| {
-            (0..n).map(move |k| {
-                let (s, c) = (TAU * k as f64 / n as f64).sin_cos();
-                let p = frame.apply([radius * c, radius * s, u0]);
-                [p[0], p[1], p[2], z[0], z[1], z[2]]
-            })
-        };
-        let mut spent = 0;
-        let mut read = |body: &Body, rays: Vec<[f64; 6]>| -> Option<Vec<Spans>> {
-            let spans = |t: Option<Vec<f64>>| {
-                let t = t.filter(|t| t.len().is_multiple_of(2)).unwrap_or_default();
-                merge_spans(
-                    super::spans_of(&t)
-                        .iter()
-                        .map(|s| (u0 + s.0, u0 + s.1))
-                        .collect(),
-                )
-            };
-            let hits = body.hits(backend, &rays, &mut spent)?;
-            Some(hits.into_iter().map(spans).collect())
-        };
+        let mut rays = Rays::along(&frame, all)?;
         let r = r_pin.min(r_bore);
-        let in_pin = PIN_RINGS.iter().flat_map(|f| ring(f * r, PIN_RAYS));
-        let in_pin = read(pin, in_pin.chain(ring(0.0, 1)).collect())?;
+        let in_pin = PIN_RINGS.iter().flat_map(|f| rays.ring(f * r, PIN_RAYS));
+        let in_pin = in_pin.chain(rays.ring(0.0, 1)).collect();
+        let in_pin = rays.read(backend, pin, in_pin)?;
         let walls: Vec<f64> = (0..WALL_RINGS)
             .map(|k| (r_bore + WALL_MM) * WALL_GROWTH.powi(k))
             .collect();
-        let in_wall = walls.iter().flat_map(|&w| ring(w, WALL_RAYS));
-        let in_wall = read(hub, in_wall.collect())?;
+        let in_wall = walls.iter().flat_map(|&w| rays.ring(w, WALL_RAYS));
+        let in_wall = in_wall.collect();
+        let in_wall = rays.read(backend, hub, in_wall)?;
         Some(Rod {
             frame,
             radii,
@@ -327,6 +361,45 @@ impl Rod {
                 .map(|(&w, rays)| (w, openings(w, rays)))
                 .collect(),
             met: merge_spans(in_pin.iter().flatten().copied().collect()),
+        })
+    }
+
+    /// The same pin and hub, read close to the wall of either: how far the one gets to the side in the other
+    /// ([`Self::play_over`]), told to some hundredths of a millimetre where both are round and whole there.
+    pub(super) fn closer(
+        &self,
+        backend: &mut impl GeometryBackend,
+        (pin, hub): (&Body, &Body),
+        all: &[Option<BBox>],
+    ) -> Option<Rod> {
+        let r = self.radii.0.min(self.radii.1);
+        let mut rays = Rays::along(&self.frame, all)?;
+        let rings = CLOSE_PIN.map(|f| f * r);
+        let walls = CLOSE_WALL_MM.map(|w| self.radii.1 + w);
+        let in_pin = rings.iter().flat_map(|&f| rays.ring(f, CLOSE_RAYS));
+        let in_pin = in_pin.collect();
+        let in_pin = rays.read(backend, pin, in_pin)?;
+        let in_wall = walls.iter().flat_map(|&w| rays.ring(w, CLOSE_RAYS));
+        let in_wall = in_wall.collect();
+        let in_wall = rays.read(backend, hub, in_wall)?;
+        let full = |(&f, rays): (&f64, &[Spans])| Disc {
+            off: 0.0,
+            radius: disc(f, CLOSE_RAYS),
+            slit: 0.0,
+            levels: common(rays.iter().cloned()),
+        };
+        Some(Rod {
+            pin: rings
+                .iter()
+                .zip(in_pin.chunks(CLOSE_RAYS))
+                .map(full)
+                .collect(),
+            wall: walls
+                .iter()
+                .zip(in_wall.chunks(CLOSE_RAYS))
+                .map(|(&w, rays)| (w, openings(w, rays)))
+                .collect(),
+            ..self.clone()
         })
     }
 
