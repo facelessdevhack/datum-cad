@@ -334,7 +334,7 @@ impl Drag {
         let members = self.walk.place(&self.design, &q);
         for f in &self.followers {
             let driven = self.walk.couplings.iter().any(|c| c.pivot == f.joint);
-            if driven {
+            if driven || self.walk.leads(f.joint) {
                 continue;
             }
             let before = near.and_then(|n| n.get(f.joint));

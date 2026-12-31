@@ -30,6 +30,11 @@ impl Law {
         let y = match self {
             Self::Ratio(r) => x * r,
             Self::Table(points) => {
+                let (lo, hi) = (points.first()?.0, points.last()?.0);
+                if super::outside_range(x, (lo, hi)) {
+                    return None;
+                }
+                let x = x.max(lo).min(hi);
                 let i = points.partition_point(|p| p.0 < x);
                 let &(b, v) = points.get(i)?;
                 if b == x {
@@ -41,6 +46,44 @@ impl Law {
             }
         };
         y.is_finite().then_some(y)
+    }
+
+    /// Local follower units per leader unit. At the final point use the incoming segment.
+    pub(crate) fn derivative(&self, x: f64) -> Option<f64> {
+        match self {
+            Self::Ratio(r) => Some(*r),
+            Self::Table(points) => {
+                let i = points
+                    .partition_point(|p| p.0 <= x)
+                    .max(1)
+                    .min(points.len().checked_sub(1)?);
+                let rate = slope(points.get(i.checked_sub(1)?..=i)?);
+                rate.is_finite().then_some(rate)
+            }
+        }
+    }
+
+    /// Least and greatest output over a closed interval and a witnessing input for each.
+    pub(crate) fn extrema(&self, a: f64, b: f64) -> Option<[(f64, f64); 2]> {
+        let start = (a, self.value(a)?);
+        let mut ends = [start; 2];
+        let mut visit = |p: (f64, f64)| {
+            if p.1 < ends[0].1 {
+                ends[0] = p;
+            }
+            if p.1 > ends[1].1 {
+                ends[1] = p;
+            }
+        };
+        if let Self::Table(points) = self {
+            for &(x, y) in points {
+                if x > a.min(b) && x < a.max(b) {
+                    visit((x, y));
+                }
+            }
+        }
+        visit((b, self.value(b)?));
+        Some(ends)
     }
 
     pub(crate) fn validate(
@@ -77,7 +120,7 @@ impl Law {
                 .chain(range.into_iter().flat_map(|(a, b)| [a, b]))
             {
                 let (lo, hi) = (points[0].0, points[points.len() - 1].0);
-                if x < lo || x > hi {
+                if super::outside_range(x, (lo, hi)) {
                     return Err(format!(
                         "leader at {} is outside the table from {} to {}",
                         show(x, angles[0]),
@@ -115,18 +158,8 @@ impl Couple {
         self.law.validate(range, angles).map_err(|why| {
             Diagnostic::error(format!("`couple`: {why}"), self.span).with_code("E0646")
         })?;
-        if let Some((lo, hi)) = range {
-            if let (Some(a), Some(b)) = (self.law.value(lo), self.law.value(hi)) {
-                let mut limits = (a.min(b), a.max(b));
-                if let Law::Table(points) = &self.law {
-                    for &(x, y) in points {
-                        if x > lo && x < hi {
-                            limits = (limits.0.min(y), limits.1.max(y));
-                        }
-                    }
-                }
-                ranges.insert(self.follower, limits);
-            }
+        if let Some([(_, lo), (_, hi)]) = range.and_then(|(a, b)| self.law.extrema(a, b)) {
+            ranges.insert(self.follower, (lo, hi));
         }
         Ok(())
     }

@@ -81,7 +81,10 @@ Use `couple(turn, travel, 8mm / 360deg);` to advance a rail 8 mm per turn.
 For a rise, a rest and a return, use
 `couple(cam.turn_z, lifter.slide_z, [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);`.
 The straight segments meet at corners. Set the pose on the leader.
-The motion is **ASSUMED**. The follower's range still limits travel, and a collision still fails. To sample a formula, see `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).
+The motion is **ASSUMED**. The follower's range still limits travel, and a collision still fails.
+Give the leader a range. A leader whose travel cannot be swept leaves the result
+INDETERMINATE. Dragging the follower uses the slope at the current position.
+A flat stretch holds still. To sample a formula, see `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).
 An assembly with loads or springs and a couple is refused because the effort
 cannot be calculated. Fusion export holds the follower at the solved pose
 and warns about the lost motion (`W0920`). Use `--strict` to refuse that export.

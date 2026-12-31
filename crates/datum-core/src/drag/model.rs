@@ -99,31 +99,18 @@ impl Drag {
         for open in &mut drag.open {
             *open = if *open <= CLOSED_MM { CLOSED_MM } else { 1e-3 };
         }
-        for e in &drag.walk.tree {
-            let EdgeMotion::Joint { joint, .. } = e.motion else {
-                continue;
-            };
+        for (joint, component) in drag.walk.coordinate_sources(&drag.design) {
             let kind = drag.design.mech_joints[joint].kind;
             let rest = kind.table().support;
-            if rest && !every_rest && !sliding.contains(&joint) {
+            if rest && !every_rest && !sliding.contains(&joint) && !drag.walk.leads(joint) {
                 continue;
             }
-            for component in 0..coordinate_count(kind) {
-                if drag
-                    .walk
-                    .couplings
-                    .iter()
-                    .any(|c| c.pivot == joint && c.component() == component)
-                {
-                    continue;
-                }
-                let turns = kind.angular(component);
-                drag.unknowns.of.push((joint, component));
-                drag.unknowns.reach.push(drag.walk.reach(joint));
-                drag.unknowns.loops.push(Vec::new());
-                (drag.unknowns.weight).push(if turns { drag.arm } else { 1.0 });
-                (drag.unknowns.cost).push(if rest { REST_COST } else { 1.0 } * MOVE_COST);
-            }
+            let turns = kind.angular(component);
+            drag.unknowns.of.push((joint, component));
+            drag.unknowns.reach.push(drag.walk.reach(joint));
+            drag.unknowns.loops.push(Vec::new());
+            (drag.unknowns.weight).push(if turns { drag.arm } else { 1.0 });
+            (drag.unknowns.cost).push(if rest { REST_COST } else { 1.0 } * MOVE_COST);
         }
         if drag.unknowns.len() == 0 {
             return None;
@@ -279,10 +266,12 @@ impl Drag {
                 EdgeMotion::Fixed(_) => Vec::new(),
             });
             let closing = self.walk.cuts[i].joint.filter(|&j| {
-                self.walk
-                    .couplings
-                    .iter()
-                    .any(|c| c.prescribed.is_some() && c.pivot == j)
+                self.walk.leads(j)
+                    || self
+                        .walk
+                        .couplings
+                        .iter()
+                        .any(|c| c.prescribed.is_some() && c.pivot == j)
             });
             in_loop.push(joints.chain(closing.into_iter().flat_map(own)).collect());
         }
@@ -524,7 +513,7 @@ impl Drag {
             };
             let per_row = freedom * back;
             let mut moves: BTreeMap<usize, DMatrix<f64>> = BTreeMap::new();
-            self.each_nudged(pose, unknowns, |k, step, nudged| {
+            self.each_nudged(pose, unknowns, |k, step, nudged, _| {
                 for &e in &unknowns.reach[k].edges {
                     let m = self.walk.tree[e].child;
                     let (Some(Some(was)), Some(Some(is))) = (pose.members.get(m), nudged.get(m))

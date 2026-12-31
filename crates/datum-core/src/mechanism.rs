@@ -36,6 +36,11 @@ pub use follow::{Halt, Route, Stop};
 use follow::{Leg, NotFollowed, Work};
 use gears::Coupling;
 
+/// Whether a joint's value is past an end of its range (mm or rad), the solver's rounding aside.
+pub(crate) fn outside_range(v: f64, (lo, hi): (f64, f64)) -> bool {
+    v < lo - 1e-6 || v > hi + 1e-6
+}
+
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
     kind.table().motions().len()
@@ -707,6 +712,42 @@ impl FastWalk {
         p
     }
 
+    /// Independent coordinates before pose constraints, in solver order.
+    pub(crate) fn coordinate_sources(&self, design: &Design) -> Vec<(usize, usize)> {
+        let mut coordinates = Vec::new();
+        for edge in &self.tree {
+            if let EdgeMotion::Joint { joint, .. } = edge.motion {
+                for k in 0..coordinate_count(design.mech_joints[joint].kind) {
+                    coordinates.push((joint, k));
+                }
+            }
+        }
+        for c in &self.couplings {
+            let Some((_, m, _)) = c.prescribed else {
+                continue;
+            };
+            let coord = (m.joint, m.component);
+            if self.cuts.iter().any(|cut| cut.joint == Some(m.joint))
+                && !coordinates.contains(&coord)
+            {
+                coordinates.push(coord);
+            }
+        }
+        coordinates.retain(|&(j, k)| {
+            !self
+                .couplings
+                .iter()
+                .any(|c| c.pivot == j && c.component() == k)
+        });
+        coordinates
+    }
+
+    pub(crate) fn leads(&self, j: usize) -> bool {
+        self.couplings
+            .iter()
+            .any(|c| c.prescribed.is_some_and(|(_, m, _)| m.joint == j))
+    }
+
     /// Set the coordinate in `q` of every pivot that a rack or other gears turn.
     pub(crate) fn couple(&self, design: &Design, q: &mut [Vec<f64>]) {
         for c in &self.couplings {
@@ -929,6 +970,14 @@ impl FastWalk {
         below
     }
 
+    pub(crate) fn prescribed_turn(&self, design: &Design, j: usize) -> bool {
+        design.mech_joints[j].kind.is_angular()
+            && self
+                .couplings
+                .iter()
+                .any(|c| c.prescribed.is_some() && (c.pivot == j || c.follows(j)))
+    }
+
     /// Per mechanism joint, whether it is a pivot of a train that the walk turns: its coordinate is counted on
     /// over whole turns, which its frames do not show.
     fn geared(&self, design: &Design) -> Vec<bool> {
@@ -939,7 +988,7 @@ impl FastWalk {
                     continue;
                 }
                 let turned = |e: &TreeEdge| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == j);
-                geared[j] = self.tree.iter().any(turned);
+                geared[j] |= c.prescribed.is_some() || self.tree.iter().any(turned);
             }
         }
         geared
@@ -969,6 +1018,10 @@ impl FastWalk {
                 let Some(j) = cut.joint.filter(|&j| tied(j)) else {
                     continue;
                 };
+                if self.prescribed_turn(design, j) {
+                    // The loop rows compare the frames modulo one turn. The law uses the full count.
+                    continue;
+                }
                 match (cut.read(design, j, &placed, is(j)), &mut read[j][..]) {
                     (Some(x), [v, ..]) => *v = x,
                     _ => return f64::INFINITY,
@@ -1011,6 +1064,20 @@ impl FastWalk {
         let saved = *slot;
         *slot = saved + by;
         self.couple(design, q);
+        self.sample_edges(design, q, reach, (p0, p), seen);
+        q[j][c] = saved;
+        self.couple(design, q);
+    }
+
+    /// Place only the edges reached by a perturbation with follower coordinates already supplied.
+    pub(crate) fn sample_edges(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        reach: &CoordinateReach,
+        (p0, p): (&[Option<Transform>], &mut [Option<Transform>]),
+        seen: impl FnOnce(&[Option<Transform>]),
+    ) {
         for &e in &reach.edges {
             Self::place_edge(design, &self.tree[e], q, &[], p);
         }
@@ -1019,8 +1086,6 @@ impl FastWalk {
             let child = self.tree[e].child;
             p[child] = p0[child];
         }
-        q[j][c] = saved;
-        self.couple(design, q);
     }
 }
 
@@ -1537,8 +1602,16 @@ pub(crate) fn values_of(
         let guess = solved.coords.get(j).and_then(|q| q.first().copied());
         let Some(mut read) = read_coordinates(design, j, &m, guess) else { continue; };
         if let (Some(true), Some(count), [x]) = (geared.get(j), guess, &mut read[..]) {
-            let turns = (count - *x) / std::f64::consts::TAU;
-            *x += std::f64::consts::TAU * turns.round();
+            if design
+                .couples
+                .iter()
+                .any(|c| c.leader.joint == j || c.follower.joint == j)
+            {
+                *x = count;
+            } else {
+                let turns = (count - *x) / std::f64::consts::TAU;
+                *x += std::f64::consts::TAU * turns.round();
+            }
         }
         out[j] = Some(read);
     }
@@ -2065,6 +2138,9 @@ fn geometric_pose(
             let Some(j) = cut.joint.filter(|&j| which(j)) else {
                 continue;
             };
+            if walk.prescribed_turn(design, j) {
+                continue;
+            }
             let guess = all[j].first().copied().unwrap_or(0.0);
             let read = cut.read(design, j, &placed, guess);
             if let (Some(x), [v]) = (read, &mut all[j][..]) {

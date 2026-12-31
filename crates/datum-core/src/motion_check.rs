@@ -295,10 +295,7 @@ impl MotionReport {
     }
 }
 
-/// Whether a joint's value is past an end of its range (mm or rad), the solver's rounding aside.
-fn outside(v: f64, (lo, hi): (f64, f64)) -> bool {
-    v < lo - 1e-6 || v > hi + 1e-6
-}
+use crate::mechanism::outside_range as outside;
 
 /// The placements of every member with the driver of `route` at `v` (`None` when the linkage is
 /// not known to get there: [`crate::mechanism::PoseSolution::reached`]).
@@ -1289,6 +1286,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         // The free pivots some sweep turns (their angle differs from the build pose's at a
         // sample): moved with a swept joint, so their turn is checked with it.
         let mut free_turned = vec![false; design.mech_joints.len()];
+        let mut swept_motions = std::collections::BTreeSet::new();
         // Every sweep's rigid half in sweep order, with its spring half (`None`: on the side
         // lane, merged at the end).
         let mut sweeps: Vec<(Sweep, Option<SpringSweep>)> = Vec::new();
@@ -1432,7 +1430,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 pairs: Vec::new(),
                 gaps: Vec::new(),
                 fitted_gaps: Vec::new(),
-                out_of_range: Vec::new(),
+                out_of_range: drive.range_failures,
                 partly: Vec::new(),
                 unsolved: Vec::new(),
                 unsettled: Vec::new(),
@@ -1452,6 +1450,24 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                         .map(|_| crate::mechanism::values_of(design, graph, solved, &geared))
                 })
                 .collect();
+            if !design.couples.is_empty() {
+                swept_motions.insert(crate::ir::MotionRef {
+                    joint: j,
+                    component: 0,
+                });
+                for call in &design.couples {
+                    let m = call.leader;
+                    let mut seen = values
+                        .iter()
+                        .flatten()
+                        .filter_map(|row| row.get(m.joint)?.as_ref()?.get(m.component));
+                    if let Some(first) = seen.next() {
+                        if seen.any(|x| (x - first).abs() > 1e-9) {
+                            swept_motions.insert(m);
+                        }
+                    }
+                }
+            }
             let running = drives::running_values((design, &geared), j, &qs, &values, &base_values);
             if design.mech_joints[j].at.is_none() {
                 sweep.partly = drives::partly(design, (j, lo, hi), &moved_with, &running);
@@ -1760,18 +1776,20 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         let told = |k: usize| report.unturned.iter().any(|u| u.0 == k);
         (report.unswept_free).retain(|&k| !free_turned[k] && !told(k));
         for call in crate::mechanism::couple::in_assembly(design, graph) {
-            let j = call.leader.joint;
-            if report.unswept_free.contains(&j)
-                && !design.couples.iter().any(|c| c.follower == call.leader)
-                && !report.unturned.iter().any(|u| u.0 == j)
-            {
-                report.unturned.push((
-                    j,
-                    format!(
-                        "the travel of {} is unknown. Give its leader {} a range",
-                        call.names[1], call.names[0]
-                    ),
-                ));
+            if swept_motions.contains(&call.leader) {
+                swept_motions.insert(call.follower);
+            } else if !design.couples.iter().any(|c| c.follower == call.leader) {
+                let j = call.leader.joint;
+                let why = format!(
+                    "{} was not swept. Give {} a range to check the travel of {}",
+                    call.names[0], call.names[0], call.names[1]
+                );
+                if !report.unturned.iter().any(|(_, msg)| msg == &why) {
+                    report.unturned.push((j, why));
+                    if !report.unswept.contains(&j) {
+                        report.unswept.push(j);
+                    }
+                }
             }
         }
         report.independent = report.sweeps.len();

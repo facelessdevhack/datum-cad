@@ -83,3 +83,30 @@ fn couple_help_and_example() {
         assert!(words.iter().all(|w| text.contains(w)), "{text}");
     }
 }
+
+#[test]
+fn the_second_coaxial_hinge_has_the_same_sweep() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../datum-core/tests/fixtures/couple_cut_leader.datum"
+    );
+    let (code, text) = run(&["verify", path, "--brief"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("PASS: motion of pivot #1"), "{text}");
+}
+
+#[test]
+fn range_witness_keeps_the_subdivision_of_a_degree() {
+    let temp = tempfile::tempdir().expect("directory");
+    let path = temp.path().join("peak.datum");
+    let source=std::fs::read_to_string(HIT).expect("fixture").replace(
+        "[(0deg,0mm),(10deg,0mm),(10.5deg,5mm),(11deg,0mm),(360deg,0mm)]",
+        "concat([(i*0.01deg,0mm) for i in 0..401],[(4.001deg,0mm),(4.002deg,8mm),(4.003deg,0mm),(360deg,0mm)])");
+    std::fs::write(&path, source).expect("design");
+    let (code, text) = run(&["verify", path.to_str().expect("path"), "--brief"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("driver 4.002°") && text.contains("8.000mm"),
+        "{text}"
+    );
+}

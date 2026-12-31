@@ -269,29 +269,8 @@ impl<'a> Leg<'a> {
                 }
             }
         }
-        // The unknowns: every not-fixed coordinate of a TREE mechanism joint.
-        let mut unknowns: Vec<(usize, usize)> = Vec::new();
-        for e in &walk.tree {
-            if let EdgeMotion::Joint { joint, .. } = e.motion {
-                for (c, &is_fixed) in fixed[joint].iter().enumerate() {
-                    if !is_fixed && !unknowns.contains(&(joint, c)) {
-                        unknowns.push((joint, c));
-                    }
-                }
-            }
-        }
-        for c in &walk.couplings {
-            let Some((_, leader, _)) = c.prescribed else {
-                continue;
-            };
-            let (j, k) = (leader.joint, leader.component);
-            if !fixed[j][k]
-                && !unknowns.contains(&(j, k))
-                && walk.cuts.iter().any(|cut| cut.joint == Some(j))
-            {
-                unknowns.push((j, k));
-            }
-        }
+        let mut unknowns = walk.coordinate_sources(design);
+        unknowns.retain(|&(j, k)| !fixed[j][k]);
         // What each unknown moves, for the Jacobian's columns.
         let reach = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
         let still = from == to && cuts.iter().flatten().all(|(a, b)| a == b);

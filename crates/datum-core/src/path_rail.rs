@@ -427,7 +427,7 @@ impl RackDrive {
 
     /// The arc length in `[lo, hi]` where the rolling advance [`RackDrive::rolled`] reaches
     /// `target` (an end of the range when it lies outside): bisection, 64 steps.
-    fn s_at(&self, rail: &PathRailSpec, target: f64, lo: f64, hi: f64) -> f64 {
+    pub(crate) fn s_at(&self, rail: &PathRailSpec, target: f64, lo: f64, hi: f64) -> f64 {
         let (mut a, mut b) = (lo, hi);
         for _ in 0..64 {
             let m = 0.5 * (a + b);

@@ -109,6 +109,18 @@ pub fn print_motion(
         }
         for (k, q, v) in &s.out_of_range {
             let kspec = &design.mech_joints[*k];
+            let mut witness = unit(*q);
+            if design.couples.iter().any(|c| c.follower.joint == *k) {
+                let (x, scale, suffix) = if spec.kind.is_angular() {
+                    (q.to_degrees(), 100., "°")
+                } else {
+                    (Shown::of(design, s.joint).value(*q), 1000., "mm")
+                };
+                if (x - (x * scale).round() / scale).abs() > 1e-9 {
+                    let shown = format!("{x:.9}");
+                    witness = format!("{}{suffix}", shown.trim_end_matches('0'));
+                }
+            }
             report::finding(
                 "motion",
                 Status::Fail,
@@ -116,7 +128,7 @@ pub fn print_motion(
                 format_args!(
                     "{} #{k} leaves its range at driver {} (it reaches {})",
                     kspec.kind.form(),
-                    unit(*q),
+                    witness,
                     Shown::of(design, *k).text(*v)
                 ),
             );

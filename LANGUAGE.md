@@ -4010,13 +4010,22 @@ and may lead another motion. It must have no `at`, second leader, gear or rack d
 Cycles are errors. The two motions belong to the same assembly.
 A table corner is a sweep boundary, even when another table or
 a gear drives the leader. A sweep whose travel cannot be bounded is INDETERMINATE.
+An unswept leader needs a range. This includes a single selected motion on a
+`rest`. Without a sweep its travel is INDETERMINATE. A pivot keeps its whole
+turns through a closed loop, both as leader and as follower. For example, 270°
+of a leadscrew with 8 mm pitch advances 6 mm. When the geometry sample budget
+runs out, a table peak past a follower limit still fails. Intervals whose
+corner positions cannot be resolved by subdivision remain INDETERMINATE.
+
 For gears that already turn each other, omit the couple even if the ratio agrees.
 Statics cannot transfer forces through a couple. Loads, springs and effort checks
 in the same assembly are refused (`E0841`).
 
 Give at least two points with strictly increasing first coordinates. Cover the whole
 travel including zero. The interpolated position at zero must be within 0.000001 mm
-or radians of zero. Between points the motion is linear, so the lifter above rests
+or radians of zero. At an endpoint, a rounding difference within the range
+tolerance (0.000001 mm or radians) takes the endpoint value. Between points
+the motion is linear, so the lifter above rests
 from 90° to 180°. Each change of slope is a corner, even in a table sampled from a
 smooth formula. For example, sample a cosine lift at whole degrees including 360°.
 
