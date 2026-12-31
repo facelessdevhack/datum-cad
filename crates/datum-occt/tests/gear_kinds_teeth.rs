@@ -17,6 +17,8 @@ struct Pair {
     range: [f64; 2],
     /// The diameter (mm) of the hole in an outer gear.
     hole: f64,
+    /// Whether collars below and bars above leave the gears, 4 mm wide, 0.1 mm of way either side.
+    stops: bool,
 }
 
 impl Pair {
@@ -27,6 +29,7 @@ impl Pair {
             spin: 0.0,
             range: [-3.0, 3.0],
             hole: 5.6,
+            stops: false,
         }
     }
 
@@ -39,12 +42,24 @@ impl Pair {
         };
         let [a, b] = self.gears.each_ref().map(bored);
         let [lo, hi] = self.range;
+        let stop = |x: f64| {
+            format!(
+                ", move(cylinder(8mm, 1.9mm, z), {x}mm, 0mm, -2mm), move(box(4mm, 3mm, 10mm), {}mm, 17mm, -4mm), \
+                 move(box(4mm, 23mm, 2mm), {}mm, -3mm, 4.1mm)",
+                x - 2.0,
+                x - 2.0
+            )
+        };
+        let stops = match self.stops {
+            true => [stop(0.0), stop(d)].concat(),
+            false => String::new(),
+        };
         let source = format!(
             "struct Seat {{ d: Length }}\n\
              fn main() {{ process fdm; let z = datum_z();\n    \
              let pin_a = cylinder(5mm, 10mm, z); let pin_b = move(cylinder(5mm, 10mm, z), {d}mm, 0mm, 0mm);\n    \
              let plate = fuse(move(box(80mm, 40mm, 3mm), -20mm, -20mm, -4mm), move(cylinder(5mm, 12mm, z), 0mm, 0mm, -2mm), \
-             move(cylinder(5mm, 12mm, z), {d}mm, 0mm, -2mm));\n    \
+             move(cylinder(5mm, 12mm, z), {d}mm, 0mm, -2mm){stops});\n    \
              let hole = move(cylinder({}mm, 20mm, z), 0mm, 0mm, -5mm);\n    \
              let a = {a};\n    \
              let b = move(rotate({b}, 0, 0, 1, {}deg), {d}mm, 0mm, 0mm);\n    \
@@ -215,7 +230,13 @@ fn a_tooth_that_a_helical_gear_lacks_is_refused_where_it_is_needed() {
     let drilled =
         |x: f64, y: f64| format!("cut({RIGHT}, move(cylinder(4mm, 8mm, z), {x}mm, {y}mm, -2mm))");
     helical(&drilled(12.0, 0.7), LEFT).fails(&["the tooth of the first gear at 0.00°"]);
-    helical(&drilled(-12.0, -0.7), LEFT).passes();
+    let mut across = helical(&drilled(-12.0, -0.7), LEFT);
+    // (How far a helical gear slides is how far it turns: without stops nobody knows whether it gets to the gap.)
+    let open = across.teeth();
+    assert_eq!(open.status, Status::Indeterminate, "{}", open.detail);
+    assert!(open.detail.contains("not shown how far"), "{}", open.detail);
+    across.stops = true;
+    across.passes();
 }
 
 // Value: protects=a wide gear with many teeth, which is up to 0.15 mm thinner between the copies of its outline than its

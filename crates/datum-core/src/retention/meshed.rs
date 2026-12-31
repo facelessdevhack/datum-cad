@@ -15,6 +15,7 @@ use crate::collide::dot;
 use crate::gear_drive::flanks::Flanks;
 use crate::gear_drive::meshing::flanks_of;
 use crate::geom::GeometryBackend;
+use crate::ir::Design;
 use crate::mechanism::gears::{turns_drawn, turns_held, ways, ways_held, Way};
 use std::collections::BTreeMap;
 
@@ -28,6 +29,32 @@ pub(super) struct Trains {
     pub held: BTreeMap<usize, [f64; 2]>,
     /// As the gears are drawn.
     drawn: BTreeMap<usize, [f64; 2]>,
+    pub rooms: Rooms,
+}
+
+/// How far the parts of a machine with gears get on the pins of its trains, by pivot, each with the member that moves.
+#[derive(Default)]
+pub(crate) struct Rooms(BTreeMap<usize, (usize, OnItsPin)>);
+
+impl Rooms {
+    /// How far (mm) the axes of the two gears of `way` get from where they are drawn, and from where to where the second one
+    /// slides along the first one's `+Z` seen from that one. `None`: it is not shown that they stay on their pins.
+    pub(crate) fn between(&self, way: &Way) -> Option<(f64, [f64; 2])> {
+        let axis = way.frames[0].z_axis();
+        let (mut aside, mut slid) = (0.0, [0.0; 2]);
+        for (j, far) in &way.pivots {
+            let (moves, room) = self.0.get(j)?;
+            // The way of the side of the second gear along the first one's axis.
+            let up = dot(room.d, axis) * if moves == far { 1.0 } else { -1.0 };
+            let ends = room.along.map(|s| s * up);
+            slid = [
+                slid[0] + ends[0].min(ends[1]),
+                slid[1] + ends[0].max(ends[1]),
+            ];
+            aside += room.aside;
+        }
+        Some((aside, slid))
+    }
 }
 
 impl Trains {
@@ -70,19 +97,24 @@ pub(super) fn trains(
         .filter(|c| pivots(c.0))
         .collect();
     // On its pin at every angle: then the teeth need not say anything of it.
-    let mut rooms: BTreeMap<usize, OnItsPin> = BTreeMap::new();
+    let mut rooms = Rooms::default();
     for (j, (member, claim)) in &pins {
         let any = turns::declared(scene, claim.connector);
-        rooms.extend(on_its_pin(scene, backend, shared, (*member, claim), any).map(|r| (*j, r)));
+        let room = on_its_pin(scene, backend, shared, (*member, claim), any);
+        rooms.0.extend(room.map(|r| (*j, (*member, r))));
     }
     let drawn = turns_drawn(design, graph);
-    let open: Vec<_> = pins.iter().filter(|p| !rooms.contains_key(&p.0)).collect();
-    let unknown = |drawn| Trains {
+    let open: Vec<_> = pins
+        .iter()
+        .filter(|p| !rooms.0.contains_key(&p.0))
+        .collect();
+    let unknown = |drawn, rooms| Trains {
         held: BTreeMap::new(),
         drawn,
+        rooms,
     };
     if open.is_empty() {
-        return unknown(drawn);
+        return unknown(drawn, rooms);
     }
     let mut flanks: BTreeMap<usize, Option<[Flanks; 2]>> = BTreeMap::new();
     let mut off: BTreeMap<usize, f64> = BTreeMap::new();
@@ -95,8 +127,8 @@ pub(super) fn trains(
         for (j, (member, claim)) in &open {
             let given = turns::of(scene, claim.connector, &turns);
             let room = on_its_pin(scene, backend, shared, (*member, claim), given);
-            rooms.remove(j);
-            rooms.extend(room.map(|r| (*j, r)));
+            rooms.0.remove(j);
+            rooms.0.extend(room.map(|r| (*j, (*member, r))));
         }
         let mut next: BTreeMap<usize, f64> = BTreeMap::new();
         for way in ways_held(design, graph, &off) {
@@ -108,57 +140,39 @@ pub(super) fn trains(
                     backend,
                 )
             });
-            let found = (read.as_ref()).and_then(|read| off_in(scene, &way, claims, &rooms, read));
+            let found = (read.as_ref()).and_then(|read| off_in(design, &way, &rooms, read));
             next.extend(found.map(|found| (way.drive, found)));
         }
         let holds = |(drive, now): (&usize, &f64)| next.get(drive).is_some_and(|new| new <= now);
         if off.iter().all(holds) {
-            return Trains { held: turns, drawn };
+            return Trains {
+                held: turns,
+                drawn,
+                rooms,
+            };
         }
         // (Never less than before: then it comes to an end.)
         off = (off.iter())
             .filter_map(|(drive, now)| Some((*drive, (next.get(drive)? * MORE).max(*now))))
             .collect();
     }
-    for (_, (member, claim)) in open {
+    for (j, (member, claim)) in open {
+        rooms.0.remove(j);
         let any = turns::declared(scene, claim.connector);
         on_its_pin(scene, backend, shared, (*member, claim), any);
     }
-    unknown(drawn)
+    unknown(drawn, rooms)
 }
 
 /// How far the gears of `way` may be off its equation wherever `rooms` let the parts between them be
 /// ([`crate::gear_drive::GearDrive::off_held`]).
-fn off_in(
-    scene: &Scene,
-    way: &Way,
-    claims: &[(usize, RetentionClaim)],
-    rooms: &BTreeMap<usize, OnItsPin>,
-    flanks: &[Flanks; 2],
-) -> Option<f64> {
-    let axis = way.frames[0].z_axis();
-    let (mut aside, mut slid) = (0.0, [0.0; 2]);
-    for (j, far) in &way.pivots {
-        let room = rooms.get(j)?;
-        let of = |c: &&(usize, RetentionClaim)| {
-            let kind = scene.design.connectors.get(c.1.connector).map(|c| c.kind);
-            kind.and_then(|k| k.mech_joint()) == Some(*j)
-        };
-        let moves = claims.iter().find(of)?.0;
-        // The way of the side of the second gear along the first one's axis.
-        let up = dot(room.d, axis) * if moves == *far { 1.0 } else { -1.0 };
-        let ends = room.along.map(|s| s * up);
-        slid = [
-            slid[0] + ends[0].min(ends[1]),
-            slid[1] + ends[0].max(ends[1]),
-        ];
-        aside += room.aside;
-    }
-    let drive = scene.design.gear_drives.get(way.drive)?;
+fn off_in(design: &Design, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Option<f64> {
+    let (aside, slid) = rooms.between(way)?;
+    let drive = design.gear_drives.get(way.drive)?;
     drive.off_held(
         &way.frames,
         [&flanks[0], &flanks[1]],
-        way.turn?,
+        way.turn_slid(drive.gears[0].turn_per_mm(), slid)?,
         (aside, slid),
     )
 }

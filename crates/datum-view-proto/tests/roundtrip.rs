@@ -389,6 +389,7 @@ fn the_messages_of_a_drag_survive_json() {
             length: [22.0, 17.36],
         }],
         pale: vec![5],
+        turns: vec![21.5],
         values: vec![4.64],
         left: 0.0,
         end,
@@ -421,6 +422,7 @@ fn the_messages_of_a_drag_survive_json() {
             parent: 2,
             node: 3,
             origin: [260., 0., 5.],
+            axis: [0., 0., 1.],
         }],
     };
     let position = JointPin::Position("37deg".into());

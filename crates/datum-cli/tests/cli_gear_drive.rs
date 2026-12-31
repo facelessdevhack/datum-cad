@@ -225,3 +225,32 @@ fn the_differential_of_the_examples_is_whole() {
     }
     assert_eq!(out.matches("PASS: gears ").count(), 3, "{out}");
 }
+
+// Value: protects=the shipped example is a whole machine: every part held, mounted and swept, and its two stages turn as
+// Willis' formula says; fails_when=a part of the example is loose, collides or has no way in, or a ratio is wrong;
+// why_new=the examples' goldens only run `datum check`, and no other test has a second stage on the first; seam=the program
+#[test]
+fn the_planetary_gearbox_of_the_examples_is_whole() {
+    let example = include_str!("../../../examples/planetary_gearbox.datum");
+    let (code, out) = assembly("planetary", example);
+    assert_eq!(code, Some(0), "{out}");
+    // For one turn of the hand, with the ring of 60 held: a cage that turns once goes with 1 + 60 / 24 = 3.5 turns of its
+    // sun, and a planet of 18 turns 60 / 18 times on its pin. The second sun is on the first cage. So the crank turns
+    // 3.5 * 3.5 times; the first cage on the shaft of the crank by the difference, 12.25 - 3.5; the planets of the first
+    // stage 3.5 * 60 / 18 times.
+    let (first, second) = ("11.6667", "3.3333");
+    let turns = format!(
+        "gears: turns for one turn of pivot #0: pivot #1 12.2500, pivot #2 8.7500, pivot #3 {first}, pivot #4 {first}, \
+         pivot #5 {first}, pivot #6 {second}, pivot #7 {second}, pivot #8 {second}\n"
+    );
+    for line in [
+        turns.as_str(),
+        "PASS: motion of pivot #0 from 0.00° to 30.00°",
+        "can move: 1 degree of freedom, driven by pivot #0; nothing else is free",
+        "ORDERED: ",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    // Every planet with its sun and with the ring.
+    assert_eq!(out.matches("PASS: gears ").count(), 12, "{out}");
+}

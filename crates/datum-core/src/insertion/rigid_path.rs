@@ -1,7 +1,10 @@
 //! Bounded search over rigid poses, optionally with independently moving joints.
 
 use super::between::Straight;
-use super::{retraction_along, sample_count, slide_out_of_the_place, slide_status, Shares};
+use super::{
+    cut_apart, retraction_along, sample_count, slide_out_of_the_place, slide_status, Shares,
+    MOTION_CLEARANCE_ALLOWANCE, SLIDE_SLABS_MM3, SLIDE_SPLIT_DEPTH,
+};
 use crate::assembly::Transform;
 use crate::assembly_collision::PRESS_FIT_ALLOWANCE;
 use crate::collide::MeshInstance;
@@ -57,6 +60,9 @@ pub struct RigidPath {
     pub pivot: [f64; 3],
     /// The seated pose is reached from the last one by turning it into a thread.
     pub threaded_lead: bool,
+    /// So many of the first legs (from the seat) turn as the teeth of a helical gear lead: evenly, about the line
+    /// through the pivot that they go along.
+    pub along_teeth: usize,
     pub joints: Vec<PathJoint>,
     pub poses: Vec<RigidWaypoint>,
 }
@@ -270,6 +276,8 @@ struct Leg {
     start: Transform,
     axis: [f64; 3],
     sweep: f64,
+    /// Whether it goes along the axis that it turns about, all the way.
+    screw: bool,
 }
 
 impl Leg {
@@ -280,6 +288,7 @@ impl Leg {
         start: Transform::IDENTITY,
         axis: [0.0, 0.0, 1.0],
         sweep: 0.0,
+        screw: false,
     };
 
     fn rigid(pivot: [f64; 3], a: RigidWaypoint, b: RigidWaypoint) -> Option<Self> {
@@ -297,6 +306,7 @@ impl Leg {
             start,
             axis,
             sweep,
+            screw: false,
         })
     }
 
@@ -329,6 +339,15 @@ impl Leg {
     }
 
     fn speed(self, bounds: BBox) -> f64 {
+        if self.screw {
+            // (What goes round and what goes along are square to each other, and every point keeps its radius.)
+            let radius = |p| {
+                let from = sub(p, self.pivot);
+                norm(sub(from, scale(self.axis, dot(from, self.axis))))
+            };
+            let radius = corners(bounds).map(radius).fold(0.0, f64::max);
+            return norm(self.travel).hypot(radius * self.sweep);
+        }
         let radius = corners(bounds)
             .map(|p| norm(sub(p, self.pivot)))
             .fold(0.0, f64::max);
@@ -435,7 +454,161 @@ fn envelope_clear(bounds: BBox, leg: Leg, obstacle: BBox) -> bool {
     intervals.is_empty()
 }
 
+/// A way along a line that turns evenly about it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Screw {
+    /// A point of the line, and its direction (of length 1).
+    pub point: [f64; 3],
+    pub along: [f64; 3],
+    /// How far it goes (mm), and how far it turns about `along` meanwhile (rad).
+    pub length: f64,
+    pub turn: f64,
+}
+
+/// Whether a body goes off the faces that it stands on when it leaves by the screw `leg`: the two are cut at the plane, square to
+/// the way, in which they touch (as in [`super::continuous_slide_status`]: turning in that plane goes into nothing), and what
+/// is beyond it has to be clear by itself. `planes`: those cut at so far; `slabs`: what is left of [`SLIDE_SLABS_MM3`].
+fn off_a_face(
+    backend: &mut impl GeometryBackend,
+    (body, leg): (Solid, Leg),
+    still: Solid,
+    budget: &Budget,
+    (planes, slabs): (&mut Vec<([f64; 3], f64)>, &mut f64),
+) -> Past {
+    let length = norm(leg.travel);
+    if planes.len() >= SLIDE_SPLIT_DEPTH || length == 0.0 {
+        return Past::Blocked;
+    }
+    let along = scale(leg.travel, 1.0 / length);
+    let (Some(own), Some(its)) = (
+        backend.collision_mesh(body.0),
+        backend.collision_mesh(still.0),
+    ) else {
+        return Past::Blocked;
+    };
+    let Some((n, c)) = crate::collide::contact_plane(&own, &its, planes) else {
+        return Past::Blocked;
+    };
+    if dot(n, along) < 1.0 - 1e-12 {
+        return Past::Blocked;
+    }
+    let cut = cut_apart(
+        backend,
+        body,
+        still,
+        (n, c, 0.0),
+        MOTION_CLEARANCE_ALLOWANCE,
+        slabs,
+    );
+    let [beyond, before] = match cut {
+        Ok(Some(parts)) => parts,
+        Ok(None) => return Past::Blocked,
+        Err(()) => return Past::Unknown,
+    };
+    planes.push((n, c));
+    let pairs = [beyond.map(|b| (body, b)), before.map(|a| (a, still))];
+    let mut found = Past::Clear;
+    for (a, b) in pairs.into_iter().flatten() {
+        let meshes: Meshes = [a.0, b.0]
+            .into_iter()
+            .filter_map(|h| backend.collision_mesh(h).map(|m| (h, m)))
+            .collect();
+        found = match pair_clear(backend, (a, leg), (b, Leg::STILL), &meshes, budget) {
+            Past::Blocked => off_a_face(backend, (a, leg), b, budget, (&mut *planes, &mut *slabs)),
+            known => known,
+        };
+        if found != Past::Clear {
+            break;
+        }
+    }
+    planes.pop();
+    found
+}
+
 impl Search<'_> {
+    /// The poses out along `screw`, each no more than a quarter turn from the one before.
+    fn along(screw: &Screw) -> Vec<RigidWaypoint> {
+        let legs = (screw.turn.abs() / std::f64::consts::FRAC_PI_2)
+            .ceil()
+            .max(1.0);
+        let pose = |i: usize| {
+            let part = i as f64 / legs;
+            RigidWaypoint {
+                offset: scale(screw.along, screw.length * part),
+                rotation: scale(screw.along, screw.turn * part),
+                joints: [0.0; MAX_PATH_JOINTS],
+            }
+        };
+        (0..=legs as usize).map(pose).collect()
+    }
+
+    /// The first of `fixed` that is in the way of the parts on their way along `screw`, whose line goes through the pivot. (What
+    /// cannot be measured is in the way.)
+    pub(super) fn in_the_way(
+        &self,
+        backend: &mut impl GeometryBackend,
+        screw: &Screw,
+    ) -> Option<Handle> {
+        let poses = Self::along(screw);
+        let legs: Option<Vec<Leg>> = (poses.windows(2))
+            .map(|ends| {
+                let leg = Leg::rigid(self.pivot, ends[0], ends[1])?;
+                Some(Leg { screw: true, ..leg })
+            })
+            .collect();
+        let bodies = self.moving.iter().chain(self.fixed);
+        let meshes: Meshes = bodies
+            .filter_map(|&(h, _)| backend.collision_mesh(h).map(|m| (h, m)))
+            .collect();
+        let mut clear = |still: Solid| {
+            let legs = legs.as_ref()?.iter().enumerate();
+            for (i, &leg) in legs {
+                for &body in self.moving {
+                    let past = pair_clear(
+                        backend,
+                        (body, leg),
+                        (still, Leg::STILL),
+                        &meshes,
+                        self.budget,
+                    );
+                    let past = match past {
+                        Past::Blocked if i == 0 => {
+                            let mut slabs = SLIDE_SLABS_MM3;
+                            let cut = (&mut Vec::new(), &mut slabs);
+                            off_a_face(backend, (body, leg), still, self.budget, cut)
+                        }
+                        known => known,
+                    };
+                    if past != Past::Clear {
+                        return None;
+                    }
+                }
+            }
+            Some(())
+        };
+        let blocks = |f: &&Solid| clear(**f).is_none();
+        self.fixed.iter().find(blocks).map(|f| f.0)
+    }
+
+    /// Out along `screw`, which nothing is in the way of ([`Self::in_the_way`]), and on from there without turning as the teeth
+    /// do.
+    pub(super) fn on_from(
+        &self,
+        backend: &mut impl GeometryBackend,
+        screw: &Screw,
+    ) -> Option<RigidPath> {
+        let mut poses = Self::along(screw);
+        let along_teeth = poses.len() - 1;
+        let mut path = self.find(backend, *poses.last()?, false, true)?;
+        poses.pop();
+        poses.append(&mut path.poses);
+        Some(RigidPath {
+            along_teeth,
+            poses,
+            ..path
+        })
+    }
+
     pub(super) fn find(
         &self,
         backend: &mut impl GeometryBackend,
@@ -499,6 +672,7 @@ impl Search<'_> {
         let certified = |poses| RigidPath {
             pivot: self.pivot,
             threaded_lead,
+            along_teeth: 0,
             joints: self.joints.iter().map(|j| j.motion.clone()).collect(),
             poses,
         };

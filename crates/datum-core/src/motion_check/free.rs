@@ -5,7 +5,7 @@ use crate::mechanism::gears::Free;
 
 /// How many turns the fastest gear of a train may make while a free one is swept. (Each takes as many samples as
 /// another sweep has: about a second for two gears of 20 teeth.)
-const MOST_TURNS: i128 = 24;
+pub(super) const MOST_TURNS: i128 = 24;
 
 /// `free` taken from where it stands through the turns after which its train stands as before, or why that is
 /// not done.

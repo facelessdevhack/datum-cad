@@ -368,6 +368,44 @@ fn two_gears_on_one_axis_are_refused() {
     assert!(of_gears[0].1.contains("about one axis"), "{found:?}");
 }
 
+// Value: protects=the angles that a range on the second gear leaves the first one move as the helix has it where one of them
+// slides on its pin; fails_when=the slide is left out, counted the wrong way round or taken for a range of the first gear's
+// own; why_new=a helical gear that slides turns; seam=Way::turn_slid
+#[test]
+fn a_helical_gear_that_slides_moves_the_way_of_its_mate() {
+    let of = |a: &str, b: &str| {
+        let mut wheels = wheels(
+            &[("a", 16, 0.0, 0.0, a), ("b", 24, 7.5, 20.1, b)],
+            "    gear_drive(a, b);",
+        );
+        for (teeth, angle) in [(16, 15), (24, -15)] {
+            wheels = wheels.replace(
+                &format!("spur_gear(1mm, {teeth}, 20deg, 6mm)"),
+                &format!("helical_gear(1mm, {teeth}, 20deg, 6mm, {angle}deg)"),
+            );
+        }
+        let (d, g) = built(&wheels);
+        // By hand: the teeth of the first gear turn by tan 15 deg / 8 mm going up, a right-hand helix. When the second one
+        // stands 0.5 mm higher at the same angle, the first one meets it where it did 0.5 mm lower: 0.96 deg back.
+        let lean = d.gear_drives[0].gears[0].turn_per_mm();
+        let by_hand = 15f64.to_radians().tan() / 8.0;
+        assert!((lean - by_hand).abs() < 1e-12);
+        let all = ways_slid(&d, &g, &[(0, 0.5 * lean * 16.0)].into());
+        [[0.0, 0.5], [-0.5, 0.0]].map(|slid| {
+            let turn = all[0].turn_slid(lean, slid).expect("a way");
+            turn.map(|t| (t.to_degrees() * 1000.0).round() / 1000.0)
+        })
+    };
+    let back = 0.96;
+    // 24 teeth from -20 deg to 40 deg are 16 teeth from -60 deg to 30 deg.
+    assert_eq!(
+        of("", ", -20deg, 40deg"),
+        [[-60.0 - back, 30.0], [-60.0, 30.0 + back]]
+    );
+    // Its own range is that of its pivot, however high it stands.
+    assert_eq!(of(", -30deg, 30deg", ""), [[-30.0, 30.0]; 2]);
+}
+
 // Value: protects=how far the gears of a train turn against what carries them, from the ranges of the pivots and the
 // racks; fails_when=a carrier's own turn, a sign or a bound of the other gear is left out; why_new=it says which teeth
 // have to be there; seam=ways

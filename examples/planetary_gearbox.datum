@@ -1,0 +1,132 @@
+// planetary_gearbox.datum — two planetary stages in one ring gear, printed, turned by hand.
+//
+// Turn the crank below 12 1/4 times, and the hand on the lid goes round once.
+//
+// - One stage: the ring of 60 teeth stands still, the sun of 24 is turned, and the cage with the three
+//   planets of 18 between them follows. Seen from the cage the ring goes back by one turn, 60 teeth,
+//   and the planets turn the sun by as many the other way: 60 / 24 turns. The cage itself adds one:
+//
+//     turns of the sun for one of the cage = 1 + 60 / 24 = 3.5
+//
+// - Two stages: the second sun is a piece with the first cage, so 3.5 * 3.5 = 12.25.
+// - Teeth: the ring has as many as the sun and two planets, 24 + 2 * 18 = 60, so all of them are
+//   (24 + 18) / 2 = 21 mm apart. Three planets in equal steps fit since (24 + 60) / 3 = 28 is whole.
+//
+// None of the ratios is written below: `gear_drive(a, b)` says that two gears mesh, and datum reads the
+// rest from the gears. `ring_gear` has a gap on +X and `spur_gear` a tooth, so the planet there fits the
+// ring as it is, and the sun is turned by half a tooth.
+//
+// - Everything stays on its pin: a planet between the ring and the disc of its cage, a cage between the
+//   sun and a collar on its shaft or between lid and hand, the crank and its sun on both sides of the floor.
+// - Every part prints without supports. A disc is glued on the pins of its cage, since pins on one side and a
+//   sun on the other could not both point up. The housing is printed on its floor and used on its flat side.
+//
+//   datum assembly examples/planetary_gearbox.datum   # motion, teeth, stops, mounting order; exit 0
+
+struct Fit { d: Length }
+
+fn main() {
+    process fdm;
+    emit gearbox();
+}
+
+// A round post in the middle, from one height to another.
+fn post(d: Length, from: Length, to: Length) -> Solid {
+    return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from);
+}
+
+// A square one: it takes a part along that sits on it.
+fn square(w: Length, from: Length, to: Length) -> Solid {
+    return move(box(w, w, to - from), -w / 2, -w / 2, from);
+}
+
+// Moved from the middle to the axis of planet `i`.
+fn placed(q: Solid, i: Count) -> Solid {
+    return rotate(move(q, 21mm, 0mm, 0mm), 0, 0, 1, i * 120deg);
+}
+
+// The sun gear, a gap on +X.
+fn sun_gear(from: Length, to: Length) -> Solid {
+    return move(rotate(spur_gear(1mm, 24, 20deg, to - from, 0.05mm), 0, 0, 1, 7.5deg), 0mm, 0mm, from);
+}
+
+// The cage of a stage: a ring under the planets, and their pins.
+fn cage() -> Solid {
+    let pin = fuse(post(5mm, 2mm, 11.8mm), post(4mm, 11mm, 15.8mm));
+    return fuse(cut(post(54mm, 0mm, 3mm), post(28mm, -1mm, 4mm)), ..[placed(pin, i) for i in 0..3]);
+}
+
+// The disc over the planets that closes the cage, and what goes on from there.
+fn disc(more: Solid) -> Solid {
+    let holes = [placed(post(4.2mm, 11mm, 17mm), i) for i in 0..3];
+    return cut(fuse(post(54mm, 11.8mm, 15.8mm), more), union(..holes));
+}
+
+// Planet `i` of the stage that begins at the height `z`: on its pin, between the sun and the ring.
+// The disc is glued on the end of the pin.
+fn planet(cage: Solid, disc: Solid, sun: Solid, ring: Solid, z: Length, i: Count) -> Solid {
+    let gear = cut(spur_gear(1mm, 18, 20deg, 8mm, 0.05mm), post(5.6mm, -1mm, 9mm));
+    let planet = move(placed(gear, i), 0mm, 0mm, z + 3.4mm);
+    let pin = placed(post(5mm, z + 3.4mm, z + 11.4mm), i);
+    pivot(provide(cage.pin, Fit { d: 5mm }, pin), provide(planet.bore, Fit { d: 5.6mm }, pin));
+    gear_drive(sun, planet);
+    gear_drive(ring, planet);
+    let end = placed(post(4mm, z + 11.8mm, z + 15.8mm), i);
+    glue(provide(cage.end, Fit { d: 4mm }, end), provide(disc.hole, Fit { d: 4.2mm }, end));
+    return planet;
+}
+
+fn gearbox() -> Part {
+    // The housing: floor and ring gear, a rim round the lid, and a flat side to stand on.
+    let ring = ring_gear(1mm, 60, 20deg, 33mm, 72mm, 0deg, 0.05mm);
+    let rim = cut(post(72mm, 33mm, 37mm), post(67.2mm, 32mm, 38mm));
+    let foot = cut(move(box(50mm, 12mm, 41mm), -25mm, -40mm, -4mm), post(70mm, -5mm, 38mm));
+    let housing = cut(fuse(post(72mm, -4mm, 0mm), ring, rim, foot), post(10.6mm, -5mm, 1mm));
+
+    // The crank, with a hole for a finger, and the first sun with the shaft for the first cage.
+    let crank = cut(fuse(post(44mm, -10.4mm, -4.4mm), post(10mm, -5mm, 0.4mm), square(7mm, 0mm, 6.4mm)),
+                    move(post(14mm, -11mm, -4mm), 13mm, 0mm, 0mm));
+    let shaft = fuse(sun_gear(0.4mm, 11.8mm), post(8mm, 11mm, 25.2mm), post(6mm, 25mm, 28.2mm));
+    let first_sun = cut(shaft, square(7.2mm, 0mm, 6.8mm));
+
+    // The first stage. Its disc is the second sun, with room for the collar in its end.
+    let first = 0.4mm;
+    let first_cage = move(cage(), 0mm, 0mm, first);
+    let bored = fuse(post(8.6mm, 12mm, 29mm), post(13mm, 24.8mm, 29mm));
+    let second_sun = cut(move(disc(sun_gear(15mm, 27.8mm)), 0mm, 0mm, first), bored);
+    let collar = cut(post(12mm, 25.2mm, 28.2mm), post(6.2mm, 25mm, 29mm));
+
+    // The second stage. Its disc goes through the lid and has the hand on its end.
+    let second = 16.8mm;
+    let second_cage = move(cage(), 0mm, 0mm, second);
+    let output = move(disc(fuse(post(14mm, 15mm, 20.6mm), square(9mm, 20mm, 25.6mm))), 0mm, 0mm, second);
+    let mark = move(box(5mm, 1mm, 1mm), 28mm, -0.5mm, 36.4mm);
+    let lid = cut(cut(post(66.8mm, 33mm, 37mm), post(14.6mm, 32mm, 38mm)), mark);
+    let arm = fuse(move(box(22mm, 8mm, 5mm), 0mm, -4mm, 37.4mm), move(post(8mm, 37.4mm, 42.4mm), 22mm, 0mm, 0mm));
+    let hand = cut(fuse(post(22mm, 37.4mm, 42.4mm), arm), square(9.2mm, 37mm, 43mm));
+
+    // What turns on what. Only the hand has a range, the way that is looked at: a gearbox has no end, and in
+    // 30 degrees of the hand the crank goes round once. The gears turn the rest.
+    let bore = post(14mm, 33mm, 37mm);
+    pivot(provide(output.hub, Fit { d: 14mm }, bore), provide(lid.bore, Fit { d: 14.6mm }, bore), 0deg, 30deg);
+    let bore = post(10mm, -4mm, 0mm);
+    pivot(provide(crank.shaft, Fit { d: 10mm }, bore), provide(housing.bore, Fit { d: 10.6mm }, bore));
+    let bore = post(8mm, 12.2mm, 24.8mm);
+    pivot(provide(first_sun.shaft, Fit { d: 8mm }, bore), provide(second_sun.bore, Fit { d: 8.6mm }, bore));
+
+    let planets1 = [planet(first_cage, second_sun, first_sun, housing, first, i) for i in 0..3];
+    let planets2 = [planet(second_cage, output, second_sun, housing, second, i) for i in 0..3];
+
+    // What is glued.
+    let seat = post(7mm, 0.4mm, 6.4mm);
+    glue(provide(crank.end, Fit { d: 7mm }, seat), provide(first_sun.socket, Fit { d: 7.2mm }, seat));
+    let seat = post(6mm, 25.2mm, 28.2mm);
+    glue(provide(first_sun.end, Fit { d: 6mm }, seat), provide(collar.bore, Fit { d: 6.2mm }, seat));
+    let seat = post(66.8mm, 33mm, 37mm);
+    glue(provide(housing.rim, Fit { d: 67.2mm }, seat), provide(lid.edge, Fit { d: 66.8mm }, seat));
+    let seat = post(9mm, 37.4mm, 42.4mm);
+    glue(provide(output.end, Fit { d: 9mm }, seat), provide(hand.socket, Fit { d: 9.2mm }, seat));
+
+    return assembly(housing, crank, first_sun, first_cage, ..planets1, second_sun, collar,
+                    second_cage, ..planets2, output, lid, hand);
+}

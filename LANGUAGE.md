@@ -4094,8 +4094,13 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **Refused or undecided today:** gears on shafts that are not parallel (`E0526`); a pinion that moves a rack (the travel
   turns the pinion, never the other way round); a
   `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
-  that load in an assembly without it); and the way in of a helical gear between teeth that are in already: it has to turn while it slides, datum looks for straight ways
-  only, so the mounting order is INDETERMINATE.
+  that load in an assembly without it).
+- **A helical gear goes in between teeth that are in already** as they lead it: it turns while it slides along its axis, right-handed
+  teeth like a right-handed screw. datum tries that way for the part and for the parts fastened to it, wherever no straight way
+  is free, judges everything on it, and the instructions say how far and which way round it is turned. Where two mates ask for
+  different turns there is no such way: herringbone gears in one piece stay `no way found for …`, so make one of each two halves
+  a part of its own. Not tried: a carrier that slides in while its planets turn on it, and a gear that goes straight while its
+  mate turns.
 
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
   travel, a `rail_along`'s arc length, a rest's in-plane `x, y, turn`); 0 is the modeled pose
