@@ -101,9 +101,19 @@ pub fn direction_words(d: [f64; 3]) -> String {
     format!("along ({x}, {y}, {z})")
 }
 
-/// How the teeth of a helical gear lead `what` in on the last part of its `path`: the direction it goes, how far that is (mm) and
-/// how it turns. `None`: nothing leads it.
-fn along_teeth(path: &crate::insertion::RigidPath) -> Option<([f64; 3], f64, [String; 2])> {
+/// How teeth or a thread lead a part in on the last part of its way.
+struct Led {
+    /// The direction it goes, and how far (mm).
+    inward: [f64; 3],
+    length: f64,
+    /// Whole turns on the way, as a thread takes them.
+    turns: usize,
+    /// How far it turns beside those, and which way round, seen the way it goes; and the same back.
+    how: [String; 2],
+}
+
+/// `None`: nothing leads it.
+fn along_teeth(path: &crate::insertion::RigidPath) -> Option<Led> {
     let apart = path.poses.get(path.along_teeth)?;
     let length = apart.offset.iter().map(|x| x * x).sum::<f64>().sqrt();
     if path.along_teeth == 0 || length == 0.0 {
@@ -116,8 +126,28 @@ fn along_teeth(path: &crate::insertion::RigidPath) -> Option<([f64; 3], f64, [St
         true => ["clockwise", "counterclockwise"],
         false => ["counterclockwise", "clockwise"],
     };
-    let how = rounds.map(|round| format!("{:.2}° {round}", turn.abs().to_degrees()));
-    Some((inward, length, how))
+    let whole = turn.abs().to_degrees();
+    // (Less than one hundredth of a degree is not told.)
+    let turns = ((whole + 0.005) / 360.0).floor();
+    let rest = match turns {
+        0.0 => whole,
+        _ => (whole - 360.0 * turns).max(0.0),
+    };
+    Some(Led {
+        inward,
+        length,
+        turns: turns as usize,
+        how: rounds.map(|round| format!("{rest:.2}° {round}")),
+    })
+}
+
+/// How a part is screwed in: `5 turns and 90.00° clockwise`.
+fn screwed((turns, how): (usize, &str)) -> String {
+    match turns {
+        0 => how.to_string(),
+        1 => format!("1 turn and {how}"),
+        _ => format!("{turns} turns and {how}"),
+    }
 }
 
 fn rigid_path_line(
@@ -126,7 +156,8 @@ fn rigid_path_line(
     name: &impl Fn(usize) -> String,
 ) -> String {
     let teeth = along_teeth(path);
-    if let Some((inward, length, [how, back])) = &teeth {
+    if let Some(led) = &teeth {
+        let (inward, length, [how, back]) = (&led.inward, led.length, &led.how);
         // Straight on from where the teeth meet.
         let ends = [path.poses.last(), path.poses.get(path.along_teeth)];
         let [from, to] = ends.map(|p| p.copied().unwrap_or_default());
@@ -134,7 +165,17 @@ fn rigid_path_line(
         let far = on.iter().map(|x| x * x).sum::<f64>().sqrt();
         let along: f64 = (0..3).map(|k| on[k] * inward[k]).sum();
         let straight = path.poses.len() <= path.along_teeth + 2 && from.rotation == to.rotation;
-        if straight && far - along <= 1e-9 {
+        let meets = straight && far - along <= 1e-9;
+        if meets && led.turns > 0 {
+            return format!(
+                "Hold {what} turned back from its seat by {back}, seen the way it goes, and slide it {} to {length:.2} mm before \
+                 its seat, where its thread is about to meet the teeth of the others. Then screw it in, {}, while it slides on for \
+                 {length:.2} mm and the others stand still: the thread leads it to its seat.",
+                direction_words(*inward),
+                screwed((led.turns, how))
+            );
+        }
+        if meets {
             return format!(
                 "Hold {what} turned back from its seat by {}, seen the way it goes, and slide it {} until its teeth begin to meet \
                  the others. Then turn it {how}, while it slides on for {length:.2} mm: the helical teeth lead it to its seat. (Begun \
@@ -187,9 +228,15 @@ fn rigid_path_line(
         .collect::<Vec<_>>()
         .join(" → ");
     line.push_str(&format!(" {poses}."));
-    if let Some((_, length, [how, _])) = teeth {
+    if let Some(led) = teeth {
+        let what = match led.turns {
+            0 => "the helical teeth lead it: it turns",
+            _ => "the thread leads it: it is screwed in,",
+        };
         line.push_str(&format!(
-            " On the last {length:.2} mm the helical teeth lead it: it turns {how}, seen the way it goes."
+            " On the last {:.2} mm {what} {}, seen the way it goes.",
+            led.length,
+            screwed((led.turns, &led.how[0]))
         ));
     }
     if path.threaded_lead {
@@ -874,6 +921,59 @@ fn main() {
             let wanted = [Item::Member(1), Item::Member(2), Item::Hardware(1)];
             assert_eq!(m.items, wanted);
         }
+    }
+
+    // Value: protects=what a person does with a worm: how it is held to begin with, how many turns and which way round;
+    // fails_when=whole turns are not told apart from the angle, or a turn is told as 360.00 degrees; why_new=no part turned more
+    // than once on its way; seam=none
+    #[test]
+    fn a_worm_is_screwed_in_by_turns_and_degrees() {
+        let told = |turn: f64, beside: f64| {
+            let pose = |on: f64, beside: f64| crate::insertion::RigidWaypoint {
+                offset: [beside, 0.0, on],
+                rotation: [0.0, 0.0, turn.to_radians() * (on / 10.0).min(1.0)],
+                joints: [0.0; 2],
+            };
+            let path = crate::insertion::RigidPath {
+                pivot: [0.0; 3],
+                threaded_lead: false,
+                along_teeth: 2,
+                joints: Vec::new(),
+                poses: vec![
+                    pose(0.0, 0.0),
+                    pose(5.0, 0.0),
+                    pose(10.0, 0.0),
+                    pose(30.0, beside),
+                ],
+            };
+            rigid_path_line("`w`", &path, &|_| String::new())
+        };
+        // Out upward it turns counterclockwise from above; seen from above on the way down it goes in clockwise.
+        let line = told(1890.0, 0.0);
+        assert!(
+            line.contains("turned back from its seat by 90.00° counterclockwise"),
+            "{line}"
+        );
+        assert!(
+            line.contains("screw it in, 5 turns and 90.00° clockwise"),
+            "{line}"
+        );
+        assert!(line.contains("slides on for 10.00 mm"), "{line}");
+        // (Its thread may come to the teeth later: what is told is where the way turns that was judged.)
+        assert!(line.contains(" to 10.00 mm before its seat"), "{line}");
+        let line = told(-450.0, 0.0);
+        assert!(
+            line.contains("screw it in, 1 turn and 90.00° counterclockwise"),
+            "{line}"
+        );
+        assert!(told(719.999, 0.0).contains("2 turns and 0.00° clockwise"));
+        let line = told(1890.0, 3.0);
+        assert!(
+            line.contains("it is screwed in, 5 turns and 90.00° clockwise"),
+            "{line}"
+        );
+        let line = told(90.0, 0.0);
+        assert!(line.contains("Then turn it 90.00° clockwise"), "{line}");
     }
 
     /// The secondary line of connector 0 for member `m` placed against `o`.

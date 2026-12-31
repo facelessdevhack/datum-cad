@@ -385,6 +385,7 @@ fn bodies_of(shape: &Shape) -> &[ShapeId] {
         | ShapeKind::PlacedLoft { .. }
         | ShapeKind::Gear { .. }
         | ShapeKind::RingGear { .. }
+        | ShapeKind::Worm { .. }
         | ShapeKind::ImportedSolid { .. }
         | ShapeKind::ImportedAssembly { .. } => &[],
     }

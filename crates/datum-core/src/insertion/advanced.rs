@@ -250,10 +250,14 @@ impl RigidAssembly<'_, '_> {
         }
         // Each has a work limit of its own: what one spends must not decide, by the order of
         // the parts, whether another is found.
+        let slow = crate::mechanism::gears::crossed(geom.design, geom.graph);
+        let slow: Vec<_> = slow.iter().map(|w| w.map(|m| geom.handles[m])).collect();
         let budgets: Vec<_> = groups
             .iter()
             .take(MAX_GROUPS)
-            .map(|_| rigid_path::Budget::one_of(groups.len().min(MAX_GROUPS)))
+            .map(|_| {
+                rigid_path::Budget::one_of(groups.len().min(MAX_GROUPS)).with_slow(slow.clone())
+            })
             .collect();
         let turned: Vec<_> = budgets.iter().map(rigid_path::Budget::same).collect();
         let displaced = self.moved.contains(&true);

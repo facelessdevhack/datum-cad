@@ -1324,6 +1324,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         }
         note_motion("the drives", t_sub);
         let asked = nearest::held_apart(actual, graph);
+        let crossed = crate::mechanism::gears::crossed(actual, graph).into_iter();
+        let crossed = crossed.map(|[a, b]| (a.min(b), a.max(b))).collect();
         let mut with = vec![""; n];
         if design.check_view {
             for m in (0..n).filter(|&m| standing.turns.is_round(m)) {
@@ -1695,6 +1697,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     qs: &qv,
                     shown: Shown::of(design, j),
                     asked: &asked,
+                    crossed: &crossed,
                     with: &with,
                 };
                 sweep.gaps = nearest::gaps(backend, &swept, left, &sweep.pairs, &mut pose_at);
@@ -4856,11 +4859,12 @@ enum MeshSample {
     Kernel,
 }
 
-/// The mesh verdict of every sample of `t` (pure: runs in parallel over the pairs).
+/// The mesh verdict of every sample of `t` (pure: runs in parallel over the pairs and their samples).
 fn mesh_samples(t: &PairTask, m: &PairMeshes) -> Vec<MeshSample> {
     use crate::collide::Verdict;
+    use rayon::prelude::*;
     t.rel
-        .iter()
+        .par_iter()
         .map(|r| {
             let Some(r) = r else {
                 return MeshSample::Missing;

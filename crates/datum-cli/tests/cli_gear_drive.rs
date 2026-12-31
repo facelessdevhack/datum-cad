@@ -254,3 +254,30 @@ fn the_planetary_gearbox_of_the_examples_is_whole() {
     // Every planet with its sun and with the ring.
     assert_eq!(out.matches("PASS: gears ").count(), 12, "{out}");
 }
+
+// Value: protects=the shipped example is a whole machine: every part held, mounted and swept, its wheel turned by starts / teeth, the worm
+// screwed in; fails_when=a part of the example is loose, collides or has no way in, or the ratio is wrong; why_new=the examples'
+// goldens only run `datum check`; seam=the program
+#[test]
+fn the_worm_drive_of_the_examples_is_whole() {
+    let example = include_str!("../../../examples/worm_drive.datum");
+    let (code, out) = assembly_with(&[], "worm", example);
+    assert_eq!(code, Some(0), "{out}");
+    for line in [
+        // One thread on 30 teeth.
+        "1 start on 30 teeth",
+        "gears: turns for one turn of pivot #0: pivot #1 0.0333\n",
+        "PASS: motion of pivot #0 from 0.00° to 360.00°",
+        "can move: 1 degree of freedom, driven by pivot #0; nothing else is free",
+        // Half of the play of 2 * 0.15 mm, square to the flank: 0.15 * cos(5.04 deg) * cos(29.90 deg) = 0.1295 mm.
+        "gap: `screw` / `wheel` — smallest gap seen 0.130mm",
+        "ORDERED: ",
+        // The wheel is 24 mm wide where the worm (10 mm) passes it, 31 mm away: sqrt(24^2 - 21^2) = 11.62 mm to either side of its
+        // axis, and the thread reaches 9 mm to either side of the same line. A turn for every 1.5 pi mm.
+        "Then screw it in, 4 turns and 135.",
+        "° clockwise, while it slides on for 20.62 mm",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert_eq!(out.matches("PASS: gears ").count(), 1, "{out}");
+}

@@ -288,6 +288,7 @@ pub(crate) fn frame_sources(
             | ShapeKind::PlacedLoft { .. }
             | ShapeKind::Gear { .. }
             | ShapeKind::RingGear { .. }
+            | ShapeKind::Worm { .. }
             | ShapeKind::ImportedSolid { .. }
             | ShapeKind::Opaque => break,
             _ => {}

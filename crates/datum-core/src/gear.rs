@@ -29,9 +29,10 @@
 //! `ψ(r)` is smaller by `backlash / (2·r_p)`. Two gears at the sum of their pitch radii then have the
 //! backlash of both as play. (A ring: its spaces are that much wider, `ψ(r)` of a space is larger by as much.)
 //!
-//! Whether two gears roll on each other without digging in: [`roll`].
+//! Whether two gears roll on each other without digging in: [`roll`]. The screw that turns a helical gear: [`worm`].
 
 pub mod roll;
+pub mod worm;
 
 use crate::ir::ShapeKind;
 use std::f64::consts::PI;
@@ -518,6 +519,64 @@ struct Copies {
 pub struct Section {
     pub scale: f64,
     pub turn: f64,
+}
+
+/// A gear of any kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnyGear {
+    /// `spur_gear`, `helical_gear` or `ring_gear`.
+    Round(GearTeeth),
+    Worm(worm::Worm),
+}
+
+impl AnyGear {
+    /// The gear that a shape is, by itself (not one that is in its history).
+    pub fn of(kind: &ShapeKind) -> Option<AnyGear> {
+        GearTeeth::of(kind)
+            .map(AnyGear::Round)
+            .or_else(|| worm::Worm::of(kind).map(AnyGear::Worm))
+    }
+
+    /// The gear, if it is none of the kinds that go by other numbers.
+    pub fn round(&self) -> Option<GearTeeth> {
+        match self {
+            AnyGear::Round(gear) => Some(*gear),
+            AnyGear::Worm(_) => None,
+        }
+    }
+
+    pub fn radii(&self) -> GearRadii {
+        match self {
+            AnyGear::Round(gear) => gear.radii(),
+            AnyGear::Worm(worm) => worm.radii(),
+        }
+    }
+
+    /// Its mirror image: of the other hand.
+    pub fn mirrored(self) -> AnyGear {
+        match self {
+            AnyGear::Round(gear) => AnyGear::Round(gear.mirrored()),
+            AnyGear::Worm(worm) => AnyGear::Worm(worm.mirrored()),
+        }
+    }
+
+    /// Its module, pressure angle (rad) and teeth, those of a worm being its starts, as its call has them.
+    pub fn numbers(&self) -> (f64, f64, u32) {
+        match self {
+            AnyGear::Round(gear) => (gear.module, gear.pressure_angle, gear.teeth),
+            AnyGear::Worm(worm) => (worm.module, worm.pressure_angle, worm.starts),
+        }
+    }
+
+    /// The word that builds it.
+    pub fn word(&self) -> &'static str {
+        match self {
+            AnyGear::Round(gear) if gear.ring => "ring_gear",
+            AnyGear::Round(gear) if gear.helix_angle != 0.0 => "helical_gear",
+            AnyGear::Round(_) => "spur_gear",
+            AnyGear::Worm(_) => "worm",
+        }
+    }
 }
 
 /// The teeth and the hole of a ring gear as one body: `outline` drawn up by `height` and turned by `twist` on the way,

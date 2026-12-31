@@ -1,0 +1,100 @@
+// worm_drive.datum — a small winch with a worm drive, printed, turned by hand.
+//
+// Turn the crank 30 times, and the drum goes round once.
+//
+// - The worm has one thread, the wheel 30 teeth. One turn of the worm moves its thread on by one tooth of the
+//   wheel, so the wheel turns by starts / teeth = 1 / 30 of that: 12 degrees for a turn of the crank.
+// - Distance: the pitch radius of the worm is starts * module / (2 * tan(lead angle)). It is to be 8.5 mm here,
+//   so the lead angle is atan2(1.5, 17) = 5.04 degrees. The wheel has 30 * 1.5 / 2 = 22.5 mm: 31 mm together.
+//
+// The ratio is not written below: `gear_drive(worm, wheel)` says that the two mesh, and datum reads the rest
+// from them. Both have the same module, pressure angle and backlash, and the lead angle of the worm is the helix
+// angle of its wheel, which is an ordinary `helical_gear`.
+//
+// - The worm lies between the end wall and the bush, the wheel between its foot and the lid: a worm pushes along
+//   its own shaft, one way or the other.
+// - Put together: the wheel goes on its pin, then the worm is screwed in through the open end, past the wheel,
+//   and the bush closes it. `datum assembly` says how many turns and which way round.
+// - 30 degrees of pressure angle, as metric threads have it, and a hole in place of the shaft at one end: so the
+//   worm can be printed standing on its thread. All other parts have a flat side to print on.
+// - The housing is printed on its floor and used on its flat side, the crank above the wheel.
+// - datum says how it moves. Whether a load on the drum turns the crank back depends on friction, and how much the
+//   teeth carry on their strength: neither is looked at here.
+//
+//   datum assembly examples/worm_drive.datum   # motion, teeth, stops, mounting order; exit 0
+
+struct Fit { d: Length }
+
+fn main() {
+    process fdm;
+    emit winch();
+}
+
+// A round post on the axis of the wheel, from one height to another.
+fn post(d: Length, from: Length, to: Length) -> Solid {
+    return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from);
+}
+
+// A square one: it takes a part along that sits on it.
+fn square(w: Length, from: Length, to: Length) -> Solid {
+    return move(box(w, w, to - from), -w / 2, -w / 2, from);
+}
+
+// What is drawn on `+Z`, on the axis of the worm: along `+X`, 31 mm beside the wheel.
+fn on_worm(s: Solid) -> Solid {
+    return move(rotate(s, 0, 1, 0, 90deg), 0mm, -31mm, 0mm);
+}
+
+fn winch() -> Part {
+    let lead = atan2(1.5mm, 17mm);
+
+    // The housing: a round room for the wheel and one across it for the worm, whose end at +X is open.
+    let walls = fuse(post(57mm, -13.6mm, 13.6mm), move(box(38mm, 30mm, 27.2mm), -15.4mm, -45mm, -13.6mm),
+                     move(box(57mm, 28.5mm, 27.2mm), -28.5mm, 0mm, -13.6mm));
+    let room = fuse(post(50mm, -10.6mm, 14mm), move(box(22mm, 24.2mm, 24.6mm), -9.4mm, -41.7mm, -10.6mm),
+                    on_worm(post(8.2mm, -16mm, 0mm)), on_worm(post(21mm, 0mm, 23mm)));
+    let housing = fuse(cut(walls, room), post(18mm, -11mm, -4.4mm), post(8mm, -5mm, 7.6mm));
+
+    // The worm: one thread, its shaft and a square end for the crank. It turns on a pin and in a bush.
+    let thread = on_worm(move(worm(1.5mm, 1, 30deg, 18mm, lead, 0.15mm), 0mm, 0mm, -9mm));
+    let screw = cut(fuse(thread, on_worm(fuse(post(13mm, 8mm, 12.2mm), post(8mm, 12mm, 29mm), square(5.6mm, 28mm, 35mm)))),
+                    on_worm(post(8.6mm, -10mm, 0mm)));
+    let pin = on_worm(fuse(post(8mm, -15.4mm, -0.4mm), post(14mm, -18.4mm, -15.4mm)));
+    let bush = cut(on_worm(fuse(post(20.6mm, 12.6mm, 22.6mm), post(26mm, 22.6mm, 25.2mm))), on_worm(post(8.6mm, 12mm, 26mm)));
+    let arm = fuse(post(14mm, 29mm, 35mm), move(box(10mm, 22mm, 6mm), -5mm, -22mm, 29mm),
+                   move(post(10mm, 29mm, 53mm), 0mm, -22mm, 0mm));
+    let crank = on_worm(cut(arm, square(5.8mm, 28mm, 36mm)));
+
+    // The wheel, and the drum on its square end. A tooth has to stand in a gap of the thread: turned wrongly it is
+    // E0527, which names the angle that is missing.
+    let teeth = move(rotate(helical_gear(1.5mm, 30, 30deg, 8mm, lead, 0.15mm), 0, 0, 1, 3.1829deg), 0mm, 0mm, -4mm);
+    let hub = fuse(post(18mm, 3mm, 11.7mm), post(14mm, 11mm, 17mm), square(9mm, 16mm, 31mm));
+    let wheel = cut(fuse(teeth, hub), post(8.6mm, -5mm, 8mm));
+    // The lid is as wide as the housing and stands with a rim in the room of the wheel.
+    let plate = fuse(post(57mm, 13.6mm, 16.6mm), move(box(38mm, 30mm, 3mm), -15.4mm, -45mm, 13.6mm), post(49.6mm, 12.1mm, 14mm));
+    let lid = cut(plate, post(14.6mm, 12mm, 17mm));
+    let cord = move(rotate(cylinder(3mm, 40mm, datum_z()), 1, 0, 0, 90deg), 7.5mm, 20mm, 26mm);
+    let spool = fuse(post(34mm, 17mm, 19mm), post(20mm, 18mm, 28mm), move(cone(20mm, 32mm, 6mm, datum_z()), 0mm, 0mm, 27mm));
+    let drum = cut(spool, fuse(square(9.2mm, 16mm, 34mm), cord));
+
+    // What turns on what.
+    let axis = on_worm(post(8mm, 12.6mm, 25.2mm));
+    pivot(provide(screw.shaft, Fit { d: 8mm }, axis), provide(bush.bore, Fit { d: 8.6mm }, axis), 0deg, 360deg);
+    let axis = post(8mm, -4mm, 7.6mm);
+    pivot(provide(housing.pin, Fit { d: 8mm }, axis), provide(wheel.bore, Fit { d: 8.6mm }, axis));
+    gear_drive(thread, teeth);
+
+    // What is glued.
+    let seat = on_worm(post(8mm, -15.4mm, -9.4mm));
+    glue(provide(housing.end, Fit { d: 8.2mm }, seat), provide(pin.shank, Fit { d: 8mm }, seat));
+    let seat = on_worm(post(20.6mm, 12.6mm, 22.6mm));
+    glue(provide(housing.mouth, Fit { d: 21mm }, seat), provide(bush.plug, Fit { d: 20.6mm }, seat));
+    let seat = on_worm(post(5.6mm, 29mm, 35mm));
+    glue(provide(screw.end, Fit { d: 5.6mm }, seat), provide(crank.socket, Fit { d: 5.8mm }, seat));
+    let seat = post(49.6mm, 12.1mm, 13.6mm);
+    glue(provide(housing.rim, Fit { d: 50mm }, seat), provide(lid.rim, Fit { d: 49.6mm }, seat));
+    let seat = post(9mm, 17mm, 31mm);
+    glue(provide(wheel.end, Fit { d: 9mm }, seat), provide(drum.socket, Fit { d: 9.2mm }, seat));
+
+    return assembly(housing, pin, screw, wheel, bush, crank, lid, drum);
+}

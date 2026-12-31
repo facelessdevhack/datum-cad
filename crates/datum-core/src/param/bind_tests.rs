@@ -228,6 +228,7 @@ fn probe(play: Length = 0.1mm) -> Solid {
             2,
         ),
         ("ring_gear(2mm, 40, 20deg, 5mm, 100mm, 10deg, play)", 1),
+        ("worm(play * 20, 1, 20deg, play * 100, 5deg, play)", 3),
     ] {
         let src = format!("fn probe(play: Length = 0.1mm) -> Solid {{ return {gear}; }}");
         let r = report(&src, "probe");

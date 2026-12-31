@@ -360,6 +360,16 @@ fn sides(mut walls: Vec<[f64; 2]>) -> Sides {
 }
 
 /// How near the line from `p` to `q` comes to the axis.
+/// How far (mm) a triangle is from the `z` axis.
+pub(crate) fn off_axis(t: &[[f64; 3]; 3]) -> f64 {
+    match over(t, [0.0; 2]) {
+        Some(_) => 0.0,
+        None => (0..3)
+            .map(|k| from_axis(t[k], t[(k + 1) % 3]))
+            .fold(f64::INFINITY, f64::min),
+    }
+}
+
 fn from_axis(p: [f64; 3], q: [f64; 3]) -> f64 {
     let d = [q[0] - p[0], q[1] - p[1]];
     let long = dot(d, d);

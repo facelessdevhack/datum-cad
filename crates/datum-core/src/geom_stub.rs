@@ -660,6 +660,27 @@ pub fn gear(
     )
 }
 
+/// Build a worm (`worm`): a screw that turns a helical gear ([`ShapeKind::Worm`]). Its numbers in the order of the call.
+pub fn worm(
+    design: &mut Design,
+    [module, starts, pressure_angle, length, lead_angle]: [Quantity; 5],
+    backlash: Option<Quantity>,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::Worm {
+            module,
+            starts,
+            pressure_angle,
+            length,
+            lead_angle,
+            backlash,
+        },
+        span,
+        Vec::new(),
+    )
+}
+
 /// The pitch circle that a shape rolls on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitchCircle {
@@ -667,7 +688,9 @@ pub enum PitchCircle {
     Outside(Quantity),
     /// The one of a ring gear, all others in its history being rings of the same size: what meshes with it stands inside.
     Ring(Quantity),
-    /// A ring gear and other gears: which one is meant is not known.
+    /// The one of the only toothed thing in its history, a worm: its wheel stands beside it, the shafts crossed.
+    Worm(Quantity),
+    /// A ring gear or a worm and other gears: which one is meant is not known.
     Several,
 }
 
@@ -688,31 +711,36 @@ pub enum PitchCircle {
 /// stop descending that branch.
 pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
     match pitch_circle(design, shape)? {
-        PitchCircle::Outside(diameter) | PitchCircle::Ring(diameter) => Some(diameter),
+        PitchCircle::Outside(diameter)
+        | PitchCircle::Ring(diameter)
+        | PitchCircle::Worm(diameter) => Some(diameter),
         PitchCircle::Several => None,
     }
 }
 
-/// [`pitch_diameter`], and whether it is the one of a ring gear.
+/// [`pitch_diameter`], and whether it is the one of a ring gear or a worm.
 pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
     // A gear's PITCH diameter is module * teeth (what meshing center distance is derived from — not the larger tip
     // diameter). Its teeth say it, whatever cylinder the part has beside them.
-    let gears = crate::assembly::gears_in(design, shape);
-    let pitch = |ring: bool| {
-        let own = gears.iter().filter(move |g| g.ring == ring);
-        own.map(|g| Quantity::new(2.0 * g.radii().pitch, Dimension::Length))
-    };
-    let wider = |a: Quantity, b: Quantity| if a.value >= b.value { a } else { b };
-    let widest = pitch(false).reduce(wider);
-    if let Some(ring) = pitch(true).next() {
-        let one = widest.is_none() && pitch(true).all(|other| other.value == ring.value);
-        return Some(match one {
-            true => PitchCircle::Ring(ring),
-            false => PitchCircle::Several,
+    let circles = crate::assembly::gears_in(design, shape)
+        .into_iter()
+        .map(|gear| {
+            let pitch = Quantity::new(2.0 * gear.radii().pitch, Dimension::Length);
+            match gear {
+                crate::gear::AnyGear::Worm(_) => PitchCircle::Worm(pitch),
+                crate::gear::AnyGear::Round(gear) if gear.ring => PitchCircle::Ring(pitch),
+                crate::gear::AnyGear::Round(_) => PitchCircle::Outside(pitch),
+            }
         });
-    }
-    if let Some(widest) = widest {
-        return Some(PitchCircle::Outside(widest));
+    let of_all = circles.reduce(|one, other| match (one, other) {
+        (PitchCircle::Outside(a), PitchCircle::Outside(b)) => {
+            PitchCircle::Outside(if a.value >= b.value { a } else { b })
+        }
+        (one, other) if one == other => one,
+        _ => PitchCircle::Several,
+    });
+    if of_all.is_some() {
+        return of_all;
     }
     let mut visited = vec![false; design.shapes.len()];
     let mut worklist = vec![shape];
@@ -818,6 +846,7 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
             // (Asked for above.)
             | ShapeKind::Gear { .. }
             | ShapeKind::RingGear { .. }
+            | ShapeKind::Worm { .. }
             | ShapeKind::Axis
             // A foreign imported B-rep (Pillar 5) is freeform geometry with no
             // inferable pitch diameter — like a box/extrude, it contributes nothing
@@ -836,24 +865,25 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
 /// The derived center distance between two gear-like shapes, read from the
 /// parametric IR. For two pitch cylinders the nominal center distance is the sum
 /// of their pitch radii: `(d_a + d_b) / 2`; for a ring gear and what stands inside it
-/// their difference. This is statically derivable, so it
+/// their difference; for a worm and its wheel the sum. This is statically derivable, so it
 /// is a known dimensioned value — used by `ensure(center_distance == ...)`.
 ///
 /// The error says why the two have none, as when either shape has no readable pitch
 /// diameter.
 pub fn center_distance(design: &Design, a: ShapeId, b: ShapeId) -> Result<Quantity, &'static str> {
-    use PitchCircle::{Outside, Ring, Several};
+    use PitchCircle::{Outside, Ring, Several, Worm};
     let (Some(a), Some(b)) = (pitch_circle(design, a), pitch_circle(design, b)) else {
         return Err("the parts have no derivable pitch diameter");
     };
     let twice = match (a, b) {
-        (Several, _) | (_, Several) => {
-            return Err(
-                "a part holds several gears, a ring gear among them: pass the ones that mesh",
-            )
-        }
+        (Several, _) | (_, Several) => return Err(
+            "a part holds several gears, a ring gear or a worm among them: pass the ones that mesh",
+        ),
         (Ring(_), Ring(_)) => return Err("two ring gears do not mesh"),
-        (Outside(a), Outside(b)) => a.value + b.value,
+        (Worm(_), Worm(_) | Ring(_)) | (Ring(_), Worm(_)) => {
+            return Err("a worm meshes with a `helical_gear` and nothing else")
+        }
+        (Outside(a) | Worm(a), Outside(b)) | (Outside(a), Worm(b)) => a.value + b.value,
         (Ring(ring), Outside(gear)) | (Outside(gear), Ring(ring)) => {
             if gear.value >= ring.value {
                 return Err(

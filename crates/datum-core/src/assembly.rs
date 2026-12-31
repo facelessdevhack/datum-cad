@@ -1267,10 +1267,12 @@ pub enum GearMate {
     Outside { teeth: f64 },
     /// A ring gear: what meshes with it stands inside.
     Ring { teeth: f64 },
+    /// A gear whose shaft crosses that of its mate, by the word that builds it.
+    Crossed { word: &'static str },
 }
 
 /// The gears whose teeth `shape` is made with (not those that it is cut with), with the hand that they have in it.
-pub(crate) fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
+pub(crate) fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::AnyGear> {
     let mut seen = std::collections::BTreeSet::new();
     // (Each shape, and whether what is made of it is its mirror image.)
     let mut open = vec![(shape, false)];
@@ -1279,7 +1281,7 @@ pub(crate) fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::Gear
         let Some(shape) = (design.shapes.get(id.0)).filter(|_| seen.insert((id, mirrored))) else {
             continue;
         };
-        let gear = crate::gear::GearTeeth::of(&shape.kind);
+        let gear = crate::gear::AnyGear::of(&shape.kind);
         gears.extend(gear.map(|g| if mirrored { g.mirrored() } else { g }));
         let turned = mirrored != matches!(shape.kind, ShapeKind::Mirror { .. });
         let made = crate::seating::operands(design, shape);
@@ -1291,18 +1293,19 @@ pub(crate) fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::Gear
 
 /// The gears that the part of a `GearMesh` interface is made with.
 struct Drawn {
-    all: Vec<crate::gear::GearTeeth>,
+    all: Vec<crate::gear::AnyGear>,
     /// Those of them that have all the numbers of the interface.
-    meant: Vec<crate::gear::GearTeeth>,
+    meant: Vec<crate::gear::AnyGear>,
 }
 
 fn drawn_at(design: &Design, side: &crate::ir::Interface) -> Drawn {
     let all = gears_in(design, side.face.shape);
-    let is_meant = |g: &crate::gear::GearTeeth| match side.signature {
+    let is_meant = |g: &crate::gear::AnyGear| match side.signature {
         Signature::GearMesh { module, pa, teeth } => {
-            (g.module - module.value).abs() < 1e-9
-                && (g.pressure_angle - pa.value).abs() < 1e-9
-                && f64::from(g.teeth) == teeth.value.round()
+            let (its_module, its_angle, its_teeth) = g.numbers();
+            (its_module - module.value).abs() < 1e-9
+                && (its_angle - pa.value).abs() < 1e-9
+                && f64::from(its_teeth) == teeth.value.round()
         }
         _ => false,
     };
@@ -1314,7 +1317,8 @@ fn drawn_at(design: &Design, side: &crate::ir::Interface) -> Drawn {
 /// is meant is not known then.
 pub(crate) fn means_two(design: &Design, side: &crate::ir::Interface) -> bool {
     let meant = drawn_at(design, side).meant;
-    meant.iter().any(|g| g.ring) && !meant.iter().all(|g| g.ring)
+    let ring = |g: &crate::gear::AnyGear| g.round().is_some_and(|g| g.ring);
+    meant.iter().any(ring) && !meant.iter().all(ring)
 }
 
 /// Why the teeth drawn in the parts of two `GearMesh` interfaces lean the wrong way for each other. `None`: they do not, or
@@ -1322,7 +1326,10 @@ pub(crate) fn means_two(design: &Design, side: &crate::ir::Interface) -> bool {
 pub(crate) fn hands_misfit(design: &Design, sides: [&crate::ir::Interface; 2]) -> Option<String> {
     let in_a_ring =
         (gear_mates(design, sides).iter()).any(|m| matches!(m, Some(GearMate::Ring { .. })));
-    let [first, second] = sides.map(|side| drawn_at(design, side).meant);
+    let [first, second] = sides.map(|side| {
+        let meant = drawn_at(design, side).meant.into_iter();
+        meant.filter_map(|g| g.round()).collect::<Vec<_>>()
+    });
     let mut why = None;
     for (a, b) in first
         .iter()
@@ -1352,7 +1359,10 @@ pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Opti
         )
     };
     let drawn: Vec<String> = (gears.iter())
-        .map(|g| show(f64::from(g.teeth), g.module, g.pressure_angle))
+        .map(|g| {
+            let (module, angle, teeth) = g.numbers();
+            show(f64::from(teeth), module, angle)
+        })
         .collect();
     Some(format!(
         "this `GearMesh` says {}, but the gear drawn in its part has {}: `connect` takes the distance from these numbers, so \
@@ -1364,15 +1374,18 @@ pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Opti
 
 /// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
 /// made with one and with no outer gear; of a part with both kinds those count that have the numbers of the interface.
+/// In the same way it is a crossed one where it is made with a worm.
 pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
+    use crate::gear::AnyGear;
     sides.map(|side| {
         let (_, teeth) = gear_params(&side.signature)?;
         let Drawn { all, meant } = drawn_at(design, side);
         let meant = if meant.is_empty() { all } else { meant };
-        Some(if !meant.is_empty() && meant.iter().all(|g| g.ring) {
-            GearMate::Ring { teeth }
-        } else {
-            GearMate::Outside { teeth }
+        let are = |is: fn(&AnyGear) -> bool| meant.iter().all(is);
+        Some(match meant.first() {
+            Some(first) if are(|g| g.round().is_none()) => GearMate::Crossed { word: first.word() },
+            Some(_) if are(|g| g.round().is_some_and(|g| g.ring)) => GearMate::Ring { teeth },
+            _ => GearMate::Outside { teeth },
         })
     })
 }

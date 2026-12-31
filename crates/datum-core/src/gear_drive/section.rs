@@ -84,7 +84,7 @@ fn nearest(p: [f64; 2], q: [f64; 2]) -> f64 {
 }
 
 /// What of a triangle lies between two heights.
-fn between(tri: [Corner; 3], [lo, hi]: [f64; 2]) -> Vec<Corner> {
+pub(super) fn between(tri: [Corner; 3], [lo, hi]: [f64; 2]) -> Vec<Corner> {
     let mut shape = tri.to_vec();
     for (bound, keep) in [(lo, 1.0), (hi, -1.0)] {
         let depth = |p: &Corner| keep * (p[2] - bound);
