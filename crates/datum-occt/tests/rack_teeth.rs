@@ -142,17 +142,18 @@ fn teeth_that_nothing_touches_may_be_gone() {
 
 // Value: protects=a pinion with low tips passes where their edges push on with little lag, which is told; fails_when=a pair of
 // flanks is asked for at every moment; why_new=a rack drive that works was refused; seam=check_motion
-// Expected: `lag.py` (outlines, by trying), 0.004 mm farther off: nothing at 5.53 mm, 0.0037 mm at 5.1 mm.
+// Expected: `lag.py` (outlines, by trying) and `rack.py` (closed forms), 0.004 mm farther off: nothing at 5.53 mm, 0.0037 mm at
+// 5.1 mm, 0.0115 mm at 5.0 mm.
 #[test]
 fn a_pinion_with_low_tips_says_how_far_it_lags() {
-    for (across, want) in [("11.06mm", 0.0), ("10.2mm", 0.0037)] {
+    for (across, want) in [("11.06mm", 0.0), ("10.2mm", 0.0037), ("10.0mm", 0.0115)] {
         let said = jaw("rack", &format!("intersect(gear, round(at, {across}))"));
         assert_eq!(said.status, Status::Pass, "{across}: {}", said.detail);
         let told = said.detail.split("the pinion lags up to ").nth(1);
         let told = told.map(|t| t.split("mm").next().expect("mm").parse::<f64>());
         let lag = told.map_or(0.0, |t| t.expect("a number"));
-        // (The rack's tips come below the base circle, where only what is there of the involute is counted: a little too much.)
-        let near = want - 0.0005 < lag && lag < want + 0.0035;
+        // (It is written with three digits, never smaller than it is.)
+        let near = want - 2e-4 < lag && lag < want + 1.2e-3;
         assert!(near, "{across}: {lag}, not {want}");
         assert!(said.contact_ratio.expect("a ratio") < 1.0);
     }

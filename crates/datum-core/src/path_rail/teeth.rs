@@ -313,35 +313,33 @@ enum Edge {
 impl Across {
     /// `unrolled`: what is there of the pinion's flank (from the base circle), `heights`: of the rack's (over the pitch line);
     /// `tips`: how far both reach where they reach farthest.
+    ///
+    /// Each end of either flank is asked, not only the one that the line of contact is past: below the base circle no
+    /// involute goes on, and there the rack's tip touches the flank beside it.
     fn edges(&self, unrolled: [f64; 2], heights: [f64; 2], tips: [f64; 2], lag: f64) -> Edge {
         const ON_EDGE_MM: f64 = 1e-9;
         let on = |x: f64, [lo, hi]: [f64; 2]| lo - ON_EDGE_MM <= x && x <= hi + ON_EDGE_MM;
-        let past = |x: f64, [lo, hi]: [f64; 2]| match x {
-            x if x < lo => Some(lo),
-            x if x > hi => Some(hi),
-            _ => None,
-        };
         // How far the pinion turns until its own edge is on the line of the rack's flank, and how high it is there.
-        let own = past(self.t, unrolled).and_then(|u| {
+        let own = unrolled.map(|u| {
             let part = self.t / u.hypot(self.base);
             let turned = part.asin() - u.atan2(self.base);
             let out = self.base * (turned.cos() - 1.0) - u * turned.sin();
             let behind = turned - (self.t - u) / self.base;
             let at = self.h + out * self.rises;
-            let met = self.t > tips[0] && at > tips[1];
+            let met = u == unrolled[1] && self.t > tips[0] && at > tips[1];
             (part.abs() < 1.0).then(|| (behind, on(at, heights), met))
         });
         // The same until its flank is on the edge of the rack's tooth, and where on it.
-        let mate = past(self.h, heights).and_then(|h| {
+        let mate = heights.map(|h| {
             let out = self.base + (h - self.h) / self.rises;
             let there = self.t * self.t + out * out - self.base * self.base;
             let there = (there >= 0.0).then(|| there.sqrt())?;
             let behind = self.t.atan2(out) - (self.t - there) / self.base - there.atan2(self.base);
-            let met = self.h > tips[1] && there > tips[0];
+            let met = h == heights[1] && self.h > tips[1] && there > tips[0];
             Some((behind, on(there, unrolled), met))
         });
         let mut out = Edge::Free;
-        for (behind, there, met) in own.into_iter().chain(mate) {
+        for (behind, there, met) in own.into_iter().chain(mate).flatten() {
             match behind * self.pitch <= lag {
                 true if there => return Edge::Pushes,
                 true if met => out = Edge::EndOn,

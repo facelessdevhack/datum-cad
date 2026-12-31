@@ -5069,7 +5069,7 @@ sector of a gear that has every tooth it needs.
 Below 1 there is a stretch of every tooth pitch on which no flanks touch. The edge of a tip pushes on there up to the next pair of teeth, and
 the driven gear lags a little. datum works out how much, along the pitch circles, and takes up to 0.02 modules (0.02 mm with module 1), less than
 half of the usual play; more is E0526, also in `datum check` for gears as they are drawn. With 20 teeth on 20 that is a ratio of about 0.7, with 10
-on 20 about 0.8, for a pinion of 29 teeth on a rack below 0.5. The report then says so:
+on 20 about 0.8, for a pinion of 29 teeth on a rack below 0.5, for one of 10 teeth 0.5 to 0.7 (the farther from the rack, the more). The report then says so:
 `contact ratio 0.86 (between two pairs of teeth the edge of a tip pushes on, and the driven gear lags up to 0.005mm there; …)`. **For an even
 drive** leave the tips higher or move the axes closer. An edge pushes on only up to the NEXT tooth: a tooth that is missing on the way
 is E0526, however little the gear would lag over it.

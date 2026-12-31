@@ -132,9 +132,11 @@ fn straight() -> Rail {
 // fails_when=a pair of flanks is asked for at every moment, or the lag of an edge on a plane or of the rack's edge on the
 // involute is wrong; why_new=a rack drive that works was refused; seam=Mesh::held
 // Expected: `lag.py`, by trying: the pinion's outline as points against a gear of 2 million teeth, with the axis 0.004 mm
-// farther, where it is most. At 0.15 mm the rack's tips come below the base circle, where nothing lags.
+// farther, where it is most; the pinions of few teeth from `rack.py`, each point of the outline turned onto the rack and the
+// rack's tip onto the outline, closed forms. The rack's tips come below the base circle there.
 #[test]
 fn on_a_rack_the_edges_of_the_tips_push_on() {
+    let mut wrong = Vec::new();
     for (teeth, off, tip, lag) in [
         (29, 0.5, 14.9, Some(0.00089)),
         (29, 0.5, 14.7, Some(0.00418)),
@@ -144,28 +146,36 @@ fn on_a_rack_the_edges_of_the_tips_push_on() {
         (10, 0.15, 5.2, Some(0.00017)),
         (10, 0.15, 5.1, Some(0.00376)),
         (10, 0.5, 5.2, None),
+        (8, 0.15, 4.2, Some(0.00233)),
+        (8, 0.15, 4.05, Some(0.01593)),
+        (8, 0.15, 4.0, None),
+        (9, 0.3, 4.65, Some(0.0137)),
+        (10, 0.15, 5.0, Some(0.01147)),
+        (10, 0.15, 4.95, Some(0.01684)),
+        (12, 0.15, 6.0, Some(0.00664)),
+        (12, 0.3, 6.0, Some(0.01731)),
+        (14, 0.15, 7.0, Some(0.00439)),
+        (14, 0.3, 7.0, Some(0.01275)),
+        (17, 0.3, 8.5, Some(0.009)),
     ] {
         for dir in [1.0, -1.0] {
-            match (lag, held_on(straight(), dir, teeth, off, tip, |_| {})) {
+            let held = held_on(straight(), dir, teeth, off, tip, |_| {});
+            let right = match (lag, &held) {
                 (
                     Some(lag),
                     Held::Whole {
                         ratio, lag: got, ..
                     },
-                ) => {
-                    // (That the edge of the rack also holds on the pinion below its base circle is not counted.)
-                    let more = if off < 0.2 { 2.5e-3 } else { 1.5e-4 };
-                    let near = lag - 1.5e-4 < got && got < lag + more;
-                    assert!(
-                        ratio < 1.0 && near,
-                        "{teeth} {tip}: {got}, not {lag}, {ratio}"
-                    );
-                }
-                (None, Held::Loose(_)) => {}
-                (_, held) => panic!("{teeth} {tip} {off}: {held:?}"),
+                ) => *ratio < 1.0 && (got - lag).abs() < 1.5e-4,
+                (None, Held::Loose(_)) => true,
+                _ => false,
+            };
+            if !right {
+                wrong.push(format!("{teeth} {tip} {off}: {held:?}, not {lag:?}"));
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 // Value: protects=a sliver of the rack's flanks that ends low is no tip that the pinion's comes end on; fails_when=the end of
