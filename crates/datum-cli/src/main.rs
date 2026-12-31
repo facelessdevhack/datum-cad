@@ -6229,6 +6229,13 @@ fn print_teeth(
             }
         }
     }
+    for (drive, others) in datum_core::gear_drive::turns_with(design, graph) {
+        let turns = others.iter().map(|(k, by)| format!("pivot #{k} {by:.4}"));
+        let turns = turns.collect::<Vec<_>>().join(", ");
+        report::line(format_args!(
+            "gears: turns for one turn of pivot #{drive}: {turns}"
+        ));
+    }
 }
 
 /// Print the motion report: one line per swept motion, then every pair that collides or

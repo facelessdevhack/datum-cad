@@ -108,9 +108,19 @@ fn teeth_of(
                 ),
                 None => "at every angle".into(),
             };
+            let [a, b] = [0, 1].map(|k| drive.gears[k].teeth);
+            let sits = drive.geometry(&way.frames);
+            // (What the play is of the whole turn of a gear whose teeth touch at that distance.)
+            let turn = |own: u32| {
+                let pitch_radius = sits.distance * f64::from(own) / f64::from(a + b);
+                (sits.play / pitch_radius).to_degrees()
+            };
             let said_of = format!(
-                "the finished teeth hold each other {how}: contact ratio {ratio:.2}, {} teeth on {}",
-                drive.gears[0].teeth, drive.gears[1].teeth
+                "the finished teeth hold each other {how}: contact ratio {ratio:.2}, {a} teeth on {b}, play \
+                 {:.3}mm (the first gear turns {:.2}° in it, the second {:.2}°)",
+                sits.play,
+                turn(a),
+                turn(b)
             );
             said(Status::Pass, Some(ratio), said_of)
         }

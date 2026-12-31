@@ -17,6 +17,8 @@ pub(crate) mod flanks;
 pub mod meshing;
 pub(crate) mod parallel;
 
+pub use crate::mechanism::gears::turns_with;
+
 /// How far (mm) a gear may sit off its axis or its teeth off the middle of the play. An angle counts
 /// by how far it moves the gear's farthest point.
 pub const ON_GEAR_MM: f64 = crate::path_rail::ON_RACK_MM;

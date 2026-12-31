@@ -266,6 +266,39 @@ fn ranged(design: &Design) -> Vec<usize> {
     (joints.filter(|(_, m)| m.range.is_some()).map(|(j, _)| j)).collect()
 }
 
+/// The least and the greatest coordinate (rad) of pivot `joint` that the ranges of its train leave it. `None`: no
+/// gear turns it, or nothing bounds what does.
+pub(crate) fn turn_of(design: &Design, graph: &AssemblyGraph, joint: usize) -> Option<[f64; 2]> {
+    if graph.gears.is_empty() {
+        return None;
+    }
+    let couplings = Train::drawn(design, graph).couplings(&Order {
+        design,
+        set: &ranged(design),
+    });
+    couplings.iter().find(|c| c.pivot == joint)?;
+    reached(design, &[(joint, 1)], &couplings)
+}
+
+/// How the pivots of the trains of `graph` turn with the ones that lead them: per leading pivot those that follow it, each
+/// with its turns (about its own axle's `+Z`) for one turn of the leader, the other leaders at rest.
+pub fn turns_with(design: &Design, graph: &AssemblyGraph) -> Vec<(usize, Vec<(usize, f64)>)> {
+    let mut leads: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+    if graph.gears.is_empty() {
+        return Vec::new();
+    }
+    let couplings = Train::drawn(design, graph).couplings(&Order {
+        design,
+        set: &ranged(design),
+    });
+    for c in &couplings {
+        for &(leader, by) in &c.of {
+            leads.entry(leader).or_default().push((c.pivot, by));
+        }
+    }
+    leads.into_iter().collect()
+}
+
 /// The [`Free`] pivots of a train, ascending.
 fn frees_of(order: &Order, rows: &[&[(usize, i128)]], pinions: &[Pinion]) -> Vec<Free> {
     let Some(solved) = solve(order, rows, pinions) else {

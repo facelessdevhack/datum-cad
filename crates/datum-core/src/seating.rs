@@ -364,7 +364,12 @@ impl GearSeat {
 /// The [`GearSeat`] of every `gear_drive` of which `graph` has a gear.
 pub(crate) fn gear_seats(design: &Design, graph: &AssemblyGraph) -> Vec<GearSeat> {
     let seat = |of: ShapeId, gear: ShapeId| {
-        let (kinship, members) = closest_kin(design, graph, of)?;
+        // (A group is no member, its parts are.)
+        let found = closest_kin(design, graph, of).map(|found| (of, found));
+        let (of, (kinship, members)) = found.or_else(|| {
+            let part = part_with(design, of, gear)?;
+            Some((part, closest_kin(design, graph, part)?))
+        })?;
         let member = *members.first()?;
         let shape = graph.parts.get(member)?.shape;
         let frame = if members.len() > 1 {
@@ -390,6 +395,19 @@ pub(crate) fn gear_seats(design: &Design, graph: &AssemblyGraph) -> Vec<GearSeat
         on: d.gears.map(|gear| seat(gear.operand, gear.shape)),
     });
     all.filter(|s| s.on.iter().any(Option::is_some)).collect()
+}
+
+/// The part of the group `of` that is made with `shape`. `None`: `of` is no group.
+fn part_with(design: &Design, of: ShapeId, shape: ShapeId) -> Option<ShapeId> {
+    let mut at = of;
+    // (Its operands have smaller ids.)
+    while is_union(design, at) {
+        let inputs = design.shapes[at.0].inputs.iter();
+        at = *inputs
+            .into_iter()
+            .find(|&&i| construction_of(design, &[i])[shape.0])?;
+    }
+    (at != of).then_some(at)
 }
 
 /// Per shape the kinships it has to `shape`, one bit for each.
