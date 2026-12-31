@@ -660,34 +660,6 @@ pub fn gear(
     )
 }
 
-/// Build a ring gear (`ring_gear`): a disc of `outer_diameter` with teeth inside ([`ShapeKind::RingGear`]).
-#[allow(clippy::too_many_arguments)]
-pub fn ring_gear(
-    design: &mut Design,
-    module: Quantity,
-    teeth: Quantity,
-    pressure_angle: Quantity,
-    width: Quantity,
-    outer_diameter: Quantity,
-    helix_angle: Quantity,
-    backlash: Option<Quantity>,
-    span: Span,
-) -> ShapeId {
-    design.add_shape(
-        ShapeKind::RingGear {
-            module,
-            teeth,
-            pressure_angle,
-            width,
-            outer_diameter,
-            helix_angle,
-            backlash,
-        },
-        span,
-        Vec::new(),
-    )
-}
-
 /// The pitch circle that a shape rolls on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitchCircle {
