@@ -16,6 +16,7 @@ use crate::entities::step_shape::{self as ss, ContextDependentShapeRepresentatio
 use crate::entities::step_visual as sv;
 use crate::entities::{Any, EntityClass, Handle, Ref, ToAny};
 use crate::error::{OrNull, Result, StepError};
+use crate::interface::Graph;
 use crate::step_construct::{Assembly, UnitContext};
 use crate::step_data::{StepFactors, StepModel, UndefinedEntity, UndefinedParam};
 use crate::step_to_geom::{caught, make_axis2_placement, make_transformation3d};
@@ -91,6 +92,35 @@ fn keep<T>(tp: &mut TransientProcess, start: Ref<T>, shape: Option<Shape>) -> Re
     let Some(shape) = shape else { return Ok(None) };
     tp.bind(start, Binder::shape(shape))?;
     Ok(tp.find(start).cloned())
+}
+
+/// Where an occurrence of a product gets its shape.
+pub(crate) struct ShapeSource {
+    link: Ref<ShapeRepresentationRelationship>,
+    /// `CheckSRRReversesNAUO`.
+    is_reversed: bool,
+    /// The product that has the representation of the occurrence.
+    pub product: Handle<ProductDefinition>,
+    /// The last relationship of that representation. It counts where the product gives no shape.
+    pub relationship: Handle<ShapeRepresentationRelationship>,
+}
+
+impl ShapeSource {
+    pub fn of(model: &StepModel, graph: &Graph, cdsr: Ref<ContextDependentShapeRepresentation>) -> Option<Self> {
+        let link = model[cdsr].representation_relation?;
+        let is_reversed = Assembly::check_srr_reverses_nauo(model, graph, cdsr);
+        let rep = if is_reversed { model[link].rep2 } else { model[link].rep1 }?;
+        let (mut product, mut relationship) = (None, None);
+        for &user in graph.sharings(rep) {
+            if let Some(sdr) = model.get::<ss::ShapeDefinitionRepresentation>(user) {
+                let Some(pds) = model.cast::<ProductDefinitionShape>(sdr.definition) else { continue };
+                product = product.or_else(|| graph.shareds(model, pds).into_iter().find_map(|s| model.cast(s)));
+            } else if let Some(found) = model.cast(user) {
+                relationship = Some(found);
+            }
+        }
+        Some(Self { link, is_reversed, product, relationship })
+    }
 }
 
 impl ActorRead {
@@ -491,19 +521,11 @@ impl ActorRead {
         for &pds in graph.sharings(nauo).iter().filter(|&&u| model.is_kind(u, ProductDefinitionShape::CLASS)) {
             for cdsr in graph.sharings_of::<ContextDependentShapeRepresentation>(model, pds) {
                 is_placed = true;
-                let Some(rr) = model[cdsr].representation_relation else { continue };
-                is_reversed = Assembly::check_srr_reverses_nauo(model, &graph, cdsr);
-                let Some(rep) = (if is_reversed { model[rr].rep2 } else { model[rr].rep1 }) else { continue };
-                trsf = self.compute_srrwt(model, rr.into(), tp, factors)?;
-                // The product that has this representation.
-                for &user in graph.sharings(rep) {
-                    if let Some(sdr) = model.get::<ss::ShapeDefinitionRepresentation>(user) {
-                        let Some(pds) = model.cast::<ProductDefinitionShape>(sdr.definition) else { continue };
-                        pd = pd.or_else(|| graph.shareds(model, pds).into_iter().find_map(|s| model.cast(s)));
-                    } else if let Some(found) = model.cast(user) {
-                        srr = Some(found);
-                    }
-                }
+                let Some(source) = ShapeSource::of(model, &graph, cdsr) else { continue };
+                is_reversed = source.is_reversed;
+                trsf = self.compute_srrwt(model, source.link.into(), tp, factors)?;
+                pd = pd.or(source.product);
+                srr = source.relationship.or(srr);
             }
         }
         let mut result = None;

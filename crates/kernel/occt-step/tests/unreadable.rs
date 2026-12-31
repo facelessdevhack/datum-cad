@@ -314,7 +314,6 @@ fn the_si_name_agrees_with_the_kind_of_the_context_unit() {
     for (from, to) in [
         (".MILLI.,.METRE.", "$,.RADIAN."),
         ("$,.RADIAN.", "$,.METRE."),
-        ("$,.STERADIAN.", "$,.RADIAN."),
     ] {
         let wrong = original.replace(from, to);
         assert_ne!(wrong, original);
@@ -322,13 +321,29 @@ fn the_si_name_agrees_with_the_kind_of_the_context_unit() {
     }
 }
 
-fn plate() -> String {
-    let block: Shape = occt_prim::api::MakeBox::new(10., 20., 5.).solid().unwrap().into();
+#[test]
+fn a_solid_angle_of_another_kind_does_not_matter() {
+    let original = text();
+    let wrong = original.replace("$,.STERADIAN.", "$,.RADIAN.");
+    assert_ne!(wrong, original);
+    check_volume(&wrong, VOLUME);
+}
+
+/// An assembly of blocks by their names and sizes.
+fn machine(parts: &[(&str, [f64; 3])]) -> String {
     let assembly: Shape = Builder.make_compound().into();
-    Builder.add(&assembly, &block).unwrap();
-    let names = ["machine".into(), "plate".into()];
-    let bytes = occt_step::for_datum::write_step_named(&assembly, &[1, 0], &names, "main.stp").unwrap();
+    let (mut names, mut below) = (vec!["machine".to_string()], vec![parts.len() as u32]);
+    for &(name, [x, y, z]) in parts {
+        Builder.add(&assembly, &occt_prim::api::MakeBox::new(x, y, z).solid().unwrap().into()).unwrap();
+        names.push(name.into());
+        below.push(0);
+    }
+    let bytes = occt_step::for_datum::write_step_named(&assembly, &below, &names, "main.stp").unwrap();
     String::from_utf8(bytes).unwrap()
+}
+
+fn plate() -> String {
+    machine(&[("plate", [10., 20., 5.])])
 }
 
 fn with_placement(plate: &str) -> String {
@@ -384,32 +399,77 @@ fn a_product_does_not_use_the_unit_of_an_unrelated_placement() {
 fn a_drawing_has_its_own_units() {
     let drawing = with_placement(&plate()).replace("SHAPE_REPRESENTATION('',(#9004)", "DRAUGHTING_MODEL('',(#9003)");
     let (rep, _, _) = brep(&drawing);
-    for pair in [format!("{rep},#9005"), format!("#9005,{rep}")] {
-        let link = format!("DATA;\n#9006 = MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',{pair});");
-        let file = drawing.replacen("DATA;", &link, 1);
-        check_volume(&file, 1000.);
-        check_volume(&file.replace(".BOGUS.", ".MILLI."), 1000.);
+    for kind in ["MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP", "SHAPE_REPRESENTATION_RELATIONSHIP"] {
+        for pair in [format!("{rep},#9005"), format!("#9005,{rep}")] {
+            let file = drawing.replacen("DATA;", &format!("DATA;\n#9006 = {kind}('','',{pair});"), 1);
+            check_volume(&file, 1000.);
+            check_volume(&file.replace(".BOGUS.", ".MILLI."), 1000.);
+        }
+    }
+}
+
+/// The first part of a machine has no shape of its own: its occurrence gets the B-rep from a later relationship, `x` beside
+/// the origin.
+fn behind_a_later_relationship(machine: &str, x: f64) -> String {
+    let file = with_placement(machine);
+    let (rep, _, context) = brep(&file);
+    let definition = file.split_inclusive(';').find(|s| {
+        s.contains(" = SHAPE_DEFINITION_REPRESENTATION(") && s.ends_with(&format!(",{rep});"))
+    }).unwrap();
+    let placement = file.replace(definition, "")
+        .replace(&format!("REPRESENTATION_RELATIONSHIP('','',{rep},"), "REPRESENTATION_RELATIONSHIP('','',#9005,")
+        .replace("(#9004),#9002", &format!("(#9004),{context}"));
+    let (before, after) = placement.rsplit_once("ENDSEC;").unwrap();
+    format!(
+        "{before}#9006 = (REPRESENTATION_RELATIONSHIP('','',{rep},#9005) \
+         REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#9007) SHAPE_REPRESENTATION_RELATIONSHIP());\n\
+         #9007 = ITEM_DEFINED_TRANSFORMATION('','',#9004,#9009);\n\
+         #9008 = CARTESIAN_POINT('',({x:?},0.,0.));\n#9009 = AXIS2_PLACEMENT_3D('',#9008,$,$);\nENDSEC;{after}"
+    )
+}
+
+/// Both ways to read a file name the entity that is damaged.
+fn check_names(text: &str, entity: &str) {
+    let whole = import_step("main.stp", text.into(), &mut as_it_is).map(|s| volume(&s));
+    let tree = StepTree::new("main.stp", text.into(), None).and_then(|t| t.bodies(&mut as_it_is)).map(|all| all.len() as f64);
+    for read in [whole, tree] {
+        let Err(e) = read else { panic!("missed the damage of {entity}") };
+        assert!(e.to_string().contains(&format!("{entity} ")), "{entity}: {e}");
     }
 }
 
 #[test]
 fn an_occurrence_can_get_its_body_from_a_later_relationship() {
-    let plate = with_placement(&plate());
-    let (rep, record, context) = brep(&plate);
-    let definition = plate.split_inclusive(';').find(|s| {
-        s.contains(" = SHAPE_DEFINITION_REPRESENTATION(") && s.ends_with(&format!(",{rep});"))
-    }).unwrap();
-    // Give the occurrence a placement in the right units. Only the later relationship leads to the body.
-    let placement = plate.replace(definition, "")
-        .replace(&format!("REPRESENTATION_RELATIONSHIP('','',{rep},"), "REPRESENTATION_RELATIONSHIP('','',#9005,")
-        .replace("(#9004),#9002", &format!("(#9004),{context}"));
-    let (before, after) = placement.rsplit_once("ENDSEC;").unwrap();
-    let file = format!(
-        "{before}#9006 = (REPRESENTATION_RELATIONSHIP('','',{rep},#9005) \
-         REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#9007) SHAPE_REPRESENTATION_RELATIONSHIP());\n\
-         #9007 = ITEM_DEFINED_TRANSFORMATION('','',#9004,#9004);\nENDSEC;{after}"
-    );
+    let file = behind_a_later_relationship(&plate(), 100.);
     check_volume(&file, 1000.);
-    let wrong = file.replacen(record, &record.replace(context, "#9002"), 1);
-    assert_eq!(read(&wrong), [None, None]);
+    let shape = import_step("main.stp", file.clone().into(), &mut as_it_is).unwrap();
+    let centre = occt_gprop::volume_properties(&shape, false, false).unwrap().centre_of_mass();
+    assert!((centre.x() - 105.).abs() < 1e-6, "{}", centre.x());
+    let (_, record, context) = brep(&file);
+    check_names(&file.replacen(record, &record.replace(context, "#9002"), 1), "#9001");
+}
+
+#[test]
+fn damage_behind_a_later_relationship_is_an_error() {
+    let file = behind_a_later_relationship(&machine(&[("plate", [10., 20., 5.]), ("bar", [3., 3., 30.])]), 100.);
+    check_volume(&file, 1270.);
+    let (rep, _, _) = brep(&file);
+    let ends = format!("'',{rep},#9005)");
+    for (from, to, entity) in [
+        ("'',#9004,#9009)", "'',#9004,#999999)", "#9007"),
+        ("'',#9004,#9009)", "'',#9004,$)", "#9007"),
+        ("'',#9008,$,$)", "'',#999999,$,$)", "#9009"),
+        (&ends, &format!("'',{rep},$)"), "#9006"),
+        (&ends, "'',$,#9005)", "#9006"),
+    ] {
+        let damaged = file.replace(from, to);
+        assert_ne!(damaged, file);
+        check_names(&damaged, entity);
+    }
+    // The plate loses its shell. The bar can still be read.
+    let (before, solid) = file.split_once(" = MANIFOLD_SOLID_BREP('',").unwrap();
+    let (shell, after) = solid.split_once(')').unwrap();
+    let entity = before.split_whitespace().next_back().unwrap();
+    assert!(shell.starts_with('#'));
+    check_names(&format!("{before} = MANIFOLD_SOLID_BREP('',#999999){after}"), entity);
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use crate::entities::step_basic::{
     ConversionBasedUnitAndLengthUnit, ConversionBasedUnitAndPlaneAngleUnit, ProductDefinition, SiUnit, SiUnitAndLengthUnit,
-    SiUnitAndPlaneAngleUnit, SiUnitAndSolidAngleUnit,
+    SiUnitAndPlaneAngleUnit,
 };
 use crate::entities::step_repr::{
     MechanicalDesignAndDraughtingRelationship, NextAssemblyUsageOccurrence, ProductDefinitionShape,
@@ -19,7 +19,7 @@ use crate::entities::step_shape as ss;
 use crate::entities::step_visual::{TessellatedFace, TessellatedSolid, TessellatedStructuredItem};
 use crate::entities::{Any, ClassId, EntityClass, Ref, Text, ToAny};
 use crate::step_construct::UnitContext;
-use crate::step_control::WorkSession;
+use crate::step_control::{ShapeSource, WorkSession};
 use crate::step_data::StepFactors;
 
 /// Something in a file that belongs to a body and could not be read.
@@ -36,9 +36,10 @@ pub struct Unread {
 const HARMLESS: [&str; 6] = ["quoted String", "numeration", "allowed value", "Logical", "was rounded", "SELF-REFERENCE"];
 
 /// What says which shape a product has, and what it is a part of. What else these use are names, dates and people.
-const LINKS: [ClassId; 5] = [
+const LINKS: [ClassId; 6] = [
     ss::ShapeDefinitionRepresentation::CLASS,
     ss::ContextDependentShapeRepresentation::CLASS,
+    ShapeRepresentationRelationship::CLASS,
     ProductDefinitionShape::CLASS,
     ProductDefinition::CLASS,
     NextAssemblyUsageOccurrence::CLASS,
@@ -72,14 +73,13 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
         // Start at the shapes of products and their placements. An unrelated representation can have a unit of its own.
         if let Some(sdr) = model.get::<ss::ShapeDefinitionRepresentation>(r) {
             todo.extend(model.cast::<ss::ShapeRepresentation>(sdr.used_representation).map(Ref::any));
-        } else if let Some(cdsr) = model.get::<ss::ContextDependentShapeRepresentation>(r) {
-            todo.extend(cdsr.representation_relation.map(Ref::any));
+        } else if let Some(cdsr) = model.cast::<ss::ContextDependentShapeRepresentation>(r) {
+            todo.extend(model[cdsr].representation_relation.map(Ref::any));
+            let without_product = ShapeSource::of(model, graph, cdsr)
+                .filter(|source| source.product.is_none_or(|pd| tp.shape_result(pd).is_none()));
+            todo.extend(without_product.and_then(|source| source.relationship).map(Ref::any));
         }
         let Some(rep) = model.get::<ss::ShapeRepresentation>(r) else { continue };
-        // An occurrence can get a body through a relationship without a shape definition of its own.
-        if tp.is_bound(r) {
-            todo.push(r);
-        }
         for item in rep.items.iter().copied().flatten() {
             // Of the bodies that OCCT cannot translate, as a cone given by its measures, nobody hears either.
             let is_body = BODIES.iter().any(|&class| model.is_kind(item, class));
@@ -93,13 +93,13 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
         occt_parallel::tick();
         if !std::mem::replace(&mut seen[r.index()], true) {
             used.push(r);
-            if let Some(link) = model.get::<MechanicalDesignAndDraughtingRelationship>(r) {
-                // Only shapes from a design and drawing pair are transferred.
-                for end in [link.rep1, link.rep2] {
-                    todo.extend(model.cast::<ss::ShapeRepresentation>(end).map(Ref::any));
+            match model.get::<RepresentationRelationship>(r) {
+                // A drawing gives no shape. (A transformation is in the units of both sides, whatever they are.)
+                Some(link) if !model.is_kind(r, RepresentationRelationshipWithTransformation::CLASS) => {
+                    let shapes = [link.rep1, link.rep2].map(|end| model.cast::<ss::ShapeRepresentation>(end));
+                    todo.extend(shapes.into_iter().flatten().map(Ref::any));
                 }
-            } else {
-                todo.extend(graph.shareds(model, r));
+                _ => todo.extend(graph.shareds(model, r)),
             }
             // Another representation of the same product can stand on either side of the relationship.
             if model.is_kind(r, ss::ShapeRepresentation::CLASS) {
@@ -115,6 +115,7 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
         }
     }
     used.sort_by_key(|&r| model.number(r));
+    used.dedup();
     for r in used {
         // To whom each belongs is a walk through the file.
         if out.len() >= MOST {
@@ -137,9 +138,10 @@ pub(super) fn all_unread(ws: &WorkSession) -> Vec<Unread> {
                 continue;
             }
         }
+        // No shape has a solid angle.
         let checked = [
             ConversionBasedUnitAndLengthUnit::CLASS, ConversionBasedUnitAndPlaneAngleUnit::CLASS,
-            SiUnitAndLengthUnit::CLASS, SiUnitAndPlaneAngleUnit::CLASS, SiUnitAndSolidAngleUnit::CLASS,
+            SiUnitAndLengthUnit::CLASS, SiUnitAndPlaneAngleUnit::CLASS,
         ];
         if checked.iter().any(|&class| model.is_kind(r, class)) {
             let status = UnitContext::default().compute_factors_of_unit(model, model.cast(r), &StepFactors::default());
