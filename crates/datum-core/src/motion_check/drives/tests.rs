@@ -185,6 +185,7 @@ fn swept(ranges: [(f64, f64); 3], order: [usize; 3]) -> Vec<(f64, f64, bool)> {
         graph: &graph,
         base: &solved,
         finished: None,
+        geared: &[],
     };
     let (motions, _) = choose(&posing, &ranged, &values, usize::MAX);
     let mut drives: Vec<&Drive> = motions.iter().flat_map(|(_, d)| d).collect();

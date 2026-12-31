@@ -392,8 +392,9 @@ impl<'a> Machine<'a> {
         let mut out: Rings = Vec::new();
         loop {
             for c in &self.walk.couplings {
-                if near.contains(&c.pivot) || near.contains(&c.rail) {
-                    near.extend([c.pivot, c.rail]);
+                let mut train = c.sources().chain([c.pivot]);
+                if train.any(|j| near.contains(&j)) {
+                    near.extend(c.sources().chain([c.pivot]));
                 }
             }
             let Some(i) = left.iter().position(|(_, of)| !of.is_disjoint(&near)) else {
@@ -575,7 +576,7 @@ impl<'a> Machine<'a> {
         let kind = self.kind(j).ok_or(Why::Untreated(j))?;
         let list = ways(kind).ok_or(Why::Untreated(j))?;
         if let Some(c) = self.walk.couplings.iter().find(|c| c.pivot == j) {
-            return Err(Why::Untreated(c.rail));
+            return Err(Why::Untreated(c.sources().next().unwrap_or(j)));
         }
         let drive = self.drives.iter().position(|d| d.joint == j);
         let mut next = self.first.get(&j).copied();

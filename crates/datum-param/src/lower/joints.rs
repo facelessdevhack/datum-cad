@@ -26,12 +26,12 @@
 use std::collections::BTreeMap;
 
 use datum_core::assembly::{
-    build_graph_for, connector_is_located, member_display_names, solve_with_parents, AssemblyGraph,
-    SolveResult, Transform,
+    build_graph_for, connector_is_located, gear_mates, member_display_names, mesh_side,
+    solve_with_parents, AssemblyGraph, GearMate, SolveResult, Transform,
 };
 use datum_core::diag::Diagnostic;
 use datum_core::geom::GeometryBackend;
-use datum_core::ir::{ConnectorKind, Design, Dof as IrDof, DofSet, ShapeId, ShapeKind, Signature};
+use datum_core::ir::{ConnectorKind, Design, Dof as IrDof, DofSet, ShapeId, ShapeKind};
 use datum_core::param::slots::{ConnectorField, Coord, InterfaceField, ShapeField, Slot};
 use datum_core::param::Func;
 use datum_core::span::Span;
@@ -626,8 +626,8 @@ fn build<B: GeometryBackend>(sx: &mut Sx<'_, '_, B>, mut spec: Spec) -> Result<J
 }
 
 /// The centre distance of a gear mesh as an expression: the explicit one (its slot), else
-/// `(m_a z_a + m_b z_b) / 2` from the two gear interfaces' slots (datum's
-/// `gear_center_distance`); `None` when neither is readable.
+/// `(m_a z_a + m_b z_b) / 2` from the two gear interfaces' slots, of a ring gear and what stands
+/// in it the difference (datum's `gear_center_distance`); `None` when neither is readable.
 fn gear_cd<B: GeometryBackend>(
     sx: &mut Sx<'_, '_, B>,
     connector: usize,
@@ -643,13 +643,12 @@ fn gear_cd<B: GeometryBackend>(
             })
             .map(Some);
     }
-    let gear = |i: usize| {
-        matches!(
-            design.interfaces.get(i).map(|f| &f.signature),
-            Some(Signature::GearMesh { module, .. }) if module.dim == Dimension::Length
-        )
+    let of = |i: usize| design.interfaces.get(i);
+    let (Some(a), Some(b)) = (of(conn.a), of(conn.b)) else {
+        return Ok(None);
     };
-    if !(gear(conn.a) && gear(conn.b)) {
+    let mates = gear_mates(design, [a, b]);
+    if mates.contains(&None) {
         return Ok(None);
     }
     let field = |interface: usize, field: InterfaceField| Slot::Interface { interface, field };
@@ -659,7 +658,11 @@ fn gear_cd<B: GeometryBackend>(
     let zb = sx.cx.slot_expr(&field(conn.b, InterfaceField::Teeth))?;
     let pa = sx.mul(ma, za)?;
     let pb = sx.mul(mb, zb)?;
-    let s = sx.add(pa, pb)?;
+    let s = match mates {
+        [Some(GearMate::Ring { .. }), _] => sx.sub(pa, pb)?,
+        [_, Some(GearMate::Ring { .. })] => sx.sub(pb, pa)?,
+        _ => sx.add(pa, pb)?,
+    };
     let two = sx.c(2.0, Dimension::Count)?;
     sx.div(s, two).map(Some)
 }
@@ -1041,6 +1044,10 @@ fn member_joint<B: GeometryBackend>(
             }
             ConnectorKind::GearMesh => match gear_cd(sx, e.connector)? {
                 Some(cd) => {
+                    let cd = match mesh_side(design, &s.graph, &e, from) {
+                        side if side < 0.0 => sx.neg(cd)?,
+                        _ => cd,
+                    };
                     let zero = sx.c(0.0, Dimension::Length)?;
                     (sx.translation([cd, zero, zero])?, sx.identity()?)
                 }

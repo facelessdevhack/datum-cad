@@ -47,7 +47,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::Diagnostic;
-use crate::ir::{Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, Signature, StandardPart};
+use crate::ir::{
+    Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, ShapeKind, Signature, StandardPart,
+};
 use crate::span::Span;
 
 /// A rigid-body transform: a 3×3 rotation matrix plus a translation vector, all in
@@ -363,6 +365,8 @@ pub struct AssemblyGraph {
     /// (e.g. a self-loop, or an interface whose shape is not under any member).
     /// Kept for diagnostics; they constrain nothing.
     pub dangling: Vec<usize>,
+    /// The `gear_drive`s that it has a gear of.
+    pub gears: Vec<crate::seating::GearSeat>,
     /// By member, for those that the source has in a group which is moved as a whole.
     pub stands: BTreeMap<usize, Stand>,
     /// By interface the shape that it is on here, where that is not the one of [`Design::interfaces`]
@@ -513,7 +517,9 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
         on: on.collect(),
         ..Default::default()
     };
-    crate::seating::connect(design, roots, members)
+    let mut graph = crate::seating::connect(design, roots, members);
+    graph.gears = crate::seating::gear_seats(design, &graph);
+    graph
 }
 
 /// The LEAF members under `root`, in deterministic order: a `union` (what
@@ -961,14 +967,15 @@ pub(crate) fn relative_transform(
             let cd = conn
                 .cd_override
                 .unwrap_or_else(|| gear_center_distance(design, conn).unwrap_or(0.0));
+            let side = mesh_side(design, graph, edge, from);
             // Phase the placed gear so a tooth GAP faces the driver along the line of
             // centres (+X) — a tooth interleaves into the mate's gap (conjugate mesh).
             // Without this, only fortuitous tooth-count parities avoid a head-on tooth
             // collision; the phase makes ANY valid pair mesh (interference ~0).
-            let phase = gear_mesh_phase(design, edge, to, conn);
+            let phase = gear_mesh_phase(design, edge, to, conn, side);
             Transform {
                 rot: rot_z(phase),
-                trans: [cd, 0.0, 0.0],
+                trans: [side * cd, 0.0, 0.0],
             }
         }
         ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } | ConnectorKind::FaceMate => {
@@ -1033,11 +1040,41 @@ fn rot_z(angle: f64) -> [[f64; 3]; 3] {
 /// centred on its own −X (angle π). Gap centres are at `(k+0.5)·(2π/z)`; we rotate to
 /// bring the nearest one to π — ≈0 for an odd tooth count, ±π/z for an even one.
 /// Returns 0 when the placed gear's tooth count is not derivable.
-fn gear_mesh_phase(design: &Design, edge: &AssemblyEdge, to: usize, conn: &Connector) -> f64 {
+///
+/// A ring gear has a space on +X, where what stands inside it has a tooth: neither is turned.
+/// A gear on the other side (`side` −1, [`mesh_side`]) has +X towards the driver: a gap goes
+/// there where the driver has a tooth on its −X, which an even tooth count has.
+fn gear_mesh_phase(
+    design: &Design,
+    edge: &AssemblyEdge,
+    to: usize,
+    conn: &Connector,
+    side: f64,
+) -> f64 {
     use std::f64::consts::PI;
+    let of = |i: usize| design.interfaces.get(i);
+    if let (Some(a), Some(b)) = (of(conn.a), of(conn.b)) {
+        if gear_mates(design, [a, b])
+            .iter()
+            .any(|m| matches!(m, Some(GearMate::Ring { .. })))
+        {
+            return 0.0;
+        }
+    }
     // `edge.a` was built from `conn.a`, so the placed gear's interface is whichever
     // matches `to`.
-    let to_iface = if edge.a == to { conn.a } else { conn.b };
+    let (to_iface, from_iface) = if edge.a == to {
+        (conn.a, conn.b)
+    } else {
+        (conn.b, conn.a)
+    };
+    if side < 0.0 {
+        let teeth = |i: usize| of(i).and_then(|i| gear_params(&i.signature)).map(|p| p.1);
+        return match (teeth(from_iface), teeth(to_iface)) {
+            (Some(from), Some(to)) if to >= 1.0 && from.rem_euclid(2.0) == 0.0 => PI / to,
+            _ => 0.0,
+        };
+    }
     let Some(sig) = design.interfaces.get(to_iface).map(|i| &i.signature) else {
         return 0.0;
     };
@@ -1223,15 +1260,171 @@ impl AlsoFinite for Transform {
     }
 }
 
+/// A gear as one side of a mesh, with the tooth count that its `GearMesh` interface says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GearMate {
+    /// Its teeth point outward.
+    Outside { teeth: f64 },
+    /// A ring gear: what meshes with it stands inside.
+    Ring { teeth: f64 },
+}
+
+/// The gears whose teeth `shape` is made with (not those that it is cut with), with the hand that they have in it.
+pub(crate) fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
+    let mut seen = std::collections::BTreeSet::new();
+    // (Each shape, and whether what is made of it is its mirror image.)
+    let mut open = vec![(shape, false)];
+    let mut gears = Vec::new();
+    while let Some((id, mirrored)) = open.pop() {
+        let Some(shape) = (design.shapes.get(id.0)).filter(|_| seen.insert((id, mirrored))) else {
+            continue;
+        };
+        let gear = crate::gear::GearTeeth::of(&shape.kind);
+        gears.extend(gear.map(|g| if mirrored { g.mirrored() } else { g }));
+        let turned = mirrored != matches!(shape.kind, ShapeKind::Mirror { .. });
+        let made = crate::seating::operands(design, shape);
+        let made = made.filter(|(how, _)| *how != crate::seating::Step::Tool);
+        open.extend(made.map(|(_, of)| (of, turned)));
+    }
+    gears
+}
+
+/// The gears that the part of a `GearMesh` interface is made with.
+struct Drawn {
+    all: Vec<crate::gear::GearTeeth>,
+    /// Those of them that have all the numbers of the interface.
+    meant: Vec<crate::gear::GearTeeth>,
+}
+
+fn drawn_at(design: &Design, side: &crate::ir::Interface) -> Drawn {
+    let all = gears_in(design, side.face.shape);
+    let is_meant = |g: &crate::gear::GearTeeth| match side.signature {
+        Signature::GearMesh { module, pa, teeth } => {
+            (g.module - module.value).abs() < 1e-9
+                && (g.pressure_angle - pa.value).abs() < 1e-9
+                && f64::from(g.teeth) == teeth.value.round()
+        }
+        _ => false,
+    };
+    let meant = all.iter().copied().filter(is_meant).collect();
+    Drawn { all, meant }
+}
+
+/// Whether the part of the `GearMesh` interface `side` has both a ring gear and an outer gear with its numbers: which one
+/// is meant is not known then.
+pub(crate) fn means_two(design: &Design, side: &crate::ir::Interface) -> bool {
+    let meant = drawn_at(design, side).meant;
+    meant.iter().any(|g| g.ring) && !meant.iter().all(|g| g.ring)
+}
+
+/// Why the teeth drawn in the parts of two `GearMesh` interfaces lean the wrong way for each other. `None`: they do not, or
+/// one of them was not drawn. (Of a herringbone gear one half is enough.)
+pub(crate) fn hands_misfit(design: &Design, sides: [&crate::ir::Interface; 2]) -> Option<String> {
+    let in_a_ring =
+        (gear_mates(design, sides).iter()).any(|m| matches!(m, Some(GearMate::Ring { .. })));
+    let [first, second] = sides.map(|side| drawn_at(design, side).meant);
+    let mut why = None;
+    for (a, b) in first
+        .iter()
+        .flat_map(|a| second.iter().map(move |b| (a, b)))
+    {
+        let misfit = crate::gear::helix_misfit(a.helix_angle, b.helix_angle, in_a_ring)?;
+        why = why.or(Some(misfit));
+    }
+    why
+}
+
+/// Why the numbers of the `GearMesh` interface `side` are not those of the gear that its part is made with. `None`: they are,
+/// or no gear of the part was drawn (a bought one).
+pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Option<String> {
+    let Signature::GearMesh { module, pa, teeth } = side.signature else {
+        return None;
+    };
+    let Drawn { all: gears, meant } = drawn_at(design, side);
+    if gears.is_empty() || !meant.is_empty() {
+        return None;
+    }
+    let show = |teeth: f64, module: f64, angle: f64| {
+        let module = crate::calibration::fmt_mm(module);
+        format!(
+            "{teeth} teeth of module {module}mm at {:.3}°",
+            angle.to_degrees()
+        )
+    };
+    let drawn: Vec<String> = (gears.iter())
+        .map(|g| show(f64::from(g.teeth), g.module, g.pressure_angle))
+        .collect();
+    Some(format!(
+        "this `GearMesh` says {}, but the gear drawn in its part has {}: `connect` takes the distance from these numbers, so \
+         write those of the gear",
+        show(teeth.value, module.value, pa.value),
+        drawn.join(", another one ")
+    ))
+}
+
+/// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
+/// made with one and with no outer gear; of a part with both kinds those count that have the numbers of the interface.
+pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
+    sides.map(|side| {
+        let (_, teeth) = gear_params(&side.signature)?;
+        let Drawn { all, meant } = drawn_at(design, side);
+        let meant = if meant.is_empty() { all } else { meant };
+        Some(if !meant.is_empty() && meant.iter().all(|g| g.ring) {
+            GearMate::Ring { teeth }
+        } else {
+            GearMate::Outside { teeth }
+        })
+    })
+}
+
+/// On which side of member `from`, along its X, the other gear of the mesh `edge` stands: `1` or `-1`.
+///
+/// Two outer gears: on `+X`. A gear stands on the `+X` of its ring, so the ring on the `−X` of the gear, and so does
+/// every other gear that meshes with a gear in a ring: a sun, which shares the ring's axis.
+pub fn mesh_side(design: &Design, graph: &AssemblyGraph, edge: &AssemblyEdge, from: usize) -> f64 {
+    let is_ring = |edge: &AssemblyEdge, member: usize| {
+        let conn = design.connectors.get(edge.connector)?;
+        if conn.kind != ConnectorKind::GearMesh {
+            return None;
+        }
+        let of = |i: usize| design.interfaces.get(i);
+        let mates = gear_mates(design, [of(conn.a)?, of(conn.b)?]);
+        // (`edge.a` was built from `conn.a`.)
+        let mate = mates[usize::from(edge.a != member)];
+        Some(matches!(mate, Some(GearMate::Ring { .. })))
+    };
+    if is_ring(edge, from) == Some(true) {
+        return 1.0;
+    }
+    let in_a_ring = graph.edges.iter().any(|e| {
+        let other = match from {
+            f if f == e.a => e.b,
+            f if f == e.b => e.a,
+            _ => return false,
+        };
+        is_ring(e, other) == Some(true)
+    });
+    if in_a_ring {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 /// The gear-mesh center distance `module*(z_a + z_b)/2` from a [`Connector`]'s two
-/// `GearMesh` interface signatures (mm). `None` if either side is not a gear mesh
-/// with length-dimensioned module values.
+/// `GearMesh` interface signatures (mm), of a ring gear and a gear in it the difference.
+/// `None` if either side is not a gear mesh with length-dimensioned module values.
 fn gear_center_distance(design: &Design, conn: &Connector) -> Option<f64> {
-    let sig_a = &design.interfaces.get(conn.a)?.signature;
-    let sig_b = &design.interfaces.get(conn.b)?.signature;
-    let (ma, za) = gear_params(sig_a)?;
-    let (mb, zb) = gear_params(sig_b)?;
-    Some((ma * za + mb * zb) / 2.0)
+    let a = design.interfaces.get(conn.a)?;
+    let b = design.interfaces.get(conn.b)?;
+    let (ma, za) = gear_params(&a.signature)?;
+    let (mb, zb) = gear_params(&b.signature)?;
+    let twice = match gear_mates(design, [a, b]) {
+        [Some(GearMate::Ring { .. }), _] => ma * za - mb * zb,
+        [_, Some(GearMate::Ring { .. })] => mb * zb - ma * za,
+        _ => ma * za + mb * zb,
+    };
+    Some(twice / 2.0)
 }
 
 /// `(module_mm, teeth)` from a `GearMesh` signature whose module is a length.
@@ -1762,6 +1955,7 @@ pub(crate) fn connector_frame_diagnostics(
             design, graph, solved,
         ));
     }
+    diags.extend(crate::mechanism::gears::diagnostics(design, graph, solved));
     diags
 }
 

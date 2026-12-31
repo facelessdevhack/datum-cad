@@ -215,23 +215,58 @@ pub fn requested(design: &Design) -> bool {
 /// Whether a stop, a load, a spring or the effort of a drive that is asked for belongs to the assembly
 /// `graph`: a design keeps those of all its assemblies.
 pub fn has_forces(design: &Design, graph: &AssemblyGraph) -> bool {
-    let bindings = SpringBindings::new(design, graph);
-    let here = |f: PartFrame| bindings.owner(f) != Owner::Missing;
+    forces(design, graph).next().is_some()
+}
+
+/// Where the source has them, the springs last: `(what, where, spring)`.
+fn forces<'a>(
+    design: &'a Design,
+    graph: &'a AssemblyGraph,
+) -> impl Iterator<Item = (&'static str, Span, Option<&'a crate::spring::SpringSite>)> + 'a {
+    let bindings = std::rc::Rc::new(SpringBindings::new(design, graph));
+    let here = {
+        let bindings = bindings.clone();
+        move |f: PartFrame| bindings.owner(f) != Owner::Missing
+    };
     let drives = design.obligations.iter().filter_map(|o| {
         let p = o.predicate.as_ref()?;
         let (a, b, _) = drive_metric(p.metric)?;
-        Some([a, b].map(|interface| PartFrame {
+        let ends = [a, b].map(|interface| PartFrame {
             interface,
             span: p.span,
-        }))
+        });
+        Some(("the effort of a drive", p.span, ends))
     });
-    let stops = design.spring_stops.iter().map(|s| [s.support, s.hit]);
-    stops.chain(drives).any(|ends| ends.into_iter().all(here))
-        || design.applied_loads.iter().any(|l| here(l.site))
-        || design
-            .spring_sites
-            .iter()
-            .any(|s| !matches!(bindings.resolve(s), Ok(None)))
+    let stops = design.spring_stops.iter();
+    let stops = stops.map(|s| ("a `spring_stop`", s.span, [s.support, s.hit]));
+    let loads = design.applied_loads.iter();
+    let loads = loads.map(|l| ("a `load`", l.span, [l.site, l.site]));
+    let all = stops.chain(drives).chain(loads);
+    let all = all.filter(move |(_, _, ends)| ends.iter().all(|&f| here(f)));
+    let sites = design.spring_sites.iter();
+    let sites = sites.filter(move |s| !matches!(bindings.resolve(s), Ok(None)));
+    (all.map(|(what, span, _)| (what, span, None)))
+        .chain(sites.map(|s| ("a spring", s.span, Some(s))))
+}
+
+/// `E0841` where forces act in an assembly with a `gear_drive`: a load on one shaft of a train is not carried on to
+/// the others.
+pub(crate) fn geared_diagnostic(design: &Design, graph: &AssemblyGraph) -> Option<Diagnostic> {
+    let drive = graph.gears.iter().find(|s| s.members().is_some())?.drive;
+    let drive = design.gear_drives.get(drive)?;
+    let (what, span, _) =
+        forces(design, graph).find(|f| f.2.is_none_or(|s| is_elastic(design, s)))?;
+    let message = format!(
+        "{what} in an assembly with a `gear_drive`: how gears carry a force or a torque from one shaft to another is \
+         not worked out yet, so neither where the machine comes to rest nor what its drive needs is known. Take the \
+         `gear_drive` or the forces (springs, `spring_stop`, `load`, `drive_torque`, `drive_force`) out of this assembly"
+    );
+    let label = Label::new(drive.span, "these gears turn each other");
+    Some(
+        Diagnostic::error(message, span)
+            .with_code("E0841")
+            .with_label(label),
+    )
 }
 
 fn drive_metric(metric: Metric) -> Option<(usize, usize, bool)> {
@@ -625,6 +660,9 @@ fn solve_root(
     finished: Option<&FinishedStatics>,
     include_loads: bool,
 ) -> Result<Option<Equilibrium>, Diagnostic> {
+    if let Some(refused) = geared_diagnostic(design, graph) {
+        return Err(refused);
+    }
     let mut stops = Vec::new();
     let mut loads = Vec::new();
     let mut source = None;

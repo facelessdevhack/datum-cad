@@ -1,0 +1,227 @@
+//! `gear_drive` through `datum assembly` with the real kernel: a machine of two gears that is whole.
+
+use std::process::Command;
+
+/// Two gears of 24 and 18 teeth on pins of a plate, under a cover that is glued on.
+const GEARBOX: &str = r#"
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let pin_a = cylinder(5mm, 4mm, z);
+    let pin_b = move(cylinder(5mm, 4mm, z), 21.1mm, 0mm, 0mm);
+    let post = move(cylinder(8mm, 5.4mm, z), 10.5mm, 30mm, -1mm);
+    let plate = fuse(move(box(60mm, 60mm, 3mm), -20mm, -20mm, -4mm), move(cylinder(5mm, 5.2mm, z), 0mm, 0mm, -1.1mm),
+        move(cylinder(5mm, 5.2mm, z), 21.1mm, 0mm, -1.1mm), post);
+    let cover = move(box(60mm, 60mm, 3mm), -20mm, -20mm, 4.4mm);
+    let seat = move(cylinder(8mm, 1mm, z), 10.5mm, 30mm, 4.4mm);
+    let first = spur_gear(1mm, 24, 20deg, 4mm);
+    let second = move(rotate(spur_gear(1mm, 18, 20deg, 4mm), 0, 0, 1, 10deg), 21.1mm, 0mm, 0mm);
+    let a = cut(first, cylinder(5.6mm, 4mm, z));
+    let b = cut(second, move(cylinder(5.6mm, 4mm, z), 21.1mm, 0mm, 0mm));
+    glue(provide(plate.top, Fit { d: 8mm }, seat), provide(cover.under, Fit { d: 8mm }, seat));
+    pivot(provide(plate.a, Fit { d: 5mm }, pin_a), provide(a.bore, Fit { d: 5.6mm }, pin_a), -10deg, 10deg);
+    pivot(provide(plate.b, Fit { d: 5mm }, pin_b), provide(b.bore, Fit { d: 5.6mm }, pin_b));
+    gear_drive(first, second);
+    emit assembly(plate, a, b, cover);
+}
+"#;
+
+fn assembly(name: &str, source: &str) -> (Option<i32>, String) {
+    assembly_with(&["--brief"], name, source)
+}
+
+fn assembly_with(options: &[&str], name: &str, source: &str) -> (Option<i32>, String) {
+    let dir = std::env::temp_dir().join(format!("datum_cli_gear_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let file = dir.join("gearbox.datum");
+    std::fs::write(&file, source).expect("write source");
+    let out = Command::new(env!("CARGO_BIN_EXE_datum"))
+        .arg("assembly")
+        .args(options)
+        .arg(&file)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run datum");
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = [out.stdout, out.stderr].map(|t| String::from_utf8_lossy(&t).to_string());
+    (out.status.code(), text.concat())
+}
+
+// Value: protects=a machine fails by its teeth alone, with the code at the call; fails_when=what the finished parts say
+// is not told or does not count; why_new=new; seam=the program
+#[test]
+fn a_gearbox_passes_with_its_teeth_and_fails_without_them() {
+    let (code, out) = assembly("whole", GEARBOX);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("PASS: gears `a` / `b` — the finished teeth hold each other over the whole way (-10.00° to 10.00°"),
+        "{out}"
+    );
+    // By hand: 24 mm and 18 mm pitch circles 21.1 mm apart. cos a' = 21 cos 20 / 21.1 (a' = 20.733 deg), play
+    // 2 * 21.1 * (inv a' - inv 20) = 0.0744 mm; working radii 21.1 * 24/42 and 21.1 * 18/42.
+    assert!(
+        out.contains(
+            "24 teeth on 18, play 0.074mm (the first gear turns 0.35° in it, the second 0.47°)"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("gears: turns for one turn of pivot #0: pivot #1 -1.3333"),
+        "{out}"
+    );
+    // The second gear turned down to its root: nothing collides, nothing is loose, and nothing turns it.
+    let smooth = GEARBOX.replace(
+        "let b = cut(second,",
+        "let b = cut(intersect(second, move(cylinder(15.4mm, 4mm, z), 21.1mm, 0mm, 0mm)),",
+    );
+    assert_ne!(smooth, GEARBOX);
+    let (code, out) = assembly("smooth", &smooth);
+    assert_eq!(code, Some(1), "{out}");
+    for said in [
+        "[E0526] Error: `gear_drive`: the teeth on the finished parts let go of each other",
+        "gear_drive(first, second);",
+        "error: a `gear_drive` lacks teeth where its gears need them",
+    ] {
+        assert!(out.contains(said), "{said:?} is not in:\n{out}");
+    }
+    assert!(!out.contains("PASS: gears"), "{out}");
+}
+
+// Value: protects=the second gear of a pair goes in along its own axis, its teeth between those of the one that is in;
+// fails_when=the teeth of a gear that is in count as a wall round it; why_new=only the exit code said so; seam=the program
+#[test]
+fn a_gear_is_laid_between_the_teeth_of_the_one_that_is_in() {
+    let (code, out) = assembly_with(&[], "order", GEARBOX);
+    assert_eq!(code, Some(0), "{out}");
+    for gear in ["a", "b"] {
+        let lays = |l: &&str| l.contains(&format!("Lay `{gear}` onto its pin on `plate`"));
+        let step = out.lines().find(lays);
+        let step = step.unwrap_or_else(|| panic!("no step for `{gear}`: {out}"));
+        assert!(step.ends_with("moving down (\u{2212}Z)."), "{step}");
+    }
+}
+
+// Value: protects=a gear is held on its pin where the angles that its train gives it are held; fails_when=a gear without a
+// range of its own counts as turning to any angle, or one that nothing bounds as standing; why_new=a tab under a roof was
+// told loose; seam=retention
+#[test]
+fn a_gear_is_held_over_the_angles_that_its_train_gives_it() {
+    // The cover ends beside the second gear. That one has a tab, 1 mm off its middle to each side and 14 mm long, below a
+    // roof that spans 8 mm to each side at 11 mm from the axis: it is below it as far as asin(7/14) = 30 deg.
+    let source = GEARBOX
+        .replace(
+            "box(60mm, 60mm, 3mm), -20mm, -20mm, 4.4mm",
+            "box(28mm, 60mm, 3mm), -20mm, -20mm, 4.4mm",
+        )
+        .replace(
+            "let post = move(cylinder(8mm, 5.4mm, z), 10.5mm,",
+            "let post = move(cylinder(8mm, 5.4mm, z), 0mm,",
+        )
+        .replace(
+            "cylinder(8mm, 1mm, z), 10.5mm,",
+            "cylinder(8mm, 1mm, z), 0mm,",
+        )
+        .replace(
+            "0mm, -1.1mm), post);",
+            "0mm, -1.1mm), post, move(box(2mm, 16mm, 8.3mm), 36.1mm, -8mm, -1.1mm), \
+             move(box(6mm, 16mm, 2mm), 32.1mm, -8mm, 5.3mm));",
+        )
+        .replace(
+            "let b = cut(second,",
+            "let b = cut(fuse(second, move(box(14mm, 2mm, 0.8mm), 21.1mm, -1mm, 4mm)),",
+        )
+        .replace(
+            "cylinder(5.6mm, 4mm, z), 21.1mm",
+            "cylinder(5.6mm, 6mm, z), 21.1mm",
+        );
+    let is_loose = |range: &str| {
+        let (_, out) = assembly("tab", &source.replace(", -10deg, 10deg", range));
+        assert!(out.contains("gears `a` / `b`"), "{out}");
+        assert!(!out.contains("LOOSE: part #1"), "{out}");
+        out.contains("LOOSE: part #2")
+    };
+    // The second gear turns 24/18 as far as the first one: 13.3 deg, 80 deg.
+    assert!(!is_loose(", -10deg, 10deg"));
+    assert!(is_loose(", -60deg, 60deg"));
+    assert!(is_loose(""));
+}
+
+// Value: protects=gears of moved groups, by the name of a part or of the group, and of a gearbox that is there twice;
+// fails_when=what a drive names is not carried over to the parts of the group; why_new=a drive that named a group was
+// told to have no second gear; seam=into_machine
+#[test]
+fn gears_of_moved_groups_drive_each_other() {
+    let is_whole = |name: &str, source: &str, gears: &[&str]| {
+        let (code, out) = assembly(name, source);
+        assert_eq!(code, Some(0), "{out}");
+        for pair in gears {
+            assert!(
+                out.contains(&format!("PASS: gears {pair} — the finished teeth hold")),
+                "{pair}: {out}"
+            );
+        }
+    };
+    let emit = "emit assembly(plate, a, b, cover);";
+    let named = GEARBOX
+        .replace("gear_drive(first, second);", "gear_drive(set, b);")
+        .replace("    glue(", "    let spacer = move(cut(cylinder(8mm, 0.2mm, z), cylinder(5.6mm, 0.2mm, z)), 0mm, 0mm, 4mm);\n    \
+             let set = move(rotate(union(a, spacer), 0, 0, 1, 0deg), 0mm, 0mm, 0mm);\n    \
+             glue(provide(a.top, Fit { d: 8mm }, spacer), provide(spacer.under, Fit { d: 8mm }, spacer));\n    glue(")
+        .replace(emit, "emit assembly(plate, set, b, cover);");
+    is_whole("named", &named, &["`set/a` / `b`"]);
+    // Two of them on one foot, the second one moved as a whole.
+    let twice = GEARBOX
+        .replace("fn main() {\n    process fdm;", "fn gearbox(foot: Solid, x: Length) -> Solid {")
+        .replace("    glue(", "    let low = move(cylinder(8mm, 1mm, z), 10mm, 20mm, -4mm);\n    \
+             glue(provide(foot.top, Fit { d: 8mm }, move(low, x, 0mm, 0mm)), provide(plate.low, Fit { d: 8mm }, low));\n    glue(")
+        .replace(emit, "return union(plate, a, b, cover);");
+    let twice = twice
+        + "fn main() {\n    process fdm;\n    let foot = move(box(160mm, 60mm, 3mm), -20mm, -20mm, -7mm);\n    \
+           emit assembly(foot, gearbox(foot, 0mm), move(gearbox(foot, 80mm), 80mm, 0mm, 0mm));\n}\n";
+    is_whole("twice", &twice, &["`a` / `b`", "`move/a` / `move/b`"]);
+}
+
+// Value: protects=a machine with gears is swept as it is by itself beside another one with a load; fails_when=the load of
+// the other machine has the poses of the gears settled by forces, so a range without an `at` is not swept; why_new=new;
+// seam=the program
+#[test]
+fn a_load_on_another_machine_of_the_file_leaves_the_gears_swept() {
+    let end = GEARBOX.rfind('}').expect("the end of main");
+    let source = format!(
+        "{}    let way = move(cylinder(2mm, 20mm, z), 0mm, 0mm, 300mm);
+    let bed = move(box(40mm, 40mm, 5mm), -20mm, -20mm, 290mm);
+    let sled = move(box(10mm, 10mm, 10mm), -5mm, -5mm, 300mm);
+    rail(provide(bed.way, Fit {{ d: 2.4mm }}, way), provide(sled.way, Fit {{ d: 2mm }}, way), 0mm, 10mm, 0mm);
+    load(provide(sled.top, Fit {{ d: 1mm }}, way), (0N, 0N, -5N));
+    emit assembly(bed, sled);\n}}\n",
+        &GEARBOX[..end]
+    );
+    let (_, out) = assembly("beside", &source);
+    assert!(
+        out.contains("PASS: motion of pivot #0 from -10.00° to 10.00°"),
+        "{out}"
+    );
+}
+
+// Value: protects=the shipped example is a whole machine: held, mounted, both drives swept, and it turns as Willis'
+// formula says (both suns alike, so the carrier goes half of their sum, a planet 18 of 12 of what its sun turns against
+// it); fails_when=a part of the example is loose, collides or has no way in, or a ratio is wrong; why_new=the examples'
+// goldens only run `datum check`; seam=the program
+#[test]
+fn the_differential_of_the_examples_is_whole() {
+    let example = include_str!("../../../examples/gear_differential.datum");
+    let (code, out) = assembly("differential", example);
+    assert_eq!(code, Some(0), "{out}");
+    for line in [
+        // The carrier turned once, the lower sun at rest; then the lower sun, the carrier at rest.
+        "gears: turns for one turn of pivot #0: pivot #2 2.0000, pivot #3 1.5000, pivot #4 -1.5000\n",
+        "gears: turns for one turn of pivot #1: pivot #2 -1.0000, pivot #3 -1.5000, pivot #4 1.5000\n",
+        "PASS: motion of pivot #0 from 0.00° to 360.00°",
+        "PASS: motion of pivot #1 from 0.00° to 360.00°",
+        "ORDERED: ",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert_eq!(out.matches("PASS: gears ").count(), 3, "{out}");
+}

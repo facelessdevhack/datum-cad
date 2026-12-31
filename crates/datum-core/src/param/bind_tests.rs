@@ -212,6 +212,28 @@ fn probe(m: Length = 2mm) -> Solid {
     assert_eq!(r.tracked, 2);
     assert!(r.structural.is_empty());
 
+    // How much thinner the teeth are is a number of the gear like the others.
+    let thinned = "
+fn probe(play: Length = 0.1mm) -> Solid {
+    return spur_gear(2mm, 17, 20deg, 5mm, play);
+}
+";
+    let r = report(thinned, "probe");
+    assert_eq!((frozen(&r), r.tracked), (vec![], 1));
+    for (gear, tracked) in [
+        ("helical_gear(2mm, 17, 20deg, 5mm, 10deg, play)", 1),
+        ("ring_gear(2mm, 40, 20deg, play * 50, 100mm)", 1),
+        (
+            "ring_gear(2mm, 40, 20deg, 5mm, play * 1000, play / 1mm * 1rad)",
+            2,
+        ),
+        ("ring_gear(2mm, 40, 20deg, 5mm, 100mm, 10deg, play)", 1),
+    ] {
+        let src = format!("fn probe(play: Length = 0.1mm) -> Solid {{ return {gear}; }}");
+        let r = report(&src, "probe");
+        assert_eq!((frozen(&r), r.tracked), (vec![], tracked), "{gear}");
+    }
+
     // `atan2` has no node: the rotation angle it computes is frozen.
     let angle = "
 fn probe(w: Length = 10mm) -> Solid {

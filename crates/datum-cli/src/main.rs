@@ -1553,6 +1553,9 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
         // "N obligations deferred" note rendered with its source caret) so the
         // user sees where the deferral originates.
         report::diagnostics(&result.diagnostics, source);
+        if let Some(design) = result.design.as_ref() {
+            emit_layout_warnings(design, &emit_roots(result), source);
+        }
         // Report EVERY emitted deliverable with its name and EFFECTIVE process (the
         // per-part `process` if set, else `main`'s default), so the M6 per-part
         // process is observable, not just the first emit.
@@ -3377,6 +3380,7 @@ fn run_assembly(
     // they are checked here).
     let digest = verdict_cache::Digest::of(design, &source);
     let roots = emit_roots(&result);
+    emit_layout_warnings(design, &roots, &source);
     let left_out = say_not_checked(design, &roots);
     if let Err(code) = verdict_cache::laser_verify(design, &roots, &source, digest.as_ref()) {
         return code;
@@ -4028,6 +4032,7 @@ fn report_checks(
         has_motion.then(|| unsettled_motion.unwrap_or_else(unsettled))
     });
     if let Some(r) = &motion {
+        print_teeth(design, graph, r, source);
         ways.extend(print_motion(design, graph, r, asked.number));
     }
     machine.report(motion.as_ref(), &loose);
@@ -4321,10 +4326,16 @@ fn report_checks(
         .as_ref()
         .is_some_and(|m| m.status() == datum_core::discharge::Status::Fail)
     {
-        report::error(
-            "the mechanism's motion fails (parts collide along it, a joint leaves its \
-             range, or a loop does not close)",
-        );
+        let of_teeth = |m: &datum_core::motion_check::MotionReport| {
+            (m.teeth.iter()).any(|t| t.status == datum_core::discharge::Status::Fail)
+        };
+        report::error(match motion.as_ref().is_some_and(of_teeth) {
+            true => "a `gear_drive` lacks teeth where its gears need them",
+            false => {
+                "the mechanism's motion fails (parts collide along it, a joint leaves its \
+                 range, or a loop does not close)"
+            }
+        });
         ExitCode::FAILURE
     } else if access.has_obstruction() {
         report::error(
@@ -6196,6 +6207,41 @@ fn accessibility_check(
     access
 }
 
+/// Whether the gears of every `gear_drive` have their teeth on the finished parts: a line for each that has or that
+/// nobody could look at, the error (`E0526`) where they are missing.
+fn print_teeth(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    r: &datum_core::motion_check::MotionReport,
+    source: &SourceMap,
+) {
+    if r.teeth.is_empty() {
+        return;
+    }
+    let names = datum_core::assembly::member_display_names(design, graph);
+    for t in &r.teeth {
+        match t.error(design) {
+            Some(error) => report::diagnostics(&[error], source),
+            None => {
+                let [a, b] = t.members.map(|m| names.get(m).map_or("?", String::as_str));
+                report::finding(
+                    "gears",
+                    t.status,
+                    t.status.tag(),
+                    format_args!("gears `{a}` / `{b}` — {}", t.detail),
+                );
+            }
+        }
+    }
+    for (drive, others) in datum_core::gear_drive::turns_with(design, graph) {
+        let turns = others.iter().map(|(k, by)| format!("pivot #{k} {by:.4}"));
+        let turns = turns.collect::<Vec<_>>().join(", ");
+        report::line(format_args!(
+            "gears: turns for one turn of pivot #{drive}: {turns}"
+        ));
+    }
+}
+
 /// Print the motion report: one line per swept motion, then every pair that collides or
 /// could not be measured, every joint pushed out of range. Returned is what the sweeps have seen
 /// of the `clearance` requirements, to be told with them. `emit`: which one was swept.
@@ -6297,6 +6343,15 @@ fn print_motion(
                 format_args!("{}", u.text(unit)),
             );
         }
+        if spec.range.is_none() && s.status() != Status::Pass {
+            report::line(format_args!(
+                "  note: {} #{} turns a train of gears and has no range, so it is turned until all gears stand as \
+                 before. {}",
+                spec.kind.form(),
+                s.joint,
+                datum_core::motion_check::WRITE_A_RANGE
+            ));
+        }
         gaps::Others::of(s, &named).print(design, s, nm);
         ways.extend(gaps::ways(design, s, &required, emit, nm));
         // No `at` names the drive: say how far the one taken for it takes the others.
@@ -6321,6 +6376,10 @@ fn print_motion(
                 parts.join(", ")
             ));
         }
+    }
+    for (_, why) in &r.unturned {
+        let left = Status::Indeterminate;
+        report::finding("motion", left, left.tag(), format_args!("motion — {why}"));
     }
     if r.sweeps.len() > 1 {
         report::line(format_args!(
@@ -6780,9 +6839,8 @@ fn export(
 type Built = (String, Vec<datum_core::Diagnostic>);
 
 /// Surface any TILTED gear-chain layout warning (W0420) from the solved assembly,
-/// so `build`/`verify` no longer SILENTLY emit a bent train when an even-tooth
-/// driven gear phases the closed-form layout off-axis (only `datum assembly`'s
-/// insertion check noticed it before). It looks at what is emitted, each of the `roots` on its
+/// so no command SILENTLY emits a bent train when an even-tooth
+/// driven gear phases the closed-form layout off-axis. It looks at what is emitted, each of the `roots` on its
 /// own, never at the last shape of the source. Kernel-free; never flips the exit code (a
 /// warning, not an error) — the meshes themselves stay interference-free.
 fn emit_layout_warnings(
@@ -6791,7 +6849,8 @@ fn emit_layout_warnings(
     source: &SourceMap,
 ) {
     use datum_core::assembly::{layout_warnings, solve};
-    if roots.is_empty() {
+    let is_mesh = |c: &datum_core::ir::Connector| c.kind == datum_core::ir::ConnectorKind::GearMesh;
+    if roots.is_empty() || !design.connectors.iter().any(is_mesh) {
         return;
     }
     let mut diags = Vec::new();

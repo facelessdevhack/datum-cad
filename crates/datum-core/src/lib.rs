@@ -157,6 +157,7 @@ pub mod typeck;
 /// orientation), its file and the test coupon that measures it.
 pub mod calibration;
 pub mod gear;
+pub mod gear_drive;
 /// `datum inspect`: body survey, section curves, ray probes and thread / screw-pair fits of a
 /// geometry file or a design's built deliverables (the analysis, kernel-free).
 pub mod inspect;

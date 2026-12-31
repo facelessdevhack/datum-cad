@@ -343,6 +343,26 @@ fn a_pinion_pressed_into_the_rack_past_its_backlash_is_e0526() {
         d.message
     );
     accepted(&pressed("5.0mm, 95.0mm, 3.0mm, 0.1mm"));
+    // The play is what the rack and the pinion leave together.
+    let thinned = |rack: &str, pinion: &str| {
+        pressed(rack).replace(
+            "spur_gear(1.0mm, 10, 20deg, 4.0mm)",
+            &format!("spur_gear(1.0mm, 10, 20deg, 4.0mm, {pinion})"),
+        )
+    };
+    accepted(&thinned("5.0mm, 95.0mm", "0.1mm"));
+    accepted(&thinned("5.0mm, 95.0mm, 3.0mm, 0.05mm", "0.05mm"));
+    let d = rejected_at(
+        &thinned("5.0mm, 95.0mm, 3.0mm, 0.03mm", "0.02mm"),
+        "E0526",
+        "rack_drive(rack, pinion)",
+    );
+    assert!(
+        d.message.contains("by 0.0228mm")
+            && d.message.contains("0.0300mm and the pinion's of 0.0200mm"),
+        "{}",
+        d.message
+    );
     // However much backlash: 0.3 mm in, a module-1 tooth stands in the rack's root.
     let deep = |x: &str| {
         machine("5.0mm, 95.0mm, 3.0mm, 0.5mm", "20.0mm, 80.0mm", WHOLE).replace("2.75mm", x)

@@ -2818,6 +2818,21 @@ impl Checker {
                     }
                 }
             }
+            "gear_drive" => {
+                self.expect_arity(name, 2, &arg_types, span);
+                for (t, s) in arg_types.iter().take(2) {
+                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`gear_drive(a, b)` takes two solids (the gears that mesh), found `{}`",
+                                t.display()
+                            ),
+                            *s,
+                            "E0526",
+                        );
+                    }
+                }
+            }
             "glue" | "nest" | "attach" => {
                 self.expect_arity(name, 2, &arg_types, span);
                 // Both operands are provided (and, checked at eval, LOCATED) interfaces.
@@ -3753,6 +3768,8 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "rail"
             | "rail_along"
             | "rack_drive"
+            | "gear_drive"
+            | "ring_gear"
             | "rest"
             | "attach"
             | "reference"
@@ -3816,6 +3833,7 @@ fn is_reserved_callee(name: &str) -> bool {
             | "rail"
             | "rail_along"
             | "rack_drive"
+            | "gear_drive"
             | "rest"
             | "attach"
     )
@@ -4376,11 +4394,20 @@ fn builtin(name: &str) -> Option<Builtin> {
             Type::Solid,
         ),
         // Real involute gear blanks (teeth). spur: (module, teeth, pressure angle,
-        // width); helical: + a helix angle. Both yield a Solid.
-        "spur_gear" => b(
-            vec![Type::length(), Type::count(), Type::angle(), Type::length()],
-            Type::Solid,
-        ),
+        // width [, backlash]); helical: + a helix angle before the backlash. Both yield a Solid.
+        "spur_gear" => Builtin {
+            required: Some(4),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::count(),
+                    Type::angle(),
+                    Type::length(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
         // Printed metric threads (diameter, pitch, length / depth [, clearance]) -> a Solid:
         // the screw and the solid that cuts its threaded hole; the optional clearance changes
         // the flank gap against the tested thread. Bad dimensions are the evaluator's E0499.
@@ -4406,16 +4433,36 @@ fn builtin(name: &str) -> Option<Builtin> {
         "reference" => b(vec![Type::Solid], Type::Solid),
         // `place(x)`: the machine stands in `x`, a bought member of the assembly or a group of them.
         "place" => b(vec![Type::Part], Type::Unit),
-        "helical_gear" => b(
-            vec![
-                Type::length(),
-                Type::count(),
-                Type::angle(),
-                Type::length(),
-                Type::angle(),
-            ],
-            Type::Solid,
-        ),
+        "helical_gear" => Builtin {
+            required: Some(5),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::count(),
+                    Type::angle(),
+                    Type::length(),
+                    Type::angle(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
+        // `ring_gear(module, teeth, pressure_angle, width, outer_d [, helix_angle [, backlash]])`
+        "ring_gear" => Builtin {
+            required: Some(5),
+            ..b(
+                vec![
+                    Type::length(),
+                    Type::count(),
+                    Type::angle(),
+                    Type::length(),
+                    Type::length(),
+                    Type::angle(),
+                    Type::length(),
+                ],
+                Type::Solid,
+            )
+        },
         "union" => Builtin {
             params: vec![Type::Solid],
             ret: Type::Solid,

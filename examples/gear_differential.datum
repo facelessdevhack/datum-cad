@@ -1,0 +1,105 @@
+// gear_differential.datum — a differential made of spur gears, printed, turned by hand.
+//
+// Two suns of 18 teeth sit above each other on one pin and turn by themselves. The carrier turns on the
+// same pin and has two planets of 12 teeth: the first meshes with the lower sun, the second with the upper
+// sun, and the planets mesh with each other. So the carrier goes half as far as both suns together:
+//
+//   turn(lower sun) + turn(upper sun) = 2 * turn(carrier)
+//
+// Hold the lower sun, and the upper one turns twice as fast as the carrier. Hold the carrier, and one sun
+// turns backwards as fast as the other goes forwards. None of this is written below: `gear_drive(a, b)`
+// says that two gears mesh, and datum reads teeth, distance and phase from the gears themselves.
+//
+// - Phase: a tooth of one gear has to stand in a gap of the other. `spur_gear` has a tooth on +X; each
+//   gear is turned until it fits. Turned wrongly it is E0527, which names the angle that is missing.
+// - `backlash` makes every tooth 0.1 mm thinner. Two gears without any play are refused.
+// - Every gear lies between two stops on its own pin: rings glued on the base's pin, a bar glued on both
+//   pins of the carrier. Without them `datum assembly` says what falls off.
+// - Every part prints without supports: the upper sun on its knob, the planets on their teeth.
+//
+//   datum assembly examples/gear_differential.datum   # both drives swept, teeth, order; exit 0
+
+struct Fit { d: Length }
+
+fn main() {
+    process fdm;
+    emit differential();
+}
+
+// A round post from one height to another.
+fn post(d: Length, from: Length, to: Length, at: (Length, Length) = (0mm, 0mm)) -> Solid {
+    let (x, y) = at;
+    return move(cylinder(d, to - from, datum_z()), x, y, from);
+}
+
+// A gear of module 1 mm that stands on `from`, turned by `spin`.
+fn gear(teeth: Count, spin: Angle, from: Length, to: Length, at: (Length, Length) = (0mm, 0mm)) -> Solid {
+    let (x, y) = at;
+    return move(rotate(spur_gear(1mm, teeth, 20deg, to - from, 0.1mm), 0, 0, 1, spin), x, y, from);
+}
+
+fn differential() -> Part {
+    // The planets are 15 mm from the middle (9 + 6) and 12 mm from each other (6 + 6).
+    let between = 2 * asin(6mm / 15mm);
+    let p1 = (15mm, 0mm);
+    let p2 = (15mm * cos(between), 15mm * sin(between));
+
+    // The base: a foot and a pin that gets thinner at each ring.
+    let base = fuse(post(50mm, -5mm, 0mm), post(12mm, -1mm, 4.8mm), post(10mm, 4mm, 12.6mm),
+                    post(8mm, 12mm, 31.4mm), post(5mm, 31mm, 34.4mm));
+    let low_ring = cut(post(18mm, 4.8mm, 6.8mm), post(10.2mm, 4mm, 8mm));
+    let high_ring = cut(post(13mm, 12.6mm, 16.6mm), post(8.2mm, 12mm, 17mm));
+    let cap = cut(post(16mm, 31.4mm, 34.4mm), post(5.2mm, 31mm, 35mm));
+
+    // The carrier: a disc with the pins of the planets, and a post to turn it by.
+    let handle = (-28mm * cos(between / 2), -28mm * sin(between / 2));
+    let disc = cut(post(64mm, 0.4mm, 4.4mm), post(12.6mm, 0mm, 5mm));
+    let carrier = fuse(disc, post(7mm, 4mm, 24mm, handle), post(8mm, 4mm, 6.8mm, p1),
+                       post(5mm, 4mm, 22.4mm, p1), post(4mm, 22mm, 25.4mm, p1),
+                       post(5mm, 4mm, 22.4mm, p2), post(4mm, 22mm, 25.4mm, p2));
+    let bar = cut(rotate(move(box(6mm, 20mm, 3mm), 15mm * cos(between / 2) - 3mm, -10mm, 22.4mm), 0, 0, 1, between / 2),
+                  fuse(post(4.2mm, 22mm, 26mm, p1), post(4.2mm, 22mm, 26mm, p2)));
+
+    // The suns: a tooth of the lower one points at the first planet, so that has a gap there.
+    let low_teeth = gear(18, 0deg, 7.2mm, 12.2mm);
+    let lower = cut(low_teeth, post(10.6mm, 7mm, 13mm));
+    let high_teeth = gear(18, between - 10deg, 17mm, 22mm);
+    let knob = fuse(post(14mm, 21mm, 27mm), post(36mm, 26mm, 31mm));
+    let upper = cut(fuse(high_teeth, knob), post(8.6mm, 16mm, 32mm));
+
+    // The planets mesh with each other where both have teeth, from 13 to 16 mm.
+    let first_teeth = gear(12, 15deg, 7.2mm, 16mm, p1);
+    let first = cut(fuse(first_teeth, post(8mm, 15mm, 22mm, p1)), post(5.6mm, 7mm, 23mm, p1));
+    let second_teeth = gear(12, between, 13mm, 22mm, p2);
+    let second = cut(fuse(second_teeth, post(8mm, 4.8mm, 14mm, p2)), post(5.6mm, 4mm, 23mm, p2));
+
+    // What turns on what. The two that are driven have a range; the gears turn the others.
+    let pin = post(12mm, 0.4mm, 4.4mm);
+    pivot(provide(base.carrier, Fit { d: 12mm }, pin), provide(carrier.bore, Fit { d: 12.6mm }, pin), 0deg, 360deg);
+    let pin = post(10mm, 7.2mm, 12.2mm);
+    pivot(provide(base.lower, Fit { d: 10mm }, pin), provide(lower.bore, Fit { d: 10.6mm }, pin), 0deg, 360deg);
+    let pin = post(8mm, 17mm, 31mm);
+    pivot(provide(base.upper, Fit { d: 8mm }, pin), provide(upper.bore, Fit { d: 8.6mm }, pin));
+    let pin = post(5mm, 7.2mm, 22mm, p1);
+    pivot(provide(carrier.first, Fit { d: 5mm }, pin), provide(first.bore, Fit { d: 5.6mm }, pin));
+    let pin = post(5mm, 4.8mm, 22mm, p2);
+    pivot(provide(carrier.second, Fit { d: 5mm }, pin), provide(second.bore, Fit { d: 5.6mm }, pin));
+
+    gear_drive(low_teeth, first_teeth);
+    gear_drive(first_teeth, second_teeth);
+    gear_drive(second_teeth, high_teeth);
+
+    // The stops.
+    let seat = post(10mm, 4.8mm, 6.8mm);
+    glue(provide(base.low, Fit { d: 10mm }, seat), provide(low_ring.bore, Fit { d: 10.2mm }, seat));
+    let seat = post(8mm, 12.6mm, 16.6mm);
+    glue(provide(base.high, Fit { d: 8mm }, seat), provide(high_ring.bore, Fit { d: 8.2mm }, seat));
+    let seat = post(5mm, 31.4mm, 34.4mm);
+    glue(provide(base.top, Fit { d: 5mm }, seat), provide(cap.bore, Fit { d: 5.2mm }, seat));
+    let seat = post(4mm, 22.4mm, 25.4mm, p1);
+    glue(provide(carrier.end1, Fit { d: 4mm }, seat), provide(bar.end1, Fit { d: 4.2mm }, seat));
+    let seat = post(4mm, 22.4mm, 25.4mm, p2);
+    glue(provide(carrier.end2, Fit { d: 4mm }, seat), provide(bar.end2, Fit { d: 4.2mm }, seat));
+
+    return assembly(base, carrier, low_ring, lower, first, high_ring, second, bar, upper, cap);
+}

@@ -1,0 +1,50 @@
+struct Seat { d: Length }
+/// In the frame of the path at the carriage's home, the local +Z up.
+fn up(q: Solid, path: Path) -> Solid { return on_path(rotate(q, 1, 0, 0, -90deg), path, 20mm); }
+fn round(d: Length, from: Length, to: Length) -> Solid { return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from); }
+fn cog(n: Count, spin: Angle, wide: Length, from: Length) -> Solid {
+    return move(rotate(spur_gear(1mm, n, 20deg, wide), 0, 0, 1, spin), 0mm, 0mm, from);
+}
+fn main() {
+    process fdm;
+    let path = segment_path((0mm, 0mm, 0mm), 0deg, [path_line(50mm), path_turn(90mm, 90deg)]);
+    // Two racks beside the carriage, 5 mm further out the upper one: in the bend they pass at different speeds.
+    let low = rack_along(path, 1mm, 20deg, 4mm, (5.5mm, 6mm), (-1, 0), 20mm, 130mm);
+    let high = rack_along(path, 1mm, 20deg, 4mm, (10.5mm, 16mm), (-1, 0), 20mm, 130mm);
+    let web = polygon_profile([(7mm, 4mm), (15mm, 4mm), (15mm, 18mm), (12mm, 18mm), (12mm, 8mm), (7mm, 8mm)]);
+    let track = fuse(sweep(web, path), low, high);
+    let car = up(fuse(move(box(10mm, 4mm, 3mm), -5mm, -2mm, 0mm), round(3mm, 2mm, 40mm)), path);
+    let below = cog(10, 18deg, 4mm, 4mm);
+    let sun_a = cog(18, 0deg, 4mm, 30mm);
+    let left = up(cut(fuse(below, round(6mm, 7mm, 31mm), sun_a), round(3.6mm, 0mm, 50mm)), path);
+    let above = cog(20, 9deg, 4mm, 14mm);
+    let sun_b = cog(18, 17.401600000000002deg, 4mm, 20mm);
+    let right = up(cut(fuse(above, round(12mm, 17mm, 21mm), sun_b), round(6.6mm, 0mm, 50mm)), path);
+    let a = 47.4016deg;
+    let (ax, ay) = (15.3mm, 0mm);
+    let (bx, by) = (15.3mm * cos(a), 15.3mm * sin(a));
+    let arm = fuse(round(12mm, 35mm, 38mm), move(box(15.3mm, 6mm, 3mm), 0mm, -3mm, 35mm),
+        rotate(move(box(15.3mm, 6mm, 3mm), 0mm, -3mm, 35mm), 0, 0, 1, a),
+        move(round(3mm, 25mm, 37mm), ax, ay, 0mm), move(round(3mm, 20mm, 37mm), bx, by, 0mm));
+    let carrier = up(cut(arm, round(3.6mm, 0mm, 50mm)), path);
+    let one = up(move(cut(cog(12, 15.0deg, 8mm, 25.5mm), round(3.6mm, 0mm, 50mm)), ax, ay, 0mm), path);
+    let two = up(move(cut(cog(12, -12.5984deg, 8mm, 20.5mm), round(3.6mm, 0mm, 50mm)), bx, by, 0mm), path);
+    let frame = on_path(cylinder(1mm, 1mm, datum_z()), path, 20mm);
+    let axis = up(round(3mm, 4mm, 38mm), path);
+    let pin_a = up(move(round(3mm, 26mm, 33mm), ax, ay, 0mm), path);
+    let pin_b = up(move(round(3mm, 21mm, 28mm), bx, by, 0mm), path);
+    let pin = Seat { d: 3mm };
+    let bore = Seat { d: 3.6mm };
+    rail_along(track, provide(car.guide, pin, frame), path, 20mm, 120mm);
+    pivot(provide(car.a, pin, axis), provide(left.bore, bore, axis));
+    pivot(provide(car.b, pin, axis), provide(right.bore, bore, axis));
+    pivot(provide(car.c, pin, axis), provide(carrier.bore, bore, axis));
+    pivot(provide(carrier.a, pin, pin_a), provide(one.bore, bore, pin_a));
+    pivot(provide(carrier.b, pin, pin_b), provide(two.bore, bore, pin_b));
+    rack_drive(low, below);
+    rack_drive(high, above);
+    gear_drive(sun_a, one);
+    gear_drive(one, two);
+    gear_drive(two, sun_b);
+    emit assembly(track, car, left, right, carrier, one, two);
+}

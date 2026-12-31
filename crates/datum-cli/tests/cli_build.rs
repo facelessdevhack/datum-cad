@@ -4093,8 +4093,11 @@ fn main() {
         "let _ = box(1mm, 1mm, 1mm);",
         "emit box(1mm, 1mm, 1mm);",
     ] {
-        let (_, said) = command_on(&TRAIN.replace("AFTER", after), "verify");
-        assert_eq!(said.matches("[W0420]").count(), 1, "{after}: {said}");
+        for command in ["verify", "check", "assembly"] {
+            let (_, said) = command_on(&TRAIN.replace("AFTER", after), command);
+            let count = said.matches("[W0420]").count();
+            assert_eq!(count, 1, "{command}, {after}: {said}");
+        }
     }
 }
 

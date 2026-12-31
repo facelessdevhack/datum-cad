@@ -156,13 +156,15 @@ impl Machine<'_> {
         if ranged.is_empty() {
             return Vec::new();
         }
-        let base_values = crate::mechanism::joint_values(design, graph, self.base);
+        let geared = crate::mechanism::geared_pivots(design, graph);
+        let base_values = crate::mechanism::values_of(design, graph, self.base, &geared);
         let posing = drives::Posing {
             design,
             actual: design,
             graph,
             base: self.base,
             finished: Some(self.model),
+            geared: &geared,
         };
         let choose = |most| drives::choose(&posing, &ranged, &base_values, most);
         let (mut motions, left_out) = choose(MAX_SETTLED_SWEEPS);
@@ -194,12 +196,14 @@ impl Machine<'_> {
                 };
                 let at_home = (&self.base.placements[..], &world[..]);
                 let coords = &self.base.coords;
-                let path = PathSweep::of_mechanism(design, graph, at_home, coords, j, &held, true);
+                let path =
+                    PathSweep::of_mechanism(design, graph, at_home, coords, (j, &[j]), &held, true);
                 refine(
                     &mut qs,
                     &mut poses,
                     &|q| posing.at(&drive.route, q),
                     &|u, a, b| step_travel(&boxes, &path, u, a, b),
+                    super::MAX_SAMPLES,
                 );
                 let halves: Vec<f64> = qs.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
                 qs.extend(halves);

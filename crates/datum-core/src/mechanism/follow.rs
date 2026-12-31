@@ -255,7 +255,7 @@ impl<'a> Leg<'a> {
         mut to: Vec<Vec<f64>>,
         cuts: Vec<Option<(f64, f64)>>,
     ) -> Leg<'a> {
-        // A `rack_drive`n pivot is no unknown: its coordinate follows its rail's.
+        // A pivot that a rack or other gears turn is no unknown.
         for c in &walk.couplings {
             if let Some(f) = fixed.get_mut(c.pivot).and_then(|v| v.first_mut()) {
                 *f = true;
@@ -383,25 +383,7 @@ impl<'a> Leg<'a> {
     fn felt_by(&self, joint: usize) -> Vec<usize> {
         #[cfg(test)]
         FELT_BY.with(|n| n.set(n.get() + 1));
-        let driven = |j: usize| {
-            let mut all = self.walk.couplings.iter();
-            all.any(|c| c.rail == joint && c.pivot == j)
-        };
-        let mut felt = vec![false; self.walk.cuts.len()];
-        for (k, e) in self.walk.tree.iter().enumerate() {
-            if !matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if j == joint || driven(j)) {
-                continue;
-            }
-            let mut below = vec![false; self.walk.n];
-            below[e.child] = true;
-            for e in &self.walk.tree[k + 1..] {
-                below[e.child] |= below[e.parent];
-            }
-            for (felt, c) in felt.iter_mut().zip(&self.walk.cuts) {
-                *felt |= below[c.member_a] != below[c.member_b];
-            }
-        }
-        (0..felt.len()).filter(|&c| felt[c]).collect()
+        self.walk.felt_by(joint)
     }
 
     /// The same motion with nothing but the loops the drivers move, directly or through another

@@ -38,6 +38,13 @@ use crate::ir::{ConnectorKind, Design};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+/// How far (mm) past the place where it touches a stop a part is in its material, and how often the way between two
+/// samples is halved to find that place.
+const PAST_TOUCH_MM: f64 = 0.05;
+const TOUCH_HALVINGS: usize = 8;
+/// What is said of the angles that the gears of its train may keep a part from.
+const IN_ITS_MATE: &str = "it is not shown that its gears stay in their mates and keep it from that angle, wherever their \
+     play and the ways along their pins let them be";
 /// Up to which parts of its way a slide is certified, one after the other.
 const CERTIFIED: [f64; 3] = [0.25, 0.5, 1.0];
 /// What is said of a `rail` that is taken at its word for its turn.
@@ -118,6 +125,8 @@ pub(super) struct AxialShared {
     /// Every sampled and every certified slide so far: a carriage on several parallel guides (a
     /// yoke on three legs) makes one claim per guide, and each slides the same body the same way.
     sweeps: BTreeMap<SlideKey, Sampled>,
+    /// Where on such a way (mm) one stop is touched.
+    touched: BTreeMap<SlideKey, f64>,
     /// And over how much of it (mm) at least the answer stays the same.
     ways: BTreeMap<SlideKey, (Way, f64)>,
     /// The angles each mechanism connector can take, once they were asked for.
@@ -130,6 +139,67 @@ pub(super) struct AxialShared {
     pub(super) nests: super::nest::Lifted,
     /// What holds a member on the guide of a mechanism connector.
     caged: BTreeMap<(usize, usize), Caged>,
+    /// The claims on the pins of a machine with gears, and the angles that its trains give it ([`super::meshed`]), once
+    /// they were asked for.
+    in_trains: Vec<(usize, RetentionClaim)>,
+    trains: Option<super::meshed::Trains>,
+}
+
+impl AxialShared {
+    pub(super) fn of(in_trains: &[(usize, RetentionClaim)]) -> AxialShared {
+        AxialShared {
+            in_trains: in_trains.to_vec(),
+            ..AxialShared::default()
+        }
+    }
+}
+
+/// How far a claimant gets on its pin, if it is held both ways: along `d` (mm, least and most) and to the side.
+pub(super) struct OnItsPin {
+    pub d: [f64; 3],
+    pub along: [f64; 2],
+    pub aside: f64,
+}
+
+/// [`OnItsPin`] of the claimant `member` with its hub at any of the angles `turns` on the pin.
+pub(super) fn on_its_pin(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    (member, claim): (usize, &RetentionClaim),
+    turns: Vec<Arc>,
+) -> Option<OnItsPin> {
+    let ci = claim.connector;
+    if shared.turns.insert(ci, turns.clone()) != Some(turns) {
+        shared.caged.retain(|of, _| of.0 != ci);
+    }
+    let own = scene.body(member);
+    let mut theirs = scene.body(claim.partner);
+    theirs.retain(|&m| scene.cluster[m] != scene.cluster[member]);
+    let mut traced = own.clone();
+    traced.retain(|&m| m == member || !scene.is_untraced(m));
+    caged(
+        scene,
+        backend,
+        shared,
+        (member, claim),
+        (&traced, &own, &theirs),
+    );
+    let known = shared.caged.get(&(ci, member))?;
+    let d = known.d;
+    let [Held::By(_, on, room, _), Held::By(_, back, other, _)] = &known.ways else {
+        return None;
+    };
+    let along = [-back, *on];
+    let mut aside = room.play.max(other.play);
+    // (The room is larger than the play as a rule.)
+    if let Some(on) = pin_in_bore(scene, backend, shared, ci) {
+        let z = on.rod.frame().z_axis();
+        let up = ((0..3).map(|i| z[i] * d[i]).sum::<f64>() > 0.0) == (member != on.inner);
+        let hub = if up { along } else { [-along[1], -along[0]] };
+        aside = on.rod.play_over(hub).map_or(aside, |play| play.min(aside));
+    }
+    Some(OnItsPin { d, along, aside })
 }
 
 /// What holds a claimant on its guide along `d`, and the other way ([`cage`]).
@@ -660,6 +730,14 @@ fn caged(
     (way, known.ways.iter().all(Held::is_held))
 }
 
+/// Along `d`, or the other way.
+fn drawn_way(d: [f64; 3], k: usize) -> [f64; 3] {
+    match k {
+        0 => d,
+        _ => cage::direction(d.map(|v| -v)),
+    }
+}
+
 /// [`caged`], along the claim and the other way.
 fn both_ways(
     scene: &Scene,
@@ -674,7 +752,8 @@ fn both_ways(
     let rail = matches!(conn.kind, ConnectorKind::Rail { .. });
     let pivot = matches!(conn.kind, ConnectorKind::Pivot { .. });
     let d = cage::direction(claim.axis);
-    let drawn = [d, cage::direction(d.map(|v| -v))]
+    let drawn = [0, 1]
+        .map(|k| drawn_way(d, k))
         .map(|d| drawn(scene, backend, shared, (traced, own, theirs), d));
     if drawn.iter().all(|drawn| drawn.found == Way::Clear) {
         return None;
@@ -682,10 +761,27 @@ fn both_ways(
     let mut theirs = theirs.to_vec();
     theirs.retain(|&m| !scene.is_untraced(m));
     let stops = [0, 1].map(|k| in_order(scene, &drawn[k].sampled.stops, drawn[k].met));
+    // (The samples are far apart. How far a gear gets out of its mate has to be known better.)
+    let mut met = drawn.each_ref().map(|drawn| drawn.met);
+    if !scene.graph.gears.is_empty() {
+        for (k, met) in met.iter_mut().enumerate() {
+            let d = drawn_way(d, k);
+            let Some((stop, at)) = met else {
+                continue;
+            };
+            let ask = slide_key((traced, &[*stop]), d, *at);
+            let known = shared.touched.get(&ask).copied();
+            let touch = known.unwrap_or_else(|| {
+                touches(scene, backend, (traced, *stop), d, (*at, TOUCH_HALVINGS))
+            });
+            shared.touched.insert(ask, touch);
+            *at = at.min(touch + PAST_TOUCH_MM);
+        }
+    }
     let way = |k: usize| {
         let stops = Stops {
             parts: &stops[k],
-            from: drawn[k].met.map_or(0.0, |m| m.1),
+            from: met[k].map_or(0.0, |m| m.1),
             to: drawn[k].to,
         };
         Some(stops).filter(|s| drawn[k].found != Way::Clear && !s.parts.is_empty())
@@ -1012,12 +1108,19 @@ fn past_it(
     let hub = member != on.inner;
     let t0 = std::time::Instant::now();
     let turns = turns_of(scene, backend, shared, claim.connector);
-    let mut all = WayRound::new(
-        (on.rod.frame(), hub),
-        (asked.moving, &stops),
-        (claim.axis, to),
-        turns.clone(),
-    );
+    // The angles that its gears give it as they are drawn, where it is not shown that they hold it there: loose at one of
+    // these it is loose, past them it may be.
+    let trains = shared.trains.as_ref();
+    let in_mesh = trains.and_then(|trains| trains.unshown(scene, claim.connector));
+    let round = |turns: &Vec<Arc>| {
+        WayRound::new(
+            (on.rod.frame(), hub),
+            (asked.moving, &stops),
+            (claim.axis, to),
+            turns.clone(),
+        )
+    };
+    let mut all = round(in_mesh.as_ref().unwrap_or(&turns));
     // (That something not drawn stops the turn of a `rail` may be so: it is not loose.)
     let by_its_word = matches!(joint, Some(ConnectorKind::Rail { .. })) && turns == [ANY];
     let joint = joint.map_or("joint", |kind| kind.name());
@@ -1027,16 +1130,23 @@ fn past_it(
         backend,
         seen: &mut shared.seen,
     };
-    let turns = all.free_turns(&mut source, (0.0, to));
-    for (turn, way) in turns {
+    let mut free = all.free_turns(&mut source, (0.0, to));
+    let certain = in_mesh.is_some().then_some(free.len());
+    if in_mesh.is_some() {
+        all = round(&turns);
+        free.extend(all.free_turns(&mut source, (0.0, to)));
+    }
+    for (k, (turn, way)) in free.into_iter().enumerate() {
         let by_so_much = all.written(turn);
         let way = way.map_or_else(|| all.turns_to(turn), |stop| Err(Some(stop)));
         let by = format!(
             "with its `{joint}` turned by {:.1}deg",
             by_so_much.to_degrees()
         );
-        if by_its_word {
-            let why = format!("{runs}, but {by} nothing is seen in its way, and {UNSHOWN}");
+        let past_its_gears = certain.is_some_and(|certain| k >= certain);
+        if by_its_word || past_its_gears {
+            let unshown = if past_its_gears { IN_ITS_MATE } else { UNSHOWN };
+            let why = format!("{runs}, but {by} nothing is seen in its way, and {unshown}");
             kept = Some((why, Passes::Turned(by_so_much)));
             break;
         }
@@ -1096,6 +1206,12 @@ fn turns_of(
     shared: &mut AxialShared,
     ci: usize,
 ) -> Vec<Arc> {
+    if !shared.in_trains.is_empty() && shared.trains.is_none() {
+        let claims = std::mem::take(&mut shared.in_trains);
+        let trains = super::meshed::trains(scene, backend, shared, &claims);
+        shared.in_trains = claims;
+        shared.trains = Some(trains);
+    }
     if let Some(known) = shared.turns.get(&ci) {
         return known.clone();
     }
@@ -1110,7 +1226,9 @@ fn turns_of(
         names: Vec::new(),
         ..*scene
     };
-    let turns = turns::of(&scene, ci);
+    let none = BTreeMap::new();
+    let held = shared.trains.as_ref().map_or(&none, |t| &t.held);
+    let turns = turns::of(&scene, ci, held);
     shared.turns.insert(ci, turns.clone());
     turns
 }
@@ -1282,16 +1400,17 @@ fn common(
     most
 }
 
-/// After how much (mm) along `d` the body `own`, as it is drawn, touches part `stop`, which it has run into after `to`.
+/// After how much (mm) along `d` the body `own`, as it is drawn, touches part `stop`, which it has run into after `to`:
+/// that way is halved so many times.
 pub(super) fn touches(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
     (own, stop): (&[usize], usize),
     d: [f64; 3],
-    to: f64,
+    (to, halvings): (f64, usize),
 ) -> f64 {
     let (mut clear, mut into) = (0.0, to);
-    for _ in 0..20 {
+    for _ in 0..halvings {
         let at = 0.5 * (clear + into);
         let shared = common(scene, backend, (own, &[stop]), d.map(|x| x * at));
         // (Little enough that they still count as apart where they stand.)
