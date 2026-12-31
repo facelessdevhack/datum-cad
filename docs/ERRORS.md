@@ -1111,7 +1111,9 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   the way within two modules shows nothing. (In a machine with a `gear_drive` no rack is taken to hold its pinion.) Where the part
   comes out of its mate altogether, the stop is told to let it off (`NOT RETAINED`). Make the stop reach all round, or farther
   over the part, leave the part less way along its pin and the carriage less play, hold the part at both ends of its bore, or
-  make the gears wider.
+  make the gears wider. (Not asked: what a part meets only where a gear or pinion stands off its drawn height in the play of
+  its pin, such as a rib in the gaps of a rack above the pinion. Neither the sweeps nor the look at the teeth of gears on
+  parallel shafts move a part along its pin.)
 - ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
