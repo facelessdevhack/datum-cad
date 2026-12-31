@@ -159,14 +159,54 @@ impl GearTeeth {
             dedendum: r.addendum,
             ..r
         };
-        let half_space = self.quarter_pitch() + self.backlash / (2.0 * r.pitch);
-        let teeth = [self.teeth, drawn];
-        outline(&spaces, teeth, self.pressure_angle, half_space, true)
+        outline(&spaces, [self.teeth, drawn], &self.drawn_flank(), true)
+    }
+
+    fn drawn_flank(&self) -> DrawnFlank {
+        let r = self.radii();
+        let [inner, outer] = [r.addendum.min(r.dedendum), r.addendum.max(r.dedendum)];
+        let outward = GearRadii {
+            addendum: outer,
+            dedendum: inner,
+            ..r
+        };
+        drawn_flank(
+            &outward,
+            self.pressure_angle,
+            self.half_on_pitch(),
+            self.ring,
+        )
+    }
+
+    /// The flank of the tooth (in a ring: the space) on `+X` that lies on the side of `+Y`, as it is drawn: the corners of
+    /// its flats, from the greatest radius to the least. All of it is an involute.
+    pub fn flank(&self) -> Vec<[f64; 2]> {
+        let corners = self.drawn_flank().corners;
+        let there = corners.iter().take_while(|c| c.1 > 0.0);
+        let mut flank: Vec<[f64; 2]> = there.map(|c| polar(c.0, c.1).into()).collect();
+        flank.reverse();
+        flank
+    }
+
+    /// The angle (rad) from the middle of a tooth (in a ring: of a space) to where its exact flank leaves the base circle.
+    pub fn half_at_base(&self) -> f64 {
+        self.half_on_pitch() + inv(self.pressure_angle)
+    }
+
+    /// The angle (rad) by which its teeth turn on each mm going up.
+    pub fn turn_per_mm(&self) -> f64 {
+        self.helix_angle.tan() / self.radii().pitch
     }
 
     /// How far (rad) it turns over its width: [`helix_twist`].
     pub fn twist(&self) -> f64 {
         helix_twist(self.width, self.helix_angle, self.radii().pitch)
+    }
+
+    /// Half of the angle (rad) of a tooth, in a ring of a space, on the pitch circle.
+    fn half_on_pitch(&self) -> f64 {
+        let thinner = self.backlash / (2.0 * self.radii().pitch);
+        self.quarter_pitch() + if self.ring { thinner } else { -thinner }
     }
 
     /// Half of the angle (rad) of a tooth, and of a space, on the pitch circle without backlash.
@@ -250,8 +290,7 @@ impl GearTeeth {
         let teeth = self.teeth;
         let angle = self.pressure_angle.to_degrees();
         let r = self.radii();
-        let half_space = self.quarter_pitch() + self.backlash / (2.0 * r.pitch);
-        let half_at_root = half_space - self.narrower_at(r.dedendum);
+        let half_at_root = self.half_on_pitch() - self.narrower_at(r.dedendum);
         if 2.0 * r.dedendum * half_at_root < LEAST_MM {
             return Err(format!(
                 "the spaces of a ring gear with {teeth} teeth at a pressure angle of {angle:.4}° close before \
@@ -283,12 +322,84 @@ impl GearTeeth {
         (0.1 * self.width).max(1.0)
     }
 
+    /// The copies of its outline that it is built from, one above the other. `None`: it is not twisted.
+    fn copies(&self) -> Option<Copies> {
+        let (foot, height, turn, twist) = if self.ring {
+            let past = self.past();
+            let (height, per_mm) = (self.width + 2.0 * past, self.twist() / self.width);
+            (-past, height, -per_mm * past, per_mm * height)
+        } else {
+            (0.0, self.width, 0.0, self.twist())
+        };
+        // (Less than that is drawn straight: `gear_prism`.)
+        (twist.abs() >= 1e-9).then(|| {
+            let layers = layers(twist);
+            let each = twist / layers;
+            Copies {
+                foot,
+                height: height / layers,
+                layers,
+                turn,
+                each,
+                larger: if self.ring {
+                    1.0 / (each / 2.0).cos()
+                } else {
+                    1.0
+                },
+            }
+        })
+    }
+
+    /// Its section at height `z` (mm) as it is built: flats lie between turned copies of the outline, and a flat between
+    /// `P` and `P` turned by `d` cuts every circle about the axis alike, so the whole outline shrinks there.
+    pub fn section(&self, z: f64) -> Section {
+        let Some(c) = self.copies() else {
+            return Section {
+                scale: 1.0,
+                turn: 0.0,
+            };
+        };
+        let up = ((z - c.foot) / c.height).clamp(0.0, c.layers);
+        let below = up.floor().min(c.layers - 1.0);
+        let part = up - below;
+        let (sin, cos) = c.each.sin_cos();
+        let (x, y) = (1.0 - part + part * cos, part * sin);
+        Section {
+            scale: c.larger * x.hypot(y),
+            turn: c.turn + below * c.each + y.atan2(x),
+        }
+    }
+
+    /// The radii (mm) that its flanks have at every height as it is built: the least and the greatest.
+    pub fn flank_reach(&self) -> [f64; 2] {
+        let flank = self.flank();
+        let r = |p: Option<&[f64; 2]>| p.map_or(0.0, |p| p[0].hypot(p[1]));
+        let [least, most] = self.scales();
+        [r(flank.last()) * most, r(flank.first()) * least]
+    }
+
+    /// How far (mm, at most) its flanks as built stand behind those of its numbers, but for the flats that every gear has
+    /// ([`Self::outline`]). (The normal of a flank passes the axis at the base radius, so a section that is smaller by a
+    /// part `p` stands back by `p` of the way along the normal.)
+    pub fn stands_back(&self) -> f64 {
+        let r = self.radii();
+        let along = |radius: f64| (radius * radius - r.base * r.base).max(0.0).sqrt();
+        let [least, most] = self.scales();
+        (1.0 - least).max(most - 1.0) * along(r.addendum.max(r.dedendum))
+    }
+
+    /// The least and the greatest [`Section::scale`] over its width.
+    pub fn scales(&self) -> [f64; 2] {
+        self.copies()
+            .map_or([1.0; 2], |c| [c.larger * (c.each / 2.0).cos(), c.larger])
+    }
+
     fn opening_round(&self, drawn: u32) -> Opening {
         let past = self.past();
         let height = self.width + 2.0 * past;
         let per_mm = self.twist() / self.width;
         let twist = per_mm * height;
-        let layers = (twist.abs() / LAYER_RAD).ceil().max(2.0);
+        let layers = layers(twist);
         // Half way between two copies of the outline the walls stand this much nearer to the axis.
         let nearer = (twist / layers / 2.0).cos();
         Opening {
@@ -303,6 +414,29 @@ impl GearTeeth {
             turn: -per_mm * past,
         }
     }
+}
+
+/// How many layers lie between the copies of an outline that turns by `twist` (rad) in all.
+fn layers(twist: f64) -> f64 {
+    (twist.abs() / LAYER_RAD).ceil().max(2.0)
+}
+
+/// The turned copies of an outline, the lowest one at `z = foot`, turned by `turn`: one every `height` mm, `each` rad
+/// further, all `larger` times as large as the outline.
+struct Copies {
+    foot: f64,
+    height: f64,
+    layers: f64,
+    turn: f64,
+    each: f64,
+    larger: f64,
+}
+
+/// A section of a gear as it is built: its [`GearTeeth::outline`] made `scale` times as large and turned by `turn` (rad).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Section {
+    pub scale: f64,
+    pub turn: f64,
 }
 
 /// The teeth and the hole of a ring gear as one body: `outline` drawn up by `height` and turned by `twist` on the way,
@@ -330,20 +464,21 @@ pub fn involute_profile(
     let teeth = teeth.max(1);
     let r = gear_radii(module, teeth, pressure_angle);
     let half_tooth = PI / (2.0 * teeth as f64) - backlash / (2.0 * r.pitch);
-    outline(&r, [teeth; 2], pressure_angle, half_tooth, false)
+    let flank = drawn_flank(&r, pressure_angle, half_tooth, false);
+    outline(&r, [teeth; 2], &flank, false)
 }
 
-/// The first `drawn` of `teeth` teeth that point outward from `r.dedendum` to `r.addendum` as a CCW outline, closed where
-/// all are drawn; `half_pitch` (rad): half of one on the pitch circle. Its corners lie on the exact curves; `outside`: its flats touch them from outside.
-fn outline(
-    r: &GearRadii,
-    [teeth, drawn]: [u32; 2],
-    pressure_angle: f64,
-    half_pitch: f64,
-    outside: bool,
-) -> Vec<(f64, f64)> {
-    let teeth = teeth.max(1);
-    let z = teeth as f64;
+/// One flank as it is drawn: 14 flats between corners `(radius, angle from the middle of the tooth)`, root to tip.
+struct DrawnFlank {
+    corners: Vec<(f64, f64)>,
+    /// The angles (rad) from the middle of the tooth to its root and to its tip.
+    root: f64,
+    tip: f64,
+}
+
+/// The flank of a tooth that points outward from `r.dedendum` to `r.addendum`; `half_pitch` (rad): half of it on the
+/// pitch circle. Its corners lie on the exact curve; `outside`: its flats touch it from outside.
+fn drawn_flank(r: &GearRadii, pressure_angle: f64, half_pitch: f64, outside: bool) -> DrawnFlank {
     let inv_a = inv(pressure_angle);
 
     // Half-angle from a tooth centreline to its flank at radius `rad` (>= base).
@@ -355,14 +490,11 @@ fn outline(
 
     let r_start = r.base.max(r.dedendum); // the involute exists only at r >= base
     let n_flank = 14; // samples along each involute flank
-    let n_tip = 4; // segments across the tip land arc
-    let n_root = 3; // segments across the root gap arc
 
     // Radii sampled root->tip along a flank.
     let flank_radii: Vec<f64> = (0..=n_flank)
         .map(|i| r_start + (r.addendum - r_start) * (i as f64 / n_flank as f64))
         .collect();
-    let polar = |rad: f64, a: f64| (rad * a.cos(), rad * a.sin());
 
     // How far (rad) the corner at each of these radii goes out: at least as far as the flats beside it lie inside
     // the curve.
@@ -384,11 +516,31 @@ fn outline(
             out[k + 1] = by;
         }
     }
-    let flank: Vec<(f64, f64)> = flank_radii
-        .iter()
-        .zip(out)
-        .map(|(&rad, out)| (rad, psi(rad) + out))
-        .collect();
+    let corners = flank_radii.iter().zip(out);
+    DrawnFlank {
+        corners: corners.map(|(&rad, out)| (rad, psi(rad) + out)).collect(),
+        root: (psi(r_start) + out[0]).max(0.0),
+        tip: psi(r.addendum) + out[n_flank],
+    }
+}
+
+fn polar(rad: f64, a: f64) -> (f64, f64) {
+    (rad * a.cos(), rad * a.sin())
+}
+
+/// The first `drawn` of `teeth` teeth that point outward from `r.dedendum` to `r.addendum` as a CCW outline, closed where
+/// all are drawn, each with `flank` on both sides. `outside`: the flats of its arcs touch them from outside.
+fn outline(
+    r: &GearRadii,
+    [teeth, drawn]: [u32; 2],
+    flank: &DrawnFlank,
+    outside: bool,
+) -> Vec<(f64, f64)> {
+    let z = teeth.max(1) as f64;
+    let r_start = r.base.max(r.dedendum);
+    let n_tip = 4; // segments across the tip land arc
+    let n_root = 3; // segments across the root gap arc
+    let (psi_root, psi_tip) = (flank.root, flank.tip);
     // The corners inside an arc cut into `flats` of this angle (rad).
     let arc_radius = |rad: f64, flat: f64| if outside { rad / flat.cos() } else { rad };
 
@@ -397,14 +549,12 @@ fn outline(
 
     for k in 0..drawn {
         let theta = k as f64 * ang_pitch; // this tooth's centreline angle
-        let psi_root = (psi(r_start) + out[0]).max(0.0);
-        let psi_tip = psi(r.addendum) + out[n_flank];
 
         // Leading (−) flank, root -> tip: polar angle theta − ψ(r), increasing.
         if r.dedendum < r_start {
             pts.push(polar(r.dedendum, theta - psi_root)); // radial root point
         }
-        for &(rad, p) in &flank {
+        for &(rad, p) in &flank.corners {
             if p <= 0.0 {
                 break; // pointed tooth: flanks already met
             }
@@ -419,7 +569,7 @@ fn outline(
             }
         }
         // Trailing (+) flank, tip -> root: polar angle theta + ψ(r), increasing.
-        for &(rad, p) in flank.iter().rev() {
+        for &(rad, p) in flank.corners.iter().rev() {
             if p <= 0.0 {
                 continue;
             }
@@ -587,5 +737,53 @@ mod tests {
             pts_one.len(),
             "zero-tooth is clamped to 1-tooth profile by the math layer"
         );
+    }
+    // Value: protects=a section between two copies of a twisted outline is told as it is built; fails_when=it is taken for
+    // the exact one; why_new=new; seam=GearTeeth::section
+    // Expected: the point half way (a third of the way) along the straight line between two copies of a corner, the copies
+    // as `gear_prism` is told to place them: 0.12 rad apart at most, at least two layers, the lowest at the foot.
+    #[test]
+    fn a_section_is_the_outline_on_the_flats_between_its_copies() {
+        for ring in [false, true] {
+            let gear = GearTeeth {
+                module: 2.0,
+                teeth: 50,
+                pressure_angle: 20f64.to_radians(),
+                width: 60.0,
+                helix_angle: -25f64.to_radians(),
+                backlash: 0.0,
+                ring,
+            };
+            let twist = -60.0 * 25f64.to_radians().tan() / 50.0;
+            let (foot, height) = if ring { (-6.0, 72.0) } else { (0.0, 60.0) };
+            let twist = twist * height / 60.0;
+            let layers = (twist.abs() / 0.12).ceil();
+            let each = twist / layers;
+            let larger = if ring { 1.0 / (each / 2.0).cos() } else { 1.0 };
+            let copy = |k: f64| {
+                let a = foot * -25f64.to_radians().tan() / 50.0 + k * each;
+                [larger * a.cos(), larger * a.sin()]
+            };
+            for (k, part) in [
+                (0.0, 0.0),
+                (1.0, 0.5),
+                (2.0, 1.0 / 3.0),
+                (layers - 1.0, 1.0),
+            ] {
+                let (p, q) = (copy(k), copy(k + 1.0));
+                let at = [0, 1].map(|i| p[i] + part * (q[i] - p[i]));
+                let got = gear.section(foot + (k + part) * height / layers);
+                assert!(
+                    (got.scale * got.turn.cos() - at[0]).abs() < 1e-12,
+                    "{got:?} {at:?}"
+                );
+                assert!(
+                    (got.scale * got.turn.sin() - at[1]).abs() < 1e-12,
+                    "{got:?} {at:?}"
+                );
+                let [least, most] = gear.scales();
+                assert!(got.scale > least - 1e-12 && got.scale < most + 1e-12);
+            }
+        }
     }
 }

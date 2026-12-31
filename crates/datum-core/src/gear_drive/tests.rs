@@ -6,16 +6,27 @@ fn pair(module: f64, angle: f64, teeth: [u32; 2]) -> GearDrive {
     let gear = |side: usize| Gear {
         shape: ShapeId(side),
         operand: ShapeId(side),
-        module,
-        pressure_angle: angle.to_radians(),
-        teeth: teeth[side],
-        width: [4.0, 6.0][side],
-        backlash: 0.0,
+        form: GearTeeth {
+            module,
+            teeth: teeth[side],
+            pressure_angle: angle.to_radians(),
+            width: [4.0, 6.0][side],
+            helix_angle: 0.0,
+            backlash: 0.0,
+            ring: false,
+        },
     };
     GearDrive {
         gears: [gear(0), gear(1)],
         span: Span::new(0, 0),
     }
+}
+
+/// The same with gear `side` a ring gear.
+fn in_ring(side: usize, module: f64, teeth: [u32; 2]) -> GearDrive {
+    let mut of = pair(module, 20.0, teeth);
+    of.gears[side].form.ring = true;
+    of
 }
 
 /// The profiles of two gears `distance` apart on X, each turned about its middle: do they overlap?
@@ -25,7 +36,7 @@ fn outlines_cross(of: &GearDrive, distance: f64, turns: [f64; 2]) -> bool {
         let (s, c) = turns[side].sin_cos();
         let x = [0.0, distance][side];
         of.gears[side]
-            .profile()
+            .outline()
             .into_iter()
             .map(|(px, py)| [x + c * px - s * py, s * px + c * py])
             .collect()
@@ -57,19 +68,28 @@ fn outlines_cross(of: &GearDrive, distance: f64, turns: [f64; 2]) -> bool {
 // seam=none
 #[test]
 fn the_play_and_the_phase_are_those_of_the_drawn_teeth() {
-    for (teeth, over, first, thinner) in [
-        ([20, 30], 0.10, 0.0, [0.0; 2]),
-        ([20, 30], 0.30, 0.11, [0.0; 2]),
-        ([17, 24], 0.20, 0.23, [0.0; 2]),
-        ([40, 25], 0.05, -0.31, [0.0; 2]),
-        ([20, 30], 0.0, 0.11, [0.1, 0.06]),
-        ([17, 24], 0.15, 0.23, [0.0, 0.2]),
+    for (ring, teeth, over, first, thinner) in [
+        // (In a ring gear closer is looser. The ring is the first gear and then the second one.)
+        (Some(0), [60, 24], -0.10, 0.0, [0.0; 2]),
+        (Some(0), [60, 25], -0.30, 0.11, [0.0; 2]),
+        (Some(1), [24, 60], -0.15, -0.21, [0.0; 2]),
+        (Some(1), [21, 61], 0.0, 0.31, [0.12, 0.05]),
+        (Some(0), [50, 20], 0.1, 0.31, [0.15, 0.1]),
+        (None, [20, 30], 0.10, 0.0, [0.0; 2]),
+        (None, [20, 30], 0.30, 0.11, [0.0; 2]),
+        (None, [17, 24], 0.20, 0.23, [0.0; 2]),
+        (None, [40, 25], 0.05, -0.31, [0.0; 2]),
+        (None, [20, 30], 0.0, 0.11, [0.1, 0.06]),
+        (None, [17, 24], 0.15, 0.23, [0.0, 0.2]),
         // (Closer than the pitch circles, which only thinner teeth can be.)
-        ([40, 25], -0.1, -0.31, [0.15, 0.1]),
+        (None, [40, 25], -0.1, -0.31, [0.15, 0.1]),
     ] {
-        let mut of = pair(1.0, 20.0, teeth);
+        let mut of = match ring {
+            Some(side) => in_ring(side, 1.0, teeth),
+            None => pair(1.0, 20.0, teeth),
+        };
         for (gear, thinner) in of.gears.iter_mut().zip(thinner) {
-            gear.backlash = thinner;
+            gear.form.backlash = thinner;
         }
         let distance = of.nominal_distance() + over;
         // The second gear is drawn at an arbitrary angle and repaired by what is read.
@@ -101,7 +121,13 @@ fn the_play_and_the_phase_are_those_of_the_drawn_teeth() {
                 }
                 0.5 * (lo + hi)
             });
-            let working = distance * f64::from(teeth[1]) / f64::from(teeth[0] + teeth[1]);
+            let [own, other] = teeth.map(f64::from);
+            let rolling = if ring.is_some() {
+                (other - own).abs()
+            } else {
+                other + own
+            };
+            let working = distance * other / rolling;
             let measured = (free[0] + free[1]) * working;
             // (The flanks are drawn as 14 chords.)
             let error = (measured - read.play).abs();
@@ -128,7 +154,7 @@ fn the_contact_ratio_is_the_one_of_the_tables() {
         ([30, 60], 0.25, 1.47647),
     ] {
         let of = pair(1.0, 20.0, teeth);
-        let got = of.contact_ratio(of.nominal_distance() + over);
+        let got = of.contact_ratio(of.nominal_distance() + over, 4.0);
         assert!(
             (got - expected).abs() < 2e-3,
             "{teeth:?} {over}: {got}, {expected}"
@@ -136,7 +162,28 @@ fn the_contact_ratio_is_the_one_of_the_tables() {
     }
     // A gear of ten teeth has no flank below its base circle: less than the tangent form says.
     let small = pair(1.0, 20.0, [10, 20]);
-    assert!(small.contact_ratio(small.nominal_distance()) < 1.45);
+    assert!(small.contact_ratio(small.nominal_distance(), 4.0) < 1.45);
+    // In a ring gear: z/2pi (tan a - tan aw) of the gear less that of the ring, at its tips.
+    for (teeth, closer, expected) in [
+        ([60, 24], 0.0, 1.97219),
+        ([60, 24], 0.15, 1.8186),
+        ([48, 24], 0.2, 1.8396),
+        ([80, 30], 0.05, 1.88812),
+    ] {
+        for side in [0, 1] {
+            let teeth = if side == 0 {
+                teeth
+            } else {
+                [teeth[1], teeth[0]]
+            };
+            let of = in_ring(side, 1.0, teeth);
+            let got = of.contact_ratio(of.nominal_distance() - closer, 4.0);
+            assert!(
+                (got - expected).abs() < 2e-3,
+                "{teeth:?} {closer}: {got}, {expected}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -234,4 +281,153 @@ fn a_pair_on_one_axis_touches_nowhere() {
         of.pitch(&at(25.0)).expect("a pitch point").point,
         [10.0, 0.0, 0.0]
     );
+}
+
+fn beside(distance: f64, turn: f64) -> [Transform; 2] {
+    let second = Transform::translation(distance, 0.0, 0.0).compose(&rot_z_transform(turn));
+    [Transform::IDENTITY, second]
+}
+
+fn said(of: &GearDrive, distance: f64, turn: f64) -> (&'static str, String) {
+    of.misfit(&beside(distance, turn))
+        .unwrap_or(("", String::new()))
+}
+
+// Value: protects=a ring gear asks for its own distance, and gears that dig in beside the mesh are told with what helps;
+// fails_when=the distance of outer gears is asked, or nothing rolls the outlines; why_new=ring gears are new; seam=misfit
+// Expected: 30 - 9 = 21 mm; the depths of `roll/tests.rs`, worked out outside of datum.
+#[test]
+fn a_ring_gear_says_what_keeps_a_gear_from_meshing_in_it() {
+    let of = in_ring(0, 1.0, [60, 18]);
+    assert_eq!(said(&of, 21.0, 0.0), ("", String::new()));
+    assert_eq!(said(&of, 20.8, 0.0), ("", String::new()));
+    let (code, why) = said(&of, 21.1, 0.0);
+    assert!(
+        code == "E0526" && why.contains("30.0000mm - 9.0000mm = 21.0000mm"),
+        "{why}"
+    );
+    assert!(why.contains("Move the axes closer"), "{why}");
+    let (code, why) = said(&of, 20.4, 0.0);
+    assert!(code == "E0526" && why.contains("do not mesh"), "{why}");
+    // Beside each other these two would stand 39 mm apart.
+    assert_eq!(said(&of, 39.0, 0.0).0, "E0526");
+    // Half a tooth off.
+    assert_eq!(said(&of, 21.0, PI / 18.0).0, "E0527");
+
+    // Seven teeth more dig in whatever the play; 33 in 40 by 0.058 mm.
+    let mut of = in_ring(0, 1.0, [40, 33]);
+    of.gears[1].form.backlash = 0.1;
+    let (code, why) = said(&of, 3.5, 0.0);
+    assert!(code == "E0526" && why.contains("8 teeth more"), "{why}");
+    assert!(why.contains("(32 teeth on it"), "{why}");
+    // 32 in 40 by 0.0098 mm without play, and not at all with some.
+    let mut of = in_ring(0, 1.0, [40, 32]);
+    let (code, why) = said(&of, 4.0, 0.0);
+    assert!(code == "E0526" && why.contains("for want of play"), "{why}");
+    of.gears[1].form.backlash = 0.1;
+    assert_eq!(said(&of, 4.0, 0.0), ("", String::new()));
+}
+
+#[test]
+fn gears_that_mesh_nowhere_are_told_by_their_numbers() {
+    let of = in_ring(0, 1.0, [60, 18]);
+    assert_eq!(of.unlike(), None);
+    let mut two = of.clone();
+    two.gears[1].form.ring = true;
+    assert!(two
+        .unlike()
+        .expect("two rings")
+        .contains("both gears are ring gears"));
+    for inside in [60, 61] {
+        let why = in_ring(1, 1.0, [inside, 60]).unlike().expect("too large");
+        assert!(
+            why.contains("does not go into a ring gear with 60"),
+            "{why}"
+        );
+    }
+    let mut other = of;
+    other.gears[1].form.module = 1.5;
+    assert!(other.unlike().expect("modules").contains("module 1.5mm"));
+}
+
+fn helical(of: GearDrive, degrees: [f64; 2]) -> GearDrive {
+    let mut of = of;
+    for (gear, angle) in of.gears.iter_mut().zip(degrees) {
+        gear.form.helix_angle = angle.to_radians();
+    }
+    of
+}
+
+// Value: protects=helical teeth are judged where both gears have them, also where their faces are not level or one stands on
+// its head; fails_when=the phase is read off the lower faces, or a gear turned over changes its hand; why_new=helical gears
+// are new; seam=GearDrive::geometry
+// Expected: the outlines at three common heights, each turned as far as a helix of that angle turns by hand: free where the
+// repair puts them and crossing just past the play.
+#[test]
+fn helical_teeth_are_in_phase_at_the_common_height() {
+    let spur = |ring: Option<usize>, teeth| match ring {
+        Some(side) => in_ring(side, 1.0, teeth),
+        None => pair(1.0, 20.0, teeth),
+    };
+    for (ring, teeth, over, degrees, lift) in [
+        (None, [20, 30], 0.1, [20.0, -20.0], 0.0),
+        (None, [20, 30], 0.1, [20.0, -20.0], 1.7),
+        (None, [17, 24], 0.2, [-35.0, 35.0], -2.5),
+        (Some(0), [60, 24], -0.15, [15.0, 15.0], 2.2),
+        (Some(1), [24, 60], -0.15, [-30.0, -30.0], -3.1),
+    ] {
+        let of = helical(spur(ring, teeth), degrees);
+        let distance = of.nominal_distance() + over;
+        for upside_down in [false, true] {
+            let frame = |turn: f64| {
+                let up = Transform::translation(distance, 0.0, lift);
+                let over = Transform::rotation(1.0, 0.0, 0.0, PI).expect("an axis");
+                let head = Transform::translation(0.0, 0.0, 6.0).compose(&over);
+                let stood = if upside_down { up.compose(&head) } else { up };
+                stood.compose(&rot_z_transform(turn))
+            };
+            let read = of.geometry(&[rot_z_transform(0.2), frame(0.3)]);
+            let middle = 0.3 + read.repair;
+            let fits = of.geometry(&[rot_z_transform(0.2), frame(middle)]);
+            assert!(fits.phase.abs() < 1e-9);
+            assert!((read.overlap - (4f64.min(6.0 + lift) - lift.max(0.0))).abs() < 1e-9);
+            let per_mm = [0, 1].map(|k| 2.0 * degrees[k].to_radians().tan() / f64::from(teeth[k]));
+            let [low, high] = [lift.max(0.0), 4f64.min(6.0 + lift)];
+            for z in [low, 0.5 * (low + high), high] {
+                let cross_at = |turn: f64| {
+                    let own = 0.2 + per_mm[0] * z;
+                    // (Seen from above a gear on its head turns the other way round, and shows a mirrored outline: that
+                    // of teeth that are alike on both sides.)
+                    let other = match upside_down {
+                        false => turn + per_mm[1] * (z - lift),
+                        true => -(turn + per_mm[1] * (6.0 + lift - z)),
+                    };
+                    outlines_cross(&of, distance, [own, other])
+                };
+                let half = 0.5 * read.play / of.working_radius(1, distance);
+                assert!(!cross_at(middle), "{teeth:?} {degrees:?} {lift} at {z}");
+                assert!(!cross_at(middle + 0.9 * half) && !cross_at(middle - 0.9 * half));
+                assert!(cross_at(middle + 1.2 * half) && cross_at(middle - 1.2 * half));
+            }
+        }
+    }
+}
+
+#[test]
+fn helical_gears_need_the_hand_that_goes_with_their_mate() {
+    let outer = pair(1.0, 20.0, [20, 30]);
+    let ring = in_ring(0, 1.0, [60, 24]);
+    let why = |of: &GearDrive, distance: f64| said(of, distance, 0.0);
+    for (of, distance, right, wrong) in [
+        (&outer, 25.1, [20.0, -20.0], [20.0, 20.0]),
+        (&ring, 17.9, [20.0, 20.0], [20.0, -20.0]),
+        (&outer, 25.1, [0.0, 0.0], [0.0, 15.0]),
+        (&outer, 25.1, [20.0, -20.0], [20.0, -19.0]),
+    ] {
+        let (code, says) = why(&helical(of.clone(), wrong), distance);
+        assert_eq!(code, "E0526", "{says}");
+        let want = format!("Give the second one {:.4}°", right[1]).replace("-0.0", "0.0");
+        assert!(says.replace("-0.0", "0.0").contains(&want), "{says}");
+        assert_ne!(why(&helical(of.clone(), right), distance).0, "E0526");
+    }
 }

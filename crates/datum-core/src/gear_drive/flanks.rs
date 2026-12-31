@@ -2,6 +2,8 @@
 //!
 //! A flank is read in the plane of its radius and its height in the gear's own frame `(r, z)` (mm): what of
 //! the drawn flank is still a face of the part. Whatever is cut off, drilled away or covered is not there.
+//! A helical gear is read as if its teeth were straight: each point is taken back to the outline that its section is
+//! a turned and smaller copy of ([`crate::gear::GearTeeth::section`]).
 
 use super::{Gear, ON_GEAR_MM};
 use crate::assembly::Transform;
@@ -27,40 +29,26 @@ pub(crate) type Flank = Vec<Strip>;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Flanks {
     pub(crate) kinds: Vec<Flank>,
-    /// Per tooth, counted the way the gear turns from the one on its `+X`: which of `kinds` the flank is that
-    /// looks that way, and the one that looks back.
+    /// Per tooth (in a ring per space), counted the way the gear turns from the one on its `+X`: which of `kinds` the
+    /// flank is that lies on that side of it, and the one on the other side.
     pub(crate) of: Vec<[usize; 2]>,
 }
 
 /// A triangle of a flank in `(r, z)`.
 type Piece = [[f64; 2]; 3];
 
-impl Gear {
-    /// The drawn flank of the tooth on `+X` that looks to `+Y`, tip to root, as far as it is an involute.
-    pub(crate) fn flank(&self) -> Vec<[f64; 2]> {
-        let radii = self.radii();
-        let from = radii.base.max(radii.dedendum) - 1e-9;
-        let outline = self.profile();
-        let tooth = &outline[..outline.len() / self.teeth.max(1) as usize];
-        let r = |p: &(f64, f64)| p.0.hypot(p.1);
-        let mut flank: Vec<[f64; 2]> = Vec::new();
-        for [p, q] in tooth.array_windows() {
-            if p.1 > 0.0 && r(p) - r(q) > 1e-9 && r(q) >= from {
-                if flank.is_empty() {
-                    flank.push([p.0, p.1]);
-                }
-                flank.push([q.0, q.1]);
-            }
-        }
-        flank
-    }
-}
-
 impl Flanks {
     /// Read off the finished part's `mesh`, in which the gear's own frame is `at`.
     pub(crate) fn of(gear: &Gear, mesh: &TriMesh, at: &Transform) -> Flanks {
         let own = at.inverse();
-        let points: Vec<[f64; 3]> = mesh.positions.iter().map(|p| own.apply(*p)).collect();
+        let straight = |[x, y, z]: [f64; 3]| {
+            let section = gear.section(z);
+            let (sin, cos) = section.turn.sin_cos();
+            let [x, y] = [cos * x + sin * y, cos * y - sin * x].map(|v| v / section.scale);
+            [x, y, z]
+        };
+        let points: Vec<[f64; 3]> =
+            (mesh.positions.iter().map(|p| straight(own.apply(*p)))).collect();
         let drawn = gear.flank();
         let teeth = gear.teeth.max(1) as usize;
         let pitch = TAU / teeth as f64;
@@ -81,7 +69,7 @@ impl Flanks {
             if let Some(piece) = piece_of(&drawn, [a, b, c].map(|p| (ahead([p[0], p[1]]), p[2]))) {
                 // (Outside is where the flank looks.)
                 let out = ahead([normal[0], normal[1]]);
-                let of = drawn_normal(&drawn);
+                let of = drawn_normal(&drawn).map(|x| if gear.ring { -x } else { x });
                 if dot(normal, normal) > 0.0 && out[0] * of[0] + out[1] * of[1] > 0.0 {
                     let tooth = (tooth as i64).rem_euclid(teeth as i64) as usize;
                     pieces[tooth][usize::from(back)].push(piece);
@@ -93,7 +81,7 @@ impl Flanks {
         let mut kinds: Vec<Flank> = Vec::new();
         let of = pieces.iter().map(|sides| {
             sides.each_ref().map(|pieces| {
-                let flank = strips(pieces, whole);
+                let flank = built(strips(pieces, whole), gear.scales());
                 let known = kinds.iter().position(|k| is_like(k, &flank));
                 known.unwrap_or_else(|| {
                     kinds.push(flank);
@@ -107,10 +95,8 @@ impl Flanks {
 
     /// As drawn, nothing taken away.
     pub(crate) fn drawn(gear: &Gear) -> Flanks {
-        let flank = gear.flank();
-        let r = |p: Option<&[f64; 2]>| p.map_or(0.0, |p| p[0].hypot(p[1]));
         let strip = Strip {
-            r: [r(flank.last()), r(flank.first())],
+            r: gear.flank_reach(),
             z: vec![[0.0, gear.width]],
         };
         Flanks {
@@ -120,7 +106,44 @@ impl Flanks {
     }
 }
 
-/// The way that the drawn flank looks, on the whole (any length).
+/// A flank that was read off a gear with straight teeth, at the radii it has as built: a section is `scales` times as large
+/// (from least to most), so what lies where two strips meet is there at the heights that both have.
+fn built(flank: Flank, [least, most]: [f64; 2]) -> Flank {
+    if least == most {
+        return flank;
+    }
+    let mut out: Flank = Vec::new();
+    for (k, strip) in flank.iter().enumerate() {
+        let r = [strip.r[0] * most, strip.r[1] * least];
+        if let Some(before) = k
+            .checked_sub(1)
+            .map(|k| &flank[k])
+            .filter(|b| b.r[1] == strip.r[0])
+        {
+            let both = before
+                .z
+                .iter()
+                .flat_map(|a| strip.z.iter().map(move |b| (a, b)));
+            let z: Vec<[f64; 2]> = both
+                .map(|(a, b)| [a[0].max(b[0]), a[1].min(b[1])])
+                .filter(|z| z[1] > z[0])
+                .collect();
+            out.push(Strip {
+                r: [strip.r[0] * least, r[0]],
+                z,
+            });
+        }
+        if r[1] > r[0] {
+            out.push(Strip {
+                r,
+                z: strip.z.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// The way that the drawn flank of an outer gear looks, on the whole (any length).
 fn drawn_normal(drawn: &[[f64; 2]]) -> [f64; 2] {
     match (drawn.first(), drawn.last()) {
         (Some(tip), Some(root)) => [tip[1] - root[1], root[0] - tip[0]].map(|x| -x),

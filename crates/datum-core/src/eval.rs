@@ -1597,13 +1597,26 @@ enum Teeth {
     Rack,
 }
 
-/// Why a solid gives no spur gear.
+/// Why a solid gives no gear, or none of the kind that is asked for.
 enum NoGear {
     /// It has so many gears, not one.
     Many(usize),
     Helical,
+    Ring,
     /// A gear without a tooth.
     Bare,
+}
+
+impl NoGear {
+    fn unless_spur(gear: crate::gear_drive::Gear) -> Result<crate::gear_drive::Gear, NoGear> {
+        if gear.ring {
+            Err(NoGear::Ring)
+        } else if gear.helix_angle.abs() > 1e-12 {
+            Err(NoGear::Helical)
+        } else {
+            Ok(gear)
+        }
+    }
 }
 
 /// What a block did: ran to its closing brace, or hit a `return <value>`. This
@@ -13213,7 +13226,7 @@ impl<'a> Evaluator<'a> {
         let found = self.history_picks(operand, at, |me, id| match of {
             Teeth::Rack => me.racks.iter().any(|r| r.0 == id),
             Teeth::Gear => (me.design.shapes.get(id.0))
-                .is_some_and(|s| matches!(s.kind, crate::ir::ShapeKind::Gear { .. })),
+                .is_some_and(|s| crate::gear::GearTeeth::of(&s.kind).is_some()),
         })?;
         Ok(match found[..] {
             [one] => Ok(one),
@@ -13221,7 +13234,7 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// The one spur gear of `operand`.
+    /// The one gear of `operand`, of whatever kind.
     fn gear_of(
         &mut self,
         operand: ShapeId,
@@ -13231,33 +13244,60 @@ impl<'a> Evaluator<'a> {
             Ok(shape) => shape,
             Err(many) => return Ok(Err(NoGear::Many(many))),
         };
-        let Some(crate::ir::ShapeKind::Gear {
-            module,
-            teeth,
-            pressure_angle,
-            width,
-            helix_angle,
-            backlash,
-        }) = self.design.shapes.get(shape.0).map(|s| &s.kind)
-        else {
-            return Err(Abort);
-        };
-        if helix_angle.value.abs() > 1e-12 {
-            return Ok(Err(NoGear::Helical));
-        }
-        let count = teeth.value.round();
-        if !(count >= 1.0 && count <= f64::from(u32::MAX)) {
+        let kind = self.design.shapes.get(shape.0).map(|s| &s.kind);
+        let form = kind.and_then(crate::gear::GearTeeth::of).ok_or(Abort)?;
+        if form.teeth == 0 {
             return Ok(Err(NoGear::Bare));
         }
         Ok(Ok(crate::gear_drive::Gear {
             shape,
             operand,
-            module: module.value,
-            pressure_angle: pressure_angle.value,
-            teeth: count as u32,
-            width: width.value,
-            backlash: backlash.map_or(0.0, |b| b.value),
+            form,
         }))
+    }
+
+    /// Why the gears in `operand` are not the teeth that it has, though they are in its construction.
+    fn other_teeth(&mut self, operand: ShapeId, at: Span) -> EvalOut<Option<&'static str>> {
+        use crate::ir::ShapeKind;
+        let gears = self.history_picks(operand, at, |me, id| {
+            crate::gear::GearTeeth::of(&me.design.shapes[id.0].kind).is_some()
+        })?;
+        let cuts = self.history_picks(operand, at, |me, id| {
+            let kind = &me.design.shapes[id.0].kind;
+            matches!(
+                kind,
+                ShapeKind::Intersect | ShapeKind::Cut | ShapeKind::CutOpt
+            )
+        })?;
+        for id in cuts {
+            let cut = &self.design.shapes[id.0];
+            let has_teeth = |input: &ShapeId, outer: bool| {
+                gears.iter().any(|g| {
+                    let ring = matches!(self.design.shapes[g.0].kind, ShapeKind::RingGear { .. });
+                    !(outer && ring) && crate::seating::is_made_with(&self.design, *input, *g)
+                })
+            };
+            if !crate::seating::is_made_with(&self.design, operand, id) {
+                continue;
+            }
+            if cut.kind == ShapeKind::Intersect {
+                if cut.inputs.iter().filter(|i| has_teeth(i, false)).count() > 1 {
+                    return Ok(Some(
+                        "this gear is made of turned copies of a gear, cut to one another so that its teeth are thinner: \
+                         say so where it is drawn, `backlash` is the last argument of `spur_gear`, `helical_gear` and \
+                         `ring_gear` (how much thinner each tooth is, along the pitch circle)",
+                    ));
+                }
+            } else if let [body, tools @ ..] = &cut.inputs[..] {
+                if !has_teeth(body, false) && tools.iter().any(|t| has_teeth(t, true)) {
+                    return Ok(Some(
+                        "this solid is CUT with a gear, so its teeth have no room for the tips of the gear that runs in \
+                         it: draw it with `ring_gear(module, teeth, pressure_angle, width, outer_d)`",
+                    ));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// `rack_drive(rack, pinion)` — the pinion (a part or feature holding exactly one
@@ -13313,7 +13353,8 @@ impl<'a> Evaluator<'a> {
         else {
             return Err(Abort);
         };
-        let pinion = match self.gear_of(pinion_v, argv[1].1)? {
+        let pinion = self.gear_of(pinion_v, argv[1].1)?;
+        let pinion = match pinion.and_then(NoGear::unless_spur) {
             Ok(gear) => gear,
             Err(why) => {
                 let msg = match why {
@@ -13329,6 +13370,11 @@ impl<'a> Evaluator<'a> {
                     NoGear::Helical => "`rack_drive` rolls a SPUR gear on a straight-toothed \
                                         `rack_along`: this pinion is a helical gear"
                         .into(),
+                    NoGear::Ring => {
+                        "`rack_drive` rolls a `spur_gear` on its rack: this pinion is a ring \
+                                     gear"
+                            .into()
+                    }
                     NoGear::Bare => "the pinion has no teeth".into(),
                 };
                 return bad(self, msg, argv[1].1);
@@ -13538,7 +13584,7 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
-    /// `gear_drive(a, b)`: two solids, each a `spur_gear` or a part with exactly one, that mesh. Only what
+    /// `gear_drive(a, b)`: two solids, each a gear or a part with exactly one, that mesh. Only what
     /// the gears are is read here (`E0526`); how they sit and turn is a matter of the assembly
     /// ([`crate::mechanism::gears`]).
     fn eval_gear_drive(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
@@ -13555,11 +13601,13 @@ impl<'a> Evaluator<'a> {
         for (value, at) in [(a, *at_a), (b, *at_b)] {
             let Some(operand) = value.as_solid() else {
                 let kind = value.kind_name();
-                let msg = format!(
-                    "it takes two solids, each a `spur_gear` or a part with one, found {kind}"
-                );
+                let msg =
+                    format!("it takes two solids, each a gear or a part with one, found {kind}");
                 return bad(self, msg, at);
             };
+            if let Some(why) = self.other_teeth(operand, at)? {
+                return bad(self, why.into(), at);
+            }
             let why = match self.gear_of(operand, at)? {
                 Ok(gear) => {
                     sides.push(gear);
@@ -13568,40 +13616,27 @@ impl<'a> Evaluator<'a> {
                 Err(why) => why,
             };
             let msg = match why {
-                NoGear::Many(0) => "this solid holds no gear: it has no teeth that `spur_gear` made, so \
-                                    it can turn nothing"
+                NoGear::Many(0) => "this solid holds no gear: it has no teeth that `spur_gear`, `helical_gear` or \
+                                    `ring_gear` made, so it can turn nothing"
                     .into(),
                 NoGear::Many(n) => format!(
                     "this solid holds {n} gears: name the one that meshes, before it is joined to the \
                      others"
                 ),
-                NoGear::Helical => {
-                    "this is a helical gear; only spur gears are worked out".into()
-                }
-                NoGear::Bare => "this gear has no teeth".into(),
+                NoGear::Bare | NoGear::Helical | NoGear::Ring => "this gear has no teeth".into(),
             };
             return bad(self, msg, at);
         }
         let gears = [sides[0], sides[1]];
-        let [form_a, form_b] = gears.map(|g| [g.module, g.pressure_angle]);
-        if (0..2).any(|k| (form_a[k] - form_b[k]).abs() > 1e-9) {
-            let show = |[m, angle]: [f64; 2]| {
-                format!("module {}mm, {:.3}°", fmt_mm(m), angle.to_degrees())
-            };
-            let msg = format!(
-                "the first gear has {}, the second {}: gears that mesh have the same module and \
-                 pressure angle",
-                show(form_a),
-                show(form_b)
-            );
-            return bad(self, msg, span);
+        let drive = crate::gear_drive::GearDrive { gears, span };
+        if let Some(why) = drive.unlike() {
+            return bad(self, why, span);
         }
         if self.param_live {
             for (gear, at) in gears.iter().zip([*at_a, *at_b]) {
                 self.pin_tooth_phase(gear.operand, gear.shape, at, span)?;
             }
         }
-        let drive = crate::gear_drive::GearDrive { gears, span };
         self.design.gear_drives.push(drive);
         Ok(Value::Unit)
     }

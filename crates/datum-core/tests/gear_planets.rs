@@ -1,0 +1,191 @@
+//! `gear_drive` with ring gears: what turns, what is refused (kernel-free).
+
+use datum_core::gear_drive::turns_with;
+use datum_core::pipeline::compile;
+
+/// A base, a carrier that turns on it, and on the carrier a planet of 18 teeth in a ring gear of 60 round a sun of 24,
+/// module 1. `held`: which of the two is a piece with the base; the other one has a pivot of its own.
+struct Planetary {
+    held: &'static str,
+    ring: &'static str,
+    sun: &'static str,
+    planet: &'static str,
+    /// How far the planet stands from the axis (mm) and is turned (deg).
+    distance: f64,
+    spin: f64,
+}
+
+const PLAIN: Planetary = Planetary {
+    held: "ring",
+    ring: "ring_gear(1mm, 60, 20deg, 6mm, 76mm, 0deg, 0.05mm)",
+    sun: "rotate(spur_gear(1mm, 24, 20deg, 6mm, 0.05mm), 0, 0, 1, 7.5deg)",
+    planet: "spur_gear(1mm, 18, 20deg, 6mm, 0.05mm)",
+    distance: 21.0,
+    spin: 0.0,
+};
+
+impl Planetary {
+    fn source(&self) -> String {
+        let Planetary {
+            held,
+            ring,
+            sun,
+            planet,
+            distance: d,
+            spin,
+        } = self;
+        let free = if *held == "ring" { "sun" } else { "ring" };
+        format!(
+            "struct Seat {{ d: Length }}\n\
+             fn pin(x: Length) -> Solid {{ return move(cylinder(4mm, 60mm, datum_z()), x, 0mm, -30mm); }}\n\
+             fn bored(s: Solid) -> Solid {{ return cut(s, move(cylinder(4.6mm, 40mm, datum_z()), 0mm, 0mm, -20mm)); }}\n\
+             fn main() {{\n    process fdm;\n    let ring = {ring};\n    let sun = {sun};\n    \
+             let base = fuse(pin(0mm), move(cylinder(76mm, 3mm, datum_z()), 0mm, 0mm, -10mm), {held});\n    \
+             let carrier = fuse(bored(move(cylinder(60mm, 3mm, datum_z()), 0mm, 0mm, 10mm)), pin({d}mm));\n    \
+             let teeth = {planet};\n    let planet = move(rotate(bored(teeth), 0, 0, 1, {spin}deg), {d}mm, 0mm, 0mm);\n    \
+             let free = bored({free});\n    \
+             pivot(provide(base.c, Seat {{ d: 4mm }}, pin(0mm)), provide(carrier.c, Seat {{ d: 4.6mm }}, pin(0mm)), -180deg, 180deg);\n    \
+             pivot(provide(base.f, Seat {{ d: 4mm }}, pin(0mm)), provide(free.f, Seat {{ d: 4.6mm }}, pin(0mm)));\n    \
+             pivot(provide(carrier.p, Seat {{ d: 4mm }}, pin({d}mm)), provide(planet.p, Seat {{ d: 4.6mm }}, pin({d}mm)));\n    \
+             gear_drive(sun, planet);\n    gear_drive(ring, planet);\n    emit assembly(base, carrier, free, planet);\n}}\n"
+        )
+    }
+
+    /// The turns of the free gear and of the planet on its pin for one of the carrier.
+    fn turns(&self) -> [f64; 2] {
+        let source = self.source();
+        let result = compile(&source);
+        assert!(result.accepted(), "{:#?}\n{source}", result.diagnostics);
+        let design = result.design.expect("a design");
+        let graph = datum_core::assembly::build_graph(&design);
+        let [(0, others)] = &turns_with(&design, &graph)[..] else {
+            panic!("{:?}", turns_with(&design, &graph));
+        };
+        let [(1, free), (2, planet)] = others[..] else {
+            panic!("{others:?}");
+        };
+        [free, planet]
+    }
+
+    fn refused(&self, code: &str, says: &[&str]) -> String {
+        let source = self.source();
+        let result = compile(&source);
+        let errors = result.diagnostics.iter();
+        let errors: Vec<_> = errors
+            .filter(|d| d.severity == datum_core::diag::Severity::Error)
+            .collect();
+        let [error] = &errors[..] else {
+            panic!("expected {code} alone, got {errors:#?}\n{source}");
+        };
+        assert_eq!(error.code.as_deref(), Some(code), "{}", error.message);
+        for word in says {
+            let message = &error.message;
+            assert!(message.contains(word), "{word:?} is not in: {message}");
+        }
+        error.message.clone()
+    }
+}
+
+// Value: protects=a ring gear turns its planet the same way, and trains with one turn by Willis; fails_when=the ring is
+// counted as an outer gear; why_new=ring gears are new; seam=Pitch::senses
+// Expected: Willis, (sun - carrier) / (ring - carrier) = -60 / 24; the planet rolls 60 / 18 or 24 / 18 against the carrier.
+#[test]
+fn a_planetary_gearbox_turns_as_willis_has_it() {
+    let near = |got: [f64; 2], want: [f64; 2]| {
+        assert!(
+            (got[0] - want[0]).abs() < 1e-12 && (got[1] - want[1]).abs() < 1e-12,
+            "{got:?}, {want:?}"
+        );
+    };
+    near(PLAIN.turns(), [1.0 + 60.0 / 24.0, -60.0 / 18.0]);
+    let sun_held = Planetary {
+        held: "sun",
+        ..PLAIN
+    };
+    near(sun_held.turns(), [1.0 + 24.0 / 60.0, 24.0 / 18.0]);
+}
+
+#[test]
+fn a_ring_gear_is_asked_for_its_own_distance_phase_and_teeth() {
+    let with = |planet, distance, spin| Planetary {
+        planet,
+        distance,
+        spin,
+        ..PLAIN
+    };
+    // (Both gears of the planet are wrong then: the sun is taken away.)
+    let alone = |of: Planetary, says: &[&str], code: &str| {
+        let source = of.source().replace("gear_drive(sun, planet);", "");
+        let result = compile(&source);
+        let found: Vec<_> = result
+            .diagnostics
+            .iter()
+            .filter_map(|d| d.code.as_deref())
+            .collect();
+        assert!(found.contains(&code), "{found:?} without {says:?}");
+        let error = result
+            .diagnostics
+            .iter()
+            .find(|d| d.code.as_deref() == Some(code))
+            .expect("found");
+        for word in says {
+            assert!(
+                error.message.contains(word),
+                "{word:?} is not in: {}",
+                error.message
+            );
+        }
+    };
+    let planet = PLAIN.planet;
+    alone(
+        with(planet, 21.2, 0.0),
+        &["30.0000mm - 9.0000mm = 21.0000mm", "closer"],
+        "E0526",
+    );
+    alone(with(planet, 21.0, 10.0), &["a tooth on a tooth"], "E0527");
+    alone(
+        with("spur_gear(1mm, 60, 20deg, 6mm)", 21.0, 0.0),
+        &["fewer"],
+        "E0526",
+    );
+    alone(
+        with("spur_gear(1mm, 53, 20deg, 6mm)", 3.5, 0.0),
+        &["8 teeth more"],
+        "E0526",
+    );
+}
+
+// Value: protects=the two forms of the days before `ring_gear` and `backlash` are answered with these words; fails_when=
+// they fall to an error about frames or flanks; why_new=new; seam=eval_gear_drive
+#[test]
+fn a_disc_cut_with_a_gear_and_turned_copies_are_pointed_to_the_words_for_them() {
+    let cut = Planetary {
+        ring: "cut(cylinder(76mm, 6mm, datum_z()), move(spur_gear(1mm, 60, 20deg, 8mm), 0mm, 0mm, -1mm))",
+        ..PLAIN
+    };
+    cut.refused("E0526", &["CUT with a gear", "`ring_gear("]);
+    let copies = "intersect(rotate(spur_gear(1mm, 18, 20deg, 6mm), 0, 0, 1, 0.3deg), \
+                  rotate(spur_gear(1mm, 18, 20deg, 6mm), 0, 0, 1, -0.3deg))";
+    let thinned = Planetary {
+        planet: copies,
+        ..PLAIN
+    };
+    thinned.refused("E0526", &["turned copies", "`backlash`"]);
+    // One gear, cut to itself.
+    let source = PLAIN.source().replace(
+        &format!("let teeth = {};", PLAIN.planet),
+        "let g = spur_gear(1mm, 18, 20deg, 6mm); let teeth = intersect(rotate(g, 0, 0, 1, 0.3deg), rotate(g, 0, 0, 1, -0.3deg));",
+    );
+    let result = compile(&source);
+    let said = result
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0526"));
+    assert!(said.expect("an error").message.contains("`backlash`"));
+    // A gear that a tool of the shape of a gear only touches elsewhere is still that gear.
+    let keyed = Planetary {
+        planet: "cut(spur_gear(1mm, 18, 20deg, 6mm, 0.05mm), move(cylinder(6mm, 2mm, datum_z()), 0mm, 0mm, 5mm))",
+        ..PLAIN
+    };
+    keyed.turns();
+}
