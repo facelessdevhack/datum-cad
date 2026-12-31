@@ -12,7 +12,8 @@
 //! meet. While a machine is mounted this lower bound is what counts ([`Rod::reach_in_bore`]), and where a hub is
 //! OFF its pin is [`Rod::off`]'s question.
 //!
-//! Only sideways moves are judged, not a hub that tilts on its pin.
+//! Only sideways moves are judged there, not a hub that tilts on its pin. How far what is beside a short bore gets to the
+//! side by that is [`Rod::aside_at`]'s question.
 
 use super::body::Body;
 use super::{boxes_overlap, intersect_spans, merge_spans, project};
@@ -54,6 +55,12 @@ const WALL_MM: f64 = 0.3;
 const WALL_GROWTH: f64 = 1.15;
 const WALL_RINGS: i32 = 6;
 const WALL_RAYS: usize = 64;
+/// The rings of [`Rod::closer`]: parts of the pin's radius, mm outside the bore, and the rays of each.
+const CLOSE_PIN: [f64; 3] = [0.998, 0.99, 0.97];
+const CLOSE_WALL_MM: [f64; 3] = [0.005, 0.03, 0.1];
+const CLOSE_RAYS: usize = 64;
+/// How near (mm) to each other two levels are the same.
+const SAME_MM: f64 = 1e-6;
 /// The widest slit of a round bore, in rays ([`Rod::reach_in_bore`]).
 const SLIT_STEPS: usize = 4;
 /// How far (mm) a pin must reach into a bore to be in it at all, and how much wider than an
@@ -103,6 +110,47 @@ pub(super) struct Rod {
     met: Spans,
 }
 
+/// A disc of the pin in a ring of the wall: at which levels (mm along the pin frame's `+Z`) either is as drawn, and how far
+/// (mm) the one gets to the side in the other where both are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hold {
+    pin: (f64, f64),
+    hub: (f64, f64),
+    play: f64,
+}
+
+impl Hold {
+    /// The moves of the hub over which both lie beside each other by more than [`OVERLAP_MM`].
+    fn moves(&self) -> [f64; 2] {
+        let ((a, b), (p, q)) = (self.pin, self.hub);
+        [a - q + OVERLAP_MM, b - p - OVERLAP_MM]
+    }
+
+    /// The levels at which both are with the hub moved by `s`.
+    fn levels(&self, s: f64) -> [f64; 2] {
+        [
+            self.pin.0.max(self.hub.0 + s),
+            self.pin.1.min(self.hub.1 + s),
+        ]
+    }
+
+    /// Whether it says all that `other` says.
+    fn covers(&self, other: &Hold) -> bool {
+        let wider = |a: (f64, f64), b: (f64, f64)| a.0 <= b.0 + SAME_MM && b.1 <= a.1 + SAME_MM;
+        self.play <= other.play && wider(self.pin, other.pin) && wider(self.hub, other.hub)
+    }
+}
+
+/// How far a straight line is from the axis at the level `z` at most that is no farther from it than `low.1` at the level
+/// `low.0` and than `high.1` at `high.0`.
+fn lean(low: (f64, f64), high: (f64, f64), z: f64) -> f64 {
+    let length = high.0 - low.0;
+    if length <= 0.0 {
+        return f64::INFINITY;
+    }
+    (low.1 * (high.0 - z).abs() + high.1 * (z - low.0).abs()) / length
+}
+
 /// How far a pin (a disc of radius `disc`) can move sideways inside points on a circle of radius
 /// `ring` whose widest opening is `2 * half`: until it is stuck in that opening. `None` where it
 /// passes through.
@@ -116,22 +164,76 @@ fn half_opening(ring: f64, steps: usize, n: usize) -> f64 {
     ring * (PI * steps as f64 / n as f64).sin()
 }
 
-/// The disc a full ring of rays in the pin shows: what lies inside the polygon of its rays.
-fn disc(ring: f64) -> f64 {
-    ring * (PI / PIN_RAYS as f64).cos()
+/// The disc a full ring of `n` rays in the pin shows: what lies inside the polygon of its rays.
+fn disc(ring: f64, n: usize) -> f64 {
+    ring * (PI / n as f64).cos()
+}
+
+/// The levels at which each of some rays is in material, from its stretches.
+fn common(rays: impl Iterator<Item = Spans>) -> Spans {
+    rays.reduce(|a, b| intersect_spans(&a, &b))
+        .unwrap_or_default()
+}
+
+/// Rays along the `+Z` of `frame`, all from `start` (mm from its origin), which is outside every part.
+struct Rays<'a> {
+    frame: &'a Transform,
+    start: f64,
+    spent: usize,
+}
+
+impl<'a> Rays<'a> {
+    /// `all`: the boxes of the whole assembly.
+    fn along(frame: &'a Transform, all: &[Option<BBox>]) -> Option<Self> {
+        let z = frame.z_axis();
+        let (lo, hi) = extent(all.iter().flatten(), z)?;
+        let start = lo - dot(frame.trans, z) - 1.0;
+        (start.is_finite() && (hi - lo).is_finite()).then_some(Rays {
+            frame,
+            start,
+            spent: 0,
+        })
+    }
+
+    /// `n` rays round the axis.
+    fn ring(&self, radius: f64, n: usize) -> impl Iterator<Item = [f64; 6]> + 'a {
+        let (frame, start, z) = (self.frame, self.start, self.frame.z_axis());
+        (0..n).map(move |k| {
+            let (s, c) = (TAU * k as f64 / n as f64).sin_cos();
+            let p = frame.apply([radius * c, radius * s, start]);
+            [p[0], p[1], p[2], z[0], z[1], z[2]]
+        })
+    }
+
+    /// The stretches of each of `rays` in the material of `body`. One that cannot be read has none.
+    fn read(
+        &mut self,
+        backend: &mut impl GeometryBackend,
+        body: &Body,
+        rays: Vec<[f64; 6]>,
+    ) -> Option<Vec<Spans>> {
+        let start = self.start;
+        let spans = |t: Option<Vec<f64>>| {
+            let t = t.filter(|t| t.len().is_multiple_of(2)).unwrap_or_default();
+            merge_spans(
+                super::spans_of(&t)
+                    .iter()
+                    .map(|s| (start + s.0, start + s.1))
+                    .collect(),
+            )
+        };
+        let hits = body.hits(backend, &rays, &mut self.spent)?;
+        Some(hits.into_iter().map(spans).collect())
+    }
 }
 
 /// The discs a pin of radius `r` fills, and at which levels, from its rays' stretches in material
 /// (ring by ring).
 fn discs(r: f64, rays: &[Spans]) -> Vec<Disc> {
-    let all = |of: &mut dyn Iterator<Item = usize>| {
-        let each = of.map(|k| rays[k].clone());
-        each.reduce(|a, b| intersect_spans(&a, &b))
-            .unwrap_or_default()
-    };
+    let all = |of: &mut dyn Iterator<Item = usize>| common(of.map(|k| rays[k].clone()));
     let ring = |(n, f): (usize, &f64)| Disc {
         off: 0.0,
-        radius: disc(f * r),
+        radius: disc(f * r, PIN_RAYS),
         slit: 0.0,
         levels: all(&mut (n * PIN_RAYS..(n + 1) * PIN_RAYS)),
     };
@@ -278,45 +380,21 @@ impl Rod {
         radii: (f64, f64),
         all: &[Option<BBox>],
     ) -> Option<Rod> {
-        let z = frame.z_axis();
-        let origin = dot(frame.trans, z);
-        let (lo, hi) = extent(all.iter().flatten(), z)?;
-        // Every ray starts outside every part.
-        let u0 = lo - origin - 1.0;
         let (r_pin, r_bore) = radii;
-        let sound = u0.is_finite() && (hi - lo).is_finite() && r_pin > 0.0 && r_bore > 0.0;
-        if !sound {
+        if !(r_pin > 0.0 && r_bore > 0.0) {
             return None;
         }
-        let ring = |radius: f64, n: usize| {
-            (0..n).map(move |k| {
-                let (s, c) = (TAU * k as f64 / n as f64).sin_cos();
-                let p = frame.apply([radius * c, radius * s, u0]);
-                [p[0], p[1], p[2], z[0], z[1], z[2]]
-            })
-        };
-        let mut spent = 0;
-        let mut read = |body: &Body, rays: Vec<[f64; 6]>| -> Option<Vec<Spans>> {
-            let spans = |t: Option<Vec<f64>>| {
-                let t = t.filter(|t| t.len().is_multiple_of(2)).unwrap_or_default();
-                merge_spans(
-                    super::spans_of(&t)
-                        .iter()
-                        .map(|s| (u0 + s.0, u0 + s.1))
-                        .collect(),
-                )
-            };
-            let hits = body.hits(backend, &rays, &mut spent)?;
-            Some(hits.into_iter().map(spans).collect())
-        };
+        let mut rays = Rays::along(&frame, all)?;
         let r = r_pin.min(r_bore);
-        let in_pin = PIN_RINGS.iter().flat_map(|f| ring(f * r, PIN_RAYS));
-        let in_pin = read(pin, in_pin.chain(ring(0.0, 1)).collect())?;
+        let in_pin = PIN_RINGS.iter().flat_map(|f| rays.ring(f * r, PIN_RAYS));
+        let in_pin = in_pin.chain(rays.ring(0.0, 1)).collect();
+        let in_pin = rays.read(backend, pin, in_pin)?;
         let walls: Vec<f64> = (0..WALL_RINGS)
             .map(|k| (r_bore + WALL_MM) * WALL_GROWTH.powi(k))
             .collect();
-        let in_wall = walls.iter().flat_map(|&w| ring(w, WALL_RAYS));
-        let in_wall = read(hub, in_wall.collect())?;
+        let in_wall = walls.iter().flat_map(|&w| rays.ring(w, WALL_RAYS));
+        let in_wall = in_wall.collect();
+        let in_wall = rays.read(backend, hub, in_wall)?;
         Some(Rod {
             frame,
             radii,
@@ -330,10 +408,56 @@ impl Rod {
         })
     }
 
+    /// The same pin and hub, read close to the wall of either: how far the one gets to the side in the other
+    /// ([`Self::aside_at`]), told to some hundredths of a millimetre where both are round and whole there.
+    pub(super) fn closer(
+        &self,
+        backend: &mut impl GeometryBackend,
+        (pin, hub): (&Body, &Body),
+        all: &[Option<BBox>],
+    ) -> Option<Rod> {
+        let r = self.radii.0.min(self.radii.1);
+        let mut rays = Rays::along(&self.frame, all)?;
+        let rings = CLOSE_PIN.map(|f| f * r);
+        let walls = CLOSE_WALL_MM.map(|w| self.radii.1 + w);
+        let in_pin = rings.iter().flat_map(|&f| rays.ring(f, CLOSE_RAYS));
+        let in_pin = in_pin.collect();
+        let in_pin = rays.read(backend, pin, in_pin)?;
+        let in_wall = walls.iter().flat_map(|&w| rays.ring(w, CLOSE_RAYS));
+        let in_wall = in_wall.collect();
+        let in_wall = rays.read(backend, hub, in_wall)?;
+        let full = |(&f, rays): (&f64, &[Spans])| Disc {
+            off: 0.0,
+            radius: disc(f, CLOSE_RAYS),
+            slit: 0.0,
+            levels: common(rays.iter().cloned()),
+        };
+        Some(Rod {
+            pin: rings
+                .iter()
+                .zip(in_pin.chunks(CLOSE_RAYS))
+                .map(full)
+                .collect(),
+            wall: walls
+                .iter()
+                .zip(in_wall.chunks(CLOSE_RAYS))
+                .map(|(&w, rays)| (w, openings(w, rays)))
+                .collect(),
+            ..self.clone()
+        })
+    }
+
     /// The moves of the hub, relative to the pin, over which one disc of the pin is held in one ring
-    /// of the wall, with the play it has there: a hub stretch lies beside a pin
-    /// stretch by more than [`OVERLAP_MM`].
+    /// of the wall, with the play it has there.
     fn holds(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        self.pairs().map(|hold| {
+            let [from, to] = hold.moves();
+            (from, to, hold.play)
+        })
+    }
+
+    /// Each disc of the pin in each ring of the wall that holds it.
+    fn pairs(&self) -> impl Iterator<Item = Hold> + '_ {
         let walls = move |disc: &Disc| {
             let (off, radius, slit) = (disc.off, disc.radius, disc.slit);
             self.wall.iter().flat_map(move |(ring, open)| {
@@ -352,9 +476,11 @@ impl Rod {
         };
         self.pin.iter().flat_map(move |disc| {
             walls(disc).flat_map(move |(p, q, play)| {
-                disc.levels
-                    .iter()
-                    .map(move |&(a, b)| (a - q + OVERLAP_MM, b - p - OVERLAP_MM, play))
+                disc.levels.iter().map(move |&pin| Hold {
+                    pin,
+                    hub: (p, q),
+                    play,
+                })
             })
         })
     }
@@ -365,16 +491,64 @@ impl Rod {
         there.map(|h| h.2).reduce(f64::min)
     }
 
-    /// The same wherever the hub stands from `from` to `to` (mm along the pin frame's `+Z`).
-    pub(super) fn play_over(&self, [from, to]: [f64; 2]) -> Option<f64> {
+    /// How far (mm) at most the axis of the hub is from that of the pin at the levels `at`, wherever the hub stands from `from`
+    /// to `to` (mm along the pin frame's `+Z`). `with_hub`: the levels go with it. `rods`: the same pin and hub, read once or
+    /// more. `None`: somewhere there it is not held.
+    ///
+    /// Both axes are straight: from each other as far as the play where the pin is held first and where it is held last, and
+    /// beside that length as much more as they lean.
+    pub(super) fn aside_at(
+        rods: &[Rod],
+        [from, to]: [f64; 2],
+        (at, with_hub): ([f64; 2], bool),
+    ) -> Option<f64> {
+        let mut all: Vec<Hold> = rods.iter().flat_map(Rod::pairs).collect();
+        all.sort_by(|a, b| a.play.total_cmp(&b.play));
+        let mut holds: Vec<Hold> = Vec::new();
+        for hold in all {
+            if !holds.iter().any(|known| known.covers(&hold)) {
+                holds.push(hold);
+            }
+        }
+        // Where another end of a stretch, of the pin or of the hub, comes to be the end of what both are at.
         let mut ends = vec![from, to];
-        ends.extend(self.holds().flat_map(|h| [h.0, h.1]));
+        ends.extend(holds.iter().flat_map(|h| {
+            let [first, last] = h.moves();
+            [first, last, h.pin.0 - h.hub.0, h.pin.1 - h.hub.1]
+        }));
         ends.retain(|x| (from..=to).contains(x));
         ends.sort_by(f64::total_cmp);
+        ends.dedup_by(|b, a| *b - *a <= SAME_MM);
+        if let [only] = ends[..] {
+            ends.push(only);
+        }
         let mut most: f64 = 0.0;
-        for [a, b] in ends.array_windows() {
-            let there = self.holds().filter(|h| h.0 <= *a && *b <= h.1);
-            most = most.max(there.map(|h| h.2).reduce(f64::min)?);
+        for &[a, b] in ends.array_windows() {
+            let there = holds.iter().filter(|h| {
+                let [first, last] = h.moves();
+                first <= a + SAME_MM && b <= last + SAME_MM
+            });
+            let middle = 0.5 * (a + b);
+            let mut ends_of: Option<[&Hold; 2]> = None;
+            let mut least: Option<f64> = None;
+            // (With each one that has more play the pin is held over a longer stretch.)
+            for hold in there {
+                let [mut low, mut high] = ends_of.unwrap_or([hold; 2]);
+                if hold.levels(middle)[0] < low.levels(middle)[0] {
+                    low = hold;
+                }
+                if hold.levels(middle)[1] > high.levels(middle)[1] {
+                    high = hold;
+                }
+                ends_of = Some([low, high]);
+                let leans = |s: f64| {
+                    let ends = ((low.levels(s)[0], low.play), (high.levels(s)[1], high.play));
+                    at.map(|z| lean(ends.0, ends.1, if with_hub { z + s } else { z }))
+                };
+                let by = [a, b].into_iter().flat_map(leans).fold(0.0, f64::max);
+                least = Some(least.map_or(by, |least| least.min(by)));
+            }
+            most = most.max(least?);
         }
         Some(most)
     }
@@ -536,4 +710,70 @@ pub(super) fn placed(
 ) -> Option<Handle> {
     let (axis, angle) = to.axis_angle()?;
     backend.locate(h, axis, angle, to.trans).ok()
+}
+
+/// A pin of 3 mm from -10 mm to `end`, and lands (from, to, bore) in the hub.
+#[cfg(test)]
+pub(super) fn rod(end: f64, lands: &[(f64, f64, f64)]) -> Rod {
+    let ring = |&(from, to, bore): &(f64, f64, f64)| {
+        let (half, post) = (0.0, f64::INFINITY);
+        let ring = Ring {
+            from,
+            to,
+            half,
+            post,
+        };
+        (0.5 * bore, vec![ring])
+    };
+    Rod {
+        frame: Transform::translation(0.0, 0.0, 0.0),
+        radii: (1.5, 1.6),
+        pin: vec![Disc {
+            off: 0.0,
+            radius: 1.5,
+            slit: 0.0,
+            levels: vec![(-10.0, end)],
+        }],
+        wall: lands.iter().map(ring).collect(),
+        met: vec![(-10.0, end)],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=a hub that is held over a short length is told to lean there, as far as its play lets it; fails_when=the play
+    // in the bearing is that of the teeth beside it, or a second bearing does not count, or the hub is asked only where it is drawn;
+    // why_new=a pinion that leans out of its rack was told retained; seam=Rod::aside_at
+    #[test]
+    fn what_stands_beside_a_short_bearing_gets_farther_to_the_side_than_its_play() {
+        let is = |found: Option<f64>, mm: f64| {
+            assert!(
+                found.is_some_and(|f| (f - mm).abs() < 1e-6),
+                "{found:?}, by hand {mm}"
+            );
+        };
+        let short = [rod(20.0, &[(0.0, 2.0, 3.2)])];
+        let still = [0.0, 0.0];
+        is(Rod::aside_at(&short, still, ([0.5, 2.0], true)), 0.1);
+        // 0.1 mm to the one side at 0 and to the other one at 2 mm: 0.1 (12 + 14) / 2 at 14 mm.
+        is(Rod::aside_at(&short, still, ([12.0, 14.0], true)), 1.3);
+        is(Rod::aside_at(&short, still, ([-3.0, 1.0], true)), 0.4);
+        // A second land, 0.2 mm wider than the pin all round, up to 12 mm: (0.1 * 2 + 0.2 * 14) / 12 at 14 mm.
+        let two = [rod(20.0, &[(0.0, 2.0, 3.2), (10.0, 12.0, 3.4)])];
+        is(Rod::aside_at(&two, still, ([12.0, 14.0], true)), 0.25);
+        let read_apart = [short[0].clone(), rod(20.0, &[(10.0, 12.0, 3.4)])];
+        is(
+            Rod::aside_at(&read_apart, still, ([12.0, 14.0], true)),
+            0.25,
+        );
+        // The pin ends 1 mm up. Half a millimetre higher the hub is held from 0.5 to 1 mm: 0.1 (2.5 + 3) / 0.5 at 3.5 mm.
+        let end = [rod(1.0, &[(0.0, 2.0, 3.2)])];
+        is(Rod::aside_at(&end, still, ([3.0, 3.0], true)), 0.5);
+        is(Rod::aside_at(&end, [0.0, 0.5], ([3.0, 3.0], true)), 1.1);
+        is(Rod::aside_at(&end, [0.0, 0.5], ([3.0, 3.0], false)), 0.9);
+        assert_eq!(Rod::aside_at(&end, [0.0, 1.5], ([3.0, 3.0], true)), None);
+        assert_eq!(Rod::aside_at(&[], still, ([0.0, 1.0], true)), None);
+    }
 }
