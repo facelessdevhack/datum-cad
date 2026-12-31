@@ -3411,13 +3411,20 @@ pub(crate) fn member_in_words(names: &[String], m: usize) -> String {
 /// de-duplicated deterministically by appending
 /// `-2`, `-3`, … in member order. Used as the product name of the assembled STEP.
 pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
+    let spreads = crate::mounting::applies(design)
+        || design.stated_orders.iter().any(|order| {
+            graph.groups.contains(&order.root)
+                && order.members.iter().any(|step| {
+                    !step.springs.is_empty()
+                        || matches!(step.member, crate::ir::StepMember::Chain(_))
+                })
+        });
     numbered(graph.parts.iter().map(|p| {
         name_here(design, graph, p)
             .map(str::to_string)
             .or_else(|| union_member_name(design, p.shape))
             .or_else(|| {
-                // A mechanism design names spread members (`brett 3`).
-                crate::mounting::applies(design)
+                spreads
                     .then(|| {
                         design
                             .spread_names

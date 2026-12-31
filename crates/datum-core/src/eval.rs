@@ -1877,31 +1877,6 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
-        if !self.design.stated_orders.is_empty()
-            && (!self.design.spring_sites.is_empty() || !self.design.rides.is_empty())
-        {
-            for i in 0..self.emits.len() {
-                let Some(root) = self.emits[i].shape else {
-                    continue;
-                };
-                let span = self.design.shapes[root.0].span;
-                if self.spend_n(self.design.shapes.len() as u64, span).is_err() {
-                    return;
-                }
-                let graph = crate::assembly::build_graph_for(&self.design, root);
-                if crate::insertion::has_stated_order(&self.design, &graph)
-                    && (crate::mounting_pose::has_springs(&self.design, &graph)
-                        || !crate::ride_assembly::chain_links(&self.design, &graph).is_empty())
-                {
-                    self.fatal(
-                        "`steps:` is not supported yet for assemblies with a spring or a chain",
-                        span,
-                        "E0616",
-                    );
-                    return;
-                }
-            }
-        }
         self.buy_by_group();
         if self.aborted {
             return;
@@ -5636,6 +5611,7 @@ impl<'a> Evaluator<'a> {
                             })
                             .collect();
                         self.design.assembly_sources.insert(root, spans);
+                        self.assembly_spring_names(root, scope, span)?;
                     }
                 }
                 if name == "union" {
@@ -5663,6 +5639,27 @@ impl<'a> Evaluator<'a> {
             "E0310",
         );
         Err(Abort)
+    }
+
+    fn assembly_spring_names(&mut self, root: ShapeId, scope: &Scope, span: Span) -> EvalOut<()> {
+        if !self.design.spring_sites.is_empty() {
+            self.spend_n(scope.bindings.len() as u64, span)?;
+            let mut seen = std::collections::BTreeSet::new();
+            let mut sites = BTreeMap::new();
+            for (name, value) in scope.bindings.iter().rev() {
+                if seen.insert(name) {
+                    if let Value::SpringSite(id) = value {
+                        sites
+                            .entry(*id)
+                            .or_insert_with(|| unmangle_name(name).to_string());
+                    }
+                }
+            }
+            if !sites.is_empty() {
+                self.design.assembly_springs.insert(root, sites);
+            }
+        }
+        Ok(())
     }
 
     fn assembly_names(&mut self, args: &[&Expr], argv: &[(Value, Span)]) {
@@ -5737,6 +5734,8 @@ impl<'a> Evaluator<'a> {
     }
 
     fn eval_steps(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        use crate::ir::StepMember;
+        use std::borrow::Cow;
         let builtin_way = !self.module.is_empty() || !self.fns.contains_key("way");
         let entries =
             crate::typeck::steps(args, span, builtin_way).map_err(|(why, at, code)| {
@@ -5746,9 +5745,55 @@ impl<'a> Evaluator<'a> {
         let mut argv = Vec::new();
         let mut members = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
+        let mut named = std::collections::BTreeSet::new();
+        let mut springs = Vec::new();
+        let mut parts = Vec::new();
         for &(expr, moves) in &entries {
             let from = argv.len();
             self.push_arg(expr, scope, &mut argv)?;
+            if from > 0 && moves.is_empty() && !matches!(expr, Expr::Spread { .. }) {
+                if let [(Value::SpringSite(id), at)] = argv[from..] {
+                    if !named.insert(id) {
+                        self.fatal(
+                            format!("spring #{} was already given in the assembly", id.0),
+                            at,
+                            "E0614",
+                        );
+                        return Err(Abort);
+                    }
+                    springs.push((id, at));
+                    argv.truncate(from);
+                    continue;
+                }
+            }
+            let chain = matches!(argv.get(from), Some((Value::List(_), _)))
+                && !matches!(expr, Expr::Spread { .. });
+            if chain {
+                let Some((Value::List(items), at)) = argv.pop() else {
+                    return Err(Abort);
+                };
+                if items.len() < 3 || from == 0 || !moves.is_empty() || !springs.is_empty() {
+                    self.fatal("a chain step needs the ride's complete list of links, directly in `steps:`", at, "E0616");
+                    return Err(Abort);
+                }
+                self.spend_n(items.len() as u64, at)?;
+                match expr {
+                    Expr::List { elems, .. } if elems.len() == items.len() => {
+                        parts.extend(elems.iter().map(Cow::Borrowed));
+                        argv.extend(items.into_iter().zip(elems.iter().map(Expr::span)));
+                    }
+                    _ => {
+                        parts.push(Cow::Owned(Expr::Spread {
+                            list: Box::new(expr.clone()),
+                            span: at,
+                        }));
+                        argv.extend(items.into_iter().map(|value| (value, at)));
+                    }
+                }
+            } else {
+                parts.push(Cow::Borrowed(expr));
+            }
+            let mut links = Vec::new();
             let mut legs = Vec::new();
             for arg in moves {
                 self.spend(arg.span)?;
@@ -5782,22 +5827,47 @@ impl<'a> Evaluator<'a> {
                     );
                     return Err(Abort);
                 }
+                if chain {
+                    links.push(member);
+                    continue;
+                }
                 members.push(crate::ir::Step {
-                    member,
+                    member: StepMember::Part(member),
+                    springs: std::mem::take(&mut springs),
                     legs: std::mem::take(&mut legs),
                     span: *at,
                 });
             }
+            if chain {
+                members.push(crate::ir::Step {
+                    member: StepMember::Chain(links),
+                    springs: vec![],
+                    legs: vec![],
+                    span: expr.span(),
+                });
+            }
+        }
+        if let Some((id, at)) = springs.first() {
+            self.fatal(
+                format!(
+                    "spring #{} needs a closing member after it in `steps:`",
+                    id.0
+                ),
+                *at,
+                "E0616",
+            );
+            return Err(Abort);
         }
         if members.len() < 2 {
             self.fatal("`steps:` needs at least one member", span, "E0612");
             return Err(Abort);
         }
-        self.assembly_names(&entries.iter().map(|e| e.0).collect::<Vec<_>>(), &argv);
+        self.assembly_names(&parts.iter().map(Cow::as_ref).collect::<Vec<_>>(), &argv);
         let value = self
             .eval_builtin("assembly", &argv, &[], span)?
             .ok_or(Abort)?;
         let root = value.as_shape().ok_or(Abort)?;
+        self.assembly_spring_names(root, scope, span)?;
         self.design
             .stated_orders
             .push(crate::ir::StatedOrder { root, members });
