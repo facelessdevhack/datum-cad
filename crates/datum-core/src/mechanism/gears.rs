@@ -819,8 +819,10 @@ pub(crate) struct Way {
     pub(crate) turn: Option<[f64; 2]>,
     /// What of it the pivots on the side of the first gear leave, and those on the side of the second one.
     sides: [Option<[f64; 2]>; 2],
-    /// The pivots between the two gears, each with the member on the side of the second one.
+    /// The pivots between the two gears, each with the member on the side of the second one, and how many of them, the first
+    /// ones, are on the axis of the first gear. The others are on that of the second one.
     pub(crate) pivots: Vec<(usize, usize)>,
+    pub(crate) first: usize,
 }
 
 impl Way {
@@ -938,6 +940,7 @@ fn ways_of(
             pivots: (mesh.row.iter().map(|r| r.0))
                 .zip(mesh.far.iter().copied())
                 .collect(),
+            first: mesh.first,
         })
     };
     let meshes = train.meshes.iter();

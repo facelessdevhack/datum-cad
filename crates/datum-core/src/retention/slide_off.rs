@@ -41,7 +41,7 @@ use std::rc::Rc;
 /// How far (mm) past the place where it touches a stop a part is in its material, and how often the way between two
 /// samples is halved to find that place.
 const PAST_TOUCH_MM: f64 = 0.05;
-const TOUCH_HALVINGS: usize = 8;
+pub(super) const TOUCH_HALVINGS: usize = 8;
 /// What is said of the angles that the gears of its train may keep a part from.
 const IN_ITS_MATE: &str = "it is not shown that its gears stay in their mates and keep it from that angle, wherever their \
      play and the ways along their pins let them be";
@@ -160,7 +160,21 @@ impl AxialShared {
 pub(super) struct OnItsPin {
     pub d: [f64; 3],
     pub along: [f64; 2],
-    pub aside: f64,
+    /// The pin in its bore as it is read, from where to where the hub goes along its frame's `+Z`, and whether the claimant is
+    /// the hub.
+    read: Vec<Rod>,
+    hub: [f64; 2],
+    is_hub: bool,
+}
+
+impl OnItsPin {
+    /// How far (mm) at most the axis of the claimant is from that of what it is on, at the heights `at` over `frame` (in the
+    /// world, `+Z` along the pin). `with_it`: they go with the claimant. `None`: nothing shows it.
+    pub(super) fn aside_at(&self, frame: &Transform, at: [f64; 2], with_it: bool) -> Option<f64> {
+        let pin = self.read.first()?.frame().inverse().compose(frame);
+        let levels = at.map(|h| pin.apply([0.0, 0.0, h])[2]);
+        Rod::aside_at(&self.read, self.hub, (levels, with_it == self.is_hub))
+    }
 }
 
 /// [`OnItsPin`] of the claimant `member` with its hub at any of the angles `turns` on the pin.
@@ -189,25 +203,32 @@ pub(super) fn on_its_pin(
     );
     let known = shared.caged.get(&(ci, member))?;
     let d = known.d;
-    let [Held::By(_, on, room, _), Held::By(_, back, other, _)] = &known.ways else {
+    let [Held::By(_, on, ..), Held::By(_, back, ..)] = &known.ways else {
         return None;
     };
     let along = [-back, *on];
-    let mut aside = room.play.max(other.play);
-    // (The room is larger than the play as a rule.)
+    let mut room = OnItsPin {
+        d,
+        along,
+        read: Vec::new(),
+        hub: along,
+        is_hub: false,
+    };
     if let Some(on) = pin_in_bore(scene, backend, shared, ci) {
+        room.is_hub = member != on.inner;
         let z = on.rod.frame().z_axis();
-        let up = ((0..3).map(|i| z[i] * d[i]).sum::<f64>() > 0.0) == (member != on.inner);
-        let hub = if up { along } else { [-along[1], -along[0]] };
+        let up = ((0..3).map(|i| z[i] * d[i]).sum::<f64>() > 0.0) == room.is_hub;
+        room.hub = if up { along } else { [-along[1], -along[0]] };
         let bodies = (&on.guide, &on.carriage);
         let close = shared.close.entry(ci);
         let close = close.or_insert_with(|| on.rod.closer(backend, bodies, scene.bboxes));
-        let read = [Some(&on.rod), close.as_ref()].into_iter().flatten();
-        aside = read
-            .filter_map(|rod| rod.play_over(hub))
-            .fold(aside, f64::min);
+        room.read = [Some(&on.rod), close.as_ref()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
     }
-    Some(OnItsPin { d, along, aside })
+    Some(room)
 }
 
 /// What holds a claimant on its guide along `d`, and the other way ([`cage`]).

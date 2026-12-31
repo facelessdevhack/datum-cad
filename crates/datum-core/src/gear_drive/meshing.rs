@@ -186,7 +186,7 @@ fn of_gears(
         }
         let slid = match leans(way.drive) == 0.0 {
             true => [0.0; 2],
-            false => rooms.between(way)?.1,
+            false => rooms.between(way)?,
         };
         let most = slid[0].abs().max(slid[1].abs());
         let more = most * leans(way.drive).abs() * f64::from(drive.gears[0].teeth) + lag;

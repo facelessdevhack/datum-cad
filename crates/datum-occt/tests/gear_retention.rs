@@ -371,8 +371,9 @@ fn a_rack_holds_the_angle_of_its_pinion_while_the_teeth_overlap() {
 #[test]
 fn the_play_of_a_rack_and_the_pin_belongs_to_the_angle_of_a_pinion() {
     // The tab gets past the roof when the pinion has turned by 36.2 deg from the rack's way alone, and the teeth
-    // (2 * 0.25 mm * tan 20 deg) and the pin (0.3 mm to each side) give it the rest: 3.16 mm of way at a radius of 5 mm, and 3.51 mm
-    // when the axis only moves aside (polygons clipped at each other, outside of datum).
+    // (2 * 0.25 mm * tan 20 deg), the pin (0.3 mm to each side) and the bar of the carriage (0.3 mm off the rack, * tan 20 deg) give
+    // it the rest: 3.05 mm of way at a radius of 5 mm, 3.16 mm without the bar, and 3.51 mm when the axis only moves aside
+    // (polygons clipped at each other, outside of datum).
     let at = |way: f64| {
         is_held(
             &Lifts {
@@ -384,7 +385,7 @@ fn the_play_of_a_rack_and_the_pin_belongs_to_the_angle_of_a_pinion() {
             2,
         )
     };
-    assert_eq!([3.0, 3.35].map(at), [true, false]);
+    assert_eq!([2.9, 3.1].map(at), [true, false]);
 }
 
 // Value: protects=a narrow pinion that slides past a wide rack farther than it is wide itself is held by it all the way;
@@ -413,4 +414,101 @@ fn a_narrow_pinion_that_stays_in_a_wide_rack_is_held() {
     assert_eq!(at("7mm, (8mm, 6.5mm)"), [Status::Pass; 2]);
     // One that ends 7 mm up: the pinion comes to 7 to 9 mm.
     assert!(at("4mm, (8mm, 5mm)").contains(&Status::Fail));
+}
+
+/// `source` with `from`, which it has once, replaced by `to`.
+fn put(source: &str, from: &str, to: &str) -> String {
+    assert_eq!(source.matches(from).count(), 1, "{from}");
+    source.replace(from, to)
+}
+
+// Value: protects=a pinion or a gear that leans in a short bearing is told to get as far to the side as it does at its teeth;
+// fails_when=the play in the bearing is taken for that of the teeth beside it; why_new=a pinion that turns out from under its
+// roof was told retained once the play of a pin was read close to its wall; seam=prove_retention
+#[test]
+fn a_pinion_beside_a_short_bearing_leans_out_from_under_its_roof() {
+    // The pin is 5 mm thick from 7.5 to 11 mm up only, the hub 0 to 10 mm long, 2 to 12 mm where the tab is at the roof: 0.3 mm to
+    // the one side at 7.5 mm and to the other one at 11 mm are 0.3 (3.5 + 7) / 3.5 = 0.9 mm at 4 mm, the upper end of the
+    // rack, and more below. Then the tab gets past the roof from 2.54 mm of way on, without leaning from 3.16 mm on (polygons
+    // clipped at each other, outside of datum).
+    let at = |way: f64, pin: &str| {
+        let source = Lifts {
+            lift: 2.0,
+            way,
+            ..LIFTS
+        }
+        .source();
+        is_held(
+            &put(&source, "move(cylinder(5mm, 14mm, z), 0mm, 0mm, -3mm)", pin),
+            2,
+        )
+    };
+    let thin = "fuse(move(cylinder(2mm, 14mm, z), 0mm, 0mm, -3mm), move(cylinder(5mm, 3.5mm, z), 0mm, 0mm, 7.5mm))";
+    assert!(!at(2.9, thin));
+    // Thin only between two bearings, the lower one at the teeth.
+    let both = "fuse(move(cylinder(2mm, 14mm, z), 0mm, 0mm, -3mm), move(cylinder(5mm, 3.5mm, z), 0mm, 0mm, 7.5mm), \
+         move(cylinder(5mm, 6mm, z), 0mm, 0mm, -3mm))";
+    assert!(at(2.9, both));
+    // The pin ends at 2.6 mm. Where the tab is at the roof the hub is on it from 2 mm on: 0.3 (0.6 + 2 * 1.4) / 0.6 = 1.7 mm at
+    // 4 mm. As it is drawn that is 0.62 mm.
+    let short = "move(cylinder(5mm, 5.6mm, z), 0mm, 0mm, -3mm)";
+    let whole = "move(cylinder(5mm, 14mm, z), 0mm, 0mm, -3mm)";
+    assert_eq!([short, whole].map(|pin| at(2.6, pin)), [false, true]);
+}
+
+// Value: protects=the same for a gear between the pins of its train; fails_when=only pinions on racks are asked how far they lean;
+// why_new=as above; seam=prove_retention
+#[test]
+fn a_gear_beside_a_short_bearing_leans_out_from_under_its_roof() {
+    // The pin of the second gear is 3 mm thick from 10 to 12 mm up only, 1.4 mm below, in a bore of 3.2 mm from 0 to 12 mm. At
+    // the lower end it gets (3.2 - 1.4) / 2 = 0.9 mm aside, at 10 mm 0.1 mm, so 0.58 mm at 4 mm, the upper end of the teeth, and
+    // 0.42 mm at the arm. With the 0.1 mm of the first gear it turns 13.33 + 0.48 + (0.68 / cos 20 deg) / 4.5 mm = 23.0 deg. The
+    // arm is under the roof as long as 11.5 tan x - 1 / cos x is less than 3.6 - 0.42 mm: up to 20.3 deg.
+    let at = |pin: &str| {
+        let source = fine_gears(3.6);
+        let source = put(
+            &source,
+            "move(cylinder(3mm, 9.1mm, z), 10.6mm, 0mm, -1.1mm)",
+            pin,
+        );
+        let source = put(
+            &source,
+            "move(cylinder(6mm, 2.8mm, z)",
+            "move(cylinder(6mm, 8mm, z)",
+        );
+        let bore = "move(cylinder(3.2mm, 9mm, z), 10.6mm, 0mm, -1mm)";
+        is_held(&put(&source, bore, &bore.replace("9mm", "14mm")), 2)
+    };
+    let thin = "move(cylinder(1.4mm, 13.1mm, z), 10.6mm, 0mm, -1.1mm), move(cylinder(3mm, 2mm, z), 10.6mm, 0mm, 10mm)";
+    assert!(!at(thin));
+    let both = format!("{thin}, move(cylinder(3mm, 4.1mm, z), 10.6mm, 0mm, -1.1mm)");
+    assert!(at(&both));
+}
+
+// Value: protects=a pinion whose carriage gives way on its guide is not told to stay in its rack for that; fails_when=only
+// the way of the pinion on its own pin counts; why_new=0.7 mm of teeth were counted where the carriage lets go of them;
+// seam=prove_retention
+#[test]
+fn the_play_of_a_carriage_on_its_guide_belongs_to_its_pinion() {
+    // The teeth are 4 mm wide, the pinion lifts by `lift`, and the carriage by 1 mm on its bar: 4 mm in a hole of 6 mm.
+    let on = |(lift, way): (f64, f64), hole: &str| {
+        let source = Lifts { lift, way, ..LIFTS }.source();
+        let bar = "move(box(20mm, 4.6mm, 4.6mm), home - 10mm, -19.3mm, -6.3mm)";
+        is_held(&put(&source, bar, hole), 2)
+    };
+    let at = |lift: f64, hole: &str| on((lift, LIFTS.way), hole);
+    let wide = "move(box(20mm, 4.6mm, 6mm), home - 10mm, -19.3mm, -7mm)";
+    let close = "move(box(20mm, 4.6mm, 4.1mm), home - 10mm, -19.3mm, -6.05mm)";
+    // 3.3 + 1 mm: out of the rack, and turned out from under the roof there.
+    assert!(!at(3.3, wide));
+    assert!(at(3.3, close));
+    assert!(at(2.0, wide));
+    // A groove that is open below: nothing keeps the carriage from lifting off its bar.
+    let open = "move(box(20mm, 4.6mm, 6.3mm), home - 10mm, -19.3mm, -8mm)";
+    assert!(!at(2.0, open));
+    // 1 mm off the rack the flanks leave the pinion 1 mm * tan 20 deg more: past the roof from 2.80 mm of way on, with the bar in
+    // its hole of 4.6 mm from 3.05 mm on.
+    let aside = "move(box(20mm, 6mm, 4.6mm), home - 10mm, -20mm, -6.3mm)";
+    let bar = "move(box(20mm, 4.6mm, 4.6mm), home - 10mm, -19.3mm, -6.3mm)";
+    assert_eq!([aside, bar].map(|hole| on((2.0, 2.9), hole)), [false, true]);
 }

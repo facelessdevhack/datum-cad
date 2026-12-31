@@ -1105,9 +1105,13 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   pinion of a `rack_drive` (or what is fixed to one), may lie below its stop at the angles that its train or its rack gives it and beside it at others. The teeth
   give it these angles only as long as they reach over each other, by half a module of width at least, with every part
   between the two gears wherever it can slide on its pin; and it may be off them by the play between the teeth and by
-  that of the pins in their bores. (In a machine with a `gear_drive` no rack is taken to hold its pinion.) Where the part
+  that of the pins in their bores. A gear beside a short bearing leans in it: teeth 10 mm beside one of 2 mm get eleven
+  times as far to the side as its play. The carriage of a rack counts with the way that its guide leaves it along the
+  axis of the pinion and square to the rack, measured where it is drawn (not how far it tilts there); a guide with nothing in
+  the way within two modules shows nothing. (In a machine with a `gear_drive` no rack is taken to hold its pinion.) Where the part
   comes out of its mate altogether, the stop is told to let it off (`NOT RETAINED`). Make the stop reach all round, or farther
-  over the part, leave the part less way along its pin, or make the gears wider.
+  over the part, leave the part less way along its pin and the carriage less play, hold the part at both ends of its bore, or
+  make the gears wider.
 - ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other

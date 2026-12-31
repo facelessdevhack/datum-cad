@@ -89,6 +89,25 @@ impl Finished<'_> {
         meshes.iter().flat_map(of).collect()
     }
 
+    /// Between which heights of the pinion (over its own frame) the rack is beside its teeth while it stands from `slid[0]` to
+    /// `slid[1]` mm along its own `+Z` from where it is drawn.
+    pub(crate) fn heights(&self, slid: [f64; 2]) -> [f64; 2] {
+        let drive = self.mesh.drive;
+        let (x, y) = drive.pitch_point;
+        let middle = self.mesh.local.inverse().apply([x, y, 0.0])[2];
+        let half = 0.5 * drive.rack_width;
+        let face = [0.0, drive.gear_width];
+        let both = [
+            face[0].max(middle - half - slid[1]),
+            face[1].min(middle + half - slid[0]),
+        ];
+        if both[0] < both[1] {
+            both
+        } else {
+            face
+        }
+    }
+
     /// How far (rad) the pinion may stand off an even turn with the way of the carriage, with its axis up to `aside` mm from
     /// where it is drawn and `more` mm (along the pitch line) besides the play.
     pub(crate) fn off(&self, (aside, more): (f64, f64)) -> f64 {

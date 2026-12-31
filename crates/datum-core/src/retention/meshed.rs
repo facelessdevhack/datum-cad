@@ -8,17 +8,20 @@
 //! give no angle, and more play is asked again. The same holds for a pinion and its rack.
 
 use super::plan_view::Arc;
-use super::slide_off::{guided_beside, on_its_pin, AxialShared, OnItsPin, Scene};
+use super::slide_off::{
+    axial_sweep, guided_beside, on_its_pin, touches, AxialShared, OnItsPin, Scene, TOUCH_HALVINGS,
+};
 use super::turns;
-use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim};
+use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim, Transform};
 use crate::collide::{cross, dot};
 use crate::gear_drive::flanks::Flanks;
 use crate::gear_drive::meshing::flanks_of;
 use crate::gear_drive::racks::{as_drawn, finished, Finished};
+use crate::gear_drive::GearDrive;
 use crate::geom::GeometryBackend;
 use crate::ir::Design;
 use crate::mechanism::gears::{turns_drawn, turns_held, ways, ways_held, Way};
-use crate::path_rail::seat::{tied, RackTies};
+use crate::path_rail::seat::{tied, RackSeat, RackTies};
 use crate::path_rail::teeth::{way_of, Ask, Held, AS_DRAWN};
 use std::collections::BTreeMap;
 
@@ -46,11 +49,11 @@ pub(super) struct Trains {
 pub(crate) struct Rooms(BTreeMap<usize, (usize, OnItsPin)>);
 
 impl Rooms {
-    /// How far (mm) the axes of the two gears of `way` get from where they are drawn, and from where to where the second one
-    /// slides along the first one's `+Z` seen from that one. `None`: it is not shown that they stay on their pins.
-    pub(crate) fn between(&self, way: &Way) -> Option<(f64, [f64; 2])> {
+    /// From where to where (mm) the second gear of `way` slides along the first one's `+Z` seen from that one. `None`: it is not
+    /// shown that both stay on their pins.
+    pub(crate) fn between(&self, way: &Way) -> Option<[f64; 2]> {
         let axis = way.frames[0].z_axis();
-        let (mut aside, mut slid) = (0.0, [0.0; 2]);
+        let mut slid = [0.0; 2];
         for (j, far) in &way.pivots {
             let (moves, room) = self.0.get(j)?;
             // The way of the side of the second gear along the first one's axis.
@@ -60,13 +63,54 @@ impl Rooms {
                 slid[0] + ends[0].min(ends[1]),
                 slid[1] + ends[0].max(ends[1]),
             ];
-            aside += room.aside;
         }
-        Some((aside, slid))
+        Some(slid)
     }
 
-    /// The same of two gears on crossed shafts: from where to where each slides along its own `+Z`, and how far besides the
-    /// shafts get from where they are drawn, any way.
+    /// How far (mm) the teeth of the two gears of `way` get to the side in the play of the pins between them. `placements`: of the
+    /// machine as it is read. `None`: it is not shown.
+    fn aside(&self, drive: &GearDrive, way: &Way, placements: &[Option<Transform>]) -> Option<f64> {
+        let far = |j: usize| {
+            let (_, room) = self.0.get(&j)?;
+            Some(room.along[0].abs().max(room.along[1].abs()))
+        };
+        let slides: Vec<f64> = (way.pivots.iter())
+            .map(|p| far(p.0))
+            .collect::<Option<_>>()?;
+        let mut aside = 0.0;
+        for (n, (j, second)) in way.pivots.iter().enumerate() {
+            let (moves, room) = self.0.get(j)?;
+            let k = usize::from(n >= way.first);
+            let of_gear = if k == 0 {
+                0..way.first
+            } else {
+                way.first..slides.len()
+            };
+            // Where its teeth and those of its mate are beside each other, wherever both slide. (Of several pivots on one axis
+            // the others move the gear on its side of this one.)
+            let own: f64 = slides[of_gear].iter().sum::<f64>() - slides[n];
+            let all: f64 = slides.iter().sum();
+            let mate = match drive.crosses(&way.frames) {
+                true => drive.mate_within(&way.frames, k)?,
+                false => {
+                    let mate = way.frames[k].inverse().compose(&way.frames[1 - k]);
+                    let ends =
+                        [0.0, drive.gears[1 - k].width].map(|z| mate.apply([0.0, 0.0, z])[2]);
+                    [ends[0].min(ends[1]), ends[0].max(ends[1])]
+                }
+            };
+            let face = [-own, drive.gears[k].width + own];
+            let both = [face[0].max(mate[0] - all), face[1].min(mate[1] + all)];
+            let at = if both[0] < both[1] { both } else { face };
+            let frame = placements.get(way.members[k]).copied().flatten()?;
+            let with_it = (moves == second) == (k == 1);
+            aside += room.aside_at(&frame.compose(&way.on[k]), at, with_it)?;
+        }
+        Some(aside)
+    }
+
+    /// [`Self::between`] of two gears on crossed shafts: from where to where each slides along its own `+Z`, and how far apart
+    /// besides that the ways along their pins bring the shafts.
     pub(crate) fn across(&self, way: &Way) -> Option<(f64, [[f64; 2]; 2])> {
         let axes = [0, 1].map(|k| way.frames[k].z_axis());
         let square = cross(axes[0], axes[1]);
@@ -89,7 +133,7 @@ impl Rooms {
                 ];
             }
             let apart = dot(room.d, square).abs() / sine.sqrt();
-            aside += room.aside + apart * room.along[0].abs().max(room.along[1].abs());
+            aside += apart * room.along[0].abs().max(room.along[1].abs());
         }
         (sine > 1e-12).then_some((aside, slid))
     }
@@ -182,7 +226,7 @@ pub(super) fn trains(
                     backend,
                 )
             });
-            let found = (read.as_ref()).and_then(|read| off_in(design, &way, &rooms, read));
+            let found = (read.as_ref()).and_then(|read| off_in(scene, &way, &rooms, read));
             next.extend(found.map(|found| (way.drive, found)));
         }
         let holds = |(drive, now): (&usize, &f64)| next.get(drive).is_some_and(|new| new <= now);
@@ -209,13 +253,15 @@ pub(super) fn trains(
 
 /// How far the gears of `way` may be off its equation wherever `rooms` let the parts between them be
 /// ([`crate::gear_drive::GearDrive::off_held`]).
-fn off_in(design: &Design, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Option<f64> {
-    let drive = design.gear_drives.get(way.drive)?;
+fn off_in(scene: &Scene, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Option<f64> {
+    let drive = scene.design.gear_drives.get(way.drive)?;
+    let aside = rooms.aside(drive, way, &scene.solved.placements)?;
     if drive.crosses(&way.frames) {
-        let slides = rooms.across(way)?;
+        let (apart, slid) = rooms.across(way)?;
+        let slides = (aside + apart, slid);
         return drive.off_held_across(&way.frames, [&flanks[0], &flanks[1]], way.turn, slides);
     }
-    let (aside, slid) = rooms.between(way)?;
+    let slid = rooms.between(way)?;
     drive.off_held(
         &way.frames,
         [&flanks[0], &flanks[1]],
@@ -225,7 +271,7 @@ fn off_in(design: &Design, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Op
 }
 
 /// The same of the racks of a machine without gears: each one gives its pinion the angles of the carriage's way only as far as
-/// the teeth hold each other wherever the pinion gets on its pin.
+/// the teeth hold each other wherever the pinion gets on its pin and the carriage on its guide.
 fn on_racks(
     scene: &Scene,
     backend: &mut impl GeometryBackend,
@@ -263,41 +309,116 @@ fn on_racks(
             out.racks_unshown.insert(ci, with(0.0));
             continue;
         };
-        let mut off = teeth.off((0.0, 0.0));
-        let mut holds = InRack::Unshown;
-        for _ in 0..ROUNDS {
-            let room = on_its_pin(scene, backend, shared, (*member, claim), with(off));
-            let own = scene.solved.placements.get(pinion.0).copied().flatten();
-            let (Some(room), Some(own), Ok(on)) = (room, own, &pinion.1) else {
-                break;
-            };
-            // The way of the pinion along its own axis.
-            let moves = scene.cluster[*member] == scene.cluster[pinion.0];
-            let up = dot(room.d, own.compose(on).z_axis()) * if moves { 1.0 } else { -1.0 };
-            let ends = room.along.map(|s| s * up);
-            let slid = [ends[0].min(ends[1]), ends[0].max(ends[1])];
-            holds = in_rack(design, ties, &teeth, (room.aside, slid));
-            let InRack::Off(by) = holds else {
-                break;
-            };
-            let now = teeth.off((room.aside, by));
-            if now <= off {
-                out.racks.insert(ci, off);
-                break;
-            }
-            // (Never less than before: then it comes to an end.)
-            (off, holds) = (now * MORE, InRack::Unshown);
-        }
-        if out.racks.contains_key(&ci) {
+        // On its pin at every angle: then the teeth need not say anything of it.
+        if on_its_pin(scene, backend, shared, (*member, claim), any.clone()).is_some() {
             continue;
         }
-        // On its pin at every angle: then the teeth need not say anything of it.
-        let anywhere = on_its_pin(scene, backend, shared, (*member, claim), any);
-        if anywhere.is_none() && holds == InRack::Unshown {
-            out.racks_unshown.insert(ci, with(off));
+        let mut off = teeth.off((0.0, 0.0));
+        let mut holds = InRack::Unshown;
+        // The pinion with its carriage where that is drawn, then wherever its guide lets it be. (Out of the rack without that:
+        // then it is.)
+        let mut on_guide: Option<OnGuide> = None;
+        for round in 0..2 {
+            holds = InRack::Unshown;
+            let guide = on_guide.unwrap_or_default();
+            for _ in 0..ROUNDS {
+                let room = on_its_pin(scene, backend, shared, (*member, claim), with(off));
+                let own = scene.solved.placements.get(pinion.0).copied().flatten();
+                let (Some(room), Some(own), Ok(on)) = (room, own, &pinion.1) else {
+                    break;
+                };
+                let own = own.compose(on);
+                // The way of the pinion along its own axis.
+                let moves = scene.cluster[*member] == scene.cluster[pinion.0];
+                let up = dot(room.d, own.z_axis()) * if moves { 1.0 } else { -1.0 };
+                let ends = room.along.map(|s| s * up);
+                let slid = [
+                    ends[0].min(ends[1]) + guide.along[0],
+                    ends[0].max(ends[1]) + guide.along[1],
+                ];
+                let Some(aside) = room.aside_at(&own, teeth.heights(slid), moves) else {
+                    break;
+                };
+                holds = in_rack(design, ties, &teeth, (aside + guide.off, slid));
+                let InRack::Off(by) = holds else {
+                    break;
+                };
+                // (Away from the rack a flank gets `tan` of the pressure angle of that along it.)
+                let by = by + guide.off * teeth.mesh.drive.pressure_angle.tan();
+                let now = teeth.off((aside, by));
+                if now <= off {
+                    break;
+                }
+                // (Never less than before: then it comes to an end.)
+                (off, holds) = (now * MORE, InRack::Unshown);
+            }
+            if !matches!(holds, InRack::Off(_)) {
+                break;
+            }
+            if round == 0 {
+                on_guide = gives(scene, backend, shared, seat);
+                if on_guide.is_none() {
+                    holds = InRack::Unshown;
+                    break;
+                }
+            }
+        }
+        match holds {
+            InRack::Off(_) => {
+                out.racks.insert(ci, off);
+            }
+            InRack::Out if on_guide.is_none() => {}
+            _ => {
+                out.racks_unshown.insert(ci, with(off));
+            }
+        }
+        if !matches!(holds, InRack::Off(_)) {
+            on_its_pin(scene, backend, shared, (*member, claim), any);
         }
     }
     out
+}
+
+/// How far (mm) the carriage of a rack gets on its guide: from where to where along the `+Z` of its pinion, and to the rack or
+/// from it at most.
+#[derive(Clone, Copy, Debug, Default)]
+struct OnGuide {
+    along: [f64; 2],
+    off: f64,
+}
+
+/// [`OnGuide`] of the carriage of `seat` where it stands, moved until it touches what the rack is fixed to. `None`: it does not
+/// within [`FAR_ON_GUIDE`]. (Not how far it turns there.)
+fn gives(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    seat: &RackSeat,
+) -> Option<OnGuide> {
+    /// In modules: farther no teeth hold each other.
+    const FAR_ON_GUIDE: f64 = 2.0;
+    let ties = seat.tied()?;
+    let drive = scene.design.rack_drives.get(seat.drive)?;
+    let pose = crate::mechanism::drive_pose(scene.design, scene.graph, scene.solved, seat, ties);
+    let pose = pose.ok()?;
+    let away = pose.rack_frame.apply_dir([drive.dir.0, drive.dir.1, 0.0]);
+    let (sides, _) = scene.joined(ties.connector)?;
+    let carriage = scene.traced(sides[usize::from(!ties.pinion_is_hub)]);
+    let track = scene.traced(seat.on[0].as_ref()?.0);
+    let mut way = |d: [f64; 3]| {
+        let most = FAR_ON_GUIDE * drive.module;
+        let met = axial_sweep(scene, backend, shared, (&carriage, &track), d, most);
+        let first = met.hits.into_iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let to = (first.1, TOUCH_HALVINGS);
+        Some(touches(scene, backend, (&carriage, first.0), d, to))
+    };
+    let mut both = |d: [f64; 3]| Some([way(d.map(|x| -x))?, way(d)?]);
+    let [down, up] = both(pose.gear_frame.z_axis())?;
+    let [to, from] = both(away)?;
+    Some(OnGuide {
+        along: [-down, up],
+        off: to.max(from),
+    })
 }
 
 /// How far (modules) a pinion may lag in its rack and still be held by it: far less than a tooth is thick (1.57).
