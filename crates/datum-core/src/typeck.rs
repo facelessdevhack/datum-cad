@@ -2799,17 +2799,11 @@ impl Checker {
                 // Mechanism joints: two LOCATED provided interfaces, then (pivot: optional)
                 // the range `lo, hi` and the optional pose `at` — angles for a pivot,
                 // lengths for a slide / rail; a rest takes no numbers.
-                let (ok, takes) = match name {
-                    "pivot" => (
-                        matches!(arg_types.len(), 2 | 4 | 5),
-                        "2, 4 or 5 arguments (axle, hub[, lo, hi[, at]])",
-                    ),
-                    "rest" => (arg_types.len() == 2, "2 arguments (support, part)"),
-                    _ => (
-                        matches!(arg_types.len(), 4 | 5),
-                        "4 or 5 arguments (guide, carriage, lo, hi[, at])",
-                    ),
+                let Some(kind) = crate::ir::MechKind::pair_call(name) else {
+                    return Type::Error;
                 };
+                let table = kind.table();
+                let (ok, takes) = table.pair_arity(arg_types.len());
                 if !ok {
                     self.error_code(
                         format!("`{name}` takes {takes}, found {}", arg_types.len()),
@@ -2828,11 +2822,7 @@ impl Checker {
                         );
                     }
                 }
-                let (want, unit) = if name == "pivot" {
-                    (Dimension::Angle, "an angle")
-                } else {
-                    (Dimension::Length, "a length")
-                };
+                let (want, unit) = table.pair_unit();
                 for (t, s) in arg_types.iter().skip(2) {
                     if !(matches!(t, Type::Error) || *t == Type::Scalar(want)) {
                         self.error_code(
@@ -2926,6 +2916,25 @@ impl Checker {
                             ),
                             *s,
                             "E0526",
+                        );
+                    }
+                }
+            }
+            "couple" => {
+                self.expect_arity(name, 3, &arg_types, span);
+                for (i, (ty, at)) in arg_types.iter().enumerate() {
+                    let ok = match i {
+                        0 | 1 => matches!(ty, Type::JointRef | Type::MotionRef),
+                        _ => matches!(ty, Type::Scalar(_) | Type::List(_)),
+                    };
+                    if !ok && !matches!(ty, Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`couple(leader, follower, law)` takes two motions and a ratio or table, found `{}` at argument {}",
+                                ty.display(), i + 1
+                            ),
+                            *at,
+                            "E0645",
                         );
                     }
                 }
@@ -3864,6 +3873,7 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             "way"
                 | "link"
                 | "assume"
+                | "couple"
                 | "label"
                 | "text_profile"
                 | "text_width"
@@ -3950,6 +3960,7 @@ fn is_reserved_callee(name: &str) -> bool {
             | "rail_along"
             | "rack_drive"
             | "gear_drive"
+            | "couple"
             | "rest"
             | "attach"
     )

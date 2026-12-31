@@ -11,7 +11,15 @@ fn turns(rows: &[&[(usize, i128)]]) -> (Vec<Follows>, Vec<Fault>) {
     };
     let (couplings, faults) = settle(&order, rows, &[]);
     (
-        couplings.into_iter().map(|c| (c.pivot, c.of)).collect(),
+        couplings
+            .into_iter()
+            .map(|c| {
+                (
+                    c.follower.joint,
+                    c.of.into_iter().map(|(m, v)| (m.joint, v)).collect(),
+                )
+            })
+            .collect(),
         faults,
     )
 }
@@ -46,21 +54,20 @@ fn a_differential_of_two_planets_turns_its_carrier_by_the_mean() {
     assert_eq!(got[2], (4, both(0.75, -0.75)));
 }
 
+fn locked_pairs(pairs: &[(&[(usize, i128)], usize)]) -> Vec<usize> {
+    let order = Order {
+        design: &Design::default(),
+        set: &[],
+    };
+    let rows: Vec<_> = pairs.iter().map(|p| p.0).collect();
+    let (couplings, _) = settle(&order, &rows, &[]);
+    locked(order.design, pairs, &couplings)
+}
+
 #[test]
 fn a_ring_of_three_locks_and_one_of_four_does_not() {
     let mesh = |a: usize, b: usize| [(a, 20), (b, 20)];
-    let still = |pairs: &[(&[(usize, i128)], usize)]| {
-        let (design, set) = (Design::default(), &[]);
-        locked(
-            &Order {
-                design: &design,
-                set,
-            },
-            pairs,
-            &[],
-        )
-        .len()
-    };
+    let still = |pairs: &[(&[(usize, i128)], usize)]| locked_pairs(pairs).len();
     assert_eq!(
         still(&[(&mesh(0, 1), 1), (&mesh(1, 2), 1), (&mesh(2, 0), 1)]),
         3
@@ -226,7 +233,10 @@ fn which_of_two_given_poses_gives_way_is_never_chosen_silently() {
         &[row],
         &[],
     );
-    assert!(all[0].pivot == 2 && !all[0].is_held(&d, &[0, 1]), "{all:?}");
+    assert!(
+        all[0].follower == 2.into() && !all[0].is_held(&d, &[0, 1]),
+        "{all:?}"
+    );
 }
 
 // Value: protects=E0777 of a follower that is whole turns past its range; fails_when=its turn is read off the frames,
@@ -273,18 +283,18 @@ fn a_connect_that_leaves_a_turn_open_carries_no_gear() {
     assert!(of_gears[0].1.contains("`connect`"), "{found:?}");
 }
 
-// Value: protects=a pair whose teeth let go of each other when a pivot beside its axis has turned half round;
-// fails_when=the contact ratio is asked at the drawn distance alone; why_new=new; seam=misfit
+// Value: protects=a pair that lags too far when a pivot beside its axis has turned half round; fails_when=the lag is asked at
+// the drawn distance alone; why_new=new; seam=misfit
+// Expected: `lag.py` (outlines, by trying): 6 teeth on 6 lag by 0.0190 mm at 6.330 mm, 0.0193 at 6.331, 0.0211 at 6.335.
 #[test]
 fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
-    // Two gears of 24 teeth, module 2, 30 degrees, 48.9243 mm apart: 1.0001 drawn, below 1 from 48.925 mm on.
     let gear = crate::gear_drive::Gear {
         shape: crate::ir::ShapeId(0),
         operand: crate::ir::ShapeId(0),
         form: crate::gear::GearTeeth {
-            module: 2.0,
-            teeth: 24,
-            pressure_angle: 30f64.to_radians(),
+            module: 1.0,
+            teeth: 6,
+            pressure_angle: 20f64.to_radians(),
             width: 6.0,
             helix_angle: 0.0,
             backlash: 0.0,
@@ -306,11 +316,15 @@ fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
             drive.misfit(&frames).map_or(String::new(), |m| m.1),
         )
     };
-    let (ratio, why) = at(48.9243);
-    assert!(ratio > 1.0 && ratio < 1.001, "{ratio}");
-    assert!(why.contains("contact ratio 0.99"), "{why}");
+    let (ratio, why) = at(6.331);
+    assert!((ratio - 0.947).abs() < 0.001, "{ratio}");
+    assert!(why.contains("contact ratio 0.94"), "{why}");
     // (Closer, the next thing is said: here a tooth stands on a tooth.)
-    assert!(!at(48.8).1.contains("contact ratio"));
+    let (ratio, why) = at(6.3255);
+    assert!(
+        ratio < 1.0 && why.contains("a tooth on a tooth"),
+        "{ratio}: {why}"
+    );
 }
 
 #[test]
@@ -320,8 +334,10 @@ fn racks_that_agree_on_the_straight_only_are_not_shown_to_agree() {
     // The same way on both pitch circles, one forth and one back, the racks 5 mm apart: they part in the bend.
     let on = |drive: usize, way: f64| Rolled {
         drive,
-        rail: 0,
+        rail: 0.into(),
         by: way * d.rack_drives[drive].pitch_radius(),
+        home: d.path_rails[0].home,
+        way: 1.0,
     };
     let why = slip(&d, &[on(0, 1.0), on(1, -1.0)]).expect("they part");
     assert!(
@@ -393,7 +409,7 @@ fn a_helical_gear_that_slides_moves_the_way_of_its_mate() {
         let lean = d.gear_drives[0].gears[0].turn_per_mm();
         let by_hand = 15f64.to_radians().tan() / 8.0;
         assert!((lean - by_hand).abs() < 1e-12);
-        let all = ways_slid(&d, &g, &[(0, 0.5 * lean * 16.0)].into());
+        let all = ways_slid(&d, &g, &[(0, 0.5 * lean * 16.0)].into(), &BTreeMap::new());
         [[0.0, 0.5], [-0.5, 0.0]].map(|slid| {
             let turn = all[0].turn_slid(lean, slid).expect("a way");
             turn.map(|t| (t.to_degrees() * 1000.0).round() / 1000.0)
@@ -683,17 +699,7 @@ fn a_joint_that_turns_as_it_likes_carries_no_gear() {
 // lock; seam=train_diagnostics
 #[test]
 fn a_pair_is_locked_when_its_gears_cannot_turn() {
-    type Pair<'a> = (&'a [(usize, i128)], usize);
-    let of = |pairs: &[Pair]| {
-        locked(
-            &Order {
-                design: &Design::default(),
-                set: &[],
-            },
-            pairs,
-            &[],
-        )
-    };
+    let of = locked_pairs;
     // Gears of 20 teeth, each on two pivots in a row: three in a ring, four in a ring.
     let mesh = |a: usize, b: usize| [(2 * a, 20), (2 * a + 1, 20), (2 * b, 20), (2 * b + 1, 20)];
     assert_eq!(
@@ -814,4 +820,96 @@ fn the_faults_of_two_gearboxes_are_both_told() {
         "{:?}",
         errors(&one)
     );
+}
+
+#[test]
+fn the_gear_equation_reads_and_sets_only_the_turn() {
+    use crate::ir::{Coordinate, MechJoint};
+    use crate::joint_table::{
+        Motion::{About, Along},
+        Motions,
+    };
+    let mut design = Design::default();
+    let kind =
+        MechKind::Motions(Motions::new(&[Along(0), About(2)]).expect("two distinct motions"));
+    for (travel, angle) in [(None, Some(0.75)), (Some(5.0), None)] {
+        design.mech_joints.push(MechJoint {
+            assumption: None,
+            kind,
+            range: None,
+            at: travel,
+            additional: vec![Coordinate {
+                range: None,
+                at: angle,
+            }],
+            fit: None,
+            span: crate::span::Span::new(0, 0),
+        });
+    }
+    let g = crate::assembly::build_graph(&design);
+    let mut q = vec![vec![3.0, 0.75], vec![5.0, 0.0]];
+    let mut walk = FastWalk::build(&design, &g, &q);
+    // 2a + 3b = 0, so a = 0.75 rad gives b = -0.5 rad. Neither slide moves.
+    let rows = [&[(0, 2), (1, 3)][..]];
+    let (couplings, faults) = settle(
+        &Order {
+            design: &design,
+            set: &[],
+        },
+        &rows,
+        &[],
+    );
+    assert!(faults.is_empty());
+    walk.couplings = couplings;
+    walk.couple(&design, &mut q).expect("unlimited");
+    assert_eq!(q, [vec![3., 0.75], vec![5., -0.5]]);
+}
+
+#[test]
+fn the_rack_equation_inverts_only_the_selected_travel() {
+    use crate::ir::Coordinate;
+    use crate::joint_table::Motions;
+    let (mut d, g) = built(include_str!("../../../tests/fixtures/axial_jaws.datum"));
+    let mut pinion = Train::drawn(&d, &g)
+        .pinions
+        .into_iter()
+        .find(|p| p.pivot == 0)
+        .expect("input pinion");
+    let travel = MotionRef {
+        joint: 1,
+        component: 1,
+    };
+    pinion.rail = travel;
+    let guide = &mut d.mech_joints[1];
+    guide.kind = MechKind::Motions(Motions::new(&[Along(0), Along(2)]).expect("two slides"));
+    guide.set_coordinates(&[
+        Coordinate {
+            range: Some((0., 0.1)),
+            at: Some(0.1),
+        },
+        Coordinate {
+            range: Some((-6., 6.)),
+            at: None,
+        },
+    ]);
+    let mut q = super::super::drawn(&d);
+    q[0][0] = 0.5;
+    q[1][0] = 0.1;
+    let (all, faults) = settle(
+        &Order {
+            design: &d,
+            set: &[0],
+        },
+        &[],
+        &[pinion],
+    );
+    assert!(faults.is_empty(), "{faults:?}");
+    let [by] = all.as_slice() else {
+        panic!("{all:?}")
+    };
+    assert_eq!(by.follower, travel);
+    // The upper rack goes against the input turn: -6 mm/rad × 0.5 rad.
+    assert!((by.value(&d, &q).expect("in range") + 3.0).abs() < 1e-9);
+    q[0][0] = 1.25;
+    assert!(by.value(&d, &q).is_none());
 }

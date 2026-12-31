@@ -17,7 +17,7 @@ pub(crate) struct Room {
 }
 
 /// A corner of a triangle: on the outline that its section is a turned and smaller copy of, its height, and where it is.
-type Corner = [f64; 5];
+pub(crate) type Corner = [f64; 5];
 
 /// The outline of the finished part's `mesh`, in which the gear's own frame is `at`.
 pub(crate) fn outline(gear: &Gear, mesh: &TriMesh, at: &Transform, room: &Room) -> Outline {
@@ -39,40 +39,70 @@ pub(crate) fn outline(gear: &Gear, mesh: &TriMesh, at: &Transform, room: &Room) 
     let mut tips = vec![room.radii[usize::from(gear.ring)]; teeth];
     for tri in &mesh.tris {
         let shape = between(tri.map(|k| corners[k as usize]), heights);
-        for (k, p) in shape.iter().enumerate() {
-            let q = &shape[(k + 1) % shape.len()];
-            let there = |x: usize| ([p[x], p[x + 1]], [q[x], q[x + 1]]);
-            let ((a, b), (from, to)) = (there(0), there(3));
-            let near = nearest(from, to);
-            let far = from[0].hypot(from[1]).max(to[0].hypot(to[1]));
-            if far < room.radii[0] || near > room.radii[1] {
-                continue;
-            }
-            let tip = if gear.ring { near } else { far };
-            let turn = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
-            if turn.abs() < 1e-12 {
-                continue;
-            }
-            let (a, b) = if turn > 0.0 { (a, b) } else { (b, a) };
-            let from = a[1].atan2(a[0]);
-            let to = from + turn.abs();
-            let numbers = [from, to].map(|x| (x / pitch).round() as i64);
+        for edge in edges(&shape, room.radii, gear.ring) {
+            let numbers = edge.angles.map(|x| (x / pitch).round() as i64);
             for k in numbers[0]..=numbers[1] {
                 let tooth = k.rem_euclid(teeth as i64) as usize;
-                let back = k as f64 * pitch;
-                let span = [from.max(back - 0.5 * pitch), to.min(back + 0.5 * pitch)];
-                if span[1] - span[0] < 1e-12 {
+                let Some(side) = edge.side_of(k as f64 * pitch, pitch) else {
                     continue;
-                }
-                sides[tooth].push(on_line(a, b, span, back));
+                };
+                sides[tooth].push(side);
                 tips[tooth] = match gear.ring {
-                    true => tips[tooth].min(tip),
-                    false => tips[tooth].max(tip),
+                    true => tips[tooth].min(edge.tip),
+                    false => tips[tooth].max(edge.tip),
                 };
             }
         }
     }
     Outline::around(sides, &tips, room.radii, gear.ring)
+}
+
+/// An edge of a section across the axis.
+pub(crate) struct Edge {
+    ends: [[f64; 2]; 2],
+    /// Where it begins and ends (rad), the way the gear turns.
+    angles: [f64; 2],
+    /// How far material reaches there, in a ring how far in.
+    pub(crate) tip: f64,
+}
+
+/// The edges of a section that reach into the `radii`.
+pub(crate) fn edges(
+    shape: &[Corner],
+    radii: [f64; 2],
+    ring: bool,
+) -> impl Iterator<Item = Edge> + '_ {
+    let edge = move |(k, p): (usize, &Corner)| {
+        let q = &shape[(k + 1) % shape.len()];
+        let there = |x: usize| ([p[x], p[x + 1]], [q[x], q[x + 1]]);
+        let ((a, b), (from, to)) = (there(0), there(3));
+        let near = nearest(from, to);
+        let far = from[0].hypot(from[1]).max(to[0].hypot(to[1]));
+        if far < radii[0] || near > radii[1] {
+            return None;
+        }
+        let turn = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+        if turn.abs() < 1e-12 {
+            return None;
+        }
+        let (a, b) = if turn > 0.0 { (a, b) } else { (b, a) };
+        let from = a[1].atan2(a[0]);
+        Some(Edge {
+            ends: [a, b],
+            angles: [from, from + turn.abs()],
+            tip: if ring { near } else { far },
+        })
+    };
+    shape.iter().enumerate().filter_map(edge)
+}
+
+impl Edge {
+    /// What of it belongs to the tooth whose middle is at the angle `back`.
+    pub(crate) fn side_of(&self, back: f64, pitch: f64) -> Option<Side> {
+        let ([a, b], [from, to]) = (self.ends, self.angles);
+        let span = [from.max(back - 0.5 * pitch), to.min(back + 0.5 * pitch)];
+        (span[1] - span[0] >= 1e-12).then(|| on_line(a, b, span, back))
+    }
 }
 
 /// The least distance of the line from `p` to `q` from the axis.
@@ -84,7 +114,7 @@ fn nearest(p: [f64; 2], q: [f64; 2]) -> f64 {
 }
 
 /// What of a triangle lies between two heights.
-pub(super) fn between(tri: [Corner; 3], [lo, hi]: [f64; 2]) -> Vec<Corner> {
+pub(crate) fn between(tri: [Corner; 3], [lo, hi]: [f64; 2]) -> Vec<Corner> {
     let mut shape = tri.to_vec();
     for (bound, keep) in [(lo, 1.0), (hi, -1.0)] {
         let depth = |p: &Corner| keep * (p[2] - bound);

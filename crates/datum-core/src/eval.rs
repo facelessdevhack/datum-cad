@@ -52,6 +52,7 @@ use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
 pub(crate) mod call_texts;
+mod couple;
 mod font;
 mod outline;
 mod params;
@@ -257,23 +258,28 @@ pub(crate) fn evaluate_entry_with_joints(
 /// Why `at` is no pose of a `kind` joint with the range `lo .. hi` (`E0773`).
 pub(crate) fn pose_outside_range(
     kind: crate::ir::MechKind,
+    component: usize,
     (lo, hi): (f64, f64),
     at: f64,
 ) -> Option<String> {
     (at < lo - 1e-12 || at > hi + 1e-12).then(|| {
         format!(
             "the pose `at` = {} of `{}` lies outside its range {} .. {}",
-            show_coordinate(kind, at),
-            kind.form(),
-            show_coordinate(kind, lo),
-            show_coordinate(kind, hi)
+            show_coordinate(kind, component, at),
+            kind.table()
+                .motions()
+                .get(component)
+                .filter(|_| kind.table().motions().len() > 1)
+                .map_or(kind.form(), |m| m.name()),
+            show_coordinate(kind, component, lo),
+            show_coordinate(kind, component, hi)
         )
     })
 }
 
 /// A joint's coordinate as source has it.
-fn show_coordinate(kind: crate::ir::MechKind, v: f64) -> String {
-    if kind.is_angular() {
+fn show_coordinate(kind: crate::ir::MechKind, component: usize, v: f64) -> String {
+    if kind.angular(component) {
         format!("{}deg", fmt_mm(v.to_degrees()))
     } else {
         format!("{}mm", fmt_mm(v))
@@ -1262,7 +1268,7 @@ enum Value {
     SpringStrip(crate::spring::strip::StripStock, bool),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
     Joint(usize),
-    Motion(crate::joint_table::Motion, crate::ir::MotionLimit),
+    Motion(crate::joint_table::Motion, crate::ir::Coordinate),
     JointRef(crate::ir::JointRef),
     MotionRef(crate::ir::MotionRef),
     /// A dovetail spec, by index into [`Design::dovetails`].
@@ -1645,9 +1651,15 @@ impl<'a> Evaluator<'a> {
         let mut motion_fields = BTreeMap::new();
         for item in program {
             if let Item::Struct(s) = item {
-                let fields: BTreeMap<_,_> = s.fields.iter().filter(|f| Self::expects_motion(&f.ty))
-                    .map(|f| (f.name.node.as_str(), &f.ty)).collect();
-                if !fields.is_empty() { motion_fields.insert(s.name.node.as_str(), fields); }
+                let fields: BTreeMap<_, _> = s
+                    .fields
+                    .iter()
+                    .filter(|f| Self::expects_motion(&f.ty))
+                    .map(|f| (f.name.node.as_str(), &f.ty))
+                    .collect();
+                if !fields.is_empty() {
+                    motion_fields.insert(s.name.node.as_str(), fields);
+                }
             }
             if let Item::Fn(f) = item {
                 fns.entry(f.name.node.clone()).or_insert(f);
@@ -1915,6 +1927,9 @@ impl<'a> Evaluator<'a> {
                     return;
                 }
             }
+        }
+        if self.finish_couples().is_err() {
+            return;
         }
         self.buy_by_group();
         if self.aborted {
@@ -2386,7 +2401,9 @@ impl<'a> Evaluator<'a> {
 
     fn as_declared(&mut self, v: &mut Value, t: &crate::ast::TypeExpr, span: Span) -> EvalOut<()> {
         use crate::ast::TypeExpr;
-        if !Self::expects_motion(t) { return Ok(()); }
+        if !Self::expects_motion(t) {
+            return Ok(());
+        }
         self.spend(span)?;
         match (v, t) {
             (v, TypeExpr::Named { .. }) => {
@@ -2398,17 +2415,26 @@ impl<'a> Evaluator<'a> {
                 *v = Value::MotionRef(motion);
             }
             (Value::List(xs), TypeExpr::List { elem, .. }) => {
-                for x in xs { self.as_declared(x, elem, span)?; }
+                for x in xs {
+                    self.as_declared(x, elem, span)?;
+                }
             }
             (Value::Tuple(xs), TypeExpr::Tuple { elems, .. }) => {
-                for (x, t) in xs.iter_mut().zip(elems) { self.as_declared(x, t, span)?; }
+                for (x, t) in xs.iter_mut().zip(elems) {
+                    self.as_declared(x, t, span)?;
+                }
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn joint_motion_ref(&mut self, j: crate::ir::JointRef, field: Option<&str>, span: Span) -> EvalOut<crate::ir::MotionRef> {
+    fn joint_motion_ref(
+        &mut self,
+        j: crate::ir::JointRef,
+        field: Option<&str>,
+        span: Span,
+    ) -> EvalOut<crate::ir::MotionRef> {
         let Some(spec) = self.design.mech_joints.get(j.0) else {
             self.fatal("this joint is unavailable", span, "E0625");
             return Err(Abort);
@@ -2420,14 +2446,25 @@ impl<'a> Evaluator<'a> {
             None => (motions.len() == 1).then_some(0),
         };
         if let Some(component) = component {
-            return Ok(crate::ir::MotionRef { joint: j.0, component });
+            return Ok(crate::ir::MotionRef {
+                joint: j.0,
+                component,
+            });
         }
-        let choices = motions.iter().map(|m| format!("`{}`", m.name())).collect::<Vec<_>>().join(", ");
+        let choices = motions
+            .iter()
+            .map(|m| format!("`{}`", m.name()))
+            .collect::<Vec<_>>()
+            .join(", ");
         let why = match field {
             Some(name) => format!("has no motion `{name}`"),
             None => "has more than one motion".into(),
         };
-        self.fatal(format!("this `{}` {why}. Choose one of {choices}", spec.kind.form()), span, "E0625");
+        self.fatal(
+            format!("this `{}` {why}. Choose one of {choices}", spec.kind.form()),
+            span,
+            "E0625",
+        );
         Err(Abort)
     }
 
@@ -2439,7 +2476,9 @@ impl<'a> Evaluator<'a> {
     fn eval_block(&mut self, block: &Block, scope: &mut Scope) -> EvalOut<BlockOutcome> {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let { name, ty, value, .. } => {
+                Stmt::Let {
+                    name, ty, value, ..
+                } => {
                     let prov = self.prov_active.then(|| self.classify_prov(value, scope));
                     let mut v = self.eval_expr(value, scope)?;
                     if let Some(t) = ty {
@@ -3232,7 +3271,7 @@ impl<'a> Evaluator<'a> {
     /// processes, their print orientations ([`Self::settle_thread_orientations`]) and the
     /// printed screws' engagement — as [`Self::run`] does after `main`.
     fn direct_run_checks(&mut self, root: Option<ShapeId>) {
-        if self.aborted {
+        if self.aborted || self.finish_couples().is_err() {
             return;
         }
         let roots: Vec<ShapeId> = root.into_iter().collect();
@@ -4947,7 +4986,9 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Value> {
         let base_v = self.eval_expr(base, scope)?;
         if let Value::JointRef(j) = base_v {
-            return self.joint_motion_ref(j, Some(field), span).map(Value::MotionRef);
+            return self
+                .joint_motion_ref(j, Some(field), span)
+                .map(Value::MotionRef);
         }
         // `part.process` reads the per-part process (a process target, or the
         // default when null).
@@ -5394,7 +5435,11 @@ impl<'a> Evaluator<'a> {
         let mut values: BTreeMap<String, (Value, Span)> = BTreeMap::new();
         for fi in fields {
             let mut v = self.eval_expr(&fi.value, scope)?;
-            if let Some(&ty) = self.motion_fields.get(name).and_then(|fs| fs.get(fi.name.node.as_str())) {
+            if let Some(&ty) = self
+                .motion_fields
+                .get(name)
+                .and_then(|fs| fs.get(fi.name.node.as_str()))
+            {
                 self.as_declared(&mut v, ty, fi.value.span())?;
             }
             values.insert(fi.name.node.clone(), (v, fi.value.span()));
@@ -5581,25 +5626,14 @@ impl<'a> Evaluator<'a> {
             ),
             "screw" => (Some(self.eval_screw(args, span, scope)), untracked),
             "turning" => (Some(self.eval_turning(args, span, scope)), untracked),
-            "pivot" => (
-                Some(self.eval_mech_joint(crate::ir::MechKind::Pivot, args, span, scope)),
-                untracked,
-            ),
-            "slide" => (
-                Some(self.eval_mech_joint(crate::ir::MechKind::Slide, args, span, scope)),
-                untracked,
-            ),
-            "rail" => (
-                Some(self.eval_mech_joint(crate::ir::MechKind::Rail, args, span, scope)),
+            "pivot" | "slide" | "rail" | "rest" => (
+                Some(self.eval_mech_joint(&name, args, span, scope)),
                 untracked,
             ),
             "rail_along" => (Some(self.eval_rail_along(args, span, scope)), untracked),
             "rack_drive" => (Some(self.eval_rack_drive(args, span, scope)), untracked),
+            "couple" => (Some(self.eval_couple(args, span, scope)), untracked),
             "gear_drive" => (Some(self.eval_gear_drive(args, span, scope)), untracked),
-            "rest" => (
-                Some(self.eval_mech_joint(crate::ir::MechKind::Rest, args, span, scope)),
-                untracked,
-            ),
             "attach" => (Some(self.eval_attach(args, span, scope)), untracked),
             "label" => (Some(self.eval_label(args, span, scope)), untracked),
             _ if crate::text::call::is_text_call(&name) => (
@@ -13036,8 +13070,8 @@ impl<'a> Evaluator<'a> {
         form: &str,
         nums: &[f64],
         span: Span,
-    ) -> EvalOut<crate::ir::MotionLimit> {
-        let show = |v: f64| show_coordinate(kind, v);
+    ) -> EvalOut<crate::ir::Coordinate> {
+        let show = |v: f64| show_coordinate(kind, 0, v);
         let range = if nums.len() >= 2 {
             Some((nums[0], nums[1]))
         } else {
@@ -13057,7 +13091,7 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
-            if kind.is_angular() && hi - lo > std::f64::consts::TAU + 1e-12 {
+            if kind.table().periodic(0) && hi - lo > std::f64::consts::TAU + 1e-12 {
                 self.fatal(
                     format!(
                         "a `pivot` range covers at most one full turn, found {} .. {}; leave the \
@@ -13070,7 +13104,7 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
-            if let Some(why) = at.and_then(|v| pose_outside_range(kind, (lo, hi), v)) {
+            if let Some(why) = at.and_then(|v| pose_outside_range(kind, 0, (lo, hi), v)) {
                 self.fatal(why.replace(kind.form(), form), span, "E0773");
                 return Err(Abort);
             }
@@ -13092,7 +13126,7 @@ impl<'a> Evaluator<'a> {
                 _ => {}
             }
         }
-        Ok(crate::ir::MotionLimit {
+        Ok(crate::ir::Coordinate {
             range,
             at: match range {
                 Some((lo, hi)) => at.map(|v| crate::range_sample::within(v, lo, hi)),
@@ -13211,27 +13245,15 @@ impl<'a> Evaluator<'a> {
     /// (`E0774`).
     fn eval_mech_joint(
         &mut self,
-        kind: crate::ir::MechKind,
+        form: &str,
         args: &[Arg],
         span: Span,
         scope: &mut Scope,
     ) -> EvalOut<Value> {
-        use crate::ir::MechKind;
-        use crate::units::Dimension;
-        let form = kind.form();
+        let kind = crate::ir::MechKind::pair_call(form).ok_or(Abort)?;
+        let table = kind.table();
         let exprs = self.positional_exprs(form, args)?;
-        let (arity_ok, shape) = match kind {
-            MechKind::Pivot => (
-                matches!(exprs.len(), 2 | 4 | 5),
-                "2, 4 or 5 arguments (axle, hub[, lo, hi[, at]])",
-            ),
-            MechKind::Slide | MechKind::Rail => (
-                matches!(exprs.len(), 4 | 5),
-                "4 or 5 arguments (guide, carriage, lo, hi[, at])",
-            ),
-            MechKind::Flexure { .. } | MechKind::PathRail { .. } | MechKind::Motions(_) => return Err(Abort),
-            MechKind::Rest => (exprs.len() == 2, "2 arguments (support, part)"),
-        };
+        let (arity_ok, shape) = table.pair_arity(exprs.len());
         if !arity_ok {
             self.fatal(
                 format!("`{form}` takes {shape}, found {}", exprs.len()),
@@ -13243,11 +13265,7 @@ impl<'a> Evaluator<'a> {
         let a = self.resolve_joint_operand(exprs[0], scope)?;
         let b = self.resolve_joint_operand(exprs[1], scope)?;
         self.check_located_pair(form, a, b, span, true, false)?;
-        let (dim, unit) = if kind == MechKind::Pivot {
-            (Dimension::Angle, "an angle")
-        } else {
-            (Dimension::Length, "a length")
-        };
+        let (dim, unit) = table.pair_unit();
         let mut nums: Vec<f64> = Vec::new();
         let mut position = None;
         for (i, e) in exprs.iter().enumerate().skip(2) {
@@ -13275,21 +13293,18 @@ impl<'a> Evaluator<'a> {
         // The fit: the outer member's bore against the inner member's pin / guide, when
         // both locators are cylinders (diameters through move / rotate).
         // A keyed rail (a dovetail) and a rest have no round fit to check.
-        let fit = match kind {
-            MechKind::Rest | MechKind::Rail => None,
-            _ => match (
-                crate::mechanism::interface_diameter(&self.design, b),
-                crate::mechanism::interface_diameter(&self.design, a),
-            ) {
-                (Some(outer), Some(inner)) => Some((outer, inner)),
-                _ => None,
-            },
+        let fit = if table.spin || table.axial_turn() {
+            crate::mechanism::interface_diameter(&self.design, b)
+                .zip(crate::mechanism::interface_diameter(&self.design, a))
+        } else {
+            None
         };
         if let Some((outer, inner)) = fit {
             if outer <= inner + 1e-9 {
-                let (o, i) = match kind {
-                    MechKind::Pivot => ("hub bore", "axle"),
-                    _ => ("carriage bore", "guide"),
+                let (o, i) = if table.axial_turn() {
+                    ("hub bore", "axle")
+                } else {
+                    ("carriage bore", "guide")
                 };
                 self.fatal(
                     format!(
@@ -13765,13 +13780,11 @@ impl<'a> Evaluator<'a> {
     }
 
     /// `rack_drive(rack, pinion)` — the pinion (a part or feature holding exactly one
-    /// `spur_gear`) turns on its `pivot` as the `rail_along` on the rack's path travels,
-    /// ROLLING on the rack (a part or feature holding exactly one `rack_along`): the pivot's
-    /// coordinate becomes a dependent one ([`crate::path_rail::RackDrive`]). Resolved here:
-    /// the rack and the gear, the same module and pressure angle, the one `rail_along` on
-    /// the rack's path and the one `pivot` with the gear on exactly one side (written before
-    /// this call), free (no `at`) and driven by nothing else — else `E0526`. How the pinion
-    /// sits on the rack is proven on the assembled pose (`E0526`, `E0527`).
+    /// `spur_gear`) turns on its `pivot` as it travels along the rack, ROLLING on it (a part or
+    /// feature holding exactly one `rack_along`). Either joint can lead the train
+    /// ([`crate::path_rail::RackDrive`]). Resolved here: the rack and the gear, the same module
+    /// and pressure angle — else `E0526`. Which joints it couples and how the pinion sits on the
+    /// rack is asked of each assembly (`E0526`, `E0527`).
     fn eval_rack_drive(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let argv = self.eval_positional_args("rack_drive", args, scope)?;
         let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
@@ -13865,128 +13878,11 @@ impl<'a> Evaluator<'a> {
                 span,
             );
         }
-        // The rail: the one `rail_along` on the rack's path.
-        let want = self.design.paths.get(rack_path.0).cloned();
-        let rails: Vec<usize> = self
-            .design
-            .path_rails
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                r.path == rack_path || self.design.paths.get(r.path.0).cloned() == want
-            })
-            .map(|(k, _)| k)
-            .collect();
-        let rail_k = match rails.as_slice() {
-            [one] => *one,
-            [] => {
-                return bad(
-                    self,
-                    "no `rail_along` travels along this rack's path: `rack_drive` comes after \
-                     the `rail_along` of the carriage that carries the pinion, on the same path \
-                     the rack was laid along"
-                        .into(),
-                    span,
-                )
-            }
-            _ => {
-                return bad(
-                    self,
-                    format!(
-                        "{} `rail_along` joints travel along this rack's path: `rack_drive` \
-                         cannot tell which carriage carries the pinion",
-                        rails.len()
-                    ),
-                    span,
-                )
-            }
-        };
-        let Some(rail_joint) = self.design.mech_joints.iter().position(
-            |m| matches!(m.kind, crate::ir::MechKind::PathRail { rail } if rail == rail_k),
-        ) else {
-            return Err(Abort);
-        };
-        // The pivot: the one `pivot` with the gear on exactly one side.
-        let pivots: Vec<(usize, usize)> = self
-            .design
-            .connectors
-            .iter()
-            .enumerate()
-            .filter_map(|(ci, c)| match c.kind {
-                ConnectorKind::Pivot { joint } => Some((ci, joint)),
-                _ => None,
-            })
-            .collect();
-        let mut hits: Vec<(usize, usize, bool)> = Vec::new();
-        for (ci, joint) in pivots {
-            let c = self.design.connectors[ci].clone();
-            let mut on = [false; 2];
-            for (k, i) in [c.a, c.b].into_iter().enumerate() {
-                let Some(shape) = self.design.interfaces.get(i).map(|x| x.face.shape) else {
-                    continue;
-                };
-                on[k] = !self
-                    .history_picks(shape, span, |_, id| id == gear)?
-                    .is_empty();
-            }
-            if on[0] != on[1] {
-                hits.push((ci, joint, on[1]));
-            }
-        }
-        let (pivot_connector, pivot_joint, pinion_is_hub) = match hits.as_slice() {
-            [one] => *one,
-            [] => {
-                return bad(
-                    self,
-                    "the pinion turns on no `pivot`: `rack_drive` comes after the pinion's \
-                     `pivot(axle, hub)`, one of whose interfaces is on the part the gear is in"
-                        .into(),
-                    argv[1].1,
-                )
-            }
-            _ => {
-                return bad(
-                    self,
-                    format!(
-                        "the pinion's part is joined by {} pivots: `rack_drive` turns the one it \
-                         turns on, so it must be the only one",
-                        hits.len()
-                    ),
-                    argv[1].1,
-                )
-            }
-        };
-        if self
-            .design
-            .mech_joints
-            .get(pivot_joint)
-            .is_some_and(|m| m.at.is_some())
-        {
-            return bad(
-                self,
-                "the pinion's `pivot` has a pose `at`: a pinion `rack_drive` turns is set by the \
-                 carriage's travel — drop its `at`"
-                    .into(),
-                self.design.mech_joints[pivot_joint].span,
-            );
-        }
-        if self
-            .design
-            .rack_drives
-            .iter()
-            .any(|d| d.pivot_joint == pivot_joint)
-        {
-            return bad(
-                self,
-                "this pinion is already driven by another `rack_drive`".into(),
-                span,
-            );
-        }
         if self.param_live {
             self.pin_tooth_phase(pinion_v, gear, argv[1].1, span)?;
         }
         // The pitch line's locus over the whole path, once.
-        let rail = self.design.path_rails[rail_k].frames.0.clone();
+        let rail = self.path_rail("rack_drive", rack_path, argv[0].1)?;
         let p = [spec.pitch_point.0, spec.pitch_point.1, spec.pitch_z];
         let before = rail.work();
         let table = rail.rolling(p, 0.0, rail.length());
@@ -13997,10 +13893,10 @@ impl<'a> Evaluator<'a> {
         };
         let dn = spec.dir.0.hypot(spec.dir.1).max(1e-300);
         self.design.rack_drives.push(crate::path_rail::RackDrive {
-            rail_joint,
-            pivot_joint,
-            pivot_connector,
-            pinion_is_hub,
+            rack_on: rack_v,
+            gear_on: pinion_v,
+            path: rack_path,
+            frames: crate::path_rail::RailFrames(rail),
             rack,
             gear,
             module: spec.module,

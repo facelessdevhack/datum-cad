@@ -2630,10 +2630,16 @@ fn simulate_design(
         None
     };
     let roots = emit_roots(&result);
+    let coupling = if design.couples.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        datum_gate::evidence::review(design, &roots, &source, datum_gate::evidence::Stage::Verify)
+            .publish(report::proven(result.project.as_ref()))
+    };
     let (springs, ways) = spring_report::check_roots(design, &roots, &source, None);
     gaps::not_judged(design, &ways);
     let code = combine_exit(
-        fem_code.unwrap_or(ExitCode::SUCCESS),
+        combine_exit(coupling, fem_code.unwrap_or(ExitCode::SUCCESS)),
         status_exit(datum_core::joint::worst(springs, spring_fem)),
     );
     report_motion(

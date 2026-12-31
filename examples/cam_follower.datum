@@ -1,0 +1,39 @@
+// A flat follower faces a 9 mm radius cam on a shaft 1.5 mm off centre.
+// At zero degrees the rim reaches x = 7.5 mm and the follower starts at x = 8 mm.
+// The table prescribes the stroke. It does not prove a force or contact.
+struct Fit { d: Length }
+
+fn post(d: Length, z: Length, h: Length) -> Solid {
+    return move(cylinder(d, h, datum_z()), 0mm, 0mm, z);
+}
+
+fn cam_follower() -> Part {
+    let bed = move(box(44mm, 34mm, 3mm), -12mm, -12mm, -3mm);
+    let pin = post(4mm, 0mm, 6mm);
+    let stand = move(box(3mm, 7mm, 6mm), 13.5mm, 10.5mm, 0mm);
+    let bar = move(box(11mm, 4mm, 3mm), 16.5mm, 12mm, 1.5mm);
+    let base = fuse(bed, pin, stand, bar);
+    let bore = post(4.6mm, 0mm, 6mm);
+    let cam = cut(move(post(18mm, 0.4mm, 5.2mm), -1.5mm, 0mm, 0mm), bore);
+    let cap = post(8mm, 6mm, 2mm);
+    let toe = move(box(13mm, 13mm, 5mm), 8mm, -3mm, 0.5mm);
+    let sleeve = move(box(7mm, 9mm, 5mm), 17mm, 9.5mm, 0.5mm);
+    let slot = move(box(9mm, 4.6mm, 3.6mm), 16mm, 11.7mm, 1.2mm);
+    let follower = cut(fuse(toe, sleeve), slot);
+    let stop = move(box(2mm, 7mm, 5mm), 27.5mm, 10.5mm, 0.5mm);
+
+    let fit = Fit { d: 4mm };
+    let loose = Fit { d: 4.6mm };
+    let along = move(rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg), 17mm, 14mm, 3mm);
+    let turn = pivot(provide(base.shaft, fit, pin), provide(cam.eye, loose, bore), 0deg, 360deg, 0deg);
+    let lift = rail(provide(base.guide, fit, along), provide(follower.track, loose, along), 0mm, 3mm);
+    glue(provide(base.top, fit, cap), provide(cap.seat, fit, cap));
+    glue(provide(base.end, fit, stop), provide(stop.seat, fit, stop));
+    couple(turn, lift, [(i * 30deg, 1.5mm * (1 - cos(i * 30deg))) for i in 0..13]);
+    return assembly(base, cam, follower, cap, stop);
+}
+
+fn main() {
+    process fdm;
+    emit cam_follower();
+}

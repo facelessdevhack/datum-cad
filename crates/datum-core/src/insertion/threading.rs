@@ -80,9 +80,11 @@ use crate::assembly::{
 };
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
-use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::ir::{ConnectorKind, Design, MotionRef};
+use crate::mechanism::edge_of;
 use crate::mechanism::gears::Coupling;
 use crate::motion_check::{Leaving, PairMotion, Round, RunView, Side};
+use crate::path_rail::seat::{is_rolled, tied, RackTies};
 
 /// The gap (mm) the leaving part's box keeps from every other present part's box where its run
 /// out ends ([`run_clear`]).
@@ -193,7 +195,7 @@ fn guides(design: &Design, e: &AssemblyEdge) -> bool {
 /// Whether one member of `e` only lies on the other.
 fn rests(design: &Design, e: &AssemblyEdge) -> bool {
     let c = design.connectors.get(e.connector);
-    c.is_some_and(|c| matches!(c.kind, ConnectorKind::Rest { .. }))
+    c.is_some_and(|c| c.kind.table().support)
 }
 
 /// Whether `e` ties its members to each other: a `rail_along` and a `rest` hold nothing.
@@ -930,23 +932,11 @@ struct Rolling<'a> {
 /// How far (mm, rad) a gear may stand from where its train has it before the run: far below any play.
 const IN_PLACE: f64 = 1e-4;
 
-/// The edge of `graph` that holds mechanism joint `j`.
-fn edge_of<'a>(design: &Design, graph: &'a AssemblyGraph, j: usize) -> Option<&'a AssemblyEdge> {
-    graph.edges.iter().find(|e| {
-        design
-            .connectors
-            .get(e.connector)
-            .and_then(|c| c.kind.mech_joint())
-            == Some(j)
-    })
-}
-
 /// The `rail_along` joint `j` is.
 fn path_rail(design: &Design, j: usize) -> Option<&crate::path_rail::PathRailSpec> {
-    match design.mech_joints.get(j)?.kind {
-        MechKind::PathRail { rail } => design.path_rails.get(rail),
-        _ => None,
-    }
+    design
+        .path_rails
+        .get(design.mech_joints.get(j)?.kind.path()?)
 }
 
 /// Those of `turning` that turn member `k`, the outermost last.
@@ -980,23 +970,35 @@ fn turned<'a>(
     // The pivot, the post and the pinion of a rack drive that the run rolls. (Without its post, or with the
     // post left behind by its carriage, it is turned by nothing and stands where it is, like any part whose
     // holder is out.)
-    let rolled = |d: &crate::path_rail::RackDrive| {
-        let rail = edge_of(design, graph, d.rail_joint)?;
-        let pivot = edge_of(design, graph, d.pivot_joint)?;
-        let (post, pinion) = if d.pinion_is_hub {
+    let rolled = |t: &RackTies| {
+        path_rail(design, t.rail)?;
+        let rail = edge_of(design, graph, t.rail)?;
+        let pivot = edge_of(design, graph, t.pivot)?;
+        let (post, pinion) = if t.pinion_is_hub {
             (pivot.a, pivot.b)
         } else {
             (pivot.b, pivot.a)
         };
+        let carrier = if t.rack_is_guide { rail.b } else { rail.a };
         let rolls = on(rail.a) && out[rail.a] != out[rail.b];
-        (rolls && together(&[rail.b, post, pinion])).then_some((pivot, post, pinion))
+        (rolls && together(&[carrier, post, pinion])).then_some((pivot, post, pinion))
     };
-    let drives = &design.rack_drives;
-    let is_rolled = |k: usize| drives.get(k).is_some_and(|d| rolled(d).is_some());
-    let left = crate::mechanism::gears::rolled_by(design, graph, &is_rolled, &together);
+    let rolls = |k: usize| tied(graph).any(|(drive, t)| drive == k && rolled(t).is_some());
+    let left = crate::mechanism::gears::rolled_by(design, graph, &rolls, &together);
     let mut left = left.ok_or("the gears that it turns hold each other")?;
+    for (drive, ties) in tied(graph) {
+        if rolls(drive) || !left.iter().any(|c| c.follower.joint == ties.pivot) {
+            continue;
+        }
+        let Some(guide) = edge_of(design, graph, ties.rail) else {
+            return Err("the guide of another rack cannot be read".into());
+        };
+        if on(guide.a) && on(guide.b) {
+            return Err("a second carriage would have to follow the gears during threading".into());
+        }
+    }
     // What goes together: these pivots turn, nothing else does.
-    let pivots: Vec<usize> = left.iter().map(|c| c.pivot).collect();
+    let pivots: Vec<usize> = left.iter().map(|c| c.follower.joint).collect();
     let turns = |e: &AssemblyEdge| {
         let c = design.connectors.get(e.connector);
         let joint = c.and_then(|c| c.kind.mech_joint());
@@ -1008,16 +1010,16 @@ fn turned<'a>(
     };
     let mut turning: Vec<Turning> = Vec::new();
     // First the pinions, then each gear once what holds it is known.
-    let mut pinions = (drives.iter()).filter_map(|d| Some((d.pivot_joint, rolled(d)?)));
+    let mut pinions = tied(graph).filter_map(|(_, t)| Some((t.pivot, rolled(t)?)));
     loop {
         let pinion = pinions.next();
         let is_pinion = pinion.is_some();
         let holds = |k: usize| turning.iter().any(|t| t.body[k] || body_of(t.post)[k]);
         let gear = |c: &Coupling| {
-            let e = edge_of(design, graph, c.pivot)?;
+            let e = edge_of(design, graph, c.follower.joint)?;
             match (holds(e.a), holds(e.b)) {
-                (true, _) => Some((c.pivot, (e, e.a, e.b))),
-                (_, true) => Some((c.pivot, (e, e.b, e.a))),
+                (true, _) => Some((c.follower.joint, (e, e.a, e.b))),
+                (_, true) => Some((c.follower.joint, (e, e.b, e.a))),
                 _ => None,
             }
         };
@@ -1025,7 +1027,7 @@ fn turned<'a>(
         let Some((joint, (pivot, post, hub))) = next else {
             return Ok(turning);
         };
-        let Some(k) = left.iter().position(|c| c.pivot == joint) else {
+        let Some(k) = left.iter().position(|c| c.follower.joint == joint) else {
             continue;
         };
         let by = left.remove(k);
@@ -1091,7 +1093,7 @@ impl<'a> Run<'a> {
         };
         // Where a carriage sits on its path: the solver's coordinate, or (a joint that closed a
         // loop has none of its own) as far along as one that does.
-        let coord = |j: usize| now.coords.get(j).and_then(|q| q.first().copied());
+        let coord = |j: usize| MotionRef::from(j).get(&now.coords).copied();
         let seat = |e: &AssemblyEdge, j: usize| {
             let (wa, wb) = frames_of(e)?;
             let guesses = [coord(j), coord(joint)].into_iter().flatten();
@@ -1113,14 +1115,11 @@ impl<'a> Run<'a> {
             })
             .collect();
         let turning = turned(design, graph, now, &on, out)?;
-        let is_pinion = |t: &Turning| {
-            let mut drives = design.rack_drives.iter();
-            drives.any(|d| d.pivot_joint == t.by.pivot)
-        };
+        let is_pinion = |t: &Turning| is_rolled(graph, t.by.follower.joint);
         let geared = !turning.iter().all(is_pinion);
         let mut rails: Vec<Rolling> = Vec::new();
         for t in turning.iter().filter(|t| is_pinion(t)) {
-            for j in t.by.racks.iter().map(|r| r.rail) {
+            for j in t.by.racks.iter().map(|r| r.rail.joint) {
                 if rails.iter().any(|r| r.joint == j) {
                     continue;
                 }
@@ -1145,7 +1144,7 @@ impl<'a> Run<'a> {
         for (k, side) in sides.iter_mut().enumerate() {
             let chain = chain_of(&turning, k);
             let Some(first) = chain.first() else { continue };
-            let known = |t: &&Turning| t.by.racks.iter().all(|r| r.rail == joint);
+            let known = |t: &&Turning| t.by.racks.iter().all(|r| r.rail.joint == joint);
             *side = match chain.iter().all(known) {
                 true => Side::Turned {
                     by: chain.iter().map(|t| (t.by.clone(), t.axis)).collect(),
@@ -1223,11 +1222,11 @@ impl<'a> Run<'a> {
         p: &[Option<Transform>],
         edge: &AssemblyEdge,
         from: usize,
-        (j, v): (usize, f64),
+        (motion, v): (MotionRef, f64),
     ) -> Option<Transform> {
         let conn = self.design.connectors.get(edge.connector)?;
-        let mut coords = vec![Vec::new(); self.design.mech_joints.len()];
-        *coords.get_mut(j)? = vec![v];
+        let mut coords = crate::mechanism::full_coords(self.design, &self.now.coords);
+        *motion.get_mut(&mut coords)? = v;
         let rel = located_relative(self.design, self.graph, edge, from, conn, &coords)?;
         Some(p.get(from).copied().flatten()?.compose(&rel)).filter(Transform::is_finite)
     }
@@ -1240,15 +1239,14 @@ impl<'a> Run<'a> {
             self.edge.a
         };
         let now = &self.now.placements;
-        let lead = self.across(now, self.edge, still, (self.joint, u))?;
+        let lead = self.across(now, self.edge, still, (self.joint.into(), u))?;
         let run = lead.compose(&self.now.placement(self.lead)?.inverse());
         let mut p = now.clone();
         for (t, _) in p.iter_mut().zip(&self.out).filter(|(_, out)| **out) {
             *t = t.map(|t| run.compose(&t));
         }
         *p.get_mut(self.lead)? = Some(lead);
-        let mut q = self.now.coords.clone();
-        q.resize(self.design.mech_joints.len(), Vec::new());
+        let mut q = crate::mechanism::full_coords(self.design, &self.now.coords);
         for r in &self.rails {
             // Along another `rail_along` than the run's: read off where the part is.
             let at = if r.joint == self.joint {
@@ -1264,10 +1262,10 @@ impl<'a> Run<'a> {
                 let rail = path_rail(self.design, r.joint)?;
                 rail.coordinate_on(&wa.inverse().compose(&wb), [r.u_b + (u - self.u_b)])?
             };
-            *q.get_mut(r.joint)? = vec![at];
+            *MotionRef::from(r.joint).get_mut(&mut q)? = at;
         }
         for t in &self.turning {
-            let turn = (t.by.pivot, t.by.value(self.design, &q));
+            let turn = (t.by.follower, t.by.value(self.design, &q)?);
             let hub = self.across(&p, t.pivot, t.post, turn)?;
             let turned = hub.compose(&self.now.placement(t.hub)?.inverse());
             for ((at, now), _) in p.iter_mut().zip(now).zip(&t.body).filter(|(_, b)| **b) {

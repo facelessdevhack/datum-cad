@@ -31,7 +31,8 @@ pub fn says(order: &InsertionOrder) -> Says {
         (OrderOutcome::Ordered, _) => Says::Ordered,
         (OrderOutcome::Blocked(proof), _) => Says::Never(proof.reason()),
         (OrderOutcome::Indeterminate, Some(_)) => Says::NotFound,
-        (OrderOutcome::Indeterminate, None) => Says::NotMeasured,
+        (OrderOutcome::Indeterminate, None) | (OrderOutcome::NotChecked, _) => Says::NotMeasured,
+        (OrderOutcome::StatedBlocked, _) => Says::Never("stated-blocked"),
     }
 }
 

@@ -147,16 +147,6 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
             );
             let r = if args.listed { r.into_machine() } else { r };
             let not_looked_into = r.groups_not_looked_into();
-            let limits = r
-                .design
-                .as_ref()
-                .map(|d| {
-                    crate::link_limits(
-                        d,
-                        "the viewer shows the solved pose, dragging this assembly is unavailable",
-                    )
-                })
-                .unwrap_or_default();
             let project = r.project.as_ref();
             Compiled {
                 source: r.source_map(&name),
@@ -182,7 +172,6 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                     .diagnostics
                     .into_iter()
                     .chain(not_looked_into)
-                    .chain(limits)
                     .collect(),
                 design: r.design,
                 joints: r.joints,
@@ -257,11 +246,11 @@ pub(crate) fn construct(
     let report = compiled.joints.as_ref().filter(|_| args.function.is_none());
     let joints = report.map(|report| {
         let one = |(name, j): &(datum_core::joints::JointName, usize)| {
-            let (kind, source) = (ir.mech_joints.get(*j)?.kind, report.sources.get(*j)?);
-            let shown = |at| datum_core::mechanism::shown_value(ir, *j, at);
+            let source = report.sources.get(*j)?;
+            let shown = |at| datum_core::mechanism::shown_value(ir, ir.motion_ref(*j).joint, at);
             Some(JointOwn {
                 name: name.clone(),
-                angular: kind.is_angular(),
+                angular: name.angular,
                 position: source.own.map(shown),
                 source: places.at(source.position.unwrap_or(source.joint)),
             })
@@ -1175,7 +1164,7 @@ struct Members {
 }
 
 #[test]
-fn viewer_reports_a_link_at_its_solved_pose_without_dragging() {
+fn viewer_reports_a_link_with_drag_coordinates() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scissor_lift.datum");
     let args = BuildArgs {
         joints: Some(JointValues::default()),
@@ -1183,9 +1172,9 @@ fn viewer_reports_a_link_at_its_solved_pose_without_dragging() {
     };
     let compiled = compile_for_viewer(&path, &args);
     let (design, _) = compiled.emitted().expect("lift");
-    assert!(compiled.diagnostics.iter().any(|d| {
+    assert!(!compiled.diagnostics.iter().any(|d| {
         d.code.as_deref() == Some("W0637") && d.message.contains("dragging")
     }));
     let graph = datum_core::assembly::build_graph(design);
-    assert!(datum_core::drag::Drag::new(design, &graph, &[]).is_none());
+    assert!(datum_core::drag::Drag::new(design, &graph, &[]).is_some());
 }

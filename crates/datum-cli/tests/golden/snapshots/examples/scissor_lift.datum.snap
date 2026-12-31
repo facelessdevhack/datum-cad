@@ -337,16 +337,16 @@ assembly_solve: SolveResult {
         [
             0.0,
             0.0,
+            -0.0,
             0.0,
-            0.0,
-            0.0,
+            -0.0,
         ],
         [
             0.0,
             0.0,
+            -0.0,
             0.0,
-            0.0,
-            0.0,
+            -0.0,
         ],
     ],
 }
@@ -3206,26 +3206,26 @@ design: Design {
                 ),
             ),
             at: None,
-            fit: None,
-            span: 3118..3191,
             additional: [
-                MotionLimit {
+                Coordinate {
                     range: None,
                     at: None,
                 },
-                MotionLimit {
+                Coordinate {
                     range: None,
                     at: None,
                 },
-                MotionLimit {
+                Coordinate {
                     range: None,
                     at: None,
                 },
-                MotionLimit {
+                Coordinate {
                     range: None,
                     at: None,
                 },
             ],
+            fit: None,
+            span: 3118..3191,
         },
         MechJoint {
             kind: Motions(
@@ -3260,26 +3260,26 @@ design: Design {
                 ),
             ),
             at: None,
-            fit: None,
-            span: 3118..3191,
             additional: [
-                MotionLimit {
+                Coordinate {
                     range: None,
                     at: None,
                 },
-                MotionLimit {
+                Coordinate {
                     range: None,
                     at: None,
                 },
-                MotionLimit {
+                Coordinate {
                     range: None,
                     at: None,
                 },
-                MotionLimit {
+                Coordinate {
                     range: None,
                     at: None,
                 },
             ],
+            fit: None,
+            span: 3118..3191,
         },
     ],
 }

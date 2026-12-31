@@ -1101,12 +1101,19 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   collisions.
 - ``… it is not shown that it can turn that far``: the way round to that angle is too long to be looked at
   finely enough. Give the `pivot` the range it has.
-- ``… it is not shown that its gears stay in their mates and keep it from that angle …``: a gear of a `gear_drive` (or
-  what is fixed to one) may lie below its stop at the angles that its train gives it and beside it at others. The teeth
+- ``… it is not shown that its gears stay in their mates and keep it from that angle …``: a gear of a `gear_drive`, or the
+  pinion of a `rack_drive` (or what is fixed to one), may lie below its stop at the angles that its train or its rack gives it and beside it at others. The teeth
   give it these angles only as long as they reach over each other, by half a module of width at least, with every part
   between the two gears wherever it can slide on its pin; and it may be off them by the play between the teeth and by
-  that of the pins in their bores. The teeth of a rack are not taken for this. Make the stop reach all round, or farther
-  over the part, leave the part less way along its pin, or make the gears wider.
+  that of the pins in their bores. A gear beside a short bearing leans in it: teeth 10 mm beside one of 2 mm get eleven
+  times as far to the side as its play. The carriage of a rack counts with the way that its guide leaves it along the
+  axis of the pinion and square to the rack, measured where it is drawn (not how far it tilts there); a guide with nothing in
+  the way within two modules shows nothing. (In a machine with a `gear_drive` no rack is taken to hold its pinion.) Where the part
+  comes out of its mate altogether, the stop is told to let it off (`NOT RETAINED`). Make the stop reach all round, or farther
+  over the part, leave the part less way along its pin and the carriage less play, hold the part at both ends of its bore, or
+  make the gears wider. (Not asked: what a part meets only where a gear or pinion stands off its drawn height in the play of
+  its pin, such as a rib in the gaps of a rack above the pinion. Neither the sweeps nor the look at the teeth of gears on
+  parallel shafts move a part along its pin.)
 - ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
@@ -1852,6 +1859,12 @@ A field names a motion the joint does not have, or a `JointRef` with several mot
 used where a single `MotionRef` was expected. Choose a field from the list in the error.
 For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.slide_z`.
 
+#### E0626 — joint coordinates are singular or outside the supported angles (check)
+The frame must determine each coordinate uniquely. In a joint with three turns, keep the
+middle turn between −80° and 80°, inclusive. A larger turn can have the same frame as
+a smaller one with both outer angles shifted by half a turn. Two slide directions can
+also coincide after a turn. Change the pose or the order of the motions.
+
 #### E0635 — invalid link or motion (type check, eval)
 
 Give `link` two located faces first, followed by distinct motions. Spread only lists
@@ -1872,6 +1885,25 @@ Write `assume(joint, "reason")` once for a joint. Give a non-blank reason.
 The body went 2 mm in a held direction without meeting its partner. Check the
 reported pose, the slot ends and the distance between the finished bodies.
 
+#### E0645 — wrong motion or units in `couple` (type check, eval)
+Choose a motion on each joint. Divide follower units by leader units for a ratio,
+or give each point as a pair in leader and follower units, in that order.
+
+#### E0646 — invalid motion table or ratio (eval)
+Use finite values, at least two points in strictly increasing leader order and
+cover the entire leader range without extrapolation. At zero the table must give
+zero within 1e-6 mm or radians. Offset the table to match the drawn pose.
+
+#### E0647 — conflicting motion drivers (eval, mechanism)
+A follower has an `at`, another leader, or a gear or rack already driving it.
+A cycle can also pass through a train. A rail tied by a rack cannot be a
+`couple` follower. Remove the conflicting declaration at the second location.
+To turn the pinion with a couple, leave its rack free to follow.
+
+#### E0648 — redundant motion ratio (mechanism)
+The gears already impose this ratio within 1e-9. Remove the `couple` and keep
+the gear drive. A conflicting ratio prevents the train from turning (`E0529`).
+
 #### W0635 — unnecessary assumption
 
 Every claim for this joint holds without the assumption. Remove `assume`.
@@ -1884,8 +1916,8 @@ corners than can be checked in 33 additional positions.
 
 #### W0637 — link motion unavailable in this output
 
-Drawings, viewing and mounting instructions show a solved pose. Dragging is
-unavailable for this assembly. `robot-plan` cannot plan link motion and exits 3.
+Drawings and mounting instructions show a solved pose. The viewer can drag
+individual coordinates. `robot-plan` cannot plan link motion and exits 3.
 Fusion writes placed parts without the link joint (W0910, refused by `--strict`).
 
 #### E0770 — `screw` operands are not a printed screw and its hole (eval)
@@ -1936,6 +1968,9 @@ linkage cannot reach that pose. **Fix:** check the feature positions and the dri
 
 #### E0777 — a joint is pushed out of its range (check)
 In the solved pose a ranged joint the drivers move through its loop lies outside its range.
+For a `rack_drive`, the complete travel required by the driving range must fit the following
+rail. Compare the requested travel with the stops in the message. On a curve compare the
+rolling advance available at the two ends. Shorten the driver's range or extend the guide.
 A passive living hinge can also reach the limit of its range as the applied load increases.
 The declared range supplies no reaction torque.
 
@@ -3781,12 +3816,15 @@ Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
 How gears carry a force from one shaft to another is not worked out yet: a
 spring, `spring_stop`, `load`, `drive_torque` or `drive_force` in an assembly
-with a `gear_drive` is refused. Another assembly of the file is not affected.
+with a `gear_drive`, or with a `rack_drive` beside a `rail` or `slide`, is refused.
+The same applies to a `couple` because statics
+cannot transfer the force or torque through its prescribed motion.
+Another assembly of the file is not affected.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent
 load path or model separating contact with a rail or pivot and a separate
 `spring_stop`. Of a machine with gears, emit the springs and loads in an
-assembly without the `gear_drive`.
+assembly without the `gear_drive` or `rack_drive`.
 
 #### E0842 — no admissible spring equilibrium
 
@@ -5045,12 +5083,15 @@ outside it without `at` is `E0773`.)
 ### E0526 — a `rack_drive` or `gear_drive` that does not resolve, or teeth that do not mesh
 
 `rack_drive(rack, pinion)`: the rack must hold exactly one `rack_along` rack, the pinion exactly
-one `spur_gear` (a helical gear is refused) with the rack's module and pressure angle; exactly
-one `rail_along` must travel along the rack's path (the same path value), and exactly one
-`pivot` written BEFORE the `rack_drive` must have the gear's part on one side — a free pivot
-(no `at`) that no other `rack_drive` drives. On the assembled pose: the rack is part of the
-track's part and moved with the `rail_along`'s track solid (it is laid along the path the
-carriage travels); the gear's axis lies along the rack's face width, on its pivot's axis, its
+one `spur_gear` (a helical gear is refused) with the rack's module and pressure angle. In each
+assembly the pinion's part must turn on a `pivot` on the gear's axis (`the pinion turns on no
+`pivot``). A pivot may drive several racks, each named once. Between the part with that pivot's
+other side and the part of the rack there must be a joint that goes along the rack (`nothing
+moves the pinion along this rack`): on a bent path a `rail_along` on the rack's own path, the rack
+standing in the track where it was laid; past a straight rack also a `rail` parallel to it (to
+0.001 mm over the way, else `does not go along the rack`), or a `slide` with a second `slide` or
+`rail` beside it, between the same parts (alone it lets the rack turn out of the teeth). Which
+of the two parts moves does not matter. On the assembled pose: the gear's axis lies along the rack's face width, on its pivot's axis, its
 centre at the pitch point's `s` along the path — each within 0.001 mm, an angle counted by how far
 it moves the gear's farthest point (the tip circle over the face width: 0.008° on a 6 mm tip
 radius, 4 mm wide) — and the pitch radius `m·z/2` from the pitch line along the teeth's direction,
@@ -5058,7 +5099,7 @@ at most half a module outward (that is backlash) or a quarter of the module inwa
 between tips and roots), an inward offset taking `2 · offset · tan α` of the own `backlash` of rack and pinion:
 `the pinion is pressed into the rack` past either; its face
 overlaps the rack's. Over the
-`rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
+travel reached by the carriage the pinion's contact (the rack's pitch point at the carriage's `s`)
 stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured
 by the rolling advance, on a loop in the rack's own lap (it may cross the path's seam). A rack
 all round a loop whose last tooth stands one pitch before its first holds any range; if it stands
@@ -5077,6 +5118,9 @@ whole number of tooth pitches a lap, or give the mesh more backlash; emit the tr
 `gear_drive(a, b)`: each of the two solids must hold exactly one `spur_gear`, `helical_gear`, `ring_gear` or `worm` (one ring at
 most, with more teeth than the gear in it), both with the same module and pressure angle (on crossed shafts: across the teeth, see below). A solid that is CUT with a gear
 is no ring gear (draw it with `ring_gear`), and a gear made of turned copies of itself is refused as well (use `backlash`).
+A guide between the gears may carry one gear along its shaft. The same minimum face
+overlap and the limit on lag must hold at both ends of that travel. When the teeth lose
+contact there, shorten the driving stroke or increase the face width.
 On the assembled pose the axes are parallel, as far apart as the two pitch radii or up to half a module more (in a ring
 gear: as their difference, or up to half a module less), the faces share at least a module of width (or the narrower
 face), and each gear sits on the axis of its own `pivot`, both pivots on one part, or on parts that are fixed to each
@@ -5129,7 +5173,19 @@ could push each other, however thin the teeth are.
 `datum assembly` asks the FINISHED parts as well: `the teeth on the finished parts let go of each other`. On
 the whole way that the ranges of the train allow, and what the play of the other pairs on the way there adds, the teeth that touch at one time have to share a module of
 width in all (or the narrower finished gear), with both flanks there. (Helical teeth touch at another height at another time.) Tips that were turned down on purpose are fine as long as that holds, and so is a
-sector of a gear that has every tooth it needs. The message names the turn where the first gap is, the teeth
+sector of a gear that has every tooth it needs.
+
+**A contact ratio below 1 is no error by itself.** The contact ratio in the report is the number of pairs of teeth that touch on average.
+Below 1 there is a stretch of every tooth pitch on which no flanks touch. The edge of a tip pushes on there up to the next pair of teeth, and
+the driven gear lags a little. datum works out how much, along the pitch circles, and takes up to 0.02 modules (0.02 mm with module 1), less than
+half of the usual play; more is E0526, also in `datum check` for gears as they are drawn. With 20 teeth on 20 that is a ratio of about 0.7, with 10
+on 20 about 0.8, for a pinion of 29 teeth on a rack below 0.5, for one of 10 teeth 0.5 to 0.7 (the farther from the rack, the more). The report then says so:
+`contact ratio 0.86 (between two pairs of teeth the edge of a tip pushes on, and the driven gear lags up to 0.005mm there; …)`. **For an even
+drive** leave the tips higher or move the axes closer. An edge pushes on only up to the NEXT tooth: a tooth that is missing on the way
+is E0526, however little the gear would lag over it. Gears on crossed shafts (a worm and its wheel) are not let off like this: how far they
+would lag is not worked out, and a contact ratio below 1 stays E0526.
+
+The message names the turn where the first gap is, the teeth
 that are missing there and how far their flanks go. In a train with helical gears a gear that lacks teeth is INDETERMINATE
 (no error, no PASS) where a helical one turns it past them by sliding on its pin: it then needs more teeth, or the
 helical part less way between its stops. On crossed shafts (a worm and its wheel) teeth touch in one point after the other: each of them
@@ -5138,6 +5194,29 @@ the message then names the radius and the height at which the tooth is missing. 
 lose each other so, it is INDETERMINATE (`it is not shown that they hold each other wherever they get`, with the place): closer stops, or
 longer gears. **Fix:** keep the bore, the relief or the cut away from
 these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.
+
+The same is asked of a `rack_drive`, low tips and their lag with it: over the travel that the train gives the `rail_along`, `rail` or `slide` the finished pinion and the
+finished rack must have the flanks that touch, on both sides of the teeth, with a module of width in all. On a bend the
+rack's teeth are taken where they stand along the path. The message names the place of the carriage where they let go, the tooth of
+the rack by its `s` on the path, and the height on it (or the radius on the pinion) where the flank is missing. At the end of a rack only the last tooth
+is left, which holds one way: lay the teeth one or two farther than the way goes. A rack on a bend turns its pinion a little unevenly by
+itself, since its flanks are flat: the report says by how much at most. (On a bend that climbs or twists the width that two teeth share is that
+at the middle of the rack's face, where the pinion touches first.) **INDETERMINATE** where a finished part
+is in several pieces, or where a `rail` has no range.
+
+The outlines of the finished rack and pinion are rolled past each other as those of two gears are, with one part pushing the other either way:
+
+- `the teeth go … into each other beside the place where their flanks push`: the tips of the rack go into the roots of a pinion with
+  few teeth that stands too near. A whole pinion of module 1 needs its pitch circle about 0.10 mm (8 teeth), 0.06 mm (10), 0.03 mm (12) or 0.01 mm
+  (14) from the pitch line, from 17 teeth on nothing but a little play. **Fix:** the distance or the `backlash` that the message names.
+- `the tips of the teeth meet something end on`: a ledge or a rib in a gap that the tips pass in the middle of their play and run on when the
+  flanks push. **Fix:** take it away; more play does not help.
+
+Below these numbers the tips of the rack still touch a pinion of few teeth a little before the flanks do (`Tips touch up to 0.012mm before
+the flanks do`, 10 teeth 0.15 mm off): the drive is that much uneven, which is no error.
+
+A rack that is printed in pieces is ONE `rack_along` over the whole travel, cut apart (`intersect` with a box for each piece). Two `rack_along`
+one behind the other are two racks, and `rack_drive` takes one.
 
 ### E0527 — teeth out of phase (a tooth on a tooth)
 
@@ -5181,14 +5260,17 @@ how a pinion rolls. Together they ask for something that cannot be:
 - `the two gears cannot turn: one of them stands still on the part that carries the other one's pivot`.
   **Fix:** a pivot of its own for each gear, or put the other gear on a part that turns.
 - `two ways through the train ask one gear for different turns`: two racks on one path turn their pinions, and
-  the gears between them do not fit both. The message has the drift along the way. **Fix:** other numbers of
+  the gears between them do not fit both. This also happens with two racks on the same side of one
+  carriage at different pitch radii on the same shaft. The message names the parts and gives the drift. **Fix:** other numbers of
   teeth, or take one pair apart.
 - `the other poses and racks of the train turn a pivot to 12.000°, but its at says 30.000°`. **Fix:** drop that
   `at`, or give it the angle that is named.
+- If the axial guide of a helical gear is driven by a rack that depends on the same gear's
+  turn, datum cannot establish the travel around that loop. Give the guide an independent drive.
 - `the tooth counts of this train multiply past what is worked out exactly`. **Fix:** fewer pairs in one train.
 
-The span is that of the first `gear_drive` that is needed for it; the labels name the others. Trains that have no
-`pivot` in common are asked one by one, each once its own pairs mesh.
+The span identifies a `gear_drive` or `rack_drive` involved. Labels identify the others. Trains that have no
+joint in common are asked one by one, each once its own pairs mesh.
 
 ### Text on parts (`text_profile`, `label`, `import_font`)
 

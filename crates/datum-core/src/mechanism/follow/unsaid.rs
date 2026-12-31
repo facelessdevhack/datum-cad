@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::assembly::{member_display_names, AssemblyGraph};
+use crate::ir::MotionRef;
 
 /// A loop closes as it is drawn if no part of it is moved further than this (mm).
 const AS_DRAWN_MM: f64 = 1e-3;
@@ -28,7 +29,7 @@ type Spot = (usize, usize, Transform);
 
 /// A joint that closing the loops has moved.
 struct Joint {
-    joint: usize,
+    motion: MotionRef,
     /// Its coordinate as the machine is built.
     at: f64,
     /// Closing the loops has not moved it.
@@ -56,20 +57,9 @@ pub(crate) fn unsaid(
     }
     let drawn: Vec<Vec<f64>> = pose.coords.iter().map(|q| vec![0.0; q.len()]).collect();
     let walk = FastWalk::build(design, graph, &drawn);
-    let fixed = (design.mech_joints.iter().zip(&drawn))
-        .map(|(m, q)| {
-            (0..q.len())
-                .map(|i| m.limit(i).at.is_some() && m.kind != MechKind::Rest)
-                .collect()
-        })
-        .collect();
-    let cuts = walk
-        .cuts
-        .iter()
-        .map(|c| c.at.iter().map(|v| v.map(|at| (at, at))).collect())
-        .collect();
+    let fixed = fixed_coordinates(design);
     let q = &pose.coords;
-    let whole = Leg::new(design, &walk, fixed, q.clone(), q.clone(), cuts);
+    let whole = Leg::new(design, &walk, fixed, q.clone(), q.clone());
     let felt = whole.felt();
     let mut done: Vec<usize> = Vec::new();
     for (k, cut) in walk.cuts.iter().enumerate() {
@@ -91,9 +81,9 @@ pub(crate) fn unsaid(
 /// was not followed through.
 fn two_ways(design: &Design, pose: &PoseSolution) -> Option<(usize, Diagnostic)> {
     let stop = pose.stop.as_ref()?;
-    let (&(joint, _, at), more) = stop.at.split_first()?;
+    let (&(joint, component, at), more) = stop.at.split_first()?;
     let spec = design.mech_joints.get(joint)?;
-    let there = reported(design, joint, at);
+    let there = reported(design, joint, component, at);
     let way = match stop.why {
         Halt::TwoWays => format!(
             "on the way from the drawn pose to this `at` the linkage comes to a pose it can leave in \
@@ -121,11 +111,14 @@ fn two_ways(design: &Design, pose: &PoseSolution) -> Option<(usize, Diagnostic)>
         spec.span,
     )
     .with_code("W0773");
-    for &(j, _, at) in more.iter().take(LISTED) {
-        let text = format!("this joint is close to {} there", reported(design, j, at));
+    for &(j, c, at) in more.iter().take(LISTED) {
+        let text = format!(
+            "this joint is close to {} there",
+            reported(design, j, c, at)
+        );
         said = said.with_label(Label::new(design.mech_joints.get(j)?.span, text));
     }
-    Some((joint, said))
+    Some((MotionRef { joint, component }.slot(design), said))
 }
 
 /// `a, b and c`, at most [`LISTED`] of them.
@@ -139,20 +132,20 @@ fn listed(names: &[String]) -> String {
 }
 
 /// A coordinate as the source writes it: a `rail_along`'s along its path, a turn in degrees.
-fn in_unit(design: &Design, j: usize, v: f64) -> (f64, &'static str) {
-    let v = shown_value(design, j, v);
-    match design.mech_joints.get(j) {
-        Some(spec) if spec.kind.is_angular() => (v.to_degrees(), "deg"),
+fn in_unit(design: &Design, j: MotionRef, v: f64) -> (f64, &'static str) {
+    let v = shown_value(design, j.joint, v);
+    match design.mech_joints.get(j.joint) {
+        Some(spec) if spec.kind.angular(j.component) => (v.to_degrees(), "deg"),
         _ => (v, "mm"),
     }
 }
 
 /// The position of joint `j` at `v` as it is written with `decimals`, inside its range.
-fn rounded(design: &Design, j: usize, v: f64, decimals: i32) -> f64 {
-    let spec = &design.mech_joints[j];
+fn rounded(design: &Design, j: MotionRef, v: f64, decimals: i32) -> f64 {
+    let spec = &design.mech_joints[j.joint];
     let grid = 10f64.powi(decimals);
-    let near = (in_unit(design, j, standing(spec, v)).0 * grid).round() / grid;
-    match spec.range {
+    let near = (in_unit(design, j, standing_at(spec, j.component, v)).0 * grid).round() / grid;
+    match spec.coordinate(j.component).range {
         Some((lo, hi)) => {
             let (lo, hi) = (in_unit(design, j, lo).0, in_unit(design, j, hi).0);
             match near {
@@ -166,7 +159,7 @@ fn rounded(design: &Design, j: usize, v: f64, decimals: i32) -> f64 {
 }
 
 /// A position in the unit of joint `j`, as the source writes it.
-fn written(design: &Design, j: usize, v: f64, decimals: i32) -> String {
+fn written(design: &Design, j: MotionRef, v: f64, decimals: i32) -> String {
     let text = format!("{:.1$}", v + 0.0, decimals as usize);
     let unit = in_unit(design, j, 0.0).1;
     format!("{}{unit}", text.trim_end_matches('0').trim_end_matches('.'))
@@ -174,11 +167,11 @@ fn written(design: &Design, j: usize, v: f64, decimals: i32) -> String {
 
 /// What ends the call of joint `j` so that it stands at `v`: its position, after a range if it has
 /// none.
-fn ending(design: &Design, j: usize, v: f64, decimals: i32) -> String {
-    let spec = &design.mech_joints[j];
+fn ending(design: &Design, j: MotionRef, v: f64, decimals: i32) -> String {
+    let spec = &design.mech_joints[j.joint];
     let near = rounded(design, j, v, decimals);
     let write = |v: f64| written(design, j, v, decimals);
-    match spec.range {
+    match spec.coordinate(j.component).range {
         Some(_) => format!(", {})", write(near)),
         None => {
             let lo = if near.fract() == 0.0 {
@@ -206,12 +199,16 @@ impl Leg<'_> {
         }
         let leading = |loops: &Leg<'_>| -> Vec<usize> {
             let leads = |&j: &usize| {
-                let cut = |(cut, way): (&CutEdge, &Vec<Option<(f64, f64)>>)| {
-                    cut.joint == Some(j) && way.iter().flatten().any(|(from, to)| from != to)
+                let cut = |cut: &CutEdge| {
+                    cut.joint == Some(j)
+                        && cut
+                            .at
+                            .iter()
+                            .enumerate()
+                            .any(|(c, a)| a.is_some() && self.from[j][c] != self.to[j][c])
                 };
                 let tree = self.fixed[j].iter().any(|f| *f) && self.from[j] != self.to[j];
-                (tree && !loops.felt_by(j).is_empty())
-                    || loops.walk.cuts.iter().zip(&loops.cuts).any(cut)
+                (tree && !loops.felt_by(j).is_empty()) || loops.walk.cuts.iter().any(cut)
             };
             (0..self.fixed.len()).filter(leads).collect()
         };
@@ -231,9 +228,7 @@ impl Leg<'_> {
         let placed = |j: usize| {
             let spec = &design.mech_joints[j];
             let cut = || self.walk.cuts.iter().any(|c| c.joint == Some(j));
-            spec.at.is_some()
-                && spec.kind != MechKind::Rest
-                && (cut() || !self.felt_by(j).is_empty())
+            spec.drivers().any(|a| a.is_some()) && (cut() || !self.felt_by(j).is_empty())
         };
         if (0..q.len()).any(placed) {
             return None;
@@ -253,7 +248,7 @@ impl Leg<'_> {
         let joints = self.loose_joints(&ways, q, (&was, &is), pose.neutral.as_deref());
         let (held, whole) = self.held_by(joints, &ways, q, &spots);
         let (&(first, at), more) = held.split_first()?;
-        let spec = design.mech_joints.get(first)?;
+        let spec = design.mech_joints.get(first.joint)?;
         let names = member_display_names(design, graph);
         let name = |m: usize| names.get(m).map_or("?", String::as_str);
         let part = |&m: &usize| top[m].is_some() || top.contains(&Some(m));
@@ -269,13 +264,18 @@ impl Leg<'_> {
         let shared = held
             .iter()
             .find_map(|&(j, at)| shared(design, stands, j, at));
-        let range = match spec.range {
+        let range = match spec.coordinate(first.component).range {
             Some(_) => "",
             None => " (`lo, hi, at`: the range is to be the one the joint moves in)",
         };
         let stands_at =
-            |j: usize, at: f64| written(design, j, rounded(design, j, at, digits), digits);
+            |j: MotionRef, at: f64| written(design, j, rounded(design, j, at, digits), digits);
         let repair = match shared {
+            _ if spec.kind.table().motions().len() > 1 => format!(
+                "give {} the position {}",
+                design.motion_name(first.slot(design)),
+                stands_at(first, at)
+            ),
             Some(times) => format!(
                 "pass the position in as a parameter of the function instead of editing this call, \
                  which makes {times} joints that need different ones (this one stands at {})",
@@ -309,12 +309,17 @@ impl Leg<'_> {
         .with_code("W0776");
         for &(j, at) in more {
             let text = match shared {
+                _ if design.mech_joints[j.joint].kind.table().motions().len() > 1 => format!(
+                    "and {} the position {}",
+                    design.motion_name(j.slot(design)),
+                    stands_at(j, at)
+                ),
                 Some(_) => format!("and this one stands at {}", stands_at(j, at)),
                 None => format!("and this one with `{}`", ending(design, j, at, digits)),
             };
-            said = said.with_label(Label::new(design.mech_joints.get(j)?.span, text));
+            said = said.with_label(Label::new(design.mech_joints.get(j.joint)?.span, text));
         }
-        Some((first, said))
+        Some((first.slot(design), said))
     }
 
     /// The pose next to `q` with the joints of `held` at their positions; `None` if the loops do
@@ -323,20 +328,15 @@ impl Leg<'_> {
         &self,
         q: &[Vec<f64>],
         mut there: Vec<Vec<f64>>,
-        held: &[(usize, f64)],
+        held: &[(MotionRef, f64)],
     ) -> Option<Vec<Vec<f64>>> {
         let gap = largest(&self.walk.residuals(self.design, q));
         let mut fixed = self.fixed.clone();
         for &(j, v) in held {
-            (fixed[j][0], there[j][0]) = (true, v);
+            (fixed[j.joint][j.component], there[j.joint][j.component]) = (true, v);
         }
-        let given = |c: &CutEdge| {
-            let given = held.iter().find(|(j, _)| c.joint == Some(*j));
-            vec![given.map(|&(_, v)| (v, v))]
-        };
-        let cuts = self.walk.cuts.iter().map(given).collect();
         let to = there.clone();
-        let leg = Leg::new(self.design, &self.walk, fixed, to.clone(), to, cuts);
+        let leg = Leg::new(self.design, &self.walk, fixed, to.clone(), to);
         let walk = leg.at(1.0, &mut there);
         leg.close(&walk, &mut there, HALVED_ITERATIONS);
         let closes = largest(&walk.residuals(self.design, &there)) <= 1.01 * gap + CLOSED_MM;
@@ -346,36 +346,45 @@ impl Leg<'_> {
     /// Whether a joint of these loops is outside its range in `q`, as `E0777` measures it.
     fn past_a_stop(&self, q: &[Vec<f64>]) -> bool {
         let mut q = q.to_vec();
-        self.walk.couple(self.design, &mut q);
+        if self.walk.couple(self.design, &mut q).is_none() {
+            return true;
+        }
         let placed = self.walk.place(self.design, &q);
-        let past = |j: usize, x: f64| {
+        let past = |j: usize, c: usize, x: f64| {
             let spec = &self.design.mech_joints[j];
-            let x = near_range(spec, x);
-            (spec.range).is_some_and(|(lo, hi)| x < lo - 1e-7 || x > hi + 1e-7)
+            let x = near_component(spec, c, x);
+            (spec.coordinate(c).range).is_some_and(|(lo, hi)| x < lo - 1e-7 || x > hi + 1e-7)
         };
         let tree = self.walk.tree.iter().any(|e| match e.motion {
-            EdgeMotion::Joint { joint, .. } => q[joint].first().is_some_and(|&x| past(joint, x)),
+            EdgeMotion::Joint { joint, .. } => {
+                q[joint].iter().enumerate().any(|(i, &x)| past(joint, i, x))
+            }
             _ => false,
         });
         tree || self.walk.cuts.iter().any(|c| {
             c.joint.is_some_and(|j| {
                 let near = q[j].first().copied().unwrap_or(0.0);
-                let read = c.read(self.design, j, &placed, near);
-                read.is_some_and(|x| past(j, x))
+                let read = c.read_all(self.design, j, &placed, near);
+                read.is_some_and(|xs| xs.into_iter().enumerate().any(|(i, x)| past(j, i, x)))
             })
         })
     }
 
     /// The fewest decimals with which the positions `held`, pasted, leave every joint in its range.
-    fn digits(&self, q: &[Vec<f64>], held: &[(usize, f64)]) -> i32 {
+    fn digits(&self, q: &[Vec<f64>], held: &[(MotionRef, f64)]) -> i32 {
         let pasted = |&decimals: &i32| {
-            let value = |&(j, at): &(usize, f64)| {
+            let value = |&(j, at): &(MotionRef, f64)| {
                 let unit = in_unit(self.design, j, 1.0).0 - in_unit(self.design, j, 0.0).0;
                 let by = rounded(self.design, j, at, decimals)
-                    - in_unit(self.design, j, standing(&self.design.mech_joints[j], at)).0;
+                    - in_unit(
+                        self.design,
+                        j,
+                        standing_at(&self.design.mech_joints[j.joint], j.component, at),
+                    )
+                    .0;
                 (j, at + by / unit)
             };
-            let held: Vec<(usize, f64)> = held.iter().map(value).collect();
+            let held: Vec<(MotionRef, f64)> = held.iter().map(value).collect();
             self.holding(q, q.to_vec(), &held).is_some()
         };
         (DECIMALS.0..=DECIMALS.1).find(pasted).unwrap_or(DECIMALS.0)
@@ -440,14 +449,21 @@ impl Leg<'_> {
             let mut seen = |by: f64| {
                 let mut read = Vec::new();
                 let nudge = (unknown, reach, by);
-                self.walk
-                    .nudged(self.design, &mut near, nudge, (&is, &mut moving), |p| {
-                        read = look(p)
-                    });
-                DVector::from_vec(read)
+                let valid =
+                    self.walk
+                        .nudged(self.design, &mut near, nudge, (&is, &mut moving), |p| {
+                            read = look(p)
+                        });
+                valid.then(|| DVector::from_vec(read))
             };
-            let change = seen(STEP) - seen(-STEP);
-            columns.push(change / (2.0 * STEP * self.scale(unknown)));
+            let here = || DVector::from_vec(look(&is));
+            let (change, step) = match (seen(STEP), seen(-STEP)) {
+                (Some(a), Some(b)) => (a - b, 2.0 * STEP),
+                (Some(a), None) => (a - here(), STEP),
+                (None, Some(b)) => (here() - b, STEP),
+                (None, None) => (DVector::zeros(look(&is).len()), STEP),
+            };
+            columns.push(change / (step * self.scale(unknown)));
         }
         DMatrix::from_columns(&columns)
     }
@@ -483,14 +499,14 @@ impl Leg<'_> {
         neutral: Option<&[(usize, usize)]>,
     ) -> Vec<Joint> {
         let design = self.design;
-        let takes_one = |j: usize| {
-            design.mech_joints[j].kind != MechKind::Rest
-                && self.walk.couplings.iter().all(|c| c.pivot != j)
+        let takes_one = |joint: usize, component: usize| {
+            !design.mech_joints[joint].kind.table().support
+                && self.walk.coupling(MotionRef { joint, component }).is_none()
         };
         let mut found: Vec<(f64, Joint)> = Vec::new();
         for (k, &(joint, c)) in self.unknowns.iter().enumerate() {
             let free = neutral.is_none_or(|n| n.contains(&(joint, c)));
-            if takes_one(joint) && free {
+            if takes_one(joint, c) && free {
                 let at = q[joint][c];
                 let along = ways.row(k).transpose();
                 let moved = at.abs() * self.scale((joint, c));
@@ -498,7 +514,10 @@ impl Leg<'_> {
                 found.push((
                     moved,
                     Joint {
-                        joint,
+                        motion: MotionRef {
+                            joint,
+                            component: c,
+                        },
                         at,
                         still,
                         along,
@@ -508,35 +527,52 @@ impl Leg<'_> {
         }
         // (Which of the joints that close a loop forces decide, the force balance does not say.)
         for cut in self.walk.cuts.iter().filter(|_| neutral.is_none()) {
-            let Some(joint) = cut.joint.filter(|&j| takes_one(j)) else {
+            let Some(joint) = cut
+                .joint
+                .filter(|&j| !design.mech_joints[j].kind.table().support)
+            else {
                 continue;
             };
             let guess = q[joint].first().copied().unwrap_or(0.0);
-            let turns = turns(design.mech_joints[joint].kind, 0);
-            let way = |from: f64, to: f64| {
-                if turns {
-                    wrap_angle(to - from)
-                } else {
-                    to - from
-                }
-            };
-            let read = |p: &[Option<Transform>], near: f64| cut.read(design, joint, p, near);
-            let (Some(drawn), Some(at)) = (read(was, guess), read(is, guess)) else {
+            let (Some(drawn), Some(at)) = (
+                cut.read_all(design, joint, was, guess),
+                cut.read_all(design, joint, is, guess),
+            ) else {
                 continue;
             };
-            let unit = self.scale((joint, 0));
-            let slopes = self.slopes(q, |p| vec![way(at, read(p, at).unwrap_or(at))]);
-            let along = (slopes * ways).row(0).transpose() * unit;
-            let (moved, still) = (way(drawn, at).abs() * unit, false);
-            found.push((
-                moved,
-                Joint {
-                    joint,
-                    at,
-                    still,
-                    along,
-                },
-            ));
+            let delta = |component: usize, x: f64| {
+                if design.mech_joints[joint].kind.angular(component) {
+                    wrap_angle(x)
+                } else {
+                    x
+                }
+            };
+            let slopes = self.slopes(q, |p| {
+                let read = cut
+                    .read_all(design, joint, p, guess)
+                    .unwrap_or_else(|| at.clone());
+                read.iter()
+                    .zip(&at)
+                    .enumerate()
+                    .map(|(c, (x, y))| delta(c, x - y))
+                    .collect()
+            }) * ways;
+            for (component, (&before, &value)) in drawn.iter().zip(&at).enumerate() {
+                if !takes_one(joint, component) {
+                    continue;
+                }
+                let unit = self.scale((joint, component));
+                let along = slopes.row(component).transpose() * unit;
+                found.push((
+                    delta(component, value - before).abs() * unit,
+                    Joint {
+                        motion: MotionRef { joint, component },
+                        at: value,
+                        still: false,
+                        along,
+                    },
+                ));
+            }
         }
         let most = found.iter().fold(0.0, |m: f64, (moved, _)| m.max(*moved));
         let still = |(moved, mut joint): (f64, Joint)| {
@@ -555,8 +591,8 @@ impl Leg<'_> {
         ways: &DMatrix<f64>,
         q: &[Vec<f64>],
         spots: &[Spot],
-    ) -> (Vec<(usize, f64)>, bool) {
-        let mut held: Vec<(usize, f64)> = Vec::new();
+    ) -> (Vec<(MotionRef, f64)>, bool) {
+        let mut held: Vec<(MotionRef, f64)> = Vec::new();
         let places = |p: &[Option<Transform>]| {
             let place = |s: &Spot| seen(s, p).map_or([0.0; 3], |t| t.trans);
             spots.iter().flat_map(place).collect::<Vec<f64>>()
@@ -580,7 +616,15 @@ impl Leg<'_> {
             let part = moves * along;
             moves - part * along.transpose()
         };
-        joints.sort_by_key(|j| (self.design.mech_joints[j.joint].range.is_none(), j.joint));
+        joints.sort_by_key(|j| {
+            (
+                self.design.mech_joints[j.motion.joint]
+                    .coordinate(j.motion.component)
+                    .range
+                    .is_none(),
+                j.motion,
+            )
+        });
         for _ in 0..ways.ncols() {
             let left = motions(&moves);
             let most = joints.iter().fold(0.0, |m: f64, j| m.max(j.along.norm()));
@@ -595,7 +639,7 @@ impl Leg<'_> {
             };
             // (What is held stands still along this way.)
             let along = one.along.normalize();
-            let joint = ((one.joint, one.at), one.along.norm());
+            let joint = ((one.motion, one.at), one.along.norm());
             if self.goes_on(q, &held, joint, &(ways * &along), &places) {
                 held.push(joint.0);
             }
@@ -614,8 +658,8 @@ impl Leg<'_> {
     fn goes_on(
         &self,
         q: &[Vec<f64>],
-        held: &[(usize, f64)],
-        ((joint, at), speed): ((usize, f64), f64),
+        held: &[(MotionRef, f64)],
+        ((joint, at), speed): ((MotionRef, f64), f64),
         way: &DVector<f64>,
         places: &dyn Fn(&[Option<Transform>]) -> Vec<f64>,
     ) -> bool {
@@ -632,7 +676,10 @@ impl Leg<'_> {
             }
             let meant = apart(&there);
             let mut all = held.to_vec();
-            all.push((joint, at + by * speed / self.scale((joint, 0))));
+            all.push((
+                joint,
+                at + by * speed / self.scale((joint.joint, joint.component)),
+            ));
             let there = self.holding(q, there, &all);
             there.is_some_and(|there| apart(&there) > 0.5 * meant.max(TAKES_PART * mm.abs()))
         })
@@ -650,16 +697,28 @@ fn slide_as_one(moves: &DMatrix<f64>) -> bool {
 
 /// How many joints of the emitted machines the call of joint `j` makes, if one of them stands
 /// elsewhere than at `at`, so that an edit of the call would move it.
-fn shared(design: &Design, stands: &[Option<f64>], j: usize, at: f64) -> Option<usize> {
-    let call = design.mech_joints[j].span;
-    let at = in_unit(design, j, standing(&design.mech_joints[j], at)).0;
+fn shared(design: &Design, stands: &[Option<f64>], j: MotionRef, at: f64) -> Option<usize> {
+    let call = design.mech_joints[j.joint].span;
+    let at = in_unit(
+        design,
+        j,
+        standing_at(&design.mech_joints[j.joint], j.component, at),
+    )
+    .0;
     let (mut times, mut differ) = (1, false);
-    for (other, (spec, stands)) in design.mech_joints.iter().zip(stands).enumerate() {
-        let Some(v) = stands.filter(|_| other != j && spec.span == call) else {
+    for (other, spec) in design.mech_joints.iter().enumerate() {
+        let motion = MotionRef {
+            joint: other,
+            component: j.component,
+        };
+        if other == j.joint || spec.span != call {
+            continue;
+        }
+        let Some(v) = stands.get(motion.slot(design)).copied().flatten() else {
             continue;
         };
         times += 1;
-        differ |= (in_unit(design, other, standing(spec, v)).0 - at).abs() > SAME;
+        differ |= (in_unit(design, motion, standing_at(spec, j.component, v)).0 - at).abs() > SAME;
     }
     differ.then_some(times)
 }
@@ -687,4 +746,44 @@ fn furthest(spots: &[Spot], was: &[Option<Transform>], is: &[Option<Transform>])
         }
     }
     most
+}
+
+#[test]
+fn repair_holds_only_the_selected_turn() {
+    use crate::joint_table::{
+        Motion::{About, Along},
+        Motions,
+    };
+    let compiled = crate::pipeline::compile(
+        r#"
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let a = box(1mm, 2mm, 3mm);
+    let b = box(3mm, 2mm, 1mm);
+    let p = cylinder(1mm, 1mm, datum_z());
+    let s = Seat { d: 1mm };
+    rest(provide(a.a,s,p),provide(b.b,s,p));
+    emit assembly(a,b);
+}
+"#,
+    );
+    let mut d = compiled.design.expect("design");
+    let kind = MechKind::Motions(Motions::new(&[Along(0), About(2)]).expect("two motions"));
+    d.mech_joints[0].kind = kind;
+    d.connectors[0].kind = kind.connector(0);
+    let q = vec![vec![2.0, 0.0]];
+    let graph = crate::assembly::build_graph(&d);
+    let walk = FastWalk::build(&d, &graph, &q);
+    let leg = Leg::new(&d, &walk, fixed_coordinates(&d), q.clone(), q.clone());
+    let turn = MotionRef {
+        joint: 0,
+        component: 1,
+    };
+    let angle = std::f64::consts::FRAC_PI_6;
+    let pose = leg
+        .holding(&q, q.clone(), &[(turn, angle)])
+        .expect("free joint");
+    assert_eq!(pose[0], [2.0, angle]);
+    assert_eq!(written(&d, turn, rounded(&d, turn, angle, 6), 6), "30deg");
 }

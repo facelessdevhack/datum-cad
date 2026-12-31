@@ -22,13 +22,9 @@ pub struct Scale {
 
 impl Scale {
     pub fn of(design: &Design, joint: usize) -> Scale {
-        Self::component(design, joint, 0)
-    }
-
-    pub fn component(design: &Design, joint: usize, component: usize) -> Scale {
         Scale {
-            shown: Shown::component(design, joint, component),
-            angular: design.mech_joints[joint].kind.angular(component),
+            shown: Shown::of(design, joint),
+            angular: design.motion_angular(joint),
         }
     }
 
@@ -64,5 +60,5 @@ pub fn unit_sign(unit: &str) -> &str {
 
 /// A joint as the texts name it: `rail #0`.
 pub fn joint_name(design: &Design, joint: usize) -> String {
-    format!("{} #{joint}", design.mech_joints[joint].kind.form())
+    design.motion_name(joint)
 }

@@ -349,12 +349,14 @@ type ProbePose = (String, Option<SolveResult>);
 
 fn samples(design: &Design, graph: &AssemblyGraph) -> (Vec<ProbePose>, usize) {
     use crate::motion_check::drives;
-    let mut axes: Vec<_> = drives::motions(design, graph)
+    let axes: Vec<_> = drives::motions(design, graph)
         .into_iter()
         .flat_map(|m| m.drives)
-        .filter_map(|j| Some((j, 0, design.mech_joints[j].range?)))
+        .filter_map(|slot| {
+            let m = design.motion_ref(slot);
+            Some((m.joint, m.component, design.motion_coordinate(slot).range?))
+        })
         .collect();
-    axes.extend(drives::additional_drives(design, graph));
     let mut out = Vec::new();
     let mut probe = |positions: Vec<(usize, usize, f64)>| {
         let q = crate::mechanism::solve_pose(design, graph, &positions);

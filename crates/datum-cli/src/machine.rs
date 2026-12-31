@@ -101,7 +101,7 @@ impl<'a> Machine<'a> {
     /// How it can move, its joints, its motions and its poses, once the motion check is through
     /// (`None`: nothing in it can move).
     pub(crate) fn report(&self, motion: Option<&MotionReport>, loose: &LooseReport) {
-        let drives = drives(motion);
+        let drives = drives(self.design, motion);
         self.freedom(&drives, motion, loose);
         if self.asked.parts_list() {
             for joint in machine::joints(self.design, self.graph, self.solved) {
@@ -174,7 +174,14 @@ impl<'a> Machine<'a> {
     }
 
     fn joint(&self, j: &Joint, drives: &[usize]) {
-        let scale = Scale::of(self.design, j.joint);
+        let scale = Scale::of(
+            self.design,
+            datum_core::ir::MotionRef {
+                joint: j.joint,
+                component: j.component,
+            }
+            .slot(self.design),
+        );
         let record = self.records.joint(j, drives);
         if report::json() {
             self.record("joint", j.span, json!(record));

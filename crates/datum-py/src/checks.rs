@@ -6,6 +6,7 @@
 //! `mechanism::retention_view` when printed threads are present) and runs with the
 //! Python GIL released (`py.detach`).
 
+use datum_core::gear_drive::meshing::Meshed;
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::accessibility::{self, AccessibilityReport, Reach};
@@ -1237,7 +1238,7 @@ pub(crate) fn run_accessibility(
     (py_report, access, covered)
 }
 
-/// What the motion report says beside its sweeps: the teeth of every `gear_drive`, and the trains of gears that were
+/// What the motion report says beside its sweeps: the teeth of every `gear_drive` and `rack_drive`, and the trains of gears that were
 /// not turned. Each is a line, and a diagnostic where it is no pass.
 pub(crate) fn gear_findings(
     scoped: &Design,
@@ -1246,13 +1247,16 @@ pub(crate) fn gear_findings(
 ) -> Vec<(String, Option<Diagnostic>)> {
     let teeth = motion.teeth.iter().map(|t| {
         let [a, b] = t.members.map(|m| member_name(names, m));
-        let line = format!("gears {}: `{a}` and `{b}` — {}", t.status.tag(), t.detail);
+        let (what, span) = match t.drive {
+            Meshed::Gears(k) => ("gears", scoped.gear_drives.get(k).map(|d| d.span)),
+            Meshed::Rack(k) => ("rack", scoped.rack_drives.get(k).map(|d| d.span)),
+        };
+        let line = format!("{what} {}: `{a}` and `{b}` — {}", t.status.tag(), t.detail);
         let found = match t.status {
             Status::Pass => None,
             Status::Fail => t.error(scoped),
             Status::Indeterminate => {
-                let drive = scoped.gear_drives.get(t.drive);
-                let span = drive.map_or(datum_core::span::Span::new(0, 0), |d| d.span);
+                let span = span.unwrap_or(datum_core::span::Span::new(0, 0));
                 Some(Diagnostic::warning(line.clone(), span))
             }
         };
@@ -1287,7 +1291,7 @@ impl AssemblyRecords {
     ) -> Self {
         let support = retention.support(&design, graph);
         let records = Records::new(&design, graph, solved, &support);
-        let drives = records::drives(Some(motion));
+        let drives = records::drives(&design, Some(motion));
         let joints = datum_core::machine::joints(&design, graph, solved)
             .iter()
             .map(|j| records.joint(j, &drives))
@@ -1367,11 +1371,7 @@ pub(crate) fn run_motion(
 
     let mut unswept = Vec::new();
     for &j in motion.unswept.iter().chain(&motion.unswept_free) {
-        let label = scoped
-            .mech_joints
-            .get(j)
-            .map(|spec| format!("{} #{j}", spec.kind.form()))
-            .unwrap_or_else(|| format!("joint #{j}"));
+        let label = scoped.motion_name(j);
         if !unswept.contains(&label) {
             unswept.push(label);
         }
@@ -1380,9 +1380,9 @@ pub(crate) fn run_motion(
     let mut sweeps = Vec::with_capacity(motion.sweeps.len());
     for s in &motion.sweeps {
         let spec = &scoped.mech_joints[s.joint];
-        let shown = Shown::component(scoped, s.joint, s.component);
+        let shown = Shown::of(scoped, s.driver().slot(scoped));
+        let joint_label = scoped.motion_name(s.driver().slot(scoped));
         let basis = support.motion(scoped, graph, s);
-        let joint_label = format!("{} #{}", spec.kind.form(), s.joint);
         let sweep_status = s.status().tag().to_string();
 
         let certified = s
@@ -1440,11 +1440,11 @@ pub(crate) fn run_motion(
 
         let mut out_of_range = Vec::with_capacity(s.out_of_range.len());
         for &(j_idx, drive_v, coord_v) in &s.out_of_range {
-            let jspec = &scoped.mech_joints[j_idx];
+            let jspec = &scoped.mech_joints[scoped.motion_ref(j_idx).joint];
             let msg = format!(
                 "{} #{} reaches {} (out of range) at driver {}",
                 jspec.kind.form(),
-                j_idx,
+                scoped.motion_ref(j_idx).number(scoped),
                 Shown::of(scoped, j_idx).text(coord_v),
                 shown.text(drive_v)
             );

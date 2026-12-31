@@ -225,13 +225,6 @@ impl Review {
     }
 }
 
-fn has_holds(design: &Design) -> bool {
-    design
-        .mech_joints
-        .iter()
-        .any(|m| m.assumption.is_some() || matches!(m.kind, datum_core::ir::MechKind::Motions(_)))
-}
-
 fn involved(design: &Design, graph: &AssemblyGraph) -> bool {
     graph.edges.iter().any(|e| {
         let c = &design.connectors[e.connector];
@@ -242,7 +235,7 @@ fn involved(design: &Design, graph: &AssemblyGraph) -> bool {
 
 /// Measure before deciding whether an open point may pass, including after a cache hit.
 pub fn review(design: &Design, roots: &[ShapeId], source: &SourceMap, stage: Stage) -> Review {
-    if !has_holds(design) {
+    if !design.conditional_holds() {
         return Review::default();
     }
     let digest = (stage != Stage::Check)
@@ -265,9 +258,10 @@ pub fn review(design: &Design, roots: &[ShapeId], source: &SourceMap, stage: Sta
             let start = review.points.len();
             let design = datum_core::joint::scoped_design(design, root);
             let graph = assembly::build_graph(&design);
-            if !involved(&design, &graph) {
-                continue;
-            }
+            review
+                .points
+                .extend(datum_core::mechanism::couple::assumptions(&design, &graph));
+            if involved(&design, &graph) {
             let support = review.holds(&design, &graph, source, stage);
             if stage != Stage::Check {
                 #[cfg(feature = "occt")]
@@ -283,6 +277,7 @@ pub fn review(design: &Design, roots: &[ShapeId], source: &SourceMap, stage: Sta
                     &mut datum_core::geom::StubBackend::new(),
                     &support,
                 );
+            }
             }
             if roots.len() > 1 {
                 for point in &mut review.points[start..] {
@@ -354,7 +349,7 @@ pub fn assess(
         && !report::json()
         && !report::heard()
         && !checks.proven
-        && !has_holds(design)
+        && !design.conditional_holds()
     {
         return found.code;
     }

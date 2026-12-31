@@ -1,0 +1,15 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let stop = move(box(2mm,2mm,4mm), 0mm,0mm,4mm);
+    let pin = move(cylinder(1mm,1mm,datum_z()),10mm,0mm,0mm);
+    let bore = move(cylinder(2mm,1mm,datum_z()),10mm,0mm,0mm);
+    let shaft = move(cylinder(3mm,1mm,datum_z()),10mm,0mm,0mm);
+    let sled = box(2mm,2mm,1mm);
+    let turn = pivot(provide(stop.axle,Fit { d: 1mm },pin),
+                     provide(shaft.eye,Fit { d: 2mm },bore),0deg,360deg);
+    let slideway = rail(provide(stop.guide,Fit { d: 1mm },cylinder(1mm,1mm,datum_z())),
+                        provide(sled.track,Fit { d: 2mm },cylinder(2mm,1mm,datum_z())),0mm,5mm);
+    couple(turn,slideway,[(0deg,0mm),(10deg,0mm),(10.5deg,5mm),(11deg,0mm),(360deg,0mm)]);
+    emit assembly(stop,shaft,sled);
+}

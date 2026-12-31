@@ -584,7 +584,7 @@ fn builtins() -> String {
         if form.section != under {
             under = form.section;
             previous = None;
-            out += &format!("\n{under}\n");
+            out += &format!("\n{}\n", section_number(under));
         }
         let same = form.returns.is_some() && form.returns == previous;
         previous = form.returns;
@@ -619,6 +619,7 @@ fn close_to(word: &str) -> Vec<String> {
             LINKS_IMPORT,
             "links::hinge_pin",
             "links::pin_slot",
+            "links::leadscrew",
         ])
         .collect();
     names.sort_unstable();
@@ -853,6 +854,7 @@ mod tests {
             ("bayonet", "LOCKED by a twist"),
             ("bolt", "a part is held by two"),
             ("connect", "by itself it leaves the part loose"),
+            ("couple", "it holds nothing"),
             ("gear_drive", "it holds nothing"),
             ("glue", "removes all 6 DOF"),
             ("joint", "unable to come apart"),
@@ -900,6 +902,7 @@ mod tests {
         for name in [
             "backtrack",
             "clearance",
+            "couple",
             "drive_force",
             "drive_torque",
             "frame_angle",

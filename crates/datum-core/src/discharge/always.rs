@@ -248,9 +248,7 @@ impl Motions {
                     ))
                 });
                 let mut held = crate::retention::RetentionReport::default();
-                if scoped.mech_joints.iter().any(|m| {
-                    m.assumption.is_some() || matches!(m.kind, crate::ir::MechKind::Motions(_))
-                }) {
+                if scoped.conditional_holds() {
                     let solved = crate::assembly::solve(&scoped, &graph);
                     let loose = crate::assembly::loose_parts_with_preload(
                         &scoped,
@@ -520,7 +518,7 @@ impl Motion {
             let drives = report
                 .sweeps
                 .iter()
-                .map(|s| format!("{} #{}", design.mech_joints[s.joint].kind.form(), s.joint))
+                .map(|s| design.motion_name(s.driver().slot(design)))
                 .collect::<Vec<_>>()
                 .join(", ");
             let why = format!(
@@ -583,7 +581,7 @@ impl Motion {
         let mut uncertain = None;
         for sweep in &report.sweeps {
             let joint = sweep.joint;
-            let name = format!("{} #{joint}", design.mech_joints[joint].kind.form());
+            let name = design.motion_name(sweep.driver().slot(design));
             let Some(samples) = report.trace.samples.get(&(joint, sweep.component)) else {
                 open = Some(format!("no positions retained for {name}"));
                 continue;
@@ -614,7 +612,7 @@ impl Motion {
                 let mut r = views.at(req, backend);
                 views.sampling(None);
                 let _ = backend.arena_truncate(mark);
-                let shown = Shown::component(design, joint, sweep.component);
+                let shown = Shown::of(design, sweep.driver().slot(design));
                 let position = shown.value(*q);
                 let value = |x: &ObligationResult| {
                     x.computed
@@ -631,7 +629,7 @@ impl Motion {
                     r.detail
                         .push_str(&format!(", {name} at {}", shown.text(*q)));
                     if let Some(c) = &mut r.computed {
-                        c.at = Some((joint, position));
+                        c.at = Some((sweep.driver().slot(design), position));
                         if r.status == Status::Fail {
                             c.basis = Some(Basis::Tested);
                         }

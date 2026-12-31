@@ -1661,7 +1661,10 @@ pub enum ConnectorKind {
     /// support face (its `+Z` up): no sinking in, no tilting; it may slide in the plane
     /// and turn about the normal (its in-plane coordinates) unless other connectors
     /// hold it.
-    Motions { joint: usize, motions: crate::joint_table::Motions },
+    Motions {
+        joint: usize,
+        motions: crate::joint_table::Motions,
+    },
     Rest {
         /// Index into [`Design::mech_joints`].
         joint: usize,
@@ -2164,16 +2167,15 @@ impl MechKind {
 
     /// The source form (`pivot`, `slide`, …).
     pub fn form(self) -> &'static str {
-        match self {
-            MechKind::Pivot => "pivot",
-            MechKind::Flexure { .. } => "flexure_joint",
-            MechKind::Slide => "slide",
-            MechKind::Rail => "rail",
-            MechKind::PathRail { .. } => "rail_along",
-            MechKind::Rest => "rest",
-            MechKind::Motions(_) => "link",
-        }
+        self.connector(0).name()
     }
+}
+
+/// Limits and prescribed value of one motion, in mm or radians.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Coordinate {
+    pub range: Option<(f64, f64)>,
+    pub at: Option<f64>,
 }
 
 /// A MECHANISM joint (`pivot` / `slide` / `rail` / `rest`): its declared range and its
@@ -2184,9 +2186,9 @@ impl MechKind {
 #[derive(Clone, PartialEq)]
 pub struct MechJoint {
     pub assumption: Option<String>,
-    /// Coordinates after the first in product order.
-    pub additional: Vec<MotionLimit>,
     pub kind: MechKind,
+    /// Coordinates after the first. Unspecified coordinates are free.
+    pub additional: Vec<Coordinate>,
     /// The declared range `(lo, hi)` (radians for a pivot, mm otherwise); `None` = free
     /// (a pivot without a range turns freely; a rest is never ranged).
     pub range: Option<(f64, f64)>,
@@ -2202,42 +2204,33 @@ pub struct MechJoint {
 
 impl std::fmt::Debug for MechJoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            kind,
-            range,
-            at,
-            fit,
-            span,
-            additional,
-            assumption,
-        } = self;
         let mut d = f.debug_struct("MechJoint");
-        d.field("kind", kind)
-            .field("range", range)
-            .field("at", at)
-            .field("fit", fit)
-            .field("span", span);
-        if !additional.is_empty() {
-            d.field("additional", additional);
+        d.field("kind", &self.kind)
+            .field("range", &self.range)
+            .field("at", &self.at);
+        if !self.additional.is_empty() {
+            d.field("additional", &self.additional);
         }
-        if let Some(reason) = assumption {
+        if let Some(reason) = &self.assumption {
             d.field("assumption", reason);
         }
-        d.finish()
+        d.field("fit", &self.fit).field("span", &self.span).finish()
     }
 }
 
-/// Millimetres or radians in the joint's local frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct MotionLimit {
-    pub range: Option<(f64, f64)>,
-    pub at: Option<f64>,
-}
-
 impl MechJoint {
-    pub fn limit(&self, component: usize) -> MotionLimit {
+    fn reported_count(&self) -> usize {
+        let t = self.kind.table();
+        if t.support {
+            1
+        } else {
+            t.motions().len()
+        }
+    }
+
+    pub fn coordinate(&self, component: usize) -> Coordinate {
         if component == 0 {
-            MotionLimit {
+            Coordinate {
                 range: self.range,
                 at: self.at,
             }
@@ -2247,6 +2240,133 @@ impl MechJoint {
                 .copied()
                 .unwrap_or_default()
         }
+    }
+
+    pub fn set_coordinates(&mut self, values: &[Coordinate]) {
+        let first = values.first().copied().unwrap_or_default();
+        self.range = first.range;
+        self.at = first.at;
+        self.additional = values
+            .iter()
+            .copied()
+            .take(self.kind.table().motions().len())
+            .skip(1)
+            .collect();
+    }
+
+    pub fn coordinates(&self) -> impl Iterator<Item = Coordinate> + '_ {
+        (0..self.kind.table().motions().len()).map(|i| self.coordinate(i))
+    }
+
+    pub(crate) fn drivers(&self) -> impl Iterator<Item = Option<f64>> + '_ {
+        let supported = self.kind.table().support;
+        self.coordinates().map(move |c| c.at.filter(|_| !supported))
+    }
+}
+
+impl From<usize> for MotionRef {
+    fn from(joint: usize) -> Self {
+        Self {
+            joint,
+            component: 0,
+        }
+    }
+}
+
+impl MotionRef {
+    pub(crate) fn get<T>(self, q: &[Vec<T>]) -> Option<&T> {
+        q.get(self.joint)?.get(self.component)
+    }
+
+    pub(crate) fn get_mut<T>(self, q: &mut [Vec<T>]) -> Option<&mut T> {
+        q.get_mut(self.joint)?.get_mut(self.component)
+    }
+
+    /// The part after `#` in a report. A single coordinate keeps the joint's number.
+    pub fn number(self, design: &Design) -> String {
+        let mut number = self.joint.to_string();
+        if let Some(spec) = design.mech_joints.get(self.joint) {
+            let table = spec.kind.table();
+            if !table.support && table.motions().len() > 1 {
+                if let Some(way) = table.motions().get(self.component) {
+                    number.push('.');
+                    number.push_str(way.name());
+                }
+            }
+        }
+        number
+    }
+
+    pub(crate) fn from_slot(slot: usize, joints: usize) -> Self {
+        let n = joints.max(1);
+        Self {
+            joint: slot % n,
+            component: slot / n,
+        }
+    }
+
+    pub fn slot(self, d: &Design) -> usize {
+        self.joint + self.component * d.mech_joints.len()
+    }
+
+    pub fn value(self, values: &[Option<Vec<f64>>]) -> Option<f64> {
+        values
+            .get(self.joint)?
+            .as_ref()?
+            .get(self.component)
+            .copied()
+    }
+
+    pub fn at(self, value: f64) -> crate::mechanism::CoordOverride {
+        (self.joint, self.component, value)
+    }
+}
+
+impl Design {
+    /// Flat motion slots in sweeps and drag. The first coordinate keeps the joint index.
+    pub fn motion_ref(&self, slot: usize) -> MotionRef {
+        MotionRef::from_slot(slot, self.mech_joints.len())
+    }
+
+    pub fn motion_slots(&self, joint: usize) -> impl Iterator<Item = usize> + '_ {
+        let n = self
+            .mech_joints
+            .get(joint)
+            .map_or(0, MechJoint::reported_count);
+        (0..n).map(move |component| MotionRef { joint, component }.slot(self))
+    }
+
+    pub(crate) fn slot_count(&self) -> usize {
+        self.mech_joints.len()
+            * self
+                .mech_joints
+                .iter()
+                .map(MechJoint::reported_count)
+                .max()
+                .unwrap_or(0)
+                .max(1)
+    }
+
+    pub fn motion_name(&self, slot: usize) -> String {
+        let m = self.motion_ref(slot);
+        let Some(kind) = self.mech_joints.get(m.joint).map(|j| j.kind) else {
+            return "joint".into();
+        };
+        format!("{} #{}", kind.form(), m.number(self))
+    }
+
+    pub fn motion_coordinate(&self, slot: usize) -> Coordinate {
+        let m = self.motion_ref(slot);
+        self.mech_joints
+            .get(m.joint)
+            .map_or(Coordinate::default(), |j| j.coordinate(m.component))
+    }
+
+    pub fn motion_angular(&self, slot: usize) -> bool {
+        let m = self.motion_ref(slot);
+        self.mech_joints
+            .get(m.joint)
+            .is_some_and(|j| j.kind.angular(m.component))
     }
 }
 
@@ -3130,6 +3250,8 @@ pub struct Design {
     /// Every `rack_drive(rack, pinion)`: a pinion's pivot driven by a `rail_along`'s
     /// travel. Rendered only when non-empty.
     pub rack_drives: Vec<crate::path_rail::RackDrive>,
+    /// Prescribed follower coordinates, in leader-first order.
+    pub couples: Vec<crate::mechanism::couple::Couple>,
     /// Every `gear_drive(a, b)`: two spur gears that turn each other. Rendered only when non-empty.
     pub gear_drives: Vec<crate::gear_drive::GearDrive>,
     /// Every `dovetail_joint(...)` built, in evaluation order (index of
@@ -3432,6 +3554,7 @@ impl std::fmt::Debug for Design {
             mech_joints,
             path_rails,
             rack_drives,
+            couples,
             gear_drives,
             dovetails,
             check_view: _,
@@ -3541,6 +3664,9 @@ impl std::fmt::Debug for Design {
         }
         if !rack_drives.is_empty() {
             d.field("rack_drives", rack_drives);
+        }
+        if !couples.is_empty() {
+            d.field("couples", couples);
         }
         if !gear_drives.is_empty() {
             d.field("gear_drives", gear_drives);

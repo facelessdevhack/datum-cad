@@ -128,9 +128,9 @@ pub struct JointSource {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct JointReport {
     /// Every joint of an emitted assembly that has a position to set (no `rest`), with its index
-    /// into [`Design::mech_joints`]: assembly by assembly, in the order of the connectors.
+    /// in the motion slots of [`Design::motion_ref`], assembly by assembly in connector order.
     pub names: Vec<(JointName, usize)>,
-    /// One for each of [`Design::mech_joints`], in its order.
+    /// Indexed by motion slot, as in [`Self::names`].
     pub sources: Vec<JointSource>,
     /// Names that were given a value and that the design does not have.
     pub gone: Vec<JointName>,
@@ -179,26 +179,27 @@ pub fn joint_names(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(JointN
                 continue;
             };
             let kind = design.mech_joints.get(joint).map(|j| j.kind);
-            let Some(kind) =
-                kind.filter(|kind| !matches!(kind, MechKind::Rest | MechKind::Motions(_)))
-            else {
+            let Some(kind) = kind.filter(|kind| *kind != MechKind::Rest) else {
                 continue;
             };
             let (Some(a), Some(b)) = (members.get(edge.a), members.get(edge.b)) else {
                 continue;
             };
             let number = numbers.entry((edge.a, edge.b)).or_default();
-            *number += 1;
-            if named.insert(joint) {
+            for slot in design.motion_slots(joint) {
+                *number += 1;
+                if !named.insert(slot) {
+                    continue;
+                }
                 let name = JointName {
                     assembly: emit.name.clone(),
                     copy: *copy,
                     copies: all(&emit.name),
                     members: [a.clone(), b.clone()],
                     number: *number,
-                    angular: kind.is_angular(),
+                    angular: kind.angular(design.motion_ref(slot).component),
                 };
-                out.push((name, joint));
+                out.push((name, slot));
             }
         }
     }
@@ -218,12 +219,14 @@ pub(crate) fn apply(
     source: &str,
     positions: &[Option<Position>],
 ) -> Applied {
-    let sources = (design.mech_joints.iter().enumerate())
-        .map(|(i, joint)| {
+    let sources = (0..design.slot_count())
+        .map(|i| {
+            let motion = design.motion_ref(i);
+            let joint = &design.mech_joints[motion.joint];
             let position = positions.get(i).copied().flatten();
             JointSource {
                 joint: joint.span,
-                own: joint.at,
+                own: joint.coordinate(motion.component).at,
                 position: position.map(|p| p.argument),
                 set_by: position.map_or(SetBy::Nothing, |p| set_by(p, source, &request.parameters)),
             }
@@ -234,10 +237,15 @@ pub(crate) fn apply(
     let mut gone = Vec::new();
     let mut diagnostics = Vec::new();
     for (name, value) in &request.values.0 {
-        let joint = by_name.get(name).copied();
+        let joint = by_name
+            .get(name)
+            .copied()
+            .map(|slot| design.motion_ref(slot));
         // What the source writes for the pose the parts are drawn in.
-        let drawn = joint.map_or(0.0, |j| shown_value(design, j, 0.0));
-        let Some(joint) = joint.and_then(|j| design.mech_joints.get_mut(j)) else {
+        let drawn = joint.map_or(0.0, |m| shown_value(design, m.joint, 0.0));
+        let Some((joint, component)) =
+            joint.and_then(|m| Some((design.mech_joints.get_mut(m.joint)?, m.component)))
+        else {
             gone.push(name.clone());
             continue;
         };
@@ -249,8 +257,13 @@ pub(crate) fn apply(
                     Some(format!("the position given for {name} is no number"))
                 } else {
                     // Said as the source writes it: a `rail_along`'s lengths along the path.
-                    (joint.range).and_then(|(low, high)| {
-                        pose_outside_range(joint.kind, (low + drawn, high + drawn), given)
+                    joint.coordinate(component).range.and_then(|(low, high)| {
+                        pose_outside_range(
+                            joint.kind,
+                            component,
+                            (low + drawn, high + drawn),
+                            given,
+                        )
                     })
                 };
                 if let Some(why) = why {
@@ -260,7 +273,11 @@ pub(crate) fn apply(
                 Some(at)
             }
         };
-        joint.at = at;
+        let mut coordinates: Vec<_> = joint.coordinates().collect();
+        if let Some(c) = coordinates.get_mut(component) {
+            c.at = at;
+        }
+        joint.set_coordinates(&coordinates);
     }
     drop(by_name);
     Applied {

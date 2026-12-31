@@ -47,7 +47,10 @@ fn coded(d: &datum_core::Diagnostic) -> String {
 
 impl Records<'_> {
     fn drive_span(&self, drive: Option<usize>) -> Span {
-        drive.map_or_else(|| self.span(0), |j| self.design.mech_joints[j].span)
+        drive.map_or_else(
+            || self.span(0),
+            |j| self.design.mech_joints[self.design.motion_ref(j).joint].span,
+        )
     }
 
     fn unswept(
@@ -88,7 +91,10 @@ impl Records<'_> {
         mut emit: impl FnMut(Span, AssemblyMotion),
     ) {
         for s in &motion.sweeps {
-            emit(self.drive_span(Some(s.joint)), self.motion(s, brief));
+            emit(
+                self.drive_span(Some(s.driver().slot(self.design))),
+                self.motion(s, brief),
+            );
         }
         self.unswept(Some(motion), false, |drive, verdict, why| {
             let scale = drive.map(|j| Scale::of(self.design, j));
@@ -97,6 +103,13 @@ impl Records<'_> {
             emit(
                 self.drive_span(drive),
                 AssemblyMotion {
+                    assumptions: datum_core::mechanism::couple::assumptions(
+                        self.design,
+                        self.graph,
+                    )
+                    .iter()
+                    .map(|p| p.line())
+                    .collect(),
                     basis: self.support.overall().name().into(),
                     drive: drive.map(|j| self.joint_name(j)),
                     unit: scale.map(|s| s.unit().into()),
@@ -119,7 +132,7 @@ impl Records<'_> {
     }
 
     fn motion(&self, s: &Sweep, brief: bool) -> AssemblyMotion {
-        let scale = Scale::component(self.design, s.joint, s.component);
+        let scale = Scale::of(self.design, s.driver().slot(self.design));
         let mut pairs: Vec<(usize, usize)> = (s.pairs.iter().map(|p| (p.a, p.b)))
             .chain(s.gaps.iter().map(|g| (g.a, g.b)))
             .map(|(a, b)| (a.min(b), a.max(b)))
@@ -138,12 +151,17 @@ impl Records<'_> {
             .collect();
 
         AssemblyMotion {
+            assumptions: self
+                .support
+                .laws(self.design, self.graph, s)
+                .map(|law| law.assumption().line())
+                .collect(),
             basis: self
                 .support
                 .motion(self.design, self.graph, s)
                 .name()
                 .into(),
-            drive: Some(self.joint_name(s.joint)),
+            drive: Some(self.joint_name(s.driver().slot(self.design))),
             unit: Some(scale.unit().into()),
             from_: Some(scale.value(s.lo)),
             to: Some(scale.value(s.hi)),
@@ -178,8 +196,7 @@ impl Records<'_> {
                 .out_of_range
                 .iter()
                 .map(|&(k, q, v)| {
-                    let other =
-                        Scale::component(self.design, k, s.beyond.get(&k).copied().unwrap_or(0));
+                    let other = Scale::of(self.design, k);
                     OutsideRange {
                         joint: self.joint_name(k),
                         at_drive: scale.value(q),
@@ -307,12 +324,18 @@ impl Records<'_> {
             bodies: Vec::new(),
         };
         for s in motion.into_iter().flat_map(|m| &m.sweeps) {
-            let span = self.drive_span(Some(s.joint));
+            let span = self.drive_span(Some(s.driver().slot(self.design)));
             for (i, pose) in s.poses.iter().enumerate() {
                 emit(span, self.pose(s, i + 1, pose, plain));
             }
             if s.poses.is_empty() {
-                emit(span, missing(Some(s.joint), "the motion was not swept"));
+                emit(
+                    span,
+                    missing(
+                        Some(s.driver().slot(self.design)),
+                        "the motion was not swept",
+                    ),
+                );
             }
         }
         self.unswept(motion, true, |drive, _, why| {
@@ -321,16 +344,18 @@ impl Records<'_> {
     }
 
     fn pose(&self, s: &Sweep, step: usize, pose: &SteppedPose, plain: bool) -> AssemblyPose {
-        let scale = Scale::component(self.design, s.joint, s.component);
+        let scale = Scale::of(self.design, s.driver().slot(self.design));
         let joints = (pose.values.iter().enumerate())
             .filter_map(|(k, v)| {
                 let scale = Scale::of(self.design, k);
-                (*v).filter(|_| self.design.mech_joints[k].kind != MechKind::Rest)
-                    .map(|v| PoseJoint {
-                        joint: self.joint_name(k),
-                        unit: scale.unit().into(),
-                        value: scale.value(v),
-                    })
+                (*v).filter(|_| {
+                    self.design.mech_joints[self.design.motion_ref(k).joint].kind != MechKind::Rest
+                })
+                .map(|v| PoseJoint {
+                    joint: self.joint_name(k),
+                    unit: scale.unit().into(),
+                    value: scale.value(v),
+                })
             })
             .collect();
         let outside: Vec<String> = (pose.out_of_range(self.design).into_iter())
@@ -382,7 +407,7 @@ impl Records<'_> {
                 .collect(),
         };
         AssemblyPose {
-            drive: Some(self.joint_name(s.joint)),
+            drive: Some(self.joint_name(s.driver().slot(self.design))),
             step: Some(step),
             steps: Some(s.poses.len()),
             drive_value: Some(scale.value(pose.q)),

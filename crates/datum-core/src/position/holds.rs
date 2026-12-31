@@ -75,14 +75,7 @@ pub(super) fn held(kind: ConnectorKind) -> DofSet {
         ConnectorKind::GearMesh => DofSet::EMPTY,
         // Where the links stand is a matter of the chain's phase.
         ConnectorKind::Ride { .. } => DofSet::EMPTY,
-        // Joints, which are followed.
-        ConnectorKind::Flexure { .. }
-        | ConnectorKind::Pivot { .. }
-        | ConnectorKind::Slide { .. }
-        | ConnectorKind::Rail { .. }
-        | ConnectorKind::PathRail { .. }
-        | ConnectorKind::Motions { .. }
-        | ConnectorKind::Rest { .. } => DofSet::EMPTY,
+        _ => DofSet::EMPTY,
     }
 }
 
@@ -171,8 +164,13 @@ impl Holds {
                     };
                     let full = |r: (f64, f64)| r.1 - r.0 >= TAU - super::chain::ON_RANGE;
                     let table = joint.kind.table();
-                    table.spin || (table.axial_turn() && if driven(j) { turned && hangs }
-                        else { turned || joint.range.is_none_or(full) })
+                    table.spin
+                        || (table.axial_turn()
+                            && if driven(j) {
+                                turned && hangs
+                            } else {
+                                turned || joint.range.is_none_or(full)
+                            })
                 };
                 let only_spins = graph.edges.iter().all(|e| {
                     let on = [e.a, e.b].map(|x| holds.group.get(x) == Some(&of));

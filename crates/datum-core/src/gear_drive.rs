@@ -17,9 +17,12 @@ use crate::span::Span;
 pub(crate) mod crossed;
 pub(crate) mod flanks;
 mod held;
+pub(crate) mod lag;
 pub mod meshing;
 pub(crate) mod parallel;
 pub(crate) mod planets;
+pub(crate) mod rack_roll;
+pub(crate) mod racks;
 pub(crate) mod section;
 pub(crate) mod tips;
 

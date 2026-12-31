@@ -402,3 +402,42 @@ fn a_complete_parallel_attachment_can_also_be_on_a_moving_body() {
     let support = datum_core::retention::RetentionReport::default().support(&d, &g);
     assert_eq!(support.members[2], datum_core::basis::Basis::Proven);
 }
+
+#[test]
+fn couple_on_link_uses_the_second_motion_and_preserves_the_first() {
+    use datum_core::assembly::build_graph;
+    use datum_core::mechanism::solve_pose;
+    // 8 mm/revolution gives 2 mm at 90 degrees. X stays at the stated 3 mm.
+    let src = pair("let j = link(a,b,slide_x(0mm,4mm,3mm),turn_z(0deg,360deg,90deg));
+        let car = move(box(2mm,2mm,1mm),10mm,0mm,2mm);
+        let travel = rail(provide(base.post,Fit { d: 1mm },mark),provide(car.eye,Fit { d: 2mm },mark),0mm,8mm);
+        couple(j.turn_z,travel,8mm/360deg);")
+        .replace("assembly(base, top)", "assembly(base, top, car)");
+    let r = compile(&src);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let design = r.design.expect("design");
+    let graph = build_graph(&design);
+    let pose = solve_pose(&design, &graph, &[]);
+    assert!(pose.reached(), "{pose:?}");
+    assert!((pose.coords[0][0] - 3.).abs() < 1e-8);
+    assert!((pose.coords[1][0] - 2.).abs() < 1e-8);
+    let support = datum_core::retention::RetentionReport::default().support(&design, &graph);
+    assert_eq!(support.members[2], datum_core::basis::Basis::Assumed);
+}
+
+#[test]
+fn bundled_leadscrew_moves_one_pitch_per_revolution() {
+    let source =
+        include_str!("fixtures/couple_stop.datum").replace("0deg,360deg);", "0deg,360deg,90deg);");
+    let law = source
+        .lines()
+        .find(|line| line.contains("couple("))
+        .expect("law");
+    let source = source.replace(law, "    links::leadscrew(turn,slideway,4mm);");
+    let result = with_library(&format!("import \"std/links\";\n{source}"));
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let d = result.design.expect("design");
+    let pose = datum_core::mechanism::solve_pose(&d, &datum_core::assembly::build_graph(&d), &[]);
+    // One quarter of 4 mm per turn.
+    assert!((pose.coords[1][0] - 1.).abs() < 1e-8);
+}

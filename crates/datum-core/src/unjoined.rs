@@ -175,7 +175,7 @@ fn word(kind: ConnectorKind) -> &'static str {
         ConnectorKind::Rail { .. } => "rail",
         ConnectorKind::PathRail { .. } => "rail_along",
         ConnectorKind::Rest { .. } => "rest",
-        ConnectorKind::Motions { .. } => "link",
+        ConnectorKind::Motions { .. } => kind.name(),
         ConnectorKind::Attach => "attach",
     }
 }

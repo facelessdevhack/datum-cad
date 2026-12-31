@@ -907,6 +907,14 @@ fn gear(module: Length, teeth: Count, pa: Angle = 20deg) -> Solid {
 
 `datum verify` measures the built teeth: the obligation PASSES (exit 0).
 
+### One motion follows another with `couple`
+
+For a leadscrew, bind a pivot to `turn` and a rail to `travel`, then write
+`couple(turn, travel, 8mm / 360deg);`. Give the pivot its range and set the
+pose there. For a cam, give pairs of positions in increasing order of the cam angle.
+For example `[(i * 1deg, 6mm * (1 - cos(i * 1deg))) for i in 0..361]` rises to 12 mm
+and comes back over one turn. The motion follows the chords between samples.
+
 ### 6.3a Gears that turn each other — `gear_drive`, a planetary gearbox
 
 `gear_drive(a, b)` says that two gears mesh. datum reads the rest from the gears, turns the whole train and checks it. Each
@@ -990,7 +998,8 @@ in one piece it has no way in.
 | `E0526 … the teeth are pressed into each other` | no play: give both gears a `backlash` (0.05 to 0.1 mm each), or 0.1 mm more distance |
 | `E0526 … the teeth go … into each other beside the place where their flanks push` | one of the numbers that it names: `backlash`, distance, teeth on the small gear, or tips turned down |
 | `E0526 … the tips of their teeth meet end on` | fewer teeth on the gear in the ring (about 9 fewer than the ring has); more play does not help |
-| `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range |
+| `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range; tips turned down too far: leave them higher |
+| PASS, `between two pairs of teeth the edge of a tip pushes on, and the driven gear lags up to 0.004mm there` | works, a little unevenly. For an even drive higher tips or less distance |
 | `E0527 … a tooth on a tooth. Turn the second gear by 10.0000°` | that `rotate`, before the gear is moved to its place |
 | `E0527 … no turn of it fits both` | the planet stands at a wrong place: carry it round by one of the two angles that are named |
 | `E0529 … lock each other` | outer gears in a closed ring need an even number; or a gear stands still that should have a `pivot` |
@@ -1613,7 +1622,7 @@ carriage is stopped before it runs off either end of the path and captured in it
 way, and threads it in from an open end of the path when mounting. Its locator is a marker placed
 with `on_path` at the carriage's home `s` (in the track's coordinates), the carriage built there
 with `on_path` too. A pinion on the carriage that meshes a `rack_along` rack is a part on a free
-`pivot`, then `rack_drive(rack, pinion)`: the travel turns it so it rolls on the rack, and its
+`pivot`, and `rack_drive(rack, pinion)`: the travel turns it so it rolls on the rack, and its
 real teeth are checked against the rack's in the sweep. Put the home at a tooth station
 (`rolling_stations(path, (x, y, z), π·module, s0, s1)[k]`) and turn the gear half a tooth
 (`180° / teeth`) so a gap faces the rack (`E0527` names the turn when it does not); its centre
@@ -1638,7 +1647,8 @@ rack_drive(t.rack, pinion);
 ```
 
 **Printing a guide in sections.** Use one path for the full travel and give `rail_along` the
-part carrying the start of the guide. Clamp the guide sections together with rigid connectors
+part carrying the start of the guide. A rack on it is one `rack_along` over the whole travel, cut apart with
+`intersect` like the guide: `rack_drive` takes one rack, and reads the teeth of all the pieces. Clamp the guide sections together with rigid connectors
 such as `panel_mount`. Give the carriage two short pins spaced along the path so one still
 rides the first groove when the other enters the next. The guide must hold the carriage at every
 `s` it travels: an opening in the groove's walls that both pins fit into at once leaves the run-off

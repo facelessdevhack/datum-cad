@@ -278,11 +278,7 @@ pub fn prove_retention(
     for r in &mut report.rests {
         assume(r.connector, &mut r.status, &mut r.basis, &mut r.detail);
     }
-    if design
-        .mech_joints
-        .iter()
-        .any(|m| m.assumption.is_some() || matches!(m.kind, crate::ir::MechKind::Motions(_)))
-    {
+    if design.conditional_holds() {
         let support = report.support(design, graph);
         for r in &mut report.results {
             r.basis = r
@@ -300,6 +296,15 @@ pub fn prove_retention(
     report
 }
 
+impl Design {
+    pub fn conditional_holds(&self) -> bool {
+        !self.couples.is_empty()
+            || self.mech_joints.iter().any(|m| {
+                m.assumption.is_some() || matches!(m.kind, crate::ir::MechKind::Motions(_))
+            })
+    }
+}
+
 /// The basis of a member's path to ground and of any stops that hold it.
 pub struct Support {
     pub members: Vec<Basis>,
@@ -314,6 +319,28 @@ impl Support {
             .copied()
             .max()
             .unwrap_or_default()
+    }
+
+    /// The members whose positions the measurement reads.
+    pub fn measurement(
+        &self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        p: &crate::ir::ObligationPredicate,
+    ) -> Basis {
+        let member = |s| crate::assembly::member_of(design, graph, s);
+        if let Some(spec) = p.metric.position().and_then(|i| design.positions.get(i.0)) {
+            return self.bodies(
+                spec.places
+                    .iter()
+                    .chain(&spec.point)
+                    .filter_map(|&side| member(design.interfaces.get(side)?.face.shape)),
+            );
+        }
+        if p.metric.is_physical() {
+            return Basis::Proven;
+        }
+        self.bodies([p.a, p.b].into_iter().filter_map(member))
     }
 
     pub fn reaction(
@@ -352,17 +379,38 @@ impl Support {
             .map_or(Basis::Proven, |e| self.members[e.a].and(self.members[e.b]))
     }
 
+    pub fn laws<'a>(
+        &self,
+        design: &'a Design,
+        graph: &AssemblyGraph,
+        sweep: &'a crate::motion_check::Sweep,
+    ) -> impl Iterator<Item = &'a crate::mechanism::couple::Couple> {
+        crate::mechanism::couple::in_assembly(design, graph).filter(move |call| {
+            [call.leader, call.follower]
+                .iter()
+                .any(|m| *m == sweep.driver() || sweep.moved_with.contains(&m.slot(design)))
+        })
+    }
+
     pub fn motion(
         &self,
         design: &Design,
         graph: &AssemblyGraph,
         sweep: &crate::motion_check::Sweep,
     ) -> Basis {
+        if self.laws(design, graph, sweep).next().is_some() {
+            return Basis::Assumed;
+        }
         let member = |m| self.members.get(m).copied().unwrap_or_default();
         let mut basis = Basis::Proven;
         for e in &graph.edges {
             if let Some(j) = design.connectors[e.connector].kind.mech_joint() {
-                if j == sweep.joint || sweep.moved_with.contains(&j) {
+                if j == sweep.joint
+                    || sweep
+                        .moved_with
+                        .iter()
+                        .any(|&slot| design.motion_ref(slot).joint == j)
+                {
                     basis = basis.and(self.joints[j]).and(member(e.a)).and(member(e.b));
                 }
             }
@@ -407,6 +455,9 @@ impl RetentionReport {
                     joints[j] = Basis::Assumed;
                 }
             }
+        }
+        for call in crate::mechanism::couple::in_assembly(design, graph) {
+            joints[call.follower.joint] = Basis::Assumed;
         }
         let claims = self.results.iter().map(|r| (r.claim.connector, r.basis));
         let rests = self.rests.iter().map(|r| (r.connector, r.basis));

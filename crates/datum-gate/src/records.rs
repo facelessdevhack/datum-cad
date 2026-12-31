@@ -125,6 +125,8 @@ records! {
     }
     AssemblyMotion {
         basis: String,
+        #[serde(skip_serializing_if="Vec::is_empty")]
+        assumptions: Vec<String>,
         drive: Option<String>,
         unit: Option<String>,
         #[serde(rename = "from")]
@@ -272,36 +274,43 @@ impl<'a> Records<'a> {
     }
 
     pub fn joint(&self, j: &Joint, drives: &[usize]) -> AssemblyJoint {
-        let scale = Scale::of(self.design, j.joint);
+        let slot = datum_core::ir::MotionRef {
+            joint: j.joint,
+            component: j.component,
+        }
+        .slot(self.design);
+        let scale = Scale::of(self.design, slot);
         let side = |i: usize| JointSide {
             part: self.name(j.members[i]),
             interface: j.interfaces[i].clone(),
             body: self.body_of(j.members[i]).into(),
         };
         AssemblyJoint {
-            joint: self.joint_name(j.joint),
+            joint: self.joint_name(slot),
             form: j.kind.form().into(),
             a: side(0),
             b: side(1),
             unit: scale.unit().into(),
-            range: self.design.mech_joints[j.joint]
+            range: self
+                .design
+                .motion_coordinate(slot)
                 .range
                 .map(|(lo, hi)| [scale.value(lo), scale.value(hi)]),
             value: j.value.map(|v| scale.value(v)),
-            is_drive: drives.contains(&j.joint),
+            is_drive: drives.contains(&slot),
             point_mm: j.point.map(exact_all),
             axis: j.axis.map(exact_all),
         }
     }
 }
 
-pub fn drives(motion: Option<&MotionReport>) -> Vec<usize> {
+pub fn drives(design: &Design, motion: Option<&MotionReport>) -> Vec<usize> {
     motion
         .into_iter()
         .flat_map(|m| {
             m.sweeps
                 .iter()
-                .map(|s| s.joint)
+                .map(|s| s.driver().slot(design))
                 .chain(m.unswept.iter().copied())
         })
         .collect()

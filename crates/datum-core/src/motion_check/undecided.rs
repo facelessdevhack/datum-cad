@@ -50,12 +50,13 @@ impl Undecided {
 /// reaches where it leaves it first, into `beyond`, as [`super::Sweep::out_of_range`]), and the
 /// undecided ones. `stop` says what stopped a sample.
 pub(super) fn sorted_out(
-    joint: usize,
+    motion: impl Into<crate::ir::MotionRef>,
     (all, unsolved): (&[f64], &[f64]),
     beyond: &mut Vec<(usize, f64, f64)>,
     stop: impl Fn(f64) -> Option<Stop> + Sync,
 ) -> (Vec<f64>, Vec<Undecided>) {
     use rayon::prelude::*;
+    let motion = motion.into();
     let stops: Vec<Option<Stop>> = unsolved.par_iter().map(|&q| stop(q)).collect();
     let (mut failed, mut undecided) = (Vec::new(), Vec::<Undecided>::new());
     let place = |q: f64| all.iter().position(|&x| x == q);
@@ -80,7 +81,9 @@ pub(super) fn sorted_out(
             }
             continue;
         }
-        let driver = at.iter().find(|&&(j, c, _)| (j, c) == (joint, 0));
+        let driver = at
+            .iter()
+            .find(|&&(j, c, _)| (j, c) == (motion.joint, motion.component));
         let at = driver.map_or(q, |&(_, _, v)| v);
         match undecided.last_mut() {
             // The place is found anew for every sample, to within the solver's shortest jump.
@@ -157,9 +160,8 @@ mod tests {
             "{text}"
         );
         let mut sweep = crate::motion_check::Sweep {
-            joint: 3,
             component: 0,
-            beyond: Default::default(),
+            joint: 3,
             lo: 0.0,
             hi: 6.0,
             moved_with: vec![3],

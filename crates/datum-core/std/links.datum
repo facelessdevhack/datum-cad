@@ -8,3 +8,8 @@ pub fn hinge_pin(axle: Face, hub: Face, lo: Angle, hi: Angle) {
 pub fn pin_slot(slot: Face, pin: Face, lo: Length, hi: Length) {
     link(slot, pin, slide_x(lo, hi), slide_z(), turn_x(), turn_y(), turn_z());
 }
+
+/// Move the nut by one lead per shaft revolution. The thread drive is assumed.
+pub fn leadscrew(shaft: JointRef, nut: JointRef, lead: Length) {
+    couple(shaft, nut, lead / 360deg);
+}
