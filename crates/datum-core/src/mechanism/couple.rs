@@ -326,7 +326,7 @@ impl Couple {
         let range = ranges
             .get(&self.leader)
             .copied()
-            .or(design.mech_joints[self.leader.joint].range);
+            .or(design.motion_coordinate(self.leader.slot(design)).range);
         self.check_domain(design, range, fuel)?;
         if let Some((lo, hi)) = range {
             let ends = match &self.law {
@@ -414,7 +414,7 @@ pub(crate) fn order(design: &mut Design, fuel: &mut u64) -> Result<(), Diagnosti
     for (i, c) in calls.iter().enumerate() {
         let f = c.follower;
         let spec = &design.mech_joints[f.joint];
-        if spec.at.is_some() && f.component == 0 {
+        if spec.coordinate(f.component).at.is_some() {
             return Err(c.conflict("the follower has an `at`", spec.span));
         }
         if let Some(first) = of.insert(f, i) {

@@ -198,7 +198,7 @@ fn rack_teeth(
     let unknown = |why: String| (Status::Indeterminate, None, why, 0.0);
     let rail = design.mech_joints.get(ties.rail);
     let form = rail.map_or("rail", |m| m.kind.form());
-    let range = match ways.range(design, ties.rail) {
+    let range = match ways.range(design, ties.travel()) {
         Ok(range) => range,
         Err(why) => return unknown(why.into()),
     };

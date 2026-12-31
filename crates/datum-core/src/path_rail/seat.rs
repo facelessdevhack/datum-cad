@@ -7,7 +7,8 @@
 
 use super::{line_angle, PathRailSpec, RackDrive, ON_PATH_MM, ON_RACK_MM};
 use crate::assembly::{world_interface_frame, AssemblyEdge, AssemblyGraph, SolveResult, Transform};
-use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::ir::{ConnectorKind, Design, MechKind, MotionRef};
+use crate::joint_table::Motion;
 use crate::seating::Seated;
 use crate::span::Span;
 
@@ -31,6 +32,7 @@ pub struct RackSeat {
 pub struct RackTies {
     /// The mechanism joint that moves the pinion along the rack.
     pub rail: usize,
+    rail_component: usize,
     /// The mechanism joint of the pinion's pivot, and its connector.
     pub pivot: usize,
     pub connector: usize,
@@ -44,6 +46,15 @@ pub struct RackTies {
     pub way: f64,
     /// Whether the rail is a `rail_along` on the rack's own path: `u = 0` is then its home.
     pub on_path: bool,
+}
+
+impl RackTies {
+    pub(crate) fn travel(&self) -> MotionRef {
+        MotionRef {
+            joint: self.rail,
+            component: self.rail_component,
+        }
+    }
 }
 
 /// Why an assembly does not couple a `rack_drive`.
@@ -78,7 +89,7 @@ pub(crate) fn is_rolled(graph: &AssemblyGraph, joint: usize) -> bool {
 
 /// One of the joints that may lie between the rack and the carrier.
 struct Candidate {
-    joint: usize,
+    motion: MotionRef,
     kind: MechKind,
     carrier: usize,
     rack_is_guide: bool,
@@ -247,8 +258,8 @@ impl Scene<'_> {
             }
             Some(_) => {}
         }
-        if rail.kind == MechKind::Slide
-            && !self.is_kept_from_turning(rail.joint, rack, rail.carrier)
+        if rail.kind.table().spin
+            && !self.is_kept_from_turning(rail.motion.joint, rack, rail.carrier)
         {
             return Err(wrong(
                 "the `slide` lets the rack turn about its round guide out of the pinion's teeth: use a `rail` (a square bar, \
@@ -265,7 +276,8 @@ impl Scene<'_> {
                 .and_then(|(rack, gear)| d.nearest(&rack, gear.trans)),
         };
         Ok(RackTies {
-            rail: rail.joint,
+            rail: rail.motion.joint,
+            rail_component: rail.motion.component,
             pivot: axle.joint,
             connector: axle.edge.connector,
             pinion_is_hub: axle.pinion_is_hub,
@@ -282,9 +294,8 @@ impl Scene<'_> {
         let own = self.cluster[pinion];
         let mut found: Vec<_> = (self.graph.edges.iter())
             .filter_map(|e| {
-                let Some(ConnectorKind::Pivot { joint }) = self.kind(e) else {
-                    return None;
-                };
+                let kind = self.kind(e)?;
+                let joint = kind.mech_joint().filter(|_| kind.table().axial_turn())?;
                 let (a, b) = (self.cluster[e.a], self.cluster[e.b]);
                 (a != b && (a == own || b == own)).then_some(Axle {
                     edge: e,
@@ -314,10 +325,12 @@ impl Scene<'_> {
         let candidate = |(k, e): (usize, &AssemblyEdge)| {
             let joint = self.kind(e)?.mech_joint()?;
             let spec = self.design.mech_joints.get(joint)?;
-            let path = match spec.kind {
-                MechKind::PathRail { rail } => Some(self.design.path_rails.get(rail)?),
-                MechKind::Rail | MechKind::Slide => None,
-                _ => return None,
+            if !spec.kind.table().axial_travel() {
+                return None;
+            }
+            let path = match spec.kind.path() {
+                Some(rail) => Some(self.design.path_rails.get(rail)?),
+                None => None,
             };
             let (a, b) = (self.cluster[e.a], self.cluster[e.b]);
             if a == b || (a != own && b != own) {
@@ -331,9 +344,13 @@ impl Scene<'_> {
             let rack_way = placed.compose(&d.frames.frame(d.rack_s0)?).z_axis();
             let straight = d.frames.straight() && path.is_none_or(|p| p.frames.straight());
             let ahead = (0..3).map(|k| axis[k] * rack_way[k]).sum::<f64>().signum();
-            let length = (spec.range.map_or(0.0, |(lo, hi)| hi - lo)).max(d.rack_s1 - d.rack_s0);
+            let motion = spec.kind.motion(joint, Motion::Along(2))?;
+            let range = spec.coordinate(motion.component).range;
+            let length = range
+                .map_or(0.0, |(lo, hi)| hi - lo)
+                .max(d.rack_s1 - d.rack_s0);
             Some(Candidate {
-                joint,
+                motion,
                 kind: spec.kind,
                 carrier: if rack_is_guide { b } else { a },
                 rack_is_guide,
@@ -399,13 +416,14 @@ impl Scene<'_> {
         let Some([own, _]) = axis(slide) else {
             return false;
         };
-        guides.iter().any(|&(_, joint, kind)| match kind {
-            MechKind::Rail | MechKind::PathRail { .. } => true,
-            MechKind::Slide => axis(joint).is_some_and(|[other, _]| {
-                let off = own.inverse().compose(&other).trans;
-                off[0].hypot(off[1]) >= GUIDES_APART_MM
-            }),
-            _ => false,
+        guides.iter().any(|&(_, joint, kind)| {
+            let table = kind.table();
+            table.axial_travel()
+                && (!table.spin
+                    || axis(joint).is_some_and(|[other, _]| {
+                        let off = own.inverse().compose(&other).trans;
+                        off[0].hypot(off[1]) >= GUIDES_APART_MM
+                    }))
         })
     }
 }

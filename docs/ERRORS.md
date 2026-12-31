@@ -1879,6 +1879,12 @@ A field names a motion the joint does not have, or a `JointRef` with several mot
 used where a single `MotionRef` was expected. Choose a field from the list in the error.
 For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.slide_z`.
 
+#### E0626 — joint coordinates are singular or outside the supported angles (check)
+The frame must determine each coordinate uniquely. In a joint with three turns, keep the
+middle turn between −80° and 80°, inclusive. A larger turn can have the same frame as
+a smaller one with both outer angles shifted by half a turn. Two slide directions can
+also coincide after a turn. Change the pose or the order of the motions.
+
 #### E0645 — wrong motion or units in `couple` (type check, eval)
 Choose a motion on each joint. Divide follower units by leader units for a ratio,
 give each point as a pair in leader and follower units, or name a function taking

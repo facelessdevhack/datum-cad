@@ -40,25 +40,19 @@ fn coordinate(
     }
     for c in couplings {
         let v = c.apply(design, &mut q)?;
-        if c.target() == m {
+        if c.follower == m {
             return Some(v);
         }
     }
     None
 }
 
-fn first(joint: usize) -> MotionRef {
-    MotionRef {
-        joint,
-        component: 0,
-    }
-}
-
 /// A second pivot on the same pair of members with identical mate frames has
 /// the same turn (opposite if the two operands are reversed), starting at zero.
-fn drive_lines(design: &Design, train: &Turned, j: usize) -> BTreeMap<MotionRef, f64> {
+fn drive_lines(design: &Design, train: &Turned) -> BTreeMap<MotionRef, f64> {
     use crate::mechanism::EdgeMotion;
-    let mut lines = BTreeMap::from([(first(j), 1.)]);
+    let j = train.driver.joint;
+    let mut lines = BTreeMap::from([(train.driver, 1.)]);
     if !design.mech_joints[j].kind.table().axial_turn() {
         return lines;
     }
@@ -77,9 +71,13 @@ fn drive_lines(design: &Design, train: &Turned, j: usize) -> BTreeMap<MotionRef,
         }
         for cut in &train.walk.cuts {
             let Some(k) = cut.joint else { continue };
-            if !design.mech_joints[k].kind.table().axial_turn()
-                || !train.walk.leads(k)
-                || train.walk.couplings.iter().any(|c| c.follower == k)
+            let kind = design.mech_joints[k].kind;
+            let Some(turn) = kind.motion(k, crate::joint_table::Motion::About(2)) else {
+                continue;
+            };
+            if !kind.table().axial_turn()
+                || !train.walk.leads(turn)
+                || train.walk.coupling(turn).is_some()
             {
                 continue;
             }
@@ -88,7 +86,7 @@ fn drive_lines(design: &Design, train: &Turned, j: usize) -> BTreeMap<MotionRef,
             if (same && *f_from == cut.f_a && *f_to == cut.f_b)
                 || (reversed && *f_from == cut.f_b && *f_to == cut.f_a)
             {
-                lines.insert(first(k), if same == *from_is_a { 1. } else { -1. });
+                lines.insert(turn, if same == *from_is_a { 1. } else { -1. });
             }
         }
     }
@@ -96,8 +94,8 @@ fn drive_lines(design: &Design, train: &Turned, j: usize) -> BTreeMap<MotionRef,
 }
 
 /// A train is monotone in one moving pivot or one moving rack.
-fn single_input(c: &Coupling, train: &Turned) -> Option<usize> {
-    let mut moving = c.sources().filter(|&j| !train.is_still(j));
+fn single_input(c: &Coupling, train: &Turned) -> Option<MotionRef> {
+    let mut moving = c.sources().filter(|&j| !train.is_still(j.joint));
     let j = moving.next()?;
     moving.next().is_none().then_some(j)
 }
@@ -106,11 +104,10 @@ impl<'a> Curves<'a> {
     pub fn of(
         design: &'a Design,
         train: &Turned,
-        j: usize,
         (lo, hi): (f64, f64),
         base: &[Vec<f64>],
     ) -> Result<Self, &'static str> {
-        let lines = drive_lines(design, train, j);
+        let lines = drive_lines(design, train);
         let mut out = Self {
             by_motion: lines
                 .iter()
@@ -125,9 +122,9 @@ impl<'a> Curves<'a> {
         };
         for (index, c) in train.walk.couplings.iter().enumerate() {
             let input = match c.prescribed {
-                Some((_, m, _)) => m,
+                Some((_, m)) => m,
                 None => match single_input(c, train) {
-                    Some(j) => first(j),
+                    Some(j) => j,
                     None => continue,
                 },
             };
@@ -136,25 +133,25 @@ impl<'a> Curves<'a> {
             };
             let formula = c
                 .prescribed
-                .is_some_and(|(i, _, _)| matches!(design.couples[i].law, Law::Formula(_)));
+                .is_some_and(|(i, _)| matches!(design.couples[i].law, Law::Formula(_)));
             if formula || out.analytic.contains_key(&input) {
-                out.analytic.insert(c.target(), (input, index));
-                out.nonlinear.insert(c.target());
+                out.analytic.insert(c.follower, (input, index));
+                out.nonlinear.insert(c.follower);
             }
             let mut curve = Vec::new();
             for w in source.windows(2) {
                 let [(a, u), (b, v)] = [w[0], w[1]];
                 let at = |x| {
-                    if let Some((i, _, _)) = c.prescribed {
+                    if let Some((i, _)) = c.prescribed {
                         design.couples[i].law.value(x)
                     } else {
-                        c.at(design, base, Some((input.joint, x)))
+                        c.at(design, base, Some((input, x)))
                     }
                 };
                 if curve.is_empty() {
                     curve.push((a, at(u).ok_or(UNBOUNDED)?));
                 }
-                if let Some((i, _, _)) = c.prescribed {
+                if let Some((i, _)) = c.prescribed {
                     let law = &design.couples[i].law;
                     let mut cuts = law.breakpoints(u.min(v), u.max(v));
                     while let Some(x) = if u < v { cuts.next() } else { cuts.next_back() } {
@@ -184,9 +181,9 @@ impl<'a> Curves<'a> {
                 .chain(&c.inverse)
                 .any(|r| !design.rack_drives[r.drive].frames.straight());
             if curved || out.nonlinear.contains(&input) {
-                out.nonlinear.insert(c.target());
+                out.nonlinear.insert(c.follower);
             }
-            out.by_motion.insert(c.target(), curve);
+            out.by_motion.insert(c.follower, curve);
         }
         if lo > hi {
             for points in out.by_motion.values_mut() {
@@ -201,17 +198,17 @@ impl<'a> Curves<'a> {
     }
 
     /// The endpoints and every change of direction or rate in the interval.
-    pub fn positions(&self, joint: usize, [a, b]: [f64; 2]) -> Option<Vec<f64>> {
-        let points = self.first(joint)?;
+    pub fn positions(&self, motion: MotionRef, [a, b]: [f64; 2]) -> Option<Vec<f64>> {
+        let points = self.by_motion.get(&motion)?;
         let (lo, hi) = (a.min(b), a.max(b));
-        if self.analytic.contains_key(&first(joint)) {
-            let v = self.enclose(first(joint), lo, hi)?.value;
+        if self.analytic.contains_key(&motion) {
+            let v = self.enclose(motion, lo, hi)?.value;
             return Some(vec![v.lo, v.hi, v.lo]);
         }
-        let mut values = vec![self.at(first(joint), lo)?];
+        let mut values = vec![self.at(motion, lo)?];
         let k = points.partition_point(|p| p.0 <= lo);
         values.extend(points[k..].iter().take_while(|p| p.0 < hi).map(|p| p.1));
-        values.push(self.at(first(joint), hi)?);
+        values.push(self.at(motion, hi)?);
         Some(values)
     }
 
@@ -249,9 +246,7 @@ impl<'a> Curves<'a> {
                 let Some(Bounds { value: v, .. }) = self.enclose(m, a, b) else {
                     return true;
                 };
-                let Some((lo, hi)) = design.mech_joints[m.joint]
-                    .range
-                    .filter(|_| m.component == 0)
+                let Some((lo, hi)) = design.motion_coordinate(m.slot(design)).range
                 else {
                     return false;
                 };
@@ -285,15 +280,6 @@ impl<'a> Curves<'a> {
 }
 
 impl Curves<'_> {
-    fn first(&self, joint: usize) -> Option<&[(f64, f64)]> {
-        self.by_motion
-            .get(&MotionRef {
-                joint,
-                component: 0,
-            })
-            .map(Vec::as_slice)
-    }
-
     fn enclose(&self, mut m: MotionRef, a: f64, b: f64) -> Option<Bounds> {
         let mut path = Vec::new();
         for _ in 0..self.analytic.len() {
@@ -316,10 +302,10 @@ impl Curves<'_> {
         };
         for (input, c) in path.into_iter().rev() {
             let v = total.value;
-            let next = if let Some((i, _, _)) = c.prescribed {
+            let next = if let Some((i, _)) = c.prescribed {
                 self.design.couples[i].law.bounds(v.lo, v.hi)?
             } else {
-                let at = |x| c.at(self.design, &self.base, Some((input.joint, x)));
+                let at = |x| c.at(self.design, &self.base, Some((input, x)));
                 let value = Interval::point(at(v.lo)?).hull(Interval::point(at(v.hi)?));
                 if c.racks
                     .iter()
@@ -352,11 +338,11 @@ impl Curves<'_> {
         (total.slope.finite() && total.join_error.is_finite()).then_some(total)
     }
 
-    pub fn excursion(&self, joint: usize) -> Option<f64> {
-        let points = self.first(joint)?;
-        if self.analytic.contains_key(&first(joint)) {
+    pub fn excursion(&self, motion: MotionRef) -> Option<f64> {
+        let points = self.by_motion.get(&motion)?;
+        if self.analytic.contains_key(&motion) {
             return Some(
-                self.enclose(first(joint), points.first()?.0, points.last()?.0)
+                self.enclose(motion, points.first()?.0, points.last()?.0)
                     .map_or(f64::INFINITY, |b| (b.value.hi - b.value.lo).next_up()),
             );
         }
@@ -365,8 +351,8 @@ impl Curves<'_> {
         Some(hi - lo)
     }
 
-    pub fn travel(&self, joint: usize, [a, b]: [f64; 2]) -> Option<(f64, f64)> {
-        let m = first(joint);
+    pub fn travel(&self, motion: MotionRef, [a, b]: [f64; 2]) -> Option<(f64, f64)> {
+        let m = motion;
         if self.analytic.contains_key(&m) {
             let mut root = m;
             for _ in 0..self.analytic.len() {
@@ -378,7 +364,7 @@ impl Curves<'_> {
             let Some(bounds) = self.enclose(m, a.min(b), a.max(b)) else {
                 return Some((f64::INFINITY, f64::INFINITY));
             };
-            let width = self.piece_travel(root.joint, [a, b])?.next_up();
+            let width = self.piece_travel(root, [a, b])?.next_up();
             let speed = bounds.slope.abs_max();
             let run = ((width * speed).next_up() + 2. * bounds.join_error).next_up();
             let bend = if self.nonlinear.contains(&root) {
@@ -389,19 +375,19 @@ impl Curves<'_> {
             };
             return Some((run, bend));
         }
-        self.piece_travel(joint, [a, b]).map(|t| (t, 0.))
+        self.piece_travel(motion, [a, b]).map(|t| (t, 0.))
     }
 
-    fn piece_travel(&self, joint: usize, [a, b]: [f64; 2]) -> Option<f64> {
-        let points = self.first(joint)?;
+    fn piece_travel(&self, motion: MotionRef, [a, b]: [f64; 2]) -> Option<f64> {
+        let points = self.by_motion.get(&motion)?;
         let k = points
             .partition_point(|p| p.0 <= a.min(b))
             .saturating_sub(1);
         let pieces = points[k..].windows(2).take_while(|w| w[0].0 < a.max(b));
         let run = (b - a).abs();
-        if self.nonlinear.contains(&first(joint)) {
+        if self.nonlinear.contains(&motion) {
             // Between consecutive knots a single rack's roll and its inverse are monotone.
-            let Some(values) = self.positions(joint, [a, b]) else {
+            let Some(values) = self.positions(motion, [a, b]) else {
                 return Some(f64::INFINITY);
             };
             return Some(values.windows(2).map(|w| (w[1] - w[0]).abs()).sum());
@@ -421,7 +407,7 @@ impl Curves<'_> {
         mut pose: impl FnMut(f64) -> Option<Vec<Vec<f64>>>,
     ) -> bool {
         let missing = train.walk.couplings.iter().filter_map(|c| {
-            let (i, m, _) = c.prescribed?;
+            let (i, m) = c.prescribed?;
             if self.by_motion.contains_key(&m) || train.is_still(m.joint) {
                 return None;
             }
@@ -507,28 +493,27 @@ fn crossing(
 pub(super) fn range_failures(
     design: &Design,
     train: &Turned,
-    j: usize,
     (lo, hi): (f64, f64),
     base: &[Vec<f64>],
 ) -> Vec<(usize, f64, f64)> {
-    let lines = drive_lines(design, train, j);
+    let lines = drive_lines(design, train);
     let mut spans: BTreeMap<_, _> = lines
         .iter()
         .map(|(&m, &by)| (m, [(lo, lo * by), (hi, hi * by)]))
         .collect();
     let mut out = Vec::new();
-    if base.get(j).is_none_or(Vec::is_empty) {
+    if train.driver.get(base).is_none() {
         return out;
     }
     for c in &train.walk.couplings {
-        let Some((i, leader, component)) = c.prescribed else {
+        let Some((i, leader)) = c.prescribed else {
             if let Some(input) = single_input(c, train) {
-                if let Some(&[(a, u), (b, v)]) = spans.get(&first(input)) {
+                if let Some(&[(a, u), (b, v)]) = spans.get(&input) {
                     if let (Some(x), Some(y)) = (
                         c.at(design, base, Some((input, u))),
                         c.at(design, base, Some((input, v))),
                     ) {
-                        spans.insert(first(c.follower), [(a, x), (b, y)]);
+                        spans.insert(c.follower, [(a, x), (b, y)]);
                     }
                 }
             }
@@ -557,17 +542,9 @@ pub(super) fn range_failures(
         if !known {
             continue;
         }
-        spans.insert(
-            MotionRef {
-                joint: c.follower,
-                component,
-            },
-            ends,
-        );
-        if let Some(range) = design.mech_joints[c.follower]
-            .range
-            .filter(|_| component == 0)
-        {
+        spans.insert(c.follower, ends);
+        let slot = c.follower.slot(design);
+        if let Some(range) = design.motion_coordinate(slot).range {
             let excess = |y: f64| (range.0 - y).max(y - range.1);
             let worst = if excess(ends[0].1) > excess(ends[1].1) {
                 ends[0]
@@ -575,7 +552,7 @@ pub(super) fn range_failures(
                 ends[1]
             };
             if super::outside(worst.1, range) {
-                out.push((c.follower, worst.0, worst.1));
+                out.push((slot, worst.0, worst.1));
             }
         }
     }

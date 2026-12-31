@@ -463,7 +463,7 @@ fn in_rack(
     teeth: &Finished,
     (aside, slid): (f64, [f64; 2]),
 ) -> InRack {
-    let Some(range) = design.mech_joints.get(ties.rail).and_then(|m| m.range) else {
+    let Some(range) = design.motion_coordinate(ties.travel().slot(design)).range else {
         return InRack::Unshown;
     };
     let (mesh, drive) = (&teeth.mesh, teeth.mesh.drive);

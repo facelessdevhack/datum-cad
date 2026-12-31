@@ -815,7 +815,7 @@ pub fn render(
                 continue;
             };
             swept = true;
-            let unit = if driver.kind.is_angular() {
+            let unit = if driver.kind.angular(sweep.component) {
                 "rad"
             } else {
                 "mm"
@@ -838,7 +838,7 @@ pub fn render(
                 said += &format!(
                     " | {evidence} gland height for {} #{}: {:.6}..{:.6} mm",
                     driver.kind.form(),
-                    sweep.joint,
+                    sweep.driver().number(design),
                     range.length[0],
                     range.length[1]
                 );
@@ -852,7 +852,7 @@ pub fn render(
             said += &format!(
                 " | {evidence} {metric} range for {} #{}: {min:.6} {effort_unit} at {} to {max:.6} {effort_unit} at {}",
                 driver.kind.form(),
-                sweep.joint,
+                sweep.driver().number(design),
                 coord(at_min),
                 coord(at_max)
             );
@@ -892,7 +892,7 @@ pub fn render(
                 for bound in &sweep.statics {
                     if let StaticsRange::Stop { site, lower, upper } = bound {
                         if *site == s.site {
-                            said += &format!(" | certified {lower:.6}..{upper:.6} N over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
+                            said += &format!(" | certified {lower:.6}..{upper:.6} N over driver #{} [{:.6}, {:.6}]", sweep.driver().number(design), sweep.lo, sweep.hi);
                         }
                     }
                 }
@@ -908,7 +908,7 @@ pub fn render(
                 || "indeterminate effort".to_string(),
                 |v| format!("{v:.6} {unit}"),
             );
-            said += &format!("drive #{}: {effort}", d.joint);
+            said += &format!("drive #{}: {effort}", d.motion().number(design));
             for sweep in &motion.sweeps {
                 for bound in &sweep.statics {
                     if let StaticsRange::Drive {
@@ -918,7 +918,7 @@ pub fn render(
                     } = bound
                     {
                         if effort.joint == d.joint && effort.component == d.component {
-                            said += &format!(" | certified {lower:.6}..{upper:.6} {unit} over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
+                            said += &format!(" | certified {lower:.6}..{upper:.6} {unit} over driver #{} [{:.6}, {:.6}]", sweep.driver().number(design), sweep.lo, sweep.hi);
                         }
                     }
                 }

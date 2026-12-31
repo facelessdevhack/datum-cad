@@ -159,7 +159,7 @@ impl<'a> Machine<'a> {
         let none = Vec::new();
         let sweeps = motion.map_or(&none, |m| &m.sweeps);
         let unswept = motion.map_or(&[][..], |m| &m.unswept);
-        let drives: Vec<usize> = (sweeps.iter().map(|s| s.joint))
+        let drives: Vec<usize> = (sweeps.iter().map(|s| s.driver().slot(self.design)))
             .chain(unswept.iter().copied())
             .collect();
         self.freedom(&drives, motion, loose);
@@ -249,12 +249,17 @@ impl<'a> Machine<'a> {
     }
 
     fn joint(&self, j: &Joint, drives: &[usize]) {
-        let spec = &self.design.mech_joints[j.joint];
-        let scale = Scale::of(self.design, j.joint);
+        let slot = datum_core::ir::MotionRef {
+            joint: j.joint,
+            component: j.component,
+        }
+        .slot(self.design);
+        let spec = self.design.motion_coordinate(slot);
+        let scale = Scale::of(self.design, slot);
         let range = spec
             .range
             .map(|(lo, hi)| (scale.value(lo), scale.value(hi)));
-        let drives_it = drives.contains(&j.joint);
+        let drives_it = drives.contains(&slot);
         let [a, b] = [0, 1].map(|i| self.name(j.members[i]));
         if report::json() {
             let side = |i: usize| {
@@ -265,7 +270,7 @@ impl<'a> Machine<'a> {
                 })
             };
             let value = json!({
-                "joint": self.joint_name(j.joint),
+                "joint": self.joint_name(slot),
                 "form": j.kind.form(),
                 "a": side(0),
                 "b": side(1),
@@ -296,7 +301,7 @@ impl<'a> Machine<'a> {
         };
         report::line(format_args!(
             "joint {}: `{a}.{}` / `{b}.{}`, {range}{}{place}",
-            self.joint_name(j.joint),
+            self.joint_name(slot),
             j.interfaces[0],
             j.interfaces[1],
             if drives_it { ", the drive" } else { "" },

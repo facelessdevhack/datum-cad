@@ -14,11 +14,8 @@ pub struct Shown {
 impl Shown {
     pub fn of(design: &Design, joint: usize) -> Shown {
         Shown {
-            offset: crate::mechanism::shown_value(design, joint, 0.0),
-            angular: design
-                .mech_joints
-                .get(joint)
-                .is_some_and(|j| j.kind.is_angular()),
+            offset: crate::mechanism::shown_value(design, design.motion_ref(joint).joint, 0.0),
+            angular: design.motion_angular(joint),
         }
     }
 

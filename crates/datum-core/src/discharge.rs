@@ -506,7 +506,7 @@ impl SpringMetrics {
                             None
                         }
                         _ => Some(
-                            spring_statics::drive_joint(&scoped, &graph, p.metric, p.span)
+                            spring_statics::drive_motion(&scoped, &graph, p.metric, p.span)
                                 .ok()??,
                         ),
                     };

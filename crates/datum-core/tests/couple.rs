@@ -815,3 +815,20 @@ fn review_defaults_after_the_input() {
     // h = 2 × 10 mm, cos(π/2) = 0.
     assert!(p.reached() && (p.coords[1][0] - 20.).abs() < 1e-9, "{p:?}");
 }
+
+#[test]
+fn formula_uses_selected_coordinates_at_both_ends() {
+    // At 90° the lift is 10 mm. The independent slides stay at zero.
+    let src = format!(
+        "{LIFT}\n{}",
+        PAIR.replace("pivot(a,b,0deg,360deg)", "rest(a,b)")
+            .replace("rail(c,d,0mm,12mm)", "rest(c,d)")
+            .replace("DRIVE", "couple(turn.turn_z,travel.slide_y,lift);")
+    );
+    let d = design(&src);
+    let g = datum_core::assembly::build_graph(&d);
+    let p = datum_core::mechanism::solve_pose(&d, &g, &[(0, 2, std::f64::consts::FRAC_PI_2)]);
+    assert!(p.reached() && (p.coords[1][1] - 10.).abs() < 1e-8, "{p:?}");
+    assert_eq!(p.coords[1][0], 0.);
+    assert_eq!(p.coords[1][2], 0.);
+}

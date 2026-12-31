@@ -15,7 +15,7 @@ use nalgebra::DVector;
 use super::step::Goal;
 use super::{Coordinates, Drag, Grab, Mobility, Moved, Pose, Refused, Scope, Sight};
 use super::{CLOSED_MM, SAME_POSE};
-use crate::ir::MechKind;
+use crate::ir::MotionRef;
 
 /// Into how many pieces the range of a row is cut on the way through closed loops.
 const PIECES: f64 = 32.0;
@@ -74,8 +74,13 @@ impl Drag {
         // that any three of the first and any two of all come together in every way.
         const PATTERN: [u32; 7] = [1, 2, 4, 7, 3, 5, 6];
         let mut joints: Vec<(usize, f64, f64)> = Vec::new();
-        for &(j, _) in &scope.unknowns.of {
-            let turns = self.design.mech_joints[j].kind == MechKind::Pivot;
+        for &(joint, component) in &scope.unknowns.of {
+            let table = self.design.mech_joints[joint].kind.table();
+            if table.support {
+                continue;
+            }
+            let j = MotionRef { joint, component }.slot(&self.design);
+            let turns = table.periodic(component);
             let half = std::f64::consts::PI;
             match self.range(j) {
                 Some((low, high)) => joints.push((j, low, high)),
@@ -88,27 +93,32 @@ impl Drag {
             for (i, &(j, low, high)) in joints.iter().enumerate() {
                 let far = (s & PATTERN[i % PATTERN.len()]).count_ones() % 2 == 1;
                 if only(j) {
-                    q[j][0] = low + (high - low) * if far { 0.75 } else { 0.25 };
+                    super::set_at(
+                        &mut q,
+                        j,
+                        low + (high - low) * if far { 0.75 } else { 0.25 },
+                    );
                 }
             }
             for joints in &self.shared {
-                let one = q[joints[0]][0];
+                let one = super::at(&q, joints[0]);
                 joints
                     .iter()
-                    .for_each(|&j| q[j][0] = self.beside(joints[0], one, j));
+                    .for_each(|&j| super::set_at(&mut q, j, self.beside(joints[0], one, j)));
             }
             self.pose(q, None)
         };
         // A joint whose axis goes through the point turns the part and leaves the point.
         let mut moving = BTreeSet::new();
         for s in 0..8 {
-            let Some(at) = start(s, &|_| true) else {
+            let Some(pose) = start(s, &|_| true) else {
                 continue;
             };
-            let slope = self.point_slope(&at, &scope.unknowns, grab);
+            let slope = self.point_slope(&pose, &scope.unknowns, grab);
             for (k, column) in slope.column_iter().enumerate() {
                 if column.amax() > 0.0 {
-                    moving.insert(scope.unknowns.of[k].0);
+                    let (joint, component) = scope.unknowns.of[k];
+                    moving.insert(MotionRef { joint, component }.slot(&self.design));
                 }
             }
         }
@@ -118,7 +128,7 @@ impl Drag {
                 let inside = scope
                     .joints
                     .iter()
-                    .all(|&j| self.inside(j, at.coordinates[j][0]));
+                    .all(|&j| self.inside(j, super::at(&at.coordinates, j)));
                 inside.then(|| self.towards(at, scope, goal, 0.1 * pixel, 200))
             })
             .collect()
@@ -141,7 +151,7 @@ impl Drag {
         let mut out = Vec::new();
         for &row in rows {
             let joint = self.rows[row].joint;
-            let now = from.coordinates[joint][0];
+            let now = super::at(&from.coordinates, joint);
             let ends = self.range(joint).unwrap_or_else(|| {
                 let half = self.width(joint) / 2.0;
                 (now - half, now + half)
@@ -183,7 +193,7 @@ impl Drag {
     fn row_values(&self, pose: &Pose) -> Vec<f64> {
         self.rows
             .iter()
-            .map(|r| pose.coordinates[r.joint][0])
+            .map(|r| super::at(&pose.coordinates, r.joint))
             .collect()
     }
 
@@ -191,7 +201,7 @@ impl Drag {
     fn width(&self, joint: usize) -> f64 {
         match self.range(joint) {
             Some((low, high)) => high - low,
-            None if self.design.mech_joints[joint].kind.is_angular() => std::f64::consts::TAU,
+            None if self.design.motion_angular(joint) => std::f64::consts::TAU,
             None => self.arm,
         }
     }
@@ -209,7 +219,7 @@ impl Drag {
     ) -> Option<Pose> {
         let rows: Vec<(usize, f64, f64)> = (0..self.rows.len())
             .filter(|&r| scope.joints.contains(&self.rows[r].joint))
-            .map(|r| (r, from.coordinates[self.rows[r].joint][0], to[r]))
+            .map(|r| (r, super::at(&from.coordinates, self.rows[r].joint), to[r]))
             .collect();
         let pieces = (rows.iter())
             .map(|&(r, a, b)| ((b - a).abs() * PIECES / self.width(self.rows[r].joint)).ceil())

@@ -187,8 +187,8 @@ impl<'s> Group<'s> {
     }
 
     fn text(&self, design: &Design, sweep: &Sweep, name: &impl Fn(usize) -> String) -> String {
-        let shown = Shown::of(design, sweep.joint);
-        let drive = joint_name(design, sweep.joint);
+        let shown = Shown::of(design, sweep.driver().slot(design));
+        let drive = joint_name(design, sweep.driver().slot(design));
         let who = |one: Option<&PairGap>, n: usize| match one {
             Some(g) => names(g, name),
             None => format!("{n} pairs"),
@@ -252,7 +252,7 @@ impl<'s> Group<'s> {
         emit: usize,
         name: &impl Fn(usize) -> String,
     ) -> Value {
-        let scale = Scale::of(design, sweep.joint);
+        let scale = Scale::of(design, sweep.driver().slot(design));
         let pair = self.named();
         let (hit, seen) = match self.told() {
             Told::Collision(p) => (p.at.map(|q| scale.value(q)), None),
@@ -261,7 +261,7 @@ impl<'s> Group<'s> {
         };
         json!({
             "assembly_number": emit,
-            "drive": joint_name(design, sweep.joint),
+            "drive": joint_name(design, sweep.driver().slot(design)),
             "unit": scale.unit(),
             "from": scale.value(sweep.lo),
             "to": scale.value(sweep.hi),
@@ -338,6 +338,7 @@ fn main() {
             nearest: *nearest,
         };
         let sweep = Sweep {
+            component: 0,
             joint: 0,
             lo: 0.0,
             hi: 30.0,

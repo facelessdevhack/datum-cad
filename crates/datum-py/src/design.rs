@@ -1455,7 +1455,7 @@ impl PyDesign {
         }
         for s in &motion.sweeps {
             let spec = &scoped.mech_joints[s.joint];
-            let shown = Shown::of(&scoped, s.joint);
+            let shown = Shown::of(&scoped, s.driver().slot(&scoped));
             let certified = s
                 .pairs
                 .iter()
@@ -1470,7 +1470,7 @@ impl PyDesign {
                 "motion [{}] of {} #{} from {} to {} ({} samples): {} pair(s) certified clear, {} clear at every sample",
                 s.status().tag(),
                 spec.kind.form(),
-                s.joint,
+                s.driver().number(&scoped),
                 shown.text(s.lo),
                 shown.text(s.hi),
                 s.samples,
@@ -1488,7 +1488,7 @@ impl PyDesign {
                         nm(p.a),
                         nm(p.b),
                         spec.kind.form(),
-                        s.joint,
+                        s.driver().number(&scoped),
                         p.detail
                     );
                     motion_details.push(msg.clone());
@@ -1502,11 +1502,11 @@ impl PyDesign {
                 }
             }
             for &(j_idx, drive_v, coord_v) in &s.out_of_range {
-                let jspec = &scoped.mech_joints[j_idx];
+                let jspec = &scoped.mech_joints[scoped.motion_ref(j_idx).joint];
                 let msg = format!(
                     "motion FAIL: {} #{} reaches {} (out of range) at driver {}",
                     jspec.kind.form(),
-                    j_idx,
+                    scoped.motion_ref(j_idx).number(&scoped),
                     Shown::of(&scoped, j_idx).text(coord_v),
                     shown.text(drive_v)
                 );
@@ -1519,7 +1519,7 @@ impl PyDesign {
                 let msg = format!(
                     "motion FAIL: loop does not close at {} #{} = {}",
                     spec.kind.form(),
-                    s.joint,
+                    s.driver().number(&scoped),
                     shown.text(drive_v)
                 );
                 motion_details.push(msg.clone());
@@ -1531,7 +1531,7 @@ impl PyDesign {
                 let msg = format!(
                     "motion FAIL: unsettled at {} #{} = {}: {why}",
                     spec.kind.form(),
-                    s.joint,
+                    s.driver().number(&scoped),
                     shown.text(*drive_v)
                 );
                 motion_details.push(msg.clone());

@@ -81,7 +81,8 @@ pub fn print_motion(
     let mut ways = Vec::new();
     for s in &r.sweeps {
         let spec = &design.mech_joints[s.joint];
-        let unit = |v: f64| Shown::of(design, s.joint).text(v);
+        let driver = s.driver().slot(design);
+        let unit = |v: f64| Shown::of(design, driver).text(v);
         let certified = s
             .pairs
             .iter()
@@ -92,9 +93,8 @@ pub fn print_motion(
             .iter()
             .filter(|p| p.status == Status::Pass && !p.certified)
             .count();
-        report::finding("motion", s.status(), s.status().tag(), format_args!("motion of {} #{} from {} to {} ({} samples, {} joint(s) moving with it): {} moving pair(s) certified clear, {} clear at every sample{basis}",
-            spec.kind.form(),
-            s.joint,
+        report::finding("motion", s.status(), s.status().tag(), format_args!("motion of {} from {} to {} ({} samples, {} joint(s) moving with it): {} moving pair(s) certified clear, {} clear at every sample{basis}",
+            design.motion_name(driver),
             unit(s.lo),
             unit(s.hi),
             s.samples,
@@ -112,9 +112,8 @@ pub fn print_motion(
             }
         }
         for (k, q, v) in &s.out_of_range {
-            let kspec = &design.mech_joints[*k];
-            let witness = if design.couples.iter().any(|c| c.follower.joint == *k) {
-                Shown::of(design, s.joint).witness(*q)
+            let witness = if design.couples.iter().any(|c| c.follower == design.motion_ref(*k)) {
+                Shown::of(design, driver).witness(*q)
             } else {
                 unit(*q)
             };
@@ -123,8 +122,8 @@ pub fn print_motion(
                 Status::Fail,
                 "  FAIL",
                 format_args!(
-                    "{} #{k} leaves its range at driver {} (it reaches {})",
-                    kspec.kind.form(),
+                    "{} leaves its range at driver {} (it reaches {})",
+                    design.motion_name(*k),
                     witness,
                     Shown::of(design, *k).text(*v)
                 ),
@@ -155,7 +154,7 @@ pub fn print_motion(
                 format_args!("{}", u.text(unit)),
             );
         }
-        if spec.range.is_none() && s.status() != Status::Pass {
+        if spec.coordinate(s.component).range.is_none() && s.status() != Status::Pass {
             report::line(format_args!(
                 "  note: {} #{} turns a train of gears and has no range, so it is turned until all gears stand as \
                  before. {}",
@@ -169,11 +168,11 @@ pub fn print_motion(
         // No `at` names the drive: say how far the one taken for it takes the others.
         if !s.partly.is_empty() {
             let part = |&(k, from, to): &(usize, f64, f64)| {
-                let (kspec, shown) = (&design.mech_joints[k], Shown::of(design, k));
+                let (kspec, shown) = (design.motion_coordinate(k), Shown::of(design, k));
                 let (lo, hi) = kspec.range.unwrap_or((from, to));
                 format!(
-                    "{} #{k} moves from {} to {} of its {} to {}",
-                    kspec.kind.form(),
+                    "{} moves from {} to {} of its {} to {}",
+                    design.motion_name(k),
                     shown.text(from),
                     shown.text(to),
                     shown.text(lo),
@@ -182,9 +181,8 @@ pub fn print_motion(
             };
             let parts: Vec<String> = s.partly.iter().map(part).collect();
             report::line(format_args!(
-                "  note: driven by {} #{} (no `at` names the drive): {}",
-                spec.kind.form(),
-                s.joint,
+                "  note: driven by {} (no `at` names the drive): {}",
+                design.motion_name(driver),
                 parts.join(", ")
             ));
         }

@@ -175,7 +175,7 @@ fn word(kind: ConnectorKind) -> &'static str {
         ConnectorKind::Rail { .. } => "rail",
         ConnectorKind::PathRail { .. } => "rail_along",
         ConnectorKind::Rest { .. } => "rest",
-        ConnectorKind::Motions { .. } => "joint",
+        ConnectorKind::Motions { .. } => kind.name(),
         ConnectorKind::Attach => "attach",
     }
 }
@@ -465,7 +465,7 @@ impl<'d> View<'d> {
             | ConnectorKind::Rest { joint } => {
                 let of = design.mech_joints.get(joint).map(|j| {
                     let more = match j.kind {
-                        MechKind::Motions(motions) => Some(format!("{motions:?}")),
+                        MechKind::Motions(ms) => Some(format!("{ms:?} {:?}", j.additional)),
                         MechKind::PathRail { rail } => design.path_rails.get(rail).map(|r| {
                             format!("{:?}", (path(r.path), class(r.track), r.home, r.home_frame))
                         }),

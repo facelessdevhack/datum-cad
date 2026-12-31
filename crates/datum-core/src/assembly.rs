@@ -1924,22 +1924,15 @@ pub(crate) fn connector_frame_diagnostics(
             continue;
         };
         let want = wa.compose(&located_twist(design, conn, &solved.coords));
-        let d = [
-            want.trans[0] - wb.trans[0],
-            want.trans[1] - wb.trans[1],
-            want.trans[2] - wb.trans[2],
-        ];
-        let off = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let (za, zb) = (want.z_axis(), wb.z_axis());
-        let dot = (za[0] * zb[0] + za[1] * zb[1] + za[2] * zb[2]).clamp(-1.0, 1.0);
-        let mut tilt = dot.acos();
-        // A BOND fixes the full orientation: compare the spin too (the relative
-        // rotation angle), not just the axis.
-        if conn.kind == ConnectorKind::Glued {
-            if let Some((_, a)) = want.inverse().compose(&wb).axis_angle() {
-                tilt = tilt.max(a);
-            }
-        }
+        let (off, rotation) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
+        let tilt = if conn.kind.removed_dof().contains(Dof::Rz) {
+            rotation
+        } else {
+            let (za, zb) = (want.z_axis(), wb.z_axis());
+            (za[0] * zb[0] + za[1] * zb[1] + za[2] * zb[2])
+                .clamp(-1.0, 1.0)
+                .acos()
+        };
         if off > 1e-3 || tilt > 1e-6 {
             let name = |i: usize| {
                 design
@@ -1987,7 +1980,11 @@ fn mechanism_closure_diagnostic(
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
     let wb = world_interface_frame(design, graph, solved, conn.b, edge.b)?;
-    let k = if let Some(joint) = conn.kind.mech_joint().filter(|_| conn.kind.table().law == crate::joint_table::Law::Flexure) {
+    let k = if let Some(joint) = conn
+        .kind
+        .mech_joint()
+        .filter(|_| conn.kind.table().law == crate::joint_table::Law::Flexure)
+    {
         let local = wa.inverse().compose(&wb);
         let measured = local.rot[1][0].atan2(local.rot[0][0]);
         let angle = design
@@ -1996,7 +1993,11 @@ fn mechanism_closure_diagnostic(
             .and_then(|j| j.at)
             .unwrap_or(measured);
         crate::mechanism::joint_motion(design, joint, &[angle])
-    } else if let Some(joint) = conn.kind.mech_joint().filter(|_| conn.kind.table().law == crate::joint_table::Law::Path) {
+    } else if let Some(joint) = conn
+        .kind
+        .mech_joint()
+        .filter(|_| conn.kind.table().law == crate::joint_table::Law::Path)
+    {
         // The travel its frames show (or its driver): only the rest is a closure error.
         let spec = design.mech_joints.get(joint)?;
         let rail = spec.kind.path()?;
@@ -2008,7 +2009,11 @@ fn mechanism_closure_diagnostic(
         located_twist(design, conn, &solved.coords)
     };
     let want = wa.compose(&k);
-    let reference = if matches!(conn.kind, ConnectorKind::Motions { .. }) { &wa } else { &want };
+    let reference = if matches!(conn.kind, ConnectorKind::Motions { .. }) {
+        &wa
+    } else {
+        &want
+    };
     let (off, ang) = crate::mechanism::closure_residual(conn.kind, reference, &wb);
     let name = |i: usize| {
         design
@@ -2053,59 +2058,77 @@ fn driver_conflict_diagnostic(
     want: &Transform,
     wb: &Transform,
 ) -> Option<Diagnostic> {
-    use crate::ir::MechKind;
     let conn = design.connectors.get(ci)?;
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let spec = design.mech_joints.get(conn.kind.mech_joint()?)?;
-    let at = spec.at?;
-    // The coordinate's error: `(W_a·K(at))⁻¹·W_b` is the joint's own motion past its `at`.
+    let table = spec.kind.table();
     let e = want.inverse().compose(wb);
-    let (err, show): (f64, fn(f64) -> String) = match spec.kind {
-        MechKind::Pivot | MechKind::Flexure { .. } => (e.rot[1][0].atan2(e.rot[0][0]), |v| {
-            format!("{:.3}°", v.to_degrees())
-        }),
-        MechKind::Slide | MechKind::Rail => (e.trans[2], |v| format!("{v:.4}mm")),
-        // `want` holds the travel at `at` already: what is left is the travel past it.
-        MechKind::PathRail { rail } => {
-            let r = design.path_rails.get(rail)?;
-            let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
-            let u = r.coordinate(&wa.inverse().compose(wb), at);
-            let err = u - at;
-            let _ = &e;
-            let shown = r.shown(at);
-            if !err.is_finite() || err.abs() <= 1e-3 {
-                return None;
-            }
-            let name = |i: usize| {
-                design
-                    .interfaces
-                    .get(i)
-                    .map(|x| x.face.name.clone())
-                    .unwrap_or_default()
-            };
-            return Some(
-                Diagnostic::error(
-                    format!(
-                        "the pose (`at` s = {shown:.4}mm) of this rail_along `{}` / `{}` \
+    if let Some(rail) = spec.kind.path() {
+        let at = spec.at?;
+        let r = design.path_rails.get(rail)?;
+        let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
+        let u = r.coordinate(&wa.inverse().compose(wb), at);
+        let err = u - at;
+        let shown = r.shown(at);
+        if !err.is_finite() || err.abs() <= 1e-3 {
+            return None;
+        }
+        let name = |i: usize| {
+            design
+                .interfaces
+                .get(i)
+                .map(|x| x.face.name.clone())
+                .unwrap_or_default()
+        };
+        return Some(
+            Diagnostic::error(
+                format!(
+                    "the pose (`at` s = {shown:.4}mm) of this rail_along `{}` / `{}` \
                          conflicts with its loop: the loop closes only with the carriage at s = \
                          {:.4}mm — a build at that pose would violate this driver. Give the \
                          drivers of one loop poses that agree, or drop one `at`",
-                        name(conn.a),
-                        name(conn.b),
-                        shown + err
-                    ),
-                    conn.span,
-                )
-                .with_code("E0776"),
-            );
-        }
-        // A rest's pose is not a driver.
-        MechKind::Rest | MechKind::Motions(_) => return None,
-    };
-    let tol = if spec.kind.is_angular() { 1e-6 } else { 1e-3 };
-    if !err.is_finite() || err.abs() <= tol {
-        return None;
+                    name(conn.a),
+                    name(conn.b),
+                    shown + err
+                ),
+                conn.span,
+            )
+            .with_code("E0776"),
+        );
     }
+    let ordered = matches!(conn.kind, ConnectorKind::Motions { .. });
+    let relative = if ordered {
+        world_interface_frame(design, graph, solved, conn.a, edge.a)?
+            .inverse()
+            .compose(wb)
+    } else {
+        e
+    };
+    let read = table.read(&relative)?;
+    let (at, err, angular) = spec
+        .drivers()
+        .zip(read)
+        .enumerate()
+        .find_map(|(i, (at, x))| {
+            let at = at?;
+            let angular = spec.kind.angular(i);
+            let err = if !ordered {
+                x
+            } else if angular {
+                crate::mechanism::wrap_angle(x - at)
+            } else {
+                x - at
+            };
+            let tol = if angular { 1e-6 } else { 1e-3 };
+            (err.is_finite() && err.abs() > tol).then_some((at, err, angular))
+        })?;
+    let show = |v: f64| {
+        if angular {
+            format!("{:.3}°", v.to_degrees())
+        } else {
+            format!("{v:.4}mm")
+        }
+    };
     let name = |i: usize| {
         design
             .interfaces
@@ -2139,10 +2162,9 @@ fn driver_conflict_diagnostic(
     path.dedup();
     let driver_of = |c: &Connector| {
         let s = design.mech_joints.get(c.kind.mech_joint()?)?;
-        if s.kind == MechKind::Rest {
-            return None;
-        }
-        s.at.map(|a| (s.kind, a))
+        s.drivers()
+            .enumerate()
+            .find_map(|(i, a)| Some((s.kind.angular(i), a?)))
     };
     let drivers: Vec<usize> = path
         .iter()
@@ -2163,7 +2185,7 @@ fn driver_conflict_diagnostic(
                 c.kind.name(),
                 name(c.a),
                 name(c.b),
-                if k.is_angular() {
+                if k {
                     format!("{:.3}°", a.to_degrees())
                 } else {
                     format!("{a:.4}mm")
@@ -2712,11 +2734,18 @@ fn located_dof_held(
                 .iter()
                 .any(|e| e.connector == *ci)
         };
-        if let Some(kind) = conn.kind.table().claim.filter(|_| *member_is_b || !bore_side_proves()) {
+        if let Some(kind) = conn
+            .kind
+            .table()
+            .claim
+            .filter(|_| *member_is_b || !bore_side_proves())
+        {
             // On a path the tangent is the carriage's axis, even when the track moves.
             let at = if kind == ClaimKind::Travel && !*member_is_b {
                 world_interface_frame(design, graph, solved, conn.b, *partner).unwrap_or(*w)
-            } else { *w };
+            } else {
+                *w
+            };
             let z = at.z_axis();
             for axis in [z, [-z[0], -z[1], -z[2]]] {
                 mandatory.push(RetentionClaim {

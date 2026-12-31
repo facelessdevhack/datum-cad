@@ -379,7 +379,7 @@ fn has_settled_model(design: &Design, graph: &AssemblyGraph, pose: &Equilibrium)
             .and_then(|e| design.connectors.get(e.connector))
             .and_then(|c| c.kind.mech_joint())
             .and_then(|j| design.mech_joints.get(j))
-            .is_some_and(|j| j.at.is_none())
+            .is_some_and(|j| j.drivers().any(|a| a.is_none()))
     })
 }
 

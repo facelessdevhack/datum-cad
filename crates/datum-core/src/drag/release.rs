@@ -75,7 +75,7 @@ impl Drag {
 
     /// Whether a joint has another position in `b` than in `a`.
     pub fn is_elsewhere(&self, joint: usize, a: &Coordinates, b: &Coordinates) -> bool {
-        let at = |q: &Coordinates| q.get(joint).and_then(|q| q.first()).copied();
+        let at = |q: &Coordinates| super::coordinate(q, joint);
         let way = at(a).zip(at(b)).map(|(a, b)| (b - a) * self.weight(joint));
         way.is_none_or(|way| way.abs() > CLOSED_MM)
     }
@@ -123,7 +123,7 @@ impl Drag {
                     .map(|(j, v)| (j, self.coordinate(j, v)))
                     .collect();
                 let ranged = |pose: &Pose| {
-                    let inside = |&j: &usize| self.inside(j, pose.coordinates[j][0]);
+                    let inside = |&j: &usize| self.inside(j, super::at(&pose.coordinates, j));
                     scope.joints.iter().all(inside)
                 };
                 let here = self.with_loops_closed(&at.coordinates, at, scope, &held);
@@ -159,12 +159,18 @@ impl Drag {
     /// nothing has a position.
     pub fn no_numbers(&self, at: &Coordinates) -> Option<Diagnostic> {
         let outside = self.joints_here().into_iter().find_map(|j| {
-            let spec = &self.design.mech_joints[j];
-            let now = at.get(j)?.first().copied()?;
-            let (low, high) = spec.range.filter(|_| !self.inside(j, now))?;
+            let motion = self.design.motion_ref(j);
+            let spec = &self.design.mech_joints[motion.joint];
+            let now = super::coordinate(at, j)?;
+            let (low, high) = self.range(j).filter(|_| !self.inside(j, now))?;
             // As the source writes it: a `rail_along`'s lengths along the path.
-            let drawn = mechanism::shown_value(&self.design, j, 0.0);
-            let why = pose_outside_range(spec.kind, (low + drawn, high + drawn), now + drawn)?;
+            let drawn = mechanism::shown_value(&self.design, motion.joint, 0.0);
+            let why = pose_outside_range(
+                spec.kind,
+                motion.component,
+                (low + drawn, high + drawn),
+                now + drawn,
+            )?;
             Some(Diagnostic::error(why, spec.span).with_code("E0773"))
         });
         outside.or_else(|| {
@@ -172,7 +178,11 @@ impl Drag {
             let j = closing.or_else(|| self.joints_here().first().copied())?;
             let why = "no rounded numbers give this pose: the loops of the linkage do not close, \
                        or a joint they move leaves its range";
-            let span = self.design.mech_joints.get(j)?.span;
+            let span = self
+                .design
+                .mech_joints
+                .get(self.design.motion_ref(j).joint)?
+                .span;
             Some(Diagnostic::error(why, span).with_code("E0776"))
         })
     }
@@ -181,8 +191,8 @@ impl Drag {
     /// joint of the row is, the nearer one first, both inside every range.
     fn rounded(&self, row: &Row, at: &Pose, more: i32) -> [f64; 2] {
         let joint = row.joint;
-        let turns = self.design.mech_joints[joint].kind.is_angular();
-        let mut now = at.coordinates[joint][0];
+        let turns = self.design.motion_angular(joint);
+        let mut now = super::at(&at.coordinates, joint);
         if turns && self.range(joint).is_none() {
             if let Some(turns) = self.numbered_over(joint) {
                 now = wrap_angle(now / turns) * turns;
@@ -208,15 +218,23 @@ impl Drag {
     /// Over how many turns, half of them to either side, a pivot without a range is numbered: after so many every gear that
     /// turns with it stands as before. `None`: as far as it was turned.
     pub fn numbered_over(&self, joint: usize) -> Option<f64> {
-        let home = mechanism::gears::turns_until_home(&self.design, &self.graph, joint);
+        let motion = self.design.motion_ref(joint);
+        if motion.component != 0 {
+            return None;
+        }
+        let home = mechanism::gears::turns_until_home(&self.design, &self.graph, motion.joint);
         home.map(|turns| turns as f64)
     }
 
     /// A coordinate as the source writes it: millimetres or degrees, of a `rail_along` the length
     /// along the path.
     pub fn shown(&self, joint: usize, coordinate: f64) -> f64 {
-        let shown = mechanism::shown_value(&self.design, joint, coordinate);
-        if self.weight(joint) != 1.0 {
+        let shown = mechanism::shown_value(
+            &self.design,
+            self.design.motion_ref(joint).joint,
+            coordinate,
+        );
+        if self.design.motion_angular(joint) {
             shown.to_degrees()
         } else {
             shown
@@ -225,10 +243,10 @@ impl Drag {
 
     /// The other way round: the coordinate the compiler makes of a value in the source.
     pub fn coordinate(&self, joint: usize, shown: f64) -> f64 {
-        if self.weight(joint) != 1.0 {
+        if self.design.motion_angular(joint) {
             crate::units::quantity_from_literal(shown, "deg").map_or(f64::NAN, |q| q.value)
         } else {
-            shown - mechanism::shown_value(&self.design, joint, 0.0)
+            shown - mechanism::shown_value(&self.design, self.design.motion_ref(joint).joint, 0.0)
         }
     }
 
@@ -242,17 +260,21 @@ impl Drag {
         near: &Coordinates,
     ) -> Option<Pose> {
         let mut design = self.design.clone();
-        for (j, spec) in design.mech_joints.iter_mut().enumerate() {
-            spec.at = match held.get(&j) {
-                Some(v) => Some(*v),
-                None if scope.joints.contains(&j) => None,
-                None => self.given[j],
-            };
+        for j in 0..design.mech_joints.len() {
+            let mut coordinates: Vec<_> = design.mech_joints[j].coordinates().collect();
+            for (s, c) in design.motion_slots(j).zip(&mut coordinates) {
+                c.at = match held.get(&s) {
+                    Some(v) => Some(*v),
+                    None if scope.joints.contains(&s) => None,
+                    None => self.given[s],
+                };
+            }
+            design.mech_joints[j].set_coordinates(&coordinates);
         }
         let found = mechanism::solve_geometric_pose(&design, &self.graph, &[]);
         // (A train may turn a held joint elsewhere.)
         let stands = |(&j, v): (&usize, &f64)| {
-            let is = found.coords.get(j).and_then(|q| q.first());
+            let is = super::coordinate(&found.coords, j);
             is.is_some_and(|is| (is - v).abs() <= 1e-6)
         };
         if !held.iter().all(stands) {
@@ -288,11 +310,11 @@ impl Drag {
         let set: Vec<usize> = (self.rows.iter())
             .filter(|r| r.parameter.is_some())
             .flat_map(|r| r.joints.iter().copied())
-            .filter(|&j| self.home.coordinates[j][0].abs() > 1e-9)
+            .filter(|&j| super::at(&self.home.coordinates, j).abs() > 1e-9)
             .collect();
         let narrow = |drag: &Drag| -> Vec<usize> {
             let at_end = |j: &usize| {
-                let (now, range) = (drag.home.coordinates[*j][0], drag.range(*j));
+                let (now, range) = (super::at(&drag.home.coordinates, *j), drag.range(*j));
                 range.is_some_and(|(low, high)| now - low <= AT_END || high - now <= AT_END)
             };
             set.iter().copied().filter(at_end).collect()
@@ -317,12 +339,18 @@ impl Drag {
             return;
         }
         for &j in joints {
-            let now = self.home.coordinates[j][0];
-            let theirs = design.mech_joints[j].range;
+            let now = super::at(&self.home.coordinates, j);
+            let theirs = design.motion_coordinate(j).range;
             if theirs
                 .is_none_or(|(low, high)| low - RANGE_SLACK <= now && now <= high + RANGE_SLACK)
             {
-                self.design.mech_joints[j].range = theirs;
+                let m = self.design.motion_ref(j);
+                let spec = &mut self.design.mech_joints[m.joint];
+                let mut coordinates: Vec<_> = spec.coordinates().collect();
+                if let Some(c) = coordinates.get_mut(m.component) {
+                    c.range = theirs;
+                }
+                spec.set_coordinates(&coordinates);
             }
         }
     }
