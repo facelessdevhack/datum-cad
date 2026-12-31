@@ -699,7 +699,7 @@ fn order_outcome_label(outcome: &OrderOutcome) -> &'static str {
     match outcome {
         OrderOutcome::Ordered => "ORDERED",
         OrderOutcome::Blocked(_) => "BLOCKED",
-        OrderOutcome::Indeterminate => "INDETERMINATE",
+        _ => outcome.label(),
     }
 }
 

@@ -640,6 +640,12 @@ enum Command {
     /// top assembly product. The file is byte-deterministic. Retained joint, spring and threaded circulation
     /// checks can refuse the write. The exit code reports the results.
     Assembly {
+        /// Skip unstated mounting orders unless a joint, spring or chain needs a proof.
+        #[arg(long, conflicts_with = "find_order")]
+        no_order: bool,
+        /// Search for a mounting order where the source gives none (the default).
+        #[arg(long)]
+        find_order: bool,
         /// The .datum source file to analyze.
         file: PathBuf,
         /// Write the assembled multi-body STEP here (`.step` / `.stp`).
@@ -1167,9 +1173,12 @@ fn run(command: Command) -> ExitCode {
             fem,
             poses,
             bodies,
+            no_order,
+            find_order,
             ..
         } => run_assembly(
             &file,
+            datum_core::insertion::OrderPolicy::requested(no_order, find_order),
             fem,
             poses.map_or(0, usize::from),
             (output.as_deref(), bodies.as_deref()),
@@ -2627,6 +2636,7 @@ fn report_motion(
 /// `output`: the file of the assembled STEP; `bodies`: the folder for one STL per body.
 fn run_assembly(
     file: &Path,
+    policy: datum_core::insertion::OrderPolicy,
     fem: bool,
     poses: usize,
     (output, bodies): (Option<&Path>, Option<&Path>),
@@ -2657,7 +2667,11 @@ fn run_assembly(
     }
     let filename = file.display().to_string();
     let t_front = datum_core::profile::Stamp::now();
-    let result = compile_machine(file);
+    let mut result = compile_machine(file);
+    if let Some(design) = &mut result.design {
+        design.order_policy =
+            (policy == datum_core::insertion::OrderPolicy::Skip).then_some(policy);
+    }
     datum_core::ride_assembly::note("assembly: compile (load, parse, check, evaluate)", t_front);
     let source = result.source_map(&filename);
 
@@ -2744,6 +2758,7 @@ fn run_assembly(
     let misplaced = writes && placed(design, &roots).has_hard_failure();
     let mut code = ExitCode::SUCCESS;
     let mut ways = Vec::new();
+    let mut open = Vec::new();
     for (i, t) in targets.iter().enumerate() {
         let asked = machine::Asked {
             poses,
@@ -2800,7 +2815,7 @@ fn run_assembly(
             t.root,
             (&all_joints, &all_orders),
         );
-        let (c, seen) = verdict_cache::run(unit.flatten().as_ref(), || {
+        let ((c, points), seen) = verdict_cache::run(unit.flatten().as_ref(), || {
             let _prefill = verdict_cache::Prefill::install(prefill);
             let mut seen = Vec::new();
             let code = assemble_deliverable(
@@ -2814,8 +2829,9 @@ fn run_assembly(
             );
             // Part of what the cache records and shows again.
             report::omitted();
-            (code, seen)
+            ((code, report::take_open()), seen)
         });
+        open.extend(points);
         code = combine_exit(code, c);
         ways.extend(seen);
     }
@@ -2825,6 +2841,9 @@ fn run_assembly(
             report::error("the assembly itself did not pass its checks (above)");
         }
         code = beside_a_write(measured, code);
+    }
+    for point in open {
+        report::not_checked(point);
     }
     datum_core::ride_assembly::note("assembly: total", t_front);
     if misplaced {
@@ -3361,10 +3380,18 @@ fn report_checks(
     // The verdict is read by the mounting order: with the parts that are in when a bolt goes in.
     let mut access = early_access.unwrap_or_else(|| accessibility_check(check, graph, solved));
     let order = jobs.order.get();
+    let had_fasteners = !access.fasteners.is_empty();
+    let skipped = order.outcome == datum_core::insertion::OrderOutcome::NotChecked;
+    if skipped {
+        report::not_checked("mounting order".into());
+        for point in access.unchecked_tools() {
+            report::not_checked(point);
+        }
+    }
     let covered = access.judge_in_order(design, graph, &order);
     report::diagnostics(&covered, source);
     report::diagnostics(&order.grip_warnings(design, graph), source);
-    if access.fasteners.is_empty() {
+    if !had_fasteners {
         report::line("accessibility: no bolted fasteners to check");
     } else {
         for f in &access.fasteners {
@@ -3394,16 +3421,23 @@ fn report_checks(
     // certified insertion interference below.
     // (The gate's order of a JOINTED deliverable is reused: `assemble_deliverable`.)
     let joint_orders = gate_orders.to_vec();
-    report::order("insertion order", &order);
+    if !skipped {
+        report::order("insertion order", &order);
+    }
     if order.is_ordered() {
         report::line(format_args!(
             "insertion order: {}",
             render_insertion_order(&order.order)
         ));
+        if let Some(line) = datum_core::mounting::suggested_steps(design, graph, &order, source) {
+            report::line(line);
+        }
         // Printed screws / mechanism joints: the mounting instructions are written from
         // the VERIFIED order (each step was swept along its recorded direction).
         if datum_core::mounting::applies(design)
+            || datum_core::insertion::has_stated_order(design, graph)
             || !order.rigid_paths.is_empty()
+            || !order.subassemblies.is_empty()
             || order.withdrawal_pre.iter().any(Option::is_some)
             || !order.spring_steps.is_empty()
             || !order.hardware.is_empty()
@@ -3562,7 +3596,11 @@ fn report_checks(
             springs.err().unwrap_or(ExitCode::SUCCESS),
         );
     }
-    let refused = unwritten != ExitCode::SUCCESS || asked.misplaced;
+    let refused = unwritten != ExitCode::SUCCESS
+        || asked.misplaced
+        || (datum_core::insertion::has_stated_order(design, graph)
+            && !order.is_ordered()
+            && !skipped);
     let written = asked.bodies.map(|into| {
         if asked.misplaced {
             return Err("a part is not where it is required to be".to_string());
@@ -3662,6 +3700,9 @@ fn report_checks(
              does not reach its thread)",
         );
         ExitCode::FAILURE
+    } else if order.outcome == datum_core::insertion::OrderOutcome::StatedBlocked {
+        report::error("the stated mounting order is blocked");
+        ExitCode::FAILURE
     } else if order.has_no_order() {
         report::error("the assembly has no collision-free insertion order");
         ExitCode::FAILURE
@@ -3741,7 +3782,7 @@ fn report_checks(
             ));
             ExitCode::from(EXIT_INDETERMINATE)
         } else {
-            if unwritten == ExitCode::SUCCESS {
+            if unwritten == ExitCode::SUCCESS && !skipped {
                 let of_these = if asked.left_out.not_checked > 0 {
                     " of the parts that are emitted here"
                 } else {

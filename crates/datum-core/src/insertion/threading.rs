@@ -136,6 +136,19 @@ pub(super) fn thread_out<B: GeometryBackend>(
     present: &[bool],
     maneuvers: &[super::Maneuver],
 ) -> Thread {
+    thread_member(geom, solved, judge, backend, present, maneuvers, None)
+}
+
+/// `only` restricts the run to the next stated member.
+pub(super) fn thread_member<B: GeometryBackend>(
+    geom: &LocatedGeom<'_>,
+    solved: &SolveResult,
+    judge: &mut Judge,
+    backend: &mut B,
+    present: &[bool],
+    maneuvers: &[super::Maneuver],
+    only: Option<usize>,
+) -> Thread {
     let (design, graph) = (geom.design, geom.graph);
     let Ok(lowered) = crate::geom::lower_with_placements_with_warnings(design, backend) else {
         return Thread::Unsure("the geometry could not be built".into());
@@ -162,7 +175,7 @@ pub(super) fn thread_out<B: GeometryBackend>(
     };
     let mut unsure = None;
     for loaded in [false, true] {
-        match state.out(backend, &mut off, loaded) {
+        match state.out(backend, &mut off, loaded, only) {
             Thread::Unsure(why) => unsure = unsure.or(Some(why)),
             Thread::No => {}
             out => return out,
@@ -395,6 +408,7 @@ impl State<'_, '_> {
         backend: &mut B,
         off: &mut WayOff<'_, B>,
         loaded: bool,
+        only: Option<usize>,
     ) -> Thread {
         let (design, graph) = (self.geom.design, self.geom.graph);
         let mut unsure: Option<String> = None;
@@ -409,7 +423,8 @@ impl State<'_, '_> {
                 continue;
             };
             let (m, other) = if takes_track { (e.a, e.b) } else { (e.b, e.a) };
-            let stays = m == self.fixed || self.geom.moves_the_place([m]);
+            let stays =
+                only.is_some_and(|x| x != m) || m == self.fixed || self.geom.moves_the_place([m]);
             if stays || !self.on(m) || !self.on(other) {
                 continue;
             }
@@ -801,7 +816,7 @@ impl State<'_, '_> {
                 };
                 let mut off =
                     |backend: &mut B, h: usize, left: &[bool]| bench.way(backend, h, left);
-                match alone.out(backend, &mut off, false) {
+                match alone.out(backend, &mut off, false, None) {
                     Thread::Out(r) => {
                         for (h, k) in r.first {
                             bench.take(Piece::Hardware(h, k));

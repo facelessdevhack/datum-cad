@@ -2858,6 +2858,26 @@ pub struct DimProvenance {
     pub provenance: Provenance,
 }
 
+/// One relative move in world millimetres and radians, in insertion order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leg {
+    pub delta: [f64; 3],
+    pub rotation: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub member: ShapeId,
+    pub legs: Vec<Leg>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatedOrder {
+    pub root: ShapeId,
+    pub members: Vec<Step>,
+}
+
 /// The fully-normalized design graph for one compilation. Produced by the
 /// evaluator; consumed by the checker. Everything is insertion-ordered or
 /// key-ordered for determinism.
@@ -2899,6 +2919,11 @@ pub struct Design {
     /// All PARTs in the design, in source order (Milestone 4). A leaf solid / norm
     /// part, or an assembly of sub-parts joined by [`Design::connectors`].
     pub parts: Vec<Part>,
+    pub stated_orders: Vec<StatedOrder>,
+    /// Source expressions for pasting an order, with element index for spreads.
+    pub assembly_sources: BTreeMap<ShapeId, Vec<(Span, Option<usize>)>>,
+    /// A request of `datum assembly`. Other callers always need an order.
+    pub order_policy: Option<crate::insertion::OrderPolicy>,
     /// All statically-evaluated `require(...)` predicates, in source order. The
     /// checker rejects the design if any does not hold.
     pub requirements: Vec<Requirement>,
@@ -3272,6 +3297,9 @@ impl std::fmt::Debug for Design {
             connections,
             connectors,
             parts,
+            stated_orders,
+            order_policy: _,
+            assembly_sources: _,
             requirements,
             ensures,
             obligations,
@@ -3346,6 +3374,9 @@ impl std::fmt::Debug for Design {
             .field("targets", targets)
             .field("dim_provenance", dim_provenance)
             .field("member_names", member_names);
+        if !stated_orders.is_empty() {
+            d.field("stated_orders", stated_orders);
+        }
         // Omitted while it records nothing beyond the pre-W2 surface (`process fdm;`,
         // `part.process = cnc_mill;`), so the golden IR dump of every design that does
         // not use settings blocks or materials stays byte-identical (D9).

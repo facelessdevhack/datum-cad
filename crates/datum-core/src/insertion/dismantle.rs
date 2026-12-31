@@ -281,6 +281,7 @@ struct Fitting {
 }
 
 /// An assembly being taken apart.
+#[derive(Clone)]
 pub(super) struct Dismantling {
     /// What is still in: the members, then the hardware.
     pub(super) present: Vec<bool>,

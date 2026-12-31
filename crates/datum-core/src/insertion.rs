@@ -246,6 +246,7 @@ mod rigid_path;
 mod shares;
 pub(crate) mod spots;
 mod stack;
+mod stated;
 mod stuck;
 mod teeth;
 mod thread;
@@ -265,6 +266,7 @@ pub use no_way::{Body, NoWay, Stuck};
 pub use proof::Proof;
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 pub(crate) use shares::Shares;
+pub use stated::applies as has_stated_order;
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
@@ -293,6 +295,40 @@ const DIAGONALS: [[f64; 3]; 4] = {
     const H: f64 = std::f64::consts::FRAC_1_SQRT_2;
     [[H, H, 0.0], [H, -H, 0.0], [-H, H, 0.0], [-H, -H, 0.0]]
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderPolicy {
+    Find,
+    Skip,
+}
+
+impl OrderPolicy {
+    pub const DEFAULT: Self = Self::Find;
+
+    pub fn requested(no_order: bool, find_order: bool) -> Self {
+        if no_order {
+            Self::Skip
+        } else if find_order {
+            Self::Find
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    fn skip(design: &Design, graph: &AssemblyGraph) -> bool {
+        design.order_policy == Some(Self::Skip)
+            && !crate::mounting_pose::has_springs(design, graph)
+            && (design.rides.is_empty()
+                || crate::ride_assembly::chain_links(design, graph).is_empty())
+            && !graph.edges.iter().any(|e| {
+                design.connectors.get(e.connector).is_some_and(|c| {
+                    c.kind.joint().is_some()
+                        || c.kind.lock().is_some()
+                        || matches!(c.kind, ConnectorKind::Dovetail { .. })
+                })
+            })
+    }
+}
 
 /// The environment variable that switches [`solve_order`] back to the EXHAUSTIVE
 /// reference search ([`OrderSearch::Exhaustive`]) — `1`, `true`, `on` or `yes`
@@ -426,6 +462,9 @@ pub enum OrderOutcome {
     Ordered,
     /// There is no order, whatever is tried.
     Blocked(Proof),
+    /// A step in this particular order is blocked.
+    StatedBlocked,
+    NotChecked,
     /// The order could not be confidently decided: no way was found for some part, and nothing
     /// shows that there is none ([`InsertionOrder::no_way`]), or something could not be
     /// measured (a near-boundary value, or no kernel — the stub). A SOFT fail, NEVER a silent
@@ -440,6 +479,8 @@ impl OrderOutcome {
         match self {
             OrderOutcome::Ordered => "ORDERED",
             OrderOutcome::Blocked(_) => "NO-ORDER",
+            OrderOutcome::StatedBlocked => "STATED ORDER BLOCKED",
+            OrderOutcome::NotChecked => "NOT CHECKED",
             OrderOutcome::Indeterminate => "INDETERMINATE",
         }
     }
@@ -578,6 +619,10 @@ pub struct Carry {
 /// One pre-assembled group of the mounting order (see [`InsertionOrder::subassemblies`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Subassembly {
+    /// Index in `InsertionOrder::subassemblies` of the enclosing bench group.
+    pub parent: Option<usize>,
+    /// This group's way into its parent, independent of any way of its base.
+    pub path: Option<RigidPath>,
     /// The members in their pre-assembly order: the base first, then each one going onto
     /// the ones before it along its own [`InsertionOrder::withdrawals`] direction (reversed).
     pub members: Vec<usize>,
@@ -626,8 +671,8 @@ impl InsertionOrder {
     pub fn status(&self) -> Status {
         match self.outcome {
             OrderOutcome::Ordered => Status::Pass,
-            OrderOutcome::Blocked(_) => Status::Fail,
-            OrderOutcome::Indeterminate => Status::Indeterminate,
+            OrderOutcome::Blocked(_) | OrderOutcome::StatedBlocked => Status::Fail,
+            OrderOutcome::NotChecked | OrderOutcome::Indeterminate => Status::Indeterminate,
         }
     }
 
@@ -670,7 +715,9 @@ impl InsertionOrder {
 /// `+Z` alone.
 fn along_the_mates(design: &Design, graph: &AssemblyGraph) -> bool {
     let mut connectors = design.connectors.iter();
-    !design.spring_sites.is_empty()
+    OrderPolicy::skip(design, graph)
+        || stated::applies(design, graph)
+        || !design.spring_sites.is_empty()
         || connectors.any(|c| {
             crate::assembly::connector_is_located(design, c)
                 && graph.shape_of(design, c.a) != crate::assembly::NO_SHAPE
@@ -780,6 +827,19 @@ pub fn solve_order_with_search(
     uncertified: &[usize],
     search: OrderSearch,
 ) -> InsertionOrder {
+    if OrderPolicy::skip(design, graph)
+        && !stated::applies(design, graph)
+        && !graph.edges.iter().any(|e| {
+            design.connectors.get(e.connector).is_some_and(|c| {
+                c.fastener().is_some() || matches!(c.kind, ConnectorKind::PanelMount)
+            })
+        })
+    {
+        return InsertionOrder {
+            outcome: OrderOutcome::NotChecked,
+            ..Default::default()
+        };
+    }
     let mut untraced = Vec::new();
     let mut solve = |design: &Design, backend: &mut _| {
         let untraced = &mut untraced;
@@ -1275,6 +1335,9 @@ fn solve_order_located(
         order
     };
     let order = solve(design, backend);
+    if stated::applies(design, graph) || OrderPolicy::skip(design, graph) {
+        return fold_untraced(design, graph.parts.len(), order, &untraced);
+    }
     let in_the_way = judged.in_the_way.take();
     let solve = |design: &Design| solve(design, backend);
     let order = aboard::in_a_place(design, graph, (order, &in_the_way), solve);
@@ -1697,7 +1760,7 @@ fn solve_order_located_on(
     // along any world axis across it, or along a horizontal diagonal. Existing designs keep
     // their straight candidates only.
     let mut diag_from: Vec<usize> = cands.iter().map(Vec::len).collect();
-    if crate::mounting::applies(design) {
+    if crate::mounting::applies(design) && !stated::applies(design, graph) {
         let spring_seats: std::collections::BTreeSet<_> = spring_poses
             .elements
             .iter()
@@ -1822,6 +1885,54 @@ fn solve_order_located_on(
     if !with_springs {
         // A bolt between two bought bodies on one part goes along like them ([`aboard`]).
         geom.reload_hardware();
+    }
+    if stated::applies(design, graph) {
+        if with_springs || !links.is_empty() {
+            return indeterminate("steps with springs or chains are not supported yet".into());
+        }
+        if let Some(first) = geom.undecided(&hardware).first() {
+            return indeterminate(first.why.clone());
+        }
+        return stated::check(&geom, solved, search, backend);
+    }
+    if OrderPolicy::skip(design, graph) {
+        if let Some(first) = geom.undecided(&hardware).first() {
+            return indeterminate(first.why.clone());
+        }
+        let mut judge = Judge::new(&geom, search);
+        let mut result = InsertionOrder {
+            outcome: OrderOutcome::NotChecked,
+            ..Default::default()
+        };
+        for h in geom.hardware().filter(|&h| geom.is_in(h)) {
+            let Some(item) = geom.item(h) else {
+                return indeterminate("unmeasured fastening".into());
+            };
+            let own: Vec<bool> = (0..geom.handles.len())
+                .map(|x| x == h || item.members.contains(&x))
+                .collect();
+            let status = judge.status(&geom, backend, h, &own);
+            if status != Status::Pass {
+                let stuck = stuck_hardware(&geom, &mut judge, backend, &own);
+                if status == Status::Fail {
+                    result.hopeless_hardware.insert(item.connector);
+                }
+                if stuck.is_empty() {
+                    return indeterminate(format!("could not decide whether {} fits", item.name));
+                }
+                result.stuck_hardware.extend(stuck);
+            }
+        }
+        if !result.stuck_hardware.is_empty() {
+            result.outcome = OrderOutcome::Indeterminate;
+            result.detail = result
+                .stuck_hardware
+                .iter()
+                .map(|s| s.why.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        return result;
     }
     let springs = spring_poses.elements.iter().map(|s| s.members);
     let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
@@ -3480,6 +3591,7 @@ impl Mounted {
                     Subassembly {
                         members: self.order[start..].to_vec(),
                         axis: rec.candidate.axis,
+                        ..Default::default()
                     },
                 );
             }
@@ -3499,6 +3611,7 @@ impl Mounted {
                             Subassembly {
                                 members: self.order[start..].to_vec(),
                                 axis: rec.candidate.axis,
+                                ..Default::default()
                             },
                         );
                     }
@@ -12983,6 +13096,8 @@ mod tests {
     fn says(order: &InsertionOrder) -> &'static str {
         match (&order.outcome, &order.no_way) {
             (OrderOutcome::Ordered, _) => "ordered",
+            (OrderOutcome::StatedBlocked, _) => "stated-blocked",
+            (OrderOutcome::NotChecked, _) => "not-checked",
             (OrderOutcome::Blocked(proof), _) => proof.reason(),
             (OrderOutcome::Indeterminate, Some(_)) => "no-way-found",
             (OrderOutcome::Indeterminate, None) => "not-measured",

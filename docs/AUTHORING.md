@@ -1085,6 +1085,10 @@ fn plate(plate_d: Length, plate_height: Length) -> Solid {
 `datum assembly bolted_dir` reports "no loose parts" and a collision-free insertion
 order (exit 0). Two bolts into one bore in the middle are refused: each needs a hole of its own.
 
+To check a specific order, use `assembly(base, steps: [plate, cover])`. To specify the route of
+one member, replace that entry with `way(cover, (0mm, 0mm, -30mm), (10mm, 0mm, 0mm))`.
+Give the legs in insertion order. See [the group and corner example](../examples/stated_steps.datum).
+
 ### 6.4a Located connectors: nest + bolted cover + glue, and the assembled STEP
 
 When parts do not simply stack on `+Z` — a coil in a pocket on a tilted face, a lid on three

@@ -5385,6 +5385,18 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 
 ---
 
+## 6d. Stated mounting orders
+
+| Code | Meaning and fix |
+| --- | --- |
+| E0610 | `way` outside an assembly's `steps:` list. Put it directly in that list. |
+| E0611 | Give `assembly` a single base followed by `steps: [...]`. Each member must be a solid or part. |
+| E0612 | Empty `steps:` list, including after spreading. Add a member or use `assembly(base)`. |
+| E0613 | Give `way` a part and 1 to 32 legs. Each leg needs three finite lengths with a nonzero displacement and optionally three finite angles. |
+| E0614 | A member occurs twice in the stated assembly, including through a group. Give each member once. |
+| E0615 | A step of this stated order is blocked. Check the named leg or change the order. Other orders may work. |
+| E0616 | A machine with a spring or chain cannot use `steps:` yet. Use ordinary `assembly` to search for its order. |
+
 ## 7. Notes, warnings, and discharge results
 
 ### N0001 — obligations deferred (informational, NOT an error)

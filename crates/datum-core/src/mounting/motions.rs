@@ -253,7 +253,17 @@ impl Motions<'_> {
     /// Member `m` goes in, onto the `placed` ones.
     pub fn member(&self, m: usize, placed: impl Fn(usize) -> bool) -> Vec<Vec<Move>> {
         let stands = self.standing_member(m, self.order.maneuvers.len());
-        if let Some(threading) = self.threading(m, None) {
+        if let Some(mut threading) = self.threading(m, None) {
+            if let Some(path) = self.order.rigid_paths.get(&m) {
+                let poses = path
+                    .poses
+                    .iter()
+                    .map(|p| turned(path.pivot, p.rotation, norm(p.rotation), p.offset));
+                let (from, poses) = inwards(poses.collect(), true);
+                let items = self.with_hardware(&[m], |_| false);
+                let approach = Move::along(items, from, path.pivot, poses);
+                threading.insert(0, vec![approach.shifted(stands)]);
+            }
             return threading;
         }
         let out = self.order.withdrawals.get(m).copied().flatten();
@@ -547,7 +557,7 @@ impl Motions<'_> {
             .count();
         let now = moved_aside(self.solved, &self.order.maneuvers[..standing]);
         // (On the bench only its own group is there.)
-        let mut groups = self.order.subassemblies.iter();
+        let mut groups = self.order.subassemblies.iter().rev();
         let bench = groups.find(|s| unit.is_none() && s.members.contains(&m));
         let present: Vec<bool> = (0..self.graph.parts.len())
             .map(|k| {

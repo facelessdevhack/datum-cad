@@ -74,7 +74,7 @@ use sha2::{Digest, Sha256};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 12;
+pub const CACHE_FORMAT_VERSION: u32 = 13;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -177,6 +177,7 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
         verdict: &'a str,
         program: Program,
         ir_sha256: String,
+        order_policy: String,
         manufacturing_sha256: String,
         /// The member-name tables the IR's `Debug` omits (presentation only — but the
         /// cached order detail and chain diagnostics are written with them).
@@ -196,6 +197,7 @@ fn key_of(design: &Design, roots: &[ShapeId], kernel_version: &str, verdict: &st
             kernel_version: kernel_version.to_string(),
             ..Program::current()
         },
+        order_policy: format!("{:?}", design.order_policy),
         ir_sha256: sha_hex(format!("{design:?}").as_bytes()),
         manufacturing_sha256: sha_hex(format!("{:?}", design.manufacturing).as_bytes()),
         union_names_sha256: sha_hex(format!("{:?}", design.union_names).as_bytes()),
@@ -244,6 +246,14 @@ struct DiagRec {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+struct GroupRec {
+    members: Vec<usize>,
+    axis: [u64; 3],
+    parent: Option<usize>,
+    path: Option<RigidPathRec>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct OrderRec {
     scope: usize,
     outcome: u8,
@@ -274,7 +284,7 @@ struct OrderRec {
     spring_steps: Vec<SpringStepRec>,
     /// The pre-assembled groups (members in pre-assembly order, axis `f64::to_bits`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    subassemblies: Vec<(Vec<usize>, [u64; 3])>,
+    subassemblies: Vec<GroupRec>,
     /// The carries ([`datum_core::insertion::Carry`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     carries: Vec<CarryRec>,
@@ -844,6 +854,8 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                     OrderOutcome::Ordered => 0,
                     OrderOutcome::Blocked(_) => 1,
                     OrderOutcome::Indeterminate => 2,
+                    OrderOutcome::StatedBlocked => 3,
+                    OrderOutcome::NotChecked => 4,
                 },
                 proof: (o.proof()).map(|p| (p.reason().to_string(), p.said().to_string())),
                 no_way: o.no_way.as_ref().map(no_way_rec),
@@ -898,7 +910,13 @@ fn entry_of(key: &CacheKey, v: &Verdict) -> Entry {
                 subassemblies: o
                     .subassemblies
                     .iter()
-                    .map(|g| (g.members.clone(), vec_bits(g.axis)))
+                    .enumerate()
+                    .map(|(id, g)| GroupRec {
+                        members: g.members.clone(),
+                        axis: vec_bits(g.axis),
+                        parent: g.parent,
+                        path: g.path.as_ref().map(|p| rigid_path_rec(id, p)),
+                    })
                     .collect(),
                 carries: o
                     .carries
@@ -1056,6 +1074,8 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 OrderOutcome::Blocked(datum_core::insertion::Proof::recorded(&reason, said)?)
             }
             (2, None) => OrderOutcome::Indeterminate,
+            (3, None) => OrderOutcome::StatedBlocked,
+            (4, None) => OrderOutcome::NotChecked,
             _ => return None,
         };
         let mut chain_diagnostics = Vec::with_capacity(o.chain_diagnostics.len());
@@ -1122,9 +1142,11 @@ fn verdict_of(e: Entry) -> Option<Verdict> {
                 subassemblies: o
                     .subassemblies
                     .into_iter()
-                    .map(|(members, axis)| datum_core::insertion::Subassembly {
-                        members,
-                        axis: vec_of_bits(axis),
+                    .map(|g| datum_core::insertion::Subassembly {
+                        members: g.members,
+                        parent: g.parent,
+                        path: g.path.map(rigid_path_of),
+                        axis: vec_of_bits(g.axis),
                     })
                     .collect(),
                 carries: o
@@ -1503,6 +1525,17 @@ mod tests {
         assert_ne!(k.hex, cache_key(&c, &[], "7.9.1").hex, "process");
     }
 
+    #[test]
+    fn stated_legs_and_policy_change_the_verdict() {
+        let source="fn main() {process fdm; let a=box(1mm,1mm,1mm); let b=box(2mm,2mm,2mm); emit assembly(a,steps:[way(b,(3mm,0mm,0mm))]);}";
+        let mut d = design(source);
+        let before = cache_key(&d, &[], "kernel").hex;
+        let other = design(&source.replace("3mm", "4mm"));
+        assert_ne!(before, cache_key(&other, &[], "kernel").hex);
+        d.order_policy = Some(datum_core::insertion::OrderPolicy::Skip);
+        assert_ne!(before, cache_key(&d, &[], "kernel").hex);
+    }
+
     // Value: protects=a same-length rename of a `union(...)` member or of an `assembly(..xs)`
     // spread misses the gate cache (the cached order detail / chain diagnostics name members by
     // `union_names` / `spread_names`, which the IR's `Debug` omits); fails_when=the key hashes
@@ -1725,6 +1758,7 @@ mod tests {
                     subassemblies: vec![datum_core::insertion::Subassembly {
                         members: vec![1, 3],
                         axis: [0.0, tight, -1.0],
+                        ..Default::default()
                     }],
                     carries: vec![datum_core::insertion::Carry {
                         closer: 1,

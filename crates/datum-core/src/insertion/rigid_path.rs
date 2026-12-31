@@ -550,7 +550,7 @@ fn off_a_face(
 
 impl Search<'_> {
     /// The poses out along `screw`, each no more than a quarter turn from the one before.
-    fn along(screw: &Screw) -> Vec<RigidWaypoint> {
+    pub(super) fn along(screw: &Screw) -> Vec<RigidWaypoint> {
         let legs = (screw.turn.abs() / std::f64::consts::FRAC_PI_2)
             .ceil()
             .max(1.0);
@@ -949,6 +949,139 @@ impl Search<'_> {
             self.unmeasured.set(unknown);
         }
         unknown.is_none()
+    }
+}
+
+/// The first uncertified insertion interval. Distance is a certified prefix in mm.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Stop {
+    pub other: Option<Handle>,
+    pub leg: usize,
+    pub distance: f64,
+    pub blocked: bool,
+}
+
+impl Search<'_> {
+    /// Append the reverse of the author's approach to a certified joint motion.
+    pub(super) fn stated(
+        &self,
+        backend: &mut impl GeometryBackend,
+        legs: &[crate::ir::Leg],
+        boxes: &[BBox],
+        mut path: RigidPath,
+    ) -> Result<RigidPath, Stop> {
+        let missing = Stop::default;
+        let mut pose = path.poses.last().copied().ok_or_else(missing)?;
+        let first = path.poses.len();
+        for (i, leg) in legs.iter().enumerate().rev() {
+            let [rx, ry, rz] = leg.rotation;
+            let turn = Transform::rotation(1., 0., 0., -rx)
+                .zip(Transform::rotation(0., 1., 0., -ry))
+                .zip(Transform::rotation(0., 0., 1., -rz))
+                .map(|((x, y), z)| x.compose(&y).compose(&z))
+                .ok_or_else(missing)?;
+            let rot = turn.compose(&rotation(pose.rotation).ok_or_else(missing)?);
+            let (axis, angle) = rot.axis_angle().ok_or_else(missing)?;
+            pose.rotation = scale(axis, angle);
+            let length = norm(leg.delta);
+            let out = scale(leg.delta, -1.0 / length);
+            if !length.is_finite() || length == 0.0 || !out.iter().all(|x| x.is_finite()) {
+                return Err(missing());
+            }
+            pose.offset = sub(pose.offset, leg.delta);
+            if !pose.offset.iter().all(|x| x.is_finite()) {
+                return Err(missing());
+            }
+            path.poses.push(pose);
+            if i == 0 {
+                let t = around(rot, self.pivot, pose.offset);
+                let here = union(self.moving.iter().map(|&(_, b)| transformed(b, t)))
+                    .ok_or_else(missing)?;
+                let more = super::retraction_along(boxes, &here, out);
+                if !more.is_finite() {
+                    return Err(missing());
+                }
+                let extended = add(pose.offset, scale(out, more));
+                if !extended.iter().all(|x| x.is_finite()) || extended == pose.offset {
+                    return Err(missing());
+                }
+                pose.offset = extended;
+                if leg.rotation == [0.; 3] {
+                    path.poses.pop();
+                }
+                path.poses.push(pose);
+            }
+        }
+        let bodies = self.moving.iter().chain(self.fixed);
+        let meshes = bodies
+            .filter_map(|&(h, _)| backend.collision_mesh(h).map(|m| (h, m)))
+            .collect();
+        let mut distance = 0.;
+        for end in (first..path.poses.len()).rev() {
+            let prior = &path.poses[..end];
+            let a = path.poses[end - 1];
+            let b = path.poses[end];
+            let length = norm(sub(b.offset, a.offset));
+            if !length.is_finite() || length == 0. {
+                return Err(missing());
+            }
+            if !self.certify(backend, prior, b, &meshes) {
+                let mut stop = Stop {
+                    leg: legs.len().saturating_sub(end - first).max(1),
+                    distance,
+                    ..Stop::default()
+                };
+                if self.budget.spent() || self.unmeasured.get().is_some() {
+                    return Err(stop);
+                }
+                // Bisect from the approach end. Never use these shorter checks to accept a leg.
+                let Some(leg) = Leg::rigid(self.pivot, b, a) else {
+                    return Err(stop);
+                };
+                let mut best = 1.;
+                for fixed in self.fixed {
+                    let one = Search {
+                        fixed: std::slice::from_ref(fixed),
+                        ..*self
+                    };
+                    if one.certify(backend, prior, b, &meshes) {
+                        continue;
+                    }
+                    let (mut lo, mut hi) = (0., 1.);
+                    for _ in 0..16 {
+                        let t = (lo + hi) * 0.5;
+                        let Some(p) = leg.sample(t) else {
+                            return Err(stop);
+                        };
+                        let Some((axis, r)) = p.axis_angle() else {
+                            return Err(stop);
+                        };
+                        let to = RigidWaypoint {
+                            offset: add(b.offset, scale(leg.travel, t)),
+                            rotation: scale(axis, r),
+                            ..b
+                        };
+                        if one.certify(backend, &[b], to, &meshes) {
+                            lo = t;
+                        } else {
+                            hi = t;
+                        }
+                        if self.budget.spent() || self.unmeasured.get().is_some() {
+                            return Err(stop);
+                        }
+                    }
+                    if lo < best {
+                        best = lo;
+                        stop.other = Some(fixed.0);
+                        stop.distance = distance + lo * length;
+                        stop.blocked = true;
+                    }
+                }
+                return Err(stop);
+            }
+            distance += length;
+        }
+        Ok(path)
     }
 }
 

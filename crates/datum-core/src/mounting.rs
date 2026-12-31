@@ -29,6 +29,138 @@ use crate::mounting_pose::Deliverable;
 use moves::{Item, Move, Place, Step};
 use write::Writer;
 
+/// Arguments for the assembly at the call site of this deliverable.
+pub fn suggested_steps(
+    d: &Design,
+    graph: &AssemblyGraph,
+    order: &InsertionOrder,
+    source: &crate::diag::SourceMap,
+) -> Option<String> {
+    if !order.is_ordered() || crate::insertion::has_stated_order(d, graph) || order.order.len() < 2
+    {
+        return None;
+    }
+    let reason = |step: usize, why: &str| {
+        Some(format!(
+            "steps: cannot express step {} ({why})",
+            step.max(1)
+        ))
+    };
+    if let Some(s) = order.spring_steps.first() {
+        return reason(
+            order.order.iter().position(|&x| x == s.closer).unwrap_or(1),
+            "spring",
+        );
+    }
+    if !order.chain_ways.is_empty() {
+        return reason(order.order.len(), "chain");
+    }
+    if let Some(m) = order.maneuvers.first() {
+        return reason(
+            order.order.len().saturating_sub(m.after_removed + 1),
+            "a joint is opened temporarily",
+        );
+    }
+    let Some((root, spans)) = graph
+        .groups
+        .iter()
+        .rev()
+        .find_map(|r| Some((*r, d.assembly_sources.get(r)?)))
+    else {
+        return reason(1, "no assembly argument list at this site");
+    };
+    let inputs = &d.shapes.get(root.0)?.inputs;
+    let mut args = std::collections::BTreeMap::new();
+    for (&input, &(span, index)) in inputs.iter().zip(spans) {
+        let (_, text, local) = source.locate(span);
+        let expr = text.get(local.start..local.end)?.trim();
+        let name = match index {
+            Some(i) => format!("{}[{i}]", expr.strip_prefix("..")?.trim()),
+            None => expr.to_string(),
+        };
+        if name.contains('\n') {
+            return reason(1, "give the member a source binding");
+        }
+        let mut members = Vec::new();
+        for leaf in crate::assembly::leaf_members(d, input) {
+            let built = d.seated.get(&leaf).copied().unwrap_or(leaf);
+            if let Some(m) = graph.parts.iter().position(|p| p.shape == built) {
+                members.push(m);
+            }
+        }
+        for &m in &members {
+            args.insert(m, (name.clone(), members.clone()));
+        }
+    }
+    let mut steps = Vec::new();
+    let mut used = std::collections::BTreeSet::new();
+    for (at, &m) in order.order.iter().enumerate() {
+        if used.contains(&m) {
+            continue;
+        }
+        let Some((name, members)) = args.get(&m) else {
+            return reason(at, "member has no source binding");
+        };
+        if members.len() > 1
+            && !order.subassemblies.iter().any(|g| {
+                g.members.len() == members.len() && members.iter().all(|x| g.members.contains(x))
+            })
+        {
+            return reason(at, "the search mounts parts of a source group separately");
+        }
+        if order
+            .subassemblies
+            .iter()
+            .any(|g| g.members.contains(&m) && g.members.len() > members.len())
+        {
+            return reason(at, "the parts need a bench group first");
+        }
+        used.extend(members.iter().copied());
+        if at == 0 {
+            continue;
+        }
+        if order.fastener_paths.contains_key(&m) {
+            return reason(at, "a printed screw is tilted");
+        }
+        let mut legs = Vec::new();
+        if let Some(path) = order.rigid_paths.get(&m) {
+            if !path.joints.is_empty() {
+                return reason(at, "a joint is opened temporarily");
+            }
+            for pair in path.poses.windows(2).skip(path.along_teeth).rev() {
+                if pair[0].rotation != pair[1].rotation {
+                    return reason(at, "a turning path needs a pivot");
+                }
+                legs.push(std::array::from_fn(|i| {
+                    pair[0].offset[i] - pair[1].offset[i]
+                }));
+            }
+        } else if let Some((first, n)) = order.withdrawal_pre.get(m).copied().flatten() {
+            if let Some(axis) = order.withdrawals.get(m).copied().flatten() {
+                legs.push(axis.map(|x| -x));
+                legs.push(first.map(|x| -x * n));
+            }
+        }
+        if legs.len() > 32 || legs.contains(&[0.; 3]) {
+            return reason(at, "the path needs different legs");
+        }
+        if legs.is_empty() {
+            steps.push(name.clone());
+        } else {
+            let legs = legs
+                .iter()
+                .map(|[x, y, z]| format!("({x}mm, {y}mm, {z}mm)"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            steps.push(format!("way({name}, {legs})"));
+        }
+    }
+    if used.len() != graph.parts.len() {
+        return reason(1, "some members travel with other parts");
+    }
+    Some(format!("steps: [{}]", steps.join(", ")))
+}
+
 /// The mounting instructions, step by step (step 1 places the ground).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mounting {
@@ -706,6 +838,7 @@ fn main() {
             subassemblies: vec![crate::insertion::Subassembly {
                 members: vec![1, 2],
                 axis: up,
+                ..Default::default()
             }],
             maneuvers: vec![crate::insertion::Maneuver {
                 members: vec![3],
@@ -784,6 +917,7 @@ fn main() {
             subassemblies: vec![crate::insertion::Subassembly {
                 members: vec![1, 2],
                 axis: up,
+                ..Default::default()
             }],
             hardware: vec![crate::insertion::HardwareStep {
                 connector: 2,
@@ -879,6 +1013,7 @@ fn main() {
             subassemblies: vec![crate::insertion::Subassembly {
                 members: vec![1, 2],
                 axis: up,
+                ..Default::default()
             }],
             rigid_paths: std::collections::BTreeMap::from([(
                 3,
@@ -1089,6 +1224,7 @@ fn main() {
             subassemblies: vec![crate::insertion::Subassembly {
                 members: vec![2, 3],
                 axis: [0.0, 0.0, 1.0],
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -1143,6 +1279,7 @@ fn main() {
             subassemblies: vec![crate::insertion::Subassembly {
                 members: vec![1, 2],
                 axis: [0.0; 3],
+                ..Default::default()
             }],
             threadings: std::collections::BTreeMap::from([(
                 1,
@@ -1196,6 +1333,7 @@ fn main() {
             subassemblies: vec![crate::insertion::Subassembly {
                 members: vec![1, 2],
                 axis: [0.0; 3],
+                ..Default::default()
             }],
             threadings: std::collections::BTreeMap::from([(
                 1,
@@ -1457,6 +1595,7 @@ fn main() {
             subassemblies: vec![crate::insertion::Subassembly {
                 members: vec![2, 3],
                 axis: up,
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -1512,6 +1651,7 @@ fn main() {
             subassemblies: vec![crate::insertion::Subassembly {
                 members: vec![1, 2, 3],
                 axis: [0.0; 3],
+                ..Default::default()
             }],
             threadings: std::collections::BTreeMap::from([(
                 1,

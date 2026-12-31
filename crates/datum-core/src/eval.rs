@@ -1877,6 +1877,31 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
+        if !self.design.stated_orders.is_empty()
+            && (!self.design.spring_sites.is_empty() || !self.design.rides.is_empty())
+        {
+            for i in 0..self.emits.len() {
+                let Some(root) = self.emits[i].shape else {
+                    continue;
+                };
+                let span = self.design.shapes[root.0].span;
+                if self.spend_n(self.design.shapes.len() as u64, span).is_err() {
+                    return;
+                }
+                let graph = crate::assembly::build_graph_for(&self.design, root);
+                if crate::insertion::has_stated_order(&self.design, &graph)
+                    && (crate::mounting_pose::has_springs(&self.design, &graph)
+                        || !crate::ride_assembly::chain_links(&self.design, &graph).is_empty())
+                {
+                    self.fatal(
+                        "`steps:` is not supported yet for assemblies with a spring or a chain",
+                        span,
+                        "E0616",
+                    );
+                    return;
+                }
+            }
+        }
         self.buy_by_group();
         if self.aborted {
             return;
@@ -5570,51 +5595,47 @@ impl<'a> Evaluator<'a> {
         if is_builtin(&name) && !user_shadows {
             // Capture per-arg provenance BEFORE evaluation (configure mode only); it
             // reads scope tags and is index-aligned with the evaluated `argv`.
+            if name == "assembly" && args.iter().any(crate::typeck::steps_arg) {
+                return self.eval_steps(args, span, scope);
+            }
             let argprov = self.classify_builtin_args(args, scope);
             let argv = self.eval_positional_args(&name, args, scope)?;
             if name == "assembly" {
-                // Member names for instructions + the assembled STEP export: the
-                // source binding each argument was written as. A spread hides the
-                // per-member expression, so it records none (members fall back to
-                // `part-<i>`).
-                self.pending_assembly_names =
-                    if args.iter().any(|a| matches!(a.value, Expr::Spread { .. })) {
-                        // A spread names its elements `name 1`, `name 2`, … (as `union` does) —
-                        // kept in a presentation table of its own (`Design::spread_names`), so
-                        // the recorded member names of every existing design stay as they were.
-                        let mut names: Vec<Option<String>> = Vec::new();
-                        for a in union_arg_names(args, &argv) {
-                            for i in 0..a.count {
-                                names.push(a.stem.as_ref().map(|s| {
-                                    if a.spread {
-                                        format!("{s} {}", i + 1)
-                                    } else {
-                                        s.clone()
-                                    }
-                                }));
-                            }
-                        }
-                        self.pending_spread_names = Some(names);
-                        None
-                    } else {
-                        Some(
-                            args.iter()
-                                .map(|a| match &a.value {
-                                    Expr::Ident { name, .. } => Some(name.clone()),
-                                    Expr::Call { callee, .. } => match callee.as_ref() {
-                                        Expr::Ident { name, .. } => Some(name.clone()),
-                                        _ => None,
-                                    },
-                                    _ => None,
-                                })
-                                .collect(),
-                        )
-                    };
+                self.assembly_names(&args.iter().map(|a| &a.value).collect::<Vec<_>>(), &argv);
             }
             if let Some(v) = self.eval_builtin(&name, &argv, &argprov, span)? {
+                if name == "assembly" {
+                    if let Some(root) = v.as_shape() {
+                        let spread: std::collections::BTreeSet<_> = args
+                            .iter()
+                            .filter_map(|a| match &a.value {
+                                Expr::Spread { span, .. } => Some((span.start, span.end)),
+                                _ => None,
+                            })
+                            .collect();
+                        let mut last = None;
+                        let mut index = 0;
+                        let spans = argv
+                            .iter()
+                            .map(|(_, span)| {
+                                if last != Some(*span) {
+                                    index = 0;
+                                }
+                                last = Some(*span);
+                                let at = spread.contains(&(span.start, span.end)).then_some(index);
+                                index += 1;
+                                (*span, at)
+                            })
+                            .collect();
+                        self.design.assembly_sources.insert(root, spans);
+                    }
+                }
                 if name == "union" {
                     if let Value::Shape(id) = &v {
-                        let names = union_arg_names(args, &argv);
+                        let names = union_arg_names(
+                            &args.iter().map(|a| &a.value).collect::<Vec<_>>(),
+                            &argv,
+                        );
                         self.design.union_names.insert(*id, names);
                     }
                 }
@@ -5636,6 +5657,143 @@ impl<'a> Evaluator<'a> {
         Err(Abort)
     }
 
+    fn assembly_names(&mut self, args: &[&Expr], argv: &[(Value, Span)]) {
+        // Member names for instructions + the assembled STEP export: the
+        // source binding each argument was written as. A spread hides the
+        // per-member expression, so it records none (members fall back to
+        // `part-<i>`).
+        self.pending_assembly_names = if args.iter().any(|a| matches!(a, Expr::Spread { .. })) {
+            // A spread names its elements `name 1`, `name 2`, … (as `union` does) —
+            // kept in a presentation table of its own (`Design::spread_names`), so
+            // the recorded member names of every existing design stay as they were.
+            let mut names: Vec<Option<String>> = Vec::new();
+            for a in union_arg_names(args, argv) {
+                for i in 0..a.count {
+                    names.push(a.stem.as_ref().map(|s| {
+                        if a.spread {
+                            format!("{s} {}", i + 1)
+                        } else {
+                            s.clone()
+                        }
+                    }));
+                }
+            }
+            self.pending_spread_names = Some(names);
+            None
+        } else {
+            Some(
+                args.iter()
+                    .map(|a| match a {
+                        Expr::Ident { name, .. } => Some(name.clone()),
+                        Expr::Call { callee, .. } => match callee.as_ref() {
+                            Expr::Ident { name, .. } => Some(name.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        };
+    }
+
+    fn push_arg(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+        argv: &mut Vec<(Value, Span)>,
+    ) -> EvalOut<()> {
+        // A spread `..xs` flattens its list operand's elements into argv, in Vec
+        // order (determinism preserved). A non-list spread is a clean E0395. This
+        // gives every variadic builtin spread for free and reuses each builtin's
+        // existing per-element E-codes (E0313/E0314/E0329).
+        if let Expr::Spread { list, span } = expr {
+            match self.eval_expr(list, scope)? {
+                Value::List(items) => {
+                    for v in items {
+                        argv.push((v, *span));
+                    }
+                }
+                other => {
+                    self.fatal(
+                        format!("`..` can only spread a list, found {}", other.kind_name()),
+                        *span,
+                        "E0395",
+                    );
+                    return Err(Abort);
+                }
+            }
+            return Ok(());
+        }
+        argv.push((self.eval_expr(expr, scope)?, expr.span()));
+        Ok(())
+    }
+
+    fn eval_steps(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
+        let entries = crate::typeck::steps(args, span).map_err(|(why, at, code)| {
+            self.fatal(why, at, code);
+            Abort
+        })?;
+        let mut argv = Vec::new();
+        let mut members = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for &(expr, moves) in &entries {
+            let from = argv.len();
+            self.push_arg(expr, scope, &mut argv)?;
+            let mut legs = Vec::new();
+            for arg in moves {
+                self.spend(arg.span)?;
+                let v = self.eval_expr(&arg.value, scope)?;
+                let Some(leg) = step_leg(&v) else {
+                    self.fatal(
+                        "a leg needs a finite nonzero translation and finite angles",
+                        arg.span,
+                        "E0613",
+                    );
+                    return Err(Abort);
+                };
+                legs.push(leg);
+            }
+            for (value, at) in &argv[from..] {
+                let Some(member) = value.as_shape() else {
+                    self.fatal("expected a solid or a part", *at, "E0611");
+                    return Err(Abort);
+                };
+                let leaves = match value {
+                    Value::Part {
+                        part: Some(pid), ..
+                    } => self.part_leaf_shapes_once(*pid, *at)?,
+                    _ => vec![member],
+                };
+                if leaves.into_iter().any(|s| !seen.insert(s)) {
+                    self.fatal(
+                        "this member was already given in the assembly",
+                        *at,
+                        "E0614",
+                    );
+                    return Err(Abort);
+                }
+                members.push(crate::ir::Step {
+                    member,
+                    legs: std::mem::take(&mut legs),
+                    span: *at,
+                });
+            }
+        }
+        if members.len() < 2 {
+            self.fatal("`steps:` needs at least one member", span, "E0612");
+            return Err(Abort);
+        }
+        self.assembly_names(&entries.iter().map(|e| e.0).collect::<Vec<_>>(), &argv);
+        let value = self
+            .eval_builtin("assembly", &argv, &[], span)?
+            .ok_or(Abort)?;
+        let root = value.as_shape().ok_or(Abort)?;
+        self.design
+            .stated_orders
+            .push(crate::ir::StatedOrder { root, members });
+        Ok(value)
+    }
+
     /// Evaluate a call's arguments as POSITIONAL values (for builtins / contract
     /// forms that take no named arguments). A named argument to such a callee is a
     /// localized error.
@@ -5647,28 +5805,6 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<Vec<(Value, Span)>> {
         let mut argv = Vec::with_capacity(args.len());
         for a in args {
-            // A spread `..xs` flattens its list operand's elements into argv, in Vec
-            // order (determinism preserved). A non-list spread is a clean E0395. This
-            // gives every variadic builtin spread for free and reuses each builtin's
-            // existing per-element E-codes (E0313/E0314/E0329).
-            if let Expr::Spread { list, span } = &a.value {
-                match self.eval_expr(list, scope)? {
-                    Value::List(items) => {
-                        for v in items {
-                            argv.push((v, *span));
-                        }
-                    }
-                    other => {
-                        self.fatal(
-                            format!("`..` can only spread a list, found {}", other.kind_name()),
-                            *span,
-                            "E0395",
-                        );
-                        return Err(Abort);
-                    }
-                }
-                continue;
-            }
             if let Some(n) = &a.name {
                 self.fatal(
                     format!("`{}` does not take named arguments", name),
@@ -5677,7 +5813,7 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
-            argv.push((self.eval_expr(&a.value, scope)?, a.value.span()));
+            self.push_arg(&a.value, scope, &mut argv)?;
         }
         Ok(argv)
     }
@@ -16341,6 +16477,25 @@ fn triple(v: &Value) -> Option<(Quantity, Quantity, Quantity)> {
     }
 }
 
+fn vector(value: &Value, dim: crate::units::Dimension) -> Option<[Quantity; 3]> {
+    let (x, y, z) = triple(value)?;
+    [x, y, z].iter().all(|q| q.dim == dim).then_some([x, y, z])
+}
+
+fn step_leg(value: &Value) -> Option<crate::ir::Leg> {
+    use crate::units::Dimension;
+    let Value::Tuple(fields) = value else {
+        return None;
+    };
+    let (v, rotation) = match fields.as_slice() {
+        [v, angles] => (v, vector(angles, Dimension::Angle)?.map(|q| q.value)),
+        _ => (value, [0.0; 3]),
+    };
+    let delta = vector(v, Dimension::Length)?.map(|q| q.value);
+    (delta != [0.0; 3] && delta.into_iter().chain(rotation).all(f64::is_finite))
+        .then_some(crate::ir::Leg { delta, rotation })
+}
+
 /// Decode one runtime section tuple after the static type check.
 fn placed_loft_section(value: &Value) -> Option<crate::ir::LoftSection> {
     let Value::Tuple(fields) = value else {
@@ -16348,10 +16503,6 @@ fn placed_loft_section(value: &Value) -> Option<crate::ir::LoftSection> {
     };
     let [Value::Profile(profile), location, angles] = fields.as_slice() else {
         return None;
-    };
-    let vector = |value: &Value, dim: crate::units::Dimension| {
-        let (x, y, z) = triple(value)?;
-        [x, y, z].iter().all(|q| q.dim == dim).then_some([x, y, z])
     };
     Some(crate::ir::LoftSection {
         profile: *profile,
@@ -16581,11 +16732,11 @@ fn describe_expr(expr: &Expr) -> String {
 /// The source name of each argument of a `union(...)` call (see
 /// [`crate::ir::UnionArgName`]), aligned with the evaluated `argv`: a spread's elements
 /// all carry the spread's span, a plain argument its own value's span.
-fn union_arg_names(args: &[Arg], argv: &[(Value, Span)]) -> Vec<crate::ir::UnionArgName> {
+fn union_arg_names(args: &[&Expr], argv: &[(Value, Span)]) -> Vec<crate::ir::UnionArgName> {
     let mut out = Vec::with_capacity(args.len());
     let mut at = 0usize;
     for a in args {
-        if let Expr::Spread { list, span } = &a.value {
+        if let Expr::Spread { list, span } = a {
             let n = argv[at.min(argv.len())..]
                 .iter()
                 .take_while(|(_, s)| s == span)
@@ -16599,7 +16750,7 @@ fn union_arg_names(args: &[Arg], argv: &[(Value, Span)]) -> Vec<crate::ir::Union
         } else {
             at += 1;
             out.push(crate::ir::UnionArgName {
-                stem: name_stem(&a.value),
+                stem: name_stem(a),
                 count: 1,
                 spread: false,
             });

@@ -419,6 +419,9 @@ pub fn order(what: &str, order: &InsertionOrder) {
     let mut all = found(what, order.status(), &order.detail);
     let reason = match (order.proof(), &order.no_way) {
         (Some(proof), _) => proof.reason(),
+        _ if order.outcome == datum_core::insertion::OrderOutcome::StatedBlocked => {
+            "stated-blocked"
+        }
         (_, Some(no_way)) if no_way.limited => "work-limit",
         (_, Some(_)) => "no-way-found",
         _ => "not-measured",
@@ -538,13 +541,44 @@ pub fn omitted() {
     }
 }
 
+static OPEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn not_checked(what: String) {
+    OPEN.lock().unwrap_or_else(|p| p.into_inner()).push(what);
+}
+
+/// Kept with a cached deliverable, then printed at the end of the command.
+pub fn take_open() -> Vec<String> {
+    std::mem::take(&mut *OPEN.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
 /// The end of the command: what was left out, and with `--json` the exit code.
 pub fn finish(code: ExitCode) -> ExitCode {
     omitted();
+    let points = take_open();
+    let count = points.len();
+    for what in points {
+        let point = datum_core::basis::OpenPoint {
+            kind: datum_core::basis::OpenKind::NotChecked,
+            what,
+            why: None,
+        };
+        if flags().json {
+            object(
+                json!({"kind":"check","check":point.what,"status":"not_checked","text":point.line()}),
+            );
+        } else {
+            println!("{}", point.line());
+        }
+    }
     if flags().json {
         // `ExitCode` does not say its number.
         let exit = (0..=u8::MAX).find(|n| code == ExitCode::from(*n));
-        object(json!({ "kind": "result", "exit": exit }));
+        let mut result = json!({ "kind": "result", "exit": exit });
+        if count > 0 {
+            result["not_checked"] = count.into();
+        }
+        object(result);
     }
     code
 }

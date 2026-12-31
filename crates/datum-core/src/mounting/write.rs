@@ -312,6 +312,15 @@ impl<'a> Writer<'a> {
     }
 
     /// The link of a ride's chain that member `m` is on, or is itself.
+    fn in_group(&self, group: Option<usize>, member: usize) -> bool {
+        group.is_none_or(|id| {
+            self.order
+                .subassemblies
+                .get(id)
+                .is_some_and(|s| s.members.contains(&member))
+        })
+    }
+
     fn link(&self, m: usize) -> Option<usize> {
         let link = self.links.iter().find(|l| l.contains(&m));
         link?.first().copied()
@@ -450,9 +459,14 @@ impl<'a> Writer<'a> {
         let (own, others): (Vec<Line>, Vec<Line>) = (own.collect(), others.collect());
         self.lines.extend(own);
         // The last member of a pre-assembled group: the whole group goes in.
-        if let Some(sub) = sub.filter(|sub| sub.members.last() == Some(&m)) {
+        for sub in order
+            .subassemblies
+            .iter()
+            .rev()
+            .filter(|sub| sub.members.last() == Some(&m))
+        {
             let mut step = self.unit(at, sub);
-            if self.link(m).is_some() {
+            if self.link(m).is_some() || sub.parent.is_some() {
                 step.place = Place::Bench;
             }
             self.lines.push(Line {
@@ -475,7 +489,9 @@ impl<'a> Writer<'a> {
         let last = sub.members.last().and_then(|&x| self.place(x));
         let mut joins = sub.members.iter().flat_map(|&x| self.joins(x));
         let onto = joins.find(|&(_, o)| {
-            self.group(o) != self.group(m) && self.place(o).zip(last).is_some_and(|(p, at)| p < at)
+            !sub.members.contains(&o)
+                && self.in_group(sub.parent, o)
+                && self.place(o).zip(last).is_some_and(|(p, at)| p < at)
         });
         let onto = onto.map(|(_, o)| o);
         let begin = match who.as_slice() {
@@ -510,7 +526,9 @@ impl<'a> Writer<'a> {
         for e in self.graph.edges.iter().filter(|e| self.says_joint(e)) {
             for (x, other) in [(e.a, e.b), (e.b, e.a)] {
                 let [from, by] = [x, other].map(|k| self.brought_by(k));
-                let outside = sub.members.contains(&from) && self.group(by) != self.group(from);
+                let outside = sub.members.contains(&from)
+                    && !sub.members.contains(&by)
+                    && self.in_group(sub.parent, by);
                 let is_in = self.place(by).is_some_and(|p| p < at);
                 if outside && is_in && self.fastened(e.connector).is_none() {
                     joins.push((e.connector, x, other));
@@ -543,7 +561,10 @@ impl<'a> Writer<'a> {
             .carries
             .iter()
             .find(|c| sub.members.contains(&c.closer));
-        let path = sub.members.first().and_then(|b| order.rigid_paths.get(b));
+        let path = sub
+            .path
+            .as_ref()
+            .or_else(|| sub.members.first().and_then(|b| order.rigid_paths.get(b)));
         let held = |c: &Carry| scale(sub.axis, c.stroke);
         let mut step = match (closer, carrier) {
             (Some(c), _) => Step {
@@ -559,6 +580,15 @@ impl<'a> Writer<'a> {
                     stages: self.motions.unit_threading(&sub.members),
                     ..Step::said(line)
                 },
+                (None, None)
+                    if sub.axis == [0.; 3]
+                        && (sub.parent.is_some() || sub.members.first() == Some(&0)) =>
+                {
+                    Step::about(
+                        format!("Keep {what} as one unit for the base of the next assembly."),
+                        items,
+                    )
+                }
                 (None, None) => Step {
                     stages: vec![vec![Move::coming(items, sub.axis, [0.0; 3])]],
                     ..Step::said(format!("Insert {what} as one unit, moving {d}."))
@@ -569,6 +599,15 @@ impl<'a> Writer<'a> {
                 },
             },
         };
+        if sub.path.is_some() && {
+            let clusters = crate::retention::rigid_clusters(self.design, self.graph);
+            sub.members
+                .windows(2)
+                .any(|p| clusters.get(p[0]) != clusters.get(p[1]))
+        } {
+            step.text
+                .insert_str(0, "Hold the loose members of the group together by hand. ");
+        }
         if let Some(c) = closer {
             self.with_relaxed_springs(&mut step, c);
         }
@@ -667,7 +706,7 @@ impl<'a> Writer<'a> {
                 continue;
             }
             let by = self.brought_by(other);
-            if group.is_some() && self.group(by) != group {
+            if !self.in_group(group, by) {
                 continue;
             }
             match self.place(by) {

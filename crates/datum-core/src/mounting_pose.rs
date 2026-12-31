@@ -43,6 +43,17 @@ use crate::ir::{ConnectorKind, Design, MechKind, NutRef, ShapeId};
 use crate::part_plan::PrintKeys;
 use crate::spring::{PartFrame, SpringKind, SpringMembers, SpringMount, SpringSite, SpringSiteId};
 
+pub(crate) fn has_springs(design: &Design, graph: &AssemblyGraph) -> bool {
+    if design.spring_sites.is_empty() {
+        return false;
+    }
+    let bindings = crate::spring::SpringBindings::new(design, graph);
+    design
+        .spring_sites
+        .iter()
+        .any(|s| matches!(bindings.resolve(s), Ok(Some(_))))
+}
+
 /// How far (mm) a joint coordinate may lie from a range end, or from another coordinate, and
 /// still be that one.
 const COORDINATE_EPS: f64 = 1e-6;
@@ -126,11 +137,7 @@ impl<'d> Deliverable<'d> {
 
     /// Whether it installs a spring, the only deliverables with a mounting pose of their own.
     pub fn has_springs(&self) -> bool {
-        let bindings = crate::spring::SpringBindings::new(&self.design, &self.graph);
-        self.design
-            .spring_sites
-            .iter()
-            .any(|site| matches!(bindings.resolve(site), Ok(Some(_))))
+        has_springs(&self.design, &self.graph)
     }
 
     /// The coordinates of its slides and rails, by joint.
@@ -345,11 +352,7 @@ fn same_machine(here: &Deliverable<'_>, there: &Deliverable<'_>) -> Option<Vec<u
         return None;
     }
     let design = &*here.design;
-    let mut solids = Solids {
-        design,
-        keys: PrintKeys::new(design),
-        known: BTreeMap::new(),
-    };
+    let mut solids = Solids::new(design);
     let mut redrawn = Vec::new();
     for (m, (x, y)) in h.parts.iter().zip(&t.parts).enumerate() {
         if design.is_marked(x.shape) && design.is_marked(y.shape) {
@@ -371,16 +374,24 @@ fn same_machine(here: &Deliverable<'_>, there: &Deliverable<'_>) -> Option<Vec<u
 }
 
 /// Compares the solids and connectors of two deliverables of one design.
-struct Solids<'d> {
+pub(crate) struct Solids<'d> {
     design: &'d Design,
     keys: PrintKeys<'d>,
     /// The compared pairs without a content digest (shapes share subtrees).
     known: BTreeMap<(ShapeId, ShapeId), bool>,
 }
 
-impl Solids<'_> {
+impl<'d> Solids<'d> {
+    pub(crate) fn new(design: &'d Design) -> Self {
+        Self {
+            design,
+            keys: PrintKeys::new(design),
+            known: BTreeMap::new(),
+        }
+    }
+
     /// The same solid made the same way: process, settings, material and print direction.
-    fn same_part(&mut self, x: ShapeId, y: ShapeId) -> bool {
+    pub(crate) fn same_part(&mut self, x: ShapeId, y: ShapeId) -> bool {
         x == y
             || (self.keys.resolver().part(x) == self.keys.resolver().part(y)
                 && self.same_solid(x, y))

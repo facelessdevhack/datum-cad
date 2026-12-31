@@ -1832,6 +1832,49 @@ impl Checker {
             }
         };
 
+        if name == "way" {
+            self.error_code(
+                "`way` belongs directly in an assembly's `steps:` list",
+                span,
+                "E0610",
+            );
+            return Type::Error;
+        }
+        if name == "assembly" && args.iter().any(steps_arg) {
+            match steps(args, span) {
+                Err((why, at, code)) => self.error_code(why, at, code),
+                Ok(entries) => {
+                    let delta = Type::Tuple(vec![Type::length(); 3]);
+                    let turn =
+                        Type::Tuple(vec![delta.clone(), Type::Tuple(vec![Type::angle(); 3])]);
+                    for (member, legs) in entries {
+                        if let Expr::Spread { list, span } = member {
+                            let ty = self.infer_expr(list, scope);
+                            if !matches!(ty, Type::List(t) if t.assignable_to(&Type::Part)) {
+                                self.error_code(
+                                    "spread a list of parts in `steps:`",
+                                    *span,
+                                    "E0611",
+                                );
+                            }
+                        } else if !self.infer_expr(member, scope).assignable_to(&Type::Part) {
+                            self.error_code("expected a solid or a part", member.span(), "E0611");
+                        }
+                        for leg in legs {
+                            let ty = self.infer_expr(&leg.value, scope);
+                            if !ty.assignable_to(&delta) && !ty.assignable_to(&turn) {
+                                self.error_code(
+                                    "a leg needs three lengths and optionally three angles",
+                                    leg.span,
+                                    "E0613",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            return Type::Part;
+        }
         // `len(list) -> Count`. The builtin wins over any user `fn len` (mirrors
         // eval's `is_builtin`, which makes `len` win at the call site). We
         // intercept it HERE — ahead of the user-fn lookup AND the generic builtin
@@ -3870,6 +3913,53 @@ fn join(a: &Type, b: &Type) -> Option<Type> {
     }
 }
 
+pub(crate) fn steps_arg(arg: &Arg) -> bool {
+    arg.name.as_ref().is_some_and(|n| n.node == "steps")
+}
+
+type StatedArgs<'a> = Vec<(&'a Expr, &'a [Arg])>;
+type StepError = (&'static str, Span, &'static str);
+
+/// The base, then the ordinary assembly arguments paired with their optional legs.
+pub(crate) fn steps(args: &[Arg], span: Span) -> Result<StatedArgs<'_>, StepError> {
+    let bad = (
+        "give `assembly` exactly one base before the final `steps: [...]`",
+        span,
+        "E0611",
+    );
+    let [base, list] = args else { return Err(bad) };
+    if base.is_named() || matches!(base.value, Expr::Spread { .. }) || !steps_arg(list) {
+        return Err(bad);
+    }
+    let Expr::List { elems, span } = &list.value else {
+        return Err(bad);
+    };
+    if elems.is_empty() {
+        return Err(("`steps:` needs at least one member", *span, "E0612"));
+    }
+    let mut entries: StatedArgs = vec![(&base.value, &[])];
+    for expr in elems {
+        if let Expr::Call { callee, args, span } = expr {
+            if matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "way") {
+                if !(2..=33).contains(&args.len())
+                    || args.iter().any(Arg::is_named)
+                    || matches!(args[0].value, Expr::Spread { .. })
+                {
+                    return Err((
+                        "give `way` one member and 1 to 32 positional legs",
+                        *span,
+                        "E0613",
+                    ));
+                }
+                entries.push((&args[0].value, &args[1..]));
+                continue;
+            }
+        }
+        entries.push((expr, &[]));
+    }
+    Ok(entries)
+}
+
 /// Whether a user `fn` named `name` would be shadowed by a builtin the evaluator
 /// resolves FIRST (`eval_call`: reserved contract forms, standard-part builders,
 /// then every builtin) — the call-site resolution the declaration can never win.
@@ -3878,6 +3968,7 @@ pub fn is_builtin_name(name: &str) -> bool {
         || matches!(
             name,
             "len"
+                | "way"
                 | "concat"
                 | "shell"
                 | "fillet_profile"

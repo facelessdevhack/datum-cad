@@ -73,6 +73,18 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
   the loop closed, not stretched out flat.
 - **Play:** draw it: in FDM a bore 0.6 mm wider than its pin (`W0770`), the pin in its middle. **Springs:** `datum help 9.6`.
 
+## Give the mounting order
+
+In the lift above you can use `assembly(base, steps: [table, cap])`. Give the base once,
+then each member in the order you put it on. For a corner, write
+`way(table, (0mm, 20mm, 0mm), (0mm, 0mm, -40mm))` as one entry. The first leg starts
+outside the machine. The last reaches the seat or the start of the joint's own motion.
+
+An assembly inside the list goes together on the bench and goes in as a unit.
+See [stated_steps.datum](../examples/stated_steps.datum). For a machine with springs or
+a chain, leave out `steps:`. The search runs by default. `datum assembly --no-order` can
+skip an unstated order when no joint needs that proof. Read the `NOT CHECKED` lines.
+
 ## Say what it must do
 
 `obligation(<one measurement> <= <value>, fdm)`, also `<`, `>=`, `>`:
