@@ -1007,7 +1007,7 @@ fn main() {
 INDETERMINATE: gears `screw` / `wheel` — gears on crossed shafts turn each other as they slide on their pins, and touch at another place of their teeth: it is not shown how far these get. Give the parts with these gears stops on both sides, close to each other, or make the gears longer
 gears: turns for one turn of pivot #0: pivot #1 0.0250
 2. Lay `wheel` onto its pin on `base` (it turns freely), moving toward +Y.
-3. Hold `screw` turned back from its seat by 141.67° counterclockwise, seen the way it goes, and slide it down (−Z) to 16.94 mm before its seat, where its thread is about to meet the teeth of the others. Then screw it in, 5 turns and 141.67° clockwise, while it slides on for these 16.94 mm and the others stand still: the thread leads it to its seat. Lay `screw` onto its pin on `base` (it turns from -180° to 180°).
+3. Hold `screw` turned back from its seat by 141.67° counterclockwise, seen the way it goes, and slide it down (−Z) to 16.94 mm before its seat, where its thread is about to meet the teeth of the others. Then screw it in, 5 turns and 141.67° clockwise, while it slides on for 16.94 mm and the others stand still: the thread leads it to its seat. Lay `screw` onto its pin on `base` (it turns from -180° to 180°).
 ```
 
 These are the gears only: nothing keeps the two on their pins yet, so the report does not say PASS of the teeth either: a worm that

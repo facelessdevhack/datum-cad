@@ -170,7 +170,7 @@ fn rigid_path_line(
             return format!(
                 "Hold {what} turned back from its seat by {back}, seen the way it goes, and slide it {} to {length:.2} mm before \
                  its seat, where its thread is about to meet the teeth of the others. Then screw it in, {}, while it slides on for \
-                 these {length:.2} mm and the others stand still: the thread leads it to its seat.",
+                 {length:.2} mm and the others stand still: the thread leads it to its seat.",
                 direction_words(*inward),
                 screwed((led.turns, how))
             );
@@ -959,6 +959,8 @@ fn main() {
             "{line}"
         );
         assert!(line.contains("slides on for 10.00 mm"), "{line}");
+        // (Its thread may come to the teeth later: what is told is where the way turns that was judged.)
+        assert!(line.contains(" to 10.00 mm before its seat"), "{line}");
         let line = told(-450.0, 0.0);
         assert!(
             line.contains("screw it in, 1 turn and 90.00° counterclockwise"),
