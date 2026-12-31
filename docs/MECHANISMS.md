@@ -59,6 +59,7 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 | `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two, each with a hole and locator of its own |
 | `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw. Pass the same variables you `cut` and `fuse`d, not new calls |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns, counted right-handed from `axle` to `hub` |
+| `rack_drive(rack, pinion)` | couples the pinion's `pivot` to a `rail` or `rail_along`. Give the driver an `at`. A ranged pivot can pull a rack. For two jaws, use one call per rack with the same pinion ([example](../examples/rack_gripper.datum)) |
 | `gear_drive(a, b)` | holds nothing: two gears that mesh turn each other. Each on a `pivot` of one part, a tooth in a gap, with `backlash`; helical ones are turned in, a `worm` is screwed in past its wheel (`datum help gear_drive`) |
 | `rail(guide, carriage, lo, hi[, at])` | travels and cannot turn: a square bar, a groove with lips, a sleeve; either side may be named first |
 | `slide(rod, part, lo, hi[, at])` | travels on a round rod and can spin: use two |
@@ -82,6 +83,8 @@ For a rise, a rest and a return, use
 `couple(cam.turn_z, lifter.slide_z, [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);`.
 The straight segments meet at corners. Set the pose on the leader.
 The motion is **ASSUMED**. The follower's range still limits travel, and a collision still fails.
+A pinion can pull a rack whose travel leads another motion. A couple can also
+turn the pinion that pulls the rack. Keep the `at` on the independent driver.
 Give the leader a range. A leader whose travel cannot be swept leaves the result
 INDETERMINATE. Dragging the follower uses the slope at the current position.
 A flat stretch holds still. To sample a formula, see `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).

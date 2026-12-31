@@ -37,6 +37,8 @@ const OFF_PHASE: usize = 16;
 pub(super) struct PathTravel {
     /// Travel of either body's points relative to the other (mm).
     pub travel: f64,
+    /// Sum of both bodies' point travel in their common frame (mm), for separation alone.
+    pub approach: f64,
     /// At most how much of that the two end poses cannot show (mm): bends the path undoes on the
     /// way, turns of a pinion too far to be told from their ends.
     pub hidden: f64,
@@ -45,7 +47,7 @@ pub(super) struct PathTravel {
 /// A stretch of the driven path between two coordinates ([`PathSweep::span`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Span {
-    interval: [f64; 2],
+    from_to: [f64; 2],
     /// Its length (mm).
     run: f64,
     /// How far the path is taken to turn over it, and how much of that its ends do not show (rad).
@@ -92,11 +94,11 @@ struct Rider {
 struct Spin {
     /// World frame in the build pose.
     axis: Transform,
-    /// A translation instead of a turn, and its maximum excursion in mm.
-    slide: Option<f64>,
     joint: usize,
     /// The farthest that any point it carries gets from its axis, whatever the pivots further out do (mm).
     arm: f64,
+    /// For translation, the full stroke (mm). The rates then count mm instead of radians.
+    stroke: Option<f64>,
     run: f64,
     bend: f64,
     /// Several racks turn it: it may turn back on a bend, which its ends do not show.
@@ -109,9 +111,9 @@ impl Spin {
     fn of(joint: usize, (run, bend): (f64, f64), mixed: bool) -> Spin {
         Spin {
             axis: Transform::IDENTITY,
-            slide: None,
             joint,
             arm: 0.0,
+            stroke: None,
             run,
             bend,
             mixed,
@@ -138,12 +140,16 @@ struct Reach {
 
 impl Reach {
     fn past(&mut self, spin: &Spin, vertices: &[[f64; 3]; 8]) -> f64 {
-        let arm = self.extend(spin.axis, vertices);
-        if let Some(travel) = spin.slide {
-            self.reach += travel;
-            self.radius += travel;
-        }
-        arm
+        let Some(travel) = spin.stroke else {return self.extend(spin.axis, vertices)};
+        // A path carriage can turn around any axis through its frame origin.
+        let distance = |p| norm(sub(p, spin.axis.trans));
+        self.reach = match self.axis {
+            Some(inner) => self.reach + distance(inner.trans),
+            None => vertices.iter().copied().map(distance).fold(0., f64::max),
+        } + travel;
+        self.axis=Some(spin.axis);
+        self.radius=self.reach;
+        self.radius
     }
 
     /// The next pivot, its axis the `+Z` of `axis`: what the inner ones carry keeps its distances from the inner
@@ -182,12 +188,55 @@ impl Reach {
 
 /// What a sweep drives, a `rail_along` or (without one) a pivot that turns others, and how each member rides on it.
 struct Driven<'a> {
-    curves: Option<super::coupled::Curves>,
+    curves: Option<super::coupled::Curves<'a>>,
     rail: Option<&'a PathRailSpec>,
     riders: Vec<Option<Rider>>,
+    paths: Vec<Following<'a>>,
     /// The farthest point of anything off the track's body from the frame's origin, at the
     /// build pose.
     reach: f64,
+}
+
+/// A curved follower. Its roll is monotone in the one moving input on the stretch.
+struct Following<'a> {
+    design: &'a Design,
+    rail: &'a PathRailSpec,
+    by: Coupling,
+    driver: usize,
+    base: Vec<Vec<f64>>,
+}
+
+impl Following<'_> {
+    fn across(&self, span: &Span, curves: Option<&super::coupled::Curves>) -> (f64, f64, f64) {
+        if let Some(curves) = curves.filter(|c| c.excursion(self.by.follower).is_some()) {
+            let Some(values) = curves.positions(self.by.follower, span.from_to) else {
+                return (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+            };
+            return values
+                .windows(2)
+                .fold((0., 0., 0.), |(run, turn, back), w| {
+                    let (u, t, b) = self.segment(w[0], w[1]);
+                    (run + u, turn + t, back + b)
+                });
+        }
+        let [Some(a), Some(b)] = span
+            .from_to
+            .map(|v| self.by.at(self.design, &self.base, Some((self.driver, v))))
+        else {
+            return (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        };
+        self.segment(a, b)
+    }
+
+    fn segment(&self, a: f64, b: f64) -> (f64, f64, f64) {
+        let (s, t) = (self.rail.shown(a), self.rail.shown(b));
+        let turn = self.rail.frames.0.turning(s, t);
+        (
+            (b - a).abs(),
+            turn.map_or(f64::INFINITY, |t| t * TURN_SLACK),
+            bends_back(self.rail, a, b),
+        )
+    }
 }
 
 /// Another `rail_along` the sweep may move along with its driver (through a loop).
@@ -330,7 +379,7 @@ impl<'a> Driven<'a> {
         let still = |j: usize| path_rail(design, j).is_none();
         let spin = |(c, axis): &(Coupling, Transform)| {
             let rate = c.rate(design, joint, &still)?;
-            Some((Spin::of(c.pivot, rate, c.racks.len() > 1), *axis))
+            Some((Spin::of(c.follower, rate, c.racks.len() > 1), *axis))
         };
         let chain = |side: &Side| match side {
             Side::Track => Some((true, Vec::new())),
@@ -396,6 +445,7 @@ impl<'a> Driven<'a> {
             curves: None,
             rail: path.map(|p| p.0),
             riders: chains.iter().zip(boxes).map(rider).collect(),
+            paths: Vec::new(),
             reach,
         }
     }
@@ -403,6 +453,7 @@ impl<'a> Driven<'a> {
     fn between(&self, m: &Rider, other: &Rider, span: &Span) -> PathTravel {
         let mut out = PathTravel {
             travel: 0.0,
+            approach: 0.0,
             hidden: 0.0,
         };
         let common = m.common(other);
@@ -410,6 +461,7 @@ impl<'a> Driven<'a> {
             let reaches = [m.reach(span), other.reach(span)];
             let arm = reaches[0].max(reaches[1]);
             out.travel = span.run + swing(span.turning, arm);
+            out.approach = out.travel;
             out.hidden = swing(span.back, arm);
             reaches[0] + reaches[1]
         });
@@ -424,15 +476,28 @@ impl<'a> Driven<'a> {
                 let turn = self
                     .curves
                     .as_ref()
-                    .and_then(|curves| curves.travel(spin.joint, span.interval, span.turning))
+                    .and_then(|curves| curves.travel(spin.joint, span.from_to))
                     .unwrap_or_else(|| span.run * spin.run + swing(span.turning, spin.bend));
-                if spin.slide.is_some() {
-                    out.travel += turn;
+                let arm = spin.arm.max(far);
+                if spin.stroke.is_some() {
+                    if let Some(path) = self.paths.iter().find(|p| p.by.follower == spin.joint) {
+                        let (run, turning, back) = path.across(span, self.curves.as_ref());
+                        let way = run + swing(turning, arm + run);
+                        out.travel += way;
+                        out.approach += way;
+                        out.hidden += swing(back, arm + run);
+                    } else {
+                        out.travel += turn;
+                        out.approach += turn;
+                        if spin.mixed && span.turning > 0.0 {
+                            out.hidden += turn;
+                        }
+                    }
                     continue;
                 }
-                let arm = spin.arm.max(far);
                 let swung = swing(turn, arm);
                 out.travel += swung;
+                out.approach += swing(turn, spin.arm);
                 if turn > SPIN_SEEN || (spin.mixed && span.turning > 0.0) {
                     out.hidden += swung;
                 }
@@ -512,7 +577,7 @@ impl Turned {
         };
         let mut still: Vec<bool> = joints.map(of).collect();
         for c in &walk.couplings {
-            still[c.pivot] = c.sources().all(|s| still[s]);
+            still[c.follower] = c.sources().all(|s| still[s]);
         }
         Turned { j, walk, still }
     }
@@ -521,19 +586,40 @@ impl Turned {
         self.still.get(k).copied().unwrap_or(false)
     }
 
-    fn coupling(&self, k: usize) -> Option<&Coupling> {
-        self.walk.couplings.iter().find(|c| c.pivot == k)
-    }
-
     /// Whether the drive turns another pivot through gears or racks.
-    fn turns_others(&self, design: &Design) -> bool {
-        design.mech_joints[self.j].kind.table().axial_turn()
-            && self.walk.couplings.iter().any(|c| c.follows(self.j))
+    fn turns_others(&self) -> bool {
+        self.walk.couplings.iter().any(|c| c.follows(self.j))
     }
 
     /// How far pivot `k` turns with the drive. `None`: no bound.
     fn spin(&self, design: &Design, k: usize) -> Option<Spin> {
-        if !design.mech_joints.get(k)?.kind.table().axial_turn() {
+        let joint = design.mech_joints.get(k)?;
+        if matches!(
+            joint.kind,
+            MechKind::Rail | MechKind::Slide | MechKind::PathRail { .. }
+        ) {
+            if k == self.j && path_rail(design, k).is_some() {
+                return None;
+            }
+            let mut spin = if k == self.j {
+                Spin::of(k, (1.0, 0.0), false)
+            } else {
+                let c = self.walk.coupling(k)?;
+                let r = c.inverse?;
+                if path_rail(design, k).is_some()
+                    && c.racks.iter().filter(|r| r.rail == self.j).count() > 1
+                {
+                    return None;
+                }
+                let radius = design.rack_drives.get(r.drive)?.pitch_radius();
+                let (run, bend) = c.rate(design, self.j, &|s| self.is_still(s))?;
+                Spin::of(k, (run * radius, bend * radius), c.racks.len() > 1)
+            };
+            let (lo, hi) = joint.range?;
+            spin.stroke = Some(hi - lo);
+            return Some(spin);
+        }
+        if !joint.kind.table().axial_turn() {
             return None;
         }
         if k == self.j {
@@ -542,11 +628,14 @@ impl Turned {
         if self.is_still(k) {
             return Some(Spin::of(k, (0.0, 0.0), false).exactly((0, 1)));
         }
-        let c = self.coupling(k)?;
+        let c = self.walk.coupling(k)?;
         let rate = c.rate(design, self.j, &|s| self.is_still(s))?;
         let spin = Spin::of(k, rate, c.racks.len() > 1);
         Some(match design.mech_joints[self.j].kind {
-            kind if kind.table().axial_turn() => spin.exactly(c.turns_with(self.j)),
+            kind if kind.table().axial_turn() => Spin {
+                turns: c.turns_with(self.j),
+                ..spin
+            },
             _ => spin,
         })
     }
@@ -554,7 +643,7 @@ impl Turned {
     /// The pivots of trains that a loop turns. (Of a train that hangs on one loop at one pivot this one is the
     /// loop's own, which its poses show as they show any linkage; a pinion alone turns no further than its
     /// carriage goes.)
-    fn tied(&self, graph: &AssemblyGraph) -> Tied {
+    fn tied(&self, graph: &AssemblyGraph, curves: Option<&super::coupled::Curves>) -> Tied {
         let mut tied = Tied::default();
         let edge = |k: usize| {
             let turned = |e: &crate::mechanism::TreeEdge| matches!(e.motion, crate::mechanism::EdgeMotion::Joint { joint, .. } if joint == k);
@@ -566,13 +655,16 @@ impl Turned {
             at.is_none_or(|e| on_a_loop(graph, e))
         };
         for c in self.walk.couplings.iter().filter(|c| !c.of.is_empty()) {
+            if curves.is_some_and(|curves| curves.excursion(c.follower).is_some()) {
+                continue;
+            }
             let moved = |s: &usize| *s != self.j && !self.is_still(*s);
             let by: Vec<usize> = c.sources().filter(moved).collect();
             if by.is_empty() {
                 continue;
             }
             let pivots = c.of.iter().map(|s| s.0).filter(|s| by.contains(s));
-            let mut all: Vec<usize> = std::iter::once(c.pivot).chain(pivots).collect();
+            let mut all: Vec<usize> = std::iter::once(c.follower).chain(pivots).collect();
             let on: Vec<usize> = all.iter().copied().filter(|&k| is_on_a_loop(k)).collect();
             if let [own] = on[..] {
                 all.retain(|&k| k != own);
@@ -592,14 +684,23 @@ impl Turned {
     }
 }
 
+/// Whether a pinion rolls on a straight rack beside a `rail` or `slide`.
+fn rolls_beside(graph: &AssemblyGraph) -> bool {
+    crate::path_rail::seat::tied(graph).any(|(_, t)| !t.on_path)
+}
+
 /// How far the train that joint `j` drives turns a pivot at most, `j` itself among them: `(rad per mm or rad of it,
-/// rad per rad that the frame of its path turns)`. Zero without gears.
+/// rad per rad that the frame of its path turns)`. Zero without gears and without racks beside a plain rail.
 pub(super) fn fastest(design: &Design, graph: &AssemblyGraph, j: usize) -> (f64, f64) {
-    if graph.gears.is_empty() {
+    // (A pinion on a `rail_along` is bounded by the path itself.)
+    if graph.gears.is_empty() && !rolls_beside(graph) {
         return (0.0, 0.0);
     }
     let walk = FastWalk::led_by(design, graph, &crate::mechanism::drawn(design), &[j]);
-    let rates = walk.couplings.iter().filter(|c| c.follows(j));
+    let rates = walk
+        .couplings
+        .iter()
+        .filter(|c| c.inverse.is_none() && c.follows(j));
     let own = match design.mech_joints.get(j).map(|m| m.kind) {
         Some(kind) if kind.table().axial_turn() => 1.0,
         _ => 0.0,
@@ -627,7 +728,11 @@ impl<'a> PathSweep<'a> {
         let joint = |e: &AssemblyEdge| design.connectors.get(e.connector)?.kind.mech_joint();
         // (Every other design's sweeps have nothing to ask a path or a train.)
         let is_path = |e: &AssemblyEdge| joint(e).is_some_and(|k| path_rail(design, k).is_some());
-        if design.couples.is_empty() && graph.gears.is_empty() && !graph.edges.iter().any(is_path) {
+        if design.couples.is_empty()
+            && graph.gears.is_empty()
+            && !rolls_beside(graph)
+            && !graph.edges.iter().any(is_path)
+        {
             return PathSweep::default();
         }
         let train = Turned::of(design, graph, (j, set), held, settled);
@@ -655,7 +760,7 @@ impl<'a> PathSweep<'a> {
             .map(|(i, e)| {
                 joint(e).is_some_and(|k| {
                     k == j
-                        || design.rack_drives.iter().any(|d| d.pivot_joint == k)
+                        || crate::path_rail::seat::is_rolled(graph, k)
                         || !train.is_still(k)
                         || loops(k, i)
                 })
@@ -702,7 +807,7 @@ impl<'a> PathSweep<'a> {
             .walk
             .couplings
             .iter()
-            .any(|c| c.prescribed.is_some() && !train.is_still(c.pivot));
+            .any(|c| c.prescribed.is_some() && !train.is_still(c.follower));
         let curves = if prescribed {
             let limits = design.mech_joints[j].range;
             match limits
@@ -724,11 +829,13 @@ impl<'a> PathSweep<'a> {
                 let k = joint(e)?;
                 let kind = design.mech_joints[k].kind;
                 let spin = if let Some(travel) = curves.as_ref().and_then(|c| c.excursion(k)) {
-                    if kind.table().axial_turn() || matches!(kind, MechKind::Slide | MechKind::Rail)
+                    if kind.table().axial_turn()
+                        || matches!(kind, MechKind::Slide | MechKind::Rail)
+                        || (kind.path().is_some() && k != j)
                     {
                         let mut spin = Spin::of(k, (0.0, 0.0), false);
                         if !kind.is_angular() {
-                            spin.slide = Some(travel);
+                            spin.stroke = Some(travel);
                         }
                         spin
                     } else {
@@ -737,10 +844,12 @@ impl<'a> PathSweep<'a> {
                 } else {
                     train.spin(design, k)?
                 };
-                Some((body[e.a], body[e.b], spin, frames(e)?.0))
+                let (a, b) = frames(e)?;
+                let axis = if spin.stroke.is_some() { b } else { a };
+                Some((body[e.a], body[e.b], spin, axis))
             })
             .collect();
-        let turning = edge_of(j).filter(|_| prescribed || train.turns_others(design));
+        let turning = edge_of(j).filter(|_| prescribed || train.turns_others());
         let roots = match (&driven, turning) {
             (Some((_, _, roots)), _) => roots.to_vec(),
             (None, Some(e)) => vec![(body[e.a], true)],
@@ -773,16 +882,34 @@ impl<'a> PathSweep<'a> {
         out.loose = roots.is_empty() || chains.contains(&None);
         out.driven = (!roots.is_empty()).then(|| {
             let path = driven.map(|(rail, (wa, wb), _)| (rail, wa, wb));
-            let mut bounded = Driven::on(path, boxes, &chains);
-            bounded.curves = curves;
-            bounded
+            let mut out = Driven::on(path, boxes, &chains);
+            out.curves = curves;
+            for c in &train.walk.couplings {
+                let traced = out
+                    .curves
+                    .as_ref()
+                    .is_some_and(|curves| curves.excursion(c.follower).is_some());
+                if !traced && (c.inverse.is_none() || !c.follows(j)) {
+                    continue;
+                }
+                if let Some(rail) = path_rail(design, c.follower) {
+                    out.paths.push(Following {
+                        design,
+                        rail,
+                        by: c.clone(),
+                        driver: j,
+                        base: crate::mechanism::full_coords(design, coords),
+                    });
+                }
+            }
+            out
         });
         if prescribed && out.loose {
             out.unbounded = Some("a loop or path moves with a coupled joint and its travel between samples cannot be bounded".into());
         }
         out.loose |= out.unbounded.is_some();
         out.geared = path_rail(design, j).is_none() || !graph.gears.is_empty();
-        out.tied = train.tied(graph);
+        out.tied = train.tied(graph, out.driven.as_ref().and_then(|d| d.curves.as_ref()));
         out.unread = out.driven.is_none() && path_rail(design, j).is_some();
         for (e, moves) in graph.edges.iter().zip(&moves) {
             let Some((k, rail)) = joint(e)
@@ -860,7 +987,7 @@ impl<'a> PathSweep<'a> {
     pub(super) fn span(&self, u0: f64, u1: f64) -> Option<Span> {
         let Some(rail) = self.driven.as_ref()?.rail else {
             return Some(Span {
-                interval: [u0, u1],
+                from_to: [u0, u1],
                 run: (u1 - u0).abs(),
                 turning: 0.0,
                 back: 0.0,
@@ -869,7 +996,7 @@ impl<'a> PathSweep<'a> {
         };
         let (s0, s1) = (rail.shown(u0), rail.shown(u1));
         Some(Span {
-            interval: [u0, u1],
+            from_to: [u0, u1],
             run: (u1 - u0).abs(),
             turning: rail
                 .frames
@@ -926,12 +1053,12 @@ impl<'a> PathSweep<'a> {
                 driven
                     .curves
                     .as_ref()
-                    .and_then(|curves| curves.travel(s.joint, span.interval, span.turning))
+                    .and_then(|curves| curves.travel(s.joint, span.from_to))
                     .unwrap_or_else(|| far(s, &span))
             };
             Some(
                 spins
-                    .filter(|s| s.slide.is_none())
+                    .filter(|s| s.stroke.is_none())
                     .map(travel)
                     .fold(0.0, f64::max),
             )
@@ -1240,6 +1367,8 @@ pub(crate) mod tests {
         let span = path.span(0., 22.5_f64.to_radians());
         for (a, b) in [(0, 1), (1, 0)] {
             let bound = path.between(a, b, span.as_ref()).expect("bounded");
+            // In the common frame only the 2 mm square turns, at radius √2 mm.
+            assert!((bound.approach - 4.0 * std::f64::consts::PI * 2.0_f64.sqrt()).abs() < 1e-6);
             // 32 × 22.5° = two turns. A point at radius 1000 mm travels 4000π mm.
             assert!(
                 (bound.travel - 4000. * std::f64::consts::PI).abs() < 1e-6,
@@ -1334,7 +1463,7 @@ fn main() {
         let rolls = |k: usize| {
             walk.couplings
                 .iter()
-                .find(|c| c.pivot == k)
+                .find(|c| c.follower == k)
                 .expect("a pinion")
                 .racks[0]
         };
@@ -1372,7 +1501,8 @@ fn main() {
                 let racks = racks.collect();
                 walk.couplings.push(Coupling {
                     prescribed: None,
-                    pivot,
+                    inverse: None,
+                    follower: pivot,
                     of: Vec::new(),
                     racks,
                     whole: Vec::new(),
@@ -1425,12 +1555,13 @@ fn main() {
         let d = design_of(include_str!("../../tests/fixtures/twin_curved.datum"));
         let g = build_graph(&d);
         let mut walk = FastWalk::build(&d, &g, &crate::mechanism::drawn(&d));
-        let pinion = walk.couplings.iter().find(|c| c.pivot == 1);
+        let pinion = walk.coupling(1);
         let rolled = pinion.expect("a pinion").racks[0];
         // The carrier (joint 3) turns 40 times as far as the pinion that it hangs on.
         walk.couplings.push(Coupling {
             prescribed: None,
-            pivot: 3,
+            inverse: None,
+            follower: 3,
             of: Vec::new(),
             racks: vec![crate::mechanism::gears::Rolled {
                 by: 40.0 * rolled.by,
@@ -1452,8 +1583,8 @@ fn main() {
         let at = |s: f64| {
             let mut q = crate::mechanism::drawn(&d);
             q[0][0] = s;
-            let of = walk.couplings.iter().find(|c| c.pivot == 3);
-            of.expect("a carrier").value(&d, &q).abs()
+            let of = walk.coupling(3);
+            of.expect("a carrier").value(&d, &q).expect("a pose").abs()
         };
         for [from, to] in [[0.0, 80.0], [10.0, 30.0]] {
             // (The path turns one way only.)
@@ -1788,6 +1919,41 @@ fn main() {
         assert!(judge(Some(&bound)).collision.is_some());
     }
 
+    use crate as datum_core;
+    include!("../../tests/fixtures/jaw_bound.rs");
+
+    #[test]
+    fn a_peg_on_the_second_jaw_hits_between_samples() {
+        let d = design_of(include_str!("../../../../examples/rack_gripper.datum"));
+        let g = build_graph(&d);
+        let (base, coords) = posed(&d, &g, &[]);
+        let boxes = vec![block([-30.0; 3], [30.0; 3]); g.parts.len()];
+        // Consecutive samples 0 and 1/64 rad move the jaw 6/64 mm. The post
+        // is at a quarter of that step. Two 0.018 mm tabs clear the midpoint too.
+        let path = PathSweep::of_mechanism(
+            &d,
+            &g,
+            (&base, &boxes),
+            &coords,
+            (0, &[0]),
+            &|_| false,
+            false,
+        );
+        let gap = |q| {
+            let at = posed(&d, &g, &[(0, 0, q)]).0;
+            let peg = at[3].expect("jaw").apply([0.0, -18.5, 5.0]);
+            (peg[0] - 0.0234375).abs() - 0.018
+        };
+        let end = 1.0 / 64.0;
+        assert!(gap(0.0) > 0.0 && gap(end) > 0.0 && gap(end / 2.0) > 0.0);
+        assert!(gap(end / 4.0) < 0.0);
+        let step = path.span(0.0, end);
+        let bound = path.between(3, 0, step.as_ref()).expect("jaw travel");
+        check_jaw_bound(&d, &g);
+        assert!(gap(0.0) + gap(end) < bound.travel);
+        assert!(path.period(3, 0).is_none());
+    }
+
     /// How far a corner of `b` moves between two poses of the last member.
     fn travel_of(
         b: &Option<BBox>,
@@ -2024,5 +2190,33 @@ fn main() {
         let why = at(&crests).expect("not resolved");
         assert!(why.contains("bends to and fro"), "{why}");
         assert_eq!(at(&fine), None);
+    }
+
+    // Value: protects=the sweep of a plain rail takes samples for the pinion that it rolls; fails_when=a long rail with a
+    // small pinion is sampled as if nothing turned; why_new=only a machine with a `gear_drive` was asked; seam=fastest
+    #[test]
+    fn a_pinion_beside_a_plain_rail_counts_as_a_gear_of_its_sweep() {
+        let source = "
+struct Seat { d: Length }
+fn main() { process fdm; emit machine(); }
+fn machine() -> Part {
+    let path = point_path([(i * 10mm, 0mm, 0mm) for i in 0..11], (0, 0, 1));
+    let base = rack_along(path, 1mm, 20deg, 4mm, (8mm, 6mm), (-1, 0), 5mm, 95mm);
+    let at = 5mm + 8 * 3.14159265358979mm;
+    let sled = move(box(10mm, 6mm, 3mm), at, 0mm, 0mm);
+    let pinion = move(spur_gear(1mm, 10, 20deg, 4mm), at, 2.85mm, 4mm);
+    let pin = move(cylinder(2mm, 1mm, datum_z()), at, 2.85mm, 4mm);
+    let hole = move(cylinder(2.4mm, 1mm, datum_z()), at, 2.85mm, 4mm);
+    let mark = rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg);
+    rail(provide(base.bar, Seat { d: 4mm }, mark), provide(sled.bore, Seat { d: 4.6mm }, mark), -15mm, 15mm);
+    pivot(provide(sled.post, Seat { d: 2mm }, pin), provide(pinion.hub, Seat { d: 2.4mm }, hole));
+    rack_drive(base, pinion);
+    return assembly(base, sled, pinion);
+}";
+        let d = crate::motion_check::tests::design_of(source);
+        let graph = crate::assembly::build_graph(&d);
+        // (One mm of way is one mm of its pitch circle, 5 mm from the axis, and a straight way turns no frame.)
+        let (run, _) = fastest(&d, &graph, 0);
+        assert!((run - 0.2).abs() < 1e-12, "{run}");
     }
 }

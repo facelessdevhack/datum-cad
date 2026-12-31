@@ -1,24 +1,47 @@
-//! Piecewise linear follower coordinates in the swept driver's units (mm or radians).
+//! Monotone stretches of follower motion in the swept driver's coordinates (mm or radians).
 
 use super::along::Turned;
 use super::MAX_SAMPLES;
 use crate::ir::{Design, MotionRef};
 use crate::mechanism::couple::{slope, Law};
-use std::collections::BTreeMap;
+use crate::mechanism::gears::Coupling;
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
-pub(super) struct Curves {
+pub(super) struct Curves<'a> {
     by_motion: BTreeMap<MotionRef, Vec<(f64, f64)>>,
-    rolling: BTreeMap<MotionRef, RollRates>,
+    nonlinear: BTreeSet<MotionRef>,
+    design: &'a Design,
+    base: Vec<Vec<f64>>,
+    lines: BTreeMap<MotionRef, f64>,
+    couplings: Vec<Coupling>,
 }
 
 const TOO_MANY: &str = "the table corners need more samples than the sweep can check";
 const UNBOUNDED: &str = "the motion of a coupled joint between samples cannot be bounded";
 
-/// Slopes per mm of rolling advance and the pitch point's distance from the track frame (mm).
-struct RollRates {
-    slopes: Vec<f64>,
-    offset: f64,
+/// Evaluate only as far as the requested motion, in the solver's dependency order.
+fn coordinate(
+    design: &Design,
+    base: &[Vec<f64>],
+    lines: &BTreeMap<MotionRef, f64>,
+    couplings: &[Coupling],
+    m: MotionRef,
+    x: f64,
+) -> Option<f64> {
+    if let Some(by) = lines.get(&m) {
+        return Some(x * by);
+    }
+    let mut q = base.to_vec();
+    for (input, by) in lines {
+        *q.get_mut(input.joint)?.get_mut(input.component)? = x * by;
+    }
+    for c in couplings {
+        let v = c.apply(design, &mut q)?;
+        if c.target() == m {
+            return Some(v);
+        }
+    }
+    None
 }
 
 fn first(joint: usize) -> MotionRef {
@@ -53,7 +76,7 @@ fn drive_lines(design: &Design, train: &Turned, j: usize) -> BTreeMap<MotionRef,
             let Some(k) = cut.joint else { continue };
             if !design.mech_joints[k].kind.table().axial_turn()
                 || !train.walk.leads(k)
-                || train.walk.couplings.iter().any(|c| c.pivot == k)
+                || train.walk.couplings.iter().any(|c| c.follower == k)
             {
                 continue;
             }
@@ -69,47 +92,70 @@ fn drive_lines(design: &Design, train: &Turned, j: usize) -> BTreeMap<MotionRef,
     lines
 }
 
-impl Curves {
+/// A train is monotone in one moving pivot or one moving rack.
+fn single_input(c: &Coupling, train: &Turned) -> Option<usize> {
+    let mut moving = c.sources().filter(|&j| !train.is_still(j));
+    let j = moving.next()?;
+    moving.next().is_none().then_some(j)
+}
+
+impl<'a> Curves<'a> {
     pub fn of(
-        design: &Design,
+        design: &'a Design,
         train: &Turned,
         j: usize,
         (lo, hi): (f64, f64),
         base: &[Vec<f64>],
     ) -> Result<Self, &'static str> {
-        let mut out = Self::default();
-        let mut racks = BTreeMap::new();
-        for (m, by) in drive_lines(design, train, j) {
-            out.by_motion.insert(m, vec![(lo, lo * by), (hi, hi * by)]);
-        }
+        let lines = drive_lines(design, train, j);
+        let mut out = Self {
+            by_motion: lines
+                .iter()
+                .map(|(&m, &by)| (m, vec![(lo, lo * by), (hi, hi * by)]))
+                .collect(),
+            nonlinear: BTreeSet::new(),
+            design,
+            base: base.to_vec(),
+            lines,
+            couplings: train.walk.couplings.clone(),
+        };
         for c in &train.walk.couplings {
-            if let Some((i, leader, component)) = c.prescribed {
-                let Some(source) = out.by_motion.get(&leader) else {
-                    continue;
-                };
-                let law = &design.couples[i].law;
-                if let Some(&rack) = racks.get(&leader) {
-                    racks.insert(
-                        MotionRef {
-                            joint: c.pivot,
-                            component,
-                        },
-                        rack,
-                    );
-                }
-                let mut curve = Vec::new();
-                for w in source.windows(2) {
-                    let [(a, u), (b, v)] = [w[0], w[1]];
-                    if curve.is_empty() {
-                        curve.push((a, law.value(u).ok_or(UNBOUNDED)?));
+            let input = match c.prescribed {
+                Some((_, m, _)) => m,
+                None => match single_input(c, train) {
+                    Some(j) => first(j),
+                    None => continue,
+                },
+            };
+            let Some(source) = out.by_motion.get(&input) else {
+                continue;
+            };
+            let mut curve = Vec::new();
+            for w in source.windows(2) {
+                let [(a, u), (b, v)] = [w[0], w[1]];
+                let at = |x| {
+                    if let Some((i, _, _)) = c.prescribed {
+                        design.couples[i].law.value(x)
+                    } else {
+                        c.at(design, base, Some((input.joint, x)))
                     }
-                    if let Law::Table(points) = law {
+                };
+                if curve.is_empty() {
+                    curve.push((a, at(u).ok_or(UNBOUNDED)?));
+                }
+                if let Some((i, _, _)) = c.prescribed {
+                    if let Law::Table(points) = &design.couples[i].law {
                         let start = points.partition_point(|p| p.0 <= u.min(v));
                         let end = points.partition_point(|p| p.0 < u.max(v));
                         for k in start..end {
                             let (x, y) = points[if u < v { k } else { end - 1 - (k - start) }];
-                            let q = a + (b - a) * ((x - u) / (v - u));
-                            if !(q > a && q < b) {
+                            let q = if out.nonlinear.contains(&input) {
+                                crossing([(a, u), (b, v)], x, |q| out.at(input, q))
+                                    .ok_or(UNBOUNDED)?
+                            } else {
+                                a + (b - a) * ((x - u) / (v - u))
+                            };
+                            if !(q > a.min(b) && q < a.max(b)) {
                                 return Err(UNBOUNDED);
                             }
                             curve.push((q, y));
@@ -118,93 +164,47 @@ impl Curves {
                             }
                         }
                     }
-                    curve.push((b, law.value(v).ok_or(UNBOUNDED)?));
                 }
-                if curve.windows(2).any(|w| !slope(w).is_finite()) {
-                    return Err(UNBOUNDED);
-                }
-                out.by_motion.insert(
-                    MotionRef {
-                        joint: c.pivot,
-                        component,
-                    },
-                    curve,
-                );
-            } else if c.follows(j) && c.sources().all(|s| s == j || train.is_still(s)) {
-                let mut active = c.racks.iter().filter(|r| r.rail == j);
-                let mut domain = [lo, hi];
-                if let Some(r) = active.next() {
-                    if active.next().is_some() {
-                        continue;
-                    }
-                    let rail = super::along::path_rail(design, j).ok_or(UNBOUNDED)?;
-                    let rack = design.rack_drives.get(r.drive).ok_or(UNBOUNDED)?;
-                    for x in &mut domain {
-                        *x = rack.rolled(rail, rail.shown(*x)).ok_or(UNBOUNDED)?;
-                    }
-                    racks.insert(first(c.pivot), r.drive);
-                }
-                let mut q = base.to_vec();
-                if q.get(j).is_none_or(Vec::is_empty) {
-                    return Err(UNBOUNDED);
-                }
-                let mut at = |x| {
-                    q[j][0] = x;
-                    c.value(design, &q)
-                };
-                out.by_motion.insert(
-                    first(c.pivot),
-                    vec![(domain[0], at(lo)), (domain[1], at(hi))],
-                );
+                curve.push((b, at(v).ok_or(UNBOUNDED)?));
             }
+            if curve.windows(2).any(|w| !slope(w).is_finite()) {
+                return Err(UNBOUNDED);
+            }
+            let curved = c
+                .racks
+                .iter()
+                .chain(&c.inverse)
+                .any(|r| !design.rack_drives[r.drive].frames.straight());
+            if curved || out.nonlinear.contains(&input) {
+                out.nonlinear.insert(c.target());
+            }
+            out.by_motion.insert(c.target(), curve);
         }
-        for (m, drive) in racks {
-            out.convert_roll(design, j, m, drive, (lo, hi))?;
+        if lo > hi {
+            for points in out.by_motion.values_mut() {
+                points.reverse();
+            }
         }
         Ok(out)
     }
 
-    /// Convert corners from rolling advance to driver coordinates only after composing the laws.
-    fn convert_roll(
-        &mut self,
-        design: &Design,
-        j: usize,
-        m: MotionRef,
-        drive: usize,
-        (lo, hi): (f64, f64),
-    ) -> Result<(), &'static str> {
-        let rail = super::along::path_rail(design, j).ok_or(UNBOUNDED)?;
-        let rack = design.rack_drives.get(drive).ok_or(UNBOUNDED)?;
-        let points = self.by_motion.get_mut(&m).ok_or(UNBOUNDED)?;
-        let slopes: Vec<_> = points.windows(2).map(|w| slope(w).abs()).collect();
-        if slopes.iter().any(|x| !x.is_finite()) {
-            return Err(UNBOUNDED);
-        }
-        let (x, y) = rack.pitch_point;
-        self.rolling.insert(
-            m,
-            RollRates {
-                slopes,
-                offset: x.hypot(y).hypot(rack.pitch_z),
-            },
-        );
-        let last = points.len().saturating_sub(1);
-        for (k, (x, _)) in points.iter_mut().enumerate() {
-            *x = if k == 0 {
-                lo
-            } else if k == last {
-                hi
-            } else {
-                rack.s_at(rail, *x, rail.shown(lo.min(hi)), rail.shown(lo.max(hi))) - rail.home
-            };
-        }
-        if points.windows(2).any(|w| w[0].0 >= w[1].0) {
-            return Err(UNBOUNDED);
-        }
-        Ok(())
+    fn at(&self, m: MotionRef, x: f64) -> Option<f64> {
+        coordinate(self.design, &self.base, &self.lines, &self.couplings, m, x)
+    }
+
+    /// The endpoints and every change of direction or rate in the interval.
+    pub fn positions(&self, joint: usize, [a, b]: [f64; 2]) -> Option<Vec<f64>> {
+        let points = self.first(joint)?;
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut values = vec![self.at(first(joint), lo)?];
+        let k = points.partition_point(|p| p.0 <= lo);
+        values.extend(points[k..].iter().take_while(|p| p.0 < hi).map(|p| p.1));
+        values.push(self.at(first(joint), hi)?);
+        Some(values)
     }
 
     pub fn split(&self, qs: &mut Vec<f64>) -> Result<(), &'static str> {
+        let backwards = qs.first() > qs.last();
         for curve in self.by_motion.values() {
             if curve.len() <= 2 {
                 continue;
@@ -216,11 +216,14 @@ impl Curves {
                 return Err(TOO_MANY);
             }
         }
+        if backwards {
+            qs.reverse();
+        }
         Ok(())
     }
 }
 
-impl Curves {
+impl Curves<'_> {
     fn first(&self, joint: usize) -> Option<&[(f64, f64)]> {
         self.by_motion
             .get(&MotionRef {
@@ -237,25 +240,25 @@ impl Curves {
         Some(hi - lo)
     }
 
-    pub fn travel(&self, joint: usize, [a, b]: [f64; 2], turning: f64) -> Option<f64> {
+    pub fn travel(&self, joint: usize, [a, b]: [f64; 2]) -> Option<f64> {
         let points = self.first(joint)?;
         let k = points
             .partition_point(|p| p.0 <= a.min(b))
             .saturating_sub(1);
         let pieces = points[k..].windows(2).take_while(|w| w[0].0 < a.max(b));
         let run = (b - a).abs();
-        if let Some(r) = self.rolling.get(&first(joint)) {
-            let gain = pieces
-                .zip(&r.slopes[k..])
-                .map(|(_, rate)| *rate)
-                .fold(0., f64::max);
-            return Some(gain * (run + r.offset * turning));
+        if self.nonlinear.contains(&first(joint)) {
+            // Between consecutive knots a single rack's roll and its inverse are monotone.
+            let Some(values) = self.positions(joint, [a, b]) else {
+                return Some(f64::INFINITY);
+            };
+            return Some(values.windows(2).map(|w| (w[1] - w[0]).abs()).sum());
         }
         Some(run * pieces.map(|w| slope(w).abs()).fold(0., f64::max))
     }
 }
 
-impl Curves {
+impl Curves<'_> {
     /// A loop can reverse between samples. These additional poses can show a failure,
     /// but every sweep using them remains indeterminate in the absence of a bound.
     pub fn probe_unknown(
@@ -365,23 +368,20 @@ pub(super) fn range_failures(
         .map(|(&m, &by)| (m, [(lo, lo * by), (hi, hi * by)]))
         .collect();
     let mut out = Vec::new();
-    let mut q = base.to_vec();
-    if q.get(j).is_none_or(Vec::is_empty) {
+    if base.get(j).is_none_or(Vec::is_empty) {
         return out;
     }
     for c in &train.walk.couplings {
         let Some((i, leader, component)) = c.prescribed else {
-            if c.follows(j)
-                && c.sources().all(|s| s == j || train.is_still(s))
-                && c.racks.iter().filter(|r| r.rail == j).count() <= 1
-            {
-                spans.insert(
-                    first(c.pivot),
-                    [lo, hi].map(|x| {
-                        q[j][0] = x;
-                        (x, c.value(design, &q))
-                    }),
-                );
+            if let Some(input) = single_input(c, train) {
+                if let Some(&[(a, u), (b, v)]) = spans.get(&first(input)) {
+                    if let (Some(x), Some(y)) = (
+                        c.at(design, base, Some((input, u))),
+                        c.at(design, base, Some((input, v))),
+                    ) {
+                        spans.insert(first(c.follower), [(a, x), (b, y)]);
+                    }
+                }
             }
             continue;
         };
@@ -398,11 +398,7 @@ pub(super) fn range_failures(
                 continue;
             }
             if let Some(at) = crossing(span, *x, |v| {
-                for (m, by) in &lines {
-                    q[m.joint][m.component] = v * by;
-                }
-                train.walk.couple(design, &mut q);
-                q.get(leader.joint)?.get(leader.component).copied()
+                coordinate(design, base, &lines, &train.walk.couplings, leader, v)
             }) {
                 *x = at;
             } else {
@@ -414,12 +410,15 @@ pub(super) fn range_failures(
         }
         spans.insert(
             MotionRef {
-                joint: c.pivot,
+                joint: c.follower,
                 component,
             },
             ends,
         );
-        if let Some(range) = design.mech_joints[c.pivot].range.filter(|_| component == 0) {
+        if let Some(range) = design.mech_joints[c.follower]
+            .range
+            .filter(|_| component == 0)
+        {
             let excess = |y: f64| (range.0 - y).max(y - range.1);
             let worst = if excess(ends[0].1) > excess(ends[1].1) {
                 ends[0]
@@ -427,7 +426,7 @@ pub(super) fn range_failures(
                 ends[1]
             };
             if super::outside(worst.1, range) {
-                out.push((c.pivot, worst.0, worst.1));
+                out.push((c.follower, worst.0, worst.1));
             }
         }
     }

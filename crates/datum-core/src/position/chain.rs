@@ -272,7 +272,7 @@ impl<'a> Machine<'a> {
             if let Some(d) = source {
                 followers.insert(
                     MotionRef {
-                        joint: c.pivot,
+                        joint: c.follower,
                         component,
                     },
                     (i, d),
@@ -425,9 +425,9 @@ impl<'a> Machine<'a> {
         let mut out: Rings = Vec::new();
         loop {
             for c in self.walk.couplings.iter().rev().chain(&self.walk.couplings) {
-                let mut train = c.sources().chain([c.pivot]);
+                let mut train = c.sources().chain([c.follower]);
                 if train.any(|j| near.contains(&j)) {
-                    near.extend(c.sources().chain([c.pivot]));
+                    near.extend(c.sources().chain([c.follower]));
                 }
             }
             let Some(i) = left.iter().position(|(_, of)| !of.is_disjoint(&near)) else {
@@ -627,7 +627,7 @@ impl<'a> Machine<'a> {
                 .walk
                 .couplings
                 .iter()
-                .find(|c| c.pivot == j && c.component() == k)
+                .find(|c| c.follower == j && c.component() == k)
             {
                 return Err(Why::Untreated(c.sources().next().unwrap_or(j)));
             }

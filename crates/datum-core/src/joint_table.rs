@@ -381,7 +381,8 @@ mod tests {
 
     #[test]
     fn existing_joints_keep_their_coordinates_freedoms_and_proofs() {
-        let cases: &[(MechKind, ConnectorKind, &[Motion], &[Dof], Option<ClaimKind>)] = &[
+        type Case<'a> = (MechKind, ConnectorKind, &'a [Motion], &'a [Dof], Option<ClaimKind>);
+        let cases: &[Case<'_>] = &[
             (MechKind::Pivot, ConnectorKind::Pivot { joint: 0 }, &[About(2)], &[Rz], Some(ClaimKind::Axial)),
             (MechKind::Slide, ConnectorKind::Slide { joint: 0 }, &[Along(2)], &[Tz, Rz], Some(ClaimKind::Axial)),
             (MechKind::Rail, ConnectorKind::Rail { joint: 0 }, &[Along(2)], &[Tz], Some(ClaimKind::Axial)),

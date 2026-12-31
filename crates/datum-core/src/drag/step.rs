@@ -78,17 +78,10 @@ impl Drag {
         let mut rates = crate::mechanism::drawn(&self.design);
         rates[of.0][of.1] = 1.;
         for c in &self.walk.couplings {
-            let rate = if let Some((i, m, _)) = c.prescribed {
-                let x = at.coordinates[m.joint][m.component];
-                self.design.couples[i].law.derivative(x).unwrap_or(0.) * rates[m.joint][m.component]
-            } else if c.racks.is_empty() {
-                c.of.iter().map(|&(j, r)| rates[j][0] * r).sum()
-            } else {
-                let mut q = at.coordinates.clone();
-                q[of.0][of.1] += FD_STEP;
-                (c.value(&self.design, &q) - at.coordinates[c.pivot][0]) / FD_STEP
-            };
-            rates[c.pivot][c.component()] = rate;
+            let rate = c
+                .tangent(&self.design, &at.coordinates, &rates)
+                .unwrap_or(0.);
+            rates[c.follower][c.component()] = rate;
         }
         rates
     }
@@ -104,7 +97,7 @@ impl Drag {
         let mut members = at.members.clone();
         for (k, (&of, reach)) in unknowns.of.iter().zip(&unknowns.reach).enumerate() {
             let both = (&at.members[..], &mut members[..]);
-            if self.design.couples.is_empty() {
+            if self.walk.couplings.is_empty() {
                 self.walk
                     .nudged(&self.design, &mut q, (of, reach, FD_STEP), both, |m| {
                         seen(k, FD_STEP, m, None)
@@ -167,7 +160,7 @@ impl Drag {
                         self.walk
                             .couplings
                             .iter()
-                            .any(|c| c.pivot == f.joint && c.component() == 0)
+                            .any(|c| c.follower == f.joint && c.component() == 0)
                     }) {
                         if let Some(row) = out.get_mut(&f.joint) {
                             row[k] = rates[f.joint][0] * self.weight(f.joint) / unknowns.weight[k];
@@ -438,10 +431,7 @@ impl Drag {
                 return None;
             }
         }
-        let mut pose = self.pose(q, Some(&near.coordinates));
-        if !self.walk.defined(&self.design, &pose.coordinates) {
-            return None;
-        }
+        let mut pose = self.pose(q, Some(&near.coordinates))?;
         for (&j, &v) in held {
             // A follower was read back from its frames: the same number but for the last digits.
             let read = &mut pose.coordinates[j][0];

@@ -329,11 +329,11 @@ impl Drag {
 
     /// The pose at the solver's coordinates `q`. The turn of a follower is the one next to `near`,
     /// so that it does not jump by a full turn; without one it is the one next to its range.
-    fn pose(&self, mut q: Coordinates, near: Option<&Coordinates>) -> Pose {
-        self.walk.couple(&self.design, &mut q);
+    fn pose(&self, mut q: Coordinates, near: Option<&Coordinates>) -> Option<Pose> {
+        self.walk.couple(&self.design, &mut q)?;
         let members = self.walk.place(&self.design, &q);
         for f in &self.followers {
-            let driven = self.walk.couplings.iter().any(|c| c.pivot == f.joint);
+            let driven = self.walk.couplings.iter().any(|c| c.follower == f.joint);
             if driven || self.walk.leads(f.joint) {
                 continue;
             }
@@ -342,10 +342,10 @@ impl Drag {
                 q[f.joint] = read;
             }
         }
-        Pose {
+        q.iter().flatten().all(|v| v.is_finite()).then_some(Pose {
             coordinates: q,
             members,
-        }
+        })
     }
 
     /// A follower's coordinates in this arrangement.
@@ -458,10 +458,9 @@ impl Drag {
         if !fits {
             return Err(Refused::NoPose);
         }
-        let pose = self.pose(coordinates.clone(), Some(coordinates));
-        if !self.walk.defined(&self.design, &pose.coordinates) {
-            return Err(Refused::NoPose);
-        }
+        let pose = self
+            .pose(coordinates.clone(), Some(coordinates))
+            .ok_or(Refused::NoPose)?;
         let open = self.how_open(&pose.coordinates);
         let closed = open.iter().zip(&self.open).all(|(is, may)| is <= may);
         closed.then_some(pose).ok_or(Refused::NoPose)

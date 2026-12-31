@@ -350,7 +350,7 @@ pub struct GearSeat {
     /// Index into [`Design::gear_drives`].
     pub drive: usize,
     /// Per gear the member that has its teeth, and the gear's own frame on it (or why that cannot be told).
-    pub on: [Option<(usize, Result<Transform, String>)>; 2],
+    pub on: [Option<Seated>; 2],
 }
 
 impl GearSeat {
@@ -363,38 +363,54 @@ impl GearSeat {
     }
 }
 
+/// The member that has the teeth, and the frame that they were drawn in on it (or why that cannot be told).
+pub type Seated = (usize, Result<Transform, String>);
+
+/// The part of `graph` that is made with the solid `of`, and in it the gear or rack `teeth` that this was made with.
+pub(crate) fn seat_of(
+    design: &Design,
+    graph: &AssemblyGraph,
+    of: ShapeId,
+    teeth: ShapeId,
+) -> Option<Seated> {
+    let rack = design.rack_drives.iter().any(|d| d.rack == teeth);
+    let what = if rack { "rack" } else { "gear" };
+    // (A group is no member, its parts are.)
+    let found = closest_kin(design, graph, of).map(|found| (of, found));
+    let (of, (kinship, members)) = found.or_else(|| {
+        let part = part_with(design, of, teeth)?;
+        Some((part, closest_kin(design, graph, part)?))
+    })?;
+    let member = *members.first()?;
+    let shape = graph.parts.get(member)?.shape;
+    let frame = if members.len() > 1 {
+        Err(format!("several parts of the assembly are made from this {what} alike: name the one that is meant"))
+    } else if kinship > MOVED || !is_made_with(design, of, teeth) {
+        Err(format!(
+            "its part only has a mirror image, a pattern or the cut of this {what}, not its teeth"
+        ))
+    } else {
+        crate::assembly::path_transform(design, shape, of)
+            .and_then(|on| Ok(on.compose(&crate::assembly::path_transform(design, of, teeth)?)))
+            .map_err(|why| {
+                format!(
+                    "where the teeth of a {what} stand in its part cannot be told: {why}. (Turned copies of a gear, \
+                     cut to one another, stand at two places, and their teeth are thinner than the drawn ones: \
+                     take one gear.)"
+                )
+            })
+    };
+    Some((member, frame))
+}
+
 /// The [`GearSeat`] of every `gear_drive` of which `graph` has a gear.
 pub(crate) fn gear_seats(design: &Design, graph: &AssemblyGraph) -> Vec<GearSeat> {
-    let seat = |of: ShapeId, gear: ShapeId| {
-        // (A group is no member, its parts are.)
-        let found = closest_kin(design, graph, of).map(|found| (of, found));
-        let (of, (kinship, members)) = found.or_else(|| {
-            let part = part_with(design, of, gear)?;
-            Some((part, closest_kin(design, graph, part)?))
-        })?;
-        let member = *members.first()?;
-        let shape = graph.parts.get(member)?.shape;
-        let frame = if members.len() > 1 {
-            Err("several parts of the assembly are made from this gear alike: name the one that is meant".into())
-        } else if kinship > MOVED || !is_made_with(design, of, gear) {
-            Err("its part only has a mirror image, a pattern or the cut of this gear, not its teeth".into())
-        } else {
-            crate::assembly::path_transform(design, shape, of)
-                .and_then(|on| Ok(on.compose(&crate::assembly::path_transform(design, of, gear)?)))
-                .map_err(|why| {
-                    format!(
-                        "where the teeth of a gear stand in its part cannot be told: {why}. (Turned copies of a gear, \
-                         cut to one another, stand at two places, and their teeth are thinner than the drawn ones: \
-                         take one gear.)"
-                    )
-                })
-        };
-        Some((member, frame))
-    };
     let drives = design.gear_drives.iter().enumerate();
     let all = drives.map(|(drive, d)| GearSeat {
         drive,
-        on: d.gears.map(|gear| seat(gear.operand, gear.shape)),
+        on: d
+            .gears
+            .map(|gear| seat_of(design, graph, gear.operand, gear.shape)),
     });
     all.filter(|s| s.on.iter().any(Option::is_some)).collect()
 }

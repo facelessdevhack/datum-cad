@@ -102,7 +102,10 @@ impl Drag {
         // A joint whose axis goes through the point turns the part and leaves the point.
         let mut moving = BTreeSet::new();
         for s in 0..8 {
-            let slope = self.point_slope(&start(s, &|_| true), &scope.unknowns, grab);
+            let Some(at) = start(s, &|_| true) else {
+                continue;
+            };
+            let slope = self.point_slope(&at, &scope.unknowns, grab);
             for (k, column) in slope.column_iter().enumerate() {
                 if column.amax() > 0.0 {
                     moving.insert(scope.unknowns.of[k].0);
@@ -111,7 +114,7 @@ impl Drag {
         }
         (0..8)
             .filter_map(|s| {
-                let at = start(s, &|j| moving.contains(&j));
+                let at = start(s, &|j| moving.contains(&j))?;
                 let inside = scope
                     .joints
                     .iter()

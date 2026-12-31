@@ -7351,6 +7351,7 @@ impl<'a> Evaluator<'a> {
                 // (How many a `..list` has is known only here.)
                 if ids.len() < 2 {
                     self.diagnostics.push(crate::geom::fuse_of_one(span));
+                    self.aborted = true;
                     return Err(Abort);
                 }
                 let id = geom_stub::fuse(&mut self.design, &ids, span);
@@ -13357,13 +13358,11 @@ impl<'a> Evaluator<'a> {
     }
 
     /// `rack_drive(rack, pinion)` — the pinion (a part or feature holding exactly one
-    /// `spur_gear`) turns on its `pivot` as the `rail_along` on the rack's path travels,
-    /// ROLLING on the rack (a part or feature holding exactly one `rack_along`): the pivot's
-    /// coordinate becomes a dependent one ([`crate::path_rail::RackDrive`]). Resolved here:
-    /// the rack and the gear, the same module and pressure angle, the one `rail_along` on
-    /// the rack's path and the one `pivot` with the gear on exactly one side (written before
-    /// this call), free (no `at`) and driven by nothing else — else `E0526`. How the pinion
-    /// sits on the rack is proven on the assembled pose (`E0526`, `E0527`).
+    /// `spur_gear`) turns on its `pivot` as it travels along the rack, ROLLING on it (a part or
+    /// feature holding exactly one `rack_along`). Either joint can lead the train
+    /// ([`crate::path_rail::RackDrive`]). Resolved here: the rack and the gear, the same module
+    /// and pressure angle — else `E0526`. Which joints it couples and how the pinion sits on the
+    /// rack is asked of each assembly (`E0526`, `E0527`).
     fn eval_rack_drive(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         let argv = self.eval_positional_args("rack_drive", args, scope)?;
         let bad = |me: &mut Self, msg: String, at: Span| -> EvalOut<Value> {
@@ -13457,128 +13456,11 @@ impl<'a> Evaluator<'a> {
                 span,
             );
         }
-        // The rail: the one `rail_along` on the rack's path.
-        let want = self.design.paths.get(rack_path.0).cloned();
-        let rails: Vec<usize> = self
-            .design
-            .path_rails
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                r.path == rack_path || self.design.paths.get(r.path.0).cloned() == want
-            })
-            .map(|(k, _)| k)
-            .collect();
-        let rail_k = match rails.as_slice() {
-            [one] => *one,
-            [] => {
-                return bad(
-                    self,
-                    "no `rail_along` travels along this rack's path: `rack_drive` comes after \
-                     the `rail_along` of the carriage that carries the pinion, on the same path \
-                     the rack was laid along"
-                        .into(),
-                    span,
-                )
-            }
-            _ => {
-                return bad(
-                    self,
-                    format!(
-                        "{} `rail_along` joints travel along this rack's path: `rack_drive` \
-                         cannot tell which carriage carries the pinion",
-                        rails.len()
-                    ),
-                    span,
-                )
-            }
-        };
-        let Some(rail_joint) = self.design.mech_joints.iter().position(
-            |m| matches!(m.kind, crate::ir::MechKind::PathRail { rail } if rail == rail_k),
-        ) else {
-            return Err(Abort);
-        };
-        // The pivot: the one `pivot` with the gear on exactly one side.
-        let pivots: Vec<(usize, usize)> = self
-            .design
-            .connectors
-            .iter()
-            .enumerate()
-            .filter_map(|(ci, c)| match c.kind {
-                ConnectorKind::Pivot { joint } => Some((ci, joint)),
-                _ => None,
-            })
-            .collect();
-        let mut hits: Vec<(usize, usize, bool)> = Vec::new();
-        for (ci, joint) in pivots {
-            let c = self.design.connectors[ci].clone();
-            let mut on = [false; 2];
-            for (k, i) in [c.a, c.b].into_iter().enumerate() {
-                let Some(shape) = self.design.interfaces.get(i).map(|x| x.face.shape) else {
-                    continue;
-                };
-                on[k] = !self
-                    .history_picks(shape, span, |_, id| id == gear)?
-                    .is_empty();
-            }
-            if on[0] != on[1] {
-                hits.push((ci, joint, on[1]));
-            }
-        }
-        let (pivot_connector, pivot_joint, pinion_is_hub) = match hits.as_slice() {
-            [one] => *one,
-            [] => {
-                return bad(
-                    self,
-                    "the pinion turns on no `pivot`: `rack_drive` comes after the pinion's \
-                     `pivot(axle, hub)`, one of whose interfaces is on the part the gear is in"
-                        .into(),
-                    argv[1].1,
-                )
-            }
-            _ => {
-                return bad(
-                    self,
-                    format!(
-                        "the pinion's part is joined by {} pivots: `rack_drive` turns the one it \
-                         turns on, so it must be the only one",
-                        hits.len()
-                    ),
-                    argv[1].1,
-                )
-            }
-        };
-        if self
-            .design
-            .mech_joints
-            .get(pivot_joint)
-            .is_some_and(|m| m.at.is_some())
-        {
-            return bad(
-                self,
-                "the pinion's `pivot` has a pose `at`: a pinion `rack_drive` turns is set by the \
-                 carriage's travel — drop its `at`"
-                    .into(),
-                self.design.mech_joints[pivot_joint].span,
-            );
-        }
-        if self
-            .design
-            .rack_drives
-            .iter()
-            .any(|d| d.pivot_joint == pivot_joint)
-        {
-            return bad(
-                self,
-                "this pinion is already driven by another `rack_drive`".into(),
-                span,
-            );
-        }
         if self.param_live {
             self.pin_tooth_phase(pinion_v, gear, argv[1].1, span)?;
         }
         // The pitch line's locus over the whole path, once.
-        let rail = self.design.path_rails[rail_k].frames.0.clone();
+        let rail = self.path_rail("rack_drive", rack_path, argv[0].1)?;
         let p = [spec.pitch_point.0, spec.pitch_point.1, spec.pitch_z];
         let before = rail.work();
         let table = rail.rolling(p, 0.0, rail.length());
@@ -13589,10 +13471,10 @@ impl<'a> Evaluator<'a> {
         };
         let dn = spec.dir.0.hypot(spec.dir.1).max(1e-300);
         self.design.rack_drives.push(crate::path_rail::RackDrive {
-            rail_joint,
-            pivot_joint,
-            pivot_connector,
-            pinion_is_hub,
+            rack_on: rack_v,
+            gear_on: pinion_v,
+            path: rack_path,
+            frames: crate::path_rail::RailFrames(rail),
             rack,
             gear,
             module: spec.module,
