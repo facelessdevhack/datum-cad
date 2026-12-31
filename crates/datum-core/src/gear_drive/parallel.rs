@@ -67,7 +67,7 @@ pub(super) fn pitch(drive: &GearDrive, [a, b]: &[Transform; 2]) -> Option<Pitch>
 }
 
 /// How the way between two axes goes on along the line of contact: see [`Line`].
-fn along(base: f64, r: f64) -> f64 {
+pub(super) fn along(base: f64, r: f64) -> f64 {
     base.signum() * (r * r - base * base).max(0.0).sqrt()
 }
 
@@ -306,7 +306,7 @@ pub(super) fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<Misfit> {
         ));
     }
     let least = drive.least_overlap();
-    if g.overlap < (least - ON_GEAR_MM).max(0.5 * least) {
+    if g.overlap < super::required_width(least) {
         return Some((
             "E0526",
             match g.overlap > 0.0 {
@@ -783,11 +783,11 @@ impl GearDrive {
     }
 
     /// How much width (mm) the teeth that touch at one time have to share: that of `least_overlap`, of the finished gears.
-    fn least_width(&self, flanks: [&Flanks; 2]) -> f64 {
+    pub(super) fn least_width(&self, flanks: [&Flanks; 2]) -> f64 {
         let [a, b] = flanks.map(Flanks::width);
         let least = self.form().0.min(a).min(b);
         // (A tolerance never makes nothing enough.)
-        (least - ON_GEAR_MM).max(0.5 * least).max(1e-6)
+        super::required_width(least).max(1e-6)
     }
 
     /// The least gap between the tips of one gear (mm, `None`: none passes) and the roots of the other. (Of a ring gear they
@@ -883,7 +883,7 @@ impl GearDrive {
         self.follow_lines(
             &facing,
             flanks,
-            turn,
+            (turn, self.least_width(flanks)),
             early,
             &[0.0, -RUN_OUT_MM, RUN_OUT_MM],
             |farther, way| self.line(&facing, distance + farther, way, off),
@@ -894,7 +894,7 @@ impl GearDrive {
         &self,
         facing: &Facing,
         flanks: [&Flanks; 2],
-        turn: Option<[f64; 2]>,
+        (turn, least): (Option<[f64; 2]>, f64),
         early: f64,
         offsets: &[f64],
         line: impl Fn(f64, f64) -> Line,
@@ -909,7 +909,7 @@ impl GearDrive {
                     facing,
                     line: &line,
                 };
-                let ask = (turn, self.least_width(flanks), Wanted::Nearest);
+                let ask = (turn, least, Wanted::Nearest);
                 let Some((mean, found)) = self.held(&passing, flanks, ask) else {
                     return Hold::TooMany;
                 };
@@ -945,7 +945,7 @@ impl GearDrive {
     fn touches(&self, facing: &Facing, line: &Line, of: [&Flank; 2]) -> Vec<Touch> {
         let ends = |a: f64, b: f64| [a.min(b), a.max(b)];
         let roll = |i: usize, r: f64| match self.gears[i].bevel {
-            Some(b) => b.cone_distance() * b.roll((r / b.cone_distance()).clamp(0.0, 1.0).asin()),
+            Some(b) => b.roll_at_radius(r),
             None => along(line.base[i], r),
         };
         let own = of[0].iter().map(|s| {
@@ -1024,11 +1024,7 @@ impl Passing for InMesh<'_> {
         let r = |side: usize| {
             let roll = [at, line.length - at][side];
             match self.drive.gears[side].bevel {
-                Some(b) => {
-                    let distance = b.cone_distance();
-                    let cos = b.cones().base.cos() * (roll / distance).cos();
-                    distance * (1.0 - cos * cos).max(0.0).sqrt()
-                }
+                Some(b) => b.radius_at_roll(roll),
                 None => line.base[side].hypot(roll),
             }
         };

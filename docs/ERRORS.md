@@ -5061,7 +5061,10 @@ of the shafts. A mirrored gear or a different kind of mate cannot be used.
   or the full narrower face if smaller. A virtual spur contact ratio below one needs more teeth.
 - If the **play** is no greater than the combined error of the **flats**, increase the backlash at
   the large end. A tip running past the other gear's base cone can leave root clearance
-  INDETERMINATE. Give the gears more teeth.
+  INDETERMINATE. Give the gears more teeth or trim the tips while keeping the finished contact ratio at least one.
+- If the **outward end float** lets the gears separate too far for contact to be shown, the result is
+  INDETERMINATE. Bring the stops within the two travels shown together. The inward travel that uses up
+  the play is given for each shaft with its mate held in place.
 
 `datum assembly` rolls the outlines of the finished gears on each other, also with the axes 0.004 mm nearer and farther. Two
 things are refused, each with numbers of which any one is enough:

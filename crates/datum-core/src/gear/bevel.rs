@@ -111,6 +111,18 @@ impl BevelGear {
         (at.cos() / self.cones().base.cos()).clamp(-1.0, 1.0).acos()
     }
 
+    /// Arc length along the great circle at radius r on the large sphere (mm), and the reverse.
+    pub(crate) fn roll_at_radius(&self, r: f64) -> f64 {
+        let distance = self.cone_distance();
+        distance * self.roll((r / distance).clamp(0.0, 1.0).asin())
+    }
+
+    pub(crate) fn radius_at_roll(&self, roll: f64) -> f64 {
+        let distance = self.cone_distance();
+        let cos = self.cones().base.cos() * (roll / distance).cos();
+        distance * (1.0 - cos * cos).max(0.0).sqrt()
+    }
+
     /// Half of the angle (rad) that a tooth takes round the axis, at the angle `at` (rad) to the axis. Inside the base cone it
     /// stays as it is there.
     pub fn half_tooth(&self, at: f64) -> f64 {

@@ -173,12 +173,15 @@ impl Flanks {
 
     /// As drawn, nothing taken away.
     pub(crate) fn drawn(gear: &Gear) -> Flanks {
-        let strip = Strip {
-            r: gear.flank_reach(),
-            z: vec![[0.0, gear.width]],
+        let flank = match gear.bevel {
+            Some(g) => super::bevel::Projection::new(g).drawn(),
+            None => vec![Strip {
+                r: gear.flank_reach(),
+                z: vec![[0.0, gear.width]],
+            }],
         };
         Flanks {
-            kinds: vec![vec![strip]],
+            kinds: vec![flank],
             of: vec![[0, 0]; gear.teeth.max(1) as usize],
         }
     }
@@ -190,6 +193,19 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
     if gear.scales() == [1.0; 2] {
         return flank;
     }
+    by_height(&flank, [], |z, r| {
+        let [least, most] = gear.scales_in(z);
+        [r[0] * most, r[1] * least]
+    })
+}
+
+/// Map the uninterrupted radial stretches at each height back into flank strips.
+/// `extra` gives any additional breaks along the height (mm).
+pub(super) fn by_height(
+    flank: &Flank,
+    extra: impl IntoIterator<Item = f64>,
+    reach: impl Fn([f64; 2], [f64; 2]) -> [f64; 2],
+) -> Flank {
     let ordered = |mut all: Vec<f64>| {
         all.sort_by(f64::total_cmp);
         all.dedup();
@@ -199,11 +215,11 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
         flank
             .iter()
             .flat_map(|s| s.z.iter().flatten().copied())
+            .chain(extra)
             .collect(),
     );
     let mut there: Vec<Strip> = Vec::new();
     for z in heights.array_windows() {
-        let [least, most] = gear.scales_in(*z);
         let mut joined: Vec<[f64; 2]> = Vec::new();
         let has = |s: &&Strip| s.z.iter().any(|h| h[0] <= z[0] && z[1] <= h[1]);
         for strip in flank.iter().filter(has) {
@@ -212,7 +228,7 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
                 _ => joined.push(strip.r),
             }
         }
-        let as_built = joined.into_iter().map(|r| [r[0] * most, r[1] * least]);
+        let as_built = joined.into_iter().map(|r| reach(*z, r));
         there.extend(
             as_built
                 .filter(|r| r[0] < r[1])

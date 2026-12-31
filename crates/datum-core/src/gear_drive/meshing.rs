@@ -65,7 +65,9 @@ pub(crate) fn check(
                 .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend));
         }
         let (teeth, flanks) = match read(drive, &way, &meshes, placements) {
-            Ok((flanks, Across::Cones(pair))) => (teeth_on_cones(pair, &way, &flanks), None),
+            Ok((flanks, Across::Cones(pair))) => {
+                (teeth_on_cones(pair, &way, &flanks), Some(flanks))
+            }
             Ok((flanks, Across::Outlines(outlines))) => {
                 (teeth_of(drive, &way, (&flanks, &outlines)), Some(flanks))
             }
@@ -77,7 +79,8 @@ pub(crate) fn check(
         let passed = teeth.status == Status::Pass;
         for flanks in flanks.into_iter().filter(|_| passed) {
             // (On crossed shafts it hangs on where the gears slide to whether any teeth touch.)
-            let all_there = !drive.crosses(&way.frames)
+            let all_there = drive.bevel_pair().is_none()
+                && !drive.crosses(&way.frames)
                 && (way.turn.is_none()
                     || drive.longest_gap(
                         &way.frames,
@@ -94,7 +97,9 @@ pub(crate) fn check(
     let leans =
         |drive: usize| (design.gear_drives.get(drive)).map_or(0.0, |d| d.gears[0].turn_per_mm());
     let slides_turn = |drive: usize| {
-        leans(drive) != 0.0 || (design.gear_drives.get(drive)).is_some_and(|d| d.may_cross())
+        leans(drive) != 0.0
+            || (design.gear_drives.get(drive))
+                .is_some_and(|d| d.may_cross() || d.bevel_pair().is_some())
     };
     if open.is_empty() || !graph.gears.iter().any(|seat| slides_turn(seat.drive)) {
         return out;
@@ -104,9 +109,14 @@ pub(crate) fn check(
     // How far each pair slides, and by how much it turns out of its equation then.
     let slid = ways(design, graph).into_iter().filter_map(|way| {
         let drive = design.gear_drives.get(way.drive)?;
-        if drive.crosses(&way.frames) {
+        let cones = drive.bevel_pair();
+        if cones.is_some() || drive.crosses(&way.frames) {
             let each = rooms.across(&way)?.1;
-            let more = drive.turned_by_slides(&way.frames, (RUN_OUT_MM, each))?;
+            let more = if let Some(pair) = cones {
+                pair.turned_by_slides(outward(each))
+            } else {
+                drive.turned_by_slides(&way.frames, (RUN_OUT_MM, each))?
+            };
             return Some((way.drive, (Slid::Each(each), more)));
         }
         let slid = match leans(way.drive) == 0.0 {
@@ -126,8 +136,12 @@ pub(crate) fn check(
         let (Some(now), Some(slid), Some(drive)) = (now, slid, design.gear_drives.get(way.drive))
         else {
             out[k].status = Status::Indeterminate;
-            let across =
-                (design.gear_drives.get(way.drive)).is_some_and(|d| d.crosses(&way.frames));
+            let drive = design.gear_drives.get(way.drive);
+            if drive.is_some_and(|d| d.bevel_pair().is_some()) {
+                out[k].detail = "the end float of the bevel gears could not be measured. Give both shafts stops on both sides".into();
+                continue;
+            }
+            let across = drive.is_some_and(|d| d.crosses(&way.frames));
             let (slides, stops) = match across {
                 true => (SLIDES_ACROSS, STOPS_ACROSS),
                 false => (SLIDES, STOPS),
@@ -142,7 +156,23 @@ pub(crate) fn check(
                 let along = (as_drawn, now, leans(way.drive), slid);
                 slides(drive, along, &flanks, &mut out[k]);
             }
-            Slid::Each(each) => slide_across(drive, (as_drawn, now, each), &flanks, &mut out[k]),
+            Slid::Each(each) => match drive.bevel_pair() {
+                Some(pair) => {
+                    let travel = outward(each);
+                    let of = [&flanks[0], &flanks[1]];
+                    if let Some([a, b]) = pair.limit(&way.frames, of, now.turn, travel) {
+                        out[k].status = Status::Indeterminate;
+                        out[k].detail = format!(
+                            "the bevel gears have {:.3}mm and {:.3}mm of outward end float. Contact is not shown up to \
+                             both stops. Limit the end float to at most {a:.2}mm and {b:.2}mm respectively",
+                            travel[0],travel[1]
+                        );
+                    } else {
+                        tell_farther("the bevel gears", as_drawn, now.turn, &mut out[k]);
+                    }
+                }
+                None => slide_across(drive, (as_drawn, now, each), &flanks, &mut out[k]),
+            },
         }
     }
     out
@@ -153,8 +183,12 @@ pub(crate) fn check(
 enum Slid {
     /// On parallel axes: the second one along the first one.
     Along([f64; 2]),
-    /// On crossed shafts: each along its own axis.
+    /// On nonparallel shafts, each along its own axis.
     Each([[f64; 2]; 2]),
+}
+
+fn outward(each: [[f64; 2]; 2]) -> [f64; 2] {
+    each.map(|[_, hi]| hi.max(0.0))
 }
 
 const SLIDES: &str =
@@ -351,8 +385,15 @@ fn teeth_on_cones(pair: super::bevel::Pair<'_>, way: &Way, flanks: &[Flanks; 2])
         Err(why) => return said(way, Status::Indeterminate, None, why),
     };
     let [small, large] = pair.play_at_ends(&way.frames);
+    let [first, second] = pair.takes_up_play(&way.frames).map(|h| format!("{h:.2}mm"));
+    let amount = if first == second {
+        format!("On either shaft {first}")
+    } else {
+        format!("On the first shaft {first}, on the second {second}")
+    };
     let detail = format!(
-        "the finished bevel teeth hold each other {}: virtual spur contact ratio {ratio:.2}, play {large:.3}mm at the large end and {small:.3}mm at the small end",
+        "the finished bevel teeth hold each other {}: contact ratio {ratio:.2}, play {large:.3}mm at the large end and \
+         {small:.3}mm at the small end. {amount} of end float toward the mate takes up the play",
         over(way)
     );
     said(way, Status::Pass, Some(ratio), detail)

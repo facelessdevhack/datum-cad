@@ -31,15 +31,43 @@ pub use crate::mechanism::gears::turns_with;
 /// by how far it moves the gear's farthest point.
 pub const ON_GEAR_MM: f64 = crate::path_rail::ON_RACK_MM;
 
-/// Relative travel of the second shaft resolved along two nonparallel axes (mm).
-/// Positive means a gear moves along its own +Z, away from the intersection.
-pub(crate) fn axial_travel([u, v]: [[f64; 3]; 2], by: [f64; 3]) -> [f64; 2] {
-    let square = cross(u, v);
-    let sine2 = dot(square, square);
-    [
-        -dot(cross(by, v), square) / sine2,
-        dot(cross(u, by), square) / sine2,
-    ]
+/// The two shaft directions and the normal from their cross product, in the assembly frame.
+pub(crate) struct ShaftAxes {
+    axes: [[f64; 3]; 2],
+    square: [f64; 3],
+    sine2: f64,
+}
+
+impl ShaftAxes {
+    pub(crate) fn of(frames: &[Transform; 2]) -> Self {
+        let axes = frames.each_ref().map(Transform::z_axis);
+        let square = cross(axes[0], axes[1]);
+        Self {
+            axes,
+            square,
+            sine2: dot(square, square),
+        }
+    }
+
+    pub(crate) fn sine(&self) -> f64 {
+        self.sine2.sqrt()
+    }
+
+    /// Relative movement of shaft two, resolved on nonparallel axes. The two axial
+    /// offsets are positive away from the nearest points. The separation is signed.
+    pub(crate) fn resolve(&self, by: [f64; 3]) -> ([f64; 2], f64) {
+        let [u, v] = self.axes;
+        let axial = [
+            -dot(cross(by, v), self.square) / self.sine2,
+            dot(cross(u, by), self.square) / self.sine2,
+        ];
+        (axial, dot(by, self.square) / self.sine())
+    }
+}
+
+/// Minimum overlap in mm, allowing for placement tolerance even on very narrow gears.
+fn required_width(least: f64) -> f64 {
+    (least - ON_GEAR_MM).max(0.5 * least)
 }
 
 /// One gear of a `gear_drive`, with the numbers it is drawn from.

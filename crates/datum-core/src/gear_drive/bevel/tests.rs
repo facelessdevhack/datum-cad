@@ -74,12 +74,7 @@ fn axial_setting() {
         frames[i].trans = scale(frames[i].z_axis(), h);
         let want = 0.2 + 2.0_f64.sqrt() * h * 20f64.to_radians().tan() - [0.08, 0.12][i] * h / 18.0;
         assert!((pair.play_at_ends(&frames)[1] - want).abs() < 1e-10);
-        let (code, why) = pair.misfit(&frames).expect("shorter than one module");
-        assert_eq!(code, "E0526");
-        assert!(
-            why.contains("0.99965mm") && why.contains("1.00000mm"),
-            "{why}"
-        );
+        assert_eq!(pair.misfit(&frames), None, "half a micron of end float");
     }
 }
 
@@ -92,10 +87,23 @@ fn retained_only_in_proven_contact() {
     let frames = frames(90.0, 10.0);
     let [mut a, b] = drive.gears.each_ref().map(Flanks::drawn);
     let fixed = (0.0, [[0.0; 2]; 2]);
-    assert!(pair.off_held(&frames, [&a, &b], fixed).is_some());
+    assert!(pair.off_held(&frames, [&a, &b], None, fixed).is_some());
     let free = (0.0, [[0.0, 5.0], [0.0; 2]]);
-    assert_eq!(pair.off_held(&frames, [&a, &b], free), None);
+    assert_eq!(pair.off_held(&frames, [&a, &b], None, free), None);
     a.kinds.push(Vec::new());
     a.of[0] = [1, 1];
-    assert_eq!(pair.off_held(&frames, [&a, &b], fixed), None);
+    assert_eq!(pair.off_held(&frames, [&a, &b], None, fixed), None);
+}
+
+// Value: protects=the faces have to reach the same sphere; fails_when=two tooth-end planes
+// count as the same radius; why_new=very narrow unequal gears; seam=finished flanks
+#[test]
+fn faces_have_to_share_a_sphere() {
+    // At one end of the contact arc the planes give distances 15.676..15.681
+    // and 15.683..15.688 mm (plane height divided by cos of incidence).
+    let drive = drive([14, 28], [26.565051177, 63.434948823], 1.0, 0.005);
+    let pair = drive.bevel_pair().expect("two bevel gears");
+    let [a, b] = drive.gears.each_ref().map(Flanks::drawn);
+    let held = pair.hold(&frames(90.0, 180.0 / 28.0), [&a, &b], None);
+    assert!(!matches!(held, Ok(Hold::Whole { .. })), "{held:?}");
 }

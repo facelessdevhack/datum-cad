@@ -387,3 +387,35 @@ fn bevel_differential() {
         );
     }
 }
+
+// Value: protects=the end stops bound how far the tooth flanks must reach;
+// fails_when=only the assembly pose is considered; why_new=bevel end float; seam=CLI
+#[test]
+fn bevel_outward_float_needs_contact() {
+    // At 12.8 the stops let both gears move over 2.9 mm, more than the
+    // total tooth depth of 2 modules even for just one shaft (2.9 sin 45).
+    let wide = bevel_pair("miter()").replace("10.3mm", "12.8mm");
+    let report = bevel_assembly("float", &wide, 3);
+    // Equal outward travels h must satisfy 2 h sin 45 < 2 mm even at the heel.
+    let limits = report
+        .split_once("end float to at most ")
+        .expect("travel limits")
+        .1;
+    let (a, b) = limits.split_once("mm and ").expect("one limit per shaft");
+    let (b, _) = b.split_once("mm").expect("second travel in mm");
+    assert_eq!(a, b, "{report}");
+    let h = a.parse::<f64>().expect("travel in mm");
+    assert!(h > 0.0 && h < 2.0_f64.sqrt(), "{report}");
+}
+
+// Value: protects=contact takes up play without jamming on inward shaft travel;
+// fails_when=the threshold is hidden or the machine is refused; why_new=bevel end float; seam=CLI
+#[test]
+fn bevel_inward_float_takes_up_play() {
+    // Toe play .2 (1 - 4/(9 sqrt 2)) divided by 2 sin 45 tan 20 - .1 cos 45 / (9 sqrt 2).
+    let report = bevel_assembly("inward", &bevel_pair("miter()"), 0);
+    assert!(
+        report.contains("0.27mm of end float toward the mate takes up the play"),
+        "{report}"
+    );
+}

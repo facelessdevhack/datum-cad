@@ -49,15 +49,16 @@ fn differential() -> Part {
                      post(6.6mm, 11mm, 17mm));
 
     // The cage carries a crossbar on one post. Both planets run on the same pin.
-    let cage = fuse(collar(34mm, 14.6mm, -18mm, -14mm), move(box(6mm, 3mm, 12mm), -3mm, 13mm, -15mm));
+    // 0.15 mm to each cage stop. Its end float adds to that of either half shaft.
+    let cage = fuse(collar(34mm, 14.6mm, -18.25mm, -13.75mm), move(box(6mm, 3mm, 12mm), -3mm, 13mm, -15mm));
     let keeper = collar(19mm, 14.2mm, -13.6mm, -11.4mm);
     let bar = cut(fuse(move(box(12.8mm, 6mm, 6mm), -6.4mm, -3mm, -3mm),
                        move(box(6mm, 15mm, 6mm), -3mm, 1mm, -3mm)), across(post(4.2mm, -7mm, 7mm)));
     let pin = across(post(4mm, -13mm, 13mm));
     let east = planet();
     let west = rotate(planet(), 0, 0, 1, 180deg);
-    let east_cap = across(collar(7mm, 4.2mm, 10.3mm, 13mm));
-    let west_cap = across(collar(7mm, 4.2mm, -13mm, -10.3mm));
+    let east_cap = across(collar(7mm, 4.2mm, 10.1mm, 13mm));
+    let west_cap = across(collar(7mm, 4.2mm, -13mm, -10.1mm));
 
     // Each shaft has a shoulder against the back of the gear.
     let lower = down(miter(6.2mm));
@@ -68,14 +69,14 @@ fn differential() -> Part {
     let top_cap = collar(10mm, 6.2mm, 16.8mm, 19.8mm);
 
     // Independent inputs. The gear equations determine the other three turns.
-    let sleeve = post(14mm, -18mm, -14mm);
+    let sleeve = post(14mm, -18.25mm, -13.75mm);
     pivot(provide(floor.sleeve, Fit { d: 14mm }, sleeve), provide(cage.hub, Fit { d: 14.6mm }, sleeve), 0deg, 20deg);
     let low = post(6mm, -24mm, -11.4mm);
     pivot(provide(floor.bearing, Fit { d: 6mm }, low), provide(bottom.axle, Fit { d: 6.6mm }, low), 0deg, 20deg);
     let high = post(6mm, 11.4mm, 16.4mm);
     pivot(provide(bridge.bearing, Fit { d: 6mm }, high), provide(top.axle, Fit { d: 6.6mm }, high));
-    let right = across(post(4mm, 6.4mm, 10.3mm));
-    let left = across(post(4mm, -10.3mm, -6.4mm));
+    let right = across(post(4mm, 6.4mm, 10.1mm));
+    let left = across(post(4mm, -10.1mm, -6.4mm));
     pivot(provide(pin.right, Fit { d: 4mm }, right), provide(east.hub, Fit { d: 4.6mm }, right));
     pivot(provide(pin.left, Fit { d: 4mm }, left), provide(west.hub, Fit { d: 4.6mm }, left));
     gear_drive(lower, east);
@@ -88,8 +89,8 @@ fn differential() -> Part {
     bond(floor, keeper, post(14mm, -13.6mm, -11.4mm));
     bond(cage, bar, move(post(1mm, -3mm, -2mm), 0mm, 14mm, 0mm));
     bond(bar, pin, across(post(4mm, -6.4mm, 6.4mm)));
-    bond(pin, east_cap, across(post(4mm, 10.3mm, 13mm)));
-    bond(pin, west_cap, across(post(4mm, -13mm, -10.3mm)));
+    bond(pin, east_cap, across(post(4mm, 10.1mm, 13mm)));
+    bond(pin, west_cap, across(post(4mm, -13mm, -10.1mm)));
     bond(bottom, lower, post(6mm, -9.8mm, -7mm));
     bond(top, upper, post(6mm, 7mm, 9.8mm));
     bond(bottom, bottom_cap, post(6mm, -27.4mm, -24.4mm));

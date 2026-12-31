@@ -4158,8 +4158,11 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   `turn_b = -turn_a * teeth_a / teeth_b`. Turn the second gear into phase about its own axis **before** placing it
   (`E0527`). The virtual spur gears with `teeth / cos(cone_angle)` teeth must have a contact ratio of at least one.
   The play at the large end is the sum of the two backlashes and must exceed the combined error of the flats.
-  Both the play and the module taper toward the apex. A mesh whose tips run past the mate's base cone is
-  INDETERMINATE if clearance at the roots cannot be shown.
+  Both the play and the module taper toward the apex. `datum assembly` measures common width at equal distances
+  from the apex. The contact ratio in the report uses the finished flanks. If their tips run past the mate's
+  base cone and clearance at the roots cannot be shown, the result is INDETERMINATE.
+  The stops on both shafts must keep the gears in mesh even at their outward limits. The report names how far
+  either gear can slide inward before the play is gone. At that point the flanks push the gear back outward.
 - **Give the teeth play:** `backlash` in the gears, or on parallel shafts 0.1 to 0.2 mm more distance. Two gears without any play are refused:
   a pivot that sits 0.004 mm beside the axis of its gear would jam them.
 - **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with

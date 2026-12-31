@@ -759,3 +759,17 @@ fn how_far_a_mate_reaches_along_the_other_gear() {
         }
     }
 }
+
+// Value: protects=the same decomposition gives shaft separation and travel even near parallel;
+// fails_when=1 - cos² rounds to zero; why_new=travel and separation had different bases; seam=shafts
+#[test]
+fn one_basis_for_distance_and_travel() {
+    let mut second = Transform::rotation(0.0, 1.0, 0.0, 5e-9).expect("shaft");
+    // The second shaft starts exactly 1 mm along the first and 2 mm out of their plane.
+    second.trans = [0.0, 2.0, 1.0];
+    let frames = [Transform::IDENTITY, second];
+    let pair = super::shafts(&frames).expect("crossed shafts");
+    assert!((pair.distance - 2.0).abs() < 1e-9);
+    assert!((pair.nearest[0] - 1.0).abs() < 1e-9);
+    assert!(pair.nearest[1].abs() < 1e-9);
+}

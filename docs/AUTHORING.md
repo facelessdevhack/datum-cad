@@ -1061,6 +1061,13 @@ the cosine of the pressure angle, and shrinks toward the apex. Keep the shafts w
 cones meet. Use a shoulder and a printed collar on each pin to stop the gear sliding off.
 Leave room to put the gears on before fitting the collars.
 
+Check the **end float**, the travel along a shaft between its stops. Sliding toward the mate
+takes up the play. For 18 teeth on 18, module 1 mm, faces 4 mm wide, 45° cones and a 20°
+pressure angle, the 0.2 mm above is gone at about 0.27 mm of inward travel on either shaft.
+The teeth then push the gear outward. In the other direction the flanks can lose contact.
+If the report gives two limits for outward travel, move both collars closer to their gears.
+Include the cage's own travel when a planet rides on it.
+
 [The differential](../examples/bevel_differential.datum) has two equal side gears on the half
 shafts. Two planets on the same cross pin mesh with both. Turn the cage once while holding
 one side still and the other makes two turns. In the cage's frame the sides turn equally far
