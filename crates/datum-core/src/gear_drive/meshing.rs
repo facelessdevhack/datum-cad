@@ -210,6 +210,10 @@ fn read(
     meshes: &BTreeMap<usize, Result<TriMesh, String>>,
     placements: &[Option<Transform>],
 ) -> Result<([Flanks; 2], [Outline; 2]), String> {
+    if drive.crosses(&way.frames) {
+        return Err("the shafts of the two gears cross: whether the finished parts have the teeth that touch there is not \
+                    worked out".into());
+    }
     let rooms = drive.rooms(&way.frames);
     let of = |side: usize| {
         let m = way.members[side];

@@ -5026,8 +5026,8 @@ whole number of tooth pitches a lap, or give the mesh more backlash; emit the tr
 `assembly(..)`; for a misplaced pinion, place it with `on_path` at the carriage's `s`, its centre at
 `(x, y) + (r + offset)·(dx, dy)` of the rack's pitch point, its axis across the rack.
 
-`gear_drive(a, b)`: each of the two solids must hold exactly one `spur_gear`, `helical_gear` or `ring_gear` (one ring at
-most, with more teeth than the gear in it), both with the same module and pressure angle. A solid that is CUT with a gear
+`gear_drive(a, b)`: each of the two solids must hold exactly one `spur_gear`, `helical_gear`, `ring_gear` or `worm` (one ring at
+most, with more teeth than the gear in it), both with the same module and pressure angle (on crossed shafts: across the teeth, see below). A solid that is CUT with a gear
 is no ring gear (draw it with `ring_gear`), and a gear made of turned copies of itself is refused as well (use `backlash`).
 On the assembled pose the axes are parallel, as far apart as the two pitch radii or up to half a module more (in a ring
 gear: as their difference, or up to half a module less), the faces share at least a module of width (or the narrower
@@ -5036,6 +5036,18 @@ other: a `hinge` or `ball` between them lets the axes move apart, unless its loc
 the same helix angle by opposite hands, a gear in a ring gear the same angle by the same hand. The gears need a little
 play: a pivot beside the axis of its gear brings the axes up to 0.004 mm nearer to each other's teeth in a turn. The message has the number
 that is off and the one to write.
+
+On shafts that cross (`worm` with `helical_gear`, two `helical_gear`s, one of them with a `spur_gear`):
+
+- `across its teeth the first gear has a module of …`: there module and pressure angle have to be the same, `module · cos(helix)` and
+  `atan(tan(pressure_angle) · cos(helix))`, to six digits. **Fix:** write the numbers of the message. For a module of 1 mm across the teeth
+  a gear with a helix angle of 20° has 1.064178 mm, one with 30° has 1.154701 mm. A worm and its wheel on shafts at 90° have the same ones as typed.
+- `the teeth of the two gears stand … to each other where they touch`: the shafts cross at another angle than the sum of the two helix
+  angles (that of a worm: 90° less its lead angle; left hand negative). **Fix:** the other hand, or the turn that the message names.
+- `the shafts of the two gears are parallel` (a worm), `the axes of the two gears meet`: put the shafts beside each other, crossed.
+- `the teeth touch beside the face of the … gear`: the teeth touch in one point, which wanders along both gears. At least one pair has to
+  touch at any time, 0.1 modules inside the ends of both faces. **Fix:** a longer worm or a wider wheel, or move it along its axis.
+- `both gears are worms`, `a ring gear, and the … one a worm`: a worm turns a `helical_gear` beside it.
 
 `datum assembly` rolls the outlines of the finished gears on each other, also with the axes 0.004 mm nearer and farther. Two
 things are refused, each with numbers of which any one is enough:

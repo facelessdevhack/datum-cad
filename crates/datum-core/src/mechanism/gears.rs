@@ -613,7 +613,10 @@ fn mesh(
         .ok_or_else(|| wrong("nothing in the assembly joins the two gears".into()))?;
     let senses = drive.pitch(&frames).map(|p| p.senses(&frames));
     let senses = senses.ok_or_else(|| {
-        wrong("both gears turn about one axis, so their teeth meet nowhere: put them beside each other".into())
+        let nowhere = "both gears turn about one axis, so their teeth meet nowhere: put them beside each other";
+        // (Crossed shafts that are none, or that meet.)
+        let why = drive.misfit(&frames).filter(|_| drive.crosses(&frames));
+        wrong(why.map_or(nowhere.into(), |(_, why)| why))
     })?;
     let passed = way.iter().flat_map(|(e, _)| [e.parent, e.child]).collect();
     // Along the way first pivots on the axis of gear 0, then on that of gear 1.

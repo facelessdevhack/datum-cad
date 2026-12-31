@@ -4100,8 +4100,8 @@ pinion turns with the travel, so its real teeth are checked against the rack's a
 In parametric exports, an angle used to spin the spur gear directly about its local Z axis
 is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
 
-**`gear_drive(a, b)`** — two gears that mesh turn each other. `a` and `b` hold exactly one `spur_gear`, `helical_gear` or
-`ring_gear` each: the gear itself, or the part that it is fused into or that a bore was cut from. Name every pair that
+**`gear_drive(a, b)`** — two gears that mesh turn each other. `a` and `b` hold exactly one `spur_gear`, `helical_gear`,
+`ring_gear` or `worm` each: the gear itself, or the part that it is fused into or that a bore was cut from. Name every pair that
 meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 
 - **You type no ratio.** datum reads teeth, module, distance, direction and phase from the gears as they are drawn. One
@@ -4112,6 +4112,11 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   the same hand), and asks that the axes are parallel and as far apart as the pitch radii say (`center_distance(a, b)`) or up to half a module
   more, in a ring gear up to half a module less (`E0526`); that a tooth stands in a gap (`E0527`, with the turn that is
   missing); and that the train can turn (`E0529`).
+- **Shafts that cross:** two helical gears, or a `worm` and its wheel. On shafts at 90° write the same module, pressure angle and
+  angle (lead angle of the worm, helix angle of the wheel) in both. Otherwise the numbers have to agree ACROSS THE TEETH:
+  `module · cos(helix)` and `tan(pressure_angle) · cos(helix)`, and the shafts stand at the sum of the two helix angles (that of a
+  worm is 90° less its lead angle), a left hand counted negative. The shafts are as far apart as the two pitch radii, and the teeth touch
+  in one point that has to stay inside both faces. `E0526` names the numbers that would be right.
 - **Give the teeth play:** `backlash` in the gears, or 0.1 to 0.2 mm more distance. Two gears without any play are refused:
   a pivot that sits 0.004 mm beside the axis of its gear would jam them.
 - **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with
@@ -4124,7 +4129,8 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **Not checked:** two drives that move at the same time (sun and carrier), as in every machine; gears that are drawn in
   mesh but named in no `gear_drive` (nothing turns the second one, so only a sweep that runs them into each other
   finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses.
-- **Refused or undecided today:** gears on shafts that are not parallel (`E0526`); a pinion that moves a rack (the travel
+- **Refused or undecided today:** whether the finished parts have the teeth that touch on crossed shafts (INDETERMINATE); a
+  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`); a pinion that moves a rack (the travel
   turns the pinion, never the other way round); a
   `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
   that load in an assembly without it).

@@ -1,18 +1,20 @@
 //! `gear_drive(a, b)`: two gears that mesh turn each other (LANGUAGE.md §9.5).
 //!
 //! What the two gears are ([`GearDrive`]), where and how they touch ([`Pitch`]) and what keeps them from
-//! meshing ([`Misfit`]). A kind of pair is a file of its own that answers these two questions; so far there are
-//! gears on parallel axes ([`parallel`]). How a train of them turns: [`crate::mechanism::gears`].
+//! meshing ([`Misfit`]). A kind of pair is a file of its own that answers these two questions: gears on parallel axes
+//! ([`parallel`]) and on shafts that cross ([`crossed`]). How a train of them turns: [`crate::mechanism::gears`].
 //!
 //! Frames: a gear's own frame is that of `spur_gear` (axis on `+Z`, face from `z = 0` to its width,
 //! the middle of tooth 0 on `+X`). Lengths in mm, angles in rad.
 
 use crate::assembly::Transform;
 use crate::collide::{cross, dot, sub};
-use crate::gear::GearTeeth;
+use crate::gear::worm::Worm;
+use crate::gear::{AnyGear, GearRadii, GearTeeth};
 use crate::ir::ShapeId;
 use crate::span::Span;
 
+pub(crate) mod crossed;
 pub(crate) mod flanks;
 pub mod meshing;
 pub(crate) mod parallel;
@@ -32,7 +34,9 @@ pub struct Gear {
     pub shape: ShapeId,
     /// The solid it was named by: a copy of a gear is told from the others by it.
     pub operand: ShapeId,
+    /// Its teeth by the numbers in its own plane; of a worm those across its axis.
     pub form: GearTeeth,
+    pub worm: Option<Worm>,
 }
 
 impl std::ops::Deref for Gear {
@@ -43,6 +47,37 @@ impl std::ops::Deref for Gear {
 }
 
 impl Gear {
+    pub fn new(shape: ShapeId, operand: ShapeId, gear: AnyGear) -> Gear {
+        let (form, worm) = match gear {
+            AnyGear::Round(gear) => (gear, None),
+            AnyGear::Worm(worm) => (worm.across(), Some(worm)),
+        };
+        Gear {
+            shape,
+            operand,
+            form,
+            worm,
+        }
+    }
+
+    pub fn radii(&self) -> GearRadii {
+        self.worm.map_or(self.form.radii(), |worm| worm.radii())
+    }
+
+    /// The radii over which its flanks are involutes at every height.
+    pub fn flank_reach(&self) -> [f64; 2] {
+        let of_worm = |radii: GearRadii| [radii.dedendum.max(radii.base), radii.addendum];
+        match self.worm {
+            Some(worm) => of_worm(worm.radii()),
+            None => self.form.flank_reach(),
+        }
+    }
+
+    /// [`GearTeeth::stands_back`]. (A worm is not built of flats.)
+    pub fn stands_back(&self) -> f64 {
+        self.worm.map_or(self.form.stands_back(), |_| 0.0)
+    }
+
     pub fn pitch_radius(&self) -> f64 {
         self.radii().pitch
     }
@@ -101,8 +136,15 @@ impl GearDrive {
     /// What the numbers of the two gears say by themselves, however they stand: why no such gears mesh.
     pub(crate) fn unlike(&self) -> Option<String> {
         let [a, b] = &self.gears;
+        if a.worm.is_some() || b.worm.is_some() {
+            return crossed::unlike(self);
+        }
         let differ = |x: f64, y: f64| (x - y).abs() > 1e-9;
         if differ(a.module, b.module) || differ(a.pressure_angle, b.pressure_angle) {
+            // (On crossed shafts these are not the numbers that have to be the same.)
+            if self.may_cross() {
+                return crossed::unlike(self);
+            }
             let show = |g: &Gear| {
                 let angle = g.pressure_angle.to_degrees();
                 format!(
@@ -137,12 +179,18 @@ impl GearDrive {
     /// Where the gears touch, their own frames at `frames` in one common frame. `None`: nowhere, whichever way
     /// they turn.
     pub(crate) fn pitch(&self, frames: &[Transform; 2]) -> Option<Pitch> {
-        parallel::pitch(self, frames)
+        match self.crosses(frames) {
+            true => crossed::pitch(self, frames),
+            false => parallel::pitch(self, frames),
+        }
     }
 
     /// The first thing that keeps them from meshing.
     pub(crate) fn misfit(&self, frames: &[Transform; 2]) -> Option<Misfit> {
-        parallel::misfit(self, &self.geometry(frames))
+        match self.crosses(frames) {
+            true => crossed::misfit(self, frames),
+            false => parallel::misfit(self, &self.geometry(frames)),
+        }
     }
 }
 

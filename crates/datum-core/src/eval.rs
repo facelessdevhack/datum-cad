@@ -1610,7 +1610,9 @@ enum NoGear {
 
 impl NoGear {
     fn unless_spur(gear: crate::gear_drive::Gear) -> Result<crate::gear_drive::Gear, NoGear> {
-        if gear.ring {
+        if gear.worm.is_some() {
+            Err(NoGear::Worm)
+        } else if gear.ring {
             Err(NoGear::Ring)
         } else if gear.helix_angle.abs() > 1e-12 {
             Err(NoGear::Helical)
@@ -13279,18 +13281,11 @@ impl<'a> Evaluator<'a> {
             Err(many) => return Ok(Err(NoGear::Many(many))),
         };
         let kind = self.design.shapes.get(shape.0).map(|s| &s.kind);
-        let form = match kind.and_then(crate::gear::AnyGear::of).ok_or(Abort)? {
-            crate::gear::AnyGear::Round(gear) => gear,
-            crate::gear::AnyGear::Worm(_) => return Ok(Err(NoGear::Worm)),
-        };
-        if form.teeth == 0 {
+        let gear = kind.and_then(crate::gear::AnyGear::of).ok_or(Abort)?;
+        if gear.numbers().2 == 0 {
             return Ok(Err(NoGear::Bare));
         }
-        Ok(Ok(crate::gear_drive::Gear {
-            shape,
-            operand,
-            form,
-        }))
+        Ok(Ok(crate::gear_drive::Gear::new(shape, operand, gear)))
     }
 
     /// Why the gears in `operand` are not the teeth that it has, though they are in its construction.
@@ -13657,15 +13652,14 @@ impl<'a> Evaluator<'a> {
                 Err(why) => why,
             };
             let msg = match why {
-                NoGear::Many(0) => "this solid holds no gear: it has no teeth that `spur_gear`, `helical_gear` or \
-                                    `ring_gear` made, so it can turn nothing"
+                NoGear::Many(0) => "this solid holds no gear: it has no teeth that `spur_gear`, `helical_gear`, \
+                                    `ring_gear` or `worm` made, so it can turn nothing"
                     .into(),
                 NoGear::Many(n) => format!(
                     "this solid holds {n} gears: name the one that meshes, before it is joined to the \
                      others"
                 ),
-                NoGear::Worm => "this is a `worm`, whose shaft crosses that of its wheel: not checked yet".into(),
-                NoGear::Bare | NoGear::Helical | NoGear::Ring => "this gear has no teeth".into(),
+                NoGear::Bare | NoGear::Helical | NoGear::Ring | NoGear::Worm => "this gear has no teeth".into(),
             };
             return bad(self, msg, at);
         }

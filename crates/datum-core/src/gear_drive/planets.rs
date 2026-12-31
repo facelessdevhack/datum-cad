@@ -73,6 +73,10 @@ fn wrap(x: f64, p: f64) -> f64 {
 /// What keeps a part from meshing with both its mates: after "`gear_drive`: ". `None`: it does not mesh twice with gears
 /// on one axis.
 pub(crate) fn between(first: &Meshing, second: &Meshing) -> Option<String> {
+    // (On crossed shafts each mesh is told by itself.)
+    if [first, second].iter().any(|m| m.drive.crosses(&m.frames)) {
+        return None;
+    }
     let sides = [1, 0].into_iter().flat_map(|i| [(i, 1), (i, 0)]);
     let (i, j) = sides.into_iter().find(|&(i, j)| {
         let on = |own: usize, other: usize| (&first.frames[own], &second.frames[other]);

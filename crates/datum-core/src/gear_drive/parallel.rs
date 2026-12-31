@@ -20,7 +20,7 @@ use std::f64::consts::{PI, TAU};
 pub(crate) const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
 
 /// How far the flanks of two gears may stand behind their curves together, each a row of flats (as a part of the module).
-const FLATS: f64 = 1e-3;
+pub(super) const FLATS: f64 = 1e-3;
 
 /// How the two gears of a [`GearDrive`] sit to each other in one pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,7 +46,7 @@ fn inv(a: f64) -> f64 {
 }
 
 /// `x` in `(−p/2, p/2]`.
-fn wrap(x: f64, p: f64) -> f64 {
+pub(super) fn wrap(x: f64, p: f64) -> f64 {
     x - p * (x / p).round()
 }
 
@@ -213,8 +213,8 @@ pub(super) fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<Misfit> {
         return Some((
             "E0526",
             format!(
-                "the axes of the two gears are {:.4}° apart, {tilted:.4}mm at the teeth: only gears on parallel axes are \
-                 worked out (within {ON_GEAR_MM}mm)",
+                "the axes of the two gears are {:.4}° apart, {tilted:.4}mm at the teeth: with these helix angles they mesh \
+                 on parallel axes only (within {ON_GEAR_MM}mm)",
                 g.tilt.to_degrees()
             ),
         ));
@@ -839,7 +839,10 @@ impl GearDrive {
     /// play, with the axes [`RUN_OUT_MM`] beside where they are. (The turn of a gear in rad, times its teeth: the same
     /// for both.)
     pub(crate) fn off_drawn(&self, frames: &[Transform; 2]) -> f64 {
-        self.off(&self.geometry(frames), RUN_OUT_MM, 0.0)
+        match self.crosses(frames) {
+            true => self.off_drawn_across(frames),
+            false => self.off(&self.geometry(frames), RUN_OUT_MM, 0.0),
+        }
     }
 
     /// The same where the axes get up to `aside` mm from where they are drawn, any way, and one gear slides up to `slid`
@@ -890,6 +893,10 @@ impl GearDrive {
         turn: Option<[f64; 2]>,
         (aside, slid): (f64, [f64; 2]),
     ) -> Option<Option<Gap>> {
+        // (On crossed shafts it is not worked out.)
+        if self.crosses(frames) {
+            return None;
+        }
         let facing = self.facing(frames);
         let sits = self.geometry(frames);
         if sits.distance + self.apart() * aside <= self.base_distance() {
