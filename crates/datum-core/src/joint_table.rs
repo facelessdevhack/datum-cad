@@ -104,6 +104,11 @@ pub struct JointTable {
 }
 
 impl MechKind {
+    pub(crate) fn motion(self, joint: usize, way: Motion) -> Option<crate::ir::MotionRef> {
+        let component = self.table().motions().iter().position(|&m| m == way)?;
+        Some(crate::ir::MotionRef { joint, component })
+    }
+
     pub(crate) fn pair_call(name: &str) -> Option<Self> {
         [Self::Pivot, Self::Slide, Self::Rail, Self::Rest]
             .into_iter()
@@ -267,6 +272,14 @@ impl JointTable {
         self.law == Law::Axes
             && self.motions().get(component).is_some_and(|m| m.angular())
             && self.middle_turn() != Some(component)
+    }
+
+    pub(crate) fn straight_travel(self) -> bool {
+        self.law == Law::Axes && self.axial_travel()
+    }
+
+    pub(crate) fn axial_travel(self) -> bool {
+        self.motions() == [Along(2)]
     }
 
     pub(crate) fn axial_turn(self) -> bool {

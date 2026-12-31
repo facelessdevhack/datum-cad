@@ -1,0 +1,42 @@
+// The input rolls a vertical rack. A sliding helix turns the shaft of two jaws.
+// All pitch radii are 6 mm. Joint 2 is held still while joint 0 turns.
+struct Seat { d: Length }
+fn mark() -> Solid { return cylinder(2mm, 1mm, datum_z()); }
+fn rack(side: Count) -> Solid {
+    let path = segment_path((-20mm, 0mm, 0mm), 0deg, [path_line(40mm)]);
+    let t = 4 * 3.14159265358979mm;
+    return rack_along(path, 1mm, 20deg, 4mm, (side * 6.2mm, 2mm), (-side, 0), 20mm - t, 20mm + t);
+}
+fn cog() -> Solid {
+    return rotate(spur_gear(1mm, 12, 20deg, 4mm), 0, 0, 1, 15deg);
+}
+fn main() {
+    process fdm;
+    let base = box(10mm, 10mm, 1mm);
+    let pin = Seat { d: 2mm };
+    let hole = Seat { d: 2.6mm };
+    let input = rotate(cog(), 0, 1, 0, -90deg);
+    let sled = rotate(rack(1), 0, 1, 0, -90deg);
+    let axis = rotate(mark(), 0, 1, 0, -90deg);
+    pivot(provide(base.post, pin, axis), provide(input.hub, hole, axis), -1rad, 1rad, 0rad);
+    rail(provide(base.guide, pin, mark()), provide(sled.rail, hole, mark()), -6mm, 6mm);
+    rack_drive(sled, input);
+
+    let sliding = move(helical_gear(1mm, 12, 20deg, 8mm, -15deg), 12.1mm, 0mm, 4mm);
+    let helix = move(rotate(helical_gear(1mm, 12, 20deg, 8mm, 15deg), 0, 0, 1, 15deg), 0mm, 0mm, 4mm);
+    let spur = cog();
+    let shaft = fuse(helix, spur);
+    let post = move(mark(), 12.1mm, 0mm, 4mm);
+    pivot(provide(sled.axle, pin, post), provide(sliding.hub, hole, post), -0.1rad, 0.1rad, 0rad);
+    pivot(provide(base.axle, pin, mark()), provide(shaft.hub, hole, mark()), -1rad, 1rad);
+    gear_drive(helix, sliding);
+
+    let left = rack(1);
+    let right = rack(-1);
+    let guide = rotate(mark(), 0, 1, 0, 90deg);
+    rail(provide(base.l, pin, guide), provide(left.rail, hole, guide), -6mm, 6mm);
+    rail(provide(base.r, pin, guide), provide(right.rail, hole, guide), -6mm, 6mm);
+    rack_drive(left, spur);
+    rack_drive(right, spur);
+    emit assembly(base, shaft, left, right, input, sled, sliding);
+}

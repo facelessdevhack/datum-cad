@@ -350,16 +350,33 @@ impl Drag {
         if !self.valid_coordinates(&q) {
             return None;
         }
-        self.walk.couple(&self.design, &mut q);
+        self.walk.couple(&self.design, &mut q)?;
         let members = self.walk.place(&self.design, &q);
         for f in &self.followers {
-            let driven = self.walk.couplings.iter().any(|c| c.pivot == f.joint);
-            if driven {
+            if self.walk.followers_of(f.joint).next().is_some()
+                && self.design.mech_joints[f.joint]
+                    .kind
+                    .table()
+                    .motions()
+                    .len()
+                    == 1
+            {
                 continue;
             }
             let before = near.and_then(|n| n.get(f.joint));
             if let Some(read) = self.read(f, &members, before.map(Vec::as_slice)) {
-                q[f.joint] = read;
+                for (component, (v, x)) in q[f.joint].iter_mut().zip(read).enumerate() {
+                    if self
+                        .walk
+                        .coupling(MotionRef {
+                            joint: f.joint,
+                            component,
+                        })
+                        .is_none()
+                    {
+                        *v = x;
+                    }
+                }
             } else if self.design.mech_joints[f.joint]
                 .kind
                 .table()
@@ -368,7 +385,7 @@ impl Drag {
                 return None;
             }
         }
-        self.valid_coordinates(&q).then_some(Pose {
+        (self.valid_coordinates(&q) && q.iter().flatten().all(|v| v.is_finite())).then_some(Pose {
             coordinates: q,
             members,
         })

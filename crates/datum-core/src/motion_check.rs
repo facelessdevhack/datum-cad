@@ -149,6 +149,33 @@ pub use springs::SpringRange;
 pub use statics::StaticsRange;
 pub use undecided::Undecided;
 
+/// The analytical travel bound (mm) before the fallback to sampled poses, for kernel tests.
+#[doc(hidden)]
+pub fn test_travel_bound(
+    design: &Design,
+    graph: &AssemblyGraph,
+    boxes: &[Option<BBox>],
+    driver: usize,
+    [moving, fixed]: [usize; 2],
+    [a, b]: [f64; 2],
+) -> Option<f64> {
+    design.mech_joints.get(driver)?;
+    let pose = crate::assembly::solve(design, graph);
+    let path = PathSweep::of_mechanism(
+        design,
+        graph,
+        (&pose.placements, boxes),
+        &pose.coords,
+        (driver, &[driver]),
+        &|_| false,
+        false,
+    );
+    Some(
+        path.between(moving, fixed, path.span(a, b).as_ref())?
+            .travel,
+    )
+}
+
 /// One pair's verdict over one sweep.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairMotion {
@@ -425,10 +452,12 @@ fn initial_samples(
 fn geared_samples(
     design: &Design,
     graph: &AssemblyGraph,
-    j: usize,
+    driver: impl Into<MotionRef>,
     qs: Vec<f64>,
 ) -> (Vec<f64>, Option<String>) {
-    let (run, bend) = along::fastest(design, graph, j);
+    let driver = driver.into();
+    let j = driver.joint;
+    let (run, bend) = along::fastest(design, graph, driver);
     if run <= 0.0 && bend <= 0.0 {
         return (qs, None);
     }
@@ -1420,13 +1449,17 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             let own = (&handles[..], &world_boxes[..], &local_boxes[..]);
             let mut all = hardware.with(own, &base_pl, (&names, &nuts), backend);
             all.bodies.samples *= drive.laps;
-            let set: Vec<usize> = fixed.iter().map(|f| f.0).chain([j]).collect();
+            let set: Vec<usize> = fixed
+                .iter()
+                .map(|&(joint, component, _)| MotionRef { joint, component }.slot(design))
+                .chain([slot])
+                .collect();
             let mut path = PathSweep::of_mechanism(
                 design,
                 graph,
                 (&base_pl, &all.around),
                 &base_solved.coords,
-                (j, &set),
+                (driver, &set),
                 &held,
                 finished.is_some(),
             );

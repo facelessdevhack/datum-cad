@@ -6,6 +6,7 @@
 //! `mechanism::retention_view` when printed threads are present) and runs with the
 //! Python GIL released (`py.detach`).
 
+use datum_core::gear_drive::meshing::Meshed;
 use std::collections::{BTreeMap, BTreeSet};
 
 use datum_core::accessibility::{self, AccessibilityReport, Reach};
@@ -1205,7 +1206,7 @@ pub(crate) fn run_accessibility(
     (py_report, access, covered)
 }
 
-/// What the motion report says beside its sweeps: the teeth of every `gear_drive`, and the trains of gears that were
+/// What the motion report says beside its sweeps: the teeth of every `gear_drive` and `rack_drive`, and the trains of gears that were
 /// not turned. Each is a line, and a diagnostic where it is no pass.
 pub(crate) fn gear_findings(
     scoped: &Design,
@@ -1214,13 +1215,16 @@ pub(crate) fn gear_findings(
 ) -> Vec<(String, Option<Diagnostic>)> {
     let teeth = motion.teeth.iter().map(|t| {
         let [a, b] = t.members.map(|m| member_name(names, m));
-        let line = format!("gears {}: `{a}` and `{b}` — {}", t.status.tag(), t.detail);
+        let (what, span) = match t.drive {
+            Meshed::Gears(k) => ("gears", scoped.gear_drives.get(k).map(|d| d.span)),
+            Meshed::Rack(k) => ("rack", scoped.rack_drives.get(k).map(|d| d.span)),
+        };
+        let line = format!("{what} {}: `{a}` and `{b}` — {}", t.status.tag(), t.detail);
         let found = match t.status {
             Status::Pass => None,
             Status::Fail => t.error(scoped),
             Status::Indeterminate => {
-                let drive = scoped.gear_drives.get(t.drive);
-                let span = drive.map_or(datum_core::span::Span::new(0, 0), |d| d.span);
+                let span = span.unwrap_or(datum_core::span::Span::new(0, 0));
                 Some(Diagnostic::warning(line.clone(), span))
             }
         };

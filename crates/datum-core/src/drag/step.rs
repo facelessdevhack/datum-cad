@@ -78,15 +78,22 @@ impl Drag {
         &self,
         at: &Pose,
         unknowns: &Unknowns,
-        mut seen: impl FnMut(usize, &[Option<Transform>]),
+        mut seen: impl FnMut(usize, &[Option<Transform>], f64),
     ) {
         let mut q = at.coordinates.clone();
         let mut members = at.members.clone();
         for (k, (&of, reach)) in unknowns.of.iter().zip(&unknowns.reach).enumerate() {
-            let both = (&at.members[..], &mut members[..]);
-            (self.walk).nudged(&self.design, &mut q, (of, reach, FD_STEP), both, |m| {
-                seen(k, m)
-            });
+            for by in [FD_STEP, -FD_STEP] {
+                let both = (&at.members[..], &mut members[..]);
+                if self
+                    .walk
+                    .nudged(&self.design, &mut q, (of, reach, by), both, |m| {
+                        seen(k, m, by)
+                    })
+                {
+                    break;
+                }
+            }
         }
     }
 
@@ -132,7 +139,7 @@ impl Drag {
             })
             .collect();
         if !followers.is_empty() {
-            self.each_nudged(at, unknowns, |k, members| {
+            self.each_nudged(at, unknowns, |k, members, by| {
                 for f in &followers {
                     let before = &at.coordinates[f.joint];
                     let Some(moved) = self.read(f, members, Some(before)) else {
@@ -144,7 +151,7 @@ impl Drag {
                         .zip(moved.iter().zip(before))
                     {
                         if let Some(row) = out.get_mut(&s) {
-                            let slope = (v - value) / FD_STEP * self.weight(s);
+                            let slope = (v - value) / by * self.weight(s);
                             if slope.abs() > ROUNDING {
                                 row[k] = slope / unknowns.weight[k];
                             }
@@ -263,9 +270,9 @@ impl Drag {
             member.map(|m| Vector3::from(m.apply(grab.point)))
         };
         let was = place(&at.members);
-        self.each_nudged(at, unknowns, |k, members| {
+        self.each_nudged(at, unknowns, |k, members, by| {
             if let (Some(is), Some(was)) = (place(members), was) {
-                let moved = (is - was) / FD_STEP;
+                let moved = (is - was) / by;
                 let sure = moved.map(|v| if v.abs() > ROUNDING { v } else { 0.0 });
                 slope.set_column(k, &(sure / unknowns.weight[k]));
             }

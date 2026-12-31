@@ -15,8 +15,9 @@ const MOST_TOUCHES: usize = 1_000_000;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Hold {
     /// All the way. A pair of teeth touches over so many pitches, the mean of all pairs on the way: the contact ratio.
-    /// Tips touch up to `early` mm (along the pitch circles) before the flanks would.
-    Whole { ratio: f64, early: f64 },
+    /// Tips touch up to `early` mm (along the pitch circles) before the flanks would, and where no flanks touch the driven
+    /// gear lags by up to `lag` mm.
+    Whole { ratio: f64, early: f64, lag: f64 },
     /// Not all the way: the gap that is nearest to where the gears are drawn.
     Gap(Gap),
     /// They cannot turn: what the message says.
@@ -25,15 +26,32 @@ pub(crate) enum Hold {
     TooMany,
 }
 
+/// What is asked of the teeth of two finished gears.
+#[derive(Clone, Copy)]
+pub(super) struct Ask {
+    /// The way of the first gear (rad; `None`: any angle).
+    pub(super) turn: Option<[f64; 2]>,
+    /// How much width (mm) the teeth that touch at one time have to share.
+    pub(super) least: f64,
+    pub(super) wanted: Wanted,
+    /// How far (mm along the line of contact) the driven gear may be behind.
+    pub(super) lag: f64,
+}
+
 /// Which of the gaps on a way is asked for.
 #[derive(Clone, Copy)]
 pub(super) enum Wanted {
     /// The nearest to where the gears are drawn.
     Nearest,
+    /// The longest one, with what of it lies up to [`BEYOND`] past the ends of the way.
     Longest,
 }
 
-/// A stretch of the way on which too little of the teeth touches.
+/// How far (tooth pitches) a gap is followed past the end of the way that it reaches into. A longer one lets a tooth past the
+/// next one of the mate ([`GearDrive::off_held`]).
+const BEYOND: f64 = 0.5;
+
+/// A stretch of the way on which too little of the teeth touches, with the driven gear behind by as much as is asked.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Gap {
     /// Where it begins, as the turn (rad) of the first gear about its own `+Z` from where it is drawn.
@@ -184,9 +202,13 @@ pub(super) trait Passing {
     fn pair(&self, step: i64) -> [i64; 2];
     /// Which flank of a tooth it is, on either gear.
     fn sides(&self) -> [usize; 2];
-    /// Where two flanks touch, wherever on the line; for teeth that touch over some width counted from where the pair passes
-    /// height 0 of the first gear.
-    fn touches(&self, of: [&Flank; 2]) -> Vec<Touch>;
+    /// Two flanks as [`Self::touches`] takes them.
+    type Met;
+    fn met(&self, of: [&Flank; 2]) -> Self::Met;
+    /// Where two flanks touch, wherever on the line, with the second gear up to `lag` mm (along the line) behind; for teeth
+    /// that touch over some width counted from where the pair passes height 0 of the first gear. `beside`: the pair that
+    /// comes before and the one behind it: the edge of a tooth pushes on only up to the next pair.
+    fn touches(&self, met: &Self::Met, lag: f64, beside: Option<[&Self::Met; 2]>) -> Vec<Touch>;
     /// Where the two gears are touched by drawn flanks (`whole`) that have run on to `at`.
     fn spots(&self, whole: &[Touch], at: f64) -> Option<[Spot; 2]>;
     /// Whether gear `side` has enough of its flank over the radii of `strip` for a touch at `spot`.
@@ -197,12 +219,17 @@ pub(super) trait Passing {
 
 impl GearDrive {
     /// The contact ratio ([`Hold::Whole`]) and the gap that is `wanted`: where the teeth share less than `least` mm of
-    /// width. `None`: too much to look at.
-    pub(super) fn held(
+    /// width with the driven gear up to `lag` mm (along the line of contact) behind. `None`: too much to look at.
+    pub(super) fn held<P: Passing>(
         &self,
-        line: &impl Passing,
+        line: &P,
         flanks: [&Flanks; 2],
-        (turn, least, wanted): (Option<[f64; 2]>, f64, Wanted),
+        Ask {
+            turn,
+            least,
+            wanted,
+            lag,
+        }: Ask,
     ) -> Option<(f64, Option<Gap>)> {
         let teeth = self.gears.map(|g| i64::from(g.teeth.max(1)));
         let common = gcd(teeth[0].into(), teeth[1].into());
@@ -211,9 +238,13 @@ impl GearDrive {
         // How far the flanks of the first gear run on along the line. Either gear may be the one that stands as the ranges
         // say: the first one is then ahead by as much as its flank is away from the other one's.
         let behind: f64 = self.gears.iter().map(|g| g.stands_back()).sum();
-        let ahead = apart.max(0.0) + behind + ON_GEAR_MM;
+        let ahead = apart.max(0.0) + behind + lag + ON_GEAR_MM;
         let half = 0.5 * around as f64 * pitch;
-        let (from, to) = match turn {
+        let beyond = match wanted {
+            Wanted::Longest => BEYOND * pitch,
+            Wanted::Nearest => 0.0,
+        };
+        let way = match turn {
             Some(turn) => {
                 let ends = turn.map(|t| line.rate() * t);
                 let lo = ends[0].min(ends[1]) + apart.min(0.0) - ON_GEAR_MM;
@@ -226,10 +257,12 @@ impl GearDrive {
             }
             None => (-half, half),
         };
+        let (from, to) = (way.0 - beyond, way.1 + beyond);
         // The pair that passes the line `step` pitches after the first one touches it at `first + step · pitch` where the
         // flanks have run on by 0.
         let drawn = self.gears.map(|gear| Flanks::drawn(&gear));
-        let whole = line.touches([&drawn[0].kinds[0], &drawn[1].kinds[0]]);
+        let whole = line.met([&drawn[0].kinds[0], &drawn[1].kinds[0]]);
+        let whole = line.touches(&whole, 0.0, None);
         let zone = [
             whole.iter().map(|t| t.at[0]).fold(f64::INFINITY, f64::min),
             whole
@@ -237,9 +270,11 @@ impl GearDrive {
                 .map(|t| t.at[3])
                 .fold(f64::NEG_INFINITY, f64::max),
         ];
+        // (An edge pushes on by less than a pitch.)
+        let more = if lag > 0.0 { pitch } else { 0.0 };
         let steps = [
-            (zone[0] - first - to) / pitch,
-            (zone[1] - first - from) / pitch,
+            (zone[0] - more - first - to) / pitch,
+            (zone[1] + more - first - from) / pitch,
         ];
         if !(steps[1] - steps[0]).is_finite() || steps[1] - steps[0] > MOST_TOUCHES as f64 {
             return None;
@@ -257,14 +292,22 @@ impl GearDrive {
                 flanks[1].of.get(m)?[sides[1]],
             ])
         };
-        let mut known: BTreeMap<[usize; 2], (Vec<Touch>, f64)> = BTreeMap::new();
+        let mut met: BTreeMap<[usize; 2], P::Met> = BTreeMap::new();
+        for step in steps.start() - 1..=steps.end() + 1 {
+            let kinds = kinds_of(step)?;
+            met.entry(kinds).or_insert_with(|| {
+                line.met([&flanks[0].kinds[kinds[0]], &flanks[1].kinds[kinds[1]]])
+            });
+        }
+        let mut known: BTreeMap<[[usize; 2]; 3], (Vec<Touch>, f64)> = BTreeMap::new();
         let mut all: Vec<Touch> = Vec::new();
         let (mut pairs, mut length) = (0u32, 0.0);
         for step in steps.clone() {
-            let kinds = kinds_of(step)?;
+            // (A pair takes over from the one that is a step farther on the line, and hands on to the one a step back.)
+            let kinds = [kinds_of(step + 1)?, kinds_of(step)?, kinds_of(step - 1)?];
             let (there, long) = known.entry(kinds).or_insert_with(|| {
-                let of = [&flanks[0].kinds[kinds[0]], &flanks[1].kinds[kinds[1]]];
-                let there = line.touches(of);
+                let [before, own, behind] = kinds.map(|k| &met[&k]);
+                let there = line.touches(own, lag, Some([before, behind]));
                 let long = length_of(&there);
                 (there, long)
             });
@@ -288,7 +331,8 @@ impl GearDrive {
             Wanted::Nearest => (-g[1]).max(0.0),
         };
         let gaps = too_little(all, [from, to], least);
-        let nearest = gaps.into_iter().min_by(|a, b| near(a).total_cmp(&near(b)));
+        let gaps = gaps.into_iter().filter(|g| g[1] > way.0 && g[0] < way.1);
+        let nearest = gaps.min_by(|a, b| near(a).total_cmp(&near(b)));
         let gap = nearest.map(|g| {
             let middle = 0.5 * (g[0] + g[1]);
             let begins = if g[0] > 0.0 { g[0] } else { g[1].min(0.0) };

@@ -11,7 +11,7 @@ use super::{CLOSED_MM, DEPENDENT, RANGE_SLACK};
 use crate::assembly::AssemblyGraph;
 use crate::ir::Design;
 use crate::joints::{JointSource, SetBy};
-use crate::mechanism::{coordinate_count, wrap_angle, EdgeMotion, FastWalk, FD_STEP};
+use crate::mechanism::{coordinate_count, wrap_angle, EdgeMotion, FastWalk};
 
 /// What all movement costs beside the distance to the pointer, so that no more moves than has to.
 const MOVE_COST: f64 = 1e-6;
@@ -55,7 +55,10 @@ impl Drag {
         let zero: Coordinates = (design.mech_joints.iter())
             .map(|m| vec![0.0; coordinate_count(m.kind)])
             .collect();
-        let walk = FastWalk::build(&free, graph, &zero);
+        let given: Vec<_> = (0..design.slot_count())
+            .filter(|&s| design.motion_coordinate(s).at.is_some())
+            .collect();
+        let walk = FastWalk::led_by(&free, graph, &zero, &given);
         let above = edges_above(&walk, graph.parts.len());
         let loops: Vec<Vec<usize>> = (walk.cuts.iter())
             .map(|c| only_in_one(&above[c.member_a], &above[c.member_b]))
@@ -108,11 +111,17 @@ impl Drag {
             };
             let kind = drag.design.mech_joints[joint].kind;
             let rest = kind.table().support;
-            let driven = drag.walk.couplings.iter().any(|c| c.pivot == joint);
-            if driven || (rest && !every_rest && !sliding.contains(&joint)) {
+            if rest && !every_rest && !sliding.contains(&joint) {
                 continue;
             }
             for component in 0..coordinate_count(kind) {
+                if drag
+                    .walk
+                    .coupling(crate::ir::MotionRef { joint, component })
+                    .is_some()
+                {
+                    continue;
+                }
                 let turns = kind.angular(component);
                 drag.unknowns.of.push((joint, component));
                 drag.unknowns.reach.push(drag.walk.reach(joint));
@@ -257,10 +266,14 @@ impl Drag {
     fn find_blocks(&mut self, loops: &[Vec<usize>]) {
         // By joint, the first unknown of each joint it moves with: its own, or those it follows.
         let own = |joint: usize| -> Vec<usize> {
-            let follower = self.walk.couplings.iter().find(|c| c.pivot == joint);
-            let joints = follower.map_or(vec![joint], |c| c.sources().collect());
-            let first = |j: &usize| self.unknowns.of.iter().position(|(k, _)| k == j);
-            joints.iter().filter_map(first).collect()
+            let sources = self
+                .walk
+                .followers_of(joint)
+                .flat_map(|c| c.sources().map(|m| m.joint));
+            std::iter::once(joint)
+                .chain(sources)
+                .filter_map(|j| self.unknowns.of.iter().position(|(k, _)| *k == j))
+                .collect()
         };
         let mut in_loop: Vec<Vec<usize>> = Vec::new();
         for edges in loops {
@@ -302,7 +315,7 @@ impl Drag {
             join(unknowns);
         }
         for c in &self.walk.couplings {
-            join(&own(c.pivot));
+            join(&own(c.follower.joint));
         }
         // Where a joint is: with its own unknown, or in the loop it closes.
         let with = |joint: usize| -> Option<usize> {
@@ -400,7 +413,7 @@ impl Drag {
         let beside = self.linear(&aside, &scope.unknowns, joints);
         let free_beside = self.freedom(&beside);
 
-        let driven = |j: usize| self.walk.couplings.iter().any(|c| c.pivot == j);
+        let driven = |j: usize| self.walk.coupling(self.design.motion_ref(j)).is_some();
         let named = |j: usize| parameters.get(j).copied().flatten();
         let (first, then): (Vec<usize>, Vec<usize>) = (joints.iter().copied())
             .filter(|&j| !driven(j))
@@ -483,7 +496,7 @@ impl Drag {
         held.iter().for_each(|j| {
             moves(j);
         });
-        let follows = |j: usize| self.walk.couplings.iter().any(|c| c.pivot == j);
+        let follows = |j: usize| self.walk.coupling(self.design.motion_ref(j)).is_some();
         (joints.iter().copied())
             .filter(|&j| !held.contains(&j) && !follows(j))
             .filter(moves)
@@ -510,14 +523,14 @@ impl Drag {
             };
             let per_row = freedom * back;
             let mut moves: BTreeMap<usize, DMatrix<f64>> = BTreeMap::new();
-            self.each_nudged(pose, unknowns, |k, nudged| {
+            self.each_nudged(pose, unknowns, |k, nudged, by| {
                 for &e in &unknowns.reach[k].edges {
                     let m = self.walk.tree[e].child;
                     let (Some(Some(was)), Some(Some(is))) = (pose.members.get(m), nudged.get(m))
                     else {
                         continue;
                     };
-                    let slope = |is: f64, was: f64| (is - was) / FD_STEP / unknowns.weight[k];
+                    let slope = |is: f64, was: f64| (is - was) / by / unknowns.weight[k];
                     let moved =
                         (moves.entry(m)).or_insert_with(|| DMatrix::zeros(12, unknowns.len()));
                     for i in 0..3 {
@@ -615,7 +628,7 @@ fn followers(walk: &FastWalk) -> Vec<Follower> {
             from_is_a,
             f_from,
             f_to,
-        } if walk.couplings.iter().any(|c| c.pivot == *joint) => {
+        } if walk.followers_of(*joint).next().is_some() => {
             let (from, to) = ((e.parent, *f_from), (e.child, *f_to));
             let (a, b) = if *from_is_a { (from, to) } else { (to, from) };
             Some(Follower {

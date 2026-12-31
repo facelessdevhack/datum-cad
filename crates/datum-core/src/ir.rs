@@ -2270,6 +2270,14 @@ impl From<usize> for MotionRef {
 }
 
 impl MotionRef {
+    pub(crate) fn get<T>(self, q: &[Vec<T>]) -> Option<&T> {
+        q.get(self.joint)?.get(self.component)
+    }
+
+    pub(crate) fn get_mut<T>(self, q: &mut [Vec<T>]) -> Option<&mut T> {
+        q.get_mut(self.joint)?.get_mut(self.component)
+    }
+
     /// The part after `#` in a report. A single coordinate keeps the joint's number.
     pub fn number(self, design: &Design) -> String {
         let mut number = self.joint.to_string();

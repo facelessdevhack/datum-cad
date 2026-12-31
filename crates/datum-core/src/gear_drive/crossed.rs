@@ -10,7 +10,7 @@
 //! same module `m · cos β` and pressure angle `atan(tan α · cos β)`. Play and phase are lengths in that plane.
 
 use super::flanks::{Flank, Flanks, Strip};
-use super::held::{Gap, Hold, Passing, Spot, Touch, Wanted};
+use super::held::{Ask, Gap, Hold, Passing, Spot, Touch, Wanted};
 use super::parallel::{wrap, FLATS, RUN_OUT_MM};
 use super::tips::{Body, Stands, Tips};
 use super::{Gear, GearDrive, Misfit, Pitch, ON_GEAR_MM};
@@ -426,7 +426,7 @@ impl GearDrive {
                 return Hold::Blocked(NO_LINE.into());
             };
             for way in &ways {
-                let Some((mean, found)) = self.held(way, flanks, (turn, TOUCHES, Wanted::Nearest))
+                let Some((mean, found)) = self.held(way, flanks, asked(turn, Wanted::Nearest))
                 else {
                     return Hold::TooMany;
                 };
@@ -439,7 +439,11 @@ impl GearDrive {
         }
         match gap {
             Some(gap) => Hold::Gap(gap),
-            None => Hold::Whole { ratio, early },
+            None => Hold::Whole {
+                ratio,
+                early,
+                lag: 0.0,
+            },
         }
     }
 
@@ -488,7 +492,7 @@ impl GearDrive {
                 // (A gear that slides moves its flanks along the line as a turn does.)
                 let more = way.line.moved_by(slid) / way.line.rate[0].abs();
                 let turn = turn.map(|[lo, hi]| [lo - more, hi + more]);
-                let ask = (turn, TOUCHES, Wanted::Longest);
+                let ask = asked(turn, Wanted::Longest);
                 let (_, found) = self.held(way, [&lasting[0], &lasting[1]], ask)?;
                 if found.is_some() {
                     return Some(found);
@@ -623,6 +627,17 @@ const NO_LINE: &str =
 const TOUCH: f64 = 1.0;
 const TOUCHES: f64 = 0.5 * TOUCH;
 
+/// (Where the edge of a tooth pushes on it touches beside the line, and how far the driven gear lags there is not worked out:
+/// flanks have to touch all along.)
+fn asked(turn: Option<[f64; 2]>, wanted: Wanted) -> Ask {
+    Ask {
+        turn,
+        least: TOUCHES,
+        wanted,
+        lag: 0.0,
+    }
+}
+
 impl Line {
     /// How far (mm) the flanks move along the line at most while each gear slides over `slid` along its own axis.
     fn moved_by(&self, slid: [[f64; 2]; 2]) -> f64 {
@@ -649,6 +664,8 @@ impl InTouch {
 }
 
 impl Passing for InTouch {
+    type Met = Vec<Touch>;
+
     fn pitch(&self) -> f64 {
         self.line.pitch
     }
@@ -674,7 +691,7 @@ impl Passing for InTouch {
         self.line.sides
     }
 
-    fn touches(&self, of: [&Flank; 2]) -> Vec<Touch> {
+    fn met(&self, of: [&Flank; 2]) -> Vec<Touch> {
         let there = |side: usize| {
             let on = |s: &Strip| {
                 let over = self.line.over(side, s.r);
@@ -693,6 +710,10 @@ impl Passing for InTouch {
             width: TOUCH,
         };
         both.filter(|s| s[0] < s[1]).map(touch).collect()
+    }
+
+    fn touches(&self, met: &Vec<Touch>, _: f64, _: Option<[&Vec<Touch>; 2]>) -> Vec<Touch> {
+        met.clone()
     }
 
     fn spots(&self, whole: &[Touch], at: f64) -> Option<[Spot; 2]> {

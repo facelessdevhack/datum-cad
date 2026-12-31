@@ -367,6 +367,8 @@ pub struct AssemblyGraph {
     pub dangling: Vec<usize>,
     /// The `gear_drive`s that it has a gear of.
     pub gears: Vec<crate::seating::GearSeat>,
+    /// The `rack_drive`s that it has the rack or the pinion of.
+    pub racks: Vec<crate::path_rail::seat::RackSeat>,
     /// By member, for those that the source has in a group which is moved as a whole.
     pub stands: BTreeMap<usize, Stand>,
     /// By interface the shape that it is on here, where that is not the one of [`Design::interfaces`]
@@ -519,6 +521,7 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
     };
     let mut graph = crate::seating::connect(design, roots, members);
     graph.gears = crate::seating::gear_seats(design, &graph);
+    graph.racks = crate::path_rail::seat::rack_seats(design, &graph);
     graph
 }
 
@@ -1957,11 +1960,9 @@ pub(crate) fn connector_frame_diagnostics(
         }
     }
     diags.extend(crate::mechanism::range_diagnostics(design, graph, solved));
-    if !design.rack_drives.is_empty() {
-        diags.extend(crate::mechanism::rack_drive_diagnostics(
-            design, graph, solved,
-        ));
-    }
+    diags.extend(crate::mechanism::rack_drive_diagnostics(
+        design, graph, solved,
+    ));
     diags.extend(crate::mechanism::gears::diagnostics(design, graph, solved));
     diags
 }
