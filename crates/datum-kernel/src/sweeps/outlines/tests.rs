@@ -82,15 +82,27 @@ fn a_sound_loft_is_built() {
     }
 }
 
-/// A gear is made of 64 layers at most. One that turns by half a turn in each has no body between them.
+/// A gear has a layer for every 0.12 rad that it turns, and is never drawn with fewer: 5120 layers are the most.
+///
+/// By hand: half way up a layer that turns by `a` every point of the outline is `cos(a / 2)` times as far out, and Simpson's
+/// rule is exact for the volume.
 #[test]
-fn a_gear_that_turns_by_half_a_turn_in_each_layer_is_refused() {
+fn a_gear_has_all_the_layers_that_its_turn_needs_or_is_refused() {
     let square = [-10.0, -10.0, 10.0, -10.0, 10.0, 10.0, -10.0, 10.0];
-    let gear = |twist: f64| {
-        empty_ctx()
-            .pin_mut()
-            .gear_prism(&square, 10.0, twist)
-            .is_ok()
+    let mut c = empty_ctx();
+    let mut gear = |twist: f64| {
+        let mut c = c.pin_mut();
+        let made = c.gear_prism(&square, 10.0, twist)?;
+        c.volume(made)
     };
-    assert!(!gear(64.0 * std::f64::consts::PI) && gear(0.5));
+    for (twist, layers) in [(0.5, 5.0), (64.0 * std::f64::consts::PI, 1676.0)] {
+        let middle = 400.0 * f64::cos(0.5 * twist / layers).powi(2);
+        let right = 10.0 / 6.0 * (2.0 * 400.0 + 4.0 * middle);
+        let got = gear(twist).unwrap();
+        assert!(
+            (got - right).abs() < 1e-6 * right,
+            "{twist}: {got}, right is {right}"
+        );
+    }
+    assert!(gear(5121.0 * 0.12).is_err());
 }
