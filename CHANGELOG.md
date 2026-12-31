@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.47.2.2] - 2026-12-30
+
+### Fixed
+
+- **`swept_volume` of a scan with clearance comes out in more directions**: with `0.3mm` a scan of 15,917 faces did in 34 of 37 directions tried. Borders
+  no longer cross beside a loosely cut flat face, a border does not run past its corner and back, and the two borders of a wall are compared at the same
+  place of it.
+- A patch that does not go on at one of its corners no longer refuses the volume with a fault near "NaN NaN NaN".
+
 ## [0.47.2.1] - 2026-12-30
 
 ### Fixed

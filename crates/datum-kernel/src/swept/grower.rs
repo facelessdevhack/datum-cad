@@ -340,7 +340,7 @@ pub(super) struct Grower {
 impl Grower {
     /// Every edge and face of `solid` moved out by `by` (mm).
     pub fn new(solid: &Shape, by: f64, splines: bool) -> Answer<Grower> {
-        let mut g = read(solid)?;
+        let mut g = read(solid, by)?;
         (g.by, g.splines) = (by, splines);
         let off = g.lay_borders()?;
         g.close = if g.faces.len() <= MANY {
@@ -916,6 +916,7 @@ impl Points {
 }
 
 struct Found {
+    room: f64,
     curve: HCurve,
     from: f64,
     to: f64,
@@ -923,7 +924,33 @@ struct Found {
     uses: Vec<Use>,
 }
 
-fn read(solid: &Shape) -> Answer<Grower> {
+/// The centre curve of a rounding at a plane must lie in that plane. Orthogonal
+/// projection of the poles bounds the displacement of the whole spline (mm).
+fn in_plane(
+    curve: &HCurve,
+    plane: &occt_geom::Plane,
+    room: f64,
+    ends: [Pnt; 2],
+) -> Answer<Option<(HCurve, [Pnt; 2])>> {
+    let occt_geom::Curve::BSpline(c) = &**curve else {
+        return Ok(None);
+    };
+    let n = Vec3::from_dir(plane.axis().direction());
+    let off = |p: &Pnt| Vec3::from_points(p, plane.location()).dot(&n);
+    let far = c.poles().iter().map(|p| off(p).abs()).fold(0.0, f64::max);
+    if far <= GAP || far > room || ends.iter().any(|p| off(p).abs() > room) {
+        return Ok(None);
+    }
+    let project = |p: Pnt| p.translated(&(n * off(&p)));
+    let mut out = c.clone();
+    for (i, &p) in c.poles().iter().enumerate() {
+        occt_parallel::tick();
+        out.set_pole(i as i32 + 1, project(p))?;
+    }
+    Ok(Some((Arc::new(out.into()), ends.map(project))))
+}
+
+fn read(solid: &Shape, by: f64) -> Answer<Grower> {
     let (mut shapes, mut known) = (IndexedMapOfShape::new(), IndexedMapOfShape::new());
     map_shapes(solid, ShapeEnum::Face, &mut shapes);
     let mut points = Points::default();
@@ -960,9 +987,24 @@ fn read(solid: &Shape) -> Answer<Grower> {
         }
         faces.push(side);
     }
+    // A vertex constrained by several different analytic surfaces cannot
+    // be projected independently onto any one of them.
+    let mut fixed = vec![None; points.at.len()];
+    let mut shared = vec![false; points.at.len()];
+    for e in &found {
+        occt_parallel::tick();
+        for u in &e.uses {
+            if faces[u.face].is_exact() {
+                for v in e.ends {
+                    shared[v] |= *fixed[v].get_or_insert(u.face) != u.face;
+                }
+            }
+        }
+    }
     let mut edges = Vec::new();
     for Found {
-        curve,
+        room,
+        mut curve,
         from,
         to,
         ends,
@@ -972,6 +1014,23 @@ fn read(solid: &Shape) -> Answer<Grower> {
         let Ok(uses) = <[Use; 2]>::try_from(uses) else {
             fail!("the part is not a closed manifold solid");
         };
+        let room = room.min(may_stray(by)).min(NEARER * by);
+        if room > GAP && !ends.iter().any(|&v| shared[v]) {
+            for side in 0..2 {
+                let Surface::Plane(f) = &*faces[uses[side].face].surface else {
+                    continue;
+                };
+                if !faces[uses[1 - side].face].is_exact() {
+                    let before = ends.map(|v| points.at[v]);
+                    if let Some((projected, after)) = in_plane(&curve, f, room, before)? {
+                        curve = projected;
+                        for (v, p) in ends.into_iter().zip(after) {
+                            points.at[v] = p;
+                        }
+                    }
+                }
+            }
+        }
         edges.push(Border {
             curve,
             from,
@@ -1054,6 +1113,9 @@ fn read_edge(edge: &Edge, points: &mut Points) -> Answer<Found> {
     }
     let ends = [points.number(&a), points.number(&b)];
     Ok(Found {
+        room: tool::tolerance_edge(edge)
+            .min(tool::tolerance_vertex(&a))
+            .min(tool::tolerance_vertex(&b)),
         curve,
         from,
         to,
@@ -1210,6 +1272,25 @@ mod tests {
     }
 
     #[test]
+    fn loose_spline_and_its_arc_centres_share_the_cut_plane() {
+        let o = Pnt::new(0.0, 0.0, 2.0);
+        let plane = occt_geom::Plane::from_pnt_dir(o, occt_gp::Dir::DZ);
+        let ends = [Pnt::new(-1.0, 0.0, 1.9999), Pnt::new(1.0, 0.0, 2.0)];
+        let poles = vec![ends[0], Pnt::new(0.0, 1.0, 2.0001), ends[1]];
+        let spline =
+            occt_geom::BSplineCurve::new(poles, vec![0.0, 1.0], vec![3, 3], 2, false).unwrap();
+        let original: HCurve = Arc::new(spline.into());
+        assert!(in_plane(&original, &plane, 0.00005, ends)
+            .unwrap()
+            .is_none());
+        let (curve, at) = in_plane(&original, &plane, 0.0002, ends).unwrap().unwrap();
+        assert_eq!(at[0], Pnt::new(-1.0, 0.0, 2.0));
+        assert_eq!(at[1], ends[1]);
+        assert_eq!(curve.d0(0.5).unwrap(), Pnt::new(0.0, 0.5, 2.0));
+        assert_eq!(original.d0(0.0).unwrap(), ends[0]);
+    }
+
+    #[test]
     fn a_patch_that_is_cut_meets_its_neighbours_too() {
         let mut ctx = empty_ctx();
         let mut ctx = ctx.pin_mut();
@@ -1234,7 +1315,7 @@ mod tests {
 
     #[test]
     fn a_border_that_runs_at_another_pace_is_laid_beside_its_edge() {
-        let mut g = read(&ball(2, 0.0)).unwrap();
+        let mut g = read(&ball(2, 0.0), 0.0).unwrap();
         let (from, to) = (g.edges[5].from, g.edges[5].to);
         let was = g.edges[5].uses[1].at.clone();
         let ahead = |t: f64| t + 0.05 * (t - from) * (to - t) / (to - from);
