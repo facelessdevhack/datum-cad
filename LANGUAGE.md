@@ -4071,9 +4071,17 @@ it a DRIVER like a slide's. It removes all but the travel (keyed: no spin). Past
 end the frame runs straight on along the end tangent (the carriage leaving its guide). Loops
 through it are solved like any joint's (the frame is smooth along the spine).
 
-**`rack_drive(rack, pinion)`** — a pinion DRIVEN by the travel along a rack: the pinion's
-`pivot` (free: no `at`) turns so that it ROLLS on the rack. `rack`
-holds exactly one `rack_along` rack (the rack itself, or the part it is fused into; one printed in pieces is one `rack_along` cut apart), `pinion`
+**`rack_drive(rack, pinion)`** couples a pinion's `pivot` and the travel along a rack.
+Either can drive. Give the driver an `at`. Without one, a pivot with a range drives the rack,
+and a free pinion follows its rail. A follower's range limits the travel that the driver may ask
+for (`E0777`). The joint that drives a sweep may also be chosen by an explicit pose.
+
+Use one call for each rack. In [the parallel gripper](examples/rack_gripper.datum) the two rails
+point along +X and the pinion turns about +Z. One radian moves the jaw on the +Y side by −6 mm
+and the other by +6 mm. Each rack uses its own pitch radius, including when two gears on one
+shaft have different modules. Two racks on one carriage must agree on its travel (`E0529`).
+
+`rack` holds exactly one `rack_along` rack (the rack itself, or the part it is fused into; one printed in pieces is one `rack_along` cut apart), `pinion`
 exactly one `spur_gear` (the gear, or the pinion part) with the rack's module and pressure angle;
 which joints it means is read in each assembly from the parts: the pinion turns on a `pivot` of the
 carriage, and the carriage travels on a `rail_along` on the rack's path. A STRAIGHT rack may also go
@@ -4083,12 +4091,14 @@ the pivot turns by `±(λ(s) − λ(s_h)) / r` — `λ` the ROLLING ADVANCE of t
 (`rolling_stations`: the pitch point's velocity projected on the frame's tangent, how far a
 pinion carried in the frame rolls without slip on the rack standing still; the rack's teeth are
 spaced by it), `r = module · teeth / 2` — in the sense that rolls it (read from the assembled
-pose). Proven on the assembled pose (`datum check`): the gear's axis lies along the rack's face
+pose). For a following carriage datum finds the station by halving the allowed interval in
+`s` until the roll agrees, counting from home and carrying whole laps through the seam. A turn
+beyond either end is refused. Proven on the assembled pose (`datum check`): the gear's axis lies along the rack's face
 width, on its pivot's axis, its centre at the pitch point's `s` — each within 0.001 mm, an angle
 by what it moves at the gear's farthest point — and `r` (plus at most half a
 module of backlash offset; closer only as far as the rack's own `backlash` keeps the flanks
 apart, together with the pinion's, and at most a quarter of the module) from the pitch line along the teeth's direction, its face over the
-rack's (`E0526`); over the `rail_along`'s whole range the pinion stays on the rack's teeth, at
+rack's (`E0526`); over the carriage's actual travel the pinion stays on the rack's teeth, at
 most half a tooth pitch past its first and last tooth,
 and the `rail_along` and the `pivot` are in one emitted assembly (both `E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
 within the backlash the centre offset and the own `backlash` of rack and pinion leave, else `E0527` (a tooth on a tooth), naming the turn
@@ -4113,7 +4123,11 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **You type no ratio.** datum reads teeth, module, distance, direction and phase from the gears as they are drawn. One
   part has to carry the axes of both: between it and each gear lies a `pivot` on the axis of that gear. It may turn itself: a
   carrier with planets, on a pivot in the axis of a ring gear that stands still. All pairs and `rack_drive`s together say how
-  the machine turns. A pivot with an `at` leads, then one with a range; the others follow. A differential has two that lead.
+  the machine turns. A joint with an `at` leads, then a pivot with a range. A differential has two that lead.
+- **Axial travel.** A `rail` or `slide` parallel to the shafts can carry a turning gear along its axis.
+  The faces must overlap by at least one module or the width of the narrower face, whichever is smaller,
+  over the entire stroke. Moving a helical gear by Δz along its own +Z adds Δz · tan(β) / r radians
+  to its turn with the mate held still. The helix angle β carries its sign.
 - **`datum check`** compares module, pressure angle and helix angle (gears beside each other: opposite hands; a gear in a ring:
   the same hand), and asks that the axes are parallel and as far apart as the pitch radii say (`center_distance(a, b)`) or up to half a module
   more, in a ring gear up to half a module less (`E0526`); that a tooth stands in a gap (`E0527`, with the turn that is
@@ -4131,7 +4145,7 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
   Low tips may leave a contact ratio below 1: the edge of a tip then pushes on up to the next pair of teeth, and the report says how far the
   driven gear lags there. Up to 0.02 modules pass, more is `E0526`, and so is a missing tooth. (On crossed shafts the ratio has to be 1 at least.)
-  A `rack_drive` is asked the same, over the range of its rail: `PASS: rack … the finished teeth hold each other over the whole way`. A
+  A `rack_drive` is asked the same over the travel reached by its train: `PASS: rack … the finished teeth hold each other over the whole way`. A
   pinion of few teeth needs some distance from its rack: 0.06 modules with 10 teeth, 0.1 with 8 (`E0526`).
   On crossed shafts, too, the finished tips have to pass the finished mate beside its flanks (a worm on a wheel of fewer than some 17
   teeth comes to its roots), and the teeth have to touch wherever the two gears slide to on their pins: a short worm with much end
@@ -4145,8 +4159,7 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   tilt in loose bores: a worm wants two bearings far apart. How much the
   teeth carry, friction, and whether a worm locks itself: datum turns the worm by its wheel in the same way as the wheel by the worm.
 - **Refused or undecided today:** a
-  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`); a pinion that moves a rack (the travel
-  turns the pinion, never the other way round); a
+  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`), a
   `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
   that load in an assembly without it).
 - **A helical gear goes in between teeth that are in already** as they lead it: it turns while it slides along its axis, right-handed

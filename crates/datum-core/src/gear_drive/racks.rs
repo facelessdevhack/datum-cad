@@ -32,6 +32,7 @@ pub(super) fn check(
         return out;
     }
     let drawn = as_drawn(design, graph);
+    let ways = crate::mechanism::gears::RackWays::of(design, graph);
     for seat in &graph.racks {
         let (Some(drive), Some(ties), Some(on)) = (
             design.rack_drives.get(seat.drive),
@@ -43,7 +44,7 @@ pub(super) fn check(
         let of = (design, graph, &drawn);
         let (status, contact_ratio, detail, off) =
             match finished(of, seat, (handles, placements), meshes, backend) {
-                Ok(teeth) => rack_teeth(design, (drive, ties), &teeth),
+                Ok(teeth) => rack_teeth(design, (drive, ties), &teeth, &ways),
                 Err(why) => (Status::Indeterminate, None, why, 0.0),
             };
         let teeth = Teeth {
@@ -166,6 +167,7 @@ fn rack_teeth(
     design: &Design,
     (drive, ties): (&RackDrive, &RackTies),
     teeth: &Finished,
+    ways: &crate::mechanism::gears::RackWays,
 ) -> (Status, Option<f64>, String, f64) {
     let Finished {
         mesh,
@@ -177,7 +179,11 @@ fn rack_teeth(
     let unknown = |why: String| (Status::Indeterminate, None, why, 0.0);
     let rail = design.mech_joints.get(ties.rail);
     let form = rail.map_or("rail", |m| m.kind.form());
-    let Some(range) = rail.and_then(|m| m.range) else {
+    let range = match ways.range(design, ties.rail) {
+        Ok(range) => range,
+        Err(why) => return unknown(why.into()),
+    };
+    let Some(range) = range else {
         return unknown(format!(
             "nobody knows how far the pinion goes along the rack: give the `{form}` the range that it has"
         ));

@@ -33,7 +33,7 @@ pub(super) struct Trains {
     pub held: BTreeMap<usize, [f64; 2]>,
     /// As the gears are drawn.
     drawn: BTreeMap<usize, [f64; 2]>,
-    /// How far (rad) a pinion may stand off its rack that is shown to be held by it, by the connector of its pivot. Those that
+    /// How far (rad) a pinion may stand off its rack that is shown to be held by it, by rack drive. Those that
     /// are held at any angle, or are out of the rack somewhere on their pin, are in neither.
     pub racks: BTreeMap<usize, f64>,
     /// The angles that its rack would give a pinion that is not shown to be held by it.
@@ -50,7 +50,7 @@ impl Rooms {
     /// slides along the first one's `+Z` seen from that one. `None`: it is not shown that they stay on their pins.
     pub(crate) fn between(&self, way: &Way) -> Option<(f64, [f64; 2])> {
         let axis = way.frames[0].z_axis();
-        let (mut aside, mut slid) = (0.0, [0.0; 2]);
+        let (mut aside, mut slid) = (0.0, way.height);
         for (j, far) in &way.pivots {
             let (moves, room) = self.0.get(j)?;
             // The way of the side of the second gear along the first one's axis.
@@ -249,7 +249,7 @@ fn on_racks(
             ..*scene
         };
         let with = |off: f64| {
-            let racks = BTreeMap::from([(ci, off)]);
+            let racks = BTreeMap::from([(seat.drive, off)]);
             turns::of(&ruled, ci, &BTreeMap::new(), &racks)
         };
         if with(0.0) == any {
@@ -282,13 +282,13 @@ fn on_racks(
             };
             let now = teeth.off((room.aside, by));
             if now <= off {
-                out.racks.insert(ci, off);
+                out.racks.insert(seat.drive, off);
                 break;
             }
             // (Never less than before: then it comes to an end.)
             (off, holds) = (now * MORE, InRack::Unshown);
         }
-        if out.racks.contains_key(&ci) {
+        if out.racks.contains_key(&seat.drive) {
             continue;
         }
         // On its pin at every angle: then the teeth need not say anything of it.

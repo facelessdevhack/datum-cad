@@ -11,7 +11,7 @@ fn turns(rows: &[&[(usize, i128)]]) -> (Vec<Follows>, Vec<Fault>) {
     };
     let (couplings, faults) = settle(&order, rows, &[]);
     (
-        couplings.into_iter().map(|c| (c.pivot, c.of)).collect(),
+        couplings.into_iter().map(|c| (c.follower, c.of)).collect(),
         faults,
     )
 }
@@ -224,7 +224,10 @@ fn which_of_two_given_poses_gives_way_is_never_chosen_silently() {
         &[row],
         &[],
     );
-    assert!(all[0].pivot == 2 && !all[0].is_held(&d, &[0, 1]), "{all:?}");
+    assert!(
+        all[0].follower == 2 && !all[0].is_held(&d, &[0, 1]),
+        "{all:?}"
+    );
 }
 
 // Value: protects=E0777 of a follower that is whole turns past its range; fails_when=its turn is read off the frames,

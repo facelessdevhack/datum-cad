@@ -74,3 +74,32 @@ fn a_jaw_on_a_plain_rail_turns_the_pinion_and_its_finger_meets_the_post() {
         assert_eq!(m.status(), Status::Pass, "{m:#?}");
     }
 }
+
+#[test]
+fn the_second_jaws_peg_hits_a_post_between_the_sixteen_steps() {
+    // Δφ = 2/16 rad gives Δx = 0.75 mm. A pair of 0.2 mm wide tabs
+    // 0.375 mm apart first meet at (0.375 - 0.2) / 6 radians.
+    let source = include_str!("../../../examples/rack_gripper.datum")
+        .replace(
+            "fuse(slide_body, rack,",
+            "fuse(slide_body, rack, move(box(0.2mm, 2mm, 2mm), -0.1mm, side * 18mm - 1mm, 5mm),",
+        )
+        .replace(
+            "fuse(floor, wall,",
+            "fuse(floor, wall, move(box(0.2mm, 0.5mm, 9mm), 0.275mm, -18.8mm, -1mm),",
+        );
+    let result = compile(&source);
+    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    let design = result.design.expect("a design");
+    let graph = datum_core::assembly::build_graph(&design);
+    let report = check_motion(&design, &graph, &mut OcctBackend::new());
+    assert_eq!(report.sweeps.len(), 1);
+    let hit = report.sweeps[0]
+        .pairs
+        .iter()
+        .find(|p| (p.a, p.b) == (0, 3))
+        .expect("base and right jaw");
+    assert_eq!(hit.status, Status::Fail, "{hit:?}");
+    let angle = hit.at.expect("a place");
+    assert!((6.0 * angle - 0.375).abs() < 0.2, "{angle}");
+}

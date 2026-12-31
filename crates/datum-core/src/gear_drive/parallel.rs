@@ -104,6 +104,36 @@ impl GearDrive {
         self.form().0.min(a).min(b)
     }
 
+    fn short_face(&self, overlap: f64) -> Option<String> {
+        let least = self.least_overlap();
+        if overlap < (least - ON_GEAR_MM).max(0.5 * least) {
+            return Some(match overlap > 0.0 {
+                true => format!(
+                    "the faces of the gears overlap by {:.4}mm along the axis, less than the {least:.4}mm that \
+                     they need (a module, or the narrower face): move one gear along its axis",
+                    overlap
+                ),
+                false => format!(
+                    "the faces of the gears are {:.4}mm apart along the axis, so no tooth meets another: move one \
+                     gear along its axis",
+                    -overlap
+                ),
+            });
+        }
+        None
+    }
+
+    /// The second gear's axial displacement along the first gear's +Z, in mm.
+    pub(crate) fn axial_misfit(&self, frames: &[Transform; 2], height: [f64; 2]) -> Option<String> {
+        height.into_iter().find_map(|by| {
+            let mut facing = self.facing(frames);
+            facing.along += by;
+            let [low, high] = self.common(&facing);
+            self.short_face(high - low)
+                .map(|why| format!("at the end of the axial travel {why}"))
+        })
+    }
+
     /// The pressure angle at which the gears work with their axes `distance` apart.
     fn working_angle(&self, distance: f64) -> f64 {
         let cos = self.nominal_distance() / distance * self.form().1.cos();
@@ -207,8 +237,8 @@ impl GearDrive {
         let tilt = dot(c, c).sqrt().atan2(dot(za, zb).abs());
 
         let facing = self.facing(frames);
-        let [low, high] = facing.height([0.0, self.gears[1].width]);
-        let overlap = high.min(self.gears[0].width) - low.max(0.0);
+        let [low, high] = self.common(&facing);
+        let overlap = high - low;
 
         // The teeth of a gear where it faces the other one, counted about its own axis: 0 where a tooth (in a ring a
         // space) stands there, half a turn where a gap does. (Helical teeth that go with each other do so at every height.)
@@ -328,23 +358,8 @@ pub(super) fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<Misfit> {
             ),
         ));
     }
-    let least = drive.least_overlap();
-    if g.overlap < (least - ON_GEAR_MM).max(0.5 * least) {
-        return Some((
-            "E0526",
-            match g.overlap > 0.0 {
-                true => format!(
-                    "the faces of the gears overlap by {:.4}mm along the axis, less than the {least:.4}mm that \
-                     they need (a module, or the narrower face): move one gear along its axis",
-                    g.overlap
-                ),
-                false => format!(
-                    "the faces of the gears are {:.4}mm apart along the axis, so no tooth meets another: move one \
-                     gear along its axis",
-                    -g.overlap
-                ),
-            },
-        ));
+    if let Some(why) = drive.short_face(g.overlap) {
+        return Some(("E0526", why));
     }
     let play = 0.5 * g.play.max(0.0);
     if g.phase.abs() > play + ON_GEAR_MM {

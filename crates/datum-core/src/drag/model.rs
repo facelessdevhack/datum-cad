@@ -52,7 +52,10 @@ impl Drag {
         let zero: Coordinates = (design.mech_joints.iter())
             .map(|m| vec![0.0; coordinate_count(m.kind)])
             .collect();
-        let walk = FastWalk::build(&free, graph, &zero);
+        let given: Vec<_> = (design.mech_joints.iter().enumerate())
+            .filter_map(|(j, m)| m.at.map(|_| j))
+            .collect();
+        let walk = FastWalk::led_by(&free, graph, &zero, &given);
         let above = edges_above(&walk, graph.parts.len());
         let loops: Vec<Vec<usize>> = (walk.cuts.iter())
             .map(|c| only_in_one(&above[c.member_a], &above[c.member_b]))
@@ -105,7 +108,7 @@ impl Drag {
             };
             let kind = drag.design.mech_joints[joint].kind;
             let rest = kind == MechKind::Rest;
-            let driven = drag.walk.couplings.iter().any(|c| c.pivot == joint);
+            let driven = drag.walk.coupling(joint).is_some();
             if driven || (rest && !every_rest && !sliding.contains(&joint)) {
                 continue;
             }
@@ -250,7 +253,7 @@ impl Drag {
     fn find_blocks(&mut self, loops: &[Vec<usize>]) {
         // By joint, the first unknown of each joint it moves with: its own, or those it follows.
         let own = |joint: usize| -> Vec<usize> {
-            let follower = self.walk.couplings.iter().find(|c| c.pivot == joint);
+            let follower = self.walk.coupling(joint);
             let joints = follower.map_or(vec![joint], |c| c.sources().collect());
             let first = |j: &usize| self.unknowns.of.iter().position(|(k, _)| k == j);
             joints.iter().filter_map(first).collect()
@@ -295,7 +298,7 @@ impl Drag {
             join(unknowns);
         }
         for c in &self.walk.couplings {
-            join(&own(c.pivot));
+            join(&own(c.follower));
         }
         // Where a joint is: with its own unknown, or in the loop it closes.
         let with = |joint: usize| -> Option<usize> {
@@ -391,7 +394,7 @@ impl Drag {
         let beside = self.linear(&aside, &scope.unknowns, joints);
         let free_beside = self.freedom(&beside);
 
-        let driven = |j: usize| self.walk.couplings.iter().any(|c| c.pivot == j);
+        let driven = |j: usize| self.walk.coupling(j).is_some();
         let named = |j: usize| parameters.get(j).copied().flatten();
         let (first, then): (Vec<usize>, Vec<usize>) = (joints.iter().copied())
             .filter(|&j| !driven(j))
@@ -474,7 +477,7 @@ impl Drag {
         held.iter().for_each(|j| {
             moves(j);
         });
-        let follows = |j: usize| self.walk.couplings.iter().any(|c| c.pivot == j);
+        let follows = |j: usize| self.walk.coupling(j).is_some();
         (joints.iter().copied())
             .filter(|&j| !held.contains(&j) && !follows(j))
             .filter(moves)
@@ -606,7 +609,7 @@ fn followers(walk: &FastWalk) -> Vec<Follower> {
             from_is_a,
             f_from,
             f_to,
-        } if walk.couplings.iter().any(|c| c.pivot == *joint) => {
+        } if walk.coupling(*joint).is_some() => {
             let (from, to) = ((e.parent, *f_from), (e.child, *f_to));
             let (a, b) = if *from_is_a { (from, to) } else { (to, from) };
             Some(Follower {

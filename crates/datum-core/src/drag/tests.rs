@@ -1385,3 +1385,20 @@ fn a_train_is_let_go_where_it_was_pulled_to() {
     let numbers = machine.let_go(&drag, &there.pose);
     assert!((first(&numbers) - 10.0).abs() < 1e-6, "{numbers:?}");
 }
+
+#[test]
+fn pulling_either_jaw_moves_the_other_back() {
+    let machine = alone(include_str!("../../../../examples/rack_gripper.datum"));
+    let drag = machine.drag();
+    assert_eq!(drag.rows().len(), 1);
+    let home = drag.home();
+    for (name, other) in [("left", "right"), ("right", "left")] {
+        let grab = machine.grab(name, [0.0; 3]);
+        let to = sight([1.5, 0.0, 0.0], ABOVE);
+        let moved = machine.pull(&drag, &home.coordinates, &grab, &to);
+        assert_eq!(moved.end, End::Reached);
+        let opposite = machine.grab(other, [0.0; 3]);
+        assert!((point(&moved.pose, &opposite)[0] + 1.5).abs() < 0.05);
+        assert!(!machine.let_go(&drag, &moved.pose).other_side);
+    }
+}

@@ -404,3 +404,45 @@ fn a_spring_beside_gears_is_refused_where_every_joint_has_its_pose() {
         ],
     );
 }
+
+#[test]
+fn a_gear_slides_along_its_shaft_while_it_turns() {
+    let source = pair(20.1, 7.5, 0.0)
+        .replace(
+            "    let b =",
+            "
+    let sled = move(box(5mm, 5mm, 1mm), 18mm, -2.5mm, 4mm);
+    rail(provide(frame.guide, Seat { d: 6mm }, pin(20.1mm, 0mm)),
+         provide(sled.guide, Seat { d: 6.6mm }, pin(20.1mm, 0mm)), -5mm, 5mm, 3mm);
+    let b =",
+        )
+        .replace("provide(frame.p1", "provide(sled.p1")
+        .replace("frame, a, b)", "frame, a, sled, b)");
+    for beta in [0.0_f64, 15.0] {
+        let src = source
+            .replace(
+                "spur_gear(1mm, n, 20deg, 6mm)",
+                "helical_gear(1mm, n, 20deg, 6mm, hand)",
+            )
+            .replace("fn cog(n:", "fn cog(hand: Angle, n:")
+            .replace("cog(16,", &format!("cog(-{beta}deg, 16,"))
+            .replace("cog(24,", &format!("cog({beta}deg, 24,"));
+        let src = if beta == 0.0 { source.clone() } else { src };
+        accepted(&src);
+        let d = compile(&src).design.expect("gear pair");
+        let g = datum_core::assembly::build_graph(&d);
+        let pose = datum_core::assembly::solve(&d, &g);
+        // z=3 mm on the 12 mm pitch radius, with the mate at rest.
+        let angle = pose.coords[2][0];
+        assert!(
+            (angle - 3.0 * beta.to_radians().tan() / 12.0).abs() < 1e-9,
+            "{angle}"
+        );
+        // Faces 6 mm wide, overlap at the worst end = 6 - 5.2 = 0.8 mm < 1 module.
+        refused(
+            &src.replace("-5mm, 5mm, 3mm", "-5mm, 5.2mm, 3mm"),
+            "E0526",
+            &["0.800", "1.000"],
+        );
+    }
+}

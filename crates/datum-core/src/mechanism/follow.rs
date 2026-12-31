@@ -255,13 +255,13 @@ impl<'a> Leg<'a> {
         mut to: Vec<Vec<f64>>,
         cuts: Vec<Option<(f64, f64)>>,
     ) -> Leg<'a> {
-        // A pivot that a rack or other gears turn is no unknown.
+        // A follower is set by the train.
         for c in &walk.couplings {
-            if let Some(f) = fixed.get_mut(c.pivot).and_then(|v| v.first_mut()) {
+            if let Some(f) = fixed.get_mut(c.follower).and_then(|v| v.first_mut()) {
                 *f = true;
             }
             for q in [&mut from, &mut to] {
-                if let Some(v) = q.get_mut(c.pivot).and_then(|v| v.first_mut()) {
+                if let Some(v) = q.get_mut(c.follower).and_then(|v| v.first_mut()) {
                     *v = 0.0;
                 }
             }

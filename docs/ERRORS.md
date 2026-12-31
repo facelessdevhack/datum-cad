@@ -1894,6 +1894,9 @@ linkage cannot reach that pose. **Fix:** check the feature positions and the dri
 
 #### E0777 — a joint is pushed out of its range (check)
 In the solved pose a ranged joint the drivers move through its loop lies outside its range.
+For a `rack_drive`, the complete travel required by the driving range must fit the following
+rail. Compare the requested travel with the stops in the message. On a curve compare the
+rolling advance available at the two ends. Shorten the driver's range or extend the guide.
 A passive living hinge can also reach the limit of its range as the applied load increases.
 The declared range supplies no reaction torque.
 
@@ -5001,7 +5004,7 @@ outside it without `at` is `E0773`.)
 `rack_drive(rack, pinion)`: the rack must hold exactly one `rack_along` rack, the pinion exactly
 one `spur_gear` (a helical gear is refused) with the rack's module and pressure angle. In each
 assembly the pinion's part must turn on a `pivot` on the gear's axis (`the pinion turns on no
-`pivot``; no `at`, and no other `rack_drive` drives it), and between the part with that pivot's
+`pivot``). A pivot may drive several racks, each named once. Between the part with that pivot's
 other side and the part of the rack there must be a joint that goes along the rack (`nothing
 moves the pinion along this rack`): on a bent path a `rail_along` on the rack's own path, the rack
 standing in the track where it was laid; past a straight rack also a `rail` parallel to it (to
@@ -5015,7 +5018,7 @@ at most half a module outward (that is backlash) or a quarter of the module inwa
 between tips and roots), an inward offset taking `2 · offset · tan α` of the own `backlash` of rack and pinion:
 `the pinion is pressed into the rack` past either; its face
 overlaps the rack's. Over the
-`rail_along`'s whole range the pinion's contact (the rack's pitch point at the carriage's `s`)
+travel reached by the carriage the pinion's contact (the rack's pitch point at the carriage's `s`)
 stays on the rack's teeth, within half a tooth pitch (π·m/2) of its first and last tooth, measured
 by the rolling advance, on a loop in the rack's own lap (it may cross the path's seam). A rack
 all round a loop whose last tooth stands one pitch before its first holds any range; if it stands
@@ -5034,6 +5037,9 @@ whole number of tooth pitches a lap, or give the mesh more backlash; emit the tr
 `gear_drive(a, b)`: each of the two solids must hold exactly one `spur_gear`, `helical_gear`, `ring_gear` or `worm` (one ring at
 most, with more teeth than the gear in it), both with the same module and pressure angle (on crossed shafts: across the teeth, see below). A solid that is CUT with a gear
 is no ring gear (draw it with `ring_gear`), and a gear made of turned copies of itself is refused as well (use `backlash`).
+A guide between the gears may carry one gear along its shaft. The same minimum face
+overlap must hold at both ends of that travel. Shorten the stroke or increase the face width
+if the message gives less overlap there.
 On the assembled pose the axes are parallel, as far apart as the two pitch radii or up to half a module more (in a ring
 gear: as their difference, or up to half a module less), the faces share at least a module of width (or the narrower
 face), and each gear sits on the axis of its own `pivot`, both pivots on one part, or on parts that are fixed to each
@@ -5108,7 +5114,7 @@ lose each other so, it is INDETERMINATE (`it is not shown that they hold each ot
 longer gears. **Fix:** keep the bore, the relief or the cut away from
 these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.
 
-The same is asked of a `rack_drive`, low tips and their lag with it: over the whole range of the `rail_along`, `rail` or `slide` the finished pinion and the
+The same is asked of a `rack_drive`, low tips and their lag with it: over the travel that the train gives the `rail_along`, `rail` or `slide` the finished pinion and the
 finished rack must have the flanks that touch, on both sides of the teeth, with a module of width in all. On a bend the
 rack's teeth are taken where they stand along the path. The message names the place of the carriage where they let go, the tooth of
 the rack by its `s` on the path, and the height on it (or the radius on the pinion) where the flank is missing. At the end of a rack only the last tooth
@@ -5173,14 +5179,15 @@ how a pinion rolls. Together they ask for something that cannot be:
 - `the two gears cannot turn: one of them stands still on the part that carries the other one's pivot`.
   **Fix:** a pivot of its own for each gear, or put the other gear on a part that turns.
 - `two ways through the train ask one gear for different turns`: two racks on one path turn their pinions, and
-  the gears between them do not fit both. The message has the drift along the way. **Fix:** other numbers of
+  the gears between them do not fit both. This also happens with two racks on the same side of one
+  carriage at different pitch radii on the same shaft. The message names the parts and gives the drift. **Fix:** other numbers of
   teeth, or take one pair apart.
 - `the other poses and racks of the train turn a pivot to 12.000°, but its at says 30.000°`. **Fix:** drop that
   `at`, or give it the angle that is named.
 - `the tooth counts of this train multiply past what is worked out exactly`. **Fix:** fewer pairs in one train.
 
-The span is that of the first `gear_drive` that is needed for it; the labels name the others. Trains that have no
-`pivot` in common are asked one by one, each once its own pairs mesh.
+The span identifies a `gear_drive` or `rack_drive` involved. Labels identify the others. Trains that have no
+joint in common are asked one by one, each once its own pairs mesh.
 
 ### Text on parts (`text_profile`, `label`, `import_font`)
 

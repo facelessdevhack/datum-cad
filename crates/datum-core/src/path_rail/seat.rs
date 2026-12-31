@@ -147,8 +147,15 @@ pub(crate) fn rack_seats(design: &Design, graph: &AssemblyGraph) -> Vec<RackSeat
     for (guessed, drive, on) in found {
         let mut ties = scene.ties(&design.rack_drives[drive], &on);
         if let Ok(new) = &ties {
-            let mut known = seats.iter().filter_map(RackSeat::tied);
-            if known.any(|t| t.pivot == new.pivot) {
+            let duplicate = |s: &RackSeat| {
+                let other = &design.rack_drives[s.drive];
+                let own = &design.rack_drives[drive];
+                s.tied()
+                    .is_some_and(|t| t.pivot == new.pivot && t.rail == new.rail)
+                    && other.rack == own.rack
+                    && other.gear == own.gear
+            };
+            if seats.iter().any(duplicate) {
                 let why = "this pinion is already driven by another `rack_drive`".to_string();
                 ties = Err(match guessed {
                     true => NoTies::Taken(why),
@@ -252,16 +259,6 @@ impl Scene<'_> {
         let axle = (pivots.iter())
             .find(|p| p.carrier == rail.carrier)
             .ok_or(NoTies::Absent { joint: true })?;
-        let posed = self
-            .design
-            .mech_joints
-            .get(axle.joint)
-            .filter(|m| m.at.is_some());
-        if let Some(m) = posed {
-            let why = "the pinion's `pivot` has a pose `at`: a pinion `rack_drive` turns is set by the carriage's travel — \
-                       drop its `at`";
-            return Err(NoTies::Wrong(why.into(), Some(m.span)));
-        }
         let home = match rail.on_path {
             Some(home) => Some(home),
             None => (self.placed(&on[0]).zip(self.placed(&on[1])))

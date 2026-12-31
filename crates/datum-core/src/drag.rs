@@ -333,7 +333,7 @@ impl Drag {
         self.walk.couple(&self.design, &mut q);
         let members = self.walk.place(&self.design, &q);
         for f in &self.followers {
-            let driven = self.walk.couplings.iter().any(|c| c.pivot == f.joint);
+            let driven = self.walk.coupling(f.joint).is_some();
             if driven {
                 continue;
             }

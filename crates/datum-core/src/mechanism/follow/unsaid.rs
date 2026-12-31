@@ -476,8 +476,7 @@ impl Leg<'_> {
     ) -> Vec<Joint> {
         let design = self.design;
         let takes_one = |j: usize| {
-            design.mech_joints[j].kind != MechKind::Rest
-                && self.walk.couplings.iter().all(|c| c.pivot != j)
+            design.mech_joints[j].kind != MechKind::Rest && self.walk.coupling(j).is_none()
         };
         let mut found: Vec<(f64, Joint)> = Vec::new();
         for (k, &(joint, c)) in self.unknowns.iter().enumerate() {

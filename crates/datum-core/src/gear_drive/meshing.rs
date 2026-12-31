@@ -119,7 +119,12 @@ fn of_gears(
             let (drive, read) = parts.get(&way.drive)?;
             Some(match read {
                 Ok((flanks, Across::Outlines(outlines))) => {
-                    teeth_of(drive, way, (flanks, outlines))
+                    let (mut teeth, lag) = teeth_of(drive, way, (flanks, outlines));
+                    if way.height != [0.0; 2] && teeth.status == Status::Pass {
+                        let lean = drive.gears[0].turn_per_mm();
+                        slides(drive, (way.turn, way, lean, way.height), flanks, &mut teeth);
+                    }
+                    (teeth, lag)
                 }
                 Ok((flanks, Across::Bodies(bodies))) => {
                     (teeth_across(drive, way, (flanks, bodies)), 0.0)
@@ -259,6 +264,7 @@ fn slides(
         let flanks = [&flanks[0], &flanks[1]];
         let slack = drive.slack(&way.frames, flanks, turn, (RUN_OUT_MM, there));
         let why = match (slack.map(|slack| slack.gap), turn) {
+            (Some(None), None) => continue,
             (Some(None), Some([lo, hi])) => {
                 turns = Some(turns.map_or([lo, hi], |[a, b]| [a.min(lo), b.max(hi)]));
                 continue;
@@ -272,7 +278,11 @@ fn slides(
             _ => format!("{SLIDES}, and it is not shown how far this one turns then. {STOPS}"),
         };
         teeth.status = Status::Indeterminate;
-        teeth.detail = why;
+        teeth.detail = if way.height != [0.0; 2] {
+            format!("the finished teeth are not shown to hold over the axial travel from {:.4}mm to {:.4}mm", there[0], there[1])
+        } else {
+            why
+        };
         return;
     }
     tell_farther("helical gears", as_drawn, turns, teeth);

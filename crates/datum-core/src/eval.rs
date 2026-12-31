@@ -13335,7 +13335,7 @@ impl<'a> Evaluator<'a> {
 
     /// `rack_drive(rack, pinion)` — the pinion (a part or feature holding exactly one
     /// `spur_gear`) turns on its `pivot` as it travels along the rack, ROLLING on it (a part or
-    /// feature holding exactly one `rack_along`): the pivot's coordinate becomes a dependent one
+    /// feature holding exactly one `rack_along`). Either joint can lead the train
     /// ([`crate::path_rail::RackDrive`]). Resolved here: the rack and the gear, the same module
     /// and pressure angle — else `E0526`. Which joints it couples and how the pinion sits on the
     /// rack is asked of each assembly (`E0526`, `E0527`).

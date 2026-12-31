@@ -972,8 +972,19 @@ fn turned<'a>(
     let rolls = |k: usize| tied(graph).any(|(drive, t)| drive == k && rolled(t).is_some());
     let left = crate::mechanism::gears::rolled_by(design, graph, &rolls, &together);
     let mut left = left.ok_or("the gears that it turns hold each other")?;
+    for (drive, ties) in tied(graph) {
+        if rolls(drive) || !left.iter().any(|c| c.follower == ties.pivot) {
+            continue;
+        }
+        let Some(guide) = edge_of(design, graph, ties.rail) else {
+            return Err("the guide of another rack cannot be read".into());
+        };
+        if on(guide.a) && on(guide.b) {
+            return Err("a second carriage would have to follow the gears during threading".into());
+        }
+    }
     // What goes together: these pivots turn, nothing else does.
-    let pivots: Vec<usize> = left.iter().map(|c| c.pivot).collect();
+    let pivots: Vec<usize> = left.iter().map(|c| c.follower).collect();
     let turns = |e: &AssemblyEdge| {
         let c = design.connectors.get(e.connector);
         let joint = c.and_then(|c| c.kind.mech_joint());
@@ -991,10 +1002,10 @@ fn turned<'a>(
         let is_pinion = pinion.is_some();
         let holds = |k: usize| turning.iter().any(|t| t.body[k] || body_of(t.post)[k]);
         let gear = |c: &Coupling| {
-            let e = edge_of(design, graph, c.pivot)?;
+            let e = edge_of(design, graph, c.follower)?;
             match (holds(e.a), holds(e.b)) {
-                (true, _) => Some((c.pivot, (e, e.a, e.b))),
-                (_, true) => Some((c.pivot, (e, e.b, e.a))),
+                (true, _) => Some((c.follower, (e, e.a, e.b))),
+                (_, true) => Some((c.follower, (e, e.b, e.a))),
                 _ => None,
             }
         };
@@ -1002,7 +1013,7 @@ fn turned<'a>(
         let Some((joint, (pivot, post, hub))) = next else {
             return Ok(turning);
         };
-        let Some(k) = left.iter().position(|c| c.pivot == joint) else {
+        let Some(k) = left.iter().position(|c| c.follower == joint) else {
             continue;
         };
         let by = left.remove(k);
@@ -1090,7 +1101,7 @@ impl<'a> Run<'a> {
             })
             .collect();
         let turning = turned(design, graph, now, &on, out)?;
-        let is_pinion = |t: &Turning| is_rolled(graph, t.by.pivot);
+        let is_pinion = |t: &Turning| is_rolled(graph, t.by.follower);
         let geared = !turning.iter().all(is_pinion);
         let mut rails: Vec<Rolling> = Vec::new();
         for t in turning.iter().filter(|t| is_pinion(t)) {
@@ -1241,7 +1252,7 @@ impl<'a> Run<'a> {
             *q.get_mut(r.joint)? = vec![at];
         }
         for t in &self.turning {
-            let turn = (t.by.pivot, t.by.value(self.design, &q));
+            let turn = (t.by.follower, t.by.value(self.design, &q));
             let hub = self.across(&p, t.pivot, t.post, turn)?;
             let turned = hub.compose(&self.now.placement(t.hub)?.inverse());
             for ((at, now), _) in p.iter_mut().zip(now).zip(&t.body).filter(|(_, b)| **b) {
