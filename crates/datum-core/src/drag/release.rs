@@ -258,7 +258,7 @@ impl Drag {
         if !held.iter().all(stands) {
             return None;
         }
-        let pose = self.pose(found.coords, Some(near));
+        let pose = self.pose(found.coords, Some(near))?;
         let open = self.how_open(&pose.coordinates);
         let closed = open.iter().zip(&self.open).all(|(is, may)| is <= may);
         (closed && pose.members.iter().flatten().all(Transform::is_finite)).then_some(pose)

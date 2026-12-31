@@ -249,23 +249,38 @@ fn forces<'a>(
         .chain(sites.map(|s| ("a spring", s.span, Some(s))))
 }
 
-/// `E0841` where forces act in an assembly with a `gear_drive`: a load on one shaft of a train is not carried on to
-/// the others.
+/// Force transmission through these prescribed coordinates is unavailable to statics.
 pub(crate) fn geared_diagnostic(design: &Design, graph: &AssemblyGraph) -> Option<Diagnostic> {
-    let drive = graph.gears.iter().find(|s| s.members().is_some())?.drive;
-    let drive = design.gear_drives.get(drive)?;
+    let law = crate::mechanism::couple::in_assembly(design, graph).next();
+    let gears = graph.gears.iter().find(|s| s.members().is_some());
+    let gears = gears.and_then(|s| Some(("gear_drive", design.gear_drives.get(s.drive)?.span)));
+    let rack = || {
+        let (drive, _) = crate::path_rail::seat::tied(graph).find(|(_, t)| !t.on_path)?;
+        Some(("rack_drive", design.rack_drives.get(drive)?.span))
+    };
+    let (form, drive) = gears.or_else(rack).or_else(|| {
+        law?;
+        let (i,_) = crate::path_rail::seat::tied(graph).next()?;
+        Some(("rack_drive",design.rack_drives.get(i)?.span))
+    })?;
     let (what, span, _) =
         forces(design, graph).find(|f| f.2.is_none_or(|s| is_elastic(design, s)))?;
-    let message = format!(
-        "{what} in an assembly with a `gear_drive`: how gears carry a force or a torque from one shaft to another is \
+    let (message, label) = if let Some(call) = law {
+        let [leader, follower] = &call.names;
+        (format!("{what} in an assembly with `couple`: statics cannot transfer force or torque through a `{form}` and the couple from {leader} to {follower}. The equilibrium and drive effort are unknown"),
+        "this motion needs a force transmission model")
+    } else {
+        let message = format!(
+        "{what} in an assembly with a `{form}`: how gears carry a force or a torque from one shaft to another is \
          not worked out yet, so neither where the machine comes to rest nor what its drive needs is known. Take the \
-         `gear_drive` or the forces (springs, `spring_stop`, `load`, `drive_torque`, `drive_force`) out of this assembly"
+         `{form}` or the forces (springs, `spring_stop`, `load`, `drive_torque`, `drive_force`) out of this assembly"
     );
-    let label = Label::new(drive.span, "these gears turn each other");
+        (message, "these gears turn each other")
+    };
     Some(
         Diagnostic::error(message, span)
             .with_code("E0841")
-            .with_label(label),
+            .with_label(Label::new(drive, label)),
     )
 }
 

@@ -59,6 +59,7 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 | `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two, each with a hole and locator of its own |
 | `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw. Pass the same variables you `cut` and `fuse`d, not new calls |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns, counted right-handed from `axle` to `hub` |
+| `rack_drive(rack, pinion)` | couples the pinion's `pivot` to a `rail` or `rail_along`. Give the driver an `at`. A ranged pivot can pull a rack. For two jaws, use one call per rack with the same pinion ([example](../examples/rack_gripper.datum)) |
 | `gear_drive(a, b)` | holds nothing: two gears that mesh turn each other. Each on a `pivot` of one part, a tooth in a gap, with `backlash`; helical ones are turned in, a `worm` is screwed in past its wheel (`datum help gear_drive`) |
 | `rail(guide, carriage, lo, hi[, at])` | travels and cannot turn: a square bar, a groove with lips, a sleeve; either side may be named first |
 | `slide(rod, part, lo, hi[, at])` | travels on a round rod and can spin: use two |
@@ -87,11 +88,15 @@ Choose a ratio for constant speed, a table for measured positions or straight pi
 and a function to follow a formula exactly. A function can have a dwell if both
 branches meet. See `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).
 The motion is **ASSUMED**. The follower's range still limits travel, and a collision still fails.
+A pinion can pull a rack whose travel leads another motion. A couple can also
+turn the pinion that pulls the rack. Keep the `at` on the independent driver.
 Give the leader a range. A leader whose travel cannot be swept leaves the result
 INDETERMINATE. Dragging uses the slope at the pose. A flat stretch holds still.
 A unique monotone branch can be dragged even from zero slope. A function may have
 defaulted parameters after the leader coordinate. For a load, multiply by each
 signed slope at the pose along the chain of functions, tables and ratios.
+If the assembly also uses a gear or rack drive, statics refuses the combined
+load case with `E0841`.
 Fusion export holds the follower at the solved pose
 and warns about the lost motion (`W0920`). Use `--strict` to refuse that export.
 

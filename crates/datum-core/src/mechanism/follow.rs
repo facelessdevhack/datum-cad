@@ -255,16 +255,16 @@ impl<'a> Leg<'a> {
         mut to: Vec<Vec<f64>>,
         cuts: Vec<Option<(f64, f64)>>,
     ) -> Leg<'a> {
-        // A pivot that a rack or other gears turn is no unknown.
+        // A follower is set by the train.
         for c in &walk.couplings {
             if let Some(f) = fixed
-                .get_mut(c.pivot)
+                .get_mut(c.follower)
                 .and_then(|v| v.get_mut(c.component()))
             {
                 *f = true;
             }
             for q in [&mut from, &mut to] {
-                if let Some(v) = q.get_mut(c.pivot).and_then(|v| v.get_mut(c.component())) {
+                if let Some(v) = q.get_mut(c.follower).and_then(|v| v.get_mut(c.component())) {
                     *v = 0.0;
                 }
             }
@@ -344,7 +344,8 @@ impl<'a> Leg<'a> {
     pub(super) fn closes(&self, q: &[Vec<f64>]) -> bool {
         let mut q = q.to_vec();
         let walk = self.at(1.0, &mut q);
-        largest(&walk.residuals(self.design, &q)) <= CLOSED_MM
+        walk.couple(self.design, &mut q).is_some()
+            && largest(&walk.residuals(self.design, &q)) <= CLOSED_MM
     }
 
     /// The solution `q` with every driver at its full value.
@@ -358,14 +359,14 @@ impl<'a> Leg<'a> {
             let jac = jacobian(self.design, &walk, &q, of, &r);
             rank = numeric_rank(&jac, r.len(), self.unknowns.len());
         }
-        walk.couple(self.design, &mut q);
+        let reachable = walk.couple(self.design, &mut q).is_some();
         PoseSolution {
             coords: q,
             unknowns: self.unknowns.len(),
             equations: r.len(),
             rank,
             residual,
-            converged: residual <= CLOSED_MM,
+            converged: reachable && residual <= CLOSED_MM,
             stop,
             statics_diagnostic: None,
             neutral: None,
@@ -449,6 +450,7 @@ impl<'a> Leg<'a> {
             tree,
             cuts: cuts.iter().map(|&c| self.walk.cuts[c].clone()).collect(),
             couplings: self.walk.couplings.clone(),
+            coupling_fault: self.walk.coupling_fault.clone(),
         };
         Some(Leg {
             design: self.design,
@@ -647,8 +649,11 @@ impl<'a> Leg<'a> {
             kind => !turns(kind, c) || (y - x).abs() <= SURE_TURN,
         };
         let (mut x, mut y) = (a.to_vec(), b.to_vec());
-        self.walk.couple(self.design, &mut x);
-        self.walk.couple(self.design, &mut y);
+        if self.walk.couple(self.design, &mut x).is_none()
+            || self.walk.couple(self.design, &mut y).is_none()
+        {
+            return false;
+        }
         let in_loops = |j: usize| {
             let mut tree = self.walk.tree.iter();
             tree.any(|e| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == j))
@@ -686,8 +691,8 @@ impl<'a> Leg<'a> {
         };
         if m.joint != *j
             || m.component != *k
-            || cut.joint != Some(drive.pivot)
-            || !matches!(self.design.mech_joints[drive.pivot].kind, MechKind::Rail)
+            || cut.joint != Some(drive.follower)
+            || !matches!(self.design.mech_joints[drive.follower].kind, MechKind::Rail)
             || !a.closed()
             || cut.at.is_some()
         {

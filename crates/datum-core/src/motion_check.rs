@@ -150,6 +150,33 @@ pub use springs::SpringRange;
 pub use statics::StaticsRange;
 pub use undecided::Undecided;
 
+/// The analytical travel bound (mm) before the fallback to sampled poses, for kernel tests.
+#[doc(hidden)]
+pub fn test_travel_bound(
+    design: &Design,
+    graph: &AssemblyGraph,
+    boxes: &[Option<BBox>],
+    driver: usize,
+    [moving, fixed]: [usize; 2],
+    [a, b]: [f64; 2],
+) -> Option<f64> {
+    design.mech_joints.get(driver)?;
+    let pose = crate::assembly::solve(design, graph);
+    let path = PathSweep::of_mechanism(
+        design,
+        graph,
+        (&pose.placements, boxes),
+        &pose.coords,
+        (driver, &[driver]),
+        &|_| false,
+        false,
+    );
+    Some(
+        path.between(moving, fixed, path.span(a, b).as_ref())?
+            .travel,
+    )
+}
+
 /// One pair's verdict over one sweep.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairMotion {
@@ -3206,12 +3233,18 @@ fn certify(
             else {
                 continue;
             };
+            // If two material points meet, their paths in the common frame together
+            // cover both endpoint gaps. Clipping and overlap still need relative travel.
+            let along = sampler.along(&a, &b);
+            if m.rel.is_some() && along.is_some_and(|path| x + y > path.approach) {
+                continue;
+            }
             let across = m.rel.map_or(
                 Across {
                     travel: None,
                     resolved: false,
                 },
-                |rm| Across::of(mbox, (&ra, &rm, &rb), sampler.along(&a, &b)),
+                |rm| Across::of(mbox, (&ra, &rm, &rb), along),
             );
             let is_coarse = coarse(&a, &m, &b);
             if let Some(t) = across.travel {

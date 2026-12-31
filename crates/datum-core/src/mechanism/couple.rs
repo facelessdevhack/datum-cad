@@ -58,7 +58,7 @@ pub(crate) fn bisect(
     best.or_else(|| (at(end) == Some(target)).then_some(end))
 }
 
-fn segment_rate(w: &[(f64, f64)]) -> f64 {
+pub(crate) fn segment_rate(w: &[(f64, f64)]) -> f64 {
     (w[1].1 - w[0].1) / (w[1].0 - w[0].0)
 }
 
@@ -323,19 +323,11 @@ impl Couple {
         ranges: &mut BTreeMap<MotionRef, (f64, f64)>,
         fuel: &mut u64,
     ) -> Result<(), Diagnostic> {
-        let angles = [self.leader, self.follower]
-            .map(|m| design.mech_joints[m.joint].kind.angular(m.component));
         let range = ranges
             .get(&self.leader)
             .copied()
             .or(design.mech_joints[self.leader.joint].range);
-        let origin = match &self.law {
-            Law::Formula(c) => Some(c.value(0., fuel)?),
-            law => law.value(0.),
-        };
-        self.law.validate(range, angles, origin).map_err(|why| {
-            Diagnostic::error(format!("`couple`: {why}"), self.span).with_code("E0646")
-        })?;
+        self.check_domain(design, range, fuel)?;
         if let Some((lo, hi)) = range {
             let ends = match &self.law {
                 Law::Formula(c) => Some(c.travel_range(lo, hi, fuel)?),
@@ -346,6 +338,23 @@ impl Couple {
             }
         }
         Ok(())
+    }
+
+    fn check_domain(
+        &self,
+        design: &Design,
+        range: Option<(f64, f64)>,
+        fuel: &mut u64,
+    ) -> Result<(), Diagnostic> {
+        let angles = [self.leader, self.follower]
+            .map(|m| design.mech_joints[m.joint].kind.angular(m.component));
+        let origin = match &self.law {
+            Law::Formula(c) => Some(c.value(0., fuel)?),
+            law => law.value(0.),
+        };
+        self.law.validate(range, angles, origin).map_err(|why| {
+            Diagnostic::error(format!("`couple`: {why}"), self.span).with_code("E0646")
+        })
     }
 
     pub(crate) fn conflict(&self, why: &str, at: Span) -> Diagnostic {
@@ -359,6 +368,43 @@ impl Couple {
         .with_code("E0647")
         .with_label(Label::new(at, "the other declaration"))
     }
+}
+
+/// The same dependency order for source laws, gear terms and their combination.
+/// On a cycle, return indices of the motions still waiting for an input.
+pub(super) fn dependency_order(
+    producers: &BTreeMap<MotionRef, usize>,
+    inputs: impl IntoIterator<Item = impl IntoIterator<Item = MotionRef>>,
+) -> Result<Vec<usize>, Vec<usize>> {
+    let n = producers.len();
+    let mut next = vec![Vec::new(); n];
+    let mut waiting = vec![0usize; n];
+    let mut ready = VecDeque::new();
+    for (i, sources) in inputs.into_iter().enumerate() {
+        for m in sources {
+            if let Some(&j) = producers.get(&m) {
+                next[j].push(i);
+                waiting[i] += 1;
+            }
+        }
+        if waiting[i] == 0 {
+            ready.push_back(i);
+        }
+    }
+    let mut order = Vec::with_capacity(n);
+    for _ in 0..n {
+        let Some(i) = ready.pop_front() else {
+            return Err((0..n).filter(|&j| waiting[j] != 0).collect());
+        };
+        order.push(i);
+        for &j in &next[i] {
+            waiting[j] -= 1;
+            if waiting[j] == 0 {
+                ready.push_back(j);
+            }
+        }
+    }
+    Ok(order)
 }
 
 /// Order the laws before any pose is built, including poses inside a group.
@@ -375,49 +421,30 @@ pub(crate) fn order(design: &mut Design, fuel: &mut u64) -> Result<(), Diagnosti
             return Err(c.conflict("the follower already has a leader", calls[first].span));
         }
     }
-    for rack in &design.rack_drives {
-        for joint in [rack.pivot_joint, rack.rail_joint] {
-            if let Some(&i) = of.get(&MotionRef {
-                joint,
-                component: 0,
-            }) {
-                return Err(calls[i].conflict("a `rack_drive` already ties this motion", rack.span));
+    let order = dependency_order(&of, calls.iter().map(|c| [c.leader])).map_err(|pending| {
+        let mut here = pending[0];
+        for _ in 0..calls.len() {
+            if let Some(&p) = of.get(&calls[here].leader) {
+                here = p;
             }
         }
-    }
-    let mut next = vec![Vec::new(); calls.len()];
-    let mut ready = VecDeque::new();
-    for (i, c) in calls.iter().enumerate() {
-        if let Some(&p) = of.get(&c.leader) {
-            next[p].push(i);
-        } else {
-            ready.push_back(i);
-        }
-    }
-    let mut rank = vec![None; calls.len()];
+        let c = &calls[here];
+        let at = of
+            .get(&c.leader)
+            .filter(|&&p| p != here)
+            .map_or(design.mech_joints[c.leader.joint].span, |&p| calls[p].span);
+        c.conflict("the motions form a cycle", at)
+    })?;
+    let mut rank = vec![0; calls.len()];
     let mut ranges = BTreeMap::new();
-    for n in 0..calls.len() {
-        let Some(i) = ready.pop_front() else {
-            let Some(i) = rank.iter().position(Option::is_none) else {
-                break;
-            };
-            let mut here = i;
-            for _ in 0..calls.len() {
-                if let Some(&p) = of.get(&calls[here].leader) {
-                    here = p;
-                }
-            }
-            let c = &calls[here];
-            let at = of
-                .get(&c.leader)
-                .filter(|&&p| p != here)
-                .map_or(design.mech_joints[c.leader.joint].span, |&p| calls[p].span);
-            return Err(c.conflict("the motions form a cycle", at));
-        };
-        let c = &calls[i];
-        c.propagate(design, &mut ranges, fuel)?;
-        rank[i] = Some(n);
-        ready.extend(next[i].iter().copied());
+    for (n, i) in order.into_iter().enumerate() {
+        if design.rack_drives.is_empty() {
+            calls[i].propagate(design, &mut ranges, fuel)?;
+        } else {
+            // The travel of a rack follower is known only after seating the train.
+            calls[i].check_domain(design, None, fuel)?;
+        }
+        rank[i] = n;
     }
     let mut calls: Vec<_> = rank
         .into_iter()
