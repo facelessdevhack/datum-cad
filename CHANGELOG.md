@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.51.0.0] - 2026-12-31
+
+### Added
+
+- `Face` can be written as the type of a parameter, a result, a struct field and a list element, so you can pass located interfaces to your own functions.
+- `import "std/links";` gives `links::hinge_pin`. The module is part of the program; a `std/links` of your own project comes first.
+- `datum help std/links` prints the helpers. `datum help` also answers for mechanisms that have no builtin, such as cam, belt, leadscrew or scissor lift.
+- The Python `AssemblyReport` has `joints`, `bodies`, `motions`, `held` and `poses(n)`, with the same records as `datum assembly --json`.
+
+### Fixed
+
+- A file in an imported folder that points outside the project is refused with `E0389` before it is read.
+- In Python, the assembly checks and `datum assembly` check the same single parts of a moved group.
+
 ## [0.50.1.0] - 2026-12-31
 
 ### Added
