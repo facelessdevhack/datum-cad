@@ -956,6 +956,74 @@ pub(crate) mod tests {
     use super::*;
     use crate::assembly::build_graph;
 
+    // Value: protects=a body on pivots that hang on each other gets no farther from the outermost axis than its arm says;
+    // fails_when=how far an inner axis is off the next one, how it leans to it, or how far the body is along it is left
+    // out; why_new=each could be left out without a test failing; seam=Reach
+    #[test]
+    fn no_point_gets_farther_from_an_axis_than_its_arm() {
+        use std::f64::consts::{FRAC_PI_2, TAU};
+        let at = Transform::translation;
+        let lying = Transform::rotation(0.0, 1.0, 0.0, FRAC_PI_2).expect("a turn");
+        // A cube of 2 mm round `c`; the axes from the innermost one outward.
+        let cube = |c: [f64; 3]| {
+            let side = |k: usize, i: usize| c[i] + if k >> i & 1 == 1 { 1.0 } else { -1.0 };
+            std::array::from_fn(|k| std::array::from_fn(|i| side(k, i)))
+        };
+        let cases = [
+            (
+                "beside",
+                vec![at(30.0, 0.0, 0.0), Transform::IDENTITY],
+                [30.0, 0.0, 0.0],
+            ),
+            (
+                "along a lying axis",
+                vec![lying, Transform::IDENTITY],
+                [40.0, 0.0, 0.0],
+            ),
+            (
+                "on an axis far along a lying one",
+                vec![
+                    at(40.0, 0.0, 0.0).compose(&lying),
+                    lying,
+                    Transform::IDENTITY,
+                ],
+                [40.0, 0.0, 0.0],
+            ),
+            (
+                "all at once",
+                vec![at(9.0, 4.0, 2.0).compose(&lying), at(-3.0, 8.0, 1.0), lying],
+                [12.0, 5.0, 6.0],
+            ),
+        ];
+        for (name, axes, body) in cases {
+            let corners: [[f64; 3]; 8] = cube(body);
+            let mut reach = Reach::default();
+            let arms: Vec<f64> = axes.iter().map(|a| reach.extend(*a, &corners)).collect();
+            // Every pivot turned by itself, the inner ones first.
+            let turn = |axis: &Transform, k: usize| {
+                let by = Transform::rotation(0.0, 0.0, 1.0, TAU * k as f64 / 24.0).expect("a turn");
+                axis.compose(&by).compose(&axis.inverse())
+            };
+            let mut points = corners.to_vec();
+            for (axis, arm) in axes.iter().zip(arms) {
+                let off = |p: &[f64; 3]| {
+                    let [x, y, _] = axis.inverse().apply(*p);
+                    x.hypot(y)
+                };
+                let farthest = points.iter().map(off).fold(0.0, f64::max);
+                assert!(farthest <= arm + 1e-9, "{name}: {farthest} past {arm}");
+                let turned = (0..24).flat_map(|k| {
+                    let turn = turn(axis, k);
+                    points
+                        .iter()
+                        .map(move |p| turn.apply(*p))
+                        .collect::<Vec<_>>()
+                });
+                points = turned.collect();
+            }
+        }
+    }
+
     fn design_of(src: &str) -> Design {
         let r = crate::pipeline::compile(src);
         assert!(r.accepted(), "{:#?}", r.diagnostics);

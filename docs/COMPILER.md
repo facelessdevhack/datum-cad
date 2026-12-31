@@ -732,7 +732,7 @@ that file from one run: `gh run view RUN --log > run.log`, then
 `python3 .github/scripts/shard_tests.py times run.log`. A test with a tight time limit belongs in
 `ALONE` of that script. No gate may read the root documents `ci.yml` lists as `UNREAD` (this file,
 the changelog, …): CI deletes them first. A push to main whose files a green run has tested runs
-no test again (lint and build run only when main has no cache of theirs yet).
+no test again (it only compiles, where main's compiler cache does not have these sources yet).
 For a pull request from a fork `ci.yml` waits for an approval. `.github/workflows/outside.yml`, always taken
 from main, gives it when the pull request leaves alone what decides how the tests run (`PROTECTED` in
 `.github/scripts/guard_outside.py`; a new script that `ci.yml` runs belongs there or into `.github/`). Else its
@@ -747,6 +747,17 @@ Before adding such a loop, see whether an existing one already computes what it 
 `datum-cli/tests/cli_every_design.rs` holds the report of every design against ONE reference run
 with every shortcut off (a new switch of `datum assembly` that must not change the report is one
 more entry of its `SHORTCUTS`), `datum-occt/tests/build_ways.rs` does the same for the geometry.
+
+**The compiler cache of CI** is [kache](https://github.com/kunobi-ninja/kache). It stands before every rustc, clippy
+and C++ compile and finds a result by what went into it: so also the crates of this repository that a change does
+not reach, and the test programs. `lint`, `build` and `kernel` each have a store, which `kache-action` keeps in
+GitHub's cache. Only a job of main that passed saves; pull requests read main's newest and save nothing. Before it saves, main drops what
+the last hour did not use, and the job `tidy` then deletes the older saves: GitHub gives a repository 10 GB and
+evicts what is over it. `gh cache list --key kache-` shows them, and the summary of a run says how much was found.
+If a result looks wrong and only CI has it, write `[no-cache]` into the description of the pull request and push
+again (a rerun still has the old description): that compiles everything, in about half an hour. A new version of
+kache (`ci.yml` names it) starts from an empty store. A `.kache.toml` would change what CI does, so the guard for
+pull requests from outside stops it.
 
 Use the default `./target` dir. The gate-verdict and FEM
 caches (`~/.cache/datum/{gate,fem}`) persist between runs on the host, so a test
