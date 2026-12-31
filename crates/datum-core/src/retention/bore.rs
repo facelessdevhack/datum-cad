@@ -712,6 +712,33 @@ pub(super) fn placed(
     backend.locate(h, axis, angle, to.trans).ok()
 }
 
+/// A pin of 3 mm from -10 mm to `end`, and lands (from, to, bore) in the hub.
+#[cfg(test)]
+pub(super) fn rod(end: f64, lands: &[(f64, f64, f64)]) -> Rod {
+    let ring = |&(from, to, bore): &(f64, f64, f64)| {
+        let (half, post) = (0.0, f64::INFINITY);
+        let ring = Ring {
+            from,
+            to,
+            half,
+            post,
+        };
+        (0.5 * bore, vec![ring])
+    };
+    Rod {
+        frame: Transform::translation(0.0, 0.0, 0.0),
+        radii: (1.5, 1.6),
+        pin: vec![Disc {
+            off: 0.0,
+            radius: 1.5,
+            slit: 0.0,
+            levels: vec![(-10.0, end)],
+        }],
+        wall: lands.iter().map(ring).collect(),
+        met: vec![(-10.0, end)],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,31 +748,6 @@ mod tests {
     // why_new=a pinion that leans out of its rack was told retained; seam=Rod::aside_at
     #[test]
     fn what_stands_beside_a_short_bearing_gets_farther_to_the_side_than_its_play() {
-        // A pin of 3 mm from -10 mm to `end`, and lands (from, to, bore) in the hub.
-        let rod = |end: f64, lands: &[(f64, f64, f64)]| {
-            let ring = |&(from, to, bore): &(f64, f64, f64)| {
-                let (half, post) = (0.0, f64::INFINITY);
-                let ring = Ring {
-                    from,
-                    to,
-                    half,
-                    post,
-                };
-                (0.5 * bore, vec![ring])
-            };
-            Rod {
-                frame: Transform::translation(0.0, 0.0, 0.0),
-                radii: (1.5, 1.6),
-                pin: vec![Disc {
-                    off: 0.0,
-                    radius: 1.5,
-                    slit: 0.0,
-                    levels: vec![(-10.0, end)],
-                }],
-                wall: lands.iter().map(ring).collect(),
-                met: vec![(-10.0, end)],
-            }
-        };
         let is = |found: Option<f64>, mm: f64| {
             assert!(
                 found.is_some_and(|f| (f - mm).abs() < 1e-6),

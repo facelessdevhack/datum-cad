@@ -526,9 +526,10 @@ fn a_commanded_stroke_is_not_end_float() {
     let room = |along| {
         let mut rooms = Rooms::default();
         for &(j, member) in &way.pivots {
-            rooms
-                .0
-                .insert(j, (member, OnItsPin::slides([0.0, 0.0, 1.0], along)));
+            rooms.0.insert(
+                j,
+                (member, OnItsPin::slides([0.0, 0.0, 1.0], along, Vec::new())),
+            );
         }
         rooms.between(&way).expect("both pins")
     };
@@ -536,4 +537,36 @@ fn a_commanded_stroke_is_not_end_float() {
     assert_eq!(room([0.0; 2]), [0.0; 2]);
     assert_eq!(room([-0.1, 0.1]), [-0.2, 0.2]);
     assert_eq!(way.with_float(room([-0.1, 0.1])), [-0.2, 3.2]);
+}
+
+#[test]
+fn the_sliding_mate_reaches_farther_up_the_leaning_gear() {
+    use crate::mechanism::gears::tests::wheels;
+    for (pair, direction) in [("gear_drive(a, b);", 1.0), ("gear_drive(b, a);", -1.0)] {
+        let src = wheels(&[("a", 16, 0.0, 0.0, ""), ("b", 24, 7.5, 20.1, "")], pair)
+            .replace("20.1mm, 0mm, 10mm);", "20.1mm, 0mm, 7mm);");
+        let d = crate::pipeline::compile(&src).design.expect("gear pair");
+        let g = crate::assembly::build_graph(&d);
+        let placed = crate::assembly::solve(&d, &g).placements;
+        let mut way = ways(&d, &g).remove(0);
+        let mut rooms = Rooms::default();
+        for &(j, member) in &way.pivots {
+            let (lo, hi) = if j == 0 { (10.0, 12.0) } else { (0.0, 20.0) };
+            let rod = super::bore::rod(20.0, &[(lo, hi, 3.2)]);
+            let room = OnItsPin::slides([0.0, 0.0, 1.0], [0.0; 2], vec![rod]);
+            rooms.0.insert(j, (member, room));
+        }
+        // Both bearings have 0.1 mm radial play. At z=10 and 12 the short one
+        // can lean from -0.1 to +0.1 mm. Its mate spans z=7..13, then 10..16:
+        // at 13 the offset reaches 0.2, at 16 it reaches 0.5. Add 0.1 for the mate.
+        for (stroke, expected) in [(0.0, 0.3), (3.0, 0.6)] {
+            let by: f64 = direction * stroke;
+            way.height = [by.min(0.0), by.max(0.0)];
+            let got = rooms.aside(&d.gear_drives[0], &way, &placed).expect("held");
+            assert!(
+                (got - expected).abs() < 1e-9,
+                "{pair} {stroke}: {got} vs {expected}"
+            );
+        }
+    }
 }

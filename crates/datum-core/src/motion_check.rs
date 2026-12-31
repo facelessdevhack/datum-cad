@@ -2641,7 +2641,7 @@ fn check_pairs(
                 inv,
                 slack,
             };
-            if boxes_apart(&swept, &sbox, 0.1 + slack) {
+            if !path.may_move(on[0], on[1]) && boxes_apart(&swept, &sbox, 0.1 + slack) {
                 // Provably apart over the whole sweep — but a screwed part the view could
                 // not turn (W0771) is boxed at its modeled angle only: at another angle it
                 // may reach the mover, so its pair is listed undecided, never dropped.
