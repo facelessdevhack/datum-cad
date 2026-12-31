@@ -5044,6 +5044,12 @@ the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by t
 Of a `gear_drive` the same is asked: a tooth of the one gear stands in the middle of a gap of the other, give
 or take half the play. The message has the turn of the second gear about its own axis that brings it there.
 
+A part that meshes twice, with gears on one axis (a planet between a sun and a ring gear, a herringbone gear with a
+`gear_drive` for each half), is told once, with the turn that is right for both. If there is none (`no turn of it fits
+both`), a planet stands at a wrong place: between a sun of `S` and a ring of `R` teeth it can stand every `360° / (S + R)`.
+**Fix:** carry it round by one of the two angles that the message names, or turn the sun or the ring; of a herringbone gear
+turn one half against the other.
+
 ### E0528 — invalid segment path
 
 Give `segment_path` a finite heading and at least one segment. Segment indices start at zero.

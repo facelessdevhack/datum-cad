@@ -16,6 +16,7 @@ use crate::span::Span;
 pub(crate) mod flanks;
 pub mod meshing;
 pub(crate) mod parallel;
+pub(crate) mod planets;
 
 pub use crate::mechanism::gears::turns_with;
 

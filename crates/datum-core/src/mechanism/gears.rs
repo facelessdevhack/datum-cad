@@ -18,6 +18,7 @@ use super::{EdgeMotion, FastWalk, TreeEdge};
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::collide::dot;
 use crate::diag::{Diagnostic, Label};
+use crate::gear_drive::planets::{self, Meshing};
 use crate::gear_drive::{GearDrive, ON_GEAR_MM};
 use crate::ir::{ConnectorKind, Design, MechKind};
 use crate::seating::GearSeat;
@@ -755,6 +756,8 @@ pub(crate) fn diagnostics(
     let train = Train::of(design, graph, &tree, solved);
     let turns = super::turning::Turns::of(design, graph, solved);
     let mut out = Vec::new();
+    // The pairs that mesh but for their phase, and whether they do in that, too.
+    let mut phases: Vec<(Meshing, Option<Diagnostic>)> = Vec::new();
     for (k, mesh) in &train.meshes {
         let Some(drive) = design.gear_drives.get(*k) else {
             continue;
@@ -776,16 +779,52 @@ pub(crate) fn diagnostics(
                          key), or put both gears on the screwed part"
                             .into(),
                     ));
-                } else if let Some((code, why)) = drive.misfit(&mesh.frames) {
-                    out.push(say(code, why));
+                    continue;
+                }
+                let meshing = Meshing {
+                    drive,
+                    members: mesh.members,
+                    frames: mesh.frames,
+                };
+                match drive.misfit(&mesh.frames) {
+                    Some((code @ "E0527", why)) => phases.push((meshing, Some(say(code, why)))),
+                    Some((code, why)) => out.push(say(code, why)),
+                    None => phases.push((meshing, None)),
                 }
             }
         }
     }
+    out.extend(phase_diagnostics(phases));
     // (What the train does is asked of gears that mesh.)
     if out.is_empty() {
         out.extend(train_diagnostics(design, &train, solved));
     }
+    out
+}
+
+/// `E0527`: a tooth on a tooth. What is wrong with a part that meshes twice, with gears on one axis, is told once, and
+/// so that it is right for both.
+fn phase_diagnostics(phases: Vec<(Meshing, Option<Diagnostic>)>) -> Vec<Diagnostic> {
+    let mut told = vec![false; phases.len()];
+    let mut out = Vec::new();
+    for (i, (first, wrong)) in phases.iter().enumerate() {
+        for (j, (second, also)) in phases.iter().enumerate().skip(i + 1) {
+            if (wrong.is_none() && also.is_none()) || told[i] || told[j] {
+                continue;
+            }
+            if let Some(why) = planets::between(first, second) {
+                (told[i], told[j]) = (true, true);
+                let span = first.drive.span;
+                out.push(
+                    Diagnostic::error(format!("`gear_drive`: {why}"), span)
+                        .with_code("E0527")
+                        .with_label(Label::new(second.drive.span, "the other `gear_drive`")),
+                );
+            }
+        }
+    }
+    let alone = phases.into_iter().zip(told);
+    out.extend(alone.filter_map(|((_, wrong), told)| wrong.filter(|_| !told)));
     out
 }
 

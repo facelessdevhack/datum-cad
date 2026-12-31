@@ -431,3 +431,112 @@ fn helical_gears_need_the_hand_that_goes_with_their_mate() {
         assert_ne!(why(&helical(of.clone(), right), distance).0, "E0526");
     }
 }
+
+/// What a planet with `planet` teeth says that stands `place` round a sun of 24 teeth, turned by `sun`, in a ring gear of 60.
+fn planet_at(place: f64, turn: f64, sun: f64, thinner: f64) -> Option<String> {
+    let mut to_sun = pair(1.0, 20.0, [24, 18]);
+    to_sun.gears[1].form.backlash = thinner;
+    let mut to_ring = in_ring(0, 1.0, [60, 18]);
+    to_ring.gears[1].form.backlash = thinner;
+    let planet = rot_z_transform(place)
+        .compose(&Transform::translation(21.0, 0.0, 0.0))
+        .compose(&rot_z_transform(turn));
+    let first = planets::Meshing {
+        drive: &to_sun,
+        members: [0, 1],
+        frames: [rot_z_transform(sun), planet],
+    };
+    let second = planets::Meshing {
+        drive: &to_ring,
+        members: [0, 1],
+        frames: [Transform::IDENTITY, planet],
+    };
+    let in_phase = |m: &planets::Meshing| m.drive.misfit(&m.frames).is_none();
+    let why = planets::between(&first, &second).expect("one part, two gears on one axis");
+    (!in_phase(&first) || !in_phase(&second)).then_some(why)
+}
+
+/// The number that `says` has after `before`.
+fn number_after(says: &str, before: &str) -> f64 {
+    let rest = says
+        .split(before)
+        .nth(1)
+        .unwrap_or_else(|| panic!("{before:?} is not in {says}"));
+    let end = rest.find('°').expect("an angle");
+    rest[..end].parse().expect("a number")
+}
+
+// Value: protects=a planet that no turn fits is told where it can stand, and one that a turn fits is told that turn;
+// fails_when=sun and ring are asked one by one, or the play is left out; why_new=new; seam=planets::between
+// Expected: a sun turned `d` past the place that fits moves the places by 24 d / 84, and they come every 360 / 84 degrees.
+#[test]
+fn a_planet_between_sun_and_ring_is_told_where_it_can_stand() {
+    let gap = 7.5f64.to_radians();
+    let turn = |degrees: f64| degrees.to_radians();
+    assert_eq!(planet_at(0.0, 0.0, gap, 0.0), None);
+    for past in [2.0, -3.0, 6.0] {
+        let why = planet_at(0.0, 0.0, gap + turn(past), 0.0).expect("no place for it");
+        assert!(why.contains("no turn of it fits both"), "{why}");
+        assert!(
+            (number_after(&why, "every ") - 360.0 / 84.0).abs() < 1e-3,
+            "{why}"
+        );
+        let near = 24.0 * past / 84.0;
+        let other = near - past.signum() * 360.0 / 84.0;
+        let got = [
+            number_after(&why, "carry it on by "),
+            number_after(&why, " or by "),
+        ];
+        assert!(
+            (got[0] - near).abs() < 1e-3 && (got[1] - other).abs() < 1e-3,
+            "{why}"
+        );
+        for place in got {
+            // There a turn fits, and it is the one that is named.
+            let why = planet_at(turn(place), 0.05, gap + turn(past), 0.0);
+            let named = why.map_or(0.0, |why| number_after(&why, "Turn the part by "));
+            assert_eq!(
+                planet_at(turn(place), 0.05 + turn(named), gap + turn(past), 0.0),
+                None,
+                "{place}"
+            );
+        }
+    }
+    // 0.1 degrees of the sun are 0.021 mm on its pitch circle: too much without play, not with 0.06 mm.
+    let why = planet_at(0.0, 0.0, gap + turn(0.1), 0.0).expect("no play");
+    assert!(why.contains("no turn of it fits both"), "{why}");
+    assert_eq!(planet_at(0.0, 0.0, gap + turn(0.1), 0.06), None);
+    // 0.25 degrees are 0.052 mm: less than the 0.06 mm of both together, more than the half of one.
+    let why = planet_at(0.0, 0.0, gap + turn(0.25), 0.06).expect("turned to the middle only");
+    let named = turn(number_after(&why, "Turn the part by "));
+    assert_eq!(planet_at(0.0, named, gap + turn(0.25), 0.06), None, "{why}");
+}
+
+#[test]
+fn the_halves_of_a_herringbone_gear_have_to_agree() {
+    let halves = [[20.0, -20.0], [-20.0, 20.0]].map(|d| helical(pair(1.0, 20.0, [20, 30]), d));
+    let up = |z: f64| Transform::translation(0.0, 0.0, z);
+    let (own, other) = (rot_z_transform(0.0), rot_z_transform(PI + PI / 30.0));
+    let at = Transform::translation(25.1, 0.0, 0.0);
+    let half = |k: usize, off: f64| planets::Meshing {
+        drive: &halves[k],
+        members: [3, 5],
+        frames: [
+            up(6.0 * k as f64).compose(&own),
+            at.compose(&up(6.0 * k as f64))
+                .compose(&other)
+                .compose(&rot_z_transform(off)),
+        ],
+    };
+    assert!(half(0, 0.0).drive.misfit(&half(0, 0.0).frames).is_none());
+    assert!(half(1, 0.0).drive.misfit(&half(1, 0.0).frames).is_none());
+    let off = 0.05;
+    let why = planets::between(&half(0, 0.0), &half(1, off)).expect("one part with two gears");
+    assert!(why.contains("no turn of it fits both"), "{why}");
+    let named = number_after(&why, "that of the other `gear_drive` by ").to_radians();
+    assert!((named + off).abs() < 1e-6, "{why}");
+    // Two gears that are not on one axis have nothing to agree on.
+    let mut beside = half(1, 0.0);
+    beside.frames[0] = Transform::translation(-50.2, 0.0, 6.0);
+    assert!(planets::between(&half(0, 0.0), &beside).is_none());
+}
