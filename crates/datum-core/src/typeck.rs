@@ -1004,6 +1004,10 @@ impl Checker {
     // -- expression typing --------------------------------------------------
 
     fn infer_expr(&mut self, expr: &Expr, scope: &mut Scope) -> Type {
+        self.infer_at(expr, scope, false)
+    }
+
+    fn infer_at(&mut self, expr: &Expr, scope: &mut Scope, builtin_arg: bool) -> Type {
         // Bound native call-stack depth: a pathologically nested expression is a
         // compile error, never a stack-overflow crash.
         self.expr_depth += 1;
@@ -1018,12 +1022,12 @@ impl Checker {
             self.expr_depth -= 1;
             return Type::Error;
         }
-        let ty = self.infer_expr_inner(expr, scope);
+        let ty = self.infer_expr_inner(expr, scope, builtin_arg);
         self.expr_depth -= 1;
         ty
     }
 
-    fn infer_expr_inner(&mut self, expr: &Expr, scope: &mut Scope) -> Type {
+    fn infer_expr_inner(&mut self, expr: &Expr, scope: &mut Scope, builtin_arg: bool) -> Type {
         match expr {
             Expr::Number { unit, span, .. } => match dimension_of_suffix(unit) {
                 Some(dim) => Type::Scalar(dim),
@@ -1034,7 +1038,7 @@ impl Checker {
             },
             Expr::Int { .. } => Type::count(),
             Expr::Str { .. } => Type::Text,
-            Expr::Ident { name, span } => self.infer_ident(name, *span, scope),
+            Expr::Ident { name, span } => self.infer_ident(name, *span, scope, builtin_arg),
             Expr::Path {
                 module, name, span, ..
             } => self.infer_path(&module.node, module.span, &name.node, *span),
@@ -1270,7 +1274,7 @@ impl Checker {
         }
     }
 
-    fn infer_ident(&mut self, name: &str, span: Span, scope: &Scope) -> Type {
+    fn infer_ident(&mut self, name: &str, span: Span, scope: &Scope, builtin_arg: bool) -> Type {
         if let Some(t) = scope.lookup(name) {
             return t.clone();
         }
@@ -1300,6 +1304,9 @@ impl Checker {
         }
         if crate::units::is_fit_class(name) {
             return Type::FitClass;
+        }
+        if builtin_arg && self.fns.contains_key(name) {
+            return Type::Function;
         }
         if let Some(modules) = self.contexts.get(name) {
             self.error(
@@ -1840,7 +1847,7 @@ impl Checker {
         // `[T]` for any `T`, which the fixed `Builtin` table can't express, so it
         // is handled inline. The single argument is inferred EXACTLY ONCE.
         if name == "len" {
-            let arg_ty = args.first().map(|a| self.infer_expr(&a.value, scope));
+            let arg_ty = args.first().map(|a| self.infer_at(&a.value, scope, true));
             // Type any further args (for their own diagnostics) without re-walking
             // the first.
             for a in args.iter().skip(1) {
@@ -2274,7 +2281,7 @@ impl Checker {
                 // compute `List(Solid).assignable_to(Solid)` → false → a spurious
                 // "expects `Solid`, found `[Solid]`" on every `assembly(..gears)`.
                 Expr::Spread { span, .. } => (Type::Error, *span),
-                _ => (self.infer_expr(&a.value, scope), a.value.span()),
+                _ => (self.infer_at(&a.value, scope, true), a.value.span()),
             })
             .collect()
     }

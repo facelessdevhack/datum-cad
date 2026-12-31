@@ -23,7 +23,7 @@ use crate::units::{math_builtin, Dimension, MathError, Quantity};
 
 /// A handle to one node of an [`ExprArena`] (its index).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExprId(u32);
+pub struct ExprId(pub(crate) u32);
 
 impl ExprId {
     /// The node's index into [`ExprArena::nodes`].
@@ -226,13 +226,12 @@ fn apply_neg(a: Quantity) -> Quantity {
 }
 
 /// `func(args)` through the evaluator's own math table.
-fn apply_call(func: Func, args: &[Quantity]) -> Result<Quantity, ExprError> {
-    match math_builtin(func.builtin_name(), args) {
+pub(crate) fn apply_call(name: &str, args: &[Quantity]) -> Result<Quantity, ExprError> {
+    match math_builtin(name, args) {
         Some(Ok(q)) => Ok(q),
         Some(Err(MathError::Domain(m) | MathError::Signature(m))) => Err(ExprError::Arithmetic(m)),
         None => Err(ExprError::Arithmetic(format!(
-            "`{}` is not a math builtin",
-            func.builtin_name()
+            "`{name}` is not a math builtin"
         ))),
     }
 }
@@ -381,7 +380,7 @@ impl ExprArena {
             .iter()
             .map(|&a| self.operand(a))
             .collect::<Result<Vec<_>, _>>()?;
-        let value = apply_call(func, &qs)?;
+        let value = apply_call(func.builtin_name(), &qs)?;
         self.intern(
             NodeKey::Call(func, args.to_vec()),
             Node::Call {
@@ -608,11 +607,22 @@ impl<'a> ExprEval<'a> {
                 .flatten()
                 .unwrap_or(Err(ExprError::UnknownNode(*c)))
         };
-        match node {
+        node.compute(|name, _| self.params.get(name).copied(), arg)
+    }
+}
+
+impl Node {
+    /// Evaluate one node from already evaluated operands in the same graph.
+    pub(crate) fn compute(
+        &self,
+        param: impl Fn(&str, Dimension) -> Option<Quantity>,
+        arg: impl Fn(&ExprId) -> Result<Quantity, ExprError>,
+    ) -> Result<Quantity, ExprError> {
+        match self {
             // A `Count` and a ratio are one scalar group: a parameter declared
             // `Dimensionless` with a bare-number default runs as a `Count`, pinned as a
             // ratio — the evaluator takes either as given, and so does this.
-            Node::Param { name, dim } => match self.params.get(name) {
+            Node::Param { name, dim } => match param(name, *dim) {
                 Some(q) if q.dim != *dim && !(q.dim.is_scalar_like() && dim.is_scalar_like()) => {
                     Err(ExprError::ParamDimension {
                         name: name.clone(),
@@ -621,7 +631,7 @@ impl<'a> ExprEval<'a> {
                     })
                 }
                 Some(q) if !q.value.is_finite() => Err(ExprError::NonFiniteParam(name.clone())),
-                Some(q) => Ok(*q),
+                Some(q) => Ok(q),
                 None => Err(ExprError::MissingParam(name.clone())),
             },
             Node::Const(q) => Ok(*q),
@@ -632,7 +642,7 @@ impl<'a> ExprEval<'a> {
             Node::Neg(a) => Ok(apply_neg(arg(a)?)),
             Node::Call { func, args } => {
                 let qs = args.iter().map(arg).collect::<Result<Vec<_>, _>>()?;
-                apply_call(*func, &qs)
+                apply_call(func.builtin_name(), &qs)
             }
         }
     }
