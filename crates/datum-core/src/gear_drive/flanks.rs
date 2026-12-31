@@ -35,7 +35,7 @@ pub(crate) struct Flanks {
 }
 
 /// A triangle of a flank in `(r, z)`.
-type Piece = [[f64; 2]; 3];
+pub(crate) type Piece = [[f64; 2]; 3];
 
 impl Flanks {
     /// Read off the finished part's `mesh`, in which the gear's own frame is `at`.
@@ -192,6 +192,11 @@ fn drawn_normal(drawn: &[[f64; 2]]) -> [f64; 2] {
 
 /// A triangle in `(r, z)` where all of it lies on one of the plane faces of the drawn flank.
 fn piece_of(drawn: &[[f64; 2]], corners: [([f64; 2], f64); 3]) -> Option<Piece> {
+    lies_on(drawn, &corners).then(|| corners.map(|([x, y], z)| [x.hypot(y), z]))
+}
+
+/// Whether a triangle lies on one of the plane faces of a drawn flank.
+pub(crate) fn lies_on(drawn: &[[f64; 2]], corners: &[([f64; 2], f64); 3]) -> bool {
     let on = |[p, q]: &[[f64; 2]; 2]| {
         let along = [q[0] - p[0], q[1] - p[1]];
         let length = along[0].hypot(along[1]);
@@ -202,8 +207,7 @@ fn piece_of(drawn: &[[f64; 2]], corners: [([f64; 2], f64); 3]) -> Option<Piece> 
             off.abs() <= ON_GEAR_MM && there >= -ON_GEAR_MM && there <= length + ON_GEAR_MM
         })
     };
-    let found = drawn.array_windows().any(on);
-    found.then(|| corners.map(|([x, y], z)| [x.hypot(y), z]))
+    drawn.array_windows().any(on)
 }
 
 /// The area (mm²) of a triangle inside `r[0]..r[1]`, `z[0]..z[1]`.
@@ -271,7 +275,7 @@ fn stops(values: impl Iterator<Item = f64>, range: [f64; 2]) -> Vec<f64> {
 }
 
 /// What the pieces of a flank leave of it, `whole` as it is drawn.
-fn strips(pieces: &[Piece], [r, z]: [[f64; 2]; 2]) -> Flank {
+pub(crate) fn strips(pieces: &[Piece], [r, z]: [[f64; 2]; 2]) -> Flank {
     let all: Vec<&Piece> = pieces.iter().collect();
     // (A small part of a large flank can be a groove all across the other gear.)
     match covered(&all, r, z, 0.0) {

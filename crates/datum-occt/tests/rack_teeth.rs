@@ -1,0 +1,175 @@
+//! Whether the finished pinion and the finished rack of a `rack_drive` still have the teeth that the way of the
+//! carriage needs.
+
+use datum_core::discharge::Status;
+use datum_core::gear_drive::meshing::Teeth;
+use datum_core::motion_check::check_motion;
+use datum_core::pipeline::compile;
+use datum_occt::OcctBackend;
+
+/// A jaw with a rack along +X (pitch line at y = 8, teeth towards -Y, face from z = 4 to 8, tooth k at `station(k)`), 9.5 mm
+/// either way past a pinion of 10 teeth of module 1 whose axis stands 5.15 mm from the pitch line beside tooth 8.
+const JAW: &str = r#"struct Seat { d: Length }
+struct Rod { d: Length }
+fn along(x: Length, y: Length, z: Length) -> Solid { return move(rotate(cylinder(4mm, 1mm, datum_z()), 0, 1, 0, 90deg), x, y, z); }
+fn wide(x: Length, y: Length, z: Length) -> Solid { return move(rotate(cylinder(4.6mm, 1mm, datum_z()), 0, 1, 0, 90deg), x, y, z); }
+fn line() -> Path { return point_path([(i * 10mm, 0mm, 0mm) for i in 0..11], (0, 0, 1)); }
+fn toothed() -> Solid { return rack_along(line(), 1mm, 20deg, 4mm, (8mm, 6mm), (-1, 0), 5mm, 95mm); }
+fn cog(x: Length) -> Solid { return move(spur_gear(1mm, 10, 20deg, 4mm), x, 2.85mm, 4mm); }
+fn round(x: Length, d: Length) -> Solid { return move(cylinder(d, 4mm, datum_z()), x, 2.85mm, 4mm); }
+fn pin(x: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), x, 2.85mm, 4mm); }
+fn hole(x: Length) -> Solid { return move(cylinder(2.4mm, 1mm, datum_z()), x, 2.85mm, 4mm); }
+fn station(k: Dimensionless) -> Length { return 5mm + k * 3.14159265358979mm; }
+// All of the rack's teeth from `x` over `long`, between the heights `lo` and `hi`.
+fn teeth(x: Length, long: Length, lo: Length, hi: Length) -> Solid { return move(box(long, 3.2mm, hi - lo), x, 6mm, lo); }
+
+fn main() { process fdm; emit machine(); }
+fn machine() -> Part {
+    let at = station(8);
+    let foot = move(box(60mm, 40mm, 3mm), at - 30mm, -30mm, -6mm);
+    let base = fuse(foot, move(cylinder(2mm, 15mm, datum_z()), at, 2.85mm, -4mm), move(cylinder(6mm, 7.8mm, datum_z()), at, 2.85mm, -4mm));
+    let rack = toothed();
+    let jaw = fuse(RACK, move(box(100mm, 4mm, 4mm), 0mm, 9mm, 4mm));
+    let gear = cog(at);
+    let pinion = cut(fuse(PINION, move(cylinder(7mm, 4mm, datum_z()), at, 2.85mm, 7mm)), move(cylinder(2.4mm, 20mm, datum_z()), at, 2.85mm, 0mm));
+    pivot(provide(base.post, Seat { d: 2mm }, pin(at)), provide(pinion.hub, Seat { d: 2.4mm }, hole(at)));
+    let a = provide(base.bar, Rod { d: 4mm }, along(0mm, 11mm, 0mm));
+    let b = provide(jaw.bore, Rod { d: 4.6mm }, wide(0mm, 11mm, 0mm));
+    rail(a, b, -9.5mm, 9.5mm);
+    rack_drive(rack, gear);
+    return assembly(base, jaw, pinion);
+}
+"#;
+
+fn teeth_of(source: &str) -> Teeth {
+    let result = compile(source);
+    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    let design = result.design.expect("a design");
+    let graph = datum_core::assembly::build_graph(&design);
+    let report = check_motion(&design, &graph, &mut OcctBackend::new());
+    let said = report.teeth.first().cloned();
+    said.expect("something is said of the teeth of the rack")
+}
+
+fn jaw(rack: &str, pinion: &str) -> Teeth {
+    teeth_of(&JAW.replace("RACK", rack).replace("PINION", pinion))
+}
+
+// Value: protects=a rack and a pinion with their teeth hold each other, told with their contact ratio; fails_when=they are
+// refused, or the line of contact is worked out wrong; why_new=nothing looked at the teeth of a rack; seam=check_motion
+#[test]
+fn a_whole_rack_and_pinion_hold_each_other() {
+    let said = jaw("rack", "gear");
+    assert_eq!(said.status, Status::Pass, "{}", said.detail);
+    // By hand: rb = 5 cos 20 = 4.6985, so the flank of the pinion is 3.7315 mm of the line of contact long, of which the
+    // rack (its tips 4.15 mm from the axis, nearer than the 4.415 mm at which the line leaves the base circle) misses
+    // nothing; a pitch along it is pi cos 20 = 2.9521 mm.
+    let ratio = said.contact_ratio.expect("a contact ratio");
+    assert!((ratio - 3.7315 / 2.9521).abs() < 0.03, "{ratio}");
+}
+
+// Value: protects=#703: a pinion or a rack whose teeth are gone where they are needed is refused; fails_when=the drawn teeth
+// are believed; why_new=the false pass of #703; seam=check_motion
+#[test]
+fn teeth_that_are_gone_on_the_way_are_missed() {
+    let all = [
+        ("smooth pinion", "rack", "intersect(gear, round(at, 7.4mm))"),
+        (
+            "smooth rack",
+            "cut(rack, teeth(0mm, 100mm, 3mm, 9mm))",
+            "gear",
+        ),
+        // Contact goes from s = 20.6 to 39.6 mm; tooth 9 stands at 33.27 mm.
+        (
+            "tooth 9",
+            "cut(rack, teeth(station(9) - 1.5mm, 3mm, 3mm, 9mm))",
+            "gear",
+        ),
+        (
+            "one flank of tooth 9",
+            "cut(rack, teeth(station(9), 1.5mm, 3mm, 9mm))",
+            "gear",
+        ),
+        // One pitch of the line of contact ends at the radius sqrt(4.6985^2 + 2.9521^2) = 5.5489 mm.
+        ("low tips", "rack", "intersect(gear, round(at, 11.06mm))"),
+        // The pinion from z = 6.5 to 8, the rack up to 7.3: 0.8 mm in common, a module is needed.
+        (
+            "narrow",
+            "cut(rack, teeth(0mm, 100mm, 7.3mm, 9mm))",
+            "cut(gear, move(box(14mm, 14mm, 3.5mm), at - 7mm, -4.15mm, 3mm))",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, rack, pinion) in all {
+        let said = jaw(rack, pinion);
+        if said.status != Status::Fail {
+            wrong.push(format!("{name}: {:?} {}", said.status, said.detail));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Value: protects=teeth that are gone where nothing touches them are not asked for; fails_when=every tooth of the rack is
+// asked for, or more of a tooth than touches; why_new=a right machine would be refused; seam=check_motion
+#[test]
+fn teeth_that_nothing_touches_may_be_gone() {
+    let all = [
+        (
+            "tooth 20",
+            "cut(rack, teeth(station(20) - 1.5mm, 3mm, 3mm, 9mm))",
+            "gear",
+        ),
+        (
+            "tips that still reach",
+            "rack",
+            "intersect(gear, round(at, 11.14mm))",
+        ),
+        (
+            "wide enough",
+            "cut(rack, teeth(0mm, 100mm, 7.6mm, 9mm))",
+            "cut(gear, move(box(14mm, 14mm, 3.5mm), at - 7mm, -4.15mm, 3mm))",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, rack, pinion) in all {
+        let said = jaw(rack, pinion);
+        if said.status != Status::Pass {
+            wrong.push(format!("{name}: {:?} {}", said.status, said.detail));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+const TRAVEL: &str = include_str!("../../../examples/path_rail_drive.datum");
+
+// Value: protects=the teeth of a rack on a climbing bend are read where they stand; fails_when=they are looked for on a
+// straight line, or by the arc length and not by how far the pinion rolls; why_new=#703 on a bent path; seam=check_motion
+#[test]
+fn a_rack_on_a_climbing_bend_is_read_along_its_path() {
+    let whole = "Track { part: fuse(body, rack, wall), rack: rack }";
+    let without = |s: &str| {
+        // (A tooth stands across the path: 3 mm of it, from the tips to the roots.)
+        let gone =
+            format!("on_path(move(box(2.2mm, 8.0mm, 2.6mm), 10.7mm, 10.0mm, -1.3mm), path, {s})");
+        TRAVEL.replace(
+            whole,
+            &format!("Track {{ part: fuse(body, cut(rack, {gone}), wall), rack: rack }}"),
+        )
+    };
+    assert!(TRAVEL.contains(whole));
+    let said = teeth_of(TRAVEL);
+    assert_eq!(said.status, Status::Pass, "{}", said.detail);
+    let stations = "rolling_stations(path, (11.75mm, 14.0mm, 0mm), 3.14159265358979mm, 20.0mm, path_length(path) - 20.0mm)";
+    // The carriage goes from s = 30 to 80 mm.
+    let (inside, outside) = (format!("{stations}[8]"), format!("{stations}[26]"));
+    let said = teeth_of(&without(&inside));
+    assert_eq!(said.status, Status::Fail, "{}", said.detail);
+    let said = teeth_of(&without(&outside));
+    assert_eq!(said.status, Status::Pass, "{}", said.detail);
+    let bore = "cut(gear, bore)";
+    assert!(TRAVEL.contains(bore));
+    let round =
+        "move(rotate(cylinder(9.4mm, 4.0mm, datum_z()), 1, 0, 0, -90deg), 5.25mm, 12.0mm, 0mm)";
+    let said = teeth_of(&TRAVEL.replace(bore, &format!("cut(intersect(gear, {round}), bore)")));
+    assert_eq!(said.status, Status::Fail, "{}", said.detail);
+}

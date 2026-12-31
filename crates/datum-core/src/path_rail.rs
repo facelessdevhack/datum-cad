@@ -37,6 +37,7 @@
 //! Kernel-free, deterministic (fixed iteration counts, `Vec`s), total (every loop bounded).
 
 pub mod seat;
+pub(crate) mod teeth;
 
 use std::sync::Arc;
 
@@ -287,6 +288,19 @@ impl PartialEq for LocusCache {
 }
 
 impl RackDrive {
+    /// The pinion as it is drawn.
+    pub(crate) fn pinion(&self) -> crate::gear::GearTeeth {
+        crate::gear::GearTeeth {
+            module: self.module,
+            teeth: self.teeth.max(1),
+            pressure_angle: self.pressure_angle,
+            width: self.gear_width,
+            helix_angle: 0.0,
+            backlash: self.gear_backlash,
+            ring: false,
+        }
+    }
+
     /// The pinion's pitch radius `m · z / 2` (mm).
     pub fn pitch_radius(&self) -> f64 {
         self.module * f64::from(self.teeth) / 2.0

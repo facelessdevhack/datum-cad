@@ -17,7 +17,7 @@ use std::f64::consts::{PI, TAU};
 
 /// How much farther than drawn (mm) the axes of two gears may get in a turn: each pivot up to [`ON_GEAR_MM`]
 /// beside the axis of its gear, drawn on the near side of it.
-const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
+pub(crate) const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
 
 /// How far the flanks of two gears may stand behind their curves together, each a row of flats (as a part of the module).
 const FLATS: f64 = 1e-3;

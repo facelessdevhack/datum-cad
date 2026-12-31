@@ -1,25 +1,37 @@
-//! Whether the gears of a `gear_drive` have their teeth on the finished parts, wherever they are needed.
+//! Whether the gears of a `gear_drive`, or the rack and the pinion of a `rack_drive`, have their teeth on the finished
+//! parts, wherever they are needed.
 
 use super::flanks::Flanks;
 use super::parallel::{Gap, Hold};
-use super::{section, GearDrive};
+use super::{section, Gear, GearDrive};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::diag::Diagnostic;
 use crate::discharge::Status;
 use crate::geom::{GeometryBackend, Handle, TriMesh};
 use crate::ir::Design;
 use crate::mechanism::gears::{ways, Way};
+use crate::path_rail::seat::RackTies;
+use crate::path_rail::teeth::{members, way_of, Held, Laid, Mesh, Short};
+use crate::path_rail::{DriveGeometry, RackDrive};
 use std::collections::BTreeMap;
 
 /// How far (mm) the triangles of a finished part may lie from it. Its teeth have plane faces, which they meet.
 const DEFLECTION_MM: f64 = 5e-3;
 
-/// What the finished parts say of one `gear_drive`.
+/// The call that puts teeth into each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meshed {
+    /// Index into [`Design::gear_drives`].
+    Gears(usize),
+    /// Index into [`Design::rack_drives`].
+    Rack(usize),
+}
+
+/// What the finished parts say of one `gear_drive` or `rack_drive`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Teeth {
-    /// Index into [`Design::gear_drives`].
-    pub drive: usize,
-    /// The parts that have the two gears.
+    pub drive: Meshed,
+    /// The parts that have the two gears, or the rack and the pinion.
     pub members: [usize; 2],
     pub status: Status,
     /// How many pairs of teeth touch on average, where they hold each other all the way.
@@ -30,13 +42,16 @@ pub struct Teeth {
 impl Teeth {
     /// `E0526` where the teeth are missing.
     pub fn error(&self, design: &Design) -> Option<Diagnostic> {
-        let span = design.gear_drives.get(self.drive)?.span;
-        let error = Diagnostic::error(format!("`gear_drive`: {}", self.detail), span);
+        let (call, span) = match self.drive {
+            Meshed::Gears(k) => ("gear_drive", design.gear_drives.get(k)?.span),
+            Meshed::Rack(k) => ("rack_drive", design.rack_drives.get(k)?.span),
+        };
+        let error = Diagnostic::error(format!("`{call}`: {}", self.detail), span);
         (self.status == Status::Fail).then(|| error.with_code("E0526"))
     }
 }
 
-/// The [`Teeth`] of every `gear_drive` of `graph` that fits. `handles`: its members where `placements` has them.
+/// The [`Teeth`] of every `gear_drive` and `rack_drive` of `graph` that fits. `handles`: its members where `placements` has them.
 pub(crate) fn check(
     design: &Design,
     graph: &AssemblyGraph,
@@ -56,7 +71,154 @@ pub(crate) fn check(
         }
         out.push(teeth_of(drive, &way, &meshes, placements));
     }
+    if graph.racks.is_empty() {
+        return out;
+    }
+    let drawn = crate::mechanism::drawn(design);
+    let drawn = crate::assembly::walk_with(design, graph, &drawn).0;
+    for seat in &graph.racks {
+        let (Some(drive), Some(ties), Some(on)) = (
+            design.rack_drives.get(seat.drive),
+            seat.tied(),
+            members(seat),
+        ) else {
+            continue;
+        };
+        for (m, _) in on {
+            meshes
+                .entry(m)
+                .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend));
+        }
+        let placed = |k: usize| Some(drawn.placement(on[k].0)?.compose(&on[k].1));
+        let pose = crate::mechanism::drive_pose(design, graph, &drawn, seat, ties).ok();
+        let sits = pose.and_then(|pose| crate::path_rail::drive_geometry(drive, &pose));
+        let (status, contact_ratio, detail) = match (sits, placed(0), placed(1)) {
+            (Some(sits), Some(rack), Some(gear)) => {
+                let seen =
+                    on.map(|(m, on)| (meshes.get(&m), placements.get(m).copied().flatten(), on));
+                rack_teeth(design, (drive, ties, sits), [rack, gear], seen)
+            }
+            _ => (
+                Status::Indeterminate,
+                None,
+                "the rack or the pinion has no place in the assembly".into(),
+            ),
+        };
+        out.push(Teeth {
+            drive: Meshed::Rack(seat.drive),
+            members: on.map(|(m, _)| m),
+            status,
+            contact_ratio,
+            detail,
+        });
+    }
     out
+}
+
+/// The surface of a finished part, where it stands, and the frame of its teeth on it.
+type Seen<'m> = (
+    Option<&'m Result<TriMesh, String>>,
+    Option<Transform>,
+    Transform,
+);
+
+/// What the finished rack and pinion say of their teeth. `drawn`: where the rack's path and the gear stand as drawn.
+fn rack_teeth(
+    design: &Design,
+    (drive, ties, sits): (&RackDrive, &RackTies, DriveGeometry),
+    drawn: [Transform; 2],
+    seen: [Seen; 2],
+) -> (Status, Option<f64>, String) {
+    let unknown = |why: String| (Status::Indeterminate, None, why);
+    let mut read = Vec::new();
+    for (k, (mesh, at, on)) in seen.into_iter().enumerate() {
+        match (mesh, at) {
+            (Some(Ok(mesh)), Some(at)) => read.push((mesh, at.compose(&on))),
+            (Some(Err(why)), _) => {
+                return unknown(format!(
+                    "the finished part of the {} could not be read ({why}), so nobody knows whether its teeth are there",
+                    ["rack", "pinion"][k]
+                ))
+            }
+            _ => return unknown("the rack or the pinion has no place in the assembly".into()),
+        }
+    }
+    let rail = design.mech_joints.get(ties.rail);
+    let form = rail.map_or("rail", |m| m.kind.form());
+    let Some(range) = rail.and_then(|m| m.range) else {
+        return unknown(format!(
+            "nobody knows how far the pinion goes along the rack: give the `{form}` the range that it has"
+        ));
+    };
+    let (Some(laid), Some(home)) = (Laid::of(drive), drive.frames.frame(ties.home)) else {
+        return unknown("the teeth of the rack cannot be laid out again".into());
+    };
+    let gear = Gear {
+        shape: drive.gear,
+        operand: drive.gear,
+        form: drive.pinion(),
+    };
+    let rack = laid.finished(read[0].0, &read[0].1);
+    let pinion = Flanks::of(&gear, read[1].0, &read[1].1);
+    let mesh = Mesh {
+        drive,
+        laid: &laid,
+        gear,
+        local: drawn[0].compose(&home).inverse().compose(&drawn[1]),
+        home: ties.home,
+        sits,
+    };
+    // (In the coordinate of the rail, as its range is written.)
+    let shown = |s: f64| {
+        let at = crate::mechanism::shown_value(design, ties.rail, ties.way * (s - ties.home));
+        (at * 1e3).round() / 1e3 + 0.0
+    };
+    let of = if ties.on_path { "s = " } else { "" };
+    match mesh.held(way_of(ties, range), &pinion, &rack) {
+        Held::Whole { ratio } => {
+            let play = sits.backlash.max(0.0);
+            let turn = (play / drive.pitch_radius()).to_degrees();
+            let ends = [range.0, range.1]
+                .map(|u| crate::mechanism::shown_value(design, ties.rail, u) + 0.0);
+            let said = format!(
+                "the finished teeth hold each other over the whole way ({of}{:.2}mm to {:.2}mm of the `{form}`): contact \
+                 ratio {ratio:.2}, {} teeth on the pinion, play {play:.3}mm (the pinion turns {turn:.2}° in it)",
+                ends[0], ends[1], drive.teeth
+            );
+            (Status::Pass, Some(ratio), said)
+        }
+        Held::Unknown(why) => unknown(why.into()),
+        Held::Loose(loose) => {
+            let mut ends = [shown(loose.from), shown(loose.to)];
+            ends.sort_by(f64::total_cmp);
+            let which = loose.short.iter().take(2).map(|short| match short {
+                Short::Rack { station, height } => format!(
+                    "the rack's tooth at s = {station:.2}mm of its path would be touched {:.3}mm {} its pitch line, where \
+                     its flank is not there as it is drawn",
+                    height.abs(),
+                    if *height < 0.0 { "below" } else { "above" }
+                ),
+                Short::Pinion { angle, radius } => format!(
+                    "the pinion's tooth at {:.2}° (from the `+X` that it was drawn on) would be touched at a radius of \
+                     {radius:.3}mm, where its flank is not there as it is drawn",
+                    angle.to_degrees()
+                ),
+            });
+            let which = which.collect::<Vec<_>>().join("; ");
+            let which = match which.is_empty() {
+                true => "as they are drawn the next pair of teeth meets only after the last one has let go: move the \
+                         pinion nearer to the rack, or lay the rack's teeth farther than the way goes"
+                    .to_string(),
+                false => which,
+            };
+            let said = format!(
+                "the teeth on the finished parts let go of each other with the `{form}` between {of}{:.3}mm and \
+                 {:.3}mm: {which}. The flanks that touch at one time have to share at least {:.3}mm of width",
+                ends[0], ends[1], loose.least
+            );
+            (Status::Fail, None, said)
+        }
+    }
 }
 
 /// The surface of a finished part with a gear, if it is one piece.
@@ -94,7 +256,7 @@ fn teeth_of(
     placements: &[Option<Transform>],
 ) -> Teeth {
     let said = |status, contact_ratio, detail| Teeth {
-        drive: way.drive,
+        drive: Meshed::Gears(way.drive),
         members: way.members,
         status,
         contact_ratio,

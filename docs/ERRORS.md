@@ -5066,6 +5066,13 @@ sector of a gear that has every tooth it needs. The message names the turn where
 that are missing there and how far their flanks go. **Fix:** keep the bore, the relief or the cut away from
 these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.
 
+The same is asked of a `rack_drive`: over the whole range of the `rail_along`, `rail` or `slide` the finished pinion and the
+finished rack must have the flanks that touch, on both sides of the teeth, with a module of width in all. On a bend the
+rack's teeth are taken where they stand along the path. The message names the place of the carriage where they let go, the tooth of
+the rack by its `s` on the path, and the height on it (or the radius on the pinion) where the flank is missing. At the end of a rack only the last tooth
+is left, which holds one way: lay the teeth one or two farther than the way goes. **INDETERMINATE** where a finished part
+is in several pieces, or where a `rail` has no range.
+
 ### E0527 — teeth out of phase (a tooth on a tooth)
 
 On the assembled pose the rack tooth nearest the pitch point sits further off the middle of the

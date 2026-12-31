@@ -466,7 +466,7 @@ fn seated_drives<'g>(
 
 /// The world frames a `rack_drive`'s geometry is read from in a placed pose (see
 /// [`crate::path_rail::DrivePose`]); `Err` says why they cannot be read.
-fn drive_pose(
+pub(crate) fn drive_pose(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
     solved: &crate::assembly::SolveResult,
