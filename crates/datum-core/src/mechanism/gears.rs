@@ -415,6 +415,16 @@ impl Loose {
     }
 }
 
+/// The parts of the gears that mesh on shafts that cross, pair by pair. (One distance between a worm and its wheel takes the kernel
+/// seconds.)
+pub(crate) fn crossed(design: &Design, graph: &AssemblyGraph) -> Vec<[usize; 2]> {
+    let crossed = |w: &Way| {
+        let drive = design.gear_drives.get(w.drive)?;
+        drive.crosses(&w.frames).then_some(w.members)
+    };
+    ways(design, graph).iter().filter_map(crossed).collect()
+}
+
 /// How the pivots of the trains of `graph` turn with the ones that lead them: per leading pivot those that follow it, each
 /// with its turns (about its own axle's `+Z`) for one turn of the leader, the other leaders at rest.
 pub fn turns_with(design: &Design, graph: &AssemblyGraph) -> Vec<(usize, Vec<(usize, f64)>)> {
@@ -616,7 +626,10 @@ fn mesh(
         .ok_or_else(|| wrong("nothing in the assembly joins the two gears".into()))?;
     let senses = drive.pitch(&frames).map(|p| p.senses(&frames));
     let senses = senses.ok_or_else(|| {
-        wrong("both gears turn about one axis, so their teeth meet nowhere: put them beside each other".into())
+        let nowhere = "both gears turn about one axis, so their teeth meet nowhere: put them beside each other";
+        // (Crossed shafts that are none, or that meet.)
+        let why = drive.misfit(&frames).filter(|_| drive.crosses(&frames));
+        wrong(why.map_or(nowhere.into(), |(_, why)| why))
     })?;
     let passed = way.iter().flat_map(|(e, _)| [e.parent, e.child]).collect();
     // Along the way first pivots on the axis of gear 0, then on that of gear 1.

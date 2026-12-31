@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.50.0.0] - 2026-12-31
+
+### Added
+
+- **`gear_drive` on shafts that cross: worm drives and crossed helical gears.** `gear_drive(worm, wheel)` turns the wheel by starts over teeth, the right way
+  round for either hand; you type no ratio. `datum check` compares the teeth where they touch (module and pressure angle ACROSS the teeth, which two helix
+  angles make different numbers in the two gears) and names the numbers, the hand, the angle of the shafts, the distance or the turn that is
+  right. Two worms, a worm with a ring gear and a worm on a parallel shaft are refused by name (`E0526`).
+- `worm(module, starts, pressure_angle, length, lead_angle [, backlash])`: the screw that turns a `helical_gear` of the same numbers.
+- `datum assembly` looks at the finished teeth of crossed gears and worm drives, too: every point at which the teeth touch on the way that the ranges allow has to
+  be on the finished flanks of both, so a worm that is cut too short, threads that are turned down too far or a tooth that the wheel lacks are `E0526` with the
+  tooth, the radius and the height. A sector of a wheel passes when it has the teeth for its way. The teeth have to touch wherever the stops let the two gears slide to (a short worm
+  with much end float is INDETERMINATE), and the finished tips have to pass the finished mate beside its flanks: a worm jams on a wheel of 8 teeth, and on one
+  of 10 teeth the report says by how much the drive is uneven.
+- **A worm is screwed into its wheel in the mounting order.** `datum assembly` finds the way in of a worm along its thread, of its wheel along its own axis or from
+  the side, and the instructions say how a person does it: ``Hold `screw` turned back from its seat by 135.17° counterclockwise, seen the way it goes, and slide it toward −X to 20.62 mm before
+  its seat … Then screw it in, 4 turns and 135.17° clockwise, while it slides on for 20.62 mm``.
+- Example `worm_drive.datum`: a small winch with a crank, 30 : 1, printed, every part held and mounted.
+
+### Changed
+
+- The motion check looks at the poses of one pair of parts side by side: a machine whose time goes into one pair (gears, threads) is swept several times faster. What
+  it reports is the same.
+
 ## [0.49.0.0] - 2026-12-31
 
 ### Added

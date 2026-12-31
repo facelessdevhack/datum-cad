@@ -1,6 +1,7 @@
 use super::*;
-use crate::gear::GearTeeth;
+use crate::gear::{AnyGear, GearTeeth};
 use crate::ir::ShapeId;
+use std::f64::consts::PI;
 
 fn gear(teeth: u32, backlash: f64) -> Gear {
     Gear {
@@ -15,6 +16,7 @@ fn gear(teeth: u32, backlash: f64) -> Gear {
             backlash,
             ring: false,
         },
+        worm: None,
     }
 }
 
@@ -228,4 +230,109 @@ fn steps_finer_than_the_shrinkage_are_not_counted_twice() {
         inside.all(|s| s.z[0][0] <= 0.0 && s.z[0][1] >= 0.65),
         "{got:?}"
     );
+}
+
+/// Rectangles in `(r, z)`, each as two triangles with corners of its own.
+fn tiles(of: &[[[f64; 2]; 2]]) -> Vec<Piece> {
+    let two = |[[a, b], [lo, hi]]: &[[f64; 2]; 2]| {
+        [
+            [[*a, *lo], [*b, *lo], [*b, *hi]],
+            [[*a, *lo], [*b, *hi], [*a, *hi]],
+        ]
+    };
+    of.iter().flat_map(two).collect()
+}
+
+// Value: protects=what of the threads of a worm is there ends where its triangles end, and a seam between two faces is no end;
+// fails_when=a slit is passed over, a seam cuts the flank, or a slanted end counts at a height where only part of a strip is
+// there; why_new=threads are read by their ends, not by areas; seam=tiled
+#[test]
+fn a_thread_is_there_as_far_as_its_triangles_go() {
+    let whole = [[4.0, 6.0], [0.0, 10.0]];
+    let strip = |r: [f64; 2], z: Vec<[f64; 2]>| Strip { r, z };
+    let seam = tiles(&[[[4.0, 6.0], [0.0, 3.0]], [[4.0, 6.0], [3.00002, 10.0]]]);
+    assert_eq!(tiled(&seam, whole), [strip([4.0, 6.0], vec![[0.0, 10.0]])]);
+    // (The one face has a corner in the middle of the seam, the other one none.)
+    let corner = tiles(&[
+        [[4.0, 6.0], [0.0, 3.0]],
+        [[4.0, 5.0], [3.0, 10.0]],
+        [[5.0, 6.0], [3.0, 10.0]],
+    ]);
+    assert_eq!(
+        tiled(&corner, whole),
+        [strip([4.0, 6.0], vec![[0.0, 10.0]])]
+    );
+    assert_eq!(tiled(&[], whole), []);
+    // A slit of 0.01 mm all across, and a groove 1 mm wide down to the radius 5.
+    let slit = tiles(&[
+        [[4.0, 6.0], [0.0, 3.0]],
+        [[4.0, 5.0], [3.01, 10.0]],
+        [[5.0, 6.0], [3.01, 7.0]],
+        [[5.0, 6.0], [8.0, 10.0]],
+    ]);
+    let want = [
+        strip([4.0, 5.0], vec![[0.0, 3.0], [3.01, 10.0]]),
+        strip([5.0, 6.0], vec![[0.0, 3.0], [3.01, 7.0], [8.0, 10.0]]),
+    ];
+    assert_eq!(tiled(&slit, whole), want);
+    // Cut off on a slant from (4, 10) to (6, 6): at a radius r all below 18 - 2 r is there, and no strip says more.
+    let slant = [
+        [[4.0, 0.0], [6.0, 0.0], [6.0, 6.0]],
+        [[4.0, 0.0], [6.0, 6.0], [4.0, 10.0]],
+    ];
+    let read = tiled(&slant, whole);
+    assert_eq!(
+        (read[0].r[0], read.last().expect("strips").r[1]),
+        (4.0, 6.0)
+    );
+    for s in &read {
+        let [z] = s.z[..] else { panic!("{s:?}") };
+        let (least, most) = (18.0 - 2.0 * s.r[1], 18.0 - 2.0 * s.r[0]);
+        assert_eq!(z[0], 0.0);
+        assert!(
+            z[1] <= least + 2.1e-4 && z[1] > least - 0.01 && most - least < 0.26,
+            "{s:?}"
+        );
+    }
+}
+
+// Value: protects=a flat that is cut across a thread is not its flank, though its corners lie on it; fails_when=only the corners are asked;
+// why_new=found by a second reader; seam=threads. The corners (radius, height in mm) are those of the flat, which lies 0.12 mm inside of the
+// thread in the middle; the small triangle lies some 0.0005 mm beside the flank.
+#[test]
+fn a_flat_on_a_thread_is_not_its_flank() {
+    let worm = Worm {
+        module: 1.0,
+        starts: 1,
+        pressure_angle: 20f64.to_radians(),
+        length: 3.2,
+        lead_angle: 5f64.to_radians(),
+        backlash: 0.05,
+    };
+    let gear = Gear::new(ShapeId(0), ShapeId(0), AnyGear::Worm(worm));
+    // On the flank behind the thread: half of the thread is `(π/2 - 0.05) / 2` mm high at the pitch radius, and by the involute of
+    // the base circle more inside of it. One turn is π mm.
+    let across = (20f64.to_radians().tan() / 5f64.to_radians().tan()).atan();
+    let pitch = 0.5 / 5f64.to_radians().tan();
+    let inv = |a: f64| a.tan() - a;
+    let on = |[r, z]: [f64; 2]| {
+        let half =
+            (PI / 2.0 - 0.05) / 2.0 + 0.5 * (inv(across) - inv((pitch * across.cos() / r).acos()));
+        let angle = 2.0 * z - 2.0 * half;
+        [r * angle.cos(), r * angle.sin(), z]
+    };
+    let read = |corners: [[f64; 2]; 3]| {
+        let positions = corners.map(on).to_vec();
+        [[0u32, 1, 2], [0, 2, 1]].map(|tri| {
+            let mesh = TriMesh {
+                positions: positions.clone(),
+                tris: vec![tri],
+            };
+            let flanks = Flanks::of(&gear, &mesh, &Transform::IDENTITY);
+            flanks.kinds.iter().any(|k| !k.is_empty())
+        })
+    };
+    let small = [[5.56, 1.32], [5.62, 1.35], [5.58, 1.40]];
+    assert!(read(small).contains(&true), "the flank itself is read");
+    assert_eq!(read([[5.56, 1.32], [6.10, 1.76], [5.75, 2.13]]), [false; 2]);
 }

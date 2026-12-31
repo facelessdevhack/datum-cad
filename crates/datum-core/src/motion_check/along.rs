@@ -1420,6 +1420,79 @@ fn main() {
         }
     }
 
+    // Value: protects=the bound and the period of a pair whose pivots do not lie along each other: a worm that is carried round
+    // its wheel and turns forty times on the way; fails_when=an arm, a ratio or the lean of the shafts is left out; why_new=all
+    // other trains here have parallel shafts; seam=PathSweep::between, PathSweep::period
+    #[test]
+    fn a_worm_that_walks_round_its_wheel_travels_no_further_than_its_bound() {
+        use std::f64::consts::TAU;
+        // The worm along Z, the wheel along -Y 25.715 mm beside it: its shaft is the ground's, an arm on it carries the worm.
+        let d = design_of(
+            r#"
+struct Seat { d: Length }
+fn pin() -> Solid { return move(cylinder(4mm, 60mm, datum_z()), 0mm, 0mm, -30mm); }
+fn aside(s: Solid) -> Solid { return move(rotate(s, 1, 0, 0, 90deg), 25.715026mm, 0mm, 0mm); }
+fn main() {
+    process fdm;
+    let wheel = aside(move(rotate(helical_gear(1mm, 40, 20deg, 4mm, 5deg, 0.05mm), 0, 0, 1, -0.083deg), 0mm, 0mm, -2mm));
+    let ground = fuse(wheel, aside(pin()));
+    let worm = move(worm(1mm, 1, 20deg, 16mm, 5deg, 0.05mm), 0mm, 0mm, -8mm);
+    let turned = cut(worm, pin());
+    let bar = move(box(34mm, 4mm, 10mm), -3mm, -14mm, -5mm);
+    let arm = fuse(cut(bar, aside(move(cylinder(4.6mm, 60mm, datum_z()), 0mm, 0mm, -30mm))), pin());
+    pivot(provide(ground.axle, Seat { d: 4mm }, aside(pin())), provide(arm.bore, Seat { d: 4.6mm }, aside(pin())), 0deg, 90deg);
+    pivot(provide(arm.pin, Seat { d: 4mm }, pin()), provide(turned.bore, Seat { d: 4.6mm }, pin()));
+    gear_drive(wheel, worm);
+    emit assembly(ground, arm, turned);
+}
+"#,
+        );
+        let g = build_graph(&d);
+        let (base, coords) = posed(&d, &g, &[]);
+        let boxes = [
+            block([4.7, -30.0, -21.0], [46.8, 30.0, 21.0]),
+            block([-3.0, -14.0, -30.0], [31.0, 2.0, 30.0]),
+            // (With a flag that reaches out at the upper end.)
+            block([-6.8, -6.8, -8.0], [12.0, 6.8, 14.0]),
+        ];
+        // One start passes one of the 40 teeth in a turn.
+        let quarter = TAU / 160.0;
+        let turned = posed(&d, &g, &[(0, 0, quarter)]).1[1][0];
+        assert!((turned.abs() - TAU / 4.0).abs() < 1e-6, "{turned}");
+        let drive = (0, &[0][..]);
+        let none = |_: usize| false;
+        let path = PathSweep::of_mechanism(&d, &g, (&base, &boxes), &coords, drive, &none, false);
+        assert!(!path.loose && path.tied().is_none());
+        // Seen from the arm the worm stands again after one of its turns, seen from the wheel after 40.
+        for (m, other, turns) in [
+            (2, 1, 1.0 / 40.0),
+            (1, 2, 1.0 / 40.0),
+            (2, 0, 1.0),
+            (1, 0, 1.0),
+        ] {
+            let period = path.period(m, other).expect("a period");
+            assert!(
+                (period - turns * TAU).abs() < 1e-9,
+                "#{m} past #{other}: {period}"
+            );
+        }
+        for end in [quarter, 4.0 * quarter, 40.0 * quarter] {
+            let poses: Vec<_> = (0..=400)
+                .map(|i| posed(&d, &g, &[(0, 0, end * f64::from(i) / 400.0)]).0)
+                .collect();
+            let span = path.span(0.0, end);
+            let bound = |a: usize, b: usize| path.between(a, b, span.as_ref());
+            assert_eq!(
+                no_point_outruns((&base, &boxes), &poses, &bound, &|k| k != 1, "walk"),
+                6
+            );
+            // Not many times what it needs: the farthest corner of the worm goes round 40 times on its 18.4 mm, and with the arm.
+            let told = bound(2, 0).expect("bounded").travel;
+            let least = end * 40.0 * 12.0_f64.hypot(6.8);
+            assert!(told >= least && told < 1.3 * least, "{told} for {least}");
+        }
+    }
+
     // Value: protects=a gear that turns with a linkage is never certified on its samples, one that a crank turns is
     // bounded and the linkage behind it read as ever; fails_when=a follower of a joint that a loop moves counts as
     // bounded or as standing still; why_new=new; seam=PathSweep::tied; no_claim=how far the linkage itself turns

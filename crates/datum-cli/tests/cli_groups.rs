@@ -95,10 +95,11 @@ const WITHOUT_LOCATOR: [&str; 11] = [
 ];
 
 /// The examples that take a minute as a list: these are not turned as well.
-const LONG: [&str; 3] = [
+const LONG: [&str; 4] = [
     "path_rail_drive.datum",
     "robot_arm.datum",
     "stand_in_locked_chain.datum",
+    "worm_drive.datum",
 ];
 
 /// The examples whose group is refused although their list is not: with which errors, and the issue. One that is told

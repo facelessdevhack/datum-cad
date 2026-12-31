@@ -1,4 +1,5 @@
 use super::*;
+use crate::gear::AnyGear;
 use crate::ir::{PathId, ShapeId};
 use crate::path_frame::Rail;
 use crate::path_rail::{LocusCache, RailFrames};
@@ -89,11 +90,7 @@ pub(crate) fn on_a_rack<T>(
         backlash: 2.0 * off * 20f64.to_radians().tan(),
         s: home,
     };
-    let gear = Gear {
-        shape: ShapeId(1),
-        operand: ShapeId(1),
-        form: drive.pinion(),
-    };
+    let gear = Gear::new(ShapeId(1), ShapeId(1), AnyGear::Round(drive.pinion()));
     see(Mesh {
         drive: &drive,
         laid,

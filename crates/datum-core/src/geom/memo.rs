@@ -630,6 +630,20 @@ fn kind_atoms(
                 quantities(k, &[backlash]);
             }
         }
+        ShapeKind::Worm {
+            module,
+            starts,
+            pressure_angle,
+            length,
+            lead_angle,
+            backlash,
+        } => {
+            k.push(Atom::Tag("worm"));
+            quantities(k, &[module, starts, pressure_angle, length, lead_angle]);
+            if let Some(backlash) = backlash {
+                quantities(k, &[backlash]);
+            }
+        }
         ShapeKind::SweptVolume {
             direction,
             travel,

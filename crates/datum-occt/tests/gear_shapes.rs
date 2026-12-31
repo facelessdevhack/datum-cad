@@ -288,3 +288,125 @@ fn connect_puts_ring_planet_and_sun_into_each_other() {
         }
     }
 }
+
+// Value: protects=a worm is the textbook's: volume (the exact involute helicoid, integrated outside of datum), threads 1 module
+// outside and roots 1.25 inside the pitch radius, the middle of a thread on +X at z = 0, right hand up for a positive lead
+// angle; fails_when=the thread starts elsewhere, has the other hand, or the numbers are taken across the axis;
+// why_new=`worm` is new; seam=the kernel's volume and distance; no_claim=how it turns a wheel (below)
+#[test]
+fn a_worm_has_the_threads_of_the_textbook() {
+    for (worm, volume) in [
+        ("worm(1mm, 1, 20deg, 16mm, 5deg)", 1648.1807),
+        ("worm(1mm, 2, 20deg, 16mm, 10deg, 0.1mm)", 1581.4240),
+        ("worm(1mm, 4, 20deg, 18mm, -20deg)", 1703.3989),
+        // Its base circle lies outside the roots.
+        ("worm(1mm, 4, 20deg, 5mm, 30deg)", 184.9445),
+    ] {
+        let shapes = format!("    let w = {worm};\n    emit w;");
+        let got = measured(&shapes, &["volume(w) >= 1mm * 1mm * 1mm"])[0];
+        assert!(
+            (got / volume - 1.0).abs() < 1e-4,
+            "{worm}: {got}, right is {volume}"
+        );
+    }
+    // Pitch radius 1 / (2 · tan 5°) = 5.715 mm, one turn in π mm. A quarter of a turn up the thread is on +Y, and the
+    // groove on -Y; a left-hand one the other way round.
+    let rise = PI / 4.0;
+    let tip = 1.0 / (2.0 * 5f64.to_radians().tan()) + 1.0;
+    let root = tip - 2.25;
+    for (lead, side) in [("5deg", 1.0), ("-5deg", -1.0)] {
+        // Small blocks 0.05 mm outside a thread, and as far outside the roots in a groove.
+        let block = |x: f64, y: f64, z: f64| {
+            format!(
+                "move(box(0.02mm, 0.02mm, 0.02mm), {}mm, {}mm, {}mm)",
+                x - 0.01,
+                y - 0.01,
+                z - 0.01
+            )
+        };
+        let shapes = format!(
+            "    let w = worm(1mm, 1, 20deg, 16mm, {lead});
+                let a = {};
+                let b = {};
+                let c = {};
+                let d = {};
+                emit union(w, a, b, c, d);",
+            block(tip + 0.06, 0.0, 4.0 * PI),
+            block(-root - 0.06, 0.0, 4.0 * PI),
+            block(0.0, side * (tip + 0.06), 4.0 * PI + rise),
+            block(0.0, -side * (root + 0.06), 4.0 * PI + rise),
+        );
+        let whats = ["a", "b", "c", "d"].map(|x| format!("clearance(w, {x}) >= 0mm"));
+        let whats = whats.each_ref().map(String::as_str);
+        for gap in measured(&shapes, &whats) {
+            assert!((gap - 0.05).abs() < 1e-3, "{lead}: {gap}");
+        }
+    }
+}
+
+/// What the kernel measures as `what(worm, wheel)` at these places (parts of a tooth pitch) of a worm of module 1 with `starts`
+/// starts and its wheel of 30 teeth, both thinned by 0.05 mm, their middles on the line between the axes. The shafts
+/// cross at 90° at the sum of the pitch radii. `sense`: 1 where the wheel turns as the threads push it.
+fn worm_drive(what: &str, starts: f64, lead: f64, sense: f64, places: &[f64]) -> Vec<f64> {
+    let slope = lead.abs().to_radians().tan();
+    let distance = starts / (2.0 * slope) + 15.0;
+    // From its foot to its middle a worm turns by its half length over its rise, the wheel by the same rule.
+    let (length, width) = (18.0, 8.0);
+    let hand = lead.signum();
+    let to_middle = hand * (length / starts).to_degrees();
+    let wheel_to_middle = hand * (width / 2.0 * slope / 15.0).to_degrees();
+    let mut shapes = format!(
+        "    let w = move(worm(1mm, {starts}, 20deg, {length}mm, {lead}deg, 0.05mm), 0mm, 0mm, {}mm);
+            let g = move(helical_gear(1mm, 30, 20deg, {width}mm, {lead}deg, 0.05mm), 0mm, 0mm, {}mm);\n",
+        -length / 2.0,
+        -width / 2.0
+    );
+    let mut whats = Vec::new();
+    for (k, place) in places.iter().enumerate() {
+        let turn = 360.0 / starts * place;
+        // A space of the wheel faces the worm, and its axis points to -Y.
+        let wheel = 180.0 / 30.0 + sense * hand * turn * starts / 30.0;
+        shapes += &format!(
+            "    let w{k} = rotate(w, 0, 0, 1, {}deg);
+                let g{k} = move(rotate(rotate(g, 0, 0, 1, {}deg), 1, 0, 0, 90deg), {distance}mm, 0mm, 0mm);\n",
+            turn - to_middle,
+            wheel - wheel_to_middle
+        );
+        whats.push(what.replace("(a, b)", &format!("(w{k}, g{k})")));
+    }
+    let all: Vec<_> = (0..places.len()).map(|k| format!("w{k}, g{k}")).collect();
+    shapes += &format!("    emit union({});", all.join(", "));
+    let whats: Vec<&str> = whats.iter().map(String::as_str).collect();
+    measured(&shapes, &whats)
+}
+
+// Value: protects=a worm turns the `helical_gear` with its module, pressure angle and lead angle: at the sum of the pitch radii,
+// turned by starts / teeth, both are apart by the play of the textbook at every place of a tooth pitch;
+// fails_when=the flanks are straight along the axis or of another angle, one of the two has the other hand, or the
+// backlash of the worm is taken elsewhere; why_new=`worm` is new; seam=the kernel's distance and common volume;
+// no_claim=other shaft angles, contact ratio
+#[test]
+fn a_worm_turns_the_helical_gear_of_its_lead_angle() {
+    // Across the flanks a play along the pitch circle is shorter by the cosine of the helix and of the normal angle.
+    let right = |lead: f64| {
+        let lead = lead.abs().to_radians();
+        let normal = (20f64.to_radians().tan() * lead.cos()).atan();
+        0.05 * lead.cos() * normal.cos()
+    };
+    for (starts, lead, places) in [
+        (4.0, 20.0, &[0.0, 0.25, 0.5, 0.75][..]),
+        (1.0, -5.0, &[0.25][..]),
+    ] {
+        // (The flats of the wheel take from its teeth.)
+        for gap in worm_drive("clearance(a, b) >= 0mm", starts, lead, 1.0, places) {
+            assert!(
+                (-1e-4..3e-3).contains(&(gap - right(lead))),
+                "{lead}°: {gap}, right is {}",
+                right(lead)
+            );
+        }
+    }
+    for common in worm_drive("interference(a, b) <= 1.0", 4.0, 20.0, -1.0, &[0.25, 0.75]) {
+        assert!(common > 1.0, "{common}");
+    }
+}

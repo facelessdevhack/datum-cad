@@ -1,5 +1,5 @@
 use super::flanks::{Flank, Flanks, Strip};
-use super::parallel::Hold;
+use super::held::Hold;
 use super::*;
 use crate::gear::roll::Outline;
 use crate::mechanism::rot_z_transform;
@@ -18,6 +18,7 @@ fn pair(module: f64, angle: f64, teeth: [u32; 2]) -> GearDrive {
             backlash: 0.0,
             ring: false,
         },
+        worm: None,
     };
     GearDrive {
         gears: [gear(0), gear(1)],

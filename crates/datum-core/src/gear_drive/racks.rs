@@ -9,6 +9,7 @@ use super::rack_roll::{passing, Passing};
 use super::Gear;
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::discharge::Status;
+use crate::gear::AnyGear;
 use crate::geom::{GeometryBackend, Handle, TriMesh};
 use crate::ir::Design;
 use crate::path_rail::seat::{RackSeat, RackTies};
@@ -139,11 +140,7 @@ pub(crate) fn finished<'a>(
     let (Some(laid), Some(home)) = (Laid::of(drive), drive.frames.frame(ties.home)) else {
         return Err("the teeth of the rack cannot be laid out again".into());
     };
-    let gear = Gear {
-        shape: drive.gear,
-        operand: drive.gear,
-        form: drive.pinion(),
-    };
+    let gear = Gear::new(drive.gear, drive.gear, AnyGear::Round(drive.pinion()));
     let others = others.iter().filter_map(|m| meshes.get(m));
     let mut racks = vec![track];
     racks.extend(others.clone().filter_map(|m| m.as_ref().ok()));

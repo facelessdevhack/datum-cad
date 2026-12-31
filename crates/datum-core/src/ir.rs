@@ -745,6 +745,17 @@ pub enum ShapeKind {
         helix_angle: Quantity,
         backlash: Option<Quantity>,
     },
+    /// `worm(module, starts, pa, length, lead_angle [, backlash])`: a screw whose wheel is a helical gear
+    /// ([`crate::gear::worm::Worm`]), the middle of a thread on `+X` at `z = 0`.
+    Worm {
+        module: Quantity,
+        starts: Quantity,
+        pressure_angle: Quantity,
+        length: Quantity,
+        /// Positive: a right-hand thread.
+        lead_angle: Quantity,
+        backlash: Option<Quantity>,
+    },
     /// `union(a, b, ...)`.
     Union,
     /// `cut(base, tool)` — general boolean DIFFERENCE `base − tool`: the solid

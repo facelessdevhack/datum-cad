@@ -9828,6 +9828,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -9845,6 +9846,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3504..3527,
@@ -9867,6 +9869,7 @@ design: Design {
                         backlash: 0.05,
                         ring: true,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -9884,6 +9887,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3533..3557,
@@ -9906,6 +9910,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -9923,6 +9928,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3504..3527,
@@ -9945,6 +9951,7 @@ design: Design {
                         backlash: 0.05,
                         ring: true,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -9962,6 +9969,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3533..3557,
@@ -9984,6 +9992,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -10001,6 +10010,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3504..3527,
@@ -10023,6 +10033,7 @@ design: Design {
                         backlash: 0.05,
                         ring: true,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -10040,6 +10051,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3533..3557,
@@ -10062,6 +10074,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -10079,6 +10092,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3504..3527,
@@ -10101,6 +10115,7 @@ design: Design {
                         backlash: 0.05,
                         ring: true,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -10118,6 +10133,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3533..3557,
@@ -10140,6 +10156,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -10157,6 +10174,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3504..3527,
@@ -10179,6 +10197,7 @@ design: Design {
                         backlash: 0.05,
                         ring: true,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -10196,6 +10215,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3533..3557,
@@ -10218,6 +10238,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -10235,6 +10256,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3504..3527,
@@ -10257,6 +10279,7 @@ design: Design {
                         backlash: 0.05,
                         ring: true,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -10274,6 +10297,7 @@ design: Design {
                         backlash: 0.05,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 3533..3557,
