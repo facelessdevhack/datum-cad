@@ -70,9 +70,10 @@ const SHORTCUTS: [Shortcut; 5] = [
     },
     // (The search for a path with turns judges on the meshes either way: its work limit counts their
     // triangles.)
+    // Of `gear_differential` the reports without the meshes say of two pairs `gap not measured`.
     Shortcut {
         off: ("DATUM_MESH_COLLISION", "off"),
-        kept_for: &["path_rail_drive.datum"],
+        kept_for: &["path_rail_drive.datum", "gear_differential.datum"],
     },
 ];
 

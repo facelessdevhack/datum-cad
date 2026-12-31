@@ -623,6 +623,7 @@ mod tests {
             ("bayonet", "LOCKED by a twist"),
             ("bolt", "a part is held by two"),
             ("connect", "by itself it leaves the part loose"),
+            ("gear_drive", "it holds nothing"),
             ("glue", "removes all 6 DOF"),
             ("joint", "unable to come apart"),
             ("nest", "lift-out and spin must be PROVEN retained"),

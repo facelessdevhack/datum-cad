@@ -132,7 +132,7 @@ mod springs;
 mod statics;
 mod undecided;
 #[cfg(test)]
-pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
+pub(crate) use along::tests::{a_geared_run_is_bounded, a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use free::WRITE_A_RANGE;
@@ -576,10 +576,18 @@ pub(crate) struct Leaving<'a> {
     pub(crate) frames: (Transform, Transform),
     /// How each member moves on the run.
     pub(crate) sides: &'a [Side],
-    /// The point (world, where `now` has it) a member turns about on the run, if it does.
-    pub(crate) turning: &'a [Option<[f64; 3]>],
+    /// What a member turns about on the run, if it does.
+    pub(crate) turning: &'a [Option<Round>],
     /// The bolts, washers and nuts that are in, each on a member it moves with.
     pub(crate) hardware: &'a [Fitting],
+}
+
+/// What a member turns about on a run: a point (world, where [`Leaving::now`] has it) on each of the axes, from the one
+/// that the member `holder` holds outward to its own.
+#[derive(Clone, Debug)]
+pub(crate) struct Round {
+    pub(crate) holder: usize,
+    pub(crate) axes: Vec<[f64; 3]>,
 }
 
 impl RunView<'_> {
@@ -626,15 +634,25 @@ impl RunView<'_> {
         }
     }
 
-    /// The point of its own frame member `k` turns about on the run ([`Leaving::turning`]).
-    pub(crate) fn turns_about(&self, k: usize) -> Option<[f64; 3]> {
-        match self {
-            RunView::Mechanism(..) => None,
-            RunView::Leaving(run) => {
-                let about = run.turning.get(k).copied().flatten()?;
-                Some(run.now.get(k).copied().flatten()?.inverse().apply(about))
-            }
-        }
+    /// What member `k` turns about on the run ([`Leaving::turning`]): the member that holds the first axis with the
+    /// point on that, the point on its own axis, both in the frame of their member, and how far (mm) the one gets from
+    /// the other at most.
+    pub(crate) fn turns_about(&self, k: usize) -> Option<(usize, [f64; 3], [f64; 3], f64)> {
+        let RunView::Leaving(run) = self else {
+            return None;
+        };
+        let round = run.turning.get(k)?.as_ref()?;
+        let on = |m: usize, p: &[f64; 3]| {
+            let at = run.now.get(m).copied().flatten()?;
+            Some(at.inverse().apply(*p))
+        };
+        let off = |w: &[[f64; 3]]| {
+            let [x, y, z]: [f64; 3] = std::array::from_fn(|i| w[1][i] - w[0][i]);
+            x.hypot(y).hypot(z)
+        };
+        let (first, own) = (round.axes.first()?, round.axes.last()?);
+        let arms = round.axes.windows(2).map(off).sum();
+        Some((round.holder, on(round.holder, first)?, on(k, own)?, arms))
     }
 }
 
@@ -765,9 +783,9 @@ pub(crate) fn travel_clearance(
                     .map(|(m, b)| Some(moved_box(b.as_ref()?, &aside(m)?)))
                     .collect();
                 let sides: Vec<Side> = (0..n)
-                    .map(|k| run.sides.get(owner(k)).copied().unwrap_or(Side::Loose))
+                    .map(|k| run.sides.get(owner(k)).cloned().unwrap_or(Side::Loose))
                     .collect();
-                PathSweep::of_run(design, rail, run.frames, &boxes, &sides)
+                PathSweep::of_run(design, (j, rail), run.frames, &boxes, &sides)
             }
             None => return indeterminate("the joint is no `rail_along`".into()),
         },

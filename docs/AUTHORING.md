@@ -866,6 +866,83 @@ fn gear(module: Length, teeth: Count, pa: Angle = 20deg) -> Solid {
 
 `datum verify` measures the built teeth: the obligation PASSES (exit 0).
 
+### 6.3a Gears that turn each other — `gear_drive`, a planetary gearbox
+
+`gear_drive(a, b)` says that two gears mesh. datum reads the rest from the gears, turns the whole train and checks it. Each
+gear needs a `pivot` on its own axis, both on one part, and a little play. Draw the gears in mesh: a tooth of one in a gap of the
+other. A `spur_gear` has a tooth on `+X`, a `ring_gear` a gap.
+
+A planetary gearbox: the ring stands still, the carrier is turned, the sun goes 1 + 60 / 24 = 3.5 times as fast.
+
+- **Teeth:** the ring has as many as the sun and two planets: 24 + 2 · 18 = 60.
+- **Places:** a planet can stand every 360° / (sun + ring) round the middle. Three planets in equal steps fit if
+  `(sun + ring) / 3` is a whole number: 84 / 3 = 28.
+
+```datum
+struct Fit { d: Length }
+
+// What stands on the axis of a planet: 21 mm from the middle, carried round by `at`.
+fn placed(q: Solid, at: Angle) -> Solid { return rotate(move(q, 21mm, 0mm, 0mm), 0, 0, 1, at); }
+
+// A planet on its pin of the carrier, between the sun and the ring.
+fn planet(carrier: Solid, sun: Solid, ring: Solid, at: Angle) -> Solid {
+    let pin = placed(cylinder(4mm, 4mm, datum_z()), at);
+    let teeth = placed(spur_gear(1mm, 18, 20deg, 4mm, 0.05mm), at);
+    let planet = cut(teeth, placed(cylinder(4.6mm, 4mm, datum_z()), at));
+    pivot(provide(carrier.pin, Fit { d: 4mm }, pin), provide(planet.bore, Fit { d: 4.6mm }, pin));
+    gear_drive(sun, teeth);
+    gear_drive(ring, teeth);
+    return planet;
+}
+
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let ring = ring_gear(1mm, 60, 20deg, 4mm, 72mm, 0deg, 0.05mm);
+    let floor = move(cylinder(72mm, 3mm, z), 0mm, 0mm, -6mm);
+    let wall = move(cut(cylinder(72mm, 3mm, z), cylinder(66mm, 3mm, z)), 0mm, 0mm, -3mm);
+    let base = fuse(floor, wall, ring, move(cylinder(6mm, 18mm, z), 0mm, 0mm, -4mm));
+
+    let teeth = rotate(spur_gear(1mm, 24, 20deg, 4mm, 0.05mm), 0, 0, 1, 7.5deg);
+    let sun = cut(teeth, cylinder(6.6mm, 4mm, z));
+    let low = cylinder(6mm, 4mm, z);
+    pivot(provide(base.low, Fit { d: 6mm }, low), provide(sun.bore, Fit { d: 6.6mm }, low));
+
+    let high = move(cylinder(6mm, 3mm, z), 0mm, 0mm, 5mm);
+    let disc = cut(cylinder(56mm, 3mm, z), cylinder(6.6mm, 3mm, z));
+    let pins = [placed(move(cylinder(4mm, 6mm, z), 0mm, 0mm, -0.5mm), i * 120deg) for i in 0..3];
+    let carrier = fuse(move(disc, 0mm, 0mm, 5mm), ..pins);
+    pivot(provide(base.high, Fit { d: 6mm }, high), provide(carrier.bore, Fit { d: 6.6mm }, high), 0deg, 60deg);
+
+    let planets = [planet(carrier, teeth, ring, i * 120deg) for i in 0..3];
+    emit assembly(base, sun, carrier, ..planets);
+}
+```
+
+`datum assembly` says of the gears:
+
+```
+PASS: gears `sun` / `planets 1` — the finished teeth hold each other over the whole way (0.00° to 150.00° of the first gear): contact ratio 1.57, 24 teeth on 18, play 0.100mm (the first gear turns 0.48° in it, the second 0.64°)
+PASS: gears `base` / `planets 1` — the finished teeth hold each other over the whole way (-60.00° to 0.00° of the first gear): contact ratio 1.81, 60 teeth on 18, play 0.100mm (the first gear turns 0.19° in it, the second 0.64°)
+gears: turns for one turn of pivot #1: pivot #0 3.5000, pivot #2 -3.3333, pivot #3 -3.3333, pivot #4 -3.3333
+```
+
+These are the gears only: nothing keeps the parts on their pins yet, and the report says so. A gearbox that is
+complete, with its stops and its mounting order, is `examples/gear_differential.datum`.
+
+**What a message means and which number repairs it:**
+
+| Message | Change |
+| --- | --- |
+| `E0526 … the axes are 21.8000mm apart, 0.8000mm more than the two pitch radii` | the place of one gear: `center_distance(a, b)`, or up to half a module more |
+| `E0526 … the teeth are pressed into each other` | no play: give both gears a `backlash` (0.05 to 0.1 mm each), or 0.1 mm more distance |
+| `E0526 … the teeth go … into each other beside the place where they push` | more teeth on the small gear, fewer in a ring, or the `backlash` that is named |
+| `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range |
+| `E0527 … a tooth on a tooth. Turn the second gear by 10.0000°` | that `rotate`, before the gear is moved to its place |
+| `E0527 … no turn of it fits both` | the planet stands at a wrong place: carry it round by one of the two angles that are named |
+| `E0529 … lock each other` | outer gears in a closed ring need an even number; or a gear stands still that should have a `pivot` |
+| INDETERMINATE, `pivot(a, b, lo, hi)` is named | the train takes more than 24 turns of its fastest gear to come back: give the pivot that drives a range |
+
 ### 6.4 A bolted two-plate assembly via connectors
 
 ```datum

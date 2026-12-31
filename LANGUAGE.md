@@ -2643,7 +2643,8 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
 | `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
 | `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
-| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (holding one `rack_along` / one `spur_gear`) | the pinion's free `pivot` is turned by the `rail_along` on the rack's path so it ROLLS on the rack; it holds nothing, those two do (§9.5) |
+| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the `rail_along` on the rack's path ROLLS the pinion on the rack; it holds nothing (§9.5) |
+| `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 | `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, and what goes in after the first bolt into `x` has to pass it (§9.5); joins nothing |
@@ -4065,6 +4066,35 @@ station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1
 pinion turns with the travel, so its real teeth are checked against the rack's at every sample.
 In parametric exports, an angle used to spin the spur gear directly about its local Z axis
 is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
+
+**`gear_drive(a, b)`** — two gears that mesh turn each other. `a` and `b` hold exactly one `spur_gear`, `helical_gear` or
+`ring_gear` each: the gear itself, or the part that it is fused into or that a bore was cut from. Name every pair that
+meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
+
+- **You type no ratio.** datum reads teeth, module, distance, direction and phase from the gears as they are drawn. One
+  part has to carry the axes of both: between it and each gear lies a `pivot` on the axis of that gear. It may turn itself: a
+  carrier with planets, on a pivot in the axis of a ring gear that stands still. All pairs and `rack_drive`s together say how
+  the machine turns. A pivot with an `at` leads, then one with a range; the others follow. A differential has two that lead.
+- **`datum check`** compares module, pressure angle and helix angle (gears beside each other: opposite hands; a gear in a ring:
+  the same hand), and asks that the axes are parallel and as far apart as the pitch radii say (`center_distance(a, b)`) or up to half a module
+  more, in a ring gear up to half a module less (`E0526`); that a tooth stands in a gap (`E0527`, with the turn that is
+  missing); and that the train can turn (`E0529`).
+- **Give the teeth play:** `backlash` in the gears, or 0.1 to 0.2 mm more distance. Two gears without any play are refused:
+  a pivot that sits 0.004 mm beside the axis of its gear would jam them.
+- **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with
+  both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the
+  motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns.
+- **A train without a range** is swept until every gear stands as before, at most 24 turns of the fastest gear; past that it is
+  INDETERMINATE until a `pivot` has a range. If the machine really turns through a part of that only, write this range: without
+  it a collision anywhere on the way is a FAIL.
+- **Not checked:** two drives that move at the same time (sun and carrier), as in every machine; gears that are drawn in
+  mesh but named in no `gear_drive` (nothing turns the second one, so only a sweep that runs them into each other
+  finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses.
+- **Refused or undecided today:** gears on shafts that are not parallel (`E0526`); a pinion that moves a rack (the travel
+  turns the pinion, never the other way round); a
+  `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
+  that load in an assembly without it); and the way in of a helical gear between teeth that are in already: it has to turn while it slides, datum looks for straight ways
+  only, so the mounting order is INDETERMINATE.
 
 - **Coordinates and poses.** Each joint has coordinates (a pivot's turn, a slide's / rail's
   travel, a `rail_along`'s arc length, a rest's in-plane `x, y, turn`); 0 is the modeled pose
