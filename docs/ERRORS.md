@@ -4105,7 +4105,7 @@ disambiguation.
 | E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
 | E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth or more than 10000 / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / teeth that turn too far over the width / `bore_hole has no blank to drill into` |
-| E0405 | gear meshes don't unify: `module A ≠ B` | `bore_hole's blank is a construction datum, not a solid` |
+| E0405 | gear meshes don't unify: `module A ≠ B`; or a `GearMesh` says another module, pressure angle or tooth count than the gear that is drawn in its part | `bore_hole's blank is a construction datum, not a solid` |
 | E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
 | E0408 | ISO fit pair has no defined interference (e.g. `H7/H7`) | `non-finite <what> (V); cannot build geometry` |
@@ -4197,7 +4197,9 @@ disambiguation.
   `Bore` to the mating `Shaft`, etc.) with consistent parameters. `two ring gears do not mesh` and `a gear of 60 teeth
   does not stand inside a ring gear of 60`: a `ring_gear` meshes with an outer gear of fewer teeth.
 - **`E0405`/`E0406` (check): gear meshes disagree on module / pressure angle.** **Fix:** mating
-  gears must share the same `module` and pressure angle.
+  gears must share the same `module` and pressure angle. `this GearMesh says …, but the gear drawn in its part has …`
+  (`E0405`): `connect` places by the numbers in the interface, so write those of the gear. A part without a drawn gear
+  (a bought one) is taken at its word.
 - **`E0408` (check): an ISO fit pair is invalid.** A fit pair like `H7/H7` (two holes) or `g6/g6`
   (two shafts) has no defined interference. **Fix:** pair exactly one hole (uppercase, e.g. `H7`)
   with one shaft (lowercase, e.g. `g6`/`p6`/`s6`).

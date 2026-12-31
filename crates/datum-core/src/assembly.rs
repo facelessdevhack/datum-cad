@@ -1283,6 +1283,39 @@ fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
     gears
 }
 
+/// Why the numbers of the `GearMesh` interface `side` are not those of the gear that its part is made with. `None`: they are,
+/// or no gear of the part was drawn (a bought one).
+pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Option<String> {
+    let Signature::GearMesh { module, pa, teeth } = side.signature else {
+        return None;
+    };
+    let gears = gears_in(design, side.face.shape);
+    let same = |g: &crate::gear::GearTeeth| {
+        (g.module - module.value).abs() < 1e-9
+            && (g.pressure_angle - pa.value).abs() < 1e-9
+            && f64::from(g.teeth) == teeth.value.round()
+    };
+    if gears.is_empty() || gears.iter().any(same) {
+        return None;
+    }
+    let show = |teeth: f64, module: f64, angle: f64| {
+        let module = crate::calibration::fmt_mm(module);
+        format!(
+            "{teeth} teeth of module {module}mm at {:.3}°",
+            angle.to_degrees()
+        )
+    };
+    let drawn: Vec<String> = (gears.iter())
+        .map(|g| show(f64::from(g.teeth), g.module, g.pressure_angle))
+        .collect();
+    Some(format!(
+        "this `GearMesh` says {}, but the gear drawn in its part has {}: `connect` takes the distance from these numbers, so \
+         write those of the gear",
+        show(teeth.value, module.value, pa.value),
+        drawn.join(", another one ")
+    ))
+}
+
 /// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
 /// made with one and with no outer gear; of a part with both kinds those count that have the module and teeth of the
 /// interface.

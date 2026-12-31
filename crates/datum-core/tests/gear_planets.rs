@@ -189,3 +189,57 @@ fn a_disc_cut_with_a_gear_and_turned_copies_are_pointed_to_the_words_for_them() 
     };
     keyed.turns();
 }
+
+// Value: protects=the numbers typed into a `GearMesh` are those of the drawn gear; fails_when=`connect` believes them; why_new=
+// #700; seam=not_as_drawn; no_claim=which of several gears of a part is meant
+#[test]
+fn a_gear_mesh_that_says_other_teeth_than_are_drawn_is_refused() {
+    let with = |first: &str, says: &str, second: &str| {
+        format!(
+            "struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}\nfn main() {{ process fdm;\n    \
+             let a = bore_hole({first}, 5mm, datum_z()); let b = bore_hole({second}, 5mm, datum_z());\n    \
+             provide(a.axis, GearMesh {{ module: 1mm, pa: 20deg, teeth: {says} }}); \
+             provide(b.axis, GearMesh {{ module: 1mm, pa: 20deg, teeth: 25 }});\n    \
+             connect(mesh(a), mesh(b)); emit assembly(a, b); }}\n"
+        )
+    };
+    let errors = |source: &str| -> Vec<(String, String)> {
+        let result = compile(source);
+        let errors = result
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == datum_core::diag::Severity::Error);
+        errors
+            .map(|d| {
+                (
+                    d.code.clone().unwrap_or_default().to_string(),
+                    d.message.clone(),
+                )
+            })
+            .collect()
+    };
+    let second = "spur_gear(1mm, 25, 20deg, 5mm)";
+    let right = "spur_gear(1mm, 21, 20deg, 5mm)";
+    assert_eq!(errors(&with(right, "21", second)), []);
+    // A gear that nobody drew: a bought one stands for itself.
+    assert_eq!(
+        errors(&with("cylinder(23mm, 5mm, datum_z())", "31", second)),
+        []
+    );
+    for (first, says, drawn) in [
+        (right, "31", "21 teeth of module 1mm at 20.000°"),
+        ("spur_gear(1.5mm, 21, 20deg, 5mm)", "21", "module 1.5mm"),
+        ("spur_gear(1mm, 21, 25deg, 5mm)", "21", "at 25.000°"),
+        ("helical_gear(1mm, 21, 20deg, 5mm, 15deg)", "22", "21 teeth"),
+    ] {
+        let found = errors(&with(first, says, second));
+        let [(code, message)] = &found[..] else {
+            panic!("{first} {says}: {found:?}");
+        };
+        assert_eq!(code, "E0405");
+        assert!(
+            message.contains(&format!("says {says} teeth")) && message.contains(drawn),
+            "{message}"
+        );
+    }
+}

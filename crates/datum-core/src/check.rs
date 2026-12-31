@@ -542,6 +542,17 @@ impl Checker<'_> {
             _ => return,
         };
 
+        for side in [lhs, rhs] {
+            if let Some(why) = crate::assembly::not_as_drawn(self.design, side) {
+                self.error_labeled(
+                    why,
+                    conn.span,
+                    Label::new(side.span, "written here"),
+                    "E0405",
+                );
+            }
+        }
+
         if !quantity_eq(lm, rm) {
             self.error_labeled(
                 format!(
