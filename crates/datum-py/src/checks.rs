@@ -1529,63 +1529,108 @@ pub(crate) fn run_motion(
 // Standalone entrypoints for `PyDesign::check_*`
 // ---------------------------------------------------------------------------
 
-pub(crate) fn check_collisions_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-    exhaustive: bool,
-) -> PyCollisionCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let names = member_display_names(&scoped, &graph);
-    run_collisions(shared, &scoped, &graph, &names, backend, exhaustive).0
+pub(crate) struct AssemblyMachine<'a> {
+    shared: &'a DesignShared,
+    pub scoped: Design,
+    pub root: ShapeId,
+    pub graph: AssemblyGraph,
+    pub names: Vec<String>,
 }
 
-pub(crate) fn check_retention_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-) -> PyRetentionCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let solved = assembly::solve(&scoped, &graph);
-    let names = member_display_names(&scoped, &graph);
-    run_retention(shared, &scoped, &graph, &solved, &names, backend).0
-}
+impl<'a> AssemblyMachine<'a> {
+    pub fn new(shared: &'a DesignShared, emits: &[datum_core::eval::EmittedDeliverable]) -> Self {
+        let (mut scoped, listed) = datum_core::pipeline::machine_form(&shared.design, emits);
+        // Listing a moved group can replace the selected emit's root.
+        let root = emits
+            .iter()
+            .zip(&listed)
+            .find(|(source, _)| source.shape == Some(shared.root))
+            .and_then(|(_, machine)| machine.shape)
+            .unwrap_or(shared.root);
+        scoped.scope_root = Some(root);
+        let graph = assembly::build_graph_for(&scoped, root);
+        let names = member_display_names(&scoped, &graph);
+        Self {
+            shared,
+            scoped,
+            root,
+            graph,
+            names,
+        }
+    }
 
-pub(crate) fn check_insertion_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-) -> PyInsertionCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let solved = assembly::solve(&scoped, &graph);
-    let names = member_display_names(&scoped, &graph);
-    run_insertion(shared, &scoped, &graph, &solved, &names, backend).0
-}
+    pub fn collisions(
+        &self,
+        backend: &mut OcctBackend,
+        exhaustive: bool,
+    ) -> PyCollisionCheckReport {
+        run_collisions(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &self.names,
+            backend,
+            exhaustive,
+        )
+        .0
+    }
 
-pub(crate) fn check_accessibility_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-    in_order: bool,
-) -> PyAccessibilityCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let solved = assembly::solve(&scoped, &graph);
-    let names = member_display_names(&scoped, &graph);
-    run_accessibility(
-        shared, &scoped, &graph, &solved, &names, backend, None, in_order,
-    )
-    .0
-}
+    pub fn retention(&self, backend: &mut OcctBackend) -> PyRetentionCheckReport {
+        let solved = assembly::solve(&self.scoped, &self.graph);
+        run_retention(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &solved,
+            &self.names,
+            backend,
+        )
+        .0
+    }
 
-pub(crate) fn check_motion_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-    steps: usize,
-) -> PyMotionCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let names = member_display_names(&scoped, &graph);
-    run_motion(shared, &scoped, &graph, &names, backend, steps).0
+    pub fn insertion(&self, backend: &mut OcctBackend) -> PyInsertionCheckReport {
+        let solved = assembly::solve(&self.scoped, &self.graph);
+        run_insertion(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &solved,
+            &self.names,
+            backend,
+        )
+        .0
+    }
+
+    pub fn accessibility(
+        &self,
+        backend: &mut OcctBackend,
+        in_order: bool,
+    ) -> PyAccessibilityCheckReport {
+        let solved = assembly::solve(&self.scoped, &self.graph);
+        run_accessibility(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &solved,
+            &self.names,
+            backend,
+            None,
+            in_order,
+        )
+        .0
+    }
+
+    pub fn motion(&self, backend: &mut OcctBackend, steps: usize) -> PyMotionCheckReport {
+        run_motion(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &self.names,
+            backend,
+            steps,
+        )
+        .0
+    }
 }
 
 // ---------------------------------------------------------------------------

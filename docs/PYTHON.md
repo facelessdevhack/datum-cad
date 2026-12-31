@@ -62,6 +62,8 @@ table / lamp: 1.50 mm, rail #0 at 33
 then each pair's `smallest_gap_mm` and `gap_at_least_mm` in `motion.pairs`. Missing values are `None`.
 `report.poses(n)` reruns the sweep at 2 to 1000 evenly spaced positions per drive, including both ends.
 Check each pose's `status` before using its `bodies`. A stationary assembly returns one indeterminate pose with a reason.
+When `datum assembly` lists the separate parts of a moved group, Python checks and names those
+same members. For example, a hub inside `unit` appears as `unit/hub`.
 
 ## The calls
 

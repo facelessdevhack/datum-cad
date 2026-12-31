@@ -411,12 +411,15 @@ two located `Face` interfaces and two `Angle` limits. Errors in the helper point
 `std/links.datum`. If the importing directory has its own `std` entry, the ordinary
 project import wins, including errors for a missing `links` module or a sandbox escape.
 Only the exact spelling `"std/links"` selects the bundled module.
+The viewer tracks the bundled text and checks for a new local `std` entry beside the
+importer. It never opens the diagnostic name relative to the working directory.
 `datum help std/links` shows its public functions and comments. Use
 `datum help links::hinge_pin` for just that function.
 
 **Sandbox.** Imports are project-relative. A resolved path that leaves the project root — an
 absolute path, a `../..` that climbs out, or a symlink pointing outside — is rejected with
-`E0389`. Symlinks are followed behind a missing folder too (`gone/../link.step`). Import cycles are
+`E0389`. The same check applies to each source file in an imported directory.
+Symlinks are followed behind a missing folder too (`gone/../link.step`). Import cycles are
 `E0387`; an ambiguous alias is `E0388`.
 
 **Modules are directories.** All `.datum` files in one directory share a scope (sibling files

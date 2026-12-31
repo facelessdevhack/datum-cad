@@ -177,7 +177,7 @@ fn other_designs(file: &Path, loaded: &SourceMap) -> Vec<PathBuf> {
         return Vec::new();
     };
     let ours: BTreeSet<PathBuf> = (loaded.files.iter())
-        .filter_map(|f| std::fs::canonicalize(&f.path).ok())
+        .filter_map(|f| std::fs::canonicalize(f.disk_path()?).ok())
         .collect();
     let mut others = datum_files(&folder);
     others.retain(|path| {

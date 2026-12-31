@@ -320,6 +320,32 @@ fn json_is_one_object_a_line_and_ends_in_the_result() {
 }
 
 #[test]
+fn chain_drive_help_explains_sprocket_motion() {
+    let help = datum(&["help", "chain", "drive"]);
+    assert!(
+        help.stdout.contains("`ride`")
+            && help.stdout.contains("`wheel`")
+            && help.stdout.contains("tooth")
+            && help.stdout.contains("pitch"),
+        "{}",
+        help.stdout
+    );
+}
+
+#[test]
+fn telescope_help_warns_about_free_spin() {
+    let help = datum(&["help", "telescope"]);
+    assert!(
+        help.stdout.contains("`slide`")
+            && help.stdout.contains("spin")
+            && help.stdout.contains("loose")
+            && help.stdout.contains("stops"),
+        "{}",
+        help.stdout
+    );
+}
+
+#[test]
 fn help_with_mechanisms_names_real_operations() {
     let mut references = std::collections::BTreeSet::new();
     for &(terms, advice) in mechanisms::ADVICE {

@@ -58,8 +58,15 @@ use crate::span::{Span, Spanned};
 use crate::text::{too_large, Font, MAX_ALL_FONTS_BYTES, MAX_FONT_BYTES};
 
 /// The module shared by the loader and `datum help`.
-pub const LINKS: &str = include_str!("../../../std/links.datum");
+pub const LINKS: &str = include_str!("../std/links.datum");
 pub const LINKS_IMPORT: &str = "std/links";
+
+/// Whether this import uses the program's copy. A local `std` entry owns its whole namespace.
+pub fn uses_bundled_links(dir: &Path, import_path: &str) -> bool {
+    import_path == LINKS_IMPORT
+        && std::fs::symlink_metadata(dir.join("std"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
 
 /// The character that joins a module prefix to a symbol when mangling an imported
 /// module's names. It is NOT a valid identifier character, so a mangled symbol can
@@ -444,10 +451,7 @@ impl Loader {
     /// The index of a known module or one appended to the discovery queue.
     fn resolve_import(&mut self, from: usize, import_path: &str) -> Result<usize, ReadError> {
         let dir = &self.modules[from].dir;
-        if import_path == LINKS_IMPORT
-            && std::fs::symlink_metadata(dir.join("std"))
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        {
+        if uses_bundled_links(dir, import_path) {
             if let Some(idx) = self.links {
                 return Ok(idx);
             }
@@ -476,6 +480,7 @@ impl Loader {
         if let Some(&idx) = self.seen.get(&canonical) {
             return Ok(idx);
         }
+        // Check the suffix and the sandbox before reading so rejected contents never reach diagnostics.
         if resolved.is_file() && resolved.extension().and_then(|e| e.to_str()) != Some("datum") {
             return Err((
                 format!(
@@ -492,7 +497,7 @@ impl Loader {
             .map_err(|(reason, code)| {
                 (
                     format!("cannot load imported module `{import_path}`: {reason}"),
-                    if code == "E0382" { "E0382" } else { "E0381" },
+                    if code == "E0380" { "E0381" } else { code },
                 )
             })?;
         let idx = self.push_module(unit);
@@ -613,10 +618,24 @@ impl Loader {
         }
     }
 
+    fn read_source(&self, path: &Path) -> Result<String, ReadError> {
+        let unreadable = |e| (format!("cannot read `{}`: {}", path.display(), e), "E0380");
+        let Some(root) = &self.root else {
+            return std::fs::read_to_string(path).map_err(unreadable);
+        };
+        let real = std::fs::canonicalize(path).map_err(unreadable)?;
+        if !is_within(root, &real) {
+            return Err((
+                format!("source `{}` escapes the project root", path.display()),
+                "E0389",
+            ));
+        }
+        std::fs::read_to_string(real).map_err(unreadable)
+    }
+
     /// A single-file module: just that one file shares the (trivial) scope.
     fn read_file_module(&mut self, path: &Path, prefix: String) -> Result<ModuleUnit, ReadError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| (format!("cannot read `{}`: {}", path.display(), e), "E0380"))?;
+        let text = self.read_source(path)?;
         let dir = parent_dir(path);
         Ok(ModuleUnit {
             dir,
@@ -654,8 +673,7 @@ impl Loader {
         }
         let mut files = Vec::with_capacity(paths.len());
         for p in paths {
-            let text = std::fs::read_to_string(&p)
-                .map_err(|e| (format!("cannot read `{}`: {}", p.display(), e), "E0380"))?;
+            let text = self.read_source(&p)?;
             files.push((p, text));
         }
         Ok(ModuleUnit {
@@ -716,10 +734,12 @@ impl Loader {
         for (mi, m) in self.modules.iter().enumerate() {
             for (fi, (path, text)) in m.files.iter().enumerate() {
                 bases.insert((mi, fi), source.len());
-                if self.links != Some(mi) {
+                let bundled = self.links == Some(mi);
+                if !bundled {
                     module_paths.push(path.clone());
                 }
                 files.push(SourceFile {
+                    bundled,
                     path: path.display().to_string(),
                     start: source.len(),
                     len: text.len(),
@@ -1553,13 +1573,10 @@ impl Rewriter<'_> {
     /// names (`Length`, `Solid`, ...) and unknown names pass through unchanged.
     fn rewrite_type(&mut self, t: TypeExpr) -> TypeExpr {
         match t {
-            TypeExpr::Named { name, span } => {
-                let mangled = self.mangle_local_ref(&name);
-                TypeExpr::Named {
-                    name: mangled,
-                    span: self.sp(span),
-                }
-            }
+            TypeExpr::Named { name, span } => TypeExpr::Named {
+                name: self.local_type(name),
+                span: self.sp(span),
+            },
             TypeExpr::List { elem, span } => TypeExpr::List {
                 elem: Box::new(self.rewrite_type(*elem)),
                 span: self.sp(span),
@@ -1579,6 +1596,13 @@ impl Rewriter<'_> {
                     span: here,
                 }
             }
+        }
+    }
+
+    fn local_type(&self, name: String) -> String {
+        match self.local.get(&name) {
+            Some(symbol) if symbol.is_struct => symbol.mangled.clone(),
+            _ => name,
         }
     }
 
@@ -1811,7 +1835,7 @@ impl Rewriter<'_> {
                 // `Seat { … }` one of this module's own (or a builtin process literal).
                 let symbol = match &module {
                     Some(m) => self.resolve_struct(m, &name).unwrap_or(name.node.clone()),
-                    None => self.mangle_local_ref(&name.node),
+                    None => self.local_type(name.node),
                 };
                 Expr::StructLit {
                     module: None,
@@ -2120,7 +2144,80 @@ pub(crate) mod tests {
         let r = crate::pipeline::compile_path(&entry);
         assert!(!r.has_errors(), "{:?}", r.diagnostics);
         assert_eq!(r.emits.len(), 1);
-        assert_eq!(r.design.expect("evaluated").mech_joints.len(), 2);
+        let design = r.design.expect("evaluated");
+        let graph = crate::assembly::build_graph_for(&design, r.emits[0].shape.expect("assembly"));
+        let solved = crate::assembly::solve(&design, &graph);
+        let joints = crate::machine::joints(&design, &graph, &solved);
+        assert_eq!(joints.len(), 2);
+        // The base is member 0, the hubs follow in list order. Pin x = 10 + 20 i mm.
+        for (joint, member, x) in [(&joints[0], 1, 10.0), (&joints[1], 2, 30.0)] {
+            assert_eq!(joint.members, [0, member]);
+            assert_eq!(joint.interfaces, ["pin", "hole"]);
+            assert_eq!(joint.point, Some([x, 5.0, 2.0]));
+        }
+    }
+
+    #[test]
+    fn imported_functions_do_not_hide_types() {
+        let t = TempTree::new();
+        t.write(
+            "lib/mod.datum",
+            r#"
+            fn Face() -> Length { return 1mm; }
+            struct Seat { faces: [Face] }
+            pub fn forward(x: Face) -> Face {
+                let seat: Seat = Seat { faces: [x] };
+                require(Face() == 1mm);
+                return seat.faces[0];
+            }
+        "#,
+        );
+        let entry = t.write(
+            "main.datum",
+            r#"import "lib";
+            fn main() {
+                process fdm;
+                let part = box(3mm, 3mm, 3mm);
+                let f: Face = lib::forward(part.pin);
+                emit part;
+            }"#,
+        );
+        let result = crate::pipeline::compile_path(&entry);
+        assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn imported_folder_checks_each_child_before_reading_it() {
+        let t = TempTree::new();
+        let entry = t.write(
+            "proj/app/main.datum",
+            r#"import "lib";
+            fn main() { process fdm; emit lib::piece(); }"#,
+        );
+        let inside = t.write(
+            "proj/piece.datum",
+            "pub fn piece() -> Solid { return box(4mm, 4mm, 4mm); }",
+        );
+        let link = t.path("proj/app/lib/inside.datum");
+        std::fs::create_dir_all(t.path("proj/app/lib")).expect("imported folder");
+        std::os::unix::fs::symlink(inside, link).expect("in-project link");
+        let valid = crate::pipeline::compile_path(&entry);
+        assert!(!valid.has_errors(), "{:?}", valid.diagnostics);
+
+        let outside = t.write("outside.datum", "unexpected_contents @@@");
+        std::os::unix::fs::symlink(outside, t.path("proj/app/lib/outside.datum"))
+            .expect("outside link");
+        let loaded = load(&entry);
+        assert_eq!(error_codes(&loaded), ["E0389"]);
+        assert!(!loaded.source.contains("unexpected_contents"));
+        assert!(error_messages(&loaded)
+            .iter()
+            .all(|d| !d.contains("unexpected_contents")));
+        assert_eq!(
+            &loaded.source[loaded.diagnostics[0].span.start..loaded.diagnostics[0].span.end],
+            "import \"lib\";"
+        );
     }
 
     #[test]
@@ -2138,6 +2235,7 @@ pub(crate) mod tests {
         assert_eq!(loaded.entry_imports[0].alias, "links");
         assert_eq!(loaded.files.len(), 3);
         assert_eq!(loaded.files[2].path, "std/links.datum");
+        assert_eq!(loaded.files[2].disk_path(), None);
         assert_eq!(loaded.module_paths.len(), 2);
     }
 

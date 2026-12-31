@@ -80,8 +80,39 @@ class TestStandardLinks(unittest.TestCase):
         design = module.eval_main()
         self.assertTrue(design.check().accepted)
 
+    @staticmethod
+    def pin_variant(source: str) -> Design:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pin.datum"
+            path.write_text(source.replace("box(12mm, 8mm, 5mm)", "box(8mm, 8mm, 5mm)"))
+            return datum.import_datum(str(path)).eval_main()
+
+    def grouped_pin(self) -> Design:
+        return self.pin_variant(self.source.read_text().replace(
+            "emit assembly(base, hub, cap);",
+            "let unit = move(union(hub, cap), 0mm, 0mm, 0mm); emit assembly(base, unit);",
+        ))
+
+    def test_grouped_pin_uses_the_machine_members(self) -> None:
+        report = self.grouped_pin().check_assembly()
+        poses = report.poses(3)
+        self.assertEqual(report.member_names, ["base", "unit/hub", "unit/cap"])
+        self.assertTrue(report.passed, report.rendered)
+        self.assertEqual(report.joints[0].b.body, "unit/hub")
+        self.assertEqual(report.bodies[0].parts, ["base", "unit/cap"])
+        self.assertEqual({h.held_by for h in report.held}, {"base", "unit/cap"})
+        self.assertEqual([p.status for p in poses], ["pass"] * 3)
+        self.assertEqual([p.bodies[1].turn_deg for p in poses], [-30, 0, 30])
+        self.assertTrue(all(p.bodies[1].body == "unit/hub" for p in poses))
+
+    def test_grouped_pin_standalone_checks_use_the_same_members(self) -> None:
+        design = self.grouped_pin()
+        motion = design.check_motion(steps=3)
+        self.assertEqual({gap.part_b for gap in motion.sweeps[0].gaps}, {"unit/hub", "unit/cap"})
+        self.assertEqual({h.part for h in design.check_retention().claims}, {"unit/hub"})
+
     def test_assembly_records(self) -> None:
-        report = datum.import_datum(str(self.source)).eval_main().check_assembly()
+        report = self.pin_variant(self.source.read_text()).check_assembly()
         self.assertTrue(report.passed, report.rendered)
         joint, = report.joints
         self.assertIsInstance(joint, datum.AssemblyJoint)
@@ -118,10 +149,7 @@ class TestStandardLinks(unittest.TestCase):
             line for line in self.source.read_text().splitlines()
             if "let cap =" not in line and "glue(" not in line
         ).replace("assembly(base, hub, cap)", "assembly(base, hub)")
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "loose.datum"
-            path.write_text(without_cap)
-            report = datum.import_datum(str(path)).eval_main().check_assembly()
+        report = self.pin_variant(without_cap).check_assembly()
         self.assertFalse(report.passed)
         self.assertEqual(report.motions[0].status, "pass")
         failed, = [claim for claim in report.held if claim.status == "fail"]

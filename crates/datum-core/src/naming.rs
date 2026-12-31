@@ -1957,11 +1957,11 @@ pub fn load_project(
     let mut diags = Vec::new();
     let rel_files: Vec<(Span, String)> = files
         .iter()
-        .map(|f| {
-            (
+        .filter_map(|f| {
+            Some((
                 Span::new(f.start, f.start + f.len),
-                relative_to(&dir, Path::new(&f.path)),
-            )
+                relative_to(&dir, f.disk_path()?),
+            ))
         })
         .collect();
     let append =
@@ -1972,6 +1972,7 @@ pub fn load_project(
             let base = source.len();
             source.push_str(text);
             files.push(SourceFile {
+                bundled: false,
                 path: p.display().to_string(),
                 start: base,
                 len: text.len(),
