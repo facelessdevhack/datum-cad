@@ -2,7 +2,7 @@
 
 use super::flanks::Flanks;
 use super::parallel::{Gap, Hold};
-use super::GearDrive;
+use super::{section, GearDrive};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::diag::Diagnostic;
 use crate::discharge::Status;
@@ -102,13 +102,17 @@ fn teeth_of(
     };
     let unknown = |why: String| said(Status::Indeterminate, None, why);
     let mut flanks = Vec::new();
+    let mut outlines = Vec::new();
+    let rooms = drive.rooms(&way.frames);
     for side in [0, 1] {
         let m = way.members[side];
         let at = placements.get(m).copied().flatten();
         match (meshes.get(&m), at) {
             (Some(Ok(mesh)), Some(at)) => {
                 let own = at.compose(&way.on[side]);
-                flanks.push(Flanks::of(&drive.gears[side], mesh, &own));
+                let gear = &drive.gears[side];
+                flanks.push(Flanks::of(gear, mesh, &own));
+                outlines.push(section::outline(gear, mesh, &own, &rooms[side]));
             }
             (Some(Err(why)), _) => {
                 return unknown(format!(
@@ -120,8 +124,9 @@ fn teeth_of(
             _ => return unknown("a gear has no place in the assembly".into()),
         }
     }
-    match drive.hold(&way.frames, [&flanks[0], &flanks[1]], way.turn) {
-        Hold::Whole { ratio } => {
+    let (flanks, outlines) = ([&flanks[0], &flanks[1]], [&outlines[0], &outlines[1]]);
+    match drive.hold(&way.frames, flanks, outlines, way.turn) {
+        Hold::Whole { ratio, early } => {
             let how = match way.turn {
                 Some([lo, hi]) => format!(
                     "over the whole way ({:.2}° to {:.2}° of the first gear)",
@@ -143,9 +148,15 @@ fn teeth_of(
             let turn = |own: usize| {
                 (sits.play / drive.working_radius(own, sits.distance)).to_degrees()
             };
+            let uneven = match early > 0.0 {
+                true => format!(
+                    ". Tips touch up to {early:.3}mm before the flanks do: the drive is that much uneven"
+                ),
+                false => String::new(),
+            };
             let said_of = format!(
                 "the finished teeth hold each other {how}: contact ratio {ratio:.2}, {a} teeth on {b}, play \
-                 {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°)",
+                 {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°){uneven}",
                 sits.play,
                 turn(0),
                 turn(1)

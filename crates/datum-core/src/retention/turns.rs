@@ -55,7 +55,8 @@ pub(super) fn of(scene: &Scene, ci: usize, trains: &BTreeMap<usize, [f64; 2]>) -
     };
     let slack = slack(scene, ci).unwrap_or(0.0);
     let (from, to) = (from - slack, to + slack);
-    if declared == [ANY] && to - from >= TAU {
+    // (A full turn has no ends that a stop could be compared with.)
+    if to - from >= TAU {
         return declared;
     }
     if declared == [ANY] {

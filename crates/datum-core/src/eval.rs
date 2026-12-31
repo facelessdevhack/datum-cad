@@ -5412,11 +5412,22 @@ impl<'a> Evaluator<'a> {
                 d: get_q(self, "d")?,
                 fit: get_fit(self, "fit")?,
             }),
-            "GearMesh" => Ok(Signature::GearMesh {
-                module: get_q(self, "module")?,
-                pa: get_q(self, "pa")?,
-                teeth: get_q(self, "teeth")?,
-            }),
+            "GearMesh" => {
+                let teeth = get_q(self, "teeth")?;
+                if let Err(why) = crate::gear::check_teeth(teeth.value) {
+                    self.fatal(
+                        format!("field `teeth` of this `GearMesh`: {why}"),
+                        span,
+                        "E0404",
+                    );
+                    return Err(Abort);
+                }
+                Ok(Signature::GearMesh {
+                    module: get_q(self, "module")?,
+                    pa: get_q(self, "pa")?,
+                    teeth,
+                })
+            }
             other => {
                 let mut generic = BTreeMap::new();
                 for (k, (v, _)) in values {
@@ -7252,10 +7263,16 @@ impl<'a> Evaluator<'a> {
                     7.. => Some(self.arg_number(name, argv, 6, span)?),
                     _ => None,
                 };
-                let design = &mut self.design;
-                let id = geom_stub::ring_gear(
-                    design, module, teeth, pa, width, outer, helix, backlash, span,
-                );
+                let ring = ShapeKind::RingGear {
+                    module,
+                    teeth,
+                    pressure_angle: pa,
+                    width,
+                    outer_diameter: outer,
+                    helix_angle: helix,
+                    backlash,
+                };
+                let id = self.design.add_shape(ring, span, Vec::new());
                 if self.param.is_some() {
                     let mut src = arg_nums(argv, &[0, 1, 2, 3, 4, 5, 6]);
                     if argv.len() < 6 {

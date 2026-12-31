@@ -119,6 +119,43 @@ fn the_play_of_the_teeth_and_the_pins_belongs_to_the_angles_of_a_gear() {
     assert_eq!(held, [true, false]);
 }
 
+// Value: protects=the angles of a gear are all that its own stop leaves where the play of the train makes them a full turn and
+// more; fails_when=a full turn is cut with the stop as the numbers from 0 to 360 deg; why_new=the half below 0 deg was never
+// asked, found by a second reader; seam=retention
+#[test]
+fn a_gear_between_stops_just_short_of_a_full_turn_is_asked_on_both_sides() {
+    // The first gear leads (it has an `at`) and turns by 134.9 deg either way, the second one by 179.87 deg with it and by
+    // more in the play: its own stops at 179.9 deg are what is left. The roof goes all round, 11 mm from the axis, but for a
+    // gap of 4 mm that the tab of 2 mm gets through at one angle only, 90 or -90 deg.
+    let gap = |at: &str| {
+        let whole = Roof {
+            range: ", -134.9deg, 134.9deg, 0deg",
+            ..ROOF
+        }
+        .with(["", ""]);
+        let roof = whole
+            .replace("pin_b));", "pin_b), -179.9deg, 179.9deg);")
+            .replace(
+                "move(box(6mm, 16mm, 2mm), 32.1mm, -8mm, 5.3mm)",
+                &format!(
+                    "move(cut(cylinder(32mm, 2mm, z), fuse(cylinder(22mm, 2mm, z), {at})), 21.1mm, 0mm, 5.3mm)"
+                ),
+            );
+        assert!(
+            roof.contains("179.9deg") && roof.contains("cylinder(32mm"),
+            "{roof}"
+        );
+        is_held(&roof, 2)
+    };
+    let held = [
+        "cylinder(20mm, 2mm, z)",
+        "move(box(4mm, 20mm, 2mm), -2mm, 0mm, 0mm)",
+        "move(box(4mm, 20mm, 2mm), -2mm, -20mm, 0mm)",
+    ]
+    .map(gap);
+    assert_eq!(held, [true, false, false]);
+}
+
 // Value: protects=a gear that leaves one of its mates and stays in another one has the angles that this one gives it;
 // fails_when=one pair that lets go frees the whole train, or none of it; why_new=pairs were not asked one by one;
 // seam=retention

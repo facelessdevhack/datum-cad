@@ -47,7 +47,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::Diagnostic;
-use crate::ir::{Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, Signature, StandardPart};
+use crate::ir::{
+    Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, ShapeKind, Signature, StandardPart,
+};
 use crate::span::Span;
 
 /// A rigid-body transform: a 3×3 rotation matrix plus a translation vector, all in
@@ -1267,20 +1269,69 @@ pub enum GearMate {
     Ring { teeth: f64 },
 }
 
-/// The gears whose teeth `shape` is made with (not those that it is cut with).
-fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
+/// The gears whose teeth `shape` is made with (not those that it is cut with), with the hand that they have in it.
+pub(crate) fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
     let mut seen = std::collections::BTreeSet::new();
-    let mut open = vec![shape];
+    // (Each shape, and whether what is made of it is its mirror image.)
+    let mut open = vec![(shape, false)];
     let mut gears = Vec::new();
-    while let Some(id) = open.pop() {
-        let Some(shape) = design.shapes.get(id.0).filter(|_| seen.insert(id)) else {
+    while let Some((id, mirrored)) = open.pop() {
+        let Some(shape) = (design.shapes.get(id.0)).filter(|_| seen.insert((id, mirrored))) else {
             continue;
         };
-        gears.extend(crate::gear::GearTeeth::of(&shape.kind));
+        let gear = crate::gear::GearTeeth::of(&shape.kind);
+        gears.extend(gear.map(|g| if mirrored { g.mirrored() } else { g }));
+        let turned = mirrored != matches!(shape.kind, ShapeKind::Mirror { .. });
         let made = crate::seating::operands(design, shape);
-        open.extend(made.filter_map(|(how, of)| (how != crate::seating::Step::Tool).then_some(of)));
+        let made = made.filter(|(how, _)| *how != crate::seating::Step::Tool);
+        open.extend(made.map(|(_, of)| (of, turned)));
     }
     gears
+}
+
+/// The gears that the part of a `GearMesh` interface is made with.
+struct Drawn {
+    all: Vec<crate::gear::GearTeeth>,
+    /// Those of them that have all the numbers of the interface.
+    meant: Vec<crate::gear::GearTeeth>,
+}
+
+fn drawn_at(design: &Design, side: &crate::ir::Interface) -> Drawn {
+    let all = gears_in(design, side.face.shape);
+    let is_meant = |g: &crate::gear::GearTeeth| match side.signature {
+        Signature::GearMesh { module, pa, teeth } => {
+            (g.module - module.value).abs() < 1e-9
+                && (g.pressure_angle - pa.value).abs() < 1e-9
+                && f64::from(g.teeth) == teeth.value.round()
+        }
+        _ => false,
+    };
+    let meant = all.iter().copied().filter(is_meant).collect();
+    Drawn { all, meant }
+}
+
+/// Whether the part of the `GearMesh` interface `side` has both a ring gear and an outer gear with its numbers: which one
+/// is meant is not known then.
+pub(crate) fn means_two(design: &Design, side: &crate::ir::Interface) -> bool {
+    let meant = drawn_at(design, side).meant;
+    meant.iter().any(|g| g.ring) && !meant.iter().all(|g| g.ring)
+}
+
+/// Why the teeth drawn in the parts of two `GearMesh` interfaces lean the wrong way for each other. `None`: they do not, or
+/// one of them was not drawn. (Of a herringbone gear one half is enough.)
+pub(crate) fn hands_misfit(design: &Design, sides: [&crate::ir::Interface; 2]) -> Option<String> {
+    let in_a_ring =
+        (gear_mates(design, sides).iter()).any(|m| matches!(m, Some(GearMate::Ring { .. })));
+    let [first, second] = sides.map(|side| drawn_at(design, side).meant);
+    let mut why = None;
+    for (a, b) in first
+        .iter()
+        .flat_map(|a| second.iter().map(move |b| (a, b)))
+    {
+        let misfit = crate::gear::helix_misfit(a.helix_angle, b.helix_angle, in_a_ring)?;
+        why = why.or(Some(misfit));
+    }
+    why
 }
 
 /// Why the numbers of the `GearMesh` interface `side` are not those of the gear that its part is made with. `None`: they are,
@@ -1289,13 +1340,8 @@ pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Opti
     let Signature::GearMesh { module, pa, teeth } = side.signature else {
         return None;
     };
-    let gears = gears_in(design, side.face.shape);
-    let same = |g: &crate::gear::GearTeeth| {
-        (g.module - module.value).abs() < 1e-9
-            && (g.pressure_angle - pa.value).abs() < 1e-9
-            && f64::from(g.teeth) == teeth.value.round()
-    };
-    if gears.is_empty() || gears.iter().any(same) {
+    let Drawn { all: gears, meant } = drawn_at(design, side);
+    if gears.is_empty() || !meant.is_empty() {
         return None;
     }
     let show = |teeth: f64, module: f64, angle: f64| {
@@ -1317,19 +1363,12 @@ pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Opti
 }
 
 /// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
-/// made with one and with no outer gear; of a part with both kinds those count that have the module and teeth of the
-/// interface.
+/// made with one and with no outer gear; of a part with both kinds those count that have the numbers of the interface.
 pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
     sides.map(|side| {
-        let (module, teeth) = gear_params(&side.signature)?;
-        let gears = gears_in(design, side.face.shape);
-        let is_meant = |g: &&crate::gear::GearTeeth| {
-            (g.module - module).abs() < 1e-9 && f64::from(g.teeth) == teeth.round()
-        };
-        let mut meant: Vec<_> = gears.iter().filter(is_meant).collect();
-        if meant.is_empty() {
-            meant = gears.iter().collect();
-        }
+        let (_, teeth) = gear_params(&side.signature)?;
+        let Drawn { all, meant } = drawn_at(design, side);
+        let meant = if meant.is_empty() { all } else { meant };
         Some(if !meant.is_empty() && meant.iter().all(|g| g.ring) {
             GearMate::Ring { teeth }
         } else {

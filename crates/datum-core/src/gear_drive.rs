@@ -17,6 +17,7 @@ pub(crate) mod flanks;
 pub mod meshing;
 pub(crate) mod parallel;
 pub(crate) mod planets;
+pub(crate) mod section;
 
 pub use crate::mechanism::gears::turns_with;
 

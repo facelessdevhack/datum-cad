@@ -4745,6 +4745,9 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                 let most = crate::gear::MOST_TEETH;
                 return reject(&format!("a gear has at most {most} teeth"), "E0404");
             }
+            if let Err(why) = crate::gear::check_teeth(teeth.value) {
+                return reject(&why, "E0404");
+            }
             // A non-positive module/width (or an out-of-range pressure angle) would build a
             // degenerate/inverted profile and silently poison pitch_diameter /
             // center_distance.

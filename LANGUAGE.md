@@ -2539,8 +2539,8 @@ Results are plain `f64` std-library math (deterministic). A wrong dimension or a
 A user `fn` may **not** reuse a builtin's name (`fn sin(...)`, `fn mirror(...)`) — `E0100` "shadows
 the builtin": the builtin always wins at the call site, so such a function could never run.
 The exception is the forms added after user programs existed — `label`, `text_profile`, `text_width`, `screw`, `turning`, `pivot`, `slide`,
-`rail`, `rest`, `attach`, `reference`, `place`, `line_to`, `arc_through`, `outline_profile` and
-`sector_profile`. A user function of one of those names takes precedence
+`rail`, `rack_drive`, `gear_drive`, `ring_gear`, `rest`, `attach`, `reference`, `place`, `line_to`, `arc_through`,
+`outline_profile` and `sector_profile`. A user function of one of those names takes precedence
 over the builtin, inside the module that declares it only (an imported module's own calls stay
 the builtin).
 
@@ -4083,7 +4083,8 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   a pivot that sits 0.004 mm beside the axis of its gear would jam them.
 - **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with
   both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the
-  motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns.
+  motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns, and by how much
+  tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
 - **A train without a range** is swept until every gear stands as before, at most 24 turns of the fastest gear; past that it is
   INDETERMINATE until a `pivot` has a range. If the machine really turns through a part of that only, write this range: without
   it a collision anywhere on the way is a FAIL.

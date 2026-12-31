@@ -126,6 +126,14 @@ impl GearTeeth {
         })
     }
 
+    /// Its mirror image: the teeth turn the other way over the width.
+    pub fn mirrored(self) -> GearTeeth {
+        GearTeeth {
+            helix_angle: 0.0 - self.helix_angle,
+            ..self
+        }
+    }
+
     /// Its radii: `addendum` that of the tips, `dedendum` that of the roots. In a ring the tips are the inner ones, 1
     /// module inside the pitch circle, but not inside the base circle, where no involute is; the roots lie 1.25
     /// modules outside.
@@ -406,8 +414,28 @@ impl GearTeeth {
 
     /// The least and the greatest [`Section::scale`] over its width.
     pub fn scales(&self) -> [f64; 2] {
-        self.copies()
-            .map_or([1.0; 2], |c| [c.larger * (c.each / 2.0).cos(), c.larger])
+        self.scales_in([0.0, self.width])
+    }
+
+    /// The same at the heights `z` (mm).
+    pub fn scales_in(&self, z: [f64; 2]) -> [f64; 2] {
+        let Some(c) = self.copies() else {
+            return [1.0; 2];
+        };
+        let up = z.map(|z| ((z - c.foot) / c.height).clamp(0.0, c.layers));
+        let ends = z.map(|z| self.section(z).scale);
+        // (A section is largest where a copy lies, and smallest half way between two.)
+        let has = |off: f64| (up[0] - off).ceil() <= (up[1] - off).floor();
+        [
+            match has(0.5) {
+                true => c.larger * (c.each / 2.0).cos(),
+                false => ends[0].min(ends[1]),
+            },
+            match has(0.0) {
+                true => c.larger,
+                false => ends[0].max(ends[1]),
+            },
+        ]
     }
 
     fn opening_round(&self, drawn: u32) -> Opening {
@@ -430,6 +458,43 @@ impl GearTeeth {
             turn: -per_mm * past,
         }
     }
+}
+
+/// Whether a gear can have `teeth` teeth, but for the greatest and the least number.
+pub fn check_teeth(teeth: f64) -> Result<(), String> {
+    // (A number that was worked out is off by its last digits.)
+    match (teeth - teeth.round()).abs() <= 1e-6 {
+        true => Ok(()),
+        false => Err(format!(
+            "a gear has a whole number of teeth, not {teeth}: take {} or {}",
+            teeth.floor(),
+            teeth.ceil()
+        )),
+    }
+}
+
+/// Why two gears on parallel axes do not go with each other by their helix angles (rad), one in the ring gear of the other
+/// (`in_a_ring`) or both beside each other. `None`: they do.
+pub fn helix_misfit(first: f64, second: f64, in_a_ring: bool) -> Option<String> {
+    let (wanted, rule) = match in_a_ring {
+        true => (
+            first,
+            "a gear has the same helix angle as the ring gear it runs in, by the same hand",
+        ),
+        false => (
+            -first + 0.0,
+            "gears beside each other have the same helix angle by opposite hands, one of them negative",
+        ),
+    };
+    ((second - wanted).abs() > 1e-9).then(|| {
+        format!(
+            "the teeth of the first gear stand at {:.4}° to its axis, those of the second one at {:.4}°: on parallel \
+             axes {rule}. Give the second one {:.4}°",
+            first.to_degrees(),
+            second.to_degrees(),
+            wanted.to_degrees()
+        )
+    })
 }
 
 /// How many layers lie between the copies of an outline that turns by `twist` (rad) in all.

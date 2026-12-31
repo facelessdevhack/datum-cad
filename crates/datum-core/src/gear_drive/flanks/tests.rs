@@ -158,3 +158,74 @@ fn a_small_groove_in_a_long_flank_is_not_overlooked() {
     }
     assert_eq!(in_it.count(), 1, "{got:?}");
 }
+
+/// A gear of 20 teeth whose teeth turn by `twist` (rad) over its 8.8 mm.
+fn leaning(twist: f64) -> Gear {
+    let mut of = gear(20, 0.0);
+    of.form.width = 8.8;
+    of.form.helix_angle = (twist * 10.0 / 8.8).atan();
+    of
+}
+
+// Value: protects=a helical gear that is faced down reaches as far out as what is left of it, not as its whole blank would;
+// fails_when=the flats of the whole blank are taken off; why_new=found by a second reader; seam=built
+// Expected by hand: the section turns by 0.24 rad over 8.8 mm in two parts of 0.12, on straight lines between its copies. So
+// at the part p of one it is as large as sqrt((1 - p + p cos 0.12)^2 + (p sin 0.12)^2): at 0.4 of 4.4 mm 1 - 0.000594.
+#[test]
+fn a_helical_gear_that_is_faced_down_reaches_as_far_as_what_is_left() {
+    let of = leaning(0.2399);
+    let left = vec![Strip {
+        r: [9.5, 10.619],
+        z: vec![[0.0, 0.4]],
+    }];
+    let got = built(left, &of);
+    let [strip] = &got[..] else {
+        panic!("{got:?}");
+    };
+    assert!((strip.r[0] - 9.5).abs() < 1e-9, "{strip:?}");
+    assert!(
+        (strip.r[1] - 10.619 * (1.0 - 0.000594)).abs() < 1e-5,
+        "{strip:?}"
+    );
+    assert_eq!(strip.z, [[0.0, 0.4]]);
+}
+
+// Value: protects=no height of a helical flank is counted twice where the flank changes in steps finer than the difference of its
+// sections; fails_when=the stretch between two strips lies over the next one; why_new=found by a second reader; seam=built
+// Expected: the steps are 0.65 and 0.75 mm high by turns, so never more than 0.75 mm of width are there, and the strips lie
+// side by side.
+#[test]
+fn steps_finer_than_the_shrinkage_are_not_counted_twice() {
+    let of = leaning(0.2399);
+    let steps = (0..15).map(|k| Strip {
+        r: [
+            10.224 + 0.008 * f64::from(k),
+            10.224 + 0.008 * f64::from(k + 1),
+        ],
+        z: vec![[0.0, if k % 2 == 0 { 0.65 } else { 0.75 }]],
+    });
+    let mut flank: Flank = vec![Strip {
+        r: [9.5, 10.224],
+        z: vec![[0.0, 1.1]],
+    }];
+    flank.extend(steps);
+    let got = built(flank, &of);
+    // Side by side, and without a gap.
+    assert!(
+        got.array_windows().all(|[a, b]| a.r[1] == b.r[0]),
+        "{got:?}"
+    );
+    for strip in &got {
+        let there: f64 = strip.z.iter().map(|z| z[1] - z[0]).sum();
+        let most = if strip.r[1] > 10.23 { 0.75 } else { 1.1 };
+        assert!(there <= most + 1e-9, "{strip:?}");
+    }
+    // Nothing is lost inside: 0.65 mm are there from the first to the last step.
+    let to = got.last().expect("a strip").r[1];
+    assert!(to > 10.344 * (1.0 - 0.0012), "{got:?}");
+    let mut inside = got.iter().filter(|s| s.r[0] >= 9.5 && s.r[1] < 10.33);
+    assert!(
+        inside.all(|s| s.z[0][0] <= 0.0 && s.z[0][1] >= 0.65),
+        "{got:?}"
+    );
+}

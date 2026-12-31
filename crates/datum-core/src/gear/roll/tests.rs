@@ -12,26 +12,37 @@ fn gear(module: f64, teeth: u32, backlash: f64, ring: bool) -> GearTeeth {
     }
 }
 
+/// How deep two gears with their tips turned to the radii `tips` go into each other.
+fn tipped(gears: [&GearTeeth; 2], tips: [f64; 2], distance: f64) -> f64 {
+    let cut = [0, 1].map(|k| Outline::drawn(gears[k]).with_tips(tips[k]));
+    let rolling = Rolling {
+        gears: [&cut[0], &cut[1]],
+        distance,
+        angle: [0.0; 2],
+        over: false,
+    };
+    rolling.depth(0.0, None, 0.0).unwrap()
+}
+
 /// How deep a gear digs into a ring at the difference of their pitch radii.
 fn in_ring(module: f64, ring: u32, teeth: u32, backlash: f64) -> f64 {
     let ring = gear(module, ring, backlash, true);
     let inside = gear(module, teeth, 0.0, false);
     let distance = ring.radii().pitch - inside.radii().pitch;
-    let dig = dig(&ring, &inside, distance).unwrap();
-    assert_eq!(dig.is_free(), dig.depth <= 1e-3);
-    let turned_round = super::dig(&inside, &ring, distance).unwrap();
-    assert_eq!(turned_round.depth, dig.depth);
-    dig.depth
+    let deep = dig(&ring, &inside, distance).unwrap();
+    let turned_round = dig(&inside, &ring, distance).unwrap();
+    assert!((turned_round - deep).abs() < 2e-4);
+    deep
 }
 
 fn outside(teeth: [u32; 2], distance: f64) -> f64 {
     let [a, b] = teeth.map(|z| gear(1.0, z, 0.0, false));
-    dig(&a, &b, distance).unwrap().depth
+    dig(&a, &b, distance).unwrap()
 }
 
 // Value: protects=a ring that has too few teeth more than its planet is found, as deep as the exact involutes go into
 // each other (the tips followed on exact curves, outside of datum); fails_when=the tips beside the mesh are not looked
-// at, or play is not counted; why_new=the rolling is new; seam=none; no_claim=the last 0.003 mm (flats, and 64 places in a tooth pitch)
+// at, or play is not counted; why_new=the rolling is new; seam=none; no_claim=the last 0.003 mm (flats)
 #[test]
 fn a_ring_needs_enough_teeth_more_than_its_planet() {
     for (ring, planet, right) in [
@@ -103,27 +114,155 @@ fn gears_pressed_into_each_other_dig_in() {
     assert_eq!(outside([18, 24], 24.0), 0.0);
     let ring = gear(1.0, 60, 0.0, true);
     let planet = gear(1.0, 18, 0.0, false);
-    assert!(dig(&ring, &planet, 21.3).unwrap().depth > 0.05);
-    assert!(dig(&ring, &planet, 31.0).unwrap().depth > 1.0);
+    assert!(dig(&ring, &planet, 21.3).unwrap() > 0.05);
+    assert!(dig(&ring, &planet, 31.0).unwrap() > 1.0);
     assert!(dig(&ring, &ring, 0.0).is_none());
     assert!(dig(&planet, &ring, f64::NAN).is_none());
 }
 
 // Value: protects=tips that were turned off, of an outer gear and of a ring, no longer dig in; fails_when=the drawn tips are
-// rolled, or the tips of a ring are taken for its roots; why_new=new; seam=dig_with_tips
+// rolled, or the tips of a ring are taken for its roots; why_new=new; seam=Outline::with_tips
 #[test]
 fn tips_that_are_turned_off_do_not_dig_in() {
     // 33 in 40 meet with their tips beside the mesh, 0.058 mm deep. Both turned to near their pitch circles reach nothing.
     let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.0, false));
-    let with = |tips: [f64; 2]| dig_with_tips([&ring, &inside], tips, 3.5).unwrap().depth;
+    let with = |tips: [f64; 2]| tipped([&ring, &inside], tips, 3.5);
     assert!((with([19.0, 17.5]) - 0.058).abs() < 3e-3);
     assert!(with([19.8, 16.7]) <= 1e-3, "{}", with([19.8, 16.7]));
     // The tips of a wheel in the roots of a pinion.
     let (pinion, wheel) = (gear(1.0, 10, 0.0, false), gear(1.0, 60, 0.0, false));
-    let with = |tip: f64| {
-        dig_with_tips([&pinion, &wheel], [6.0, tip], 35.0)
-            .unwrap()
-            .depth
-    };
+    let with = |tip: f64| tipped([&pinion, &wheel], [6.0, tip], 35.0);
     assert!(with(31.0) > 0.015 && with(30.4) <= 1e-3, "{}", with(30.4));
+}
+
+// Value: protects=the deepest place is found wherever in a pitch it is; fails_when=only some places of a pitch are tried;
+// why_new=found by a second reader; seam=dig
+// Expected: a second reader rolled the drawn outlines in fine steps, 0.00327 mm at 7.713 degrees of the gear inside.
+#[test]
+fn a_corner_that_goes_in_between_two_places_is_found() {
+    let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.1381, false));
+    let deep = dig(&ring, &inside, 3.5).unwrap();
+    assert!((deep - 0.00327).abs() < 1.5e-4, "{deep}");
+}
+
+/// `ring` (of module 1) with the edges of its tips cut off, `high` mm along the flank and `degrees` from the end of the tooth.
+fn bevelled(ring: &GearTeeth, high: f64, degrees: f64) -> Outline {
+    let mut of = Outline::drawn(ring);
+    let (tip, half) = (ring.radii().addendum, PI / f64::from(ring.teeth));
+    let whole = &of.kinds[0].polar;
+    let behind = whole.iter().rposition(|c| c[1] > tip + high).unwrap();
+    let [a, b] = [whole[behind], whole[behind + 1]];
+    let ends = a[0] + (a[1] - tip - high) / (a[1] - b[1]) * (b[0] - a[0]);
+    let land = ends + high / degrees.to_radians().tan() / tip;
+    let mut polar = vec![[-half, tip], [-land, tip], [-ends, tip + high]];
+    polar.extend(whole.iter().filter(|c| c[1] > tip + high));
+    polar.extend([[ends, tip + high], [land, tip], [half, tip]]);
+    of.kinds[0] = Tooth::new(polar);
+    of
+}
+
+// Value: protects=a tip that comes on the end of a tooth jams, one that meets a face it can push aside does not; fails_when=how
+// deep a corner goes in is asked instead of how it comes out; why_new=play at one end is let pass now; seam=Rolling::pushed
+// Expected: exact involutes outside of datum, the free turns of the ring at 1600 places of a pitch: 33 teeth in 40 take 0.0744 mm
+// of the play at once, 0.0384 mm bit by bit with edges cut off 0.1 mm high, and a step of 0.03 mm is left with 0.05 mm. By hand:
+// a face at the angle a to the end of a tooth is pushed aside against a friction of 0.5 if tan a > 0.5, from 26.6 degrees on.
+#[test]
+fn a_tip_that_meets_the_end_of_a_tooth_jams() {
+    let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.3, false));
+    let inside = Outline::drawn(&inside);
+    let pushed = |ring: &Outline| {
+        let both = |gears: [&Outline; 2]| {
+            let rolling = Rolling {
+                gears,
+                distance: 3.5,
+                angle: [0.0; 2],
+                over: false,
+            };
+            // Half of the play of 0.3 mm, as a turn times the teeth: 7 teeth, 3.5 mm.
+            [0.3, -0.3].map(|shift| rolling.pushed(shift, None, 0.002).unwrap())
+        };
+        let [a, b] = both([ring, &inside]);
+        let [c, d] = both([&inside, ring]);
+        [a, b, c, d]
+    };
+    for (outline, right) in [
+        (Outline::drawn(&ring), Pushed::Stuck(0.0744)),
+        (bevelled(&ring, 0.05, 45.0), Pushed::Stuck(0.03)),
+        (bevelled(&ring, 0.1, 20.0), Pushed::Stuck(0.0)),
+        (bevelled(&ring, 0.1, 30.0), Pushed::Ahead(0.0384)),
+        (bevelled(&ring, 0.1, 45.0), Pushed::Ahead(0.0384)),
+    ] {
+        for got in pushed(&outline) {
+            match (got, right) {
+                (Pushed::Stuck(_), Pushed::Stuck(0.0)) => {}
+                (Pushed::Stuck(got), Pushed::Stuck(right))
+                | (Pushed::Ahead(got), Pushed::Ahead(right)) => {
+                    assert!((got - right).abs() < 2e-3, "{got}, right is {right}")
+                }
+                _ => panic!("{got:?}, right is {right:?}"),
+            }
+        }
+    }
+}
+
+// Value: protects=a tooth unlike the others is found where it passes the mesh, on either gear and at any way of the first one;
+// fails_when=the teeth that are looked at are not those that stand there; why_new=a second reader doubted it; seam=Rolling::pushed
+// Expected: by hand, tooth k of a gear is in the mesh when the gear has turned back by k pitches.
+#[test]
+fn a_tooth_that_stands_out_is_found_where_it_passes() {
+    let [small, large] = [12, 60].map(|teeth| Outline::drawn(&gear(1.0, teeth, 0.1, false)));
+    // Tooth 3 has a rib on each flank, 0.2 mm out, near the tip.
+    let ribbed = |plain: &Outline| {
+        let mut of = plain.clone();
+        let mut polar = plain.kinds[0].polar.clone();
+        let tip = plain.tips();
+        for c in polar.iter_mut().filter(|c| c[1] > tip - 0.5) {
+            c[0] += c[0].signum() * 0.2 / c[1];
+        }
+        of.kinds.push(Tooth::new(polar));
+        of.of[3] = 1;
+        of
+    };
+    let found = |gears: [&Outline; 2], at: f64, over: bool| {
+        let rolling = Rolling {
+            gears,
+            distance: 36.0,
+            angle: [0.0, PI / gears[1].of.len() as f64],
+            over,
+        };
+        let way = [at - 1.0, at + 1.0].map(f64::to_radians);
+        let clear = |shift: f64| rolling.pushed(shift, Some(way), 0.02) == Some(Pushed::Ahead(0.0));
+        let to_side = 0.5 * 0.2 * 72.0 / 36.0;
+        !(clear(to_side) && clear(-to_side))
+    };
+    let (small_rib, large_rib) = (ribbed(&small), ribbed(&large));
+    let mut wrong = Vec::new();
+    for at in (-36..=36).map(|k| 10.0 * f64::from(k)) {
+        for over in [false, true] {
+            // Where tooth 3 of the ribbed gear stands from the mesh, in its own pitches, when the first gear has turned by `at`.
+            let up = if over { -1.0 } else { 1.0 };
+            let cases = [
+                (found([&small_rib, &large], at, over), at / 30.0 + 3.0, 12.0),
+                (found([&large_rib, &small], at, over), at / 6.0 + 3.0, 60.0),
+                (
+                    found([&large, &small_rib], at, over),
+                    0.5 - at / 6.0 + up * 3.0,
+                    12.0,
+                ),
+                (
+                    found([&small, &large_rib], at, over),
+                    0.5 - at / 30.0 + up * 3.0,
+                    60.0,
+                ),
+            ];
+            for (case, (found, from, teeth)) in cases.into_iter().enumerate() {
+                let away = (from - teeth * (from / teeth).round()).abs();
+                // (Its flanks work within about half a pitch, nothing of it does two pitches away.)
+                if (away < 0.4 && !found) || (away > 2.0 && found) {
+                    wrong.push((case, at, over, away, found));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, []);
 }

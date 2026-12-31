@@ -922,7 +922,7 @@ fn main() {
 `datum assembly` says of the gears:
 
 ```
-PASS: gears `sun` / `planets 1` — the finished teeth hold each other over the whole way (0.00° to 150.00° of the first gear): contact ratio 1.57, 24 teeth on 18, play 0.100mm (the first gear turns 0.48° in it, the second 0.64°)
+PASS: gears `sun` / `planets 1` — the finished teeth hold each other over the whole way (-0.27° to 150.27° of the first gear): contact ratio 1.57, 24 teeth on 18, play 0.100mm (the first gear turns 0.48° in it, the second 0.64°)
 PASS: gears `base` / `planets 1` — the finished teeth hold each other over the whole way (-60.00° to 0.00° of the first gear): contact ratio 1.81, 60 teeth on 18, play 0.100mm (the first gear turns 0.19° in it, the second 0.64°)
 gears: turns for one turn of pivot #1: pivot #0 3.5000, pivot #2 -3.3333, pivot #3 -3.3333, pivot #4 -3.3333
 ```
@@ -943,7 +943,8 @@ in one piece it has no way in.
 | --- | --- |
 | `E0526 … the axes are 21.8000mm apart, 0.8000mm more than the two pitch radii` | the place of one gear: `center_distance(a, b)`, or up to half a module more |
 | `E0526 … the teeth are pressed into each other` | no play: give both gears a `backlash` (0.05 to 0.1 mm each), or 0.1 mm more distance |
-| `E0526 … the teeth go … into each other beside the place where they push` | more teeth on the small gear, fewer in a ring, or the `backlash` that is named |
+| `E0526 … the teeth go … into each other beside the place where their flanks push` | one of the numbers that it names: `backlash`, distance, teeth on the small gear, or tips turned down |
+| `E0526 … the tips of their teeth meet end on` | fewer teeth on the gear in the ring (about 9 fewer than the ring has); more play does not help |
 | `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range |
 | `E0527 … a tooth on a tooth. Turn the second gear by 10.0000°` | that `rotate`, before the gear is moved to its place |
 | `E0527 … no turn of it fits both` | the planet stands at a wrong place: carry it round by one of the two angles that are named |
