@@ -756,6 +756,16 @@ pub enum ShapeKind {
         lead_angle: Quantity,
         backlash: Option<Quantity>,
     },
+    /// `bevel_gear(module, teeth, pa, width, cone_angle [, backlash])`: straight teeth on a cone whose tip is the origin
+    /// ([`crate::gear::bevel::BevelGear`]). All sizes are those of the large end; `width` lies along the cone.
+    BevelGear {
+        module: Quantity,
+        teeth: Quantity,
+        pressure_angle: Quantity,
+        width: Quantity,
+        cone_angle: Quantity,
+        backlash: Option<Quantity>,
+    },
     /// `union(a, b, ...)`.
     Union,
     /// `cut(base, tool)` — general boolean DIFFERENCE `base − tool`: the solid

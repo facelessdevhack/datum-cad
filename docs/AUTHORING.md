@@ -497,6 +497,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle[, backlash: Length])` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)`; `backlash` as in `spur_gear` |
 | `ring_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, outer_d: Length[, helix_angle: Angle[, backlash: Length]])` | `Solid` | `ring_gear(1.0mm, 60, 20deg, 6.0mm, 72.0mm)` — an internal gear, a space between two teeth on `+X`; a planet stands in it at `center_distance(ring, planet)` along `+X` without being turned, a helical one with the same `helix_angle` |
 | `worm(module: Length, starts: Count, pressure_angle: Angle, length: Length, lead_angle: Angle[, backlash: Length])` | `Solid` | `worm(1.0mm, 1, 20deg, 16.0mm, 5deg)` — the screw of a worm drive; its wheel is `helical_gear(1.0mm, 40, 20deg, 8.0mm, 5deg)`, the same numbers in both, on a shaft at 90° at `center_distance(screw, wheel)` |
+| `bevel_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, cone_angle: Angle[, backlash: Length])` | `Solid` | `bevel_gear(2.0mm, 14, 20deg, 8.0mm, atan2(14mm, 28mm))` — straight teeth on a cone whose tip is the origin; its mate on a shaft at 90° is `rotate(rotate(bevel_gear(2.0mm, 28, 20deg, 8.0mm, atan2(28mm, 14mm)), 0, 0, 1, 180deg / 28), 0, 1, 0, 90deg)` |
 | `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **compound** of separable solids (many bodies, exported as many solids — not welded) |
 | `fuse(a: Solid, b: Solid, …)` (variadic, min 2) | `Solid` | `fuse(shaft, lug, head)` — the **explicit variadic weld**: fold 2+ overlapping solids into ONE connected body (one solid); degenerate/empty → `E0480` |
 | `cut(base: Solid, tool: Solid)` | `Solid` | `cut(plate, move(cylinder(8.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0mm))` — general **boolean difference** `base − tool`. Unlike `bore_hole` (coaxial `+Z` only), the `tool` may be `move`d/`rotate`d, so it carves **off-center** holes, slots, and recesses anywhere. Result has **<** the base's volume (it must remove material). A `tool` that fully **contains** the base (empty result) → `E0467`; a `tool` that **misses** the base (no-op) → `E0468` |
@@ -1044,6 +1045,37 @@ PASS: gears `screw` / `wheel` — the finished teeth hold each other over the wh
 | `E0526 … its drawn flank is there from …` | the worm is too short there, or threads or teeth were cut off: the message has the tooth, the radius and the height |
 | `E0527 … Turn the second gear by …` | that `rotate`, before the gear is moved to its place |
 | `no way found for …` | neither the worm nor the wheel has a way in: open one bearing |
+
+### 6.3c Straight bevel gears on shafts that meet
+
+Place the tips of the two pitch cones at the shaft intersection. That point is the origin of each
+`bevel_gear`. For a right angle and 14 teeth driving 28, give the pinion `atan2(14mm, 28mm)`
+and the wheel `atan2(28mm, 14mm)`. Two 45° cones would put their large ends at different distances
+from the origin. Use the same module and pressure angle on both.
+
+With the pinion on +Z and its tooth on +X, turn the wheel by `180deg / 28` about its own Z, then
+by 90° about Y. An odd tooth count on the wheel already puts a gap on its −X. Put each gear on
+a `pivot` about its shaft and call `gear_drive(pinion, placed)` with the placed solids. The wheel
+turns back half a turn for each turn of the pinion.
+
+Leave play in the teeth at the large end. For example, 0.1 mm of backlash on each of two
+18-tooth gears gives 0.2 mm of play there. The gap across one flank is half the play times
+the cosine of the pressure angle, and shrinks toward the apex. Keep the shafts where the
+cones meet. Use a shoulder and a printed collar on each pin to stop the gear sliding off.
+Leave room to put the gears on before fitting the collars.
+
+Check the **end float**, the travel along a shaft between its stops. Sliding toward the mate
+takes up the play. For 18 teeth on 18, module 1 mm, faces 4 mm wide, 45° cones and a 20°
+pressure angle, the 0.2 mm above is gone at about 0.27 mm of inward travel on either shaft.
+The teeth then push the gear outward. In the other direction the flanks can lose contact.
+If the report gives two limits for outward travel, move both collars closer to their gears.
+Include the cage's own travel when a planet rides on it.
+
+[The differential](../examples/bevel_differential.datum) has two equal side gears on the half
+shafts. Two planets on the same cross pin mesh with both. Turn the cage once while holding
+one side still and the other makes two turns. In the cage's frame the sides turn equally far
+in opposite directions. Run `datum assembly examples/bevel_differential.datum --brief` to
+check the finished flanks, the swept motion, the stops and the mounting order.
 
 ### 6.4 A bolted two-plate assembly via connectors
 

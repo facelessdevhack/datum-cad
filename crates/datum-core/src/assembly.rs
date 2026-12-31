@@ -1270,7 +1270,7 @@ pub enum GearMate {
     Outside { teeth: f64 },
     /// A ring gear: what meshes with it stands inside.
     Ring { teeth: f64 },
-    /// A gear whose shaft crosses that of its mate, by the word that builds it.
+    /// A gear whose shaft is not parallel to that of its mate, by the word that builds it.
     Crossed { word: &'static str },
 }
 
@@ -1377,7 +1377,7 @@ pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Opti
 
 /// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
 /// made with one and with no outer gear; of a part with both kinds those count that have the numbers of the interface.
-/// In the same way it is a crossed one where it is made with a worm.
+/// In the same way it is a crossed one where it is made with a worm or a bevel gear.
 pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
     use crate::gear::AnyGear;
     sides.map(|side| {

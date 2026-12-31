@@ -1573,6 +1573,7 @@ All take **positional arguments only**.
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` | `(Length, Count, Angle, Length, Length[, Angle[, Length]])` | `Solid` |
 | `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
+| `bevel_gear(module, teeth, pressure_angle, width, cone_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_iso(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2313,6 +2314,39 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
         obligation(interference(screw, placed) <= 0.0, fdm);
         obligation(clearance(screw, placed) >= 0.02mm, fdm);
         emit union(screw, placed);
+    }
+    ```
+- `bevel_gear(module, teeth, pressure_angle, width, cone_angle[, backlash])` is a bevel gear with straight teeth, for shafts that
+  meet. **The tip of its cone is the origin**, it opens toward `+Z`, and a tooth is on `+X`: two gears that mesh have their
+  origins in one point.
+  - `cone_angle` (1° to 85°) lies between the axis and the pitch cone. The two of a pair make up the angle of the shafts, and
+    their sines are as the numbers of teeth: on shafts at 90° `atan2(teeth * 1mm, other * 1mm)`, at any angle `s`
+    `atan2(sin(s) * 1mm, (other / teeth + cos(s)) * 1mm)`, where `other` is the number of teeth of the other one.
+  - `module` is that of the **large end**: the pitch circle there is `module · teeth` wide, and lies
+    `module · teeth / (2 · sin(cone_angle))`, the cone distance, from the origin (the same for both gears of a pair). There
+    the tips stand 1 module outside the pitch cone and the roots 1.25 inside, measured across it, so the gear is
+    `module · (teeth + 2 · cos(cone_angle))` wide. Toward the origin all of it gets smaller in proportion.
+  - `width` is the length of the teeth along the pitch cone, from the large end toward the origin: up to 0.9 of the cone
+    distance, a third of it is usual. Each tooth ends in planes across the pitch cone; inside the roots the gear is flat
+    across its axis. Fuse a hub to it and `cut` its bore with a cylinder:
+    `bore_hole` is for gears that stand on `z = 0` (`E0465`).
+  - `backlash` makes every tooth that much thinner along the pitch circle of the large end, half of it on each flank.
+  - The teeth are spherical involutes in 14 flats a flank. Every flat lies in a plane through the origin, its corners on
+    the exact curve and the rest inside the tooth, so flats never dig in.
+  - Use `gear_drive(a, b)` (§9.5) on two `bevel_gear`s, each on a pivot. See
+    [the differential](examples/bevel_differential.datum) for four pairs sharing a carrier.
+  - `connect`, `center_distance` and `rack_drive` refuse a bevel gear: turn it into its place. The first one here stands on the
+    `Z` axis, the shaft of the second one points to `+X`; for an odd number of teeth of the second one leave out the
+    `180deg / teeth`. Turned by `a` about its own axis, the first one turns the second one by `-a · teeth / other`:
+    ```
+    fn main() {
+        process fdm;
+        let pinion = bevel_gear(2mm, 14, 20deg, 8mm, atan2(14mm, 28mm), 0.1mm);
+        let wheel = bevel_gear(2mm, 28, 20deg, 8mm, atan2(28mm, 14mm), 0.1mm);
+        let placed = rotate(rotate(wheel, 0, 0, 1, 180deg / 28), 0, 1, 0, 90deg);
+        obligation(interference(pinion, placed) <= 0.0, fdm);
+        obligation(clearance(pinion, placed) >= 0.05mm, fdm);
+        emit union(pinion, placed);
     }
     ```
 - `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
@@ -4134,7 +4168,7 @@ In parametric exports, an angle used to spin the spur gear directly about its lo
 is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
 
 **`gear_drive(a, b)`** — two gears that mesh turn each other. `a` and `b` hold exactly one `spur_gear`, `helical_gear`,
-`ring_gear` or `worm` each: the gear itself, or the part that it is fused into or that a bore was cut from. Name every pair that
+`ring_gear`, `worm` or `bevel_gear` each: the gear itself, or the part that it is fused into or that a bore was cut from. Name every pair that
 meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 
 - **You type no ratio.** datum reads teeth, module, distance, direction and phase from the gears as they are drawn. One
@@ -4155,7 +4189,18 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   `module · cos(helix)` and `tan(pressure_angle) · cos(helix)`, and the shafts stand at the sum of the two helix angles (that of a
   worm is 90° less its lead angle), a left hand counted negative; 0.1° beside that is refused. The shafts are as far apart as the two pitch radii, and the teeth touch
   in one point that has to stay inside both faces. `E0526` names the numbers that would be right.
-- **Give the teeth play:** `backlash` in the gears, or 0.1 to 0.2 mm more distance. Two gears without any play are refused:
+- **Shafts that meet** take two straight `bevel_gear`s with the same apex, module, pressure angle and cone distance.
+  The two cone angles add up to the shaft angle. The faces must share at least one module along the cone, or the
+  narrower width if less. About their own positive axes, relative to their carrier, the turns obey
+  `turn_b = -turn_a * teeth_a / teeth_b`. Turn the second gear into phase about its own axis **before** placing it
+  (`E0527`). The virtual spur gears with `teeth / cos(cone_angle)` teeth must have a contact ratio of at least one.
+  The play at the large end is the sum of the two backlashes and must exceed the combined error of the flats.
+  Both the play and the module taper toward the apex. `datum assembly` measures common width at equal distances
+  from the apex. The contact ratio in the report uses the finished flanks. If their tips run past the mate's
+  base cone and clearance at the roots cannot be shown, the result is INDETERMINATE.
+  The stops on both shafts must keep the gears in mesh even at their outward limits. The report names how far
+  either gear can slide inward before the play is gone. At that point the flanks push the gear back outward.
+- **Give the teeth play:** `backlash` in the gears, or on parallel shafts 0.1 to 0.2 mm more distance. Two gears without any play are refused:
   a pivot that sits 0.004 mm beside the axis of its gear would jam them.
 - **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with
   both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the

@@ -141,6 +141,8 @@ pub(super) struct AxialShared {
     pub(super) nests: super::nest::Lifted,
     /// What holds a member on the guide of a mechanism connector.
     caged: BTreeMap<(usize, usize), Caged>,
+    /// Pivots whose end float sets the contact of a pair of pitch cones.
+    pub(super) bevel_pivots: std::collections::BTreeSet<usize>,
     /// The claims on the pins of a machine with gears or racks, and the angles that its trains give it ([`super::meshed`]), once
     /// they were asked for.
     in_trains: Vec<(usize, RetentionClaim)>,
@@ -806,6 +808,16 @@ fn both_ways(
     let mut met = drawn.each_ref().map(|drawn| drawn.met);
     let rolls = |joint| crate::path_rail::seat::is_rolled(scene.graph, joint);
     if !scene.graph.gears.is_empty() || conn.kind.mech_joint().is_some_and(rolls) {
+        let bevel = conn
+            .kind
+            .mech_joint()
+            .is_some_and(|j| shared.bevel_pivots.contains(&j));
+        // First place to try for a stop, in mm beyond contact. The cage must still prove it there.
+        let past = if bevel {
+            3.0 * super::wall::LEVEL_MM
+        } else {
+            PAST_TOUCH_MM
+        };
         for (k, met) in met.iter_mut().enumerate() {
             let d = drawn_way(d, k);
             let Some((stop, at)) = met else {
@@ -817,7 +829,7 @@ fn both_ways(
                 touches(scene, backend, (traced, *stop), d, (*at, TOUCH_HALVINGS))
             });
             shared.touched.insert(ask, touch);
-            *at = at.min(touch + PAST_TOUCH_MM);
+            *at = at.min(touch + past);
         }
     }
     let way = |k: usize| {

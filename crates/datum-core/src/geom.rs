@@ -3611,6 +3611,10 @@ pub enum StubNode {
         inner: Handle,
         path_points: usize,
     },
+    /// `build_brep(desc)`: how many faces the description has.
+    Brep {
+        faces: usize,
+    },
     /// `loft(sections)` — the ordered profile-face sections blended (the stub records
     /// the section count, not the geometry).
     Loft {
@@ -4321,6 +4325,13 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn build_brep(&mut self, desc: &BrepDesc) -> GeometryResult<Handle> {
+        desc.validate().map_err(GeometryError::new)?;
+        Ok(self.push(StubNode::Brep {
+            faces: desc.faces.len(),
+        }))
+    }
+
     fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
         Ok(self.import_stub(path))
     }
@@ -4887,6 +4898,36 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                 );
             }
             if let Some(Err(why)) = crate::gear::worm::Worm::of(kind).map(|worm| worm.check()) {
+                return reject(&why, "E0404");
+            }
+        }
+        ShapeKind::BevelGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            cone_angle,
+            backlash,
+        } => {
+            finite_param(module.value, "bevel gear module", span)?;
+            finite_param(teeth.value, "bevel gear teeth", span)?;
+            finite_param(pressure_angle.value, "bevel gear pressure angle", span)?;
+            finite_param(width.value, "bevel gear width", span)?;
+            finite_param(cone_angle.value, "bevel gear cone angle", span)?;
+            if let Some(backlash) = backlash {
+                finite_param(backlash.value, "bevel gear backlash", span)?;
+            }
+            if module.value <= 0.0 || width.value <= 0.0 {
+                return reject("a bevel gear's module and width must be positive", "E0404");
+            }
+            if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
+                return reject(
+                    "a bevel gear's pressure angle must be between 0° and 85°",
+                    "E0404",
+                );
+            }
+            if let Some(Err(why)) = crate::gear::bevel::BevelGear::of(kind).map(|gear| gear.check())
+            {
                 return reject(&why, "E0404");
             }
         }
@@ -8408,6 +8449,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_gear(&shape.kind, span)?
             }
             ShapeKind::Worm { .. } => self.lower_worm(&shape.kind, span)?,
+            ShapeKind::BevelGear { .. } => self.lower_bevel_gear(&shape.kind, span)?,
             // W3: `sphere(d)` and the general `revolve(profile, angle, axis_offset)` —
             // validation + kernel-failure -> E-code mapping live in `crate::modeling`.
             ShapeKind::SurfacePatch { net } => {
@@ -8725,6 +8767,23 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 true => backend.mirror(right, 0.0, 1.0, 0.0),
                 false => Ok(right),
             }
+        };
+        build().map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// A bevel gear: [`crate::gear::bevel::Drawing`].
+    fn lower_bevel_gear(&mut self, kind: &ShapeKind, span: Span) -> Result<Handle, Diagnostic> {
+        let Some(gear) = crate::gear::bevel::BevelGear::of(kind) else {
+            return Err(Diagnostic::error("this shape is no bevel gear", span).with_code("E0404"));
+        };
+        let drawing = gear.drawing();
+        let backend = &mut *self.backend;
+        let mut build = || {
+            let teeth = backend.build_brep(&drawing.teeth)?;
+            let whole = backend.build_brep(&drawing.whole)?;
+            let front = backend.build_brep(&drawing.front)?;
+            let teeth = backend.construct(BooleanOp::Intersect, &[teeth, whole])?;
+            backend.construct(BooleanOp::Cut, &[teeth, front])
         };
         build().map_err(|e| e.into_diagnostic(span))
     }
@@ -14113,6 +14172,7 @@ mod tests {
                 StubNode::ChamferIn { .. } => "chamfer_in",
                 StubNode::Sweep { .. } => "sweep",
                 StubNode::Loft { .. } => "loft",
+                StubNode::Brep { .. } => "brep",
                 StubNode::Stitch { .. } => "stitch",
                 StubNode::Thicken { .. } => "thicken",
                 StubNode::Imported { .. } => "imported",

@@ -919,7 +919,7 @@ impl OcctCtx {
     pub fn brep_rebuild(&mut self, data: &[f64]) -> Result<usize> {
         called("brep_rebuild", || {
             let shape = rebuild(data)?;
-            self.push(shape, FaceHist::Unknown)
+            self.push(shape, FaceHist::New)
         })
     }
 }
