@@ -34,6 +34,9 @@ pub(crate) struct Coupling {
     /// The pivots it follows, none of which follows another one.
     pub(crate) of: Vec<(usize, f64)>,
     pub(crate) racks: Vec<Rolled>,
+    /// The numbers of [`Coupling::of`] as they are counted: a fraction for each, nothing left to divide by, the lower
+    /// number positive.
+    pub(crate) whole: Vec<(i128, i128)>,
 }
 
 /// `by` times the turn ([`crate::path_rail::RackDrive::turn`]) of the pinion of rack drive `drive` on
@@ -121,6 +124,12 @@ pub(crate) fn gcd(mut a: i128, mut b: i128) -> i128 {
         (a, b) = (b, a % b);
     }
     a.abs()
+}
+
+/// `p / q` (`q` not 0) with nothing left to divide by and the lower number positive.
+fn fraction(p: i128, q: i128) -> (i128, i128) {
+    let common = gcd(p, q) * q.signum();
+    (p / common, q / common)
 }
 
 /// Gauss and Jordan on whole numbers: each of the first `leads` columns that can be is brought to one
@@ -264,18 +273,25 @@ pub(crate) fn settle(
     let mut couplings = Vec::new();
     for &(r, c) in &settled {
         let (row, over) = (&table[r], -table[r][c] as f64);
-        let mut of: Vec<(usize, f64)> = (joints.iter().zip(row).enumerate())
+        let mut by: Vec<(usize, i128)> = (joints.iter().zip(row).enumerate())
             .filter(|&(k, (_, by))| k != c && *by != 0)
-            .map(|(_, (&j, &by))| (j, by as f64 / over))
+            .map(|(_, (&j, &by))| (j, by))
             .collect();
-        of.sort_by_key(|s| s.0);
+        by.sort_by_key(|s| s.0);
+        let of = by.iter().map(|&(j, by)| (j, by as f64 / over)).collect();
+        let whole = by.iter().map(|&(_, by)| fraction(by, -row[c])).collect();
         let racks = rolled(row, over);
         let pivot = joints[c];
         let posed = (order.design.mech_joints.get(pivot)).is_some_and(|m| m.at.is_some());
         if posed {
             faults.push(Fault::Posed(pivot));
         }
-        couplings.push(Coupling { pivot, of, racks });
+        couplings.push(Coupling {
+            pivot,
+            of,
+            racks,
+            whole,
+        });
     }
     for row in &table[settled.len()..] {
         let racks = rolled(row, 1.0);
@@ -520,6 +536,12 @@ impl Coupling {
         let mut all = of.chain(racks);
         let first = all.next().unwrap_or(0.0);
         all.fold(first, |sum, x| sum + x)
+    }
+
+    /// How far it turns with pivot `j` alone, exactly.
+    pub(crate) fn turns_with(&self, j: usize) -> (i128, i128) {
+        let mut each = self.of.iter().zip(&self.whole);
+        each.find(|(s, _)| s.0 == j).map_or((0, 1), |(_, by)| *by)
     }
 
     /// How fast it can turn at most where joint `j` is driven and the joints that are not `still` move in a way
@@ -869,6 +891,7 @@ fn reached(design: &Design, row: &[(usize, i128)], couplings: &[Coupling]) -> Op
                     by: by * r.by,
                     ..*r
                 }],
+                whole: Vec::new(),
             };
             let (lo, hi) = design.mech_joints.get(r.rail)?.range?;
             let at = |v: f64| {
