@@ -270,7 +270,11 @@ fn design_sha(design: &Design) -> String {
         design.union_names,
         design.spread_names,
         design.check_view,
-        design.view_subset
+        (
+            &design.view_subset,
+            design.order_policy,
+            &design.assembly_sources
+        )
     );
     hex(&h.0.finalize())
 }

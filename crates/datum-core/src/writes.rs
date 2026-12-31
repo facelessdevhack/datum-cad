@@ -281,7 +281,9 @@ impl MadeFrom {
         let entry = self.entry.as_ref()?;
         let shown: Vec<String> = map.files.iter().map(|file| file.path.clone()).collect();
         for file in &mut map.files {
-            file.path = self.folder.join(&file.path).display().to_string();
+            if let Some(path) = file.disk_path() {
+                file.path = self.folder.join(path).display().to_string();
+            }
         }
         let project = load_project(entry, &mut map.text, &mut map.files);
         for (file, shown) in map.files.iter_mut().zip(shown) {

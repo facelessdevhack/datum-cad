@@ -65,7 +65,7 @@ pub fn say_where_measured(
     results: &mut [crate::discharge::ObligationResult],
 ) {
     let gap = |m: Metric| matches!(m, Metric::Clearance | Metric::Interference);
-    let asked = |o: &crate::ir::Obligation| o.predicate.as_ref().is_some_and(|p| gap(p.metric));
+    let asked = |o: &crate::ir::Obligation| !o.always() && o.measurements().any(|p| gap(p.metric));
     if !design.obligations.iter().any(asked) || stands(design) {
         return;
     }
@@ -88,16 +88,18 @@ pub fn say_where_measured(
         })
         .collect();
     for (r, o) in results.iter_mut().zip(&design.obligations) {
-        let Some(p) = o.predicate.as_ref().filter(|p| gap(p.metric)) else {
+        if !asked(o) {
             continue;
         };
         let mut places: Vec<&str> = machines
             .iter()
             .filter(|(members, _)| {
-                [p.a, p.b].iter().all(|&s| {
-                    leaf_members(design, s)
-                        .iter()
-                        .all(|leaf| members.contains(leaf))
+                o.measurements().filter(|p| gap(p.metric)).any(|p| {
+                    [p.a, p.b].iter().all(|&s| {
+                        leaf_members(design, s)
+                            .iter()
+                            .all(|leaf| members.contains(leaf))
+                    })
                 })
             })
             .map(|(_, text)| text.as_str())

@@ -1,0 +1,10 @@
+/// Turn the hub about the axle between lo and hi. Both interfaces need locators.
+pub fn hinge_pin(axle: Face, hub: Face, lo: Angle, hi: Angle) {
+    pivot(axle, hub, lo, hi);
+}
+
+/// Keep the pin across the slot (Y), with travel along X from lo to hi.
+/// The other joints locate it in depth and determine its turns.
+pub fn pin_slot(slot: Face, pin: Face, lo: Length, hi: Length) {
+    link(slot, pin, slide_x(lo, hi), slide_z(), turn_x(), turn_y(), turn_z());
+}

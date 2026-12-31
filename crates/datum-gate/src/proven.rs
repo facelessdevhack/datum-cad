@@ -37,6 +37,9 @@ pub(crate) fn check(
                 crate::requirements::Within::Export,
                 &[],
             );
+        } else {
+            code =
+                crate::evidence::conclude(code, true, &crate::requirements::open_points(&measured));
         }
         code = combine_exit(code, status_exit(measured.status()));
     }
@@ -77,6 +80,10 @@ fn assembly_check(
     if !places.is_empty() {
         report::diagnostics(&places, source);
         code = status_exit(Status::Indeterminate);
+    }
+    let skipped = crate::evidence::mounting_open(design, &graph);
+    if skipped {
+        code = combine_exit(code, status_exit(Status::Indeterminate));
     }
     if graph.parts.len() < 2 {
         return code;
@@ -152,14 +159,19 @@ fn assembly_check(
     if let Some(order) = orders.settled(index) {
         let mut access =
             datum_core::accessibility::check_accessibility(&view, &graph, &solved, backend);
+        if skipped {
+            for what in access.unchecked_tools(&order) {
+                report::not_checked(what);
+            }
+        }
         let covered = access.judge_in_order(design, &graph, &order);
         report::diagnostics(&covered, source);
         for f in access.fasteners.iter().filter(|f| f.status != Status::Pass) {
             report::finding("screw access", f.status, f.tag(), &f.detail);
             code = combine_exit(code, status_exit(f.status));
         }
-        if !order.is_ordered() {
-            report::order("insertion order", &order);
+        if !order.is_ordered() && order.outcome != datum_core::insertion::OrderOutcome::NotChecked {
+            report::order_on("insertion order", &order, support.overall());
         }
         code = combine_exit(code, status_exit(order.status()));
     } else {

@@ -6,7 +6,11 @@
 
 use std::process::ExitCode;
 
+use datum_core::module::{LINKS, LINKS_IMPORT};
+
 use crate::report::{self, is_code};
+
+mod mechanisms;
 
 /// The guides, printed whole.
 const GUIDES: [(&str, &str); 2] = [
@@ -392,8 +396,57 @@ fn passages(name: &str) -> Vec<(Block, bool)> {
         .collect()
 }
 
+/// The public definitions in the module, with their leading documentation.
+fn library_help(source: &str, wanted: Option<&str>) -> Option<String> {
+    let mut out = String::new();
+    for item in datum_core::parser::parse_source(source).program {
+        let datum_core::ast::Item::Fn(f) = item else {
+            continue;
+        };
+        if !f.vis.is_public() || f.is_main() || wanted.is_some_and(|n| n != f.name.node) {
+            continue;
+        }
+        let before = source.get(..f.span.start)?.trim_end_matches([' ', '\t']);
+        let comments = before
+            .split_inclusive('\n')
+            .rev()
+            .take_while(|line| line.trim_start().starts_with("///"))
+            .map(str::len)
+            .sum::<usize>();
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(source.get(before.len() - comments..f.span.end)?);
+        out.push('\n');
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The passages about `name` as text; `None` if the manuals do not know it.
 fn about(name: &str, all: bool) -> Option<String> {
+    if name == LINKS_IMPORT {
+        return library_help(LINKS, None);
+    }
+    if let Some(function) = name.strip_prefix("links::") {
+        return library_help(LINKS, Some(function));
+    }
+    if let Some((_, advice)) = mechanisms::ADVICE
+        .iter()
+        .find(|(terms, _)| terms.iter().any(|term| name.eq_ignore_ascii_case(term)))
+    {
+        let mut answer = format!("{advice}\n");
+        if name.eq_ignore_ascii_case("slot") {
+            if let Some(rounding) = manual_passages("slot", all) {
+                answer.push('\n');
+                answer.push_str(&rounding);
+            }
+        }
+        return Some(answer);
+    }
+    manual_passages(name, all)
+}
+
+fn manual_passages(name: &str, all: bool) -> Option<String> {
     let found = passages(name);
     if found.is_empty() {
         return None;
@@ -554,9 +607,19 @@ fn close_to(word: &str) -> Vec<String> {
         .iter()
         .filter(|b| b.kind == Kind::Row)
         .flat_map(Block::subjects)
-        .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_') && n.len() > 1)
+        .filter(|n| {
+            datum_core::typeck::is_builtin_name(n)
+                || datum_core::typeck::is_yielding_builtin(n)
+                || datum_core::types::Type::from_builtin_name(n).is_some()
+        })
         .chain(GUIDES.map(|(name, _)| name))
-        .chain([RECORDS.0, BUILTINS])
+        .chain([
+            RECORDS.0,
+            BUILTINS,
+            LINKS_IMPORT,
+            "links::hinge_pin",
+            "links::pin_slot",
+        ])
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -567,11 +630,15 @@ fn close_to(word: &str) -> Vec<String> {
             let part = if n.contains(&word) { 0.5 } else { 0.0 };
             (strsim::jaro_winkler(&word, &n.to_lowercase()) + part, n)
         })
-        .filter(|(score, _)| *score > 0.8)
         .collect();
     near.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+    let count = near
+        .iter()
+        .take_while(|(score, _)| *score > 0.8)
+        .count()
+        .clamp(1, 6);
     near.into_iter()
-        .take(6)
+        .take(count)
         .map(|(_, n)| format!("`{n}`"))
         .collect()
 }
@@ -643,6 +710,7 @@ pub(crate) fn run(topic: &[String], all: bool, mut command: clap::Command) -> Ex
     if !near.is_empty() {
         eprintln!("close to it: {}", near.join(", "));
     }
+    eprintln!("For joints and how to join parts, see `datum help mechanisms`.");
     ExitCode::from(2)
 }
 
@@ -681,7 +749,7 @@ mod tests {
         assert!(without.is_empty(), "only mentioned: {without:?}");
     }
 
-    // Value: protects=`datum help builtins` is complete and short enough to be read at the start of a task; fails_when=a builtin of the compiler has no row with its signature in LANGUAGE.md, a name stands under two sections, or the list grows past 7.5 KB; why_new=to find a builtin whose name one does not know, one had to search 390 KB; seam=none; no_claim=that the signatures are right
+    // Value: protects=`datum help builtins` is complete and short enough to be read at the start of a task; fails_when=a builtin of the compiler has no row with its signature in LANGUAGE.md, a name stands under two sections, or the list grows past 8 KB; why_new=to find a builtin whose name one does not know, one had to search 390 KB; seam=none; no_claim=that the signatures are right
     #[test]
     fn the_list_of_builtins_is_complete_and_short() {
         let list = builtins();
@@ -705,7 +773,7 @@ mod tests {
             .filter(|name| *name != "turning" && !listed.iter().any(|(listed, _)| listed == name))
             .collect();
         assert!(without.is_empty(), "in no table: {without:?}");
-        assert!(list.len() < 7500, "{} bytes", list.len());
+        assert!(list.len() < 8000, "{} bytes", list.len());
         for line in [
             "cylinder(diameter, height, axis) -> Solid",
             "ride(track, path, links, phase[, tensioner][, wheels])",
@@ -804,7 +872,17 @@ mod tests {
         let mut rows: Vec<&str> = (LANGUAGE.blocks().iter())
             .filter(|b| b.kind == Kind::Row && b.section == "9. Contracts and connectors")
             .flat_map(Block::subjects)
-            .filter(|name| !["Form", "ensure", "obligation", "provide", "require"].contains(name))
+            .filter(|name| {
+                ![
+                    "Form",
+                    "always",
+                    "ensure",
+                    "obligation",
+                    "provide",
+                    "require",
+                ]
+                .contains(name)
+            })
             .collect();
         rows.sort_unstable();
         rows.dedup();
@@ -878,6 +956,41 @@ mod tests {
         assert!(shown("9", true).len() > 10 * SECTION);
         // Short enough to be whole.
         assert!(!shown("7.2", false).contains("--all"));
+    }
+
+    #[test]
+    fn both_manuals_show_the_library_and_how_to_find_joint_help() {
+        for manual in [LANGUAGE.text, AUTHORING.text] {
+            for example in [
+                "fn turning(a: Face, b: Face)",
+                "import \"std/links\";",
+                "datum help std/links",
+                "datum help links::hinge_pin",
+                "datum help pin slot",
+                "datum help mechanisms",
+            ] {
+                assert!(manual.contains(example), "{example}");
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_functions_are_shown_with_their_comments() {
+        for name in ["std/links", "links::hinge_pin"] {
+            let text = about(name, false).expect(name);
+            assert!(text.contains("Both interfaces need locators."), "{text}");
+            assert!(text.contains("pub fn hinge_pin(axle: Face, hub: Face, lo: Angle, hi: Angle)"));
+            assert!(text.contains("pivot(axle, hub, lo, hi);"));
+        }
+        let more = "/// First.\npub fn one() {}\nfn hidden() {}\n/// Second.\npub fn two() {}";
+        assert_eq!(
+            library_help(more, Some("two")).as_deref(),
+            Some("/// Second.\npub fn two() {}\n")
+        );
+        assert!(library_help(more, Some("hidden")).is_none());
+        assert!(!library_help(more, None)
+            .expect("functions")
+            .contains("hidden"));
     }
 
     #[test]

@@ -208,6 +208,30 @@ pub struct AccessibilityReport {
 }
 
 impl AccessibilityReport {
+    /// Tool paths covered by a third part when there is no mounting sequence.
+    pub fn unchecked_tools(&mut self, order: &crate::insertion::InsertionOrder) -> Vec<String> {
+        let mut points = Vec::new();
+        self.fasteners.retain(|f| {
+            if order
+                .stuck_hardware
+                .iter()
+                .any(|s| s.connector == f.connector)
+            {
+                return true;
+            }
+            if let Reach::Obstructed { blocker } = f.reach {
+                points.push(format!(
+                    "tool access for fastener at connector #{} under part #{blocker}",
+                    f.connector
+                ));
+                false
+            } else {
+                true
+            }
+        });
+        points
+    }
+
     /// Whether any fastener is a confident OBSTRUCTED FAIL. The CLI exits nonzero
     /// iff this holds (an indeterminate fastener is a soft fail, like collision).
     pub fn has_obstruction(&self) -> bool {

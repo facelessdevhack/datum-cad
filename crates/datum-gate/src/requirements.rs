@@ -137,7 +137,7 @@ pub fn print_obligation_results(
         };
         let mut basis = on_the_way.iter().map(|w| w.basis).max().unwrap_or_default();
         basis = basis.and(requirement_basis(design, r));
-        report::requirement(r.status, text, gaps::Way::records(&on_the_way), basis);
+        report::requirement(r, text, gaps::Way::records(&on_the_way), basis);
         for line in gaps::Way::lines(&on_the_way) {
             report::line(format_args!("  gap: {line}"));
         }
@@ -158,14 +158,42 @@ pub fn print_obligation_results(
             format!("; as built{but}, with {at}")
         })
     ));
+    report::open(&open_points(report));
+}
+
+pub fn open_points(
+    report: &datum_core::discharge::DischargeReport,
+) -> Vec<datum_core::basis::OpenPoint> {
+    report
+        .results
+        .iter()
+        .filter_map(|r| r.computed.as_ref()?.open.clone())
+        .collect()
 }
 
 pub fn requirement_basis(design: &Design, r: &ObligationResult) -> datum_core::basis::Basis {
-    match r.metric {
+    let basis = r
+        .computed
+        .as_ref()
+        .and_then(|c| c.basis)
+        .unwrap_or_default();
+    basis.and(match r.metric {
         Some(datum_core::ir::Metric::StopReaction(site)) => {
             crate::spring_report::reaction_basis(design, site)
         }
         _ => datum_core::basis::Basis::Proven,
+    })
+}
+
+/// No basis is claimed for a calculation without a measurement.
+pub fn basis_name(r: &ObligationResult, basis: datum_core::basis::Basis) -> Option<&'static str> {
+    if r.status != Status::Pass
+        && basis == datum_core::basis::Basis::Proven
+        && r.computed.as_ref().is_some_and(|c| c.basis.is_none())
+    {
+        None
+    } else {
+        Some(basis.name())
     }
 }
 
@@ -182,7 +210,7 @@ fn obligation_diagnostics(
     let mut out: Vec<Diagnostic> = Vec::new();
     for r in &report.results {
         let basis = requirement_basis(design, r);
-        let msg = if basis == datum_core::basis::Basis::Proven {
+        let msg = if basis == datum_core::basis::Basis::Proven || r.computed.is_some() {
             r.detail.clone()
         } else {
             format!("{} if the listed supports hold: {}", basis.tag(), r.detail)
@@ -222,6 +250,8 @@ mod tests {
             span: Span::new(0, 0),
             code: None,
             placed: None,
+            range: None,
+            computed: None,
         }
     }
 

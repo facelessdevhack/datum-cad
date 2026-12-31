@@ -3,14 +3,11 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check crates/datum-cli/tests/golden/positive/w4b_fem_load_cases.datum
 exit: 0
-stdout: 337 bytes, sha256 e79fe35e15516276b92a96285fb9fb93517eb13d4b94ce06e904994d9cc5fd15
+stdout: 129 bytes, sha256 5f55fd50b2ab5edb9e440d341db48b455f5d3514ee28857be3ca4c4f7749c568
 stderr: 194 bytes, sha256 bdbeb3b8dbb98d0da9f31a24c42ff8a465784aa8c93306b5b841c4a7977f097f
 ----- stdout -----
 OK: b [fdm] compiled; 3 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for b (fdm)
-NOT CHECKED: safety_factor(body, bend) >= 2 (deferred requirement)
-NOT CHECKED: max_deflection(body, bend) <= 1.5mm (deferred requirement)
-NOT CHECKED: 2.5 <= safety_factor(body, side) (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 3 obligations deferred to post-build
   at crates/datum-cli/tests/golden/positive/w4b_fem_load_cases.datum:18:5-54

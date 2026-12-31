@@ -3,12 +3,11 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/gripper.datum
 exit: 0
-stdout: 455 bytes, sha256 17d28d0bbaec6c4bda36dcdfe79e32137618d58d5edf08be9dc0a62a90c74426
+stdout: 368 bytes, sha256 19c1640dc31683837d14053239f76d991063be8f3552ba9ac364be9062ab0998
 stderr: 633 bytes, sha256 866cd83af37b90a68bde35a99e8587182daa05d20cc7330ab024835b8110354e
 ----- stdout -----
 OK: compiled 2 deliverables: on_robot [fdm] {assembly: 2 parts joined by 4 connector(s); positions derived — see `datum assembly`}, gripper [fdm] {assembly: 11 parts joined by 48 connector(s); positions derived — see `datum assembly`}; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for gripper (fdm), on_robot (fdm)
-NOT CHECKED: clearance(left_pad, right_pad) >= opening - 0.01mm (deferred requirement)
 ----- stderr -----
 [N0002] Advice: `gripper` reads the context `g: Size` of the entry module (fields `arm`, `folded`, `inner`, `lever`, `link`, `shut_y`, `wide_y`, `widest`): not set here, so it is the default `size()`
   at examples/gripper.datum:15:10-41

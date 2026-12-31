@@ -1,0 +1,18 @@
+struct Fit { d: Length }
+
+fn mark(z: Length) -> Solid {
+    return move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, z);
+}
+
+fn main() {
+    process fdm;
+    let base = move(box(4mm, 4mm, 18mm), -10mm, 0mm, 0mm);
+    let lower = box(2mm, 2mm, 2mm);
+    let upper = move(box(2mm, 2mm, 2mm), 0mm, 0mm, 16mm);
+    let guide = Fit { d: 1mm };
+    let hub = Fit { d: 1.6mm };
+    rail(provide(base.low, guide, mark(0mm)), provide(lower.hub, hub, mark(0mm)), 0mm, 8mm, 0mm);
+    rail(provide(base.high, guide, mark(16mm)), provide(upper.hub, hub, mark(16mm)), -8mm, 0mm, 0mm);
+    obligation(always(clearance(lower, upper) >= 1mm), fdm);
+    emit assembly(base, lower, upper);
+}

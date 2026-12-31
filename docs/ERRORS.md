@@ -283,7 +283,7 @@ element type must match the variadic param (`[Solid]` for `union` and `fuse`, `[
 ### E0120 — a struct named like a built-in type or process
 A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
 `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
-`Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`,
+`Density`, `Bool`, `Solid`, `Part`, `Axis`, `Face`, `Profile`, `Path`, `FitClass`, `StandardPart`,
 `Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`).
 Annotations resolve built-ins first, and `sla { … }` is a process settings literal, so such a
 struct could never be named. Message: `` struct `Time` has the name of a built-in type; rename
@@ -4134,6 +4134,8 @@ project root: imports must resolve to a file or directory INSIDE the project tre
 no `..` that climbs out, no symlink out of the tree) ``. The file of an `import_geometry`,
 `import_assembly` or `import_font` is held to the same rule at `datum check`, also when it is missing.
 Symlinks are followed behind a missing folder too: `"gone/../link.step"` is `link.step`.
+Each source file in an imported folder must also resolve inside the project. A symlink
+to a file outside the project reports `E0389` at the import before reading the file.
 ```
 import "../outside";
 fn main() { emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0389]
@@ -5429,7 +5431,27 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 
 ---
 
+## 6d. Stated mounting orders
+
+| Code | Meaning and fix |
+| --- | --- |
+| E0610 | `way` outside an assembly's `steps:` list. Put it directly in that list. |
+| E0611 | Give `assembly` a single base followed by `steps: [...]`. Each member must be a solid or part. |
+| E0612 | Empty `steps:` list, including after spreading. Add a member or use `assembly(base)`. |
+| E0613 | Give `way` a part and 1 to 32 legs. Each leg needs three finite lengths with a nonzero displacement and optionally three finite angles. |
+| E0614 | A member occurs twice in the stated assembly, including through a group. Give each member once. |
+| E0615 | A step of this stated order is blocked. Check the named leg or change the order. Other orders may work. |
+| E0616 | A machine with a spring or chain cannot use `steps:` yet. Use ordinary `assembly` to search for its order. |
+| E0617 | An order has no owning assembly in the emitted machine. Emit that assembly or include it as a member. |
+
 ## 7. Notes, warnings, and discharge results
+
+### E0655 — misplaced or malformed `always`
+
+Use `always` only as the whole first argument of `obligation`, with one comparison of measurements
+on named shapes. For example, `obligation(always(clearance(table, lamp) >= 1mm), fdm);`.
+Use only `clearance`, `interference`, `volume`, `mass` and `weight` with `+ - * /` in that comparison.
+FEM, spring, effort and position measurements have their own rules (LANGUAGE.md §9.2, §9.6–9.8).
 
 ### N0001 — obligations deferred (informational, NOT an error)
 A note printed when obligations were recorded for post-build discharge. Message: `N obligation(s)
@@ -5460,10 +5482,9 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 - **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured, or what was
   measured does not say it of what is emitted: LANGUAGE.md §9.7; the message says what to name instead). Drives exit
   **3**, as does an emitted deliverable that cannot be built (its own error is shown), also one that
-  no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
-  with a number (its constant side may be any expression that evaluates to one — a call, a
-  module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
-  sides. A measurement takes a shape by its NAME: for one written in place (`clearance(union(a, b), c)`)
+  no obligation asks for. In calculations the measurement bands may overlap, or a divisor may include zero.
+  Leave more margin or bound the divisor away from zero. An unsupported predicate can also give D0002.
+  Use a comparison with `+ - * /` on the measurements in LANGUAGE.md §9.7. A measurement takes a shape by its NAME: for one written in place (`clearance(union(a, b), c)`)
   the message gives the `let` that makes it measured.
 - **D0003** (note) — the obligation **PASSED**.
 

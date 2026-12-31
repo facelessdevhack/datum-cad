@@ -88,6 +88,18 @@ Pass the **directory** to the CLI: `datum check gear_pair`. Imports are sandboxe
 the project root: an absolute path, a `..` escape, or a symlink out is `E0389`; an
 import cycle is `E0387`.
 
+To turn a hub on a pin, put `import "std/links";` at the top of the file. Pass the
+two located interfaces from `provide(...)` to `links::hinge_pin(axle, hub, -30deg, 30deg);`.
+It calls `pivot` with those limits. The program carries the module with it. A local
+`std/` beside the importing file takes precedence, even if it lacks `links`.
+Read the bundled source with `datum help std/links` or just the helper with
+`datum help links::hinge_pin`.
+
+If you know the mechanism by another name, try `datum help pin slot` or
+`datum help "pin slot"`. Both give the same suggestions. `datum help slot` explains
+the joint first and then how to round the slot. An unfamiliar word gives nearby
+names and points to `datum help mechanisms` for the joint guide.
+
 **Sharing helpers between single-file deliverables.** A single file is a module too:
 `import "common.datum";` binds the alias `common`. Keep the shared builders in one file
 (mark them `pub`) and import it from each deliverable:
@@ -367,14 +379,18 @@ pub fn maschine(
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
-`Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
+`Bool`, `Solid`, `Part`, `Axis`, `Face`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
 `Spring`, `SpringGuide`, `SpringSite`, `StopSite`, any declared
 **struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
 list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
 `s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
-one `pub struct` + one constructor instead of a `pub fn` per value. `Face`, `Target` (process)
+one `pub struct` + one constructor instead of a `pub fn` per value. `FaceSet`, `EdgeSet`, `Target` (process)
 and `ProcessSettings` (`fdm { … }`) exist but are **not** writable annotations — they only
 arise from expressions.
+
+Pass the result of `provide(...)` to a helper as a `Face`. For example,
+`fn turning(a: Face, b: Face) { pivot(a, b, -30deg, 30deg); }` takes two located interfaces.
+The same types work in a `pub fn`, in struct fields and in results such as `[Face]` or `(Face, Face)`.
 
 Where a value of type `S` is usable where `E` is expected:
 
@@ -588,6 +604,28 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.16) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
 | `joint(socket: Solid, tail: Solid)` over a `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | a STACKED LAP's dovetail: a plain tail (no ledge, no fillet) in one layer of the lap, its socket a pocket whose floor is the lap plane; screws through both layers hold the lift (idiom 6.16) | `joint(move(d.socket, 12mm, 0mm, 5mm), move(d.tail, 12mm, 0mm, 5mm));` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
+
+**Calculating with measurements.** Compare a ratio, a difference or a sum with another expression.
+Here the two boxes hold 4000 and 2000 mm³. Their ratio is 2, so `datum verify` passes.
+
+```datum
+fn main() {
+    process fdm;
+    let a = box(20mm, 20mm, 10mm);
+    let b = move(box(10mm, 20mm, 10mm), 22mm, 0mm, 0mm);
+    obligation(volume(a) / volume(b) >= 1.5, fdm);
+    emit union(a, b);
+}
+```
+
+Name each shape. Combine `clearance`, `interference`, `volume`, `mass` and `weight` with `+ - * /`.
+Both sides must agree in units. A limit inside the error band or a divisor that could be zero
+leaves the result INDETERMINATE (LANGUAGE.md §9.7).
+
+For a moving assembly, put `always` around the comparison, as in
+`obligation(always(clearance(table, lamp) >= 1mm), fdm);`. A single minimum gap can be proven
+between samples. A calculation such as `always(clearance(a, b) + clearance(b, c) <= 5mm)` is
+tested at the samples. Read the TESTED lines for any combinations of drives left open.
 
 Notes:
 - `bayonet(a, b, angle)` seats the mated part coaxially and turns it by `angle` to lock. The twist
@@ -1084,6 +1122,10 @@ fn plate(plate_d: Length, plate_height: Length) -> Solid {
 
 `datum assembly bolted_dir` reports "no loose parts" and a collision-free insertion
 order (exit 0). Two bolts into one bore in the middle are refused: each needs a hole of its own.
+
+To check a specific order, use `assembly(base, steps: [plate, cover])`. To specify the route of
+one member, replace that entry with `way(cover, (0mm, 0mm, -30mm), (10mm, 0mm, 0mm))`.
+Give the legs in insertion order. See [the group and corner example](../examples/stated_steps.datum).
 
 ### 6.4a Located connectors: nest + bolted cover + glue, and the assembled STEP
 

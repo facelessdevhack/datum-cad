@@ -3,12 +3,11 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/printed_leaf_stem.datum
 exit: 0
-stdout: 294 bytes, sha256 74937a83d9905035f26f0e5344430ae0d91e1d29c4439df124a318188924f3f5
+stdout: 231 bytes, sha256 f1e190cee6dd88d771cb4af02b8c79cf24d7cf66fd43395754b503dd95797fa7
 stderr: 156 bytes, sha256 a6e1fbce2254de4a415d85806a56ac091c8ea730edf7d28e0e89708cbb1836c5
 ----- stdout -----
 OK: assembly [fdm] {assembly: 3 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
-NOT CHECKED: spring_force(bias) >= 0.1N (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
   at examples/printed_leaf_stem.datum:34:5-48

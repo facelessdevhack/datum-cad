@@ -52,9 +52,7 @@ pub enum Type {
     /// A deterministic SET of faces on one solid, named by a construction TAG
     /// (Pillar 2 Phase 1) — the result of a `.face_<tag>` field access on a
     /// `Solid`/`Part` (`b.face_top`, `b.face_xmin`). Consumed by `shell(...)`.
-    /// Follows the `Face` precedent EXACTLY: it arises only from field access /
-    /// a builtin and is NOT writable as a type annotation (so it is absent from
-    /// [`Type::from_builtin_name`]). The tag is symbolic and author-facing; the
+    /// Inferred only. The tag is symbolic and author-facing; the
     /// canonical, ε-tie-broken GEOMETRIC resolution to concrete kernel faces lives
     /// in [`crate::geom`] (owned by `datum-core`), never the backend — so the same
     /// source names the same faces across OCCT versions (§3 determinism contract).
@@ -63,10 +61,8 @@ pub enum Type {
     /// (Pillar 2 Phase 2) — the result of a `.edge_<tag>` field access on a
     /// `Solid`/`Part` (`b.edge_top`, `b.edge_vertical`), OR of an
     /// `edge_between(FaceSet, FaceSet)` call (Approach C: the edge(s) shared by two
-    /// tagged faces). Consumed by `fillet_edges(...)` / `chamfer_edges(...)`. Follows
-    /// the `FaceSet`/`Face` precedent EXACTLY: it arises only from field access /
-    /// a builtin and is NOT writable as a type annotation (so it is absent from
-    /// [`Type::from_builtin_name`]). The tag is symbolic and author-facing; the
+    /// tagged faces). Consumed by `fillet_edges(...)` / `chamfer_edges(...)`.
+    /// Inferred only. The tag is symbolic and author-facing; the
     /// canonical, ε-tie-broken GEOMETRIC resolution to concrete kernel edges lives
     /// in [`crate::geom`] (owned by `datum-core`), never the backend — so the same
     /// source names the same edges across OCCT versions (§3 determinism contract).
@@ -200,6 +196,7 @@ impl Type {
             "Solid" => Some(Type::Solid),
             "Part" => Some(Type::Part),
             "Axis" => Some(Type::Axis),
+            "Face" => Some(Type::Face),
             "Text" => Some(Type::Text),
             // A 2D section, annotatable like `Solid` (a helper may return one).
             "Profile" => Some(Type::Profile),
@@ -218,7 +215,6 @@ impl Type {
             "SpringGuide" => Some(Type::SpringGuide),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
-            "Face" => Some(Type::Face),
             "Motion" => Some(Type::Motion),
             "JointRef" => Some(Type::JointRef),
             "MotionRef" => Some(Type::MotionRef),
@@ -344,6 +340,13 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn face_is_writable_but_selectors_are_inferred() {
+        assert_eq!(Type::from_builtin_name("FaceSet"), None);
+        assert_eq!(Type::from_builtin_name("EdgeSet"), None);
+        assert_eq!(Type::from_builtin_name("Face"), Some(Type::Face));
+    }
 
     #[test]
     fn builtin_names_resolve() {

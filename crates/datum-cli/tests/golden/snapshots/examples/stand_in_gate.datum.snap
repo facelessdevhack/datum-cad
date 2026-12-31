@@ -3,12 +3,11 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/stand_in_gate.datum
 exit: 0
-stdout: 295 bytes, sha256 cfcd9ea1225f39343e1f265661313e6cd31d6e720e6366d2a405f98db3d2fea9
+stdout: 227 bytes, sha256 58c3f7c49ef18d59b7193859ba088e8693a1155cd826de5ccd4e10841ff0e270
 stderr: 159 bytes, sha256 d74d3c926d82df5c080bef6a6319ce9a28f77612e6e46c83094e55c47ace857b
 ----- stdout -----
 OK: chain [fdm] {assembly: 10 parts joined by 17 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for chain (fdm)
-NOT CHECKED: safety_factor(b1, tension) >= 2 (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
   at examples/stand_in_gate.datum:117:5-53

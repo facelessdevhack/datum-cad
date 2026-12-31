@@ -229,10 +229,7 @@ fn an_unstopped_link_fails_and_names_the_push() {
     );
 }
 
-#[test]
-fn tested_play_reaches_the_gate_and_the_last_lines() {
-    let dir = tempfile::tempdir().expect("directory");
-    let source = r#"
+const SLOT: &str = r#"
 struct Fit { d: Length }
 fn main() {
     process fdm;
@@ -247,6 +244,38 @@ fn main() {
     emit assembly(slot,pin);
 }
 "#;
+
+#[test]
+fn a_bound_on_the_gap_still_needs_the_tested_slot() {
+    // At every X, the gap to either wall is (6.3 - 6) / 2 = 0.15 mm.
+    let src = SLOT.replace(
+        r#"assume(link(a,b,slide_x(0mm,4mm,0mm)), "a linear bearing");"#,
+        "let x = rotate(mark,0,1,0,90deg);
+         rail(provide(slot.guide, Fit { d: 6mm }, x), provide(pin.hub, Fit { d: 6.3mm }, x),0mm,1mm,0mm);
+         obligation(always(clearance(slot,pin)>=0mm),fdm);",
+    );
+    let dir = tempfile::tempdir().expect("directory");
+    let text = run(dir.path(), &src, &["verify", "--json", "--proven"], 3);
+    let records: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let check = records
+        .iter()
+        .find(|r| r["check"] == "obligation")
+        .expect("gap");
+    assert_eq!(check["basis"], "tested");
+    assert!(check["result"]
+        .as_f64()
+        .is_some_and(|v| (v - 0.15).abs() < 1e-6));
+    // Both the push and the bound depending on it are open.
+    assert_eq!(records.last().expect("result")["tested"], 2);
+}
+
+#[test]
+fn tested_play_reaches_the_gate_and_the_last_lines() {
+    let dir = tempfile::tempdir().expect("directory");
+    let source = SLOT;
     let text = run(dir.path(), source, &["verify", "--brief"], 0);
     assert!(
         text.contains("ASSUMED:") && text.contains("0.150 mm at 33 positions"),

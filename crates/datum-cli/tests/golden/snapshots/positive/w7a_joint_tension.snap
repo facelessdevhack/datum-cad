@@ -3,12 +3,11 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check crates/datum-cli/tests/golden/positive/w7a_joint_tension.datum
 exit: 0
-stdout: 204 bytes, sha256 2e29ddd1e3ca86667f7887191d9251e80b6369298dec3f99029d8b594a5f1a39
+stdout: 134 bytes, sha256 22365fc31ab2fa7b8eb210d20a0c084acc7ed33172c1a4e3947b1e642b4f09b4
 stderr: 735 bytes, sha256 0972be18d7c455dd597294f7bfee189cbd66febaa352d38f23e553f3f4ccb0d5
 ----- stdout -----
 OK: link [fdm] compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for link (fdm)
-NOT CHECKED: safety_factor(link, tension) >= 2 (deferred requirement)
 ----- stderr -----
 [W0723] Warning: a placed `ball` of this ball snap Ø14mm is built into a part but never joined with `joint(...)`, so the joint is not proven in this design: INDETERMINATE — `build -o` / `export` / `assembly -o` write nothing (exit 3) unless `--allow-indeterminate`. Join it, or drop the feature
   at crates/datum-cli/tests/golden/positive/w7a_joint_tension.datum:3:13-65

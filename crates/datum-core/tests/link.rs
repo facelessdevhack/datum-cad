@@ -35,8 +35,8 @@ fn motion_values_spread_in_product_order() {
         ),
     ] {
         let r = compile(&pair(&format!(
-            "let xs: [Motion] = motions({first});
-            let ys = [{second}]; let j: JointRef = link(a,b,..xs,..ys);
+            "let face: Face = a; let act: Motion = {first}; let xs: [Motion] = motions(act);
+            let ys = [{second}]; let j: JointRef = link(face,b,..xs,..ys);
             let z: MotionRef = j.turn_z;"
         )));
         assert!(r.accepted(), "{:?}", r.diagnostics);
@@ -50,6 +50,19 @@ fn motion_values_spread_in_product_order() {
     let r = compile(&pair("let j: JointRef = link(a,b);"));
     assert!(r.accepted(), "{:?}", r.diagnostics);
     assert!(pose_value(&r.design.expect("design"), 0).is_empty());
+}
+
+#[test]
+fn the_cache_keeps_the_calculation_behind_the_printed_formula() {
+    let source = include_str!("../../../examples/indeterminate_obligation.datum");
+    let design = compile(source).design.expect("gear pair");
+    let requirement = &design.obligations[0];
+    assert!(format!("{requirement:#?}").contains("clearance(g1, g2) >= clearance(g1, g2)"));
+    // Both measurements and their operands have to reach the cache fingerprint.
+    assert_eq!(
+        format!("{requirement:?}").matches("Measurement {").count(),
+        2
+    );
 }
 
 #[test]
@@ -110,10 +123,8 @@ fn imported_module_calls_its_own_link() {
 }
 
 const GATE: &str = r#"
+import "std/links";
 struct Fit { d: Length }
-fn pin_slot(slot: Face, pin: Face, lo: Length, hi: Length) {
-    link(slot, pin, slide_x(lo, hi), slide_z(), turn_x(), turn_y(), turn_z());
-}
 fn main() {
     process fdm;
     let base = box(80mm,60mm,1mm);
@@ -125,17 +136,24 @@ fn main() {
     let s = rotate(mark,0,0,1,-atan2(32mm,40mm));
     let slot = provide(pusher.slot, Fit { d: 1mm },s);
     let pin = provide(gate.pin, Fit { d: 1mm },s);
-    pin_slot(slot,pin,-52mm,0mm);
+    links::pin_slot(slot,pin,-52mm,0mm);
     rail(provide(base.x, Fit { d: 1mm },x),provide(pusher.x, Fit { d: 1mm },x),0mm,40mm,40mm);
     rail(provide(base.y, Fit { d: 1mm },y),provide(gate.y, Fit { d: 1mm },y),0mm,32mm);
     emit assembly(base,pusher,gate);
 }
 "#;
 
+fn with_library(src: &str) -> datum_core::pipeline::CompileResult {
+    let dir = tempfile::tempdir().expect("design directory");
+    let file = dir.path().join("main.datum");
+    std::fs::write(&file, src).expect("design");
+    datum_core::pipeline::compile_path(&file)
+}
+
 #[test]
 fn one_drive_moves_the_cross_gate_32_mm() {
     use datum_core::{assembly::build_graph, mechanism::solve_pose};
-    let r = compile(GATE);
+    let r = with_library(GATE);
     assert!(r.accepted(), "{:?}", r.diagnostics);
     let d = r.design.expect("design");
     let pose = solve_pose(&d, &build_graph(&d), &[]);
@@ -143,7 +161,7 @@ fn one_drive_moves_the_cross_gate_32_mm() {
     // Across the slot: -40 sin(theta) + y cos(theta) = 0, tan(theta) = 32/40.
     assert!((pose.coords[2][0] - 32.).abs() < 1e-6, "{pose:?}");
     assert_eq!((pose.unknowns, pose.equations, pose.rank), (1, 1, 1));
-    let short = compile(&GATE.replace("-52mm", "-50mm"));
+    let short = with_library(&GATE.replace("-52mm", "-50mm"));
     assert!(
         short
             .diagnostics
@@ -305,7 +323,7 @@ fn main() {
 fn scissor_lift_keeps_the_platform_level() {
     use datum_core::assembly::{build_graph, solve};
     let src = include_str!("../../../examples/scissor_lift.datum");
-    let r = compile(&src.replace("0deg, 5deg, 0deg", "0deg, 5deg, 5deg"));
+    let r = with_library(&src.replace("0deg, 5deg, 0deg", "0deg, 5deg, 5deg"));
     assert!(r.accepted(), "{:?}", r.diagnostics);
     let d = r.design.expect("design");
     let s = solve(&d, &build_graph(&d));

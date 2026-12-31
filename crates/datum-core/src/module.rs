@@ -50,12 +50,23 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::ast::{
-    Arg, Block, Expr, FieldInit, FnDecl, FnParam, ForIter, Item, Program, Stmt, StructDecl,
-    StructField, TypeExpr,
+    Arg, Block, Expr, FieldInit, FnDecl, FnParam, ForIter, ImportDecl, Item, Program, Stmt,
+    StructDecl, StructField, TypeExpr,
 };
 use crate::diag::{Diagnostic, SourceFile};
 use crate::span::{Span, Spanned};
 use crate::text::{too_large, Font, MAX_ALL_FONTS_BYTES, MAX_FONT_BYTES};
+
+/// The module shared by the loader and `datum help`.
+pub const LINKS: &str = include_str!("../std/links.datum");
+pub const LINKS_IMPORT: &str = "std/links";
+
+/// Whether this import uses the program's copy. A local `std` entry owns its whole namespace.
+pub fn uses_bundled_links(dir: &Path, import_path: &str) -> bool {
+    import_path == LINKS_IMPORT
+        && std::fs::symlink_metadata(dir.join("std"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
 
 /// The character that joins a module prefix to a symbol when mangling an imported
 /// module's names. It is NOT a valid identifier character, so a mangled symbol can
@@ -97,8 +108,7 @@ pub struct LoadedModule {
     pub contexts: Vec<crate::context::ContextInfo>,
     /// The files its `import_geometry`, `import_assembly` and `import_font` items name.
     pub asset_paths: Vec<AssetPath>,
-    /// The paths of [`LoadedModule::files`] as the file system gave them, also where one is no
-    /// UTF-8.
+    /// Paths of the files on disk, excluding compiled-in source.
     pub module_paths: Vec<PathBuf>,
 }
 
@@ -275,9 +285,6 @@ fn file_declares_main(path: &Path) -> bool {
 /// One discovered module: the set of files that share its scope, and how its
 /// names are mangled into the flat program.
 struct ModuleUnit {
-    /// The canonical key (the module's directory path, or the single file's path
-    /// for a bare-file entry), used to dedupe and to detect import cycles.
-    key: PathBuf,
     /// The directory `import` paths in this module resolve against.
     dir: PathBuf,
     /// The files belonging to this module, in deterministic (sorted) order. Each
@@ -289,20 +296,25 @@ struct ModuleUnit {
     prefix: String,
 }
 
+struct ImportEdge {
+    from: usize,
+    to: usize,
+    file: usize,
+    decl: ImportDecl,
+}
+
 struct Loader {
     /// Discovered modules, keyed by canonical path, in discovery order.
     modules: Vec<ModuleUnit>,
-    /// Canonical keys already discovered (dedupe + cycle membership).
-    seen: BTreeSet<PathBuf>,
+    /// Module indices by canonical path. The bundled module has no path on disk.
+    seen: BTreeMap<PathBuf, usize>,
+    links: Option<usize>,
     diagnostics: Vec<Diagnostic>,
     /// A monotonic counter giving each imported module a unique mangling prefix
     /// even when two imports share a last path segment.
     next_prefix: usize,
-    /// Every resolved IMPORT EDGE `(from-module-index, to-canonical-key, span)`,
-    /// recorded as modules are discovered. Used AFTER discovery to detect a cyclic
-    /// import graph (a directed cycle) — the `seen` set only dedupes a diamond, it
-    /// does not distinguish a cycle, so the edges are tracked separately.
-    import_edges: Vec<(usize, PathBuf, Span, usize)>,
+    /// Resolved once, in source order, for both cycle detection and aliases.
+    import_edges: Vec<ImportEdge>,
     /// The PROJECT ROOT: the canonical directory every `import` must stay inside
     /// (BUG D3, path-traversal hardening). An import whose resolved canonical path
     /// is not a descendant of this root — an absolute path, a `../..` escape, or a
@@ -324,7 +336,8 @@ impl Loader {
     fn new() -> Self {
         Loader {
             modules: Vec::new(),
-            seen: BTreeSet::new(),
+            seen: BTreeMap::new(),
+            links: None,
             diagnostics: Vec::new(),
             next_prefix: 0,
             import_edges: Vec::new(),
@@ -392,9 +405,9 @@ impl Loader {
         // `load_with_sibling`: join the in-memory file to the entry module, replacing
         // an on-disk file at the same path, then restore the sorted file order.
         if let Some((path, text)) = self.sibling.take() {
-            let key = canonicalize_existing_prefix(&path);
+            let replaced = canonicalize_existing_prefix(&path);
             unit.files
-                .retain(|(p, _)| canonicalize_existing_prefix(p) != key);
+                .retain(|(p, _)| canonicalize_existing_prefix(p) != replaced);
             // An EMPTY text only removes the on-disk file (configure loads the module
             // without a previous, possibly stale, wrapper).
             if !text.is_empty() {
@@ -408,96 +421,88 @@ impl Loader {
         // entry directory's PARENT — escaping it (`../../etc`, an absolute path, or a
         // symlink out) is what we reject. Computed from the discovered unit's
         // canonical key so it is symlink-resolved and stable.
-        self.root = Some(project_root_of(&unit.key));
-        let mut queue: VecDeque<usize> = VecDeque::new();
+        let canonical = canonicalize(entry);
+        self.root = Some(project_root_of(&canonical));
         let idx = self.push_module(unit);
-        queue.push_back(idx);
-
-        // Breadth-first over imports, deterministic (each module's imports are read
-        // in source order; a directory's files are pre-sorted).
-        while let Some(midx) = queue.pop_front() {
-            let imports = self.collect_imports(midx);
-            for (import_path, span, fi) in imports {
-                let dir = self.modules[midx].dir.clone();
-                let resolved = dir.join(&import_path);
-                // Follow every link that is there and keep the missing names, exactly like
-                // the `import_geometry` sandbox: a MISSING import then still has an
-                // absolute, symlink-resolved key, so it is judged against the root
-                // correctly (and reported as the missing file it is, E0381 — not mistaken
-                // for a root escape when the entry path was relative), and a symlinked
-                // intermediate directory cannot hide an escape.
-                let canonical = canonicalize_existing_prefix(&resolved);
-                // SECURITY (BUG D3): reject an import that escapes the project root —
-                // an absolute path, a `../..` traversal, or a symlink pointing out.
-                // The module is NOT loaded and its edge is NOT recorded, so an
-                // attacker-supplied `import "/etc/passwd"` or `import "../../secret"`
-                // can never read a file outside the project tree.
-                if !self.import_within_root(&import_path, &canonical) {
-                    self.import_error(
-                        midx,
-                        fi,
-                        format!(
-                            "import `{}` escapes the project root: imports must resolve to a file \
-                             or directory INSIDE the project tree (no absolute paths, no `..` \
-                             that climbs out, no symlink out of the tree)",
-                            import_path
-                        ),
-                        span,
-                        "E0389",
-                    );
-                    continue;
-                }
-                // Record the directed import EDGE for cycle detection (a back-edge to
-                // an already-seen module must still be recorded — that IS the cycle).
-                self.import_edges.push((midx, canonical.clone(), span, fi));
-                // A module already discovered (a diamond import OR a cycle's other
-                // leg) is reused, not reloaded — `seen` dedupes the WORK; whether it
-                // forms a cycle is decided after discovery from `import_edges`.
-                if self.seen.contains(&canonical) {
-                    continue;
-                }
-                // An imported FILE must be a datum source: refuse anything else BEFORE
-                // reading it, so a non-datum file's bytes are never parsed (and never
-                // echoed back in a parse diagnostic).
-                if resolved.is_file()
-                    && resolved.extension().and_then(|e| e.to_str()) != Some("datum")
-                {
-                    self.import_error(
-                        midx,
-                        fi,
-                        format!(
-                            "cannot load imported module `{import_path}`: it is not a `.datum` \
-                             source file (`import` loads datum modules only; a STEP/STL asset \
-                             belongs in `import_geometry`)"
-                        ),
-                        span,
-                        "E0381",
-                    );
-                    continue;
-                }
-                let prefix = self.fresh_prefix(&import_path);
-                match self.read_module(&resolved, prefix) {
-                    Ok(unit) => {
-                        let new_idx = self.push_module(unit);
-                        queue.push_back(new_idx);
+        self.seen.insert(canonical, idx);
+        let mut queue = VecDeque::from([idx]);
+        while let Some(from) = queue.pop_front() {
+            for (decl, file) in self.collect_imports(from) {
+                let next = self.modules.len();
+                match self.resolve_import(from, &decl.path.node) {
+                    Ok(to) => {
+                        if to == next {
+                            queue.push_back(to);
+                        }
+                        self.import_edges.push(ImportEdge {
+                            from,
+                            to,
+                            file,
+                            decl,
+                        });
                     }
-                    // ONE diagnostic, at the `import` (the caret under the statement
-                    // that named it), carrying the reason. An empty module directory
-                    // keeps its specific E0382; every other failure is E0381.
-                    Err((reason, code)) => self.import_error(
-                        midx,
-                        fi,
-                        format!("cannot load imported module `{import_path}`: {reason}"),
-                        span,
-                        if code == "E0382" { "E0382" } else { "E0381" },
-                    ),
+                    Err((reason, code)) => self.import_error(from, file, reason, decl.span, code),
                 }
             }
         }
-
-        // After discovery, REJECT a cyclic import graph (a localized error at the
-        // back-edge's `import`), never a silent dedupe.
         self.detect_import_cycles();
+    }
+
+    /// The index of a known module or one appended to the discovery queue.
+    fn resolve_import(&mut self, from: usize, import_path: &str) -> Result<usize, ReadError> {
+        let dir = &self.modules[from].dir;
+        if uses_bundled_links(dir, import_path) {
+            if let Some(idx) = self.links {
+                return Ok(idx);
+            }
+            let prefix = self.fresh_prefix(import_path);
+            let idx = self.push_module(ModuleUnit {
+                dir: PathBuf::from("std"),
+                files: vec![(PathBuf::from("std/links.datum"), LINKS.to_owned())],
+                prefix,
+            });
+            self.links = Some(idx);
+            return Ok(idx);
+        }
+        let resolved = dir.join(import_path);
+        let canonical = canonicalize_existing_prefix(&resolved);
+        if !self.import_within_root(import_path, &canonical) {
+            return Err((
+                format!(
+                    "import `{}` escapes the project root: imports must resolve to a file \
+                 or directory INSIDE the project tree (no absolute paths, no `..` \
+                 that climbs out, no symlink out of the tree)",
+                    import_path
+                ),
+                "E0389",
+            ));
+        }
+        if let Some(&idx) = self.seen.get(&canonical) {
+            return Ok(idx);
+        }
+        // Check the suffix and the sandbox before reading so rejected contents never reach diagnostics.
+        if resolved.is_file() && resolved.extension().and_then(|e| e.to_str()) != Some("datum") {
+            return Err((
+                format!(
+                    "cannot load imported module `{import_path}`: it is not a `.datum` \
+                 source file (`import` loads datum modules only; a STEP/STL asset \
+                 belongs in `import_geometry`)"
+                ),
+                "E0381",
+            ));
+        }
+        let prefix = self.fresh_prefix(import_path);
+        let unit = self
+            .read_module(&resolved, prefix)
+            .map_err(|(reason, code)| {
+                (
+                    format!("cannot load imported module `{import_path}`: {reason}"),
+                    if code == "E0380" { "E0381" } else { code },
+                )
+            })?;
+        let idx = self.push_module(unit);
+        self.seen.insert(canonical, idx);
+        Ok(idx)
     }
 
     /// Detect a CYCLIC import graph and report it as a localized error.
@@ -509,25 +514,10 @@ impl Loader {
     /// into a node currently on the DFS stack) we report `E0387` at that `import`'s
     /// span — the user's mutual/self import is rejected, not silently permitted.
     fn detect_import_cycles(&mut self) {
-        // Map each discovered module's canonical key to its index, so an edge's
-        // target key resolves to a node. An edge whose target never loaded (an I/O
-        // error) was already reported; it simply has no node here.
-        let key_to_idx: BTreeMap<PathBuf, usize> = self
-            .modules
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.key.clone(), i))
-            .collect();
-
-        // Adjacency: module index -> its imported module indices, each with the
-        // import span (for a localized back-edge error). Deterministic order: edges
-        // are recorded in discovery (sorted-file, source) order.
         let n = self.modules.len();
         let mut adj: Vec<Vec<(usize, Span, usize)>> = vec![Vec::new(); n];
-        for (from, target_key, span, fi) in &self.import_edges {
-            if let Some(&to) = key_to_idx.get(target_key) {
-                adj[*from].push((to, *span, *fi));
-            }
+        for edge in &self.import_edges {
+            adj[edge.from].push((edge.to, edge.decl.span, edge.file));
         }
 
         // Three-color DFS: 0 = unvisited, 1 = on the current stack (gray), 2 = done
@@ -554,10 +544,10 @@ impl Loader {
         // Each stack frame: the node, and the index of the next neighbour to visit.
         let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
         color[start] = 1; // gray (on the stack)
-        while let Some(&(node, next)) = stack.last() {
+        while let Some((current, cursor)) = stack.last_mut() {
+            let (node, next) = (*current, *cursor);
             if next < adj[node].len() {
-                // Advance this frame's neighbour cursor, then visit the neighbour.
-                stack.last_mut().unwrap().1 += 1;
+                *cursor += 1;
                 let (to, span, fi) = adj[node][next];
                 match color[to] {
                     1 => {
@@ -628,13 +618,26 @@ impl Loader {
         }
     }
 
+    fn read_source(&self, path: &Path) -> Result<String, ReadError> {
+        let unreadable = |e| (format!("cannot read `{}`: {}", path.display(), e), "E0380");
+        let Some(root) = &self.root else {
+            return std::fs::read_to_string(path).map_err(unreadable);
+        };
+        let real = std::fs::canonicalize(path).map_err(unreadable)?;
+        if !is_within(root, &real) {
+            return Err((
+                format!("source `{}` escapes the project root", path.display()),
+                "E0389",
+            ));
+        }
+        std::fs::read_to_string(real).map_err(unreadable)
+    }
+
     /// A single-file module: just that one file shares the (trivial) scope.
     fn read_file_module(&mut self, path: &Path, prefix: String) -> Result<ModuleUnit, ReadError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| (format!("cannot read `{}`: {}", path.display(), e), "E0380"))?;
+        let text = self.read_source(path)?;
         let dir = parent_dir(path);
         Ok(ModuleUnit {
-            key: canonicalize(path),
             dir,
             files: vec![(path.to_path_buf(), text)],
             prefix,
@@ -670,21 +673,17 @@ impl Loader {
         }
         let mut files = Vec::with_capacity(paths.len());
         for p in paths {
-            let text = std::fs::read_to_string(&p)
-                .map_err(|e| (format!("cannot read `{}`: {}", p.display(), e), "E0380"))?;
+            let text = self.read_source(&p)?;
             files.push((p, text));
         }
         Ok(ModuleUnit {
-            key: canonicalize(dir),
             dir: dir.to_path_buf(),
             files,
             prefix,
         })
     }
 
-    /// Register a discovered module, recording its canonical key for dedupe.
     fn push_module(&mut self, unit: ModuleUnit) -> usize {
-        self.seen.insert(unit.key.clone());
         self.modules.push(unit);
         self.modules.len() - 1
     }
@@ -695,11 +694,9 @@ impl Loader {
     /// deferred to the flatten pass (which re-parses with rebased spans) — but those of a
     /// file with a wrong escape in the path of an import are reported here, and that path,
     /// which names no file, is left out.
-    fn collect_imports(&mut self, midx: usize) -> Vec<(String, Span, usize)> {
+    fn collect_imports(&mut self, midx: usize) -> Vec<(ImportDecl, usize)> {
         let mut out = Vec::new();
-        // Clone the file list so the borrow of `self.modules` is released before we
-        // parse (parsing needs no `&mut self`).
-        let files: Vec<(PathBuf, String)> = self.modules[midx].files.clone();
+        let files = &self.modules[midx].files;
         for (fi, (_path, text)) in files.iter().enumerate() {
             let parsed = crate::parser::parse_source(text);
             let mut misread = false;
@@ -714,7 +711,7 @@ impl Loader {
                 if parsed.errors.iter().any(|e| is_wrong_escape(e, path.span)) {
                     misread = true;
                 } else if let Item::Import(d) = item {
-                    out.push((d.path.node.clone(), d.span, fi));
+                    out.push((d.clone(), fi));
                 }
             }
             if misread {
@@ -737,8 +734,12 @@ impl Loader {
         for (mi, m) in self.modules.iter().enumerate() {
             for (fi, (path, text)) in m.files.iter().enumerate() {
                 bases.insert((mi, fi), source.len());
-                module_paths.push(path.clone());
+                let bundled = self.links == Some(mi);
+                if !bundled {
+                    module_paths.push(path.clone());
+                }
                 files.push(SourceFile {
+                    bundled,
                     path: path.display().to_string(),
                     start: source.len(),
                     len: text.len(),
@@ -953,82 +954,39 @@ impl Loader {
         &mut self,
         bases: &BTreeMap<(usize, usize), usize>,
     ) -> Vec<BTreeMap<String, usize>> {
-        // Map a canonical module key to its index for resolution.
-        let key_to_idx: BTreeMap<PathBuf, usize> = self
-            .modules
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.key.clone(), i))
-            .collect();
-
-        // Snapshot the per-module file lists so we can parse without holding a borrow
-        // of `self.modules` while pushing diagnostics.
-        let module_files: Vec<(PathBuf, Vec<(usize, String)>)> = self
-            .modules
-            .iter()
-            .map(|m| {
-                let files = m
-                    .files
-                    .iter()
-                    .enumerate()
-                    .map(|(fi, (_p, t))| (fi, t.clone()))
-                    .collect();
-                (m.dir.clone(), files)
-            })
-            .collect();
-
-        let mut all = Vec::with_capacity(self.modules.len());
-        for (mi, (dir, files)) in module_files.iter().enumerate() {
-            let mut aliases: BTreeMap<String, usize> = BTreeMap::new();
-            for (fi, text) in files {
-                let parsed = crate::parser::parse_source(text);
-                for item in &parsed.program {
-                    if let Item::Import(d) = item {
-                        let resolved = dir.join(&d.path.node);
-                        let canonical = canonicalize_existing_prefix(&resolved);
-                        let Some(&idx) = key_to_idx.get(&canonical) else {
-                            continue;
-                        };
-                        match aliases.get(&d.module) {
-                            Some(&prev) if prev != idx => {
-                                // Same alias, different target module: ambiguous.
-                                let base = bases.get(&(mi, *fi)).copied().unwrap_or(0);
-                                let span = shift_span(d.span, base);
-                                self.diagnostics.push(
-                                    Diagnostic::error(
-                                        format!(
-                                            "ambiguous import alias `{}`: two imports resolve to \
-                                             this same alias but DIFFERENT modules; rename one \
-                                             import path's last segment so the `{}::` prefix is \
-                                             unambiguous",
-                                            d.module, d.module
-                                        ),
-                                        span,
-                                    )
-                                    .with_code("E0388"),
-                                );
-                                // Keep the FIRST binding (deterministic); the program
-                                // is already rejected.
-                            }
-                            Some(_) => {
-                                // Same alias, SAME target (a duplicate import of the
-                                // one module): harmless, keep the binding.
-                            }
-                            None => {
-                                aliases.insert(d.module.clone(), idx);
-                                if mi == 0 {
-                                    self.entry_imports.push(EntryImport {
-                                        alias: d.module.clone(),
-                                        path: d.path.node.clone(),
-                                        prefix: self.modules[idx].prefix.clone(),
-                                    });
-                                }
-                            }
-                        }
+        let mut all = vec![BTreeMap::new(); self.modules.len()];
+        for edge in &self.import_edges {
+            let aliases = &mut all[edge.from];
+            let d = &edge.decl;
+            match aliases.get(&d.module) {
+                Some(&prev) if prev != edge.to => {
+                    let base = bases.get(&(edge.from, edge.file)).copied().unwrap_or(0);
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!(
+                                "ambiguous import alias `{}`: two imports resolve to \
+                                 this same alias but DIFFERENT modules; rename one \
+                                 import path's last segment so the `{}::` prefix is \
+                                 unambiguous",
+                                d.module, d.module
+                            ),
+                            shift_span(d.span, base),
+                        )
+                        .with_code("E0388"),
+                    );
+                }
+                Some(_) => {}
+                None => {
+                    aliases.insert(d.module.clone(), edge.to);
+                    if edge.from == 0 {
+                        self.entry_imports.push(EntryImport {
+                            alias: d.module.clone(),
+                            path: d.path.node.clone(),
+                            prefix: self.modules[edge.to].prefix.clone(),
+                        });
                     }
                 }
             }
-            all.push(aliases);
         }
         all
     }
@@ -1615,13 +1573,10 @@ impl Rewriter<'_> {
     /// names (`Length`, `Solid`, ...) and unknown names pass through unchanged.
     fn rewrite_type(&mut self, t: TypeExpr) -> TypeExpr {
         match t {
-            TypeExpr::Named { name, span } => {
-                let mangled = self.mangle_local_ref(&name);
-                TypeExpr::Named {
-                    name: mangled,
-                    span: self.sp(span),
-                }
-            }
+            TypeExpr::Named { name, span } => TypeExpr::Named {
+                name: self.local_type(name),
+                span: self.sp(span),
+            },
             TypeExpr::List { elem, span } => TypeExpr::List {
                 elem: Box::new(self.rewrite_type(*elem)),
                 span: self.sp(span),
@@ -1641,6 +1596,13 @@ impl Rewriter<'_> {
                     span: here,
                 }
             }
+        }
+    }
+
+    fn local_type(&self, name: String) -> String {
+        match self.local.get(&name) {
+            Some(symbol) if symbol.is_struct => symbol.mangled.clone(),
+            _ => name,
         }
     }
 
@@ -1873,7 +1835,7 @@ impl Rewriter<'_> {
                 // `Seat { … }` one of this module's own (or a builtin process literal).
                 let symbol = match &module {
                     Some(m) => self.resolve_struct(m, &name).unwrap_or(name.node.clone()),
-                    None => self.mangle_local_ref(&name.node),
+                    None => self.local_type(name.node),
                 };
                 Expr::StructLit {
                     module: None,
@@ -2146,6 +2108,161 @@ pub(crate) mod tests {
             .filter(|d| d.severity == crate::diag::Severity::Error)
             .map(|d| d.message.clone())
             .collect()
+    }
+
+    #[test]
+    fn face_interfaces_survive_helpers_and_a_loop() {
+        let t = TempTree::new();
+        t.write(
+            "tools/joints.datum",
+            r#"
+            pub fn turning(a: Face, b: Face) { pivot(a, b, -30deg, 30deg); }
+        "#,
+        );
+        let entry = t.write("main.datum", r#"
+            import "tools";
+            struct Fit { d: Length }
+            struct Seat { axle: Face }
+            fn turning(a: Face, b: Face) { pivot(a, b, -30deg, 30deg); }
+            fn first(fs: [Face]) -> Face { return fs[0]; }
+            fn pair(s: Seat, hub: Face) -> (Face, Face) { return (s.axle, hub); }
+            fn main() {
+                process fdm;
+                let base = box(40mm, 10mm, 2mm);
+                let bore = cylinder(5mm, 3mm, datum_z());
+                let hubs = [cut(cylinder(d, 3mm, datum_z()), bore) for d in [9mm, 10mm]];
+                for i in 0..2 {
+                    let pin = move(bore, 10mm + i * 20mm, 5mm, 2mm);
+                    let f: Face = provide(base.pin, Fit { d: 4mm }, pin);
+                    let seat = Seat { axle: first([f]) };
+                    let (a, b): (Face, Face) = pair(seat, provide(hubs[i].hole, Fit { d: 5mm }, bore));
+                    if i == 0 { turning(a, b); } else { tools::turning(a, b); }
+                }
+                emit assembly(base, hubs[0], hubs[1]);
+            }
+        "#);
+        let r = crate::pipeline::compile_path(&entry);
+        assert!(!r.has_errors(), "{:?}", r.diagnostics);
+        assert_eq!(r.emits.len(), 1);
+        let design = r.design.expect("evaluated");
+        let graph = crate::assembly::build_graph_for(&design, r.emits[0].shape.expect("assembly"));
+        let solved = crate::assembly::solve(&design, &graph);
+        let joints = crate::machine::joints(&design, &graph, &solved);
+        assert_eq!(joints.len(), 2);
+        // The base is member 0, the hubs follow in list order. Pin x = 10 + 20 i mm.
+        for (joint, member, x) in [(&joints[0], 1, 10.0), (&joints[1], 2, 30.0)] {
+            assert_eq!(joint.members, [0, member]);
+            assert_eq!(joint.interfaces, ["pin", "hole"]);
+            assert_eq!(joint.point, Some([x, 5.0, 2.0]));
+        }
+    }
+
+    #[test]
+    fn imported_functions_do_not_hide_types() {
+        let t = TempTree::new();
+        t.write(
+            "lib/mod.datum",
+            r#"
+            fn Face() -> Length { return 1mm; }
+            struct Seat { faces: [Face] }
+            pub fn forward(x: Face) -> Face {
+                let seat: Seat = Seat { faces: [x] };
+                require(Face() == 1mm);
+                return seat.faces[0];
+            }
+        "#,
+        );
+        let entry = t.write(
+            "main.datum",
+            r#"import "lib";
+            fn main() {
+                process fdm;
+                let part = box(3mm, 3mm, 3mm);
+                let f: Face = lib::forward(part.pin);
+                emit part;
+            }"#,
+        );
+        let result = crate::pipeline::compile_path(&entry);
+        assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn imported_folder_checks_each_child_before_reading_it() {
+        let t = TempTree::new();
+        let entry = t.write(
+            "proj/app/main.datum",
+            r#"import "lib";
+            fn main() { process fdm; emit lib::piece(); }"#,
+        );
+        let inside = t.write(
+            "proj/piece.datum",
+            "pub fn piece() -> Solid { return box(4mm, 4mm, 4mm); }",
+        );
+        let link = t.path("proj/app/lib/inside.datum");
+        std::fs::create_dir_all(t.path("proj/app/lib")).expect("imported folder");
+        std::os::unix::fs::symlink(inside, link).expect("in-project link");
+        let valid = crate::pipeline::compile_path(&entry);
+        assert!(!valid.has_errors(), "{:?}", valid.diagnostics);
+
+        let outside = t.write("outside.datum", "unexpected_contents @@@");
+        std::os::unix::fs::symlink(outside, t.path("proj/app/lib/outside.datum"))
+            .expect("outside link");
+        let loaded = load(&entry);
+        assert_eq!(error_codes(&loaded), ["E0389"]);
+        assert!(!loaded.source.contains("unexpected_contents"));
+        assert!(error_messages(&loaded)
+            .iter()
+            .all(|d| !d.contains("unexpected_contents")));
+        assert_eq!(
+            &loaded.source[loaded.diagnostics[0].span.start..loaded.diagnostics[0].span.end],
+            "import \"lib\";"
+        );
+    }
+
+    #[test]
+    fn std_links_is_shared_by_the_entry_and_viewer_sibling() {
+        let t = TempTree::new();
+        let entry = t.write("app/main.datum", "import \"std/links\";\n");
+        let loaded = load_with_sibling(
+            &entry,
+            &t.path("app/wrapper.datum"),
+            r#"import "std/links";
+               fn turning(a: Face, b: Face) { links::hinge_pin(a, b, -30deg, 30deg); }"#,
+        );
+        assert!(!loaded.has_errors(), "{:?}", error_messages(&loaded));
+        assert_eq!(loaded.entry_imports.len(), 1);
+        assert_eq!(loaded.entry_imports[0].alias, "links");
+        assert_eq!(loaded.files.len(), 3);
+        assert_eq!(loaded.files[2].path, "std/links.datum");
+        assert_eq!(loaded.files[2].disk_path(), None);
+        assert_eq!(loaded.module_paths.len(), 2);
+    }
+
+    #[test]
+    fn std_links_in_the_project_wins_and_stays_sandboxed() {
+        let t = TempTree::new();
+        let entry = t.write(
+            "proj/app/main.datum",
+            r#"import "std/links";
+            fn main() { process fdm; emit links::part(); }"#,
+        );
+        t.write(
+            "proj/app/std/links/lib.datum",
+            "pub fn part() -> Solid { return box(4mm, 4mm, 4mm); }",
+        );
+        let result = crate::pipeline::compile_path(&entry);
+        assert!(!result.has_errors(), "{:?}", result.diagnostics);
+        let absent = t.write("proj/other/main.datum", "import \"std/links\";");
+        t.write("proj/other/std/utility.datum", "");
+        assert_eq!(error_codes(&load(&absent)), ["E0381"]);
+        #[cfg(unix)]
+        {
+            let entry = t.write("proj/sub/main.datum", "import \"std/links\";");
+            std::os::unix::fs::symlink(t.path("outside"), t.path("proj/sub/std")).expect("symlink");
+            t.write("outside/links/lib.datum", "");
+            assert_eq!(error_codes(&load(&entry)), ["E0389"]);
+        }
     }
 
     #[test]

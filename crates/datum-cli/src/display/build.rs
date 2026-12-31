@@ -408,6 +408,8 @@ impl Compiled {
     pub(crate) fn sources(&self, design: &Path, wrapper: Option<&Path>) -> Sources {
         let absolute = |path: &Path| std::path::absolute(path).ok().map(|p| clean(&p));
         let mut files = Vec::new();
+        let mut bundled = BTreeMap::new();
+        let mut importers = BTreeSet::new();
         // The `.datum` files by folder, and the folders that are modules.
         let mut read: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
         let mut modules = BTreeSet::new();
@@ -417,11 +419,18 @@ impl Compiled {
             modules.extend(absolute(design));
         }
         for file in &self.source.files {
-            let Some(path) = absolute(Path::new(&file.path)) else {
-                continue;
-            };
             let (from, to) = (file.start, file.start + file.len);
             let text = self.source.text.get(from..to).unwrap_or_default();
+            let Some(path) = file.disk_path() else {
+                bundled.insert(
+                    file.path.clone(),
+                    datum_gate::gate_cache::sha_hex(text.as_bytes()),
+                );
+                continue;
+            };
+            let Some(path) = absolute(path) else {
+                continue;
+            };
             if let (Some(folder), Some("datum")) =
                 (path.parent(), path.extension().and_then(|e| e.to_str()))
             {
@@ -430,6 +439,10 @@ impl Compiled {
                 // A folder that is imported is read whole.
                 for item in &datum_core::parser::parse_source(text).program {
                     if let Item::Import(import) = item {
+                        if datum_core::module::uses_bundled_links(folder, &import.path.node) {
+                            importers.insert(folder.to_owned());
+                            continue;
+                        }
                         match absolute(&folder.join(&import.path.node)) {
                             Some(path) if path.is_dir() => modules.insert(path),
                             Some(path) => imported_files.insert(path),
@@ -514,6 +527,8 @@ impl Compiled {
         };
         Sources {
             files,
+            bundled,
+            importers,
             links,
             looked_for,
             folders: read.into_iter().map(folder).collect(),

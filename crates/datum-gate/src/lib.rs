@@ -23,6 +23,7 @@ pub mod motion;
 pub mod mounting_pose;
 pub mod phases;
 mod proven;
+pub mod records;
 pub mod report;
 pub mod requirements;
 pub mod sources;

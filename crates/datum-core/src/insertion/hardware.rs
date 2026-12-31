@@ -497,6 +497,25 @@ struct Apart {
 }
 
 impl Item {
+    /// Same located seat, shank and tool axis after a translation in mm.
+    /// The caller compares the actual fastener and washer specifications.
+    pub(super) fn same_seat(&self, other: &Self, delta: [f64; 3]) -> bool {
+        let Some((a, b)) = self.shank.zip(other.shank) else {
+            return false;
+        };
+        self.mounted.len() == 2
+            && other.mounted.len() == 2
+            && self.engaged == other.engaged
+            && self.off == other.off
+            && self.off_thread == other.off_thread
+            && self.short.is_none()
+            && other.short.is_none()
+            && a.length == b.length
+            && a.diameter == b.diameter
+            && a.foot.rot == b.foot.rot
+            && (0..3).all(|i| a.foot.trans[i] + delta[i] == b.foot.trans[i])
+    }
+
     /// Whether it goes in only when the part it holds is where it stays: a bolt into a reference, and
     /// whatever goes into the place the machine stands in.
     pub(super) fn waits(&self) -> bool {
@@ -1017,6 +1036,21 @@ impl LocatedGeom<'_> {
         with_it.chain(load).collect()
     }
 
+    /// A bench unit includes the fittings between a member and what rides on it.
+    pub(super) fn bench_unit(&self, members: &[usize], present: &[bool]) -> Vec<usize> {
+        let mut unit = self.with_hardware(members, present);
+        for h in self.hardware().filter(|&h| present[h]) {
+            if self
+                .item(h)
+                .is_some_and(|item| item.waits() && item.members.iter().all(|m| unit.contains(m)))
+                && !unit.contains(&h)
+            {
+                unit.push(h);
+            }
+        }
+        unit
+    }
+
     /// What has to be out before `members` move as one: the `present` hardware that holds one of
     /// them to anything else, the last one first.
     pub(super) fn holding(&self, members: &[usize], present: &[bool]) -> Vec<usize> {
@@ -1212,6 +1246,38 @@ impl LocatedGeom<'_> {
             }
         }
         worst(first, worst(tool, after))
+    }
+
+    /// Fit at the seat is independent of the order. The room for a tool and
+    /// the path of a nut can depend on what else is installed.
+    pub(super) fn seated_bolts(
+        &self,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<super::InsertionOrder> {
+        let mut stuck = Vec::new();
+        let names = crate::assembly::member_display_names(self.design, self.graph);
+        for h in self.hardware().filter(|&h| self.is_in(h)) {
+            let Some(item) = self
+                .item(h)
+                .filter(|i| matches!(i.kind, HardwareKind::Bolt { .. }))
+            else {
+                continue;
+            };
+            for m in item.members {
+                if !self.shank_hits(backend, h, m) {
+                    continue;
+                }
+                let who = crate::assembly::member_in_words(&names, m);
+                stuck.push(StuckHardware {
+                    connector: item.connector,
+                    kind: item.kind,
+                    blocker: Some(m),
+                    why: reach::no_hole(&item.name, &who),
+                });
+                break;
+            }
+        }
+        (!stuck.is_empty()).then(|| reach::no_order(self.design, self.graph, stuck))
     }
 
     /// Whether bolt `h`, in its place, runs into the material of its own part `m`.

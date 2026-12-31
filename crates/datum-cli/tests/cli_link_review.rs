@@ -360,3 +360,101 @@ fn p5_separately_moving_jaws_are_not_stops() {
     assert_eq!(rc, 1, "{text}");
     assert!(text.contains("went 2 mm"), "{text}");
 }
+
+#[test]
+fn skipped_order_and_covered_tools_block_strict_writes() {
+    let dir = tempfile::tempdir().expect("directory");
+    let bolts = include_str!("fixtures/stated/bolts.datum");
+    // A lid blocks the two M3 screws. Without the order both tool paths are open.
+    for extra in [&[][..], &["-o", "out.step"]] {
+        let mut args = vec!["assembly", "--no-order", "--proven", "--json"];
+        args.extend(extra);
+        let (rc, text) = run(dir.path(), bolts, &args);
+        assert_eq!(rc, 3, "{text}");
+        assert!(
+            text.contains("mounting order") && text.contains("tool access"),
+            "{text}"
+        );
+        assert!(text.contains("\"not_checked\":3"), "{text}");
+        assert!(!dir.path().join("out.step").exists());
+    }
+}
+
+#[test]
+fn stated_order_and_swept_gap_need_the_assumed_hold() {
+    let dir = tempfile::tempdir().expect("directory");
+    let src = LID.replace("assembly(base,lid)", "assembly(base, steps: [lid])");
+    let (rc, text) = run(dir.path(), &src, &["assembly", "--json"]);
+    assert_eq!(rc, 0, "{text}");
+    assumed(&text, "\"check\":\"insertion order\"");
+    // At 33 mm travel the 12 mm table at z=5 just touches the cap at 50.
+    // The position of that cap rests entirely on the magnet.
+    let src = include_str!("fixtures/requirements/walls.datum")
+        .replace("glue(", "assume(link(")
+        .replace("mark(50mm)));", "mark(50mm))), \"magnet\");")
+        .replace("table, walls", "table, cap");
+    for action in ["verify", "assembly"] {
+        let (rc, text) = run(dir.path(), &src, &[action, "--json"]);
+        assert_eq!(rc, 0, "{text}");
+        assumed(&text, "\"check\":\"obligation\"");
+    }
+}
+
+#[test]
+fn a_sampled_requirement_counts_once_even_on_replay_and_refuses_a_file() {
+    let dir = tempfile::tempdir().expect("directory");
+    // Over 1 mm of travel the cap stays at least 32 mm away. The sum is sampled.
+    let src = include_str!("fixtures/requirements/walls.datum")
+        .replace("33mm, 0mm", "1mm, 0mm")
+        .replace(
+            "clearance(table, walls) >= 0mm",
+            "clearance(table, cap) + 1mm > 0.5mm",
+        );
+    for args in [
+        &["assembly", "--json"][..],
+        &["assembly", "--json", "--proven"],
+        &["build", "--json", "--proven", "-o", "out.step"],
+    ] {
+        let (rc, text) = run(dir.path(), &src, args);
+        assert_eq!(rc, if args.contains(&"--proven") { 3 } else { 0 }, "{text}");
+        assert!(text.contains("\"tested\":1"), "{text}");
+        assert!(!dir.path().join("out.step").exists());
+    }
+}
+
+#[test]
+fn always_keeps_each_coordinate_of_one_link() {
+    // At -0.75 mm on Z the initial 1 mm clearance is 0.25 mm.
+    // The second sweep, along X, leaves it at 1 mm throughout.
+    let src = LID
+        .replace(
+            "link(a,b)",
+            "link(a,b,slide_z(-0.75mm,0mm,0mm),slide_x(0mm,1mm,0mm))",
+        )
+        .replace(
+            "emit assembly",
+            "obligation(always(clearance(lid,base)+1mm >= 1.5mm),fdm); emit assembly",
+        );
+    let dir = tempfile::tempdir().expect("directory");
+    let (rc, text) = run(dir.path(), &src, &["verify", "--json"]);
+    assert_eq!(rc, 1, "{text}");
+    assumed(&text, "\"check\":\"obligation\"");
+    assert!(text.contains("\"at\":-0.75"), "{text}");
+}
+
+#[test]
+fn plain_deferred_requirement_keeps_the_old_summary() {
+    let dir = tempfile::tempdir().expect("directory");
+    let src = "fn main(){process fdm; let b=box(10mm,10mm,10mm); obligation(volume(b)<=900mm*1mm*1mm,fdm); emit b;}";
+    for action in ["check", "build"] {
+        let (rc, text) = run(dir.path(), src, &[action]);
+        assert_eq!(rc, 0, "{text}");
+        assert!(
+            text.contains("deferred to post-build") && !text.contains("NOT CHECKED:"),
+            "{text}"
+        );
+        let (rc, text) = run(dir.path(), src, &[action, "--json", "--proven"]);
+        assert_eq!(rc, 3, "{text}");
+        assert!(text.contains("\"not_checked\":1"), "{text}");
+    }
+}

@@ -3,12 +3,11 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/disc_spring.datum
 exit: 0
-stdout: 307 bytes, sha256 2b66572c9cd55150aa55928f6177eb8345a14cef9808aeaaba693cc121343586
+stdout: 243 bytes, sha256 e18ea2814fed3d1bc24cffa3c561852c079f5cece8192787852d68914c849f4e
 stderr: 151 bytes, sha256 5051da0edfea4cca81552f517a5320ed61e10ba0ab0f5c4cab8edb3e8e9ebc8f
 ----- stdout -----
 OK: spring_fixture [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for spring_fixture (fdm)
-NOT CHECKED: spring_force(bias) >= 1000N (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
   at examples/disc_spring.datum:17:5-49

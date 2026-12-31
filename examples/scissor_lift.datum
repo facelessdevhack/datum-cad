@@ -1,6 +1,8 @@
 // Planar lift in XY. The two 50 mm arms cross halfway between their end pins.
 // All three pivot axes point along Z. Glue the three caps on after fitting the arms.
 
+import "std/links";
+
 struct Seat { d: Length }
 
 fn post(x: Length, y: Length, z: Length, d: Length, h: Length) -> Solid {
@@ -25,12 +27,6 @@ fn cap(part: Solid, x: Length, y: Length, z: Length, offset: Length = 0mm) -> So
     return disk;
 }
 
-fn pin_slot(slot: Face, pin: Face) {
-    let along: [Motion] = [slide_x(), slide_z()];
-    let spin = [turn_x(), turn_y(), turn_z()];
-    link(slot, pin, ..along, ..spin);
-}
-
 pub fn scissor_lift() -> Part {
     let angle = atan2(30mm, 40mm);
     let base = fuse(plate(0mm, 0mm), post(0mm, 0mm, 3mm, 6mm, 7.5mm));
@@ -51,8 +47,8 @@ pub fn scissor_lift() -> Part {
 
     let low = post(40mm, 0mm, 0mm, 6mm, 4mm);
     let high = post(40mm, 30mm, 16.75mm, 6mm, 4mm);
-    pin_slot(provide(base.slot, Seat { d: 6.3mm }, low), provide(down.pin, Seat { d: 6mm }, low));
-    pin_slot(provide(platform.slot, Seat { d: 6.3mm }, high), provide(up.follower, Seat { d: 6mm }, high));
+    links::pin_slot(provide(base.slot, Seat { d: 6.3mm }, low), provide(down.pin, Seat { d: 6mm }, low), -3mm, 0mm);
+    links::pin_slot(provide(platform.slot, Seat { d: 6.3mm }, high), provide(up.follower, Seat { d: 6mm }, high), -3mm, 0mm);
 
     let foot_cap = cap(base, 0mm, 0mm, 10.5mm);
     let centre_cap = cap(up, 20mm, 15mm, 16.75mm);

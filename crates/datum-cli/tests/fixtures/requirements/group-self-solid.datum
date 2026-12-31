@@ -1,0 +1,14 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let base = move(box(2mm, 2mm, 2mm), 3mm, 0mm, 8mm);
+    let car = box(2mm, 2mm, 2mm);
+    let shaft = cylinder(1mm, 1mm, datum_z());
+    rail(provide(base.guide, Fit {d:1mm}, shaft),
+         provide(car.hub, Fit {d:1.6mm}, shaft), 0mm, 16mm, 0mm);
+    let g = union(base, car);
+    obligation(always(clearance(g, car) >= 0.00005mm), fdm);
+    obligation(clearance(g, car) == 0mm, fdm);
+    obligation(always(clearance(g, car) > 0.00001mm), fdm);
+    emit g;
+}

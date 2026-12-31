@@ -7,6 +7,9 @@ use std::process::Command;
 
 use serde_json::Value;
 
+#[path = "../src/help/mechanisms.rs"]
+mod mechanisms;
+
 struct Run {
     exit: i32,
     stdout: String,
@@ -316,6 +319,92 @@ fn json_is_one_object_a_line_and_ends_in_the_result() {
     assert!(of_kind(&lines, "line").len() > 1, "{}", run.stdout);
 }
 
+#[test]
+fn chain_drive_help_explains_sprocket_motion() {
+    let help = datum(&["help", "chain", "drive"]);
+    assert!(
+        help.stdout.contains("`ride`")
+            && help.stdout.contains("`wheel`")
+            && help.stdout.contains("tooth")
+            && help.stdout.contains("pitch"),
+        "{}",
+        help.stdout
+    );
+}
+
+#[test]
+fn telescope_help_warns_about_free_spin() {
+    let help = datum(&["help", "telescope"]);
+    assert!(
+        help.stdout.contains("`slide`")
+            && help.stdout.contains("spin")
+            && help.stdout.contains("loose")
+            && help.stdout.contains("stops"),
+        "{}",
+        help.stdout
+    );
+}
+
+#[test]
+fn custom_joint_help_names_the_library_and_the_basis() {
+    for topic in ["pin slot", "scissor lift", "Scotch yoke", "magnet"] {
+        let help = datum(&["help", topic]);
+        for operation in ["links::pin_slot", "`link`", "`assume`"] {
+            assert!(help.stdout.contains(operation), "{topic}: {}", help.stdout);
+        }
+    }
+    let source = datum(&["help", "links::pin_slot"]).stdout;
+    assert!(source.contains("pin_slot(slot: Face, pin: Face, lo: Length, hi: Length)"));
+    assert!(source.contains("across the slot"));
+}
+
+#[test]
+fn help_with_mechanisms_names_real_operations() {
+    let mut references = std::collections::BTreeSet::new();
+    for &(terms, advice) in mechanisms::ADVICE {
+        assert!((1..=3).contains(&advice.lines().count()));
+        let names = advice.split('`').skip(1).step_by(2).collect::<Vec<_>>();
+        assert!(!names.is_empty(), "{advice}");
+        references.extend(names);
+        for term in terms {
+            let quoted = datum(&["help", term]);
+            assert_eq!(quoted.exit, 0, "{term} {}", quoted.stderr);
+            assert!(quoted.stdout.starts_with(advice), "{}", quoted.stdout);
+            if *term == "slot" {
+                assert!(quoted.stdout[advice.len()..].contains("fillet_in"));
+            } else {
+                assert_eq!(quoted.stdout.trim_end(), advice);
+            }
+            if term.contains(' ') {
+                let words = term.split_whitespace().collect::<Vec<_>>();
+                let split = datum(&[&["help"], words.as_slice()].concat());
+                assert_eq!(split.exit, 0);
+                assert_eq!(quoted.stdout, split.stdout);
+            }
+        }
+    }
+    for name in references {
+        let help = datum(&["help", name]);
+        assert_eq!(help.exit, 0, "{name} {}", help.stderr);
+        if let Some(function) = name.strip_prefix("links::") {
+            assert!(
+                help.stdout.contains(&format!("pub fn {function}(")),
+                "{name}"
+            );
+            continue;
+        }
+        assert!(
+            datum_core::typeck::is_builtin_name(name)
+                || datum_core::typeck::is_yielding_builtin(name),
+            "{name}"
+        );
+    }
+    let unknown = datum(&["help", "pviot"]);
+    assert_eq!(unknown.exit, 2);
+    assert!(unknown.stderr.contains("`pivot`"), "{}", unknown.stderr);
+    assert!(unknown.stderr.contains("datum help mechanisms"));
+}
+
 // Value: protects=the command finds builtins, codes, sections, commands and guides, and an
 // unknown name is a usage error that names the close ones; fails_when=a kind of topic is not
 // found any more; why_new=new command; seam=none; no_claim=each entry (unit tests of
@@ -334,6 +423,8 @@ fn help_answers_for_every_kind_of_name() {
         (&["9.6"], "### 9.6 Springs"),
         (&["quickstart"], "# datum quick start"),
         (&["mechanisms"], "# datum mechanisms in short"),
+        (&["std/links"], "pub fn hinge_pin("),
+        (&["links::hinge_pin"], "Both interfaces need locators."),
         (&["NO-ORDER"], "whatever is tried"),
         (&["indeterminate"], "no way found for"),
         (&["build"], "Usage: datum build"),

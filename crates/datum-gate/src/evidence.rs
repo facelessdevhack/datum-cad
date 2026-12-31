@@ -49,6 +49,23 @@ impl Outcome for Review {
 }
 
 impl Review {
+    /// Keep a verdict and its points together across a cache boundary.
+    pub fn take(code: ExitCode) -> Self {
+        Self {
+            code,
+            points: report::take_open(),
+        }
+    }
+
+    pub fn append(&mut self, other: Self) {
+        self.code = combine_exit(self.code, other.code);
+        self.points.extend(other.points);
+    }
+
+    pub fn publish(self, proven: bool) -> ExitCode {
+        conclude(self.code, proven, &self.points)
+    }
+
     fn include(&mut self, status: Status) {
         self.code = combine_exit(self.code, status_exit(status));
     }
@@ -208,6 +225,13 @@ impl Review {
     }
 }
 
+fn has_holds(design: &Design) -> bool {
+    design
+        .mech_joints
+        .iter()
+        .any(|m| m.assumption.is_some() || matches!(m.kind, datum_core::ir::MechKind::Motions(_)))
+}
+
 fn involved(design: &Design, graph: &AssemblyGraph) -> bool {
     graph.edges.iter().any(|e| {
         let c = &design.connectors[e.connector];
@@ -218,11 +242,7 @@ fn involved(design: &Design, graph: &AssemblyGraph) -> bool {
 
 /// Measure before deciding whether an open point may pass, including after a cache hit.
 pub fn review(design: &Design, roots: &[ShapeId], source: &SourceMap, stage: Stage) -> Review {
-    if !design
-        .mech_joints
-        .iter()
-        .any(|m| m.assumption.is_some() || matches!(m.kind, datum_core::ir::MechKind::Motions(_)))
-    {
+    if !has_holds(design) {
         return Review::default();
     }
     let digest = (stage != Stage::Check)
@@ -291,7 +311,11 @@ pub fn assess(
         {
             found.points.push(OpenPoint {
                 kind: OpenKind::NotChecked,
-                what: format!("the motion of {motions}. `datum verify` measures the machine as built. `datum assembly` sweeps it."),
+                what: if design.obligations.iter().any(|o| o.always()) {
+                    format!("other collisions during the motion of {motions}. `datum assembly` checks the whole machine.")
+                } else {
+                    format!("the motion of {motions}. `datum verify` measures the machine as built. `datum assembly` sweeps it.")
+                },
                 why: None,
             });
         }
@@ -325,9 +349,32 @@ pub fn assess(
             });
         }
     }
-    if checks.proven && !found.points.is_empty() {
-        found.include(Status::Indeterminate);
+    // The ordinary check summary already gives the number deferred to post-build.
+    if stage == Stage::Check
+        && !report::json()
+        && !report::heard()
+        && !checks.proven
+        && !has_holds(design)
+    {
+        return found.code;
     }
-    report::open(&found.points);
-    found.code
+    found.publish(checks.proven)
+}
+
+/// Publish the points once, after a cached or a fresh check. A failure takes precedence.
+pub fn conclude(code: ExitCode, proven: bool, points: &[OpenPoint]) -> ExitCode {
+    report::open(points);
+    if proven && !points.is_empty() {
+        combine_exit(code, status_exit(Status::Indeterminate))
+    } else {
+        code
+    }
+}
+
+pub fn mounting_open(design: &Design, graph: &AssemblyGraph) -> bool {
+    let skipped = datum_core::insertion::OrderPolicy::leaves_open(design, graph);
+    if skipped {
+        report::not_checked("mounting order".into());
+    }
+    skipped
 }

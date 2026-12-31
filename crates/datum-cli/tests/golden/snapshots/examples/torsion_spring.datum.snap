@@ -3,12 +3,11 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/torsion_spring.datum
 exit: 0
-stdout: 312 bytes, sha256 762c021a010ab78c23f39b39ee5cb6c588ee1152519626d7826deb3182b8aa1b
+stdout: 243 bytes, sha256 52407718c8fd74f5620b2e9ac5432c079929cd017403503a9e0eed8b0be84445
 stderr: 159 bytes, sha256 6f116af325c7674695e5da81874bb79254101ed9dfe91db635ea11b9b86b040c
 ----- stdout -----
 OK: spring_fixture [fdm] {assembly: 7 parts joined by 6 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for spring_fixture (fdm)
-NOT CHECKED: spring_torque(bias) >= 50N * 1mm (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
   at examples/torsion_spring.datum:69:5-54

@@ -20,10 +20,13 @@ use datum_core::diag::{render_all_mapped, Diagnostic, Style};
 use datum_core::discharge::{Status, NEAR_BOUNDARY_EPSILON};
 use datum_core::geom::{BBox, GeometryBackend, GeometryResult, Handle};
 use datum_core::insertion::{self, HardwareKind, InsertionOrder, OrderOutcome};
-use datum_core::ir::Design;
+use datum_core::ir::{Design, ShapeId};
 use datum_core::mechanism;
 use datum_core::motion_check::{self, MotionReport, Nearest, Shown};
 use datum_core::retention::{self, RetentionReport};
+use datum_gate::records::{
+    self, AssemblyBody, AssemblyJoint, AssemblyMotion, AssemblyPose, Records, RetentionClaim,
+};
 use datum_occt::OcctBackend;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -413,6 +416,8 @@ impl PyInsertionStepInfo {
 )]
 #[derive(Clone, Debug)]
 pub struct PyInsertionCheckReport {
+    #[pyo3(get)]
+    pub basis: String,
     /// An order was found. `False` also where none was found and none ruled out.
     #[pyo3(get)]
     pub passed: bool,
@@ -705,7 +710,7 @@ fn order_outcome_label(outcome: &OrderOutcome) -> &'static str {
     match outcome {
         OrderOutcome::Ordered => "ORDERED",
         OrderOutcome::Blocked(_) => "BLOCKED",
-        OrderOutcome::Indeterminate => "INDETERMINATE",
+        _ => outcome.label(),
     }
 }
 
@@ -1031,6 +1036,15 @@ pub(crate) fn run_retention(
     (py_report, loose, ret)
 }
 
+pub(crate) fn insertion_line(names: &[String], basis: datum_core::basis::Basis) -> String {
+    let order = names.join(" -> ");
+    if basis == datum_core::basis::Basis::Proven {
+        format!("insertion order: {order}")
+    } else {
+        format!("insertion order ({}): {order}", basis.tag())
+    }
+}
+
 pub(crate) fn run_insertion(
     shared: &DesignShared,
     scoped: &Design,
@@ -1038,6 +1052,7 @@ pub(crate) fn run_insertion(
     solved: &SolveResult,
     names: &[String],
     backend: &mut OcctBackend,
+    basis: datum_core::basis::Basis,
 ) -> (PyInsertionCheckReport, InsertionOrder) {
     let view = (!scoped.threads.is_empty()).then(|| mechanism::check_view(scoped));
     let active = view.as_ref().unwrap_or(scoped);
@@ -1115,7 +1130,7 @@ pub(crate) fn run_insertion(
 
     let mut lines = Vec::new();
     if order.is_ordered() {
-        lines.push(format!("insertion order: {}", order_names.join(" -> ")));
+        lines.push(insertion_line(&order_names, basis));
     } else {
         lines.push(format!("insertion order {}: {}", outcome, order.detail));
     }
@@ -1127,6 +1142,7 @@ pub(crate) fn run_insertion(
     let rendered = append_rendered(diag_text, &lines);
 
     let py_report = PyInsertionCheckReport {
+        basis: basis.name().into(),
         passed: order.is_ordered(),
         outcome,
         order: order_names,
@@ -1250,6 +1266,79 @@ pub(crate) fn gear_findings(
     teeth.chain(unturned).collect()
 }
 
+#[derive(Debug)]
+pub(crate) struct AssemblyRecords {
+    pub joints: Vec<AssemblyJoint>,
+    pub bodies: Vec<AssemblyBody>,
+    pub motions: Vec<AssemblyMotion>,
+    pub held: Vec<RetentionClaim>,
+    design: Design,
+    root: ShapeId,
+}
+
+impl AssemblyRecords {
+    pub fn new(
+        design: Design,
+        root: ShapeId,
+        graph: &AssemblyGraph,
+        solved: &SolveResult,
+        motion: &MotionReport,
+        retention: &RetentionReport,
+    ) -> Self {
+        let support = retention.support(&design, graph);
+        let records = Records::new(&design, graph, solved, &support);
+        let drives = records::drives(Some(motion));
+        let joints = datum_core::machine::joints(&design, graph, solved)
+            .iter()
+            .map(|j| records.joint(j, &drives))
+            .collect();
+        let bodies = records.bodies.iter().map(|b| records.body(b)).collect();
+        let mut motions = Vec::new();
+        records.motions(motion, false, |_, m| motions.push(m));
+        let held = retention
+            .results
+            .iter()
+            .map(|r| records.claim(r).1)
+            .collect();
+        Self {
+            joints,
+            bodies,
+            motions,
+            held,
+            design,
+            root,
+        }
+    }
+
+    pub fn poses(&self, n: usize) -> Vec<AssemblyPose> {
+        let graph = assembly::build_graph_for(&self.design, self.root);
+        let solved = assembly::solve(&self.design, &graph);
+        let motion = measure_motion(&self.design, &graph, &mut OcctBackend::new(), n);
+        let support = RetentionReport::default().support(&self.design, &graph);
+        let records = Records::new(&self.design, &graph, &solved, &support);
+        let mut poses = Vec::new();
+        records.poses(Some(&motion), false, |_, pose| poses.push(pose));
+        poses
+    }
+}
+
+fn measure_motion(
+    scoped: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut OcctBackend,
+    steps: usize,
+) -> MotionReport {
+    let view = (!scoped.threads.is_empty()).then(|| mechanism::check_view(scoped));
+    let active = view.as_ref().unwrap_or(scoped);
+    if steps > 0 {
+        motion_check::check_motion_with_poses::<datum_core::geom::StubBackend>(
+            active, scoped, graph, backend, None, steps,
+        )
+    } else {
+        motion_check::check_motion_in_view(active, scoped, graph, backend)
+    }
+}
+
 pub(crate) fn run_motion(
     shared: &DesignShared,
     scoped: &Design,
@@ -1259,16 +1348,7 @@ pub(crate) fn run_motion(
     steps: usize,
     support: &retention::Support,
 ) -> (PyMotionCheckReport, MotionReport) {
-    let view = (!scoped.threads.is_empty()).then(|| mechanism::check_view(scoped));
-    let active = view.as_ref().unwrap_or(scoped);
-    let motion = if steps > 0 {
-        motion_check::check_motion_with_poses::<datum_core::geom::StubBackend>(
-            active, scoped, graph, backend, None, steps,
-        )
-    } else {
-        motion_check::check_motion_in_view(active, scoped, graph, backend)
-    };
-
+    let motion = measure_motion(scoped, graph, backend, steps);
     let status = motion.status().tag().to_string();
     let passed = motion.status() == Status::Pass;
     let mut lines = Vec::new();
@@ -1483,70 +1563,135 @@ pub(crate) fn run_motion(
 // Standalone entrypoints for `PyDesign::check_*`
 // ---------------------------------------------------------------------------
 
-pub(crate) fn check_collisions_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-    exhaustive: bool,
-) -> PyCollisionCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let names = member_display_names(&scoped, &graph);
-    run_collisions(shared, &scoped, &graph, &names, backend, exhaustive).0
+pub(crate) struct AssemblyMachine<'a> {
+    shared: &'a DesignShared,
+    pub scoped: Design,
+    pub root: ShapeId,
+    pub graph: AssemblyGraph,
+    pub names: Vec<String>,
 }
 
-pub(crate) fn check_retention_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-) -> PyRetentionCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let solved = assembly::solve(&scoped, &graph);
-    let names = member_display_names(&scoped, &graph);
-    run_retention(shared, &scoped, &graph, &solved, &names, backend).0
-}
+impl<'a> AssemblyMachine<'a> {
+    pub fn new(shared: &'a DesignShared, emits: &[datum_core::eval::EmittedDeliverable]) -> Self {
+        let (mut scoped, listed) = datum_core::pipeline::machine_form(&shared.design, emits);
+        // Listing a moved group can replace the selected emit's root.
+        let root = emits
+            .iter()
+            .zip(&listed)
+            .find(|(source, _)| source.shape == Some(shared.root))
+            .and_then(|(_, machine)| machine.shape)
+            .unwrap_or(shared.root);
+        scoped.scope_root = Some(root);
+        let graph = assembly::build_graph_for(&scoped, root);
+        let names = member_display_names(&scoped, &graph);
+        Self {
+            shared,
+            scoped,
+            root,
+            graph,
+            names,
+        }
+    }
 
-pub(crate) fn check_insertion_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-) -> PyInsertionCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let solved = assembly::solve(&scoped, &graph);
-    let names = member_display_names(&scoped, &graph);
-    run_insertion(shared, &scoped, &graph, &solved, &names, backend).0
-}
+    pub fn collisions(
+        &self,
+        backend: &mut OcctBackend,
+        exhaustive: bool,
+    ) -> PyCollisionCheckReport {
+        run_collisions(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &self.names,
+            backend,
+            exhaustive,
+        )
+        .0
+    }
 
-pub(crate) fn check_accessibility_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-    in_order: bool,
-) -> PyAccessibilityCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let solved = assembly::solve(&scoped, &graph);
-    let names = member_display_names(&scoped, &graph);
-    run_accessibility(
-        shared, &scoped, &graph, &solved, &names, backend, None, in_order,
-    )
-    .0
-}
+    pub fn retention(&self, backend: &mut OcctBackend) -> PyRetentionCheckReport {
+        let solved = assembly::solve(&self.scoped, &self.graph);
+        run_retention(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &solved,
+            &self.names,
+            backend,
+        )
+        .0
+    }
 
-pub(crate) fn check_motion_on(
-    shared: &DesignShared,
-    backend: &mut OcctBackend,
-    steps: usize,
-) -> PyMotionCheckReport {
-    let scoped = shared.design.scoped_to(shared.root);
-    let graph = assembly::build_graph_for(&scoped, shared.root);
-    let names = member_display_names(&scoped, &graph);
-    let ret = if scoped.mech_joints.iter().any(|m| m.assumption.is_some()) {
-        let solved = assembly::solve(&scoped, &graph);
-        run_retention(shared, &scoped, &graph, &solved, &names, backend).2
-    } else {
-        RetentionReport::default()
-    };
-    let support = ret.support(&scoped, &graph);
-    run_motion(shared, &scoped, &graph, &names, backend, steps, &support).0
+    pub fn insertion(&self, backend: &mut OcctBackend) -> PyInsertionCheckReport {
+        let solved = assembly::solve(&self.scoped, &self.graph);
+        let basis = self.support(backend).overall();
+        run_insertion(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &solved,
+            &self.names,
+            backend,
+            basis,
+        )
+        .0
+    }
+
+    pub fn accessibility(
+        &self,
+        backend: &mut OcctBackend,
+        in_order: bool,
+    ) -> PyAccessibilityCheckReport {
+        let solved = assembly::solve(&self.scoped, &self.graph);
+        run_accessibility(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &solved,
+            &self.names,
+            backend,
+            None,
+            in_order,
+        )
+        .0
+    }
+
+    fn support(&self, backend: &mut OcctBackend) -> datum_core::retention::Support {
+        let ret = if self
+            .scoped
+            .mech_joints
+            .iter()
+            .any(|m| m.assumption.is_some())
+        {
+            let solved = assembly::solve(&self.scoped, &self.graph);
+            run_retention(
+                self.shared,
+                &self.scoped,
+                &self.graph,
+                &solved,
+                &self.names,
+                backend,
+            )
+            .2
+        } else {
+            RetentionReport::default()
+        };
+        ret.support(&self.scoped, &self.graph)
+    }
+
+    pub fn motion(&self, backend: &mut OcctBackend, steps: usize) -> PyMotionCheckReport {
+        let support = self.support(backend);
+        run_motion(
+            self.shared,
+            &self.scoped,
+            &self.graph,
+            &self.names,
+            backend,
+            steps,
+            &support,
+        )
+        .0
+    }
 }
 
 // ---------------------------------------------------------------------------

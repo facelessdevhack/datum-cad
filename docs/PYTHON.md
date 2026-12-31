@@ -57,6 +57,14 @@ table / lamp: 1.50 mm, rail #0 at 33
 
 `rendered` says what is wrong and in which line, so `assert report.passed, report.rendered` is a whole test.
 
+`report.joints`, `report.bodies`, `report.motions` and `report.held` give typed objects with the
+[assembly record fields](CLI.md#what-datum-assembly-hands-out). Read a motion's `from_` and `to`,
+then each pair's `smallest_gap_mm` and `gap_at_least_mm` in `motion.pairs`. Missing values are `None`.
+`report.poses(n)` reruns the sweep at 2 to 1000 evenly spaced positions per drive, including both ends.
+Check each pose's `status` before using its `bodies`. A stationary assembly returns one indeterminate pose with a reason.
+When `datum assembly` lists the separate parts of a moved group, Python checks and names those
+same members. For example, a hub inside `unit` appears as `unit/hub`.
+
 ## The calls
 
 `d` is a `Design`, what a function gives that returns a `Solid` or a `Part`. `b` is a `Body`, one part of it.
@@ -108,8 +116,10 @@ table / lamp: 1.50 mm, rail #0 at 33
   or set `proven = true` under `[check]` in
   `datum.toml` to refuse open points before any files change. An assumption needs a reason.
   `d.check().rendered` lists the holds known from source. `d.check_assembly().rendered`
-  covers every emitted machine and includes the measured play of links. A retention claim or motion sweep has a `basis`
-  of `proven`, `tested` or `assumed`. Use `check_assembly()` for the full assembly checks.
+  covers every emitted machine and includes the measured play of links. A retention claim,
+  motion sweep, insertion order or calculated requirement has a `basis` of `proven`, `tested`
+  or `assumed`. A calculation whose basis is unknown has `None`.
+  Use `check_assembly()` for the full assembly checks.
 - **Speed.** A `Design` keeps what it has built: ask one object many questions. For each position of a machine give one `move=`
   with the place or angle of every part that moves, instead of a function that builds the machine again as it stands there.
   Many sizes run side by side in a `ThreadPoolExecutor`; many positions of one `Design` do not.

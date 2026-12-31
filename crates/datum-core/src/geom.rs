@@ -7830,129 +7830,15 @@ pub fn part_measurement_digests(design: &Design) -> Vec<Option<memo::GeomDigest>
 /// P4: whether a `fuse` / `union` may be served by the persistent geometry cache.
 /// Lowering one RECORDS the placement of each member, which the discharge (obligation operands)
 /// and the assembly analyses read, and a deliverable's own unions are placed by its connectors; a
-/// compound read back from the cache records none.
-///
-/// Outside assembly unions, a `fuse` or internal cutter `union` strictly inside a single part
-/// whose inputs are unplaced and referenced by no connector, obligation, seat, FEM case, thread,
-/// ride, or assembly metadata has identical modeling-frame geometry across poses and may be
-/// cached as a unit (letting the enclosing part skip its whole subtree on a cache hit).
-fn cacheable_compound_set(
-    design: &Design,
-) -> (bool, std::collections::BTreeSet<ShapeId>, Vec<bool>) {
-    if design_is_unplaced(design) {
-        let mut pinned = std::collections::BTreeSet::new();
-        for o in &design.obligations {
-            if let Some(p) = &o.predicate {
-                pinned.insert(p.a);
-                pinned.insert(p.b);
-            }
-        }
-        return (true, pinned, Vec::new());
-    }
-
-    let mut pinned = std::collections::BTreeSet::new();
-    pinned.extend(design.manufacturing.assemblies.iter().copied());
-    if let Some(root) = design.scope_root {
-        pinned.insert(root);
-    }
-    for (&k, &v) in &design.seated {
-        pinned.insert(k);
-        pinned.insert(v);
-    }
-    for iface in &design.interfaces {
-        pinned.insert(iface.face.shape);
-        if let Some(loc) = iface.locator {
-            pinned.insert(loc);
-        }
-    }
-    for p in &design.parts {
-        if let crate::ir::PartKind::Solid(sid) = p.kind {
-            pinned.insert(sid);
-        }
-    }
-    for o in &design.obligations {
-        if let Some(p) = &o.predicate {
-            pinned.insert(p.a);
-            pinned.insert(p.b);
-        }
-    }
-    for r in &design.rides {
-        pinned.insert(r.track);
-        pinned.extend(r.links.iter().copied());
-        if let Some(idler) = r.tensioner.as_ref().and_then(|t| t.idler) {
-            pinned.insert(idler);
-        }
-        for w in &r.wheels {
-            pinned.insert(w.part);
-        }
-    }
-    for pr in &design.path_rails {
-        pinned.insert(pr.track);
-    }
-    for c in &design.fem_cases {
-        pinned.insert(c.part);
-        for f in &c.fixtures {
-            pinned.insert(f.region);
-        }
-        for f in &c.forces {
-            pinned.insert(f.region);
-        }
-    }
-    for t in &design.threads {
-        pinned.insert(t.shape);
-    }
-    for s in &design.screws {
-        pinned.insert(s.hole_shape);
-        pinned.insert(s.thread_shape);
-    }
-    pinned.extend(design.printed_leaves.keys().copied());
-    for pl in &design.places {
-        pinned.insert(pl.shape);
-        pinned.extend(pl.members.iter().copied());
-    }
-    pinned.extend(design.references.iter().copied());
-    pinned.extend(design.bought_by_group.iter().copied());
-    for &(sid, _) in &design.member_names {
-        pinned.insert(sid);
-    }
-
-    let mut has_parent = vec![false; design.shapes.len()];
-    for s in &design.shapes {
-        for &inp in &s.inputs {
-            if let Some(slot) = has_parent.get_mut(inp.0) {
-                *slot = true;
-            }
-        }
-        for t in parallel::sub_shape_targets(&s.kind) {
-            if let Some(slot) = has_parent.get_mut(t.0) {
-                *slot = true;
-            }
-        }
-    }
-
-    (false, pinned, has_parent)
-}
-
-fn is_cacheable_compound(
-    unplaced: bool,
-    pinned: &std::collections::BTreeSet<ShapeId>,
-    has_parent: &[bool],
-    compound: &crate::ir::Shape,
-) -> bool {
-    if unplaced {
-        return !compound.inputs.iter().any(|i| pinned.contains(i));
-    }
-    if compound.inputs.iter().any(|i| pinned.contains(i)) {
-        return false;
-    }
-    match compound.kind {
-        ShapeKind::Fuse => !pinned.contains(&compound.id),
-        ShapeKind::Union => {
-            has_parent.get(compound.id.0).copied().unwrap_or(false)
-                && !pinned.contains(&compound.id)
-        }
-        _ => false,
-    }
+/// compound read back from the cache records none. So only one in a design without
+/// connectors, assemblies, joints, rides or FEM cases (every member stays where it was
+/// built) whose members no obligation measures.
+fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
+    design_is_unplaced(design)
+        && !design.obligations.iter().any(|o| {
+            o.measurements()
+                .any(|p| compound.inputs.iter().any(|&i| i == p.a || i == p.b))
+        })
 }
 
 /// Where the building of the deliverable `root` puts each input of the `union` / `fuse` shape `id`, in
@@ -8142,10 +8028,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             asset::AssetContents::default()
         };
         let digests = backend.geom_cache_enabled().then(|| {
-            let (unplaced, pinned, has_parent) = cacheable_compound_set(design);
-            memo::content_digests(design, Some(&assets), &|c| {
-                is_cacheable_compound(unplaced, &pinned, &has_parent, c)
-            })
+            memo::content_digests(design, Some(&assets), &|c| cacheable_compound(design, c))
         });
         let boolean_digests = digests
             .as_ref()
@@ -10568,7 +10451,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Collect the (pocket_node, imported_node) pairs first, so we do not hold
         // a borrow of `self.design.obligations` across the `&mut self` placement calls.
         let predicates = self.design.obligations.iter();
-        let predicates = predicates.filter_map(|ob| ob.predicate.as_ref());
+        let predicates = predicates.flat_map(|ob| ob.measurements());
         let pairs: std::collections::BTreeMap<ShapeId, ShapeId> = predicates
             .filter_map(|pred| self.design.fit_pair(pred.a, pred.b))
             .collect();

@@ -23,6 +23,51 @@ fn main() {
 
 
 class LinkTest(unittest.TestCase):
+    def test_order_and_calculation_rest_on_the_magnet(self):
+        src = MAGNET.replace("assembly(base,lid)", "assembly(base, steps: [lid])")
+        design = datum.compile(src)
+        self.assertEqual(design.check_insertion().basis, "assumed")
+        self.assertEqual(design.check_assembly().insertion_report.basis, "assumed")
+        walls = Path(__file__).parents[2] / "datum-cli/tests/fixtures/requirements/walls.datum"
+        # At 33 mm travel the table top reaches the assumed cap at z=50 mm.
+        src = walls.read_text().replace("glue(", "assume(link(").replace(
+            "mark(50mm)));", 'mark(50mm))), "magnet");'
+        ).replace("table, walls", "table, cap")
+        design = datum.compile(src)
+        assembly = design.check_assembly()
+        for report in (design.verify(), assembly):
+            self.assertEqual(report.obligations[0].basis, "assumed")
+            points = [line for line in report.rendered.splitlines() if line.startswith("ASSUMED: always(")]
+            self.assertEqual(len(points), 1)
+        self.assertEqual(assembly.motions[0].basis, "assumed")
+        self.assertEqual({claim.basis for claim in assembly.held}, {"assumed"})
+
+    def test_each_coordinate_of_a_link_is_measured(self):
+        # The 1 mm gap closes to 0.25 mm on Z. Moving only X never changes the gap.
+        src = MAGNET.replace(
+            "link(a,b)", "link(a,b,slide_z(-0.75mm,0mm,0mm),slide_x(0mm,1mm,0mm))"
+        ).replace(
+            "emit assembly", "obligation(always(clearance(lid,base)+1mm >= 1.5mm),fdm); emit assembly"
+        )
+        result = datum.compile(src).verify().obligations[0]
+        self.assertEqual((result.status, result.basis), ("FAIL", "assumed"))
+        self.assertIn("0.25mm", result.detail)
+
+    def test_sampled_requirement_blocks_exports(self):
+        walls = Path(__file__).parents[2] / "datum-cli/tests/fixtures/requirements/walls.datum"
+        src = walls.read_text().replace("33mm, 0mm", "1mm, 0mm").replace(
+            "clearance(table, walls) >= 0mm", "clearance(table, cap) + 1mm > 0.5mm"
+        )
+        design = datum.compile(src)
+        self.assertEqual(design.verify().obligations[0].basis, "tested")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "parts"
+            for export in (design.export_step, design.export_stl, design.export_parts, design.export_fusion):
+                with self.assertRaisesRegex(RuntimeError, "TESTED:.*always"):
+                    export(str(out), proven=True)
+                self.assertFalse(out.exists())
+
+
     def test_project_and_explicit_proven_refuse_before_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

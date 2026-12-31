@@ -25,7 +25,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     gear.rs gear/            involute gears (spur, helical, ring): numbers, limits, outlines (roll.rs: whether two go into each other or jam while they roll; worm.rs: worms)
     gear_drive.rs            `gear_drive(a, b)`: the two gears, the pitch point they share (`Pitch::senses`: the one rule for which way they turn each other); each kind of pair is a file that answers `pitch` and `misfit`
     gear_drive/              parallel.rs: gears on parallel axes, one formula for outer pairs, rings and helical teeth: distance, play, phase, the teeth that touch along the way; crossed.rs: worm drives and helical gears on shafts that cross, which touch in points; held.rs: whether one pair of teeth follows the other on the way, for both; tips.rs: whether the tips of crossed gears pass the finished mate beside its flanks; planets.rs: a part that meshes twice; flanks.rs: the flanks that the finished part still has, read off the kernel's triangles; section.rs: the outline of all its material where the other gear is; meshing.rs: whether the finished parts hold each other over the whole way (`Teeth`, E0526)
-    module.rs                Go-style module loader (import, pub visibility)
+    module.rs                Go-style module loader (import, pub visibility, embedded std/links.datum)
     naming.rs                part names (`part.name = "…"`): plain-name rule, distinct-part checks, the project file `datum.toml` (convention; `[tree]` folder rules, E0950), the name registry (E0200–E0210, W0200–W0202)
     writes.rs                the files that a design was made from, which no command and no call from Python writes over (E0510): `Inputs` of a run, `MadeFrom` of a design that is kept
     imported_files.rs        what the kernel reads for an import: the STEP files that a STEP file names, and what is in them for the key of a cached verdict
@@ -154,6 +154,7 @@ crates/datum-gate/     what a design passes before a file of it is written, for 
   src/undecided.rs           `--allow-indeterminate`: what may be written without a proof, and what was
   src/kernel.rs              the kernel backend that the checks of one thread share, and the measurements that the gate and `datum assembly` have in common
   src/report.rs              everything the commands report, in the form its reader needs: plain for a pipe or an agent, `--brief`, `--json`; `hear`: a call from Python gets what speaks against the design, and nothing is printed
+  src/records.rs records/    typed joints, bodies, poses, motions and retention claims shared by `datum assembly --json` and Python's AssemblyReport
   src/requirements.rs told.rs sweeps.rs motion.rs gaps.rs   how requirements, numbers, motions and the ride's circulation (`--motion`) are told; gaps.rs: the `gap:` lines under a sweep, and which pairs `--brief` keeps; gaps/way.rs: the one under a `clearance` requirement, for all its pairs
   src/fields.rs              the FEM fields of `datum simulate -o`, as files
   src/mounting_pose.rs       the insertion order of every emitted deliverable, searched once per run and settled on its mounting pose

@@ -50,11 +50,15 @@ impl Scale {
     }
 
     pub fn sign(self) -> &'static str {
-        if self.angular {
-            "°"
-        } else {
-            "mm"
-        }
+        unit_sign(self.unit())
+    }
+}
+
+pub fn unit_sign(unit: &str) -> &str {
+    if unit == "deg" {
+        "°"
+    } else {
+        unit
     }
 }
 
