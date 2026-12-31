@@ -774,7 +774,7 @@ more entry of its `SHORTCUTS`), `datum-occt/tests/build_ways.rs` does the same f
 **The compiler cache of CI** is [kache](https://github.com/kunobi-ninja/kache). It stands before every rustc, clippy
 and C++ compile and finds a result by what went into it: so also the crates of this repository that a change does
 not reach, and the test programs. `lint`, `build` and `kernel` each have a store, which `kache-action` keeps in
-GitHub's cache. Only a job of main that passed saves; pull requests read main's newest and save nothing. Before it saves, main drops what
+GitHub's cache. Only a job of main that passed saves; pull requests read main's newest and save nothing. (`python` reads the store of `build` and saves none.) Before it saves, main drops what
 the last hour did not use, and the job `tidy` then deletes the older saves: GitHub gives a repository 10 GB and
 evicts what is over it. `gh cache list --key kache-` shows them, and the summary of a run says how much was found.
 If a result looks wrong and only CI has it, write `[no-cache]` into the description of the pull request and push
