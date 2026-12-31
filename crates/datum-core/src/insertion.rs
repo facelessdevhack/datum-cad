@@ -248,6 +248,7 @@ pub(crate) mod spots;
 mod stack;
 mod stuck;
 mod teeth;
+mod thread;
 pub mod threading;
 mod together;
 use aboard::{Aboard, Count};

@@ -406,6 +406,16 @@ impl Loose {
     }
 }
 
+/// The parts of the gears that mesh on shafts that cross, pair by pair. (One distance between a worm and its wheel takes the kernel
+/// seconds.)
+pub(crate) fn crossed(design: &Design, graph: &AssemblyGraph) -> Vec<[usize; 2]> {
+    let crossed = |w: &Way| {
+        let drive = design.gear_drives.get(w.drive)?;
+        drive.crosses(&w.frames).then_some(w.members)
+    };
+    ways(design, graph).iter().filter_map(crossed).collect()
+}
+
 /// How the pivots of the trains of `graph` turn with the ones that lead them: per leading pivot those that follow it, each
 /// with its turns (about its own axle's `+Z`) for one turn of the leader, the other leaders at rest.
 pub fn turns_with(design: &Design, graph: &AssemblyGraph) -> Vec<(usize, Vec<(usize, f64)>)> {

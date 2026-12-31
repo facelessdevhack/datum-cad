@@ -506,3 +506,50 @@ fn tips_that_stand_in_the_roots_of_crossed_gears_are_refused() {
         other => panic!("{other:?}"),
     }
 }
+
+// Value: protects=a worm or a gear is turned on its shaft until it is past its mate, and not much farther; fails_when=the mate is
+// taken to reach as far as its own faces do, at one angle of the shafts or for one of the two; why_new=the way out of a
+// crossed pair; seam=the length of the way in `insertion/teeth.rs`
+#[test]
+fn how_far_a_mate_reaches_along_the_other_gear() {
+    let pairs = [
+        ([worm(1, 5.0), helical(40, 5.0, 1.0, 0.05)], 90.0),
+        ([worm(1, 5.0), helical(40, 5.0, 1.0, 0.05)], 90.5),
+        ([alike(18, 20.0), alike(24, 30.0)], -50.0),
+        ([alike(18, -20.0), alike(24, -30.0)], 50.0),
+        ([alike(18, 20.0), alike(24, 30.0)], 130.0),
+        ([alike(18, 45.0), alike(24, 45.0)], 90.0),
+    ];
+    for (gears, shaft) in pairs {
+        let of = pair(gears);
+        let distance: f64 = of.gears.iter().map(|g| g.pitch_radius()).sum();
+        let frames = posed(&of, distance + 0.1, shaft, [0.3, 1.1]);
+        for own in [0, 1] {
+            let mate = 1 - own;
+            let into = frames[own].inverse().compose(&frames[mate]);
+            let tips = of.gears.map(|g| g.radii().addendum);
+            // The points of the cylinder round the mate's tips that lie in the endless one round those of `own`.
+            let mut seen = [f64::INFINITY, f64::NEG_INFINITY];
+            for (i, j, k) in (0..=200).flat_map(|i| {
+                (0..720).flat_map(move |j| [1.0, 0.98, 0.96, 0.94, 0.92, 0.9].map(|k| (i, j, k)))
+            }) {
+                let angle = TAU * f64::from(j) / 720.0;
+                let radius = tips[mate] * k;
+                let high = of.gears[mate].width * f64::from(i) / 200.0;
+                let [x, y, z] = into.apply([radius * angle.cos(), radius * angle.sin(), high]);
+                if x.hypot(y) <= tips[own] {
+                    seen = [seen[0].min(z), seen[1].max(z)];
+                }
+            }
+            let told = of.mate_within(&frames, own).expect("shafts that cross");
+            let more = [seen[0] - told[0], told[1] - seen[1]];
+            let short = 0.12;
+            assert!(
+                more.iter()
+                    .all(|m| *m > -1e-9
+                        && *m < short + 0.35 * f64::from(u8::from(shaft != 90.0)) * 10.0),
+                "{shaft}°, gear {own}: {told:?} for {seen:?}"
+            );
+        }
+    }
+}

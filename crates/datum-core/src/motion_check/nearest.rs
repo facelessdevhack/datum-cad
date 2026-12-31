@@ -44,6 +44,8 @@ const IN_VAIN: usize = 10;
 /// requirement names.
 const ALONE: usize = 96;
 const FEW: usize = 24;
+/// The same for a worm and its wheel, one of which takes seconds.
+const SLOW: usize = 4;
 const UNASKED: usize = 400;
 /// For any pair where the meshes are switched off: the report is to say the same then.
 const SWITCHED_OFF: usize = 512;
@@ -188,6 +190,8 @@ pub(super) struct Swept<'a> {
     pub shown: Shown,
     /// The pairs a requirement names, the smaller index first.
     pub asked: &'a BTreeSet<(usize, usize)>,
+    /// The pairs of parts that mesh on crossed shafts, the smaller index first.
+    pub crossed: &'a BTreeSet<(usize, usize)>,
     /// [`PairGap::with`] of every member.
     pub with: &'a [&'static str],
 }
@@ -328,6 +332,7 @@ pub(super) fn gaps(
         let most = match p.meshes {
             _ if !crate::collide::enabled() => SWITCHED_OFF,
             None if asked || small => ALONE,
+            _ if !asked && s.crossed.contains(&(out[p.at].a, out[p.at].b)) => SLOW,
             _ => FEW,
         };
         let shared = !asked && crate::collide::enabled();

@@ -225,6 +225,31 @@ impl GearDrive {
         self.may_cross() && dot(square, square).sqrt() * a.reach().max(b.reach()) > ON_GEAR_MM
     }
 
+    /// Between which heights, in the own frame of gear `own`, its mate can reach into the cylinder round its tips, however long
+    /// that is: no farther than told. `None`: the shafts do not cross.
+    pub(crate) fn mate_within(&self, frames: &[Transform; 2], own: usize) -> Option<[f64; 2]> {
+        let shafts = shafts(frames)?;
+        let mate = 1 - own;
+        let (sin, cos) = shafts.angle.sin_cos();
+        let (sin, cos) = (sin.abs(), cos.abs());
+        let tips = self.gears.each_ref().map(|g| g.radii().addendum);
+        // How far to either side of the line between the shafts a gear is wide where the other one gets to.
+        let half = |k: usize| {
+            let from = (shafts.distance - tips[1 - k]).max(0.0);
+            (tips[k] * tips[k] - from * from).max(0.0).sqrt()
+        };
+        let most = (half(own) * cos + half(mate)) / sin;
+        let own_middle = shafts.nearest(frames, own);
+        let low = -shafts.nearest(frames, mate);
+        let along = dot(shafts.axes[own], shafts.axes[mate]);
+        let faces = [low, low + self.gears[mate].width].map(|h| h * along);
+        let reach = |face: f64| (face + half(mate) * sin).min(most);
+        Some([
+            own_middle - reach(-faces[0].min(faces[1])),
+            own_middle + reach(faces[0].max(faces[1])),
+        ])
+    }
+
     /// Whether their teeth can lie along each other on shafts that cross.
     pub(super) fn may_cross(&self) -> bool {
         let [a, b] = &self.gears;

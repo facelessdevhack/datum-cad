@@ -200,8 +200,10 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
     out
 }
 
-/// How far (as a part of the module) the threads of a worm may lie beside the exact involute.
-const BESIDE_THE_INVOLUTE: f64 = 5e-4;
+/// How far (mm) the threads of a worm may lie beside the exact involute, along its axis.
+pub(crate) fn beside_the_involute(worm: &Worm) -> f64 {
+    ON_GEAR_MM + 5e-4 * worm.module
+}
 
 /// The triangles of the flanks of a worm, by thread, each corner turned back along the thread to height 0: there they fill
 /// the rectangle of radii and heights that is drawn.
@@ -214,7 +216,7 @@ fn threads(gear: &Gear, worm: &Worm, mesh: &TriMesh, at: &Transform) -> Vec<[Vec
     let turn = gear.turn_per_mm();
     // (What a turn about the axis is across the flank.)
     let across = base / (TAU * base / lead).hypot(1.0);
-    let near = ON_GEAR_MM + BESIDE_THE_INVOLUTE * worm.module;
+    let near = beside_the_involute(worm);
     // The thread whose flank on that side (`1.0`: the one ahead) a point is on.
     let on = |[x, y, z]: [f64; 3], side: f64| {
         let half = worm.half_thread(x.hypot(y)) * TAU / lead;

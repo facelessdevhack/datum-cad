@@ -7,6 +7,7 @@
 
 use super::advanced::{remaining, solids, Removal, RigidAssembly};
 use super::rigid_path::{self, Screw};
+use super::thread::Thread;
 use super::{GeometryBackend, Judge, LocatedGeom, Maneuver};
 use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::collide::{cross, dot, sub};
@@ -58,13 +59,22 @@ fn screws(
         };
         for sense in [1.0, -1.0] {
             let along = gear.z_axis().map(|x| x * sense);
+            let frames = match own {
+                0 => [gear, other],
+                _ => [other, gear],
+            };
+            let across = (drive.crosses(&frames)).then(|| drive.mate_within(&frames, own));
             // How far the faces of a gear reach along the way.
             let faces = |side: usize, at: &crate::assembly::Transform| {
                 let ends =
                     [0.0, drive.gears[side].width].map(|z| dot(at.apply([0.0, 0.0, z]), along));
                 [ends[0].min(ends[1]), ends[0].max(ends[1])]
             };
-            let length = faces(mate, &other)[1] - faces(own, &gear)[0];
+            let length = match across.flatten() {
+                Some([_, high]) if sense > 0.0 => high,
+                Some([low, _]) => drive.gears[own].width - low,
+                None => faces(mate, &other)[1] - faces(own, &gear)[0],
+            };
             if length <= 0.0 {
                 continue;
             }
@@ -74,6 +84,7 @@ fn screws(
                 along,
                 length,
                 turn,
+                thread: (drive.gears[own].worm).map(|worm| Thread { worm, at: gear }),
             };
             // (A gear with two mates that lead it alike has one way, past both.)
             let same = |s: &&mut Screw| {
