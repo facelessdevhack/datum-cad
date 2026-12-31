@@ -49,8 +49,7 @@ pub(super) fn claims<'c>(
     }
     let mut each: BTreeMap<usize, (usize, RetentionClaim)> = BTreeMap::new();
     for (member, claim) in claims.filter(|c| c.1.kind == ClaimKind::Axial) {
-        each.entry(claim.connector)
-            .or_insert((member, claim.clone()));
+        each.entry(claim.connector).or_insert((member, *claim));
     }
     each.into_values().collect()
 }

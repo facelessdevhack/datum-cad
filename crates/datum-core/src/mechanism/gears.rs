@@ -332,7 +332,7 @@ fn turns_in(
     let ends = |c: &Coupling| {
         let row = [(c.pivot, 1)];
         let [lo, hi] = reached(design, &row, &couplings)?;
-        let play = loose.of_row(&row, None);
+        let play = loose.of_row(&row);
         Some((c.pivot, [lo - play, hi + play]))
     };
     couplings.iter().filter_map(ends).collect()
@@ -376,14 +376,12 @@ impl Loose {
         Some(Loose { by: by.collect() })
     }
 
-    /// How far (either way) `Σ by · coordinate` over `row` may be off; `but` the play of this `gear_drive`.
-    fn of_row(&self, row: &[(usize, i128)], but: Option<usize>) -> f64 {
+    /// How far (either way) `Σ by · coordinate` over `row` may be off.
+    fn of_row(&self, row: &[(usize, i128)]) -> f64 {
         let mut sum: BTreeMap<usize, f64> = BTreeMap::new();
         for &(joint, by) in row {
             for &(of, play) in self.by.get(&joint).into_iter().flatten() {
-                if Some(of) != but {
-                    *sum.entry(of).or_default() += by as f64 * play;
-                }
+                *sum.entry(of).or_default() += by as f64 * play;
             }
         }
         sum.values().map(|x| x.abs()).sum()
@@ -779,9 +777,9 @@ fn ways_of(
                 let Some(mut ends) = reached(design, row, of) else {
                     continue;
                 };
-                // (Its own play is counted where its teeth are looked at.)
+                // (The gear that is nearer to the range is not off by the play of this pair.)
                 if !of.is_empty() {
-                    let play = loose.as_ref()?.of_row(row, Some(mesh.drive));
+                    let play = loose.as_ref()?.of_row(row);
                     ends = [ends[0] - play, ends[1] + play];
                 }
                 let ends = [sign * ends[0], sign * ends[1]];
