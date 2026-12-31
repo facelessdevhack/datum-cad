@@ -261,28 +261,34 @@ fn forces<'a>(
         .chain(sites.map(|s| ("a spring", s.span, Some(s))))
 }
 
-/// `E0841` where forces act in an assembly with a `gear_drive`, or with a rack beside a `rail` or `slide`: a load on one
-/// shaft of a train is not carried on to the others.
+/// Force transmission through these prescribed coordinates is unavailable to statics.
 pub(crate) fn geared_diagnostic(design: &Design, graph: &AssemblyGraph) -> Option<Diagnostic> {
+    let law = crate::mechanism::couple::in_assembly(design, graph).next();
     let gears = graph.gears.iter().find(|s| s.members().is_some());
     let gears = gears.and_then(|s| Some(("gear_drive", design.gear_drives.get(s.drive)?.span)));
     let rack = || {
         let (drive, _) = crate::path_rail::seat::tied(graph).find(|(_, t)| !t.on_path)?;
         Some(("rack_drive", design.rack_drives.get(drive)?.span))
     };
-    let (form, drive) = gears.or_else(rack)?;
+    let (form, drive) = law.map(|c| ("couple", c.span)).or(gears).or_else(rack)?;
     let (what, span, _) =
         forces(design, graph).find(|f| f.2.is_none_or(|s| is_elastic(design, s)))?;
-    let message = format!(
+    let (message, label) = if let Some(call) = law {
+        let [leader, follower] = &call.names;
+        (format!("{what} in an assembly with `couple`: statics cannot transfer force or torque from {follower} to {leader}. The equilibrium and drive effort are unknown"),
+        "this motion needs a force transmission model")
+    } else {
+        let message = format!(
         "{what} in an assembly with a `{form}`: how gears carry a force or a torque from one shaft to another is \
          not worked out yet, so neither where the machine comes to rest nor what its drive needs is known. Take the \
          `{form}` or the forces (springs, `spring_stop`, `load`, `drive_torque`, `drive_force`) out of this assembly"
     );
-    let label = Label::new(drive, "these gears turn each other");
+        (message, "these gears turn each other")
+    };
     Some(
         Diagnostic::error(message, span)
             .with_code("E0841")
-            .with_label(label),
+            .with_label(Label::new(drive, label)),
     )
 }
 

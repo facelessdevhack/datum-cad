@@ -271,17 +271,8 @@ impl<'a> Leg<'a> {
                 }
             }
         }
-        // The unknowns: every not-fixed coordinate of a TREE mechanism joint.
-        let mut unknowns: Vec<(usize, usize)> = Vec::new();
-        for e in &walk.tree {
-            if let EdgeMotion::Joint { joint, .. } = e.motion {
-                for (c, &is_fixed) in fixed[joint].iter().enumerate() {
-                    if !is_fixed && !unknowns.contains(&(joint, c)) {
-                        unknowns.push((joint, c));
-                    }
-                }
-            }
-        }
+        let mut unknowns = walk.coordinate_sources(design);
+        unknowns.retain(|&(j, k)| !fixed[j][k]);
         // What each unknown moves, for the Jacobian's columns.
         let reach = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
         let still = from == to;
@@ -497,6 +488,7 @@ impl<'a> Leg<'a> {
             tree,
             cuts: cuts.iter().map(|&c| self.walk.cuts[c].clone()).collect(),
             couplings: self.walk.couplings.clone(),
+            coupling_fault: self.walk.coupling_fault.clone(),
         };
         Some(Leg {
             design: self.design,
@@ -544,11 +536,11 @@ impl<'a> Leg<'a> {
     }
 
     /// How the parts stand at `placed`.
-    fn stand(&self, walk: &FastWalk, placed: &[Option<Transform>]) -> Stand {
+    fn stand(&self, walk: &FastWalk, q: &[Vec<f64>], placed: &[Option<Transform>]) -> Stand {
         let mut rows = Vec::new();
         let frame = |c: &CutEdge| {
             let first = rows.len();
-            if !FastWalk::cut_residuals(c, placed, &mut rows) {
+            if !walk.loop_rows(self.design, c, q, placed, &mut rows) {
                 return None;
             }
             let a = placed.get(c.member_a).copied()??.compose(&c.f_a);
@@ -572,7 +564,7 @@ impl<'a> Leg<'a> {
         // Rounding in the places of the parts, as the differences see it.
         let placed = walk.place(self.design, &q);
         let far = |t: &Transform| t.trans.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
-        let stand = self.stand(&walk, &placed);
+        let stand = self.stand(&walk, &q, &placed);
         let size = placed.iter().flatten().map(far).fold(1.0, f64::max);
         let rounding = 16.0 * f64::EPSILON * size / STEP;
         let columns = DVector::from_iterator(
@@ -762,7 +754,7 @@ impl<'a> Leg<'a> {
             if r.len() != a.residuals.len() {
                 return None;
             }
-            let stand = self.stand(&walk, &walk.place(self.design, q));
+            let stand = self.stand(&walk, q, &walk.place(self.design, q));
             let rows = DMatrix::from_column_slice(r.len(), 1, &r);
             let by = &a.inverse * a.stand.sees(&stand, on, rows);
             for (&(j, c), d) in self.unknowns.iter().zip(by.iter()) {
@@ -776,7 +768,7 @@ impl<'a> Leg<'a> {
         }
         let r = walk.residuals(self.design, &q);
         // One unit per coordinate has to do for the middle and the end.
-        let stand = self.stand(&walk, &walk.place(self.design, &q));
+        let stand = self.stand(&walk, &q, &walk.place(self.design, &q));
         let middle = change(a, &stand, &self.derivatives(&walk, &q, &r));
         if stretch(&middle.zip_map(&along, |m, e| m.abs().max(e.abs()))) > SURE_CHANGE {
             return false;

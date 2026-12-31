@@ -52,6 +52,7 @@ use crate::spring_statics::{AppliedLoad, SpringStop, StopSiteId};
 use crate::units::Quantity;
 
 pub(crate) mod call_texts;
+mod couple;
 mod font;
 mod outline;
 mod params;
@@ -1900,6 +1901,9 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
+        if self.finish_couples().is_err() {
+            return;
+        }
         self.buy_by_group();
         if self.aborted {
             return;
@@ -3240,7 +3244,7 @@ impl<'a> Evaluator<'a> {
     /// processes, their print orientations ([`Self::settle_thread_orientations`]) and the
     /// printed screws' engagement — as [`Self::run`] does after `main`.
     fn direct_run_checks(&mut self, root: Option<ShapeId>) {
-        if self.aborted {
+        if self.aborted || self.finish_couples().is_err() {
             return;
         }
         let roots: Vec<ShapeId> = root.into_iter().collect();
@@ -5593,6 +5597,7 @@ impl<'a> Evaluator<'a> {
             ),
             "rail_along" => (Some(self.eval_rail_along(args, span, scope)), untracked),
             "rack_drive" => (Some(self.eval_rack_drive(args, span, scope)), untracked),
+            "couple" => (Some(self.eval_couple(args, span, scope)), untracked),
             "gear_drive" => (Some(self.eval_gear_drive(args, span, scope)), untracked),
             "attach" => (Some(self.eval_attach(args, span, scope)), untracked),
             "label" => (Some(self.eval_label(args, span, scope)), untracked),

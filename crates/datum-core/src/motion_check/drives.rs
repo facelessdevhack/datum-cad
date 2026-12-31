@@ -205,6 +205,8 @@ pub(super) struct Drive {
     pub route: Arc<Route>,
     /// Why these samples cannot resolve the motion ([`initial_samples`]).
     pub undersampled: Option<String>,
+    /// Range failures at exact law extrema, independent of geometry sampling.
+    pub range_failures: Vec<(usize, f64, f64)>,
     /// Why they do not resolve what a linkage behind a train of gears does ([`geared_samples`]).
     pub unspun: Option<String>,
     pub poses: Vec<SweepSample>,
@@ -335,7 +337,13 @@ pub(super) fn choose(
     most: usize,
 ) -> Chosen {
     let design = posing.design;
-    let stated = |j: usize| design.motion_coordinate(j).at.is_some();
+    let stated = |j: usize| {
+        design.motion_coordinate(j).at.is_some()
+            || design
+                .couples
+                .iter()
+                .any(|c| c.leader == design.motion_ref(j))
+    };
     let probe = Probe {
         design,
         posing,
@@ -349,6 +357,13 @@ pub(super) fn choose(
         .filter(|j| !following.follows(design.motion_ref(*j)));
     let mut order: Vec<_> = drivers.clone().filter(|&j| stated(j)).collect();
     order.extend(drivers.filter(|&j| !stated(j)));
+    let driven = |j| {
+        design
+            .couples
+            .iter()
+            .any(|c| c.follower == design.motion_ref(j))
+    };
+    order.retain(|&j| !driven(j));
     let mut out: Vec<(Motion, Vec<Drive>)> = Vec::new();
     let mut covered: Vec<usize> = Vec::new();
     let mut left_out = Vec::new();
@@ -365,7 +380,7 @@ pub(super) fn choose(
             .moved_with
             .iter()
             .copied()
-            .filter(|&k| k != j)
+            .filter(|&k| k != j && !driven(k))
             .partition(|&k| !probe.moves_alone(&first, k));
         covered.push(j);
         let others: Vec<usize> = bound
@@ -660,11 +675,33 @@ pub(super) fn at_samples(
     let driver = design.motion_ref(j);
     let route = Arc::new(Route::for_motion(driver, Vec::new(), range));
     // (Along a path as many more as its turning asks for: whole laps are one pose.)
-    let (qs, undersampled) = initial_samples(design, driver, range);
-    let (qs, unspun) = match undersampled {
+    let (qs, mut undersampled) = initial_samples(design, driver, range);
+    let (mut qs, unspun) = match undersampled {
         Some(_) => (qs, None),
         None => geared_samples(design, graph, driver, qs),
     };
+    let mut range_failures = Vec::new();
+    if !design.couples.is_empty() {
+        let base = &posing.base.coords;
+        let held = |k: usize| design.mech_joints[k].at.is_some();
+        let train = along::Turned::of(design, graph, (driver, &[j]), &held, false);
+        range_failures = super::coupled::range_failures(design, &train, range, base);
+        let result = super::coupled::Curves::of(design, &train, range, base)
+            .and_then(|curves| {
+                curves.split(&mut qs)?;
+                if curves.probe_unknown(design, &train, &mut qs, |x| {
+                    let p = crate::mechanism::solve_pose_on(design, graph, &route, x);
+                    p.reached().then_some(p.coords)
+                }) {
+                    undersampled = Some("the table is driven through a loop or a mixed gear train. Halving the intervals cannot rule out other crossings between samples".into());
+                }
+                Ok(())
+            });
+        if let Err(why) = result {
+            undersampled = Some(why.into());
+            qs = initial_samples(design, driver, range).0;
+        }
+    }
     // Where the path bends to and fro between two samples, what moves with it is looked for
     // there too.
     let between = along::path_rail(design, driver.joint)
@@ -710,6 +747,7 @@ pub(super) fn at_samples(
         qs,
         route,
         undersampled,
+        range_failures,
         unspun,
         poses,
         moved_with,
@@ -743,6 +781,13 @@ pub(super) fn partly(
                 slack: (0.0, 0.0),
             };
             let t = if k == j { whole } else { travel(k)? };
+            if design
+                .couples
+                .iter()
+                .any(|c| c.follower == design.motion_ref(k))
+            {
+                return None;
+            }
             let range = design.motion_coordinate(k).range?;
             (!t.covers(range)).then_some((k, t.lo, t.hi))
         })

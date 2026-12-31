@@ -519,7 +519,7 @@ fn builtins() -> String {
         same.find(|f| f.section == section).map(|f| f.table)
     };
     let mut out = String::from(
-        "Every builtin, by section of LANGUAGE.md. More: `datum help cylinder`, `datum help 8.1`.\n",
+        "LANGUAGE.md by section. Use `datum help cylinder` or `datum help 8.1`.\n",
     );
     let mut under = "";
     for form in &forms {
@@ -528,7 +528,7 @@ fn builtins() -> String {
         }
         if form.section != under {
             under = form.section;
-            out += &format!("\n{under}\n");
+            out += &format!("\n{}\n", section_number(under));
         }
         out += &form.signature;
         if let Some(returns) = form.returns {
@@ -777,6 +777,7 @@ mod tests {
             ("bayonet", "LOCKED by a twist"),
             ("bolt", "a part is held by two"),
             ("connect", "by itself it leaves the part loose"),
+            ("couple", "it holds nothing"),
             ("gear_drive", "it holds nothing"),
             ("glue", "removes all 6 DOF"),
             ("joint", "unable to come apart"),
@@ -814,6 +815,7 @@ mod tests {
         for name in [
             "backtrack",
             "clearance",
+            "couple",
             "drive_force",
             "drive_torque",
             "frame_angle",

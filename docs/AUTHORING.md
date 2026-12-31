@@ -869,6 +869,14 @@ fn gear(module: Length, teeth: Count, pa: Angle = 20deg) -> Solid {
 
 `datum verify` measures the built teeth: the obligation PASSES (exit 0).
 
+### One motion follows another with `couple`
+
+For a leadscrew, bind a pivot to `turn` and a rail to `travel`, then write
+`couple(turn, travel, 8mm / 360deg);`. Give the pivot its range and set the
+pose there. For a cam, give pairs of positions in increasing order of the cam angle.
+For example `[(i * 1deg, 6mm * (1 - cos(i * 1deg))) for i in 0..361]` rises to 12 mm
+and comes back over one turn. The motion follows the chords between samples.
+
 ### 6.3a Gears that turn each other — `gear_drive`, a planetary gearbox
 
 `gear_drive(a, b)` says that two gears mesh. datum reads the rest from the gears, turns the whole train and checks it. Each

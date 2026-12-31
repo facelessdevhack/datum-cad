@@ -5,6 +5,7 @@ use super::number::{dot, up, Num, Rigid};
 use super::{Why, SIZE};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::ir::{Design, MechKind, MotionRef};
+use crate::mechanism::couple::Law;
 use crate::mechanism::{near_component, EdgeMotion, FastWalk};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
@@ -32,6 +33,8 @@ pub(super) enum Source {
     Unknown(usize),
     /// A driven joint: [`Machine::drives`] of this index.
     Drive(usize),
+    /// A drive through a sequence of prescribed motions, ending at `motion`.
+    Follower { drive: usize, motion: MotionRef },
     /// What nothing holds: it may stand anywhere up to this far from 0. `by` names it.
     Free { by: Why, up_to: f64 },
 }
@@ -220,6 +223,7 @@ pub(super) struct Machine<'a> {
     /// The members as drawn.
     placed: Vec<Option<Transform>>,
     pub(super) drives: Vec<Drive>,
+    followers: BTreeMap<MotionRef, (usize, usize)>,
     loops: Vec<(usize, Chain)>,
     /// What the gaps leave out: how far the spins that were given away move them.
     pub(super) hidden: f64,
@@ -258,7 +262,22 @@ impl<'a> Machine<'a> {
             parent[e.child] = Some(k);
         }
         let placed = walk.place(design, &zero);
-        let driven = |j: usize| drives.iter().any(|d| d.joint == j);
+        let direct = |j: usize| drives.iter().position(|d| d.joint == j);
+        let mut followers = BTreeMap::new();
+        for c in &walk.couplings {
+            let Some((i, leader)) = c.prescribed else {
+                continue;
+            };
+            let source = followers
+                .get(&leader)
+                .map(|&(_, d)| d)
+                .or_else(|| direct(leader.slot(design)));
+            if let Some(d) = source {
+                followers.insert(c.follower, (i, d));
+            }
+        }
+        let driven =
+            |j: usize| direct(j).is_some() || followers.contains_key(&design.motion_ref(j));
         let holds = Holds::of(design, graph, &walk, &placed, &driven);
         let mut m = Machine {
             design,
@@ -271,6 +290,7 @@ impl<'a> Machine<'a> {
             spun: BTreeSet::new(),
             body: (0..graph.len()).collect(),
             drives,
+            followers,
             loops: Vec::new(),
             hidden: 0.0,
             walk,
@@ -400,7 +420,7 @@ impl<'a> Machine<'a> {
         }
         let mut out: Rings = Vec::new();
         loop {
-            for c in &self.walk.couplings {
+            for c in self.walk.couplings.iter().rev().chain(&self.walk.couplings) {
                 let mut train = c.sources().chain([c.follower]).map(|m| m.joint);
                 if train.any(|j| near.contains(&j)) {
                     near.extend(c.sources().chain([c.follower]).map(|m| m.joint));
@@ -472,6 +492,7 @@ impl<'a> Machine<'a> {
 
     fn driven(&self, j: usize) -> bool {
         self.drives.iter().any(|d| d.joint == j)
+            || self.followers.contains_key(&self.design.motion_ref(j))
     }
 
     /// Whether a drive leaves nothing open at joint `j`: a round `slide` can still turn.
@@ -591,18 +612,24 @@ impl<'a> Machine<'a> {
         let kind = self.kind(j).ok_or(Why::Untreated(j))?;
         let table = kind.table();
         let list = table.ways().ok_or(Why::Untreated(j))?;
-        if let Some(c) = self.walk.followers_of(j).next() {
-            return Err(Why::Untreated(c.sources().next().map_or(j, |m| m.joint)));
-        }
         let mut next = self.first.get(&j).copied();
         let mut moves = Vec::new();
         for (k, &way) in list.iter().enumerate() {
-            let slot = MotionRef {
+            let motion = MotionRef {
                 joint: j,
                 component: k,
+            };
+            if let Some(&(_, drive)) = self.followers.get(&motion) {
+                moves.push((way, Source::Follower { drive, motion }));
+                continue;
             }
-            .slot(self.design);
-            let drive = self.drives.iter().position(|d| d.joint == slot);
+            if let Some(c) = self.walk.coupling(motion) {
+                return Err(Why::Untreated(c.sources().next().map_or(j, |m| m.joint)));
+            }
+            let drive = self
+                .drives
+                .iter()
+                .position(|d| d.joint == motion.slot(self.design));
             let source = match (drive, &mut next) {
                 (Some(d), _) => Source::Drive(d),
                 (None, Some(_)) if way == Motion::About(2) && self.spun.contains(&j) => continue,
@@ -815,12 +842,40 @@ impl<'a> Machine<'a> {
         })
     }
 
+    fn through(&self, mut motion: MotionRef, x: Num, apply: impl Fn(Num, &Law) -> Num) -> Num {
+        let mut path = Vec::new();
+        for _ in 0..self.followers.len() {
+            let Some(&(i, _)) = self.followers.get(&motion) else {
+                break;
+            };
+            let call = &self.design.couples[i];
+            path.push(&call.law);
+            motion = call.leader;
+        }
+        path.into_iter().rev().fold(x, apply)
+    }
+
     pub(super) fn value(&self, z: &[Num], s: Source) -> Num {
         match s {
             Source::Unknown(i) => z[i],
             Source::Drive(d) => {
                 let d = &self.drives[d];
                 Num::exact(d.from) + Num::exact(d.per) * z[self.size()]
+            }
+            Source::Follower { drive, motion } => {
+                let d = &self.drives[drive];
+                let x = Num::exact(d.from) + Num::exact(d.per) * z[self.size()];
+                self.through(motion, x, |q, law| match law {
+                    Law::Ratio(r) => q * Num::exact(*r),
+                    Law::Table(points) => {
+                        let Some(value) = law.value(q.c) else {
+                            return Num::within(0., f64::INFINITY);
+                        };
+                        let (_, speed) = table_rates(points);
+                        let scale = points.iter().map(|p| p.1.abs()).fold(0., f64::max);
+                        Num::within(value, up(speed * q.spread() + 16. * f64::EPSILON * scale))
+                    }
+                })
             }
             // One without ends moves what is behind it, wherever it stands.
             Source::Free { up_to, .. } if up_to.is_finite() => Num::within(0.0, up_to),
@@ -833,6 +888,18 @@ impl<'a> Machine<'a> {
         match s {
             Source::Unknown(i) => Some((i, Num::ONE)),
             Source::Drive(d) => Some((self.size(), Num::exact(self.drives[d].per))),
+            Source::Follower { drive, motion } => {
+                let rate =
+                    self.through(
+                        motion,
+                        Num::exact(self.drives[drive].per),
+                        |v, law| match law {
+                            Law::Ratio(r) => v * Num::exact(*r),
+                            Law::Table(points) => v * table_rates(points).0,
+                        },
+                    );
+                Some((self.size(), rate))
+            }
             Source::Free { .. } => None,
         }
     }
@@ -858,4 +925,21 @@ impl<'a> Machine<'a> {
         }
         (f, jac)
     }
+}
+
+/// All slopes, including both one-sided slopes at a corner (follower units per leader unit).
+fn table_rates(points: &[(f64, f64)]) -> (Num, f64) {
+    let slopes = points.windows(2).map(crate::mechanism::couple::slope);
+    let (a, b) = slopes.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| {
+        (a.min(s), b.max(s))
+    });
+    let middle = a * 0.5 + b * 0.5;
+    let speed = up(a.abs().max(b.abs()));
+    (
+        Num::within(
+            middle,
+            up((middle - a).max(b - middle) + 8. * f64::EPSILON * speed),
+        ),
+        speed,
+    )
 }

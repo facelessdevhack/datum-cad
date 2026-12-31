@@ -1547,6 +1547,9 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
         report::diagnostics(&result.diagnostics, source);
         if let Some(design) = result.design.as_ref() {
             emit_layout_warnings(design, &emit_roots(result), source);
+            for call in &design.couples {
+                report::line(call.assumption().line());
+            }
         }
         // Report EVERY emitted deliverable with its name and EFFECTIVE process (the
         // per-part `process` if set, else `main`'s default), so the M6 per-part

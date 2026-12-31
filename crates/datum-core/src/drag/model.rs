@@ -105,30 +105,22 @@ impl Drag {
         for open in &mut drag.open {
             *open = if *open <= CLOSED_MM { CLOSED_MM } else { 1e-3 };
         }
-        for e in &drag.walk.tree {
-            let EdgeMotion::Joint { joint, .. } = e.motion else {
-                continue;
-            };
+        for (joint, component) in drag.walk.coordinate_sources(&drag.design) {
             let kind = drag.design.mech_joints[joint].kind;
             let rest = kind.table().support;
-            if rest && !every_rest && !sliding.contains(&joint) {
+            if rest
+                && !every_rest
+                && !sliding.contains(&joint)
+                && !drag.walk.leads(crate::ir::MotionRef { joint, component })
+            {
                 continue;
             }
-            for component in 0..coordinate_count(kind) {
-                if drag
-                    .walk
-                    .coupling(crate::ir::MotionRef { joint, component })
-                    .is_some()
-                {
-                    continue;
-                }
-                let turns = kind.angular(component);
-                drag.unknowns.of.push((joint, component));
-                drag.unknowns.reach.push(drag.walk.reach(joint));
-                drag.unknowns.loops.push(Vec::new());
-                (drag.unknowns.weight).push(if turns { drag.arm } else { 1.0 });
-                (drag.unknowns.cost).push(if rest { REST_COST } else { 1.0 } * MOVE_COST);
-            }
+            let turns = kind.angular(component);
+            drag.unknowns.of.push((joint, component));
+            drag.unknowns.reach.push(drag.walk.reach(joint));
+            drag.unknowns.loops.push(Vec::new());
+            (drag.unknowns.weight).push(if turns { drag.arm } else { 1.0 });
+            (drag.unknowns.cost).push(if rest { REST_COST } else { 1.0 } * MOVE_COST);
         }
         if drag.unknowns.len() == 0 {
             return None;
@@ -156,7 +148,11 @@ impl Drag {
     fn turn_followers_home(&mut self) {
         for f in &self.followers {
             for s in self.design.motion_slots(f.joint) {
-                if !self.design.motion_angular(s) {
+                if !self.design.motion_angular(s)
+                    || self
+                        .walk
+                        .prescribed_turn(&self.design, self.design.motion_ref(s))
+                {
                     continue;
                 }
                 let at = self.given[s].unwrap_or(0.0);
@@ -266,22 +262,28 @@ impl Drag {
     fn find_blocks(&mut self, loops: &[Vec<usize>]) {
         // By joint, the first unknown of each joint it moves with: its own, or those it follows.
         let own = |joint: usize| -> Vec<usize> {
-            let sources = self
-                .walk
-                .followers_of(joint)
-                .flat_map(|c| c.sources().map(|m| m.joint));
-            std::iter::once(joint)
-                .chain(sources)
-                .filter_map(|j| self.unknowns.of.iter().position(|(k, _)| *k == j))
-                .collect()
+            let mut joints = BTreeSet::from([joint]);
+            for c in self.walk.couplings.iter().rev() {
+                if joints.contains(&c.follower.joint) {
+                    joints.extend(c.sources().map(|m| m.joint));
+                }
+            }
+            let first = |j: &usize| self.unknowns.of.iter().position(|(k, _)| k == j);
+            joints.iter().filter_map(first).collect()
         };
         let mut in_loop: Vec<Vec<usize>> = Vec::new();
-        for edges in loops {
+        for (i, edges) in loops.iter().enumerate() {
             let joints = edges.iter().flat_map(|&e| match self.walk.tree[e].motion {
                 EdgeMotion::Joint { joint, .. } => own(joint),
                 EdgeMotion::Fixed(_) => Vec::new(),
             });
-            in_loop.push(joints.collect());
+            let closing = self.walk.cuts[i].joint.filter(|&j| {
+                self.design
+                    .motion_slots(j)
+                    .any(|s| self.walk.leads(self.design.motion_ref(s)))
+                    || self.walk.followers_of(j).any(|c| c.prescribed.is_some())
+            });
+            in_loop.push(joints.chain(closing.into_iter().flat_map(own)).collect());
         }
         // Every component of a joint is in the loops the joint is in.
         let mut loops_of = vec![Vec::new(); self.unknowns.len()];
@@ -523,14 +525,14 @@ impl Drag {
             };
             let per_row = freedom * back;
             let mut moves: BTreeMap<usize, DMatrix<f64>> = BTreeMap::new();
-            self.each_nudged(pose, unknowns, |k, nudged, by| {
+            self.each_nudged(pose, unknowns, |k, step, nudged, _| {
                 for &e in &unknowns.reach[k].edges {
                     let m = self.walk.tree[e].child;
                     let (Some(Some(was)), Some(Some(is))) = (pose.members.get(m), nudged.get(m))
                     else {
                         continue;
                     };
-                    let slope = |is: f64, was: f64| (is - was) / by / unknowns.weight[k];
+                    let slope = |is: f64, was: f64| (is - was) / step / unknowns.weight[k];
                     let moved =
                         (moves.entry(m)).or_insert_with(|| DMatrix::zeros(12, unknowns.len()));
                     for i in 0..3 {

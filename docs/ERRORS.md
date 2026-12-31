@@ -1865,6 +1865,25 @@ middle turn between −80° and 80°, inclusive. A larger turn can have the same
 a smaller one with both outer angles shifted by half a turn. Two slide directions can
 also coincide after a turn. Change the pose or the order of the motions.
 
+#### E0645 — wrong motion or units in `couple` (type check, eval)
+Choose a motion on each joint. Divide follower units by leader units for a ratio,
+or give each point as a pair in leader and follower units, in that order.
+
+#### E0646 — invalid motion table or ratio (eval)
+Use finite values, at least two points in strictly increasing leader order and
+cover the entire leader range without extrapolation. At zero the table must give
+zero within 1e-6 mm or radians. Offset the table to match the drawn pose.
+
+#### E0647 — conflicting motion drivers (eval, mechanism)
+A follower has an `at`, another leader, or a gear or rack already driving it.
+A cycle can also pass through a train. A rail tied by a rack cannot be a
+`couple` follower. Remove the conflicting declaration at the second location.
+To turn the pinion with a couple, leave its rack free to follow.
+
+#### E0648 — redundant motion ratio (mechanism)
+The gears already impose this ratio within 1e-9. Remove the `couple` and keep
+the gear drive. A conflicting ratio prevents the train from turning (`E0529`).
+
 #### E0770 — `screw` operands are not a printed screw and its hole (eval)
 `screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
 receiving part) and the PLACED `printed_thread(…)` (the one fused into the screwed part), moved /
@@ -3759,6 +3778,8 @@ Statics also rejects connectors whose free motion it cannot represent.
 How gears carry a force from one shaft to another is not worked out yet: a
 spring, `spring_stop`, `load`, `drive_torque` or `drive_force` in an assembly
 with a `gear_drive`, or with a `rack_drive` beside a `rail` or `slide`, is refused.
+The same applies to a `couple` because statics
+cannot transfer the force or torque through its prescribed motion.
 Another assembly of the file is not affected.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent

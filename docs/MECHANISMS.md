@@ -78,6 +78,20 @@ A joint call also returns a `JointRef`. For example, bind the rail above with
 `let j = rail(guide, hub, 0mm, 33mm, 0mm);` and refer to its travel as `j.slide_z` (a
 `MotionRef`). A pivot has `turn_z`. A rest has `slide_x`, `slide_y` and `turn_z`.
 
+Use `couple(turn, travel, 8mm / 360deg);` to advance a rail 8 mm per turn.
+For a rise, a rest and a return, use
+`couple(cam.turn_z, lifter.slide_z, [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);`.
+The straight segments meet at corners. Set the pose on the leader.
+The motion is **ASSUMED**. The follower's range still limits travel, and a collision still fails.
+A pinion can pull a rack whose travel leads another motion. A couple can also
+turn the pinion that pulls the rack. Keep the `at` on the independent driver.
+Give the leader a range. A leader whose travel cannot be swept leaves the result
+INDETERMINATE. Dragging the follower uses the slope at the current position.
+A flat stretch holds still. To sample a formula, see `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).
+An assembly with loads or springs and a couple is refused because the effort
+cannot be calculated. Fusion export holds the follower at the solved pose
+and warns about the lost motion (`W0920`). Use `--strict` to refuse that export.
+
 ## Say what it must do
 
 `obligation(<one measurement> <= <value>, fdm)`, also `<`, `>=`, `>`:

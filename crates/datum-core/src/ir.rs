@@ -3166,6 +3166,8 @@ pub struct Design {
     /// Every `rack_drive(rack, pinion)`: a pinion's pivot driven by a `rail_along`'s
     /// travel. Rendered only when non-empty.
     pub rack_drives: Vec<crate::path_rail::RackDrive>,
+    /// Prescribed follower coordinates, in leader-first order.
+    pub couples: Vec<crate::mechanism::couple::Couple>,
     /// Every `gear_drive(a, b)`: two spur gears that turn each other. Rendered only when non-empty.
     pub gear_drives: Vec<crate::gear_drive::GearDrive>,
     /// Every `dovetail_joint(...)` built, in evaluation order (index of
@@ -3465,6 +3467,7 @@ impl std::fmt::Debug for Design {
             mech_joints,
             path_rails,
             rack_drives,
+            couples,
             gear_drives,
             dovetails,
             check_view: _,
@@ -3571,6 +3574,9 @@ impl std::fmt::Debug for Design {
         }
         if !rack_drives.is_empty() {
             d.field("rack_drives", rack_drives);
+        }
+        if !couples.is_empty() {
+            d.field("couples", couples);
         }
         if !gear_drives.is_empty() {
             d.field("gear_drives", gear_drives);

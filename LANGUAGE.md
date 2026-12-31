@@ -2670,12 +2670,9 @@ See `examples/text_label.datum`.
 
 ## 9. Contracts and connectors
 
-These calls take **positional arguments only**. They can all be written as statements.
-`provide` returns the interface it registers (`let seat = provide(...);`). The mechanism joints
-`pivot`, `slide`, `rail`, `rail_along` and `rest` return a `JointRef` (§9.5).
-
-Every call of a builder function makes a new shape: bind a feature once with `let` and use that name
-both where it is cut or fused into its part and in the connector (else `E0368` / `W0368`).
+Use positional arguments. All calls work as statements. `provide` returns the interface.
+Mechanism joints return a `JointRef` (§9.5). Each builder call makes a new shape.
+Bind a feature once for both the solid and connector (`E0368` / `W0368`).
 
 | Form | Arity | Argument types | Notes |
 |---|---|---|---|
@@ -2697,6 +2694,7 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
 | `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
 | `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the travel along the rack ROLLS the pinion on it; it holds nothing (§9.5) |
+| `couple(leader, follower, law)` | 3 | `MotionRef`, `MotionRef`, ratio or list of pairs | one follows the other, it holds nothing (§9.5) |
 | `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
@@ -3993,6 +3991,51 @@ A MACHINE is written as parts in their own frames joined by connectors and compo
 someone thought to write down). `datum assembly` then places every part, proves it held, proves
 the mechanism moves, proves it can be mounted and writes the mounting instructions; `datum export`
 writes one global STEP per emitted assembly and one print file per distinct part.
+
+**`couple(leader, follower, law)`** makes one motion follow another. A joint with
+a single motion can stand for that motion. For a joint with several, select one field.
+Both coordinates start at zero in the drawn pose. Use a ratio in follower units per
+leader unit, for example `couple(turn, travel, 8mm / 360deg);` for a leadscrew.
+Two lengths or two angles take a scalar such as `-0.8`. A rail driving a pivot
+takes an angle per length. A table gives the follower position at each leader position.
+Set the pose on the leader. The motion is **ASSUMED**. The parts still have to be
+held, clear one another and stay in range.
+
+```datum
+couple(cam.turn_z, lifter.slide_z,
+       [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);
+```
+
+A follower's range limits its motion. A follower may drive other motions, but
+cannot have an `at` or a second driver. The two motions belong to one assembly.
+A pinion can pull a rail that leads a couple. Its table covers the travel the
+pinion actually gives the rail. In the other direction, a couple may turn an
+independent pinion that pulls one or more racks. A rail tied by a rack cannot
+also be a prescribed follower. Cycles through a train are errors.
+
+A table corner is a sweep boundary even through other tables, gears and racks. A sweep whose travel cannot be bounded is INDETERMINATE.
+An unswept leader needs a range. This includes a single selected motion on a
+`rest`. Without a sweep its travel is INDETERMINATE. A pivot keeps its whole
+turns through a closed loop, both as leader and as follower. For example, 270°
+of a leadscrew with 8 mm pitch advances 6 mm. When the geometry sample budget
+runs out, a table peak past a follower limit still fails. Intervals whose
+corner positions cannot be resolved by subdivision remain INDETERMINATE.
+
+For gears that already turn each other, omit the couple even if the ratio agrees.
+Statics cannot transfer forces through a couple. Loads, springs and effort checks
+in the same assembly are refused (`E0841`).
+
+Give at least two points with strictly increasing first coordinates. Cover the whole
+travel including zero. The interpolated position at zero must be within 0.000001 mm
+or radians of zero. At an endpoint, a rounding difference within the range
+tolerance (0.000001 mm or radians) takes the endpoint value. Between points
+the motion is linear, so the lifter above rests
+from 90° to 180°. Each change of slope is a corner, even in a table sampled from a
+smooth formula. For example, sample a cosine lift at whole degrees including 360°.
+
+```datum
+couple(cam, lifter, [(i * 1deg, 6mm * (1 - cos(i * 1deg))) for i in 0..361]);
+```
 
 **`screw(hole, thread [, turning(…)])`** — a PRINTED screw in a printed thread. The operands are the PLACED
 features: the `printed_thread_hole(d, p, depth)` cutter that was cut from the receiving part and

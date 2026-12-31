@@ -760,6 +760,13 @@ pub fn lower_joints<B: GeometryBackend>(
         member_occ,
         names,
     };
+    for call in datum_core::mechanism::couple::in_assembly(design, &s.graph) {
+        let motion = call.assumption().what;
+        cx.diagnostics.push(Diagnostic::warning(
+                format!("the {motion} from `couple` is lost in the export. The follower is fixed at its solved pose"),
+                call.span,
+            ).with_code("W0920"));
+    }
     let mut sx = Sx { cx };
     let one = |d: Diagnostic| vec![d];
     // Members, base first: each one's parent edge places it.
@@ -1056,15 +1063,20 @@ fn member_joint<B: GeometryBackend>(
             _ => (sx.identity()?, sx.identity()?),
         }
     };
-    if matches!(conn.kind, ConnectorKind::Flexure { .. }) {
-        let span = conn.span;
-        sx.cx.diagnostics.push(
-            Diagnostic::warning(
-                "living hinge is frozen at its solved angle and curved translation",
-                span,
-            )
-            .with_code("W0920"),
-        );
+    let coupled = conn
+        .kind
+        .mech_joint()
+        .is_some_and(|j| design.couples.iter().any(|c| c.follower.joint == j));
+    if coupled || matches!(conn.kind, ConnectorKind::Flexure { .. }) {
+        if !coupled {
+            sx.cx.diagnostics.push(
+                Diagnostic::warning(
+                    "living hinge is frozen at its solved angle and curved translation",
+                    conn.span,
+                )
+                .with_code("W0920"),
+            );
+        }
         let relative = p_base.inverse().compose(&p_placed);
         let fb = sx.constant_frame(&relative)?;
         let fp = sx.identity()?;
@@ -1083,7 +1095,12 @@ fn member_joint<B: GeometryBackend>(
                 limits: None,
                 turn: None,
                 connector: Some(ei),
-                note: "living hinge at its solved pose".into(),
+                note: if coupled {
+                    "coupled follower at its solved pose"
+                } else {
+                    "living hinge at its solved pose"
+                }
+                .into(),
                 labels: [iface_label(design, conn.a), iface_label(design, conn.b)],
             },
         );

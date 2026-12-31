@@ -1726,3 +1726,20 @@ fn a_labelled_plate_is_strictly_parametric_as_documents() {
     let resume = read(&out.join("plate.plate.fusion.resume.ts"));
     assert!(resume.len() > 30_000, "{}", resume.len());
 }
+
+#[test]
+fn couple_fusion_warns_and_strict_writes_nothing() {
+    let dir = tmp("couple");
+    let source = example("geneva.datum");
+    let out = dir.join("out");
+    let (code, _, stderr) = export(&source, &out, &["--strict"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("E0920") && !out.exists(), "{stderr}");
+    let (code, _, stderr) = export(&source, &out, &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains("W0920") && stderr.contains("motion of step with turn"),
+        "{stderr}"
+    );
+    assert!(out.is_dir());
+}

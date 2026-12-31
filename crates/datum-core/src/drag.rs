@@ -353,27 +353,21 @@ impl Drag {
         self.walk.couple(&self.design, &mut q)?;
         let members = self.walk.place(&self.design, &q);
         for f in &self.followers {
-            if self.walk.followers_of(f.joint).next().is_some()
-                && self.design.mech_joints[f.joint]
-                    .kind
-                    .table()
-                    .motions()
-                    .len()
-                    == 1
+            let driven = |m| self.walk.coupling(m).is_some() || self.walk.leads(m);
+            if self
+                .design
+                .motion_slots(f.joint)
+                .all(|s| driven(self.design.motion_ref(s)))
             {
                 continue;
             }
             let before = near.and_then(|n| n.get(f.joint));
             if let Some(read) = self.read(f, &members, before.map(Vec::as_slice)) {
                 for (component, (v, x)) in q[f.joint].iter_mut().zip(read).enumerate() {
-                    if self
-                        .walk
-                        .coupling(MotionRef {
-                            joint: f.joint,
-                            component,
-                        })
-                        .is_none()
-                    {
+                    if !driven(MotionRef {
+                        joint: f.joint,
+                        component,
+                    }) {
                         *v = x;
                     }
                 }
@@ -426,7 +420,7 @@ impl Drag {
         let mut rows = Vec::new();
         for c in &self.walk.cuts {
             rows.clear();
-            FastWalk::cut_residuals(c, &members, &mut rows);
+            self.walk.loop_rows(&self.design, c, q, &members, &mut rows);
             out.push(rows.iter().fold(0.0, |m: f64, v| m.max(v.abs())));
         }
         out
@@ -484,7 +478,15 @@ impl Drag {
     /// part where it is: coordinates read from frames are all within half a turn of 0.
     pub fn turns_next_to(&self, coordinates: &mut Coordinates, near: &Coordinates) {
         let joints = coordinates.iter_mut().zip(near);
-        for (joint, (q, near)) in self.design.mech_joints.iter().zip(joints) {
+        for (j, (joint, (q, near))) in self.design.mech_joints.iter().zip(joints).enumerate() {
+            if self
+                .design
+                .couples
+                .iter()
+                .any(|c| c.follower.joint == j || c.leader.joint == j)
+            {
+                continue;
+            }
             for (c, (v, near)) in q.iter_mut().zip(near).enumerate() {
                 if joint.kind.angular(c) {
                     *v = near + wrap_angle(*v - near);

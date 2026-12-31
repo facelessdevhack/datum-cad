@@ -66,7 +66,10 @@ pub fn check_roots(
     source: &SourceMap,
     mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
 ) -> Checked {
-    if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
+    if design.couples.is_empty()
+        && design.spring_sites.is_empty()
+        && !datum_core::spring_statics::requested(design)
+    {
         return NOTHING;
     }
     let orders = mounting.map(|(joints, gate)| Orders::new(design, roots, joints, gate));
@@ -334,13 +337,16 @@ pub fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool
     } else {
         2
     };
-    graph.parts.len() >= least && datum_core::spring_statics::has_forces(scoped, graph)
+    graph.parts.len() >= least
+        && (datum_core::spring_statics::has_forces(scoped, graph)
+            || !datum_core::mechanism::couple::assumptions(scoped, graph).is_empty())
 }
 
 /// Whether a measured root has anything to report: its spring poses, its forces, its motion.
 fn has_report(scoped: &Design, springs: &SpringCollisionReport, motion: &MotionReport) -> bool {
     let settled = datum_core::spring_statics::requested(scoped);
-    !(springs.poses.is_empty()
+    !(scoped.couples.is_empty()
+        && springs.poses.is_empty()
         && springs.diagnostics.is_empty()
         && !motion.statics.applies()
         && motion.sweeps.is_empty()
@@ -515,7 +521,7 @@ impl RootReport<'_> {
             crate::report::line(format_args!("Springs in emitted pose #{}:", self.index + 1));
         }
         crate::print_teeth(self.scoped, self.graph, self.motion, source);
-        let ways = match self.motion.sweeps.is_empty() {
+        let ways = match self.motion.sweeps.is_empty() && self.scoped.couples.is_empty() {
             true => Vec::new(),
             false => crate::print_motion(self.scoped, self.graph, self.motion, self.emit),
         };
@@ -554,7 +560,10 @@ pub fn prefill_for(
     root: Option<ShapeId>,
     mounting: (&JointReport, &[(usize, InsertionOrder)]),
 ) -> Option<Prefill> {
-    if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
+    if design.couples.is_empty()
+        && design.spring_sites.is_empty()
+        && !datum_core::spring_statics::requested(design)
+    {
         return None;
     }
     // `check_roots`'s roots, `several` and index (the first emit of the root).

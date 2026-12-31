@@ -122,6 +122,7 @@ const MAX_SETTLED_SWEEPS: usize = 8;
 pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
 mod along;
+mod coupled;
 pub mod drives;
 pub(crate) mod effort;
 mod free;
@@ -329,10 +330,7 @@ impl MotionReport {
     }
 }
 
-/// Whether a joint's value is past an end of its range (mm or rad), the solver's rounding aside.
-fn outside(v: f64, (lo, hi): (f64, f64)) -> bool {
-    v < lo - 1e-6 || v > hi + 1e-6
-}
+use crate::mechanism::outside_range as outside;
 
 /// The placements of every member with the driver of `route` at `v` (`None` when the linkage is
 /// not known to get there: [`crate::mechanism::PoseSolution::reached`]).
@@ -1340,6 +1338,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         // The free pivots some sweep turns (their angle differs from the build pose's at a
         // sample): moved with a swept joint, so their turn is checked with it.
         let mut free_turned = vec![false; design.mech_joints.len()];
+        let mut swept_motions = std::collections::BTreeSet::new();
         // Every sweep's rigid half in sweep order, with its spring half (`None`: on the side
         // lane, merged at the end).
         let mut sweeps: Vec<(Sweep, Option<SpringSweep>)> = Vec::new();
@@ -1413,7 +1412,13 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             // The other ranged joints stay at their pose.
             let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
             for &k in &ranged {
-                if finished.is_some() || moved_with.contains(&k) {
+                if finished.is_some()
+                    || moved_with.contains(&k)
+                    || design
+                        .couples
+                        .iter()
+                        .any(|c| c.follower == design.motion_ref(k))
+                {
                     continue;
                 }
                 // (Its `at` says which turn it is on, what is read off the parts does not.)
@@ -1491,7 +1496,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 pairs: Vec::new(),
                 gaps: Vec::new(),
                 fitted_gaps: Vec::new(),
-                out_of_range: Vec::new(),
+                out_of_range: drive.range_failures,
                 partly: Vec::new(),
                 unsolved: Vec::new(),
                 unsettled: Vec::new(),
@@ -1511,6 +1516,21 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                         .map(|_| crate::mechanism::values_of(design, graph, solved, &geared))
                 })
                 .collect();
+            if !design.couples.is_empty() {
+                swept_motions.insert(design.motion_ref(slot));
+                for call in &design.couples {
+                    let m = call.leader;
+                    let mut seen = values
+                        .iter()
+                        .flatten()
+                        .filter_map(|row| row.get(m.joint)?.as_ref()?.get(m.component));
+                    if let Some(first) = seen.next() {
+                        if seen.any(|x| (x - first).abs() > 1e-9) {
+                            swept_motions.insert(m);
+                        }
+                    }
+                }
+            }
             let running =
                 drives::running_values((design, &geared), slot, &qs, &values, &base_values);
             if design.motion_coordinate(slot).at.is_none() {
@@ -1536,10 +1556,21 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     else {
                         continue;
                     };
-                    if outside(x, (lo_k, hi_k))
-                        && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
-                    {
-                        sweep.out_of_range.push((k, *q, x));
+                    if outside(x, (lo_k, hi_k)) {
+                        let previous = sweep.out_of_range.iter_mut().find(|(kk, _, _)| *kk == k);
+                        if let Some(hit) = previous {
+                            let excess = |v: f64| (lo_k - v).max(v - hi_k);
+                            if design
+                                .couples
+                                .iter()
+                                .any(|c| c.follower == design.motion_ref(k))
+                                && excess(x) > excess(hit.2)
+                            {
+                                *hit = (k, *q, x);
+                            }
+                        } else {
+                            sweep.out_of_range.push((k, *q, x));
+                        }
                     }
                 }
             }
@@ -1814,6 +1845,23 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         // Only the free pivots no sweep turned stay unchecked.
         let told = |k: usize| report.unturned.iter().any(|u| u.0 == k);
         (report.unswept_free).retain(|&k| !free_turned[k] && !told(k));
+        for call in crate::mechanism::couple::in_assembly(design, graph) {
+            if swept_motions.contains(&call.leader) {
+                swept_motions.insert(call.follower);
+            } else if !design.couples.iter().any(|c| c.follower == call.leader) {
+                let j = call.leader.slot(design);
+                let why = format!(
+                    "{} was not swept. Give {} a range to check the travel of {}",
+                    call.names[0], call.names[0], call.names[1]
+                );
+                if !report.unturned.iter().any(|(_, msg)| msg == &why) {
+                    report.unturned.push((j, why));
+                    if !report.unswept.contains(&j) {
+                        report.unswept.push(j);
+                    }
+                }
+            }
+        }
         report.independent = report.sweeps.len();
         for p in report.sweeps.iter_mut().flat_map(|s| s.pairs.iter_mut()) {
             if p.status != Status::Pass {
@@ -3198,12 +3246,18 @@ fn certify(
             else {
                 continue;
             };
+            // If two material points meet, their paths in the common frame together
+            // cover both endpoint gaps. Clipping and overlap still need relative travel.
+            let along = sampler.along(&a, &b);
+            if m.rel.is_some() && along.is_some_and(|path| x + y > path.approach) {
+                continue;
+            }
             let across = m.rel.map_or(
                 Across {
                     travel: None,
                     resolved: false,
                 },
-                |rm| Across::of(mbox, (&ra, &rm, &rb), sampler.along(&a, &b)),
+                |rm| Across::of(mbox, (&ra, &rm, &rb), along),
             );
             let is_coarse = coarse(&a, &m, &b);
             if let Some(t) = across.travel {

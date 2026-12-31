@@ -12,7 +12,7 @@ use super::{
     Coordinates, Drag, Follower, Grab, Pose, Row, Scope, Sight, Unknowns, DEPENDENT, RANGE_SLACK,
 };
 use crate::assembly::Transform;
-use crate::mechanism::{jacobian, levenberg_marquardt, FastWalk, FD_STEP};
+use crate::mechanism::{jacobian, levenberg_marquardt, FD_STEP};
 
 /// A joint this near to the end of its range stands at the end.
 pub(super) const AT_END: f64 = 1e-6;
@@ -73,27 +73,53 @@ pub(super) struct Linear {
 }
 
 impl Drag {
-    /// Go through the arrangements with one unknown after the other moved a little.
+    /// Tangent in each coordinate per unit of the independent coordinate `of`.
+    fn rates(&self, at: &Pose, of: (usize, usize)) -> Option<Coordinates> {
+        let mut rates = crate::mechanism::drawn(&self.design);
+        rates[of.0][of.1] = 1.;
+        for c in &self.walk.couplings {
+            let rate = c
+                .tangent(&self.design, &at.coordinates, &rates)
+                .unwrap_or(0.);
+            *c.follower.get_mut(&mut rates)? = rate;
+        }
+        Some(rates)
+    }
+
+    /// The geometry is differenced along the tangent of the current segment.
     pub(super) fn each_nudged(
         &self,
         at: &Pose,
         unknowns: &Unknowns,
-        mut seen: impl FnMut(usize, &[Option<Transform>], f64),
+        mut seen: impl FnMut(usize, f64, &[Option<Transform>], Option<&Coordinates>),
     ) {
         let mut q = at.coordinates.clone();
         let mut members = at.members.clone();
         for (k, (&of, reach)) in unknowns.of.iter().zip(&unknowns.reach).enumerate() {
-            for by in [FD_STEP, -FD_STEP] {
-                let both = (&at.members[..], &mut members[..]);
-                if self
-                    .walk
-                    .nudged(&self.design, &mut q, (of, reach, by), both, |m| {
-                        seen(k, m, by)
-                    })
-                {
-                    break;
+            let both = (&at.members[..], &mut members[..]);
+            if self.walk.couplings.is_empty() {
+                self.walk
+                    .nudged(&self.design, &mut q, (of, reach, FD_STEP), both, |m| {
+                        seen(k, FD_STEP, m, None)
+                    });
+                continue;
+            }
+            let Some(rates) = self.rates(at, of) else {
+                continue;
+            };
+            let scale = rates.iter().flatten().map(|v| v.abs()).fold(1., f64::max);
+            if !scale.is_finite() {
+                continue;
+            }
+            let step = FD_STEP / scale;
+            for ((row, base), ds) in q.iter_mut().zip(&at.coordinates).zip(&rates) {
+                for ((v, x), d) in row.iter_mut().zip(base).zip(ds) {
+                    *v = x + d * step;
                 }
             }
+            self.walk.sample_edges(&self.design, &q, reach, both, |m| {
+                seen(k, step, m, Some(&rates))
+            });
         }
     }
 
@@ -103,7 +129,8 @@ impl Drag {
         // By equation, the cut it is of.
         let mut of_cut = Vec::new();
         for (cut, c) in self.walk.cuts.iter().enumerate() {
-            FastWalk::cut_residuals(c, &at.members, &mut now);
+            self.walk
+                .loop_rows(&self.design, c, &at.coordinates, &at.members, &mut now);
             of_cut.resize(now.len(), cut);
         }
         let of = (&unknowns.of[..], &unknowns.reach[..]);
@@ -139,7 +166,7 @@ impl Drag {
             })
             .collect();
         if !followers.is_empty() {
-            self.each_nudged(at, unknowns, |k, members, by| {
+            self.each_nudged(at, unknowns, |k, by, members, rates| {
                 for f in &followers {
                     let before = &at.coordinates[f.joint];
                     let Some(moved) = self.read(f, members, Some(before)) else {
@@ -151,7 +178,16 @@ impl Drag {
                         .zip(moved.iter().zip(before))
                     {
                         if let Some(row) = out.get_mut(&s) {
-                            let slope = (v - value) / by * self.weight(s);
+                            let m = self.design.motion_ref(s);
+                            if unknowns.of.contains(&(m.joint, m.component)) {
+                                continue;
+                            }
+                            let change = rates
+                                .filter(|_| self.walk.coupling(m).is_some())
+                                .and_then(|r| m.get(r))
+                                .copied()
+                                .unwrap_or((v - value) / by);
+                            let slope = change * self.weight(s);
                             if slope.abs() > ROUNDING {
                                 row[k] = slope / unknowns.weight[k];
                             }
@@ -244,7 +280,13 @@ impl Drag {
         }
 
         // Less than that is what the solver leaves of nothing.
-        if x.amax() < STILL {
+        if x.amax() < STILL
+            && (self.design.couples.is_empty()
+                || linear
+                    .joints
+                    .values()
+                    .all(|row| (row * &x)[0].abs() < STILL))
+        {
             return Err(by);
         }
         let before = goal.left(at);
@@ -270,9 +312,9 @@ impl Drag {
             member.map(|m| Vector3::from(m.apply(grab.point)))
         };
         let was = place(&at.members);
-        self.each_nudged(at, unknowns, |k, members, by| {
+        self.each_nudged(at, unknowns, |k, step, members, _| {
             if let (Some(is), Some(was)) = (place(members), was) {
-                let moved = (is - was) / by;
+                let moved = (is - was) / step;
                 let sure = moved.map(|v| if v.abs() > ROUNDING { v } else { 0.0 });
                 slope.set_column(k, &(sure / unknowns.weight[k]));
             }
@@ -296,9 +338,14 @@ impl Drag {
         for &j in &scope.joints {
             if let Some((low, high)) = self.range(j) {
                 let after = after(j);
-                if after <= low + AT_END {
+                let snap = if self.walk.leads(self.design.motion_ref(j)) {
+                    0.0
+                } else {
+                    AT_END
+                };
+                if after <= low + snap {
                     held.insert(j, low);
-                } else if after >= high - AT_END {
+                } else if after >= high - snap {
                     held.insert(j, high);
                 }
             }
