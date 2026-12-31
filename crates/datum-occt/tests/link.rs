@@ -156,3 +156,28 @@ fn main() {
     assert_eq!(r.status, Status::Pass, "{r:?}");
     assert!((r.play.expect("measured") - 0.15).abs() < 0.01, "{r:?}");
 }
+
+#[test]
+fn moving_body_carries_a_rigid_link_with_no_relative_coordinate() {
+    let src = r#"
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let base = box(8mm,6mm,2mm);
+    let carriage = move(box(2mm,4mm,2mm),0mm,0mm,3mm);
+    let load = move(box(2mm,4mm,2mm),20mm,0mm,3mm);
+    let m = cylinder(1mm,1mm,datum_z());
+    let a = provide(base.first, Fit { d: 1mm },m);
+    let b = provide(carriage.b, Fit { d: 1mm },m);
+    let c = provide(load.c, Fit { d: 1mm },m);
+    rail(a,b,0mm,3mm,0mm);
+    assume(link(b,c),"attached to carriage");
+    emit assembly(base,carriage,load);
+}
+"#;
+    let d = datum_core::pipeline::compile(src).design.expect("design");
+    let graph = build_graph(&d);
+    let report = datum_core::motion_check::check_motion(&d, &graph, &mut OcctBackend::new());
+    let sweep = &report.sweeps[0];
+    assert!(sweep.moved_with.contains(&1), "{sweep:?}");
+}

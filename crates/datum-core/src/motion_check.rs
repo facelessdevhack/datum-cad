@@ -1464,20 +1464,31 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                         .map(|_| crate::mechanism::values_of(design, graph, solved, &geared))
                 })
                 .collect();
-            for (k, spec) in design.mech_joints.iter().enumerate() {
-                if !matches!(spec.kind, MechKind::Motions(_)) || sweep.moved_with.contains(&k) {
-                    continue;
-                }
-                let Some(Some(base)) = base_values.get(k) else {
+            // A rigid tie has no changing coordinate. Its ends still move.
+            for edge in &graph.edges {
+                let crate::ir::ConnectorKind::Motions { joint, .. } =
+                    design.connectors[edge.connector].kind
+                else {
                     continue;
                 };
-                let moved = values
-                    .iter()
-                    .flatten()
-                    .filter_map(|row| row.get(k)?.as_ref())
-                    .any(|v| v.iter().zip(base).any(|(x, y)| (x - y).abs() > 1e-7));
+                if sweep.moved_with.contains(&joint) {
+                    continue;
+                }
+                let moved = poses.iter().any(|(placed, pose)| {
+                    placed.is_some()
+                        && [edge.a, edge.b].into_iter().any(|m| {
+                            let (Some(home), Some(now)) =
+                                (base_solved.placement(m), pose.placement(m))
+                            else {
+                                return true;
+                            };
+                            let delta = home.inverse().compose(&now);
+                            delta.distance_from_origin() > 1e-7
+                                || !delta.rot_is_identity_within(1e-7)
+                        })
+                });
                 if moved {
-                    sweep.moved_with.push(k);
+                    sweep.moved_with.push(joint);
                 }
             }
             let running = drives::running_values((design, &geared), j, &qs, &values, &base_values);

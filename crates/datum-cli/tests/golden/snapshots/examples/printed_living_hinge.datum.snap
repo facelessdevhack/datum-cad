@@ -3,11 +3,12 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/printed_living_hinge.datum
 exit: 0
-stdout: 223 bytes, sha256 1fc0be27de5136c348d9deb64733d311873d5761448061e41d81db68450ae64a
+stdout: 293 bytes, sha256 6efa58649e0f631e0a608e66870ca8cbddc477f385ceff67237f3f67db4964e1
 stderr: 166 bytes, sha256 7c19a46cab93a26d43d73dacbaeb14d11cd713a6fcc7e03ebd29d27327e6d02c
 ----- stdout -----
 OK: clip [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for clip (fdm)
+NOT CHECKED: spring_torque(hinge) >= 14N * 1mm (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
   at examples/printed_living_hinge.datum:18:5-55

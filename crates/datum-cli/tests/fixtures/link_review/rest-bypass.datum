@@ -1,0 +1,17 @@
+struct Pin { d: Length }
+fn pin(d: Length, z: Length, h: Length) -> Solid { return move(cylinder(d, h, datum_z()), 0mm, 0mm, z); }
+fn m() -> Part {
+    let base = fuse(move(box(60mm, 30mm, 5mm), -15mm, -15mm, 0mm), pin(4mm, 0mm, 11mm), move(box(3mm, 3mm, 20mm), 40mm, -14mm, 0mm));
+    let lever = cut(move(box(30mm, 8mm, 5mm), -4mm, -4mm, 5.5mm), pin(4.6mm, 0mm, 20mm));
+    let head = pin(9mm, 11mm, 2mm);
+    pivot(provide(base.axle, Pin { d: 4mm }, pin(4mm, 5mm, 6mm)), provide(lever.bore, Pin { d: 4.6mm }, pin(4.6mm, 5mm, 6mm)), 0deg, 60deg);
+    glue(provide(base.top, Pin { d: 4mm }, pin(4mm, 11mm, 1mm)), provide(head.under, Pin { d: 4mm }, pin(4mm, 11mm, 1mm)));
+    obligation(clearance(lever, base) >= 0.1mm, fdm);
+    let floor = move(box(70mm,40mm,3mm), -17mm,-17mm,-3mm);
+    let fa = provide(floor.surface, Pin { d: 1mm }, pin(1mm,0mm,1mm));
+    let bb = provide(base.foot, Pin { d: 1mm }, pin(1mm,0mm,1mm));
+    rest(fa,bb);
+    assume(link(fa,bb), "only the clamp locates the base laterally");
+    return assembly(floor, base, lever, head);
+}
+fn main() { process fdm; emit m(); }

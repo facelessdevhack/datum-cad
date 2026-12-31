@@ -16,6 +16,7 @@ pub enum Stage {
     Verify,
     Assembly,
     Write,
+    Proof,
 }
 
 pub struct Review {
@@ -52,7 +53,13 @@ impl Review {
         self.code = combine_exit(self.code, status_exit(status));
     }
 
-    fn holds(&mut self, design: &Design, graph: &AssemblyGraph, source: &SourceMap, stage: Stage) {
+    fn holds(
+        &mut self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        source: &SourceMap,
+        stage: Stage,
+    ) -> retention::Support {
         let mut old = None;
         for e in &graph.edges {
             let ci = e.connector;
@@ -129,6 +136,7 @@ impl Review {
                 why: Some(why.to_owned()),
             });
         }
+        old.unwrap_or_default().support(design, graph)
     }
 
     fn measure(
@@ -138,14 +146,23 @@ impl Review {
         source: &SourceMap,
         stage: Stage,
         backend: &mut impl datum_core::geom::GeometryBackend,
+        support: &retention::Support,
     ) {
-        for t in retention::test_links(design, graph, backend) {
+        for t in retention::test_links_on(design, graph, backend, support) {
             self.include(t.status);
             if t.status == Status::Pass {
                 self.points.push(OpenPoint {
-                    kind: OpenKind::Tested,
+                    kind: if t.basis == Basis::Assumed {
+                        OpenKind::Assumed
+                    } else {
+                        OpenKind::Tested
+                    },
                     what: t.what,
-                    why: Some(t.detail),
+                    why: Some(if t.basis == Basis::Assumed {
+                        format!("{} if the assumed supports hold", t.detail)
+                    } else {
+                        t.detail
+                    }),
                 });
             } else {
                 let span = design.connectors[t.connector].span;
@@ -158,7 +175,7 @@ impl Review {
                 report::diagnostics(&[d], source);
             }
         }
-        if stage == Stage::Assembly {
+        if matches!(stage, Stage::Assembly | Stage::Proof) {
             return;
         }
         let view = datum_core::mechanism::check_view(design);
@@ -224,17 +241,18 @@ pub fn review(design: &Design, roots: &[ShapeId], source: &SourceMap, stage: Sta
         } else {
             roots.iter().copied().map(Some).collect()
         };
-        for root in scoped {
+        for (index, root) in scoped.into_iter().enumerate() {
+            let start = review.points.len();
             let design = datum_core::joint::scoped_design(design, root);
             let graph = assembly::build_graph(&design);
             if !involved(&design, &graph) {
                 continue;
             }
-            review.holds(&design, &graph, source, stage);
+            let support = review.holds(&design, &graph, source, stage);
             if stage != Stage::Check {
                 #[cfg(feature = "occt")]
                 crate::kernel::with_check_backend(|b| {
-                    review.measure(&design, &graph, source, stage, b)
+                    review.measure(&design, &graph, source, stage, b, &support)
                 });
                 #[cfg(not(feature = "occt"))]
                 review.measure(
@@ -243,7 +261,13 @@ pub fn review(design: &Design, roots: &[ShapeId], source: &SourceMap, stage: Sta
                     source,
                     stage,
                     &mut datum_core::geom::StubBackend::new(),
+                    &support,
                 );
+            }
+            if roots.len() > 1 {
+                for point in &mut review.points[start..] {
+                    point.what = format!("emit #{}: {}", index + 1, point.what);
+                }
             }
         }
         review
@@ -272,74 +296,38 @@ pub fn assess(
             });
         }
     }
-    if stage != Stage::Check || checks.proven {
-        let count = datum_core::unjoined::unjoined(design, roots)
-            .not_checked
-            .len();
-        if count > 0 {
+    let unjoined = datum_core::unjoined::unjoined(design, roots);
+    for &ci in unjoined.not_checked.union(&unjoined.joins_nothing) {
+        let conn = &design.connectors[ci];
+        found.points.push(OpenPoint {
+            kind: OpenKind::NotChecked,
+            what: format!(
+                "{} #{} whose parts are not emitted together",
+                conn.kind.name(),
+                ci
+            ),
+            why: None,
+        });
+    }
+    if (!checks.obligations && !checks.proven) || stage == Stage::Check {
+        let placed = datum_core::position::judge(design, roots);
+        for (i, o) in design.obligations.iter().enumerate() {
+            if placed
+                .get(&i)
+                .is_some_and(|r| r.status != Status::Indeterminate)
+            {
+                continue;
+            }
             found.points.push(OpenPoint {
                 kind: OpenKind::NotChecked,
-                what: format!("{count} connector(s) whose parts are not emitted together"),
-                why: None,
+                what: o.description.clone(),
+                why: Some("deferred requirement".into()),
             });
         }
     }
-    if !checks.obligations || (checks.proven && stage == Stage::Check) {
-        let count = design
-            .obligations
-            .len()
-            .saturating_sub(crate::gate::placed(design, roots).results.len());
-        if count > 0 {
-            found.points.push(OpenPoint {
-                kind: OpenKind::NotChecked,
-                what: format!("{count} deferred requirement(s)"),
-                why: None,
-            });
-        }
-    }
-    if checks.proven {
-        if !found.points.is_empty() {
-            found.include(Status::Indeterminate);
-        }
-        if checks.obligations && matches!(stage, Stage::Write | Stage::Assembly) {
-            found.code = combine_exit(found.code, clearance(design, roots, source));
-        }
+    if checks.proven && !found.points.is_empty() {
+        found.include(Status::Indeterminate);
     }
     report::open(&found.points);
     found.code
-}
-
-fn clearance(design: &Design, roots: &[ShapeId], source: &SourceMap) -> ExitCode {
-    use datum_core::ir::Metric;
-    let ordinary = |o: &datum_core::ir::Obligation| {
-        o.predicate
-            .as_ref()
-            .is_some_and(|p| matches!(p.metric, Metric::Clearance | Metric::Interference))
-    };
-    if !design.obligations.iter().any(ordinary) {
-        return ExitCode::SUCCESS;
-    }
-    let mut view = design.clone();
-    view.obligations.retain(ordinary);
-    let options = datum_core::discharge::DischargeOptions::on_emitted(roots.to_vec());
-    #[cfg(feature = "occt")]
-    let measured = crate::kernel::with_check_backend(|b| {
-        datum_core::discharge::discharge_with_check_view(&view, b, &options)
-    });
-    #[cfg(not(feature = "occt"))]
-    let measured = datum_core::discharge::discharge_with_check_view(
-        &view,
-        &mut datum_core::geom::StubBackend::new(),
-        &options,
-    );
-    if measured.status() != Status::Pass {
-        crate::requirements::print_obligation_results(
-            &view,
-            &measured,
-            source,
-            crate::requirements::Within::Export,
-            &[],
-        );
-    }
-    status_exit(measured.status())
 }

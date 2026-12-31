@@ -341,3 +341,46 @@ fn a_link_on_a_longer_path_checks_each_limit() {
     let p = datum_core::assembly::solve(&d, &datum_core::assembly::build_graph(&d));
     assert!((p.coords[1][0] - 1.).abs() < 1e-7, "{p:?}");
 }
+
+#[test]
+fn two_slides_close_at_the_intersection_of_their_axes() {
+    // The X slide allows any X at Y = 0. The shifted Y slide fixes X = 2.
+    let r = compile(&pair(
+        r#"
+        let shifted = move(mark,2mm,0mm,0mm);
+        link(a,b,slide_x());
+        link(provide(base.cross,Fit { d: 1mm },shifted), b,slide_y());
+    "#,
+    ));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let design = r.design.expect("design");
+    let graph = datum_core::assembly::build_graph(&design);
+    let at = datum_core::assembly::solve(&design, &graph)
+        .placement(1)
+        .expect("top");
+    assert!(
+        (at.trans[0] - 2.).abs() < 1e-6 && at.trans[1].abs() < 1e-6,
+        "{at:?}"
+    );
+}
+
+#[test]
+fn a_complete_parallel_attachment_can_also_be_on_a_moving_body() {
+    let source = pair(
+        r#"
+        rail(a,b,0mm,3mm,0mm);
+        let third = move(box(4mm,5mm,1mm),0mm,0mm,3mm);
+        let first = provide(top.pad,Fit {d:1mm},mark);
+        let second = provide(third.foot,Fit {d:1mm},mark);
+        glue(first,second);
+        assume(link(first,second),"optional clamp");
+    "#,
+    )
+    .replace("assembly(base, top)", "assembly(base, top,third)");
+    let r = compile(&source);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.expect("design");
+    let g = datum_core::assembly::build_graph(&d);
+    let support = datum_core::retention::RetentionReport::default().support(&d, &g);
+    assert_eq!(support.members[2], datum_core::basis::Basis::Proven);
+}

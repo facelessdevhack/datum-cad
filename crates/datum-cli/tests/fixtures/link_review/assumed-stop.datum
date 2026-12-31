@@ -1,0 +1,11 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let base = move(box(8mm,8mm,2mm),-4mm,-4mm,-5mm);
+    let jaws = cut(move(box(8mm,8mm,3mm),-4mm,-4mm,-0.5mm),move(box(10mm,1.3mm,4mm),-5mm,-0.65mm,-1mm));
+    let pin = move(box(1mm,1mm,1mm),-0.5mm,-0.5mm,0mm);
+    let m = cylinder(1mm,1mm,datum_z());
+    assume(link(provide(base.pad,Fit { d: 1mm },m),provide(jaws.back,Fit { d: 1mm },m)),"a bracket holds both jaws");
+    link(provide(base.guide,Fit { d: 1mm },m),provide(pin.pin,Fit { d: 1mm },m),slide_x(0mm,1mm,0mm),slide_z(-0.005mm,0.005mm,0mm),turn_x(-0.1deg,0.1deg,0deg),turn_y(-0.1deg,0.1deg,0deg),turn_z(-0.1deg,0.1deg,0deg));
+    emit assembly(base,jaws,pin);
+}

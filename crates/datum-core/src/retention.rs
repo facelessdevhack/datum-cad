@@ -68,7 +68,7 @@ mod follow;
 mod groove;
 mod link;
 pub(crate) mod meshed;
-pub use link::{test_links, LinkTest};
+pub use link::{test_links, test_links_on, LinkTest};
 mod nest;
 mod plan_view;
 mod slid;
@@ -307,6 +307,43 @@ pub struct Support {
 }
 
 impl Support {
+    pub fn bodies(&self, parts: impl IntoIterator<Item = usize>) -> Basis {
+        parts
+            .into_iter()
+            .filter_map(|m| self.members.get(m))
+            .copied()
+            .max()
+            .unwrap_or_default()
+    }
+
+    pub fn reaction(
+        &self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        site: crate::spring_statics::StopSiteId,
+    ) -> Basis {
+        let Some(stop) = design.spring_stops.get(site.0) else {
+            return self.overall();
+        };
+        let owner = |seat: crate::spring::PartFrame| {
+            let shape = design.interfaces.get(seat.interface)?.face.shape;
+            crate::assembly::member_of(design, graph, shape)
+        };
+        let (Some(a), Some(b)) = (owner(stop.support), owner(stop.hit)) else {
+            return Basis::Proven;
+        };
+        let ends = design.spring_sites.iter().flat_map(|spring| {
+            let crate::spring::SpringEnd::Located(first) = spring.a;
+            [first, spring.b]
+        });
+        let loads = design.applied_loads.iter().map(|load| load.site);
+        self.bodies(
+            [a, b]
+                .into_iter()
+                .chain(ends.chain(loads).filter_map(owner)),
+        )
+    }
+
     pub fn connector(&self, graph: &AssemblyGraph, ci: usize) -> Basis {
         graph
             .edges
@@ -352,12 +389,23 @@ impl RetentionReport {
     pub fn support(&self, design: &Design, graph: &AssemblyGraph) -> Support {
         let mut joints = vec![Basis::Proven; design.mech_joints.len()];
         for e in &graph.edges {
-            if let Kind::Motions { joint, .. } = design.connectors[e.connector].kind {
-                joints[joint] = if assumption(design, e.connector).is_some() {
-                    Basis::Assumed
-                } else {
-                    Basis::Tested
-                };
+            let kind = design.connectors[e.connector].kind;
+            if let Some(j) = kind.mech_joint() {
+                if matches!(kind, Kind::Motions { .. }) {
+                    joints[j] = if assumption(design, e.connector).is_some() {
+                        Basis::Assumed
+                    } else {
+                        Basis::Tested
+                    };
+                } else if assumption(design, e.connector).is_some()
+                    && !self
+                        .results
+                        .iter()
+                        .any(|r| r.claim.connector == e.connector)
+                    && !self.rests.iter().any(|r| r.connector == e.connector)
+                {
+                    joints[j] = Basis::Assumed;
+                }
             }
         }
         let claims = self.results.iter().map(|r| (r.claim.connector, r.basis));
@@ -379,39 +427,59 @@ impl RetentionReport {
                 joints,
             };
         }
-        let mut members = vec![Basis::Assumed; n];
-        let mut adjacent = vec![Vec::new(); n];
-        for e in &graph.edges {
-            let b = design.connectors[e.connector]
-                .kind
-                .mech_joint()
-                .map_or(Basis::Proven, |j| joints[j]);
-            adjacent[e.a].push((e.b, b));
-            adjacent[e.b].push((e.a, b));
-        }
-        for _ in 0..=2 * n {
-            members.fill(Basis::Assumed);
-            members[0] = Basis::Proven;
-            let mut queue = std::collections::VecDeque::from([0usize]);
-            while let Some(a) = queue.pop_front() {
-                for &(b, on) in &adjacent[a] {
-                    let via = members[a].and(on).and(required[b]);
-                    if via < members[b] {
-                        members[b] = via;
-                        queue.push_back(b);
+        // A complete alternative may also connect two parts of a moving group.
+        let mut fixed = vec![None; n];
+        for level in [Basis::Proven, Basis::Tested, Basis::Assumed] {
+            let group = connector_clusters(design, graph, |c| {
+                c.removed_dof() == crate::ir::DofSet::ALL
+                    && c.kind.mech_joint().is_none_or(|j| joints[j] <= level)
+            });
+            for m in 0..n {
+                if group[m] == group[0] {
+                    fixed[m].get_or_insert(level);
+                }
+            }
+            for e in &graph.edges {
+                if let Kind::Motions { joint, .. } = design.connectors[e.connector].kind {
+                    if group[e.a] == group[e.b] {
+                        joints[joint] = joints[joint].min(level);
                     }
                 }
             }
+        }
+        let mut uses = vec![Vec::new(); n];
+        for m in 1..n {
+            if let Some(basis) = fixed[m] {
+                required[m] = basis;
+                continue;
+            }
+            let seen = reach_avoiding(graph, m);
+            for e in graph.edges.iter().filter(|e| e.a == m || e.b == m) {
+                let partner = if e.a == m { e.b } else { e.a };
+                if seen[partner] {
+                    uses[m].push(partner);
+                    if let Some(j) = design.connectors[e.connector].kind.mech_joint() {
+                        required[m] = required[m].and(joints[j]);
+                    }
+                }
+            }
+        }
+        for r in &self.results {
+            if fixed[r.member].is_none() {
+                uses[r.member].push(r.claim.partner);
+                uses[r.member].extend_from_slice(&r.supports);
+                required[r.member] = required[r.member].and(r.basis);
+            }
+        }
+        let mut members = required;
+        for _ in 0..=2 * n {
             let mut changed = false;
-            for r in &self.results {
-                let mut on = r.basis.and(members[r.claim.partner]);
-                for &h in &r.supports {
-                    on = on.and(members[h]);
-                }
-                if on > required[r.member] {
-                    required[r.member] = on;
-                    changed = true;
-                }
+            for m in 1..n {
+                let basis = uses[m]
+                    .iter()
+                    .fold(members[m], |b, &other| b.and(members[other]));
+                changed |= basis != members[m];
+                members[m] = basis;
             }
             if !changed {
                 break;

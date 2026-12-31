@@ -717,7 +717,7 @@ fn extract_motion_overlap_mm3(detail: &str) -> Option<f64> {
     prefix[start..].trim().parse::<f64>().ok()
 }
 
-fn append_rendered(diag_text: String, lines: &[String]) -> String {
+pub(crate) fn append_rendered(diag_text: String, lines: &[String]) -> String {
     let mut out = diag_text;
     if !lines.is_empty() {
         if !out.is_empty() && !out.ends_with('\n') {
@@ -900,6 +900,14 @@ pub(crate) fn run_collisions(
     (py_report, report)
 }
 
+pub(crate) fn verdict(status: Status, basis: datum_core::basis::Basis) -> &'static str {
+    if status == Status::Pass && basis != datum_core::basis::Basis::Proven {
+        basis.tag()
+    } else {
+        status.tag()
+    }
+}
+
 pub(crate) fn run_retention(
     shared: &DesignShared,
     scoped: &Design,
@@ -956,7 +964,7 @@ pub(crate) fn run_retention(
     for c in &ret.results {
         let part = member_name(names, c.member);
         let kind = claim_kind_label(c.claim.kind).to_string();
-        let status = c.status.tag().to_string();
+        let status = verdict(c.status, c.basis);
         let blockers: Vec<String> = c.blockers.iter().map(|&b| member_name(names, b)).collect();
         let holder = c.holder.map(|h| member_name(names, h));
         match &holder {
@@ -973,7 +981,7 @@ pub(crate) fn run_retention(
             basis: c.basis.name().to_string(),
             part,
             kind,
-            status,
+            status: c.status.tag().to_string(),
             blockers,
             holder,
             detail: c.detail.clone(),
@@ -984,7 +992,7 @@ pub(crate) fn run_retention(
     for r in &ret.rests {
         let part = member_name(names, r.member);
         let support = member_name(names, r.support);
-        let status = r.status.tag().to_string();
+        let status = verdict(r.status, r.basis);
         lines.push(format!(
             "rest [{status}]: `{part}` on `{support}` — {}",
             r.detail
@@ -993,7 +1001,7 @@ pub(crate) fn run_retention(
             basis: r.basis.name().to_string(),
             part,
             support,
-            status,
+            status: r.status.tag().to_string(),
             gap_mm: r.gap,
             detail: r.detail.clone(),
         });
@@ -1309,7 +1317,7 @@ pub(crate) fn run_motion(
             .count();
         lines.push(format!(
             "motion [{}] of {} from {} to {} ({} samples): {} pair(s) certified clear, {} clear at every sample",
-            if s.status() == Status::Pass && basis != datum_core::basis::Basis::Proven { basis.tag() } else { sweep_status.as_str() },
+            verdict(s.status(),basis),
             joint_label,
             shown.text(s.lo),
             shown.text(s.hi),

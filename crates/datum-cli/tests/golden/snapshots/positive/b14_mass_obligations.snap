@@ -3,11 +3,15 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check crates/datum-cli/tests/golden/positive/b14_mass_obligations.datum
 exit: 0
-stdout: 226 bytes, sha256 817b54ebd7a512fb79a96918ffe36b74bb5f04216c49677937c9b1cb8d2dd0b5
+stdout: 518 bytes, sha256 084f3296cb9d559bd25924c521a6ef4c9201aae7d9bcd0fcdd2019ce52067651
 stderr: 199 bytes, sha256 29056e0fb6f8f3d6825f3dda097a492f3c04b8551ae66be99bc8a14fce047cde
 ----- stdout -----
 OK: chain [fdm] {assembly: 2 parts joined by 0 connector(s); positions derived — see `datum assembly`} compiled; 4 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for chain (fdm)
+NOT CHECKED: volume(a) <= 2880 * 1mm * 1mm * 1mm (deferred requirement)
+NOT CHECKED: mass(chain) <= hold / standard_gravity() (deferred requirement)
+NOT CHECKED: 2 * weight(chain) <= hold (deferred requirement)
+NOT CHECKED: hold >= 2 * standard_gravity() * mass(chain) (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 4 obligations deferred to post-build
   at crates/datum-cli/tests/golden/positive/b14_mass_obligations.datum:16:5-57

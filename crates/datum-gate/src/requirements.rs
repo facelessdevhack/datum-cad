@@ -118,7 +118,7 @@ pub fn print_obligation_results(
 ) {
     // Render each obligation result as a localized diagnostic (caret at the
     // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
-    let diags = obligation_diagnostics(report);
+    let diags = obligation_diagnostics(design, report);
     report::diagnostics(&diags, source);
 
     // A deterministic, machine-readable per-obligation summary on stdout.
@@ -135,7 +135,8 @@ pub fn print_obligation_results(
             Some(o) if !ways.is_empty() => gaps::Way::under(ways, o),
             _ => Vec::new(),
         };
-        let basis = on_the_way.iter().map(|w| w.basis).max().unwrap_or_default();
+        let mut basis = on_the_way.iter().map(|w| w.basis).max().unwrap_or_default();
+        basis = basis.and(requirement_basis(design, r));
         report::requirement(r.status, text, gaps::Way::records(&on_the_way), basis);
         for line in gaps::Way::lines(&on_the_way) {
             report::line(format_args!("  gap: {line}"));
@@ -159,10 +160,20 @@ pub fn print_obligation_results(
     ));
 }
 
+pub fn requirement_basis(design: &Design, r: &ObligationResult) -> datum_core::basis::Basis {
+    match r.metric {
+        Some(datum_core::ir::Metric::StopReaction(site)) => {
+            crate::spring_report::reaction_basis(design, site)
+        }
+        _ => datum_core::basis::Basis::Proven,
+    }
+}
+
 /// Map a discharge report's per-obligation results to localized diagnostics so
 /// the predicate gets an ariadne caret: FAIL -> error, INDETERMINATE -> warning,
 /// PASS -> note. Deterministic (results are already in IR order).
 fn obligation_diagnostics(
+    design: &Design,
     report: &datum_core::discharge::DischargeReport,
 ) -> Vec<datum_core::Diagnostic> {
     use datum_core::discharge::Status;
@@ -170,7 +181,12 @@ fn obligation_diagnostics(
 
     let mut out: Vec<Diagnostic> = Vec::new();
     for r in &report.results {
-        let msg = r.detail.clone();
+        let basis = requirement_basis(design, r);
+        let msg = if basis == datum_core::basis::Basis::Proven {
+            r.detail.clone()
+        } else {
+            format!("{} if the listed supports hold: {}", basis.tag(), r.detail)
+        };
         // A FEM result carries its own code (W4b): `E08xx` for a defective load case,
         // `W08xx` for an unmeasured one.
         let d = match r.status {

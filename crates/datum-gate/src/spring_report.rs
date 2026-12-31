@@ -675,6 +675,31 @@ pub fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
     p.unit.record_silently(|| report.report(source, p.several));
 }
 
+pub(crate) fn reaction_basis(
+    design: &Design,
+    site: datum_core::spring_statics::StopSiteId,
+) -> datum_core::basis::Basis {
+    use datum_core::basis::Basis;
+    if !design
+        .mech_joints
+        .iter()
+        .any(|m| m.assumption.is_some() || matches!(m.kind, datum_core::ir::MechKind::Motions(_)))
+    {
+        return Basis::Proven;
+    }
+    let mut basis = Basis::Proven;
+    let roots: Vec<_> = design
+        .scope_root
+        .into_iter()
+        .chain(design.manufacturing.assemblies.iter().copied())
+        .collect();
+    for graph in datum_core::joint::deliverable_graphs(design, &roots) {
+        let support = datum_core::retention::RetentionReport::default().support(design, &graph);
+        basis = basis.and(support.reaction(design, &graph, site));
+    }
+    basis
+}
+
 /// Print the build pose and certified travel using the same evidence in every command.
 pub fn render(
     design: &Design,
@@ -856,6 +881,10 @@ pub fn render(
     for stop in &motion.statics.stops {
         let mut said = String::new();
         let s = &stop.state;
+        let basis = reaction_basis(design, s.site);
+        if basis != datum_core::basis::Basis::Proven {
+            said += &format!("{} (if the listed supports hold) — ", basis.tag());
+        }
         let effort =
             if let Some(value) = s.reaction.value().filter(|_| stop.bearing == Status::Pass) {
                 format!("{value:.6} N")

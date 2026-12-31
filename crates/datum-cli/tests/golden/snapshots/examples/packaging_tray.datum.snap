@@ -3,11 +3,15 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/packaging_tray.datum
 exit: 0
-stdout: 232 bytes, sha256 b88b3ca83462df9a6b879a57be33b288b2ca1b40ef36ba868d2311630407c5e8
+stdout: 680 bytes, sha256 a75f5d83668f913cf04712d05c8430605b605c89e31a0104b95e05b131134c7f
 stderr: 165 bytes, sha256 da9f87af5e1830d4f4dfa896ba19f78a76108a2021276d3097e082babacdaa24
 ----- stdout -----
 OK: assembly [fdm] {assembly: 1 parts joined by 0 connector(s); positions derived — see `datum assembly`} compiled; 4 obligations deferred to post-build; default process fdm
 DFM: manufacturability checks passed for assembly (fdm)
+NOT CHECKED: interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket) (deferred requirement)
+NOT CHECKED: clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap) (deferred requirement)
+NOT CHECKED: interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket) (deferred requirement)
+NOT CHECKED: clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap) (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 4 obligations deferred to post-build
   at examples/packaging_tray.datum:35:18-58

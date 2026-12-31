@@ -4072,7 +4072,9 @@ and must contain the initial value (`at` or the drawn zero).
 
 A link closes a loop using exactly the directions it holds and any explicit
 driver values. Other joints place the parts first. Only a link with a range for
-every motion can place a part on its own. An undecided freedom leaves it loose (E0636).
+every motion can place a part on its own. Several links may locate it together.
+With aligned frames, `link(a,b,slide_x())` and `link(a,b,slide_y())` together
+fix the pose. Two X slides leave X undecided (E0636).
 
 A `Motion` is a value. Given two lists of type `[Motion]`, write
 `link(a, b, ..of_slot, ..of_pin)`. The result names the joint. Its fields select
@@ -4086,18 +4088,29 @@ requirement still fails. A fully proved hold needs no assumption (W0635).
 
 For each direction a link holds, datum pushes the finished bodies both ways by up
 to 2 mm, or turns them by the corresponding arc at the outer radius. It samples
-both ends and intermediate poses, up to 33 per drive. The push itself is swept
-continuously. A stop at every sample is **TESTED**, with the largest measured play.
+both ends and intermediate poses, up to 33 per drive. With several drives it
+also tries the corners of their ranges and a fixed set of intermediate combinations,
+up to 33 additional positions. With more than five independent drives, all corners
+cannot fit within that limit and an otherwise successful probe remains indeterminate.
+The push itself is swept continuously. The test includes fitted hardware.
+Initial overlap gives no credit for a stop. A flush contact that adds no
+common material along the push can slide. A stop at every sample is **TESTED**,
+with the largest measured play, subject to the basis of its supports.
 This is a local test. A pin that engages a slot by 0.1 mm may pass even if the
 play in a second joint lets it rise 0.5 mm and then escape sideways. The test
 neither combines those pushes nor proves the hold between sampled poses.
 
 A **PROVEN** result needs no open point. **TESTED** means the hold was tried
 at the reported poses. **ASSUMED** relies on the stated reason. A stop, a group,
-a bolt or a motion depending on one of these carries the weaker basis. Reports
+a bolt, a motion or a spring reaction carries the weakest basis of the supports
+it uses. This includes rigid links with constant relative coordinates. Of two
+independent paths that each completely hold a body, the stronger one suffices.
+A flat rest alone leaves sliding and spin free. Reports
 end with all open points, including anything explicitly **NOT CHECKED**, even
 with `--brief`. Open points alone allow exit 0. Request `--proven` on `check`,
-`verify`, `assembly`, `build` or `export` to make them exit 3 before writing.
+`verify`, `assembly`, `build`, `draw` or `export` to refuse open points with exit 3.
+Before a strict write, datum runs the verification and assembly checks on all
+emitted machines. A measured failure takes priority and exits 1.
 Set `proven = true` under `[check]` in `datum.toml` for the whole project.
 
 **Naming a joint and its motions.** Bind the result of a joint call to refer to the joint

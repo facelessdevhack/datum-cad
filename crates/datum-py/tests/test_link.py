@@ -41,3 +41,66 @@ class LinkTest(unittest.TestCase):
                 datum.load(path).export_parts(str(out))
             self.assertEqual(list(out.iterdir()), [old])
             self.assertEqual(old.read_bytes(), b"old")
+
+    def test_r1_fem_is_checked_before_any_export(self):
+        source = """
+fn main() {
+    process fdm { infill: 1.0 };
+    let body = box(60mm,10mm,10mm);
+    body.material = petg;
+    let root = move(box(1mm,20mm,20mm),-1mm,-5mm,-5mm);
+    let tip = move(box(1mm,20mm,20mm),60mm,-5mm,-5mm);
+    let bend = load_case(body,[fixture(root)],[force(tip,(0N,0N,-50N))]);
+    obligation(safety_factor(body,bend) >= 1.1,fdm);
+    emit body;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = datum.compile(source)
+            out = Path(tmp) / "beam"
+            for export in (d.export_parts, d.export_step, d.export_stl, d.export_fusion):
+                with self.subTest(export=export):
+                    with self.assertRaisesRegex(RuntimeError, "FEM|safety_factor"):
+                        export(str(out), proven=True)
+                    self.assertFalse(out.exists())
+
+    def test_r8_every_emitted_machine_counts(self):
+        source = MAGNET.replace("fn main() {", "fn pair() -> Part {").replace(
+            "    process fdm;", ""
+        ).replace("emit assembly", "return assembly")
+        def two(other):
+            return datum.compile(source + other.replace("fn pair()", "fn other()").split("struct Fit { d: Length }")[1]
+                                 + "\nfn main() { process fdm; emit pair(); emit other(); }")
+        report = two(source.replace("a magnet holds it", "clipped")).check_assembly()
+        self.assertIn("clipped", report.rendered)
+        self.assertIn("a magnet holds it", report.rendered)
+        # 8 * 6 * 0.5 = 24 mm³ of overlap in the second emit only.
+        broken = source.replace('assume(link(a,b), "a magnet holds it");', "glue(a,b);").replace("0mm,3mm", "0mm,1.5mm")
+        report = two(broken).check_assembly()
+        self.assertFalse(report.passed)
+        self.assertEqual(report.collisions_failed, 1)
+        self.assertFalse(report.collisions_report.passed)
+        self.assertTrue(report.failures)
+
+    def test_r8_a_plain_first_part_does_not_skip_the_next_assembly(self):
+        # The second emit is disconnected and the two pieces share 24 mm³.
+        design = datum.compile("""
+fn main() {
+    process fdm;
+    let a = box(1mm,1mm,1mm);
+    let b = box(8mm,6mm,2mm);
+    let c = move(box(8mm,6mm,1mm),0mm,0mm,1.5mm);
+    emit a;
+    emit assembly(b,c);
+}
+""")
+        for report in (design.check_assembly(), design.verify()):
+            self.assertFalse(report.passed)
+            self.assertIn("24mm", report.rendered)
+
+    def test_p3_retention_text_and_claims_agree(self):
+        fixture = Path(__file__).resolve().parents[2] / "datum-cli/tests/fixtures/link_review/rest-bypass.datum"
+        report = datum.load(fixture).check_retention()
+        self.assertEqual(len(report.claims), 2)
+        self.assertTrue(all(c.basis == "assumed" for c in report.claims))
+        self.assertEqual(report.rendered.count("retention [ASSUMED]"), 2)

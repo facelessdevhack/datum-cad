@@ -3,11 +3,12 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/spring_plunger.datum
 exit: 0
-stdout: 229 bytes, sha256 1f797d1fa4d06139d94e2918febe5efcd57a49300ea1a2bb87d4b7f9f97b8019
+stdout: 291 bytes, sha256 cc41d1e89588c9693210e00c8ab8067963b2f8fc75638e152d0a06926c182083
 stderr: 152 bytes, sha256 1ffd6689738e7b9bc4680951b9bcfc5dcb5ad687876dd07103648410e021cf45
 ----- stdout -----
 OK: plunger [fdm] {assembly: 3 parts joined by 2 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for plunger (fdm)
+NOT CHECKED: stop_reaction(stop) >= 3N (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
   at examples/spring_plunger.datum:32:5-47

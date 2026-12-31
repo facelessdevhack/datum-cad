@@ -777,6 +777,9 @@ enum Command {
     /// dimensions and a title block. The `-o` output is REQUIRED; its extension selects
     /// the format: `.svg` / `.pdf` (vector) or `.png` (raster).
     Draw {
+        /// Require verified geometry and assembly checks before writing the drawing.
+        #[arg(long)]
+        proven: bool,
         /// The .datum source file to compile.
         file: PathBuf,
 
@@ -1081,6 +1084,41 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> ExitCode {
+    if let Command::Draw { file, proven, .. } = &command {
+        if *proven || datum_core::naming::find_project(file).is_some() {
+            if let Some(code) = missing_file_guard(file) {
+                return code;
+            }
+            let result = compile_machine(file);
+            let name = file.display().to_string();
+            let source = result.source_map(&name);
+            if !result.accepted() {
+                return report::rejected(&result, &source, &name);
+            }
+            if *proven || report::proven(result.project.as_ref()) {
+                let Some(design) = &result.design else {
+                    return ExitCode::FAILURE;
+                };
+                if let Err(code) = names_gate(&result.diagnostics, &source) {
+                    return code;
+                }
+                if let Err(code) = pre_write_gate(
+                    design,
+                    &emit_roots(&result),
+                    &source,
+                    Checks {
+                        proven: true,
+                        obligations: true,
+                        fem: false,
+                    },
+                    &UNDECIDED,
+                    None,
+                ) {
+                    return code;
+                }
+            }
+        }
+    }
     match command {
         Command::Help { topic, all } => {
             help::run(&topic, all, <Cli as clap::CommandFactory>::command())
@@ -1265,6 +1303,7 @@ fn run(command: Command) -> ExitCode {
             from,
             frame,
             exploded: None,
+            ..
         } => match color_by {
             None => run_draw(&file, &output, color, &section),
             Some(by) => display::run(display::DisplayCommand::Draw(display::ColorDrawArgs {
@@ -2750,17 +2789,25 @@ fn run_assembly(
     let roots = emit_roots(&result);
     emit_layout_warnings(design, &roots, &source);
     let left_out = say_not_checked(design, &roots);
-    let holds = datum_gate::evidence::assess(
-        design,
-        &roots,
-        &source,
-        datum_gate::evidence::Stage::Assembly,
-        Checks {
-            proven: report::proven(result.project.as_ref()),
-            obligations: true,
-            fem,
-        },
-    );
+    let checks = Checks {
+        proven: report::proven(result.project.as_ref()),
+        obligations: true,
+        fem,
+    };
+    let holds = if writes && checks.proven {
+        match pre_write_gate(design, &roots, &source, checks, &UNDECIDED, None) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(code) => return code,
+        }
+    } else {
+        datum_gate::evidence::assess(
+            design,
+            &roots,
+            &source,
+            datum_gate::evidence::Stage::Assembly,
+            checks,
+        )
+    };
     if writes && holds != ExitCode::SUCCESS {
         return holds;
     }

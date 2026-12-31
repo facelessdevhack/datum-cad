@@ -2418,6 +2418,58 @@ pub(crate) fn solve_dense(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
     Some(x)
 }
 
+/// An unbounded coordinate used to place a member needs an independent
+/// closure equation, with the drives at their chosen values.
+pub(crate) fn loose_link(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+) -> Option<(usize, usize)> {
+    if !graph.edges.iter().any(|e| {
+        matches!(
+            design.connectors[e.connector].kind,
+            ConnectorKind::Motions { .. }
+        ) && !solved.redundant_connectors.contains(&e.connector)
+    }) {
+        return None;
+    }
+    let walk = FastWalk::build(design, graph, &solved.coords);
+    let mut unknowns = Vec::new();
+    for e in &walk.tree {
+        let EdgeMotion::Joint { joint, .. } = e.motion else {
+            continue;
+        };
+        let spec = &design.mech_joints[joint];
+        if matches!(spec.kind, MechKind::Motions(_)) {
+            for i in 0..coordinate_count(spec.kind) {
+                if spec.limit(i).range.is_none() {
+                    unknowns.push((joint, i));
+                }
+            }
+        }
+    }
+    let first = unknowns.first().copied()?;
+    let residuals = walk.residuals(design, &solved.coords);
+    let (m, n) = (residuals.len(), unknowns.len());
+    if m < n || m.checked_mul(n).is_none() {
+        return Some(first);
+    }
+    let reach: Vec<_> = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
+    let jac = jacobian(
+        design,
+        &walk,
+        &solved.coords,
+        (&unknowns, &reach),
+        &residuals,
+    );
+    let rank = numeric_rank(&jac, m, n);
+    if rank < n {
+        Some(first)
+    } else {
+        None
+    }
+}
+
 /// The numeric rank of a row-major `m × n` matrix (Gaussian elimination with full
 /// column pivot search per step; tolerance relative to the largest entry).
 pub(crate) fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {

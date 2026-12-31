@@ -3,11 +3,12 @@ source: crates/datum-cli/tests/golden_check.rs
 ---
 $ datum check examples/interference_demo.datum
 exit: 0
-stdout: 249 bytes, sha256 13cb86a9e5cff23b4172a192ac42bfebd69960e7a6ebfafb8aac72bf82c727bd
+stdout: 311 bytes, sha256 e41859f67433936ef9ea9714eb13dce8357ab9525eb44d73885e5f3bf9de3a6d
 stderr: 157 bytes, sha256 54d676db96b185f764cfdee98a8c0d256bf00e7ca4ff16c0620566698292f071
 ----- stdout -----
 OK: interference_demo [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for interference_demo (fdm)
+NOT CHECKED: interference(g1, g2) <= 0 (deferred requirement)
 ----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
   at examples/interference_demo.datum:47:5-49

@@ -86,7 +86,9 @@ Use two located faces or pass the actual placed solids as in
 `turn_x()`, `turn_y()` or `turn_z()` to free directions in the first frame.
 For a driver, give two lengths or angles and a position, as in
 `link(a, b, slide_x(0mm, 40mm, 5mm))`. In a loop, leave the position out to
-let the other joints decide it. Each direction occurs at most once.
+let the other joints decide it. Each direction occurs at most once. Two links
+may together fix a pose that neither could place alone. A push includes fitted
+screws, nuts and washers and tries combinations of the drives as well.
 
 [The scissor lift](../examples/scissor_lift.datum) uses a `[Motion]` list and
 `link(slot, pin, ..along, ..spin)` to hold each pin only across its slot. The

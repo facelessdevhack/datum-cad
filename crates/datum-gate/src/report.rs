@@ -109,9 +109,15 @@ fn flags() -> Flags {
     FLAGS.get().copied().unwrap_or_default()
 }
 
+static OPEN: Mutex<Vec<OpenPoint>> = Mutex::new(Vec::new());
 thread_local! {
-    static OPEN: RefCell<Vec<OpenPoint>> = const { RefCell::new(Vec::new()) };
-    static HEARD: RefCell<Option<String>> = const { RefCell::new(None) };
+    static HEARD: RefCell<Option<Heard>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Heard {
+    text: String,
+    open: Vec<OpenPoint>,
 }
 
 /// Run `f` and hear what it finds against the design, as plain text, instead of printing it: the
@@ -119,17 +125,24 @@ thread_local! {
 /// threads say is printed.)
 pub fn hear<R>(f: impl FnOnce() -> R) -> (R, String) {
     /// Also after a panic.
-    struct Before(Option<String>);
+    struct Before(Option<Heard>);
     impl Drop for Before {
         fn drop(&mut self) {
             HEARD.set(self.0.take());
         }
     }
-    let before = Before(HEARD.replace(Some(String::new())));
+    let before = Before(HEARD.replace(Some(Heard::default())));
     let result = f();
-    let said = HEARD.take().unwrap_or_default();
+    let Heard { mut text, open } = HEARD.take().unwrap_or_default();
+    for point in open {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&point.line());
+        text.push('\n');
+    }
     drop(before);
-    (result, said)
+    (result, text)
 }
 
 /// Whether [`hear`] listens on this thread.
@@ -139,7 +152,7 @@ pub fn heard() -> bool {
 
 fn told(text: impl Display) {
     let text = text.to_string();
-    HEARD.with_borrow_mut(|said| said.get_or_insert_default().push_str(&text));
+    HEARD.with_borrow_mut(|said| said.get_or_insert_default().text.push_str(&text));
 }
 
 /// Whether `--brief` asks for the short report.
@@ -566,18 +579,18 @@ pub fn omitted() {
 /// Open points belong to the caller, outside any replayed report.
 pub fn open(points: &[OpenPoint]) {
     if heard() {
-        for p in points {
-            told(format_args!("{}\n", p.line()));
-        }
+        HEARD.with_borrow_mut(|out| out.get_or_insert_default().open.extend_from_slice(points));
     } else {
-        OPEN.with_borrow_mut(|out| out.extend_from_slice(points));
+        OPEN.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(points);
     }
 }
 
 /// The end of the command: what was left out, and with `--json` the exit code.
 pub fn finish(code: ExitCode) -> ExitCode {
     omitted();
-    let points = OPEN.take();
+    let points = std::mem::take(&mut *OPEN.lock().unwrap_or_else(|e| e.into_inner()));
     let mut tested = 0;
     let mut assumed = 0;
     let mut unchecked = 0;

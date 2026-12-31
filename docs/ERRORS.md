@@ -1879,6 +1879,8 @@ Every claim for this joint holds without the assumption. Remove `assume`.
 #### W0636 — link push could not be measured
 
 The geometry, pose or continuous sweep was indeterminate. The hold is unverified.
+This includes an overlap indistinguishable from contact, and more range
+corners than can be checked in 33 additional positions.
 
 #### W0637 — link motion unavailable in this output
 

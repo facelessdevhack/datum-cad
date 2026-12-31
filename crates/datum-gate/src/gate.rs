@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 
 use datum_core::diag::SourceMap;
+use datum_core::{fem_run::FemRunOptions, geom::FEM_ELEMENTS_ENV};
 
 use crate::circulation::{circulation_gate, circulations, Circulation};
 use crate::joints::{gate_verdict, joint_gate};
@@ -94,14 +95,29 @@ pub fn pre_write_gate(
 ) -> Result<Vec<gaps::Way>, ExitCode> {
     use datum_core::discharge::Status;
 
-    let holds =
-        crate::evidence::assess(design, roots, source, crate::evidence::Stage::Write, checks);
-    if holds != ExitCode::SUCCESS {
+    let stage = if checks.proven {
+        crate::evidence::Stage::Proof
+    } else {
+        crate::evidence::Stage::Write
+    };
+    let holds = crate::evidence::assess(design, roots, source, stage, checks);
+    if !checks.proven && holds != ExitCode::SUCCESS {
         return Err(holds);
     }
+    let strict = Undecided::default();
+    let undecided = if checks.proven { &strict } else { undecided };
     let (report, orders) = gate_verdict(design, roots);
+    let initial = if checks.proven {
+        let mounting = crate::mounting_pose::Orders::new(design, roots, &report, &orders);
+        combine_exit(
+            holds,
+            crate::proven::check(design, roots, source, checks.fem, &mounting),
+        )
+    } else {
+        holds
+    };
     let joints = joint_gate(&report, &orders, source, false, undecided);
-    if joints == Err(ExitCode::FAILURE) && motion_report.is_none() {
+    if !checks.proven && joints == Err(ExitCode::FAILURE) && motion_report.is_none() {
         return Err(ExitCode::FAILURE);
     }
     let reports = circulations(design, roots, true, true);
@@ -113,7 +129,8 @@ pub fn pre_write_gate(
         joints.err().unwrap_or(ExitCode::SUCCESS),
         motion.err().unwrap_or(ExitCode::SUCCESS),
     );
-    if checks.obligations {
+    code = combine_exit(initial, code);
+    if checks.obligations && !checks.proven {
         code = combine_exit(code, misplaced(design, roots, source));
     }
     let mut ways = Vec::new();
@@ -138,5 +155,61 @@ pub fn pre_write_gate(
     match code {
         ExitCode::SUCCESS => Ok(ways),
         code => Err(code),
+    }
+}
+
+/// The FEM run options from the environment: `DATUM_FEM_TIMEOUT` (seconds, > 0) raises or
+/// lowers the wall-clock limit of each mesh or solve (default 600 s) — an assembly's
+/// contact solve on a big part can need more. [`FEM_ELEMENTS_ENV`] (> 0) is the most tetrahedra of
+/// a mesh, also of one that datum makes finer by itself. An unparsable value keeps the default.
+pub fn fem_run_options() -> FemRunOptions {
+    let mut opts = FemRunOptions::default();
+    if let Some(t) = fem_timeout(std::env::var("DATUM_FEM_TIMEOUT").ok().as_deref()) {
+        opts.limits.timeout = t;
+    }
+    if let Some(n) = fem_elements(std::env::var(FEM_ELEMENTS_ENV).ok().as_deref()) {
+        opts.limits.element_cap = n;
+        opts.limits.spend_cap = true;
+    }
+    opts
+}
+
+fn fem_elements(v: Option<&str>) -> Option<u64> {
+    v?.trim().parse().ok().filter(|&n| n > 0)
+}
+
+/// A `DATUM_FEM_TIMEOUT` value as a duration: `None` (the default stays) for no value, one that
+/// is no number, not finite or not positive — and one no `Duration` holds (`1e20` s would panic
+/// `Duration::from_secs_f64`).
+fn fem_timeout(v: Option<&str>) -> Option<std::time::Duration> {
+    v.and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fem_elements, fem_timeout};
+    use std::time::Duration;
+
+    #[test]
+    fn a_number_of_elements_that_is_none_keeps_the_default() {
+        assert_eq!(fem_elements(Some(" 2000000 ")), Some(2_000_000));
+        for v in ["", "0", "-1", "1e6", "many"] {
+            assert_eq!(fem_elements(Some(v)), None, "{v}");
+        }
+        assert_eq!(fem_elements(None), None);
+    }
+
+    #[test]
+    fn a_fem_timeout_no_duration_holds_keeps_the_default() {
+        assert_eq!(fem_timeout(Some(" 900 ")), Some(Duration::from_secs(900)));
+        assert_eq!(fem_timeout(Some("0.5")), Some(Duration::from_millis(500)));
+        // `Duration::from_secs_f64(1e20)` panics: the default stays instead.
+        assert_eq!(fem_timeout(Some("1e20")), None);
+        for v in ["0", "-5", "inf", "NaN", "zehn", ""] {
+            assert_eq!(fem_timeout(Some(v)), None, "{v}");
+        }
+        assert_eq!(fem_timeout(None), None);
     }
 }

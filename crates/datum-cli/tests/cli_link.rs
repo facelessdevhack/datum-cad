@@ -133,7 +133,7 @@ fn proven_checks_ordinary_clearance_before_writing() {
         dir.path(),
         &source,
         &["export", "--proven", "--no-check-obligations", "-o", "out"],
-        3,
+        1,
     );
     assert!(!dir.path().join("out").exists());
 }
@@ -249,7 +249,7 @@ fn main() {
 "#;
     let text = run(dir.path(), source, &["verify", "--brief"], 0);
     assert!(
-        text.contains("TESTED:") && text.contains("0.150 mm at 33 positions"),
+        text.contains("ASSUMED:") && text.contains("0.150 mm at 33 positions"),
         "{text}"
     );
     let out = run(
@@ -259,7 +259,7 @@ fn main() {
         3,
     );
     assert!(
-        out.contains("TESTED:") && !dir.path().join("parts").exists(),
+        out.contains("if the assumed supports hold") && !dir.path().join("parts").exists(),
         "{out}"
     );
 }
