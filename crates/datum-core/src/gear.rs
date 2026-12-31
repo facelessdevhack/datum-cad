@@ -30,7 +30,9 @@
 //! backlash of both as play. (A ring: its spaces are that much wider, `ψ(r)` of a space is larger by as much.)
 //!
 //! Whether two gears roll on each other without digging in: [`roll`]. The screw that turns a helical gear: [`worm`].
+//! Gears that roll on each other like cones: [`bevel`].
 
+pub mod bevel;
 pub mod roll;
 pub mod worm;
 
@@ -312,6 +314,7 @@ pub enum AnyGear {
     /// `spur_gear`, `helical_gear` or `ring_gear`.
     Round(GearTeeth),
     Worm(worm::Worm),
+    Bevel(bevel::BevelGear),
 }
 
 impl AnyGear {
@@ -320,6 +323,7 @@ impl AnyGear {
         GearTeeth::of(kind)
             .map(AnyGear::Round)
             .or_else(|| worm::Worm::of(kind).map(AnyGear::Worm))
+            .or_else(|| bevel::BevelGear::of(kind).map(AnyGear::Bevel))
     }
 
     /// The word that builds it.
@@ -329,6 +333,7 @@ impl AnyGear {
             AnyGear::Round(gear) if gear.helix_angle != 0.0 => "helical_gear",
             AnyGear::Round(_) => "spur_gear",
             AnyGear::Worm(_) => "worm",
+            AnyGear::Bevel(_) => "bevel_gear",
         }
     }
 }
@@ -365,13 +370,11 @@ pub fn involute_profile(
 /// all are drawn; `half_pitch` (rad): half of one on the pitch circle. Its corners lie on the exact curves; `outside`: its flats touch them from outside.
 fn outline(
     r: &GearRadii,
-    [teeth, drawn]: [u32; 2],
+    teeth: [u32; 2],
     pressure_angle: f64,
     half_pitch: f64,
     outside: bool,
 ) -> Vec<(f64, f64)> {
-    let teeth = teeth.max(1);
-    let z = teeth as f64;
     let inv_a = inv(pressure_angle);
 
     // Half-angle from a tooth centreline to its flank at radius `rad` (>= base).
@@ -380,42 +383,70 @@ fn outline(
         let a_r = c.acos(); // pressure angle at this radius
         half_pitch + inv_a - inv(a_r)
     };
-
-    let r_start = r.base.max(r.dedendum); // the involute exists only at r >= base
-    let n_flank = 14; // samples along each involute flank
-    let n_tip = 4; // segments across the tip land arc
-    let n_root = 3; // segments across the root gap arc
-
-    // Radii sampled root->tip along a flank.
-    let flank_radii: Vec<f64> = (0..=n_flank)
-        .map(|i| r_start + (r.addendum - r_start) * (i as f64 / n_flank as f64))
-        .collect();
     let polar = |rad: f64, a: f64| (rad * a.cos(), rad * a.sin());
 
     // How far (rad) the corner at each of these radii goes out: at least as far as the flats beside it lie inside
     // the curve.
-    let mut out = [0.0_f64; 15];
-    if outside {
-        let inside = |k: usize| {
-            let [p, q] = [flank_radii[k], flank_radii[k + 1]].map(|rad| polar(rad, psi(rad)));
-            (1..8)
-                .map(|i| {
-                    let t = i as f64 / 8.0;
-                    let (x, y) = (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
-                    psi(x.hypot(y)) - y.atan2(x)
-                })
-                .fold(0.0, f64::max)
-        };
-        for k in 0..n_flank {
-            let by = inside(k);
+    let out = outside.then(|| {
+        let flank_radii = flank_places(r);
+        let mut out = [0.0_f64; FLANK_FLATS + 1];
+        for k in 0..FLANK_FLATS {
+            let ends = [flank_radii[k], flank_radii[k + 1]].map(|rad| polar(rad, psi(rad)));
+            let by = flat_inside(ends, psi);
             out[k] = out[k].max(by);
             out[k + 1] = by;
         }
-    }
-    let flank: Vec<(f64, f64)> = flank_radii
-        .iter()
+        out
+    });
+    teeth_outline(r, teeth, psi, polar, out)
+}
+
+/// The flat pieces of one flank from where its curve begins to the tip.
+const FLANK_FLATS: usize = 14;
+
+/// The places of a flank's corners from its foot to the tip. The involute exists only from the base circle on.
+fn flank_places(r: &GearRadii) -> Vec<f64> {
+    let r_start = r.base.max(r.dedendum);
+    (0..=FLANK_FLATS)
+        .map(|i| r_start + (r.addendum - r_start) * (i as f64 / FLANK_FLATS as f64))
+        .collect()
+}
+
+/// How far (rad, round the axis) the flat between two corners of a flank lies inside the exact flank at most. `psi`: half of
+/// the angle of the tooth, that far from the axis.
+fn flat_inside([p, q]: [(f64, f64); 2], psi: impl Fn(f64) -> f64) -> f64 {
+    (1..8)
+        .map(|i| {
+            let t = i as f64 / 8.0;
+            let (x, y) = (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
+            psi(x.hypot(y)) - y.atan2(x)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The first `count` of `teeth` teeth whose flanks go from `r.dedendum` to `r.addendum`: radii (mm), or on a bevel gear angles to
+/// its axis (rad). `psi` is half of the angle (rad) of a tooth at such a place, `polar` puts a place and an angle round the
+/// axis on the plane of the outline. `out`: how far (rad) each corner of a flank goes out, for flats that touch the
+/// curves from outside.
+fn teeth_outline(
+    r: &GearRadii,
+    [teeth, count]: [u32; 2],
+    psi: impl Fn(f64) -> f64,
+    polar: impl Fn(f64, f64) -> (f64, f64),
+    out: Option<[f64; FLANK_FLATS + 1]>,
+) -> Vec<(f64, f64)> {
+    let teeth = teeth.max(1);
+    let z = teeth as f64;
+    let r_start = r.base.max(r.dedendum); // the involute exists only at r >= base
+    let n_tip = 4; // segments across the tip land arc
+    let n_root = 3; // segments across the root gap arc
+    let outside = out.is_some();
+    let out = out.unwrap_or_default();
+
+    let flank: Vec<(f64, f64)> = flank_places(r)
+        .into_iter()
         .zip(out)
-        .map(|(&rad, out)| (rad, psi(rad) + out))
+        .map(|(rad, out)| (rad, psi(rad) + out))
         .collect();
     // The corners inside an arc cut into `flats` of this angle (rad).
     let arc_radius = |rad: f64, flat: f64| if outside { rad / flat.cos() } else { rad };
@@ -423,10 +454,10 @@ fn outline(
     let ang_pitch = 2.0 * PI / z;
     let mut pts: Vec<(f64, f64)> = Vec::new();
 
-    for k in 0..drawn {
+    for k in 0..count {
         let theta = k as f64 * ang_pitch; // this tooth's centreline angle
         let psi_root = (psi(r_start) + out[0]).max(0.0);
-        let psi_tip = psi(r.addendum) + out[n_flank];
+        let psi_tip = psi(r.addendum) + out[FLANK_FLATS];
 
         // Leading (−) flank, root -> tip: polar angle theta − ψ(r), increasing.
         if r.dedendum < r_start {

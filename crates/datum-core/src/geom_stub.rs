@@ -714,6 +714,32 @@ pub fn worm(
     )
 }
 
+/// Build a bevel gear (`bevel_gear`): straight teeth on a cone ([`ShapeKind::BevelGear`]).
+#[allow(clippy::too_many_arguments)]
+pub fn bevel_gear(
+    design: &mut Design,
+    module: Quantity,
+    teeth: Quantity,
+    pressure_angle: Quantity,
+    width: Quantity,
+    cone_angle: Quantity,
+    backlash: Option<Quantity>,
+    span: Span,
+) -> ShapeId {
+    design.add_shape(
+        ShapeKind::BevelGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            cone_angle,
+            backlash,
+        },
+        span,
+        Vec::new(),
+    )
+}
+
 /// The pitch circle that a shape rolls on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitchCircle {
@@ -723,7 +749,9 @@ pub enum PitchCircle {
     Ring(Quantity),
     /// The one of the only toothed thing in its history, a worm: its wheel stands beside it, the shafts crossed.
     Worm(Quantity),
-    /// A ring gear or a worm and other gears: which one is meant is not known.
+    /// A bevel gear rolls on a cone: its shaft meets that of its mate.
+    Cone,
+    /// A ring gear, a worm or a bevel gear, and other gears: which one is meant is not known.
     Several,
 }
 
@@ -747,7 +775,7 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
         PitchCircle::Outside(diameter)
         | PitchCircle::Ring(diameter)
         | PitchCircle::Worm(diameter) => Some(diameter),
-        PitchCircle::Several => None,
+        PitchCircle::Cone | PitchCircle::Several => None,
     }
 }
 
@@ -783,6 +811,10 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
             ShapeKind::Worm { .. } => {
                 special = crate::gear::worm::Worm::of(&s.kind)
                     .map(|worm| PitchCircle::Worm(Quantity::mm(2.0 * worm.radii().pitch)));
+                gears += 1;
+            }
+            ShapeKind::BevelGear { .. } => {
+                special = Some(PitchCircle::Cone);
                 gears += 1;
             }
             ShapeKind::Gear { module, teeth, .. } => {
@@ -904,14 +936,19 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
 /// The error says why the two have none, as when either shape has no readable pitch
 /// diameter.
 pub fn center_distance(design: &Design, a: ShapeId, b: ShapeId) -> Result<Quantity, &'static str> {
-    use PitchCircle::{Outside, Ring, Several, Worm};
+    use PitchCircle::{Cone, Outside, Ring, Several, Worm};
     let (Some(a), Some(b)) = (pitch_circle(design, a), pitch_circle(design, b)) else {
         return Err("the parts have no derivable pitch diameter");
     };
     let twice = match (a, b) {
         (Several, _) | (_, Several) => return Err(
-            "a part holds several gears, a ring gear or a worm among them: pass the ones that mesh",
+            "a part holds several gears, not all of them spur or helical: pass the ones that mesh",
         ),
+        (Cone, _) | (_, Cone) => {
+            return Err(
+                "the shafts of two bevel gears meet, in the tip that their cones share: there is no distance between them",
+            )
+        }
         (Ring(_), Ring(_)) => return Err("two ring gears do not mesh"),
         (Worm(_), Worm(_) | Ring(_)) | (Ring(_), Worm(_)) => {
             return Err("a worm meshes with a `helical_gear` and nothing else")

@@ -7243,6 +7243,23 @@ impl<'a> Evaluator<'a> {
                 self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4, 5], span);
                 Ok(Some(Value::Shape(id)))
             }
+            // A bevel gear: straight teeth on a cone whose tip is the origin.
+            "bevel_gear" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let teeth = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let width = self.arg_number(name, argv, 3, span)?;
+                let cone = self.arg_number(name, argv, 4, span)?;
+                let backlash = match argv.len() {
+                    6.. => Some(self.arg_number(name, argv, 5, span)?),
+                    _ => None,
+                };
+                let design = &mut self.design;
+                let id =
+                    geom_stub::bevel_gear(design, module, teeth, pa, width, cone, backlash, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4, 5], span);
+                Ok(Some(Value::Shape(id)))
+            }
             "union" => {
                 let mut ids = Vec::with_capacity(argv.len());
                 for i in 0..argv.len() {
@@ -16364,6 +16381,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
             | "helical_gear"
             | "ring_gear"
             | "worm"
+            | "bevel_gear"
             | "printed_thread"
             | "printed_thread_hole"
             | "printed_thread_iso"

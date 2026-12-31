@@ -1261,7 +1261,7 @@ pub enum GearMate {
     Outside { teeth: f64 },
     /// A ring gear: what meshes with it stands inside.
     Ring { teeth: f64 },
-    /// A gear whose shaft crosses that of its mate, by the word that builds it.
+    /// A gear whose shaft is not parallel to that of its mate, by the word that builds it.
     Crossed { word: &'static str },
 }
 
@@ -1283,7 +1283,7 @@ fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::AnyGear> {
 
 /// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
 /// made with one and with no outer gear; of a part with both kinds those count that have the module and teeth of the
-/// interface. In the same way it is a crossed one where it is made with a worm.
+/// interface. In the same way it is a crossed one where it is made with worms or bevel gears.
 pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
     use crate::gear::AnyGear;
     sides.map(|side| {
@@ -1293,6 +1293,7 @@ pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option
             let (its_module, its_teeth) = match g {
                 AnyGear::Round(gear) => (gear.module, gear.teeth),
                 AnyGear::Worm(worm) => (worm.module, worm.starts),
+                AnyGear::Bevel(bevel) => (bevel.module, bevel.teeth),
             };
             (its_module - module).abs() < 1e-9 && f64::from(its_teeth) == teeth.round()
         };

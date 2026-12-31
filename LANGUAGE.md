@@ -1557,6 +1557,7 @@ All take **positional arguments only**.
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` | `(Length, Count, Angle, Length, Length[, Angle[, Length]])` | `Solid` |
 | `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
+| `bevel_gear(module, teeth, pressure_angle, width, cone_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_iso(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2295,6 +2296,37 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
         obligation(interference(screw, placed) <= 0.0, fdm);
         obligation(clearance(screw, placed) >= 0.02mm, fdm);
         emit union(screw, placed);
+    }
+    ```
+- `bevel_gear(module, teeth, pressure_angle, width, cone_angle[, backlash])` is a bevel gear with straight teeth, for shafts that
+  meet. **The tip of its cone is the origin**, it opens toward `+Z`, and a tooth is on `+X`: two gears that mesh have their
+  origins in one point.
+  - `cone_angle` (1° to 85°) lies between the axis and the pitch cone. The two of a pair make up the angle of the shafts, and
+    their sines are as the numbers of teeth: on shafts at 90° `atan2(teeth * 1mm, other * 1mm)`, at any angle `s`
+    `atan2(sin(s) * 1mm, (other / teeth + cos(s)) * 1mm)`, where `other` is the number of teeth of the other one.
+  - `module` is that of the **large end**: the pitch circle there is `module · teeth` wide, and lies
+    `module · teeth / (2 · sin(cone_angle))`, the cone distance, from the origin (the same for both gears of a pair). There
+    the tips stand 1 module outside the pitch cone and the roots 1.25 inside, measured across it, so the gear is
+    `module · (teeth + 2 · cos(cone_angle))` wide. Toward the origin all of it gets smaller in proportion.
+  - `width` is the length of the teeth along the pitch cone, from the large end toward the origin: up to 0.9 of the cone
+    distance, a third of it is usual. Each tooth ends in planes across the pitch cone; inside the roots the gear is flat
+    across its axis. Fuse a hub to it and `cut` its bore with a cylinder:
+    `bore_hole` is for gears that stand on `z = 0` (`E0465`).
+  - `backlash` makes every tooth that much thinner along the pitch circle of the large end, half of it on each flank.
+  - The teeth are spherical involutes in 14 flats a flank. Every flat lies in a plane through the origin, its corners on
+    the exact curve and the rest inside the tooth, so flats never dig in.
+  - `connect`, `center_distance` and `rack_drive` refuse a bevel gear: turn it into its place. The first one here stands on the
+    `Z` axis, the shaft of the second one points to `+X`; for an odd number of teeth of the second one leave out the
+    `180deg / teeth`. Turned by `a` about its own axis, the first one turns the second one by `-a · teeth / other`:
+    ```
+    fn main() {
+        process fdm;
+        let pinion = bevel_gear(2mm, 14, 20deg, 8mm, atan2(14mm, 28mm), 0.1mm);
+        let wheel = bevel_gear(2mm, 28, 20deg, 8mm, atan2(28mm, 14mm), 0.1mm);
+        let placed = rotate(rotate(wheel, 0, 0, 1, 180deg / 28), 0, 1, 0, 90deg);
+        obligation(interference(pinion, placed) <= 0.0, fdm);
+        obligation(clearance(pinion, placed) >= 0.05mm, fdm);
+        emit union(pinion, placed);
     }
     ```
 - `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
