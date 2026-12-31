@@ -35,6 +35,9 @@ pub(crate) struct Coupling {
     /// The pivots it follows, none of which follows another one.
     pub(crate) of: Vec<(usize, f64)>,
     pub(crate) racks: Vec<Rolled>,
+    /// The numbers of [`Coupling::of`] as they are counted: a fraction for each, nothing left to divide by, the lower
+    /// number positive.
+    pub(crate) whole: Vec<(i128, i128)>,
 }
 
 /// `by` times the turn ([`crate::path_rail::RackDrive::turn`]) of the pinion of rack drive `drive` on
@@ -128,6 +131,12 @@ pub(crate) fn gcd(mut a: i128, mut b: i128) -> i128 {
         (a, b) = (b, a % b);
     }
     a.abs()
+}
+
+/// `p / q` (`q` not 0) with nothing left to divide by and the lower number positive.
+fn fraction(p: i128, q: i128) -> (i128, i128) {
+    let common = gcd(p, q) * q.signum();
+    (p / common, q / common)
 }
 
 /// Gauss and Jordan on whole numbers: each of the first `leads` columns that can be is brought to one
@@ -273,18 +282,25 @@ pub(crate) fn settle(
     let mut couplings = Vec::new();
     for &(r, c) in &settled {
         let (row, over) = (&table[r], -table[r][c] as f64);
-        let mut of: Vec<(usize, f64)> = (joints.iter().zip(row).enumerate())
+        let mut by: Vec<(usize, i128)> = (joints.iter().zip(row).enumerate())
             .filter(|&(k, (_, by))| k != c && *by != 0)
-            .map(|(_, (&j, &by))| (j, by as f64 / over))
+            .map(|(_, (&j, &by))| (j, by))
             .collect();
-        of.sort_by_key(|s| s.0);
+        by.sort_by_key(|s| s.0);
+        let of = by.iter().map(|&(j, by)| (j, by as f64 / over)).collect();
+        let whole = by.iter().map(|&(_, by)| fraction(by, -row[c])).collect();
         let racks = rolled(row, over);
         let pivot = joints[c];
         let posed = (order.design.mech_joints.get(pivot)).is_some_and(|m| m.at.is_some());
         if posed {
             faults.push(Fault::Posed(pivot));
         }
-        couplings.push(Coupling { pivot, of, racks });
+        couplings.push(Coupling {
+            pivot,
+            of,
+            racks,
+            whole,
+        });
     }
     for row in &table[settled.len()..] {
         let racks = rolled(row, 1.0);
@@ -493,6 +509,27 @@ pub(crate) fn frees(design: &Design, graph: &AssemblyGraph) -> Vec<Free> {
     frees_of(&order, &rows, &train.pinions)
 }
 
+/// After how many turns of `pivot`, the only one that is turned, every gear that turns with it stands as before (`1`: none
+/// does). `None`: too many to count, or a rack turns it.
+pub(crate) fn turns_until_home(
+    design: &Design,
+    graph: &AssemblyGraph,
+    pivot: usize,
+) -> Option<i128> {
+    let train = Train::drawn(design, graph);
+    let rows: Vec<_> = train.rows().into_iter().map(|r| r.1).collect();
+    let is_in = |r: &&[(usize, i128)]| r.iter().any(|t| t.0 == pivot);
+    if !rows.iter().any(is_in) && train.pinions.iter().all(|p| p.pivot != pivot) {
+        return Some(1);
+    }
+    let order = Order {
+        design,
+        set: &[pivot],
+    };
+    let free = frees_of(&order, &rows, &train.pinions);
+    free.iter().find(|f| f.pivot == pivot)?.turns.map(|t| t.0)
+}
+
 impl Coupling {
     /// The joints whose coordinate it follows.
     pub(crate) fn sources(&self) -> impl Iterator<Item = usize> + '_ {
@@ -523,6 +560,12 @@ impl Coupling {
         let mut all = of.chain(racks);
         let first = all.next().unwrap_or(0.0);
         all.fold(first, |sum, x| sum + x)
+    }
+
+    /// How far it turns with pivot `j` alone, exactly.
+    pub(crate) fn turns_with(&self, j: usize) -> (i128, i128) {
+        let mut each = self.of.iter().zip(&self.whole);
+        each.find(|(s, _)| s.0 == j).map_or((0, 1), |(_, by)| *by)
     }
 
     /// How fast it can turn at most where joint `j` is driven and the joints that are not `still` move in a way
@@ -761,8 +804,29 @@ pub(crate) struct Way {
     /// The turns of the first gear about its own `+Z` against the part that carries both, from where it is
     /// drawn (rad), that the ranges of the train allow and the play of the other pairs between it and those. `None`: any.
     pub(crate) turn: Option<[f64; 2]>,
+    /// What of it the pivots on the side of the first gear leave, and those on the side of the second one.
+    sides: [Option<[f64; 2]>; 2],
     /// The pivots between the two gears, each with the member on the side of the second one.
     pub(crate) pivots: Vec<(usize, usize)>,
+}
+
+impl Way {
+    /// [`Self::turn`] where the second gear stands from `slid[0]` to `slid[1]` mm higher along the first one's `+Z`, and
+    /// the first one turns by `turn_per_mm` with its teeth.
+    pub(crate) fn turn_slid(&self, turn_per_mm: f64, slid: [f64; 2]) -> Option<[f64; 2]> {
+        let by = slid.map(|s| -turn_per_mm * s);
+        let other = self.sides[1];
+        let other = other.map(|[lo, hi]| [lo + by[0].min(by[1]), hi + by[0].max(by[1])]);
+        both(self.sides[0], other)
+    }
+}
+
+/// What two bounds leave together. (Ranges that never agree are told elsewhere: E0777.)
+fn both(known: Option<[f64; 2]>, more: Option<[f64; 2]>) -> Option<[f64; 2]> {
+    match (known, more) {
+        (Some([a, b]), Some([lo, hi])) if a.max(lo) <= b.min(hi) => Some([a.max(lo), b.min(hi)]),
+        (known, more) => known.or(more),
+    }
 }
 
 /// The [`Way`] of every `gear_drive` of `graph` whose equation can be set up, all drives of the train taken
@@ -782,6 +846,22 @@ pub(crate) fn ways_held(
     off: &BTreeMap<usize, f64>,
 ) -> Vec<Way> {
     ways_of(design, graph, &held(design, graph, off), off)
+}
+
+/// [`ways`], where every pair may be off its equation by what `more` has for it besides (either way, rad, times the teeth of
+/// the gear that turns by it). A pair that is not in it does not hold its gears.
+pub(crate) fn ways_slid(
+    design: &Design,
+    graph: &AssemblyGraph,
+    more: &BTreeMap<usize, f64>,
+) -> Vec<Way> {
+    let mut train = Train::drawn(design, graph);
+    train.meshes.retain(|(drive, _)| more.contains_key(drive));
+    let mut off = train.off_drawn(design);
+    for (drive, off) in &mut off {
+        *off += more.get(drive).copied().unwrap_or(0.0);
+    }
+    ways_of(design, graph, &train, &off)
 }
 
 /// The train with only those pairs of gears that are in `off`, and no rack.
@@ -805,8 +885,8 @@ fn ways_of(
     let way = |mesh: &Mesh| {
         let [own, other] = [&mesh.row[..mesh.first], &mesh.row[mesh.first..]];
         // The same teeth pass on both gears, so whatever bounds the one bounds the other.
-        let mut teeth: Option<[f64; 2]> = None;
-        for (row, sign) in [(own, 1.0), (other, -1.0)] {
+        let mut sides = [None; 2];
+        for (side, (row, sign)) in [(own, 1.0), (other, -1.0)].into_iter().enumerate() {
             for of in [&couplings[..], &[]] {
                 let Some(mut ends) = reached(design, row, of) else {
                     continue;
@@ -817,13 +897,8 @@ fn ways_of(
                     ends = [ends[0] - play, ends[1] + play];
                 }
                 let ends = [sign * ends[0], sign * ends[1]];
-                let [lo, hi] = [ends[0].min(ends[1]), ends[0].max(ends[1])];
-                teeth = Some(match teeth {
-                    Some([a, b]) if a.max(lo) <= b.min(hi) => [a.max(lo), b.min(hi)],
-                    // (Ranges that never agree are told elsewhere: E0777.)
-                    Some(known) => known,
-                    None => [lo, hi],
-                });
+                let ends = [ends[0].min(ends[1]), ends[0].max(ends[1])];
+                sides[side] = both(sides[side], Some(ends));
             }
         }
         let gear = design.gear_drives.get(mesh.drive)?;
@@ -831,14 +906,17 @@ fn ways_of(
         let count = sense as f64 * f64::from(gear.gears[0].teeth);
         let seat = graph.gears.iter().find(|s| s.drive == mesh.drive)?;
         let on = |side: usize| Some(*seat.on[side].as_ref()?.1.as_ref().ok()?);
+        let sides = sides.map(|teeth: Option<[f64; 2]>| {
+            let [a, b] = teeth?.map(|x| x / count);
+            Some([a.min(b), a.max(b)])
+        });
         Some(Way {
             drive: mesh.drive,
             members: mesh.members,
             on: [on(0)?, on(1)?],
             frames: mesh.frames,
-            turn: teeth
-                .map(|t| t.map(|x| x / count))
-                .map(|[a, b]| [a.min(b), a.max(b)]),
+            turn: both(sides[0], sides[1]),
+            sides,
             pivots: (mesh.row.iter().map(|r| r.0))
                 .zip(mesh.far.iter().copied())
                 .collect(),
@@ -872,6 +950,7 @@ fn reached(design: &Design, row: &[(usize, i128)], couplings: &[Coupling]) -> Op
                     by: by * r.by,
                     ..*r
                 }],
+                whole: Vec::new(),
             };
             let (lo, hi) = design.mech_joints.get(r.rail)?.range?;
             let at = |v: f64| {

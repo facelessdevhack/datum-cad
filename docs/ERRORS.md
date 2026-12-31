@@ -5063,7 +5063,9 @@ could push each other, however thin the teeth are.
 the whole way that the ranges of the train allow, and what the play of the other pairs on the way there adds, the teeth that touch at one time have to share a module of
 width in all (or the narrower finished gear), with both flanks there. (Helical teeth touch at another height at another time.) Tips that were turned down on purpose are fine as long as that holds, and so is a
 sector of a gear that has every tooth it needs. The message names the turn where the first gap is, the teeth
-that are missing there and how far their flanks go. **Fix:** keep the bore, the relief or the cut away from
+that are missing there and how far their flanks go. In a train with helical gears a gear that lacks teeth is INDETERMINATE
+(no error, no PASS) where a helical one turns it past them by sliding on its pin: it then needs more teeth, or the
+helical part less way between its stops. **Fix:** keep the bore, the relief or the cut away from
 these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.
 
 The same is asked of a `rack_drive`: over the whole range of the `rail_along`, `rail` or `slide` the finished pinion and the

@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.49.0.0] - 2026-12-31
+
+### Added
+
+- **A mounting order for machines with helical gears.** A helical gear comes out of its mate only when it turns while it slides. datum tries that way along
+  the teeth for a part and for the parts fastened to it, judges every body on the whole of it, and the instructions say how the part is held when the teeth
+  begin to meet, how far it is turned and which way round: ``Hold `planet` turned back from its seat by 9.27° counterclockwise, seen the way it goes, and slide
+  it down (−Z) until its teeth begin to meet the others. Then turn it 9.27° clockwise, while it slides on for 4.00 mm``. Such machines were INDETERMINATE
+  before, after minutes of search.
+- Example `planetary_gearbox.datum`: two planetary stages in one ring gear, 12.25 : 1, to print and turn by hand. `datum assembly` shows it held, in mesh,
+  clear while it turns, and names a mounting order.
+
+### Changed
+
+- **Gearboxes with high ratios are decided over their whole range.** Two parts that only turn with a train of gears stand to each other as before after a
+  number of turns that follows from the teeth. datum looks at that stretch of the range and not at every repetition of it. The gearbox of the example over a
+  whole turn of its output, which had not ended after nine minutes, takes one. A pair gets samples for every turn that the gears between its parts make, up to
+  24, also where a rack drives them.
+- A pair that is left open names the limit that ended the search: `after 16 halvings`, or `after the 20000 samples that the pair may add`. It always spoke of
+  halvings.
+
+### Fixed
+
+- **A helical gear that slides on its pin turns, and the teeth for that are asked for.** The way between two stops was not counted: a gear with only some of its
+  teeth, driven by a helical one, passed though 2 mm of way brought it 5° past its last tooth. Where a gear lacks teeth, datum measures now how far the parts
+  get on their pins; what is not shown is INDETERMINATE and says how far the gear turns. Whole gears are judged as before.
+- The viewer draws a gear on the way that it turns (#640). A gear that turned more than half a turn between two answers of a drag, as those of a gearbox do
+  when its slow side is pulled fast, was drawn turning backwards, or not at all after a whole turn.
+- The viewer leaves a train without a range where it was let go. Its first gear was numbered within half a turn, and the gears behind it jumped: with 24 teeth
+  on 18, pulled by 370° and let go, the second one by 120°. A typed angle past half a turn is kept with all its digits as well.
+
 ## [0.48.0.0] - 2026-12-31
 
 ### Added

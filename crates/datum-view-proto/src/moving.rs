@@ -87,6 +87,9 @@ pub struct GlideLink {
     pub node: u32,
     /// Joint origin in scene coordinates, mm.
     pub origin: [f64; 3],
+    /// What it turns about there, seen from its parent: a unit vector in scene coordinates.
+    #[serde(default)]
+    pub axis: [f64; 3],
 }
 
 /// A value a drag changes and a slider sets.
@@ -234,6 +237,11 @@ pub struct Stand {
     /// bent. Until the child knows which parts these are, all that only stand there belong to them.
     #[serde(default)]
     pub pale: Vec<u32>,
+    /// How far each of [`Machine::glide`] has turned about its axis since the scene, in the same
+    /// order: rad, right-handed, seen from its parent. A [`crate::Pose`] says where a part stands and
+    /// not how it got there: three turns and a half are half a turn to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<f64>,
     /// The value of every row, in its unit.
     pub values: Vec<f64>,
     /// How far it is still away: the point from the line of sight in mm, a row from its value in

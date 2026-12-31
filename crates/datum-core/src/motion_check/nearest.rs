@@ -257,21 +257,23 @@ pub(super) fn gaps(
         let Some(Checked { task, told }) = checked else {
             continue;
         };
-        let nodes: Vec<Node> = (s.qs.iter().zip(task.rel.iter()))
+        let qs = task.qs(s.qs);
+        let nodes: Vec<Node> = (qs.iter().zip(task.rel.iter()))
             .filter_map(|(&q, r)| {
                 let sample = true;
                 let node = node(q, (*r)?, &task);
                 Some(Node { sample, ..node })
             })
             .collect();
-        if nodes.is_empty() || nodes.len() < s.qs.len() {
+        if nodes.is_empty() || nodes.len() < qs.len() {
             continue;
         }
+        let judged = told.samples.len() == qs.len();
         let mut pair = Pair {
             at: out.len() - 1,
             task,
             nodes,
-            judged: told.samples.len() == s.qs.len(),
+            judged,
             looked: listed.map(|p| p.looked.clone()).unwrap_or_default(),
             meshes: told.meshes,
             kernel: told.kernel,
@@ -610,6 +612,8 @@ impl Pair {
         left: &mut usize,
         pose_at: &mut PoseAt<'_>,
     ) -> Option<(f64, f64)> {
+        let own = self.task.own.clone();
+        let qs = own.as_ref().map_or(s.qs, |o| &o.qs);
         // (Measured or not: a node's bound is its gap then.)
         let samples = self.nodes.iter().filter(|n| n.sample);
         let (_, mut q) =
@@ -618,8 +622,8 @@ impl Pair {
                 .reduce(|a, b| if b.0 < a.0 - SAME_MM { b } else { a })?;
         let mut gap = self.at(backend, s, (q, f64::INFINITY), left, pose_at)?;
         let ends = loop {
-            let k = s.qs.partition_point(|v| *v < q);
-            let ends = [k.saturating_sub(1), (k + 1).min(s.qs.len() - 1)].map(|k| s.qs[k]);
+            let k = qs.partition_point(|v| *v < q);
+            let ends = [k.saturating_sub(1), (k + 1).min(qs.len() - 1)].map(|k| qs[k]);
             let before = q;
             for end in ends {
                 match self.at(backend, s, (end, gap), left, pose_at) {
@@ -668,7 +672,8 @@ impl Pair {
     ) -> Option<(f64, f64)> {
         let beside = self.look_beside(backend, s, left, pose_at);
         let most = self.measured()? + LEVEL_MM;
-        for &q in s.qs {
+        let own = self.task.own.clone();
+        for &q in own.as_ref().map_or(s.qs, |o| &o.qs) {
             let gap = self.at(backend, s, (q, most), left, pose_at);
             if let Some(gap) = gap.filter(|g| *g <= most) {
                 return Some((gap, q));

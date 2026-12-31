@@ -31,10 +31,13 @@ Otherwise dragging with the left button alone does nothing.
 
 **Moving parts.** A machine can be taken in the hand: over a part that moves, the pointer is an open
 hand and the part lights up. Drag it, and it follows together with everything connected to it, as
-far as its joints let it. The value stands at the pointer (`hub 4.64 mm`); at the end of a range it
+far as its joints let it. Gears (`gear_drive`, `rack_drive`) are drawn turning the way they really turn, also
+those that go round several times while you pull a slow shaft. The value stands at the pointer (`hub 4.64 mm`); at the end of a range it
 stops and says so (`end of its range: 9.28 mm`). Esc puts it back where you took it. Let go, and
 datum rounds the numbers (0.001 mm, 0.01 degrees), gives them to the parameters as if you had typed
 them, and builds; the parts stay where they are until the build is there, and go back if it fails.
+A gear train without a range that is driven through a linkage may come back with its gears turned by whole teeth: give
+the driving pivot a range where that matters.
 Only the values of what you moved are set. One that you bring back to where the model has it is
 taken back again. If somebody else has set another one meanwhile, that stays, and a note says where.
 Coil springs are squeezed or drawn out as you drag: their ends are exact, their wire looks squeezed

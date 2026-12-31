@@ -101,11 +101,49 @@ pub fn direction_words(d: [f64; 3]) -> String {
     format!("along ({x}, {y}, {z})")
 }
 
+/// How the teeth of a helical gear lead `what` in on the last part of its `path`: the direction it goes, how far that is (mm) and
+/// how it turns. `None`: nothing leads it.
+fn along_teeth(path: &crate::insertion::RigidPath) -> Option<([f64; 3], f64, [String; 2])> {
+    let apart = path.poses.get(path.along_teeth)?;
+    let length = apart.offset.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if path.along_teeth == 0 || length == 0.0 {
+        return None;
+    }
+    let inward = apart.offset.map(|x| -x / length);
+    // (On the way in it turns back, about the way that it goes.)
+    let turn: f64 = (0..3).map(|k| -apart.rotation[k] * inward[k]).sum();
+    let rounds = match turn > 0.0 {
+        true => ["clockwise", "counterclockwise"],
+        false => ["counterclockwise", "clockwise"],
+    };
+    let how = rounds.map(|round| format!("{:.2}° {round}", turn.abs().to_degrees()));
+    Some((inward, length, how))
+}
+
 fn rigid_path_line(
     what: &str,
     path: &crate::insertion::RigidPath,
     name: &impl Fn(usize) -> String,
 ) -> String {
+    let teeth = along_teeth(path);
+    if let Some((inward, length, [how, back])) = &teeth {
+        // Straight on from where the teeth meet.
+        let ends = [path.poses.last(), path.poses.get(path.along_teeth)];
+        let [from, to] = ends.map(|p| p.copied().unwrap_or_default());
+        let on: [f64; 3] = std::array::from_fn(|k| to.offset[k] - from.offset[k]);
+        let far = on.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let along: f64 = (0..3).map(|k| on[k] * inward[k]).sum();
+        let straight = path.poses.len() <= path.along_teeth + 2 && from.rotation == to.rotation;
+        if straight && far - along <= 1e-9 {
+            return format!(
+                "Hold {what} turned back from its seat by {}, seen the way it goes, and slide it {} until its teeth begin to meet \
+                 the others. Then turn it {how}, while it slides on for {length:.2} mm: the helical teeth lead it to its seat. (Begun \
+                 with other teeth it ends up turned by a tooth.)",
+                back,
+                direction_words(*inward)
+            );
+        }
+    }
     let vec = |v: [f64; 3]| format!("({:.6}, {:.6}, {:.6})", v[0], v[1], v[2]);
     let mut line = format!("Guide {what} through these poses in order. Offsets are measured from its seated pose in millimetres. Rotate about the stated axes through {} mm and interpolate each orientation along the shortest arc as you move.", vec(path.pivot));
     for (i, j) in path.joints.iter().enumerate() {
@@ -149,6 +187,11 @@ fn rigid_path_line(
         .collect::<Vec<_>>()
         .join(" → ");
     line.push_str(&format!(" {poses}."));
+    if let Some((_, length, [how, _])) = teeth {
+        line.push_str(&format!(
+            " On the last {length:.2} mm the helical teeth lead it: it turns {how}, seen the way it goes."
+        ));
+    }
     if path.threaded_lead {
         line.push_str(" The last pose lines up the threads for the axial turn into the hole.");
     }
@@ -795,6 +838,7 @@ fn main() {
                 crate::insertion::RigidPath {
                     pivot: [55.0, 20.0, 2.0],
                     threaded_lead: false,
+                    along_teeth: 0,
                     joints: vec![crate::insertion::PathJoint {
                         members: vec![1, 2],
                         connector: 0,

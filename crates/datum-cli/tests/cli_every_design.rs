@@ -84,8 +84,10 @@ const OTHER_GAPS: [&str; 1] = ["gear_differential.datum"];
 /// The designs left out. The fixture `chain_bend` takes ten minutes here: `bolted_chain`,
 /// `threaded_chain` and the example `stand_in_chain` are rides too, and `cli_ride.rs` simulates
 /// this one. The example `gripper` takes minutes per run: `path_rail_drive` moves a rack
-/// past a pinion, too, and `cli_path_rail.rs` runs the gripper once.
-const LEFT_OUT: [&str; 2] = ["chain_bend", "gripper.datum"];
+/// past a pinion, too, and `cli_path_rail.rs` runs the gripper once. So does the example
+/// `planetary_gearbox`, some eight runs of 150 CPU seconds here: `gear_differential` has planets on a carrier, too,
+/// and `cli_gear_drive.rs` runs the gearbox once.
+const LEFT_OUT: [&str; 3] = ["chain_bend", "gripper.datum", "planetary_gearbox.datum"];
 
 /// Every check lane, whatever memory is free: the default run.
 const LANES: (&str, &str) = ("DATUM_ASSEMBLY_LANES", "3");

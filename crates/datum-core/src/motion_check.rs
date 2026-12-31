@@ -30,6 +30,9 @@
 //! (`E0777`). A long motion can reach the cap with steps still above [`MOTION_STEP_MM`]: such
 //! an interval is COARSE for a pair one of whose members moves more than the step across it.
 //!
+//! Two parts that only pivots of one train of gears move past each other stand as before once each of these has made whole
+//! turns: such a pair has samples of its own over that stretch, where it is shorter than the range ([`period`]).
+//!
 //! A sample counts only when the linkage can be FOLLOWED to it from the built pose
 //! ([`crate::mechanism::Stop`]). Where no closed pose is found, or none with every joint in its
 //! range, it is a failure; a pose past a place where the linkage can go two ways (a parallelogram
@@ -124,6 +127,7 @@ pub(crate) mod effort;
 mod free;
 mod hardware;
 mod nearest;
+mod period;
 mod poses;
 pub mod position;
 mod shown;
@@ -1104,8 +1108,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
-    let placed = (&handles[..], &base_solved.placements[..]);
-    report.teeth = crate::gear_drive::meshing::check(design, graph, placed, backend);
+    let of = (design, graph, &base_solved);
+    report.teeth = crate::gear_drive::meshing::check(of, (&handles, &untraced), backend);
     if crate::ride_assembly::profiling() {
         eprintln!(
             "[assembly-profile]   motion: the check view lowered: {}",
@@ -2458,6 +2462,7 @@ fn check_pairs(
         // (Of the bodies of these two alone, in either order: thousands of poses for each two of hundreds of members are
         // gigabytes.)
         let mut known: [Option<Option<Relative>>; 2] = [None, None];
+        let mut own: Option<Option<std::sync::Arc<period::Own>>> = None;
         let [first, second] = both.map(|m| &of_each[m]);
         let pairs = first
             .iter()
@@ -2467,10 +2472,20 @@ fn check_pairs(
             if !include(i, j) {
                 continue;
             }
+            if own.is_none() {
+                own = Some(
+                    period::Own::of(path, (both[0], both[1]), qs, pose_at).map(std::sync::Arc::new),
+                );
+            }
+            let own = own.as_ref().and_then(Option::as_ref);
+            let spans = own.map_or(&spans, |o| &o.spans);
             let of_these =
                 known[usize::from(on != both)].get_or_insert_with(|| {
                     let of = |p: &Vec<Option<Transform>>| relative(base, p, on[0], on[1]);
-                    let rel: Vec<_> = poses.iter().map(|p| of(p)).collect();
+                    let rel: Vec<_> = match own {
+                        Some(own) => own.poses.iter().map(of).collect(),
+                        None => poses.iter().map(|p| of(p)).collect(),
+                    };
                     // The relative motion over the samples; skip a pair that never moves. Without
                     // the moving member's box its corners are a unit box's (any rigid motion other
                     // than the identity moves some corner of it).
@@ -2491,7 +2506,10 @@ fn check_pairs(
                             });
                     moves.then(|| Relative {
                         at: std::sync::Arc::new(rel),
-                        mids: mids.iter().map(|p| of(p.as_ref()?)).collect(),
+                        mids: match own {
+                            Some(own) => own.mids.iter().map(of).collect(),
+                            None => mids.iter().map(|p| of(p.as_ref()?)).collect(),
+                        },
                     })
                 });
             let Some(Relative { at: rel, mids: mid }) = of_these else {
@@ -2562,7 +2580,7 @@ fn check_pairs(
             let slack = rel_m
                 .windows(2)
                 .zip(mid.iter())
-                .zip(&spans)
+                .zip(spans)
                 .map(|((w, mid), span)| {
                     let rm = mid.map(|r| if inv { r.inverse() } else { r });
                     match (w[0], rm, w[1]) {
@@ -2588,6 +2606,8 @@ fn check_pairs(
                 mbox,
                 swept,
                 rel: rel_m,
+                own: own.cloned(),
+                samples: samples_for(path, on, own.map_or(qs, |o| &o.qs)).max(bodies.samples),
                 inv,
                 slack,
             };
@@ -2748,6 +2768,24 @@ fn check_pairs(
 /// The most samples one pair's subdivision adds to a sweep ([`certify`]; a bound, never a
 /// hang).
 pub const SUBDIVISION_BUDGET: usize = 20_000;
+/// Two bodies that come nearer than this (mm) without touching get [`SUBDIVISION_BUDGET`] once, however far they turn: at such
+/// a gap that is used up within 40 mm of their way, less than any gear goes in a turn.
+const TOO_CLOSE_MM: f64 = 1e-3;
+
+/// How many samples a subdivision may add ([`certify`]).
+#[derive(Clone, Copy)]
+struct Budget {
+    most: usize,
+    /// For a pair nearer than [`TOO_CLOSE_MM`].
+    close: usize,
+}
+
+impl From<usize> for Budget {
+    fn from(most: usize) -> Budget {
+        Budget { most, close: most }
+    }
+}
+
 /// The most times one sweep interval is halved for one pair ([`certify`]).
 pub const SUBDIVISION_DEPTH: usize = 16;
 
@@ -2815,6 +2853,15 @@ struct Pt {
     probe: Probe,
 }
 
+impl Certification {
+    /// Leaves an interval uncertified, the first one if there are several.
+    fn leave(&mut self, interval: (f64, f64, Gap), ran_out: bool) {
+        if self.uncertified.is_none() {
+            (self.uncertified, self.ran_out) = (Some(interval), ran_out);
+        }
+    }
+}
+
 /// Why [`certify`] left an interval uncertified.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Gap {
@@ -2838,6 +2885,8 @@ struct Certification {
     unmeasured: Option<f64>,
     /// The first interval left uncertified (its ends' driver values) and why.
     uncertified: Option<(f64, f64, Gap)>,
+    /// It was left since the pair had no samples any more, not since it was halved as often as it may be.
+    ran_out: bool,
     /// The fine, resolved intervals whose two ends both TOUCH, `[a, midpoint, b]` (the
     /// midpoint posed, not measured): finer samples touch as well, so they are not halved —
     /// only a split of the contact ([`split_contacts`]) certifies them.
@@ -3016,10 +3065,12 @@ fn certify(
     pts: &[Pt],
     mbox: &BBox,
     lb: [Option<BBox>; 2],
-    budget: usize,
+    budget: impl Into<Budget>,
     allowance: f64,
     sampler: &mut dyn Sampler,
 ) -> Certification {
+    let Budget { most, close } = budget.into();
+    let mut budget = most;
     let mut out = Certification::default();
     // Whether a member's path across `a`–`b` (through the midpoint when it is placed) is
     // longer than the step.
@@ -3062,7 +3113,7 @@ fn certify(
                     if !last && out.added + halve.len() < budget {
                         halve.push((a, m, b));
                     } else {
-                        out.uncertified.get_or_insert((a.q, b.q, Gap::Unresolved));
+                        out.leave((a.q, b.q, Gap::Unresolved), !last);
                     }
                 }
                 continue;
@@ -3106,7 +3157,8 @@ fn certify(
                     vb,
                     t,
                     lim,
-                    last || out.added + halve.len() >= budget,
+                    // (With one interval left open nothing that a costly look at another one finds counts any more.)
+                    out.uncertified.is_none() && (last || out.added + halve.len() >= budget),
                 ) {
                     continue;
                 }
@@ -3123,7 +3175,7 @@ fn certify(
                 } else {
                     Gap::Close
                 };
-                out.uncertified.get_or_insert((a.q, b.q, gap));
+                out.leave((a.q, b.q, gap), !last);
             }
         }
         if halve.is_empty() {
@@ -3151,6 +3203,9 @@ fn certify(
             }
             open.push((a, m));
             open.push((m, b));
+        }
+        if out.nearest.is_some_and(|s| s > 0.0 && s < TOO_CLOSE_MM) {
+            budget = budget.min(close);
         }
     }
     out
@@ -3216,6 +3271,14 @@ impl Bodies {
         }
         out
     }
+}
+
+/// How many samples the subdivision of members `on` may take: [`SUBDIVISION_BUDGET`] for each turn that the fastest pivot
+/// between them makes over the samples `qs`, [`free::MOST_TURNS`] at most. (Every turn is as many teeth again.)
+fn samples_for(path: &PathSweep, on: [usize; 2], qs: &[f64]) -> usize {
+    let ends = qs.first().zip(qs.last()).filter(|_| path.geared);
+    let turns = ends.map_or(0.0, |(a, b)| path.turns(on[0], on[1], [*a, *b]).ceil());
+    SUBDIVISION_BUDGET * turns.clamp(1.0, free::MOST_TURNS as f64) as usize
 }
 
 /// The relative poses of two members that move past each other over a sweep, at its samples and halfway between them.
@@ -3948,19 +4011,23 @@ fn resolve_pair<B: GeometryBackend>(
         .filter_map(|(r, d)| if d.is_none() { *r } else { None })
         .collect();
     let mut measured = kernel.probes(backend, t, &asked, true).into_iter();
+    let qs = t.qs(ctx.qs);
     for (k, (r, decided)) in t.rel.iter().zip(decided).enumerate() {
         let by_kernel = decided.is_none();
         // (A sample the kernel left unmeasured lies past a collision: never read.)
         let probe =
             decided.unwrap_or_else(|| measured.next().flatten().unwrap_or(Probe::Unmeasured));
         if let Probe::Collide(v) = probe {
-            return Resolved::Done(collided(result, t, ctx, ctx.qs[k], v));
+            return Resolved::Done(collided(result, t, ctx, qs[k], v));
         }
         unmeasured |= probe == Probe::Unmeasured;
         told.samples.push(nearest::Sample::of(&probe, by_kernel));
-        let world = |m: usize| ctx.poses.get(k).and_then(|p| p.get(m).copied().flatten());
+        let world = |m: usize| {
+            t.pose(ctx.poses, k)
+                .and_then(|p| p.get(m).copied().flatten())
+        };
         pts.push(Pt {
-            q: ctx.qs[k],
+            q: qs[k],
             rel: *r,
             world: t.on.map(world),
             probe,
@@ -3999,7 +4066,10 @@ fn resolve_pair<B: GeometryBackend>(
             &pts,
             &t.mbox,
             lb,
-            ctx.samples,
+            Budget {
+                most: t.samples,
+                close: ctx.samples,
+            },
             MOTION_ALLOWANCE_MM3,
             &mut sampler,
         )
@@ -4028,17 +4098,27 @@ fn resolve_pair<B: GeometryBackend>(
     if let Some((a, b, gap)) = c.uncertified {
         result.status = Status::Indeterminate;
         result.certified = false;
+        // (Two limits: whichever it was that ended the search is named.)
+        let [limit, coarse] = match c.ran_out {
+            true => [
+                format!("the {} samples that the pair may add", t.samples),
+                format!("{} samples, as many as it may add", t.samples),
+            ],
+            false => [
+                format!("{SUBDIVISION_DEPTH} halvings"),
+                format!("{} samples, {SUBDIVISION_DEPTH} halvings", t.samples),
+            ],
+        };
         let why = match gap {
             Gap::Coarse => format!(
-                "the sweep reached its {}-sample cap and the pair's subdivision ({} samples, {SUBDIVISION_DEPTH} halvings) still leaves a step there above {MOTION_STEP_MM}mm",
-                MAX_SAMPLES * (ctx.samples / SUBDIVISION_BUDGET).max(1),
-                ctx.samples
+                "the sweep reached its {}-sample cap and the pair's subdivision ({coarse}) still leaves a step there above {MOTION_STEP_MM}mm",
+                MAX_SAMPLES * (ctx.samples / SUBDIVISION_BUDGET).max(1)
             ),
             Gap::Unresolved => format!(
-                "the samples do not resolve the motion there (the pose halfway between does not lie on one motion with them) after {SUBDIVISION_DEPTH} halvings"
+                "the samples do not resolve the motion there (the pose halfway between does not lie on one motion with them) after {limit}"
             ),
             Gap::Close => format!(
-                "their clearance does not cover the travel between them after {SUBDIVISION_DEPTH} halvings"
+                "their clearance does not cover the travel between them after {limit}"
             ),
         };
         result.detail = format!(
@@ -4718,6 +4798,10 @@ struct PairTask {
     mbox: BBox,
     swept: BBox,
     rel: std::sync::Arc<Vec<Option<Transform>>>,
+    /// The samples that `rel` is of, where they are not those of the sweep.
+    own: Option<std::sync::Arc<period::Own>>,
+    /// How many more its subdivision may take ([`certify`]).
+    samples: usize,
     /// Whether `m` is `i` (the relative poses are inverted).
     inv: bool,
     /// How far (mm) the moving body may leave its samples' swept box between two samples
@@ -4728,6 +4812,23 @@ struct PairTask {
 }
 
 impl PairTask {
+    /// The driver values of its samples, `all` those of the sweep.
+    fn qs<'a>(&'a self, all: &'a [f64]) -> &'a [f64] {
+        self.own.as_ref().map_or(all, |o| &o.qs)
+    }
+
+    /// Every member's placement at sample `k`, `all` those of the sweep.
+    fn pose<'a>(
+        &'a self,
+        all: &[&'a Vec<Option<Transform>>],
+        k: usize,
+    ) -> Option<&'a Vec<Option<Transform>>> {
+        match &self.own {
+            Some(own) => own.poses.get(k),
+            None => all.get(k).copied(),
+        }
+    }
+
     /// How the moving body moves past the still one between samples `a` and `b` by the sweep's
     /// paths ([`PathSweep::between`]).
     fn along(&self, path: &PathSweep, a: &Pt, b: &Pt) -> Option<PathTravel> {
@@ -5045,6 +5146,8 @@ fn main() {
     struct Scripted<F: FnMut(f64) -> Pt> {
         pose: F,
         area: Option<f64>,
+        /// How often it was asked for the area.
+        asked: usize,
         measured: Vec<f64>,
     }
 
@@ -5064,6 +5167,7 @@ fn main() {
             }
         }
         fn near_area(&mut self, _p: &Pt, _reach: f64) -> Option<f64> {
+            self.asked += 1;
             self.area
         }
     }
@@ -5072,8 +5176,81 @@ fn main() {
         Scripted {
             pose,
             area: None,
+            asked: 0,
             measured: Vec::new(),
         }
+    }
+
+    // Value: protects=a pair whose samples are used up is given up at once; fails_when=every interval that is left is still
+    // measured for a contact, which decides nothing (thousands of them for gears: minutes); why_new=it was so; seam=certify
+    #[test]
+    fn with_one_interval_open_no_contact_is_measured_any_more() {
+        let samples: Vec<Pt> = (0..50).map(|k| slid(f64::from(k), clear(0.1))).collect();
+        let mut s = scripted(|q| slid(q, clear(0.1)));
+        let c = certify(
+            &samples,
+            &TAB,
+            [Some(TAB); 2],
+            0,
+            MOTION_ALLOWANCE_MM3,
+            &mut s,
+        );
+        assert_eq!(c.uncertified, Some((0.0, 1.0, Gap::Coarse)));
+        // Both ends of the first interval.
+        assert_eq!(s.asked, 2);
+        assert!(c.ran_out);
+    }
+
+    // Value: protects=a pair that is left open is told the limit that it met; fails_when=its samples are used up and the report
+    // speaks of halvings; why_new=it always did, found by a second reader; seam=certify
+    #[test]
+    fn the_limit_that_ended_the_search_is_the_one_that_is_told() {
+        let samples: Vec<Pt> = (0..2)
+            .map(|k| slid(0.1 * f64::from(k), clear(1e-7)))
+            .collect();
+        let out_of = |most: usize| {
+            let mut s = scripted(|q| slid(q, clear(1e-7)));
+            let budget = Budget { most, close: most };
+            certify(&samples, &TAB, [None; 2], budget, 0.0, &mut s)
+        };
+        let few = out_of(100);
+        assert!(
+            few.uncertified.is_some() && few.ran_out && few.added <= 100,
+            "{few:?}"
+        );
+        // One interval halved 16 times, both halves each time: 2^16 - 1 samples.
+        let many = out_of(1 << 20);
+        assert!(many.uncertified.is_some() && !many.ran_out, "{many:?}");
+        assert_eq!(many.added, (1 << 16) - 1);
+    }
+
+    // Value: protects=a pair that turns often gets its samples unless it is hopeless; fails_when=teeth that nearly touch are
+    // measured by the hundred thousand (minutes of the kernel); why_new=new; seam=certify
+    #[test]
+    fn two_bodies_that_nearly_touch_get_no_more_samples_for_their_turns() {
+        let added = |gap: f64| {
+            let at = move |q: f64| slid(q, Probe::apart(gap, Some(gap)));
+            let samples: Vec<Pt> = (0..5).map(|k| at(f64::from(k))).collect();
+            let budget = Budget {
+                most: 500,
+                close: 10,
+            };
+            let c = certify(
+                &samples,
+                &TAB,
+                [Some(TAB); 2],
+                budget,
+                MOTION_ALLOWANCE_MM3,
+                &mut scripted(at),
+            );
+            assert!(c.uncertified.is_some() == (gap < 0.01));
+            c.added
+        };
+        // 4 mm of way: at 0.01 mm of gap 0.02 mm are certified at a time, 256 pieces are made of it.
+        assert_eq!(added(0.01), 252);
+        assert_eq!(added(0.0011), 500);
+        // The first halving (four samples) shows it, the ten are used up in the next one.
+        assert_eq!(added(0.0009), 10);
     }
 
     /// A 10 µm tab (x `q`..`q` + 0.01) moving along x past a 10 µm stop at x 0.125..0.135:
@@ -5721,6 +5898,8 @@ fn main() {
             mbox: unit,
             swept: unit,
             rel: Default::default(),
+            own: None,
+            samples: SUBDIVISION_BUDGET,
             inv: false,
             slack: 0.0,
         };
@@ -5814,6 +5993,8 @@ fn main() {
                 mbox: unit,
                 swept: unit,
                 rel: vec![Some(Transform::IDENTITY)].into(),
+                own: None,
+                samples: SUBDIVISION_BUDGET,
                 inv: false,
                 slack: 0.0,
             };
@@ -5946,6 +6127,8 @@ fn main() {
                 mbox: unit,
                 swept: unit,
                 rel: rel.into(),
+                own: None,
+                samples: SUBDIVISION_BUDGET,
                 inv: false,
                 slack: 0.0,
             }

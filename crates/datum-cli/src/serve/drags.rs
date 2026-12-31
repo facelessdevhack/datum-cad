@@ -255,6 +255,7 @@ mod tests {
             moved: Vec::new(),
             squeezed: Vec::new(),
             pale: Vec::new(),
+            turns: Vec::new(),
             values: Vec::new(),
             left: 10.0,
             end: StandEnd::Stopped {

@@ -65,7 +65,7 @@ mod bore;
 mod cage;
 mod follow;
 mod groove;
-mod meshed;
+pub(crate) mod meshed;
 mod nest;
 mod plan_view;
 mod slid;
@@ -1006,6 +1006,35 @@ fn measure_memoized<B: GeometryBackend>(
     let new = measure(design, graph, solved, rest_edges, &missing, backend)?;
     // (Asked for once, so that nothing is missing now.)
     known(Some(new)).map_err(|_| "a claim was not measured".to_string())
+}
+
+/// How far the parts of a machine with gears get on the pins of its trains, as they stand in `solved`. `untraced`: those that
+/// are not there at every angle.
+pub(crate) fn rooms_in_trains(
+    (design, graph, solved): (&Design, &AssemblyGraph, &SolveResult),
+    (handles, untraced): (&[Option<Handle>], &[crate::mechanism::UntracedTurn]),
+    backend: &mut impl GeometryBackend,
+) -> meshed::Rooms {
+    let loose = crate::assembly::loose_parts(design, graph, solved);
+    let claims = loose.loose.iter();
+    let claims = claims.flat_map(|l| l.claims.iter().map(move |c| (l.member, c)));
+    let claims = meshed::claims(graph, claims);
+    let boxed = |h: &Option<Handle>| h.and_then(|h| backend.measure_bbox(h).ok());
+    let bboxes: Vec<Option<BBox>> = handles.iter().map(boxed).collect();
+    let (cluster, guided) = (rigid_clusters(design, graph), BTreeMap::new());
+    let scene = slide_off::Scene {
+        design,
+        graph,
+        solved,
+        handles,
+        bboxes: &bboxes,
+        untraced,
+        cluster: &cluster,
+        names: crate::assembly::member_display_names(design, graph),
+        guided: &guided,
+    };
+    let mut shared = slide_off::AxialShared::of(&claims);
+    meshed::trains(&scene, backend, &mut shared, &claims).rooms
 }
 
 /// Lower the view and measure every rest contact and every claim's probe (`Err`: the

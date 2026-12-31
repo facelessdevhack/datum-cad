@@ -11,6 +11,7 @@ use super::fakes::done;
 use super::parameters::params;
 use super::pointing::Rig;
 use crate::app::geo::V;
+use crate::app::moving::Moving;
 
 /// A point on the plate of the head, seen from above, and one beside the model.
 const PLATE: V = [60.0, 20.0, 72.0];
@@ -105,6 +106,7 @@ fn stand(s: &Scene, by: f64, end: StandEnd, left: f64) -> Stand {
         }],
         squeezed: vec![],
         pale: vec![],
+        turns: vec![],
         values: vec![by, 0.0],
         left,
         end,
@@ -2346,4 +2348,145 @@ fn esc_gives_a_typed_number_back_as_it_was_typed() {
     answer(&mut rig, Ok(reached(&s, 9.0)));
     let_go(&mut rig, at + Vec2::new(30.0, 0.0));
     assert_eq!(settle(&rig).typed, []);
+}
+
+/// Two machines: one whose turns are not to be taken for those of the other, and one where the first leg is a carriage
+/// along X and the screw a gear of 6 mm pitch radius on it, about an axis through [`AXLE`], that rolls on a rack.
+fn geared(s: &Scene) -> Movable {
+    let p = parts(s);
+    let link = |parent, node| GlideLink {
+        parent,
+        node,
+        origin: AXLE,
+        axis: [0.0, 0.0, 1.0],
+    };
+    let mut both = movable(s);
+    both.machines[0].glide = vec![link(p.legs[1], p.head)];
+    let mut rolls = both.machines[0].clone();
+    rolls.rows = vec![MachineRow {
+        of: RowOf::Joint {
+            name: "rail".into(),
+        },
+        ..rolls.rows[0].clone()
+    }];
+    rolls.glide = vec![link(p.legs[1], p.legs[0]), link(p.legs[0], p.screw)];
+    both.machines.push(rolls);
+    both
+}
+
+const AXLE: V = [260.0, 0.0, 5.0];
+
+/// The carriage `s` mm along its rail.
+fn rolled(scene: &Scene, s: f64) -> Stand {
+    let p = parts(scene);
+    let gear = Pose::about(AXLE, Pose::turned([0.0, 0.0, s / 6.0]).turn, [s, 0.0, 0.0]);
+    let mut moved = vec![
+        Moved {
+            node: p.legs[0],
+            pose: Pose::shifted([s, 0.0, 0.0]),
+        },
+        Moved {
+            node: p.screw,
+            pose: gear,
+        },
+    ];
+    moved.sort_by_key(|m| m.node);
+    Stand {
+        moved,
+        turns: vec![0.0, s / 6.0],
+        values: vec![s],
+        ..stand(scene, s, StandEnd::Reached, 0.0)
+    }
+}
+
+// Value: protects=the page draws a gear on the way it turns, from one answer to the next, from the middle of a glide and
+// after the parts were put back, and spins none when a build counts its turns anew; fails_when=the turns of an answer are
+// not taken, are those of another machine, are counted from an answer and not from where the glide was, or the numbers of
+// a build are taken for a way; why_new=#640; seam=the page without a window
+#[test]
+fn a_gear_glides_the_way_it_turns_also_when_a_glide_is_interrupted_640() {
+    let s = machine_scene(12);
+    let mut page = Moving::default();
+    let ask = |page: &mut Moving, now: f64| {
+        let said = page.say(Some(&s), true, now);
+        let query = said.iter().rev().find_map(|m| match m {
+            ClientMsg::Query { request, .. } => Some(*request),
+            _ => None,
+        });
+        query.expect("a question")
+    };
+    let is_at = |page: &mut Moving, now: f64, along: f64| {
+        let pose = page.pose(now).expect("another pose than before");
+        let want = rolled(&s, along);
+        for part in &want.moved {
+            let drawn = pose.pose(part.node).copied().unwrap_or(Pose::STILL);
+            for point in [AXLE, [266.0, 0.0, 5.0], [260.0, 6.0, 0.0]] {
+                let (got, want) = (drawn.point(point), part.pose.point(point));
+                let off = (0..3).map(|k| (got[k] - want[k]).abs()).fold(0.0, f64::max);
+                assert!(off < 1e-9, "at {along} mm: {got:?}, not {want:?}");
+            }
+        }
+    };
+    let numbers = |stands: Stand| {
+        Answer::Settled(Settled::Numbers {
+            pins: BTreeMap::new(),
+            joints: BTreeMap::new(),
+            still: BTreeMap::new(),
+            stands: Box::new(stands),
+            other_side: false,
+        })
+    };
+    let rail = RowOf::Joint {
+        name: "rail".into(),
+    };
+    let request = ask(&mut page, 0.0);
+    page.answer(&s, request, &Ok(Answer::Movable(geared(&s))), 0.0);
+
+    // The other machine has been moved before, and its head has turned.
+    let width = RowOf::Parameter {
+        name: "width".into(),
+    };
+    page.row(&width, 4.0, false, 0.1);
+    let request = ask(&mut page, 0.1);
+    let mut head = stand(&s, 4.0, StandEnd::Reached, 0.0);
+    head.turns = vec![2.0];
+    page.answer(&s, request, &Ok(Answer::Stand(head.clone())), 0.2);
+    page.rows_let_go();
+    let request = ask(&mut page, 0.3);
+    page.answer(&s, request, &Ok(numbers(head)), 0.4);
+    page.pose(0.9);
+
+    // 22 mm turn the gear by 210 degrees. The answer took 0.2 s, so the glide takes 0.15 s, the most.
+    page.row(&rail, 22.0, false, 1.0);
+    let request = ask(&mut page, 1.0);
+    page.answer(&s, request, &Ok(Answer::Stand(rolled(&s, 22.0))), 1.2);
+    is_at(&mut page, 1.275, 11.0);
+    // Two thirds of the way the next answer comes, 0.1 s after the last one.
+    page.row(&rail, 80.0, false, 1.28);
+    let request = ask(&mut page, 1.28);
+    page.answer(&s, request, &Ok(Answer::Stand(rolled(&s, 80.0))), 1.3);
+    let from = 22.0 * 2.0 / 3.0;
+    is_at(&mut page, 1.35, (from + 80.0) / 2.0);
+    is_at(&mut page, 1.5, 80.0);
+
+    // The numbers of the build, a little beside where it was let go. A pivot without a range is numbered within half a
+    // turn, so they are two turns behind: nothing spins back for that. They come when a third of the last way is done.
+    page.row(&rail, 110.0, false, 1.6);
+    let request = ask(&mut page, 1.6);
+    page.answer(&s, request, &Ok(Answer::Stand(rolled(&s, 110.0))), 1.8);
+    page.rows_let_go();
+    let request = ask(&mut page, 1.8);
+    let mut stands = rolled(&s, 110.3);
+    stands.turns[1] -= 2.0 * std::f64::consts::TAU;
+    page.answer(&s, request, &Ok(numbers(stands)), 1.85);
+    is_at(&mut page, 1.85 + 0.15 / 4.0, 90.0 + 20.3 / 4.0);
+    is_at(&mut page, 2.05, 110.3);
+
+    // Taken back: it is where the scene has it, and turns from there.
+    page.put_back(2.1);
+    assert!(!page.pose(2.1).expect("back").displaces());
+    page.row(&rail, 40.0, false, 3.0);
+    let request = ask(&mut page, 3.0);
+    page.answer(&s, request, &Ok(Answer::Stand(rolled(&s, 40.0))), 3.2);
+    is_at(&mut page, 3.275, 20.0);
 }
