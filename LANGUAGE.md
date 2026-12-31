@@ -4088,6 +4088,8 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the
   motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns, and by how much
   tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
+  Low tips may leave a contact ratio below 1: the edge of a tip then pushes on up to the next pair of teeth, and the report says how far the
+  driven gear lags there. Up to 0.02 modules pass, more is `E0526`, and so is a missing tooth.
   A `rack_drive` is asked the same, over the range of its rail: `PASS: rack … the finished teeth hold each other over the whole way`.
 - **A train without a range** is swept until every gear stands as before, at most 24 turns of the fastest gear; past that it is
   INDETERMINATE until a `pivot` has a range. If the machine really turns through a part of that only, write this range: without

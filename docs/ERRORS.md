@@ -5062,17 +5062,29 @@ could push each other, however thin the teeth are.
 `datum assembly` asks the FINISHED parts as well: `the teeth on the finished parts let go of each other`. On
 the whole way that the ranges of the train allow, and what the play of the other pairs on the way there adds, the teeth that touch at one time have to share a module of
 width in all (or the narrower finished gear), with both flanks there. (Helical teeth touch at another height at another time.) Tips that were turned down on purpose are fine as long as that holds, and so is a
-sector of a gear that has every tooth it needs. The message names the turn where the first gap is, the teeth
+sector of a gear that has every tooth it needs.
+
+**A contact ratio below 1 is no error by itself.** The contact ratio in the report is the number of pairs of teeth that touch on average.
+Below 1 there is a stretch of every tooth pitch on which no flanks touch. The edge of a tip pushes on there up to the next pair of teeth, and
+the driven gear lags a little. datum works out how much, along the pitch circles, and takes up to 0.02 modules (0.02 mm with module 1), less than
+half of the usual play; more is E0526, also in `datum check` for gears as they are drawn. With 20 teeth on 20 that is a ratio of about 0.7, with 10
+on 20 about 0.8, for a pinion of 29 teeth on a rack below 0.5. The report then says so:
+`contact ratio 0.86 (between two pairs of teeth the edge of a tip pushes on, and the driven gear lags up to 0.005mm there; …)`. **For an even
+drive** leave the tips higher or move the axes closer. An edge pushes on only up to the NEXT tooth: a tooth that is missing on the way
+is E0526, however little the gear would lag over it.
+
+The message names the turn where the first gap is, the teeth
 that are missing there and how far their flanks go. In a train with helical gears a gear that lacks teeth is INDETERMINATE
 (no error, no PASS) where a helical one turns it past them by sliding on its pin: it then needs more teeth, or the
 helical part less way between its stops. **Fix:** keep the bore, the relief or the cut away from
 these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.
 
-The same is asked of a `rack_drive`: over the whole range of the `rail_along`, `rail` or `slide` the finished pinion and the
+The same is asked of a `rack_drive`, low tips and their lag with it: over the whole range of the `rail_along`, `rail` or `slide` the finished pinion and the
 finished rack must have the flanks that touch, on both sides of the teeth, with a module of width in all. On a bend the
 rack's teeth are taken where they stand along the path. The message names the place of the carriage where they let go, the tooth of
 the rack by its `s` on the path, and the height on it (or the radius on the pinion) where the flank is missing. At the end of a rack only the last tooth
-is left, which holds one way: lay the teeth one or two farther than the way goes. **INDETERMINATE** where a finished part
+is left, which holds one way: lay the teeth one or two farther than the way goes. A rack on a bend turns its pinion a little unevenly by
+itself, since its flanks are flat: the report says by how much at most. **INDETERMINATE** where a finished part
 is in several pieces, or where a `rail` has no range.
 
 ### E0527 — teeth out of phase (a tooth on a tooth)

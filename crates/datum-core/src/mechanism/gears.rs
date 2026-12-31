@@ -849,13 +849,18 @@ pub(crate) fn ways_held(
 }
 
 /// [`ways`], where every pair may be off its equation by what `more` has for it besides (either way, rad, times the teeth of
-/// the gear that turns by it). A pair that is not in it does not hold its gears.
+/// the gear that turns by it), and every pinion off its rack by what `racks` has for the `rack_drive` (rad). A pair that is
+/// not in `more` does not hold its gears.
 pub(crate) fn ways_slid(
     design: &Design,
     graph: &AssemblyGraph,
     more: &BTreeMap<usize, f64>,
+    racks: &BTreeMap<usize, f64>,
 ) -> Vec<Way> {
     let mut train = Train::drawn(design, graph);
+    for pinion in &mut train.pinions {
+        pinion.play += racks.get(&pinion.drive).copied().unwrap_or(0.0);
+    }
     train.meshes.retain(|(drive, _)| more.contains_key(drive));
     let mut off = train.off_drawn(design);
     for (drive, off) in &mut off {

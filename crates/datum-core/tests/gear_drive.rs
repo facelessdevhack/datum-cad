@@ -110,12 +110,13 @@ fn the_wrong_distance_is_refused_with_the_right_one() {
 
 #[test]
 fn few_teeth_far_apart_let_go_of_each_other() {
-    // Worked out apart: 1.18 at 10.2 mm, 0.94 at 10.5 mm.
-    let of = |distance: f64| {
+    // Worked out apart (`lag.py`, outlines by trying): 10 teeth have a ratio of 1.18 at 10.2 mm and of 0.94 at 10.49 mm, where
+    // the edges of the tips push on with 0.003 mm of lag; 7 teeth one of 0.86 at 7.49 mm, with 0.048 mm.
+    let of = |teeth: u32, turn: f64, distance: f64| {
         Train {
             wheels: &[
-                ("a", 10, 0.0, 0.0, 0.0, 10.0),
-                ("b", 10, 18.0, distance, 0.0, 10.0),
+                ("a", teeth, 0.0, 0.0, 0.0, 10.0),
+                ("b", teeth, turn, distance, 0.0, 10.0),
             ],
             range: "",
             then: "    gear_drive(a, b);",
@@ -123,8 +124,13 @@ fn few_teeth_far_apart_let_go_of_each_other() {
         }
         .source()
     };
-    accepted(&of(10.2));
-    refused(&of(10.49), "E0526", &["contact ratio 0.9"]);
+    accepted(&of(10, 18.0, 10.2));
+    accepted(&of(10, 18.0, 10.49));
+    refused(
+        &of(7, 0.0, 7.49),
+        "E0526",
+        &["contact ratio 0.86", "more than 0.0200mm (0.02 modules)"],
+    );
 }
 
 /// Gears of 20 teeth at the corners of a triangle or a square, each beside the next.

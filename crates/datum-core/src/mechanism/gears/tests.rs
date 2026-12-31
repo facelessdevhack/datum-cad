@@ -271,18 +271,18 @@ fn a_connect_that_leaves_a_turn_open_carries_no_gear() {
     assert!(of_gears[0].1.contains("`connect`"), "{found:?}");
 }
 
-// Value: protects=a pair whose teeth let go of each other when a pivot beside its axis has turned half round;
-// fails_when=the contact ratio is asked at the drawn distance alone; why_new=new; seam=misfit
+// Value: protects=a pair that lags too far when a pivot beside its axis has turned half round; fails_when=the lag is asked at
+// the drawn distance alone; why_new=new; seam=misfit
+// Expected: `lag.py` (outlines, by trying): 6 teeth on 6 lag by 0.0190 mm at 6.330 mm, 0.0193 at 6.331, 0.0211 at 6.335.
 #[test]
 fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
-    // Two gears of 24 teeth, module 2, 30 degrees, 48.9243 mm apart: 1.0001 drawn, below 1 from 48.925 mm on.
     let gear = crate::gear_drive::Gear {
         shape: crate::ir::ShapeId(0),
         operand: crate::ir::ShapeId(0),
         form: crate::gear::GearTeeth {
-            module: 2.0,
-            teeth: 24,
-            pressure_angle: 30f64.to_radians(),
+            module: 1.0,
+            teeth: 6,
+            pressure_angle: 20f64.to_radians(),
             width: 6.0,
             helix_angle: 0.0,
             backlash: 0.0,
@@ -303,11 +303,15 @@ fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
             drive.misfit(&frames).map_or(String::new(), |m| m.1),
         )
     };
-    let (ratio, why) = at(48.9243);
-    assert!(ratio > 1.0 && ratio < 1.001, "{ratio}");
-    assert!(why.contains("contact ratio 0.99"), "{why}");
+    let (ratio, why) = at(6.331);
+    assert!((ratio - 0.947).abs() < 0.001, "{ratio}");
+    assert!(why.contains("contact ratio 0.94"), "{why}");
     // (Closer, the next thing is said: here a tooth stands on a tooth.)
-    assert!(!at(48.8).1.contains("contact ratio"));
+    let (ratio, why) = at(6.3255);
+    assert!(
+        ratio < 1.0 && why.contains("a tooth on a tooth"),
+        "{ratio}: {why}"
+    );
 }
 
 #[test]
@@ -392,7 +396,7 @@ fn a_helical_gear_that_slides_moves_the_way_of_its_mate() {
         let lean = d.gear_drives[0].gears[0].turn_per_mm();
         let by_hand = 15f64.to_radians().tan() / 8.0;
         assert!((lean - by_hand).abs() < 1e-12);
-        let all = ways_slid(&d, &g, &[(0, 0.5 * lean * 16.0)].into());
+        let all = ways_slid(&d, &g, &[(0, 0.5 * lean * 16.0)].into(), &BTreeMap::new());
         [[0.0, 0.5], [-0.5, 0.0]].map(|slid| {
             let turn = all[0].turn_slid(lean, slid).expect("a way");
             turn.map(|t| (t.to_degrees() * 1000.0).round() / 1000.0)

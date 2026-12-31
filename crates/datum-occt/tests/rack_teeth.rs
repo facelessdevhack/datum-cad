@@ -90,8 +90,8 @@ fn teeth_that_are_gone_on_the_way_are_missed() {
             "cut(rack, teeth(station(9), 1.5mm, 3mm, 9mm))",
             "gear",
         ),
-        // One pitch of the line of contact ends at the radius sqrt(4.6985^2 + 2.9521^2) = 5.5489 mm.
-        ("low tips", "rack", "intersect(gear, round(at, 11.06mm))"),
+        // `lag.py` (outlines, by trying): the edge of a tip pushes on with 0.044 mm of lag, more than 0.02 modules.
+        ("low tips", "rack", "intersect(gear, round(at, 9.6mm))"),
         // The pinion from z = 6.5 to 8, the rack up to 7.3: 0.8 mm in common, a module is needed.
         (
             "narrow",
@@ -138,6 +138,24 @@ fn teeth_that_nothing_touches_may_be_gone() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Value: protects=a pinion with low tips passes where their edges push on with little lag, which is told; fails_when=a pair of
+// flanks is asked for at every moment; why_new=a rack drive that works was refused; seam=check_motion
+// Expected: `lag.py` (outlines, by trying), 0.004 mm farther off: nothing at 5.53 mm, 0.0037 mm at 5.1 mm.
+#[test]
+fn a_pinion_with_low_tips_says_how_far_it_lags() {
+    for (across, want) in [("11.06mm", 0.0), ("10.2mm", 0.0037)] {
+        let said = jaw("rack", &format!("intersect(gear, round(at, {across}))"));
+        assert_eq!(said.status, Status::Pass, "{across}: {}", said.detail);
+        let told = said.detail.split("the pinion lags up to ").nth(1);
+        let told = told.map(|t| t.split("mm").next().expect("mm").parse::<f64>());
+        let lag = told.map_or(0.0, |t| t.expect("a number"));
+        // (The rack's tips come below the base circle, where only what is there of the involute is counted: a little too much.)
+        let near = want - 0.0005 < lag && lag < want + 0.0035;
+        assert!(near, "{across}: {lag}, not {want}");
+        assert!(said.contact_ratio.expect("a ratio") < 1.0);
+    }
 }
 
 const TRAVEL: &str = include_str!("../../../examples/path_rail_drive.datum");

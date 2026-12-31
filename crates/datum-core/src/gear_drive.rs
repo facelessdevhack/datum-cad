@@ -14,6 +14,7 @@ use crate::ir::ShapeId;
 use crate::span::Span;
 
 pub(crate) mod flanks;
+pub(crate) mod lag;
 pub mod meshing;
 pub(crate) mod parallel;
 pub(crate) mod planets;

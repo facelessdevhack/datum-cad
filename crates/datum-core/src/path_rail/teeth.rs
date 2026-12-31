@@ -9,7 +9,10 @@ use super::seat::{RackSeat, RackTies};
 use super::{frame_transform, DriveGeometry, RackDrive};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::collide::{add, cross, dot, scale, sub};
-use crate::gear_drive::flanks::{lies_on, strips, Flank, Flanks, Piece, Strip};
+use crate::gear_drive::flanks::{
+    columns, joined, lies_on, strips, Column, Flank, Flanks, Piece, Strip,
+};
+use crate::gear_drive::lag::{least_lag, MOST_LAG};
 use crate::gear_drive::parallel::RUN_OUT_MM;
 use crate::gear_drive::{Gear, ON_GEAR_MM};
 use crate::geom::TriMesh;
@@ -23,6 +26,8 @@ const PIECES: f64 = 32.0;
 const HALVINGS: u32 = 10;
 /// The most pieces of a way.
 const MOST_PIECES: f64 = 1e6;
+
+const LOST: &str = "the path of the rack cannot be worked out there";
 
 /// One side of a tooth of the rack: the frame of the gap beside it, `side` = `±1`: on which side of that gap, and which
 /// way of the path it looks.
@@ -184,9 +189,13 @@ pub(crate) enum Short {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Held {
-    /// Over the whole way, with so many pairs of teeth on average.
+    /// Over the whole way, with so many pairs of teeth on average. Where no flanks touch the edge of a tooth pushes on, and
+    /// what is driven lags by up to `lag` mm (along the pitch line). A rack that is bent turns the pinion unevenly by itself,
+    /// by no more than about `uneven` mm (up to twice as much as it is).
     Whole {
         ratio: f64,
+        lag: f64,
+        uneven: f64,
     },
     Loose(Loose),
     /// Something of the way cannot be worked out.
@@ -209,18 +218,113 @@ pub(crate) struct Mesh<'a> {
 struct Place {
     gear: Transform,
     turned: f64,
-    /// The direction from the pinion to the rack, in the gear's frame.
+    /// The direction from the pinion to the rack, and the one that the pinion goes, in the gear's frame.
     to_rack: [f64; 3],
+    ahead: [f64; 3],
     /// From the rack's first tooth (mm of rolling).
     rolled: f64,
 }
 
 /// A pair of flanks that touches at one place, over the heights `z` of the pinion.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Touch {
-    /// The rack's tooth on its lap, the pinion's, and of both the strip and which of its widths.
+    /// The rack's tooth on its lap, the pinion's, and of both the column and which of its stretches.
     pair: (i64, i64, [usize; 4]),
-    z: [f64; 2],
+    z: Vec<[f64; 2]>,
+    /// How far (mm along the pitch line) the pinion has to turn on from where the rolling has it till these two meet: on a bend
+    /// the flat flanks of the rack do not stand where an even turn asks for them.
+    off: f64,
+}
+
+/// The flanks of a pinion and of a rack by their widths.
+struct Read {
+    /// As [`Flanks`].
+    pinion: Vec<Vec<Column>>,
+    of: Vec<[usize; 2]>,
+    rack: Vec<[Vec<Column>; 2]>,
+}
+
+impl Read {
+    fn of(pinion: &Flanks, rack: &RackFlanks) -> Read {
+        Read {
+            pinion: pinion.kinds.iter().map(columns).collect(),
+            of: pinion.of.clone(),
+            rack: (rack.iter()).map(|t| t.each_ref().map(columns)).collect(),
+        }
+    }
+}
+
+/// How far the edges of teeth push on where no flanks touch.
+#[derive(Clone, Copy)]
+struct Edges<'a> {
+    /// What is driven is behind by up to so many mm (along the pitch line).
+    lag: f64,
+    /// The heights of the pinion at which the flanks of a tooth of the rack (on its lap) touch at some place: an edge pushes on
+    /// only up to the next pair of teeth.
+    flanked: &'a BTreeMap<i64, Vec<[f64; 2]>>,
+}
+
+/// One height of the pinion, where the line of a flank of the rack would touch the involute `t` mm from the base circle
+/// `base` (mm), `h` over the pitch line (mm). `rises`: of the height, per mm that the point of contact goes along the flank
+/// away from the pinion's axis; `pitch`: the pinion's pitch radius.
+struct Across {
+    t: f64,
+    h: f64,
+    rises: f64,
+    base: f64,
+    pitch: f64,
+}
+
+/// What the edges at the ends of two flanks do that do not touch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edge {
+    /// One pushes, with the driven part no more behind than it may be.
+    Pushes,
+    Free,
+    /// That of a tip is past the tip of the mate: one would come end on the other.
+    EndOn,
+}
+
+impl Across {
+    /// `unrolled`: what is there of the pinion's flank (from the base circle), `heights`: of the rack's (over the pitch line);
+    /// `tips`: how far both reach where they reach farthest.
+    fn edges(&self, unrolled: [f64; 2], heights: [f64; 2], tips: [f64; 2], lag: f64) -> Edge {
+        const ON_EDGE_MM: f64 = 1e-9;
+        let on = |x: f64, [lo, hi]: [f64; 2]| lo - ON_EDGE_MM <= x && x <= hi + ON_EDGE_MM;
+        let past = |x: f64, [lo, hi]: [f64; 2]| match x {
+            x if x < lo => Some(lo),
+            x if x > hi => Some(hi),
+            _ => None,
+        };
+        // How far the pinion turns until its own edge is on the line of the rack's flank, and how high it is there.
+        let own = past(self.t, unrolled).and_then(|u| {
+            let part = self.t / u.hypot(self.base);
+            let turned = part.asin() - u.atan2(self.base);
+            let out = self.base * (turned.cos() - 1.0) - u * turned.sin();
+            let behind = turned - (self.t - u) / self.base;
+            let at = self.h + out * self.rises;
+            let met = self.t > tips[0] && at > tips[1];
+            (part.abs() < 1.0).then(|| (behind, on(at, heights), met))
+        });
+        // The same until its flank is on the edge of the rack's tooth, and where on it.
+        let mate = past(self.h, heights).and_then(|h| {
+            let out = self.base + (h - self.h) / self.rises;
+            let there = self.t * self.t + out * out - self.base * self.base;
+            let there = (there >= 0.0).then(|| there.sqrt())?;
+            let behind = self.t.atan2(out) - (self.t - there) / self.base - there.atan2(self.base);
+            let met = self.h > tips[1] && there > tips[0];
+            Some((behind, on(there, unrolled), met))
+        });
+        let mut out = Edge::Free;
+        for (behind, there, met) in own.into_iter().chain(mate) {
+            match behind * self.pitch <= lag {
+                true if there => return Edge::Pushes,
+                true if met => out = Edge::EndOn,
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 /// Which `t` of `lo..hi` give `a + b t` between the two `ends`.
@@ -244,6 +348,7 @@ impl Mesh<'_> {
         let rolled = d.rolled(s)?;
         Some(Place {
             to_rack: gear.inverse().apply_dir(scale(away, -1.0)),
+            ahead: gear.inverse().apply_dir(frame.z_axis()),
             turned: ahead * (rolled - d.rolled(self.home)?) / d.pitch_radius(),
             rolled: rolled - d.rolled(d.rack_s0)?,
             gear,
@@ -275,19 +380,20 @@ impl Mesh<'_> {
         out
     }
 
-    /// Where the pinion's teeth touch the side `side` of the rack's teeth. `seen` is told of each pair, whether it touches
-    /// or not: the pinion's tooth, the radius on it and the height on the rack's in the middle of the pinion's width.
+    /// Where the pinion's teeth touch the side `side` of the rack's teeth, or push on with an `edge`. `seen` is told of each
+    /// pair, whether it touches or not: the pinion's tooth, the radius on it and the height on the rack's in the middle of
+    /// the pinion's width.
     fn touches(
         &self,
         at: &Place,
         side: usize,
-        (pinion, rack): (&Flanks, &RackFlanks),
+        read: &Read,
+        edges: Option<Edges>,
         mut seen: impl FnMut(usize, usize, [f64; 2]),
     ) -> Vec<Touch> {
         let base = self.gear.radii().base;
         let tooth_angle = TAU / f64::from(self.gear.teeth);
         let into = at.gear.inverse();
-        let width = [0.0, self.gear.width];
         let mut out = Vec::new();
         for (lap, k) in self.near(at) {
             let Face { gap, side: way } = &self.laid.faces[k][side];
@@ -336,32 +442,68 @@ impl Mesh<'_> {
                     height[0] + height[1] * middle,
                 ],
             );
-            let Some(flank) = pinion
-                .of
-                .get(of)
-                .map(|of| &pinion.kinds[of[usize::from(!ccw)]])
+            let Some(flank) = (read.of.get(of)).map(|of| &read.pinion[of[usize::from(!ccw)]])
             else {
                 continue;
             };
+            let off = (ahead - count * tooth_angle) * self.drive.pitch_radius();
+            let tooth_on = lap * self.laid.faces.len() as i64 + k as i64;
+            // Past the end of the pinion's flank it is where the pinion goes on that way; then the next tooth takes over.
+            let goes_on = dot(normal, at.ahead).signum() as i64;
+            let up = own
+                .inverse()
+                .apply_dir([sign * turn[0], sign * turn[1], 0.0])[1];
+            let tip = |of: &[Column]| {
+                let ends = of.iter().flat_map(|c| &c.r).map(|r| r[1]);
+                ends.fold(f64::NEG_INFINITY, f64::max)
+            };
+            let own_tip = tip(flank);
+            let tips = [
+                (own_tip * own_tip - base * base).max(0.0).sqrt(),
+                tip(&read.rack[k][side]),
+            ];
+            let across_at = |z: f64| Across {
+                t: t[0] + t[1] * z,
+                h: height[0] + height[1] * z,
+                rises: up,
+                base,
+                pitch: self.drive.pitch_radius(),
+            };
             for (i, a) in flank.iter().enumerate() {
-                let unrolled = a.r.map(|r| (r * r - base * base).max(0.0).sqrt());
-                if unrolled[1] <= 0.0 {
-                    continue;
-                }
-                let there = within(t, unrolled, width);
-                for (j, b) in rack[k][side].iter().enumerate() {
-                    let there = within(height, b.r, there);
-                    if there[1] <= there[0] {
+                for (j, b) in read.rack[k][side].iter().enumerate() {
+                    let wide = within(across, b.z, a.z);
+                    if wide[1] <= wide[0] {
                         continue;
                     }
-                    for (n, own) in a.z.iter().enumerate() {
-                        for (m, other) in b.z.iter().enumerate() {
-                            let z = within(across, *other, there);
-                            let z = [z[0].max(own[0]), z[1].min(own[1])];
-                            if z[1] > z[0] {
-                                let lap = lap * self.laid.faces.len() as i64;
-                                let pair = (lap + k as i64, tooth, [i, j, n, m]);
-                                out.push(Touch { pair, z });
+                    for (n, r) in a.r.iter().enumerate() {
+                        let unrolled = r.map(|r| (r * r - base * base).max(0.0).sqrt());
+                        if unrolled[1] <= 0.0 {
+                            continue;
+                        }
+                        for (m, heights) in b.r.iter().enumerate() {
+                            let there = within(height, *heights, within(t, unrolled, wide));
+                            let mut z = Vec::new();
+                            if there[1] > there[0] {
+                                z.push(there);
+                            }
+                            if let Some(Edges { lag, flanked }) = edges {
+                                let of = |z: f64| across_at(z).edges(unrolled, *heights, tips, lag);
+                                let Some(pushes) = pushing(there, wide, of) else {
+                                    return Vec::new();
+                                };
+                                for on in pushes {
+                                    let middle = across_at(0.5 * (on[0] + on[1]));
+                                    let past = middle.t > unrolled[1] || middle.h < heights[0];
+                                    let next = tooth_on + if past { goes_on } else { -goes_on };
+                                    let beside = flanked.get(&next).into_iter().flatten();
+                                    let both = beside.map(|b| [on[0].max(b[0]), on[1].min(b[1])]);
+                                    z.extend(both.filter(|z| z[1] > z[0]));
+                                }
+                            }
+                            if !z.is_empty() {
+                                let pair = (tooth_on, tooth, [i, j, n, m]);
+                                let (z, off) = (joined(z), off);
+                                out.push(Touch { pair, z, off });
                             }
                         }
                     }
@@ -374,8 +516,8 @@ impl Mesh<'_> {
     /// Whether the teeth hold each other while the pinion goes from `way[0]` to `way[1]` (arc lengths of the rack's path),
     /// with its axis as far from the rack as it is drawn and as a pivot beside the axis of its gear takes it. The flanks on
     /// both sides are asked: which part pushes the other is not known.
+    /// Where none touch, the edge of a tooth may push on with little lag ([`MOST_LAG`]).
     pub(crate) fn held(&self, [from, to]: [f64; 2], pinion: &Flanks, rack: &RackFlanks) -> Held {
-        const LOST: &str = "the path of the rack cannot be worked out there";
         let m = self.drive.module;
         let least = m.min(pinion.width()).min(width_of(rack));
         let least = (least - ON_GEAR_MM).max(0.5 * least).max(1e-6);
@@ -385,16 +527,19 @@ impl Mesh<'_> {
         }
         let count = pieces as usize;
         let at = |k: usize| from + (to - from) * (k as f64 / count as f64);
+        let read = Read::of(pinion, rack);
         let mut loose: Vec<[f64; 2]> = Vec::new();
+        let (mut lag, mut uneven): (f64, f64) = (0.0, 0.0);
         let mut ratio = f64::INFINITY;
         for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
             for side in [0, 1] {
                 let touch = |s: f64| {
                     let place = self.place(s, farther)?;
-                    Some(self.touches(&place, side, (pinion, rack), |_, _, _| {}))
+                    Some(self.touches(&place, side, &read, None, |_, _, _| {}))
                 };
                 let mut gaps: Vec<[f64; 2]> = Vec::new();
                 let mut pairs = 0.0;
+                let mut first = [f64::INFINITY, f64::NEG_INFINITY];
                 let Some(mut before) = touch(from) else {
                     return Held::Unknown(LOST);
                 };
@@ -408,6 +553,16 @@ impl Mesh<'_> {
                         return Held::Unknown(LOST);
                     };
                     pairs += 0.5 * (teeth(&before) + teeth(&next));
+                    // (The pair that meets first turns the pinion. One of them may let go between the two places.)
+                    let both = before.iter().filter_map(|t| {
+                        let there = next.iter().find(|n| n.pair == t.pair)?;
+                        Some(t.off.max(there.off))
+                    });
+                    let ends = before.iter().chain(&next).map(|t| t.off);
+                    first[0] = ends.fold(first[0], f64::min);
+                    first[1] = both
+                        .reduce(f64::min)
+                        .map_or(first[1], |by| first[1].max(by));
                     let ends = [(at(k), &before), (at(k + 1), &next)];
                     if too_little(ends, least, &touch, HALVINGS, &mut gaps).is_none() {
                         return Held::Unknown(LOST);
@@ -416,18 +571,25 @@ impl Mesh<'_> {
                 }
                 if farther == 0.0 {
                     ratio = ratio.min(pairs / pieces);
+                    uneven = uneven.max(first[1] - first[0]);
                 }
                 // (Where one pair takes over from the next the last halves say nothing.)
                 let resolved = 2.5 * (to - from) / pieces / f64::from(1u32 << HALVINGS);
-                loose.extend(
-                    gaps.into_iter()
-                        .filter(|g| g[1] - g[0] > resolved || to - from <= resolved),
-                );
+                gaps.retain(|g| g[1] - g[0] > resolved || to - from <= resolved);
+                for gap in gaps {
+                    let of = (farther, side, least, resolved);
+                    match self.lag_over(gap, of, &read) {
+                        Some(by) => lag = lag.max(by),
+                        None => loose.push(gap),
+                    }
+                }
             }
         }
         let near = |g: &[f64; 2]| (g[0] - self.home).max(self.home - g[1]).max(0.0);
         let Some([from, to]) = loose.into_iter().min_by(|a, b| near(a).total_cmp(&near(b))) else {
-            return Held::Whole { ratio };
+            // (By trying up to a tenth more than between the pairs whose flanks touch, or down to half of it.)
+            let uneven = 1.2 * uneven;
+            return Held::Whole { ratio, lag, uneven };
         };
         Held::Loose(Loose {
             ratio,
@@ -438,20 +600,71 @@ impl Mesh<'_> {
         })
     }
 
+    /// How far (mm along the pitch line) what is driven lags over the stretch `gap` of the way, on which no flanks touch, till
+    /// the edges of the teeth push on over `least` mm of width. `None`: farther than it may.
+    fn lag_over(
+        &self,
+        gap: [f64; 2],
+        (farther, side, least, resolved): (f64, usize, f64, f64),
+        read: &Read,
+    ) -> Option<f64> {
+        let step = self.drive.pitch() / PIECES;
+        // Which teeth of the rack touch with their flanks a little before and behind.
+        let mut flanked: BTreeMap<i64, Vec<[f64; 2]>> = BTreeMap::new();
+        let beside = 1.5 * self.drive.pitch();
+        let count = ((gap[1] - gap[0] + 2.0 * beside) / step).ceil();
+        if count > 100.0 * PIECES {
+            return None;
+        }
+        for k in 0..=count as usize {
+            let place = self.place(gap[0] - beside + step * k as f64, farther)?;
+            for touch in self.touches(&place, side, read, None, |_, _, _| {}) {
+                flanked.entry(touch.pair.0).or_default().extend(touch.z);
+            }
+        }
+        let flanked = flanked.into_iter().map(|(k, z)| (k, joined(z))).collect();
+        let pieces = ((gap[1] - gap[0]) / step).ceil().max(1.0);
+        let at = |k: usize| gap[0] + (gap[1] - gap[0]) * (k as f64 / pieces);
+        least_lag(MOST_LAG * self.drive.module, |lag| {
+            let edges = Edges {
+                lag,
+                flanked: &flanked,
+            };
+            let touch = |s: f64| {
+                let place = self.place(s, farther)?;
+                Some(self.touches(&place, side, read, Some(edges), |_, _, _| {}))
+            };
+            let mut left = Vec::new();
+            let mut before = touch(gap[0])?;
+            for k in 0..pieces as usize {
+                let next = touch(at(k + 1))?;
+                let ends = [(at(k), &before), (at(k + 1), &next)];
+                too_little(ends, least, &touch, HALVINGS, &mut left)?;
+                if left.iter().any(|g: &[f64; 2]| g[1] - g[0] > resolved) {
+                    return Some(false);
+                }
+                before = next;
+            }
+            Some(true)
+        })
+    }
+
     /// The flanks that would touch at `s` as they are drawn and are not there.
     fn short(&self, s: f64, pinion: &Flanks, rack: &RackFlanks) -> Vec<Short> {
         let Some(place) = self.place(s, 0.0) else {
             return Vec::new();
         };
         let (drawn, whole) = (Flanks::drawn(&self.gear), self.laid.whole());
+        let as_drawn = Read::of(&drawn, &whole);
+        let (this_rack, this_pinion) = (Read::of(&drawn, rack), Read::of(pinion, &whole));
         let mut out = Vec::new();
         for side in [0, 1] {
             let mut where_: BTreeMap<usize, (usize, [f64; 2])> = BTreeMap::new();
-            let all = self.touches(&place, side, (&drawn, &whole), |k, of, at| {
+            let all = self.touches(&place, side, &as_drawn, None, |k, of, at| {
                 where_.insert(k, (of, at));
             });
-            let there = |of: (&Flanks, &RackFlanks), k: usize| {
-                let of = self.touches(&place, side, of, |_, _, _| {});
+            let there = |of: &Read, k: usize| {
+                let of = self.touches(&place, side, of, None, |_, _, _| {});
                 of.iter()
                     .any(|t| t.pair.0.rem_euclid(whole.len() as i64) == k as i64)
             };
@@ -460,11 +673,11 @@ impl Mesh<'_> {
                 let Some((of, [radius, height])) = where_.remove(&k) else {
                     continue;
                 };
-                if !there((&drawn, rack), k) {
+                if !there(&this_rack, k) {
                     let station = self.laid.stations[k];
                     out.push(Short::Rack { station, height });
                 }
-                if !there((pinion, &whole), k) {
+                if !there(&this_pinion, k) {
                     let angle = of as f64 * TAU / f64::from(self.gear.teeth);
                     out.push(Short::Pinion { angle, radius });
                 }
@@ -472,6 +685,49 @@ impl Mesh<'_> {
         }
         out
     }
+}
+
+/// How often the end of the heights at which an edge pushes is halved.
+const ENDS: u32 = 24;
+
+/// The heights of `wide` beside `there`, where the flanks touch, at which `of` says that an edge pushes. (Where they touch at
+/// none of `wide`, one end of it is nearest to that.) `None`: at an end of it a tooth comes end on.
+fn pushing(there: [f64; 2], wide: [f64; 2], of: impl Fn(f64) -> Edge) -> Option<Vec<[f64; 2]>> {
+    let ends = wide.map(&of);
+    if ends.contains(&Edge::EndOn) {
+        return None;
+    }
+    let to_end = |mut from: f64, mut to: f64| {
+        for _ in 0..ENDS {
+            let middle = 0.5 * (from + to);
+            match of(middle) {
+                Edge::Pushes => from = middle,
+                _ => to = middle,
+            }
+        }
+        from
+    };
+    let [first, last] = ends.map(|e| e == Edge::Pushes);
+    Some(if there[1] > there[0] {
+        let low = if first {
+            wide[0]
+        } else {
+            to_end(there[0], wide[0])
+        };
+        let high = if last {
+            wide[1]
+        } else {
+            to_end(there[1], wide[1])
+        };
+        vec![[low, there[0]], [there[1], high]]
+    } else {
+        match (first, last) {
+            (true, true) => vec![wide],
+            (true, false) => vec![[wide[0], to_end(wide[0], wide[1])]],
+            (false, true) => vec![[to_end(wide[1], wide[0]), wide[1]]],
+            (false, false) => Vec::new(),
+        }
+    })
 }
 
 /// Adds the stretches between two places on which less than `least` mm of width touches. What touches at both ends of a
@@ -483,11 +739,20 @@ fn too_little(
     halvings: u32,
     out: &mut Vec<[f64; 2]>,
 ) -> Option<()> {
-    let both = |t: &Touch| {
-        let other = b.1.iter().find(|o| o.pair == t.pair)?;
-        Some((t.z[1].min(other.z[1]) - t.z[0].max(other.z[0])).max(0.0))
-    };
-    if a.1.iter().filter_map(both).sum::<f64>() >= least {
+    // (Of one pair of teeth each height once.)
+    let mut both: BTreeMap<(i64, i64), Vec<[f64; 2]>> = BTreeMap::new();
+    for t in a.1 {
+        for other in b.1.iter().filter(|o| o.pair == t.pair) {
+            let pairs =
+                (t.z.iter()).flat_map(|p| other.z.iter().map(|q| [p[0].max(q[0]), p[1].min(q[1])]));
+            let of = both.entry((t.pair.0, t.pair.1)).or_default();
+            of.extend(pairs.filter(|z| z[1] > z[0]));
+        }
+    }
+    let width: f64 = (both.into_values().flat_map(joined))
+        .map(|z| z[1] - z[0])
+        .sum();
+    if width >= least {
         return Some(());
     }
     if halvings == 0 {

@@ -7,6 +7,18 @@ use std::sync::Arc;
 /// A rack of module 1 with teeth all along `rail`, its teeth towards the path's `dir`, and a pinion of `teeth` teeth `off` mm
 /// farther from the pitch line than the pitch circles.
 fn ratio_on(rail: Rail, dir: f64, teeth: u32, off: f64) -> Held {
+    held_on(rail, dir, teeth, off, f64::INFINITY, |_| {})
+}
+
+/// The same with the pinion's tips turned to the radius `tip` and the rack as `change` leaves it.
+fn held_on(
+    rail: Rail,
+    dir: f64,
+    teeth: u32,
+    off: f64,
+    tip: f64,
+    change: impl Fn(&mut RackFlanks),
+) -> Held {
     let length = rail.length();
     let locus = rail.rolling([0.0; 3], 0.0, length).unwrap();
     let first = 2.0;
@@ -64,7 +76,10 @@ fn ratio_on(rail: Rail, dir: f64, teeth: u32, off: f64) -> Held {
         operand: ShapeId(1),
         form: drive.pinion(),
     };
-    let (pinion, rack) = (Flanks::drawn(&gear), laid.whole());
+    let (mut pinion, mut rack) = (Flanks::drawn(&gear), laid.whole());
+    let end = &mut pinion.kinds[0][0].r[1];
+    *end = end.min(tip);
+    change(&mut rack);
     let mesh = Mesh {
         drive: &drive,
         laid: &laid,
@@ -91,7 +106,7 @@ fn teeth_round_a_bend_touch_as_long_as_the_outlines_do() {
         // (An arc bends to its frame's +X.)
         for (dir, want) in [(1.0, hollow), (-1.0, round)] {
             match ratio_on(Rail::arc(radius, angle).unwrap(), dir, teeth, off) {
-                Held::Whole { ratio } => {
+                Held::Whole { ratio, .. } => {
                     assert!(
                         (ratio - want).abs() < 0.03,
                         "{teeth} {dir}: {ratio}, not {want}"
@@ -99,6 +114,123 @@ fn teeth_round_a_bend_touch_as_long_as_the_outlines_do() {
                 }
                 held => panic!("{teeth} {dir}: {held:?}"),
             }
+        }
+    }
+}
+
+/// A straight rack.
+fn straight() -> Rail {
+    Rail::arc(1e5, 6e-4).unwrap()
+}
+
+// Value: protects=low tips of a pinion pass on a rack where their edges push on with little lag, told as the outlines have it;
+// fails_when=a pair of flanks is asked for at every moment, or the lag of an edge on a plane or of the rack's edge on the
+// involute is wrong; why_new=a rack drive that works was refused; seam=Mesh::held
+// Expected: `lag.py`, by trying: the pinion's outline as points against a gear of 2 million teeth, with the axis 0.004 mm
+// farther, where it is most. At 0.15 mm the rack's tips come below the base circle, where nothing lags.
+#[test]
+fn on_a_rack_the_edges_of_the_tips_push_on() {
+    for (teeth, off, tip, lag) in [
+        (29, 0.5, 14.9, Some(0.00089)),
+        (29, 0.5, 14.7, Some(0.00418)),
+        (10, 0.4, 5.4, Some(0.00243)),
+        (10, 0.5, 5.3, Some(0.01534)),
+        (10, 0.15, 5.3, Some(0.0)),
+        (10, 0.15, 5.2, Some(0.00017)),
+        (10, 0.15, 5.1, Some(0.00376)),
+        (10, 0.5, 5.2, None),
+    ] {
+        for dir in [1.0, -1.0] {
+            match (lag, held_on(straight(), dir, teeth, off, tip, |_| {})) {
+                (
+                    Some(lag),
+                    Held::Whole {
+                        ratio, lag: got, ..
+                    },
+                ) => {
+                    // (That the edge of the rack also holds on the pinion below its base circle is not counted.)
+                    let more = if off < 0.2 { 2.5e-3 } else { 1.5e-4 };
+                    let near = lag - 1.5e-4 < got && got < lag + more;
+                    assert!(
+                        ratio < 1.0 && near,
+                        "{teeth} {tip}: {got}, not {lag}, {ratio}"
+                    );
+                }
+                (None, Held::Loose(_)) => {}
+                (_, held) => panic!("{teeth} {tip} {off}: {held:?}"),
+            }
+        }
+    }
+}
+
+// Value: protects=a sliver of the rack's flanks that ends low is no tip that the pinion's comes end on; fails_when=the end of
+// each piece of a flank counts as a tip; why_new=the tips of a rack on a bend are not level, and a drive that works was refused;
+// seam=Mesh::held
+#[test]
+fn a_low_sliver_of_a_flank_is_no_tip() {
+    let sliver = |rack: &mut RackFlanks| {
+        for flank in rack.iter_mut().flatten() {
+            let low = |z| Strip {
+                r: [-1.25, 0.14],
+                z,
+            };
+            let high = |z| Strip { r: [0.14, 1.0], z };
+            *flank = vec![low(vec![[-2.0, 2.0]]), high(vec![[-1.9, 2.0]])];
+        }
+    };
+    match held_on(straight(), 1.0, 29, 0.5, 14.9, sliver) {
+        Held::Whole { lag, .. } => assert!((lag - 0.00089).abs() < 1.5e-4, "{lag}"),
+        held => panic!("{held:?}"),
+    }
+}
+
+// Value: protects=an edge pushes on up to the next tooth of the rack only; fails_when=only the lag is asked; why_new=60 teeth
+// lag by 0.001 mm over a missing tooth of a rack, no more than low tips do; seam=Mesh::held
+#[test]
+fn a_tooth_that_a_rack_lacks_is_a_gap_however_little_the_pinion_lags() {
+    let without = |z: Option<[f64; 2]>| {
+        move |rack: &mut RackFlanks| {
+            let middle = rack.len() / 2;
+            for flank in &mut rack[middle] {
+                match z {
+                    Some(z) => flank[0].z = vec![z],
+                    None => flank.clear(),
+                }
+            }
+        }
+    };
+    for z in [None, Some([-0.1, 0.1])] {
+        let got = held_on(straight(), 1.0, 60, 0.1, 31.0, without(z));
+        assert!(matches!(got, Held::Loose(_)), "{z:?}: {got:?}");
+    }
+    let got = held_on(straight(), 1.0, 60, 0.1, 31.0, without(Some([-1.0, 1.0])));
+    assert!(matches!(got, Held::Whole { lag: 0.0, .. }), "{got:?}");
+}
+
+// Value: protects=how unevenly a bent rack turns its pinion is told; fails_when=the first pair that meets is not the one that
+// turns it, or a straight rack is said to be uneven; why_new=nobody said it; seam=Mesh::held
+// Expected: `bent_lag.py`, by trying: the outline of the pinion as points, turned until one meets a flat flank or the edge of a
+// tooth of the rack, at 400 places of a tooth pitch.
+#[test]
+fn a_bent_rack_says_how_unevenly_it_turns_the_pinion() {
+    for (radius, dir, teeth, off, tip, all) in [
+        (1e5, 1.0, 29, 0.5, 15.5, 0.0),
+        (40.0, 1.0, 12, 0.3, 7.0, 0.0161),
+        (40.0, -1.0, 12, 0.3, 7.0, 0.0612),
+        (100.0, 1.0, 29, 0.5, 15.5, 0.0075),
+        (100.0, -1.0, 29, 0.5, 15.5, 0.022),
+        (100.0, 1.0, 29, 0.5, 14.9, 0.0147),
+        (100.0, -1.0, 29, 0.5, 14.9, 0.022),
+    ] {
+        let rail = Rail::arc(radius, 60.0 / radius).unwrap();
+        match held_on(rail, dir, teeth, off, tip, |_| {}) {
+            Held::Whole { lag, uneven, .. } => {
+                // (An edge that touches a little before the flanks evens it out again: that is not taken off.)
+                let got = lag + uneven;
+                let near = all <= got && got < 2.4 * all + 0.0005;
+                assert!(near, "{radius} {dir} {tip}: {uneven} + {lag}, not {all}");
+            }
+            held => panic!("{radius} {dir} {tip}: {held:?}"),
         }
     }
 }

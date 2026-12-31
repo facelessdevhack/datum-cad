@@ -949,7 +949,8 @@ in one piece it has no way in.
 | `E0526 … the teeth are pressed into each other` | no play: give both gears a `backlash` (0.05 to 0.1 mm each), or 0.1 mm more distance |
 | `E0526 … the teeth go … into each other beside the place where their flanks push` | one of the numbers that it names: `backlash`, distance, teeth on the small gear, or tips turned down |
 | `E0526 … the tips of their teeth meet end on` | fewer teeth on the gear in the ring (about 9 fewer than the ring has); more play does not help |
-| `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range |
+| `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range; tips turned down too far: leave them higher |
+| PASS, `between two pairs of teeth the edge of a tip pushes on, and the driven gear lags up to 0.004mm there` | works, a little unevenly. For an even drive higher tips or less distance |
 | `E0527 … a tooth on a tooth. Turn the second gear by 10.0000°` | that `rotate`, before the gear is moved to its place |
 | `E0527 … no turn of it fits both` | the planet stands at a wrong place: carry it round by one of the two angles that are named |
 | `E0529 … lock each other` | outer gears in a closed ring need an even number; or a gear stands still that should have a `pivot` |

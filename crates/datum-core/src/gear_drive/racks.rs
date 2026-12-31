@@ -2,6 +2,7 @@
 //! said of it. The question itself: [`crate::path_rail::teeth`].
 
 use super::flanks::Flanks;
+use super::lag::MOST_LAG;
 use super::meshing::{Meshed, Surfaces, Teeth};
 use super::Gear;
 use crate::assembly::{AssemblyGraph, Transform};
@@ -12,14 +13,15 @@ use crate::path_rail::seat::RackTies;
 use crate::path_rail::teeth::{also_racks, members, way_of, Held, Laid, Mesh, Short};
 use crate::path_rail::{DriveGeometry, RackDrive};
 
-/// The [`Teeth`] of every `rack_drive` of `graph` that is coupled. `handles`: its members where `placements` has them.
+/// The [`Teeth`] of every `rack_drive` of `graph` that is coupled, each with how far (rad) its pinion may stand off an even
+/// turn besides its play. `handles`: its members where `placements` has them.
 pub(super) fn check(
     design: &Design,
     graph: &AssemblyGraph,
     (handles, placements): (&[Option<Handle>], &[Option<Transform>]),
     meshes: &mut Surfaces,
     backend: &mut impl GeometryBackend,
-) -> Vec<Teeth> {
+) -> Vec<(Teeth, f64)> {
     let mut out = Vec::new();
     if graph.racks.is_empty() {
         return out;
@@ -43,7 +45,7 @@ pub(super) fn check(
         let placed = |k: usize| Some(drawn.placement(on[k].0)?.compose(&on[k].1));
         let pose = crate::mechanism::drive_pose(design, graph, &drawn, seat, ties).ok();
         let sits = pose.and_then(|pose| crate::path_rail::drive_geometry(drive, &pose));
-        let (status, contact_ratio, detail) = match (sits, placed(0), placed(1)) {
+        let (status, contact_ratio, detail, off) = match (sits, placed(0), placed(1)) {
             (Some(sits), Some(rack), Some(gear)) => {
                 let seen =
                     on.map(|(m, on)| (meshes.get(&m), placements.get(m).copied().flatten(), on));
@@ -54,15 +56,17 @@ pub(super) fn check(
                 Status::Indeterminate,
                 None,
                 "the rack or the pinion has no place in the assembly".into(),
+                0.0,
             ),
         };
-        out.push(Teeth {
+        let teeth = Teeth {
             drive: Meshed::Rack(seat.drive),
             members: on.map(|(m, _)| m),
             status,
             contact_ratio,
             detail,
-        });
+        };
+        out.push((teeth, off / drive.pitch_radius()));
     }
     out
 }
@@ -74,15 +78,15 @@ type Seen<'m> = (
     Transform,
 );
 
-/// What the finished rack and pinion say of their teeth. `drawn`: where the rack's path and the gear stand as drawn;
+/// What the finished rack and pinion say of their teeth, and how far (mm) the pinion is off an even turn. `drawn`: where the rack's path and the gear stand as drawn;
 /// `others`: further parts of the rack.
 fn rack_teeth(
     design: &Design,
     (drive, ties, sits): (&RackDrive, &RackTies, DriveGeometry),
     drawn: [Transform; 2],
     (seen, others): ([Seen; 2], Vec<&Result<TriMesh, String>>),
-) -> (Status, Option<f64>, String) {
-    let unknown = |why: String| (Status::Indeterminate, None, why);
+) -> (Status, Option<f64>, String, f64) {
+    let unknown = |why: String| (Status::Indeterminate, None, why, 0.0);
     let mut read = Vec::new();
     for (k, (mesh, at, on)) in seen.into_iter().enumerate() {
         match (mesh, at) {
@@ -130,17 +134,28 @@ fn rack_teeth(
     };
     let of = if ties.on_path { "s = " } else { "" };
     match mesh.held(way_of(ties, range), &pinion, &rack) {
-        Held::Whole { ratio } => {
+        Held::Whole { ratio, lag, uneven } => {
             let play = sits.backlash.max(0.0);
             let turn = (play / drive.pitch_radius()).to_degrees();
             let ends = [range.0, range.1]
                 .map(|u| crate::mechanism::shown_value(design, ties.rail, u) + 0.0);
+            // (A thousandth of a millimetre is less than flats and rounding do.)
+            let bent = match uneven >= 0.001 {
+                true => format!(
+                    ". On the bends the flat teeth of the rack turn the pinion unevenly by themselves, by up to about {uneven:.3}mm"
+                ),
+                false => String::new(),
+            };
             let said = format!(
                 "the finished teeth hold each other over the whole way ({of}{:.2}mm to {:.2}mm of the `{form}`): contact \
-                 ratio {ratio:.2}, {} teeth on the pinion, play {play:.3}mm (the pinion turns {turn:.2}° in it)",
-                ends[0], ends[1], drive.teeth
+                 ratio {ratio:.2}{}, {} teeth on the pinion, play {play:.3}mm (the pinion turns {turn:.2}° in it){bent}",
+                ends[0],
+                ends[1],
+                super::meshing::lagging(lag, "the pinion", "less distance to the rack"),
+                drive.teeth
             );
-            (Status::Pass, Some(ratio), said)
+            let bent = if bent.is_empty() { 0.0 } else { uneven };
+            (Status::Pass, Some(ratio), said, lag + bent)
         }
         Held::Unknown(why) => unknown(why.into()),
         Held::Loose(loose) => {
@@ -173,11 +188,16 @@ fn rack_teeth(
             };
             let said = format!(
                 "the teeth on the finished parts let go of each other with the `{form}` between {of}{:.3}mm and \
-                 {:.3}mm: {which}. The flanks that touch at one time have to share at least {:.3}mm of width; on the whole way \
-                 {:.2} pairs of teeth touch on average (contact ratio)",
-                ends[0], ends[1], loose.least, loose.ratio
+                 {:.3}mm: {which}. The flanks that touch at one time have to share at least {:.3}mm of width, or the edge of a \
+                 tooth has to push on up to the next pair, with the driven part at most {:.3}mm ({MOST_LAG} modules) behind; on \
+                 the whole way {:.2} pairs of teeth touch on average (contact ratio)",
+                ends[0],
+                ends[1],
+                loose.least,
+                MOST_LAG * drive.module,
+                loose.ratio
             );
-            (Status::Fail, None, said)
+            (Status::Fail, None, said, 0.0)
         }
     }
 }

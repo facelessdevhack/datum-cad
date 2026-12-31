@@ -34,6 +34,46 @@ pub(crate) struct Flanks {
     pub(crate) of: Vec<[usize; 2]>,
 }
 
+/// What of a flank is there at the heights `z`: the stretches `r` along the radius, in order and apart from each other.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Column {
+    pub(crate) z: [f64; 2],
+    pub(crate) r: Vec<[f64; 2]>,
+}
+
+/// A flank by heights, in ascending order: where one of its strips begins or ends another column does.
+pub(crate) fn columns(flank: &Flank) -> Vec<Column> {
+    let mut stops: Vec<f64> = (flank.iter())
+        .flat_map(|s| s.z.iter().flatten().copied())
+        .collect();
+    stops.sort_by(f64::total_cmp);
+    stops.dedup();
+    let mut out: Vec<Column> = Vec::new();
+    for &[lo, hi] in stops.array_windows() {
+        let there = |s: &&Strip| s.z.iter().any(|z| z[0] <= lo && hi <= z[1]);
+        let r = joined(flank.iter().filter(there).map(|s| s.r).collect());
+        match out.last_mut() {
+            _ if r.is_empty() => {}
+            Some(last) if last.z[1] == lo && last.r == r => last.z[1] = hi,
+            _ => out.push(Column { z: [lo, hi], r }),
+        }
+    }
+    out
+}
+
+/// Stretches in order, those that touch or overlap as one.
+pub(crate) fn joined(mut all: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(all.len());
+    for [lo, hi] in all {
+        match out.last_mut() {
+            Some(last) if lo <= last[1] + 1e-9 => last[1] = last[1].max(hi),
+            _ => out.push([lo, hi]),
+        }
+    }
+    out
+}
+
 /// A triangle of a flank in `(r, z)`.
 pub(crate) type Piece = [[f64; 2]; 3];
 
