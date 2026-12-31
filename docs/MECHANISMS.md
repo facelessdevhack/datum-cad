@@ -87,8 +87,12 @@ Choose a ratio for constant speed, a table for measured positions or straight pi
 and a function to follow a formula exactly. A function can have a dwell if both
 branches meet. See `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).
 The motion is **ASSUMED**. The follower's range still limits travel, and a collision still fails.
-A formula transmits a load by its slope at the pose. Loads and springs with a ratio or table
-are refused. Fusion export holds the follower at the solved pose
+Give the leader a range. A leader whose travel cannot be swept leaves the result
+INDETERMINATE. Dragging uses the slope at the pose. A flat stretch holds still.
+A unique monotone branch can be dragged even from zero slope. A function may have
+defaulted parameters after the leader coordinate. For a load, multiply by each
+signed slope at the pose along the chain of functions, tables and ratios.
+Fusion export holds the follower at the solved pose
 and warns about the lost motion (`W0920`). Use `--strict` to refuse that export.
 
 ## Say what it must do

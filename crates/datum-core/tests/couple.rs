@@ -249,9 +249,20 @@ fn coupled_motion_always_names_its_assumption() {
 }
 
 #[test]
-fn refuse_an_untransmitted_load() {
-    let code = pair("8mm/360deg").replace("emit assembly", "load(d,(0N,0N,-100N)); emit assembly");
-    reject(&code, "E0841", &["couple", "load", "force"]);
+fn ratio_and_table_transmit_load_at_the_endpoint() {
+    // A turn lifts 8 mm, so 100 N needs 800/(2π) N mm at either end.
+    for law in ["8mm/360deg", "[(0deg,0mm),(360deg,8mm)]"] {
+        let code = pair(law)
+            .replace("pivot(a,b,0deg,360deg)", "pivot(a,b,0deg,360deg,0deg)")
+            .replace("emit assembly", "load(d,(0N,0N,-100N)); emit assembly");
+        for x in [0., std::f64::consts::TAU] {
+            let actual = torque(&code, x);
+            assert!(
+                (actual - 800. / std::f64::consts::TAU).abs() < 1e-4,
+                "{actual}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -661,4 +672,146 @@ fn table_knots_after_formula_are_sweep_boundaries() {
                 && (y - 5.).abs() < 1e-6)),
         "{r:?}"
     );
+}
+
+fn torque(code: &str, at: f64) -> f64 {
+    let d = design(code);
+    let g = datum_core::assembly::build_graph(&d);
+    let eq = datum_core::spring_statics::solve(&d, &g, &[(0, 0, at)])
+        .expect("equilibrium")
+        .expect("loaded");
+    eq.drivers
+        .iter()
+        .find(|e| e.joint == 0 && e.rotational)
+        .expect("driver")
+        .effort
+        .value()
+        .expect("unique")
+}
+
+#[test]
+fn review_sqrt_at_lower_end_uses_analytic_work() {
+    let code = pair("rise")
+        .replace("360deg)", "1rad,0.00005rad)")
+        .replace("emit assembly", "load(d,(0N,0N,-100N)); emit assembly");
+    let src = format!(
+        "fn rise(a: Angle) -> Length {{ return 1mm*(sqrt(a/1rad + 0.00000001) - 0.0001); }} {code}"
+    );
+    // d sqrt(t + 10^-8)/dt = 1/(2 sqrt(t + 10^-8)), in mm/rad.
+    let expected = 50. / (0.00005_f64 + 1e-8).sqrt();
+    let actual = torque(&src, 0.00005);
+    assert!((actual - expected).abs() < 0.001, "{actual}");
+}
+
+#[test]
+fn review_chain_transmits_signed_work() {
+    let src=cam("lift").replace("360deg)","180deg,90deg)").replace("emit assembly(base,shaft,sled);", r#"
+        let mid = move(box(5mm,5mm,2mm),20mm,0mm,0mm);
+        let end = move(box(5mm,5mm,2mm),40mm,0mm,0mm);
+        let output = provide(end.track, Fit { d: 2mm }, bore);
+        let second = rail(provide(base.middle,Fit { d: 1mm },mark),provide(mid.track,Fit { d: 2mm },bore),0mm,40mm);
+        let last = rail(provide(base.last,Fit { d: 1mm },mark),output,-20mm,0mm);
+        couple(travel,second,[(0mm,0mm),(20mm,40mm)]);
+        couple(second,last,-0.5);
+        load(output,(0N,0N,-100N));
+        emit assembly(base,shaft,sled,mid,end);"#);
+    // 100 N times 10 mm/rad times 2 times -1/2 = -1000 N mm.
+    let actual = torque(&src, std::f64::consts::FRAC_PI_2);
+    assert!((actual + 1000.).abs() < 1e-4, "{actual}");
+}
+
+#[test]
+fn review_cancellation_before_an_identity_table() {
+    let code=PAIR.replace("DRIVE",r#"
+        let end = box(8mm,5mm,2mm);
+        let last = rail(provide(base.pin, Fit { d: 1mm },mark),provide(end.pad,Fit { d: 2mm },bore),-1mm,1mm);
+        couple(turn,travel,feed);
+        couple(travel,last,[(-1mm,-1mm),(1mm,1mm)]);
+    "#).replace("base,shaft,sled)","base,shaft,sled,end)");
+    // The difference is exactly zero over the entire turn.
+    let src = format!("fn feed(a: Angle) -> Length {{ return a/1rad*1mm - a/1rad*1mm; }} {code}");
+    let d = design(&src);
+    let p = datum_core::mechanism::solve_pose(
+        &d,
+        &datum_core::assembly::build_graph(&d),
+        &[(0, 0, 5.)],
+    );
+    assert!(p.reached() && p.coords[2][0] == 0.);
+    reject(&src.replace(" - a/1rad*1mm", ""), "E0646", &["outside"]);
+    // These sines agree at every pose. Independent interval arguments can
+    // overshoot the table after multiplication, even after the sample budget.
+    let uncertain =
+        design(&src.replace("a/1rad*1mm - a/1rad*1mm", "10000000mm*(sin(a)-sin(a+0rad))"));
+    let report = datum_core::motion_check::check_motion(
+        &uncertain,
+        &datum_core::assembly::build_graph(&uncertain),
+        &mut datum_core::geom::StubBackend::new(),
+    );
+    assert_eq!(
+        report.status(),
+        datum_core::discharge::Status::Indeterminate
+    );
+}
+
+#[test]
+fn review_cubic_drag_from_zero() {
+    use datum_core::drag::{Drag, Grab, Sight};
+    let d = design(&format!(
+        "fn cubic(a: Angle) -> Length {{ let t=a/1rad; return 1mm*t*t*t; }} {}",
+        pair("cubic").replace("360deg", "1rad")
+    ));
+    let drag = Drag::new(&d, &datum_core::assembly::build_graph(&d), &[]).expect("drag");
+    let grab = Grab {
+        member: 2,
+        point: [0.; 3],
+    };
+    let sight = Sight {
+        from: [0., 0., 0.125],
+        direction: [0., 1., 0.],
+        pixel: 0.00001,
+    };
+    let moved = drag
+        .pull(&drag.home().coordinates, &grab, &sight)
+        .expect("pull");
+    // (1/2)^3 mm = 1/8 mm.
+    assert!(
+        (moved.pose.coordinates[0][0] - 0.5).abs() < 1e-5,
+        "{moved:?}"
+    );
+}
+
+#[test]
+fn review_atan2_touches_one_endpoint_only() {
+    let src = format!(
+        "fn rise(a: Angle) -> Length {{ return (180deg - atan2(a/1rad*1mm,-1mm))*1mm/1rad; }} {}",
+        pair("rise")
+    );
+    let d = design(&src);
+    let p = datum_core::mechanism::solve_pose(
+        &d,
+        &datum_core::assembly::build_graph(&d),
+        &[(0, 0, 1.)],
+    );
+    // atan2(1,-1) = 3π/4.
+    assert!(p.reached() && (p.coords[1][0] - std::f64::consts::FRAC_PI_4).abs() < 1e-9);
+    reject(
+        &src.replace("0deg,360deg", "-1deg,1deg"),
+        "E0666",
+        &["jump"],
+    );
+}
+
+#[test]
+fn review_defaults_after_the_input() {
+    let src = cam("lift")
+        .replace("a: Angle)", "a: Angle, k: Length = 10mm, h: Length = 2*k)")
+        .replace("10mm *", "h *");
+    let d = design(&src);
+    let p = datum_core::mechanism::solve_pose(
+        &d,
+        &datum_core::assembly::build_graph(&d),
+        &[(0, 0, std::f64::consts::FRAC_PI_2)],
+    );
+    // h = 2 × 10 mm, cos(π/2) = 0.
+    assert!(p.reached() && (p.coords[1][0] - 20.).abs() < 1e-9, "{p:?}");
 }

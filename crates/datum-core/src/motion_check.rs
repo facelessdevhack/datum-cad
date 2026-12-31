@@ -295,10 +295,7 @@ impl MotionReport {
     }
 }
 
-/// Whether a joint's value is past an end of its range (mm or rad), the solver's rounding aside.
-fn outside(v: f64, (lo, hi): (f64, f64)) -> bool {
-    v < lo - 1e-6 || v > hi + 1e-6
-}
+use crate::mechanism::outside_range as outside;
 
 /// The placements of every member with the driver of `route` at `v` (`None` when the linkage is
 /// not known to get there: [`crate::mechanism::PoseSolution::reached`]).
@@ -1289,6 +1286,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         // The free pivots some sweep turns (their angle differs from the build pose's at a
         // sample): moved with a swept joint, so their turn is checked with it.
         let mut free_turned = vec![false; design.mech_joints.len()];
+        let mut swept_motions = std::collections::BTreeSet::new();
         // Every sweep's rigid half in sweep order, with its spring half (`None`: on the side
         // lane, merged at the end).
         let mut sweeps: Vec<(Sweep, Option<SpringSweep>)> = Vec::new();
@@ -1432,7 +1430,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 pairs: Vec::new(),
                 gaps: Vec::new(),
                 fitted_gaps: Vec::new(),
-                out_of_range: Vec::new(),
+                out_of_range: drive.range_failures,
                 partly: Vec::new(),
                 unsolved: Vec::new(),
                 unsettled: Vec::new(),
@@ -1452,6 +1450,24 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                         .map(|_| crate::mechanism::values_of(design, graph, solved, &geared))
                 })
                 .collect();
+            if !design.couples.is_empty() {
+                swept_motions.insert(crate::ir::MotionRef {
+                    joint: j,
+                    component: 0,
+                });
+                for call in &design.couples {
+                    let m = call.leader;
+                    let mut seen = values
+                        .iter()
+                        .flatten()
+                        .filter_map(|row| row.get(m.joint)?.as_ref()?.get(m.component));
+                    if let Some(first) = seen.next() {
+                        if seen.any(|x| (x - first).abs() > 1e-9) {
+                            swept_motions.insert(m);
+                        }
+                    }
+                }
+            }
             let running = drives::running_values((design, &geared), j, &qs, &values, &base_values);
             if design.mech_joints[j].at.is_none() {
                 sweep.partly = drives::partly(design, (j, lo, hi), &moved_with, &running);
@@ -1760,18 +1776,20 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         let told = |k: usize| report.unturned.iter().any(|u| u.0 == k);
         (report.unswept_free).retain(|&k| !free_turned[k] && !told(k));
         for call in crate::mechanism::couple::in_assembly(design, graph) {
-            let j = call.leader.joint;
-            if report.unswept_free.contains(&j)
-                && !design.couples.iter().any(|c| c.follower == call.leader)
-                && !report.unturned.iter().any(|u| u.0 == j)
-            {
-                report.unturned.push((
-                    j,
-                    format!(
-                        "the travel of {} is unknown. Give its leader {} a range",
-                        call.names[1], call.names[0]
-                    ),
-                ));
+            if swept_motions.contains(&call.leader) {
+                swept_motions.insert(call.follower);
+            } else if !design.couples.iter().any(|c| c.follower == call.leader) {
+                let j = call.leader.joint;
+                let why = format!(
+                    "{} was not swept. Give {} a range to check the travel of {}",
+                    call.names[0], call.names[0], call.names[1]
+                );
+                if !report.unturned.iter().any(|(_, msg)| msg == &why) {
+                    report.unturned.push((j, why));
+                    if !report.unswept.contains(&j) {
+                        report.unswept.push(j);
+                    }
+                }
             }
         }
         report.independent = report.sweeps.len();
@@ -2929,6 +2947,10 @@ struct Certification {
 
 /// The samples [`certify`] asks for between two of a pair's.
 trait Sampler {
+    /// Keep subdividing the prefix before a witnessed collision.
+    fn first_hit(&self) -> bool {
+        false
+    }
     /// The pair's poses at driver values `qs` (each solved once per sweep), not measured.
     fn pose(&mut self, qs: &[f64]) -> Vec<Pt>;
     /// Measure posed samples (each `probe` filled in, in order).
@@ -3074,7 +3096,7 @@ fn grows_within(
     false
 }
 
-/// Certify a pair between its samples `pts` (each measured, none colliding). Every interval's
+/// Certify a pair between its samples `pts` (a witnessed hit can end the prefix). Every interval's
 /// midpoint is POSED (solved, not measured) first: the travel across the interval is bounded
 /// from it ([`interval_travel`]), never from the ends' chord alone, and from the path the pair
 /// moves along ([`Sampler::along`]). An interval is CERTIFIED
@@ -3083,8 +3105,8 @@ fn grows_within(
 /// from a contact). An interval left is HALVED — its midpoint measured — while it is coarse (a
 /// member moves more than the step across it), unresolved, or has an end apart, at most
 /// [`SUBDIVISION_DEPTH`] times and `budget` samples for the pair. Every interval of one depth
-/// is halved at once: `sampler` measures the new samples in the order given. A collision at a
-/// new sample ends it (the first in interval order). A fine, resolved interval whose two ends
+/// is halved at once. A sampler asking for the first hit retains the intervals before
+/// the earliest witness for the next round. A fine, resolved interval whose two ends
 /// both touch is not halved (finer samples touch as well): it is listed in
 /// [`Certification::contacts`]. Anything else left is [`Certification::uncertified`] — never
 /// a pass. Deterministic.
@@ -3099,6 +3121,17 @@ fn certify(
     let Budget { most, close } = budget.into();
     let mut budget = most;
     let mut out = Certification::default();
+    let first_hit = sampler.first_hit();
+    if first_hit {
+        if let Some(Pt {
+            q,
+            probe: Probe::Collide(v),
+            ..
+        }) = pts.last()
+        {
+            out.collision = Some((*q, *v));
+        }
+    }
     // Whether a member's path across `a`–`b` (through the midpoint when it is placed) is
     // longer than the step.
     let coarse = |a: &Pt, m: &Pt, b: &Pt| {
@@ -3121,6 +3154,9 @@ fn certify(
         for (a, b) in open.drain(..) {
             match (a.rel, b.rel, a.probe, b.probe) {
                 (Some(_), Some(_), Probe::Clear { .. }, Probe::Clear { .. }) => todo.push((a, b)),
+                (Some(_), Some(_), Probe::Clear { .. }, Probe::Collide(_)) if first_hit => {
+                    todo.push((a, b))
+                }
                 // An end without a measurement (never kept): nothing certifies it.
                 _ => {
                     out.unmeasured.get_or_insert(a.q);
@@ -3135,6 +3171,14 @@ fn certify(
         let last = depth == SUBDIVISION_DEPTH;
         let mut halve: Vec<(Pt, Pt, Pt)> = Vec::new();
         for ((a, b), m) in todo.into_iter().zip(mids) {
+            if matches!(b.probe, Probe::Collide(_)) {
+                if !last && out.added + halve.len() < budget && a.q < m.q && m.q < b.q {
+                    halve.push((a, m, b));
+                } else {
+                    out.leave((a.q, b.q, Gap::Close), !last);
+                }
+                continue;
+            }
             if let Some(proven) = sampler.bounded_interval(&a, &m, &b) {
                 if !proven {
                     if !last && out.added + halve.len() < budget {
@@ -3215,7 +3259,11 @@ fn certify(
             match m.probe {
                 Probe::Collide(v) => {
                     out.collision = Some((m.q, v));
-                    return out;
+                    if !first_hit {
+                        return out;
+                    }
+                    open.push((a, m));
+                    break;
                 }
                 Probe::Unmeasured => {
                     out.unmeasured.get_or_insert(m.q);
@@ -3904,34 +3952,11 @@ struct PairSampler<'a, B: GeometryBackend> {
     area: Option<Option<f64>>,
 }
 
-impl<B: GeometryBackend> PairSampler<'_, B> {
-    /// Tighten a witnessed hit towards its preceding clear pose. Keep the
-    /// measured overlap and driver coordinate from the same probe.
-    fn collision(&mut self, result: PairMotion, mut q: f64, mut v: f64) -> PairMotion {
-        if self.ctx.path.nonlinear() {
-            let qs = self.t.qs(self.ctx.qs);
-            if let Some(k) = qs.partition_point(|&x| x < q).checked_sub(1) {
-                let mut a = qs[k];
-                for _ in 0..SUBDIVISION_DEPTH.min(self.t.samples) {
-                    let mid = a.midpoint(q);
-                    if mid <= a || mid >= q {
-                        break;
-                    }
-                    let mut probe = self.pose(&[mid]);
-                    self.measure(&mut probe);
-                    match probe.first().map(|p| p.probe) {
-                        Some(Probe::Clear { .. }) => a = mid,
-                        Some(Probe::Collide(volume)) => (q, v) = (mid, volume),
-                        _ => break,
-                    }
-                }
-            }
-        }
-        collided(result, self.t, self.ctx, q, v)
-    }
-}
-
 impl<B: GeometryBackend> Sampler for PairSampler<'_, B> {
+    fn first_hit(&self) -> bool {
+        self.ctx.path.nonlinear()
+    }
+
     fn pose(&mut self, qs: &[f64]) -> Vec<Pt> {
         pose_pts(self.t, self.ctx, self.pose_at, qs)
     }
@@ -4081,7 +4106,9 @@ fn resolve_pair<B: GeometryBackend>(
         let probe =
             decided.unwrap_or_else(|| measured.next().flatten().unwrap_or(Probe::Unmeasured));
         if let Probe::Collide(v) = probe {
-            return Resolved::Done(sampler.collision(result, qs[k], v));
+            if !sampler.first_hit() || k == 0 {
+                return Resolved::Done(collided(result, t, ctx, qs[k], v, false));
+            }
         }
         unmeasured |= probe == Probe::Unmeasured;
         told.samples.push(nearest::Sample::of(&probe, by_kernel));
@@ -4095,6 +4122,9 @@ fn resolve_pair<B: GeometryBackend>(
             world: t.on.map(world),
             probe,
         });
+        if matches!(probe, Probe::Collide(_)) {
+            break;
+        }
     }
     let seen: Option<f64> = pts
         .iter()
@@ -4104,7 +4134,11 @@ fn resolve_pair<B: GeometryBackend>(
         })
         .fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d))));
     let mut result = result;
-    if unmeasured {
+    if unmeasured
+        && !pts
+            .last()
+            .is_some_and(|p| matches!(p.probe, Probe::Collide(_)))
+    {
         result.status = Status::Indeterminate;
         result.certified = false;
         result.min_separation = seen;
@@ -4129,7 +4163,9 @@ fn resolve_pair<B: GeometryBackend>(
         )
     };
     if let Some((q, v)) = c.collision {
-        return Resolved::Done(sampler.collision(result, q, v));
+        let open = sampler.first_hit()
+            && (c.unmeasured.is_some() || c.uncertified.is_some() || !c.contacts.is_empty());
+        return Resolved::Done(collided(result, t, ctx, q, v, open));
     }
     if mesh.is_none_or(|m| m.within.is_some()) {
         told.meshes = mesh.cloned();
@@ -4214,7 +4250,9 @@ fn collided(
     ctx: &PairContext<'_>,
     q: f64,
     v: f64,
+    open: bool,
 ) -> PairMotion {
+    let when = if open { "at the latest at" } else { "at" };
     let name = |m: usize| ctx.names.get(m).cloned().unwrap_or_default();
     result.status = Status::Fail;
     result.certified = false;
@@ -4226,10 +4264,10 @@ fn collided(
         .map(|&m| format!("; `{}` with its panel nut", name(m)))
         .collect();
     result.detail = format!(
-        "`{}` and `{}` collide at driver {} ({v:.4}mm³ overlap{with_nut})",
+        "`{}` and `{}` collide {when} driver {} ({v:.4}mm³ overlap{with_nut})",
         name(t.i),
         name(t.j),
-        ctx.shown.text(q)
+        if open { ctx.shown.witness(q) } else { ctx.shown.text(q) }
     );
     result
 }
@@ -4521,7 +4559,7 @@ fn split_contacts<B: GeometryBackend>(
             result.detail = certified_detail(result.min_separation, true);
             result
         }
-        Err(SplitEnd::Collided(q, v)) => collided(result, t, ctx, q, v),
+        Err(SplitEnd::Collided(q, v)) => collided(result, t, ctx, q, v, ctx.path.nonlinear()),
         Err(SplitEnd::Open(a, b, why)) => {
             fail(&mut result, a, b, &why);
             result

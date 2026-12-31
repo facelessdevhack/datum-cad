@@ -102,3 +102,81 @@ fn resting_contact_does_not_hide_a_short_stroke() {
         "{r:?}"
     );
 }
+
+#[test]
+fn pinion_corner_checks_the_stop_and_the_travel_limit() {
+    let report = sweep(include_str!(
+        "../../datum-core/tests/fixtures/couple_rack.datum"
+    ));
+    let s = &report.sweeps[0];
+    assert!(
+        s.out_of_range.iter().any(|&(j, x, y)| j == 2
+            && (x - 5. * 36.02_f64.to_radians()).abs() < 1e-6
+            && (y - 5.).abs() < 1e-6),
+        "{:?}",
+        s.out_of_range
+    );
+    assert!(
+        s.pairs
+            .iter()
+            .any(|p| p.a == 3 && p.b == 4 && p.status == Status::Fail),
+        "{:?}",
+        s.pairs
+    );
+}
+
+#[test]
+fn the_arm_crosses_a_thin_peg_between_coincident_samples() {
+    let code = r#"
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let peg = move(cylinder(0.6mm,2mm,datum_z()),0mm,1000mm,0mm);
+    let input = move(cylinder(1mm,1mm,datum_z()),0mm,0mm,20mm);
+    let arm = move(box(1001mm,0.5mm,1mm),0mm,-0.25mm,0mm);
+    let pin = cylinder(1mm,1mm,datum_z());
+    let hole = cylinder(2mm,1mm,datum_z());
+    let a = pivot(provide(peg.a,Fit { d: 1mm },pin),provide(input.a,Fit { d: 2mm },hole),0deg,360deg);
+    let b = pivot(provide(peg.b,Fit { d: 1mm },pin),provide(arm.b,Fit { d: 2mm },hole));
+    couple(a,b,32);
+    emit assembly(peg,input,arm);
+}
+"#;
+    let formula = format!(
+        "fn spin(x: Angle) -> Angle {{return 32*x;}} {}",
+        code.replace("couple(a,b,32)", "couple(a,b,spin)")
+    );
+    for src in [code, formula.as_str()] {
+        let report = sweep(src);
+        let hit = report.sweeps[0]
+            .pairs
+            .iter()
+            .find(|p| p.a == 0 && p.b == 2)
+            .and_then(|p| p.at);
+        // Every 11.25° of input repeats the arm. It points at +Y a quarter turn into each lap.
+        assert!(
+            hit.is_some_and(|x| ((32. * x.to_degrees()).rem_euclid(360.) - 90.).abs() < 0.05),
+            "{hit:?}"
+        );
+    }
+}
+
+#[test]
+fn review_earlier_pulse_precedes_broad_rise() {
+    // At 3 mm of a 5 mm triangle the rising edge is 0.4 half-widths before the centre.
+    let code = cam("let t=(a-10.32123deg)/0.00005deg; return 5mm*max(1-max(t,-t), (1-cos(a))/2);")
+        .replace("14.4mm", "4mm");
+    let r = sweep(&code);
+    let p = r
+        .sweeps
+        .iter()
+        .flat_map(|s| &s.pairs)
+        .find(|p| p.a == 0 && p.b == 2)
+        .expect("pair");
+    assert!(p.detail.contains("at the latest at"), "{p:?}");
+    let expected = 10.32123 - 0.4 * 0.00005;
+    assert!(
+        p.at.is_some_and(|x| (x.to_degrees() - expected).abs() < 0.00001),
+        "{p:?}"
+    );
+}

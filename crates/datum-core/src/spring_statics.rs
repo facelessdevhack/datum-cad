@@ -252,21 +252,6 @@ fn forces<'a>(
 /// `E0841` where forces act in an assembly with a `gear_drive`: a load on one shaft of a train is not carried on to
 /// the others.
 pub(crate) fn geared_diagnostic(design: &Design, graph: &AssemblyGraph) -> Option<Diagnostic> {
-    let mut laws = crate::mechanism::couple::in_assembly(design, graph);
-    if let Some(call) = laws.find(|c| !matches!(c.law, crate::mechanism::couple::Law::Formula(_))) {
-        let (what, span, _) =
-            forces(design, graph).find(|f| f.2.is_none_or(|s| is_elastic(design, s)))?;
-        let [leader, follower] = &call.names;
-        let why = format!("{what} in an assembly with `couple`: statics cannot transfer force or torque from {follower} to {leader}. The equilibrium and drive effort are unknown");
-        return Some(
-            Diagnostic::error(why, span)
-                .with_code("E0841")
-                .with_label(Label::new(
-                    call.span,
-                    "this motion needs a force transmission model",
-                )),
-        );
-    }
     let drive = graph.gears.iter().find(|s| s.members().is_some())?.drive;
     let drive = design.gear_drives.get(drive)?;
     let (what, span, _) =
@@ -1066,20 +1051,34 @@ impl Model<'_> {
     }
 
     fn sample(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
-        self.charge(base.len())?;
         let q = self.expand(base, x);
+        let mut sample = self.geometry(&q, x)?;
+        for &(i, _, _) in &self.walk.prescribed {
+            let law = &self.design.couples[i];
+            let at = |m: crate::ir::MotionRef| q.get(m.joint)?.get(m.component).copied();
+            let gap = at(law.follower)? - law.law.value(at(law.leader)?)?;
+            if !gap.is_finite() {
+                return None;
+            }
+            sample.constraints.push((StaticsConstraint::Closure, gap));
+        }
+        Some(sample)
+    }
+
+    /// The finite differences need only geometric rows. Prescribed rows have
+    /// analytic derivatives at the unperturbed pose.
+    fn geometry(&self, q: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
+        self.charge(q.len())?;
         let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
-        let placements = self.walk.placements(self.design, &q, virtual_q);
-        let (constraints, layout) = self
-            .walk
-            .constraints_with_layout(&q, &placements, virtual_q);
-        self.measure(&q, constraints, placements, layout)
+        let placements = self.walk.placements(self.design, q, virtual_q);
+        let (constraints, layout) = self.walk.constraints_with_layout(q, &placements, virtual_q);
+        self.measure(q, constraints, placements, layout)
     }
 
     /// The sample at `x`, which differs from `from`'s coordinates in entry `index` alone
     /// (`q` / `x` the moved coordinates, expanded and not): only what that coordinate can
     /// move is computed again ([`mechanism::StaticsWalk::delta`]) — the same numbers as
-    /// [`Self::sample`] at `x`, at the same charge to the sampling budget.
+    /// [`Self::geometry`] at `x`, at the same charge to the sampling budget.
     fn sample_moved(
         &self,
         from: &Sample,
@@ -1177,16 +1176,10 @@ impl Model<'_> {
     fn measure(
         &self,
         q: &[Vec<f64>],
-        mut constraints: Vec<(StaticsConstraint, f64)>,
+        constraints: Vec<(StaticsConstraint, f64)>,
         placements: Vec<Option<Transform>>,
         layout: mechanism::ConstraintLayout,
     ) -> Option<Sample> {
-        for &(i, _, _) in &self.walk.prescribed {
-            let law = &self.design.couples[i];
-            let at = |m: crate::ir::MotionRef| q.get(m.joint)?.get(m.component).copied();
-            let gap = at(law.follower)? - law.law.value(at(law.leader)?)?;
-            constraints.push((StaticsConstraint::Closure, gap));
-        }
         let lengths = self
             .springs
             .iter()
@@ -1309,7 +1302,7 @@ impl Model<'_> {
                 #[cfg(debug_assertions)]
                 {
                     let budget = self.sample_budget.get();
-                    let full = self.sample(base, &perturbed);
+                    let full = self.geometry(&q, &perturbed);
                     self.sample_budget.set(budget);
                     let same = match (&out, &full) {
                         (Some(a), Some(b)) => {
@@ -1364,7 +1357,7 @@ impl Model<'_> {
         let first = out.equality.len().checked_sub(self.walk.prescribed.len())?;
         for (&(i, a, b), row) in self.walk.prescribed.iter().zip(&mut out.equality[first..]) {
             row.fill(0.);
-            row[a] = -self.design.couples[i].law.slope_at(x[a])?;
+            row[a] = -self.design.couples[i].law.derivative(x[a])?;
             row[b] = 1.;
         }
         out.is_finite().then_some(out)
@@ -1993,6 +1986,25 @@ impl Model<'_> {
         }
         let projected_gradient = |q: &[f64]| -> Option<Vec<f64>> {
             let sample = self.sample_near(ramp.base, q, (x, at))?;
+            if !self.walk.prescribed.is_empty() {
+                let diff = self.difference(ramp.base, q, &sample)?;
+                let gradient = ramp.gradient(&diff, q);
+                let all = system.eq_count() == diff.equality.len();
+                let rows = diff
+                    .equality
+                    .iter()
+                    .zip(&sample.constraints)
+                    .filter(|(_, (kind, _))| {
+                        all || !matches!(kind, StaticsConstraint::UnmodeledReaction { .. })
+                    })
+                    .map(|(row, _)| row)
+                    .chain(system.inequality.iter().map(|&i| &diff.stops[i]));
+                let mut balance = gradient;
+                for (row, multiplier) in rows.zip(&system.multipliers) {
+                    add_scaled(&mut balance, row, -multiplier);
+                }
+                return Some(axes.iter().map(|axis| dot(&balance, axis)).collect());
+            }
             let force: Vec<_> = self
                 .springs
                 .iter()
@@ -2036,15 +2048,37 @@ impl Model<'_> {
         };
         let mut trial = x.to_vec();
         let step = HESSIAN_FD / length;
-        add_scaled(&mut trial, direction, step);
+        let room = |sign: f64| {
+            let mut end = step;
+            for &(i, col, _) in &self.walk.prescribed {
+                let m = self.design.couples[i].leader;
+                let Some((lo, hi)) = self.design.mech_joints[m.joint]
+                    .range
+                    .filter(|_| m.component == 0)
+                else {
+                    continue;
+                };
+                let d = sign * direction[col];
+                if d != 0. {
+                    let edge = if d > 0. { hi } else { lo };
+                    end = end.min(((edge - x[col]) / d).max(0.));
+                }
+            }
+            end
+        };
+        let (forward, back) = (room(1.), room(-1.));
+        if forward + back <= 0. {
+            return None;
+        }
+        add_scaled(&mut trial, direction, forward);
         let plus = projected_gradient(&trial)?;
         trial.copy_from_slice(x);
-        add_scaled(&mut trial, direction, -step);
+        add_scaled(&mut trial, direction, -back);
         let minus = projected_gradient(&trial)?;
         Some(
             plus.into_iter()
                 .zip(minus)
-                .map(|(p, m)| (p - m) / (2.0 * step))
+                .map(|(p, m)| (p - m) / (forward + back))
                 .collect(),
         )
     }

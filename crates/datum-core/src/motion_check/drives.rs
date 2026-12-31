@@ -203,6 +203,8 @@ pub(super) struct Drive {
     pub route: Arc<Route>,
     /// Why these samples cannot resolve the motion ([`initial_samples`]).
     pub undersampled: Option<String>,
+    /// Range failures at exact law extrema, independent of geometry sampling.
+    pub range_failures: Vec<(usize, f64, f64)>,
     /// Why they do not resolve what a linkage behind a train of gears does ([`geared_samples`]).
     pub unspun: Option<String>,
     pub poses: Vec<SweepSample>,
@@ -643,11 +645,23 @@ pub(super) fn at_samples(
         Some(_) => (qs, None),
         None => geared_samples(design, graph, j, qs),
     };
+    let mut range_failures = Vec::new();
     if !design.couples.is_empty() {
         let base = &posing.base.coords;
-        let walk = crate::mechanism::FastWalk::led_by(design, graph, base, &[j]);
-        let result = super::coupled::Curves::of(design, &walk, j, range, base)
-            .and_then(|curves| curves.split(design, &mut qs));
+        let held = |k: usize| design.mech_joints[k].at.is_some();
+        let train = along::Turned::of(design, graph, (j, &[j]), &held, false);
+        range_failures = super::coupled::range_failures(design, &train, j, range, base);
+        let result = super::coupled::Curves::of(design, &train, j, range, base)
+            .and_then(|curves| {
+                curves.split(design,&mut qs)?;
+                if curves.probe_unknown(design, &train, &mut qs, |x| {
+                    let p = crate::mechanism::solve_pose_on(design, graph, &route, x);
+                    p.reached().then_some(p.coords)
+                }) {
+                    undersampled = Some("the coupling is driven through a loop or a mixed gear train. Halving the intervals cannot rule out other crossings between samples".into());
+                }
+                Ok(())
+            });
         if let Err(why) = result {
             undersampled = Some(why.into());
             if qs.len() > super::MAX_SAMPLES
@@ -705,6 +719,7 @@ pub(super) fn at_samples(
         qs,
         route,
         undersampled,
+        range_failures,
         unspun,
         poses,
         moved_with,

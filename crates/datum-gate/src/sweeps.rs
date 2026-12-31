@@ -109,6 +109,11 @@ pub fn print_motion(
         }
         for (k, q, v) in &s.out_of_range {
             let kspec = &design.mech_joints[*k];
+            let witness = if design.couples.iter().any(|c| c.follower.joint == *k) {
+                Shown::of(design, s.joint).witness(*q)
+            } else {
+                unit(*q)
+            };
             report::finding(
                 "motion",
                 Status::Fail,
@@ -116,7 +121,7 @@ pub fn print_motion(
                 format_args!(
                     "{} #{k} leaves its range at driver {} (it reaches {})",
                     kspec.kind.form(),
-                    unit(*q),
+                    witness,
                     Shown::of(design, *k).text(*v)
                 ),
             );

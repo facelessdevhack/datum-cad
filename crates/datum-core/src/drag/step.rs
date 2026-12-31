@@ -73,30 +73,58 @@ pub(super) struct Linear {
 }
 
 impl Drag {
-    /// Go through the arrangements with one unknown after the other moved a little.
+    /// Tangent in each coordinate per unit of the independent coordinate `of`.
+    fn rates(&self, at: &Pose, of: (usize, usize)) -> Coordinates {
+        let mut rates = crate::mechanism::drawn(&self.design);
+        rates[of.0][of.1] = 1.;
+        for c in &self.walk.couplings {
+            let rate = if let Some((i, m, _)) = c.prescribed {
+                let x = at.coordinates[m.joint][m.component];
+                self.design.couples[i].law.derivative(x).unwrap_or(0.) * rates[m.joint][m.component]
+            } else if c.racks.is_empty() {
+                c.of.iter().map(|&(j, r)| rates[j][0] * r).sum()
+            } else {
+                let mut q = at.coordinates.clone();
+                q[of.0][of.1] += FD_STEP;
+                (c.value(&self.design, &q) - at.coordinates[c.pivot][0]) / FD_STEP
+            };
+            rates[c.pivot][c.component()] = rate;
+        }
+        rates
+    }
+
+    /// The geometry is differenced along the tangent of the current segment.
     pub(super) fn each_nudged(
         &self,
         at: &Pose,
         unknowns: &Unknowns,
-        mut seen: impl FnMut(usize, f64, &[Option<Transform>]),
+        mut seen: impl FnMut(usize, f64, &[Option<Transform>], Option<&Coordinates>),
     ) {
         let mut q = at.coordinates.clone();
         let mut members = at.members.clone();
         for (k, (&of, reach)) in unknowns.of.iter().zip(&unknowns.reach).enumerate() {
             let both = (&at.members[..], &mut members[..]);
-            let mut step = FD_STEP;
-            if !self.design.couples.is_empty() {
-                let mut trial = q.clone();
-                trial[of.0][of.1] += step;
-                self.walk.couple(&self.design, &mut trial);
-                if !self.walk.defined(&self.design, &trial) {
-                    step = -step;
+            if self.design.couples.is_empty() {
+                self.walk
+                    .nudged(&self.design, &mut q, (of, reach, FD_STEP), both, |m| {
+                        seen(k, FD_STEP, m, None)
+                    });
+                continue;
+            }
+            let rates = self.rates(at, of);
+            let scale = rates.iter().flatten().map(|v| v.abs()).fold(1., f64::max);
+            if !scale.is_finite() {
+                continue;
+            }
+            let step = FD_STEP / scale;
+            for ((row, base), ds) in q.iter_mut().zip(&at.coordinates).zip(&rates) {
+                for ((v, x), d) in row.iter_mut().zip(base).zip(ds) {
+                    *v = x + d * step;
                 }
             }
-            self.walk
-                .nudged(&self.design, &mut q, (of, reach, step), both, |m| {
-                    seen(k, step, m)
-                });
+            self.walk.sample_edges(&self.design, &q, reach, both, |m| {
+                seen(k, step, m, Some(&rates))
+            });
         }
     }
 
@@ -129,12 +157,23 @@ impl Drag {
             out.insert(j, row);
         }
         let followers: Vec<(&Follower, f64)> = (self.followers.iter())
-            .filter(|f| joints.contains(&f.joint))
+            .filter(|f| joints.contains(&f.joint) && !unknowns.of.contains(&(f.joint, 0)))
             .filter_map(|f| Some((f, *at.coordinates.get(f.joint)?.first()?)))
             .collect();
         if !followers.is_empty() {
-            self.each_nudged(at, unknowns, |k, step, members| {
+            self.each_nudged(at, unknowns, |k, step, members, rates| {
                 for &(f, value) in &followers {
+                    if let Some(rates) = rates.filter(|_| {
+                        self.walk
+                            .couplings
+                            .iter()
+                            .any(|c| c.pivot == f.joint && c.component() == 0)
+                    }) {
+                        if let Some(row) = out.get_mut(&f.joint) {
+                            row[k] = rates[f.joint][0] * self.weight(f.joint) / unknowns.weight[k];
+                        }
+                        continue;
+                    }
                     let moved = self.read(f, members, Some(value));
                     if let (Some(v), Some(row)) = (moved, out.get_mut(&f.joint)) {
                         let slope = (v[0] - value) / step * self.weight(f.joint);
@@ -228,18 +267,35 @@ impl Drag {
             }
         }
 
-        // Less than that is what the solver leaves of nothing.
-        if x.amax() < STILL {
-            return Err(by);
-        }
         let before = goal.left(at);
         let mut part = 1.0;
         for _ in 0..HALVINGS {
             let mut x = &x * part;
-            if let Goal::Point(grab, _) = goal {
-                self.pull_followers(at, scope, grab, &mut x);
+            if let Goal::Point(grab, sight) = goal {
+                self.pull_followers(at, scope, grab, sight, part, &mut x);
             }
-            let held = self.held(at, scope, goal, &linear, &x);
+            if x.amax() < STILL
+                && (self.design.couples.is_empty()
+                    || linear
+                        .joints
+                        .values()
+                        .all(|row| (row * &x)[0].abs() < STILL))
+            {
+                return Err(by);
+            }
+            let mut held = self.held(at, scope, goal, &linear, &x);
+            if matches!(goal, Goal::Point(..)) {
+                for c in &self.walk.couplings {
+                    if c.prescribed.is_some_and(|(i, _, _)| {
+                        matches!(
+                            self.design.couples[i].law,
+                            crate::mechanism::couple::Law::Formula(_)
+                        )
+                    }) {
+                        held.remove(&c.pivot);
+                    }
+                }
+            }
             if let Some(pose) = self.closed(at, scope, &x, held) {
                 if goal.left(&pose) < before {
                     return Ok((pose, by));
@@ -250,7 +306,15 @@ impl Drag {
         Err(by)
     }
 
-    fn pull_followers(&self, at: &Pose, scope: &Scope, grab: &Grab, x: &mut DVector<f64>) {
+    fn pull_followers(
+        &self,
+        at: &Pose,
+        scope: &Scope,
+        grab: &Grab,
+        sight: &Sight,
+        part: f64,
+        x: &mut DVector<f64>,
+    ) {
         for c in &self.walk.couplings {
             let Some((i, m, _)) = c.prescribed else {
                 continue;
@@ -280,19 +344,55 @@ impl Drag {
             let from = at.coordinates[m.joint][m.component];
             let step = x[k] / w;
             let delta = || {
-                let slope = law.slope_at(from)?;
-                if slope.abs() < ROUNDING {
-                    return None;
-                }
-                let goal = law.value(from)? + step * slope;
+                let slope = law.derivative(from)?;
                 let range = self
                     .range(m.joint)
                     .unwrap_or((from - step.abs() * 2., from + step.abs() * 2.));
+                let requested = if slope.abs() < ROUNDING {
+                    let s = law
+                        .bounds((from - FD_STEP).max(range.0), (from + FD_STEP).min(range.1))?
+                        .slope;
+                    if s.lo < 0. && s.hi > 0. {
+                        return None;
+                    }
+                    self.follower_pull(at, grab, sight, c.pivot, c.component())? * part
+                } else {
+                    step * slope
+                };
+                let goal = law.value(from)? + requested;
                 let to = law.inverse(from, goal, range)?;
-                ((to - from).abs() <= step.abs() * 2.).then_some((to - from) * w)
+                let limit = STEP_LIMIT * self.arm;
+                Some(((to - from) * w).clamp(-limit, limit))
             };
             x[k] = delta().unwrap_or(0.);
         }
+    }
+
+    /// Project the pointer onto the follower's own motion at a stationary input.
+    fn follower_pull(
+        &self,
+        at: &Pose,
+        grab: &Grab,
+        sight: &Sight,
+        j: usize,
+        k: usize,
+    ) -> Option<f64> {
+        let residual = aside(grab, sight, &at.members)?;
+        let mut q = at.coordinates.clone();
+        q[j][k] += FD_STEP;
+        let mut members = at.members.clone();
+        let mut tangent = None;
+        self.walk.sample_edges(
+            &self.design,
+            &q,
+            &self.walk.reach(j),
+            (&at.members, &mut members),
+            |p| {
+                tangent = aside(grab, sight, p).map(|d| (d - residual) / FD_STEP);
+            },
+        );
+        let t = tangent?;
+        (t.norm_squared() > ROUNDING * ROUNDING).then(|| -residual.dot(&t) / t.norm_squared())
     }
 
     /// How the point that is held moves with each unknown.
@@ -303,7 +403,7 @@ impl Drag {
             member.map(|m| Vector3::from(m.apply(grab.point)))
         };
         let was = place(&at.members);
-        self.each_nudged(at, unknowns, |k, step, members| {
+        self.each_nudged(at, unknowns, |k, step, members, _| {
             if let (Some(is), Some(was)) = (place(members), was) {
                 let moved = (is - was) / step;
                 let sure = moved.map(|v| if v.abs() > ROUNDING { v } else { 0.0 });
@@ -328,9 +428,10 @@ impl Drag {
         for &j in &scope.joints {
             if let Some((low, high)) = self.range(j) {
                 let after = after(j);
-                if after <= low + AT_END {
+                let snap = if self.walk.leads(j) { 0.0 } else { AT_END };
+                if after <= low + snap {
                     held.insert(j, low);
-                } else if after >= high - AT_END {
+                } else if after >= high - snap {
                     held.insert(j, high);
                 }
             }

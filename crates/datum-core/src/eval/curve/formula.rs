@@ -90,6 +90,11 @@ impl Formula {
                         round: a.round,
                     }
                 }
+                Node::Sub(a, b) if a == b => Dual {
+                    value: Interval::point(0.),
+                    slope: Interval::point(0.),
+                    round: 0.,
+                },
                 Node::Add(a, b) | Node::Sub(a, b) => {
                     let (a, b) = (get(a)?, get(b)?);
                     if matches!(n, Node::Add(..)) {
@@ -314,7 +319,9 @@ impl Dual {
             if x.value.contains_zero() {
                 return Err("atan2 may reach the origin");
             }
-            if x.value.hi < 0.0 {
+            let above = y.value.lo == 0. && y.value.lo.is_sign_positive();
+            let below = y.value.hi == 0. && y.value.hi.is_sign_negative();
+            if x.value.hi < 0.0 && !above && !below {
                 return Err(ATAN2_CUT);
             }
         }

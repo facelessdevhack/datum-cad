@@ -58,6 +58,10 @@ pub(crate) fn bisect(
     best.or_else(|| (at(end) == Some(target)).then_some(end))
 }
 
+fn segment_rate(w: &[(f64, f64)]) -> f64 {
+    (w[1].1 - w[0].1) / (w[1].0 - w[0].0)
+}
+
 impl Law {
     pub fn value(&self, x: f64) -> Option<f64> {
         let y = match self {
@@ -67,6 +71,11 @@ impl Law {
                 c.value(x, &mut fuel).ok()?
             }
             Self::Table(points) => {
+                let (lo, hi) = (points.first()?.0, points.last()?.0);
+                if super::outside_range(x, (lo, hi)) {
+                    return None;
+                }
+                let x = x.max(lo).min(hi);
                 let i = points.partition_point(|p| p.0 < x);
                 let &(b, v) = points.get(i)?;
                 if b == x {
@@ -111,11 +120,24 @@ impl Law {
         let (value, slope) = match self {
             Self::Formula(c) => {
                 let mut fuel = crate::eval::DEFAULT_FUEL;
-                return c.bounds(lo, hi, &mut fuel).ok();
+                let mut b = c.bounds(lo, hi, &mut fuel).ok()?;
+                let x = lo.midpoint(hi);
+                let error = Interval {
+                    lo: -b.join_error,
+                    hi: b.join_error,
+                };
+                let centered = Interval::point(c.value(x, &mut fuel).ok()?)
+                    + (Interval { lo, hi } - Interval::point(x)) * b.slope
+                    + error;
+                b.value.lo = b.value.lo.max(centered.lo);
+                b.value.hi = b.value.hi.min(centered.hi);
+                return b.value.finite().then_some(b);
             }
             Self::Ratio(r) => (endpoints()?, Interval::point(*r)),
             Self::Table(points) => {
                 let mut value = endpoints()?;
+                let lo = lo.max(points.first()?.0).min(points.last()?.0);
+                let hi = hi.max(points.first()?.0).min(points.last()?.0);
                 // At a single pose include both one-sided slopes at a knot.
                 let first = points
                     .partition_point(|p| p.0 < lo || (lo < hi && p.0 == lo))
@@ -125,7 +147,7 @@ impl Law {
                     .windows(2)
                     .take_while(|w| w[0].0 < hi || (lo == hi && w[0].0 == hi))
                 {
-                    let rate = Interval::point((w[1].1 - w[0].1) / (w[1].0 - w[0].0));
+                    let rate = Interval::point(segment_rate(w));
                     if !rate.finite() {
                         return None;
                     }
@@ -195,6 +217,45 @@ impl Law {
         self.bounds(p.first()?.0, p.last()?.0)
     }
 
+    /// Local follower units per leader unit. At the final point use the incoming segment.
+    pub(crate) fn derivative(&self, x: f64) -> Option<f64> {
+        match self {
+            Self::Ratio(r) => Some(*r),
+            Self::Formula(_) => self.slope_at(x),
+            Self::Table(points) => {
+                let i = points
+                    .partition_point(|p| p.0 <= x)
+                    .max(1)
+                    .min(points.len().checked_sub(1)?);
+                let rate = segment_rate(points.get(i.checked_sub(1)?..=i)?);
+                rate.is_finite().then_some(rate)
+            }
+        }
+    }
+
+    /// Witnessed extremes at endpoints and explicit corners. A formula can also turn inside a piece.
+    pub(crate) fn extrema(&self, a: f64, b: f64) -> Option<[(f64, f64); 2]> {
+        if let Self::Formula(c) = self {
+            let mut fuel = crate::eval::DEFAULT_FUEL;
+            return c.travel_range(a.min(b), a.max(b), &mut fuel).ok();
+        }
+        let start = (a, self.value(a)?);
+        let mut ends = [start; 2];
+        let mut visit = |p: (f64, f64)| {
+            if p.1 < ends[0].1 {
+                ends[0] = p;
+            }
+            if p.1 > ends[1].1 {
+                ends[1] = p;
+            }
+        };
+        for x in self.breakpoints(a.min(b), a.max(b)) {
+            visit((x, self.value(x)?));
+        }
+        visit((b, self.value(b)?));
+        Some(ends)
+    }
+
     pub(crate) fn validate(
         &self,
         range: Option<(f64, f64)>,
@@ -230,7 +291,7 @@ impl Law {
                 .chain(range.into_iter().flat_map(|(a, b)| [a, b]))
             {
                 let (lo, hi) = (points[0].0, points[points.len() - 1].0);
-                if x < lo || x > hi {
+                if super::outside_range(x, (lo, hi)) {
                     return Err(format!(
                         "leader at {} is outside the table from {} to {}",
                         show(x, angles[0]),
@@ -276,12 +337,12 @@ impl Couple {
             Diagnostic::error(format!("`couple`: {why}"), self.span).with_code("E0646")
         })?;
         if let Some((lo, hi)) = range {
-            let values = match &self.law {
-                Law::Formula(c) => c.travel_range(lo, hi, fuel)?,
-                law => law.bounds(lo, hi).map(|b| b.value),
+            let ends = match &self.law {
+                Law::Formula(c) => Some(c.travel_range(lo, hi, fuel)?),
+                law => law.extrema(lo, hi),
             };
-            if let Some(v) = values {
-                ranges.insert(self.follower, (v.lo, v.hi));
+            if let Some([(_, a), (_, b)]) = ends {
+                ranges.insert(self.follower, (a, b));
             }
         }
         Ok(())

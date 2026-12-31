@@ -27,6 +27,20 @@ impl Shown {
         q + self.offset
     }
 
+    /// Keep a narrow range or collision witness distinct from nearby poses.
+    pub fn witness(self, q: f64) -> String {
+        let (x, scale, suffix) = if self.angular {
+            (self.value(q).to_degrees(), 100., "°")
+        } else {
+            (self.value(q), 1000., "mm")
+        };
+        if (x - (x * scale).round() / scale).abs() <= 1e-9 {
+            return self.text(q);
+        }
+        let shown = format!("{x:.9}");
+        format!("{}{suffix}", shown.trim_end_matches('0'))
+    }
+
     pub fn text(self, q: f64) -> String {
         // (No `-0.00`.)
         let v = |v: f64, unit: f64| (v * unit).round() / unit + 0.0;

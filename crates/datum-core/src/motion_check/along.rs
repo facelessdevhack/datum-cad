@@ -35,8 +35,7 @@ const OFF_PHASE: usize = 16;
 /// How two members move past each other between two coordinates, by the path.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PathTravel {
-    /// No point of the moving one that meets the other anywhere on the way travels further past it
-    /// (mm) — nor does any other point of it, where the other does not turn on a pinion's axis.
+    /// Travel of either body's points relative to the other (mm).
     pub travel: f64,
     /// At most how much of that the two end poses cannot show (mm): bends the path undoes on the
     /// way, turns of a pinion too far to be told from their ends.
@@ -76,6 +75,8 @@ pub(crate) enum Side {
 #[derive(Clone, Debug)]
 struct Rider {
     on_track: bool,
+    /// Corners in the world at the build pose.
+    vertices: [[f64; 3]; 8],
     /// The pivots between the track or the carriage and it, in this order. (Where no path is driven every
     /// rider counts as on the track: the body that all chains start from.)
     spins: Vec<Spin>,
@@ -89,6 +90,8 @@ struct Rider {
 /// `bend` rad for every rad that the frame of its path turns.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Spin {
+    /// World frame in the build pose.
+    axis: Transform,
     /// A translation instead of a turn, and its maximum excursion in mm.
     slide: Option<f64>,
     joint: usize,
@@ -105,6 +108,7 @@ struct Spin {
 impl Spin {
     fn of(joint: usize, (run, bend): (f64, f64), mixed: bool) -> Spin {
         Spin {
+            axis: Transform::IDENTITY,
             slide: None,
             joint,
             arm: 0.0,
@@ -133,9 +137,28 @@ struct Reach {
 }
 
 impl Reach {
+    fn past(&mut self, spin: &Spin, vertices: &[[f64; 3]; 8]) -> f64 {
+        let arm = self.extend(spin.axis, vertices);
+        if let Some(travel) = spin.slide {
+            self.reach += travel;
+            self.radius += travel;
+        }
+        arm
+    }
+
     /// The next pivot, its axis the `+Z` of `axis`: what the inner ones carry keeps its distances from the inner
     /// axis, and that axis its own from this one. Returns the farthest distance from this axis.
     fn extend(&mut self, axis: Transform, vertices: &[[f64; 3]; 8]) -> f64 {
+        // A point on the axis near the carried box bounds the sphere for the next, tilted axis.
+        let centre = self.axis.map_or_else(
+            || std::array::from_fn(|i| (vertices[0][i] + vertices[7][i]) * 0.5),
+            |inner| inner.trans,
+        );
+        let height = axis.inverse().apply(centre)[2];
+        let axis = Transform {
+            trans: axis.apply([0., 0., height]),
+            ..axis
+        };
         let own = axis.inverse();
         let radial = |p: [f64; 3]| {
             let [x, y, _] = own.apply(p);
@@ -143,7 +166,8 @@ impl Reach {
         };
         if let Some(inner) = self.axis {
             let [x, y, _] = own.apply_dir(inner.z_axis());
-            self.radius += radial(inner.trans) + x.hypot(y) * self.reach;
+            self.radius =
+                radial(inner.trans) + self.reach.min(self.radius + x.hypot(y) * self.reach);
             self.reach += norm(sub(inner.trans, axis.trans));
         } else {
             for &p in vertices {
@@ -341,17 +365,18 @@ impl<'a> Driven<'a> {
             let mut reach = Reach::default();
             let mut spins: Vec<Spin> = (chain.iter().rev())
                 .map(|(spin, axis)| {
-                    let arm = reach.extend(*axis, &vertices);
-                    if let Some(travel) = spin.slide {
-                        reach.reach += travel;
-                        reach.radius += travel;
-                    }
-                    Spin { arm, ..*spin }
+                    let mut motion = Spin {
+                        axis: *axis,
+                        ..*spin
+                    };
+                    motion.arm = reach.past(&motion, &vertices);
+                    motion
                 })
                 .collect();
             spins.reverse();
             Some(Rider {
                 on_track: *on_track,
+                vertices,
                 spins,
                 points: match reach.axis {
                     Some(axis) => vec![place(*on_track, axis.trans)],
@@ -381,21 +406,25 @@ impl<'a> Driven<'a> {
             hidden: 0.0,
         };
         let common = m.common(other);
-        if m.on_track != other.on_track {
-            let reach = m.reach(span);
-            out.travel = span.run + swing(span.turning, reach);
-            out.hidden = swing(span.back, reach);
-        }
-        // Either one's own turn about its pinion's axis carries it past the other. Seen from a
-        // turning body everything swings about its axis: a point that meets it is no farther
-        // from that axis, anywhere on the way, than its own farthest one and how far the two
-        // move otherwise.
-        for (r, met) in [(m, false), (other, true)] {
+        let across = (m.on_track != other.on_track).then(|| {
+            let reaches = [m.reach(span), other.reach(span)];
+            let arm = reaches[0].max(reaches[1]);
+            out.travel = span.run + swing(span.turning, arm);
+            out.hidden = swing(span.back, arm);
+            reaches[0] + reaches[1]
+        });
+        // From the opposite box back to the common frame, then out to each axis.
+        for (r, opposite) in [(m, other), (other, m)] {
+            let mut reach = Reach::default();
+            for spin in opposite.spins[common..].iter().rev() {
+                reach.past(spin, &opposite.vertices);
+            }
             for spin in &r.spins[common..] {
+                let far = across.unwrap_or_else(|| reach.past(spin, &opposite.vertices));
                 let (run, bend) = self
                     .curves
                     .as_ref()
-                    .and_then(|curves| curves.travel(spin.joint, span.interval))
+                    .and_then(|curves| curves.travel(spin.joint, span.interval, span.turning))
                     .unwrap_or((span.run * spin.run, 0.));
                 let turn = run + swing(span.turning, spin.bend);
                 if !turn.is_finite() {
@@ -409,7 +438,7 @@ impl<'a> Driven<'a> {
                     out.hidden += bend;
                     continue;
                 }
-                let arm = if met { spin.arm + out.travel } else { spin.arm };
+                let arm = spin.arm.max(far);
                 let swung = swing(turn, arm);
                 out.travel += swung;
                 if turn > SPIN_SEEN || (spin.mixed && span.turning > 0.0) {
@@ -425,7 +454,9 @@ impl<'a> Driven<'a> {
 
 /// The `rail_along` a mechanism joint is.
 pub(super) fn path_rail(design: &Design, j: usize) -> Option<&PathRailSpec> {
-    design.path_rails.get(design.mech_joints.get(j)?.kind.path()?)
+    design
+        .path_rails
+        .get(design.mech_joints.get(j)?.kind.path()?)
 }
 
 /// Whether the members of edge `e` are joined by the other edges too: a joint on a loop.
@@ -452,16 +483,16 @@ fn on_a_loop(graph: &AssemblyGraph, e: usize) -> bool {
 }
 
 /// What a sweep of joint `j` turns through trains of gears and racks.
-struct Turned {
+pub(super) struct Turned {
     j: usize,
-    walk: FastWalk,
+    pub(super) walk: FastWalk,
     /// Per mechanism joint: a position the sweep does not touch.
     still: Vec<bool>,
 }
 
 impl Turned {
     /// `set`, `held`, `settled`: see [`PathSweep::of_mechanism`].
-    fn of(
+    pub(super) fn of(
         design: &Design,
         graph: &AssemblyGraph,
         (j, set): (usize, &[usize]),
@@ -496,7 +527,7 @@ impl Turned {
         Turned { j, walk, still }
     }
 
-    fn is_still(&self, k: usize) -> bool {
+    pub(super) fn is_still(&self, k: usize) -> bool {
         self.still.get(k).copied().unwrap_or(false)
     }
 
@@ -684,9 +715,9 @@ impl<'a> PathSweep<'a> {
             .any(|c| c.prescribed.is_some() && !train.is_still(c.pivot));
         let curves = if prescribed {
             let limits = design.mech_joints[j].range;
-            match limits.and_then(|range| {
-                super::coupled::Curves::of(design, &train.walk, j, range, coords).ok()
-            }) {
+            match limits
+                .and_then(|range| super::coupled::Curves::of(design, train, j, range, coords).ok())
+            {
                 Some(curves) => Some(curves),
                 None => {
                     out.unbounded =
@@ -908,7 +939,7 @@ impl<'a> PathSweep<'a> {
                 driven
                     .curves
                     .as_ref()
-                    .and_then(|curves| curves.travel(s.joint, span.interval))
+                    .and_then(|curves| curves.travel(s.joint, span.interval, span.turning))
                     .map_or_else(|| far(s, &span), |(run, _)| run)
             };
             Some(
@@ -968,7 +999,24 @@ impl<'a> PathSweep<'a> {
     /// anyway ([`MOTION_STEP_MM`], [`RESOLVED`] of what is seen).
     pub(super) fn unseen(&self, u0: f64, u1: f64, seen: f64) -> f64 {
         let Some(d) = &self.driven else { return 0.0 };
-        (d.rail).map_or(0.0, |rail| unseen(rail, d.reach, u0, u1, seen))
+        let track = (d.rail).map_or(0.0, |rail| unseen(rail, d.reach, u0, u1, seen));
+        let Some(curves) = d.curves.as_ref().filter(|c| c.nonlinear()) else {
+            return track;
+        };
+        let turning = self.span(u0, u1).map_or(0., |s| s.turning);
+        d.riders
+            .iter()
+            .flatten()
+            .flat_map(|r| &r.spins)
+            .filter_map(|s| {
+                let (_, bend) = curves.travel(s.joint, [u0, u1], turning)?;
+                Some(if s.slide.is_some() {
+                    bend
+                } else {
+                    swing(bend, s.arm)
+                })
+            })
+            .fold(track, f64::max)
     }
 
     /// Why the samples `qs` with the members' placements `poses` leave open how a path runs
@@ -1212,6 +1260,29 @@ pub(crate) mod tests {
 
     fn block(lo: [f64; 3], hi: [f64; 3]) -> Option<BBox> {
         Some(BBox { min: lo, max: hi })
+    }
+
+    #[test]
+    fn relative_turn_uses_both_radii() {
+        let boxes = [
+            block([1000., 0., 0.], [1000., 0., 0.]),
+            block([-1., -1., 0.], [1., 1., 2000.]),
+        ];
+        let axis = (Spin::of(1, (32., 0.), false), Transform::IDENTITY);
+        let chains = [Some((true, vec![])), Some((true, vec![axis]))];
+        let path = PathSweep {
+            driven: Some(Driven::on(None, &boxes, &chains)),
+            ..PathSweep::default()
+        };
+        let span = path.span(0., 22.5_f64.to_radians());
+        for (a, b) in [(0, 1), (1, 0)] {
+            let bound = path.between(a, b, span.as_ref()).expect("bounded");
+            // 32 × 22.5° = two turns. A point at radius 1000 mm travels 4000π mm.
+            assert!(
+                (bound.travel - 4000. * std::f64::consts::PI).abs() < 1e-6,
+                "{bound:?}"
+            );
+        }
     }
 
     /// The machine of `tests/path_rail_review_fixes.rs`: a carriage (#1) on a climbing S of the
@@ -1482,7 +1553,8 @@ fn main() {
         let span = path.span(eighth, 2.0 * eighth);
         let travel = path.between(2, 0, span.as_ref()).expect("bounded");
         // Once round on its corners, 6 mm by 6 mm from the axis.
-        let round = std::f64::consts::TAU * 72_f64.sqrt();
+        // The farther box corner is at (-100, ±50) relative to the axis at (85.05, 0).
+        let round = std::f64::consts::TAU * 185.05_f64.hypot(50.);
         assert!(
             (travel.travel - round).abs() < 1e-6 && travel.hidden >= round - 1e-6,
             "{travel:?}"
@@ -1578,9 +1650,9 @@ fn main() {
                 no_point_outruns((&base, &boxes), &poses, &bound, &|k| k != 1, "walk"),
                 6
             );
-            // Not many times what it needs: the farthest corner of the worm goes round 40 times on its 18.4 mm, and with the arm.
+            // The wheel's corner (46.8, 30) is farther from the worm axis than the flag.
             let told = bound(2, 0).expect("bounded").travel;
-            let least = end * 40.0 * 12.0_f64.hypot(6.8);
+            let least = end * 40.0 * 46.8_f64.hypot(30.);
             assert!(told >= least && told < 1.3 * least, "{told} for {least}");
         }
     }
@@ -1804,18 +1876,29 @@ fn main() {
                         |p: &[f64; 3]| (0..3).all(|k| own.min[k] <= p[k] && p[k] <= own.max[k]);
                     let theirs = corners(&boxes[other].expect("a box"));
                     let turns_under = turns(other) && !turns(m);
+                    // The same comparison in the other body's frame, including its far corners.
+                    let opposite = theirs
+                        .iter()
+                        .map(|&c| {
+                            rel.windows(2)
+                                .map(|w| {
+                                    norm(sub(w[0].inverse().apply(c), w[1].inverse().apply(c)))
+                                })
+                                .sum::<f64>()
+                        })
+                        .fold(0., f64::max);
                     let travelled = rel
                         .iter()
                         .step_by(6)
                         .flat_map(|t| theirs.map(|c| t.inverse().apply(c)))
                         .filter(inside)
-                        .chain(corners(&own).into_iter().filter(|_| !turns_under))
+                        .chain(corners(&own))
                         .map(|c| {
                             rel.windows(2)
                                 .map(|w| norm(sub(w[0].apply(c), w[1].apply(c))))
                                 .sum::<f64>()
                         })
-                        .fold(0.0, f64::max);
+                        .fold(opposite, f64::max);
                     assert!(
                         travelled <= t.travel + 1e-6,
                         "{what}: #{m} past #{other}: {travelled} > {t:?}"

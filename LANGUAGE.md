@@ -4013,8 +4013,10 @@ couple(cam.turn_z, lifter.slide_z,
 ```
 
 Use a function name for a continuous law you know exactly. The compiler evaluates
-the function at the leader position in every pose. The function takes one number
-in the leader's unit and returns one in the follower's unit. Its value at zero must
+the function at the leader position in every pose. Its first argument has the
+leader's unit. Further parameters need defaults, which can read earlier parameters.
+For example, `fn lift(a: Angle, k: Length = 10mm) -> Length` uses the default lift
+scale when passed to `couple`. The result has the follower's unit. Its value at zero must
 be within 1e-6 mm or radians of zero. Imported functions such as `cams::lift` work too.
 
 ```datum
@@ -4028,11 +4030,20 @@ and may lead another motion. It must have no `at`, second leader, gear or rack d
 Cycles are errors. The two motions belong to the same assembly.
 A table corner is a sweep boundary, even when another table or
 a gear drives the leader. A sweep whose travel cannot be bounded is INDETERMINATE.
+An unswept leader needs a range. This includes a single selected motion on a
+`rest`. Without a sweep its travel is INDETERMINATE. A pivot keeps its whole
+turns through a closed loop, both as leader and as follower. For example, 270°
+of a leadscrew with 8 mm pitch advances 6 mm. When the geometry sample budget
+runs out, a table peak past a follower limit still fails. Intervals whose
+corner positions cannot be resolved by subdivision remain INDETERMINATE.
+
 For gears that already turn each other, omit the couple even if the ratio agrees.
-With a formula, the local slope transfers effort by virtual work. A load of 100 N on
-the lift above needs 1 N·m at 90° and no drive torque at zero. Statics needs a
-unique slope at the pose and both motions in the placement tree. Ratio and table
-couples still refuse loads, springs and effort checks in the same assembly (`E0841`).
+Ratios, tables and functions transmit effort by virtual work. Multiply the load
+by the signed slope at each stage. A 100 N opposing load on the lift above needs
+1 N·m at 90° and no drive torque at zero. Following the lift with a table of slope 2
+and a ratio of −½ reverses that torque to −1 N·m. At a table knot the following
+segment sets the slope, except at the last knot where the incoming segment applies.
+Statics needs both motions in the placement tree (`E0841`).
 
 Use arithmetic, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `hypot`, `sqrt`,
 `min` and `max`. Helpers, local variables and fixed-size loops are allowed.
@@ -4041,16 +4052,24 @@ within 1e-9 in the follower's units. A jump, including a full turn at the cut of
 `atan2`, is an error (`E0666`). Keep intermediate magnitudes within 1e9 in mm,
 radians or bare numbers (`E0665`). For a dwell use a constant branch.
 Dragging the follower stays on the current stretch of one slope sign.
-At an ambiguous reversal the follower stays put.
+At zero slope a unique monotone branch can still move by bisection. At an
+ambiguous reversal the follower stays put.
 
 The sweep bounds motion by the interval slope and allows for rounding and any
 join residual. It halves uncertain intervals within its budget. If that still
-cannot establish clearance, the result is INDETERMINATE. Use a table for measured
+cannot establish clearance, the result is INDETERMINATE. After finding a hit
+the sweep checks earlier intervals. “At the latest at” identifies a measured
+collision when an earlier hit cannot be ruled out. Use a table for measured
 positions or when you want straight segments between known points.
 
 Give at least two points with strictly increasing first coordinates. Cover the whole
-travel including zero. The interpolated position at zero must be within 0.000001 mm
-or radians of zero. Between points the motion is linear, so the lifter above rests
+travel including zero. A downstream table is rejected for insufficient coverage
+only when an attained input exceeds an endpoint by more than 1e-6 mm or radians.
+If subdivision cannot establish coverage the sweep stays INDETERMINATE.
+The interpolated position at zero must be within 0.000001 mm
+or radians of zero. At an endpoint, a rounding difference within the range
+tolerance (0.000001 mm or radians) takes the endpoint value. Between points
+the motion is linear, so the lifter above rests
 from 90° to 180°. Each change of slope is a corner, even in a table sampled from a
 smooth formula. For example, sample a cosine lift at whole degrees including 360°.
 

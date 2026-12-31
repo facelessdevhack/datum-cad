@@ -111,44 +111,52 @@ impl Curve {
         self.pieces.iter().skip(1).map(|p| p.graph.left.x)
     }
 
-    /// Propagate a driver's range. If a slope stays unknown, leave certification
-    /// to the sweep. Domain errors at a pose and jumps remain diagnostics.
+    /// Attained extrema with witnessing inputs. Enclosures guide subdivision,
+    /// but only attained values can disprove a downstream table's coverage.
     pub(crate) fn travel_range(
         &self,
         lo: f64,
         hi: f64,
         fuel: &mut u64,
-    ) -> Result<Option<Interval>, Diagnostic> {
+    ) -> Result<[(f64, f64); 2], Diagnostic> {
         use crate::motion_check::{MAX_SAMPLES, SUBDIVISION_DEPTH};
-        self.value(lo, fuel)?;
-        self.value(hi, fuel)?;
-        let mut pending = vec![(lo, hi, 0)];
-        let mut range: Option<Interval> = None;
-        let mut open = false;
+        let mut ends = [(lo, self.value(lo, fuel)?); 2];
+        let visit = |ends: &mut [(f64, f64); 2], x, fuel: &mut u64| -> Result<(), Diagnostic> {
+            let v = self.value(x, fuel)?;
+            if v < ends[0].1 {
+                ends[0] = (x, v);
+            }
+            if v > ends[1].1 {
+                ends[1] = (x, v);
+            }
+            Ok(())
+        };
+        visit(&mut ends, hi, fuel)?;
+        for x in self.breakpoints().filter(|x| *x > lo && *x < hi) {
+            visit(&mut ends, x, fuel)?;
+        }
+        let mut pending = std::collections::VecDeque::from([(lo, hi, 0)]);
         for _ in 0..MAX_SAMPLES {
-            let Some((a, b, depth)) = pending.pop() else {
+            let Some((a, b, depth)) = pending.pop_front() else {
                 break;
             };
             match self.bounds(a, b, fuel) {
-                Ok(bounds) => range = Some(range.map_or(bounds.value, |r| r.hull(bounds.value))),
-                Err(d) if d.code.as_deref() == Some("E0665") => {
-                    let mid = a.midpoint(b);
-                    if depth >= SUBDIVISION_DEPTH || mid <= a || mid >= b {
-                        open = true;
-                        continue;
-                    }
-                    self.value(mid, fuel)?;
-                    pending.push((mid, b, depth + 1));
-                    pending.push((a, mid, depth + 1));
+                Ok(r) if r.value.lo >= ends[0].1 - 1e-6 && r.value.hi <= ends[1].1 + 1e-6 => {
+                    continue
                 }
+                Ok(_) => {}
+                Err(d) if d.code.as_deref() == Some("E0665") => {}
                 Err(d) => return Err(d),
             }
+            let mid = a.midpoint(b);
+            if depth >= SUBDIVISION_DEPTH || mid <= a || mid >= b {
+                continue;
+            }
+            visit(&mut ends, mid, fuel)?;
+            pending.push_back((a, mid, depth + 1));
+            pending.push_back((mid, b, depth + 1));
         }
-        Ok(if open || !pending.is_empty() {
-            None
-        } else {
-            range
-        })
+        Ok(ends)
     }
 
     /// Enclose values and signed slopes throughout the closed input interval.
@@ -416,9 +424,11 @@ impl<'a> Evaluator<'a> {
             .copied()
             .ok_or_else(|| error(format!("unknown curve function `{name}`"), span))?;
         let signature = match f.params.as_slice() {
-            [p] => dimension_of_type(&p.ty)
-                .zip(f.ret.as_ref().and_then(dimension_of_type))
-                .map(|(i, o)| (p, i, o)),
+            [p, trailing @ ..] if trailing.iter().all(|p| p.default.is_some()) => {
+                dimension_of_type(&p.ty)
+                    .zip(f.ret.as_ref().and_then(dimension_of_type))
+                    .map(|(i, o)| (p, i, o))
+            }
             _ => None,
         };
         if let Some((x, y)) = expected {
@@ -523,6 +533,13 @@ impl<'a> Evaluator<'a> {
         )?;
         scope.bind(name.node.clone(), x);
         let call = self.call_chain(f, f.span);
+        for p in f.params.iter().skip(1) {
+            let Some(default) = &p.default else {
+                return self.refuse_curve("missing default argument in curve", p.name.span);
+            };
+            let value = self.in_callee(f, &call, |me| me.eval_expr(default, &mut scope))?;
+            scope.bind(p.name.node.clone(), value);
+        }
         let Value::Number(q, sym) = self.run_fn_body(f, scope, &call)? else {
             return self.refuse_curve("curve must return one number", f.span);
         };

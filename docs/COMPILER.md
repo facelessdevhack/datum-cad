@@ -268,9 +268,11 @@ joins and rounding at both points, propagated through the operations.
 
 Interval operations round outwards. Reusing an input can widen an enclosure because
 different occurrences can take different values in the interval calculation. For
-example, `x - x` on [0, 1] encloses [-1, 1]. Each subsequent multiplication can
-magnify this excess. A shorter input interval usually reduces it. Missing finite
-bounds are errors, never evidence for a successful sweep.
+example, multiplying `x` by `1 - x` on [0, 1] can enclose [0, 1] despite a true
+maximum of 0.25. Identical operands in a subtraction cancel exactly. Subdivision
+tightens the enclosure, and only attained values can disprove a downstream table's
+coverage. If coverage cannot be established within the sweep budget the result
+is INDETERMINATE.
 
 ## Build / test / lint
 
