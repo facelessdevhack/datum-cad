@@ -64,7 +64,7 @@ impl RackSeat {
 }
 
 /// The coupled ones of `graph`, each with its drive.
-pub(crate) fn tied<'g>(graph: &'g AssemblyGraph) -> impl Iterator<Item = (usize, &'g RackTies)> {
+pub(crate) fn tied(graph: &AssemblyGraph) -> impl Iterator<Item = (usize, &RackTies)> {
     (graph.racks.iter()).filter_map(|s| Some((s.drive, s.tied()?)))
 }
 

@@ -1686,4 +1686,32 @@ fn main() {
         assert!(why.contains("bends to and fro"), "{why}");
         assert_eq!(at(&fine), None);
     }
+
+    // Value: protects=the sweep of a plain rail takes samples for the pinion that it rolls; fails_when=a long rail with a
+    // small pinion is sampled as if nothing turned; why_new=only a machine with a `gear_drive` was asked; seam=fastest
+    #[test]
+    fn a_pinion_beside_a_plain_rail_counts_as_a_gear_of_its_sweep() {
+        let source = "
+struct Seat { d: Length }
+fn main() { process fdm; emit machine(); }
+fn machine() -> Part {
+    let path = point_path([(i * 10mm, 0mm, 0mm) for i in 0..11], (0, 0, 1));
+    let base = rack_along(path, 1mm, 20deg, 4mm, (8mm, 6mm), (-1, 0), 5mm, 95mm);
+    let at = 5mm + 8 * 3.14159265358979mm;
+    let sled = move(box(10mm, 6mm, 3mm), at, 0mm, 0mm);
+    let pinion = move(spur_gear(1mm, 10, 20deg, 4mm), at, 2.85mm, 4mm);
+    let pin = move(cylinder(2mm, 1mm, datum_z()), at, 2.85mm, 4mm);
+    let hole = move(cylinder(2.4mm, 1mm, datum_z()), at, 2.85mm, 4mm);
+    let mark = rotate(cylinder(1mm, 1mm, datum_z()), 0, 1, 0, 90deg);
+    rail(provide(base.bar, Seat { d: 4mm }, mark), provide(sled.bore, Seat { d: 4.6mm }, mark), -15mm, 15mm);
+    pivot(provide(sled.post, Seat { d: 2mm }, pin), provide(pinion.hub, Seat { d: 2.4mm }, hole));
+    rack_drive(base, pinion);
+    return assembly(base, sled, pinion);
+}";
+        let d = crate::motion_check::tests::design_of(source);
+        let graph = crate::assembly::build_graph(&d);
+        // (One mm of way is one mm of its pitch circle, 5 mm from the axis, and a straight way turns no frame.)
+        let (run, _) = fastest(&d, &graph, 0);
+        assert!((run - 0.2).abs() < 1e-12, "{run}");
+    }
 }

@@ -126,6 +126,11 @@ fn a_pinion_on_a_plain_rail_rolls_on_a_straight_rack() {
             assert!((at[1].trans[0] - u).abs() < 1e-9, "{:?}", at[1]);
             assert!((turn(&at[2]) - u / 5.0).abs() < 1e-9, "{u}: {:?}", at[2]);
         }
+        // A guide that points along -X.
+        let back = carried(&rail("a", "b", -u), "").replace("0, 1, 0, 90deg", "0, 1, 0, -90deg");
+        let at = placed(&back);
+        assert!((at[1].trans[0] - u).abs() < 1e-9, "{:?}", at[1]);
+        assert!((turn(&at[2]) - u / 5.0).abs() < 1e-9, "{u}: {:?}", at[2]);
         let at = placed(&pushed(&rail("a", "b", u)));
         assert!((at[1].trans[0] - u).abs() < 1e-9);
         assert!((turn(&at[2]) + u / 5.0).abs() < 1e-9, "{u}: {:?}", at[2]);
