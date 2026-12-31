@@ -376,7 +376,8 @@ fn main() {
     );
     let result = compile(&tree, &[]);
     assert!(report(&result).names.is_empty());
-    assert_eq!(set_by(&result), ["none"]);
+    // Its slides along X and Y and its turn: nothing sets any of them.
+    assert_eq!(set_by(&result), ["none", "none", "none"]);
 }
 
 /// The value and source of the position of the first joint of an example.

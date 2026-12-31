@@ -86,7 +86,8 @@ fn motion_signatures_and_directions_are_checked() {
 #[test]
 fn existing_functions_take_precedence_over_the_new_builtins() {
     for name in [
-        "link", "assume", "slide_x", "slide_y", "slide_z", "turn_x", "turn_y", "turn_z",
+        "link", "assume", "couple", "way", "always", "slide_x", "slide_y", "slide_z", "turn_x",
+        "turn_y", "turn_z",
     ] {
         let r = compile(&format!("fn {name}() -> Solid {{ return box(1mm,2mm,3mm); }} fn main() {{ process fdm; emit {name}(); }}"));
         assert!(r.accepted(), "{name}: {:?}", r.diagnostics);

@@ -3947,6 +3947,7 @@ pub fn is_yielding_builtin(name: &str) -> bool {
                 | "contact"
                 | "tied"
                 | "joint_gap"
+                | "always"
         )
 }
 
