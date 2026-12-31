@@ -876,6 +876,9 @@ For a leadscrew, bind a pivot to `turn` and a rail to `travel`, then write
 pose there. For a cam, give pairs of positions in increasing order of the cam angle.
 For example `[(i * 1deg, 6mm * (1 - cos(i * 1deg))) for i in 0..361]` rises to 12 mm
 and comes back over one turn. The motion follows the chords between samples.
+For an exact rise and return, define `fn lift(a: Angle) -> Length { return 6mm * (1 - cos(a)); }`
+and use `couple(turn, travel, lift);`. The input and result match the two motions.
+The function must be continuous and give zero at zero.
 
 ### 6.3a Gears that turn each other — `gear_drive`, a planetary gearbox
 

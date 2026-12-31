@@ -691,6 +691,59 @@ impl<'a> Leg<'a> {
             })
     }
 
+    /// A rail closing a tree of prescribed translations has an affine coordinate.
+    /// When a single input determines it monotonically, the inverse also covers
+    /// a dead centre at the end of the range where the Jacobian loses rank.
+    fn inverse_rail(&self, a: &Place, b: &Place) -> bool {
+        let ([(j, k)], [cut], [drive]) = (
+            self.unknowns.as_slice(),
+            self.walk.cuts.as_slice(),
+            self.walk.couplings.as_slice(),
+        ) else {
+            return false;
+        };
+        let Some((i, m, 0)) = drive.prescribed else {
+            return false;
+        };
+        if m.joint != *j
+            || m.component != *k
+            || cut.joint != Some(drive.pivot)
+            || !matches!(self.design.mech_joints[drive.pivot].kind, MechKind::Rail)
+            || !a.closed()
+            || cut.at.is_some()
+        {
+            return false;
+        }
+        let affine = self.walk.tree.iter().all(|edge| {
+            let EdgeMotion::Joint { joint, .. } = edge.motion else {
+                return true;
+            };
+            joint != *j
+                && self.fixed[joint].iter().all(|&fixed| fixed)
+                && (self.from[joint] == self.to[joint]
+                    || matches!(self.design.mech_joints[joint].kind, MechKind::Rail))
+        });
+        let Some((lo, hi)) = self.design.mech_joints[*j].range else {
+            return false;
+        };
+        let law = &self.design.couples[i].law;
+        if !affine
+            || !matches!(law, couple::Law::Formula(_))
+            || ![a, b].iter().all(|p| (lo..=hi).contains(&p.q[*j][*k]))
+            || law.breakpoints(lo, hi).next().is_some()
+        {
+            return false;
+        }
+        let tol = CONVERGED_MM / self.scale((*j, *k));
+        let Some(all) = law.bounds(lo, hi) else {
+            return false;
+        };
+        let Some(inner) = law.bounds(lo + tol, hi - tol) else {
+            return false;
+        };
+        (all.slope.lo >= 0. && inner.slope.lo > 0.) || (all.slope.hi <= 0. && inner.slope.hi < 0.)
+    }
+
     /// Whether the linkage gets from `a` to `b` without another pose of it coming near.
     ///
     /// Where the derivatives of the loop equations stay close to those in `a` all along the way,
@@ -709,7 +762,13 @@ impl<'a> Leg<'a> {
     /// gap across everything the unknowns can do changes no derivative (a pin on a circle that
     /// a straight guide cuts twice). So the loops have to close in the middle as well.
     fn sure(&self, a: &Place, b: &Place) -> bool {
-        if !(b.closed() && a.rank == b.rank && self.turns_little((&a.q, a.s), (&b.q, b.s))) {
+        if !(b.closed() && self.turns_little((&a.q, a.s), (&b.q, b.s))) {
+            return false;
+        }
+        if self.inverse_rail(a, b) {
+            return true;
+        }
+        if a.rank != b.rank {
             return false;
         }
         // The part that sees the least change (all of them say the same about the loops).

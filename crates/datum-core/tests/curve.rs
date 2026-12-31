@@ -293,19 +293,19 @@ fn construction_and_queries_spend_fuel_at_the_operation() {
 
 #[test]
 fn ten_thousand_nodes_including_the_parameter() {
-    // One parameter and one multiplication per element.
+    // One parameter, one constant and product per element, and a negation.
     let src =
-        |n| format!("fn f(x: Count) -> Count {{ let ys = [x*x for i in 0..{n}]; return ys[0]; }}");
-    let c = curve(&src(9999));
+        |n| format!("fn f(x: Count) -> Count {{ let ys = [i*x for i in 0..{n}]; return -ys[3]; }}");
+    let c = curve(&src(4999));
     let mut fuel = 10_000;
-    assert_eq!(c.value(3.0, &mut fuel).expect("at cap"), 9.0);
+    assert_eq!(c.value(3.0, &mut fuel).expect("at cap"), -9.0);
     assert_eq!(fuel, 0);
-    let over = src(10000);
+    let over = src(5000);
     let mut fuel = DEFAULT_FUEL;
     let err = build(&over, &mut fuel).expect_err("over cap");
     assert_eq!(err.code.as_deref(), Some("E0665"));
     assert!(err.message.contains("10000"));
-    assert_eq!(&over[err.span.start..err.span.end], "x*x");
+    assert_eq!(&over[err.span.start..err.span.end], "i*x");
 }
 
 fn errors(src: &str) -> Vec<Diagnostic> {
@@ -389,7 +389,7 @@ fn couple_api_example() {
         .expect("sweep");
     // A quarter turn lifts 10 mm. This half turn is continuous and never falls.
     assert!((pose - 10.0).abs() < 1e-12);
-    assert_eq!(range.join_error, 0.0);
+    assert!(range.join_error > 0. && range.join_error < 1e-10);
     assert!(range.slope.lo > -1e-12);
     let err = c.bounds(2.0, 1.0, &mut fuel).expect_err("reversed travel");
     assert_eq!(err.code.as_deref(), Some("E0665"));
@@ -450,4 +450,102 @@ fn tiny_joins_equality_and_inactive_divisors() {
     let b = c.bounds(-3.0, 3.0, &mut fuel).expect("inactive poles");
     assert!(b.value.lo <= 0.25 && b.value.hi >= 1.0);
     assert!(b.slope.lo <= -1.0 && b.slope.hi >= 1.0);
+}
+
+#[test]
+fn intermediate_magnitudes_and_rounded_secants() {
+    let mut fuel = DEFAULT_FUEL;
+    let c = curve("fn f(x: Count) -> Count { return (9007199254740992 + x) - 9007199254740992; }");
+    let e = c.bounds(1., 2., &mut fuel).expect_err("lost low bits");
+    assert_eq!(e.code.as_deref(), Some("E0665"));
+    assert!(e.message.contains("9007199254740992"), "{e:?}");
+    let c = curve("fn f(x: Count) -> Count { return (2*x) - x; }");
+    assert!(c.bounds(0., 600000000., &mut fuel).is_err());
+    assert!(c.value(600000000., &mut fuel).is_err());
+}
+
+#[test]
+fn rounding_counts_between_any_two_inputs() {
+    let mut fuel = DEFAULT_FUEL;
+    let c = curve("fn f(x: Count) -> Count { return ((500000000 + x) - 500000000) * 100; }");
+    let b = c.bounds(0., 2., &mut fuel).expect("range");
+    // At 5e8 the spacing is 2^-24. Straddle its half-way point by one input ulp.
+    let a = 1. + 2f64.powi(-25);
+    let z = a.next_up();
+    let dy = c.value(z, &mut fuel).expect("upper") - c.value(a, &mut fuel).expect("lower");
+    assert!(
+        dy > 0. && dy <= b.slope.hi * (z - a) + b.join_error,
+        "{dy} {b:?}"
+    );
+}
+
+#[test]
+fn cuts_are_checked_from_both_sides() {
+    let mut fuel = DEFAULT_FUEL;
+    let src = "fn f(x: Length) -> Angle { if x < 0mm { return atan2(x, -1mm); } return atan2(0mm, -1mm); }";
+    let e = build(src, &mut fuel).expect_err("-pi to pi");
+    assert_eq!(e.code.as_deref(), Some("E0666"), "{e:?}");
+    let src = "fn f(x: Count) -> Count { if x <= 1 { return 0; } return (9007199254740992 + x) - 9007199254740992; }";
+    assert_eq!(
+        build(src, &mut fuel)
+            .expect_err("too large")
+            .code
+            .as_deref(),
+        Some("E0665")
+    );
+}
+
+#[test]
+fn scalar_inputs_use_the_bare_number_equality_band() {
+    // A bare number passed to a Dimensionless parameter remains Count.
+    let src = "fn f(x: Dimensionless) -> Count {
+        if x == 1000000mm/1mm { return max(0,0.5 - hypot(x - 1000000,0)); }
+        return 0;
+    }";
+    let mut fuel = DEFAULT_FUEL;
+    // At the Count tolerance edge the step is about 0.5, so refuse the join.
+    assert_eq!(
+        build(src, &mut fuel).expect_err("jump").code.as_deref(),
+        Some("E0666")
+    );
+}
+
+#[test]
+fn interned_operands_and_unused_let() {
+    let mut fuel = DEFAULT_FUEL;
+    let c = curve("fn f(x: Count) -> Count { return (x+1)*(x+1); }");
+    assert_eq!(c.bounds(-2., 1., &mut fuel).expect("square").value.lo, 0.);
+    let c = curve("fn f(x: Count) -> Count { let unused = sqrt(x); return x; }");
+    assert_eq!(c.bounds(0., 1., &mut fuel).expect("identity").slope.lo, 1.);
+}
+
+#[test]
+fn constant_sides_of_singularities() {
+    let mut fuel = DEFAULT_FUEL;
+    let c = curve("fn f(x: Length) -> Angle { return atan2(0mm,x); }");
+    assert_eq!(c.bounds(-2., -1., &mut fuel).expect("pi").slope.hi, 0.);
+    let c = curve("fn f(x: Count) -> Angle { return asin(x); }");
+    assert_eq!(
+        c.bounds(1.0000000000002, 1.0000000000008, &mut fuel)
+            .expect("pi/2")
+            .slope
+            .hi,
+        0.
+    );
+}
+
+#[test]
+fn exact_extrema_fit_closed_table_and_magnitude_limits() {
+    // -1 ≤ cos(a) ≤ 1 and both endpoints of 10(1 - cos a) are exact integers.
+    let mut fuel = DEFAULT_FUEL;
+    let cam = curve(LIFT);
+    let b = cam
+        .bounds(0., std::f64::consts::TAU, &mut fuel)
+        .expect("one turn");
+    assert_eq!((b.value.lo, b.value.hi), (0., 20.));
+    let c = curve("fn f(x: Count) -> Count { return 2*x; }");
+    let b = c
+        .bounds(0., 500000000., &mut fuel)
+        .expect("at the magnitude limit");
+    assert_eq!(b.value.hi, 1e9);
 }

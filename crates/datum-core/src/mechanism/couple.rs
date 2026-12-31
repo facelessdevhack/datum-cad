@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::curve::{Bounds, Curve, Interval};
 use crate::diag::{Diagnostic, Label};
 use crate::ir::{Design, MotionRef};
 use crate::span::Span;
@@ -19,16 +20,52 @@ pub struct Couple {
 pub enum Law {
     Ratio(f64),
     Table(Vec<(f64, f64)>),
+    Formula(std::sync::Arc<Curve>),
 }
 
-pub(crate) fn slope(w: &[(f64, f64)]) -> f64 {
-    (w[1].1 - w[0].1) / (w[1].0 - w[0].0)
+/// Halve towards a target in follower units. An input past the current
+/// monotone branch returns None and shortens the search interval.
+pub(crate) fn bisect(
+    from: f64,
+    end: f64,
+    y: f64,
+    target: f64,
+    at: impl Fn(f64) -> Option<f64>,
+) -> Option<f64> {
+    let (mut a, mut b) = (from, end);
+    let mut best = None;
+    for _ in 0..64 {
+        let x = a.midpoint(b);
+        if x == a || x == b {
+            break;
+        }
+        let Some(v) = at(x) else {
+            b = x;
+            continue;
+        };
+        if v == target {
+            return Some(x);
+        }
+        if (v - target).abs() <= 1e-10 {
+            best = Some(x);
+        }
+        if (target > y) == (v < target) {
+            a = x;
+        } else {
+            b = x;
+        }
+    }
+    best.or_else(|| (at(end) == Some(target)).then_some(end))
 }
 
 impl Law {
     pub fn value(&self, x: f64) -> Option<f64> {
         let y = match self {
             Self::Ratio(r) => x * r,
+            Self::Formula(c) => {
+                let mut fuel = crate::eval::DEFAULT_FUEL;
+                c.value(x, &mut fuel).ok()?
+            }
             Self::Table(points) => {
                 let i = points.partition_point(|p| p.0 < x);
                 let &(b, v) = points.get(i)?;
@@ -43,10 +80,126 @@ impl Law {
         y.is_finite().then_some(y)
     }
 
+    pub(crate) fn breakpoints(
+        &self,
+        lo: f64,
+        hi: f64,
+    ) -> impl DoubleEndedIterator<Item = f64> + '_ {
+        let points = match self {
+            Self::Table(points) if lo < hi => {
+                let first = points.partition_point(|p| p.0 <= lo);
+                let last = points.partition_point(|p| p.0 < hi);
+                &points[first..last]
+            }
+            _ => &[][..],
+        };
+        let curve = match self {
+            Self::Formula(c) => Some(c),
+            _ => None,
+        };
+        points.iter().map(|p| p.0).chain(
+            curve
+                .into_iter()
+                .flat_map(|c| c.breakpoints())
+                .filter(move |&x| x > lo && x < hi),
+        )
+    }
+
+    pub(crate) fn bounds(&self, lo: f64, hi: f64) -> Option<Bounds> {
+        let endpoints =
+            || Some(Interval::point(self.value(lo)?).hull(Interval::point(self.value(hi)?)));
+        let (value, slope) = match self {
+            Self::Formula(c) => {
+                let mut fuel = crate::eval::DEFAULT_FUEL;
+                return c.bounds(lo, hi, &mut fuel).ok();
+            }
+            Self::Ratio(r) => (endpoints()?, Interval::point(*r)),
+            Self::Table(points) => {
+                let mut value = endpoints()?;
+                // At a single pose include both one-sided slopes at a knot.
+                let first = points
+                    .partition_point(|p| p.0 < lo || (lo < hi && p.0 == lo))
+                    .saturating_sub(1);
+                let mut rates: Option<Interval> = None;
+                for w in points[first..]
+                    .windows(2)
+                    .take_while(|w| w[0].0 < hi || (lo == hi && w[0].0 == hi))
+                {
+                    let rate = Interval::point((w[1].1 - w[0].1) / (w[1].0 - w[0].0));
+                    if !rate.finite() {
+                        return None;
+                    }
+                    rates = Some(rates.map_or(rate, |all| all.hull(rate)));
+                    if w[1].0 < hi {
+                        value = value.hull(Interval::point(w[1].1));
+                    }
+                }
+                (value, rates?)
+            }
+        };
+        Some(Bounds {
+            value,
+            slope,
+            join_error: 0.,
+        })
+    }
+
+    pub(crate) fn slope_at(&self, x: f64) -> Option<f64> {
+        let s = self.bounds(x, x)?.slope;
+        let scale = s.abs_max();
+        if s.hi - s.lo > 1e-10 * scale.max(1.) {
+            return None;
+        }
+        Some(s.lo.midpoint(s.hi))
+    }
+
+    /// Follow the branch containing `from`, in the given limits of the leader.
+    pub(crate) fn inverse(&self, from: f64, target: f64, (lo, hi): (f64, f64)) -> Option<f64> {
+        let y = self.value(from)?;
+        if y == target {
+            return Some(from);
+        }
+        if !target.is_finite() || !(lo..=hi).contains(&from) {
+            return None;
+        }
+        let mut answer = None;
+        for end in [lo, hi] {
+            if from == end {
+                continue;
+            }
+            let rising = (target > y) == (end > from);
+            let found = bisect(from, end, y, target, |x| {
+                let v = self.bounds(from.min(x), from.max(x))?;
+                let sign = if rising {
+                    v.slope.lo >= 0.
+                } else {
+                    v.slope.hi <= 0.
+                };
+                if !sign {
+                    return None;
+                }
+                self.value(x)
+            });
+            if let Some(x) = found {
+                if answer.is_some() {
+                    return None;
+                }
+                answer = Some(x);
+            }
+        }
+        answer
+    }
+
+    pub(crate) fn full_table(&self) -> Option<Bounds> {
+        let Self::Table(p) = self else { return None };
+        self.bounds(p.first()?.0, p.last()?.0)
+    }
+
     pub(crate) fn validate(
         &self,
         range: Option<(f64, f64)>,
         angles: [bool; 2],
+        origin: Option<f64>,
     ) -> Result<(), String> {
         let show = |x: f64, angle| {
             if angle {
@@ -86,14 +239,16 @@ impl Law {
                     ));
                 }
             }
-            if let Some(y) = self.value(0.0).filter(|v| v.abs() > 1e-6) {
-                return Err(format!(
-                    "at leader zero the follower differs from the drawn pose by {}",
-                    show(y, angles[1])
-                ));
-            }
         }
-        if range.is_some_and(|(a, b)| self.value(a).is_none() || self.value(b).is_none()) {
+        if let Some(y) = origin.filter(|v| v.abs() > 1e-6) {
+            return Err(format!(
+                "at leader zero the follower differs from the drawn pose by {}",
+                show(y, angles[1])
+            ));
+        }
+        if !matches!(self, Self::Formula(_))
+            && range.is_some_and(|(a, b)| self.value(a).is_none() || self.value(b).is_none())
+        {
             return Err("the follower's travel is not finite".into());
         }
         Ok(())
@@ -105,6 +260,7 @@ impl Couple {
         &self,
         design: &Design,
         ranges: &mut BTreeMap<MotionRef, (f64, f64)>,
+        fuel: &mut u64,
     ) -> Result<(), Diagnostic> {
         let angles = [self.leader, self.follower]
             .map(|m| design.mech_joints[m.joint].kind.angular(m.component));
@@ -112,20 +268,20 @@ impl Couple {
             .get(&self.leader)
             .copied()
             .or(design.mech_joints[self.leader.joint].range);
-        self.law.validate(range, angles).map_err(|why| {
+        let origin = match &self.law {
+            Law::Formula(c) => Some(c.value(0., fuel)?),
+            law => law.value(0.),
+        };
+        self.law.validate(range, angles, origin).map_err(|why| {
             Diagnostic::error(format!("`couple`: {why}"), self.span).with_code("E0646")
         })?;
         if let Some((lo, hi)) = range {
-            if let (Some(a), Some(b)) = (self.law.value(lo), self.law.value(hi)) {
-                let mut limits = (a.min(b), a.max(b));
-                if let Law::Table(points) = &self.law {
-                    for &(x, y) in points {
-                        if x > lo && x < hi {
-                            limits = (limits.0.min(y), limits.1.max(y));
-                        }
-                    }
-                }
-                ranges.insert(self.follower, limits);
+            let values = match &self.law {
+                Law::Formula(c) => c.travel_range(lo, hi, fuel)?,
+                law => law.bounds(lo, hi).map(|b| b.value),
+            };
+            if let Some(v) = values {
+                ranges.insert(self.follower, (v.lo, v.hi));
             }
         }
         Ok(())
@@ -145,7 +301,7 @@ impl Couple {
 }
 
 /// Order the laws before any pose is built, including poses inside a group.
-pub(crate) fn order(design: &mut Design) -> Result<(), Diagnostic> {
+pub(crate) fn order(design: &mut Design, fuel: &mut u64) -> Result<(), Diagnostic> {
     let calls = &design.couples;
     let mut of = BTreeMap::new();
     for (i, c) in calls.iter().enumerate() {
@@ -198,7 +354,7 @@ pub(crate) fn order(design: &mut Design) -> Result<(), Diagnostic> {
             return Err(c.conflict("the motions form a cycle", at));
         };
         let c = &calls[i];
-        c.propagate(design, &mut ranges)?;
+        c.propagate(design, &mut ranges, fuel)?;
         rank[i] = Some(n);
         ready.extend(next[i].iter().copied());
     }

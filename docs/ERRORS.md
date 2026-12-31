@@ -1317,13 +1317,19 @@ list in parts.
 The function must take one number and return one number. Keep loop sizes and list indices
 independent of the input. The diagnostic marks the unsupported operation or the arithmetic
 whose value or slope has no finite bound. Use an ordered, finite interval in the function's
-domain and keep divisors away from zero. Simplify a formula that exceeds 10,000 nodes.
+domain and keep divisors away from zero. Keep intermediate magnitudes at or below
+1e9 in canonical units (mm, radians or bare numbers). Simplify a formula that exceeds
+10,000 distinct nodes across its branches or loses too much precision at a join.
+An open endpoint can still prevent a bound on `x/x` at zero. Write the constant
+directly. For `sqrt(x*x)` across zero use `max(x, -x)` to avoid a singular intermediate.
 Exhausting evaluation fuel is `E0300`.
 
 #### E0666 — jump in a numeric curve
 
 At a branch boundary the two formulas differ by more than 1e-9 in canonical output units.
-The diagnostic gives the input, both values and the jump. Make the two formulas meet there.
+The diagnostic gives the input and both sides of the jump. Make the two formulas meet
+there. Crossing the negative horizontal axis in `atan2` can also jump by a full turn.
+Choose a continuous angle convention throughout the motion.
 Use a comparison of the input with a constant so the compiler can locate the boundary.
 
 ## 4b. Process settings and materials — the `E07xx` band (W2)
@@ -1868,12 +1874,13 @@ For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.
 
 #### E0645 — wrong motion or units in `couple` (type check, eval)
 Choose a motion on each joint. Divide follower units by leader units for a ratio,
-or give each point as a pair in leader and follower units, in that order.
+give each point as a pair in leader and follower units, or name a function taking
+one leader coordinate and returning one follower coordinate.
 
-#### E0646 — invalid motion table or ratio (eval)
+#### E0646 — invalid motion law (eval)
 Use finite values, at least two points in strictly increasing leader order and
-cover the entire leader range without extrapolation. At zero the table must give
-zero within 1e-6 mm or radians. Offset the table to match the drawn pose.
+cover the entire leader range without extrapolation. At zero a table or function must give
+zero within 1e-6 mm or radians. Offset the law to match the drawn pose.
 
 #### E0647 — conflicting motion drivers (eval, mechanism)
 A follower has an `at`, another leader or a gear or rack drive, or the couples form a
@@ -3774,8 +3781,10 @@ Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
 How gears carry a force from one shaft to another is not worked out yet: a
 spring, `spring_stop`, `load`, `drive_torque` or `drive_force` in an assembly
-with a `gear_drive` is refused. The same applies to a `couple` because statics
-cannot transfer the force or torque through its prescribed motion.
+with a `gear_drive` is refused. The same applies to a ratio or table in `couple`.
+With a formula both coordinates must be in the placement tree. Statics uses the
+slope of the function at the pose to transmit force or torque. A gear or rack in
+the force path is unsupported.
 Another assembly of the file is not affected.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent

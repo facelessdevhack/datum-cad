@@ -304,7 +304,7 @@ Tuple types require **≥ 2** elements; `(T)` is not a tuple type. List elements
 `[[Count]]`. There are no generics, optional/nullable types, or map types.
 
 A function name can stand alone only as a direct argument to a builtin whose parameter
-expects a function. No current builtin has such a parameter. For example, `sin(lift)`
+expects a function. Only the third argument of `couple` (§9.5) accepts one. For example, `sin(lift)`
 expects an `Angle` and reports a function. You cannot write a function type, bind a function
 to a variable, store it in a list or struct, or call through a variable.
 
@@ -2698,7 +2698,7 @@ Bind a feature once for both the solid and connector (`E0368` / `W0368`).
 | `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
 | `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
 | `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the `rail_along` on the rack's path ROLLS the pinion on the rack; it holds nothing (§9.5) |
-| `couple(leader, follower, law)` | 3 | `MotionRef`, `MotionRef`, ratio or list of pairs | one follows the other, it holds nothing (§9.5) |
+| `couple(leader, follower, law)` | 3 | `MotionRef`, `MotionRef`, ratio, list of pairs or function name | one follows the other, it holds nothing (§9.5) |
 | `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
@@ -4001,7 +4001,9 @@ a single motion can stand for that motion. For a joint with several, select one 
 Both coordinates start at zero in the drawn pose. Use a ratio in follower units per
 leader unit, for example `couple(turn, travel, 8mm / 360deg);` for a leadscrew.
 Two lengths or two angles take a scalar such as `-0.8`. A rail driving a pivot
-takes an angle per length. A table gives the follower position at each leader position.
+takes an angle per length. Use a table for straight segments, or a continuous
+function for exact motion, as in `couple(cam, lifter, lift);` with
+`fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }`.
 Set the pose on the leader. The motion is **ASSUMED**. The parts still have to be
 held, clear one another and stay in range.
 
@@ -4010,14 +4012,41 @@ couple(cam.turn_z, lifter.slide_z,
        [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);
 ```
 
+Use a function name for a continuous law you know exactly. The compiler evaluates
+the function at the leader position in every pose. The function takes one number
+in the leader's unit and returns one in the follower's unit. Its value at zero must
+be within 1e-6 mm or radians of zero. Imported functions such as `cams::lift` work too.
+
+```datum
+fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }
+// Inside the assembly function
+couple(cam.turn_z, lifter.slide_z, lift);
+```
+
 A follower may have a range, which limits its motion,
 and may lead another motion. It must have no `at`, second leader, gear or rack drive.
 Cycles are errors. The two motions belong to the same assembly.
 A table corner is a sweep boundary, even when another table or
 a gear drives the leader. A sweep whose travel cannot be bounded is INDETERMINATE.
 For gears that already turn each other, omit the couple even if the ratio agrees.
-Statics cannot transfer forces through a couple. Loads, springs and effort checks
-in the same assembly are refused (`E0841`).
+With a formula, the local slope transfers effort by virtual work. A load of 100 N on
+the lift above needs 1 N·m at 90° and no drive torque at zero. Statics needs a
+unique slope at the pose and both motions in the placement tree. Ratio and table
+couples still refuse loads, springs and effort checks in the same assembly (`E0841`).
+
+Use arithmetic, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `hypot`, `sqrt`,
+`min` and `max`. Helpers, local variables and fixed-size loops are allowed.
+An input-dependent `if` must compare the input with a constant. Branches must meet
+within 1e-9 in the follower's units. A jump, including a full turn at the cut of
+`atan2`, is an error (`E0666`). Keep intermediate magnitudes within 1e9 in mm,
+radians or bare numbers (`E0665`). For a dwell use a constant branch.
+Dragging the follower stays on the current stretch of one slope sign.
+At an ambiguous reversal the follower stays put.
+
+The sweep bounds motion by the interval slope and allows for rounding and any
+join residual. It halves uncertain intervals within its budget. If that still
+cannot establish clearance, the result is INDETERMINATE. Use a table for measured
+positions or when you want straight segments between known points.
 
 Give at least two points with strictly increasing first coordinates. Cover the whole
 travel including zero. The interpolated position at zero must be within 0.000001 mm

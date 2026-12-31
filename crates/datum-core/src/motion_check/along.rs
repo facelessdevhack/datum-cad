@@ -158,7 +158,7 @@ impl Reach {
 
 /// What a sweep drives, a `rail_along` or (without one) a pivot that turns others, and how each member rides on it.
 struct Driven<'a> {
-    curves: Option<super::coupled::Curves>,
+    curves: Option<super::coupled::Curves<'a>>,
     rail: Option<&'a PathRailSpec>,
     riders: Vec<Option<Rider>>,
     /// The farthest point of anything off the track's body from the frame's origin, at the
@@ -392,14 +392,21 @@ impl<'a> Driven<'a> {
         // move otherwise.
         for (r, met) in [(m, false), (other, true)] {
             for spin in &r.spins[common..] {
-                let rate = self
+                let (run, bend) = self
                     .curves
                     .as_ref()
-                    .and_then(|curves| curves.slope(spin.joint, span.interval))
-                    .unwrap_or(spin.run);
-                let turn = span.run * rate + swing(span.turning, spin.bend);
+                    .and_then(|curves| curves.travel(spin.joint, span.interval))
+                    .unwrap_or((span.run * spin.run, 0.));
+                let turn = run + swing(span.turning, spin.bend);
+                if !turn.is_finite() {
+                    return PathTravel {
+                        travel: f64::INFINITY,
+                        hidden: f64::INFINITY,
+                    };
+                }
                 if spin.slide.is_some() {
                     out.travel += turn;
+                    out.hidden += bend;
                     continue;
                 }
                 let arm = if met { spin.arm + out.travel } else { spin.arm };
@@ -407,6 +414,8 @@ impl<'a> Driven<'a> {
                 out.travel += swung;
                 if turn > SPIN_SEEN || (spin.mixed && span.turning > 0.0) {
                     out.hidden += swung;
+                } else {
+                    out.hidden += swing(bend, arm);
                 }
             }
         }
@@ -693,7 +702,10 @@ impl<'a> PathSweep<'a> {
             .filter_map(|(e, _)| {
                 let k = joint(e)?;
                 let kind = design.mech_joints[k].kind;
-                let spin = if let Some(travel) = curves.as_ref().and_then(|c| c.excursion(k)) {
+                let spin = if let Some(travel) = curves
+                    .as_ref()
+                    .and_then(|c| c.excursion(k, design.mech_joints[j].range?))
+                {
                     if kind.table().axial_turn() || matches!(kind, MechKind::Slide | MechKind::Rail)
                     {
                         let mut spin = Spin::of(k, (0.0, 0.0), false);
@@ -896,8 +908,8 @@ impl<'a> PathSweep<'a> {
                 driven
                     .curves
                     .as_ref()
-                    .and_then(|curves| curves.slope(s.joint, span.interval))
-                    .map_or_else(|| far(s, &span), |v| v * span.run)
+                    .and_then(|curves| curves.travel(s.joint, span.interval))
+                    .map_or_else(|| far(s, &span), |(run, _)| run)
             };
             Some(
                 spins
@@ -916,6 +928,13 @@ impl<'a> PathSweep<'a> {
                 .iter()
                 .all(|&m| d.riders.get(m).is_some_and(Option::is_some))
         })
+    }
+
+    pub(super) fn nonlinear(&self) -> bool {
+        self.driven
+            .as_ref()
+            .and_then(|d| d.curves.as_ref())
+            .is_some_and(|c| c.nonlinear())
     }
 
     /// Whether `m` and `other` may move past each other between samples that do not show it: the

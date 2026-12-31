@@ -2454,7 +2454,11 @@ impl Checker {
         }
         let arg_types: Vec<(Type, Span)> = args
             .iter()
-            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .enumerate()
+            .map(|(i, a)| {
+                let ty = self.infer_at(&a.value, scope, name == "couple" && i == 2);
+                (ty, a.value.span())
+            })
             .collect();
 
         match name {
@@ -2833,12 +2837,12 @@ impl Checker {
                 for (i, (ty, at)) in arg_types.iter().enumerate() {
                     let ok = match i {
                         0 | 1 => matches!(ty, Type::JointRef | Type::MotionRef),
-                        _ => matches!(ty, Type::Scalar(_) | Type::List(_)),
+                        _ => matches!(ty, Type::Scalar(_) | Type::List(_) | Type::Function),
                     };
                     if !ok && !matches!(ty, Type::Error) {
                         self.error_code(
                             format!(
-                                "`couple(leader, follower, law)` takes two motions and a ratio or table, found `{}` at argument {}",
+                                "`couple(leader, follower, law)` takes two motions and a ratio, table or function, found `{}` at argument {}",
                                 ty.display(), i + 1
                             ),
                             *at,

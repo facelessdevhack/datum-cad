@@ -71,7 +71,13 @@ fn couple_help_and_example() {
     for (args, words) in [
         (
             vec!["help", "couple"],
-            vec!["couple(leader, follower", "8mm", "360deg", "ASSUMED"],
+            vec![
+                "couple(leader, follower",
+                "8mm",
+                "360deg",
+                "ASSUMED",
+                "lift",
+            ],
         ),
         (
             vec!["check", GENEVA],
@@ -81,5 +87,63 @@ fn couple_help_and_example() {
         let (code, text) = run(&args);
         assert_eq!(code, 0, "{text}");
         assert!(words.iter().all(|w| text.contains(w)), "{text}");
+    }
+}
+
+#[test]
+fn formula_changes_invalidate_cached_motion_and_poses() {
+    let dir = tempfile::tempdir().expect("project");
+    let file = dir.path().join("cam.datum");
+    let base = std::fs::read_to_string(HIT).expect("fixture").replace(
+        "[(0deg,0mm),(10deg,0mm),(10.5deg,5mm),(11deg,0mm),(360deg,0mm)]",
+        "lift",
+    );
+    // Peak lift is twice the amplitude. The stop begins 3 mm above the sled.
+    for (amplitude, status) in [(1.0, "pass"), (2.5, "fail"), (1.0, "pass")] {
+        std::fs::write(
+            &file,
+            format!("fn lift(a: Angle) -> Length {{ return {amplitude}mm * (1-cos(a)); }}\n{base}"),
+        )
+        .expect("design");
+        let cached = |cmd, args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_datum"))
+                .arg(cmd)
+                .arg(&file)
+                .args(args)
+                .env("DATUM_GATE_CACHE", dir.path().join("cache"))
+                .output()
+                .expect("run datum")
+        };
+        let check = cached("verify", &["--brief"]);
+        assert_eq!(
+            check.status.code(),
+            Some(i32::from(status == "fail")),
+            "{check:?}"
+        );
+        let out = cached("assembly", &["--json", "--poses", "5"]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let rows: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|s| serde_json::from_str(s).ok())
+            .collect();
+        let m = rows
+            .iter()
+            .find(|r| r["kind"] == "motion")
+            .unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(m["status"], status, "{text}");
+        assert!(m["assumptions"][0]
+            .as_str()
+            .is_some_and(|s| s.contains("slideway with turn")));
+        let p = rows
+            .iter()
+            .filter(|r| r["kind"] == "pose")
+            .nth(1)
+            .expect("quarter turn");
+        let y = p["joints"][1]["value"].as_f64().expect("lift");
+        assert!((y - amplitude).abs() < 1e-8, "{p}");
     }
 }

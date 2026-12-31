@@ -252,7 +252,8 @@ fn forces<'a>(
 /// `E0841` where forces act in an assembly with a `gear_drive`: a load on one shaft of a train is not carried on to
 /// the others.
 pub(crate) fn geared_diagnostic(design: &Design, graph: &AssemblyGraph) -> Option<Diagnostic> {
-    if let Some(call) = crate::mechanism::couple::in_assembly(design, graph).next() {
+    let mut laws = crate::mechanism::couple::in_assembly(design, graph);
+    if let Some(call) = laws.find(|c| !matches!(c.law, crate::mechanism::couple::Law::Formula(_))) {
         let (what, span, _) =
             forces(design, graph).find(|f| f.2.is_none_or(|s| is_elastic(design, s)))?;
         let [leader, follower] = &call.names;
@@ -1176,10 +1177,16 @@ impl Model<'_> {
     fn measure(
         &self,
         q: &[Vec<f64>],
-        constraints: Vec<(StaticsConstraint, f64)>,
+        mut constraints: Vec<(StaticsConstraint, f64)>,
         placements: Vec<Option<Transform>>,
         layout: mechanism::ConstraintLayout,
     ) -> Option<Sample> {
+        for &(i, _, _) in &self.walk.prescribed {
+            let law = &self.design.couples[i];
+            let at = |m: crate::ir::MotionRef| q.get(m.joint)?.get(m.component).copied();
+            let gap = at(law.follower)? - law.law.value(at(law.leader)?)?;
+            constraints.push((StaticsConstraint::Closure, gap));
+        }
         let lengths = self
             .springs
             .iter()
@@ -1352,6 +1359,13 @@ impl Model<'_> {
             }
             *out.gradient.get_mut(j)? = work;
             out.force_scale = out.force_scale.max(largest);
+        }
+        // d(follower) - f'(leader) d(leader) = 0, in mm or radians.
+        let first = out.equality.len().checked_sub(self.walk.prescribed.len())?;
+        for (&(i, a, b), row) in self.walk.prescribed.iter().zip(&mut out.equality[first..]) {
+            row.fill(0.);
+            row[a] = -self.design.couples[i].law.slope_at(x[a])?;
+            row[b] = 1.;
         }
         out.is_finite().then_some(out)
     }

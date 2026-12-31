@@ -235,7 +235,10 @@ impl Drag {
         let before = goal.left(at);
         let mut part = 1.0;
         for _ in 0..HALVINGS {
-            let x = &x * part;
+            let mut x = &x * part;
+            if let Goal::Point(grab, _) = goal {
+                self.pull_followers(at, scope, grab, &mut x);
+            }
             let held = self.held(at, scope, goal, &linear, &x);
             if let Some(pose) = self.closed(at, scope, &x, held) {
                 if goal.left(&pose) < before {
@@ -245,6 +248,51 @@ impl Drag {
             part /= 2.0;
         }
         Err(by)
+    }
+
+    fn pull_followers(&self, at: &Pose, scope: &Scope, grab: &Grab, x: &mut DVector<f64>) {
+        for c in &self.walk.couplings {
+            let Some((i, m, _)) = c.prescribed else {
+                continue;
+            };
+            let law = &self.design.couples[i].law;
+            if !matches!(law, crate::mechanism::couple::Law::Formula(_)) {
+                continue;
+            }
+            let Some(k) = scope
+                .unknowns
+                .of
+                .iter()
+                .position(|&jc| jc == (m.joint, m.component))
+            else {
+                continue;
+            };
+            if !self
+                .walk
+                .reach(c.pivot)
+                .edges
+                .iter()
+                .any(|&e| self.walk.tree[e].child == grab.member)
+            {
+                continue;
+            }
+            let w = scope.unknowns.weight[k];
+            let from = at.coordinates[m.joint][m.component];
+            let step = x[k] / w;
+            let delta = || {
+                let slope = law.slope_at(from)?;
+                if slope.abs() < ROUNDING {
+                    return None;
+                }
+                let goal = law.value(from)? + step * slope;
+                let range = self
+                    .range(m.joint)
+                    .unwrap_or((from - step.abs() * 2., from + step.abs() * 2.));
+                let to = law.inverse(from, goal, range)?;
+                ((to - from).abs() <= step.abs() * 2.).then_some((to - from) * w)
+            };
+            x[k] = delta().unwrap_or(0.);
+        }
     }
 
     /// How the point that is held moves with each unknown.

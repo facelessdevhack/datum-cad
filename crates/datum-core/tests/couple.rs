@@ -390,3 +390,275 @@ fn the_short_stroke_is_seen_before_pruning_pairs() {
         .iter()
         .any(|&(j, lo, hi)| j == 1 && lo.abs() < 1e-8 && (hi - 5.).abs() < 1e-8));
 }
+
+const LIFT: &str = "fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }";
+
+fn cam(law: &str) -> String {
+    format!("{LIFT}\n{}", pair(law).replace("12mm", "20mm"))
+}
+
+#[test]
+fn function_law_checks_signature_units_and_zero() {
+    design(&cam("lift").replace("turn, travel,", "turn.turn_z, travel.slide_z,"));
+    for declaration in [
+        "fn bad(a: Length) -> Length { return a; }",
+        "fn bad(a: Angle) -> Angle { return -a; }",
+        "fn bad(a: Angle, b: Length) -> Length { return b; }",
+    ] {
+        reject(
+            &format!("{declaration} {}", pair("bad")),
+            "E0645",
+            &["Angle", "Length"],
+        );
+    }
+    reject(
+        &cam("lift").replace("10mm *", "2mm + 10mm *"),
+        "E0646",
+        &["zero", "2mm"],
+    );
+    design(&cam("lift").replace("10mm *", "0.000001mm + 10mm *"));
+}
+
+#[test]
+fn imported_function_drives_the_pose() {
+    use datum_core::{assembly::build_graph, mechanism::solve_pose, pipeline::compile_path};
+    let project = tempfile::tempdir().expect("project");
+    let lib = project.path().join("cams");
+    std::fs::create_dir(&lib).expect("module");
+    std::fs::write(lib.join("profile.datum"), format!("pub {LIFT}")).expect("function");
+    let entry = project.path().join("main.datum");
+    std::fs::write(&entry, format!("import \"cams\";\n{}", pair("cams::lift"))).expect("entry");
+    let r = compile_path(&entry);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.expect("compiled");
+    let p = solve_pose(&d, &build_graph(&d), &[(0, 0, std::f64::consts::FRAC_PI_2)]);
+    // cos(90°) = 0.
+    assert!(p.reached() && (p.coords[1][0] - 10.).abs() < 1e-10, "{p:?}");
+}
+
+#[test]
+fn jumps_and_large_intermediate_are_refused() {
+    let code = |body| format!("fn law(x: Angle) -> Length {{ {body} }} {}", pair("law"));
+    reject(
+        &code("if x < 30deg { return 0mm; } return 1mm;"),
+        "E0666",
+        &["jump"],
+    );
+    reject(
+        &code("return (x / 1rad) * 500000000mm / 500000000;"),
+        "E0665",
+        &["1000000000"],
+    );
+    reject(
+        &code("return 1mm * (atan2(sin(x)*1mm,cos(x)*1mm) / 1rad);"),
+        "E0666",
+        &["jump"],
+    );
+}
+
+#[test]
+fn hidden_formula_stroke_exceeds_follower_range() {
+    // At 13.25 degrees the lift is 15 mm. Outside ±0.05 degrees the lift is zero.
+    let code = format!(
+        "fn stroke(a: Angle) -> Length {{
+        let t = (a - 13.25deg) / 0.05deg;
+        return 15mm * max(0, 1 - t*t);
+    }} {}",
+        pair("stroke")
+    );
+    let d = design(&code);
+    let g = datum_core::assembly::build_graph(&d);
+    let r =
+        datum_core::motion_check::check_motion(&d, &g, &mut datum_core::geom::StubBackend::new());
+    assert!(
+        r.sweeps
+            .iter()
+            .any(|s| s.out_of_range.iter().any(|&(j, _, y)| j == 1 && y > 12.)),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn infinite_slope_leaves_a_sweep_open() {
+    let code = format!(
+        "fn law(x: Angle) -> Length {{ return sqrt(x/360deg)*10mm; }} {}",
+        pair("law")
+    );
+    let d = design(&code);
+    let g = datum_core::assembly::build_graph(&d);
+    let r =
+        datum_core::motion_check::check_motion(&d, &g, &mut datum_core::geom::StubBackend::new());
+    assert_eq!(
+        r.status(),
+        datum_core::discharge::Status::Indeterminate,
+        "{r:?}"
+    );
+}
+
+#[test]
+fn reverse_cam_stays_on_the_grabbed_side() {
+    use datum_core::drag::{Drag, Grab, Sight};
+    let d = design(&cam("lift"));
+    let g = datum_core::assembly::build_graph(&d);
+    let drag = Drag::new(&d, &g, &[]).expect("cam");
+    let grab = Grab {
+        member: 2,
+        point: [0.; 3],
+    };
+    let pull = |deg: f64, z| {
+        let mut q = drag.home().coordinates.clone();
+        q[0][0] = deg.to_radians();
+        let sight = Sight {
+            from: [0., 0., z],
+            direction: [0., 1., 0.],
+            pixel: 0.001,
+        };
+        drag.pull(&q, &grab, &sight).expect("pull").pose.coordinates[0][0].to_degrees()
+    };
+    // 10 mm has the two solutions 90° and 270°. At 180° either side would fit.
+    assert!((pull(85., 10.) - 90.).abs() < 0.01);
+    assert!((pull(275., 10.) - 270.).abs() < 0.01);
+    assert!((pull(180., 19.) - 180.).abs() < 1e-8);
+}
+
+#[test]
+fn follower_drives_the_cam_through_a_loop() {
+    // The second guide pushes the first up 10 mm. The rising half turn has one solution.
+    let code = cam("lift").replace("360deg", "180deg").replace(
+        "let travel =",
+        r#"
+        rail(provide(base.guide, Fit { d: 1mm },move(mark,5mm,0mm,0mm)),
+             provide(sled.eye, Fit { d: 2mm },move(bore,5mm,0mm,0mm)),0mm,20mm);
+        let travel ="#,
+    );
+    let d = design(&code);
+    let p = datum_core::mechanism::solve_pose(
+        &d,
+        &datum_core::assembly::build_graph(&d),
+        &[(1, 0, 10.)],
+    );
+    assert!(
+        p.reached() && (p.coords[0][0].to_degrees() - 90.).abs() < 1e-5,
+        "{p:?}"
+    );
+    // From zero on [-180°,180°], both -90° and +90° would reach the same guide height.
+    let d = design(&code.replace("0deg,180deg", "-180deg,180deg"));
+    let p = datum_core::mechanism::solve_pose(
+        &d,
+        &datum_core::assembly::build_graph(&d),
+        &[(1, 0, 10.)],
+    );
+    assert!(!p.reached(), "{p:?}");
+}
+
+#[test]
+fn lift_transmits_virtual_work_at_dead_centre_and_quarter_turn() {
+    let code = cam("lift")
+        .replace("360deg)", "360deg,0deg)")
+        .replace("emit assembly", "load(d,(0N,0N,-100N)); emit assembly");
+    let d = design(&code);
+    let g = datum_core::assembly::build_graph(&d);
+    // F dy/da = 100 N * 10 mm * sin(a) per radian. 1000 N mm = 1 N m.
+    for (a, torque) in [
+        (0., 0.),
+        (std::f64::consts::FRAC_PI_2, 1000.),
+        (3. * std::f64::consts::FRAC_PI_2, -1000.),
+    ] {
+        let eq = datum_core::spring_statics::solve(&d, &g, &[(0, 0, a)])
+            .expect("equilibrium")
+            .expect("loaded cam");
+        let effort = eq
+            .drivers
+            .iter()
+            .find(|e| e.joint == 0 && e.rotational)
+            .expect("drive torque");
+        let actual = effort.effort.value().expect("unique");
+        assert!((actual - torque).abs() < 1e-4, "{a} rad: {actual} N mm");
+    }
+}
+
+#[test]
+fn seven_poses_and_one_degree_interpolation() {
+    use datum_core::{assembly::build_graph, mechanism::solve_pose};
+    let exact = design(&cam("lift"));
+    let tab = design(&cam("[(i*1deg,lift(i*1deg)) for i in 0..361]"));
+    let (a, b) = (build_graph(&exact), build_graph(&tab));
+    // 10(1-cos a) at successive sixth turns.
+    for (n, mm) in [0., 5., 15., 20., 15., 5., 0.].into_iter().enumerate() {
+        let q = (n as f64 * 60.).to_radians();
+        let p = solve_pose(&exact, &a, &[(0, 0, q)]);
+        assert!(p.reached() && (p.coords[1][0] - mm).abs() < 1e-10, "{p:?}");
+    }
+    // Linear interpolation error ≤ max |f''| h² / 8 = 10 (π/180)² / 8 mm.
+    for degree in 0..360 {
+        let q = (degree as f64 + 0.5).to_radians();
+        let f = solve_pose(&exact, &a, &[(0, 0, q)]);
+        let t = solve_pose(&tab, &b, &[(0, 0, q)]);
+        assert!(f.reached() && t.reached());
+        assert!((f.coords[1][0] - t.coords[1][0]).abs() <= 0.0004);
+    }
+}
+
+#[test]
+fn geneva_formula_meets_both_dwells() {
+    let code = include_str!("../../../examples/geneva.datum")
+        .replace(
+            "[(i * 1deg, index_angle(i * 1deg, r)) for i in 0..361]",
+            "index",
+        )
+        .replace(
+            "fn post",
+            "fn index(a: Angle) -> Angle { return index_angle(a,10mm); } fn post",
+        );
+    let d = design(&code);
+    let g = datum_core::assembly::build_graph(&d);
+    // The slot stands at -45° from 45° to 315°. One full turn advances one slot.
+    for (a, y) in [
+        (0_f64, 0.),
+        (45., -45.),
+        (180., -45.),
+        (315., -45.),
+        (360., -90.),
+    ] {
+        let p = datum_core::mechanism::solve_pose(&d, &g, &[(0, 0, a.to_radians())]);
+        assert!(
+            p.reached() && (p.coords[1][0].to_degrees() - y).abs() < 1e-8,
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn formula_dump_is_deterministic_and_includes_expression() {
+    let dump = |s: &str| format!("{:?}", design(s));
+    let src = cam("lift");
+    let a = dump(&src);
+    assert!(a.contains("Formula") && a.contains("Cos"));
+    assert_eq!(a, dump(&src));
+    assert_ne!(a, dump(&src.replace("10mm *", "11mm *")));
+}
+
+#[test]
+fn table_knots_after_formula_are_sweep_boundaries() {
+    // Leader t in turns gives y = 16 t² mm. The 1.44 mm knot comes at 0.3 turn, or 108°.
+    let code = PAIR.replace("DRIVE",r#"
+        let end = box(8mm,5mm,2mm);
+        let last = rail(provide(base.pin, Fit { d: 1mm },mark),provide(end.pad,Fit { d: 2mm },bore),0mm,3mm);
+        couple(turn,travel,feed);
+        couple(travel,last,[(0mm,0mm),(1.43999mm,0mm),(1.44mm,5mm),(1.44001mm,0mm),(17mm,0mm)]);
+    "#).replace("12mm","16mm").replace("base,shaft,sled)","base,shaft,sled,end)");
+    let d = design(&format!(
+        "fn feed(a: Angle) -> Length {{ let t=a/360deg; return 16mm*t*t; }} {code}"
+    ));
+    let g = datum_core::assembly::build_graph(&d);
+    let r =
+        datum_core::motion_check::check_motion(&d, &g, &mut datum_core::geom::StubBackend::new());
+    assert!(
+        r.sweeps
+            .iter()
+            .any(|s| s.out_of_range.iter().any(|&(j, x, y)| j == 2
+                && (x.to_degrees() - 108.).abs() < 1e-8
+                && (y - 5.).abs() < 1e-6)),
+        "{r:?}"
+    );
+}

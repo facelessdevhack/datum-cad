@@ -3904,6 +3904,33 @@ struct PairSampler<'a, B: GeometryBackend> {
     area: Option<Option<f64>>,
 }
 
+impl<B: GeometryBackend> PairSampler<'_, B> {
+    /// Tighten a witnessed hit towards its preceding clear pose. Keep the
+    /// measured overlap and driver coordinate from the same probe.
+    fn collision(&mut self, result: PairMotion, mut q: f64, mut v: f64) -> PairMotion {
+        if self.ctx.path.nonlinear() {
+            let qs = self.t.qs(self.ctx.qs);
+            if let Some(k) = qs.partition_point(|&x| x < q).checked_sub(1) {
+                let mut a = qs[k];
+                for _ in 0..SUBDIVISION_DEPTH.min(self.t.samples) {
+                    let mid = a.midpoint(q);
+                    if mid <= a || mid >= q {
+                        break;
+                    }
+                    let mut probe = self.pose(&[mid]);
+                    self.measure(&mut probe);
+                    match probe.first().map(|p| p.probe) {
+                        Some(Probe::Clear { .. }) => a = mid,
+                        Some(Probe::Collide(volume)) => (q, v) = (mid, volume),
+                        _ => break,
+                    }
+                }
+            }
+        }
+        collided(result, self.t, self.ctx, q, v)
+    }
+}
+
 impl<B: GeometryBackend> Sampler for PairSampler<'_, B> {
     fn pose(&mut self, qs: &[f64]) -> Vec<Pt> {
         pose_pts(self.t, self.ctx, self.pose_at, qs)
@@ -4038,6 +4065,15 @@ fn resolve_pair<B: GeometryBackend>(
         .filter_map(|(r, d)| if d.is_none() { *r } else { None })
         .collect();
     let mut measured = kernel.probes(backend, t, &asked, true).into_iter();
+    let mut sampler = PairSampler {
+        backend: &mut *backend,
+        t,
+        mesh,
+        ctx,
+        pose_at,
+        kernel: &mut kernel,
+        area: None,
+    };
     let qs = t.qs(ctx.qs);
     for (k, (r, decided)) in t.rel.iter().zip(decided).enumerate() {
         let by_kernel = decided.is_none();
@@ -4045,7 +4081,7 @@ fn resolve_pair<B: GeometryBackend>(
         let probe =
             decided.unwrap_or_else(|| measured.next().flatten().unwrap_or(Probe::Unmeasured));
         if let Probe::Collide(v) = probe {
-            return Resolved::Done(collided(result, t, ctx, qs[k], v));
+            return Resolved::Done(sampler.collision(result, qs[k], v));
         }
         unmeasured |= probe == Probe::Unmeasured;
         told.samples.push(nearest::Sample::of(&probe, by_kernel));
@@ -4080,15 +4116,6 @@ fn resolve_pair<B: GeometryBackend>(
         ctx.local_boxes.get(t.j).copied().flatten(),
     ];
     let c = {
-        let mut sampler = PairSampler {
-            backend: &mut *backend,
-            t,
-            mesh,
-            ctx,
-            pose_at,
-            kernel: &mut kernel,
-            area: None,
-        };
         certify(
             &pts,
             &t.mbox,
@@ -4101,12 +4128,12 @@ fn resolve_pair<B: GeometryBackend>(
             &mut sampler,
         )
     };
+    if let Some((q, v)) = c.collision {
+        return Resolved::Done(sampler.collision(result, q, v));
+    }
     if mesh.is_none_or(|m| m.within.is_some()) {
         told.meshes = mesh.cloned();
         told.kernel = Some(kernel);
-    }
-    if let Some((q, v)) = c.collision {
-        return Resolved::Done(collided(result, t, ctx, q, v));
     }
     result.min_separation = match (seen, c.nearest) {
         (Some(a), Some(b)) => Some(a.min(b)),

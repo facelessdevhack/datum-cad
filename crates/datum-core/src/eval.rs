@@ -4652,7 +4652,11 @@ impl<'a> Evaluator<'a> {
         };
         self.expr_depth -= 1;
         let mut result = result;
-        if self.joint_sources {
+        if self.curve.is_some() {
+            if let Ok(Value::Number(q, Sym::Const)) = &result {
+                self.curve_constant(*q, expr.span())?;
+            }
+        } else if self.joint_sources {
             if let Ok(Value::Number(_, sym)) = &mut result {
                 // What only hands a number on keeps where it was written.
                 let makes = match expr {

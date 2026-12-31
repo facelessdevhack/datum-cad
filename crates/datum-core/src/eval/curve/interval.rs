@@ -8,7 +8,7 @@ pub struct Interval {
 }
 
 impl Interval {
-    pub(super) const fn point(x: f64) -> Self {
+    pub(crate) const fn point(x: f64) -> Self {
         Self { lo: x, hi: x }
     }
 
@@ -16,11 +16,11 @@ impl Interval {
         self.lo <= 0.0 && self.hi >= 0.0
     }
 
-    pub(super) fn finite(self) -> bool {
+    pub(crate) fn finite(self) -> bool {
         self.lo.is_finite() && self.hi.is_finite() && self.lo <= self.hi
     }
 
-    pub(super) fn hull(self, other: Self) -> Self {
+    pub(crate) fn hull(self, other: Self) -> Self {
         Self {
             lo: self.lo.min(other.lo),
             hi: self.hi.max(other.hi),
@@ -28,19 +28,14 @@ impl Interval {
     }
 
     pub(super) fn square(self) -> Self {
-        let a = self.lo * self.lo;
-        let b = self.hi * self.hi;
-        Self {
-            lo: if self.contains_zero() {
-                0.0
-            } else {
-                a.min(b).next_down().max(0.0)
-            },
-            hi: a.max(b).next_up(),
+        let mut result = self * self;
+        if self.contains_zero() {
+            result.lo = 0.;
         }
+        result
     }
 
-    pub(super) fn abs_max(self) -> f64 {
+    pub(crate) fn abs_max(self) -> f64 {
         self.lo.abs().max(self.hi.abs())
     }
 
@@ -95,6 +90,13 @@ impl Interval {
                 _ => sin.lo = -1.0,
             }
         }
+        let pi = std::f64::consts::PI;
+        if self.lo >= 0. && self.hi <= pi {
+            sin.lo = sin.lo.max(0.);
+        }
+        if self.hi <= 0. && self.lo >= -pi {
+            sin.hi = sin.hi.min(0.);
+        }
         [sin, cos]
     }
 
@@ -106,22 +108,36 @@ impl Interval {
             .hull(direction(self.hi, x.hi))
     }
 
-    fn corners(self, other: Self, op: fn(f64, f64) -> f64) -> Self {
-        let ends = [
-            op(self.lo, other.lo),
-            op(self.lo, other.hi),
-            op(self.hi, other.lo),
-            op(self.hi, other.hi),
-        ];
-        if ends.iter().any(|x| !x.is_finite()) {
+    fn rounded(value: f64, residual: f64) -> Self {
+        if !value.is_finite() {
             return Self::WHOLE;
         }
-        let lo = ends.into_iter().fold(f64::INFINITY, f64::min);
-        let hi = ends.into_iter().fold(f64::NEG_INFINITY, f64::max);
         Self {
-            lo: lo.next_down(),
-            hi: hi.next_up(),
+            lo: if residual >= 0. {
+                value
+            } else {
+                value.next_down()
+            },
+            hi: if residual <= 0. {
+                value
+            } else {
+                value.next_up()
+            },
         }
+    }
+
+    fn signed_corners(self, b: Self, op: fn(f64, f64) -> Self) -> Self {
+        let mut product = op(self.lo, b.lo)
+            .hull(op(self.lo, b.hi))
+            .hull(op(self.hi, b.lo))
+            .hull(op(self.hi, b.hi));
+        if (self.lo >= 0. && b.lo >= 0.) || (self.hi <= 0. && b.hi <= 0.) {
+            product.lo = product.lo.max(0.);
+        }
+        if (self.hi <= 0. && b.lo >= 0.) || (self.lo >= 0. && b.hi <= 0.) {
+            product.hi = product.hi.min(0.);
+        }
+        product
     }
 
     const WHOLE: Self = Self {
@@ -167,11 +183,14 @@ impl Neg for Interval {
 impl Add for Interval {
     type Output = Self;
     fn add(self, b: Self) -> Self {
-        let lo = self.lo + b.lo;
-        let hi = self.hi + b.hi;
+        let sum = |x: f64, y: f64| {
+            let v = x + y;
+            let part = v - x;
+            Self::rounded(v, (x - (v - part)) + (y - part))
+        };
         Self {
-            lo: if lo == 0.0 { 0.0 } else { lo.next_down() },
-            hi: if hi == 0.0 { 0.0 } else { hi.next_up() },
+            lo: sum(self.lo, b.lo).lo,
+            hi: sum(self.hi, b.hi).hi,
         }
     }
 }
@@ -186,7 +205,17 @@ impl Sub for Interval {
 impl Mul for Interval {
     type Output = Self;
     fn mul(self, b: Self) -> Self {
-        self.corners(b, |x, y| x * y)
+        self.signed_corners(b, |x, y| {
+            let v = x * y;
+            // Where the fused residual could underflow, round out both ways.
+            if v.abs() < f64::MIN_POSITIVE / (f64::EPSILON * f64::EPSILON) && x != 0. && y != 0. {
+                return Self {
+                    lo: v.next_down(),
+                    hi: v.next_up(),
+                };
+            }
+            Self::rounded(v, x.mul_add(y, -v))
+        })
     }
 }
 
@@ -196,7 +225,13 @@ impl Div for Interval {
         if b.contains_zero() {
             Self::WHOLE
         } else {
-            self.corners(b, |x, y| x / y)
+            self.signed_corners(b, |x, y| {
+                let v = x / y;
+                Self {
+                    lo: v.next_down(),
+                    hi: v.next_up(),
+                }
+            })
         }
     }
 }

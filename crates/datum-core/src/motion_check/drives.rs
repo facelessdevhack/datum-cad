@@ -647,10 +647,17 @@ pub(super) fn at_samples(
         let base = &posing.base.coords;
         let walk = crate::mechanism::FastWalk::led_by(design, graph, base, &[j]);
         let result = super::coupled::Curves::of(design, &walk, j, range, base)
-            .and_then(|curves| curves.split(&mut qs));
+            .and_then(|curves| curves.split(design, &mut qs));
         if let Err(why) = result {
             undersampled = Some(why.into());
-            qs = initial_samples(design, j, range).0;
+            if qs.len() > super::MAX_SAMPLES
+                || !design
+                    .couples
+                    .iter()
+                    .any(|c| matches!(c.law, crate::mechanism::couple::Law::Formula(_)))
+            {
+                qs = initial_samples(design, j, range).0;
+            }
         }
     }
     // Where the path bends to and fro between two samples, what moves with it is looked for

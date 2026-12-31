@@ -839,7 +839,10 @@ impl<'a> Machine<'a> {
         })
     }
 
-    fn through(&self, mut motion: MotionRef, x: Num, apply: impl Fn(Num, &Law) -> Num) -> Num {
+    fn follower(&self, mut motion: MotionRef, drive: usize, z: &[Num]) -> (Num, Num) {
+        let d = &self.drives[drive];
+        let mut rate = Num::exact(d.per);
+        let mut q = Num::exact(d.from) + rate * z[self.size()];
         let mut path = Vec::new();
         for _ in 0..self.followers.len() {
             let Some(&(i, _)) = self.followers.get(&motion) else {
@@ -849,7 +852,32 @@ impl<'a> Machine<'a> {
             path.push(&call.law);
             motion = call.leader;
         }
-        path.into_iter().rev().fold(x, apply)
+        let unknown = Num::within(0., f64::INFINITY);
+        for law in path.into_iter().rev() {
+            if let Law::Ratio(r) = law {
+                q = q * Num::exact(*r);
+                rate = rate * Num::exact(*r);
+                continue;
+            }
+            let bounds = law.full_table().or_else(|| law.bounds(q.low(), q.high()));
+            let Some((b, value)) = bounds.zip(law.value(q.c)) else {
+                return (unknown, unknown);
+            };
+            let (a, h) = (b.slope.lo, b.slope.hi);
+            let middle = a * 0.5 + h * 0.5;
+            let speed = up(b.slope.abs_max());
+            rate = rate
+                * Num::within(
+                    middle,
+                    up((middle - a).max(h - middle) + 8. * f64::EPSILON * speed),
+                );
+            let scale = b.value.lo.abs().max(b.value.hi.abs());
+            q = Num::within(
+                value,
+                up(speed * q.spread() + b.join_error + 16. * f64::EPSILON * scale),
+            );
+        }
+        (q, rate)
     }
 
     pub(super) fn value(&self, z: &[Num], s: Source) -> Num {
@@ -859,21 +887,7 @@ impl<'a> Machine<'a> {
                 let d = &self.drives[d];
                 Num::exact(d.from) + Num::exact(d.per) * z[self.size()]
             }
-            Source::Follower { drive, motion } => {
-                let d = &self.drives[drive];
-                let x = Num::exact(d.from) + Num::exact(d.per) * z[self.size()];
-                self.through(motion, x, |q, law| match law {
-                    Law::Ratio(r) => q * Num::exact(*r),
-                    Law::Table(points) => {
-                        let Some(value) = law.value(q.c) else {
-                            return Num::within(0., f64::INFINITY);
-                        };
-                        let (_, speed) = table_rates(points);
-                        let scale = points.iter().map(|p| p.1.abs()).fold(0., f64::max);
-                        Num::within(value, up(speed * q.spread() + 16. * f64::EPSILON * scale))
-                    }
-                })
-            }
+            Source::Follower { drive, motion } => self.follower(motion, drive, z).0,
             // One without ends moves what is behind it, wherever it stands.
             Source::Free { up_to, .. } if up_to.is_finite() => Num::within(0.0, up_to),
             Source::Free { .. } => Num::ZERO,
@@ -881,21 +895,12 @@ impl<'a> Machine<'a> {
     }
 
     /// Which coordinate of `z` a rate belongs to, and how much of it.
-    pub(super) fn column(&self, s: Source) -> Option<(usize, Num)> {
+    pub(super) fn column(&self, s: Source, z: &[Num]) -> Option<(usize, Num)> {
         match s {
             Source::Unknown(i) => Some((i, Num::ONE)),
             Source::Drive(d) => Some((self.size(), Num::exact(self.drives[d].per))),
             Source::Follower { drive, motion } => {
-                let rate =
-                    self.through(
-                        motion,
-                        Num::exact(self.drives[drive].per),
-                        |v, law| match law {
-                            Law::Ratio(r) => v * Num::exact(*r),
-                            Law::Table(points) => v * table_rates(points).0,
-                        },
-                    );
-                Some((self.size(), rate))
+                Some((self.size(), self.follower(motion, drive, z).1))
             }
             Source::Free { .. } => None,
         }
@@ -911,7 +916,7 @@ impl<'a> Machine<'a> {
             let (end, rates) = chain.end(|s| self.value(z, s));
             f.extend(gap(&end));
             for rate in &rates {
-                let Some((col, per)) = self.column(rate.source) else {
+                let Some((col, per)) = self.column(rate.source, z) else {
                     continue;
                 };
                 for (i, d) in gap(&rate.d).into_iter().enumerate() {
@@ -922,21 +927,4 @@ impl<'a> Machine<'a> {
         }
         (f, jac)
     }
-}
-
-/// All slopes, including both one-sided slopes at a corner (follower units per leader unit).
-fn table_rates(points: &[(f64, f64)]) -> (Num, f64) {
-    let slopes = points.windows(2).map(crate::mechanism::couple::slope);
-    let (a, b) = slopes.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| {
-        (a.min(s), b.max(s))
-    });
-    let middle = a * 0.5 + b * 0.5;
-    let speed = up(a.abs().max(b.abs()));
-    (
-        Num::within(
-            middle,
-            up((middle - a).max(b - middle) + 8. * f64::EPSILON * speed),
-        ),
-        speed,
-    )
 }

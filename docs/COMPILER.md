@@ -258,11 +258,13 @@ artifacts/            built STL + STEP outputs committed for reference
 ### Numeric curves
 
 `curve::Curve::compile` runs the numeric subset of a checked function with a symbolic
-input. Each branch has a graph in evaluation order. The graph reuses `param::Node`
-and its point operations. Curves also retain `hypot` and `atan2`. A comparison with
-a constant cuts the input range. Both formulas are evaluated at each join.
+input. Each branch interns equal expressions using the identities and point operations
+of `param::Node`. A bare scalar input has the evaluator’s `Count` equality tolerance. Curves also retain `hypot` and `atan2`. A comparison with
+a constant cuts the input range. One-sided interval bounds check each join, including the value on its closed side.
 `Curve::bounds` returns the hull of the values and signed slopes for the active pieces.
-Include `join_error` when turning the slope into a displacement bound.
+For any two inputs in the interval, multiply the signed slope bounds by the positive
+input separation and add `±join_error`. This includes the accumulated residuals at
+joins and rounding at both points, propagated through the operations.
 
 Interval operations round outwards. Reusing an input can widen an enclosure because
 different occurrences can take different values in the interval calculation. For

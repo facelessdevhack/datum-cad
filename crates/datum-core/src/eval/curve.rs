@@ -12,9 +12,11 @@ mod branch;
 mod formula;
 mod interval;
 use branch::Cut;
-use formula::{Dual, Formula};
+use formula::{Dual, Formula, Identity};
 pub use interval::Interval;
+use std::collections::BTreeMap;
 
+const MAGNITUDE: f64 = 1e9;
 const MAX_NODES: usize = 10_000;
 type Number = (Quantity, Sym<ExprId>);
 
@@ -45,9 +47,22 @@ struct Piece {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Graph {
     nodes: Vec<(Formula, Span)>,
+    index: BTreeMap<Identity, ExprId>,
+    needed: Vec<bool>,
     left: Cut,
     right: Cut,
     room: usize,
+}
+
+fn magnitude(x: f64) -> Result<(), String> {
+    if x.abs() > MAGNITUDE {
+        Err(format!(
+            "curve magnitude {} exceeds 1000000000 in canonical units",
+            x.abs()
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 fn error(message: impl Into<String>, span: Span) -> Diagnostic {
@@ -64,7 +79,7 @@ impl Curve {
             span,
         };
         let result = match ev.eval_at(&expr, &mut Scope::new(), true) {
-            Ok(arg) => ev.curve_argument(&arg, span),
+            Ok(arg) => ev.curve_argument(&arg, span, None),
             Err(_) => Err(ev
                 .diagnostics
                 .pop()
@@ -92,6 +107,50 @@ impl Curve {
             .value(x, fuel)
     }
 
+    pub(crate) fn breakpoints(&self) -> impl DoubleEndedIterator<Item = f64> + '_ {
+        self.pieces.iter().skip(1).map(|p| p.graph.left.x)
+    }
+
+    /// Propagate a driver's range. If a slope stays unknown, leave certification
+    /// to the sweep. Domain errors at a pose and jumps remain diagnostics.
+    pub(crate) fn travel_range(
+        &self,
+        lo: f64,
+        hi: f64,
+        fuel: &mut u64,
+    ) -> Result<Option<Interval>, Diagnostic> {
+        use crate::motion_check::{MAX_SAMPLES, SUBDIVISION_DEPTH};
+        self.value(lo, fuel)?;
+        self.value(hi, fuel)?;
+        let mut pending = vec![(lo, hi, 0)];
+        let mut range: Option<Interval> = None;
+        let mut open = false;
+        for _ in 0..MAX_SAMPLES {
+            let Some((a, b, depth)) = pending.pop() else {
+                break;
+            };
+            match self.bounds(a, b, fuel) {
+                Ok(bounds) => range = Some(range.map_or(bounds.value, |r| r.hull(bounds.value))),
+                Err(d) if d.code.as_deref() == Some("E0665") => {
+                    let mid = a.midpoint(b);
+                    if depth >= SUBDIVISION_DEPTH || mid <= a || mid >= b {
+                        open = true;
+                        continue;
+                    }
+                    self.value(mid, fuel)?;
+                    pending.push((mid, b, depth + 1));
+                    pending.push((a, mid, depth + 1));
+                }
+                Err(d) => return Err(d),
+            }
+        }
+        Ok(if open || !pending.is_empty() {
+            None
+        } else {
+            range
+        })
+    }
+
     /// Enclose values and signed slopes throughout the closed input interval.
     pub fn bounds(&self, a: f64, b: f64, fuel: &mut u64) -> Result<Bounds, Diagnostic> {
         let x = Interval { lo: a, hi: b };
@@ -100,6 +159,7 @@ impl Curve {
         }
         let first = self.pieces.partition_point(|p| p.graph.right.x < a);
         let mut out: Option<Bounds> = None;
+        let mut round: f64 = 0.;
         for piece in self.pieces.iter().skip(first) {
             let g = &piece.graph;
             if g.left.x > b {
@@ -109,8 +169,12 @@ impl Curve {
                 lo: a.max(g.left.x),
                 hi: b.min(g.right.x),
             };
-            let Dual { value, slope } =
-                g.run(piece.result, fuel, |node, values| node.bounds(part, values))?;
+            let Dual {
+                value,
+                slope,
+                round: local,
+            } = piece.enclose(part, fuel)?;
+            round = round.max(local);
             out = Some(match out {
                 Some(prev) => Bounds {
                     value: prev.value.hull(value),
@@ -128,32 +192,75 @@ impl Curve {
                 },
             });
         }
-        out.ok_or_else(|| error("missing curve branch", self.span))
+        let mut b = out.ok_or_else(|| error("missing curve branch", self.span))?;
+        if round > 0. {
+            b.join_error = (b.join_error + 2. * round).next_up();
+            if !b.join_error.is_finite() {
+                return Err(error("curve rounding error cannot be bounded", self.span));
+            }
+        }
+        Ok(b)
     }
 }
 
 impl Piece {
     fn value(&self, x: f64, fuel: &mut u64) -> Result<f64, Diagnostic> {
-        let q = self.graph.run(self.result, fuel, |node, values| {
-            node.value(x, values).map_err(|e| e.to_string())
+        let q = self.graph.run(self.result, fuel, |node, values, _| {
+            let q = node.value(x, values).map_err(|e| e.to_string())?;
+            magnitude(q.value)?;
+            Ok(q)
         })?;
         Ok(q.value)
+    }
+
+    fn enclose(&self, x: Interval, fuel: &mut u64) -> Result<Dual, Diagnostic> {
+        self.graph.run(self.result, fuel, |node, values, needed| {
+            let b = node.bounds(x, values, needed).map_err(String::from)?;
+            magnitude(b.value.abs_max())?;
+            Ok(b)
+        })
+    }
+
+    fn side(&self, cut: Cut, left: bool, fuel: &mut u64) -> Result<Interval, Diagnostic> {
+        let near = if left {
+            cut.x.next_down()
+        } else {
+            cut.x.next_up()
+        };
+        let x = near.clamp(self.graph.left.x, self.graph.right.x);
+        let near = Interval::point(x);
+        let edge = Interval::point(cut.x);
+        let beside = self.enclose(near, fuel)?;
+        let at = self.enclose(near.hull(edge), fuel)?;
+        let limit = beside.value + at.slope * (edge - near);
+        Ok(if cut.includes(cut.x) == left {
+            limit.hull(self.enclose(edge, fuel)?.value)
+        } else {
+            limit
+        })
     }
 }
 
 impl Graph {
-    fn run<T: Copy, E: Into<String>>(
+    fn run<T: Copy>(
         &self,
         result: ExprId,
         fuel: &mut u64,
-        mut compute: impl FnMut(&Formula, &[T]) -> Result<T, E>,
+        mut compute: impl FnMut(&Formula, &[T], bool) -> Result<T, String>,
     ) -> Result<T, Diagnostic> {
         let mut values = Vec::new();
         for (node, at) in &self.nodes {
             *fuel = fuel.checked_sub(1).ok_or_else(|| {
                 Diagnostic::error("evaluation budget exceeded in curve", *at).with_code("E0300")
             })?;
-            values.push(compute(node, &values).map_err(|e| error(e, *at))?);
+            let needed = self.needed[values.len()];
+            values.push(compute(node, &values, needed).map_err(|e| {
+                if e == formula::ATAN2_CUT {
+                    Diagnostic::error(e, *at).with_code("E0666")
+                } else {
+                    error(e, *at)
+                }
+            })?);
         }
         values
             .get(result.index())
@@ -168,15 +275,27 @@ impl Evaluator<'_> {
         Err(Abort)
     }
 
+    pub(super) fn curve_constant(&mut self, q: Quantity, at: Span) -> EvalOut<()> {
+        if q.value.abs() > MAGNITUDE {
+            self.curve_node(Formula::Shared(Node::Const(q)), at)?;
+        }
+        Ok(())
+    }
+
     fn curve_node(&mut self, node: Formula, span: Span) -> EvalOut<ExprId> {
         self.spend(span)?;
         let Some(graph) = &mut self.curve else {
             return self.refuse_curve("missing curve expression", span);
         };
+        let identity = node.identity();
+        if let Some(&id) = graph.index.get(&identity) {
+            return Ok(id);
+        }
         if graph.nodes.len() >= graph.room {
             return self.refuse_curve("curve expression exceeds 10000 nodes", span);
         }
         let id = ExprId(graph.nodes.len() as u32);
+        graph.index.insert(identity, id);
         graph.nodes.push((node, span));
         Ok(id)
     }
@@ -282,7 +401,12 @@ impl Evaluator<'_> {
 }
 
 impl<'a> Evaluator<'a> {
-    fn curve_argument(&mut self, arg: &Value, span: Span) -> Result<Curve, Diagnostic> {
+    pub(super) fn curve_argument(
+        &mut self,
+        arg: &Value,
+        span: Span,
+        expected: Option<(Dimension, Dimension)>,
+    ) -> Result<Curve, Diagnostic> {
         let Value::Function(name) = arg else {
             return Err(error("expected a function name", span));
         };
@@ -291,16 +415,25 @@ impl<'a> Evaluator<'a> {
             .get(name)
             .copied()
             .ok_or_else(|| error(format!("unknown curve function `{name}`"), span))?;
-        self.compile_curve(f)
-    }
-
-    fn compile_curve(&mut self, f: &'a FnDecl) -> Result<Curve, Diagnostic> {
         let signature = match f.params.as_slice() {
             [p] => dimension_of_type(&p.ty)
                 .zip(f.ret.as_ref().and_then(dimension_of_type))
                 .map(|(i, o)| (p, i, o)),
             _ => None,
         };
+        if let Some((x, y)) = expected {
+            if signature.map(|(_, i, o)| (i, o)) != Some((x, y)) {
+                return Err(Diagnostic::error(
+                    format!(
+                        "`couple` needs a function from {} to {}",
+                        x.type_name(),
+                        y.type_name()
+                    ),
+                    span,
+                )
+                .with_code("E0645"));
+            }
+        }
         let Some((p, input, output)) = signature else {
             return Err(error(
                 "a curve needs one number in and one number out",
@@ -313,6 +446,8 @@ impl<'a> Evaluator<'a> {
         for _ in 0..MAX_NODES {
             self.curve = Some(Graph {
                 nodes: Vec::new(),
+                index: BTreeMap::new(),
+                needed: Vec::new(),
                 left,
                 right: Cut::end(f64::INFINITY, f.span),
                 room,
@@ -323,14 +458,27 @@ impl<'a> Evaluator<'a> {
                     .unwrap_or_else(|| error("could not compile curve", f.span))
             })?;
             if let Some(previous) = pieces.last() {
-                let l = previous.value(left.x, &mut self.fuel)?;
-                let r = piece.value(left.x, &mut self.fuel)?;
-                piece.jump = (l - r).abs();
+                let l = previous.side(left, true, &mut self.fuel)?;
+                let r = piece.side(left, false, &mut self.fuel)?;
+                let gap = l - r;
+                piece.jump = gap.abs_max();
+                if piece.jump > 1e-9 && gap.lo <= 1e-9 && gap.hi >= -1e-9 {
+                    return Err(error(
+                        format!(
+                            "cannot bound the join at input {} to 1e-9 (uncertainty {})",
+                            left.x, piece.jump
+                        ),
+                        left.span,
+                    ));
+                }
                 if piece.jump > 1e-9 {
                     return Err(Diagnostic::error(
                         format!(
                             "curve has a jump of {} at input {} ({} to {})",
-                            piece.jump, left.x, l, r
+                            (l.lo.midpoint(l.hi) - r.lo.midpoint(r.hi)).abs(),
+                            left.x,
+                            l.lo.midpoint(l.hi),
+                            r.lo.midpoint(r.hi)
                         ),
                         left.span,
                     )
@@ -360,6 +508,11 @@ impl<'a> Evaluator<'a> {
         output: Dimension,
     ) -> EvalOut<Piece> {
         let mut scope = Scope::new();
+        let input = if input.is_scalar_like() {
+            Dimension::Count
+        } else {
+            input
+        };
         let x = self.symbolic(
             Formula::Shared(Node::Param {
                 name: name.node.clone(),
@@ -377,9 +530,24 @@ impl<'a> Evaluator<'a> {
             return self.refuse_curve("curve result has the wrong dimension", f.span);
         }
         let result = self.operand((q, sym), f.span)?;
-        let Some(graph) = self.curve.take() else {
+        let Some(mut graph) = self.curve.take() else {
             return self.refuse_curve("missing curve expression", f.span);
         };
+        graph.index.clear();
+        graph.needed.resize(graph.nodes.len(), false);
+        graph.needed[result.index()] = true;
+        for (i, (node, _)) in graph.nodes.iter().enumerate().rev() {
+            if graph.needed[i] {
+                let mut mark = |id: ExprId| graph.needed[id.index()] = true;
+                match node {
+                    Formula::Shared(n) => n.for_each_operand(mark),
+                    Formula::Atan2(i, j) | Formula::Hypot(i, j) => {
+                        mark(*i);
+                        mark(*j);
+                    }
+                }
+            }
+        }
         Ok(Piece {
             graph,
             result,
