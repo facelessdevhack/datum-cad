@@ -5018,16 +5018,17 @@ is no ring gear (draw it with `ring_gear`), and a gear made of turned copies of 
 On the assembled pose the axes are parallel, as far apart as the two pitch radii or up to half a module more (in a ring
 gear: as their difference, or up to half a module less), the faces share at least a module of width (or the narrower
 face), and each gear sits on the axis of its own `pivot`, both pivots on one part. Helical gears beside each other have
-the same helix angle by opposite hands, a gear in a ring gear the same angle by the same hand. The message has the number
+the same helix angle by opposite hands, a gear in a ring gear the same angle by the same hand. The gears need a little
+play: a pivot beside the axis of its gear brings the axes up to 0.004 mm nearer to each other's teeth in a turn. The message has the number
 that is off and the one to write.
 
 `the teeth go … into each other beside the place where they push each other`: the two drawn outlines, rolled by one tooth
-pitch as they stand, dig into each other. A ring gear needs about 8 teeth more than the gear in it; the roots of a gear
+pitch as they stand, dig into each other (`datum assembly`, with the tips that the finished teeth have). A ring gear needs about 8 teeth more than the gear in it; the roots of a gear
 with few teeth stand where the tips of a large one go. **Fix:** the tooth count or the `backlash` that the message names.
 
 `datum assembly` asks the FINISHED parts as well: `the teeth on the finished parts let go of each other`. On
 the whole way that the ranges of the train allow, the teeth that touch at one time have to share a module of
-width in all, with both flanks there. (Helical teeth touch at another height at another time.) Tips that were turned down on purpose are fine as long as that holds, and so is a
+width in all (or the narrower finished gear), with both flanks there. (Helical teeth touch at another height at another time.) Tips that were turned down on purpose are fine as long as that holds, and so is a
 sector of a gear that has every tooth it needs. The message names the turn where the first gap is, the teeth
 that are missing there and how far their flanks go. **Fix:** keep the bore, the relief or the cut away from
 these teeth, give the driving `pivot` the range that the machine really has, or move the axes closer.

@@ -5,17 +5,17 @@ use datum_core::pipeline::compile;
 
 /// A base, a carrier that turns on it, and on the carrier a planet of 18 teeth in a ring gear of 60 round a sun of 24,
 /// module 1. `held`: which of the two is a piece with the base; the other one has a pivot of its own.
-struct Planetary {
-    held: &'static str,
-    ring: &'static str,
-    sun: &'static str,
-    planet: &'static str,
+struct Planetary<'a> {
+    held: &'a str,
+    ring: &'a str,
+    sun: &'a str,
+    planet: &'a str,
     /// How far the planet stands from the axis (mm) and is turned (deg).
     distance: f64,
     spin: f64,
 }
 
-const PLAIN: Planetary = Planetary {
+const PLAIN: Planetary<'static> = Planetary {
     held: "ring",
     ring: "ring_gear(1mm, 60, 20deg, 6mm, 76mm, 0deg, 0.05mm)",
     sun: "rotate(spur_gear(1mm, 24, 20deg, 6mm, 0.05mm), 0, 0, 1, 7.5deg)",
@@ -24,7 +24,7 @@ const PLAIN: Planetary = Planetary {
     spin: 0.0,
 };
 
-impl Planetary {
+impl Planetary<'_> {
     fn source(&self) -> String {
         let Planetary {
             held,
@@ -148,10 +148,27 @@ fn a_ring_gear_is_asked_for_its_own_distance_phase_and_teeth() {
         &["fewer"],
         "E0526",
     );
-    alone(
-        with("spur_gear(1mm, 53, 20deg, 6mm)", 3.5, 0.0),
-        &["8 teeth more"],
-        "E0526",
+}
+
+// Value: protects=a planet that no turn fits is one error, with the places for it; fails_when=sun and ring are told one by
+// one; why_new=new; seam=phase_diagnostics
+// Expected: the sun stands 2 degrees past the place for it: 24 * 2 / 84 = 0.5714 degrees, or one place (360 / 84) back.
+#[test]
+fn a_planet_at_a_wrong_place_is_told_once_with_the_right_ones() {
+    let sun = PLAIN.sun.replace("7.5deg", "9.5deg");
+    let wrong = Planetary {
+        sun: &sun,
+        distance: 20.99,
+        ..PLAIN
+    };
+    wrong.refused(
+        "E0527",
+        &[
+            "no turn of it fits both",
+            "every 4.2857°",
+            "0.5714°",
+            "-3.7143°",
+        ],
     );
 }
 

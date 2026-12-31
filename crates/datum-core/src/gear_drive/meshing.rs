@@ -133,7 +133,8 @@ fn teeth_of(
         Hold::TooMany => unknown(
             "more than a million pairs of teeth meet on the way: give the pivots of the train a range".into(),
         ),
-        Hold::Gap(gap) => said(Status::Fail, None, why_not(drive, way, &gap)),
+        Hold::Blocked(why) => said(Status::Fail, None, why),
+        Hold::Gap(gap) => said(Status::Fail, None, why_not(way, &gap)),
     }
 }
 
@@ -143,7 +144,7 @@ fn shown(angle: f64) -> f64 {
 }
 
 /// What the message says of teeth that let go of each other.
-fn why_not(drive: &GearDrive, way: &Way, gap: &Gap) -> String {
+fn why_not(way: &Way, gap: &Gap) -> String {
     let name = |side: usize| ["first", "second"][side];
     let mut teeth: Vec<String> = Vec::new();
     for short in &gap.short {
@@ -178,6 +179,6 @@ fn why_not(drive: &GearDrive, way: &Way, gap: &Gap) -> String {
          time have to share at least {:.3}mm of width.{ranged}",
         shown(gap.turn),
         gap.pitches,
-        drive.least_overlap()
+        gap.least
     )
 }

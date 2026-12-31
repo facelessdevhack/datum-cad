@@ -1,3 +1,5 @@
+use super::flanks::{Flank, Flanks, Strip};
+use super::parallel::Hold;
 use super::*;
 use crate::mechanism::rot_z_transform;
 use std::f64::consts::PI;
@@ -299,8 +301,11 @@ fn said(of: &GearDrive, distance: f64, turn: f64) -> (&'static str, String) {
 #[test]
 fn a_ring_gear_says_what_keeps_a_gear_from_meshing_in_it() {
     let of = in_ring(0, 1.0, [60, 18]);
-    assert_eq!(said(&of, 21.0, 0.0), ("", String::new()));
+    assert_eq!(said(&of, 20.99, 0.0), ("", String::new()));
     assert_eq!(said(&of, 20.8, 0.0), ("", String::new()));
+    // Without play the teeth press where the axes run 0.004 mm farther apart.
+    let (code, why) = said(&of, 21.0, 0.0);
+    assert!(code == "E0526" && why.contains("0.004mm nearer"), "{why}");
     let (code, why) = said(&of, 21.1, 0.0);
     assert!(
         code == "E0526" && why.contains("30.0000mm - 9.0000mm = 21.0000mm"),
@@ -312,20 +317,233 @@ fn a_ring_gear_says_what_keeps_a_gear_from_meshing_in_it() {
     // Beside each other these two would stand 39 mm apart.
     assert_eq!(said(&of, 39.0, 0.0).0, "E0526");
     // Half a tooth off.
-    assert_eq!(said(&of, 21.0, PI / 18.0).0, "E0527");
+    assert_eq!(said(&of, 20.9, PI / 18.0).0, "E0527");
+}
 
-    // Seven teeth more dig in whatever the play; 33 in 40 by 0.058 mm.
+/// What the gears say over ten degrees with their teeth as they are drawn.
+fn whole(of: &GearDrive, distance: f64, turn: f64) -> Hold {
+    let drawn = of.gears.map(|gear| Flanks::drawn(&gear));
+    of.hold(
+        &beside(distance, turn),
+        [&drawn[0], &drawn[1]],
+        Some([0.0, 0.17]),
+    )
+}
+
+fn blocked(of: &GearDrive, distance: f64, turn: f64) -> String {
+    match whole(of, distance, turn) {
+        Hold::Blocked(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+// Value: protects=teeth that dig in beside the mesh are told with what helps, in rings and beside each other; fails_when=
+// nothing rolls the outlines, or the play is left out; why_new=new; seam=digs_in
+// Expected: the depths of `roll/tests.rs`, worked out outside of datum; 0.0079 mm at one pose of 10 on 20 teeth, by a second reader.
+#[test]
+fn teeth_that_dig_in_beside_the_mesh_say_what_helps() {
+    // Seven teeth more dig in with a usual play, 33 in 40 by 0.058 mm without any.
     let mut of = in_ring(0, 1.0, [40, 33]);
     of.gears[1].form.backlash = 0.1;
-    let (code, why) = said(&of, 3.5, 0.0);
-    assert!(code == "E0526" && why.contains("8 teeth more"), "{why}");
-    assert!(why.contains("(32 teeth on it"), "{why}");
+    let why = blocked(&of, 3.5, 0.0);
+    assert!(
+        why.contains("8 teeth more") && why.contains("(32 teeth on it"),
+        "{why}"
+    );
     // 32 in 40 by 0.0098 mm without play, and not at all with some.
     let mut of = in_ring(0, 1.0, [40, 32]);
-    let (code, why) = said(&of, 4.0, 0.0);
-    assert!(code == "E0526" && why.contains("for want of play"), "{why}");
+    assert!(blocked(&of, 4.0, 0.0).contains("for want of play"));
     of.gears[1].form.backlash = 0.1;
-    assert_eq!(said(&of, 4.0, 0.0), ("", String::new()));
+    assert!(matches!(whole(&of, 4.0, 0.0), Hold::Whole { .. }));
+    // The same beside each other.
+    let mut of = pair(1.0, 20.0, [10, 20]);
+    let why = blocked(&of, 15.0, PI / 20.0);
+    let deep = why.split("go ").nth(1).and_then(|w| w.split("mm").next());
+    let deep: f64 = deep.expect("a depth").parse().expect("a number");
+    assert!(deep > 0.0078 && deep < 0.0086, "{why}");
+    assert!(
+        why.contains("the first gear") && why.contains("for want of play"),
+        "{why}"
+    );
+    of.gears[0].form.backlash = 0.04;
+    assert!(matches!(whole(&of, 15.0, PI / 20.0), Hold::Whole { .. }));
+}
+
+/// The drawn flanks of a gear with some of them changed: `(tooth, side)` and what is left there.
+fn changed(gear: &Gear, teeth: &[(usize, usize)], left: Flank) -> Flanks {
+    let mut flanks = Flanks::drawn(gear);
+    flanks.kinds.push(left);
+    for (tooth, side) in teeth {
+        flanks.of[*tooth][*side] = 1;
+    }
+    flanks
+}
+
+/// How far (rad) the second gear turns, one way and the other, before the drawn outlines touch.
+fn free_turns(of: &GearDrive, distance: f64, turn: f64) -> [f64; 2] {
+    [1.0, -1.0].map(|way| {
+        let (mut lo, mut hi) = (0.0, PI / f64::from(of.gears[1].teeth));
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            match outlines_cross(of, distance, [0.0, turn + way * mid]) {
+                true => hi = mid,
+                false => lo = mid,
+            }
+        }
+        lo
+    })
+}
+
+// Value: protects=with much play the teeth on both sides of a gap are the ones that are asked for; fails_when=the next
+// tooth is the one that is nearest; why_new=found by a second reader; seam=GearDrive::line
+// Expected: 40 teeth, 9 degrees a tooth: turned by 186.8 degrees the teeth 0 and 39 of the second gear stand 6.8 degrees
+// past and 2.2 before the line between the axes, on both sides of the tooth of the first gear that points along it. In a
+// ring of 80 that tooth (its 20th) stands in the space on the ring's -X, the 40th, and meets both sides of it.
+#[test]
+fn much_play_does_not_change_the_teeth_that_meet() {
+    let thin = |mut of: GearDrive| {
+        for gear in &mut of.gears {
+            gear.form.backlash = 0.7;
+        }
+        of
+    };
+    let beside_it = thin(pair(1.0, 20.0, [40, 40]));
+    let in_it = thin(in_ring(1, 1.0, [40, 80]));
+    for (of, distance, turn, mirrored, needed) in [
+        (
+            &beside_it,
+            40.4,
+            186.8,
+            173.2,
+            [[(0, 0), (0, 1)], [(39, 0), (39, 1)]],
+        ),
+        (&in_it, 19.6, 1.1, -1.1, [[(40, 0); 2], [(40, 1); 2]]),
+    ] {
+        // (Turned down so far that the pairs of teeth take over from each other with little to spare.)
+        let short = |by: f64| {
+            let mut first = Flanks::drawn(&of.gears[0]);
+            first.kinds[0][0].r[1] -= by;
+            first
+        };
+        let at = |turn: f64| beside(distance, turn.to_radians());
+        let whole = Flanks::drawn(&of.gears[1]);
+        let holds_by = |by: f64| {
+            let got = of.hold(&at(turn), [&short(by), &whole], None);
+            matches!(got, Hold::Whole { .. })
+        };
+        let by = (0..200)
+            .map(|k| 0.01 * f64::from(k))
+            .take_while(|by| holds_by(*by))
+            .last();
+        let first = short(by.expect("whole gears hold"));
+        let way = Some([-0.5f64.to_radians(), 0.5f64.to_radians()]);
+        for (turn, mirrored) in [(turn, false), (mirrored, true)] {
+            assert!(of.misfit(&at(turn)).is_none());
+            let holds = |gone: &[(usize, usize)]| {
+                let second = changed(&of.gears[1], gone, Flank::new());
+                !matches!(of.hold(&at(turn), [&first, &second], way), Hold::Gap(_))
+            };
+            for gone in needed {
+                // (Turned the other way round the teeth are counted the other way round, too.)
+                let teeth = of.gears[1].teeth as usize;
+                let gone = gone.map(|(tooth, side)| match mirrored {
+                    true => ((teeth - tooth) % teeth, 1 - side),
+                    false => (tooth, side),
+                });
+                assert!(!holds(&gone), "{gone:?} turned by {turn}");
+            }
+            assert!(holds(&[(20, 0), (20, 1)]), "turned by {turn}");
+        }
+    }
+}
+
+// Value: protects=the way of a range goes on by the play that is there on that side; fails_when=half of the play is taken
+// for either side; why_new=found by a second reader; seam=GearDrive::held
+// Expected: from a second reader. Off by 0.12 mm one flank is 0.241 mm away and the other one 0.016 mm (of 0.274 mm of play). Tooth 19 with its
+// flank down to 9.8951 mm lets go 1.815 mm along the line, and 10 degrees are 1.640 mm.
+#[test]
+fn a_range_goes_on_by_the_play_on_that_side() {
+    let mut of = pair(1.0, 20.0, [20, 20]);
+    of.gears[0].form.backlash = 0.1;
+    of.gears[1].form.backlash = 0.1;
+    let middle = PI + PI / 20.0;
+    let mut seen = Vec::new();
+    for off in [0.12, -0.12] {
+        let turn = middle + off / 10.05;
+        let [ahead, _] = free_turns(&of, 20.1, turn).map(|t| t * 10.0 * 20f64.to_radians().cos());
+        let whole = Flanks::drawn(&of.gears[0]).kinds[0][0].clone();
+        let left = vec![Strip {
+            r: [whole.r[0], 9.8951],
+            ..whole
+        }];
+        let first = changed(&of.gears[0], &[(19, 0)], left);
+        let second = Flanks::drawn(&of.gears[1]);
+        let ten = Some([0.0, 10f64.to_radians()]);
+        let got = of.hold(&beside(20.1, turn), [&first, &second], ten);
+        seen.push((ahead, matches!(got, Hold::Gap(_))));
+    }
+    seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let [(near, short), (far, long)] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert!(
+        (near - 0.016).abs() < 0.004 && (far - 0.241).abs() < 0.004,
+        "{seen:?}"
+    );
+    assert!(!short && long, "{seen:?}");
+}
+
+// Value: protects=roots, width and the mean ratio are those of the finished gears; fails_when=the drawn blank is asked, or a
+// pair that touches nowhere is left out of the mean; why_new=found by a second reader; seam=GearDrive::hold
+#[test]
+fn a_finished_gear_is_judged_as_it_is_left() {
+    // Tips turned down to 10.85 mm leave 0.10 mm to the roots at 19.7 mm, those of 11 mm stand 0.05 mm in them.
+    let mut of = pair(1.0, 20.0, [20, 20]);
+    of.gears[0].form.backlash = 0.2;
+    of.gears[1].form.backlash = 0.2;
+    let turn = PI + PI / 20.0;
+    assert!(of.misfit(&beside(19.7, turn)).is_none());
+    let why = blocked(&of, 19.7, turn);
+    assert!(why.contains("0.0500mm in the roots"), "{why}");
+    let all = |gear: &Gear, r: Option<f64>, z: [f64; 2]| {
+        let mut flanks = Flanks::drawn(gear);
+        let strip = &mut flanks.kinds[0][0];
+        *strip = Strip {
+            r: [strip.r[0], r.unwrap_or(strip.r[1])],
+            z: vec![z],
+        };
+        flanks
+    };
+    let way = Some([0.0, 0.3]);
+    let [a, b] = of.gears.map(|g| all(&g, Some(10.85), [0.0, 4.0]));
+    let got = of.hold(&beside(19.7, turn), [&a, &b], way);
+    let Hold::Whole { ratio } = got else {
+        panic!("{got:?}");
+    };
+    assert!((ratio - 1.674).abs() < 0.01, "{ratio}");
+
+    // Faced down to 0.8 mm it is a gear 0.8 mm wide. One without any flank is none.
+    let of = pair(1.0, 20.0, [20, 20]);
+    let second = Flanks::drawn(&of.gears[1]);
+    let narrow = all(&of.gears[0], None, [0.0, 0.8]);
+    let got = of.hold(&beside(20.1, turn), [&narrow, &second], way);
+    assert!(matches!(got, Hold::Whole { .. }), "{got:?}");
+    let mut bare = Flanks::drawn(&of.gears[0]);
+    bare.kinds[0].clear();
+    let got = of.hold(&beside(20.1, turn), [&bare, &second], way);
+    assert!(matches!(got, Hold::Gap(_)), "{got:?}");
+
+    // Every other tooth taken out of 40 at 14.5 degrees: what was 2.052 pairs is 1.026 in the mean.
+    let of = pair(0.5, 14.5, [40, 40]);
+    let turn = PI + PI / 40.0;
+    let others: Vec<_> = (0..20).flat_map(|k| [(2 * k, 0), (2 * k, 1)]).collect();
+    let first = changed(&of.gears[0], &others, Flank::new());
+    let second = Flanks::drawn(&of.gears[1]);
+    let got = of.hold(&beside(20.0, turn), [&first, &second], None);
+    let Hold::Whole { ratio } = got else {
+        panic!("{got:?}");
+    };
+    assert!((ratio - 1.026).abs() < 0.01, "{ratio}");
 }
 
 #[test]
@@ -473,9 +691,9 @@ fn number_after(says: &str, before: &str) -> f64 {
 fn a_planet_between_sun_and_ring_is_told_where_it_can_stand() {
     let gap = 7.5f64.to_radians();
     let turn = |degrees: f64| degrees.to_radians();
-    assert_eq!(planet_at(0.0, 0.0, gap, 0.0), None);
+    assert_eq!(planet_at(0.0, 0.0, gap, 0.005), None);
     for past in [2.0, -3.0, 6.0] {
-        let why = planet_at(0.0, 0.0, gap + turn(past), 0.0).expect("no place for it");
+        let why = planet_at(0.0, 0.0, gap + turn(past), 0.005).expect("no place for it");
         assert!(why.contains("no turn of it fits both"), "{why}");
         assert!(
             (number_after(&why, "every ") - 360.0 / 84.0).abs() < 1e-3,
@@ -493,17 +711,17 @@ fn a_planet_between_sun_and_ring_is_told_where_it_can_stand() {
         );
         for place in got {
             // There a turn fits, and it is the one that is named.
-            let why = planet_at(turn(place), 0.05, gap + turn(past), 0.0);
+            let why = planet_at(turn(place), 0.05, gap + turn(past), 0.005);
             let named = why.map_or(0.0, |why| number_after(&why, "Turn the part by "));
             assert_eq!(
-                planet_at(turn(place), 0.05 + turn(named), gap + turn(past), 0.0),
+                planet_at(turn(place), 0.05 + turn(named), gap + turn(past), 0.005),
                 None,
                 "{place}"
             );
         }
     }
-    // 0.1 degrees of the sun are 0.021 mm on its pitch circle: too much without play, not with 0.06 mm.
-    let why = planet_at(0.0, 0.0, gap + turn(0.1), 0.0).expect("no play");
+    // 0.1 degrees of the sun are 0.021 mm on its pitch circle: too much with 0.005 mm of play, not with 0.06 mm.
+    let why = planet_at(0.0, 0.0, gap + turn(0.1), 0.005).expect("no play");
     assert!(why.contains("no turn of it fits both"), "{why}");
     assert_eq!(planet_at(0.0, 0.0, gap + turn(0.1), 0.06), None);
     // 0.25 degrees are 0.052 mm: less than the 0.06 mm of both together, more than the half of one.

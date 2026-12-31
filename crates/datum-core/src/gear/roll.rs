@@ -32,6 +32,11 @@ impl Dig {
 /// one tooth pitch, the play in equal parts on both flanks. Their sections are looked at, not their width. `None`: two
 /// ring gears, or no distance.
 pub fn dig(a: &GearTeeth, b: &GearTeeth, distance: f64) -> Option<Dig> {
+    dig_with_tips([a, b], [a, b].map(|g| g.radii().addendum), distance)
+}
+
+/// [`dig`] of gears whose tips were turned to the radii `tips` (mm).
+pub fn dig_with_tips([a, b]: [&GearTeeth; 2], tips: [f64; 2], distance: f64) -> Option<Dig> {
     if (a.ring && b.ring)
         || !(distance.is_finite() && distance >= 0.0)
         || a.teeth == 0
@@ -41,7 +46,8 @@ pub fn dig(a: &GearTeeth, b: &GearTeeth, distance: f64) -> Option<Dig> {
     }
     // The gear (never a ring) at `(distance, 0)`, its mate round the origin.
     let (gear, mate) = if a.ring { (b, a) } else { (a, b) };
-    let [gear_side, mate_side] = [Side::new(gear), Side::new(mate)];
+    let own = usize::from(a.ring);
+    let [gear_side, mate_side] = [Side::new(gear, tips[own]), Side::new(mate, tips[1 - own])];
     let ratio = f64::from(gear.teeth) / f64::from(mate.teeth);
     // In a ring a tooth and a space face away from the ring's axis, and both turn the same way. Outside a tooth of the
     // gear faces its mate, which has a space there and turns the other way.
@@ -91,10 +97,22 @@ struct Side {
 }
 
 impl Side {
-    fn new(gear: &GearTeeth) -> Side {
+    fn new(gear: &GearTeeth, tip: f64) -> Side {
+        let mut radii = gear.radii();
+        let mut outline = gear.outline();
+        // (Of teeth as they are drawn nothing is touched, the flats of a ring's tips are not moved either.)
+        if (tip - radii.addendum).abs() > 1e-6 {
+            radii.addendum = tip;
+            for p in &mut outline {
+                let r = p.0.hypot(p.1);
+                if (r > tip) != gear.ring {
+                    *p = (p.0 * tip / r, p.1 * tip / r);
+                }
+            }
+        }
         Side {
-            outline: gear.outline(),
-            radii: gear.radii(),
+            outline,
+            radii,
             teeth: f64::from(gear.teeth),
             ring: gear.ring,
         }

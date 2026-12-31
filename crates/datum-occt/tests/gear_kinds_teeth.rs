@@ -247,3 +247,9 @@ fn a_helical_planet_holds_in_a_helical_ring_of_its_hand() {
         assert!((got - want).abs() < 0.02, "{got}, by the book {want}");
     }
 }
+
+#[test]
+fn a_ring_gear_with_too_few_teeth_more_than_its_planet_is_refused_with_the_number() {
+    let planet = "spur_gear(1mm, 53, 20deg, 4mm, 0.05mm)";
+    Pair::new(RING, planet, 3.5).fails(&["8 teeth more", "52 teeth on it would do"]);
+}

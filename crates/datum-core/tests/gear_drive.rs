@@ -92,7 +92,7 @@ fn pair(distance: f64, spin: f64, z: f64) -> String {
 
 #[test]
 fn two_gears_that_mesh_are_accepted() {
-    accepted(&pair(20.0, 7.5, 0.0));
+    accepted(&pair(20.01, 7.5, 0.0));
     accepted(&pair(20.1, 7.5, 0.0));
     accepted(&pair(20.1, 7.5 + 15.0, 4.0));
 }
@@ -252,7 +252,7 @@ fn what_has_no_teeth_or_other_teeth_is_refused() {
         "fn thin() -> Solid { let g = spur_gear(1mm, 24, 20deg, 6mm); \
          return intersect(rotate(g, 0, 0, 1, 7.4deg), rotate(g, 0, 0, 1, 7.6deg)); }\nfn main()",
     );
-    refused(&source, "E0526", &["two places", "thinner"]);
+    refused(&source, "E0526", &["turned copies", "`backlash`"]);
     // Two gears on one hub: which one meshes has to be said.
     let both = format!(
         "fuse({}, move(spur_gear(1mm, 12, 20deg, 4mm), 0mm, 0mm, 5mm))",
