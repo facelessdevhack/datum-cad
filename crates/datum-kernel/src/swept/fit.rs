@@ -380,7 +380,7 @@ impl Sweep {
         let c = &self.chains[i];
         c.drawn != Some((c.ta, c.tb))
             || (c.kind == Kind::Wall
-                && self.table.tip_height(i, c.m).is_some_and(|h| {
+                && self.wall_height(i).is_some_and(|h| {
                     c.flat.is_some() || (c.split.is_none() && Self::reversed_at_tip(c, h))
                 }))
             || self
@@ -463,6 +463,14 @@ impl Sweep {
         Ok(r)
     }
 
+    /// Two fitted edges of the grown part can describe one seam within the fitting error.
+    fn wall_height(&self, i: usize) -> Option<f64> {
+        let c = &self.chains[i];
+        let h = self.table.tip_height(i, c.m)?;
+        let fitted = self.options.grown && c.e[c.m].iter().all(|e| e.o.k.is_some());
+        (!fitted || h.abs() > self.options.fit).then_some(h)
+    }
+
     /// Whether the order of the borders disagrees with the open end of a tapered wall.
     fn reversed_at_tip(c: &Chain, height: f64) -> bool {
         (height > 0.0) != (c.inside_left == (c.m == 1))
@@ -506,7 +514,7 @@ impl Sweep {
         let (mut ge, mut gf) = (front(1.0)?, behind(1.0)?);
         // Where the two leave one point in nearly the same direction they are closer than they are exact: they must not
         // cross for that.
-        let height = self.table.tip_height(i, m);
+        let height = self.wall_height(i);
         let reversed = height.map(|h| Self::reversed_at_tip(c, h));
         let tall = height.is_some_and(|h| h.abs() > self.length(c));
         let order = |a: &Fitted, b: &Fitted| {
@@ -557,7 +565,7 @@ impl Sweep {
             std::mem::swap(&mut r.lo, &mut r.hi);
             r.inside_left = !r.inside_left;
         }
-        r.flat = if reversed.is_none() && is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
+        r.flat = if is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
             Some(r.e[m].map(|e| e.o))
         } else {
             self.without_height(i, r)
@@ -574,21 +582,42 @@ impl Sweep {
         let e = &c.e[c.m];
         // What is carried on over a spot lies a thousandth of a mm above the rest, on purpose.
         let is_post = |e: &End| e.h.is_some_and(|h| h.face >= self.own_faces);
-        if e.iter().any(is_post) || self.table.tip_height(i, c.m).is_some() {
+        if e.iter().any(is_post) {
             return None;
         }
         let off = self.missed_at(i);
-        let is_nothing = |n: u32| {
+        let separation = |n: u32| {
             let [lo, hi] = [&c.lo, &c.hi].map(|g| drawn_at(g, part_of(n)));
-            is_one(lo.distance(&hi), off)
+            lo.distance(&hi)
         };
+        let common_edge = || Some([self.own_side(c, 0)?, self.own_side(c, 1)?]);
+        if let Some(h) = self.table.tip_height(i, c.m) {
+            if !self.options.grown {
+                return None;
+            }
+            // A crossing in the grown seam must fit both the corner error and the sheet tolerance.
+            if c.split.is_some()
+                && h.abs() <= self.options.zeps
+                && (0..=PLACES).all(|n| {
+                    let d = separation(n);
+                    d <= self.options.zeps && is_one(d, off)
+                })
+            {
+                return Some(e.map(|end| end.o));
+            }
+            if e.iter().all(|end| end.o.k.is_some()) || h.abs() <= 2.0 * self.options.fit {
+                return common_edge();
+            }
+            return None;
+        }
+        let is_nothing = |n: u32| is_one(separation(n), off);
         if (0..=PLACES).all(is_nothing)
             || self.lies_on_the_other(i, c)
             || (is_nothing(0) && is_nothing(PLACES) && coincident(&c.lo, &c.hi))
         {
             return Some([e[0].o, e[1].o]);
         }
-        Some([self.own_side(c, 0)?, self.own_side(c, 1)?])
+        common_edge()
     }
 
     /// Whether a wall over a curve that is a border of the face on the one side of it lies on the face on the other side:

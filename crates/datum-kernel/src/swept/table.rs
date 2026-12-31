@@ -1013,6 +1013,56 @@ mod tests {
     }
 
     #[test]
+    fn a_tip_cannot_force_an_inverted_wall_over_its_entire_length() -> super::super::Step {
+        let mut s = tapered_wall(0.004, -0.002);
+        s.table.corners[1].p = Some(Pnt::new(0.0, 0.0, 0.06));
+        s.geometry()?;
+        let c = &s.chains[0];
+        assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
+        assert!(c.flat.is_some() || c.lo.a.z() <= c.hi.a.z());
+        Ok(())
+    }
+
+    #[test]
+    fn two_grown_edges_crossing_within_the_fit_share_a_seam() -> super::super::Step {
+        use super::super::{fit::stretch, CurveSide};
+        let w = 0.004;
+        for h in [1.3e-5, 0.005] {
+            let mut s = tapered_wall(w, h);
+            s.options.grown = true;
+            s.table.corners[2].off = 1e-8;
+            s.chains[0].inside_left = false;
+            s.curves.clear();
+            for (face, z) in [0.0, h].into_iter().enumerate() {
+                let tb = w.hypot(z);
+                let line = Line::from_pnt_dir(Pnt::new(0.0, 0.0, z), Dir::new(w, 0.0, -z).unwrap());
+                let pc = stretch(Pnt2d::new(0.0, 0.0), Pnt2d::new(tb, 0.0), 0.0, tb)?;
+                s.curves.push(Curve {
+                    c: Some(Arc::new(line.into())),
+                    tb,
+                    s: vec![CurveSide {
+                        face,
+                        sgn: -1,
+                        pc: Some(pc),
+                        left: face == 0,
+                    }],
+                    ..Curve::default()
+                });
+                s.chains[0].e[0][face].o = Side {
+                    face: Some(face),
+                    k: Some(face),
+                    ks: 0,
+                };
+            }
+            s.geometry()?;
+            let c = &s.chains[0];
+            assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
+            assert_eq!(c.flat.is_some(), h < 2e-5, "height {h}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_low_wall_keeps_the_order_measured_at_its_open_end() -> super::super::Step {
         let mut s = tapered_wall(0.04, 0.005);
         s.chains[0].inside_left = false;
@@ -1022,11 +1072,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_crossing_near_the_open_end_keeps_the_order_in_the_middle() -> super::super::Step {
-        let (w, h) = (0.04, -1e-5);
+    fn crossing_wall(w: f64, h: f64, middle: f64) -> super::super::Step<Sweep> {
         let mut s = tapered_wall(w, h);
-        let poles = [(0.0, h), (w / 2.0, 0.01), (w, 0.0)]
+        let poles = [(0.0, h), (w / 2.0, middle), (w, 0.0)]
             .into_iter()
             .flat_map(|(x, z)| [-1.0, 1.0].map(|y| Pnt::new(x, y, z)))
             .collect::<Vec<_>>();
@@ -1063,6 +1111,28 @@ mod tests {
             .collect();
         face.sn = vec![-1; 4];
         s.make_locator();
+        Ok(s)
+    }
+
+    #[test]
+    fn a_crossing_within_the_corner_error_can_be_a_seam_only_at_small_heights() -> super::super::Step
+    {
+        for (middle, flat) in [(0.0002, true), (0.002, false)] {
+            let mut s = crossing_wall(0.004, -4e-5, middle)?;
+            s.options.grown = true;
+            s.table.corners[2].off = 0.00086;
+            s.geometry()?;
+            let c = &s.chains[0];
+            assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
+            assert!(c.split.is_some());
+            assert_eq!(c.flat.is_some(), flat);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_crossing_near_the_open_end_keeps_the_order_in_the_middle() -> super::super::Step {
+        let mut s = crossing_wall(0.04, -1e-5, 0.01)?;
         s.geometry()?;
         let c = &s.chains[0];
         assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
