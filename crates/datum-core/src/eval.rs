@@ -7297,7 +7297,8 @@ impl<'a> Evaluator<'a> {
                     _ => None,
                 };
                 let design = &mut self.design;
-                let id = geom_stub::worm(design, module, starts, pa, length, lead, backlash, span);
+                let id =
+                    geom_stub::worm(design, [module, starts, pa, length, lead], backlash, span);
                 self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4, 5], span);
                 Ok(Some(Value::Shape(id)))
             }

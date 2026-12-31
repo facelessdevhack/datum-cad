@@ -660,15 +660,10 @@ pub fn gear(
     )
 }
 
-/// Build a worm (`worm`): a screw that turns a helical gear ([`ShapeKind::Worm`]).
-#[allow(clippy::too_many_arguments)]
+/// Build a worm (`worm`): a screw that turns a helical gear ([`ShapeKind::Worm`]). Its numbers in the order of the call.
 pub fn worm(
     design: &mut Design,
-    module: Quantity,
-    starts: Quantity,
-    pressure_angle: Quantity,
-    length: Quantity,
-    lead_angle: Quantity,
+    [module, starts, pressure_angle, length, lead_angle]: [Quantity; 5],
     backlash: Option<Quantity>,
     span: Span,
 ) -> ShapeId {

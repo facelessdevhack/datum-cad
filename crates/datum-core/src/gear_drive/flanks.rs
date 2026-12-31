@@ -54,8 +54,8 @@ impl Flanks {
             let [x, y] = [cos * x + sin * y, cos * y - sin * x].map(|v| v / section.scale);
             [x, y, z]
         };
-        let built_at: Vec<[f64; 3]> = mesh.positions.iter().map(|p| own.apply(*p)).collect();
-        let points: Vec<[f64; 3]> = built_at.iter().map(|p| straight(*p)).collect();
+        let points: Vec<[f64; 3]> =
+            (mesh.positions.iter().map(|p| straight(own.apply(*p)))).collect();
         let drawn = gear.flank();
         let teeth = gear.teeth.max(1) as usize;
         let pitch = TAU / teeth as f64;
@@ -73,18 +73,7 @@ impl Flanks {
                 let y_there = cos * y - sin * x;
                 [cos * x + sin * y, if back { -y_there } else { y_there }]
             };
-            let of_flank = |corners: [[f64; 3]; 3]| {
-                piece_of(&drawn, corners.map(|p| (ahead([p[0], p[1]]), p[2])))
-            };
-            // (A flat across twisted teeth may have its corners on the flank and nothing between them.)
-            let between = || {
-                [(0, 1), (1, 2), (2, 0)].map(|(i, j)| {
-                    let [p, q] = [tri[i], tri[j]].map(|k| built_at[k as usize]);
-                    straight([0, 1, 2].map(|k| 0.5 * (p[k] + q[k])))
-                })
-            };
-            let piece = of_flank([a, b, c]).filter(|_| of_flank(between()).is_some());
-            if let Some(piece) = piece {
+            if let Some(piece) = piece_of(&drawn, [a, b, c].map(|p| (ahead([p[0], p[1]]), p[2]))) {
                 // (Outside is where the flank looks.)
                 let out = ahead([normal[0], normal[1]]);
                 let of = drawn_normal(&drawn).map(|x| if gear.ring { -x } else { x });

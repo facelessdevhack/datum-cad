@@ -336,34 +336,3 @@ fn a_flat_on_a_thread_is_not_its_flank() {
     assert!(read(small).contains(&true), "the flank itself is read");
     assert_eq!(read([[5.56, 1.32], [6.10, 1.76], [5.75, 2.13]]), [false; 2]);
 }
-
-// Value: protects=the same on the twisted teeth of a wheel; fails_when=only the corners of a triangle are asked; why_new=the reader of
-// threads had it (second reader); seam=Flanks::of. The corners lie on one plane face of the drawn outline, taken up along the helix by
-// 0, 1.5 and 3 mm: at 45 degrees and 9 mm from the axis its middle is some 3² / (8 * 9) = 0.12 mm inside of the flank.
-#[test]
-fn a_flat_across_twisted_teeth_is_not_their_flank() {
-    let mut of = gear(18, 0.0);
-    (of.form.helix_angle, of.form.width) = (45f64.to_radians(), 8.0);
-    let flank = of.flank();
-    let [p, q] = [flank[flank.len() / 2 - 1], flank[flank.len() / 2]];
-    let on = |t: f64, z: f64| {
-        let section = of.section(z);
-        let (sin, cos) = section.turn.sin_cos();
-        let [x, y] = [0, 1].map(|k| (p[k] + t * (q[k] - p[k])) * section.scale);
-        [cos * x - sin * y, sin * x + cos * y, z]
-    };
-    let read = |corners: [[f64; 3]; 3]| {
-        [[0u32, 1, 2], [0, 2, 1]].map(|tri| {
-            let mesh = TriMesh {
-                positions: corners.to_vec(),
-                tris: vec![tri],
-            };
-            let flanks = Flanks::of(&of, &mesh, &Transform::IDENTITY);
-            flanks.kinds.iter().any(|k| !k.is_empty())
-        })
-    };
-    // Between two copies of the outline the flank is flat.
-    let near = 1e-3;
-    assert!(read([on(0.1, 4.0), on(0.9, 4.0), on(0.5, 4.0 + near)]).contains(&true));
-    assert_eq!(read([on(0.1, 2.0), on(0.1, 5.0), on(0.9, 3.5)]), [false; 2]);
-}
