@@ -408,16 +408,12 @@ fn geared_samples(
     j: usize,
     qs: Vec<f64>,
 ) -> (Vec<f64>, Option<String>) {
-    let (run, bend) = along::fastest(design, graph, j);
-    if run <= 0.0 && bend <= 0.0 {
+    let rate = along::fastest(design, graph, j);
+    if rate.run <= 0.0 && rate.bend <= 0.0 {
         return (qs, None);
     }
-    let rail = along::path_rail(design, j).filter(|_| bend > 0.0);
-    let turning = |a: f64, b: f64| {
-        let turning = rail.map(|r| r.frames.0.turning(r.shown(a), r.shown(b)));
-        turning.map_or(0.0, |t| t.unwrap_or(f64::INFINITY))
-    };
-    let turn = |w: &[f64]| run * (w[1] - w[0]).abs() + bend * turning(w[0], w[1]);
+    let rail = along::path_rail(design, j);
+    let turn = |w: &[f64]| rate.turn(rail, w[0], w[1]);
     let pieces = |w: &[f64]| (turn(w) / SAMPLE_TURN - 1e-9).ceil().max(1.0);
     let need: f64 = qs.windows(2).map(pieces).sum();
     if !need.is_finite() || need >= MAX_SAMPLES as f64 {

@@ -281,3 +281,26 @@ fn the_worm_drive_of_the_examples_is_whole() {
     }
     assert_eq!(out.matches("PASS: gears ").count(), 1, "{out}");
 }
+
+#[test]
+fn a_loaded_gear_report_states_the_ideal_mesh_assumption() {
+    let loaded = GEARBOX
+        .replace("-10deg, 10deg);", "-10deg, 10deg, 0deg);")
+        .replace(
+            "emit assembly",
+            "load(provide(b.end, Fit { d: 1mm }, pin_b), (0N,0N,0N), (0N*1mm,0N*1mm,75N*1mm));
+             emit assembly",
+        );
+    let (code, out) = assembly_with(&[], "loaded", &loaded);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("friction and worm self-locking"), "{out}");
+    // Holding 75 N·mm on 18 teeth at a 24-tooth drive takes +100 N·mm.
+    let torque = out.lines().find_map(|line| {
+        line.strip_prefix("drive #0: ")?
+            .split_once(" N·mm")?
+            .0
+            .parse::<f64>()
+            .ok()
+    });
+    assert!(torque.is_some_and(|t| (t - 100.0).abs() < 0.00001), "{out}");
+}

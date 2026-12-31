@@ -299,27 +299,25 @@ fn a_differential_on_two_racks_in_a_bend_turns_as_worked_out_by_hand() {
     }
 }
 
-// Value: protects=no force is settled in a machine whose gears do not carry it, and another machine of the file is left
-// alone; fails_when=a load beside a gear_drive is settled as if the other shafts stood free, or a load elsewhere in the
-// file refuses the gears; why_new=new; seam=pipeline
 #[test]
-fn forces_in_an_assembly_with_gears_are_refused_and_those_of_another_one_are_not() {
+fn a_neutral_train_moves_both_shafts_only_in_its_own_emit() {
     let gears = pair(20.1, 7.5, 0.0);
     let end = gears.rfind('}').expect("the end of main");
     let with = |more: &str| format!("{}{more}\n}}\n", &gears[..end]);
-    let says = ["not worked out yet", "`gear_drive`"];
-    let on = |part: &str| format!("provide({part}.pressed, Seat {{ d: 6.6mm }}, pin(0mm, 0mm))");
-    let load = |site: &str| format!("load({site}, (0N, 0N, -5N));");
-    let first = gears
-        .split("gear_drive(")
-        .nth(1)
-        .and_then(|s| s.split(',').next())
-        .expect("a gear");
-    refused(
-        &with(&load(&on(first))),
-        "E0841",
-        &["a `load` in an assembly", says[0], says[1]],
-    );
+    let first = |source: &str| {
+        let report = compile(source);
+        assert!(report.accepted(), "{:?}", report.diagnostics);
+        let design = report.design.expect("design");
+        let graph =
+            datum_core::assembly::build_graph_for(&design, report.emits[0].shape.expect("gears"));
+        datum_core::spring_statics::solve(&design, &graph, &[]).expect("settled")
+    };
+    let eq = first(&with(
+        "load(provide(a.pressed, Seat { d: 6mm }, pin(0mm, 0mm)), (0N, 0N, -5N));",
+    ))
+    .expect("axial load");
+    assert_eq!(eq.neutral_members, [1, 2]);
+    assert_eq!(eq.neutral_joints, [0, 1]);
     // A carriage of its own on a rail of its own, pressed on.
     let other = "
     let way = move(cylinder(2mm, 20mm, datum_z()), 0mm, 0mm, 300mm);
@@ -328,37 +326,11 @@ fn forces_in_an_assembly_with_gears_are_refused_and_those_of_another_one_are_not
     rail(provide(bed.way, Seat { d: 2.4mm }, way), provide(sled.way, Seat { d: 2mm }, way), 0mm, 10mm, 0mm);
     load(provide(sled.top, Seat { d: 1mm }, way), (0N, 0N, -5N));
     emit assembly(bed, sled);";
-    accepted(&with(other));
-    // A torque that is asked for at the drive of the train.
-    let ends = gears
-        .split("pivot(")
-        .nth(1)
-        .and_then(|s| s.split(");").next())
-        .expect("the first pivot");
-    let ends = ends.rsplit_once("))").map_or(ends, |(e, _)| e).to_string() + "))";
-    let (axle, hub) = ends.split_once("), provide(").expect("two sides");
-    let named = gears.replacen(
-        &format!("pivot({ends}"),
-        &format!("let axle = {axle}); let hub = provide({hub}; pivot(axle, hub"),
-        1,
-    );
-    let end = named.rfind('}').expect("the end of main");
-    let asked = format!(
-        "{}    obligation(drive_torque(axle, hub) <= 5N * 1mm, fdm);\n}}\n",
-        &named[..end]
-    );
-    refused(
-        &asked,
-        "E0841",
-        &["the effort of a drive in an assembly", says[0]],
-    );
+    assert!(first(&with(other)).is_none());
 }
 
-// Value: protects=a spring that cannot move anything (every joint has its `at`) is refused beside gears like all other
-// forces; fails_when=only machines whose forces settle are asked, and the spring's own checks run on a gearbox; why_new=no
-// machine of this kind was tried; seam=pipeline
 #[test]
-fn a_spring_beside_gears_is_refused_where_every_joint_has_its_pose() {
+fn a_spring_beside_two_holds_on_one_gear_pair_is_refused() {
     // The example's plunger on its rail, on the plate of the gears.
     let plunger = "
     let base = put(fuse(move(box(36mm, 24mm, 4mm), -12mm, -12mm, 0mm), move(cylinder(13mm, 42mm, datum_z()), 0mm, 0mm, 4mm),
@@ -392,9 +364,101 @@ fn a_spring_beside_gears_is_refused_where_every_joint_has_its_pose() {
     refused(
         &source("    gear_drive(a, b);"),
         "E0841",
-        &[
-            "a spring in an assembly with a `gear_drive`",
-            "not worked out yet",
-        ],
+        &["follower", "at"],
     );
+}
+
+fn reduction(input: &str, output: &str, forces: &str) -> String {
+    format!(
+        "{HEAD}
+        fn main() {{
+            process fdm;
+            let frame = fuse(box(50mm, 5mm, 5mm), pin(0mm, 0mm), pin(40.1mm, 0mm));
+            let small = cog(20, 0deg, 0mm, 0mm, 10mm);
+            let big = cog(60, 3deg, 40.1mm, 0mm, 10mm);
+            let a = provide(frame.a, Seat {{ d: 6mm }}, pin(0mm, 0mm));
+            let b = provide(small.b, Seat {{ d: 6.6mm }}, pin(0mm, 0mm));
+            let c = provide(frame.c, Seat {{ d: 6mm }}, pin(40.1mm, 0mm));
+            let d = provide(big.d, Seat {{ d: 6.6mm }}, pin(40.1mm, 0mm));
+            pivot(a, b{input});
+            pivot(c, d{output});
+            gear_drive(small, big);
+            {forces}
+            emit assembly(frame, small, big);
+        }}"
+    )
+}
+
+fn equilibrium(source: &str) -> datum_core::spring_statics::Equilibrium {
+    let result = compile(source);
+    assert!(result.accepted(), "{:?}", result.diagnostics);
+    let design = result.design.expect("design");
+    let graph = datum_core::assembly::build_graph(&design);
+    let pose = datum_core::spring_statics::solve(&design, &graph, &[])
+        .expect("settled")
+        .expect("forces");
+    assert_eq!(pose.solved, datum_core::assembly::solve(&design, &graph));
+    assert!(pose.neutral_joints.is_empty());
+    pose
+}
+
+#[test]
+fn signed_holding_torque_from_either_end() {
+    // External mesh, q60 = -q20/3. The holding torque cancels the load's work.
+    let drive = ", -90deg, 90deg, 30deg";
+    let at_small = reduction(
+        drive,
+        "",
+        "load(d, (0N, 0N, 0N), (0N*1mm, 0N*1mm, 300N*1mm));
+         obligation(drive_torque(a, b) <= 101N*1mm, fdm);",
+    );
+    let at_big = reduction(
+        "",
+        drive,
+        "load(b, (0N, 0N, 0N), (0N*1mm, 0N*1mm, -100N*1mm));
+         obligation(drive_torque(d, c) >= -301N*1mm, fdm);",
+    );
+    for (source, joint, expected, angle) in
+        [(at_small, 0, 100.0, -10.0), (at_big, 1, -300.0, -90.0)]
+    {
+        let eq = equilibrium(&source);
+        assert_eq!(eq.drivers.len(), 1);
+        assert_eq!(eq.drivers[0].joint, joint);
+        let got = eq.drivers[0].effort.value().expect("unique");
+        assert!((got - expected).abs() < 0.0001, "{got}");
+        assert!((eq.pose.coords[1 - joint][0].to_degrees() - angle).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn torsion_on_the_output_balances_an_input_load() {
+    // Spring stiffness k cancels. Input load -k·10° balances k·(10° + q60)/3.
+    // Thus q60 = 20°, q20 = -60°.
+    let eq = equilibrium(&reduction(
+        ", -90deg, 90deg",
+        "",
+        "let coil = torsion_spring(2mm, 16mm, 6, 5mm, 5mm, spring_wire_dh);
+         let left = provide(frame.leg, Seat { d: 2mm }, pin(48.1mm, 5mm));
+         let right = provide(big.leg, Seat { d: 2mm }, pin(48.1mm, -5mm));
+         torsion_on(c, d, left, right, coil, 10deg);
+         load(b, (0N, 0N, 0N), (0N*1mm, 0N*1mm, -coil.angular_rate * 10deg));",
+    ));
+    assert!((eq.pose.coords[0][0].to_degrees() + 60.0).abs() < 0.001);
+    assert!((eq.pose.coords[1][0].to_degrees() - 20.0).abs() < 0.001);
+}
+
+#[test]
+fn a_linkage_closing_through_the_train_is_refused() {
+    let source = reduction(
+        ", -90deg, 90deg, 0deg",
+        "",
+        "let link = move(box(45mm, 5mm, 3mm), 0mm, 10mm, 20mm);
+         pivot(provide(small.pin, Seat { d: 6mm }, pin(0mm, 10mm)),
+               provide(link.a, Seat { d: 6.6mm }, pin(0mm, 10mm)));
+         pivot(provide(big.pin, Seat { d: 6mm }, pin(40.1mm, 10mm)),
+               provide(link.b, Seat { d: 6.6mm }, pin(40.1mm, 10mm)));
+         load(d, (0N, 0N, 0N), (0N*1mm, 0N*1mm, 300N*1mm));",
+    )
+    .replace("frame, small, big)", "frame, small, big, link)");
+    refused(&source, "E0841", &["linkage", "loop"]);
 }

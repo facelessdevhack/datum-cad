@@ -394,13 +394,7 @@ impl<'a> Driven<'a> {
     }
 }
 
-/// The `rail_along` a mechanism joint is.
-pub(super) fn path_rail(design: &Design, j: usize) -> Option<&PathRailSpec> {
-    match design.mech_joints.get(j)?.kind {
-        MechKind::PathRail { rail } => design.path_rails.get(rail),
-        _ => None,
-    }
-}
+pub(super) use crate::path_rail::of_joint as path_rail;
 
 /// Whether the members of edge `e` are joined by the other edges too: a joint on a loop.
 fn on_a_loop(graph: &AssemblyGraph, e: usize) -> bool {
@@ -546,21 +540,16 @@ impl Turned {
     }
 }
 
-/// How far the train that joint `j` drives turns a pivot at most, `j` itself among them: `(rad per mm or rad of it,
-/// rad per rad that the frame of its path turns)`. Zero without gears.
-pub(super) fn fastest(design: &Design, graph: &AssemblyGraph, j: usize) -> (f64, f64) {
+pub(super) fn fastest(
+    design: &Design,
+    graph: &AssemblyGraph,
+    j: usize,
+) -> crate::mechanism::gears::Rate {
     if graph.gears.is_empty() {
-        return (0.0, 0.0);
+        return crate::mechanism::gears::Rate::default();
     }
     let walk = FastWalk::led_by(design, graph, &crate::mechanism::drawn(design), &[j]);
-    let rates = walk.couplings.iter().filter(|c| c.follows(j));
-    let own = match design.mech_joints.get(j).map(|m| m.kind) {
-        Some(MechKind::Pivot) => 1.0,
-        _ => 0.0,
-    };
-    rates
-        .filter_map(|c| c.rate(design, j, &|_| true))
-        .fold((own, 0.0), |m, r| (r.0.max(m.0), r.1.max(m.1)))
+    walk.fastest(design, j)
 }
 
 impl<'a> PathSweep<'a> {

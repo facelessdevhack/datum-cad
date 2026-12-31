@@ -3726,21 +3726,22 @@ the closing member can still pass on its way in).
 #### E0841 — invalid spring statics binding or contact model
 
 A load or stop needs unambiguous located, placed operands in an emitted assembly.
-A drive metric must select one joint with an explicit `at`. Active stop normals
+A drive metric must select one joint with an explicit `at` or the pinion of
+a rack whose `rail_along` has an explicit `at`. Active stop normals
 must agree within 0.1°. A dead couple needs a coaxial rotation. A seated
 `nest` must balance without tension along its lift axis, and a `rest` cannot
 carry a normal reaction or tipping moment. A round slide or bolt cannot supply
 a spin reaction, and a dovetail cannot supply a withdrawal-axis reaction.
 Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
-How gears carry a force from one shaft to another is not worked out yet: a
-spring, `spring_stop`, `load`, `drive_torque` or `drive_force` in an assembly
-with a `gear_drive` is refused. Another assembly of the file is not affected.
+Statics transmits loads through gear trains and racks. It refuses a linkage loop
+through a train joint and an extra hold on a follower. The loop can supply a
+second load path, and two holds can share a torque in unknown proportions.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent
 load path or model separating contact with a rail or pivot and a separate
-`spring_stop`. Of a machine with gears, emit the springs and loads in an
-assembly without the `gear_drive`.
+`spring_stop`. Keep `at` on the driving shaft alone, or on the carriage for a
+rack. Check a train separately only if removing the linkage preserves its loads.
 
 #### E0842 — no admissible spring equilibrium
 

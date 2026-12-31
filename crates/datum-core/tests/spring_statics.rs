@@ -487,3 +487,113 @@ fn statics_rejects_torque_about_an_unmodeled_hinge_or_bolt_axis() {
         );
     }
 }
+
+const RACK: &str = r#"
+struct Seat { d: Length }
+fn main(){
+    process fdm;
+    let path=point_path([(0mm,0mm,0mm),(60mm,0mm,0mm),(120mm,0mm,0mm)],(0,0,1));
+    let rack=rack_along(path,1mm,20deg,4mm,(5mm,6mm),(-1,0),20mm,110mm);
+    let car=move(box(10mm,4mm,2mm),15mm,-2mm,0mm);
+    let gear=rotate(spur_gear(1mm,10,20deg,4mm),0,0,1,18deg);
+    let cog=on_path(move(rotate(gear,1,0,0,-90deg),0mm,4mm,0mm),path,20mm);
+    let frame=on_path(cylinder(1mm,1mm,datum_z()),path,20mm);
+    let axis=move(cylinder(1mm,1mm,datum_z()),20mm,0mm,2mm);
+    let arm=move(cylinder(1mm,1mm,datum_z()),30mm,0mm,2mm);
+    let fit=Seat{d:1mm}; let hole=Seat{d:1.6mm};
+    rail_along(rack,provide(car.guide,fit,frame),path,20mm,100mm);
+    pivot(provide(car.a,fit,axis),provide(cog.bore,hole,axis));
+    rack_drive(rack,cog);
+    load(provide(cog.arm,fit,arm),(0N,1N,0N));
+    emit assembly(rack,car,cog);
+}
+"#;
+
+#[test]
+fn issue_699_the_pinion_load_rolls_the_carriage_to_rest() {
+    // At 2 cos((s - 20)/5) = 0 the first stable equilibrium is s = 20 + 5π/2 mm.
+    let eq = accepted(RACK);
+    let s = 20.0 + eq.pose.coords[0][0];
+    assert!((s - 27.854).abs() < 0.01, "{s}");
+    near(eq.solved.coords[1][0], std::f64::consts::FRAC_PI_2);
+    assert_eq!(eq.stability, Stability::StrictMinimum);
+}
+
+#[test]
+fn rack_force_and_equivalent_pinion_torque() {
+    let source = RACK
+        .replace(
+            "spur_gear(1mm,10,20deg,4mm)",
+            "spur_gear(1mm,10,20deg,4mm,0.2mm)",
+        )
+        .replace(
+            "rail_along(rack,provide(car.guide,fit,frame),path,20mm,100mm);",
+            "let guide=provide(car.guide,fit,frame);
+         let track=provide(rack.track,fit,frame);
+         rail_along(rack,guide,path,20mm,100mm,30mm);",
+        )
+        .replace(
+            "pivot(provide(car.a,fit,axis),provide(cog.bore,hole,axis));",
+            "let axle=provide(car.a,fit,axis);
+         let bore=provide(cog.bore,hole,axis);
+         pivot(axle,bore);",
+        )
+        .replace(
+            "load(provide(cog.arm,fit,arm),(0N,1N,0N));",
+            "load(guide,(-10N,0N,0N));
+         obligation(drive_force(track,guide) <= 11N,fdm);
+         obligation(drive_torque(axle,bore) <= 51N*1mm,fdm);",
+        );
+    let eq = accepted(&source);
+    let effort = |j| {
+        eq.drivers
+            .iter()
+            .find(|d| d.joint == j)
+            .expect("drive")
+            .effort
+            .value()
+            .expect("unique")
+    };
+    near(effort(0), 10.0);
+    near(effort(1), 50.0);
+    near(eq.pose.coords[1][0], 2.0);
+}
+
+#[test]
+fn gear_statics_is_described_in_the_manuals() {
+    let reference = include_str!("../../../LANGUAGE.md");
+    let guide = include_str!("../../../docs/MECHANISMS.md");
+    let errors = include_str!("../../../docs/ERRORS.md");
+    assert!(reference.contains("friction and worm self-locking"));
+    assert!(guide.contains("100 N·mm") && guide.contains("300 N·mm"));
+    let binding = errors
+        .split("#### E0841")
+        .nth(1)
+        .expect("E0841")
+        .split("#### E0842")
+        .next()
+        .expect("entry");
+    assert!(binding.contains("follower") && binding.contains("linkage loop"));
+}
+
+#[test]
+fn the_pinion_load_changes_the_carriage_effort_along_the_rack() {
+    let source = RACK.replace("path,20mm,100mm);", "path,20mm,100mm,20mm);");
+    let eq = accepted(&source);
+    near(eq.drivers[0].effort.value().expect("holding force"), -2.0);
+    let report = compile(&source);
+    let design = report.design.expect("design");
+    let graph = build_graph_for(&design, report.emits[0].shape.expect("rack"));
+    // After 450° the point moves along the rack. After 540° it points back.
+    for (angle, force) in [(450.0_f64, 0.0), (540.0, 2.0)] {
+        let turn = angle.to_radians();
+        let pose = spring_statics::solve(&design, &graph, &[(0, 0, 5.0 * turn)])
+            .expect("settled")
+            .expect("load");
+        near(pose.pose.coords[1][0], turn);
+        near(
+            pose.drivers[0].effort.value().expect("holding force"),
+            force,
+        );
+    }
+}

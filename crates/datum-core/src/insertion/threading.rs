@@ -80,9 +80,10 @@ use crate::assembly::{
 };
 use crate::discharge::Status;
 use crate::geom::{BBox, GeometryBackend, Handle};
-use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::ir::{ConnectorKind, Design};
 use crate::mechanism::gears::Coupling;
 use crate::motion_check::{Leaving, PairMotion, Round, RunView, Side};
+use crate::path_rail::of_joint as path_rail;
 
 /// The gap (mm) the leaving part's box keeps from every other present part's box where its run
 /// out ends ([`run_clear`]).
@@ -915,25 +916,6 @@ struct Rolling<'a> {
 /// How far (mm, rad) a gear may stand from where its train has it before the run: far below any play.
 const IN_PLACE: f64 = 1e-4;
 
-/// The edge of `graph` that holds mechanism joint `j`.
-fn edge_of<'a>(design: &Design, graph: &'a AssemblyGraph, j: usize) -> Option<&'a AssemblyEdge> {
-    graph.edges.iter().find(|e| {
-        design
-            .connectors
-            .get(e.connector)
-            .and_then(|c| c.kind.mech_joint())
-            == Some(j)
-    })
-}
-
-/// The `rail_along` joint `j` is.
-fn path_rail(design: &Design, j: usize) -> Option<&crate::path_rail::PathRailSpec> {
-    match design.mech_joints.get(j)?.kind {
-        MechKind::PathRail { rail } => design.path_rails.get(rail),
-        _ => None,
-    }
-}
-
 /// Those of `turning` that turn member `k`, the outermost last.
 fn chain_of<'t, 'a>(turning: &'t [Turning<'a>], mut k: usize) -> Vec<&'t Turning<'a>> {
     let mut chain: Vec<&Turning> = Vec::new();
@@ -966,8 +948,8 @@ fn turned<'a>(
     // post left behind by its carriage, it is turned by nothing and stands where it is, like any part whose
     // holder is out.)
     let rolled = |d: &crate::path_rail::RackDrive| {
-        let rail = edge_of(design, graph, d.rail_joint)?;
-        let pivot = edge_of(design, graph, d.pivot_joint)?;
+        let rail = graph.joint_edge(design, d.rail_joint)?;
+        let pivot = graph.joint_edge(design, d.pivot_joint)?;
         let (post, pinion) = if d.pinion_is_hub {
             (pivot.a, pivot.b)
         } else {
@@ -999,7 +981,7 @@ fn turned<'a>(
         let is_pinion = pinion.is_some();
         let holds = |k: usize| turning.iter().any(|t| t.body[k] || body_of(t.post)[k]);
         let gear = |c: &Coupling| {
-            let e = edge_of(design, graph, c.pivot)?;
+            let e = graph.joint_edge(design, c.pivot)?;
             match (holds(e.a), holds(e.b)) {
                 (true, _) => Some((c.pivot, (e, e.a, e.b))),
                 (_, true) => Some((c.pivot, (e, e.b, e.a))),
@@ -1109,7 +1091,9 @@ impl<'a> Run<'a> {
                 if rails.iter().any(|r| r.joint == j) {
                     continue;
                 }
-                let rail = edge_of(design, graph, j).and_then(|e| Some((e, seat(e, j)?)));
+                let rail = graph
+                    .joint_edge(design, j)
+                    .and_then(|e| Some((e, seat(e, j)?)));
                 let Some((edge, u_b)) = rail else {
                     return Err(not_placed(t.hub));
                 };

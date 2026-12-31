@@ -417,6 +417,16 @@ impl AssemblyGraph {
         Some(Transform::from_frame(&frame))
     }
 
+    pub(crate) fn joint_edge(&self, design: &Design, joint: usize) -> Option<&AssemblyEdge> {
+        self.edges.iter().find(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .and_then(|c| c.kind.mech_joint())
+                == Some(joint)
+        })
+    }
+
     /// The number of sub-parts.
     pub fn len(&self) -> usize {
         self.parts.len()

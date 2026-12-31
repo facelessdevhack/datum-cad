@@ -531,6 +531,46 @@ pub(crate) fn turns_until_home(
     free.iter().find(|f| f.pivot == pivot)?.turns.map(|t| t.0)
 }
 
+/// Fastest turn in a train, per mm or rad of one joint and per rad its path frame turns.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Rate {
+    pub run: f64,
+    pub bend: f64,
+}
+
+impl Rate {
+    pub fn turn(self, rail: Option<&crate::path_rail::PathRailSpec>, a: f64, b: f64) -> f64 {
+        let path = rail.filter(|_| self.bend > 0.0);
+        let turning = path.map_or(0.0, |r| {
+            r.frames
+                .0
+                .turning(r.shown(a), r.shown(b))
+                .unwrap_or(f64::INFINITY)
+        });
+        self.run * (b - a).abs() + self.bend * turning
+    }
+}
+
+impl FastWalk {
+    pub(crate) fn fastest(&self, design: &Design, j: usize) -> Rate {
+        let own = match design.mech_joints.get(j).map(|m| m.kind) {
+            Some(MechKind::Pivot) => 1.0,
+            _ => 0.0,
+        };
+        let rates = self.couplings.iter().filter(|c| c.follows(j));
+        rates.filter_map(|c| c.rate(design, j, &|_| true)).fold(
+            Rate {
+                run: own,
+                bend: 0.0,
+            },
+            |m, (run, bend)| Rate {
+                run: run.max(m.run),
+                bend: bend.max(m.bend),
+            },
+        )
+    }
+}
+
 impl Coupling {
     /// The joints whose coordinate it follows.
     pub(crate) fn sources(&self) -> impl Iterator<Item = usize> + '_ {
@@ -554,10 +594,7 @@ impl Coupling {
     pub(crate) fn value(&self, design: &Design, q: &[Vec<f64>]) -> f64 {
         let at = |j: usize| q.get(j).and_then(|v| v.first().copied()).unwrap_or(0.0);
         let racks = self.racks.iter().map(|r| {
-            let rail = match design.mech_joints.get(r.rail).map(|m| m.kind) {
-                Some(MechKind::PathRail { rail }) => design.path_rails.get(rail),
-                _ => None,
-            };
+            let rail = crate::path_rail::of_joint(design, r.rail);
             match rail.zip(design.rack_drives.get(r.drive)) {
                 Some((rail, d)) => d.turn(rail, at(r.rail), r.by),
                 None => f64::NAN,

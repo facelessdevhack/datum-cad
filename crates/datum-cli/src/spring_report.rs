@@ -904,6 +904,9 @@ pub(crate) fn render(
         crate::report::line(said);
     }
     if let Some(eq) = &motion.statics.equilibrium {
+        if eq.geared {
+            crate::report::line("Gear and rack statics ignore friction and worm self-locking.");
+        }
         for d in &eq.drivers {
             let mut said = String::new();
             let unit = if d.rotational { "N·mm" } else { "N" };

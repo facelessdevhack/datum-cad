@@ -4135,11 +4135,8 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses, and shafts do not
   tilt in loose bores: a worm wants two bearings far apart. How much the
   teeth carry, friction, and whether a worm locks itself: datum turns the worm by its wheel in the same way as the wheel by the worm.
-- **Refused or undecided today:** a
-  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`); a pinion that moves a rack (the travel
-  turns the pinion, never the other way round); a
-  `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
-  that load in an assembly without it).
+- A ring gear on a shaft that crosses, a worm on a parallel one and two worms are refused (`E0526`).
+  Prescribe rack travel on the carriage. A load on the pinion can settle a free carriage (§9.6).
 - **A helical gear goes in between teeth that are in already** as they lead it: it turns while it slides along its axis, right-handed
   teeth like a right-handed screw. datum tries that way for the part and for the parts fastened to it, wherever no straight way
   is free, judges everything on it, and the instructions say how far and which way round it is turned. Where two mates ask for
@@ -4733,6 +4730,24 @@ A dovetail may slide along its insertion axis and a single bolt may spin.
 Statics checks whether the other connectors can balance the load while leaving
 those directions free. An equilibrium that needs an unsupported reaction
 produces `E0841`.
+
+**Gears and racks.** Each `gear_drive` or `rack_drive` transmits the work of the loads,
+springs and stops through the whole train, including planets on a moving carrier.
+The calculation ignores friction and worm self-locking.
+Give the driving joint the range and `at`. Leave `at` off its followers. With no
+prescribed drive, a spring on one shaft can balance a load on another.
+The holding effort cancels the work of the loads in the positive drive direction.
+For example, one radian on a 20-tooth gear turns its 60-tooth mate by −⅓ radian.
+A +300 N·mm couple on the mate therefore needs +100 N·mm on the first shaft.
+A linkage loop through the train or a second hold on a follower gives `E0841`.
+
+On a driven rack use `drive_force(track_face, guide)` with a located face on the
+track and the carriage face passed to `rail_along`. Use `drive_torque(axle, hub)`
+on the free pinion pivot for the equivalent holding torque at the same carriage
+position. These are two ways to express one effort. Multiply the torque by the
+signed pinion turn per mm to get the force. On a straight rack a 5 mm pitch
+radius makes 10 N equivalent to 50 N·mm in magnitude. On a bend the rolling
+advance at the pitch point determines the conversion.
 
 Use located interfaces with both stop +Z axes pointing into the allowed half-space.
 The gap is the projection from the support plane to the hit plane along the support's
