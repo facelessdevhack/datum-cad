@@ -1,18 +1,23 @@
 //! Whether the gears of a `gear_drive` have their teeth on the finished parts, wherever they are needed.
 
 use super::flanks::Flanks;
-use super::parallel::{Gap, Hold};
+use super::parallel::{Gap, Hold, RUN_OUT_MM};
 use super::{section, GearDrive};
-use crate::assembly::{AssemblyGraph, Transform};
+use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::diag::Diagnostic;
 use crate::discharge::Status;
+use crate::gear::roll::Outline;
 use crate::geom::{GeometryBackend, Handle, TriMesh};
 use crate::ir::Design;
-use crate::mechanism::gears::{ways, Way};
+use crate::mechanism::gears::{ways, ways_slid, Way};
+use crate::mechanism::UntracedTurn;
 use std::collections::BTreeMap;
 
 /// How far (mm) the triangles of a finished part may lie from it. Its teeth have plane faces, which they meet.
 const DEFLECTION_MM: f64 = 5e-3;
+/// How far (mm) gears slide past each other at most from one look at their teeth to the next, and how often it is looked.
+const SLIDE_MM: f64 = 0.1;
+const LOOKS: f64 = 100.0;
 
 /// What the finished parts say of one `gear_drive`.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,15 +41,18 @@ impl Teeth {
     }
 }
 
-/// The [`Teeth`] of every `gear_drive` of `graph` that fits. `handles`: its members where `placements` has them.
+/// The [`Teeth`] of every `gear_drive` of `graph` that fits. `handles`: its members where `solved` has them, `untraced`:
+/// those that are not there at every angle.
 pub(crate) fn check(
-    design: &Design,
-    graph: &AssemblyGraph,
-    (handles, placements): (&[Option<Handle>], &[Option<Transform>]),
+    (design, graph, solved): (&Design, &AssemblyGraph, &SolveResult),
+    (handles, untraced): (&[Option<Handle>], &[UntracedTurn]),
     backend: &mut impl GeometryBackend,
 ) -> Vec<Teeth> {
+    let placements = &solved.placements[..];
     let mut meshes: BTreeMap<usize, Result<TriMesh, String>> = BTreeMap::new();
     let mut out = Vec::new();
+    // Those that need more teeth when a gear before them turns farther.
+    let mut open: Vec<(usize, Way, [Flanks; 2])> = Vec::new();
     for way in ways(design, graph) {
         let Some(drive) = design.gear_drives.get(way.drive) else {
             continue;
@@ -54,9 +62,107 @@ pub(crate) fn check(
                 .entry(m)
                 .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend));
         }
-        out.push(teeth_of(drive, &way, &meshes, placements));
+        let (teeth, flanks) = match read(drive, &way, &meshes, placements) {
+            Ok((flanks, outlines)) => (teeth_of(drive, &way, (&flanks, &outlines)), Some(flanks)),
+            Err(why) => (said(&way, Status::Indeterminate, None, why), None),
+        };
+        let bounded = teeth.status == Status::Pass && way.turn.is_some();
+        for flanks in flanks.into_iter().filter(|_| bounded) {
+            let any = (RUN_OUT_MM, [0.0; 2]);
+            let gap = drive.longest_gap(&way.frames, [&flanks[0], &flanks[1]], None, any);
+            if gap != Some(None) {
+                open.push((out.len(), way.clone(), flanks));
+            }
+        }
+        out.push(teeth);
+    }
+    let leans =
+        |drive: usize| (design.gear_drives.get(drive)).map_or(0.0, |d| d.gears[0].turn_per_mm());
+    if open.is_empty() || graph.gears.iter().all(|seat| leans(seat.drive) == 0.0) {
+        return out;
+    }
+    let of = (design, graph, solved);
+    let rooms = crate::retention::rooms_in_trains(of, (handles, untraced), backend);
+    // How far each pair slides, and by how much it turns out of its equation then.
+    let slid = ways(design, graph).into_iter().filter_map(|way| {
+        let slid = match leans(way.drive) == 0.0 {
+            true => [0.0; 2],
+            false => rooms.between(&way)?.1,
+        };
+        Some((way.drive, slid))
+    });
+    let slid: BTreeMap<usize, [f64; 2]> = slid.collect();
+    let more = slid.iter().map(|(&drive, slid)| {
+        let teeth = design.gear_drives[drive].gears[0].teeth;
+        let most = slid[0].abs().max(slid[1].abs());
+        (drive, most * leans(drive).abs() * f64::from(teeth))
+    });
+    let farther = ways_slid(design, graph, &more.collect());
+    for (k, way, flanks) in open {
+        let now = farther.iter().find(|w| w.drive == way.drive);
+        let slid = slid.get(&way.drive).copied();
+        let (Some(now), Some(slid), Some(drive)) = (now, slid, design.gear_drives.get(way.drive))
+        else {
+            out[k].status = Status::Indeterminate;
+            out[k].detail = format!("{SLIDES}, and it is not shown how far these get. {STOPS}");
+            continue;
+        };
+        slides(
+            drive,
+            (way.turn, now, leans(way.drive), slid),
+            &flanks,
+            &mut out[k],
+        );
     }
     out
+}
+
+const SLIDES: &str =
+    "not every tooth is there, a helical gear of the train turns as it slides on its pin";
+const STOPS: &str = "Give the parts with helical gears stops on both sides, close to each other, or the gears more teeth";
+
+/// Whether the finished teeth are there, too, where the gears of a train get by sliding on their pins: the second gear of this
+/// pair from `slid[0]` to `slid[1]` mm along the first one, which turns it by `leans` on each mm. `as_drawn`: the way of the
+/// first one without that.
+fn slides(
+    drive: &GearDrive,
+    (as_drawn, way, leans, slid): (Option<[f64; 2]>, &Way, f64, [f64; 2]),
+    flanks: &[Flanks; 2],
+    teeth: &mut Teeth,
+) {
+    let looks = ((slid[1] - slid[0]) / SLIDE_MM).ceil().clamp(1.0, LOOKS);
+    let at = |k: f64| slid[0] + (slid[1] - slid[0]) * k / looks;
+    let mut turns: Option<[f64; 2]> = None;
+    for k in 0..looks as usize {
+        let there = [at(k as f64), at(k as f64 + 1.0)];
+        let turn = way.turn_slid(leans, there);
+        let flanks = [&flanks[0], &flanks[1]];
+        let gap = drive.longest_gap(&way.frames, flanks, turn, (RUN_OUT_MM, there));
+        let why = match (gap, turn) {
+            (Some(None), Some([lo, hi])) => {
+                turns = Some(turns.map_or([lo, hi], |[a, b]| [a.min(lo), b.max(hi)]));
+                continue;
+            }
+            (Some(Some(gap)), Some([lo, hi])) => format!(
+                "{SLIDES}, and it is not shown that the first gear finds its teeth from {:.2}° to {:.2}°: {}. {STOPS}",
+                shown(lo),
+                shown(hi),
+                why_not(way, &gap)
+            ),
+            _ => format!("{SLIDES}, and it is not shown how far this one turns then. {STOPS}"),
+        };
+        teeth.status = Status::Indeterminate;
+        teeth.detail = why;
+        return;
+    }
+    let as_drawn = as_drawn.map(|t| t.map(shown));
+    if let Some(turns) = turns.map(|t| t.map(shown)).filter(|t| Some(*t) != as_drawn) {
+        teeth.detail += &format!(
+            ". Where helical gears slide on their pins the first gear turns from {:.2}° to {:.2}°: the teeth for that are \
+             there",
+            turns[0], turns[1]
+        );
+    }
 }
 
 /// The surface of a finished part with a gear, if it is one piece.
@@ -87,43 +193,52 @@ pub(crate) fn flanks_of(
     Some([of(0)?, of(1)?])
 }
 
-fn teeth_of(
-    drive: &GearDrive,
-    way: &Way,
-    meshes: &BTreeMap<usize, Result<TriMesh, String>>,
-    placements: &[Option<Transform>],
-) -> Teeth {
-    let said = |status, contact_ratio, detail| Teeth {
+fn said(way: &Way, status: Status, contact_ratio: Option<f64>, detail: String) -> Teeth {
+    Teeth {
         drive: way.drive,
         members: way.members,
         status,
         contact_ratio,
         detail,
-    };
-    let unknown = |why: String| said(Status::Indeterminate, None, why);
-    let mut flanks = Vec::new();
-    let mut outlines = Vec::new();
-    let rooms = drive.rooms(&way.frames);
-    for side in [0, 1] {
-        let m = way.members[side];
-        let at = placements.get(m).copied().flatten();
-        match (meshes.get(&m), at) {
-            (Some(Ok(mesh)), Some(at)) => {
-                let own = at.compose(&way.on[side]);
-                let gear = &drive.gears[side];
-                flanks.push(Flanks::of(gear, mesh, &own));
-                outlines.push(section::outline(gear, mesh, &own, &rooms[side]));
-            }
-            (Some(Err(why)), _) => {
-                return unknown(format!(
-                    "the finished part of the {} gear could not be read ({why}), so nobody knows whether its \
-                     teeth are there",
-                    ["first", "second"][side]
-                ));
-            }
-            _ => return unknown("a gear has no place in the assembly".into()),
-        }
     }
+}
+
+/// The flanks and the outlines of both gears of `way` on the finished parts, or why they cannot be read.
+fn read(
+    drive: &GearDrive,
+    way: &Way,
+    meshes: &BTreeMap<usize, Result<TriMesh, String>>,
+    placements: &[Option<Transform>],
+) -> Result<([Flanks; 2], [Outline; 2]), String> {
+    let rooms = drive.rooms(&way.frames);
+    let of = |side: usize| {
+        let m = way.members[side];
+        let mesh = match meshes.get(&m) {
+            Some(Ok(mesh)) => Ok(mesh),
+            Some(Err(why)) => Err(format!(
+                "the finished part of the {} gear could not be read ({why}), so nobody knows whether its teeth are there",
+                ["first", "second"][side]
+            )),
+            None => Err("a gear is not built".to_string()),
+        }?;
+        let at = placements.get(m).copied().flatten();
+        let own = at
+            .ok_or("a gear has no place in the assembly")?
+            .compose(&way.on[side]);
+        let gear = &drive.gears[side];
+        let outline = section::outline(gear, mesh, &own, &rooms[side]);
+        Ok::<_, String>((Flanks::of(gear, mesh, &own), outline))
+    };
+    let [first, second] = [of(0)?, of(1)?];
+    Ok(([first.0, second.0], [first.1, second.1]))
+}
+
+fn teeth_of(
+    drive: &GearDrive,
+    way: &Way,
+    (flanks, outlines): (&[Flanks; 2], &[Outline; 2]),
+) -> Teeth {
+    let said = |status, contact_ratio, detail| said(way, status, contact_ratio, detail);
     let (flanks, outlines) = ([&flanks[0], &flanks[1]], [&outlines[0], &outlines[1]]);
     match drive.hold(&way.frames, flanks, outlines, way.turn) {
         Hold::Whole { ratio, early } => {
@@ -163,7 +278,9 @@ fn teeth_of(
             );
             said(Status::Pass, Some(ratio), said_of)
         }
-        Hold::TooMany => unknown(
+        Hold::TooMany => said(
+            Status::Indeterminate,
+            None,
             "more than a million pairs of teeth meet on the way: give the pivots of the train a range".into(),
         ),
         Hold::Blocked(why) => said(Status::Fail, None, why),

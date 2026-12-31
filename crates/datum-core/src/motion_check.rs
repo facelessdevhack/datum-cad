@@ -1108,8 +1108,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         .iter()
         .map(|p| placement_of(&lowered, p.shape))
         .collect();
-    let placed = (&handles[..], &base_solved.placements[..]);
-    report.teeth = crate::gear_drive::meshing::check(design, graph, placed, backend);
+    let of = (design, graph, &base_solved);
+    report.teeth = crate::gear_drive::meshing::check(of, (&handles, &untraced), backend);
     if crate::ride_assembly::profiling() {
         eprintln!(
             "[assembly-profile]   motion: the check view lowered: {}",
@@ -2853,6 +2853,15 @@ struct Pt {
     probe: Probe,
 }
 
+impl Certification {
+    /// Leaves an interval uncertified, the first one if there are several.
+    fn leave(&mut self, interval: (f64, f64, Gap), ran_out: bool) {
+        if self.uncertified.is_none() {
+            (self.uncertified, self.ran_out) = (Some(interval), ran_out);
+        }
+    }
+}
+
 /// Why [`certify`] left an interval uncertified.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Gap {
@@ -2876,6 +2885,8 @@ struct Certification {
     unmeasured: Option<f64>,
     /// The first interval left uncertified (its ends' driver values) and why.
     uncertified: Option<(f64, f64, Gap)>,
+    /// It was left since the pair had no samples any more, not since it was halved as often as it may be.
+    ran_out: bool,
     /// The fine, resolved intervals whose two ends both TOUCH, `[a, midpoint, b]` (the
     /// midpoint posed, not measured): finer samples touch as well, so they are not halved —
     /// only a split of the contact ([`split_contacts`]) certifies them.
@@ -3102,7 +3113,7 @@ fn certify(
                     if !last && out.added + halve.len() < budget {
                         halve.push((a, m, b));
                     } else {
-                        out.uncertified.get_or_insert((a.q, b.q, Gap::Unresolved));
+                        out.leave((a.q, b.q, Gap::Unresolved), !last);
                     }
                 }
                 continue;
@@ -3164,7 +3175,7 @@ fn certify(
                 } else {
                     Gap::Close
                 };
-                out.uncertified.get_or_insert((a.q, b.q, gap));
+                out.leave((a.q, b.q, gap), !last);
             }
         }
         if halve.is_empty() {
@@ -3265,8 +3276,8 @@ impl Bodies {
 /// How many samples the subdivision of members `on` may take: [`SUBDIVISION_BUDGET`] for each turn that the fastest pivot
 /// between them makes over the samples `qs`, [`free::MOST_TURNS`] at most. (Every turn is as many teeth again.)
 fn samples_for(path: &PathSweep, on: [usize; 2], qs: &[f64]) -> usize {
-    let far = qs.last().zip(qs.first()).map_or(0.0, |(b, a)| b - a);
-    let turns = path.turns(on[0], on[1], far).ceil();
+    let ends = qs.first().zip(qs.last()).filter(|_| path.geared);
+    let turns = ends.map_or(0.0, |(a, b)| path.turns(on[0], on[1], [*a, *b]).ceil());
     SUBDIVISION_BUDGET * turns.clamp(1.0, free::MOST_TURNS as f64) as usize
 }
 
@@ -4087,17 +4098,27 @@ fn resolve_pair<B: GeometryBackend>(
     if let Some((a, b, gap)) = c.uncertified {
         result.status = Status::Indeterminate;
         result.certified = false;
+        // (Two limits: whichever it was that ended the search is named.)
+        let [limit, coarse] = match c.ran_out {
+            true => [
+                format!("the {} samples that the pair may add", t.samples),
+                format!("{} samples, as many as it may add", t.samples),
+            ],
+            false => [
+                format!("{SUBDIVISION_DEPTH} halvings"),
+                format!("{} samples, {SUBDIVISION_DEPTH} halvings", t.samples),
+            ],
+        };
         let why = match gap {
             Gap::Coarse => format!(
-                "the sweep reached its {}-sample cap and the pair's subdivision ({} samples, {SUBDIVISION_DEPTH} halvings) still leaves a step there above {MOTION_STEP_MM}mm",
-                MAX_SAMPLES * (ctx.samples / SUBDIVISION_BUDGET).max(1),
-                t.samples
+                "the sweep reached its {}-sample cap and the pair's subdivision ({coarse}) still leaves a step there above {MOTION_STEP_MM}mm",
+                MAX_SAMPLES * (ctx.samples / SUBDIVISION_BUDGET).max(1)
             ),
             Gap::Unresolved => format!(
-                "the samples do not resolve the motion there (the pose halfway between does not lie on one motion with them) after {SUBDIVISION_DEPTH} halvings"
+                "the samples do not resolve the motion there (the pose halfway between does not lie on one motion with them) after {limit}"
             ),
             Gap::Close => format!(
-                "their clearance does not cover the travel between them after {SUBDIVISION_DEPTH} halvings"
+                "their clearance does not cover the travel between them after {limit}"
             ),
         };
         result.detail = format!(
@@ -5177,6 +5198,30 @@ fn main() {
         assert_eq!(c.uncertified, Some((0.0, 1.0, Gap::Coarse)));
         // Both ends of the first interval.
         assert_eq!(s.asked, 2);
+        assert!(c.ran_out);
+    }
+
+    // Value: protects=a pair that is left open is told the limit that it met; fails_when=its samples are used up and the report
+    // speaks of halvings; why_new=it always did, found by a second reader; seam=certify
+    #[test]
+    fn the_limit_that_ended_the_search_is_the_one_that_is_told() {
+        let samples: Vec<Pt> = (0..2)
+            .map(|k| slid(0.1 * f64::from(k), clear(1e-7)))
+            .collect();
+        let out_of = |most: usize| {
+            let mut s = scripted(|q| slid(q, clear(1e-7)));
+            let budget = Budget { most, close: most };
+            certify(&samples, &TAB, [None; 2], budget, 0.0, &mut s)
+        };
+        let few = out_of(100);
+        assert!(
+            few.uncertified.is_some() && few.ran_out && few.added <= 100,
+            "{few:?}"
+        );
+        // One interval halved 16 times, both halves each time: 2^16 - 1 samples.
+        let many = out_of(1 << 20);
+        assert!(many.uncertified.is_some() && !many.ran_out, "{many:?}");
+        assert_eq!(many.added, (1 << 16) - 1);
     }
 
     // Value: protects=a pair that turns often gets its samples unless it is hopeless; fails_when=teeth that nearly touch are

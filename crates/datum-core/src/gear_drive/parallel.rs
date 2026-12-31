@@ -17,7 +17,7 @@ use std::f64::consts::{PI, TAU};
 
 /// How much farther than drawn (mm) the axes of two gears may get in a turn: each pivot up to [`ON_GEAR_MM`]
 /// beside the axis of its gear, drawn on the near side of it.
-const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
+pub(crate) const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
 
 /// How far the flanks of two gears may stand behind their curves together, each a row of flats (as a part of the module).
 const FLATS: f64 = 1e-3;
@@ -867,6 +867,29 @@ impl GearDrive {
         turn: [f64; 2],
         (aside, slid): (f64, [f64; 2]),
     ) -> Option<f64> {
+        let found = self.longest_gap(frames, flanks, Some(turn), (aside, slid))?;
+        let gap = found.map_or(0.0, |found| found.pitches);
+        // Where no flanks touch, a tooth still stands in the way of the next one as soon as it lags by the length of that
+        // stretch, as long as it is thicker than that along the line. (That is told of outer teeth only.)
+        let thick = self.gears.iter().map(|g| match g.ring {
+            true => 0.0,
+            false => (0.45 - g.backlash / (PI * g.module)).max(0.0),
+        });
+        let slides = slid[0].abs().max(slid[1].abs());
+        (gap <= thick.fold(f64::INFINITY, f64::min))
+            .then(|| self.off(&self.geometry(frames), aside, slides) + gap * TAU)
+    }
+
+    /// The longest stretch on which the finished teeth share less than half of the width that [`Self::hold`] asks, while the
+    /// first gear turns over `turn` (`None`: any angle), the axes get up to `aside` mm from where they are drawn and the
+    /// second gear stands from `slid[0]` to `slid[1]` mm higher along the first one's `+Z`. `None`: that cannot be told.
+    pub(crate) fn longest_gap(
+        &self,
+        frames: &[Transform; 2],
+        flanks: [&Flanks; 2],
+        turn: Option<[f64; 2]>,
+        (aside, slid): (f64, [f64; 2]),
+    ) -> Option<Option<Gap>> {
         let facing = self.facing(frames);
         let sits = self.geometry(frames);
         if sits.distance + self.apart() * aside <= self.base_distance() {
@@ -881,24 +904,17 @@ impl GearDrive {
         };
         let lasting = flanks[1].lasting(own);
         let off = sits.phase * self.working_angle(sits.distance).cos();
-        let mut gap: f64 = 0.0;
+        let mut gap: Option<Gap> = None;
         for farther in [0.0, self.apart() * aside] {
             for way in [1.0, -1.0] {
                 let line = self.line(&facing, sits.distance + farther, way, off);
-                let ask = (Some(turn), least, Wanted::Longest);
+                let ask = (turn, least, Wanted::Longest);
                 let (_, found) = self.held(&facing, &line, [flanks[0], &lasting], ask)?;
-                gap = found.map_or(gap, |found| gap.max(found.pitches));
+                let longer = |g: &Gap| gap.as_ref().is_none_or(|h| g.pitches > h.pitches);
+                gap = found.filter(longer).or(gap);
             }
         }
-        // Where no flanks touch, a tooth still stands in the way of the next one as soon as it lags by the length of that
-        // stretch, as long as it is thicker than that along the line. (That is told of outer teeth only.)
-        let thick = self.gears.iter().map(|g| match g.ring {
-            true => 0.0,
-            false => (0.45 - g.backlash / (PI * g.module)).max(0.0),
-        });
-        let slides = slid[0].abs().max(slid[1].abs());
-        (gap <= thick.fold(f64::INFINITY, f64::min))
-            .then(|| self.off(&sits, aside, slides) + gap * TAU)
+        Some(gap)
     }
 
     /// How much width (mm) the teeth that touch at one time have to share: that of `least_overlap`, of the finished gears.

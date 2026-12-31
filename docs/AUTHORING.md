@@ -933,8 +933,12 @@ their stops and a mounting order: `examples/planetary_gearbox.datum`, two stages
 
 **Helical teeth** (a `helix_angle` in all of them: opposite signs side by side, the same sign in a ring) run quieter and push along
 their axis, so give every gear a stop on both sides. A helical gear goes in between teeth that are in already only if it turns
-while it slides. datum looks for that way and the instructions name it: ``Slide `planet` down (−Z) until its teeth meet the
-others, then turn it 9.27° clockwise, seen the way it goes, while it slides on for 4.00 mm``. Make a herringbone gear of two parts:
+while it slides. datum looks for that way and the instructions name it: ``Hold `planet` turned back from its seat by 9.27°
+counterclockwise, seen the way it goes, and slide it down (−Z) until its teeth begin to meet the others. Then turn it 9.27°
+clockwise, while it slides on for 4.00 mm``. A helical gear that slides on its pin while the machine runs turns, too: a gear
+that has only some of its teeth needs them for that as well, so give it little way between its stops. While the machine is put
+together the range of a pivot stops nothing: what does so in the real one (the stop inside a bought servo, say) has to be drawn. A
+way in that needs a bend after the teeth are free is not looked for (INDETERMINATE). Make a herringbone gear of two parts:
 in one piece it has no way in.
 
 **What a message means and which number repairs it:**

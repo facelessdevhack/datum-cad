@@ -184,6 +184,8 @@ pub(super) struct PathSweep<'a> {
     pub open: bool,
     /// The driven path's frames could not be read.
     unread: bool,
+    /// It drives gears: a pair gets samples for every turn that they make ([`PathSweep::turns`]).
+    pub geared: bool,
     /// Which rigid body each member is of (its lowest member; empty: not asked).
     body: Vec<usize>,
     tied: Tied,
@@ -692,6 +694,7 @@ impl<'a> PathSweep<'a> {
             let path = driven.map(|(rail, (wa, wb), _)| (rail, wa, wb));
             Driven::on(path, boxes, &chains)
         });
+        out.geared = path_rail(design, j).is_none() || !graph.gears.is_empty();
         out.tied = train.tied(graph);
         out.unread = out.driven.is_none() && path_rail(design, j).is_some();
         for (e, moves) in graph.edges.iter().zip(&moves) {
@@ -814,16 +817,22 @@ impl<'a> PathSweep<'a> {
         Some(turns as f64 / of as f64 * std::f64::consts::TAU)
     }
 
-    /// How many turns the fastest pivot between `m` and `other` makes while the driven one goes `far` rad (`0`: not known).
-    pub(super) fn turns(&self, m: usize, other: usize, far: f64) -> f64 {
-        let both = self.driven.as_ref().filter(|d| d.rail.is_none());
-        let both =
-            both.and_then(|d| Some((d.riders.get(m)?.as_ref()?, d.riders.get(other)?.as_ref()?)));
-        both.map_or(0.0, |(m, other)| {
+    /// How many turns the fastest pivot between `m` and `other` makes at most while the driven coordinate goes from `u0` to
+    /// `u1` (`0`: not known).
+    pub(super) fn turns(&self, m: usize, other: usize, [u0, u1]: [f64; 2]) -> f64 {
+        let far = |s: &Spin, span: &Span| match s.bend == 0.0 {
+            true => s.run * span.run,
+            false => s.run * span.run + s.bend * span.turning,
+        };
+        let fastest = || {
+            let (driven, span) = self.driven.as_ref().zip(self.span(u0, u1))?;
+            let rider = |m: usize| driven.riders.get(m)?.as_ref();
+            let (m, other) = (rider(m)?, rider(other)?);
             let common = m.common(other);
             let spins = m.spins[common..].iter().chain(&other.spins[common..]);
-            spins.map(|s| s.run).fold(0.0, f64::max) * far.abs() / std::f64::consts::TAU
-        })
+            Some(spins.map(|s| far(s, &span)).fold(0.0, f64::max))
+        };
+        fastest().unwrap_or(0.0) / std::f64::consts::TAU
     }
 
     /// Whether the path bounds how `m` and `other` move past each other ([`PathSweep::between`]).
@@ -1275,6 +1284,65 @@ fn main() {
             }
         }
         assert_eq!(pairs, 1920);
+    }
+
+    // Value: protects=a pair behind gears that a rack drives gets samples for the turns that these make; fails_when=they count
+    // as none, or a bend of the path is left out; why_new=only trains on a driven pivot got them, found by a second reader;
+    // seam=PathSweep::turns
+    #[test]
+    fn gears_that_a_rack_drives_make_no_more_turns_than_is_told() {
+        let d = design_of(include_str!("../../tests/fixtures/twin_curved.datum"));
+        let g = build_graph(&d);
+        let mut walk = FastWalk::build(&d, &g, &crate::mechanism::drawn(&d));
+        let pinion = walk.couplings.iter().find(|c| c.pivot == 1);
+        let rolled = pinion.expect("a pinion").racks[0];
+        // The carrier (joint 3) turns 40 times as far as the pinion that it hangs on.
+        walk.couplings.push(Coupling {
+            pivot: 3,
+            of: Vec::new(),
+            racks: vec![crate::mechanism::gears::Rolled {
+                by: 40.0 * rolled.by,
+                ..rolled
+            }],
+            whole: Vec::new(),
+        });
+        let mut still = vec![true; d.mech_joints.len()];
+        (0..4).for_each(|k| still[k] = false);
+        let base = walk.place(&d, &crate::mechanism::drawn(&d));
+        let boxes = vec![block([-1.0; 3], [1.0; 3]); g.parts.len()];
+        let train = Turned {
+            j: 0,
+            walk: walk.clone(),
+            still,
+        };
+        let drawn = crate::mechanism::drawn(&d);
+        let path = PathSweep::of_train(&d, &g, (&base, &boxes), &drawn, &train, &|_, _| false);
+        let at = |s: f64| {
+            let mut q = crate::mechanism::drawn(&d);
+            q[0][0] = s;
+            let of = walk.couplings.iter().find(|c| c.pivot == 3);
+            of.expect("a carrier").value(&d, &q).abs()
+        };
+        for [from, to] in [[0.0, 80.0], [10.0, 30.0]] {
+            // (The path turns one way only.)
+            let made = (at(to) - at(from)).abs() / std::f64::consts::TAU;
+            let told = path.turns(0, 4, [from, to]);
+            assert!(
+                made > 20.0 && told >= made && told < 1.5 * made,
+                "{told}, {made}"
+            );
+            // The track and the carriage have none between them.
+            assert_eq!(path.turns(0, 1, [from, to]), 0.0);
+        }
+        let with = |geared: bool| {
+            let mut path =
+                PathSweep::of_train(&d, &g, (&base, &boxes), &drawn, &train, &|_, _| false);
+            path.geared = geared;
+            crate::motion_check::samples_for(&path, [0, 4], &[0.0, 80.0])
+                / crate::motion_check::SUBDIVISION_BUDGET
+        };
+        // (A pinion alone gets what it got before there were gears.)
+        assert_eq!([with(true), with(false)], [24, 1]);
     }
 
     // Value: protects=the bound of a train that a crank drives, no path anywhere: a gear that turns sixteen times as

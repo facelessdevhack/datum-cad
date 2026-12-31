@@ -36,6 +36,8 @@ those that go round several times while you pull a slow shaft. The value stands 
 stops and says so (`end of its range: 9.28 mm`). Esc puts it back where you took it. Let go, and
 datum rounds the numbers (0.001 mm, 0.01 degrees), gives them to the parameters as if you had typed
 them, and builds; the parts stay where they are until the build is there, and go back if it fails.
+A gear train without a range that is driven through a linkage may come back with its gears turned by whole teeth: give
+the driving pivot a range where that matters.
 Only the values of what you moved are set. One that you bring back to where the model has it is
 taken back again. If somebody else has set another one meanwhile, that stays, and a note says where.
 Coil springs are squeezed or drawn out as you drag: their ends are exact, their wire looks squeezed
