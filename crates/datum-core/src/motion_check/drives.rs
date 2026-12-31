@@ -208,6 +208,8 @@ pub(super) struct Drive {
     pub poses: Vec<SweepSample>,
     /// The ranged joints that move with it, itself included, ascending.
     pub moved_with: Vec<usize>,
+    /// How many times as many samples as others its sweep may take.
+    pub laps: usize,
     /// The coordinate of every joint at every sample, a pivot's turn as it runs.
     values: Vec<Vec<Option<f64>>>,
     /// Some sample has no pose for a reason that is no failure ([`super::Undecided`]).
@@ -617,7 +619,7 @@ impl Probe<'_> {
     }
 }
 
-fn at_samples(
+pub(super) fn at_samples(
     posing: &Posing<'_>,
     ranged: &[usize],
     base_values: &[Option<Vec<f64>>],
@@ -653,9 +655,8 @@ fn at_samples(
     // A joint that comes back to where it was at the far end (a slider-crank's slide over a
     // symmetric crank range, a pivot turned a full turn) still moves in between. A pivot's turn
     // is compared modulo a full turn.
-    let moved_with = ranged
-        .iter()
-        .copied()
+    let moved_with = (ranged.iter().copied())
+        .chain((!ranged.contains(&j)).then_some(j))
         .filter(|&k| {
             let at: Vec<f64> = probes
                 .iter()
@@ -682,6 +683,7 @@ fn at_samples(
         unspun,
         poses,
         moved_with,
+        laps: 1,
         values,
         undecided,
     }

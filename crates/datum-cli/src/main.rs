@@ -6332,6 +6332,15 @@ fn print_motion(
                 format_args!("{}", u.text(unit)),
             );
         }
+        if spec.range.is_none() && s.status() != Status::Pass {
+            report::line(format_args!(
+                "  note: {} #{} turns a train of gears and has no range, so it is turned until all gears stand as \
+                 before. {}",
+                spec.kind.form(),
+                s.joint,
+                datum_core::motion_check::WRITE_A_RANGE
+            ));
+        }
         gaps::Others::of(s, &named).print(design, s, nm);
         ways.extend(gaps::ways(design, s, &required, emit, nm));
         // No `at` names the drive: say how far the one taken for it takes the others.
@@ -6356,6 +6365,10 @@ fn print_motion(
                 parts.join(", ")
             ));
         }
+    }
+    for (_, why) in &r.unturned {
+        let left = Status::Indeterminate;
+        report::finding("motion", left, left.tag(), format_args!("motion — {why}"));
     }
     if r.sweeps.len() > 1 {
         report::line(format_args!(

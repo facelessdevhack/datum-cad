@@ -203,6 +203,7 @@ impl Machine<'_> {
                     &mut poses,
                     &|q| posing.at(&drive.route, q),
                     &|u, a, b| step_travel(&boxes, &path, u, a, b),
+                    super::MAX_SAMPLES,
                 );
                 let halves: Vec<f64> = qs.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
                 qs.extend(halves);

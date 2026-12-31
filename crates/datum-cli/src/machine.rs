@@ -235,7 +235,8 @@ impl<'a> Machine<'a> {
                 self.no_motion(None, verdict, why);
             }
             for &drive in unswept {
-                self.no_motion(Some(drive), verdict, why);
+                let own = m.unturned.iter().find(|u| u.0 == drive);
+                self.no_motion(Some(drive), verdict, own.map_or(why, |u| &u.1));
             }
         }
         if self.asked.poses > 0 {

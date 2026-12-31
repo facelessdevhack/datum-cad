@@ -428,3 +428,78 @@ fn teeth_that_cannot_be_read_are_indeterminate() {
     );
     assert_eq!(teeth.error(&d), None);
 }
+
+// Value: protects=which pivots of a train no range bounds, and after how many of their turns everything stands as
+// before; fails_when=a range of a follower or of another leader is taken for one of all, or a common number of turns is
+// too small; why_new=these are swept; seam=frees
+#[test]
+fn what_no_range_bounds_is_free_until_everything_stands_as_before() {
+    let of = |wheels_of: &[(&str, u32, f64, f64, &str)], more: &str| {
+        let (d, g) = built(&wheels(wheels_of, more));
+        let all = frees(&d, &g).into_iter();
+        all.map(|f| (f.pivot, f.turns)).collect::<Vec<_>>()
+    };
+    let pair = |a: &str, b: &str| {
+        let on = [("a", 24, 0.0, 0.0, a), ("b", 18, 10.0, 21.1, b)];
+        of(&on, "    gear_drive(a, b);")
+    };
+    // 24 on 18 teeth: 3 turns of the first are 4 of the second.
+    assert_eq!(pair("", ""), [(0, Some((3, 4)))]);
+    assert_eq!(pair(", 0deg, 90deg", ""), []);
+    assert_eq!(pair("", ", 0deg, 90deg"), []);
+    // 16 on 24 on 12: 3 turns of the first are 2 of the idler and 4 of the last. 97 on 89: no common teeth.
+    let idler = [
+        ("a", 16, 0.0, 0.0, ""),
+        ("b", 24, 7.5, 20.1, ""),
+        ("c", 12, 0.0, 38.2, ""),
+    ];
+    let both = "    gear_drive(a, b);\n    gear_drive(b, c);";
+    assert_eq!(of(&idler, both), [(0, Some((3, 4)))]);
+    let prime = [("a", 97, 0.0, 0.0, ""), ("b", 89, 0.0, 93.1, "")];
+    assert_eq!(of(&prime, "    gear_drive(a, b);"), [(0, Some((89, 97)))]);
+    // Two trains: the range of the one says nothing about the other.
+    let two = [
+        ("a", 24, 0.0, 0.0, ", 0deg, 90deg"),
+        ("b", 18, 10.0, 21.1, ""),
+        ("c", 24, 0.0, 60.0, ""),
+        ("d", 18, 10.0, 81.1, ""),
+    ];
+    assert_eq!(
+        of(&two, "    gear_drive(a, b);\n    gear_drive(c, d);"),
+        [(2, Some((3, 4)))]
+    );
+}
+
+#[test]
+fn a_leader_beside_one_with_a_range_is_free() {
+    // Joints: 0 and 1 the suns (18) on the frame, 2 the carrier on the frame, 3 and 4 the planets (12) on it.
+    let sun = |s: usize, p: usize| [(s, 18), (2, -18), (p, 12)];
+    let rows: [&[(usize, i128)]; 3] = [&sun(0, 3), &[(3, 12), (4, 12)], &sun(1, 4)];
+    let mut design = Design::default();
+    let (one, _) = built(&wheels(&[("a", 24, 0.0, 0.0, ", 0deg, 90deg")], ""));
+    let plain = |range| crate::ir::MechJoint {
+        range,
+        ..one.mech_joints[0].clone()
+    };
+    let free = |design: &mut Design, ranged: &[usize]| {
+        let range = one.mech_joints[0].range;
+        let of = |j: usize| plain(range.filter(|_| ranged.contains(&j)));
+        design.mech_joints = (0..5).map(of).collect();
+        let order = Order {
+            design,
+            set: ranged,
+        };
+        let all = frees_of(&order, &rows, &[]).into_iter();
+        all.map(|f| (f.pivot, f.turns)).collect::<Vec<_>>()
+    };
+    // Willis: θ2 = (θ0 + θ1)/2, θ3 = -0.75 θ0 + 0.75 θ1 = -θ4. With the first sun at rest four turns of the other one
+    // are two of the carrier and three of each planet.
+    assert_eq!(free(&mut design, &[0]), [(1, Some((4, 4)))]);
+    // With the carrier at rest the second sun goes back as the first one goes: θ3 = -1.5 θ0.
+    assert_eq!(free(&mut design, &[2]), [(0, Some((2, 3)))]);
+    assert_eq!(free(&mut design, &[0, 2]), []);
+    assert_eq!(
+        free(&mut design, &[]),
+        [(0, Some((4, 4))), (1, Some((4, 4)))]
+    );
+}

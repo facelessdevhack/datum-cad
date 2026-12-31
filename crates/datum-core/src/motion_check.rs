@@ -9,9 +9,11 @@
 //! range with the loop solver ([`crate::mechanism::solve_pose`]) placing every other part at
 //! every sample. Only the joints of the assembly that is checked count. The other ranged joints stay at
 //! their pose. Several INDEPENDENT motions are each swept with the others at their pose;
-//! their combinations are not (the report says so). A FREE (unranged) pivot is never swept
+//! their combinations are not (the report says so). A FREE (unranged) pivot is not swept
 //! on its own: one a sweep turns (driven through a loop) is checked with that sweep; one no
-//! sweep turns is listed ([`MotionReport::unswept_free`], a note each).
+//! sweep turns is listed ([`MotionReport::unswept_free`], a note each). But a free pivot that LEADS
+//! a train of gears is swept, over as many whole turns as it takes until every gear of the train stands
+//! as before ([`free`]).
 //! A `panel_mount(hole, part, nut)`'s NUT is swept with its panel: the panel's body is the
 //! panel with its nuts (a nut that cannot be placed leaves the panel's pairs INDETERMINATE).
 //! The screws, washers and nuts of the BOLTS are bodies of their own beside it ([`hardware`]).
@@ -119,6 +121,7 @@ pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 mod along;
 pub mod drives;
 pub(crate) mod effort;
+mod free;
 mod hardware;
 mod nearest;
 mod poses;
@@ -132,6 +135,7 @@ mod undecided;
 pub(crate) use along::tests::{a_run_is_bounded, MACHINE};
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
+pub use free::WRITE_A_RANGE;
 pub use nearest::{required_gaps, FittedGap, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
 pub(crate) use poses::standing;
 pub use poses::{NoPose, SteppedPose, NO_REST};
@@ -249,8 +253,10 @@ pub struct MotionReport {
     /// sample of every sweep (a pivot a loop drives with the swept joint, a link pivot
     /// of a swept yoke, is not one): their turn is not checked. Joint indices, ascending.
     pub unswept_free: Vec<usize>,
-    /// The drives that were not swept: `error`, `statics` or `spring_diagnostics` say why.
+    /// The drives that were not swept: `error`, `statics`, `spring_diagnostics` or `unturned` say why.
     pub unswept: Vec<usize>,
+    /// The free pivots that lead a train of gears and were not swept, and why.
+    pub unturned: Vec<(usize, String)>,
     /// A failure that prevented the check (geometry could not be built).
     pub error: Option<String>,
     /// Spring checks that could not be assigned to a ranged driver.
@@ -269,6 +275,9 @@ impl MotionReport {
             self.statics.status(),
             crate::spring_pose::status(&self.spring_diagnostics),
         );
+        if !self.unturned.is_empty() {
+            st = crate::joint::worst(st, Status::Indeterminate);
+        }
         let sweeps = self.sweeps.iter().map(Sweep::status);
         for s in sweeps.chain(self.teeth.iter().map(|t| t.status)) {
             match s {
@@ -800,10 +809,11 @@ pub(crate) fn travel_clearance(
         }
         d
     };
-    refine(&mut qs, &mut poses, &at, &|[u0, u1], a, b| {
+    let step = |[u0, u1]: [f64; 2], a: &_, b: &_| {
         let seen = travel(a, b);
         seen + path.unseen(u0, u1, seen)
-    });
+    };
+    refine(&mut qs, &mut poses, &at, &step, MAX_SAMPLES);
     if let Some(k) = poses.iter().position(Option::is_none) {
         return indeterminate(format!(
             "the mechanism could not be posed at driver {}",
@@ -1042,6 +1052,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
     report.unswept_free.retain(|&j| {
         design.mech_joints[j].kind == MechKind::Pivot && design.mech_joints[j].range.is_none()
     });
+    let frees = crate::mechanism::gears::frees(design, graph);
     // The build pose (the handles are lowered there).
     let base_sol = crate::mechanism::solve_pose(design, graph, &[]);
     let (base_solved, _) = crate::assembly::walk_with(design, graph, &base_sol.coords);
@@ -1217,16 +1228,16 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             let mut joints = graph.edges.iter().filter(moves);
             shared.is_empty() || joints.any(|e| standing.turns.goes_along([e.a, e.b], shared))
         });
-        scopes.truncate(if ranged.is_empty() { 1 } else { usize::MAX });
+        let moves = !ranged.is_empty() || !frees.is_empty();
+        scopes.truncate(if moves { usize::MAX } else { 1 });
         let at = (graph, base_solved);
         let mut each = Vec::new();
         for shared in scopes {
-            let hardware = !ranged.is_empty();
             each.push(Past::of(
                 design,
                 at,
                 (&handles, &standing, &untraced),
-                (shared, hardware),
+                (shared, moves),
                 backend,
             ));
         }
@@ -1298,7 +1309,26 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         for (with, _) in with.iter_mut().zip(&nuts.carried).filter(|(_, &c)| c) {
             *with = " with its panel nut";
         }
-        for drive in motions.into_iter().flat_map(|(_, drives)| drives) {
+        let mut drives = motions.into_iter().flat_map(|(_, drives)| drives);
+        let mut frees = frees.iter();
+        loop {
+            let drive = match drives.next() {
+                Some(drive) => drive,
+                None => {
+                    // (What a loop turned has been swept with it.)
+                    let Some(free) = frees.find(|f| !free_turned[f.pivot]) else {
+                        break;
+                    };
+                    match free::drive(&posing, &ranged, &base_values, free) {
+                        Ok(drive) => drive,
+                        Err(why) => {
+                            report.unswept.push(free.pivot);
+                            report.unturned.push((free.pivot, why));
+                            continue;
+                        }
+                    }
+                }
+            };
             let (j, (lo, hi)) = (drive.joint, drive.range);
             let t_sub = crate::profile::Stamp::now();
             let (mut qs, undersampled, unspun) = (drive.qs, drive.undersampled, drive.unspun);
@@ -1336,7 +1366,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                     || fixed.iter().any(|&(f, _, _)| f == k)
             };
             let own = (&handles[..], &world_boxes[..], &local_boxes[..]);
-            let all = hardware.with(own, &base_pl, (&names, &nuts), backend);
+            let mut all = hardware.with(own, &base_pl, (&names, &nuts), backend);
+            all.bodies.samples *= drive.laps;
             let set: Vec<usize> = fixed.iter().map(|f| f.0).chain([j]).collect();
             let mut path = PathSweep::of_mechanism(
                 design,
@@ -1347,9 +1378,11 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 &held,
                 finished.is_some(),
             );
-            refine(&mut qs, &mut poses, &at, &|between, a, b| {
+            let most = MAX_SAMPLES * drive.laps;
+            let step = |between: [f64; 2], a: &SweepSample, b: &SweepSample| {
                 step_travel(&local_boxes, &path, between, a, b)
-            });
+            };
+            refine(&mut qs, &mut poses, &at, &step, most);
             // A loop's parts and a spring's seats are bounded by the poses alone.
             let sprung = !actual.spring_sites.is_empty() || finished.is_some();
             let hidden = (sprung || path.loose)
@@ -1576,7 +1609,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             for past in along.iter_mut().filter(|_| pls.len() >= 2) {
                 let own = (&past.handles[..], &past.boxes[..], &past.local[..]);
                 let nuts = (&names[..], &past.nuts);
-                let all = past.hardware.with(own, &base_pl, nuts, backend);
+                let mut all = past.hardware.with(own, &base_pl, nuts, backend);
+                all.bodies.samples *= drive.laps;
                 let mut seen = nearest::Left::new();
                 let mut pairs = check_pairs(
                     backend,
@@ -1687,7 +1721,8 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             report.spring_diagnostics = unswept;
         }
         // Only the free pivots no sweep turned stay unchecked.
-        report.unswept_free.retain(|&k| !free_turned[k]);
+        let told = |k: usize| report.unturned.iter().any(|u| u.0 == k);
+        (report.unswept_free).retain(|&k| !free_turned[k] && !told(k));
         report.independent = report.sweeps.len();
         for p in report.sweeps.iter_mut().flat_map(|s| s.pairs.iter_mut()) {
             if p.status != Status::Pass {
@@ -2169,7 +2204,7 @@ fn step_travel(
 }
 
 /// Refine a sweep's samples `qs` (with their `poses`, `pose_at` solving a new one) until no
-/// interval's `travel` (of its two driver values and their poses) exceeds [`MOTION_STEP_MM`] or there are [`MAX_SAMPLES`] of them,
+/// interval's `travel` (of its two driver values and their poses) exceeds [`MOTION_STEP_MM`] or there are `most` of them,
 /// halving the WIDEST interval first (the first of those within a part in 10⁹ of it): a
 /// sweep that reaches the cap spends its samples where the parts move furthest, never
 /// from the start of the range on. Below the cap the order changes nothing (each interval
@@ -2183,6 +2218,7 @@ fn refine<P: Send>(
     poses: &mut Vec<P>,
     pose_at: &(dyn Fn(f64) -> P + Sync),
     travel: &dyn Fn([f64; 2], &P, &P) -> f64,
+    most: usize,
 ) {
     use rayon::prelude::*;
     let mut ahead: std::collections::BTreeMap<u64, P> = std::collections::BTreeMap::new();
@@ -2191,7 +2227,7 @@ fn refine<P: Send>(
         .zip(qs.windows(2))
         .map(|(p, q)| travel([q[0], q[1]], &p[0], &p[1]))
         .collect();
-    while qs.len() < MAX_SAMPLES {
+    while qs.len() < most {
         let widest = travels.iter().copied().fold(0.0, f64::max);
         if widest <= MOTION_STEP_MM {
             break;
@@ -2210,7 +2246,7 @@ fn refine<P: Send>(
                 .filter(|m| !ahead.contains_key(&m.to_bits()));
             let wanted: Vec<f64> = std::iter::once(mid)
                 .chain(others)
-                .take(MAX_SAMPLES - qs.len())
+                .take(most - qs.len())
                 .collect();
             let solved: Vec<(f64, P)> = wanted.into_par_iter().map(|m| (m, pose_at(m))).collect();
             ahead.extend(solved.into_iter().map(|(m, p)| (m.to_bits(), p)));
@@ -3974,7 +4010,9 @@ fn resolve_pair<B: GeometryBackend>(
         result.certified = false;
         let why = match gap {
             Gap::Coarse => format!(
-                "the sweep reached its {MAX_SAMPLES}-sample cap and the pair's subdivision ({SUBDIVISION_BUDGET} samples, {SUBDIVISION_DEPTH} halvings) still leaves a step there above {MOTION_STEP_MM}mm"
+                "the sweep reached its {}-sample cap and the pair's subdivision ({} samples, {SUBDIVISION_DEPTH} halvings) still leaves a step there above {MOTION_STEP_MM}mm",
+                MAX_SAMPLES * (ctx.samples / SUBDIVISION_BUDGET).max(1),
+                ctx.samples
             ),
             Gap::Unresolved => format!(
                 "the samples do not resolve the motion there (the pose halfway between does not lie on one motion with them) after {SUBDIVISION_DEPTH} halvings"
@@ -5400,7 +5438,13 @@ fn main() {
         let x = |q: f64| 1000.0 * q.powi(3);
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.iter().map(|&q| x(q)).collect();
-        refine(&mut qs, &mut poses, &x, &|_, a, b| (b - a).abs());
+        refine(
+            &mut qs,
+            &mut poses,
+            &x,
+            &|_, a, b| (b - a).abs(),
+            MAX_SAMPLES,
+        );
         assert_eq!(qs.len(), MAX_SAMPLES);
         assert!(qs.windows(2).all(|w| w[0] < w[1]), "{qs:?}");
         let widest = poses.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
@@ -5414,7 +5458,8 @@ fn main() {
         // Below the cap the samples are each interval halved until fine, in any order.
         let mut qs: Vec<f64> = (0..=16).map(|i| i as f64 / 16.0).collect();
         let mut poses: Vec<f64> = qs.clone();
-        refine(&mut qs, &mut poses, &|q| q, &|_, a, b| (b - a).abs() * 10.0);
+        let steps = |_: [f64; 2], a: &f64, b: &f64| (b - a).abs() * 10.0;
+        refine(&mut qs, &mut poses, &|q| q, &steps, MAX_SAMPLES);
         assert_eq!(qs.len(), 65, "1/16 of 10 mm halved twice: 0.625 → 0.156 mm");
     }
 

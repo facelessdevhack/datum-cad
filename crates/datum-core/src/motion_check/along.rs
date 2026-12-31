@@ -507,17 +507,21 @@ impl Turned {
     }
 }
 
-/// How far the train that joint `j` drives turns a pivot at most: `(rad per mm or rad of it, rad per rad that
-/// the frame of its path turns)`. Zero without gears.
+/// How far the train that joint `j` drives turns a pivot at most, `j` itself among them: `(rad per mm or rad of it,
+/// rad per rad that the frame of its path turns)`. Zero without gears.
 pub(super) fn fastest(design: &Design, graph: &AssemblyGraph, j: usize) -> (f64, f64) {
     if graph.gears.is_empty() {
         return (0.0, 0.0);
     }
     let walk = FastWalk::led_by(design, graph, &crate::mechanism::drawn(design), &[j]);
     let rates = walk.couplings.iter().filter(|c| c.follows(j));
+    let own = match design.mech_joints.get(j).map(|m| m.kind) {
+        Some(MechKind::Pivot) => 1.0,
+        _ => 0.0,
+    };
     rates
         .filter_map(|c| c.rate(design, j, &|_| true))
-        .fold((0.0, 0.0), |m, r| (r.0.max(m.0), r.1.max(m.1)))
+        .fold((own, 0.0), |m, r| (r.0.max(m.0), r.1.max(m.1)))
 }
 
 impl<'a> PathSweep<'a> {

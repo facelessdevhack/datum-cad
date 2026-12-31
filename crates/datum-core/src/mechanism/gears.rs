@@ -146,12 +146,16 @@ fn reduce(rows: &mut [Vec<i128>], leads: usize) -> Option<Vec<(usize, usize)>> {
     Some(settled)
 }
 
-/// What follows what, and what is wrong with it. `rows`: the equations of the meshes.
-pub(crate) fn settle(
-    order: &Order,
-    rows: &[&[(usize, i128)]],
-    pinions: &[Pinion],
-) -> (Vec<Coupling>, Vec<Fault>) {
+/// The equations of a train, solved: `table` has a column for each of `joints` and then one for each pinion, and
+/// `settled` the `(row, column)` of every pivot that follows.
+struct Solved {
+    joints: Vec<usize>,
+    table: Vec<Vec<i128>>,
+    settled: Vec<(usize, usize)>,
+}
+
+/// `rows`: the equations of the meshes. `None`: a number is too large.
+fn solve(order: &Order, rows: &[&[(usize, i128)]], pinions: &[Pinion]) -> Option<Solved> {
     let mut joints: Vec<usize> = (rows.iter().flat_map(|r| r.iter().map(|t| t.0)))
         .chain(pinions.iter().map(|p| p.pivot))
         .collect();
@@ -180,9 +184,29 @@ pub(crate) fn settle(
         line[leads + k] = if p.sign < 0.0 { 1 } else { -1 };
         table.push(line);
     }
-    let Some(settled) = reduce(&mut table, leads) else {
+    let settled = reduce(&mut table, leads)?;
+    Some(Solved {
+        joints,
+        table,
+        settled,
+    })
+}
+
+/// What follows what, and what is wrong with it. `rows`: the equations of the meshes.
+pub(crate) fn settle(
+    order: &Order,
+    rows: &[&[(usize, i128)]],
+    pinions: &[Pinion],
+) -> (Vec<Coupling>, Vec<Fault>) {
+    let Some(solved) = solve(order, rows, pinions) else {
         return (Vec::new(), vec![Fault::TooLarge]);
     };
+    let Solved {
+        joints,
+        table,
+        settled,
+    } = solved;
+    let leads = joints.len();
     // One turn of a pinion is as many teeth of its rack as it has.
     let rolled = |row: &[i128], over: f64| -> Vec<Rolled> {
         (pinions.iter().zip(&row[leads..]))
@@ -225,6 +249,69 @@ pub(crate) fn settle(
     }
     couplings.sort_by_key(|c| c.pivot);
     (couplings, faults)
+}
+
+/// A pivot of a train that leads and that no range bounds: none of its own and none of what it turns.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Free {
+    pub(crate) pivot: usize,
+    /// After how many whole turns of it, the other leaders at rest, every gear of the train stands as before, and
+    /// how many turns the fastest pivot of the train makes in that. `None`: too many to count.
+    pub(crate) turns: Option<(i128, i128)>,
+}
+
+/// The joints with a range. Where they lead a train, only what none of them bounds is left to lead with them.
+fn ranged(design: &Design) -> Vec<usize> {
+    let joints = design.mech_joints.iter().enumerate();
+    (joints.filter(|(_, m)| m.range.is_some()).map(|(j, _)| j)).collect()
+}
+
+/// The [`Free`] pivots of a train, ascending.
+fn frees_of(order: &Order, rows: &[&[(usize, i128)]], pinions: &[Pinion]) -> Vec<Free> {
+    let Some(solved) = solve(order, rows, pinions) else {
+        return Vec::new();
+    };
+    let ranged = |j: usize| (order.design.mech_joints.get(j)).is_some_and(|m| m.range.is_some());
+    let leads = |c: &usize| solved.settled.iter().all(|s| s.1 != *c);
+    // Pivot `c` turns `row[k] / row[c]` times as far as leader `k`.
+    let turns = |k: usize| {
+        let of = solved.settled.iter().map(|&(r, c)| (&solved.table[r], c));
+        let by: Vec<(i128, i128)> = of
+            .filter(|(row, _)| row[k] != 0)
+            .map(|(row, c)| {
+                let common = gcd(row[k], row[c]);
+                (row[k].abs() / common, row[c].abs() / common)
+            })
+            .collect();
+        let whole = (by.iter()).try_fold(1i128, |n, &(_, q)| (n / gcd(n, q)).checked_mul(q))?;
+        let far = by.iter().map(|&(p, q)| (whole / q).checked_mul(p));
+        let fastest = far.collect::<Option<Vec<i128>>>()?.into_iter().max();
+        Some((whole, fastest.unwrap_or(0).max(whole)))
+    };
+    let mut frees: Vec<Free> = (0..solved.joints.len())
+        .filter(leads)
+        .filter(|&k| !ranged(solved.joints[k]))
+        .map(|k| Free {
+            pivot: solved.joints[k],
+            turns: turns(k),
+        })
+        .collect();
+    frees.sort_by_key(|f| f.pivot);
+    frees
+}
+
+/// The [`Free`] pivots of the trains of `graph`: those that are left when every pivot with a range leads.
+pub(crate) fn frees(design: &Design, graph: &AssemblyGraph) -> Vec<Free> {
+    if graph.gears.is_empty() {
+        return Vec::new();
+    }
+    let train = Train::drawn(design, graph);
+    let rows: Vec<_> = train.rows().into_iter().map(|r| r.1).collect();
+    let order = Order {
+        design,
+        set: &ranged(design),
+    };
+    frees_of(&order, &rows, &train.pinions)
 }
 
 impl Coupling {
@@ -476,13 +563,11 @@ pub(crate) fn ways(design: &Design, graph: &AssemblyGraph) -> Vec<Way> {
     if graph.gears.is_empty() {
         return Vec::new();
     }
-    let drawn: Vec<Vec<f64>> = (design.mech_joints.iter())
-        .map(|m| vec![0.0; super::coordinate_count(m.kind)])
-        .collect();
-    let (solved, _) = crate::assembly::walk_with(design, graph, &drawn);
-    let tree = FastWalk::build(design, graph, &drawn).tree;
-    let train = Train::of(design, graph, &tree, &solved);
-    let couplings = train.couplings(&Order { design, set: &[] });
+    let train = Train::drawn(design, graph);
+    let couplings = train.couplings(&Order {
+        design,
+        set: &ranged(design),
+    });
     let way = |mesh: &Mesh| {
         let [own, other] = [&mesh.row[..mesh.first], &mesh.row[mesh.first..]];
         // The same teeth pass on both gears, so whatever bounds the one bounds the other.
@@ -575,6 +660,14 @@ pub(crate) struct Train {
 }
 
 impl Train {
+    /// Of the machine as it is drawn.
+    fn drawn(design: &Design, graph: &AssemblyGraph) -> Train {
+        let drawn = super::drawn(design);
+        let (solved, _) = crate::assembly::walk_with(design, graph, &drawn);
+        let tree = FastWalk::build(design, graph, &drawn).tree;
+        Train::of(design, graph, &tree, &solved)
+    }
+
     /// Read off the members as they stand in `solved`, joined by `tree`.
     pub(crate) fn of(
         design: &Design,
@@ -625,10 +718,7 @@ pub(crate) fn diagnostics(
     if graph.gears.is_empty() {
         return Vec::new();
     }
-    let drawn: Vec<Vec<f64>> = (design.mech_joints.iter())
-        .map(|m| vec![0.0; super::coordinate_count(m.kind)])
-        .collect();
-    let tree = FastWalk::build(design, graph, &drawn).tree;
+    let tree = FastWalk::build(design, graph, &super::drawn(design)).tree;
     let train = Train::of(design, graph, &tree, solved);
     let turns = super::turning::Turns::of(design, graph, solved);
     let mut out = Vec::new();
