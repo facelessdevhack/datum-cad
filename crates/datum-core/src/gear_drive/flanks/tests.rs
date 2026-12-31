@@ -1,22 +1,27 @@
 use super::*;
+use crate::gear::GearTeeth;
 use crate::ir::ShapeId;
 
 fn gear(teeth: u32, backlash: f64) -> Gear {
     Gear {
         shape: ShapeId(0),
         operand: ShapeId(0),
-        module: 1.0,
-        pressure_angle: 20f64.to_radians(),
-        teeth,
-        width: 4.0,
-        backlash,
+        form: GearTeeth {
+            module: 1.0,
+            teeth,
+            pressure_angle: 20f64.to_radians(),
+            width: 4.0,
+            helix_angle: 0.0,
+            backlash,
+            ring: false,
+        },
     }
 }
 
 /// The side faces of the drawn gear, each between the heights that `z` gives for the edge `(tooth, radius at its
 /// ends)`, two triangles for each, looking out.
 fn sides(of: &Gear, z: impl Fn(usize, [f64; 2]) -> [f64; 2]) -> TriMesh {
-    let outline = of.profile();
+    let outline = of.outline();
     let of_tooth = outline.len() / of.teeth as usize;
     let mut mesh = TriMesh {
         positions: Vec::new(),
@@ -82,7 +87,7 @@ fn a_face_that_looks_the_other_way_is_no_flank() {
 fn what_is_taken_from_one_flank_is_told_of_that_flank() {
     let of = gear(18, 0.0);
     // Tooth 5, behind (its side that comes first in the outline): nothing below 1.5 mm outside the pitch circle.
-    let outline = of.profile();
+    let outline = of.outline();
     let of_tooth = outline.len() / 18;
     let mesh = {
         let mut mesh = sides(&of, |_, _| [0.0, 4.0]);

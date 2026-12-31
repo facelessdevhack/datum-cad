@@ -2058,6 +2058,129 @@ fn main() {
         }
     }
 
+    /// A carriage on a line with a pinion of 10 teeth, one with a helical sun of 18, in a ring gear of 42 that is part of the
+    /// carriage; between them a planet of 12 on a carrier.
+    const PLANETARY: &str = r#"
+struct Seat { d: Length }
+fn up(q: Solid, path: Path) -> Solid { return on_path(rotate(q, 1, 0, 0, -90deg), path, 20mm); }
+fn round(d: Length, from: Length, to: Length) -> Solid { return move(cylinder(d, to - from, datum_z()), 0mm, 0mm, from); }
+fn main() {
+    process fdm;
+    let path = segment_path((0mm, 0mm, 0mm), 0deg, [path_line(50mm), path_turn(90mm, 90deg)]);
+    let rack = rack_along(path, 1mm, 20deg, 4mm, (5.5mm, 6mm), (-1, 0), 20mm, 130mm);
+    let web = polygon_profile([(7mm, 4mm), (12mm, 4mm), (12mm, 8mm), (7mm, 8mm)]);
+    let track = fuse(sweep(web, path), rack);
+    let ring = move(ring_gear(1mm, 42, 20deg, 4mm, 50mm, 15deg, 0.05mm), 0mm, 0mm, 20mm);
+    let wall = cut(round(50mm, 17mm, 20mm), round(45mm, 17mm, 20mm));
+    let plate = cut(round(50mm, 14mm, 17mm), round(14mm, 14mm, 17mm));
+    let car = up(fuse(move(box(10mm, 4mm, 3mm), -5mm, -2mm, 0mm), round(3mm, 2mm, 32mm), plate, wall, ring), path);
+    let below = move(rotate(spur_gear(1mm, 10, 20deg, 4mm), 0, 0, 1, 18deg), 0mm, 0mm, 4mm);
+    let sun = move(rotate(helical_gear(1mm, 18, 20deg, 4mm, -15deg, 0.05mm), 0, 0, 1, 10deg), 0mm, 0mm, 20mm);
+    let wheel = up(cut(fuse(below, round(6mm, 7mm, 21mm), sun), round(3.6mm, 0mm, 50mm)), path);
+    let arm = fuse(round(12mm, 25mm, 28mm), move(box(15mm, 6mm, 3mm), 0mm, -3mm, 25mm),
+        move(round(3mm, 20mm, 27mm), 15mm, 0mm, 0mm));
+    let carrier = up(cut(arm, round(3.6mm, 0mm, 50mm)), path);
+    let tooth = move(helical_gear(1mm, 12, 20deg, 4mm, 15deg, 0.05mm), 15mm, 0mm, 20mm);
+    let planet = up(cut(tooth, move(round(3.6mm, 0mm, 50mm), 15mm, 0mm, 0mm)), path);
+    let axis = up(round(3mm, 4mm, 28mm), path);
+    let own = up(move(round(3mm, 20mm, 24mm), 15mm, 0mm, 0mm), path);
+    rail_along(track, provide(car.guide, Seat { d: 3mm }, on_path(cylinder(1mm, 1mm, datum_z()), path, 20mm)), path, 20mm, 120mm);
+    pivot(provide(car.a, Seat { d: 3mm }, axis), provide(wheel.bore, Seat { d: 3.6mm }, axis));
+    pivot(provide(car.b, Seat { d: 3mm }, axis), provide(carrier.bore, Seat { d: 3.6mm }, axis));
+    pivot(provide(carrier.a, Seat { d: 3mm }, own), provide(planet.bore, Seat { d: 3.6mm }, own));
+    rack_drive(rack, below);
+    gear_drive(sun, tooth);
+    gear_drive(ring, tooth);
+    emit assembly(ORDER);
+}
+"#;
+
+    // Value: protects=a ring gear on the carriage and helical gears turn on a run as Willis' formula says (the ring at rest:
+    // the carrier goes 18 of 18 + 42 of what the sun does), with the carriage and with the track running off; fails_when=a
+    // ring gear counts as an outer one there, or a helical gear by another ratio; why_new=runs and these kinds of gears were
+    // built apart; seam=Run::pose; no_claim=how a helical gear comes out of its mate by itself
+    #[test]
+    fn a_run_turns_a_planet_in_a_ring_gear() {
+        for names in [
+            ["track", "car", "wheel", "carrier", "planet"],
+            ["car", "planet", "carrier", "wheel", "track"],
+        ] {
+            let at = |name: &str| names.iter().position(|n| *n == name).expect("a member");
+            let d = design_of(&PLANETARY.replace("ORDER", &names.join(", ")));
+            let g = build_graph(&d);
+            let solved = crate::assembly::solve(&d, &g);
+            let edge = (g.edges.iter()).find(|e| (e.a, e.b) == (at("track"), at("car")));
+            // The first one stands: the carriage leaves with all it carries, or the track leaves it.
+            let (lead, track) = (if names[0] == "car" { "track" } else { "car" }, at("track"));
+            let group = [0, 1, 2, 3, 4].map(|k| (k == track) == (lead == "track"));
+            let edge = (edge.expect("the rail_along"), 0);
+            let run = Run::new(&d, &g, &solved, &[true; 5], edge, (at(lead), &group));
+            let run = run.expect("a run");
+            let mut senses = Vec::new();
+            for u in [-30.0, -4.0, 3.0, 17.0] {
+                let got = run.pose(u).expect("a pose");
+                let of = |m: &str, by: &str| turned(&solved.placements, &got, (at(m), at(by)));
+                // (The pinion rolls on a radius of 5 mm.)
+                let wheel = (u / 5.0_f64).to_degrees();
+                let sense = if is_one_angle(of("wheel", "car"), wheel) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                senses.push(sense);
+                let carrier = wheel * 18.0 / 60.0;
+                let planet = -(wheel - carrier) * 18.0 / 12.0;
+                let moves = [
+                    ("wheel", "car", wheel),
+                    ("carrier", "car", carrier),
+                    ("planet", "carrier", planet),
+                ];
+                for (m, by, want) in moves {
+                    assert!(
+                        is_one_angle(of(m, by), sense * want),
+                        "{u}: `{m}` {} for {}",
+                        of(m, by),
+                        sense * want
+                    );
+                }
+            }
+            assert!(senses.iter().all(|s| *s == senses[0]), "{senses:?}");
+            let block = |[x, y]: [f64; 2], r: f64, [lo, hi]: [f64; 2]| {
+                Some(BBox {
+                    min: [20.0 + x - r, y - r, lo],
+                    max: [20.0 + x + r, y + r, hi],
+                })
+            };
+            let boxes: Vec<_> = names
+                .iter()
+                .map(|name| match *name {
+                    "track" => Some(BBox {
+                        min: [0.0, 4.0, 4.0],
+                        max: [150.0, 160.0, 8.0],
+                    }),
+                    "car" => block([0.0; 2], 25.0, [0.0, 32.0]),
+                    "wheel" => block([0.0; 2], 10.0, [4.0, 24.0]),
+                    "carrier" => block([0.0; 2], 16.5, [20.0, 28.0]),
+                    _ => block([15.0, 0.0], 7.0, [20.0, 24.0]),
+                })
+                .collect();
+            run.seen(&solved, &[], |view| {
+                let RunView::Leaving(run) = view else {
+                    unreachable!("a run")
+                };
+                let turns = |m: usize| !["track", "car"].contains(&names[m]);
+                crate::motion_check::a_geared_run_is_bounded(
+                    &d,
+                    run,
+                    &boxes,
+                    (-30.0, 190.0),
+                    &turns,
+                    names[0],
+                );
+            });
+        }
+    }
+
     // Value: protects=where a run ends clear of everything a gear is clear whichever way it is turned, a planet wherever its
     // carrier has it; fails_when=a planet is boxed about its own pin alone, or where it stands as drawn; why_new=only one
     // axis turned a part; seam=RunView::turns_about, what run_clear boxes; no_claim=run_clear itself

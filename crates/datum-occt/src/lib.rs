@@ -5826,21 +5826,28 @@ mod tests {
     /// a chord, so the section there is the profile times cos(turn / 2) (Simpson's rule is exact for the volume).
     #[test]
     fn a_twisted_gear_with_many_teeth_has_the_volume_of_its_sections() {
-        let profile = datum_core::gear::involute_profile(1.0, 40, 20.0_f64.to_radians(), 0.0);
-        let next = profile.iter().skip(1).chain(&profile[..1]);
-        let area = profile
-            .iter()
-            .zip(next)
-            .map(|(p, q)| p.0 * q.1 - p.1 * q.0)
-            .sum::<f64>()
-            .abs()
-            / 2.0;
-        for (height, twist) in [(10.0, 0.55), (20.0, -1.1), (6.0, 0.3)] {
+        let gear = datum_core::gear::involute_profile(1.0, 40, 20.0_f64.to_radians(), 0.0);
+        let square = vec![(2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0)];
+        for (profile, height, twist) in [
+            (&gear, 10.0, 0.55),
+            (&gear, 20.0, -1.1),
+            (&gear, 6.0, 0.3),
+            // (More than 64 copies.)
+            (&square, 100.0, 40.0),
+        ] {
+            let next = profile.iter().skip(1).chain(&profile[..1]);
+            let area = profile
+                .iter()
+                .zip(next)
+                .map(|(p, q)| p.0 * q.1 - p.1 * q.0)
+                .sum::<f64>()
+                .abs()
+                / 2.0;
             let sections = (f64::abs(twist) / 0.12).ceil().max(2.0);
             let middle = area * (twist / sections / 2.0).cos().powi(2);
             let right = height / 6.0 * (2.0 * area + 4.0 * middle);
             let mut b = OcctBackend::new();
-            let gear = b.gear_prism(&profile, height, twist).unwrap();
+            let gear = b.gear_prism(profile, height, twist).unwrap();
             let got = b.volume(gear).unwrap();
             assert!(
                 (got - right).abs() < 1e-6 * right,
@@ -5859,6 +5866,8 @@ mod tests {
         assert!(b.gear_prism(&sq, f64::INFINITY, 0.0).is_err());
         assert!(b.gear_prism(&sq, 5.0, f64::NAN).is_err());
         assert!(b.gear_prism(&sq, -1.0, 0.0).is_err());
+        // A twist that takes more copies than are drawn (never fewer copies than it takes).
+        assert!(b.gear_prism(&sq, 5.0, 1e9).is_err());
     }
 
     #[test]

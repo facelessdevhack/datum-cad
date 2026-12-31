@@ -110,24 +110,31 @@ fn teeth_of(
             };
             let [a, b] = [0, 1].map(|k| drive.gears[k].teeth);
             let sits = drive.geometry(&way.frames);
+            let [least, most] = drive.play_built(sits.distance);
+            let built = match most - least > 0.0005 {
+                true => format!(
+                    " to {most:.3}mm, as the flats between the turned copies of a helical outline touch or not"
+                ),
+                false => String::new(),
+            };
             // (What the play is of the whole turn of a gear whose teeth touch at that distance.)
-            let turn = |own: u32| {
-                let pitch_radius = sits.distance * f64::from(own) / f64::from(a + b);
-                (sits.play / pitch_radius).to_degrees()
+            let turn = |own: usize| {
+                (sits.play / drive.working_radius(own, sits.distance)).to_degrees()
             };
             let said_of = format!(
                 "the finished teeth hold each other {how}: contact ratio {ratio:.2}, {a} teeth on {b}, play \
-                 {:.3}mm (the first gear turns {:.2}° in it, the second {:.2}°)",
+                 {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°)",
                 sits.play,
-                turn(a),
-                turn(b)
+                turn(0),
+                turn(1)
             );
             said(Status::Pass, Some(ratio), said_of)
         }
         Hold::TooMany => unknown(
             "more than a million pairs of teeth meet on the way: give the pivots of the train a range".into(),
         ),
-        Hold::Gap(gap) => said(Status::Fail, None, why_not(drive, way, &gap)),
+        Hold::Blocked(why) => said(Status::Fail, None, why),
+        Hold::Gap(gap) => said(Status::Fail, None, why_not(way, &gap)),
     }
 }
 
@@ -137,18 +144,17 @@ fn shown(angle: f64) -> f64 {
 }
 
 /// What the message says of teeth that let go of each other.
-fn why_not(drive: &GearDrive, way: &Way, gap: &Gap) -> String {
+fn why_not(way: &Way, gap: &Gap) -> String {
     let name = |side: usize| ["first", "second"][side];
     let mut teeth: Vec<String> = Vec::new();
     for short in &gap.short {
-        let gear = &drive.gears[short.side];
-        let angle = 360.0 * short.tooth as f64 / f64::from(gear.teeth);
+        let angle = short.angle.to_degrees();
         let there = match short.there {
             None => "its flank is not there as it is drawn".to_string(),
             Some([lo, hi]) => format!("its drawn flank is there from {lo:.3}mm to {hi:.3}mm"),
         };
         teeth.push(format!(
-            "the tooth of the {} gear at {angle:.2}° (from the first one that `spur_gear` draws) would be touched \
+            "the tooth of the {} gear at {angle:.2}° (from the `+X` that it was drawn on) would be touched \
              at a radius of {:.3}mm, and {there}",
             name(short.side),
             short.at
@@ -169,10 +175,10 @@ fn why_not(drive: &GearDrive, way: &Way, gap: &Gap) -> String {
     };
     format!(
         "the teeth on the finished parts let go of each other: with the first gear turned by {:.2}° from where it \
-         is drawn no pair of teeth touches over {:.2} of a tooth pitch{which}. A pair counts where both flanks are \
-         there over at least {:.3}mm of their width.{ranged}",
+         is drawn too little of the teeth touches over {:.2} of a tooth pitch{which}. The flanks that touch at one \
+         time have to share at least {:.3}mm of width.{ranged}",
         shown(gap.turn),
         gap.pitches,
-        drive.least_overlap()
+        gap.least
     )
 }

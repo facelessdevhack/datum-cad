@@ -138,6 +138,7 @@ pub(crate) fn step(design: &Design, shape: &Shape, operand: usize) -> Step {
         | ShapeKind::Loft { .. }
         | ShapeKind::PlacedLoft { .. }
         | ShapeKind::Gear { .. }
+        | ShapeKind::RingGear { .. }
         | ShapeKind::ImportedSolid { .. }
         | ShapeKind::ImportedAssembly { .. } => Step::Tool,
     }
@@ -426,7 +427,7 @@ fn kin_of(design: &Design, shape: ShapeId) -> Vec<u32> {
 }
 
 /// Whether `shape` is `root` or a part of it, at most moved: no tool that it was cut with, no copy.
-fn is_made_with(design: &Design, root: ShapeId, shape: ShapeId) -> bool {
+pub(crate) fn is_made_with(design: &Design, root: ShapeId, shape: ShapeId) -> bool {
     let kin = kin_of(design, shape).get(root.0).copied().unwrap_or(0);
     kin != 0 && kin.trailing_zeros() as Kinship <= MOVED
 }

@@ -66,7 +66,7 @@ reads and the writer's acceptance results: [`MODEL.md`](MODEL.md)).
 | `linear_pattern` / `circular_pattern` | `rectangularPatternFeatures` / `circularPatternFeatures` on bodies | **works-with-caveat** (rect pattern needs an explicit direction two) |
 | `assembly` + connectors | components + occurrences + joints on joint origins (rigid / revolute / slider / cylindrical / planar / ball) | **works** — the writer's joints (§6.1, `docs/targets/JOINTS.md`): poses follow the parameters, limits from datum's ranges |
 | `printed_thread*` | its own IR: a groove swept along the exact helix (above), cut / fused by Fusion | **works** — within the 1e-4 mm surface tolerance of the check (§12, §13.1) |
-| `spur_gear`, `helical_gear`, `import_geometry` | — | **freeze** (§7) |
+| `spur_gear`, `helical_gear`, `ring_gear`, `import_geometry` | — | **freeze** (§7) |
 | installed springs (LANGUAGE.md §9.6), a host with an integral printed leaf, a living hinge | — | **freeze** at the solved working pose; the free parameters are held at their export values (§13.1) |
 | frozen geometry | exact `BRepBodyDefinition` in a `BaseFeature` (`datum-param` `targets::fusion::brep`) | **works** for every surface kind datum builds — plane, cylinder, cone, sphere, torus, NURBS — round trip exact (§7.1); STEP file import: **not possible on 2706** (§7) |
 

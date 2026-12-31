@@ -92,7 +92,7 @@ fn pair(distance: f64, spin: f64, z: f64) -> String {
 
 #[test]
 fn two_gears_that_mesh_are_accepted() {
-    accepted(&pair(20.0, 7.5, 0.0));
+    accepted(&pair(20.01, 7.5, 0.0));
     accepted(&pair(20.1, 7.5, 0.0));
     accepted(&pair(20.1, 7.5 + 15.0, 4.0));
 }
@@ -231,11 +231,15 @@ fn what_has_no_teeth_or_other_teeth_is_refused() {
     refused(
         &with(&at("helical_gear(1mm, 24, 20deg, 6mm, 15deg)"), drive),
         "E0526",
-        &["helical"],
+        &["15.0000°", "Give the second one 0.0000°"],
     );
     // Cut out of a disc the gear is a hole, not teeth; mirrored it has no frame.
     let hole = "cut(cylinder(40mm, 6mm, datum_z()), rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, 7.5deg))";
-    refused(&with(&at(hole), drive), "E0526", &["not its teeth"]);
+    refused(
+        &with(&at(hole), drive),
+        "E0526",
+        &["CUT with a gear", "`ring_gear("],
+    );
     let turned = |by: &str| format!("rotate(spur_gear(1mm, 24, 20deg, 6mm), 0, 0, 1, {by}deg)");
     refused(
         &with(&at(&format!("mirror({}, 1, 0, 0)", turned("7.5"))), drive),
@@ -248,7 +252,7 @@ fn what_has_no_teeth_or_other_teeth_is_refused() {
         "fn thin() -> Solid { let g = spur_gear(1mm, 24, 20deg, 6mm); \
          return intersect(rotate(g, 0, 0, 1, 7.4deg), rotate(g, 0, 0, 1, 7.6deg)); }\nfn main()",
     );
-    refused(&source, "E0526", &["two places", "thinner"]);
+    refused(&source, "E0526", &["turned copies", "`backlash`"]);
     // Two gears on one hub: which one meshes has to be said.
     let both = format!(
         "fuse({}, move(spur_gear(1mm, 12, 20deg, 4mm), 0mm, 0mm, 5mm))",

@@ -265,11 +265,15 @@ fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
     let gear = crate::gear_drive::Gear {
         shape: crate::ir::ShapeId(0),
         operand: crate::ir::ShapeId(0),
-        module: 2.0,
-        pressure_angle: 30f64.to_radians(),
-        teeth: 24,
-        width: 6.0,
-        backlash: 0.0,
+        form: crate::gear::GearTeeth {
+            module: 2.0,
+            teeth: 24,
+            pressure_angle: 30f64.to_radians(),
+            width: 6.0,
+            helix_angle: 0.0,
+            backlash: 0.0,
+            ring: false,
+        },
     };
     let drive = GearDrive {
         gears: [gear; 2],

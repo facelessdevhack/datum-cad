@@ -733,6 +733,18 @@ pub enum ShapeKind {
         /// circle, both flanks together); `None`: not given, 0.
         backlash: Option<Quantity>,
     },
+    /// `ring_gear(module, teeth, pa, width, outer_d [, helix [, backlash]])`: a disc with involute teeth
+    /// that point inward, a space between two of them centred on `+X`. The other numbers as in
+    /// [`ShapeKind::Gear`]; its pitch circle lies inside it ([`crate::gear::GearTeeth`]).
+    RingGear {
+        module: Quantity,
+        teeth: Quantity,
+        pressure_angle: Quantity,
+        width: Quantity,
+        outer_diameter: Quantity,
+        helix_angle: Quantity,
+        backlash: Option<Quantity>,
+    },
     /// `union(a, b, ...)`.
     Union,
     /// `cut(base, tool)` — general boolean DIFFERENCE `base − tool`: the solid

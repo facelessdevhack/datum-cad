@@ -848,7 +848,7 @@ impl<'p, 'a, B: GeometryBackend> PartLowerer<'p, 'a, B> {
                 }
                 Ok(bodies)
             }
-            ShapeKind::Gear { .. } => Err(Fail::Freeze(
+            ShapeKind::Gear { .. } | ShapeKind::RingGear { .. } => Err(Fail::Freeze(
                 "an involute gear has no parametric feature form".to_string(),
             )),
             ShapeKind::ImportedSolid { .. } | ShapeKind::ImportedAssembly { .. } => Err(

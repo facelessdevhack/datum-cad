@@ -233,21 +233,18 @@ fn a_sector_gear_holds_as_far_as_its_teeth_go() {
     of(end - 1.0).passes();
     of(end + 1.0).fails(&["the tooth of the second gear"]);
     // To the last hundredth of a pitch: the flank of the first gear's tooth 2 pitches back runs along the line of
-    // contact from its own tip to that of the other tooth. Within the play the first gear may be half of it ahead.
+    // contact from its own tip to that of the other tooth. It touches with its back there: whichever of the two gears stands
+    // as the range says, the first one is not ahead of it then.
     let base = 10.0 * 20f64.to_radians().cos();
     let (angle, working) = (20f64.to_radians(), (2.0 * base / PLAIN.1).acos());
     let to_base = PI / 40.0 + angle.tan() - angle;
     let line = PLAIN.1 * working.sin();
     let last = to_base + working - (line - (121.0 - base * base).sqrt()) / base;
     let exact = 36.0 + last.to_degrees();
-    let half_play = PLAIN.1 * ((working.tan() - working) - (angle.tan() - angle)) / 10.05;
-    assert!(
-        (exact - end).abs() < 0.5 && half_play.to_degrees() > 0.15,
-        "{exact} {half_play}"
-    );
-    // (A pivot 0.004 mm beside its axis takes 0.07 deg more.)
-    of(exact - half_play.to_degrees() - 0.1).passes();
-    of(exact - 0.5 * half_play.to_degrees()).fails(&["the tooth of the second gear"]);
+    assert!((exact - end).abs() < 0.5, "{exact}");
+    // (A pivot 0.004 mm beside its axis takes 0.04 deg more.)
+    of(exact - 0.1).passes();
+    of(exact + 0.01).fails(&["the tooth of the second gear"]);
 }
 
 // Value: protects=the stretches of the pairs have to meet, not their average; fails_when=the ratio of the finished gears

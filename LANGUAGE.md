@@ -1554,7 +1554,8 @@ All take **positional arguments only**.
 | `insertion_channel_through(base, insert, entry_face, depth, clearance)` | `(Solid, Solid, FaceSet, Length, Length)` | `Solid` |
 | `swept_volume(solid, dx, dy, dz, travel[, clearance])` | `(Solid, n, n, n, Length[, Length])` | `Solid` |
 | `spur_gear(module, teeth, pressure_angle, width[, backlash])` | `(Length, Count, Angle, Length[, Length])` | `Solid` |
-| `helical_gear(module, teeth, pressure_angle, width, helix_angle)` | `(Length, Count, Angle, Length, Angle)` | `Solid` |
+| `helical_gear(module, teeth, pressure_angle, width, helix_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
+| `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` | `(Length, Count, Angle, Length, Length[, Angle[, Length]])` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_iso(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2248,7 +2249,21 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
   is what `center_distance`/`mesh` read. `backlash` (default 0) makes every tooth that much thinner, measured along
   the pitch circle and taken half from each flank; the pitch circle, the tips and the roots stay. Two gears at
   `center_distance` have the `backlash` of both as play (`rack_along` counts its own the same way). It is `0` …
-  `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most).
+  `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most). The teeth of a helical gear
+  turn by at most 440° over its width, one with fewer than 80 teeth by at most `35200° / teeth`: at a helix angle of 45°
+  that is a width of 307 modules (a `ring_gear` half as much; `E0404` names the most).
+- `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` is an internal gear: a disc of the
+  diameter `outer_d` from `z = 0` to `width` with teeth that point inward, their tips 1 module inside the pitch circle
+  (in a small ring on the base circle, inside which a tooth has no involute flank), their roots 1.25 modules outside.
+  `outer_d` must be more than `module · (teeth + 2.5)`. Use it, and not a `cut` with a `spur_gear`: that leaves no room
+  between the tips of one gear and the roots of the other.
+  - A **space** of the ring is on its `+X`, where a `spur_gear` has a tooth: `move(spur_gear(…), center_distance(ring,
+    planet), 0mm, 0mm)` stands in the ring's teeth without being turned. `center_distance` is the difference of the pitch
+    radii here. `connect` puts a gear inside its ring the same way, and a sun that meshes with that gear on the ring's
+    axis (name the ring first).
+  - A helical planet has the **same** `helix_angle` as its ring (two outer gears: the opposite one).
+  - The gear in it needs fewer teeth than the ring, at a pressure angle of 20° about 8 fewer, or their tips meet beside
+    the mesh.
 - `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
   (FDM) metric thread pair** with clearances taken from tested printable threads (M5×0.8 … M12×1.75).
   Both are the ISO 68-1 external profile (crest flat P/8, root radius H/6, minor d3) scaled
@@ -2325,7 +2340,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 | Builtin | Signature | Returns | Notes |
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
-| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | `E0312` if no derivable pitch diameter |
+| `center_distance(a, b)` | `(Solid, Solid)` | `Length` | the sum of the pitch radii, for a `ring_gear` and the gear inside it their difference; `E0312` if there is none |
 | `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: of that `datum assembly` proves that nothing collides, and the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |

@@ -85,3 +85,206 @@ fn two_thinned_gears_stand_apart_by_half_the_play_of_both_across_the_flanks() {
         );
     }
 }
+
+// Value: protects=a helical gear loses its `backlash` on the pitch circle too; fails_when=the last argument is
+// dropped for it; why_new=the argument is new; seam=the kernel's volume; no_claim=the flats between turned
+// copies of the outline (they take up to 0.03 mm, with and without `backlash`)
+#[test]
+fn a_helical_gear_is_thinned_like_a_spur_gear() {
+    let gear = |more: &str| format!("helical_gear(2mm, 18, 20deg, 6mm, 15deg{more})");
+    let whole = thickness_at(&gear(""), 18.0, 36.0);
+    let thinned = thickness_at(&gear(", 0.2mm"), 18.0, 36.0);
+    assert!(
+        (whole - thinned - 0.2).abs() < 1e-3,
+        "{whole} and {thinned}"
+    );
+}
+
+// Value: protects=a long helical gear has the volume of its section, however far its teeth turn (#702: 3.7 % were missing);
+// fails_when=the number of turned copies that it is drawn from stops growing with the twist; why_new=the cap was
+// 64 copies without a word; seam=the kernel's volume; no_claim=the flats between two copies 0.12 rad apart, which take
+// 0.12² / 6 of the section
+#[test]
+fn a_helical_gear_does_not_get_thinner_the_further_its_teeth_turn() {
+    // The section with the exact involute, integrated outside of datum.
+    for (gear, section, width) in [
+        (
+            "helical_gear(1mm, 10, 20deg, 150mm, 45deg)",
+            74.487699,
+            150.0,
+        ),
+        (
+            "helical_gear(1mm, 10, 20deg, 60mm, -45deg)",
+            74.487699,
+            60.0,
+        ),
+    ] {
+        let shapes = format!("    let g = {gear};\n    emit g;");
+        let got = measured(&shapes, &["volume(g) >= 1mm * 1mm * 1mm"])[0] / (section * width);
+        assert!((0.9965..1.0).contains(&got), "{gear}: {got}");
+    }
+}
+
+// Value: protects=a ring gear is the textbook's internal gear: volume (from the exact involute, integrated outside of
+// datum), teeth on the pitch circle, tips 1 module inside it, roots 1.25 outside; fails_when=the outline of the
+// opening is that of an outer gear, thinning makes its teeth thicker, or a small ring gets teeth below its base circle;
+// why_new=`ring_gear` is new; seam=the kernel's volume and distance; no_claim=how it meshes (below)
+#[test]
+fn a_ring_gear_has_the_teeth_of_the_textbook() {
+    for (gear, volume) in [
+        ("ring_gear(1mm, 60, 20deg, 6mm, 72mm)", 7413.135),
+        (
+            "ring_gear(1mm, 60, 20deg, 6mm, 72mm, 0deg, 0.2mm)",
+            7250.460,
+        ),
+        // Its tips stand on the base circle, 14.095 mm from the axis and not 14.
+        ("ring_gear(1mm, 30, 20deg, 6mm, 40mm)", 3263.956),
+        (
+            "ring_gear(1.5mm, 24, 25deg, 5mm, 50mm, 0deg, 0.1mm)",
+            4674.486,
+        ),
+    ] {
+        let shapes = format!("    let r = {gear};\n    emit r;");
+        let got = measured(&shapes, &["volume(r) >= 1mm * 1mm * 1mm"])[0];
+        assert!(
+            (volume - 1.0..=volume + 1e-3).contains(&got),
+            "{gear}: {got}, right is {volume}"
+        );
+    }
+    let whole = thickness_at("ring_gear(1mm, 60, 20deg, 6mm, 72mm)", 60.0, 60.0);
+    assert!((whole - PI / 2.0).abs() < 2e-3, "{whole}");
+    let thinned = thickness_at(
+        "ring_gear(1mm, 60, 20deg, 6mm, 72mm, 0deg, 0.2mm)",
+        60.0,
+        60.0,
+    );
+    assert!((whole - thinned - 0.2).abs() < 1e-4, "{thinned}");
+    let shapes = "    let r = ring_gear(1mm, 60, 20deg, 6mm, 72mm);\n    \
+        let core = cylinder(57.8mm, 6mm, z);\n    \
+        let finger = move(box(0.5mm, 0.02mm, 4mm), 30.7mm, -0.01mm, 1mm);\n    \
+        emit union(r, core, finger);";
+    let got = measured(
+        shapes,
+        &["clearance(r, core) >= 0mm", "clearance(r, finger) >= 0mm"],
+    );
+    for (got, right) in got.into_iter().zip([29.0 - 28.9, 31.25 - 31.2]) {
+        assert!(
+            (-1e-6..2e-3).contains(&(got - right)),
+            "{got}, right is {right}"
+        );
+    }
+}
+
+/// A planet of `teeth` teeth in a ring of 60 (module 1), a quarter of its tooth pitch further each time: what the kernel
+/// measures as `what(ring, planet)` at these four places. While the planet turns by `turn` about its own axis, that axis
+/// goes round the ring's, which stands still.
+fn in_the_ring(what: &str, ring: &str, planet: &str, teeth: u32) -> Vec<f64> {
+    let mut shapes = format!("    let r = {ring};\n    let p = {planet};\n");
+    let mut whats = Vec::new();
+    for k in 0..4 {
+        let teeth = f64::from(teeth);
+        let turn = 360.0 / teeth * f64::from(k) / 4.0;
+        shapes += &format!(
+            "    let p{k} = rotate(move(rotate(p, 0, 0, 1, {turn}deg), {}mm, 0mm, 0mm), 0, 0, 1, {}deg);\n",
+            (60.0 - teeth) / 2.0,
+            -turn * teeth / 60.0
+        );
+        whats.push(what.replace("(a, b)", &format!("(r, p{k})")));
+    }
+    shapes += "    emit union(r, p0, p1, p2, p3);";
+    let whats: Vec<&str> = whats.iter().map(String::as_str).collect();
+    measured(&shapes, &whats)
+}
+
+// Value: protects=a gear moved out by the difference of the pitch radii stands in the ring's teeth without being
+// turned, and the play is what both are thinned by; fails_when=a tooth and not a space of the ring is on +X, its pitch
+// circle lies elsewhere, or its flats dig into a gear without play; why_new=`ring_gear` is new; seam=the kernel's
+// distance and common volume; no_claim=few teeth between ring and planet (`gear::roll`)
+#[test]
+fn a_planet_rolls_in_the_ring_with_the_play_of_both() {
+    // Without play both flanks touch, and nothing is inside the other.
+    let ring = |more: &str| format!("ring_gear(1mm, 60, 20deg, 4mm, 72mm, 0deg{more})");
+    let planet = |more: &str| format!("spur_gear(1mm, 18, 20deg, 4mm{more})");
+    let without = "spur_gear(1mm, 24, 20deg, 4mm)";
+    for common in in_the_ring("interference(a, b) <= 1.0", &ring(""), without, 24) {
+        assert!(common < 1e-9, "{common}");
+    }
+    for (more, both) in [(["", ", 0.1mm"], 0.1), ([", 0.1mm", ", 0.15mm"], 0.25)] {
+        let right = both / 2.0 * 20f64.to_radians().cos();
+        for gap in in_the_ring(
+            "clearance(a, b) >= 0mm",
+            &ring(more[1]),
+            &planet(more[0]),
+            18,
+        ) {
+            assert!(
+                (-1e-4..3e-3).contains(&(gap - right)),
+                "{gap}, right is {right}"
+            );
+        }
+    }
+}
+
+// Value: protects=in a ring gears of the same hand mesh, and the flats of a twisted ring take from its teeth only;
+// fails_when=the ring turns the other way than a `helical_gear` of the same angle, or its flats stand in the planet's
+// way; why_new=`ring_gear` is new; seam=the kernel's distance and common volume; no_claim=how much play the flats add; between
+// two turned copies they stand up to 0.001 mm beside the exact teeth
+#[test]
+fn a_helical_planet_has_the_hand_of_its_ring() {
+    let ring = "ring_gear(1mm, 60, 20deg, 10mm, 72mm, 20deg, 0.1mm)";
+    let planet = |helix: &str| format!("helical_gear(1mm, 18, 20deg, 10mm, {helix})");
+    // Across the flanks the play is shorter by cos 20° and by the cosine of the helix on the base circle.
+    let on_base = (20f64.to_radians().tan() * 20f64.to_radians().cos()).atan();
+    let right = 0.05 * 20f64.to_radians().cos() * on_base.cos();
+    for gap in in_the_ring("clearance(a, b) >= 0mm", ring, &planet("20deg"), 18) {
+        assert!(
+            (-1e-3..2e-2).contains(&(gap - right)),
+            "{gap}, right is {right}"
+        );
+    }
+    for common in in_the_ring("interference(a, b) <= 1.0", ring, &planet("-20deg"), 18) {
+        assert!(common > 1.0, "{common}");
+    }
+}
+
+// Value: protects=`connect` puts a planet inside its ring and a sun inside the planets, teeth into spaces, whichever
+// of them is named first; fails_when=the planet lands outside or the sun outside the ring, or a tooth stands on a
+// tooth; why_new=`ring_gear` is new; seam=the kernel's distance; no_claim=trains bent by an even driven gear (W0420)
+#[test]
+fn connect_puts_ring_planet_and_sun_into_each_other() {
+    let machine = |order: &str| {
+        let src = format!(
+            "struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}
+            fn mesh_of(n: Count) -> GearMesh {{ return GearMesh {{ module: 1mm, pa: 20deg, teeth: n }}; }}
+            fn main() {{
+                process fdm;
+                let ring = ring_gear(1mm, 60, 20deg, 6mm, 72mm, 0deg, 0.1mm);
+                let planet = spur_gear(1mm, 18, 20deg, 6mm, 0.1mm);
+                let sun = spur_gear(1mm, 24, 20deg, 6mm, 0.1mm);
+                provide(ring.axis, mesh_of(60));
+                provide(planet.axis, mesh_of(18));
+                provide(sun.axis, mesh_of(24));
+                {order}
+                obligation(clearance(ring, planet) >= 0mm, fdm);
+                obligation(clearance(sun, planet) >= 0mm, fdm);
+                obligation(clearance(ring, sun) >= 0mm, fdm);
+            }}"
+        );
+        let r = compile(&src);
+        assert!(r.accepted(), "{:#?}", r.diagnostics);
+        let report = discharge(&r.design.unwrap(), &mut OcctBackend::new());
+        let got = report.results.iter().map(|r| r.measured.expect(&r.detail));
+        got.collect::<Vec<_>>()
+    };
+    // The play of two teeth thinned by 0.1 mm; the ring's tips 29 mm from the axis, the sun's 13 mm.
+    let play = 0.1 * 20f64.to_radians().cos();
+    for order in [
+        "connect(mesh(ring), mesh(planet)); connect(mesh(planet), mesh(sun)); emit assembly(ring, planet, sun);",
+        "connect(mesh(planet), mesh(ring)); connect(mesh(sun), mesh(planet)); emit assembly(planet, ring, sun);",
+    ] {
+        let got = machine(order);
+        for (got, right) in got.into_iter().zip([play, play, 16.0]) {
+            assert!((got - right).abs() < 5e-3, "{order}: {got}, right is {right}");
+        }
+    }
+}

@@ -9,13 +9,14 @@
 
 use crate::assembly::Transform;
 use crate::collide::{cross, dot, sub};
-use crate::gear::{gear_radii, involute_profile, GearRadii};
+use crate::gear::GearTeeth;
 use crate::ir::ShapeId;
 use crate::span::Span;
 
 pub(crate) mod flanks;
 pub mod meshing;
 pub(crate) mod parallel;
+pub(crate) mod planets;
 
 pub use crate::mechanism::gears::turns_with;
 
@@ -23,38 +24,42 @@ pub use crate::mechanism::gears::turns_with;
 /// by how far it moves the gear's farthest point.
 pub const ON_GEAR_MM: f64 = crate::path_rail::ON_RACK_MM;
 
-/// One gear of a `gear_drive`.
+/// One gear of a `gear_drive`, with the numbers it is drawn from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gear {
-    /// The `spur_gear`, before the moves that place it in its part.
+    /// The gear, before the moves that place it in its part.
     pub shape: ShapeId,
     /// The solid it was named by: a copy of a gear is told from the others by it.
     pub operand: ShapeId,
-    pub module: f64,
-    pub pressure_angle: f64,
-    pub teeth: u32,
-    pub width: f64,
-    /// How much thinner its teeth are, along the pitch circle.
-    pub backlash: f64,
+    pub form: GearTeeth,
+}
+
+impl std::ops::Deref for Gear {
+    type Target = GearTeeth;
+    fn deref(&self) -> &GearTeeth {
+        &self.form
+    }
 }
 
 impl Gear {
     pub fn pitch_radius(&self) -> f64 {
-        self.module * f64::from(self.teeth) / 2.0
+        self.radii().pitch
     }
 
-    pub fn radii(&self) -> GearRadii {
-        gear_radii(self.module, self.teeth, self.pressure_angle)
-    }
-
-    /// Its outline as it is drawn.
-    pub fn profile(&self) -> Vec<(f64, f64)> {
-        involute_profile(self.module, self.teeth, self.pressure_angle, self.backlash)
-    }
-
-    /// The farthest point of the gear from its frame's origin.
+    /// The farthest point of its teeth from its frame's origin.
     pub fn reach(&self) -> f64 {
-        (self.pitch_radius() + self.module).hypot(self.width)
+        let radii = self.radii();
+        radii.addendum.max(radii.dedendum).hypot(self.width)
+    }
+
+    /// Its teeth as every pair counts them alike: those of a ring gear are negative.
+    pub(crate) fn count(&self) -> f64 {
+        let teeth = f64::from(self.teeth);
+        if self.ring {
+            -teeth
+        } else {
+            teeth
+        }
     }
 }
 
@@ -92,6 +97,42 @@ impl Pitch {
 }
 
 impl GearDrive {
+    /// What the numbers of the two gears say by themselves, however they stand: why no such gears mesh.
+    pub(crate) fn unlike(&self) -> Option<String> {
+        let [a, b] = &self.gears;
+        let differ = |x: f64, y: f64| (x - y).abs() > 1e-9;
+        if differ(a.module, b.module) || differ(a.pressure_angle, b.pressure_angle) {
+            let show = |g: &Gear| {
+                let angle = g.pressure_angle.to_degrees();
+                format!(
+                    "module {}mm, {angle:.3}°",
+                    crate::calibration::fmt_mm(g.module)
+                )
+            };
+            return Some(format!(
+                "the first gear has {}, the second {}: gears that mesh have the same module and pressure angle",
+                show(a),
+                show(b)
+            ));
+        }
+        let (ring, inside) = match (a.ring, b.ring) {
+            (false, false) => return None,
+            (true, true) => {
+                return Some(
+                    "both gears are ring gears: a ring gear meshes with a gear inside it".into(),
+                )
+            }
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+        };
+        (inside.teeth >= ring.teeth).then(|| {
+            format!(
+                "a gear with {} teeth does not go into a ring gear with {}: it has to have fewer",
+                inside.teeth, ring.teeth
+            )
+        })
+    }
+
     /// Where the gears touch, their own frames at `frames` in one common frame. `None`: nowhere, whichever way
     /// they turn.
     pub(crate) fn pitch(&self, frames: &[Transform; 2]) -> Option<Pitch> {
