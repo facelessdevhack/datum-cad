@@ -201,3 +201,24 @@ fn a_rack_in_two_parts_has_the_teeth_of_both() {
     let said = teeth_of(&alone);
     assert_eq!(said.status, Status::Fail, "{}", said.detail);
 }
+
+// Value: protects=the pinion turns as it rolls, the right way and as far as the rack goes, so that the teeth it needs are asked
+// for and no others; fails_when=it turns the other way or another amount; why_new=a pinion with a part of its teeth is right
+// where the rest does not come to the rack; seam=check_motion
+#[test]
+fn the_teeth_of_the_pinion_that_come_to_the_rack_are_asked_for() {
+    // The rack stands at +90 deg and goes 9.5 mm one way and 1 mm the other, which turns the pinion by 108.9 deg to the left
+    // and 11.5 to the right. A tooth touches while its middle is within 9 + 24.65 deg of the rack: that of 126 deg to the
+    // right of it is needed, that of 126 to the left is not.
+    let without = |angle: &str| {
+        let tooth = format!("move(rotate(move(box(2.5mm, 2.4mm, 5mm), 3.9mm, -1.2mm, -0.5mm), 0, 0, 1, {angle}), at, 2.85mm, 4mm)");
+        let source = JAW
+            .replace("RACK", "rack")
+            .replace("PINION", &format!("cut(gear, {tooth})"));
+        teeth_of(&source.replace("-9.5mm, 9.5mm", "-9.5mm, 1mm"))
+    };
+    let said = without("324deg");
+    assert_eq!(said.status, Status::Fail, "{}", said.detail);
+    let said = without("216deg");
+    assert_eq!(said.status, Status::Pass, "{}", said.detail);
+}
