@@ -5,8 +5,9 @@
 //!
 //! Both bodies are seen from the one that carries the two lines. A direction `n` that stays put there keeps a triangle of
 //! the one from a triangle of the other as long as `n·x − n·y > 0` for all their points `x` and `y`. For one pair of points
-//! that is a function of the time whose second derivative is at most some `m`, so over a stretch of `h` either way it is
-//! nowhere less than the smaller of its two ends less `m·h²/2`. Its ends and its second derivative are LINEAR in `x` and in
+//! that is a function of the time whose second derivative is at most some `m`: the largest that it takes, or zero where
+//! that is greater. So over a stretch of `h` either way it is nowhere less than the smaller of its two ends less
+//! `m·h²/2`. Its ends and its second derivative are LINEAR in `x` and in
 //! `y`: over a triangle or a box they are least and greatest at a corner. That holds for all points at once, so what is
 //! worked out from the corners is a lower bound of the gap, at any time of the stretch, whichever `n` is taken; a bad one
 //! only proves less. The real surface lies within [`CollisionMesh::reach`] of the triangles and goes along with them.
@@ -343,6 +344,45 @@ mod tests {
         );
         assert_eq!(least_gap((&cube, &roof), turning, 0.5, (0.0, 1.0)), None);
         assert!(least_gap((&cube, &roof), turning, 0.02, (0.0, 1.0)).is_some());
+    }
+
+    // Value: protects=the allowance for the bend is whole, where the nearest pose is in the middle of the stretch;
+    // fails_when=the allowance or the second derivative in the middle is taken half; why_new=the chance cases had room to
+    // spare; seam=least_gap
+    #[test]
+    fn a_corner_that_is_nearest_in_the_middle_is_not_told_farther() {
+        // The edge of a cube on a circle of `r` mm passes a wall `d` mm outside it: `d + r (1 - cos s)`, `d` in the middle.
+        let told = |r: f64, d: f64, half: f64| {
+            let turn =
+                Transform::rotation(0.0, 0.0, 1.0, std::f64::consts::FRAC_PI_4).expect("an axis");
+            let cube = block([-1.0; 3], [1.0; 3]).moved(&Transform {
+                trans: [r - 2f64.sqrt(), 0.0, 0.0],
+                ..turn
+            });
+            let wall = block([r + d, -30.0, -2.0], [r + d + 1.0, 30.0, 2.0]);
+            let turning = [
+                Turning {
+                    at: [0.0; 3],
+                    by: [0.0, 0.0, 1.0],
+                },
+                STILL,
+            ];
+            least_gap((&cube, &wall), turning, half, (0.0, 10.0))
+        };
+        // Half of the allowance would tell 0.032 mm here.
+        let told_here = told(10.0, 0.01, 0.1).expect("apart");
+        assert!(told_here <= 0.01 + 1e-9, "{told_here}");
+        let mut seed = 0x9E37_79B9_7F4A_7C15;
+        for case in 0..300 {
+            let r = random(&mut seed, 5.0, 50.0);
+            let half = random(&mut seed, 0.02, 0.1);
+            let d = r * half * half * half + random(&mut seed, 0.001, 0.02);
+            let told = told(r, d, half).expect("apart");
+            assert!(
+                told <= d + 1e-9,
+                "{case}: {told} is told, {d} is seen: {r} {half}"
+            );
+        }
     }
 
     // Value: protects=what the real surface may stand out over its triangles is taken off; fails_when=a mesh is taken for
