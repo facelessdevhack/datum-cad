@@ -910,10 +910,14 @@ pub(crate) fn render(
         for d in &eq.drivers {
             let mut said = String::new();
             let unit = if d.rotational { "N·mm" } else { "N" };
-            let effort = d.effort.value().map_or_else(
-                || "indeterminate effort".to_string(),
-                |v| format!("{v:.6} {unit}"),
-            );
+            use datum_core::spring_statics::Effort as Holding;
+            let effort = match d.effort {
+                Holding::Unique(v) => format!("{v:.6} {unit}"),
+                Holding::Sides([a, b]) => {
+                    format!("{a:.6} {unit} from lower s, {b:.6} {unit} from higher s")
+                }
+                Holding::Indeterminate => "indeterminate effort".to_string(),
+            };
             said += &format!("drive #{}: {effort}", d.joint);
             for sweep in &motion.sweeps {
                 for bound in &sweep.statics {

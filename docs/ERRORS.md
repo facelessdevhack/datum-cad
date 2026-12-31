@@ -3735,8 +3735,10 @@ a spin reaction, and a dovetail cannot supply a withdrawal-axis reaction.
 Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
 Statics transmits loads through gear trains and racks. It refuses a linkage loop
-through a train joint and an extra hold on a follower. The loop can supply a
-second load path, and two holds can share a torque in unknown proportions.
+that constrains a train joint and an extra hold on a follower. A second
+coaxial pivot or round slide between the same rigid bodies leaves the shaft
+free to turn. A keyed rail or an offset pivot constrains the turn. Two holds
+can share a torque in unknown proportions.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent
 load path or model separating contact with a rail or pivot and a separate

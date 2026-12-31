@@ -288,6 +288,19 @@ impl PartialEq for LocusCache {
 }
 
 impl RackDrive {
+    /// The carriage and pinion edges in this assembly, in that order.
+    pub(crate) fn edges<'a>(
+        &self,
+        design: &Design,
+        graph: &'a crate::assembly::AssemblyGraph,
+    ) -> [Option<&'a crate::assembly::AssemblyEdge>; 2] {
+        [self.rail_joint, self.pivot_joint].map(|j| graph.joint_edge(design, j))
+    }
+
+    pub(crate) fn in_graph(&self, design: &Design, graph: &crate::assembly::AssemblyGraph) -> bool {
+        matches!(self.edges(design, graph), [Some(_), Some(_)])
+    }
+
     /// The pinion's pitch radius `m · z / 2` (mm).
     pub fn pitch_radius(&self) -> f64 {
         self.module * f64::from(self.teeth) / 2.0

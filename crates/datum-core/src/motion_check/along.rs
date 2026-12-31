@@ -20,7 +20,7 @@ use super::{corner_travel, MOTION_STEP_MM, RESOLVED};
 use crate::assembly::{interface_member_frame, AssemblyEdge, AssemblyGraph, Transform};
 use crate::geom::BBox;
 use crate::ir::{Design, MechKind};
-use crate::mechanism::gears::{gcd, Coupling};
+use crate::mechanism::gears::{gcd, Coupling, Rate};
 use crate::mechanism::FastWalk;
 use crate::path_rail::PathRailSpec;
 
@@ -91,8 +91,7 @@ struct Spin {
     joint: usize,
     /// The farthest that any point it carries gets from its axis, whatever the pivots further out do (mm).
     arm: f64,
-    run: f64,
-    bend: f64,
+    rate: Rate,
     /// Several racks turn it: it may turn back on a bend, which its ends do not show.
     mixed: bool,
     /// How many turns it makes for one of the pivot that is driven, exactly: a fraction with nothing left to divide by.
@@ -100,12 +99,11 @@ struct Spin {
 }
 
 impl Spin {
-    fn of(joint: usize, (run, bend): (f64, f64), mixed: bool) -> Spin {
+    fn of(joint: usize, rate: Rate, mixed: bool) -> Spin {
         Spin {
             joint,
             arm: 0.0,
-            run,
-            bend,
+            rate,
             mixed,
             turns: None,
         }
@@ -381,7 +379,11 @@ impl<'a> Driven<'a> {
         // move otherwise.
         for (r, met) in [(m, false), (other, true)] {
             for spin in &r.spins[common..] {
-                let turn = span.run * spin.run + swing(span.turning, spin.bend);
+                let turn = if span.turning.is_finite() {
+                    spin.rate.over(span.run, span.turning)
+                } else {
+                    f64::INFINITY
+                };
                 let arm = if met { spin.arm + out.travel } else { spin.arm };
                 let swung = swing(turn, arm);
                 out.travel += swung;
@@ -485,10 +487,20 @@ impl Turned {
             return None;
         }
         if k == self.j {
-            return Some(Spin::of(k, (1.0, 0.0), false).exactly((1, 1)));
+            return Some(
+                Spin::of(
+                    k,
+                    Rate {
+                        run: 1.0,
+                        bend: 0.0,
+                    },
+                    false,
+                )
+                .exactly((1, 1)),
+            );
         }
         if self.is_still(k) {
-            return Some(Spin::of(k, (0.0, 0.0), false).exactly((0, 1)));
+            return Some(Spin::of(k, Rate::default(), false).exactly((0, 1)));
         }
         let c = self.coupling(k)?;
         let rate = c.rate(design, self.j, &|s| self.is_still(s))?;
@@ -540,16 +552,12 @@ impl Turned {
     }
 }
 
-pub(super) fn fastest(
-    design: &Design,
-    graph: &AssemblyGraph,
-    j: usize,
-) -> crate::mechanism::gears::Rate {
+pub(super) fn fastest(design: &Design, graph: &AssemblyGraph, j: usize) -> Rate {
     if graph.gears.is_empty() {
-        return crate::mechanism::gears::Rate::default();
+        return Rate::default();
     }
     let walk = FastWalk::led_by(design, graph, &crate::mechanism::drawn(design), &[j]);
-    walk.fastest(design, j)
+    walk.fastest(design, j, |_| true)
 }
 
 impl<'a> PathSweep<'a> {
@@ -809,17 +817,17 @@ impl<'a> PathSweep<'a> {
     /// How many turns the fastest pivot between `m` and `other` makes at most while the driven coordinate goes from `u0` to
     /// `u1` (`0`: not known).
     pub(super) fn turns(&self, m: usize, other: usize, [u0, u1]: [f64; 2]) -> f64 {
-        let far = |s: &Spin, span: &Span| match s.bend == 0.0 {
-            true => s.run * span.run,
-            false => s.run * span.run + s.bend * span.turning,
-        };
         let fastest = || {
             let (driven, span) = self.driven.as_ref().zip(self.span(u0, u1))?;
             let rider = |m: usize| driven.riders.get(m)?.as_ref();
             let (m, other) = (rider(m)?, rider(other)?);
             let common = m.common(other);
             let spins = m.spins[common..].iter().chain(&other.spins[common..]);
-            Some(spins.map(|s| far(s, &span)).fold(0.0, f64::max))
+            Some(
+                spins
+                    .map(|s| s.rate.over(span.run, span.turning))
+                    .fold(0.0, f64::max),
+            )
         };
         fastest().unwrap_or(0.0) / std::f64::consts::TAU
     }

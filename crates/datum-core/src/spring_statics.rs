@@ -84,6 +84,8 @@ pub struct AppliedLoad {
 pub enum Effort {
     /// A unique scalar in the local balance equations.
     Unique(f64),
+    /// At a path join, the limits from lower and higher arc length, respectively.
+    Sides([f64; 2]),
     /// The geometry can settle with a non-unique allocation of the reactions.
     Indeterminate,
 }
@@ -93,7 +95,7 @@ impl Effort {
     pub fn value(self) -> Option<f64> {
         match self {
             Self::Unique(v) => Some(v),
-            Self::Indeterminate => None,
+            Self::Indeterminate | Self::Sides(_) => None,
         }
     }
 }
@@ -196,17 +198,34 @@ impl Equilibrium {
     }
 }
 
+/// A held follower must be checked even if every joint has an `at`.
+fn spring_balance(design: &Design, graph: Option<&AssemblyGraph>) -> bool {
+    if !design.spring_sites.iter().any(|s| is_elastic(design, s)) {
+        return false;
+    }
+    let Some(graph) = graph else {
+        return !design.gear_drives.is_empty()
+            || !design.rack_drives.is_empty()
+            || design.mech_joints.iter().any(|m| m.at.is_none());
+    };
+    graph.gears.iter().any(|s| s.members().is_some())
+        || design.rack_drives.iter().any(|d| d.in_graph(design, graph))
+        || graph.edges.iter().any(|edge| {
+            design
+                .connectors
+                .get(edge.connector)
+                .and_then(|c| c.kind.mech_joint())
+                .and_then(|j| design.mech_joints.get(j))
+                .is_some_and(|j| j.at.is_none())
+        })
+}
+
 /// Whether any root can need statics. Fully prescribed Phase 1 mechanisms
 /// without Phase 2 declarations keep their geometric pose and legacy checks.
 pub fn requested(design: &Design) -> bool {
     !design.spring_stops.is_empty()
         || !design.applied_loads.is_empty()
-        || (design
-            .spring_sites
-            .iter()
-            .any(|site| is_elastic(design, site))
-            && (!design.gear_drives.is_empty()
-                || design.mech_joints.iter().any(|j| j.at.is_none())))
+        || spring_balance(design, None)
         || design.obligations.iter().any(|o| {
             o.predicate
                 .as_ref()
@@ -272,6 +291,12 @@ pub fn drive_joint(
         rotational,
         span,
     )
+    .map(|selected| selected.map(|drive| drive.joint))
+}
+
+struct Drive {
+    joint: usize,
+    carriage: Option<usize>,
 }
 
 fn resolve_drive(
@@ -282,7 +307,7 @@ fn resolve_drive(
     b: usize,
     rotational: bool,
     span: Span,
-) -> Result<Option<usize>, Diagnostic> {
+) -> Result<Option<Drive>, Diagnostic> {
     let frames = [a, b].map(|interface| PartFrame { interface, span });
     let owners = frames.map(|frame| bindings.owner(frame));
     if owners.contains(&Owner::Missing) {
@@ -312,7 +337,7 @@ fn resolve_drive(
                 && design
                     .rack_drives
                     .iter()
-                    .any(|d| d.rail_joint == j && graph.joint_edge(design, d.pivot_joint).is_some())
+                    .any(|d| d.rail_joint == j && d.in_graph(design, graph))
         };
         (c.b == second && (c.a == first || track())).then_some(j)
     });
@@ -334,8 +359,13 @@ fn resolve_drive(
             "E0841",
         ));
     };
-    if spec.kind == MechKind::Rest || (spec.at.is_none() && driven_rack(design, graph, j).is_none())
-    {
+    let carriage = design.rack_drives.iter().find_map(|d| {
+        (d.pivot_joint == j
+            && design.mech_joints.get(d.rail_joint)?.at.is_some()
+            && d.in_graph(design, graph))
+        .then_some(d.rail_joint)
+    });
+    if spec.kind == MechKind::Rest || (spec.at.is_none() && carriage.is_none()) {
         return Err(diagnostic(
             "the drive metric requires a rail, slide or pivot with an explicit at",
             "E0841",
@@ -347,16 +377,7 @@ fn resolve_drive(
             "E0846",
         ));
     }
-    Ok(Some(j))
-}
-
-fn driven_rack(design: &Design, graph: &AssemblyGraph, pinion: usize) -> Option<usize> {
-    design.rack_drives.iter().find_map(|d| {
-        (d.pivot_joint == pinion
-            && design.mech_joints.get(d.rail_joint)?.at.is_some()
-            && graph.joint_edge(design, d.rail_joint).is_some())
-        .then_some(d.rail_joint)
-    })
+    Ok(Some(Drive { joint: j, carriage }))
 }
 
 fn at_frames(
@@ -730,9 +751,9 @@ fn solve_root(
         let Some((a, b, rotational)) = drive_metric(p.metric) else {
             continue;
         };
-        if let Some(j) = resolve_drive(design, graph, bindings, a, b, rotational, p.span)? {
-            if let Some(rail) = driven_rack(design, graph, j) {
-                pinions.insert((j, rail));
+        if let Some(drive) = resolve_drive(design, graph, bindings, a, b, rotational, p.span)? {
+            if let Some(rail) = drive.carriage {
+                pinions.insert((drive.joint, rail));
             }
             source.get_or_insert((
                 p.span,
@@ -745,21 +766,7 @@ fn solve_root(
             ));
         }
     }
-    let passive = graph.edges.iter().any(|edge| {
-        design
-            .connectors
-            .get(edge.connector)
-            .and_then(|c| c.kind.mech_joint())
-            .and_then(|j| design.mech_joints.get(j))
-            .is_some_and(|j| j.at.is_none())
-    });
-    if source.is_none()
-        && ((!passive && !graph.gears.iter().any(|s| s.members().is_some()))
-            || !design
-                .spring_sites
-                .iter()
-                .any(|site| is_elastic(design, site)))
-    {
+    if source.is_none() && !spring_balance(design, Some(graph)) {
         return Ok(None);
     }
     let mut springs = Vec::new();
@@ -817,8 +824,20 @@ fn solve_root(
     let Some((span, frames)) = source else {
         return Ok(None);
     };
-    let walk = StaticsWalk::new(design, graph, overrides, span)?;
-    let observed = observed_coordinates(&walk, graph.parts.len(), &springs, &stops, &loads);
+    let mut watched = vec![false; graph.parts.len()];
+    let members = springs
+        .iter()
+        .flat_map(|s| s.sites)
+        .chain(stops.iter().flat_map(|s| s.sites))
+        .chain(loads.iter().map(|l| l.site))
+        .map(|site| site.member);
+    for m in members {
+        if let Some(w) = watched.get_mut(m) {
+            *w = true;
+        }
+    }
+    let walk = StaticsWalk::new(design, graph, overrides, span, &watched)?;
+    let observed = observed_coordinates(&walk, &watched, &springs);
     #[cfg(test)]
     let observed = {
         tests::UNOBSERVED.with(|u| u.set(observed.iter().filter(|o| !**o).count()));
@@ -833,6 +852,7 @@ fn solve_root(
         graph,
         walk: &walk,
         observed: &observed,
+        pinions: &pinions,
         springs,
         stops,
         loads,
@@ -852,17 +872,7 @@ fn solve_root(
     if result.is_err() && model.sample_budget.get() == 0 {
         return Err(model.error("statics exhausted its bounded sampling budget", "E0842"));
     }
-    let mut eq = result?;
-    for (joint, rail) in pinions {
-        let torque = model.pinion_torque(&eq, joint, rail);
-        eq.drivers.push(DriverEffort {
-            joint,
-            component: 0,
-            rotational: true,
-            effort: torque.map_or(Effort::Indeterminate, Effort::Unique),
-        });
-    }
-    Ok(Some(eq))
+    result.map(Some)
 }
 
 /// Per statics coordinate (joint coordinates, then virtual ones): whether a sample's
@@ -871,32 +881,14 @@ fn solve_root(
 /// ([`mechanism::StaticsWalk::observes`]); a pivot spring's wind also reads its joint's
 /// coordinate itself. An unobserved coordinate (a part set down on a `rest` that nothing
 /// else touches, say) moves only members no measured number reads.
-fn observed_coordinates(
-    walk: &StaticsWalk,
-    parts: usize,
-    springs: &[Elastic],
-    stops: &[Stop],
-    loads: &[Load],
-) -> Vec<bool> {
-    let mut watched = vec![false; parts];
-    let members = springs
-        .iter()
-        .flat_map(|s| s.sites)
-        .chain(stops.iter().flat_map(|s| s.sites))
-        .chain(loads.iter().map(|l| l.site))
-        .map(|site| site.member);
-    for m in members {
-        if let Some(w) = watched.get_mut(m) {
-            *w = true;
-        }
-    }
+fn observed_coordinates(walk: &StaticsWalk, watched: &[bool], springs: &[Elastic]) -> Vec<bool> {
     let pivots: Vec<usize> = springs
         .iter()
         .filter_map(|s| s.pivot.map(|(j, _)| j))
         .collect();
     (0..walk.coordinates.len() + walk.virtual_count)
         .map(|i| {
-            walk.observes(i, &watched)
+            walk.observes(i, watched)
                 || walk
                     .coordinates
                     .get(i)
@@ -914,6 +906,8 @@ struct Model<'a> {
     walk: &'a StaticsWalk,
     /// [`observed_coordinates`] of this model.
     observed: &'a [bool],
+    /// Requested (pinion, carriage) joint numbers.
+    pinions: &'a BTreeSet<(usize, usize)>,
     springs: Vec<Elastic>,
     stops: Vec<Stop>,
     loads: Vec<Load>,
@@ -1247,31 +1241,6 @@ impl Model<'_> {
         (v + h != v && v - h != v).then_some(h)
     }
 
-    /// Equivalent motor effort at the free pinion, F ds = T dφ.
-    fn pinion_torque(&self, eq: &Equilibrium, joint: usize, rail: usize) -> Option<f64> {
-        let force = eq
-            .drivers
-            .iter()
-            .find(|d| d.joint == rail)?
-            .effort
-            .value()?;
-        let index = self
-            .walk
-            .coordinates
-            .iter()
-            .position(|&jc| jc == (rail, 0))?;
-        let h = self.step(index, *eq.pose.coords.get(rail)?.first()?)?;
-        let angle = |ds| {
-            let mut q = eq.pose.coords.clone();
-            *q.get_mut(rail)?.first_mut()? += ds;
-            self.walk.couple(self.design, &mut q);
-            q.get(joint)?.first().copied()
-        };
-        let slope = (angle(h)? - angle(-h)?) / (2.0 * h);
-        let torque = force / slope;
-        (slope.abs() > RANK_TOL && torque.is_finite()).then_some(torque)
-    }
-
     fn max_turn(&self, x: &[f64], axis: &[f64]) -> f64 {
         if !self.walk.geared() {
             return 0.0;
@@ -1285,6 +1254,16 @@ impl Model<'_> {
     }
 
     fn difference(&self, base: &[Vec<f64>], x: &[f64], sample: &Sample) -> Option<Linearization> {
+        self.difference_beside(base, x, sample, false)
+    }
+
+    fn difference_beside(
+        &self,
+        base: &[Vec<f64>],
+        x: &[f64],
+        sample: &Sample,
+        before: bool,
+    ) -> Option<Linearization> {
         let mut out = Linearization::new(
             x.len(),
             sample.constraints.len(),
@@ -1337,6 +1316,17 @@ impl Model<'_> {
                 }
                 continue;
             }
+            let joint = self.walk.coordinates.get(j).map(|p| p.0);
+            let rail = joint
+                .filter(|_| self.walk.geared())
+                .and_then(|k| crate::path_rail::of_joint(self.design, k));
+            let ([lo, hi], join) = rail.map_or(([-h, h], false), |r| {
+                r.frames.0.difference(r.shown(v), h, before)
+            });
+            out.at_join |= join;
+            if v + hi == v + lo {
+                return None;
+            }
             // Each column moves one coordinate from `sample` (taken at `x`).
             // (`expand` skips a coordinate without a slot; so does this.)
             let mut moved = |value: f64| {
@@ -1381,13 +1371,23 @@ impl Model<'_> {
                     };
                     debug_assert!(same, "incremental statics sample differs at coordinate {j}");
                 }
+                let turns = self
+                    .pinions
+                    .iter()
+                    .filter(|p| Some(p.1) == joint)
+                    .map(|&(pinion, _)| Some((pinion, *q.get(pinion)?.first()?)))
+                    .collect::<Option<Vec<_>>>()?;
                 *perturbed.get_mut(j)? = v;
                 slot(&mut q, v);
-                out
+                Some((out?, turns))
             };
-            let plus = moved(v + h)?;
-            let minus = moved(v - h)?;
+            let (plus, high) = moved(v + hi)?;
+            let (minus, low) = moved(v + lo)?;
+            let h = (hi - lo) / 2.0;
             let derivative = |a, b| (a - b) / (2.0 * h);
+            for ((pinion, p), (_, m)) in high.into_iter().zip(low) {
+                out.pinions.insert(pinion, derivative(p, m));
+            }
             for ((p, m), row) in plus
                 .constraints
                 .iter()
@@ -2208,6 +2208,54 @@ struct Report {
 }
 
 impl Model<'_> {
+    fn drivers(
+        &self,
+        sample: &Sample,
+        diff: &Linearization,
+        system: &System<'_>,
+        all: &System<'_>,
+    ) -> Vec<DriverEffort> {
+        let mut drivers: Vec<_> = sample
+            .constraints
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (kind, _))| {
+                let StaticsConstraint::Driver { joint, component } = *kind else {
+                    return None;
+                };
+                let rotational = self.design.mech_joints.get(joint)?.kind.is_angular();
+                let effort = if all.basis.unique(&all.rows, i) {
+                    Effort::Unique(*system.multipliers.get(i)?)
+                } else {
+                    Effort::Indeterminate
+                };
+                Some(DriverEffort {
+                    joint,
+                    component,
+                    rotational,
+                    effort,
+                })
+            })
+            .collect();
+
+        // F ds = T dφ, with the same two samples as the force balance.
+        for &(joint, rail) in self.pinions {
+            let torque = || {
+                let force = drivers.iter().find(|d| d.joint == rail)?.effort.value()?;
+                let slope = *diff.pinions.get(&joint)?;
+                let value = force / slope;
+                (slope.abs() > RANK_TOL && value.is_finite()).then_some(value)
+            };
+            drivers.push(DriverEffort {
+                joint,
+                component: 0,
+                rotational: true,
+                effort: torque().map_or(Effort::Indeterminate, Effort::Unique),
+            });
+        }
+        drivers
+    }
+
     /// `seed`: the sample and difference already taken at exactly `x` (from `ramp.base`),
     /// whose couples were checked — the same numbers this evaluation would produce, so only
     /// charged again.
@@ -2355,28 +2403,24 @@ impl Model<'_> {
                 bounds,
             });
         }
-        let drivers = sample
-            .constraints
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (kind, _))| {
-                let StaticsConstraint::Driver { joint, component } = *kind else {
-                    return None;
+        let mut drivers = self.drivers(sample, diff, &system, &all);
+        if diff.at_join {
+            let left = self
+                .difference_beside(ramp.base, x, sample, true)
+                .ok_or_else(|| fail("the incoming rack effort could not be evaluated"))?;
+            let balance = |contacts| {
+                System::new(sample, &left, contacts, &left.gradient, true)
+                    .ok_or_else(|| fail("the incoming rack effort could not be balanced"))
+            };
+            let from_left = self.drivers(sample, &left, &balance(&working)?, &balance(&touching)?);
+            for (drive, other) in drivers.iter_mut().zip(from_left) {
+                drive.effort = match (other.effort.value(), drive.effort.value()) {
+                    (Some(a), Some(b)) if a == b => Effort::Unique(a),
+                    (Some(a), Some(b)) => Effort::Sides([a, b]),
+                    _ => Effort::Indeterminate,
                 };
-                let rotational = self.design.mech_joints.get(joint)?.kind.is_angular();
-                let effort = if all.basis.unique(&all.rows, i) {
-                    Effort::Unique(*system.multipliers.get(i)?)
-                } else {
-                    Effort::Indeterminate
-                };
-                Some(DriverEffort {
-                    joint,
-                    component,
-                    rotational,
-                    effort,
-                })
-            })
-            .collect();
+            }
+        }
 
         let loaded_flexure_drives = self
             .walk
@@ -2735,9 +2779,14 @@ impl Model<'_> {
         let ambiguous = || {
             self.error("a neutral direction changes a spring, stop, load, or closure; prescribe the driver or add a restoring load path", "E0843")
         };
-        for step in [-0.1, -0.01, 0.01, 0.1] {
+        // Check the input scale too: a faster observed shaft can mask
+        // changes of work on a slower one at the follower's probe scale.
+        let rate = self.max_turn(x, mode).max(1.0);
+        let steps = [-0.1, -0.01, 0.01, 0.1];
+        let input = steps.into_iter().filter(|_| rate > 1.0);
+        for step in steps.map(|s| s / rate).into_iter().chain(input) {
             let mut q = x.to_vec();
-            add_scaled(&mut q, mode, step / self.max_turn(x, mode).max(1.0));
+            add_scaled(&mut q, mode, step);
             let trial = self
                 .sample_near(ramp.base, &q, (x, base))
                 .ok_or_else(ambiguous)?;
@@ -2909,15 +2958,14 @@ mod tests {
         (design, graph)
     }
 
-    #[test]
-    fn four_tenfold_stages_need_a_smaller_step() {
+    fn tenfold(stages: u32, at: &str, load: &str) -> String {
         let mut source = String::from(
             "struct Seat { d: Length }
              fn main() {
                 process fdm;
                 let frame = box(500mm, 20mm, 5mm);",
         );
-        for i in 0..=4 {
+        for i in 0..=stages {
             let x = 110.1 * f64::from(i);
             source +=
                 &format!("let pin{i} = move(cylinder(4mm, 45mm, datum_z()), {x}mm, 0mm, 0mm);");
@@ -2927,7 +2975,7 @@ mod tests {
                     "let small{i} = move(rotate(spur_gear(1mm, 20, 20deg, 6mm), 0,0,1,9deg), {x}mm,0mm,{z}mm);"
                 );
             }
-            if i < 4 {
+            if i < stages {
                 let z = 6 * i;
                 source += &format!(
                     "let big{i} = move(spur_gear(1mm, 200, 20deg, 6mm), {x}mm,0mm,{z}mm);"
@@ -2935,10 +2983,10 @@ mod tests {
             }
             let wheel = match i {
                 0 => "big0".into(),
-                4 => "small4".into(),
+                n if n == stages => format!("small{i}"),
                 _ => format!("fuse(small{i},big{i})"),
             };
-            let at = if i == 0 { ", -1deg, 1deg, 0deg" } else { "" };
+            let at = if i == 0 { at } else { "" };
             source += &format!(
                 "let wheel{i} = {wheel};
                  pivot(provide(frame.p{i}, Seat {{ d: 4mm }}, pin{i}),
@@ -2948,9 +2996,56 @@ mod tests {
                 source += &format!("gear_drive(big{}, small{i});", i - 1);
             }
         }
-        source += "load(provide(wheel4.tip, Seat { d: 1mm }, pin4),
-                        (0N,0N,0N), (0N*1mm,0N*1mm,-1N*1mm));
-                   emit assembly(frame,wheel0,wheel1,wheel2,wheel3,wheel4); }";
+        let wheels = (0..=stages)
+            .map(|i| format!(",wheel{i}"))
+            .collect::<String>();
+        format!("{source}{load} emit assembly(frame{wheels}); }}")
+    }
+
+    #[test]
+    fn unloaded_speedup_preserves_input_stiffness() {
+        // U = -Fx * 10 cos(q). U''(0) = 10 Fx N·mm/rad, independently of
+        // how many unloaded gears spin downstream.
+        for stages in [6, 5, 4, 7, 8] {
+            for sign in [-1, 1] {
+                let load = format!(
+                    "load(provide(wheel0.tip, Seat {{ d: 1mm }},
+                    move(pin0,10mm,0mm,0mm)), ({sign}N,0N,0N));"
+                );
+                let report = crate::pipeline::compile(&tenfold(stages, ", -1deg, 1deg", &load));
+                if sign < 0 {
+                    assert!(
+                        report
+                            .diagnostics
+                            .iter()
+                            .any(|d| d.code.as_deref() == Some("E0843")
+                                && d.message.contains("negative second variation")),
+                        "10^{stages} unstable: {:?}",
+                        report.diagnostics
+                    );
+                } else {
+                    assert!(
+                        report.accepted(),
+                        "10^{stages} stable: {:?}",
+                        report.diagnostics
+                    );
+                    let design = report.design.expect("design");
+                    let graph = assembly::build_graph(&design);
+                    let eq = solve(&design, &graph, &[]).expect("settled").expect("load");
+                    assert_eq!(eq.stability, Stability::StrictMinimum, "10^{stages}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_tenfold_stages_need_a_smaller_step() {
+        let source = tenfold(
+            4,
+            ", -1deg, 1deg, 0deg",
+            "load(provide(wheel4.tip, Seat { d: 1mm }, pin4),
+                  (0N,0N,0N), (0N*1mm,0N*1mm,-1N*1mm));",
+        );
         let report = crate::pipeline::compile(&source);
         assert!(report.accepted(), "{:?}", report.diagnostics);
         let design = report.design.expect("design");

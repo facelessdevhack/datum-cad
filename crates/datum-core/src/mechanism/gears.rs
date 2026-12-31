@@ -532,7 +532,7 @@ pub(crate) fn turns_until_home(
 }
 
 /// Fastest turn in a train, per mm or rad of one joint and per rad its path frame turns.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Rate {
     pub run: f64,
     pub bend: f64,
@@ -547,23 +547,41 @@ impl Rate {
                 .turning(r.shown(a), r.shown(b))
                 .unwrap_or(f64::INFINITY)
         });
-        self.run * (b - a).abs() + self.bend * turning
+        self.over((b - a).abs(), turning)
+    }
+
+    /// Maximum radians over a travel and a path-frame turn, both nonnegative.
+    pub(crate) fn over(self, travel: f64, turning: f64) -> f64 {
+        let run = self.run * travel;
+        if self.bend == 0.0 {
+            run
+        } else {
+            run + self.bend * turning
+        }
     }
 }
 
 impl FastWalk {
-    pub(crate) fn fastest(&self, design: &Design, j: usize) -> Rate {
+    pub(crate) fn fastest(
+        &self,
+        design: &Design,
+        j: usize,
+        include: impl Fn(usize) -> bool,
+    ) -> Rate {
         let own = match design.mech_joints.get(j).map(|m| m.kind) {
             Some(MechKind::Pivot) => 1.0,
             _ => 0.0,
         };
-        let rates = self.couplings.iter().filter(|c| c.follows(j));
+        let rates = self
+            .couplings
+            .iter()
+            .filter(|c| c.follows(j) && include(c.pivot));
         rates.filter_map(|c| c.rate(design, j, &|_| true)).fold(
             Rate {
                 run: own,
                 bend: 0.0,
             },
-            |m, (run, bend)| Rate {
+            |m, Rate { run, bend }| Rate {
                 run: run.max(m.run),
                 bend: bend.max(m.bend),
             },
@@ -620,7 +638,7 @@ impl Coupling {
         design: &Design,
         j: usize,
         still: &dyn Fn(usize) -> bool,
-    ) -> Option<(f64, f64)> {
+    ) -> Option<Rate> {
         if self.sources().any(|s| s != j && !still(s)) {
             return None;
         }
@@ -634,7 +652,10 @@ impl Coupling {
             run += by;
             bend += by.abs() * x.hypot(y).hypot(d.pitch_z);
         }
-        Some((run.abs(), bend))
+        Some(Rate {
+            run: run.abs(),
+            bend,
+        })
     }
 }
 
@@ -1031,9 +1052,8 @@ impl Train {
     /// Of the machine as it is drawn.
     fn drawn(design: &Design, graph: &AssemblyGraph) -> Train {
         let drawn = super::drawn(design);
-        let (solved, _) = crate::assembly::walk_with(design, graph, &drawn);
-        let tree = FastWalk::build(design, graph, &drawn).tree;
-        Train::of(design, graph, &tree, &solved)
+        let (walk, solved) = FastWalk::at(design, graph, &drawn, None);
+        Train::of(design, graph, &walk.tree, &solved)
     }
 
     /// Read off the members as they stand in `solved`, joined by `tree`.
@@ -1161,8 +1181,8 @@ pub(crate) fn diagnostics(
     if graph.gears.is_empty() {
         return Vec::new();
     }
-    let tree = FastWalk::build(design, graph, &super::drawn(design)).tree;
-    let train = Train::of(design, graph, &tree, solved);
+    let (walk, _) = FastWalk::at(design, graph, &super::drawn(design), None);
+    let train = Train::of(design, graph, &walk.tree, solved);
     let turns = super::turning::Turns::of(design, graph, solved);
     let mut out = Vec::new();
     // The pairs with something wrong: what their train does is asked once they mesh. Those of other trains are not kept back.

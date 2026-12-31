@@ -232,6 +232,28 @@ impl SegmentPath {
         (piece, (s - piece.s0).clamp(0.0, piece.len))
     }
 
+    /// Offsets (mm) for a difference within one piece. At a join use the
+    /// requested side and tell the caller whether the two motions differ.
+    pub(crate) fn difference(&self, s: f64, h: f64, before: bool) -> ([f64; 2], bool) {
+        let (piece, t) = self.locate(s, before);
+        let join = self.locate(s, !before).0.s0 != piece.s0;
+        let jump = join && {
+            let (_, v, w) = self.motion(s, true);
+            let (_, u, r) = self.motion(s, false);
+            v != u || w != r
+        };
+        let left = t.min(h);
+        let right = (piece.len - t).min(h);
+        let offsets = if left == h && right == h {
+            [-h, h]
+        } else if left > right {
+            [-left, 0.0]
+        } else {
+            [0.0, right]
+        };
+        (offsets, jump)
+    }
+
     /// The upright frame at arc length `s` (clamped into the path).
     pub fn frame(&self, s: f64) -> PathFrame {
         let (piece, t) = self.locate(s, false);

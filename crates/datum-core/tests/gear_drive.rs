@@ -299,23 +299,33 @@ fn a_differential_on_two_racks_in_a_bend_turns_as_worked_out_by_hand() {
     }
 }
 
+fn placed_angle(eq: &datum_core::spring_statics::Equilibrium, member: usize, expected: f64) {
+    let r = eq.solved.placement(member).expect("placed").rot;
+    let angle = r[1][0].atan2(r[0][0]).to_degrees();
+    assert!(
+        (angle - expected).abs() < 0.001,
+        "part {member}: {angle} vs {expected}"
+    );
+}
+
 #[test]
 fn a_neutral_train_moves_both_shafts_only_in_its_own_emit() {
     let gears = pair(20.1, 7.5, 0.0);
     let end = gears.rfind('}').expect("the end of main");
     let with = |more: &str| format!("{}{more}\n}}\n", &gears[..end]);
-    let first = |source: &str| {
+    let first = |source: &str, overrides: &[_]| {
         let report = compile(source);
         assert!(report.accepted(), "{:?}", report.diagnostics);
         let design = report.design.expect("design");
         let graph =
             datum_core::assembly::build_graph_for(&design, report.emits[0].shape.expect("gears"));
-        datum_core::spring_statics::solve(&design, &graph, &[]).expect("settled")
+        datum_core::spring_statics::solve(&design, &graph, overrides).expect("settled")
     };
-    let eq = first(&with(
-        "load(provide(a.pressed, Seat { d: 6mm }, pin(0mm, 0mm)), (0N, 0N, -5N));",
-    ))
-    .expect("axial load");
+    let loaded = with("load(provide(a.pressed, Seat { d: 6mm }, pin(0mm, 0mm)), (0N, 0N, -5N));");
+    let eq = first(&loaded, &[]).expect("axial load");
+    // A turn of 30° at the 16-tooth shaft gives -30° × 16/24 = -20°.
+    let moved = first(&loaded, &[(0, 0, 30f64.to_radians())]).expect("moved");
+    placed_angle(&moved, 2, -20.0);
     assert_eq!(eq.neutral_members, [1, 2]);
     assert_eq!(eq.neutral_joints, [0, 1]);
     // A carriage of its own on a rail of its own, pressed on.
@@ -326,7 +336,7 @@ fn a_neutral_train_moves_both_shafts_only_in_its_own_emit() {
     rail(provide(bed.way, Seat { d: 2.4mm }, way), provide(sled.way, Seat { d: 2mm }, way), 0mm, 10mm, 0mm);
     load(provide(sled.top, Seat { d: 1mm }, way), (0N, 0N, -5N));
     emit assembly(bed, sled);";
-    assert!(first(&with(other)).is_none());
+    assert!(first(&with(other), &[]).is_none());
 }
 
 #[test]
@@ -389,7 +399,7 @@ fn reduction(input: &str, output: &str, forces: &str) -> String {
     )
 }
 
-fn equilibrium(source: &str) -> datum_core::spring_statics::Equilibrium {
+fn equilibrium(source: &str, angles: [f64; 2]) -> datum_core::spring_statics::Equilibrium {
     let result = compile(source);
     assert!(result.accepted(), "{:?}", result.diagnostics);
     let design = result.design.expect("design");
@@ -397,7 +407,9 @@ fn equilibrium(source: &str) -> datum_core::spring_statics::Equilibrium {
     let pose = datum_core::spring_statics::solve(&design, &graph, &[])
         .expect("settled")
         .expect("forces");
-    assert_eq!(pose.solved, datum_core::assembly::solve(&design, &graph));
+    for (member, angle) in [1, 2].into_iter().zip(angles) {
+        placed_angle(&pose, member, angle);
+    }
     assert!(pose.neutral_joints.is_empty());
     pose
 }
@@ -421,7 +433,14 @@ fn signed_holding_torque_from_either_end() {
     for (source, joint, expected, angle) in
         [(at_small, 0, 100.0, -10.0), (at_big, 1, -300.0, -90.0)]
     {
-        let eq = equilibrium(&source);
+        let eq = equilibrium(
+            &source,
+            if joint == 0 {
+                [30.0, -10.0]
+            } else {
+                [-90.0, 30.0]
+            },
+        );
         assert_eq!(eq.drivers.len(), 1);
         assert_eq!(eq.drivers[0].joint, joint);
         let got = eq.drivers[0].effort.value().expect("unique");
@@ -434,15 +453,18 @@ fn signed_holding_torque_from_either_end() {
 fn torsion_on_the_output_balances_an_input_load() {
     // Spring stiffness k cancels. Input load -k·10° balances k·(10° + q60)/3.
     // Thus q60 = 20°, q20 = -60°.
-    let eq = equilibrium(&reduction(
-        ", -90deg, 90deg",
-        "",
-        "let coil = torsion_spring(2mm, 16mm, 6, 5mm, 5mm, spring_wire_dh);
+    let eq = equilibrium(
+        &reduction(
+            ", -90deg, 90deg",
+            "",
+            "let coil = torsion_spring(2mm, 16mm, 6, 5mm, 5mm, spring_wire_dh);
          let left = provide(frame.leg, Seat { d: 2mm }, pin(48.1mm, 5mm));
          let right = provide(big.leg, Seat { d: 2mm }, pin(48.1mm, -5mm));
          torsion_on(c, d, left, right, coil, 10deg);
          load(b, (0N, 0N, 0N), (0N*1mm, 0N*1mm, -coil.angular_rate * 10deg));",
-    ));
+        ),
+        [-60.0, 20.0],
+    );
     assert!((eq.pose.coords[0][0].to_degrees() + 60.0).abs() < 0.001);
     assert!((eq.pose.coords[1][0].to_degrees() - 20.0).abs() < 0.001);
 }
@@ -461,4 +483,119 @@ fn a_linkage_closing_through_the_train_is_refused() {
     )
     .replace("frame, small, big)", "frame, small, big, link)");
     refused(&source, "E0841", &["linkage", "loop"]);
+}
+
+fn second_bearing(kind: &str, carrier: &str, wheel: &str) -> String {
+    let range = if kind == "pivot" { "" } else { ", -1mm, 1mm" };
+    let bearing = format!(
+        "let high = move(pin(40.1mm, 0mm), 0mm, 0mm, 20mm);
+         {kind}(provide({carrier}.high, Seat {{ d: 6mm }}, high),
+                provide({wheel}.high, Seat {{ d: 6.6mm }}, high){range});"
+    );
+    let mut source = reduction(
+        ", -90deg, 90deg, 30deg",
+        "",
+        "load(d, (0N, 0N, 0N), (0N*1mm, 0N*1mm, 300N*1mm));",
+    );
+    if carrier == "cap" {
+        source = source
+            .replace(
+                "gear_drive(small, big);",
+                "let cap = move(box(50mm, 5mm, 5mm), 0mm, 0mm, 20mm);
+             glue(provide(frame.seat, Seat { d: 6mm }, pin(0mm, 0mm)),
+                  provide(cap.seat, Seat { d: 6mm }, pin(0mm, 0mm)));
+             gear_drive(small, big);",
+            )
+            .replace(
+                "assembly(frame, small, big)",
+                "assembly(frame, small, big, cap)",
+            );
+    }
+    if wheel == "shaft" {
+        source = source
+            .replace(
+                "gear_drive(small, big);",
+                "let shaft = move(cylinder(4mm, 50mm, datum_z()), 40.1mm, 0mm, 0mm);
+             glue(provide(big.shaft, Seat { d: 6mm }, pin(40.1mm, 0mm)),
+                  provide(shaft.inside, Seat { d: 6mm }, pin(40.1mm, 0mm)));
+             gear_drive(small, big);",
+            )
+            .replace(
+                "assembly(frame, small, big)",
+                "assembly(frame, small, big, shaft)",
+            );
+    }
+    source.replace("emit assembly", &format!("{bearing} emit assembly"))
+}
+
+#[test]
+fn coaxial_bearings_leave_the_gear_free_to_spin() {
+    for kind in ["pivot", "slide"] {
+        for (support, wheel) in [("frame", "big"), ("cap", "big"), ("frame", "shaft")] {
+            check_bearings(&second_bearing(kind, support, wheel));
+        }
+    }
+}
+
+fn check_bearings(source: &str) {
+    let result = compile(source);
+    assert!(result.accepted(), "{:?}\n{source}", result.diagnostics);
+    let d = result.design.expect("design");
+    let graph = datum_core::assembly::build_graph(&d);
+    let eq = datum_core::spring_statics::solve(&d, &graph, &[])
+        .expect("settled")
+        .expect("loaded");
+    // q60 = -q20/3, and a second journal supplies no torque.
+    placed_angle(&eq, 2, -10.0);
+    let motor = eq.drivers[0].effort.value().expect("unique");
+    assert!((motor - 100.0).abs() < 0.0001, "{motor}");
+}
+
+#[test]
+fn round_slide_drawn_first_leaves_the_gear_free_to_spin() {
+    let source = second_bearing("slide", "frame", "big")
+        .replace("pivot(c, d);", "")
+        .replace("emit assembly", "pivot(c, d); emit assembly");
+    check_bearings(&source);
+}
+
+#[test]
+fn an_offset_second_pivot_constrains_the_turn() {
+    let source = second_bearing("pivot", "frame", "big")
+        .replace("let high = move(pin(40.1mm", "let high = move(pin(41.1mm")
+        .replace("90deg, 30deg", "90deg, 0deg");
+    assert!(codes(&source).iter().any(|(code, _)| code == "E0841"));
+}
+
+#[test]
+fn a_keyed_rail_cannot_be_a_free_second_bearing() {
+    let source = second_bearing("rail", "frame", "big");
+    assert!(codes(&source).iter().any(|(code, _)| code == "E0841"));
+}
+
+#[test]
+fn gear_torque_limits_bracket_the_holding_effort() {
+    use datum_core::discharge::{discharge_spring_forces, Status};
+    // 150 × 20/60 = 50 N·mm.
+    let source = reduction(
+        ", -1deg, 1deg, 0deg",
+        "",
+        "load(d, (0N, 0N, 0N), (0N*1mm, 0N*1mm, 150N*1mm));
+         obligation(drive_torque(a,b) <= 51N*1mm, fdm);
+         obligation(drive_torque(a,b) <= 49N*1mm, fdm);",
+    );
+    let report = compile(&source);
+    assert!(report.accepted(), "{:?}", report.diagnostics);
+    let design = report.design.expect("design");
+    let results = discharge_spring_forces(
+        &design,
+        &[report.emits[0].shape.expect("gearbox")],
+        &mut datum_core::geom::StubBackend::new(),
+    )
+    .results;
+    assert_eq!(
+        results.iter().map(|r| r.status).collect::<Vec<_>>(),
+        [Status::Pass, Status::Fail],
+        "{results:?}"
+    );
 }

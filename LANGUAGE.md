@@ -4739,7 +4739,10 @@ prescribed drive, a spring on one shaft can balance a load on another.
 The holding effort cancels the work of the loads in the positive drive direction.
 For example, one radian on a 20-tooth gear turns its 60-tooth mate by −⅓ radian.
 A +300 N·mm couple on the mate therefore needs +100 N·mm on the first shaft.
-A linkage loop through the train or a second hold on a follower gives `E0841`.
+Two coaxial bearings can support the same shaft, even on separate parts fixed
+together. A second free `pivot` or a coaxial round `slide` allows shaft rotation.
+A keyed `rail` blocks it. A linkage loop that constrains a train joint or an
+extra hold on a follower gives `E0841`.
 
 On a driven rack use `drive_force(track_face, guide)` with a located face on the
 track and the carriage face passed to `rail_along`. Use `drive_torque(axle, hub)`
@@ -4747,7 +4750,10 @@ on the free pinion pivot for the equivalent holding torque at the same carriage
 position. These are two ways to express one effort. Multiply the torque by the
 signed pinion turn per mm to get the force. On a straight rack a 5 mm pitch
 radius makes 10 N equivalent to 50 N·mm in magnitude. On a bend the rolling
-advance at the pitch point determines the conversion.
+advance at the pitch point determines the conversion. At a tangent join where
+the rate changes abruptly, the report gives the efforts from each side. A
+limit must hold on both sides. For a turn of radius 50 mm with the pitch line
+10 mm inward, the same 10 N takes 62.5 N·mm on the bend.
 
 Use located interfaces with both stop +Z axes pointing into the allowed half-space.
 The gap is the projection from the support plane to the hit plane along the support's

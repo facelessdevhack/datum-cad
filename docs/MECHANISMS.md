@@ -95,7 +95,8 @@ Put the range and `at` on the motor pivot and use `drive_torque(axle, hub)`.
 Leave the other shaft free and apply its load with `load`. A 20-tooth motor gear
 holding a 60-tooth gear against +300 N·mm needs +100 N·mm. On a rack, set `at`
 on `rail_along` and ask for the torque at the pinion pivot. On a straight rack
-10 N at a 5 mm pitch radius takes 50 N·mm. Allow separately for friction.
+10 N at a 5 mm pitch radius takes 50 N·mm. Where a straight rack meets a bend,
+size the motor for both reported torques. Allow separately for friction.
 The calculation gives no credit for a self-locking worm.
 
 ## One command

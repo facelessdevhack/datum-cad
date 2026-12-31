@@ -948,8 +948,9 @@ fn turned<'a>(
     // post left behind by its carriage, it is turned by nothing and stands where it is, like any part whose
     // holder is out.)
     let rolled = |d: &crate::path_rail::RackDrive| {
-        let rail = graph.joint_edge(design, d.rail_joint)?;
-        let pivot = graph.joint_edge(design, d.pivot_joint)?;
+        let [Some(rail), Some(pivot)] = d.edges(design, graph) else {
+            return None;
+        };
         let (post, pinion) = if d.pinion_is_hub {
             (pivot.a, pivot.b)
         } else {

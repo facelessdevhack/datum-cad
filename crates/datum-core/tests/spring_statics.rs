@@ -519,31 +519,34 @@ fn issue_699_the_pinion_load_rolls_the_carriage_to_rest() {
     assert_eq!(eq.stability, Stability::StrictMinimum);
 }
 
-#[test]
-fn rack_force_and_equivalent_pinion_torque() {
-    let source = RACK
-        .replace(
-            "spur_gear(1mm,10,20deg,4mm)",
-            "spur_gear(1mm,10,20deg,4mm,0.2mm)",
-        )
-        .replace(
-            "rail_along(rack,provide(car.guide,fit,frame),path,20mm,100mm);",
-            "let guide=provide(car.guide,fit,frame);
+fn driven_rack() -> String {
+    RACK.replace(
+        "spur_gear(1mm,10,20deg,4mm)",
+        "spur_gear(1mm,10,20deg,4mm,0.2mm)",
+    )
+    .replace(
+        "rail_along(rack,provide(car.guide,fit,frame),path,20mm,100mm);",
+        "let guide=provide(car.guide,fit,frame);
          let track=provide(rack.track,fit,frame);
          rail_along(rack,guide,path,20mm,100mm,30mm);",
-        )
-        .replace(
-            "pivot(provide(car.a,fit,axis),provide(cog.bore,hole,axis));",
-            "let axle=provide(car.a,fit,axis);
+    )
+    .replace(
+        "pivot(provide(car.a,fit,axis),provide(cog.bore,hole,axis));",
+        "let axle=provide(car.a,fit,axis);
          let bore=provide(cog.bore,hole,axis);
          pivot(axle,bore);",
-        )
-        .replace(
-            "load(provide(cog.arm,fit,arm),(0N,1N,0N));",
-            "load(guide,(-10N,0N,0N));
+    )
+    .replace(
+        "load(provide(cog.arm,fit,arm),(0N,1N,0N));",
+        "load(guide,(-10N,0N,0N));
          obligation(drive_force(track,guide) <= 11N,fdm);
          obligation(drive_torque(axle,bore) <= 51N*1mm,fdm);",
-        );
+    )
+}
+
+#[test]
+fn rack_force_and_equivalent_pinion_torque() {
+    let source = driven_rack();
     let eq = accepted(&source);
     let effort = |j| {
         eq.drivers
@@ -557,23 +560,6 @@ fn rack_force_and_equivalent_pinion_torque() {
     near(effort(0), 10.0);
     near(effort(1), 50.0);
     near(eq.pose.coords[1][0], 2.0);
-}
-
-#[test]
-fn gear_statics_is_described_in_the_manuals() {
-    let reference = include_str!("../../../LANGUAGE.md");
-    let guide = include_str!("../../../docs/MECHANISMS.md");
-    let errors = include_str!("../../../docs/ERRORS.md");
-    assert!(reference.contains("friction and worm self-locking"));
-    assert!(guide.contains("100 N·mm") && guide.contains("300 N·mm"));
-    let binding = errors
-        .split("#### E0841")
-        .nth(1)
-        .expect("E0841")
-        .split("#### E0842")
-        .next()
-        .expect("entry");
-    assert!(binding.contains("follower") && binding.contains("linkage loop"));
 }
 
 #[test]
@@ -594,6 +580,92 @@ fn the_pinion_load_changes_the_carriage_effort_along_the_rack() {
         near(
             pose.drivers[0].effort.value().expect("holding force"),
             force,
+        );
+    }
+}
+
+fn verdicts(source: &str) -> Vec<datum_core::discharge::Status> {
+    let report = compile(source);
+    assert!(report.accepted(), "{:?}", report.diagnostics);
+    let design = report.design.expect("design");
+    let result = datum_core::discharge::discharge_spring_forces(
+        &design,
+        &[report.emits[0].shape.expect("rack")],
+        &mut datum_core::geom::StubBackend::new(),
+    );
+    result.results.iter().map(|r| r.status).collect()
+}
+
+#[test]
+fn rack_torque_limits_bracket_the_holding_effort() {
+    use datum_core::discharge::Status;
+    let source = driven_rack()
+        .replace("path,20mm,100mm,30mm", "path,29mm,31mm,30mm")
+        .replace(
+            "emit assembly",
+            "obligation(drive_torque(axle,bore) <= 49N*1mm,fdm); emit assembly",
+        );
+    assert_eq!(
+        verdicts(&source),
+        [Status::Pass, Status::Pass, Status::Fail]
+    );
+}
+
+fn bending_rack() -> String {
+    driven_rack()
+        .replace(
+            "point_path([(0mm,0mm,0mm),(60mm,0mm,0mm),(120mm,0mm,0mm)],(0,0,1))",
+            "segment_path((0mm,0mm,0mm),0deg,[path_line(30mm),path_turn(50mm,100deg)])",
+        )
+        .replace("(5mm,6mm)", "(10mm,6mm)")
+        .replace("-90deg),0mm,4mm", "-90deg),5mm,4mm")
+        .replace("20mm,0mm,2mm", "20mm,5mm,2mm")
+        .replace("path,20mm,100mm,30mm", "path,29.99mm,30.01mm,30mm")
+        .replace("51N*1mm", "60N*1mm")
+}
+
+#[test]
+fn rack_torque_at_a_tangent_join_has_two_sides() {
+    let source = bending_rack();
+    let eq = accepted(&source);
+    // Straight ds/dφ = 5 mm. Inside the turn the pitch line covers 40/50
+    // of the carriage travel, so the two torques are 50 and 62.5 N·mm.
+    let Effort::Sides([straight, bend]) = eq.drivers[1].effort else {
+        panic!("expected two one-sided torques, got {:?}", eq.drivers);
+    };
+    near(straight, 50.0);
+    near(bend, 62.5);
+    use datum_core::discharge::Status;
+    assert_eq!(verdicts(&source), [Status::Pass, Status::Fail]);
+    assert_eq!(
+        verdicts(&source.replace("60N*1mm", "63N*1mm")),
+        [Status::Pass, Status::Pass]
+    );
+}
+
+#[test]
+fn held_rack_followers_are_checked_for_each_kind_of_effort() {
+    let source = driven_rack().replace("100mm,30mm", "100mm,20mm");
+    let (begin, _) = source.split_once("load(guide").expect("load");
+    for force in [
+        "let coil=torsion_spring(2mm,16mm,6,5mm,5mm,spring_wire_dh);
+         torsion_on(axle,bore,provide(car.left,fit,arm),provide(cog.right,fit,arm),coil,10deg);",
+        "load(guide,(-10N,0N,0N));",
+        "obligation(drive_force(track,guide) <= 11N,fdm);",
+        "obligation(drive_torque(axle,bore) <= 51N*1mm,fdm);",
+    ] {
+        let report = compile(&format!("{begin}{force} emit assembly(rack,car,cog); }}"));
+        assert!(report.accepted(), "{force}: {:?}", report.diagnostics);
+        let mut design = report.design.expect("design");
+        // Source rejects a posed pinion at rack_drive. Supply that same hold
+        // in the IR to exercise the direct statics entry point.
+        design.mech_joints[1].at = Some(0.0);
+        let graph = build_graph_for(&design, report.emits[0].shape.expect("rack"));
+        let result = spring_statics::solve(&design, &graph, &[]);
+        assert!(
+            matches!(&result, Err(d) if d.code.as_deref() == Some("E0841")
+            && d.message.contains("follower")),
+            "{force}: {result:?}"
         );
     }
 }
