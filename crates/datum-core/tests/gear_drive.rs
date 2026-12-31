@@ -294,3 +294,58 @@ fn a_differential_on_two_racks_in_a_bend_turns_as_worked_out_by_hand() {
         }
     }
 }
+
+// Value: protects=no force is settled in a machine whose gears do not carry it, and another machine of the file is left
+// alone; fails_when=a load beside a gear_drive is settled as if the other shafts stood free, or a load elsewhere in the
+// file refuses the gears; why_new=new; seam=pipeline
+#[test]
+fn forces_in_an_assembly_with_gears_are_refused_and_those_of_another_one_are_not() {
+    let gears = pair(20.1, 7.5, 0.0);
+    let end = gears.rfind('}').expect("the end of main");
+    let with = |more: &str| format!("{}{more}\n}}\n", &gears[..end]);
+    let says = ["not worked out yet", "`gear_drive`"];
+    let on = |part: &str| format!("provide({part}.pressed, Seat {{ d: 6.6mm }}, pin(0mm, 0mm))");
+    let load = |site: &str| format!("load({site}, (0N, 0N, -5N));");
+    let first = gears
+        .split("gear_drive(")
+        .nth(1)
+        .and_then(|s| s.split(',').next())
+        .expect("a gear");
+    refused(
+        &with(&load(&on(first))),
+        "E0841",
+        &["a `load` in an assembly", says[0], says[1]],
+    );
+    // A carriage of its own on a rail of its own, pressed on.
+    let other = "
+    let way = move(cylinder(2mm, 20mm, datum_z()), 0mm, 0mm, 300mm);
+    let bed = move(box(40mm, 40mm, 5mm), -20mm, -20mm, 290mm);
+    let sled = move(box(10mm, 10mm, 10mm), -5mm, -5mm, 300mm);
+    rail(provide(bed.way, Seat { d: 2.4mm }, way), provide(sled.way, Seat { d: 2mm }, way), 0mm, 10mm, 0mm);
+    load(provide(sled.top, Seat { d: 1mm }, way), (0N, 0N, -5N));
+    emit assembly(bed, sled);";
+    accepted(&with(other));
+    // A torque that is asked for at the drive of the train.
+    let ends = gears
+        .split("pivot(")
+        .nth(1)
+        .and_then(|s| s.split(");").next())
+        .expect("the first pivot");
+    let ends = ends.rsplit_once("))").map_or(ends, |(e, _)| e).to_string() + "))";
+    let (axle, hub) = ends.split_once("), provide(").expect("two sides");
+    let named = gears.replacen(
+        &format!("pivot({ends}"),
+        &format!("let axle = {axle}); let hub = provide({hub}; pivot(axle, hub"),
+        1,
+    );
+    let end = named.rfind('}').expect("the end of main");
+    let asked = format!(
+        "{}    obligation(drive_torque(axle, hub) <= 5N * 1mm, fdm);\n}}\n",
+        &named[..end]
+    );
+    refused(
+        &asked,
+        "E0841",
+        &["the effort of a drive in an assembly", says[0]],
+    );
+}

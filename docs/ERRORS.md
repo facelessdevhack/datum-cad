@@ -3725,10 +3725,14 @@ carry a normal reaction or tipping moment. A round slide or bolt cannot supply
 a spin reaction, and a dovetail cannot supply a withdrawal-axis reaction.
 Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
+How gears carry a force from one shaft to another is not worked out yet: a
+spring, `spring_stop`, `load`, `drive_torque` or `drive_force` in an assembly
+with a `gear_drive` is refused. Another assembly of the file is not affected.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent
 load path or model separating contact with a rail or pivot and a separate
-`spring_stop`.
+`spring_stop`. Of a machine with gears, emit the springs and loads in an
+assembly without the `gear_drive`.
 
 #### E0842 — no admissible spring equilibrium
 

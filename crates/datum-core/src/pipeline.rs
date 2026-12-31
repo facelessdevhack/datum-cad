@@ -386,7 +386,10 @@ fn run_semantic_phases(
                 result.diagnostics.push(d);
             }
         }
-        for d in crate::mechanism::gears::split_diagnostics(design, emitted_graphs) {
+        let geared = |g| crate::spring_statics::geared_diagnostic(design, g);
+        let geared: Vec<_> = emitted_graphs.iter().filter_map(geared).collect();
+        let split = crate::mechanism::gears::split_diagnostics(design, emitted_graphs);
+        for d in split.into_iter().chain(geared) {
             if !result.diagnostics.contains(&d) {
                 result.diagnostics.push(d);
             }

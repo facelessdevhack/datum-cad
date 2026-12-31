@@ -1037,7 +1037,9 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
 ) -> MotionReport {
     let t_fn = crate::profile::Stamp::now();
     let mut report = MotionReport::default();
-    let wants_statics = crate::spring_statics::requested(actual);
+    // (Forces of another assembly settle no gears.)
+    let wants_statics = crate::spring_statics::requested(actual)
+        && (graph.gears.is_empty() || crate::spring_statics::has_forces(actual, graph));
     if graph.parts.is_empty()
         || (!wants_statics
             && (graph.parts.len() < 2
