@@ -2,7 +2,7 @@
 
 use super::flanks::Flanks;
 use super::parallel::{Gap, Hold};
-use super::GearDrive;
+use super::{section, GearDrive};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::diag::Diagnostic;
 use crate::discharge::Status;
@@ -102,13 +102,17 @@ fn teeth_of(
     };
     let unknown = |why: String| said(Status::Indeterminate, None, why);
     let mut flanks = Vec::new();
+    let mut outlines = Vec::new();
+    let rooms = drive.rooms(&way.frames);
     for side in [0, 1] {
         let m = way.members[side];
         let at = placements.get(m).copied().flatten();
         match (meshes.get(&m), at) {
             (Some(Ok(mesh)), Some(at)) => {
                 let own = at.compose(&way.on[side]);
-                flanks.push(Flanks::of(&drive.gears[side], mesh, &own));
+                let gear = &drive.gears[side];
+                flanks.push(Flanks::of(gear, mesh, &own));
+                outlines.push(section::outline(gear, mesh, &own, &rooms[side]));
             }
             (Some(Err(why)), _) => {
                 return unknown(format!(
@@ -120,7 +124,8 @@ fn teeth_of(
             _ => return unknown("a gear has no place in the assembly".into()),
         }
     }
-    match drive.hold(&way.frames, [&flanks[0], &flanks[1]], way.turn) {
+    let (flanks, outlines) = ([&flanks[0], &flanks[1]], [&outlines[0], &outlines[1]]);
+    match drive.hold(&way.frames, flanks, outlines, way.turn) {
         Hold::Whole { ratio } => {
             let how = match way.turn {
                 Some([lo, hi]) => format!(

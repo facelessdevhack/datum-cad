@@ -5029,9 +5029,18 @@ the same helix angle by opposite hands, a gear in a ring gear the same angle by 
 play: a pivot beside the axis of its gear brings the axes up to 0.004 mm nearer to each other's teeth in a turn. The message has the number
 that is off and the one to write.
 
-`the teeth go … into each other beside the place where they push each other`: the two drawn outlines, rolled by one tooth
-pitch as they stand, dig into each other (`datum assembly`, with the tips that the finished teeth have). A ring gear needs about 8 teeth more than the gear in it; the roots of a gear
-with few teeth stand where the tips of a large one go. **Fix:** the tooth count or the `backlash` that the message names.
+`the teeth go … into each other beside the place where they push each other`: what `datum assembly` finds when it rolls the
+outlines of the finished gears on each other, with the play in the middle and taken up to either side, and with the axes 0.004 mm
+nearer and farther. A ring gear needs about 9 teeth more than the gear in it; the roots of a gear with few teeth stand where the
+tips of a large one go (12 teeth beside 60 are too few, 14 are enough). More `backlash` does not help: when one gear pushes the
+other, their flanks stand as without any. **Fix:** the tooth count that the message names, or tips turned down to the radius
+that it names (`intersect` with a cylinder; `cut` one out of a ring gear). Tips count as they are on the finished part, over the
+width that both gears share and on the teeth that come into mesh on the way of the train.
+
+`the tips of the teeth stand … in the roots of the other gear`: the same tips against the roots, also with the axes 0.004 mm nearer.
+
+`nearer than their base circles allow`: a gear so close to the axis of its ring gear that the flanks have no line on which they
+could push each other, however thin the teeth are.
 
 `datum assembly` asks the FINISHED parts as well: `the teeth on the finished parts let go of each other`. On
 the whole way that the ranges of the train allow, and what the play of the other pairs on the way there adds, the teeth that touch at one time have to share a module of

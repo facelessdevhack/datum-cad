@@ -114,18 +114,6 @@ impl Flanks {
         strips.map(width).fold(0.0, f64::max)
     }
 
-    /// The radius (mm) to which the teeth of `gear` reach, in the measure of its outline: the drawn one where no flank is
-    /// left.
-    pub(crate) fn tips(&self, gear: &Gear) -> f64 {
-        let [least, most] = gear.scales();
-        let strips = self.kinds.iter().flatten();
-        let tip = match gear.ring {
-            true => strips.map(|s| s.r[0] / most).reduce(f64::min),
-            false => strips.map(|s| s.r[1] / least).reduce(f64::max),
-        };
-        tip.unwrap_or(gear.radii().addendum)
-    }
-
     /// As drawn, nothing taken away.
     pub(crate) fn drawn(gear: &Gear) -> Flanks {
         let strip = Strip {

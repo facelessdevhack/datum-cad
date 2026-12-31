@@ -1,6 +1,7 @@
 use super::flanks::{Flank, Flanks, Strip};
 use super::parallel::Hold;
 use super::*;
+use crate::gear::roll::Outline;
 use crate::mechanism::rot_z_transform;
 use std::f64::consts::{PI, TAU};
 
@@ -323,11 +324,31 @@ fn a_ring_gear_says_what_keeps_a_gear_from_meshing_in_it() {
 /// What the gears say over ten degrees with their teeth as they are drawn.
 fn whole(of: &GearDrive, distance: f64, turn: f64) -> Hold {
     let drawn = of.gears.map(|gear| Flanks::drawn(&gear));
-    of.hold(
+    hold(
+        of,
         &beside(distance, turn),
         [&drawn[0], &drawn[1]],
         Some([0.0, 0.17]),
     )
+}
+
+/// [`GearDrive::hold`] of gears whose tips are where their flanks end.
+fn hold(
+    of: &GearDrive,
+    frames: &[Transform; 2],
+    flanks: [&Flanks; 2],
+    turn: Option<[f64; 2]>,
+) -> Hold {
+    let outlines = [0, 1].map(|k| {
+        let ends = flanks[k].kinds.iter().flatten().map(|s| s.r);
+        let tip = match of.gears[k].ring {
+            true => ends.map(|r| r[0]).reduce(f64::min),
+            false => ends.map(|r| r[1]).reduce(f64::max),
+        };
+        let drawn = Outline::drawn(&of.gears[k].form);
+        tip.map_or(drawn.clone(), |tip| drawn.with_tips(tip))
+    });
+    of.hold(frames, flanks, [&outlines[0], &outlines[1]], turn)
 }
 
 fn blocked(of: &GearDrive, distance: f64, turn: f64) -> String {
@@ -337,36 +358,163 @@ fn blocked(of: &GearDrive, distance: f64, turn: f64) -> String {
     }
 }
 
-// Value: protects=teeth that dig in beside the mesh are told with what helps, in rings and beside each other; fails_when=
-// nothing rolls the outlines, or the play is left out; why_new=new; seam=digs_in
-// Expected: the depths of `roll/tests.rs`, worked out outside of datum; 0.0079 mm at one pose of 10 on 20 teeth, by a second reader.
+/// The number (mm) that `says` has after `before`.
+fn mm_after(says: &str, before: &str) -> f64 {
+    let rest = says.split(before).nth(1);
+    let number = rest.and_then(|r| r.split("mm").next());
+    let number = number.unwrap_or_else(|| panic!("{before:?} is not in {says}"));
+    number.trim().parse().expect("a number")
+}
+
+// Value: protects=teeth that dig in beside the mesh when one gear pushes the other are told with what helps, in rings and
+// beside each other; fails_when=nothing rolls the outlines, or only with the play in the middle; why_new=found by a second
+// reader; seam=GearDrive::hold
+// Expected: exact involutes rolled outside of datum with the play taken up to one side: 32 in 40 go 0.0098 mm into each other
+// and 10 on 20 teeth 0.0081 mm, whatever the play is (pushed to one side the flanks stand as without any). 31 in 40 are free.
+// With tips at 16.9 mm the 32 teeth are free, at 16.98 mm they still go in 0.0072 mm; the wheel of 20 at 10.85 mm 0.0020 mm.
 #[test]
 fn teeth_that_dig_in_beside_the_mesh_say_what_helps() {
-    // Seven teeth more dig in with a usual play, 33 in 40 by 0.058 mm without any.
-    let mut of = in_ring(0, 1.0, [40, 33]);
+    let planet = |teeth: u32, thinner: f64| {
+        let mut of = in_ring(0, 1.0, [40, teeth]);
+        of.gears[1].form.backlash = thinner;
+        of
+    };
+    for (teeth, distance, right) in [(33, 3.5, 0.058), (32, 4.0, 0.0098)] {
+        for thinner in [0.02, 0.1, 0.3] {
+            let of = planet(teeth, thinner);
+            let turn = 0.0;
+            let why = blocked(&of, distance, turn);
+            let deep = mm_after(&why, "the teeth go ");
+            assert!((deep - right).abs() < 2e-3, "{teeth}, {thinner}: {why}");
+            assert!(
+                why.contains("9 teeth more") && why.contains("(31 teeth on it"),
+                "{why}"
+            );
+            assert!(!why.contains("backlash"), "{why}");
+        }
+    }
+    assert!(matches!(
+        whole(&planet(31, 0.1), 4.5, 0.0),
+        Hold::Whole { .. }
+    ));
+    // 52 in 60 go 0.0018 mm into each other at 4 mm, which is let pass, and 0.0049 mm with the axes 0.004 mm closer. 18 in 60
+    // go 0.0013 mm at most.
+    let mut of = in_ring(0, 1.0, [60, 52]);
     of.gears[1].form.backlash = 0.1;
-    let why = blocked(&of, 3.5, 0.0);
+    let why = blocked(&of, 4.0, 0.0);
     assert!(
-        why.contains("8 teeth more") && why.contains("(32 teeth on it"),
+        (mm_after(&why, "the teeth go ") - 0.0049).abs() < 5e-4,
         "{why}"
     );
-    // 32 in 40 by 0.0098 mm without play, and not at all with some.
-    let mut of = in_ring(0, 1.0, [40, 32]);
-    assert!(blocked(&of, 4.0, 0.0).contains("for want of play"));
+    let mut of = in_ring(0, 1.0, [60, 18]);
     of.gears[1].form.backlash = 0.1;
-    assert!(matches!(whole(&of, 4.0, 0.0), Hold::Whole { .. }));
+    assert!(matches!(whole(&of, 21.0, 0.0), Hold::Whole { .. }));
     // The same beside each other.
     let mut of = pair(1.0, 20.0, [10, 20]);
+    of.gears[0].form.backlash = 0.1;
     let why = blocked(&of, 15.0, PI / 20.0);
-    let deep = why.split("go ").nth(1).and_then(|w| w.split("mm").next());
-    let deep: f64 = deep.expect("a depth").parse().expect("a number");
-    assert!(deep > 0.0078 && deep < 0.0086, "{why}");
     assert!(
-        why.contains("the first gear") && why.contains("for want of play"),
+        (mm_after(&why, "the teeth go ") - 0.0081).abs() < 1e-3,
         "{why}"
     );
-    of.gears[0].form.backlash = 0.04;
-    assert!(matches!(whole(&of, 15.0, PI / 20.0), Hold::Whole { .. }));
+    assert!(
+        why.contains("one with 10") && !why.contains("backlash"),
+        "{why}"
+    );
+}
+
+// Value: protects=the tips to which a message says to turn a gear are enough there, and not much more than that;
+// fails_when=they are not tried at both ends of the play; why_new=as above; seam=GearDrive::hold
+// Expected: as above.
+#[test]
+fn the_tips_that_a_message_names_are_enough() {
+    let mut in_it = in_ring(0, 1.0, [40, 32]);
+    in_it.gears[1].form.backlash = 0.1;
+    let mut beside_it = pair(1.0, 20.0, [10, 20]);
+    beside_it.gears[0].form.backlash = 0.1;
+    for (of, distance, turn, least, most) in [
+        (in_it, 4.0, 0.0, 16.9, 16.97),
+        (beside_it, 15.0, PI / 20.0, 10.8, 10.86),
+    ] {
+        let why = blocked(&of, distance, turn);
+        let to = mm_after(&why, "second gear down to a radius of ");
+        assert!(least <= to && to <= most, "{why}");
+        let mut flanks = of.gears.map(|gear| Flanks::drawn(&gear));
+        flanks[1].kinds[0][0].r[1] = to;
+        let got = hold(
+            &of,
+            &beside(distance, turn),
+            [&flanks[0], &flanks[1]],
+            Some([0.0, 0.17]),
+        );
+        assert!(matches!(got, Hold::Whole { .. }), "{to}: {got:?}");
+    }
+}
+
+// Value: protects=two gears that a pivot beside its axis brings into each other's roots in a turn are refused; fails_when=roots
+// and tips are asked only where the axes are drawn; why_new=found by a second reader; seam=GearDrive::hold
+// Expected by hand: tips at 11 mm, roots of 20 teeth at 8.75 and of 30 at 13.75: 24.7505 leaves 0.0005 mm, 0.004 mm nearer they
+// stand 0.0035 mm in the root. 20 on 20 at 19.7491: 0.0009 mm, then 0.0049 mm in.
+#[test]
+fn the_roots_are_asked_where_the_axes_can_come_to() {
+    for (teeth, thinner, distance, turn) in [
+        ([20, 30], 0.13, 24.7505, PI + PI / 30.0),
+        ([20, 20], 0.2, 19.7491, PI + PI / 20.0),
+    ] {
+        let mut of = pair(1.0, 20.0, teeth);
+        for gear in &mut of.gears {
+            gear.form.backlash = thinner;
+        }
+        assert!(of.misfit(&beside(distance, turn)).is_none());
+        let why = blocked(&of, distance, turn);
+        assert!(
+            why.contains("in the roots") && why.contains("0.004mm nearer"),
+            "{why}"
+        );
+        assert!(matches!(
+            whole(&of, distance + 0.006, turn),
+            Hold::Whole { .. }
+        ));
+    }
+}
+
+// Value: protects=gears whose flanks have no line on which they could touch are refused; fails_when=the angle that such a
+// distance has no more is taken for 0; why_new=found by a second reader; seam=misfit
+// Expected by hand: the base radii differ by 4 cos 20 = 3.7588 mm, and by 10 cos 14.5 = 9.6815 mm.
+#[test]
+fn a_gear_nearer_to_the_axis_of_its_ring_than_the_base_circles_allow_is_refused() {
+    let thin = |mut of: GearDrive, by: f64| {
+        for gear in &mut of.gears {
+            gear.form.backlash = by;
+        }
+        of
+    };
+    let steep = thin(in_ring(0, 1.0, [40, 32]), 0.5);
+    let mut flat = thin(in_ring(0, 1.0, [40, 20]), 0.05);
+    for gear in &mut flat.gears {
+        gear.form.pressure_angle = 14.5f64.to_radians();
+    }
+    // (The last one is there only when the axes run 0.004 mm closer.)
+    for (of, distance, base) in [
+        (&steep, 3.7, "3.7588mm"),
+        (&flat, 9.65, "9.6815mm"),
+        (&steep, 3.762, "3.7588mm"),
+    ] {
+        let (code, why) = said(of, distance, 0.0);
+        assert!(
+            code == "E0526" && why.contains("base circles") && why.contains(base),
+            "{distance}: {code} {why}"
+        );
+    }
+    assert!(!said(&steep, 3.77, 0.0).1.contains("base circles"));
+}
+
+#[test]
+fn helical_teeth_that_do_not_reach_each_other_have_no_contact_ratio() {
+    // Tips of 11 and 16 mm, 27.1 mm apart.
+    let of = helical(pair(1.0, 20.0, [20, 30]), [30.0, -30.0]);
+    assert_eq!(of.contact_ratio(27.1, 8.0), 0.0);
+    assert!(of.contact_ratio(25.1, 8.0) > 2.0);
 }
 
 /// The drawn flanks of a gear with some of them changed: `(tooth, side)` and what is left there.
@@ -428,7 +576,7 @@ fn much_play_does_not_change_the_teeth_that_meet() {
         let at = |turn: f64| beside(distance, turn.to_radians());
         let whole = Flanks::drawn(&of.gears[1]);
         let holds_by = |by: f64| {
-            let got = of.hold(&at(turn), [&short(by), &whole], None);
+            let got = hold(of, &at(turn), [&short(by), &whole], None);
             matches!(got, Hold::Whole { .. })
         };
         let by = (0..200)
@@ -441,7 +589,7 @@ fn much_play_does_not_change_the_teeth_that_meet() {
             assert!(of.misfit(&at(turn)).is_none());
             let holds = |gone: &[(usize, usize)]| {
                 let second = changed(&of.gears[1], gone, Flank::new());
-                !matches!(of.hold(&at(turn), [&first, &second], way), Hold::Gap(_))
+                !matches!(hold(of, &at(turn), [&first, &second], way), Hold::Gap(_))
             };
             for gone in needed {
                 // (Turned the other way round the teeth are counted the other way round, too.)
@@ -479,7 +627,7 @@ fn a_range_goes_on_by_the_play_on_that_side() {
         let first = changed(&of.gears[0], &[(19, 0)], left);
         let second = Flanks::drawn(&of.gears[1]);
         let ten = Some([0.0, 10f64.to_radians()]);
-        let got = of.hold(&beside(20.1, turn), [&first, &second], ten);
+        let got = hold(&of, &beside(20.1, turn), [&first, &second], ten);
         seen.push((ahead, matches!(got, Hold::Gap(_))));
     }
     seen.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -516,7 +664,7 @@ fn a_finished_gear_is_judged_as_it_is_left() {
     };
     let way = Some([0.0, 0.3]);
     let [a, b] = of.gears.map(|g| all(&g, Some(10.85), [0.0, 4.0]));
-    let got = of.hold(&beside(19.7, turn), [&a, &b], way);
+    let got = hold(&of, &beside(19.7, turn), [&a, &b], way);
     let Hold::Whole { ratio } = got else {
         panic!("{got:?}");
     };
@@ -526,11 +674,11 @@ fn a_finished_gear_is_judged_as_it_is_left() {
     let of = pair(1.0, 20.0, [20, 20]);
     let second = Flanks::drawn(&of.gears[1]);
     let narrow = all(&of.gears[0], None, [0.0, 0.8]);
-    let got = of.hold(&beside(20.1, turn), [&narrow, &second], way);
+    let got = hold(&of, &beside(20.1, turn), [&narrow, &second], way);
     assert!(matches!(got, Hold::Whole { .. }), "{got:?}");
     let mut bare = Flanks::drawn(&of.gears[0]);
     bare.kinds[0].clear();
-    let got = of.hold(&beside(20.1, turn), [&bare, &second], way);
+    let got = hold(&of, &beside(20.1, turn), [&bare, &second], way);
     assert!(matches!(got, Hold::Gap(_)), "{got:?}");
 
     // Every other tooth taken out of 40 at 14.5 degrees: what was 2.052 pairs is 1.026 in the mean.
@@ -539,11 +687,20 @@ fn a_finished_gear_is_judged_as_it_is_left() {
     let others: Vec<_> = (0..20).flat_map(|k| [(2 * k, 0), (2 * k, 1)]).collect();
     let first = changed(&of.gears[0], &others, Flank::new());
     let second = Flanks::drawn(&of.gears[1]);
-    let got = of.hold(&beside(20.0, turn), [&first, &second], None);
+    let got = hold(&of, &beside(20.0, turn), [&first, &second], None);
     let Hold::Whole { ratio } = got else {
         panic!("{got:?}");
     };
     assert!((ratio - 1.026).abs() < 0.01, "{ratio}");
+    // One tooth of the 40 taken out, wherever it is counted from: 39/40 of 2.052 pairs.
+    for gone in [0, 19, 20, 21] {
+        let first = changed(&of.gears[0], &[(gone, 0), (gone, 1)], Flank::new());
+        let got = hold(&of, &beside(20.0, turn), [&first, &second], None);
+        let Hold::Whole { ratio } = got else {
+            panic!("{gone}: {got:?}");
+        };
+        assert!((ratio - 2.0007).abs() < 0.005, "{gone}: {ratio}");
+    }
 }
 
 #[test]

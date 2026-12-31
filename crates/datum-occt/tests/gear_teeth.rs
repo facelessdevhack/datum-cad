@@ -355,3 +355,86 @@ fn teeth_on_a_rim_that_is_cut_off_its_hub_are_no_pass() {
         teeth.detail
     );
 }
+
+/// Two gears of 20 teeth whose tips at 11 mm stand 0.05 mm in the roots of the other one, and at 10.85 mm 0.10 mm before them.
+fn close() -> Pair {
+    let mut pair = Pair::new([20, 20], 19.7);
+    for then in &mut pair.then {
+        *then = format!("let t = {THINNED}; return cut(t, ring(40mm, 21.7mm));");
+    }
+    pair
+}
+
+const THINNED: &str = "spur_gear(1mm, 20, 20deg, 4mm, 0.2mm)";
+
+/// A gear of [`close`] whose tooth at `angle` (deg) still has what of its tip lies in `kept`, where that tooth is on `+X`.
+fn keeping(kept: &str, angle: f64) -> String {
+    format!(
+        "let t = {THINNED}; return cut(t, cut(ring(40mm, 21.7mm), rotate({kept}, 0, 0, 1, {angle}deg)));"
+    )
+}
+
+// Value: protects=whatever is left standing on a tooth counts, also where no flank is left beside it, and only where it comes
+// into the other gear; fails_when=the tips are read off the flanks, or are one number for the whole wheel; why_new=found by a
+// second reader; seam=MotionReport::teeth
+// Expected by hand: roots at 8.75 mm. 19.7 - 8.75 - 11 = -0.05 mm, and with tips at 10.85 mm +0.10 mm.
+#[test]
+fn a_tip_counts_where_material_is_and_comes_into_the_other_gear() {
+    let rib = "move(box(9mm, 0.22mm, 8mm), 6mm, -0.11mm, -2mm)";
+    let tooth = "move(box(9mm, 3mm, 8mm), 6mm, -1.5mm, -2mm)";
+    close().passes();
+    for side in [0, 1] {
+        // (The tooth on +X of the first gear lies on the line between the axes, that of the second one 9 degrees beside it.)
+        for kept in [rib, tooth] {
+            let with = |angle: f64| close().with(side, &keeping(kept, angle)).over(-12.0, 12.0);
+            with(0.0).fails(&["0.0500mm in the roots"]);
+            with(90.0).passes();
+            // The way goes on to that tooth.
+            with(90.0).over(-100.0, 100.0).fails(&["in the roots"]);
+        }
+    }
+}
+
+// Value: protects=tips count only over the part of the width that both gears share; fails_when=a shoulder above the other gear
+// is taken for a tip in it; why_new=found by a second reader; seam=MotionReport::teeth
+#[test]
+fn a_shoulder_above_the_other_gear_is_no_tip_in_it() {
+    // The second gear covers the lower 2 mm only. The first one has its tips off there, or 0.5 mm less far up than that.
+    let narrow =
+        "let t = spur_gear(1mm, 20, 20deg, 2mm, 0.2mm); return cut(t, ring(40mm, 21.7mm));";
+    let off_to = |z: f64| {
+        format!(
+            "let t = {THINNED}; return cut(t, intersect(ring(40mm, 21.7mm), move(box(60mm, 60mm, 10mm), -30mm, -30mm, {}mm)));",
+            z - 10.0
+        )
+    };
+    let with = |z: f64| close().with(0, &off_to(z)).with(1, narrow);
+    with(2.0).passes();
+    with(1.5).fails(&["0.0500mm in the roots"]);
+}
+
+// Value: protects=tips whose edges are cut off as they are in real gears are what is left of them; fails_when=a tooth is taken
+// for as wide at its tip as it is drawn; why_new=tips are read off the material; seam=MotionReport::teeth
+// Expected: 10 on 20 teeth go 0.0081 mm into each other, with the edges of the wheel's tips cut off 0.2 mm deep nowhere.
+#[test]
+fn tips_with_their_edges_cut_off_do_not_dig_in() {
+    let mut pair = Pair::new([10, 20], 15.0).over(-20.0, 20.0);
+    pair.then = [
+        "return spur_gear(1mm, 10, 20deg, 4mm, 0.05mm);".into(),
+        "return spur_gear(1mm, 20, 20deg, 4mm, 0.05mm);".into(),
+    ];
+    pair.fails(&["dig into the roots"]);
+    let edge = |tooth: i32, way: i32| {
+        format!(
+            "rotate(move(rotate(move(box(1mm, 2mm, 8mm), 0mm, -1mm, -2mm), 0, 0, 1, {}deg), 10.9mm, {}mm, 0mm), 0, 0, 1, {}deg)",
+            45 * way,
+            0.25 * f64::from(way),
+            18 * tooth
+        )
+    };
+    let edges = (-4..=4).flat_map(|tooth| [edge(tooth, 1), edge(tooth, -1)]);
+    let cut = edges.fold("t".to_string(), |of, edge| format!("cut({of}, {edge})"));
+    let edges = format!("let t = spur_gear(1mm, 20, 20deg, 4mm, 0.05mm); return {cut};");
+    pair.then[1] = edges;
+    pair.passes();
+}
