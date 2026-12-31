@@ -141,16 +141,20 @@ fn a_spur_stage_behind_a_worm_wheel() {
 
 #[test]
 fn a_tooth_that_one_stage_lacks_is_missing_there_only() {
-    // A hole through the tooth of the wheel that stands at the worm (its own -X), and one through a tooth of the last gear beside the gap
-    // that stands on the pinion (its own -Y): 6 degrees on.
+    // A hole through the tooth of the wheel that stands at the worm (its own -X); in the test below one through a tooth of the last gear
+    // beside the gap that stands on the pinion (its own -Y): 6 degrees on.
     let of_wheel = ", move(cylinder(3mm, 4mm, datum_z()), -20mm, 0mm, -2mm)";
-    let of_last = ", rotate(move(cylinder(3mm, 4mm, datum_z()), 15mm, 0mm, 6mm), 0, 0, 1, -84deg)";
     let (teeth, all, said) = turned(&gearbox(&SPUR, HALF_A_TURN, [of_wheel, ""]));
     assert_eq!(
         (teeth, all),
         ([Status::Fail, Status::Pass], Status::Fail),
         "{said}"
     );
+}
+
+#[test]
+fn a_tooth_that_the_last_gear_lacks_is_missing_there_only() {
+    let of_last = ", rotate(move(cylinder(3mm, 4mm, datum_z()), 15mm, 0mm, 6mm), 0, 0, 1, -84deg)";
     let (teeth, all, said) = turned(&gearbox(&SPUR, HALF_A_TURN, ["", of_last]));
     assert_eq!(
         (teeth, all),
@@ -170,12 +174,21 @@ fn the_last_gear_is_held_over_the_angles_that_the_worm_gives_it() {
 }
 
 #[test]
-fn the_wheel_of_a_second_worm_is_held_over_its_angles() {
-    let whole = gearbox(&WORM, HALF_A_TURN, ["", ""]);
+fn a_second_worm_behind_a_worm_wheel_passes_with_both_pairs() {
+    // (A quarter of a turn of the first worm: the teeth are asked for alike, at less cost.)
+    let whole = gearbox(&WORM, Some((1, 90.0)), ["", ""]);
     assert!((last_turns(&whole).abs() - 1.0 / 1600.0).abs() < 1e-12);
     let (teeth, all, said) = turned(&whole);
     assert_eq!((teeth, all), ([Status::Pass; 2], Status::Pass), "{said}");
+}
+
+#[test]
+fn the_wheel_of_a_second_worm_is_held_over_its_angles() {
     // 0.1125 degrees for half a turn of the first worm.
-    assert!(is_held(&whole));
+    assert!(is_held(&gearbox(&WORM, HALF_A_TURN, ["", ""])));
+}
+
+#[test]
+fn the_wheel_of_a_second_worm_without_a_range_is_not_held() {
     assert!(!is_held(&gearbox(&WORM, None, ["", ""])));
 }

@@ -251,26 +251,31 @@ fn a_tooth_that_the_wheel_lacks_is_refused_where_the_worm_comes() {
     forty().cut(1, &drilled(90.0)).holds();
 }
 
+/// What is taken of a wheel to leave its hub and what is within `half` (mm) of its middle plane on the side of the worm.
+fn but_a_sector(half: f64) -> String {
+    let kept = format!(
+        "fuse(cylinder(12mm, 20mm, datum_z()), move(box(22mm, {}mm, 20mm), -22mm, -{half}mm, 0mm))",
+        2.0 * half
+    );
+    format!("move(cut(cylinder(60mm, 20mm, datum_z()), {kept}), 0mm, 0mm, -10mm)")
+}
+
 #[test]
 fn a_sector_of_a_wheel_holds_as_far_as_its_teeth_go() {
-    // What of the wheel is within `half` (mm) of its middle plane on the side of the worm, and its hub.
-    let sector = |half: f64| {
-        let kept = format!(
-            "fuse(cylinder(12mm, 20mm, datum_z()), move(box(22mm, {}mm, 20mm), -22mm, -{half}mm, 0mm))",
-            2.0 * half
-        );
-        format!("move(cut(cylinder(60mm, 20mm, datum_z()), {kept}), 0mm, 0mm, -10mm)")
-    };
     // In half a turn of the worm one tooth of the wheel is enough. It stands 0.146 mm below the middle, 1.5208 mm thick, so its
     // flanks pass the pitch point 0.614 mm above and 0.906 mm below; they touch 2.7555 / 3.1416 as far off the middle (one pitch on the
     // line of action along the worm, and its lead), 0.795 mm, and that place goes over the wheel by 0.386 mm in a turn of the worm:
     // from 0.70 mm to 0.90 mm off the wheel's middle. The other flank next to it on that side is 2.7555 mm farther.
-    forty().cut(1, &sector(5.7)).holds();
-    forty().cut(1, &sector(1.1)).holds();
-    let detail = forty().cut(1, &sector(0.8)).refused();
+    forty().cut(1, &but_a_sector(5.7)).holds();
+    let detail = forty().cut(1, &but_a_sector(0.8)).refused();
     assert!(detail.contains("the tooth of the second gear"), "{detail}");
+}
+
+#[test]
+fn a_sector_of_a_wheel_beside_a_worm_that_nothing_keeps_from_sliding_is_undecided() {
+    forty().cut(1, &but_a_sector(1.1)).holds();
     // Nothing keeps the worm from sliding along its pin, which turns the wheel past its teeth.
-    let mut loose = forty().cut(1, &sector(1.1));
+    let mut loose = forty().cut(1, &but_a_sector(1.1));
     loose.collars = None;
     let (teeth, all) = loose.turned();
     assert_eq!(
@@ -284,14 +289,34 @@ fn a_sector_of_a_wheel_holds_as_far_as_its_teeth_go() {
     );
 }
 
+/// A wheel with `teeth` as [`Pair::worm`] has it, but 2 mm wide on a worm of 4 mm, which is turned by 5 degrees either way: tips
+/// that jam are found at far less cost on it.
+fn small_drive(teeth: u32) -> Pair {
+    let mut pair = Pair::worm(teeth).short(2.0);
+    pair.gears[1] = (
+        format!("helical_gear(1mm, {teeth}, 20deg, 2mm, 5deg, 0.05mm)"),
+        2.0,
+    );
+    // (From the lower face up to the middle the teeth turn on by 1 mm · tan 5° only.)
+    pair.spin += (0.087489 / (0.5 * f64::from(teeth))).to_degrees();
+    pair.range = Some((0, [-5.0, 5.0]));
+    pair
+}
+
+// Worked out with the exact flanks (jam.py: how far the wheel can turn at every angle of the worm): with 10 teeth the tips of
+// the worm take up to 0.029 mm of the play, the middle stays free; with 8 teeth at some angles nothing is left.
 #[test]
 fn a_wheel_of_few_teeth_turns_unevenly_or_not_at_all() {
-    // Worked out with the exact flanks (jam.py: how far the wheel can turn at every angle of the worm): with 10 teeth the tips of
-    // the worm take up to 0.029 mm of the play, the middle stays free; with 8 teeth at some angles nothing is left.
-    let ten = Pair::worm(10).holds();
-    let early = number_after(&ten.detail, "Tips touch up to ");
-    assert!((early - 0.029).abs() < 0.003, "{}", ten.detail);
-    let detail = Pair::worm(8).refused();
+    for pair in [Pair::worm(10), small_drive(10)] {
+        let ten = pair.holds();
+        let early = number_after(&ten.detail, "Tips touch up to ");
+        assert!((early - 0.029).abs() < 0.003, "{}", ten.detail);
+    }
+}
+
+#[test]
+fn a_wheel_of_eight_teeth_is_jammed_by_the_tips_of_its_worm() {
+    let detail = small_drive(8).refused();
     assert!(detail.contains("do not pass the second one"), "{detail}");
 }
 
@@ -346,7 +371,9 @@ fn outside(r: f64, long: f64) -> String {
 // are drawn; why_new=found by a second reader; seam=GearDrive::tips_across. By hand: the tips come to 10.715 - 6.715 = 4 mm.
 #[test]
 fn roots_that_are_filled_are_in_the_way_of_the_worm() {
-    let mut filled = Pair::worm(10);
+    // (The worm and the range cut short: what stands in the roots is met at the middle, at every angle.)
+    let mut filled = Pair::worm(10).short(2.0);
+    filled.range = Some((0, [-5.0, 5.0]));
     filled.more[1] = vec!["move(cylinder(8.3mm, 4mm, datum_z()), 0mm, 0mm, -2mm)".into()];
     let detail = filled.refused();
     assert!(
@@ -359,21 +386,23 @@ fn roots_that_are_filled_are_in_the_way_of_the_worm() {
 }
 
 // Value: protects=tips count where they come to the mate; fails_when=the farthest tip anywhere on the worm is asked; why_new=found by a
-// second reader; seam=GearDrive::tips_across. By hand, with the shafts 25.415 mm apart: the worm's tips of 6.6 mm stand 0.065 mm before
-// the wheel's roots (18.75 mm), those of 6.715 mm from 3 mm beside the middle on hypot(18.7, 3) - 18.75 = 0.189 mm.
+// second reader; seam=GearDrive::tips_across. By hand, with the shafts 15.415 mm apart: the worm's tips of 6.6 mm stand 0.065 mm before
+// the wheel's roots (8.75 mm), those of 6.715 mm from 3 mm beside the middle on hypot(8.7, 3) - 8.75 = 0.45 mm.
 #[test]
 fn a_worm_that_is_relieved_in_the_middle_may_stand_closer() {
-    let mut close = forty();
+    let mut close = Pair::worm(20);
     close.gears[0].0 = "worm(1mm, 1, 20deg, 16mm, 5deg, 0.4mm)".into();
-    close.gears[1].0 = "helical_gear(1mm, 40, 20deg, 4mm, 5deg, 0.4mm)".into();
-    close.distance = 25.415;
-    let close = close.cut(1, &outside(20.88, 20.0));
+    close.gears[1].0 = "helical_gear(1mm, 20, 20deg, 4mm, 5deg, 0.4mm)".into();
+    close.distance = 15.415;
+    let mut close = close.cut(1, &outside(10.88, 20.0));
     let relieved = Pair {
         gears: close.gears.clone(),
         more: close.more.clone(),
         cut: close.cut.clone(),
         ..close
     };
+    // (What stands in the roots does so at every angle: a short range finds it.)
+    close.range = Some((0, [-5.0, 5.0]));
     let detail = close.refused();
     assert!(
         detail.contains("in the roots of the second one"),
@@ -439,8 +468,13 @@ fn a_peg_on_a_worm_meets_a_finger_on_its_wheel_in_one_turn_only() {
     // The tip of the finger comes to the height of the peg, 25.715 - 24 * cos 45.9 = 9 mm beside the worm's axis, when the wheel has
     // turned by 29.25 degrees and the worm 40 times as far, 3.25 turns. Its thread is a right-hand one: seen from above it turns
     // counterclockwise with its wheel. There the peg points 18.6 degrees back from +X, at the finger, if it was drawn 90 degrees
-    // before that, and away from it if it was drawn on the other side (where a worm that turned the other way would meet it).
+    // before that, and away from it if it was drawn on the other side (where a worm that turned the other way would meet it, the
+    // test below).
     assert_eq!(finger_and_peg(-108.6), Status::Fail);
+}
+
+#[test]
+fn a_peg_on_the_other_side_of_a_worm_passes_the_finger_on_its_wheel() {
     assert_eq!(finger_and_peg(71.4), Status::Pass);
 }
 

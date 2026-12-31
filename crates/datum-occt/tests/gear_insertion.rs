@@ -69,6 +69,19 @@ enum Post {
     Behind,
 }
 
+/// [`PAIR`] with 16 teeth on 14 in the place of 24 on 18, 0.1 mm farther apart than their pitch circles, for the ways that are all
+/// tried and none found. The second one is turned by half its pitch.
+fn on_16_and_14(source: &str) -> String {
+    let half_pitch = 180.0 / 14.0;
+    source
+        .replace("1mm, 24, 20deg", "1mm, 16, 20deg")
+        .replace("1mm, 18, 20deg", "1mm, 14, 20deg")
+        .replace("21.1mm", "15.1mm")
+        .replace("24.1mm", "18.1mm")
+        .replace("37.1mm", "31.1mm")
+        .replace("10deg)", &format!("{half_pitch}deg)"))
+}
+
 struct Pair {
     posts: [Post; 2],
     more: [&'static str; 2],
@@ -159,10 +172,13 @@ fn a_helical_gear_is_turned_out_of_its_mate() {
 // looked at, or the teeth and not the rest of the part; why_new=the way is new; seam=none
 #[test]
 fn a_post_beside_the_way_out_blocks_the_gear_that_turns_past_it() {
-    let with = |posts| order_of(&Pair { posts, ..PLAIN }.source());
-    let (order, _) = with([Post::Behind, Post::None]);
-    is_turned_out(&order, 1, turn_over_4mm(24.0));
-    let (order, told) = with([Post::InTheWay, Post::None]);
+    let (order, told) = order_of(
+        &Pair {
+            posts: [Post::InTheWay, Post::None],
+            ..PLAIN
+        }
+        .source(),
+    );
     is_turned_out(&order, 2, -turn_over_4mm(18.0));
     assert!(
         told.contains("turned back from its seat by 9.27° clockwise"),
@@ -172,7 +188,19 @@ fn a_post_beside_the_way_out_blocks_the_gear_that_turns_past_it() {
         told.contains("Then turn it 9.27° counterclockwise"),
         "{told}"
     );
-    let (order, _) = with([Post::InTheWay, Post::InTheWay]);
+}
+
+#[test]
+fn a_post_behind_the_way_out_is_not_in_the_way() {
+    let posts = [Post::Behind, Post::None];
+    let (order, _) = order_of(&Pair { posts, ..PLAIN }.source());
+    is_turned_out(&order, 1, turn_over_4mm(24.0));
+}
+
+#[test]
+fn posts_in_the_way_of_both_gears_leave_no_order() {
+    let posts = [Post::InTheWay, Post::InTheWay];
+    let (order, _) = order_of(&on_16_and_14(&Pair { posts, ..PLAIN }.source()));
     assert!(!order.is_ordered(), "{}", order.detail);
     assert!(order.is_indeterminate(), "{}", order.detail);
 }
@@ -206,17 +234,18 @@ fn herringbone_gears_do_not_come_apart() {
             ),
         ]
     };
-    let ([a, over_a], [b, over_b]) = (halves(24, 1.0), halves(18, -1.0));
-    let source = PLAIN
-        .source()
-        .replace(RIGHT, &a)
-        .replace(LEFT, &b)
+    // (The teeth of [`on_16_and_14`].)
+    let ([a, over_a], [b, over_b]) = (halves(16, 1.0), halves(14, -1.0));
+    let half_pitch = 180.0 / 14.0;
+    let source = on_16_and_14(&PLAIN.source())
+        .replace(&RIGHT.replace("24,", "16,"), &a)
+        .replace(&LEFT.replace("18,", "14,"), &b)
         .replace("fuse(first,", "fuse(first, over_first,")
         .replace("fuse(second,", "fuse(second, over_second,")
         .replace(
             "    let a = ",
             &format!(
-                "    let over_first = {over_a};\n    let over_second = move(rotate({over_b}, 0, 0, 1, 10deg), 21.1mm, 0mm, 0mm);\n    let a = "
+                "    let over_first = {over_a};\n    let over_second = move(rotate({over_b}, 0, 0, 1, {half_pitch}deg), 15.1mm, 0mm, 0mm);\n    let a = "
             ),
         )
         .replace("gear_drive(first, second);", "gear_drive(first, second); gear_drive(over_first, over_second);");

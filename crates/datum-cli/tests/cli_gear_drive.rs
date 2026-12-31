@@ -102,11 +102,8 @@ fn a_gear_is_laid_between_the_teeth_of_the_one_that_is_in() {
     }
 }
 
-// Value: protects=a gear is held on its pin where the angles that its train gives it are held; fails_when=a gear without a
-// range of its own counts as turning to any angle, or one that nothing bounds as standing; why_new=a tab under a roof was
-// told loose; seam=retention
-#[test]
-fn a_gear_is_held_over_the_angles_that_its_train_gives_it() {
+/// Whether the second gear of the gearbox with a tab below a roof is loose, with `range` in the place of the first pivot's one.
+fn tab_is_loose(range: &str) -> bool {
     // The cover ends beside the second gear. That one has a tab, 1 mm off its middle to each side and 14 mm long, below a
     // roof that spans 8 mm to each side at 11 mm from the axis: it is below it as far as asin(7/14) = 30 deg.
     let source = GEARBOX
@@ -135,16 +132,29 @@ fn a_gear_is_held_over_the_angles_that_its_train_gives_it() {
             "cylinder(5.6mm, 4mm, z), 21.1mm",
             "cylinder(5.6mm, 6mm, z), 21.1mm",
         );
-    let is_loose = |range: &str| {
-        let (_, out) = assembly("tab", &source.replace(", -10deg, 10deg", range));
-        assert!(out.contains("gears `a` / `b`"), "{out}");
-        assert!(!out.contains("LOOSE: part #1"), "{out}");
-        out.contains("LOOSE: part #2")
-    };
-    // The second gear turns 24/18 as far as the first one: 13.3 deg, 80 deg.
-    assert!(!is_loose(", -10deg, 10deg"));
-    assert!(is_loose(", -60deg, 60deg"));
-    assert!(is_loose(""));
+    let (_, out) = assembly("tab", &source.replace(", -10deg, 10deg", range));
+    assert!(out.contains("gears `a` / `b`"), "{out}");
+    assert!(!out.contains("LOOSE: part #1"), "{out}");
+    out.contains("LOOSE: part #2")
+}
+
+// Value: protects=a gear is held on its pin where the angles that its train gives it are held; fails_when=a gear without a
+// range of its own counts as turning to any angle, or one that nothing bounds as standing; why_new=a tab under a roof was
+// told loose; seam=retention
+// The second gear turns 24/18 as far as the first one: 13.3 deg, 40 deg, or all the way round.
+#[test]
+fn a_gear_is_held_over_the_angles_that_its_train_gives_it() {
+    assert!(!tab_is_loose(", -10deg, 10deg"));
+}
+
+#[test]
+fn a_gear_is_not_held_where_its_train_turns_it_past_its_roof() {
+    assert!(tab_is_loose(", -30deg, 30deg"));
+}
+
+#[test]
+fn a_gear_without_a_range_is_not_held_by_its_angles() {
+    assert!(tab_is_loose(""));
 }
 
 // Value: protects=gears of moved groups, by the name of a part or of the group, and of a gearbox that is there twice;

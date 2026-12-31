@@ -339,24 +339,33 @@ impl Lifts {
 // why_new=#710: exit 0 for a pinion that falls out; seam=prove_retention
 #[test]
 fn a_rack_holds_the_angle_of_its_pinion_while_the_teeth_overlap() {
-    for rail in [LIFTS.rail, PLAIN_RAIL, TWO_SLIDES] {
-        let at = |lift: f64| {
-            told(
-                &Lifts {
-                    lift,
-                    rail,
-                    ..LIFTS
-                }
-                .source(),
-                2,
-            )
-            .map(|r| r.0)
-        };
-        // Both are 4 mm wide and lie beside each other: 4.5 mm up nothing is left of that.
-        let out = at(4.5);
-        assert!(out.contains(&Status::Fail), "{rail}: {out:?}");
-        assert_eq!(at(2.0), [Status::Pass; 2], "{rail}");
+    for rail in [LIFTS.rail, PLAIN_RAIL] {
+        held_until_the_teeth_part(rail);
     }
+}
+
+fn held_until_the_teeth_part(rail: &'static str) {
+    let at = |lift: f64| {
+        told(
+            &Lifts {
+                lift,
+                rail,
+                ..LIFTS
+            }
+            .source(),
+            2,
+        )
+        .map(|r| r.0)
+    };
+    // Both are 4 mm wide and lie beside each other: 4.5 mm up nothing is left of that.
+    let out = at(4.5);
+    assert!(out.contains(&Status::Fail), "{rail}: {out:?}");
+    assert_eq!(at(2.0), [Status::Pass; 2], "{rail}");
+}
+
+#[test]
+fn a_rack_holds_the_angle_of_its_pinion_on_two_slides_a_short_way_and_a_little_overlap() {
+    held_until_the_teeth_part(TWO_SLIDES);
     // The same on a way much shorter than a tooth pitch.
     let short = told(&Lifts { way: 0.1, ..LIFTS }.source(), 2).map(|r| r.0);
     assert!(short.contains(&Status::Fail), "{short:?}");
