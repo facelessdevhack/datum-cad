@@ -349,3 +349,48 @@ fn forces_in_an_assembly_with_gears_are_refused_and_those_of_another_one_are_not
         &["the effort of a drive in an assembly", says[0]],
     );
 }
+
+// Value: protects=a spring that cannot move anything (every joint has its `at`) is refused beside gears like all other
+// forces; fails_when=only machines whose forces settle are asked, and the spring's own checks run on a gearbox; why_new=no
+// machine of this kind was tried; seam=pipeline
+#[test]
+fn a_spring_beside_gears_is_refused_where_every_joint_has_its_pose() {
+    // The example's plunger on its rail, on the plate of the gears.
+    let plunger = "
+    let base = put(fuse(move(box(36mm, 24mm, 4mm), -12mm, -12mm, 0mm), move(cylinder(13mm, 42mm, datum_z()), 0mm, 0mm, 4mm),
+        move(box(4mm, 4mm, 43mm), 16mm, -2mm, 3mm)));
+    let bore = cylinder(13.6mm, 4mm, datum_z());
+    let plunger = put(cut(fuse(cylinder(24mm, 4mm, datum_z()), move(box(11mm, 8mm, 4mm), 11mm, -4mm, 0mm)),
+        fuse(bore, move(box(4.4mm, 4.4mm, 6mm), 15.8mm, -2.2mm, -1mm))));
+    let guide = put(move(cylinder(13mm, 42mm, datum_z()), 0mm, 0mm, 4mm));
+    let foot = put(cylinder(10mm, 1mm, datum_z()));
+    glue(provide(frame.foot, Seat { d: 10mm }, foot), provide(base.foot, Seat { d: 10mm }, foot));
+    rail(provide(base.guide, Seat { d: 13mm }, guide), provide(plunger.guide, Seat { d: 13.6mm }, put(bore)), 28mm, 32mm, 32mm);
+    spring(provide(base.seat, Seat { d: 18mm }, guide), provide(plunger.seat, Seat { d: 18mm }, put(bore)),
+        compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh), spring_rod(provide(base.rod, Seat { d: 13mm }, guide), 0.7mm));";
+    let source = |drive: &str| {
+        let train = Train {
+            wheels: &[
+                ("a", 16, 0.0, 0.0, 0.0, 10.0),
+                ("b", 24, 7.5, 20.1, 0.0, 10.0),
+            ],
+            range: ", -90deg, 90deg, 0deg",
+            then: &format!("{drive}{plunger}"),
+            parts: ", base, plunger",
+        };
+        let second = "pin(20.1mm, 0mm)));";
+        let source = train.source();
+        assert_eq!(source.matches(second).count(), 1);
+        source.replace(second, "pin(20.1mm, 0mm)), -90deg, 90deg, 0deg);")
+            + "fn put(q: Solid) -> Solid { return move(q, 60mm, 60mm, 0mm); }\n"
+    };
+    accepted(&source(""));
+    refused(
+        &source("    gear_drive(a, b);"),
+        "E0841",
+        &[
+            "a spring in an assembly with a `gear_drive`",
+            "not worked out yet",
+        ],
+    );
+}
