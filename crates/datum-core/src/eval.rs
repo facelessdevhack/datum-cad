@@ -5729,10 +5729,12 @@ impl<'a> Evaluator<'a> {
     }
 
     fn eval_steps(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
-        let entries = crate::typeck::steps(args, span).map_err(|(why, at, code)| {
-            self.fatal(why, at, code);
-            Abort
-        })?;
+        let builtin_way = !self.module.is_empty() || !self.fns.contains_key("way");
+        let entries =
+            crate::typeck::steps(args, span, builtin_way).map_err(|(why, at, code)| {
+                self.fatal(why, at, code);
+                Abort
+            })?;
         let mut argv = Vec::new();
         let mut members = Vec::new();
         let mut seen = std::collections::BTreeSet::new();

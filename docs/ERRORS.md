@@ -5396,6 +5396,7 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 | E0614 | A member occurs twice in the stated assembly, including through a group. Give each member once. |
 | E0615 | A step of this stated order is blocked. Check the named leg or change the order. Other orders may work. |
 | E0616 | A machine with a spring or chain cannot use `steps:` yet. Use ordinary `assembly` to search for its order. |
+| E0617 | An order has no owning assembly in the emitted machine. Emit that assembly or include it as a member. |
 
 ## 7. Notes, warnings, and discharge results
 

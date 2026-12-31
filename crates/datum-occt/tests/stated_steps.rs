@@ -221,3 +221,34 @@ fn only_the_bench_reaches_the_inner_bolts() {
     let (bad, text) = check(&BOLTS.replace("base, plate, lid", "lid,steps:[base,plate]"));
     assert!(!bad.is_ordered(), "{text}");
 }
+
+// The plate can rise 12 mm under the roof, far enough to pass the lip, then move sideways.
+const UNDER_ROOF: &str = r#"struct Seat { d:Length }
+fn main() {
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 30deg, keyed);
+    let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
+    cup.material = pla;
+    let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+    hanger.material = pla;
+    joint(sock, ball);
+    let roof = move(box(60mm,40mm,2mm), -20mm, -20mm, 4mm + j.receiver_bottom + j.mover_top + 3mm + 12mm);
+    let p=cylinder(1mm,1mm,datum_z());
+    glue(provide(cup.s,Seat { d:1mm },p),provide(roof.s,Seat { d:1mm },p));
+    emit assembly(cup,steps:[roof,way(hanger,(40mm,0mm,0mm))]);
+}"#;
+
+#[test]
+fn the_keyed_ball_turns_then_clears_the_lip() {
+    let (order, text) = check(UNDER_ROOF);
+    assert!(order.is_ordered(), "{text}");
+    assert!(text.contains("90.000000°"), "{text}");
+}
+
+#[test]
+fn the_snap_exits_sideways_after_the_lip() {
+    let (order, text) = check(&UNDER_ROOF.replace("30deg, keyed", "360deg, snap, pla"));
+    assert!(order.is_ordered(), "{text}");
+}

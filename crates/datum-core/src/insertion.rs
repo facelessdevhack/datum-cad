@@ -315,6 +315,18 @@ impl OrderPolicy {
         }
     }
 
+    /// Whether this deliverable leaves any mounting search out, independently
+    /// of the outcome of fitting checks and any stated steps.
+    pub fn leaves_open(design: &Design, graph: &AssemblyGraph) -> bool {
+        !graph.is_empty()
+            && Self::skip(design, graph)
+            && (!stated::applies(design, graph)
+                || graph.groups.iter().any(|id| {
+                    design.manufacturing.assemblies.contains(id)
+                        && !design.stated_orders.iter().any(|o| o.root == *id)
+                }))
+    }
+
     fn skip(design: &Design, graph: &AssemblyGraph) -> bool {
         design.order_policy == Some(Self::Skip)
             && !crate::mounting_pose::has_springs(design, graph)
@@ -1886,53 +1898,27 @@ fn solve_order_located_on(
         // A bolt between two bought bodies on one part goes along like them ([`aboard`]).
         geom.reload_hardware();
     }
-    if stated::applies(design, graph) {
+    let prescribed = stated::applies(design, graph);
+    let skip = OrderPolicy::skip(design, graph);
+    if prescribed || skip {
+        if let Some(first) = geom.undecided(&hardware).first() {
+            return indeterminate(first.why.clone());
+        }
+        if skip {
+            if let Some(failed) = geom.seated_bolts(backend) {
+                return failed;
+            }
+        }
+        if !prescribed {
+            return InsertionOrder {
+                outcome: OrderOutcome::NotChecked,
+                ..Default::default()
+            };
+        }
         if with_springs || !links.is_empty() {
             return indeterminate("steps with springs or chains are not supported yet".into());
         }
-        if let Some(first) = geom.undecided(&hardware).first() {
-            return indeterminate(first.why.clone());
-        }
         return stated::check(&geom, solved, search, backend);
-    }
-    if OrderPolicy::skip(design, graph) {
-        if let Some(first) = geom.undecided(&hardware).first() {
-            return indeterminate(first.why.clone());
-        }
-        let mut judge = Judge::new(&geom, search);
-        let mut result = InsertionOrder {
-            outcome: OrderOutcome::NotChecked,
-            ..Default::default()
-        };
-        for h in geom.hardware().filter(|&h| geom.is_in(h)) {
-            let Some(item) = geom.item(h) else {
-                return indeterminate("unmeasured fastening".into());
-            };
-            let own: Vec<bool> = (0..geom.handles.len())
-                .map(|x| x == h || item.members.contains(&x))
-                .collect();
-            let status = judge.status(&geom, backend, h, &own);
-            if status != Status::Pass {
-                let stuck = stuck_hardware(&geom, &mut judge, backend, &own);
-                if status == Status::Fail {
-                    result.hopeless_hardware.insert(item.connector);
-                }
-                if stuck.is_empty() {
-                    return indeterminate(format!("could not decide whether {} fits", item.name));
-                }
-                result.stuck_hardware.extend(stuck);
-            }
-        }
-        if !result.stuck_hardware.is_empty() {
-            result.outcome = OrderOutcome::Indeterminate;
-            result.detail = result
-                .stuck_hardware
-                .iter()
-                .map(|s| s.why.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-        }
-        return result;
     }
     let springs = spring_poses.elements.iter().map(|s| s.members);
     let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
@@ -15806,6 +15792,44 @@ fn main() {
                 .collect();
             (w, h)
         }
+    }
+
+    #[test]
+    fn kernel_only_gap_is_not_a_collision() {
+        // Y is at most 1 on the mover and at least 1.001 on the wall for all 100 mm.
+        let bounds = [([0.; 3], [1.; 3]), ([-120., 1.001, 0.], [120., 2., 1.])];
+        let (mut backend, handles) = BoxWorld::of(&bounds);
+        backend.unmeshed = handles.clone();
+        let solids: Vec<_> = handles
+            .into_iter()
+            .zip(bounds.map(|(min, max)| BBox { min, max }))
+            .collect();
+        let search = rigid_path::Search {
+            moving: &solids[..1],
+            fixed: &solids[1..],
+            shares: &|_, _| Shares::Contact,
+            envelopes: &[],
+            joints: &[],
+            pivot: [0.5; 3],
+            preferred: &[],
+            budget: &rigid_path::Budget::full(),
+            turned: None,
+            unmeasured: &Default::default(),
+        };
+        let path = RigidPath {
+            pivot: search.pivot,
+            tooth_pivot: None,
+            threaded_lead: false,
+            along_teeth: 0,
+            joints: vec![],
+            poses: vec![RigidWaypoint::default()],
+        };
+        let leg = crate::ir::Leg {
+            delta: [100., 0., 0.],
+            rotation: [0.; 3],
+        };
+        let result = search.stated(&mut backend, &[leg], &[solids[1].1], path);
+        assert!(matches!(&result,Err(s) if !s.blocked), "{result:?}");
     }
 
     /// The outward-wound mesh of an axis-aligned box.

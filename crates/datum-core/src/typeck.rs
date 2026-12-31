@@ -1832,7 +1832,8 @@ impl Checker {
             }
         };
 
-        if name == "way" {
+        let builtin_way = self.in_imported_module || !self.fns.contains_key("way");
+        if name == "way" && builtin_way {
             self.error_code(
                 "`way` belongs directly in an assembly's `steps:` list",
                 span,
@@ -1841,7 +1842,7 @@ impl Checker {
             return Type::Error;
         }
         if name == "assembly" && args.iter().any(steps_arg) {
-            match steps(args, span) {
+            match steps(args, span, builtin_way) {
                 Err((why, at, code)) => self.error_code(why, at, code),
                 Ok(entries) => {
                     let delta = Type::Tuple(vec![Type::length(); 3]);
@@ -3794,7 +3795,8 @@ impl Scope {
 pub fn is_yielding_builtin(name: &str) -> bool {
     matches!(
         name,
-        "label"
+        "way"
+            | "label"
             | "text_profile"
             | "text_width"
             | "line_to"
@@ -3921,7 +3923,11 @@ type StatedArgs<'a> = Vec<(&'a Expr, &'a [Arg])>;
 type StepError = (&'static str, Span, &'static str);
 
 /// The base, then the ordinary assembly arguments paired with their optional legs.
-pub(crate) fn steps(args: &[Arg], span: Span) -> Result<StatedArgs<'_>, StepError> {
+pub(crate) fn steps(
+    args: &[Arg],
+    span: Span,
+    builtin_way: bool,
+) -> Result<StatedArgs<'_>, StepError> {
     let bad = (
         "give `assembly` exactly one base before the final `steps: [...]`",
         span,
@@ -3940,7 +3946,7 @@ pub(crate) fn steps(args: &[Arg], span: Span) -> Result<StatedArgs<'_>, StepErro
     let mut entries: StatedArgs = vec![(&base.value, &[])];
     for expr in elems {
         if let Expr::Call { callee, args, span } = expr {
-            if matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "way") {
+            if builtin_way && matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "way") {
                 if !(2..=33).contains(&args.len())
                     || args.iter().any(Arg::is_named)
                     || matches!(args[0].value, Expr::Spread { .. })

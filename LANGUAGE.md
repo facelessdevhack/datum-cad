@@ -3991,6 +3991,11 @@ links are checked against the structure, not against each other.
 Use `assembly(base, steps: [post, head, way(slider, (0mm, 0mm, -60mm), (0mm, 20mm, 0mm))])`
 to check a particular order. Give one base, then just this named argument. Give each member once.
 The nonempty list accepts solids, parts, nested assemblies and `..parts` to spread a list.
+A list of parts can also come from an expression such as `steps: parts`. Write `way` directly
+in a literal step list. A module defining its own `fn way` keeps that function, including in
+step lists. To use the built-in route in that module, rename the function.
+An order belongs to its assembly even when the parts are listed again in another frame.
+An order outside every emitted machine is an error (E0617).
 Names and exports follow the same rules as `assembly(base, post, head, slider)`.
 
 A leg is a nonzero translation `(dx, dy, dz)` or a translation with a turn
@@ -3999,10 +4004,13 @@ Write 1 to 32 legs in the order of insertion, ending at the seat. The example lo
 the slider first and pushes it 20 mm along +Y. Displacements are in the assembly frame.
 The three angles turn around X, then Y, then Z about the centre of the moving bounding box.
 Each orientation interval uses the shortest arc. The first leg extends outwards until the
-moving bodies clear the whole machine. The approach precedes the joint's own insertion motion.
+moving bodies clear the whole machine. A joint finishes the insertion from where its
+parts first engage. For a printed screw, the approach ends at the orientation where its
+thread begins to mesh. A keyed part turns into its seat after the straight push.
 
 An entry without `way` uses its straight joint directions. A nested assembly is built separately
-on the bench before it moves in as one body. Bolts and washers go in when their parts are in
+on the bench before it moves in as one body, including its bought parts and internal fastenings.
+A later step has to clear all of these. Other bolts and washers go in when their parts are in
 place, later if necessary for clearance. Springs and chains still require an unstated order.
 A failure of this order leaves other orders possible. See [the example](examples/stated_steps.datum).
 

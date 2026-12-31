@@ -366,6 +366,38 @@ impl Dismantling {
     }
 
     /// Take hardware `h` out over its `lead` and then along `path`.
+    /// The withdrawal events of an already checked bench, in the copy's
+    /// numbering. Only straight or two-leg hardware withdrawals are reusable.
+    pub(super) fn bench_copy(
+        &self,
+        geom: &LocatedGeom<'_>,
+        matched: &std::collections::BTreeMap<usize, usize>,
+    ) -> Option<Vec<super::Piece>> {
+        let mut pieces = Vec::new();
+        for taken in &self.taken {
+            match taken {
+                Taken::Member(m, way) => {
+                    if let Some(&next) = matched.get(m) {
+                        pieces.push(super::Piece::Member(next, *way));
+                    }
+                }
+                Taken::Hardware(f) => {
+                    let Some(&next) = matched.get(&f.h) else {
+                        continue;
+                    };
+                    let k = f.way?;
+                    let a = geom.cands.get(f.h)?.get(k)?;
+                    let b = geom.cands.get(next)?.get(k)?;
+                    if !f.step.bench || a.axis != b.axis || a.pre != b.pre {
+                        return None;
+                    }
+                    pieces.push(super::Piece::Hardware(next, k));
+                }
+            }
+        }
+        (pieces.len() == matched.len()).then_some(pieces)
+    }
+
     pub(super) fn take_hardware_along(
         &mut self,
         geom: &LocatedGeom<'_>,

@@ -2972,6 +2972,9 @@ fn assemble_deliverable(
     // Derive the part graph and SOLVE positions from the connector graph.
     let t_phase = datum_core::profile::Stamp::now();
     let graph = build_graph(design);
+    if datum_core::insertion::OrderPolicy::leaves_open(design, &graph) {
+        report::not_checked("mounting order".into());
+    }
 
     // Reject a gear train the closed-form solver cannot place (3+ meshing gears —
     // the IR carries no mesh bearing angle). Producing collinearly-stacked geometry
@@ -3382,9 +3385,8 @@ fn report_checks(
     let order = jobs.order.get();
     let had_fasteners = !access.fasteners.is_empty();
     let skipped = order.outcome == datum_core::insertion::OrderOutcome::NotChecked;
-    if skipped {
-        report::not_checked("mounting order".into());
-        for point in access.unchecked_tools() {
+    if datum_core::insertion::OrderPolicy::leaves_open(design, graph) {
+        for point in access.unchecked_tools(&order) {
             report::not_checked(point);
         }
     }
