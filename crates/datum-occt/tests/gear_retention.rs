@@ -453,7 +453,7 @@ fn a_pinion_beside_a_short_bearing_leans_out_from_under_its_roof() {
     // 4 mm. As it is drawn that is 0.62 mm.
     let short = "move(cylinder(5mm, 5.6mm, z), 0mm, 0mm, -3mm)";
     let whole = "move(cylinder(5mm, 14mm, z), 0mm, 0mm, -3mm)";
-    assert_eq!([short, whole].map(|pin| at(2.6, pin)), [false, true]);
+    assert_eq!([short, whole].map(|pin| at(2.2, pin)), [false, true]);
 }
 
 // Value: protects=the same for a gear between the pins of its train; fails_when=only pinions on racks are asked how far they lean;

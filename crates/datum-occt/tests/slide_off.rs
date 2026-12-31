@@ -1435,8 +1435,8 @@ const COLLAR: &str =
     ", move(rotate(cylinder(5mm, 6.4mm, datum_z()), 1, 0, 0, -90deg), 2.75mm, 3.5mm, 0mm)";
 
 /// A pinion (module 0.5, 12 teeth) on the post of a carriage that travels `turns` turns of it along a
-/// straight rack; an arm on top of the pinion lies under a tab of the carriage beside the post. With
-/// `cover` the arm swings a rocker by 20 degrees to and fro, through a link: on a second post, 30 mm
+/// straight rack, with 0.1 mm of play in a groove; an arm on top of the pinion lies under a tab of the carriage beside the post. With
+/// `cover` nothing guides the carriage, and the arm swings a rocker by 20 degrees to and fro, through a link: on a second post, 30 mm
 /// beside, under a plate that reaches `cover` mm past the middle of the rocker's arm.
 fn pinion_under_a_tab(turns: f64, cover: Option<f64>) -> String {
     let on = |solid: &str| format!("on_path({solid}, path, home)");
@@ -1447,10 +1447,22 @@ fn pinion_under_a_tab(turns: f64, cover: Option<f64>) -> String {
         )
     };
     let gear = "rotate(rotate(spur_gear(0.5mm, 12, 20deg, 4mm), 0, 0, 1, 15deg), 1, 0, 0, -90deg)";
+    // (The groove holds the foot of the carriage up and down, its back and the wall of the rack to the sides.)
+    let floor =
+        "sweep(polygon_profile([(-15mm, -8mm), (15mm, -8mm), (15mm, 0mm), (-15mm, 0mm)]), path)";
+    let groove = "sweep(polygon_profile([(-12mm, -1mm), (-8.3mm, -1mm), (-8.3mm, 0.9mm), (-10.1mm, 0.9mm), (-10.1mm, 4.1mm), \
+         (-8.3mm, 4.1mm), (-8.3mm, 6mm), (-12mm, 6mm)]), path)";
+    let (floor, foot) = match cover {
+        None => (
+            format!("fuse({floor}, {groove})"),
+            "slab(-10mm, 6.25mm, 1mm, 4mm, -8mm, 8mm)",
+        ),
+        Some(_) => (floor.to_string(), "slab(-8mm, 3mm, 1mm, 4mm, -8mm, 8mm)"),
+    };
     let mut body = vec![
         "let path = point_path([(0mm, 0mm, 0mm), (80mm, 0mm, 0mm), (160mm, 0mm, 0mm)], (0, 0, 1));
     let home = 20.70796mm;".to_string(),
-        "let floor = sweep(polygon_profile([(-15mm, -8mm), (15mm, -8mm), (15mm, 0mm), (-15mm, 0mm)]), path);".to_string(),
+        format!("let floor = {floor};"),
         "let rack = rack_along(path, 0.5mm, 20deg, 6mm, (5.85mm, 12mm), (-1, 0), 5mm, 155mm);".to_string(),
         // (Walls near both ends of its way: the carriage's own claims are quick then.)
         format!(
@@ -1459,7 +1471,7 @@ fn pinion_under_a_tab(turns: f64, cover: Option<f64>) -> String {
             turns * 3.0 * std::f64::consts::TAU + 10.5
         ),
         format!(
-            "let post = fuse(slab(-8mm, 3mm, 1mm, 4mm, -8mm, 8mm), {}{COLLAR});",
+            "let post = fuse({foot}, {}{COLLAR});",
             up(3.0, 2.75, 3.0, 24.0)
         ),
         "let tab = fuse(slab(-8mm, -5mm, 1mm, 22mm, -8mm, 8mm), slab(-6mm, 4mm, 19mm, 22mm, 4.5mm, 8mm));".to_string(),
