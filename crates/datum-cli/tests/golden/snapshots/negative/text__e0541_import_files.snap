@@ -4,17 +4,15 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum
 exit: 1
 stdout: 0 bytes
-stderr: 993 bytes, sha256 264fcc086e143cd2cc6f29a20c50f43d8009f991f0096546fce077285c10a0a7
+stderr: 707 bytes, sha256 9e45bb8ab4fec977ecc6392b79beba5a95b7c40247034c2b2433435dcd589053
 ----- stdout -----
 ----- stderr -----
 [E0541] Error: `\B` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
   at crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum:2:25-26
     2 | import_font brand "fonts\Brand.ttf";
-[E0541] Error: `\.` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
-  at crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum:3:25-26
+[E0541] Error again at crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum:3:25-26: `\.`
     3 | import_geometry cube "..\..\new.step";
-[E0541] Error: `\.` is no escape: in a string only `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) start with a backslash; write paths with `/`
-  at crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum:4:25-26
+[E0541] Error again at crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum:4:25-26: `\.`
     4 | import_assembly rail "..\..\track.step";
 error: `crates/datum-cli/tests/golden/negative/text__e0541_import_files.datum` rejected with 3 errors
 ----- end -----

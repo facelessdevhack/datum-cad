@@ -19,6 +19,7 @@ fn pair(module: f64, angle: f64, teeth: [u32; 2]) -> GearDrive {
             ring: false,
         },
         worm: None,
+        bevel: None,
     };
     GearDrive {
         gears: [gear(0), gear(1)],
@@ -688,7 +689,11 @@ fn a_range_goes_on_by_the_play_on_that_side() {
         let second = Flanks::drawn(&of.gears[1]);
         let ten = Some([0.0, 10f64.to_radians()]);
         let got = hold(&of, &beside(20.1, turn), [&first, &second], ten);
-        seen.push((ahead, matches!(got, Hold::Gap(_))));
+        // (Where it has let go the edge of its flank pushes on, and the gear lags.)
+        let Hold::Whole { lag, .. } = got else {
+            panic!("{got:?}");
+        };
+        seen.push((ahead, lag > 0.0));
     }
     seen.sort_by(|a, b| a.0.total_cmp(&b.0));
     let [(near, short), (far, long)] = seen[..] else {
@@ -980,7 +985,13 @@ fn the_halves_of_a_herringbone_gear_have_to_agree() {
 /// `aside` mm from where they are drawn and the second one from `slid[0]` to `slid[1]` mm higher.
 fn off_by(of: &GearDrive, frames: &[Transform; 2], aside: f64, slid: [f64; 2]) -> Option<f64> {
     let whole = of.gears.map(|g| Flanks::drawn(&g));
-    let off = of.off_held(frames, [&whole[0], &whole[1]], [-0.5, 0.5], (aside, slid));
+    let off = of.off_held(
+        frames,
+        [&whole[0], &whole[1]],
+        [-0.5, 0.5],
+        (aside, slid),
+        slid,
+    );
     Some((off? / f64::from(of.gears[1].teeth)).to_degrees())
 }
 
@@ -1088,6 +1099,122 @@ fn teeth_hold_as_long_as_they_reach_over_each_other() {
     assert!((more / by_hand - 1.0).abs() < 1e-6, "{more}, {by_hand}");
 }
 
+/// The drawn flanks of the gears of `of` with their tips turned to the radii `tips` (mm).
+fn turned_to(of: &GearDrive, tips: [f64; 2]) -> [Flanks; 2] {
+    [0, 1].map(|k| {
+        let gear = &of.gears[k];
+        let mut flanks = Flanks::drawn(gear);
+        flanks.kinds[0][0].r[usize::from(!gear.ring)] = tips[k];
+        flanks
+    })
+}
+
+// Value: protects=low tips pass where their edges push on with little lag, which is told as the outlines have it, and are
+// refused where it is more than 0.02 modules; fails_when=a contact ratio of 1 is asked for, the edge is put on the wrong
+// flank or its lag is worked out wrong; why_new=a drive that works was refused; seam=GearDrive::hold
+// Expected: `lag.py`, by trying: the pushing flank as 6000 points, tip land and root with it, against the outline of the
+// mate, at 2000 places of a tooth pitch; with the axes 0.004 mm farther (in a ring closer), where it is most.
+#[test]
+fn where_no_flanks_touch_the_edges_of_the_tips_push_on() {
+    let beside_it = |teeth| pair(1.0, 20.0, teeth);
+    let ring = in_ring(1, 1.0, [18, 60]);
+    let ring_first = in_ring(0, 1.0, [60, 18]);
+    for (of, distance, tips, lag) in [
+        (beside_it([20, 20]), 20.1, [10.55, 10.55], Some(0.00598)),
+        (beside_it([20, 20]), 20.1, [10.5, 10.5], Some(0.01211)),
+        (beside_it([20, 20]), 20.1, [10.4, 10.4], None),
+        (beside_it([20, 20]), 20.1, [10.1, 11.0], Some(0.01011)),
+        (beside_it([24, 18]), 21.1, [12.5, 9.5], Some(0.01125)),
+        (beside_it([24, 18]), 21.1, [12.4, 9.4], None),
+        (beside_it([12, 60]), 36.05, [6.5, 30.5], Some(0.00731)),
+        (beside_it([60, 12]), 36.05, [30.5, 6.5], Some(0.0073)),
+        (beside_it([12, 60]), 36.05, [6.4, 30.4], None),
+        (beside_it([10, 20]), 15.1, [5.6, 10.6], Some(0.01067)),
+        (beside_it([10, 20]), 15.1, [5.5, 10.6], None),
+        (ring.clone(), 20.9, [9.4, 29.7], Some(0.00864)),
+        (ring.clone(), 20.9, [9.3, 29.7], Some(0.01192)),
+        (ring_first, 20.9, [29.7, 9.3], Some(0.01192)),
+        (ring, 20.9, [9.2, 29.8], None),
+    ] {
+        // Large teeth lag as much more.
+        for module in [1.0, 5.0] {
+            let mut of = of.clone();
+            (of.gears.iter_mut()).for_each(|g| g.form.module = module);
+            let flanks = turned_to(&of, tips.map(|r| r * module));
+            let turn = across(&of);
+            // (The run-out is 0.004 mm, whatever the module: a fifth of it in modules changes the lag by up to 0.0005.)
+            let near = if module == 1.0 { 0.0001 } else { 0.0006 };
+            let frames = beside(distance * module, turn);
+            let got = hold(&of, &frames, [&flanks[0], &flanks[1]], Some([0.0, 0.5]));
+            let teeth = of.gears.map(|g| g.teeth);
+            match (lag, got) {
+                (
+                    Some(lag),
+                    Hold::Whole {
+                        ratio, lag: got, ..
+                    },
+                ) => {
+                    assert!(ratio < 1.0, "{teeth:?} {tips:?}: {ratio}");
+                    let got = got / module;
+                    assert!(
+                        (got - lag).abs() < near,
+                        "{teeth:?} {tips:?}: {got}, not {lag}"
+                    );
+                }
+                (None, Hold::Gap(_)) => {}
+                (_, got) => panic!("{teeth:?} {tips:?} with module {module}: {got:?}"),
+            }
+        }
+    }
+    // Whole teeth never let go.
+    let of = beside_it([20, 20]);
+    let got = whole(&of, 20.1, across(&of));
+    assert!(matches!(got, Hold::Whole { lag: 0.0, .. }), "{got:?}");
+}
+
+// Value: protects=an edge pushes on up to the NEXT pair of teeth only, so a missing tooth stays a gap however little the gear
+// lags over it; fails_when=only the lag is asked; why_new=one tooth of 60 on 60 gone lets the gear lag by 0.0053 mm only, less
+// than tips that are low by design; seam=GearDrive::hold
+// Expected: `lag.py`: 0.0053 modules without tooth 0 of 60, 0.0039 and 0.0193 with it 0.8 and 1 mm lower (20 teeth).
+#[test]
+fn a_missing_tooth_is_a_gap_however_little_the_gear_lags() {
+    let way = Some([-0.2, 0.2]);
+    let with_first = |of: &GearDrive, distance: f64, left: Flank| {
+        let first = changed(&of.gears[0], &[(0, 0), (0, 1)], left);
+        let second = Flanks::drawn(&of.gears[1]);
+        hold(of, &beside(distance, across(of)), [&first, &second], way)
+    };
+    let many = pair(1.0, 20.0, [60, 60]);
+    let got = with_first(&many, 60.1, Flank::new());
+    assert!(matches!(got, Hold::Gap(_)), "{got:?}");
+    // 0.2 mm of its width is not a tooth either: there are neighbours for that much only.
+    let strip = |of: &GearDrive, tip: f64, z: [f64; 2]| {
+        let r = of.gears[0].flank_reach();
+        vec![Strip {
+            r: [r[0], tip],
+            z: vec![z],
+        }]
+    };
+    let got = with_first(&many, 60.1, strip(&many, 31.0, [0.0, 0.2]));
+    assert!(matches!(got, Hold::Gap(_)), "{got:?}");
+    let few = pair(1.0, 20.0, [20, 20]);
+    for (tip, lag) in [(10.2, 0.00389), (10.0, 0.01925)] {
+        let got = with_first(&few, 20.1, strip(&few, tip, [0.0, 4.0]));
+        let Hold::Whole { lag: got, .. } = got else {
+            panic!("{tip}: {got:?}");
+        };
+        assert!((got - lag).abs() < 0.0001, "{tip}: {got}, not {lag}");
+    }
+    // Two strips of a flank, one above the other, push on over the same width, not over twice of it.
+    let halves = |tip: f64, z: [f64; 2]| {
+        let r = few.gears[0].flank_reach();
+        let strip = |r: [f64; 2]| Strip { r, z: vec![z] };
+        vec![strip([r[0], tip - 0.05]), strip([tip - 0.05, tip])]
+    };
+    let got = with_first(&few, 20.1, halves(10.2, [0.0, 0.7]));
+    assert!(matches!(got, Hold::Gap(_)), "{got:?}");
+}
+
 // Value: protects=teeth that leave a stretch without contact let a gear lag by that stretch, and long ones free it;
 // fails_when=the stretch is not added, or a pair that may slip a tooth still holds; why_new=tips are turned off and gears
 // lift; seam=none
@@ -1111,14 +1238,16 @@ fn a_gear_lags_by_the_stretch_without_contact() {
             [&turned[0], &turned[1]],
             [-0.5, 0.5],
             (0.0, [0.0; 2]),
+            [0.0; 2],
         );
         off.map(|off| (off / 18.0).to_degrees())
     };
     let whole = lags([13.0, 10.0]).expect("whole teeth");
-    for (tips, held) in [
-        ([12.5, 9.5], true),
-        ([12.4, 9.4], true),
-        ([12.2, 9.2], false),
+    // (12.5 and 9.5 mm: `lag.py`, 0.01089 mm, where the edges push on. Else the whole stretch.)
+    for (tips, held, lag) in [
+        ([12.5, 9.5], true, Some(0.01089)),
+        ([12.4, 9.4], true, None),
+        ([12.2, 9.2], false, None),
     ] {
         let reach = |k: usize| (tips[k] * tips[k] - [144.0, 81.0][k] * cos * cos).sqrt();
         let ratio = (reach(0) + reach(1) - line) / (PI * cos);
@@ -1126,9 +1255,14 @@ fn a_gear_lags_by_the_stretch_without_contact() {
         let more = lags(tips).map(|off| off - whole);
         assert_eq!(more.is_some(), held, "{more:?} at {tips:?}, {ratio}");
         if let Some(more) = more {
+            // (On the pitch circle of the second gear, 21.1 / 42 of 18 mm.)
+            let by_hand = lag.map_or((1.0 - ratio) * 20.0, |mm: f64| {
+                (mm / (21.1 / 42.0 * 18.0)).to_degrees()
+            });
+            let near = if lag.is_some() { 1e-3 } else { 1e-6 };
             assert!(
-                (more - (1.0 - ratio) * 20.0).abs() < 1e-6,
-                "{more} at {tips:?}, {ratio}"
+                (more - by_hand).abs() < near,
+                "{more} at {tips:?}, {ratio}, by hand {by_hand}"
             );
         }
     }

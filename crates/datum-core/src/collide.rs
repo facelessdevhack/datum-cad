@@ -65,6 +65,7 @@
 
 mod along;
 mod swept;
+pub(crate) mod turning;
 pub(crate) use swept::Between;
 
 use std::collections::{BTreeSet, VecDeque};
@@ -270,6 +271,18 @@ impl Aabb {
             min: std::array::from_fn(|k| c2[k] - h2[k]),
             max: std::array::from_fn(|k| c2[k] + h2[k]),
         }
+    }
+
+    fn corners(&self) -> [V; 8] {
+        std::array::from_fn(|c| {
+            std::array::from_fn(|k| {
+                if c >> k & 1 == 0 {
+                    self.min[k]
+                } else {
+                    self.max[k]
+                }
+            })
+        })
     }
 
     fn surface(&self) -> f64 {
@@ -1196,8 +1209,8 @@ pub(crate) fn closest_pt_tri(p: V, a: V, b: V, c: V) -> V {
     add(a, add(scale(ab, v), scale(ac, w)))
 }
 
-/// The squared distance between segments `p1q1` and `p2q2` (Ericson 5.1.9).
-fn seg_seg_dist2(p1: V, q1: V, p2: V, q2: V) -> f64 {
+/// The shortest way from segment `p2q2` to segment `p1q1` (Ericson 5.1.9).
+fn seg_seg_way(p1: V, q1: V, p2: V, q2: V) -> V {
     let d1 = sub(q1, p1);
     let d2 = sub(q2, p2);
     let r = sub(p1, p2);
@@ -1207,7 +1220,7 @@ fn seg_seg_dist2(p1: V, q1: V, p2: V, q2: V) -> f64 {
     const E: f64 = 1e-300;
     let (s, t);
     if a <= E && e <= E {
-        return norm2(r);
+        return r;
     }
     if a <= E {
         s = 0.0;
@@ -1239,7 +1252,7 @@ fn seg_seg_dist2(p1: V, q1: V, p2: V, q2: V) -> f64 {
     }
     let c1 = add(p1, scale(d1, s));
     let c2 = add(p2, scale(d2, t));
-    norm2(sub(c1, c2))
+    sub(c1, c2)
 }
 
 /// Whether segment `pq` meets triangle `abc` (closed, with round-off slack).
@@ -1264,41 +1277,56 @@ fn seg_tri(p: V, q: V, a: V, b: V, c: V) -> bool {
 
 /// The squared distance between two triangles (0 when they meet).
 fn tri_tri_dist2(ta: &[V; 3], tb: &[V; 3]) -> f64 {
+    tri_tri_way(ta, tb).map_or(0.0, norm2)
+}
+
+/// The shortest way from one of the two triangles to the other, whichever it starts from; `None` when they meet.
+fn tri_tri_way(ta: &[V; 3], tb: &[V; 3]) -> Option<V> {
     for i in 0..3 {
         let (p, q) = (ta[i], ta[(i + 1) % 3]);
         if seg_tri(p, q, tb[0], tb[1], tb[2]) {
-            return 0.0;
+            return None;
         }
         let (p, q) = (tb[i], tb[(i + 1) % 3]);
         if seg_tri(p, q, ta[0], ta[1], ta[2]) {
-            return 0.0;
+            return None;
         }
     }
-    let mut best = f64::INFINITY;
+    let (mut best, mut way) = (f64::INFINITY, [0.0; 3]);
+    let mut take = |v: V| {
+        let d2 = norm2(v);
+        if d2 < best {
+            (best, way) = (d2, v);
+        }
+    };
     for i in 0..3 {
-        best = best.min(norm2(sub(
-            ta[i],
-            closest_pt_tri(ta[i], tb[0], tb[1], tb[2]),
-        )));
-        best = best.min(norm2(sub(
-            tb[i],
-            closest_pt_tri(tb[i], ta[0], ta[1], ta[2]),
-        )));
+        take(sub(ta[i], closest_pt_tri(ta[i], tb[0], tb[1], tb[2])));
+        take(sub(tb[i], closest_pt_tri(tb[i], ta[0], ta[1], ta[2])));
         for j in 0..3 {
-            best = best.min(seg_seg_dist2(
-                ta[i],
-                ta[(i + 1) % 3],
-                tb[j],
-                tb[(j + 1) % 3],
-            ));
+            take(seg_seg_way(ta[i], ta[(i + 1) % 3], tb[j], tb[(j + 1) % 3]));
         }
     }
-    best
+    Some(way)
 }
 
 fn moved_tri(t: &Transform, tri: [V; 3]) -> [V; 3] {
     [t.apply(tri[0]), t.apply(tri[1]), t.apply(tri[2])]
 }
+
+/// Whether the direction `n` (a unit vector) alone keeps the two triangles farther apart than the root of `far2`, by more
+/// than round-off.
+fn is_farther_along(n: V, x: &[V; 3], y: &[V; 3], far2: f64) -> bool {
+    let range = |t: &[V; 3]| {
+        let [a, b, c] = t.map(|p| dot(p, n));
+        (a.min(b).min(c), a.max(b).max(c))
+    };
+    let ((xl, xm), (yl, ym)) = (range(x), range(y));
+    let off = (xl - ym).max(yl - xm) - ROUND_MM;
+    off > 0.0 && off * off > far2
+}
+
+/// More than what a distance along a direction is out by (mm).
+const ROUND_MM: f64 = 1e-9;
 
 /// The smallest distance between mesh `a` and mesh `b` placed in `a`'s frame by `rel`, or
 /// `cap` when it is at least that; `0` when they touch or cross.
@@ -1328,6 +1356,7 @@ fn mesh_distance(
             (true, true) => {
                 for &tb in &b.bvh.idx[nb.start as usize..(nb.start + nb.count) as usize] {
                     let tbw = moved_tri(rel, b.tri(tb));
+                    let up_b = rel.apply_dir(b.normals[tb as usize]);
                     let mut tbb = Aabb::EMPTY;
                     for p in tbw {
                         tbb.grow(p);
@@ -1338,7 +1367,10 @@ fn mesh_distance(
                         for p in taw {
                             tab.grow(p);
                         }
-                        if tab.dist2(&tbb) >= best2 * shrink2 {
+                        if tab.dist2(&tbb) >= best2 * shrink2
+                            || is_farther_along(a.normals[ta as usize], &taw, &tbw, best2)
+                            || is_farther_along(up_b, &taw, &tbw, best2)
+                        {
                             continue;
                         }
                         let d2 = tri_tri_dist2(&taw, &tbw);

@@ -14168,7 +14168,7 @@ std::size_t OcctCtx::brep_rebuild(rust::Slice<const double> data) {
     if (r.i != r.n) throw std::runtime_error("brep_rebuild: trailing data after the record");
     std::size_t free_shells = 0;
     for (bool b : in_solid) free_shells += b ? 0 : 1;
-    if (nso == 1 && free_shells == 0 && loose.empty()) return push(solids[0]);
+    if (nso == 1 && free_shells == 0 && loose.empty()) return push(solids[0], FaceHist::made());
     TopoDS_Compound comp;
     bb.MakeCompound(comp);
     for (const TopoDS_Solid& so : solids) bb.Add(comp, so);
@@ -14176,7 +14176,7 @@ std::size_t OcctCtx::brep_rebuild(rust::Slice<const double> data) {
       if (!in_solid[i]) bb.Add(comp, shells[i]);
     }
     for (const TopoDS_Face& f : loose) bb.Add(comp, f);
-    return push(comp);
+    return push(comp, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT brep_rebuild: ") + e.GetMessageString());
   } catch (const std::exception&) {

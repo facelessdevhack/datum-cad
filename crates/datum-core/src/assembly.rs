@@ -367,6 +367,11 @@ pub struct AssemblyGraph {
     pub dangling: Vec<usize>,
     /// The `gear_drive`s that it has a gear of.
     pub gears: Vec<crate::seating::GearSeat>,
+    /// Additional bearing connector to the pivot placing the same two rigid bodies.
+    /// Each additional bearing still has to close at the resulting placement.
+    pub secondary_bearings: BTreeMap<usize, usize>,
+    /// The `rack_drive`s that it has the rack or the pinion of.
+    pub racks: Vec<crate::path_rail::seat::RackSeat>,
     /// By member, for those that the source has in a group which is moved as a whole.
     pub stands: BTreeMap<usize, Stand>,
     /// By interface the shape that it is on here, where that is not the one of [`Design::interfaces`]
@@ -415,6 +420,82 @@ impl AssemblyGraph {
             false => design.interfaces.get(interface)?.frame?,
         };
         Some(Transform::from_frame(&frame))
+    }
+
+    pub(crate) fn joint_edge(&self, design: &Design, joint: usize) -> Option<&AssemblyEdge> {
+        self.edges.iter().find(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .and_then(|c| c.kind.mech_joint())
+                == Some(joint)
+        })
+    }
+
+    fn bearing_pairs(&self, design: &Design) -> BTreeMap<usize, usize> {
+        let mut secondary = BTreeMap::new();
+        if self.gears.is_empty() || !crate::spring_statics::requested(design) {
+            return secondary;
+        }
+        let fixed = crate::retention::bilateral_clusters(design, self);
+        let shafts: BTreeSet<_> = self
+            .gears
+            .iter()
+            .filter_map(|s| s.members())
+            .flatten()
+            .filter_map(|i| fixed.get(i).copied())
+            .collect();
+        let mut pairs = BTreeMap::new();
+        for e in &self.edges {
+            let (Some(&a), Some(&b)) = (fixed.get(e.a), fixed.get(e.b)) else {
+                continue;
+            };
+            if a == b || !(shafts.contains(&a) || shafts.contains(&b)) {
+                continue;
+            }
+            if matches!(
+                design.connectors.get(e.connector).map(|c| c.kind),
+                Some(ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. })
+            ) {
+                pairs
+                    .entry((a.min(b), a.max(b)))
+                    .or_insert_with(Vec::new)
+                    .push(e.connector);
+            }
+        }
+        for pair in pairs.values().filter(|v| v.len() > 1) {
+            let pivots = pair.iter().filter_map(|&ci| {
+                let ConnectorKind::Pivot { joint } = design.connectors.get(ci)?.kind else {
+                    return None;
+                };
+                let spec = design.mech_joints.get(joint)?;
+                Some((spec.at.is_none(), spec.range.is_none(), ci))
+            });
+            if let Some((_, _, pivot)) = pivots.min() {
+                secondary.extend(
+                    pair.iter()
+                        .filter(|&&ci| ci != pivot)
+                        .map(|&ci| (ci, pivot)),
+                );
+            }
+        }
+        if !secondary.is_empty() && !crate::spring_statics::has_forces(design, self) {
+            secondary.clear();
+        }
+        secondary
+    }
+
+    /// Incident placing edges in source order, as (other member, edge index).
+    fn adjacency(&self) -> Vec<Vec<(usize, usize)>> {
+        let n = self.parts.len();
+        let mut adj = vec![Vec::new(); n];
+        for (ei, e) in self.edges.iter().enumerate() {
+            if e.a < n && e.b < n && !self.secondary_bearings.contains_key(&e.connector) {
+                adj[e.a].push((e.b, ei));
+                adj[e.b].push((e.a, ei));
+            }
+        }
+        adj
     }
 
     /// The number of sub-parts.
@@ -519,6 +600,8 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
     };
     let mut graph = crate::seating::connect(design, roots, members);
     graph.gears = crate::seating::gear_seats(design, &graph);
+    graph.secondary_bearings = graph.bearing_pairs(design);
+    graph.racks = crate::path_rail::seat::rack_seats(design, &graph);
     graph
 }
 
@@ -770,18 +853,9 @@ pub(crate) fn walk_with(
         crate::ride::ride_links(design, graph)
     };
 
-    // Adjacency: for each member, the incident edges (with the other endpoint).
-    // Built deterministically from the edge list (connector source order).
-    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n]; // (other_member, edge_index)
-    for (ei, e) in graph.edges.iter().enumerate() {
-        if e.a < n && e.b < n {
-            adj[e.a].push((e.b, ei));
-            adj[e.b].push((e.a, ei));
-        }
-    }
-
+    let adj = graph.adjacency();
     let stacked = crate::stack_height::Heights::of(design, graph);
-    let mut redundant = Vec::new();
+    let mut redundant: Vec<_> = graph.secondary_bearings.keys().copied().collect();
     // BFS from ground. A simple FIFO queue keeps propagation order deterministic.
     let mut queue = std::collections::VecDeque::new();
     queue.push_back(0usize);
@@ -1267,7 +1341,7 @@ pub enum GearMate {
     Outside { teeth: f64 },
     /// A ring gear: what meshes with it stands inside.
     Ring { teeth: f64 },
-    /// A gear whose shaft crosses that of its mate, by the word that builds it.
+    /// A gear whose shaft is not parallel to that of its mate, by the word that builds it.
     Crossed { word: &'static str },
 }
 
@@ -1374,7 +1448,7 @@ pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Opti
 
 /// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
 /// made with one and with no outer gear; of a part with both kinds those count that have the numbers of the interface.
-/// In the same way it is a crossed one where it is made with a worm.
+/// In the same way it is a crossed one where it is made with a worm or a bevel gear.
 pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
     use crate::gear::AnyGear;
     sides.map(|side| {
@@ -1703,13 +1777,7 @@ pub fn parent_edges(graph: &AssemblyGraph) -> Vec<Option<usize>> {
     if n == 0 {
         return parent;
     }
-    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
-    for (ei, e) in graph.edges.iter().enumerate() {
-        if e.a < n && e.b < n {
-            adj[e.a].push((e.b, ei));
-            adj[e.b].push((e.a, ei));
-        }
-    }
+    let adj = graph.adjacency();
     let mut placed = vec![false; n];
     placed[0] = true;
     let mut queue = std::collections::VecDeque::new();
@@ -1963,11 +2031,9 @@ pub(crate) fn connector_frame_diagnostics(
         }
     }
     diags.extend(crate::mechanism::range_diagnostics(design, graph, solved));
-    if !design.rack_drives.is_empty() {
-        diags.extend(crate::mechanism::rack_drive_diagnostics(
-            design, graph, solved,
-        ));
-    }
+    diags.extend(crate::mechanism::rack_drive_diagnostics(
+        design, graph, solved,
+    ));
     diags.extend(crate::mechanism::gears::diagnostics(design, graph, solved));
     diags
 }

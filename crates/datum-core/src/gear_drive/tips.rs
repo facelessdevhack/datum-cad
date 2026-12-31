@@ -426,7 +426,7 @@ impl GearDrive {
         let facing = d[1].atan2(d[0]);
         let apart = scale(shafts.apart, -to_mate * farther);
         let home = frames[1 - side].inverse();
-        let middle = shafts.nearest(frames, side).clamp(lo, hi);
+        let middle = shafts.nearest[side].clamp(lo, hi);
         let heights = |k: i64| middle + k as f64 * step;
         let (below, above) = (((lo - middle) / step) as i64, ((hi - middle) / step) as i64);
         let mut kinds: Vec<[usize; 2]> = flanks[side].of.clone();

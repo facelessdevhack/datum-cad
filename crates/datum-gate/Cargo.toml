@@ -1,0 +1,35 @@
+[package]
+name = "datum-gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What a design has to pass before a file of it is written: one gate for the datum command and for Python"
+
+[dependencies]
+datum-core = { path = "../datum-core" }
+datum-occt = { path = "../datum-occt", optional = true }
+# (A number comes back from the verdict cache as it was stored.)
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde.workspace = true
+# Each lane of `datum assembly` runs its parallel batches on a pool of its own (src/phases.rs).
+rayon.workspace = true
+# Whether an agent runs the command: it gets plain text (src/report.rs).
+is-ai-agent = "0.10"
+# The gate-verdict cache key (src/gate_cache.rs).
+sha2 = "0.10"
+# A file that a cache or a simulation stages (never a pid-derived name).
+tempfile = "3"
+
+# The verdict cache records what a check prints through the stdout / stderr descriptors
+# (src/verdict_cache.rs: pipe, dup2, poll).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The build script hashes the verdict-computing compiler sources (DATUM_GATE_SOURCE_HASH).
+[build-dependencies]
+sha2 = "0.10"
+
+[features]
+# The geometry kernel. Without it everything measured is indeterminate.
+occt = ["dep:datum-occt"]

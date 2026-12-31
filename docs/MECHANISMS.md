@@ -59,6 +59,7 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 | `bolt(a, b, cap_screw(M3, 10))` | `a` has the thread, `b` lies under the head, `+Z` to the head. One can spin: use two, each with a hole and locator of its own |
 | `glue(a, b)` · `screw(hole, thread)` | bonded · a printed screw. Pass the same variables you `cut` and `fuse`d, not new calls |
 | `pivot(axle, hub[, lo, hi[, at]])` | turns, counted right-handed from `axle` to `hub` |
+| `rack_drive(rack, pinion)` | couples the pinion's `pivot` to a `rail` or `rail_along`. Give the driver an `at`. A ranged pivot can pull a rack. For two jaws, use one call per rack with the same pinion ([example](../examples/rack_gripper.datum)) |
 | `gear_drive(a, b)` | holds nothing: two gears that mesh turn each other. Each on a `pivot` of one part, a tooth in a gap, with `backlash`; helical ones are turned in, a `worm` is screwed in past its wheel (`datum help gear_drive`) |
 | `rail(guide, carriage, lo, hi[, at])` | travels and cannot turn: a square bar, a groove with lips, a sleeve; either side may be named first |
 | `slide(rod, part, lo, hi[, at])` | travels on a round rod and can spin: use two |
@@ -88,6 +89,16 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 - **Force:** `drive_force(guide, hub)`, `drive_torque(axle, hub)` against `load(tip, (0N, 0N, -5N));`, signed: ask `<= 6N` and
   `>= -6N` (a torque: `6N * 50mm`). Beside a `load` or a spring places are undecided: `emit` the loaded machine by itself. If the drive turns or moves a
   linkage, a right design ends in exit `3` with `W0830`: measured at hundreds of poses, not between.
+
+### Which torque does my motor need?
+
+Put the range and `at` on the motor pivot and use `drive_torque(axle, hub)`.
+Leave the other shaft free and apply its load with `load`. A 20-tooth motor gear
+holding a 60-tooth gear against +300 N·mm needs +100 N·mm. On a rack, set `at`
+on the pinion or the carriage and ask for the torque at the pinion pivot. On a straight rack
+10 N at a 5 mm pitch radius takes 50 N·mm. Where a straight rack meets a bend,
+size the motor for both reported torques. Allow separately for friction.
+The calculation gives no credit for a self-locking worm.
 
 ## One command
 

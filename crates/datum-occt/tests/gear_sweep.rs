@@ -231,3 +231,165 @@ fn a_crank_that_a_loop_turns_leaves_its_gears_undecided() {
     assert_eq!(m.sweeps[0].joint, 1);
     assert_eq!(m.status(), Status::Pass, "{:?}", m.sweeps);
 }
+
+fn miters(a: &str, b: &str, travel: f64) -> String {
+    miter_drive(18, None, a, b, travel)
+}
+
+fn miter_drive(teeth: u32, trim: Option<f64>, a: &str, b: &str, travel: f64) -> String {
+    // At 45° the back of the blank stands at z = teeth/2 + 1.25/sqrt(2),
+    // the front at that height times (1 - width/R). Leave about 0.02 mm on each end.
+    let (width, lo, hi) = if teeth == 8 {
+        (2, 3.14, 4.90)
+    } else {
+        (4, 6.76, 9.90)
+    };
+    let blank = format!("bevel_gear(1mm, {teeth}, 20deg, {width}mm, 45deg, 0.1mm)");
+    let wheel = match trim {
+        None => blank,
+        Some(degrees) => {
+            format!("intersect({blank}, cone(0mm, 24mm * tan({degrees}deg), 12mm, datum_z()))")
+        }
+    };
+    format!(
+        "struct Fit {{ d: Length }}
+        fn post(lo: Length, hi: Length) -> Solid {{
+            let tube = cut(cylinder(5.5mm, hi - lo, datum_z()),
+                move(cylinder(4.5mm, 3mm, datum_z()), 0mm, 0mm, -0.5mm));
+            return move(tube, 0mm, 0mm, lo);
+        }}
+        fn right(s: Solid) -> Solid {{ return rotate(s, 0, 1, 0, 90deg); }}
+        fn main() {{
+            process fdm;
+            let pin = cylinder(1mm, {hi}mm + 1mm, datum_z());
+            let spindle = fuse(pin, cylinder(3.9mm, {lo}mm, datum_z()),
+                move(cylinder(3.9mm, 1mm, datum_z()), 0mm, 0mm, {hi}mm));
+            let frame = fuse(spindle, right(spindle));
+            let bore = cylinder(1.6mm, 12mm, datum_z());
+            let first = {wheel};
+            let second = right(rotate({wheel}, 0, 0, 1, 180deg / {teeth}));
+            let a = cut({a}, bore);
+            let b = cut({b}, right(bore));
+            let rod = Fit {{ d: 1mm }};
+            let hole = Fit {{ d: 1.6mm }};
+            pivot(provide(frame.pin, rod, pin), provide(a.bore, hole, pin), 0deg, {travel}deg);
+            pivot(provide(frame.axle, rod, right(pin)), provide(b.bore, hole, right(pin)));
+            gear_drive(a, b);
+            emit assembly(frame, a, b);
+        }}"
+    )
+}
+
+// Value: protects=the swept bound for intersecting axes between two clear sampled poses;
+// fails_when=only the poses count or relative motion is underestimated; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_flag_between_poses() {
+    // At 0.025° the flag at x = 199 has y = 0.0868. The post turns about X by -0.025°
+    // and gains 20 sin(0.025°) = 0.0087 at z = 20. Both are 0.06 wide, clear at 0 and 0.05°.
+    let a = "fuse(first, post(9mm, 17mm), move(box(201mm, 0.06mm, 8mm), 0mm, -0.03mm, 16mm))";
+    let b = "fuse(second, right(post(9mm, 201mm)), move(box(1mm, 0.06mm, 25mm), 198.5mm, 0.0481mm, 0mm))";
+    let m = motion_of(&miters(a, b, 0.8));
+    assert_eq!(m.teeth[0].status, Status::Pass, "{:?}", m.teeth);
+    assert_eq!(m.sweeps[0].samples, 17);
+    let at = hit(&m, 0, (1, 2)).expect("the flag hits the post");
+    assert!(at > 0.0 && at < 0.05, "{at}");
+    assert_eq!(m.status(), Status::Fail);
+}
+
+// Value: protects=the sweep certifies a rolling bevel pair, and detects the same gears going tooth on tooth;
+// fails_when=the pair is skipped or the normal has the wrong sign; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_sweep_sees_wrong_sense() {
+    let source = miters("first", "second", 5.0);
+    let design = compile(&source).design.expect("miter pair");
+    let mut graph = datum_core::assembly::build_graph(&design);
+    let sweep =
+        |g: &datum_core::assembly::AssemblyGraph| check_motion(&design, g, &mut OcctBackend::new());
+    let good = sweep(&graph);
+    assert_eq!(
+        hit(&good, 0, (1, 2)),
+        None,
+        "correct sense, starting in phase"
+    );
+    assert_eq!(good.status(), Status::Pass, "{good:?}");
+
+    // Reverse the follower's axis in the train only. Both physical gears and both pivots
+    // are unchanged at zero, but now +5 degrees of the first gives +5 of the second.
+    let (_, frame) = graph.gears[0].on[1].as_mut().expect("second gear");
+    let frame = frame.as_mut().expect("frame");
+    let flip = datum_core::assembly::Transform::rotation(1.0, 0.0, 0.0, std::f64::consts::PI)
+        .expect("reverse Z");
+    *frame = frame.compose(&flip);
+    let bad = sweep(&graph);
+    let at = hit(&bad, 0, (1, 2)).expect("the teeth hit");
+    assert!(at > 0.0 && at <= 5.0, "collision at {at}°");
+    assert_eq!(bad.status(), Status::Fail, "{bad:?}");
+}
+
+// Value: protects=the contact ratio alone does not clear a tip beyond the base cone;
+// fails_when=8 on 8 simply passes; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_eight_does_not_pass() {
+    let source = miter_drive(8, None, "first", "second", 1.0);
+    let m = motion_of(&source);
+    assert_eq!(m.teeth[0].status, Status::Indeterminate, "{:?}", m.teeth);
+    assert!(m.teeth[0].detail.contains("roots"));
+    assert_ne!(m.status(), Status::Pass);
+}
+
+// Value: protects=the mesh cannot promise the teeth turn with a separate piece of the part;
+// fails_when=just the gear blank earns a pass; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_in_a_split_body_is_indeterminate() {
+    let a = "fuse(first, move(box(2mm, 2mm, 2mm), 0mm, 0mm, 20mm))";
+    let m = motion_of(&miters(a, "second", 1.0));
+    assert_eq!(m.teeth[0].status, Status::Indeterminate, "{:?}", m.teeth);
+    assert_ne!(m.status(), Status::Pass);
+}
+
+// Value: protects=material in the roots of the finished gear is an obstacle to the mate's tips;
+// fails_when=the sweep overlooks added material; why_new=bevel drive; seam=check_motion
+#[test]
+fn bevel_tips_hit_filled_roots() {
+    // At the heel the mate's tip reaches inward to (R - 1) sin 45 = 8.29 mm
+    // and up to (R + 1) cos 45 = 9.71 mm. A disc up to radius 9 fills its way.
+    let a = "fuse(first, move(cylinder(18mm, 1mm, datum_z()), 0mm, 0mm, 8.8mm))";
+    let m = motion_of(&miters(a, "second", 20.0));
+    assert_eq!(m.status(), Status::Fail, "{m:?}");
+    assert!(hit(&m, 0, (1, 2)).is_some());
+}
+
+fn dressed_miters(teeth: u32, degrees: f64) -> MotionReport {
+    motion_of(&miter_drive(teeth, Some(degrees), "first", "second", 45.0))
+}
+
+// Value: protects=the finished tip clears the mate's base cone; fails_when=the original blank decides;
+// why_new=dressed pinions; seam=kernel
+#[test]
+fn dressed_eight_clears_the_roots() {
+    let m = dressed_miters(8, 52.54);
+    assert_eq!(m.teeth[0].status, Status::Pass, "{:?}", m.teeth);
+    // Twice the roll from 45° to 52.54° divided by π cos 20° gives 1.113.
+    assert!(m.teeth[0].detail.contains("ratio 1.11"), "{:?}", m.teeth);
+    assert_eq!(m.status(), Status::Pass, "{m:?}");
+}
+
+// Value: protects=the printed contact ratio follows the remaining arcs of contact;
+// fails_when=the virtual ratio of the blanks replaces the measured mean; why_new=dressed miters; seam=kernel
+#[test]
+fn bevel_ratio_is_measured_after_dressing() {
+    let m = dressed_miters(18, 47.83);
+    // Twice the roll from 45° to 47.83°, R acos(cos θ / cos base), divided by π cos 20°.
+    let teeth = &m.teeth[0];
+    let ratio = teeth.contact_ratio.expect("contact ratio");
+    assert_eq!(teeth.status, Status::Pass, "{teeth:?}");
+    assert!((ratio - 1.08).abs() < 0.005, "{teeth:?}");
+    assert!(teeth.detail.contains("ratio 1.08"), "{teeth:?}");
+    let too_short = dressed_miters(18, 47.0);
+    assert_eq!(
+        too_short.teeth[0].status,
+        Status::Fail,
+        "{:?}",
+        too_short.teeth
+    );
+}

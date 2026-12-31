@@ -832,6 +832,13 @@ impl Rail {
         Some(table)
     }
 
+    pub(crate) fn difference(&self, s: f64, h: f64, before: bool) -> ([f64; 2], bool) {
+        match &self.spine {
+            Spine::Segments(path) => path.difference(self.u_of(s), h, before),
+            _ => ([-h, h], false),
+        }
+    }
+
     /// The world point of the frame-fixed `p` at arc length `s`.
     pub fn locus_point(&self, p: V3, s: f64) -> Result<V3, RailError> {
         Ok(self.frame(s)?.point(p))

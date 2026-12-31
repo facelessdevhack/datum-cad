@@ -492,8 +492,8 @@ fn a_failing_obligation_flips_the_exit_code_but_keeps_the_export_like_build() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
-/// The bounding box `[(min, max); 3]` of an STL (binary or ASCII).
-fn stl_bounds(path: &Path) -> [(f64, f64); 3] {
+/// The corners of the triangles of an STL (binary or ASCII).
+fn stl_points(path: &Path) -> Vec<[f64; 3]> {
     let d = std::fs::read(path).expect("read the STL");
     let mut pts: Vec<[f64; 3]> = Vec::new();
     if d.starts_with(b"solid") {
@@ -518,6 +518,12 @@ fn stl_bounds(path: &Path) -> [(f64, f64); 3] {
         }
     }
     assert!(!pts.is_empty(), "an empty STL");
+    pts
+}
+
+/// The bounding box `[(min, max); 3]` of an STL (binary or ASCII).
+fn stl_bounds(path: &Path) -> [(f64, f64); 3] {
+    let pts = stl_points(path);
     [0, 1, 2].map(|k| {
         let lo = pts.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
         let hi = pts.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max);
@@ -543,8 +549,8 @@ fn oriented(orient: &str, side_orient: &str) -> String {
 
 #[test]
 fn every_exported_stl_is_in_print_orientation_and_the_step_stays_modelled() {
-    // W7 B7: `part.print_up` turns the STL so the part's up direction is +Z (the slicer
-    // only drops it on the bed); the STEP is the modeling-frame B-rep.
+    // W7 B7: `part.print_up` turns the STL so the part's up direction is +Z, and it stands on
+    // the bed; the STEP is the modeling-frame B-rep.
     let plain_out = unique_tmp("orient_plain");
     let src = source_file("orient_plain", &oriented("", ""));
     let (code, stdout, stderr) = export(src.to_str().unwrap(), &plain_out);
@@ -569,7 +575,7 @@ fn every_exported_stl_is_in_print_orientation_and_the_step_stays_modelled() {
     // Upside down: half a turn about +X — the peg now points down, the plate on top.
     assert_eq!(
         stl_bounds(&out.join("a.stl")),
-        [(0.0, 20.0), (-10.0, 0.0), (-14.0, 0.0)]
+        [(0.0, 20.0), (-10.0, 0.0), (0.0, 14.0)]
     );
     // On its side: the part's +X is up (x 0..30 → z 0..30), its +Z turns to -X.
     assert_eq!(
@@ -597,7 +603,173 @@ fn every_exported_stl_is_in_print_orientation_and_the_step_stays_modelled() {
         stdout.contains("in print orientation: part (0, 0, -1) up"),
         "{stdout}"
     );
-    assert_eq!(stl_bounds(&stl), [(0.0, 20.0), (-10.0, 0.0), (-4.0, 0.0)]);
+    assert_eq!(stl_bounds(&stl), [(0.0, 20.0), (-10.0, 0.0), (0.0, 4.0)]);
+}
+
+/// The lowest coordinate along Z in an STL, not rounded.
+fn lowest(path: &Path) -> f64 {
+    let points = stl_points(path);
+    points.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min)
+}
+
+/// Boxes at heights of their own. `turned` and the two of `stack` are printed the other way up than they are
+/// drawn, one by itself, the others because the assembly says so.
+const AT_HEIGHTS: &str = "struct Pin { d: Length }
+fn pin(z: Length) -> Solid { return move(cylinder(2mm, 1mm, datum_z()), 5mm, 5mm, z); }
+fn stack() -> Part {
+    let foot = move(box(10mm, 20mm, 4mm), 0mm, 0mm, 7mm);
+    let cap = move(box(10mm, 20mm, 3mm), 0mm, 0mm, -9mm);
+    glue(provide(foot.top, Pin { d: 2mm }, pin(11mm)), provide(cap.under, Pin { d: 2mm }, pin(-9mm)));
+    let both = assembly(foot, cap);
+    both.print_up = (0, 0, -1);
+    return both;
+}
+fn main() {
+    process fdm;
+    let turned = move(box(10mm, 20mm, 30mm), 5mm, 2mm, 5mm);
+    turned.print_up = (1, 0, 0);
+    let below = move(box(10mm, 20mm, 30mm), 5mm, 2mm, -31.5mm);
+    let slanted = move(cylinder(8mm, 13mm, datum_z()), 1mm, 2mm, 3.3mm);
+    slanted.print_up = (1, 2, 3);
+    let milled = move(box(10mm, 20mm, 30mm), 0mm, 0mm, 5mm);
+    milled.process = cnc_mill;
+    let made = stack();
+    EMIT
+}
+";
+
+// Value: protects=a printed part's STL stands on the bed: only its height changes, whichever way up it is
+// drawn or printed, in `export` and `build` alike, and `--no-bed` keeps the height; fails_when=a writer
+// leaves the height, moves X or Y, forgets a `print_up` that the assembly gives, moves what is not printed,
+// or changes the STEP or the 3MF; why_new=9 of the gripper's 14 STLs hung in the air or below the bed;
+// seam=none; no_claim=which part is 3-D printed (cli_export_3mf.rs).
+#[test]
+fn a_printed_stl_stands_on_the_bed() {
+    let emits = "emit turned; emit below; emit slanted; emit milled; emit made;";
+    let src = source_file("bed", &AT_HEIGHTS.replace("EMIT", emits));
+    let dir = src.parent().unwrap().to_path_buf();
+    let write = |to: &str, more: &[&str]| {
+        let out = dir.join(to);
+        let args = [
+            &["export", src.to_str().unwrap(), "-o", out.to_str().unwrap()],
+            more,
+        ]
+        .concat();
+        let (code, stdout, stderr) = run(&args);
+        assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+        out
+    };
+    let bed = write("bed", &[]);
+    let drawn = write("drawn", &["--no-bed"]);
+    // By hand from the boxes above. `(1, 0, 0)` up: X goes to Z and Z to -X. `(0, 0, -1)` up: half a turn
+    // about X, so Y and Z change their signs.
+    let upside_down = [(0.0, 10.0), (-20.0, 0.0)];
+    for (part, [x, y], as_drawn, height) in [
+        ("turned", [(-35.0, -5.0), (2.0, 22.0)], (5.0, 15.0), 10.0),
+        ("below", [(5.0, 15.0), (2.0, 22.0)], (-31.5, -1.5), 30.0),
+        ("foot", upside_down, (-11.0, -7.0), 4.0),
+        ("cap", upside_down, (6.0, 9.0), 3.0),
+    ] {
+        let file = format!("{part}.stl");
+        assert_eq!(
+            stl_bounds(&bed.join(&file)),
+            [x, y, (0.0, height)],
+            "{part}"
+        );
+        assert_eq!(stl_bounds(&drawn.join(&file)), [x, y, as_drawn], "{part}");
+        assert_eq!(lowest(&bed.join(&file)), 0.0, "{part}");
+    }
+    // Nothing of a cylinder on its edge is at a round height, but it touches the bed all the same.
+    assert_eq!(lowest(&bed.join("slanted.stl")), 0.0);
+    assert!(lowest(&drawn.join("slanted.stl")) > 1.0);
+    // What is milled has no bed.
+    let milled = [(0.0, 10.0), (0.0, 20.0), (5.0, 35.0)];
+    assert_eq!(stl_bounds(&bed.join("milled.stl")), milled);
+    // The option is about the STLs alone. A 3MF stands on the bed in any case.
+    let others = |f: &String| !f.ends_with(".stl");
+    let others: Vec<String> = files_in(&bed).into_iter().filter(others).collect();
+    assert_eq!(others.len(), 6 + 4, "{others:?}");
+    for file in &others {
+        let of = |dir: &Path| std::fs::read(dir.join(file)).unwrap();
+        assert!(of(&bed) == of(&drawn), "{file}");
+    }
+    // As text it stands there too.
+    let text = write("text", &["--ascii-stl"]);
+    for part in ["turned", "below", "slanted", "foot", "cap"] {
+        let file = text.join(format!("{part}.stl"));
+        assert!(
+            std::fs::read(&file).unwrap().starts_with(b"solid \n"),
+            "{part}"
+        );
+        assert_eq!(lowest(&file), 0.0, "{part}");
+        assert_eq!(
+            stl_bounds(&file),
+            stl_bounds(&bed.join(format!("{part}.stl"))),
+            "{part}"
+        );
+    }
+
+    // `build -o` writes the same file of one part.
+    for part in ["turned", "below", "slanted", "milled"] {
+        let one = AT_HEIGHTS.replace("EMIT", &format!("emit {part};"));
+        let one = source_file(&format!("bed_{part}"), &one);
+        let stl = one.with_file_name("one.stl");
+        for (more, like) in [(&[][..], &bed), (&["--no-bed"][..], &drawn)] {
+            let args = [
+                &["build", one.to_str().unwrap(), "-o", stl.to_str().unwrap()],
+                more,
+            ]
+            .concat();
+            let (code, stdout, stderr) = run(&args);
+            assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+            let right = std::fs::read(like.join(format!("{part}.stl"))).unwrap();
+            assert!(std::fs::read(&stl).unwrap() == right, "{part} {more:?}");
+        }
+        let _ = std::fs::remove_dir_all(one.parent().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Value: protects=files whose coordinates say where the parts are: the STL of an assembly, and those of
+// `--bodies`, which a reader turns and shifts by the poses that datum tells; fails_when=the bed applies to
+// them; why_new=only one part by itself is put on the bed; seam=none; no_claim=the poses (cli_bodies.rs).
+#[test]
+fn an_stl_of_parts_in_their_places_is_not_moved() {
+    let src = source_file("in_place", &AT_HEIGHTS.replace("EMIT", "emit made;"));
+    let (path, dir) = (src.to_str().unwrap(), src.parent().unwrap());
+    let stl = dir.join("made.stl");
+    let (code, stdout, stderr) = run(&["build", path, "-o", stl.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    // `foot` is where it is drawn, at 7 to 11, and `cap`, 3 high, lies on it.
+    let in_place = [(0.0, 10.0), (0.0, 20.0), (7.0, 14.0)];
+    assert_eq!(stl_bounds(&stl), in_place);
+    let out = dir.join("bodies");
+    let (code, stdout, stderr) = run(&["assembly", path, "--bodies", out.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert_eq!(files_in(&out), ["foot.stl"]);
+    assert_eq!(stl_bounds(&out.join("foot.stl")), in_place);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Value: protects=W0517 is about the coordinates in the file; fails_when=they are judged before the part is
+// moved; why_new=the move makes them small, so a part that needed text needs none; seam=none; no_claim=the
+// limits of the rounding.
+#[test]
+fn the_rounding_is_judged_where_the_part_is_written() {
+    let high = "fn main() { process fdm; let high = move(box(8mm, 6mm, 4mm), 0mm, 0mm, 20000.00046mm); emit high; }";
+    let source = source_file("judged", high);
+    let (src, file) = (source.to_str().unwrap(), source.with_file_name("high.stl"));
+    let out = file.to_str().unwrap();
+    let (code, stdout, stderr) = run(&["build", src, "-o", out]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(!format!("{stdout}{stderr}").contains("W0517"));
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), 84 + 50 * 12);
+    assert_eq!(stl_bounds(&file), [(0.0, 8.0), (0.0, 6.0), (0.0, 4.0)]);
+    let (code, stdout, stderr) = run(&["build", src, "-o", out, "--no-bed"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(format!("{stdout}{stderr}").contains("W0517"));
+    assert!((lowest(&file) - 20000.00046).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(source.parent().unwrap());
 }
 
 #[test]

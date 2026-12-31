@@ -19,8 +19,10 @@ use crate::ast::Program;
 use crate::diag::Diagnostic;
 use crate::joints::JointRequest;
 use crate::units::Quantity;
+use crate::writes::MadeFrom;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// How far to run the pipeline. Lets a caller stop early at a chosen phase
 /// (e.g. `datum lex` stops at [`Phase::Lex`]); the full pipeline runs through
@@ -284,18 +286,78 @@ fn run_semantic_phases(
     }
 
     // --- Phase: Check ---
+    let (deferred_obligations, listed) = check_evaluated_design_inner(
+        &eval.design,
+        &result.emits,
+        &result.program,
+        result.project.as_ref(),
+        &mut result.diagnostics,
+    );
+    result.deferred_obligations = deferred_obligations;
+
+    result.reached = Some(Phase::Check);
+    // Hand the evaluated IR to the caller (geometry lowering needs it). The
+    // borrow above is finished, so we can move it out of `eval`.
+    result.listed = listed.map(Box::new);
+    result.design = Some(eval.design);
+}
+
+/// `design` and `emits` in the form the commands build ([`CompileResult::into_machine`]), for a frontend that
+/// has an evaluated design and no [`CompileResult`].
+pub fn machine_form(
+    design: &crate::ir::Design,
+    emits: &[crate::eval::EmittedDeliverable],
+) -> (crate::ir::Design, Vec<crate::eval::EmittedDeliverable>) {
+    match crate::taken_apart::listed(design, emits) {
+        Some(listed) => (listed.design, listed.emits),
+        None => (design.clone(), emits.to_vec()),
+    }
+}
+
+/// Run every kernel-free `Phase::Check` pass over an evaluated [`crate::ir::Design`],
+/// appending diagnostics to `diagnostics` and returning the deferred obligation count.
+///
+/// Shared by the native `.datum` compiler and external frontends (such as `datum-py`)
+/// so every design goes through the exact same static checks.
+pub fn check_evaluated_design(
+    design: &crate::ir::Design,
+    emits: &[crate::eval::EmittedDeliverable],
+    program: &Program,
+    project: Option<&crate::naming::LoadedProject>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> usize {
+    check_evaluated_design_inner(design, emits, program, project, diagnostics).0
+}
+
+fn check_evaluated_design_inner(
+    source: &crate::ir::Design,
+    source_emits: &[crate::eval::EmittedDeliverable],
+    program: &Program,
+    project: Option<&crate::naming::LoadedProject>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (usize, Option<crate::taken_apart::Listed>) {
     // The checks read the machine; what the author wrote about its parts is asked of the source.
-    let source = &eval.design;
-    let listed = crate::taken_apart::listed(source, &result.emits);
+    let listed = crate::taken_apart::listed(source, source_emits);
     let machine = listed.as_ref().filter(|listed| !listed.apart.is_empty());
     let (design, emits) = match machine {
-        Some(machine) => (&machine.design, &machine.emits),
-        None => (source, &result.emits),
+        Some(machine) => (&machine.design, &machine.emits[..]),
+        None => (source, source_emits),
     };
     let roots: Vec<crate::ir::ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
     let check = crate::check::check_design_for_roots(design, roots.iter().copied());
-    result.deferred_obligations = check.deferred_obligations;
-    result.diagnostics.extend(check.diagnostics);
+    let deferred_obligations = check.deferred_obligations;
+    diagnostics.extend(check.diagnostics);
+
+    // Manufacturing validity (E0702, E0708): native `.datum` runs this at eval end;
+    // re-checking here (deduplicated) guarantees external frontends reject steel-in-FDM
+    // and unprintable FDM settings with the exact same E-codes.
+    let of_parts = (listed.as_ref()).map(|listed| listed.design.resolver_without(&listed.replaced));
+    let resolvers = (&source.manufacturing_resolver(), of_parts.as_ref());
+    for d in crate::part_settings::unmakeable(source, listed.as_ref(), resolvers) {
+        if !diagnostics.contains(&d) {
+            diagnostics.push(d);
+        }
+    }
 
     // Located-interface consistency (kernel-free): a mate frame that cannot be
     // carried into its member (E0364) or a redundant located connector whose frames
@@ -315,13 +377,13 @@ fn run_semantic_phases(
         if is_open(&solved, &refused) {
             stand.push((&graph, pose));
         }
-        result.diagnostics.extend(refused);
+        diagnostics.extend(refused);
         // B4: with several `emit`s, an EARLIER deliverable's located connectors are
         // checked in its own graph too (the root graph above is the last one's); a
         // diagnostic two deliverables share is reported once.
         let graphs = crate::joint::deliverable_graphs(design, &roots);
         let wrong = crate::position::wrong_places(design, &roots);
-        result.diagnostics.extend(wrong);
+        diagnostics.extend(wrong);
         let mut checked = vec![(&graph, solved)];
         for g in &graphs {
             if checked.iter().any(|(c, _)| *c == g) {
@@ -333,8 +395,8 @@ fn run_semantic_phases(
                 stand.push((g, pose));
             }
             for d in refused {
-                if !result.diagnostics.contains(&d) {
-                    result.diagnostics.push(d);
+                if !diagnostics.contains(&d) {
+                    diagnostics.push(d);
                 }
             }
             checked.push((g, solved));
@@ -353,18 +415,18 @@ fn run_semantic_phases(
                 let of = (joint, d.code.clone());
                 if !told.contains(&of) {
                     told.push(of);
-                    result.diagnostics.push(d);
+                    diagnostics.push(d);
                 }
             }
         }
         // A part whose place in a stack of plates is not known (W0370).
         let unplaced = crate::stack_height::warnings(design, machines);
-        result.diagnostics.extend(unplaced);
+        diagnostics.extend(unplaced);
         // A connector that seats no part of its deliverable, or cannot say which (E0336 to E0338).
         let [not_followed, on_one_part] = crate::seating::diagnostics(design, &roots, &checked);
         for d in not_followed {
-            if !result.diagnostics.contains(&d) {
-                result.diagnostics.push(d);
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
             }
         }
         // A missing chain stays an error even if an un-emitted inferred assembly
@@ -375,57 +437,39 @@ fn run_semantic_phases(
             &graphs[..]
         };
         for d in crate::ride::emitted_diagnostics(design, emitted_graphs) {
-            if !result.diagnostics.contains(&d) {
-                result.diagnostics.push(d);
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
             }
         }
         // A `rack_drive` no emitted deliverable couples (its `rail_along` and `pivot` in no
         // one emitted assembly together) is E0526, never skipped.
         for d in crate::mechanism::split_drive_diagnostics(design, emitted_graphs) {
-            if !result.diagnostics.contains(&d) {
-                result.diagnostics.push(d);
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
             }
         }
-        let geared = |g| crate::spring_statics::geared_diagnostic(design, g);
-        let geared: Vec<_> = emitted_graphs.iter().filter_map(geared).collect();
-        let split = crate::mechanism::gears::split_diagnostics(design, emitted_graphs);
-        for d in split.into_iter().chain(geared) {
-            if !result.diagnostics.contains(&d) {
-                result.diagnostics.push(d);
+        for d in crate::mechanism::gears::split_diagnostics(design, emitted_graphs) {
+            if !diagnostics.contains(&d) {
+                diagnostics.push(d);
             }
         }
-        // Retained joints (W5): the ANALYTIC proofs (assembleable / retained / free,
-        // worst-case tolerances, Lipschitz-certified) are geometry-free, so `check`
-        // rejects a joint that can fall apart (E0725–E0733) and warns about a keyed
-        // joint's conditional retention (W0720). The kernel parts run before writes.
-        // Each joint is proven inside the EMITTED deliverable that holds it (B4: a
-        // second `emit` made the inferred root — the last unconsumed shape — the only
-        // graph, and every joint of an earlier deliverable read unjoined).
         // Mechanism joints (pivot / slide / rail / rest): the kernel-free fit warnings.
-        result
-            .diagnostics
-            .extend(crate::mechanism::check_diagnostics(design));
+        diagnostics.extend(crate::mechanism::check_diagnostics(design));
         // Printed screws: which part turns, when the declaration looks like the wrong one
         // (W0772, a hint only).
-        if !eval.design.screws.is_empty() {
+        if !source.screws.is_empty() {
             let graphs = crate::joint::deliverable_graphs(design, &roots);
-            result
-                .diagnostics
-                .extend(crate::mechanism::screw_turning_hints(design, &graphs));
+            diagnostics.extend(crate::mechanism::screw_turning_hints(design, &graphs));
         }
-        if !eval.design.joints.is_empty() {
-            result
-                .diagnostics
-                .extend(crate::joint::analytic_diagnostics(design, &graphs));
+        if !source.joints.is_empty() {
+            diagnostics.extend(crate::joint::analytic_diagnostics(design, &graphs));
         }
         // Dovetails: the analytic proofs (cannot pull apart, the fit, the tail's strength,
         // printable) with each half's resolved tolerance, material and print orientation;
         // the measured ones run in `datum assembly`.
-        if !eval.design.dovetails.is_empty() {
+        if !source.dovetails.is_empty() {
             let graphs = crate::joint::deliverable_graphs(design, &roots);
-            result
-                .diagnostics
-                .extend(crate::dovetail::analytic_diagnostics(design, &graphs));
+            diagnostics.extend(crate::dovetail::analytic_diagnostics(design, &graphs));
         }
         // A connector with a side in no deliverable is dropped by every graph
         // (`crate::unjoined`, E0368 / W0368). A connector whose own proof already rejected it
@@ -433,11 +477,11 @@ fn run_semantic_phases(
         // error alone. The same for a connector with both sides on one part (E0339).
         let orphans = crate::unjoined::unjoined(design, &roots).diagnostics;
         for d in orphans.into_iter().chain(on_one_part) {
-            let reported = result.diagnostics.iter().any(|e| {
+            let reported = diagnostics.iter().any(|e| {
                 (e.severity == crate::diag::Severity::Error || e.code == d.code) && e.span == d.span
             });
             if !reported {
-                result.diagnostics.push(d);
+                diagnostics.push(d);
             }
         }
     }
@@ -445,11 +489,7 @@ fn run_semantic_phases(
     // --- Phase: Check / part names ---
     // LANGUAGE.md §7.5: every name names one distinct part, follows the project's
     // convention and agrees with its registry (kernel-free).
-    result.diagnostics.extend(crate::naming::check_design(
-        source,
-        &result.program,
-        result.project.as_ref(),
-    ));
+    diagnostics.extend(crate::naming::check_design(source, program, project));
 
     // --- Phase: Check / DFM ---
     // Design-for-manufacture obligations (buildability pillar): measure each
@@ -459,15 +499,9 @@ fn run_semantic_phases(
     // `datum check`/`datum build` both honor it via `result.accepted()`. It reads
     // the effective per-emit process from `result.emits` (set above) and traverses
     // the evaluated IR deterministically.
-    result
-        .diagnostics
-        .extend(crate::dfm::check_dfm(design, emits));
+    diagnostics.extend(crate::dfm::check_dfm(design, emits));
 
-    result.reached = Some(Phase::Check);
-    // Hand the evaluated IR to the caller (geometry lowering needs it). The
-    // borrow above is finished, so we can move it out of `eval`.
-    result.listed = listed.map(Box::new);
-    result.design = Some(eval.design);
+    (deferred_obligations, listed)
 }
 
 /// Run the full M0 pipeline (lex → check). Convenience wrapper.
@@ -697,6 +731,358 @@ pub fn compile_with_overrides(
     overrides: &BTreeMap<String, Quantity>,
 ) -> CompileResult {
     compile_up_to_with_overrides(source, Phase::Check, overrides)
+}
+
+/// Metadata for a single formal parameter of a `.datum` function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamMeta {
+    pub name: String,
+    pub type_str: String,
+    pub has_default: bool,
+    pub default_str: Option<String>,
+    /// Whether this parameter is a lowered module `context` parameter (keyword-only).
+    pub is_context: bool,
+    pub doc: Option<String>,
+}
+
+/// Metadata for a `.datum` function declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FnMeta {
+    /// Entry-module function name.
+    pub name: String,
+    /// Internal symbol in [`LoadedModule::program`].
+    pub symbol: String,
+    pub is_pub: bool,
+    pub is_main: bool,
+    pub doc: Option<String>,
+    pub params: Vec<ParamMeta>,
+    pub return_type_str: String,
+}
+
+/// Metadata for a module-level `context` declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMeta {
+    pub name: String,
+    pub type_str: String,
+    pub default_str: String,
+    pub doc: Option<String>,
+    pub readers: Vec<String>,
+}
+
+/// A loaded, flattened, context-lowered, and typechecked `.datum` module ready for
+/// introspection and direct function evaluation without requiring `fn main`.
+#[derive(Clone, Debug)]
+pub struct LoadedModule {
+    /// Filesystem path the module was loaded from, if loaded from disk.
+    pub path: Option<std::path::PathBuf>,
+    /// Display name (the entry path or an in-memory buffer name like `"<datum>"`).
+    pub name: String,
+    /// Flattened, context-lowered AST ready for evaluation.
+    pub program: Arc<Program>,
+    /// Source map covering every loaded file for localized diagnostic rendering.
+    pub source_map: crate::diag::SourceMap,
+    /// Diagnostics from loading, lexing, parsing, doc comments, context lowering,
+    /// and typechecking.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Entry-module functions (excluding synthesized context default helpers), in
+    /// declaration order.
+    pub functions: Vec<FnMeta>,
+    /// Entry-module `context` declarations, in declaration order.
+    pub contexts: Vec<ContextMeta>,
+    /// Printer calibration applied during evaluation (defaults to `None`).
+    pub calibration: crate::calibration::Calibration,
+    /// The files it was loaded from.
+    pub made_from: MadeFrom,
+}
+
+impl LoadedModule {
+    /// Load, flatten, context-lower, and typecheck a `.datum` file or module directory
+    /// without requiring `fn main`.
+    pub fn from_path(entry: &Path) -> Self {
+        let name = entry.display().to_string();
+        let raw = crate::module::load(entry);
+        let mut diagnostics = raw.diagnostics;
+        let has_load_errors = diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error);
+        if !has_load_errors {
+            let typeck = crate::typeck::check_program(&raw.program);
+            diagnostics.extend(typeck.diagnostics);
+        }
+        let source_map = crate::diag::SourceMap::new(name.clone(), raw.source, raw.files);
+        let functions = extract_fn_metas(&raw.program, &source_map);
+        let contexts = extract_context_metas(&raw.program, &raw.contexts);
+        let program = Arc::new(raw.program);
+        LoadedModule {
+            path: Some(entry.to_path_buf()),
+            name,
+            program: Arc::clone(&program),
+            source_map,
+            diagnostics,
+            functions,
+            contexts,
+            calibration: None,
+            made_from: MadeFrom::entry(entry, &raw.module_paths, &raw.asset_paths, program),
+        }
+    }
+
+    /// Lex, parse, context-lower, and typecheck in-memory `.datum` source without
+    /// requiring `fn main`.
+    pub fn from_source(source: &str, name: &str) -> Self {
+        let mut diagnostics = Vec::new();
+        let lexed = crate::lexer::lex(source);
+        diagnostics.extend(lexed.errors);
+        let toks = crate::doc::toks(&lexed.tokens);
+        let parsed = crate::parser::parse(lexed.tokens, source.len());
+        let mut program = parsed.program;
+        diagnostics.extend(parsed.errors);
+        diagnostics.extend(crate::doc::attach(&mut program, &toks, &lexed.comments));
+
+        let mut context_infos = Vec::new();
+        let has_front_errors = diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error);
+        if !has_front_errors {
+            let report = crate::context::lower(&mut program);
+            diagnostics.extend(report.diagnostics);
+            context_infos = report.contexts;
+        }
+        let has_ctx_errors = diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error);
+        if !has_ctx_errors {
+            let typeck = crate::typeck::check_program(&program);
+            diagnostics.extend(typeck.diagnostics);
+        }
+
+        let source_map = crate::diag::SourceMap::single(name, source);
+        let functions = extract_fn_metas(&program, &source_map);
+        let contexts = extract_context_metas(&program, &context_infos);
+        LoadedModule {
+            path: None,
+            name: name.to_string(),
+            program: Arc::new(program),
+            source_map,
+            diagnostics,
+            functions,
+            contexts,
+            calibration: None,
+            made_from: MadeFrom::default(),
+        }
+    }
+
+    /// Whether loading, parsing, context lowering, or typechecking produced any hard error.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diag::Severity::Error)
+    }
+
+    /// Whether this module declares `fn main`.
+    pub fn has_main(&self) -> bool {
+        self.functions.iter().any(|f| f.is_main)
+    }
+
+    /// Look up a function's metadata by entry-module name.
+    pub fn function(&self, name: &str) -> Option<&FnMeta> {
+        self.functions.iter().find(|f| f.name == name)
+    }
+
+    /// All `pub fn` declarations in this module, in declaration order.
+    pub fn public_functions(&self) -> Vec<&FnMeta> {
+        self.functions.iter().filter(|f| f.is_pub).collect()
+    }
+
+    /// Evaluate any named function in this module directly with typed arguments,
+    /// replayable shape/part arguments, and optional context overrides.
+    pub fn call(&self, call: &crate::eval::CallReplay) -> crate::eval::FnCallResult {
+        if self.has_errors() {
+            return crate::eval::FnCallResult {
+                value: None,
+                design: crate::ir::Design::default(),
+                emits: Vec::new(),
+                default_process: None,
+                diagnostics: self.diagnostics.clone(),
+            };
+        }
+        crate::eval::evaluate_fn_call_calibrated(
+            &self.program,
+            call,
+            crate::eval::DEFAULT_FUEL,
+            &self.calibration,
+        )
+    }
+
+    /// Evaluate `fn main` (if present) through `Phase::Check` with optional argument overrides.
+    pub fn eval_main(&self, overrides: &BTreeMap<String, Quantity>) -> CompileResult {
+        let mut result = CompileResult {
+            program: Program::clone(&self.program),
+            diagnostics: self.diagnostics.clone(),
+            reached: Some(Phase::Typeck),
+            source: self.source_map.text.clone(),
+            files: self.source_map.files.clone(),
+            calibration: self.calibration.clone(),
+            ..CompileResult::default()
+        };
+        if result.has_errors() {
+            return result;
+        }
+        let (eval, _) = crate::eval::evaluate_entry_with_joints(
+            &result.program,
+            overrides,
+            &result.calibration,
+            None,
+        );
+        result.diagnostics.extend(eval.diagnostics);
+        result.emits = eval.emits;
+        result.default_process = eval.default_process;
+        result.reached = Some(Phase::Eval);
+        if result.has_errors() {
+            return result;
+        }
+        let (deferred_obligations, listed) = check_evaluated_design_inner(
+            &eval.design,
+            &result.emits,
+            &result.program,
+            result.project.as_ref(),
+            &mut result.diagnostics,
+        );
+        result.deferred_obligations = deferred_obligations;
+        result.reached = Some(Phase::Check);
+        result.listed = listed.map(Box::new);
+        result.design = Some(eval.design);
+        result
+    }
+}
+
+/// Convenience wrapper for [`LoadedModule::from_path`].
+pub fn load_module_path(entry: &Path) -> LoadedModule {
+    LoadedModule::from_path(entry)
+}
+
+/// Convenience wrapper for [`LoadedModule::from_source`].
+pub fn load_module_source(source: &str, name: &str) -> LoadedModule {
+    LoadedModule::from_source(source, name)
+}
+
+fn extract_fn_metas(program: &Program, source_map: &crate::diag::SourceMap) -> Vec<FnMeta> {
+    let mut out = Vec::new();
+    for item in program {
+        let crate::ast::Item::Fn(f) = item else {
+            continue;
+        };
+        // Skip synthesized `context#*` helper functions and imported modules' mangled functions.
+        if crate::context::default_fn_context(&f.name.node).is_some()
+            || crate::module::is_imported_symbol(&f.name.node)
+        {
+            continue;
+        }
+        let params = f
+            .params
+            .iter()
+            .map(|p| ParamMeta {
+                name: p.name.node.clone(),
+                type_str: crate::context::type_text(&p.ty),
+                has_default: p.has_default(),
+                default_str: p.default.as_ref().map(|d| {
+                    if p.context {
+                        // Look up the human-readable context default expression if available.
+                        program
+                            .iter()
+                            .find_map(|it| match it {
+                                crate::ast::Item::Context(c)
+                                    if c.module.is_empty() && c.name.node == p.name.node =>
+                                {
+                                    Some(crate::pretty::format_expr(&c.default))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| crate::pretty::format_expr(d))
+                    } else {
+                        crate::pretty::format_expr(d)
+                    }
+                }),
+                is_context: p.context,
+                doc: p.doc.clone(),
+            })
+            .collect();
+        let return_type_str = f
+            .ret
+            .as_ref()
+            .map(crate::context::type_text)
+            .unwrap_or_else(|| "()".to_string());
+        out.push(FnMeta {
+            name: f.name.node.clone(),
+            symbol: f.name.node.clone(),
+            is_pub: f.vis.is_public(),
+            is_main: f.is_main(),
+            doc: extract_leading_fn_doc(source_map, f.span),
+            params,
+            return_type_str,
+        });
+    }
+    out
+}
+
+fn extract_context_metas(
+    program: &Program,
+    infos: &[crate::context::ContextInfo],
+) -> Vec<ContextMeta> {
+    let mut out = Vec::new();
+    for item in program {
+        let crate::ast::Item::Context(c) = item else {
+            continue;
+        };
+        if !c.module.is_empty() {
+            continue;
+        }
+        let info = infos
+            .iter()
+            .find(|ci| ci.module.is_empty() && ci.name == c.name.node);
+        out.push(ContextMeta {
+            name: c.name.node.clone(),
+            type_str: crate::context::type_text(&c.ty),
+            default_str: info
+                .map(|ci| ci.default_text.clone())
+                .unwrap_or_else(|| crate::pretty::format_expr(&c.default)),
+            doc: c.doc.clone(),
+            readers: info
+                .map(|ci| {
+                    ci.readers
+                        .iter()
+                        .filter(|r| !crate::module::is_imported_symbol(r))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+    }
+    out
+}
+
+/// Extract contiguous leading `///` doc-comment lines immediately preceding `span`.
+fn extract_leading_fn_doc(
+    source_map: &crate::diag::SourceMap,
+    span: crate::span::Span,
+) -> Option<String> {
+    let (_, file_text, local) = source_map.locate(span);
+    let prefix = file_text.get(..local.start.min(file_text.len()))?;
+    let nl = prefix.rfind('\n')?;
+    let before = &prefix[..nl];
+    let mut lines: Vec<&str> = Vec::new();
+    for raw_line in before.rsplit('\n') {
+        let trimmed = raw_line.trim();
+        let Some(rest) = trimmed.strip_prefix("///") else {
+            break;
+        };
+        if rest.starts_with('/') {
+            break;
+        }
+        lines.push(rest.trim());
+    }
+    lines.reverse();
+    let non_empty: Vec<&str> = lines.into_iter().filter(|l| !l.is_empty()).collect();
+    (!non_empty.is_empty()).then(|| non_empty.join("\n"))
 }
 
 /// By joint the coordinate it has in `machines`, the emitted ones: as `stand` has it for one that

@@ -26,7 +26,8 @@ write .datum  →  datum check <path>  →  exit 0  →  datum verify / datum as
 built into the program. Ask for what you need:
 
 ```sh
-datum help compression_spring    # a builtin: signature, rules
+datum help builtins              # every builtin with its signature, 8 KB
+datum help compression_spring    # one of them: signature, rules
 datum help E0422                 # an error code: what fires it, the fix
 datum help assembly              # a command
 ```

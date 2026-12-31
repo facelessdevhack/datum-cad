@@ -281,3 +281,164 @@ fn the_worm_drive_of_the_examples_is_whole() {
     }
     assert_eq!(out.matches("PASS: gears ").count(), 1, "{out}");
 }
+
+#[test]
+fn a_loaded_gear_report_states_the_ideal_mesh_assumption() {
+    let loaded = GEARBOX
+        .replace("-10deg, 10deg);", "-10deg, 10deg, 0deg);")
+        .replace(
+            "emit assembly",
+            "load(provide(b.end, Fit { d: 1mm }, pin_b), (0N,0N,0N), (0N*1mm,0N*1mm,75N*1mm));
+             emit assembly",
+        );
+    let (code, out) = assembly_with(&[], "loaded", &loaded);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("friction and worm self-locking"), "{out}");
+    // Holding 75 N·mm on 18 teeth at a 24-tooth drive takes +100 N·mm.
+    let torque = out.lines().find_map(|line| {
+        line.strip_prefix("drive #0: ")?
+            .split_once(" N·mm")?
+            .0
+            .parse::<f64>()
+            .ok()
+    });
+    assert!(torque.is_some_and(|t| (t - 100.0).abs() < 0.00001), "{out}");
+}
+
+fn bevel_assembly(name: &str, source: &str, expected: i32) -> String {
+    let (code, report) = assembly(name, source);
+    assert_eq!(code, Some(expected), "{name}: {report}");
+    report
+}
+
+fn bevel_pair(first: &str) -> String {
+    format!(
+        "struct Fit {{ d: Length }}
+        fn post(d: Length, lo: Length, hi: Length) -> Solid {{
+            return move(cylinder(d, hi - lo, datum_z()), 0mm, 0mm, lo);
+        }}
+        fn right(s: Solid) -> Solid {{ return rotate(s, 0, 1, 0, 90deg); }}
+        fn spindle() -> Solid {{ return fuse(post(3mm, -1mm, 13mm), post(5mm, 2mm, 6.4mm)); }}
+        fn miter() -> Solid {{
+            return cut(bevel_gear(1mm, 18, 20deg, 4mm, 45deg, 0.1mm), post(3.6mm, 1mm, 12mm));
+        }}
+        fn collar() -> Solid {{ return cut(post(6mm, 10.3mm, 13mm), post(3.2mm, 10mm, 14mm)); }}
+        fn main() {{
+            process fdm;
+            let frame = fuse(spindle(), right(spindle()));
+            let a = {first};
+            let b = right(rotate(miter(), 0, 0, 1, 10deg));
+            let lid = collar();
+            let cap = right(collar());
+            let pin = post(3mm, 6.4mm, 10.3mm);
+            let rod = Fit {{ d: 3mm }};
+            let hole = Fit {{ d: 3.6mm }};
+            pivot(provide(frame.pin, rod, pin), provide(a.bore, hole, pin), 0deg, 20deg);
+            pivot(provide(frame.axle, rod, right(pin)), provide(b.bore, hole, right(pin)));
+            gear_drive(a, b);
+            let end = post(3mm, 10.3mm, 13mm);
+            glue(provide(frame.end, rod, end), provide(lid.bore, rod, end));
+            glue(provide(frame.tip, rod, right(end)), provide(cap.bore, rod, right(end)));
+            emit assembly(frame, a, b, lid, cap);
+        }}"
+    )
+}
+
+// Value: protects=two stopped gears go on independently and roll without collision;
+// fails_when=the sweep uses the wrong sense or a gear needs to go through the cap; why_new=bevel drive; seam=CLI
+#[test]
+fn bevel_stops_motion_and_mounting() {
+    let src = bevel_pair("miter()");
+    let report = bevel_assembly("mounted", &src, 0);
+    // Virtual pitch radii 9 / cos 45, path per wheel sqrt((r+1)^2 - (r cos 20)^2) - r sin 20.
+    assert!(
+        report.contains("contact ratio 1.62") && report.contains("0.200mm"),
+        "{report}"
+    );
+    assert!(report.contains("ORDERED: "), "{report}");
+    let loose = src
+        .replace("frame, a, b, lid, cap", "frame, a, b, cap")
+        .replace(
+            "glue(provide(frame.end, rod, end), provide(lid.bore, rod, end));",
+            "",
+        );
+    let report = bevel_assembly("unheld", &loose, 1);
+    assert!(report.contains("E0366"), "{report}");
+}
+
+// Value: protects=the driving range determines which finished teeth must be present;
+// fails_when=the blank rather than the finished gear is read, or every tooth is demanded; why_new=bevel drive; seam=CLI
+#[test]
+fn bevel_finished_flanks_in_the_range() {
+    let gap = "move(box(6mm, 2mm, 12mm), 5mm, -1mm, 0mm)";
+    let other = bevel_pair(&format!("cut(miter(), rotate({gap}, 0, 0, 1, 180deg))"));
+    bevel_assembly("other", &other, 0);
+    for (name, tool) in [
+        ("missing", gap),
+        ("bore", "move(post(4mm, 1mm, 12mm), 8.4mm, 0.6mm, 0mm)"),
+        ("short", "post(25mm, 0mm, 9.2mm)"),
+    ] {
+        let report = bevel_assembly(name, &bevel_pair(&format!("cut(miter(), {tool})")), 1);
+        assert!(report.contains("E0526"), "{name}: {report}");
+    }
+    // Dressing the heel down to radius 9.3 leaves the entire profile at the toe.
+    bevel_assembly(
+        "dressed",
+        &bevel_pair("intersect(miter(), post(18.6mm, 0mm, 12mm))"),
+        0,
+    );
+    let report = bevel_assembly(
+        "tips",
+        &bevel_pair("intersect(miter(), post(12mm, 0mm, 12mm))"),
+        1,
+    );
+    assert!(report.contains("E0526"), "{report}");
+}
+
+// Value: protects=the differential mounts, retains all seventeen parts and sweeps both inputs;
+// fails_when=an output escapes or one of four pairs loses contact; why_new=bevel drive; seam=CLI
+#[test]
+fn bevel_differential() {
+    let source = include_str!("../../../examples/bevel_differential.datum");
+    let report = bevel_assembly("differential", source, 0);
+    assert_eq!(report.matches("PASS: gears ").count(), 4, "{report}");
+    assert!(report.contains("ORDERED: "), "{report}");
+    for joint in [0, 1] {
+        assert!(
+            report.contains(&format!("PASS: motion of pivot #{joint} ")),
+            "{report}"
+        );
+    }
+}
+
+// Value: protects=the end stops bound how far the tooth flanks must reach;
+// fails_when=only the assembly pose is considered; why_new=bevel end float; seam=CLI
+#[test]
+fn bevel_outward_float_needs_contact() {
+    // At 12.8 the stops let both gears move over 2.9 mm, more than the
+    // total tooth depth of 2 modules even for just one shaft (2.9 sin 45).
+    let wide = bevel_pair("miter()").replace("10.3mm", "12.8mm");
+    let report = bevel_assembly("float", &wide, 3);
+    // Equal outward travels h must satisfy 2 h sin 45 < 2 mm even at the heel.
+    let limits = report
+        .split_once("end float to at most ")
+        .expect("travel limits")
+        .1;
+    let (a, b) = limits.split_once("mm and ").expect("one limit per shaft");
+    let (b, _) = b.split_once("mm").expect("second travel in mm");
+    assert_eq!(a, b, "{report}");
+    let h = a.parse::<f64>().expect("travel in mm");
+    assert!(h > 0.0 && h < 2.0_f64.sqrt(), "{report}");
+}
+
+// Value: protects=contact takes up play without jamming on inward shaft travel;
+// fails_when=the threshold is hidden or the machine is refused; why_new=bevel end float; seam=CLI
+#[test]
+fn bevel_inward_float_takes_up_play() {
+    // Toe play .2 (1 - 4/(9 sqrt 2)) divided by 2 sin 45 tan 20 - .1 cos 45 / (9 sqrt 2).
+    let report = bevel_assembly("inward", &bevel_pair("miter()"), 0);
+    assert!(
+        report.contains("0.27mm of end float toward the mate takes up the play"),
+        "{report}"
+    );
+}

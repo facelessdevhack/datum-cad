@@ -1,4 +1,4 @@
-//! The forms of a report (`src/report.rs`): plain where no person watches a terminal, `--brief`
+//! The forms of a report (`datum-gate/src/report.rs`): plain where no person watches a terminal, `--brief`
 //! and `--json`; and `datum help <name>`. Requires the default `occt` feature.
 
 use std::collections::BTreeMap;
@@ -100,6 +100,49 @@ fn a_captured_diagnostic_is_plain_text() {
     assert!(lines[2].contains(" | "), "{}", run.stderr);
 }
 
+// Value: protects=a message that comes twice is written once and both places can be found, an error
+// with its source line each time, while `--json` and the exit code know nothing of it;
+// fails_when=the text repeats itself again, or loses a place or a value; why_new=new output form;
+// seam=none; no_claim=the form in every case (unit tests of `datum_core::diag`)
+#[test]
+fn a_message_that_comes_twice_is_written_once() {
+    for (cos, exit, code, said, own, quoted) in [
+        ("cos", 0, "W0486", "consecutive vertices", "radius 12.5", 1),
+        ("cosinus", 1, "E0100", "unknown function", "", 2),
+    ] {
+        let corners = |r: &str| format!("({r} * {cos}(i * 45deg), {r} * sin(i * 45deg))");
+        let design = design(&format!(
+            "fn main() {{
+    process fdm;
+    let wide = polygon_profile([{} for i in 0..8]);
+    let slim = polygon_profile([{} for i in 0..8]);
+    emit fuse(extrude(wide, 4mm, datum_z()), extrude(slim, 9mm, datum_z()));
+}}
+",
+            corners("20mm"),
+            corners("12.5mm")
+        ));
+        let path = design.path().to_str().expect("UTF-8");
+        let text = datum(&["check", path]);
+        let (records, lines) = json(&["check", path, "--json"]);
+        assert_eq!((text.exit, records.exit), (exit, exit), "{}", text.stderr);
+
+        let found = of_kind(&lines, "diagnostic");
+        assert_eq!(found.len(), 2, "{}", records.stdout);
+        for d in found {
+            assert_eq!(d["code"], code);
+            assert!(d["message"].as_str().is_some_and(|m| m.contains(said)));
+            let place = format!("{path}:{}:{}-{}", d["line"], d["column"], d["end_column"]);
+            assert_eq!(text.stderr.matches(&place).count(), 1, "{}", text.stderr);
+        }
+        let times = |what: &str| text.stderr.matches(what).count();
+        assert_eq!(times(&format!("[{code}] ")), 2, "{}", text.stderr);
+        assert_eq!(times(said), 1, "{}", text.stderr);
+        assert_eq!(times(" | "), quoted, "{}", text.stderr);
+        assert!(text.stderr.contains(own), "{}", text.stderr);
+    }
+}
+
 // Value: protects=`--brief` hides only what passed: its lines are lines of the full report, the
 // ones it counts are exactly those it does not list, and failures, errors and the exit code stay;
 // fails_when=a failed or unmeasured check is counted away, a count is wrong, or an instruction
@@ -194,7 +237,7 @@ fn brief_keeps_what_a_joint_holds() {
 
 // Value: protects=with `--json` stdout is JSON Lines and nothing else in all five commands, ends
 // in the exit code, and says the same as the text; fails_when=a report line is printed past
-// `src/report.rs`, a status or place is missing, or an early end has no result; why_new=new
+// `datum-gate/src/report.rs`, a status or place is missing, or an early end has no result; why_new=new
 // option; seam=none; no_claim=stderr, where notes about the run itself may stand
 #[test]
 fn json_is_one_object_a_line_and_ends_in_the_result() {

@@ -94,6 +94,16 @@ impl Pair {
         teeth.contact_ratio.expect("a contact ratio")
     }
 
+    /// It passes: how far (mm) it says that the driven gear lags where the edges of the tips push on (0: nothing is said).
+    fn lag(&self) -> f64 {
+        let teeth = self.teeth();
+        assert_eq!(teeth.status, Status::Pass, "{}", teeth.detail);
+        let told = teeth.detail.split("the driven gear lags up to ").nth(1);
+        told.map_or(0.0, |t| {
+            t.split("mm").next().expect("mm").parse().expect("a number")
+        })
+    }
+
     fn fails(&self, says: &[&str]) {
         let teeth = self.teeth();
         assert_eq!(teeth.status, Status::Fail, "{}", teeth.detail);
@@ -172,7 +182,18 @@ fn tips_that_are_turned_out_of_a_ring_pass_while_the_teeth_hold() {
     };
     let got = Pair::new(&turned_out(tip(1.02)), PLANET, 17.9).passes();
     assert!((got - 1.02).abs() < 0.005, "{got}");
-    Pair::new(&turned_out(tip(0.98)), PLANET, 17.9).fails(&["let go of each other"]);
+    // Below 1 the edges of the tips push on. `lag.py` (outlines, by trying, the axes 0.004 mm closer): 0.0058 mm with tips at
+    // 30.2 mm, 0.0138 at 30.5 mm, 0.052 at 30.7 mm.
+    let of = |tip: f64| Pair::new(&turned_out(tip), PLANET, 17.9);
+    assert_eq!(of(tip(1.02)).lag(), 0.0);
+    for (tip, want) in [(tip(0.98), 0.0005), (30.2, 0.0058), (30.5, 0.0138)] {
+        let lag = of(tip).lag();
+        assert!(
+            lag > 0.0 && (lag - want).abs() < 0.0015,
+            "{tip}: {lag}, not {want}"
+        );
+    }
+    of(30.7).fails(&["let go of each other"]);
 }
 
 /// 24 and 18 teeth of module 1 at 20 degrees, 4 mm wide, a gap of the second one on the first tooth of the first one.
@@ -221,7 +242,11 @@ fn helical_tips_that_are_turned_down_pass_while_the_teeth_hold() {
         "{got}, by the book {}",
         leaning(12.6)
     );
-    helical(&turned(11.7), LEFT).fails(&["let go of each other", "first gear"]);
+    // Lower the edges push on: `helix.py` (the lag of a section by trying, over the heights of 1 of the 4 mm) has 0.0122 mm at
+    // 11.7 mm and 0.07 mm at 11.5 mm. (Some flats more in the kernel.)
+    let lag = helical(&turned(11.7), LEFT).lag();
+    assert!((lag - 0.0122).abs() < 0.0015, "{lag}");
+    helical(&turned(11.5), LEFT).fails(&["let go of each other", "first gear"]);
 }
 
 #[test]

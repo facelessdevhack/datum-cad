@@ -55,7 +55,13 @@ impl Limit<'_> {
                     Some(d.joint) == self.drive && d.component == 0
                 };
                 let drive = pose.drivers.iter().find(mine)?;
-                drive.effort.value().map(Effort::Value)
+                match drive.effort {
+                    crate::spring_statics::Effort::Sides(sides) => sides
+                        .into_iter()
+                        .map(Effort::Value)
+                        .max_by(|a, b| self.excess(*a).total_cmp(&self.excess(*b))),
+                    effort => effort.value().map(Effort::Value),
+                }
             }
         }
     }

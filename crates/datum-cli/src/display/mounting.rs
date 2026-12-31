@@ -152,7 +152,7 @@ pub(super) fn compiled_again(
 
 /// Whether what is proven here and now holds for the model that was built from `sources`.
 fn unchanged(sources: &Sources) -> Result<(), QueryError> {
-    if !sources.same_program() {
+    if !sources.same_program(crate::printer_flag()) {
         let why = "datum was updated since this build, or runs with other switches \
                    (`DATUM_…`, `CSF_…`). Show the design again";
         return Err(QueryError::Kernel { why: why.into() });

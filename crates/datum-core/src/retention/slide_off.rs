@@ -41,7 +41,7 @@ use std::rc::Rc;
 /// How far (mm) past the place where it touches a stop a part is in its material, and how often the way between two
 /// samples is halved to find that place.
 const PAST_TOUCH_MM: f64 = 0.05;
-const TOUCH_HALVINGS: usize = 8;
+pub(super) const TOUCH_HALVINGS: usize = 8;
 /// What is said of the angles that the gears of its train may keep a part from.
 const IN_ITS_MATE: &str = "it is not shown that its gears stay in their mates and keep it from that angle, wherever their \
      play and the ways along their pins let them be";
@@ -120,6 +120,8 @@ pub(super) struct AxialShared {
     rest: BTreeMap<(Handle, Handle), Result<f64, ()>>,
     /// Mechanism connector → its engagement, measured once for both of its claims.
     engagement: BTreeMap<usize, Option<Rc<Guided>>>,
+    /// The pins of those whose play was asked for, read close to the wall ([`Rod::closer`]).
+    close: BTreeMap<usize, Option<Rod>>,
     /// Of a connector's hub along the pin's `+Z` or against it, from so much (mm, its bits) on: where it is off.
     off: BTreeMap<(usize, bool, u64), Option<f64>>,
     /// Every sampled and every certified slide so far: a carriage on several parallel guides (a
@@ -139,7 +141,9 @@ pub(super) struct AxialShared {
     pub(super) nests: super::nest::Lifted,
     /// What holds a member on the guide of a mechanism connector.
     caged: BTreeMap<(usize, usize), Caged>,
-    /// The claims on the pins of a machine with gears, and the angles that its trains give it ([`super::meshed`]), once
+    /// Pivots whose end float sets the contact of a pair of pitch cones.
+    pub(super) bevel_pivots: std::collections::BTreeSet<usize>,
+    /// The claims on the pins of a machine with gears or racks, and the angles that its trains give it ([`super::meshed`]), once
     /// they were asked for.
     in_trains: Vec<(usize, RetentionClaim)>,
     trains: Option<super::meshed::Trains>,
@@ -158,7 +162,33 @@ impl AxialShared {
 pub(super) struct OnItsPin {
     pub d: [f64; 3],
     pub along: [f64; 2],
-    pub aside: f64,
+    /// The pin in its bore as it is read, from where to where the hub goes along its frame's `+Z`, and whether the claimant is
+    /// the hub.
+    read: Vec<Rod>,
+    hub: [f64; 2],
+    is_hub: bool,
+}
+
+impl OnItsPin {
+    /// One that only says how far it slides.
+    #[cfg(test)]
+    pub(super) fn slides(d: [f64; 3], along: [f64; 2]) -> Self {
+        Self {
+            d,
+            along,
+            read: Vec::new(),
+            hub: [0.0; 2],
+            is_hub: false,
+        }
+    }
+
+    /// How far (mm) at most the axis of the claimant is from that of what it is on, at the heights `at` over `frame` (in the
+    /// world, `+Z` along the pin). `with_it`: they go with the claimant. `None`: nothing shows it.
+    pub(super) fn aside_at(&self, frame: &Transform, at: [f64; 2], with_it: bool) -> Option<f64> {
+        let pin = self.read.first()?.frame().inverse().compose(frame);
+        let levels = at.map(|h| pin.apply([0.0, 0.0, h])[2]);
+        Rod::aside_at(&self.read, self.hub, (levels, with_it == self.is_hub))
+    }
 }
 
 /// [`OnItsPin`] of the claimant `member` with its hub at any of the angles `turns` on the pin.
@@ -187,19 +217,32 @@ pub(super) fn on_its_pin(
     );
     let known = shared.caged.get(&(ci, member))?;
     let d = known.d;
-    let [Held::By(_, on, room, _), Held::By(_, back, other, _)] = &known.ways else {
+    let [Held::By(_, on, ..), Held::By(_, back, ..)] = &known.ways else {
         return None;
     };
     let along = [-back, *on];
-    let mut aside = room.play.max(other.play);
-    // (The room is larger than the play as a rule.)
+    let mut room = OnItsPin {
+        d,
+        along,
+        read: Vec::new(),
+        hub: along,
+        is_hub: false,
+    };
     if let Some(on) = pin_in_bore(scene, backend, shared, ci) {
+        room.is_hub = member != on.inner;
         let z = on.rod.frame().z_axis();
-        let up = ((0..3).map(|i| z[i] * d[i]).sum::<f64>() > 0.0) == (member != on.inner);
-        let hub = if up { along } else { [-along[1], -along[0]] };
-        aside = on.rod.play_over(hub).map_or(aside, |play| play.min(aside));
+        let up = ((0..3).map(|i| z[i] * d[i]).sum::<f64>() > 0.0) == room.is_hub;
+        room.hub = if up { along } else { [-along[1], -along[0]] };
+        let bodies = (&on.guide, &on.carriage);
+        let close = shared.close.entry(ci);
+        let close = close.or_insert_with(|| on.rod.closer(backend, bodies, scene.bboxes));
+        room.read = [Some(&on.rod), close.as_ref()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
     }
-    Some(OnItsPin { d, along, aside })
+    Some(room)
 }
 
 /// What holds a claimant on its guide along `d`, and the other way ([`cage`]).
@@ -763,7 +806,18 @@ fn both_ways(
     let stops = [0, 1].map(|k| in_order(scene, &drawn[k].sampled.stops, drawn[k].met));
     // (The samples are far apart. How far a gear gets out of its mate has to be known better.)
     let mut met = drawn.each_ref().map(|drawn| drawn.met);
-    if !scene.graph.gears.is_empty() {
+    let rolls = |joint| crate::path_rail::seat::is_rolled(scene.graph, joint);
+    if !scene.graph.gears.is_empty() || conn.kind.mech_joint().is_some_and(rolls) {
+        let bevel = conn
+            .kind
+            .mech_joint()
+            .is_some_and(|j| shared.bevel_pivots.contains(&j));
+        // First place to try for a stop, in mm beyond contact. The cage must still prove it there.
+        let past = if bevel {
+            3.0 * super::wall::LEVEL_MM
+        } else {
+            PAST_TOUCH_MM
+        };
         for (k, met) in met.iter_mut().enumerate() {
             let d = drawn_way(d, k);
             let Some((stop, at)) = met else {
@@ -775,7 +829,7 @@ fn both_ways(
                 touches(scene, backend, (traced, *stop), d, (*at, TOUCH_HALVINGS))
             });
             shared.touched.insert(ask, touch);
-            *at = at.min(touch + PAST_TOUCH_MM);
+            *at = at.min(touch + past);
         }
     }
     let way = |k: usize| {
@@ -1215,22 +1269,35 @@ fn turns_of(
     if let Some(known) = shared.turns.get(&ci) {
         return known.clone();
     }
+    let guided = guided_beside(scene, backend, shared, ci);
+    let scene = Scene {
+        guided: &guided,
+        names: Vec::new(),
+        ..*scene
+    };
+    let (none, no_racks) = (BTreeMap::new(), BTreeMap::new());
+    let trains = shared.trains.as_ref();
+    let held = trains.map_or(&none, |t| &t.held);
+    let racks = trains.map_or(&no_racks, |t| &t.racks);
+    let turns = turns::of(&scene, ci, held, racks);
+    shared.turns.insert(ci, turns.clone());
+    turns
+}
+
+/// [`Scene::guided`] with the `rail`s that may tie the turn of connector `ci`.
+pub(super) fn guided_beside(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    shared: &mut AxialShared,
+    ci: usize,
+) -> BTreeMap<usize, Option<f64>> {
     for rail in turns::rails_beside(scene, ci) {
         if !shared.guided.contains_key(&rail) {
             let by = guided_turn(scene, backend, &mut shared.seen, rail);
             shared.guided.insert(rail, by);
         }
     }
-    let scene = Scene {
-        guided: &shared.guided,
-        names: Vec::new(),
-        ..*scene
-    };
-    let none = BTreeMap::new();
-    let held = shared.trains.as_ref().map_or(&none, |t| &t.held);
-    let turns = turns::of(&scene, ci, held);
-    shared.turns.insert(ci, turns.clone());
-    turns
+    shared.guided.clone()
 }
 
 /// [`Scene::guided`] of the `rail` that is connector `ci`.
@@ -1400,6 +1467,60 @@ fn common(
     most
 }
 
+/// What the collision meshes say of a part of `moving`, moved by `v`, and `stop`.
+struct ByMeshes {
+    /// Whether they share more than the limit; `None`: that is not proven either way.
+    proven: Option<bool>,
+    /// The members that leave it open.
+    open: Vec<usize>,
+    /// Whether it looks as if they did.
+    seems: bool,
+}
+
+/// [`ByMeshes`], `limit` in mm³.
+fn by_meshes(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    (moving, stop): (&[usize], usize),
+    v: [f64; 3],
+    limit: f64,
+) -> ByMeshes {
+    use crate::collide::{judge, proves_overlap, Verdict};
+    let mut mesh = |m: usize| {
+        let h = scene.handles.get(m).copied().flatten();
+        let h = h.filter(|_| crate::collide::enabled())?;
+        backend.collision_mesh(h)
+    };
+    let still = mesh(stop);
+    let (mut open, mut seems) = (Vec::new(), false);
+    for &m in moving {
+        let Some((a, b)) = mesh(m).zip(still.as_ref()) else {
+            open.push(m);
+            continue;
+        };
+        let a = a.moved(&Transform::translation(v[0], v[1], v[2]));
+        if proves_overlap(&a, b, limit) {
+            return ByMeshes {
+                proven: Some(true),
+                open: Vec::new(),
+                seems: true,
+            };
+        }
+        match judge(&a, b, limit, 1.0) {
+            Verdict::Apart(_) => {}
+            told => {
+                open.push(m);
+                seems |= told != Verdict::Touch;
+            }
+        }
+    }
+    ByMeshes {
+        proven: open.is_empty().then_some(false),
+        open,
+        seems,
+    }
+}
+
 /// After how much (mm) along `d` the body `own`, as it is drawn, touches part `stop`, which it has run into after `to`:
 /// that way is halved so many times.
 pub(super) fn touches(
@@ -1409,17 +1530,44 @@ pub(super) fn touches(
     d: [f64; 3],
     (to, halvings): (f64, usize),
 ) -> f64 {
-    let (mut clear, mut into) = (0.0, to);
-    for _ in 0..halvings {
-        let at = 0.5 * (clear + into);
-        let shared = common(scene, backend, (own, &[stop]), d.map(|x| x * at));
-        // (Little enough that they still count as apart where they stand.)
-        match shared > 0.1 * MOTION_CLEARANCE_ALLOWANCE {
-            true => into = at,
-            false => clear = at,
-        }
+    let steps = 1u32 << halvings.min(30);
+    let after = |k: u32| to * (f64::from(k) / f64::from(steps));
+    // (Little enough that they still count as apart where they stand.)
+    let limit = 0.1 * MOTION_CLEARANCE_ALLOWANCE;
+    // Halved with the meshes first, which cost little: the kernel has to look at both sides of the place they show only.
+    let seems = last_clear(steps, (0, steps), &mut |k| {
+        by_meshes(scene, backend, (own, stop), d.map(|x| x * after(k)), limit).seems
+    });
+    let clear = last_clear(steps, (seems + 1, 1), &mut |k| {
+        let v = d.map(|x| x * after(k));
+        let told = by_meshes(scene, backend, (own, stop), v, limit);
+        let kernel = || common(scene, backend, (&told.open, &[stop]), v) > limit;
+        told.proven.unwrap_or_else(kernel)
+    });
+    after(clear + 1)
+}
+
+/// The last of `0..steps` where a way is clear that is clear at 0 and `is_into` something from some step on, at `steps` at
+/// the latest: looked for from `about` on, in strides ever longer than the first one, then by halves.
+fn last_clear(
+    steps: u32,
+    (about, stride): (u32, u32),
+    is_into: &mut dyn FnMut(u32) -> bool,
+) -> u32 {
+    let (mut clear, mut into, mut next, mut stride) = (0, steps, about, stride);
+    while into - clear > 1 {
+        // (First on both sides of where it is thought to be.)
+        let k = match stride <= 2 || stride < (into - clear) / 2 {
+            true => next.clamp(clear + 1, into - 1),
+            false => clear + (into - clear) / 2,
+        };
+        (clear, into, next) = match is_into(k) {
+            true => (clear, k, k.saturating_sub(stride)),
+            false => (k, into, k + stride),
+        };
+        stride = stride.saturating_mul(2);
     }
-    into
+    clear
 }
 
 /// How far (mm) `own` slides along `d` until no box of it is beside or before a box of `theirs`
@@ -1730,4 +1878,33 @@ fn axial_sweep_once(
     out.hits = swept.hits;
     out.tainted |= swept.tainted;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::last_clear;
+
+    // Value: protects=the place where a part touches is the same wherever the search for it begins, with few questions where
+    // it begins right; fails_when=the strides step over an answer, or never end; why_new=new; seam=last_clear
+    #[test]
+    fn a_touch_is_found_from_wherever_the_search_begins() {
+        for steps in [1u32, 2, 3, 16, 256] {
+            for first in 1..=steps {
+                for about in 0..=steps + 1 {
+                    let mut asked = 0;
+                    let found = last_clear(steps, (about, 1), &mut |k| {
+                        asked += 1;
+                        assert!(k > 0 && k < steps, "{k} of {steps}");
+                        k >= first
+                    });
+                    assert_eq!(found, first - 1, "{first} of {steps} from {about}");
+                    assert!(asked <= 2 * steps.ilog2() + 1, "{asked} for {steps}");
+                    assert!(
+                        about != first || asked <= 2,
+                        "{asked} from {about} of {steps}"
+                    );
+                }
+            }
+        }
+    }
 }
