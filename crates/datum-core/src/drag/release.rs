@@ -184,10 +184,8 @@ impl Drag {
         let turns = self.design.mech_joints[joint].kind.is_angular();
         let mut now = at.coordinates[joint][0];
         if turns && self.range(joint).is_none() {
-            // (After one turn of it the gears behind it need not stand as before.)
-            let home = mechanism::gears::turns_until_home(&self.design, &self.graph, joint);
-            if let Some(turns) = home {
-                now = wrap_angle(now / turns as f64) * turns as f64;
+            if let Some(turns) = self.numbered_over(joint) {
+                now = wrap_angle(now / turns) * turns;
             }
         }
         let shown = self.shown(joint, now);
@@ -205,6 +203,13 @@ impl Drag {
             (false, true) => [far, far],
             (false, false) => [shown, shown],
         }
+    }
+
+    /// Over how many turns, half of them to either side, a pivot without a range is numbered: after so many every gear that
+    /// turns with it stands as before. `None`: as far as it was turned.
+    pub fn numbered_over(&self, joint: usize) -> Option<f64> {
+        let home = mechanism::gears::turns_until_home(&self.design, &self.graph, joint);
+        home.map(|turns| turns as f64)
     }
 
     /// A coordinate as the source writes it: millimetres or degrees, of a `rail_along` the length

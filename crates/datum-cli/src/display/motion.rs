@@ -493,9 +493,11 @@ impl Mechanism {
         let away = drag.moved_between(home, &settle.at).map_err(refused)?;
         let of = |(row, joint): (usize, usize)| {
             let at = shown_at(drag, joint, &settle.at);
-            // A turn without a range is numbered within half a turn to each side.
+            // A turn without a range is numbered over the turns after which its train stands as before.
             let free = self.is_turn(joint) && drag.range(joint).is_none();
-            let is_there = |v: &f64| (at - v).abs() <= THERE && !(free && v.abs() > 180.0);
+            let over = drag.numbered_over(joint).filter(|_| free);
+            let numbered = |v: &f64| over.is_none_or(|turns| v.abs() <= 180.0 * turns);
+            let is_there = |v: &f64| (at - v).abs() <= THERE && numbered(v);
             let typed = settle.typed.iter().rev().find(|t| t.0 as usize == row);
             let typed = typed.map(|t| t.1).filter(is_there);
             let left_alone = !drag.is_elsewhere(joint, &settle.from, &settle.at);
@@ -1621,6 +1623,56 @@ fn main() { process fdm; emit gripper(4mm); emit arm(); emit hung(); }
             let joints = joints.into_values().flatten().map(|pin| match pin {
                 JointPin::Position(text) => text,
                 JointPin::Released => "released".into(),
+            });
+            let said: Vec<String> = pins.into_values().flatten().chain(joints).collect();
+            assert_eq!(said, [text]);
+        }
+    }
+
+    // Value: protects=a typed angle past half a turn is built with all its digits where the gears behind the pivot ask for more
+    // than one turn; fails_when=it is rounded there, or kept past what the train is numbered over; why_new=only half a turn was
+    // kept, found by a second reader; seam=none
+    #[test]
+    fn a_typed_angle_is_kept_as_far_as_its_train_is_numbered() {
+        let wheel = |name: &str, teeth: u32, x: f64, spin: f64| {
+            format!(
+                "let {name} = move(cut(rotate(spur_gear(1mm, {teeth}, 20deg, 6mm), 0, 0, 1, {spin}deg), \
+                 move(cylinder(6.6mm, 20mm, datum_z()), 0mm, 0mm, -5mm)), {x}mm, 0mm, 0mm);\n\
+                 pivot(provide(plate.{name}, Seat {{ d: 6mm }}, pin({x}mm)), provide({name}.bore, Seat {{ d: 6.6mm }}, pin({x}mm)));\n"
+            )
+        };
+        let source = format!(
+            "struct Seat {{ d: Length }}\n\
+             fn pin(x: Length) -> Solid {{ return move(cylinder(6mm, 20mm, datum_z()), x, 0mm, -10mm); }}\n\
+             fn main() {{ process fdm;\n\
+             let plate = fuse(move(box(80mm, 40mm, 5mm), -20mm, -20mm, -10mm), pin(0mm), pin(21.1mm));\n{}{}\
+             gear_drive(first, second);\nemit assembly(plate, first, second); }}\n",
+            wheel("first", 24, 0.0, 0.0),
+            wheel("second", 18, 21.1, 10.0)
+        );
+        let before = built_of(&source, BuildArgs::default());
+        let motion = before.motion().unwrap();
+        let machine = &motion.movable.machines[0];
+        // 24 teeth on 18: everything stands as before after three turns, so half of these to either side are numbers.
+        for (typed, text) in [
+            (170.123456, "170.123456deg"),
+            (370.123456, "370.123456deg"),
+            (-539.123456, "-539.123456deg"),
+        ] {
+            let there = row_to(&motion, 0, 0, typed, &machine.home);
+            let settle = Settle {
+                drag: 1,
+                assembly: machine.assembly,
+                from: machine.home.clone(),
+                at: there.at,
+                typed: vec![(0, typed)],
+            };
+            let Settled::Numbers { pins, joints, .. } = motion.settle(&settle).unwrap() else {
+                panic!("numbers of {typed}");
+            };
+            let joints = joints.into_values().flatten().filter_map(|pin| match pin {
+                JointPin::Position(text) => Some(text),
+                JointPin::Released => None,
             });
             let said: Vec<String> = pins.into_values().flatten().chain(joints).collect();
             assert_eq!(said, [text]);
