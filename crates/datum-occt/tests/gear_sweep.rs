@@ -240,7 +240,7 @@ fn miter_drive(teeth: u32, trim: Option<f64>, a: &str, b: &str, travel: f64) -> 
     // At 45° the back of the blank stands at z = teeth/2 + 1.25/sqrt(2),
     // the front at that height times (1 - width/R). Leave about 0.02 mm on each end.
     let (width, lo, hi) = if teeth == 8 {
-        (2, 3.14, 4.90)
+        (2, 3.135, 4.90)
     } else {
         (4, 6.76, 9.90)
     };

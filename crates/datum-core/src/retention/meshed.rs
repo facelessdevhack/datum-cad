@@ -584,13 +584,9 @@ mod tests {
         let way = ways(&d, &graph).remove(0);
         let mut rooms = Rooms::default();
         for &(j, m) in &way.pivots {
-            rooms.0.insert(
-                j,
-                (
-                    m,
-                    OnItsPin::slides([0.0, 0.0, 1.0], [0.0; 2]),
-                ),
-            );
+            rooms
+                .0
+                .insert(j, (m, OnItsPin::slides([0.0, 0.0, 1.0], [0.0; 2])));
         }
         let mut flanks = d.gear_drives[way.drive].gears.each_ref().map(Flanks::drawn);
         // East is at +X. The half shaft only moves by 20° either way against it.
