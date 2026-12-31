@@ -922,8 +922,7 @@ mod tests {
         s
     }
 
-    fn tapered_wall() -> Sweep {
-        let (w, h) = (0.01, 0.02);
+    fn tapered_wall(w: f64, h: f64) -> Sweep {
         let plane = |z: f64| {
             let axis = Ax3::new(
                 Pnt::new(0.0, 0.0, z),
@@ -992,30 +991,73 @@ mod tests {
 
     #[test]
     fn a_resolved_open_end_keeps_the_wall_despite_the_loose_tip() -> super::super::Step {
-        let mut s = tapered_wall();
+        let mut s = tapered_wall(0.01, 0.02);
         s.geometry()?;
         assert!(s.chains[0].lo.wrong.is_none() && s.chains[0].hi.wrong.is_none());
-        assert!(!s.chains[0].flat);
+        assert!(s.chains[0].flat.is_none());
         Ok(())
     }
 
     #[test]
     fn a_wall_whose_height_first_comes_from_its_drawn_end() -> super::super::Step {
-        let mut s = tapered_wall();
+        let mut s = tapered_wall(0.01, 0.02);
         s.table.corners[1].p = None;
         s.geometry()?;
-        assert!(s.chains[0].flat);
+        assert!(s.chains[0].flat.is_some());
         s.take_drawn_corners();
         assert!((s.table.tip_height(0, 0).unwrap() + 0.02).abs() < 1e-10);
         s.geometry()?;
-        assert!(!s.chains[0].flat);
+        assert!(s.chains[0].flat.is_none());
         assert!(s.chains[0].inside_left);
         Ok(())
     }
 
     #[test]
+    fn a_low_wall_keeps_the_order_measured_at_its_open_end() -> super::super::Step {
+        let mut s = tapered_wall(0.04, 0.005);
+        s.chains[0].inside_left = false;
+        s.geometry()?;
+        let c = &s.chains[0];
+        assert!(c.flat.is_none() && c.inside_left && c.lo.a.z() < c.hi.a.z());
+        Ok(())
+    }
+
+    #[test]
+    fn a_projected_border_remains_on_its_sheet_until_the_corners_are_known() -> super::super::Step {
+        use super::super::{fit::stretch, CurveSide};
+        let (w, h) = (2e-6, 0.02);
+        let mut s = tapered_wall(w, h);
+        let side = |face, from, to| -> super::super::Step<CurveSide> {
+            let at = |u| Pnt2d::new(u, 0.0);
+            Ok(CurveSide {
+                face,
+                sgn: -1,
+                left: face == 0,
+                pc: Some(stretch(at(from), at(to), 0.0, w)?),
+            })
+        };
+        s.curves[0].s = vec![side(0, 0.0, w)?, side(1, h - w, w.hypot(h))?];
+        s.table.corners[1].p = None;
+        s.table.corners[2].off = 1e-6;
+        s.chains[0].e[0][0].o = Side {
+            face: Some(0),
+            k: Some(0),
+            ks: 0,
+        };
+        s.geometry()?;
+        assert!(s.chains[0].lo.wrong.is_none() && s.chains[0].hi.wrong.is_none());
+        s.take_drawn_corners();
+        assert!(s.table.tip_height(0, 0).is_some());
+        s.geometry()?;
+        let c = &s.chains[0];
+        assert!(c.flat.is_none() && c.e[0][1].o.k.is_none());
+        assert!((c.hi.c.as_ref().unwrap().d0(c.hi.t0)?.z() - h).abs() < 1e-7);
+        Ok(())
+    }
+
+    #[test]
     fn a_wall_can_be_narrower_than_its_tip_is_loose() {
-        let mut table = tapered_wall().table;
+        let mut table = tapered_wall(0.01, 0.02).table;
         assert_eq!(table.tip_height(0, 0), Some(-0.02));
         table.of.swap(0, 2);
         assert_eq!(table.tip_height(0, 0), Some(0.02));

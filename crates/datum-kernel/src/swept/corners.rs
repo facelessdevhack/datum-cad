@@ -281,7 +281,7 @@ impl Sweep {
     }
 
     /// mm in space.
-    pub(super) fn length(&self, c: &Chain) -> f64 {
+    fn length(&self, c: &Chain) -> f64 {
         let k = &self.curves[c.curve];
         let mut long = 0.0;
         let mut p = self.curve_point(k, c.ta);
@@ -315,7 +315,8 @@ impl Sweep {
         let mut any = false;
         for i in 0..self.chains.len() {
             let c = &self.chains[i];
-            if !self.is_alive(i) || !c.flat || c.kind != Kind::Wall {
+            let Some(sides) = c.flat else { continue };
+            if !self.is_alive(i) || c.kind != Kind::Wall {
                 continue;
             }
             any = true;
@@ -327,8 +328,13 @@ impl Sweep {
             let is_open = |f: usize| !self.faces[f].u_periodic && !self.faces[f].v_periodic;
             let can_be_one = is_one_region || face_of(left).is_some_and(is_open);
             if face_of(left) != face_of(right) || !can_be_one {
-                self.chains[i].kind = Kind::Shared;
-                self.chains[i].drawn = None;
+                let c = &mut self.chains[i];
+                for (e, o) in c.e[m].iter_mut().zip(sides) {
+                    e.o = o;
+                }
+                c.kind = Kind::Shared;
+                c.flat = None;
+                c.drawn = None;
                 continue;
             }
             if !is_one_region {
@@ -455,7 +461,7 @@ impl Sweep {
         c.drawn = None;
         if c.kind != Kind::Outline {
             c.kind = Kind::Wall;
-            c.flat = false;
+            c.flat = None;
             c.split = None;
             c.inside_left = (side == 0) == is_behind;
         }
@@ -531,7 +537,7 @@ impl Sweep {
             let split = self.chains[i].split.take();
             let c = &self.chains[i];
             let Some(t) = split else { continue };
-            if !self.is_alive(i) || c.kind != Kind::Wall || c.flat {
+            if !self.is_alive(i) || c.kind != Kind::Wall || c.flat.is_some() {
                 continue;
             }
             let most = c.tb - c.ta;
@@ -1095,7 +1101,7 @@ mod tests {
                 h.face = 0;
             }
         }
-        (s.chains[1].kind, s.chains[1].flat) = (Kind::Wall, true);
+        (s.chains[1].kind, s.chains[1].flat) = (Kind::Wall, Some(Default::default()));
         assert!(s.drop_flat());
         assert_eq!(s.life, [Life::Alive, Life::Gone, Life::Alive]);
         s.trace_loops()?;
@@ -1221,7 +1227,7 @@ mod tests {
         let line = Line::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), gp::DX);
         let stretch = |v: usize, kind: Kind| Chain {
             kind,
-            flat: kind == Kind::Wall,
+            flat: (kind == Kind::Wall).then(Default::default),
             tb: LONG,
             drawn: Some((0.0, LONG)),
             ..chain(v, v + 1, end(Some(0), 1), end(Some(1), 2))

@@ -381,9 +381,8 @@ impl Sweep {
         c.drawn != Some((c.ta, c.tb))
             || (c.kind == Kind::Wall
                 && self
-                    .table
-                    .tip_height(i, c.m)
-                    .is_some_and(|h| c.flat || self.reversed_at_tip(c, h) == Some(true)))
+                    .reversed_at_tip(i)
+                    .is_some_and(|reversed| c.flat.is_some() || reversed))
             || self
                 .ends_of(i)
                 .into_iter()
@@ -464,9 +463,11 @@ impl Sweep {
         Ok(r)
     }
 
-    /// The open end gives the order on a tapered wall taller than its chain is long.
-    fn reversed_at_tip(&self, c: &Chain, height: f64) -> Option<bool> {
-        (height.abs() > self.length(c)).then_some((height > 0.0) != (c.inside_left == (c.m == 1)))
+    /// Whether the order of the borders disagrees with the open end of a tapered wall.
+    fn reversed_at_tip(&self, i: usize) -> Option<bool> {
+        let c = &self.chains[i];
+        let height = self.table.tip_height(i, c.m)?;
+        Some((height > 0.0) != (c.inside_left == (c.m == 1)))
     }
 
     fn draw_wall(&self, i: usize, r: &mut Chain) -> Step {
@@ -507,8 +508,7 @@ impl Sweep {
         let (mut ge, mut gf) = (front(1.0)?, behind(1.0)?);
         // Where the two leave one point in nearly the same direction they are closer than they are exact: they must not
         // cross for that.
-        let height = self.table.tip_height(i, m);
-        let reversed = height.and_then(|h| self.reversed_at_tip(c, h));
+        let reversed = self.reversed_at_tip(i);
         let order = |a: &Fitted, b: &Fitted| {
             let (lo, hi) = if m == 0 { (a, b) } else { (b, a) };
             let head = reversed.unwrap_or_else(|| self.stands_on_its_head(lo, hi));
@@ -555,17 +555,11 @@ impl Sweep {
             std::mem::swap(&mut r.lo, &mut r.hi);
             r.inside_left = !r.inside_left;
         }
-        let sides = if height.is_none() && is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
+        r.flat = if reversed.is_none() && is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
             Some(r.e[m].map(|e| e.o))
         } else {
             self.without_height(i, r)
         };
-        r.flat = sides.is_some();
-        if let Some(sides) = sides {
-            for (e, o) in r.e[m].iter_mut().zip(sides) {
-                e.o = o;
-            }
-        }
         r.w = w;
         Ok(())
     }
