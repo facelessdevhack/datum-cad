@@ -150,6 +150,33 @@ pub use springs::SpringRange;
 pub use statics::StaticsRange;
 pub use undecided::Undecided;
 
+/// The analytical travel bound (mm) before the fallback to sampled poses, for kernel tests.
+#[doc(hidden)]
+pub fn test_travel_bound(
+    design: &Design,
+    graph: &AssemblyGraph,
+    boxes: &[Option<BBox>],
+    driver: usize,
+    [moving, fixed]: [usize; 2],
+    [a, b]: [f64; 2],
+) -> Option<f64> {
+    design.mech_joints.get(driver)?;
+    let pose = crate::assembly::solve(design, graph);
+    let path = PathSweep::of_mechanism(
+        design,
+        graph,
+        (&pose.placements, boxes),
+        &pose.coords,
+        (driver, &[driver]),
+        &|_| false,
+        false,
+    );
+    Some(
+        path.between(moving, fixed, path.span(a, b).as_ref())?
+            .travel,
+    )
+}
+
 /// One pair's verdict over one sweep.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairMotion {
@@ -2747,7 +2774,7 @@ fn check_pairs(
                 inv,
                 slack,
             };
-            if boxes_apart(&swept, &sbox, 0.1 + slack) {
+            if !path.may_move(on[0], on[1]) && boxes_apart(&swept, &sbox, 0.1 + slack) {
                 // Provably apart over the whole sweep — but a screwed part the view could
                 // not turn (W0771) is boxed at its modeled angle only: at another angle it
                 // may reach the mover, so its pair is listed undecided, never dropped.
