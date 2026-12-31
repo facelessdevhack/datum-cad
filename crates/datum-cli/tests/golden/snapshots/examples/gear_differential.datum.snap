@@ -4816,6 +4816,7 @@ design: Design {
                         backlash: 0.1,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -4833,6 +4834,7 @@ design: Design {
                         backlash: 0.1,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 5056..5090,
@@ -4855,6 +4857,7 @@ design: Design {
                         backlash: 0.1,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -4872,6 +4875,7 @@ design: Design {
                         backlash: 0.1,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 5096..5133,
@@ -4894,6 +4898,7 @@ design: Design {
                         backlash: 0.1,
                         ring: false,
                     },
+                    worm: None,
                 },
                 Gear {
                     shape: ShapeId(
@@ -4911,6 +4916,7 @@ design: Design {
                         backlash: 0.1,
                         ring: false,
                     },
+                    worm: None,
                 },
             ],
             span: 5139..5175,

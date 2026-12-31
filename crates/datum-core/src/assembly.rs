@@ -1381,7 +1381,7 @@ pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option
         let (_, teeth) = gear_params(&side.signature)?;
         let Drawn { all, meant } = drawn_at(design, side);
         let meant = if meant.is_empty() { all } else { meant };
-        let are = |is: fn(&AnyGear) -> bool| meant.iter().all(|g| is(g));
+        let are = |is: fn(&AnyGear) -> bool| meant.iter().all(is);
         Some(match meant.first() {
             Some(first) if are(|g| g.round().is_none()) => GearMate::Crossed { word: first.word() },
             Some(_) if are(|g| g.round().is_some_and(|g| g.ring)) => GearMate::Ring { teeth },

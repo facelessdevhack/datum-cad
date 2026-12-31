@@ -58,8 +58,6 @@ pub(super) struct Line {
     /// Where on the line the flank of tooth 0 is, and how far a turn of the gear (rad, about its own `+Z`) moves it.
     pub(super) flank: [f64; 2],
     pub(super) rate: [f64; 2],
-    /// Whether it is the flank of the first or second gear that looks the way in which the gear turns.
-    pub(super) ahead: [bool; 2],
 }
 
 impl Line {
@@ -308,7 +306,6 @@ impl GearDrive {
                 foot,
                 flank,
                 rate,
-                ahead: looks,
             })
         };
         Some([line(1.0)?, line(-1.0)?])

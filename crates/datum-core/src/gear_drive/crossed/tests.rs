@@ -332,7 +332,12 @@ fn what_keeps_crossed_gears_from_meshing_is_told_with_the_right_numbers() {
     let why = said(&drive, &posed(&drive, distance + 0.6, 90.0, [0.0; 2]));
     assert!(why.contains("do not mesh"), "{why}");
     // The wheel beside the end of its worm, and far along its own axis.
-    for (which, by) in [("first", [0.0, 0.0, 13.0]), ("second", [0.0, 7.0, 0.0])] {
+    // (The heights that are told: 2.7358 and 0.2393 mm to both sides of where the shafts pass each other, by the books' line of
+    // action worked out outside of datum (`book.py`), and a tenth of a module more.)
+    for (which, by, at, far) in [
+        ("first", [0.0, 0.0, 13.0], 12.0 + 13.0, 2.7358),
+        ("second", [0.0, 7.0, 0.0], 6.0 + 7.0, 0.2393),
+    ] {
         let mut frames = meshing(&drive, distance, 90.0);
         let space = frames[0].compose(&Transform::translation(0.0, 0.0, 12.0));
         let moved = space
@@ -343,6 +348,16 @@ fn what_keeps_crossed_gears_from_meshing_is_told_with_the_right_numbers() {
         assert!(
             why.contains(&format!("{which} gear")) && why.contains("face"),
             "{why}"
+        );
+        let told = [
+            number_after(&why, "at heights from "),
+            number_after(&why, "mm to "),
+        ];
+        let far = far + 0.1 * 5f64.to_radians().cos();
+        assert!((0.5 * (told[0] + told[1]) - at).abs() < 1e-3, "{why}");
+        assert!(
+            (0.5 * (told[1] - told[0]) - far).abs() < 0.03,
+            "{far}: {why}"
         );
     }
     let (code, why) = drive
