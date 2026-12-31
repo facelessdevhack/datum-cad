@@ -72,7 +72,7 @@ pub(crate) enum NoMesh {
 /// What is wrong with a train.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Fault {
-    /// The pivot can never turn.
+    /// Neither gear of this pair (of the equations given) can ever turn against the part that carries both.
     Locked(usize),
     /// The rolls of these racks (drive, rail, coefficient of the turn) have to cancel each other.
     Racks(Vec<Rolled>),
@@ -269,14 +269,8 @@ pub(crate) fn settle(
         of.sort_by_key(|s| s.0);
         let racks = rolled(row, over);
         let pivot = joints[c];
-        if of.is_empty() && racks.is_empty() {
-            faults.push(Fault::Locked(pivot));
-        } else if order
-            .design
-            .mech_joints
-            .get(pivot)
-            .is_some_and(|m| m.at.is_some())
-        {
+        let posed = (order.design.mech_joints.get(pivot)).is_some_and(|m| m.at.is_some());
+        if posed {
             faults.push(Fault::Posed(pivot));
         }
         couplings.push(Coupling { pivot, of, racks });
@@ -525,13 +519,13 @@ impl Coupling {
         }
         Some((run.abs(), bend))
     }
-    (graph, cluster): (&AssemblyGraph, &[usize]),
 }
 
 /// The equation of the `gear_drive` of `seat`, its members placed at `placed` and held together as `cluster` says
 /// ([`crate::retention::rigid_clusters`]).
 fn mesh(
     design: &Design,
+    (graph, cluster): (&AssemblyGraph, &[usize]),
     seat: &GearSeat,
     tree: &[TreeEdge],
     placed: &[Option<Transform>],
@@ -547,13 +541,13 @@ fn mesh(
     }
     let way = way_between(tree, members)
         .ok_or_else(|| wrong("nothing in the assembly joins the two gears".into()))?;
-    let mut far = Vec::new();
     let senses = drive.pitch(&frames).map(|p| p.senses(&frames));
     let senses = senses.ok_or_else(|| {
         wrong("both gears turn about one axis, so their teeth meet nowhere: put them beside each other".into())
     })?;
     // Along the way first pivots on the axis of gear 0, then on that of gear 1.
     let mut row: Vec<(usize, i128)> = Vec::new();
+    let mut far = Vec::new();
     let (mut first, mut side) = (0, 0);
     for (edge, down) in way {
         if let EdgeMotion::Fixed(_) = &edge.motion {
@@ -587,13 +581,13 @@ fn mesh(
         // The hub turns by `+θ` about the axle's `+Z`. The way goes from gear 0 to the carrier and on to gear 1:
         // on the first run it is passed from the gear, on the second one towards it.
         let gear = &frames[side];
-        far.push(if down { edge.child } else { edge.parent });
         let mut turn = senses[side] * i128::from(drive.gears[side].teeth);
         if dot(axis.z_axis(), gear.z_axis()) < 0.0 {
             turn = -turn;
         }
         let to_hub = *from_is_a == down;
         row.push((*joint, if to_hub { -turn } else { turn }));
+        far.push(if down { edge.child } else { edge.parent });
         first += usize::from(side == 0);
     }
     if row.is_empty() {
@@ -602,13 +596,13 @@ fn mesh(
              `pivot`, or one of them a part that turns"
                 .into(),
         ));
-        far,
     }
     Ok(Mesh {
         drive: seat.drive,
         members,
         frames,
         row,
+        far,
         first,
     })
 }
@@ -629,6 +623,21 @@ fn not_rigid(
         let form = design.mech_joints.get(j)?.kind.form();
         return Some(format!(
             "between the two gears lies a `{form}` whose frames cannot be read, so nobody knows how it moves them"
+        ));
+    }
+    if let ConnectorKind::Ball { joint } | ConnectorKind::Hinge { joint } = kind {
+        // (Its lock collar keeps it at the angle that it is drawn at.)
+        let kinds = (graph.edges.iter()).filter_map(|e| design.connectors.get(e.connector));
+        if kinds
+            .into_iter()
+            .any(|c| c.kind == ConnectorKind::Lock { joint })
+        {
+            return None;
+        }
+        return Some(format!(
+            "between the two gears lies a joint ({}) whose parts turn against each other as they like: nothing keeps the axes \
+             of the gears parallel and at one distance. Put the pivots of both gears on one part, or lock that joint",
+            kind.name()
         ));
     }
     let open = match kind {
@@ -720,6 +729,8 @@ pub(crate) struct Way {
     /// The turns of the first gear about its own `+Z` against the part that carries both, from where it is
     /// drawn (rad), that the ranges of the train allow and the play of the other pairs between it and those. `None`: any.
     pub(crate) turn: Option<[f64; 2]>,
+    /// The pivots between the two gears, each with the member on the side of the second one.
+    pub(crate) pivots: Vec<(usize, usize)>,
 }
 
 /// The [`Way`] of every `gear_drive` of `graph` whose equation can be set up, all drives of the train taken
@@ -729,8 +740,6 @@ pub(crate) fn ways(design: &Design, graph: &AssemblyGraph) -> Vec<Way> {
         return Vec::new();
     }
     let train = Train::drawn(design, graph);
-    /// The pivots between the two gears, each with the member on the side of the second one.
-    pub(crate) pivots: Vec<(usize, usize)>,
     ways_of(design, graph, &train, &train.off_drawn(design))
 }
 
@@ -770,6 +779,11 @@ fn ways_of(
                 let Some(mut ends) = reached(design, row, of) else {
                     continue;
                 };
+                // (Its own play is counted where its teeth are looked at.)
+                if !of.is_empty() {
+                    let play = loose.as_ref()?.of_row(row, Some(mesh.drive));
+                    ends = [ends[0] - play, ends[1] + play];
+                }
                 let ends = [sign * ends[0], sign * ends[1]];
                 let [lo, hi] = [ends[0].min(ends[1]), ends[0].max(ends[1])];
                 teeth = Some(match teeth {
@@ -779,11 +793,6 @@ fn ways_of(
                     None => [lo, hi],
                 });
             }
-                // (Its own play is counted where its teeth are looked at.)
-                if !of.is_empty() {
-                    let play = loose.as_ref()?.of_row(row, Some(mesh.drive));
-                    ends = [ends[0] - play, ends[1] + play];
-                }
         }
         let gear = design.gear_drives.get(mesh.drive)?;
         let sense = gear.pitch(&mesh.frames)?.senses(&mesh.frames)[0];
@@ -798,6 +807,9 @@ fn ways_of(
             turn: teeth
                 .map(|t| t.map(|x| x / count))
                 .map(|[a, b]| [a.min(b), a.max(b)]),
+            pivots: (mesh.row.iter().map(|r| r.0))
+                .zip(mesh.far.iter().copied())
+                .collect(),
         })
     };
     let meshes = train.meshes.iter();
@@ -807,9 +819,6 @@ fn ways_of(
 /// The least and the greatest value of `Σ by · coordinate` over `row`, each pivot in `couplings` going as the
 /// others turn it and every other one anywhere in its range. `None`: one that has none is among them.
 fn reached(design: &Design, row: &[(usize, i128)], couplings: &[Coupling]) -> Option<[f64; 2]> {
-            pivots: (mesh.row.iter().map(|r| r.0))
-                .zip(mesh.far.iter().copied())
-                .collect(),
     let mut leads: BTreeMap<usize, f64> = BTreeMap::new();
     let mut sum = [0.0; 2];
     let mut add = |[a, b]: [f64; 2]| sum = [sum[0] + a.min(b), sum[1] + a.max(b)];
@@ -943,15 +952,6 @@ impl Train {
                 );
             }
         }
-    }
-
-    fn rows(&self) -> Vec<(usize, &[(usize, i128)])> {
-        let meshes = self.meshes.iter();
-        let good = meshes.filter_map(|(drive, m)| Some((*drive, &m.as_ref().ok()?.row[..])));
-        good.collect()
-    }
-
-    pub(crate) fn couplings(&self, order: &Order) -> Vec<Coupling> {
         for pinion in &self.pinions {
             let pinions = vec![*pinion];
             add(
@@ -963,9 +963,32 @@ impl Train {
             );
         }
         trains.into_iter().map(|t| t.1).collect()
+    }
+
+    fn rows(&self) -> Vec<(usize, &[(usize, i128)])> {
+        let meshes = self.meshes.iter();
+        let good = meshes.filter_map(|(drive, m)| Some((*drive, &m.as_ref().ok()?.row[..])));
+        good.collect()
+    }
+
+    pub(crate) fn couplings(&self, order: &Order) -> Vec<Coupling> {
         let rows: Vec<_> = self.rows().into_iter().map(|r| r.1).collect();
         settle(order, &rows, &self.pinions).0
     }
+}
+
+/// Of each of `pairs` whether its two gears can never turn against the part that carries both: the pivots on the axis of
+/// the first gear (so many of its equation) add up to nothing, however many they are.
+fn locked(order: &Order, pairs: &[(&[(usize, i128)], usize)], pinions: &[Pinion]) -> Vec<usize> {
+    let rows: Vec<_> = pairs.iter().map(|p| p.0).collect();
+    let Some(solved) = solve(order, &rows, pinions, false) else {
+        return Vec::new();
+    };
+    let still = |k: &usize| {
+        let (row, first) = pairs[*k];
+        solved.stands_still(&row[..first])
+    };
+    (0..pairs.len()).filter(still).collect()
 }
 
 /// What is wrong with the `gear_drive`s that `graph` holds, as they stand in `solved`: `E0526` where two
@@ -984,6 +1007,8 @@ pub(crate) fn diagnostics(
     let train = Train::of(design, graph, &tree, solved);
     let turns = super::turning::Turns::of(design, graph, solved);
     let mut out = Vec::new();
+    // The pairs with something wrong: what their train does is asked once they mesh. Those of other trains are not kept back.
+    let mut unfit: Vec<usize> = Vec::new();
     // The pairs that mesh but for their phase, and whether they do in that, too.
     let mut phases: Vec<(Meshing, Option<Diagnostic>)> = Vec::new();
     for (k, mesh) in &train.meshes {
@@ -995,10 +1020,14 @@ pub(crate) fn diagnostics(
         };
         match mesh {
             Err(NoMesh::Absent) => {}
-            Err(NoMesh::Wrong(why)) => out.push(say("E0526", why.clone())),
+            Err(NoMesh::Wrong(why)) => {
+                unfit.push(*k);
+                out.push(say("E0526", why.clone()));
+            }
             Ok(mesh) => {
                 let [a, b] = mesh.members;
                 if turns.are_apart([a; 2], [b; 2]) {
+                    unfit.push(*k);
                     out.push(say(
                         "E0527",
                         "a printed `screw` turns the part of one of the two gears, and nobody knows at \
@@ -1014,7 +1043,9 @@ pub(crate) fn diagnostics(
                     members: mesh.members,
                     frames: mesh.frames,
                 };
-                match drive.misfit(&mesh.frames) {
+                let misfit = drive.misfit(&mesh.frames);
+                unfit.extend(misfit.is_some().then_some(*k));
+                match misfit {
                     Some((code @ "E0527", why)) => phases.push((meshing, Some(say(code, why)))),
                     Some((code, why)) => out.push(say(code, why)),
                     None => phases.push((meshing, None)),
@@ -1023,9 +1054,15 @@ pub(crate) fn diagnostics(
         }
     }
     out.extend(phase_diagnostics(phases));
-    // (What the train does is asked of gears that mesh.)
-    if out.is_empty() {
-        out.extend(train_diagnostics(design, &train, solved));
+    let of = |k: usize| graph.gears.iter().find(|s| s.drive == k)?.members();
+    let parts: Vec<usize> = unfit.iter().filter_map(|k| of(*k)).flatten().collect();
+    for train in train.apart() {
+        // (One whose equation is not there is known by the parts of its gears.)
+        let fits =
+            |m: &Mesh| !unfit.contains(&m.drive) && !m.members.iter().any(|p| parts.contains(p));
+        if train.meshes.iter().all(|(_, m)| m.as_ref().is_ok_and(fits)) {
+            out.extend(train_diagnostics(design, &train, solved));
+        }
     }
     out
 }
@@ -1059,21 +1096,33 @@ fn phase_diagnostics(phases: Vec<(Meshing, Option<Diagnostic>)>) -> Vec<Diagnost
 /// `E0529`: what the equations of the whole train ask for cannot be.
 fn train_diagnostics(design: &Design, train: &Train, solved: &SolveResult) -> Vec<Diagnostic> {
     let order = Order { design, set: &[] };
-    let all = train.rows();
-    // Where the train has the pivot, and its `at`.
-    let stands = |j: usize| {
-        let at = design.mech_joints.get(j)?.at?;
-        Some((*solved.coords.get(j)?.first()?, at))
+    let all: Vec<&Mesh> = (train.meshes.iter().filter_map(|(_, m)| m.as_ref().ok())).collect();
+    // Every pivot with an `at` as that says.
+    let mut asked = solved.coords.clone();
+    for (q, joint) in asked.iter_mut().zip(&design.mech_joints) {
+        if let (Some(q), Some(at)) = (q.first_mut(), joint.at) {
+            *q = at;
+        }
+    }
+    // Where the pairs `of` have pivot `j`, and its `at`.
+    let stands = |of: &[&Mesh], j: usize| {
+        let rows: Vec<_> = of.iter().map(|m| &m.row[..]).collect();
+        let (couplings, _) = settle(&order, &rows, &train.pinions);
+        let own = couplings.iter().find(|c| c.pivot == j)?;
+        Some((own.value(design, &asked), design.mech_joints.get(j)?.at?))
     };
-    let faults_of = |rows: &[(usize, &[(usize, i128)])]| {
-        let rows: Vec<_> = rows.iter().map(|r| r.1).collect();
+    let faults_of = |of: &[&Mesh]| {
+        let rows: Vec<_> = of.iter().map(|m| &m.row[..]).collect();
         let (_, faults) = settle(&order, &rows, &train.pinions);
         let is_real = |f: &Fault| match f {
             Fault::Racks(racks) => slip(design, racks).is_some(),
-            Fault::Posed(j) => stands(*j).is_none_or(|(is, at)| (is - at).abs() > SAME_POSE),
+            Fault::Posed(j) => stands(of, *j).is_none_or(|(is, at)| (is - at).abs() > SAME_POSE),
             _ => true,
         };
-        faults.into_iter().find(is_real)
+        let pairs: Vec<_> = of.iter().map(|m| (&m.row[..], m.first)).collect();
+        let still = locked(&order, &pairs, &train.pinions).into_iter();
+        let still = still.map(|k| Fault::Locked(of[k].drive));
+        still.chain(faults).find(is_real)
     };
     let Some(mut fault) = faults_of(&all) else {
         return Vec::new();
@@ -1094,14 +1143,15 @@ fn train_diagnostics(design: &Design, train: &Train, solved: &SolveResult) -> Ve
              the part that carries the other one's `pivot`, so its teeth hold the other gear"
             .to_string(),
         Fault::Locked(_) => format!(
-            "these {} pairs of gears lock each other: followed round the train, a gear would have to turn both \
-             ways at once, so none of them can turn. Three gears in a ring do that; put an even number in the \
-             ring, or take one pair apart",
+            "these {} pairs of gears lock each other: followed round the train, each way asks for another turn of the \
+             same gear, so none of them can turn against the part that carries it (at most all of them go round \
+             with that part as one piece). Three gears in a ring do that; put an even number in the ring, or take \
+             one pair apart",
             left.len()
         ),
         Fault::Racks(racks) => slip(design, racks).unwrap_or_default(),
         Fault::Posed(j) => {
-            let (is, at) = stands(*j).unwrap_or((f64::NAN, f64::NAN));
+            let (is, at) = stands(&left, *j).unwrap_or((f64::NAN, f64::NAN));
             format!(
                 "the other poses and racks of the train turn a `pivot` to {:.3}°, but its `at` says {:.3}°: drop that \
                  `at`, or give it the angle of the train",
@@ -1113,15 +1163,22 @@ fn train_diagnostics(design: &Design, train: &Train, solved: &SolveResult) -> Ve
              pairs"
             .into(),
     };
-    let first = left.first().and_then(|(k, _)| design.gear_drives.get(*k));
+    let first = left.first().and_then(|m| design.gear_drives.get(m.drive));
     let span = first.map_or(crate::span::Span::new(0, 0), |d| d.span);
     let mut out = Diagnostic::error(format!("`gear_drive`: {why}"), span).with_code("E0529");
-    for (k, _) in left.iter().skip(1) {
-        if let Some(d) = design.gear_drives.get(*k) {
+    for m in left.iter().skip(1) {
+        if let Some(d) = design.gear_drives.get(m.drive) {
             out = out.with_label(Label::new(d.span, "together with these gears"));
         }
     }
-    if let Fault::Posed(j) | Fault::Locked(j) = fault {
+    let pivot = match fault {
+        Fault::Posed(j) => Some(j),
+        Fault::Locked(drive) => (left.iter().find(|m| m.drive == drive))
+            .and_then(|m| m.row.first())
+            .map(|r| r.0),
+        _ => None,
+    };
+    if let Some(j) = pivot {
         if let Some(m) = design.mech_joints.get(j) {
             out = out.with_label(Label::new(m.span, "this `pivot`"));
         }

@@ -2146,13 +2146,24 @@ fn geometric_pose(
         let asked = overrides.iter().any(|&(k, _, _)| k == j);
         asked && !(closed && design.mech_joints[j].at.is_some())
     });
+    // (A pivot that gears turn, or that turns them, is not at the same place a whole turn on: they are elsewhere.)
+    let counted = match graph.gears.is_empty() {
+        true => Vec::new(),
+        false => walk.geared(design),
+    };
     for &(j, c, v) in overrides {
         if let (Some(from), Some(to), Some(f)) = (
             from.get(j).and_then(|q| q.get(c)),
             to.get_mut(j).and_then(|q| q.get_mut(c)),
             fixed.get_mut(j).and_then(|q| q.get_mut(c)),
         ) {
-            (*to, *f) = (asked(&design.mech_joints[j], *from, v), true);
+            let whole = counted.get(j).copied().unwrap_or(false);
+            *to = if whole {
+                v
+            } else {
+                asked(&design.mech_joints[j], *from, v)
+            };
+            *f = true;
             wanted.push((j, *to));
         }
     }
