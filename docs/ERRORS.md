@@ -4207,7 +4207,8 @@ disambiguation.
 - **`E0405`/`E0406` (check): gear meshes disagree on module / pressure angle.** **Fix:** mating
   gears must share the same `module` and pressure angle. `this GearMesh says …, but the gear drawn in its part has …`
   (`E0405`): `connect` places by the numbers in the interface, so write those of the gear. A part without a drawn gear
-  (a bought one) is taken at its word.
+  (a bought one) is taken at its word. `the part of this GearMesh holds both a ring gear and an outer gear with these numbers`
+  (`E0405`): write the `GearMesh` on the gear that meshes, `provide(ring.axis, …)` and `mesh(ring)`, not on the part that is made with both.
 - **`E0408` (check): an ISO fit pair is invalid.** A fit pair like `H7/H7` (two holes) or `g6/g6`
   (two shafts) has no defined interference. **Fix:** pair exactly one hole (uppercase, e.g. `H7`)
   with one shaft (lowercase, e.g. `g6`/`p6`/`s6`).
@@ -5045,7 +5046,9 @@ things are refused, each with numbers of which any one is enough:
 
 Tips that only touch before the flanks do are no error: the report says by how much (10 teeth on 20: 0.009 mm), and the driven
 gear is ahead by that at each tooth. Tips count as they are on the finished part, over the width that both gears share and on the
-teeth that come into mesh on the way of the train.
+teeth that come into mesh on the way of the train. Two things are refused although they could work: roots that the finished part
+has deeper than `spur_gear` draws them count as drawn, and a rib on one flank that only passes with the play all on the other side is
+too much.
 
 `the tips of the teeth stand … in the roots of the other gear`: the same tips against the roots, also with the axes 0.004 mm nearer.
 

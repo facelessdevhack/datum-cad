@@ -47,7 +47,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::Diagnostic;
-use crate::ir::{Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, Signature, StandardPart};
+use crate::ir::{
+    Connector, ConnectorKind, Design, Dof, DofSet, ShapeId, ShapeKind, Signature, StandardPart,
+};
 use crate::span::Span;
 
 /// A rigid-body transform: a 3×3 rotation matrix plus a translation vector, all in
@@ -1267,18 +1269,22 @@ pub enum GearMate {
     Ring { teeth: f64 },
 }
 
-/// The gears whose teeth `shape` is made with (not those that it is cut with).
-fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
+/// The gears whose teeth `shape` is made with (not those that it is cut with), with the hand that they have in it.
+pub(crate) fn gears_in(design: &Design, shape: ShapeId) -> Vec<crate::gear::GearTeeth> {
     let mut seen = std::collections::BTreeSet::new();
-    let mut open = vec![shape];
+    // (Each shape, and whether what is made of it is its mirror image.)
+    let mut open = vec![(shape, false)];
     let mut gears = Vec::new();
-    while let Some(id) = open.pop() {
-        let Some(shape) = design.shapes.get(id.0).filter(|_| seen.insert(id)) else {
+    while let Some((id, mirrored)) = open.pop() {
+        let Some(shape) = (design.shapes.get(id.0)).filter(|_| seen.insert((id, mirrored))) else {
             continue;
         };
-        gears.extend(crate::gear::GearTeeth::of(&shape.kind));
+        let gear = crate::gear::GearTeeth::of(&shape.kind);
+        gears.extend(gear.map(|g| if mirrored { g.mirrored() } else { g }));
+        let turned = mirrored != matches!(shape.kind, ShapeKind::Mirror { .. });
         let made = crate::seating::operands(design, shape);
-        open.extend(made.filter_map(|(how, of)| (how != crate::seating::Step::Tool).then_some(of)));
+        let made = made.filter(|(how, _)| *how != crate::seating::Step::Tool);
+        open.extend(made.map(|(_, of)| (of, turned)));
     }
     gears
 }
@@ -1302,6 +1308,13 @@ fn drawn_at(design: &Design, side: &crate::ir::Interface) -> Drawn {
     };
     let meant = all.iter().copied().filter(is_meant).collect();
     Drawn { all, meant }
+}
+
+/// Whether the part of the `GearMesh` interface `side` has both a ring gear and an outer gear with its numbers: which one
+/// is meant is not known then.
+pub(crate) fn means_two(design: &Design, side: &crate::ir::Interface) -> bool {
+    let meant = drawn_at(design, side).meant;
+    meant.iter().any(|g| g.ring) && !meant.iter().all(|g| g.ring)
 }
 
 /// Why the teeth drawn in the parts of two `GearMesh` interfaces lean the wrong way for each other. `None`: they do not, or

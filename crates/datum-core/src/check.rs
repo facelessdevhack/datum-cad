@@ -543,6 +543,17 @@ impl Checker<'_> {
         };
 
         for side in [lhs, rhs] {
+            if crate::assembly::means_two(self.design, side) {
+                self.error_labeled(
+                    "the part of this `GearMesh` holds both a ring gear and an outer gear with these numbers: which one meshes is \
+                     not known. Write the `GearMesh` on that gear (`provide(gear.axis, …)`, `mesh(gear)`) instead of on the part made with both"
+                        .to_string(),
+                    conn.span,
+                    Label::new(side.span, "written here"),
+                    "E0405",
+                );
+                return;
+            }
             if let Some(why) = crate::assembly::not_as_drawn(self.design, side) {
                 self.error_labeled(
                     why,

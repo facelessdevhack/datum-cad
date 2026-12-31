@@ -126,6 +126,14 @@ impl GearTeeth {
         })
     }
 
+    /// Its mirror image: the teeth turn the other way over the width.
+    pub fn mirrored(self) -> GearTeeth {
+        GearTeeth {
+            helix_angle: 0.0 - self.helix_angle,
+            ..self
+        }
+    }
+
     /// Its radii: `addendum` that of the tips, `dedendum` that of the roots. In a ring the tips are the inner ones, 1
     /// module inside the pitch circle, but not inside the base circle, where no involute is; the roots lie 1.25
     /// modules outside.

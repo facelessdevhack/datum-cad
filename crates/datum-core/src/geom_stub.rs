@@ -693,7 +693,7 @@ pub fn ring_gear(
 pub enum PitchCircle {
     /// The one of an outer gear, the largest in its history, or where no gear is drawn that of the largest cylinder.
     Outside(Quantity),
-    /// The one of the only toothed thing in its history, a ring gear: what meshes with it stands inside.
+    /// The one of a ring gear, all others in its history being rings of the same size: what meshes with it stands inside.
     Ring(Quantity),
     /// A ring gear and other gears: which one is meant is not known.
     Several,
@@ -723,12 +723,28 @@ pub fn pitch_diameter(design: &Design, shape: ShapeId) -> Option<Quantity> {
 
 /// [`pitch_diameter`], and whether it is the one of a ring gear.
 pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
+    // A gear's PITCH diameter is module * teeth (what meshing center distance is derived from — not the larger tip
+    // diameter). Its teeth say it, whatever cylinder the part has beside them.
+    let gears = crate::assembly::gears_in(design, shape);
+    let pitch = |ring: bool| {
+        let own = gears.iter().filter(move |g| g.ring == ring);
+        own.map(|g| Quantity::new(2.0 * g.radii().pitch, Dimension::Length))
+    };
+    let wider = |a: Quantity, b: Quantity| if a.value >= b.value { a } else { b };
+    let widest = pitch(false).reduce(wider);
+    if let Some(ring) = pitch(true).next() {
+        let one = widest.is_none() && pitch(true).all(|other| other.value == ring.value);
+        return Some(match one {
+            true => PitchCircle::Ring(ring),
+            false => PitchCircle::Several,
+        });
+    }
+    if let Some(widest) = widest {
+        return Some(PitchCircle::Outside(widest));
+    }
     let mut visited = vec![false; design.shapes.len()];
     let mut worklist = vec![shape];
     let mut best: Option<Quantity> = None;
-    let mut geared: Option<Quantity> = None;
-    let mut ring: Option<Quantity> = None;
-    let mut gears = 0_u32;
 
     while let Some(id) = worklist.pop() {
         let Some(s) = design.shapes.get(id.0) else {
@@ -744,20 +760,6 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
                 best = Some(match best {
                     Some(b) if b.value >= diameter.value => b,
                     _ => *diameter,
-                });
-            }
-            ShapeKind::RingGear { module, teeth, .. } => {
-                ring = Some(Quantity::new(module.value * teeth.value, Dimension::Length));
-                gears += 1;
-            }
-            ShapeKind::Gear { module, teeth, .. } => {
-                gears += 1;
-                // A gear's PITCH diameter is module * teeth (what meshing center
-                // distance is derived from — not the larger tip diameter).
-                let pd = module.value * teeth.value;
-                geared = Some(match geared {
-                    Some(b) if b.value >= pd => b,
-                    _ => Quantity::new(pd, Dimension::Length),
                 });
             }
             ShapeKind::BoreHole { .. }
@@ -837,10 +839,13 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
             | ShapeKind::Thicken { .. }
             | ShapeKind::TrimSurface { .. }
             | ShapeKind::PlacedLoft { .. }
-            // An intersection's outer size is bounded by BOTH operands, so it has no
-            // IR-knowable pitch diameter of its own (it may cut a gear's teeth away):
-            // it contributes nothing rather than over-reporting a base's diameter.
+            // An intersection's outer size is bounded by BOTH operands, so no cylinder
+            // in it is known to be its outside: it contributes nothing rather than
+            // over-reporting a base's diameter.
             | ShapeKind::Intersect
+            // (Asked for above.)
+            | ShapeKind::Gear { .. }
+            | ShapeKind::RingGear { .. }
             | ShapeKind::Axis
             // A foreign imported B-rep (Pillar 5) is freeform geometry with no
             // inferable pitch diameter — like a box/extrude, it contributes nothing
@@ -853,11 +858,7 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
             | ShapeKind::Opaque => {}
         }
     }
-    match ring {
-        Some(_) if gears > 1 => Some(PitchCircle::Several),
-        Some(diameter) => Some(PitchCircle::Ring(diameter)),
-        None => geared.or(best).map(PitchCircle::Outside),
-    }
+    best.map(PitchCircle::Outside)
 }
 
 /// The derived center distance between two gear-like shapes, read from the

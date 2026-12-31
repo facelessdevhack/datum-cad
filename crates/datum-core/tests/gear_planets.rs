@@ -325,6 +325,35 @@ fn a_gear_mesh_means_the_gear_that_has_its_pressure_angle() {
     }
 }
 
+// Value: protects=a `GearMesh` of a part whose ring gear and outer gear both have its numbers is refused; fails_when=one of the
+// two is taken without a word, at another distance; why_new=found by a second reader; seam=unify_gear_mesh
+#[test]
+fn a_gear_mesh_that_two_kinds_of_gears_have_is_refused() {
+    let both = "fuse(ring, move(spur_gear(1mm, 60, 20deg, 5mm), 0mm, 0mm, 5mm))";
+    let source = connected([both, "60"], ["spur_gear(1mm, 18, 20deg, 5mm)", "18"]).replace(
+        "let a =",
+        "let ring = ring_gear(1mm, 60, 20deg, 5mm, 72mm); let a =",
+    );
+    let found = errors(&source);
+    let [(code, message)] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert!(
+        code == "E0405" && message.contains("ring gear and an outer gear"),
+        "{code} {message}"
+    );
+    // The way out that it names: the interface on the gear that is meant, 30 - 9 = 21 mm.
+    let named =
+        (source.replace("provide(a.axis", "provide(ring.axis")).replace("mesh(a)", "mesh(ring)");
+    let result = compile(&named);
+    assert!(result.accepted(), "{:#?}", result.diagnostics);
+    let design = result.design.expect("a design");
+    let graph = datum_core::assembly::build_graph(&design);
+    let placed = datum_core::assembly::solve(&design, &graph).placement(1);
+    let [x, y, _] = placed.expect("a place").trans;
+    assert!((x.hypot(y) - 21.0).abs() < 1e-9, "{x}, {y}");
+}
+
 // Value: protects=`connect` takes helical gears only by the hands that go with each other, as `gear_drive` does; fails_when=the
 // drawn helix angles are not compared; why_new=found by a second reader; seam=unify_gear_mesh
 #[test]
@@ -338,6 +367,7 @@ fn connect_asks_for_the_hand_of_helical_teeth() {
             gear(teeth, "-20deg")
         )
     };
+    let mirrored = |helix: &str| format!("mirror({}, 1, 0, 0)", gear(18, helix));
     let straight = "spur_gear(1mm, 18, 20deg, 5mm)".to_string();
     let bought = "cylinder(18mm, 5mm, datum_z())".to_string();
     for (first, teeth, second, fits) in [
@@ -350,6 +380,17 @@ fn connect_asks_for_the_hand_of_helical_teeth() {
         (gear(24, "20deg"), "24", straight, false),
         (gear(24, "20deg"), "24", bought, true),
         (both(24), "24", both(18), true),
+        // A mirror image has the other hand.
+        (gear(24, "20deg"), "24", mirrored("-20deg"), false),
+        (gear(24, "20deg"), "24", mirrored("20deg"), true),
+        (ring("20deg"), "60", mirrored("20deg"), false),
+        (ring("20deg"), "60", mirrored("-20deg"), true),
+        (
+            gear(24, "20deg"),
+            "24",
+            format!("mirror({}, 0, 1, 0)", mirrored("20deg")),
+            false,
+        ),
     ] {
         for turned_round in [false, true] {
             let ends = match turned_round {
@@ -418,6 +459,7 @@ fn the_distance_of_two_gears_is_that_of_their_teeth() {
     let flange =
         |gear: &str| format!("fuse({gear}, move(cylinder(22mm, 2mm, datum_z()), 0mm, 0mm, 5mm))");
     let pinion = flange("spur_gear(1mm, 18, 20deg, 5mm)");
+    let faced = flange("intersect(spur_gear(1mm, 18, 20deg, 8mm), cylinder(40mm, 5mm, datum_z()))");
     for (first, second, right) in [
         ("spur_gear(1mm, 30, 20deg, 5mm)", pinion.as_str(), "24mm"),
         (
@@ -435,6 +477,20 @@ fn the_distance_of_two_gears_is_that_of_their_teeth() {
             "cylinder(30mm, 5mm, datum_z())",
             &flange("cylinder(18mm, 5mm, datum_z())"),
             "26mm",
+        ),
+        // Faced down to 5 mm by an `intersect`.
+        ("spur_gear(1mm, 30, 20deg, 5mm)", faced.as_str(), "24mm"),
+        (
+            "ring_gear(1mm, 60, 20deg, 5mm, 72mm)",
+            faced.as_str(),
+            "21mm",
+        ),
+        // Of two halves of one ring gear any is meant.
+        (
+            "fuse(ring_gear(1mm, 60, 20deg, 5mm, 72mm, 20deg), \
+             mirror(ring_gear(1mm, 60, 20deg, 5mm, 72mm, 20deg), 0, 0, 1))",
+            "helical_gear(1mm, 18, 20deg, 5mm, 20deg)",
+            "21mm",
         ),
     ] {
         let source = format!(

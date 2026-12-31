@@ -204,3 +204,65 @@ fn a_tip_that_meets_the_end_of_a_tooth_jams() {
         }
     }
 }
+
+// Value: protects=a tooth unlike the others is found where it passes the mesh, on either gear and at any way of the first one;
+// fails_when=the teeth that are looked at are not those that stand there; why_new=a second reader doubted it; seam=Rolling::pushed
+// Expected: by hand, tooth k of a gear is in the mesh when the gear has turned back by k pitches.
+#[test]
+fn a_tooth_that_stands_out_is_found_where_it_passes() {
+    let [small, large] = [12, 60].map(|teeth| Outline::drawn(&gear(1.0, teeth, 0.1, false)));
+    // Tooth 3 has a rib on each flank, 0.2 mm out, near the tip.
+    let ribbed = |plain: &Outline| {
+        let mut of = plain.clone();
+        let mut polar = plain.kinds[0].polar.clone();
+        let tip = plain.tips();
+        for c in polar.iter_mut().filter(|c| c[1] > tip - 0.5) {
+            c[0] += c[0].signum() * 0.2 / c[1];
+        }
+        of.kinds.push(Tooth::new(polar));
+        of.of[3] = 1;
+        of
+    };
+    let found = |gears: [&Outline; 2], at: f64, over: bool| {
+        let rolling = Rolling {
+            gears,
+            distance: 36.0,
+            angle: [0.0, PI / gears[1].of.len() as f64],
+            over,
+        };
+        let way = [at - 1.0, at + 1.0].map(f64::to_radians);
+        let clear = |shift: f64| rolling.pushed(shift, Some(way), 0.02) == Some(Pushed::Ahead(0.0));
+        let to_side = 0.5 * 0.2 * 72.0 / 36.0;
+        !(clear(to_side) && clear(-to_side))
+    };
+    let (small_rib, large_rib) = (ribbed(&small), ribbed(&large));
+    let mut wrong = Vec::new();
+    for at in (-36..=36).map(|k| 10.0 * f64::from(k)) {
+        for over in [false, true] {
+            // Where tooth 3 of the ribbed gear stands from the mesh, in its own pitches, when the first gear has turned by `at`.
+            let up = if over { -1.0 } else { 1.0 };
+            let cases = [
+                (found([&small_rib, &large], at, over), at / 30.0 + 3.0, 12.0),
+                (found([&large_rib, &small], at, over), at / 6.0 + 3.0, 60.0),
+                (
+                    found([&large, &small_rib], at, over),
+                    0.5 - at / 6.0 + up * 3.0,
+                    12.0,
+                ),
+                (
+                    found([&small, &large_rib], at, over),
+                    0.5 - at / 30.0 + up * 3.0,
+                    60.0,
+                ),
+            ];
+            for (case, (found, from, teeth)) in cases.into_iter().enumerate() {
+                let away = (from - teeth * (from / teeth).round()).abs();
+                // (Its flanks work within about half a pitch, nothing of it does two pitches away.)
+                if (away < 0.4 && !found) || (away > 2.0 && found) {
+                    wrong.push((case, at, over, away, found));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, []);
+}
