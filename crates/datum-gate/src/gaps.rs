@@ -125,7 +125,7 @@ impl<'s> Others<'s> {
 
     /// The lines under a sweep.
     pub fn print(&self, design: &Design, sweep: &Sweep, name: impl Fn(usize) -> String) {
-        let shown = Shown::of(design, sweep.joint);
+        let shown = Shown::component(design, sweep.joint, sweep.component);
         let drive = crate::told::joint_name(design, sweep.joint);
         let text = |g: &PairGap| {
             let said = match g.nearest {

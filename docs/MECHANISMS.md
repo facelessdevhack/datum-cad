@@ -77,6 +77,26 @@ A joint call also returns a `JointRef`. For example, bind the rail above with
 `let j = rail(guide, hub, 0mm, 33mm, 0mm);` and refer to its travel as `j.slide_z` (a
 `MotionRef`). A pivot has `turn_z`. A rest has `slide_x`, `slide_y` and `turn_z`.
 
+### A joint of your own
+
+Use two located faces or pass the actual placed solids as in
+`pivot(shaft, bore, -30deg, 30deg)`. A placed solid must belong to exactly one part.
+
+`link(a, b)` holds all six directions. Add `slide_x()`, `slide_y()`, `slide_z()`,
+`turn_x()`, `turn_y()` or `turn_z()` to free directions in the first frame.
+For a driver, give two lengths or angles and a position, as in
+`link(a, b, slide_x(0mm, 40mm, 5mm))`. In a loop, leave the position out to
+let the other joints decide it. Each direction occurs at most once.
+
+[The scissor lift](../examples/scissor_lift.datum) uses a `[Motion]` list and
+`link(slot, pin, ..along, ..spin)` to hold each pin only across its slot. The
+finished parts must stop a 2 mm push both ways at each sampled pose. A pin
+engaged by only 0.1 mm can pass even if another joint has 0.5 mm of lift.
+
+An external hold needs a reason, as in `assume(link(a,b), "a magnet holds it")`.
+The last lines list what is TESTED or ASSUMED. Use `--proven` to refuse either
+and anything NOT CHECKED. See LANGUAGE.md §9.5.
+
 ## Say what it must do
 
 `obligation(<one measurement> <= <value>, fdm)`, also `<`, `>=`, `>`:

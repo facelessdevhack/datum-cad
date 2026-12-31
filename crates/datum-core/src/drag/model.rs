@@ -38,6 +38,16 @@ impl Drag {
         sources: &[JointSource],
         every_rest: bool,
     ) -> Option<Drag> {
+        if !every_rest
+            && graph.edges.iter().any(|e| {
+                matches!(
+                    design.connectors[e.connector].kind,
+                    crate::ir::ConnectorKind::Motions { .. }
+                )
+            })
+        {
+            return None;
+        }
         let parameters: Vec<Option<&str>> = (sources.iter())
             .map(|source| match &source.set_by {
                 SetBy::Parameter { key, .. } => Some(key.as_str()),
@@ -48,6 +58,9 @@ impl Drag {
         let mut free = design.clone();
         for joint in &mut free.mech_joints {
             joint.at = None;
+            for limit in &mut joint.additional {
+                limit.at = None;
+            }
         }
         let zero: Coordinates = (design.mech_joints.iter())
             .map(|m| vec![0.0; coordinate_count(m.kind)])
@@ -215,7 +228,10 @@ impl Drag {
         let closing = self.walk.cuts.iter().filter_map(|c| c.joint);
         let all: BTreeSet<usize> = on_the_way.chain(closing).collect();
         (all.into_iter())
-            .filter(|&j| !self.design.mech_joints[j].kind.table().support)
+            .filter(|&j| {
+                let table = self.design.mech_joints[j].kind.table();
+                !table.support && !table.motions().is_empty()
+            })
             .collect()
     }
 
@@ -416,9 +432,13 @@ impl Drag {
         }
         // A part between two others it only rests on stays where it is: no number says where.
         let mut locked = BTreeSet::new();
-        for (k, &(j, _)) in scope.unknowns.of.iter().enumerate() {
+        for (k, &(j, c)) in scope.unknowns.of.iter().enumerate() {
             let along = free_beside.row(k).into_owned();
-            if self.design.mech_joints[j].kind.table().support && chosen.adds(&along) {
+            let kind = self.design.mech_joints[j].kind;
+            if c > 0 && matches!(kind, crate::ir::MechKind::Motions(_)) && chosen.adds(&along) {
+                chosen.add(along);
+                rows.push(j);
+            } else if kind.table().support && chosen.adds(&along) {
                 chosen.add(along);
                 locked.insert(k);
                 self.resting.push(j);

@@ -7492,21 +7492,73 @@ pub fn continuous_translation_status(
         return Status::Pass;
     }
 
+    swept_contact(backend, stationary, (lo, hi), speed, false, |b, mid| {
+        translate_sample(b, moving, axis, mid).ok()
+    })
+    .0
+}
+
+/// `speed` bounds every point's displacement per unit of travel. When requested,
+/// the second result bounds the travel to first interference from above.
+pub(crate) fn swept_contact<B: GeometryBackend>(
+    backend: &mut B,
+    stationary: Handle,
+    (lo, hi): (f64, f64),
+    speed: f64,
+    play: bool,
+    at: impl Fn(&mut B, f64) -> Option<Handle>,
+) -> (Status, Option<f64>) {
+    const CLEARANCE_MARGIN: f64 = 1e-6;
+    const PLAY_MM: f64 = 0.00025;
+    if play && speed > 0.0 {
+        let mark = backend.arena_mark();
+        let initial = (|| {
+            let mut travel = lo;
+            let mut clear = lo;
+            for _ in 0..16 {
+                let probe = at(backend, travel)?;
+                let gap = backend.separation(probe, stationary).ok()?;
+                if !gap.is_finite() || gap < 0. {
+                    return None;
+                }
+                if gap == 0. {
+                    let v = backend.common_volume(probe, stationary).ok()?;
+                    return (v.is_finite() && v > CLEARANCE_MARGIN)
+                        .then_some((Status::Fail, Some(travel)));
+                }
+                // The gap bounds travel on both sides of the probe. A clear
+                // interval must reach back to the end of the last one (mm).
+                let reach = (gap - CLEARANCE_MARGIN) / speed;
+                if travel - reach > clear {
+                    return None;
+                }
+                clear = travel + reach;
+                if clear >= hi {
+                    return Some((Status::Pass, None));
+                }
+                travel = (clear + PLAY_MM / speed).min(hi);
+            }
+            None
+        })();
+        if backend.arena_truncate(mark).is_err() {
+            return (Status::Indeterminate, None);
+        }
+        if let Some(result) = initial {
+            return result;
+        }
+    }
     let mut intervals = vec![(lo, hi)];
     let mut unresolved = false;
+    let mut hit = None;
     for _ in 0..256 {
         let Some((lo, hi)) = intervals.pop() else {
-            return if unresolved {
-                Status::Indeterminate
-            } else {
-                Status::Pass
-            };
+            break;
         };
         let half = 0.5 * (hi - lo);
         let mid = lo + half;
         let mark = backend.arena_mark();
         let sample = (|| {
-            let at = translate_sample(backend, moving, axis, mid).ok()?;
+            let at = at(backend, mid)?;
             let gap = backend.separation(at, stationary).ok()?;
             if gap.is_finite() && gap > half * speed + CLEARANCE_MARGIN {
                 return Some(Status::Pass);
@@ -7520,18 +7572,32 @@ pub fn continuous_translation_status(
             Some(Status::Indeterminate)
         })();
         if backend.arena_truncate(mark).is_err() {
-            return Status::Indeterminate;
+            return (Status::Indeterminate, None);
         }
         match sample {
             Some(Status::Pass) => continue,
-            Some(Status::Fail) => return Status::Fail,
+            Some(Status::Fail) if !play => return (Status::Fail, Some(mid)),
+            Some(Status::Fail) => {
+                hit = Some(mid);
+                intervals.clear();
+                if half * speed <= PLAY_MM {
+                    break;
+                }
+                intervals.push((lo, mid));
+            }
             Some(Status::Indeterminate) if half * speed > CLEARANCE_MARGIN => {
                 intervals.extend([(mid, hi), (lo, mid)]);
             }
             _ => unresolved = true,
         }
     }
-    Status::Indeterminate
+    if hit.is_some() {
+        (Status::Fail, hit)
+    } else if unresolved || !intervals.is_empty() {
+        (Status::Indeterminate, None)
+    } else {
+        (Status::Pass, None)
+    }
 }
 
 /// How many flush planes deep [`continuous_slide_status`] splits a sliding contact (a plate
@@ -9843,6 +9909,7 @@ fn both_ways_kind(kind: ConnectorKind) -> bool {
             | ConnectorKind::Nested
             | ConnectorKind::PanelMount
             | ConnectorKind::Screw { .. }
+            | ConnectorKind::Motions { .. }
             | ConnectorKind::Pivot { .. }
             | ConnectorKind::Slide { .. }
             | ConnectorKind::Rail { .. }
@@ -9858,7 +9925,7 @@ fn both_ways_kind(kind: ConnectorKind) -> bool {
 fn sideways_kind(kind: ConnectorKind) -> bool {
     matches!(
         kind,
-        ConnectorKind::Pivot { .. } | ConnectorKind::Rest { .. }
+        ConnectorKind::Motions { .. } | ConnectorKind::Pivot { .. } | ConnectorKind::Rest { .. }
     )
 }
 

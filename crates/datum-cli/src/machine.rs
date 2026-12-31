@@ -34,6 +34,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) number: usize,
     /// A part is known not to be where it is required to be: no file is written.
     pub(crate) misplaced: bool,
+    pub(crate) holds_rejected: bool,
     pub(crate) left_out: LeftOut,
 }
 
@@ -69,6 +70,7 @@ impl Body {
 /// One emitted assembly.
 pub(crate) struct Machine<'a> {
     pub(crate) design: &'a Design,
+    support: &'a datum_core::retention::Support,
     pub(crate) graph: &'a AssemblyGraph,
     /// The machine as it is emitted.
     pub(crate) solved: &'a SolveResult,
@@ -94,6 +96,7 @@ impl<'a> Machine<'a> {
         source: &'a SourceMap,
         assembly: &'a str,
         asked: Asked<'a>,
+        support: &'a datum_core::retention::Support,
     ) -> Machine<'a> {
         let names = datum_core::assembly::member_display_names(design, graph);
         let required = datum_core::motion_check::required_gaps(design, graph);
@@ -108,6 +111,7 @@ impl<'a> Machine<'a> {
             })
             .collect();
         Machine {
+            support,
             design,
             graph,
             solved,
@@ -350,6 +354,14 @@ impl<'a> Machine<'a> {
                     }
                     Some(Written::Left { why }) => value["reason"] = why.into(),
                     None => {}
+                }
+                let basis = b
+                    .members
+                    .iter()
+                    .filter_map(|&m| self.support.members.get(m))
+                    .max();
+                if let Some(basis) = basis.filter(|b| **b != datum_core::basis::Basis::Proven) {
+                    value["basis"] = basis.name().into();
                 }
                 self.record("body", self.span(b.members[0]), value);
                 continue;

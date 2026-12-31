@@ -364,7 +364,7 @@ impl Drag {
         for (&j, &v) in held {
             q[j][0] = v;
             if let Some(cut) = self.walk.cuts.iter().position(|c| c.joint == Some(j)) {
-                walk.to_mut().cuts[cut].at = Some(v);
+                *walk.to_mut().cuts[cut].at.first_mut()? = Some(v);
             }
         }
         if !scope.cuts.is_empty() {

@@ -57,9 +57,17 @@ pub(crate) fn unsaid(
     let drawn: Vec<Vec<f64>> = pose.coords.iter().map(|q| vec![0.0; q.len()]).collect();
     let walk = FastWalk::build(design, graph, &drawn);
     let fixed = (design.mech_joints.iter().zip(&drawn))
-        .map(|(m, q)| vec![m.at.is_some() && m.kind != MechKind::Rest; q.len()])
+        .map(|(m, q)| {
+            (0..q.len())
+                .map(|i| m.limit(i).at.is_some() && m.kind != MechKind::Rest)
+                .collect()
+        })
         .collect();
-    let cuts = walk.cuts.iter().map(|c| c.at.map(|at| (at, at))).collect();
+    let cuts = walk
+        .cuts
+        .iter()
+        .map(|c| c.at.iter().map(|v| v.map(|at| (at, at))).collect())
+        .collect();
     let q = &pose.coords;
     let whole = Leg::new(design, &walk, fixed, q.clone(), q.clone(), cuts);
     let felt = whole.felt();
@@ -198,8 +206,8 @@ impl Leg<'_> {
         }
         let leading = |loops: &Leg<'_>| -> Vec<usize> {
             let leads = |&j: &usize| {
-                let cut = |(cut, way): (&CutEdge, &Option<(f64, f64)>)| {
-                    cut.joint == Some(j) && way.is_some_and(|(from, to)| from != to)
+                let cut = |(cut, way): (&CutEdge, &Vec<Option<(f64, f64)>>)| {
+                    cut.joint == Some(j) && way.iter().flatten().any(|(from, to)| from != to)
                 };
                 let tree = self.fixed[j].iter().any(|f| *f) && self.from[j] != self.to[j];
                 (tree && !loops.felt_by(j).is_empty())
@@ -324,7 +332,7 @@ impl Leg<'_> {
         }
         let given = |c: &CutEdge| {
             let given = held.iter().find(|(j, _)| c.joint == Some(*j));
-            given.map(|&(_, v)| (v, v))
+            vec![given.map(|&(_, v)| (v, v))]
         };
         let cuts = self.walk.cuts.iter().map(given).collect();
         let to = there.clone();

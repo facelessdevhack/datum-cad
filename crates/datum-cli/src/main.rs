@@ -87,7 +87,7 @@ use datum_gate::joints::{gate_verdict, insertion_verdict, joint_gate, uncertifie
 pub(crate) use datum_gate::kernel::with_check_backend;
 use datum_gate::kernel::{insertion_order_with, loose_report, motion_report};
 use datum_gate::requirements::{print_obligation_results, Within};
-use datum_gate::sweeps::{print_motion, print_teeth};
+use datum_gate::sweeps::print_teeth;
 pub(crate) use datum_gate::{
     combine_exit, emit_number, gaps, gate_cache, laser, memory, mounting_pose, phases, report,
     sources, spring_report, status_exit, verdict_cache, COMPILE_STACK_BYTES, EXIT_INDETERMINATE,
@@ -111,6 +111,10 @@ struct Cli {
 /// `--brief` and `--json`.
 #[derive(clap::Args, Clone, Copy, Debug, Default)]
 struct ReportFlags {
+    /// Require every check to be proven. Open points stop the command before writing.
+    #[arg(long)]
+    proven: bool,
+
     /// Count datum's own passed checks (pairs of parts, washers, access to screws, …) instead
     /// of listing them, and leave the assembly and mounting instructions out. Failures,
     /// warnings, whatever could not be measured and the design's own requirements stay.
@@ -124,8 +128,18 @@ struct ReportFlags {
 }
 
 impl From<ReportFlags> for report::Flags {
-    fn from(ReportFlags { brief, json }: ReportFlags) -> Self {
-        report::Flags { brief, json }
+    fn from(
+        ReportFlags {
+            brief,
+            json,
+            proven,
+        }: ReportFlags,
+    ) -> Self {
+        report::Flags {
+            brief,
+            json,
+            proven,
+        }
     }
 }
 
@@ -1526,6 +1540,20 @@ fn describe_default_process(result: &CompileResult) -> String {
 /// On success: print `OK: <part> compiled; N obligation(s) deferred to
 /// post-build` to stdout and exit `0`. On failure: render every diagnostic with
 /// ariadne (carets) to stderr and exit `1`.
+fn link_limits(design: &datum_core::ir::Design, operation: &str) -> Vec<datum_core::Diagnostic> {
+    design
+        .mech_joints
+        .iter()
+        .filter_map(|j| {
+            let motions = j.kind.link_motions()?;
+            Some(
+                datum_core::Diagnostic::warning(format!("`link` ({motions}): {operation}"), j.span)
+                    .with_code("W0637"),
+            )
+        })
+        .collect()
+}
+
 fn run_compile(file: &Path) -> ExitCode {
     // A missing path is a usage / I/O error (exit 2), not a compile rejection (exit 1).
     if let Some(code) = missing_file_guard(file) {
@@ -1584,13 +1612,26 @@ fn report_compile(result: &CompileResult, source: &SourceMap, filename: &str) ->
                 parts.join(", ")
             ));
         }
+        let holds = design.map_or(ExitCode::SUCCESS, |d| {
+            datum_gate::evidence::assess(
+                d,
+                &emit_roots(result),
+                source,
+                datum_gate::evidence::Stage::Check,
+                Checks {
+                    proven: report::proven(result.project.as_ref()),
+                    obligations: true,
+                    fem: false,
+                },
+            )
+        });
         let Some(design) = design.filter(|_| !placed.results.is_empty()) else {
-            return ExitCode::SUCCESS;
+            return holds;
         };
         print_obligation_results(design, &placed, source, Within::Verify, &[]);
         match placed.has_hard_failure() {
             true => ExitCode::FAILURE,
-            false => ExitCode::SUCCESS,
+            false => holds,
         }
     } else {
         // Render all diagnostics (errors + any notes) in deterministic source
@@ -1829,6 +1870,7 @@ fn run_build(
         &roots,
         &source,
         Checks {
+            proven: report::proven(result.project.as_ref()),
             obligations: check_obligations,
             fem,
         },
@@ -2102,6 +2144,7 @@ fn run_export(
         (output, &writes::Inputs::of(file, &result)),
         options,
         Checks {
+            proven: report::proven(result.project.as_ref()),
             obligations: check_obligations,
             fem,
         },
@@ -2294,17 +2337,18 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
     };
     let roots = emit_roots(&result);
     say_not_checked(design, &roots);
-    let code = verify_design(design, &roots, &source, fem, motion);
-    // The checks of springs and settled forces sweep the motions of their assembly themselves.
-    let unswept = |scoped: &_, graph: &_| !spring_report::measured_at_all(scoped, graph);
-    if let Some(motions) = datum_core::motion_check::position::motions_text(design, &roots, unswept)
-    {
-        report::line(format_args!(
-            "NOT CHECKED: the motion of {motions}. `datum verify` measures the machine as built; \
-             `datum assembly` sweeps it."
-        ));
-    }
-    code
+    let holds = datum_gate::evidence::assess(
+        design,
+        &roots,
+        &source,
+        datum_gate::evidence::Stage::Verify,
+        Checks {
+            proven: report::proven(result.project.as_ref()),
+            obligations: true,
+            fem,
+        },
+    );
+    combine_exit(holds, verify_design(design, &roots, &source, fem, motion))
 }
 
 /// Says how many connectors no `emit` holds, which no check looks at. Returns it with how many join
@@ -2706,6 +2750,20 @@ fn run_assembly(
     let roots = emit_roots(&result);
     emit_layout_warnings(design, &roots, &source);
     let left_out = say_not_checked(design, &roots);
+    let holds = datum_gate::evidence::assess(
+        design,
+        &roots,
+        &source,
+        datum_gate::evidence::Stage::Assembly,
+        Checks {
+            proven: report::proven(result.project.as_ref()),
+            obligations: true,
+            fem,
+        },
+    );
+    if writes && holds != ExitCode::SUCCESS {
+        return holds;
+    }
     if let Err(code) = verdict_cache::laser_verify(design, &roots, &source, digest.as_ref()) {
         return code;
     }
@@ -2742,7 +2800,7 @@ fn run_assembly(
     };
     // Known before anything is built. (Said with the other requirements, below.)
     let misplaced = writes && placed(design, &roots).has_hard_failure();
-    let mut code = ExitCode::SUCCESS;
+    let mut code = holds;
     let mut ways = Vec::new();
     for (i, t) in targets.iter().enumerate() {
         let asked = machine::Asked {
@@ -2751,6 +2809,7 @@ fn run_assembly(
             bodies: bodies.map(|dir| (dir, own)),
             number: emit_number(design, t.root),
             misplaced,
+            holds_rejected: holds != ExitCode::SUCCESS,
             left_out,
         };
         if several {
@@ -2784,6 +2843,7 @@ fn run_assembly(
                 support,
                 poses,
                 asked.number,
+                asked.holds_rejected,
                 left_out,
             );
             verdict_cache::Unit::new(
@@ -3097,7 +3157,11 @@ fn assemble_deliverable(
     })
 }
 
-fn report_loose(design: &datum_core::ir::Design, loose: &datum_core::assembly::LooseReport) {
+fn report_loose(
+    design: &datum_core::ir::Design,
+    loose: &datum_core::assembly::LooseReport,
+    basis: datum_core::basis::Basis,
+) {
     if loose.has_loose() {
         for l in &loose.loose {
             let residual = if l.residual.is_empty() || l.detail.is_some() {
@@ -3129,7 +3193,14 @@ fn report_loose(design: &datum_core::ir::Design, loose: &datum_core::assembly::L
             );
         }
     } else {
-        report::line("no loose parts: every sub-part is constrained to ground");
+        if basis == datum_core::basis::Basis::Proven {
+            report::line("no loose parts: every sub-part is constrained to ground");
+        } else {
+            report::line(format_args!(
+                "{}: every sub-part is constrained if the listed holds stand",
+                basis.tag()
+            ));
+        }
     }
 }
 
@@ -3157,7 +3228,7 @@ fn assemble_the_rest(
     let (loose, retention) = loose_report(design, graph, solved, &[]);
     let retention = datum_core::retention::retention_diagnostics(design, &retention);
     report::diagnostics(&retention, source);
-    report_loose(design, &loose);
+    report_loose(design, &loose, datum_core::basis::Basis::Proven);
     let check = datum_core::mechanism::check_view(design);
     let collision = collision_report(&check, design, graph);
     report_pairs(&collision);
@@ -3240,7 +3311,13 @@ fn report_checks(
         check,
         asked,
     } = deliverable;
-    let machine = machine::Machine::new((design, graph, solved), source, top, asked);
+    report::diagnostics(
+        &link_limits(
+            design,
+            "mounting instructions describe insertion at the solved pose only",
+        ),
+        source,
+    );
     let steps = asked.poses;
     // (2) No-loose-parts (DOF) check, then the geometric RETENTION proof for every
     // form-fit `nest` (lift out / spin) the DOF tally could not settle by itself.
@@ -3255,6 +3332,8 @@ fn report_checks(
     let t_phase = datum_core::profile::Stamp::now();
     let (loose, retention) = loose_report(design, graph, solved, stops);
     datum_core::ride_assembly::note("assembly: retention", t_phase);
+    let support = retention.support(design, graph);
+    let machine = machine::Machine::new((design, graph, solved), source, top, asked, &support);
     machine.retention(&retention);
     let mut retention_diags = datum_core::retention::retention_diagnostics(design, &retention);
     if let Some(motion) = &settled_motion {
@@ -3267,7 +3346,9 @@ fn report_checks(
         ));
     }
     report::diagnostics(&retention_diags, source);
-    report_loose(design, &loose);
+    if !asked.holds_rejected || loose.has_loose() {
+        report_loose(design, &loose, support.overall());
+    }
 
     // With the jobs on their own threads, this thread runs its own remaining checks (an
     // unsettled motion check, the accessibility scan) before it waits for them; otherwise
@@ -3320,11 +3401,12 @@ fn report_checks(
     }
     for pair in &collision.bolts {
         let [a, b] = &pair.names;
-        report::check(
+        report::check_on(
             "bolts",
             pair.status,
             pair.status.tag(),
             format_args!("{a} / {b} — {}", pair.detail),
+            support.overall(),
         );
     }
     report::line(format_args!(
@@ -3351,7 +3433,13 @@ fn report_checks(
     });
     if let Some(r) = &motion {
         print_teeth(design, graph, r, source);
-        ways.extend(print_motion(design, graph, r, asked.number));
+        ways.extend(datum_gate::sweeps::print_motion_on(
+            design,
+            graph,
+            r,
+            asked.number,
+            &support,
+        ));
     }
     machine.report(motion.as_ref(), &loose);
 
@@ -3371,11 +3459,12 @@ fn report_checks(
             // Headline by the lattice STATUS (`tag()`), not by `reach.label()`:
             // an Indeterminate fastener must read INDETERMINATE, never a
             // self-contradictory "REACHABLE: … left indeterminate".
-            report::check(
+            report::check_on(
                 "screw access",
                 f.status,
                 f.tag(),
                 format_args!("fastener at connector #{} — {}", f.connector, f.detail),
+                support.connector(graph, f.connector),
             );
         }
         report::line(format_args!(
@@ -3741,13 +3830,17 @@ fn report_checks(
             ));
             ExitCode::from(EXIT_INDETERMINATE)
         } else {
-            if unwritten == ExitCode::SUCCESS {
+            if unwritten == ExitCode::SUCCESS && !asked.holds_rejected {
                 let of_these = if asked.left_out.not_checked > 0 {
                     " of the parts that are emitted here"
                 } else {
                     ""
                 };
                 match asked.left_out.joins_nothing {
+                    _ if support.overall() != datum_core::basis::Basis::Proven => report::line(format_args!(
+                        "{}: the assembly is constrained and collision-free in the checked poses if the listed holds stand",
+                        support.overall().tag()
+                    )),
                     0 => report::line(format_args!(
                         "OK: assembly is fully constrained, with no collisions, all fasteners \
                          reachable{of_these}, a collision-free insertion order, and every \
@@ -3908,6 +4001,14 @@ fn run_draw(file: &Path, output: &Path, color: bool, section_args: &[String]) ->
         report::error("internal: compile succeeded but produced no IR to draw");
         return ExitCode::from(2);
     };
+
+    report::diagnostics(
+        &link_limits(
+            design,
+            "draw shows the solved pose only, without the joint motion",
+        ),
+        &source,
+    );
 
     // `emit` controls which deliverable is drawn (same rule as `build`): exactly one
     // emit selects THAT emit's shape; multiple emits + one `-o` is a usage error (exit 2).
@@ -4146,6 +4247,14 @@ fn run_robot_plan(file: &Path, output: &Path, infer: bool) -> ExitCode {
         report::error("internal: compile succeeded but produced no IR to plan");
         return ExitCode::from(2);
     };
+    let missing = link_limits(
+        design,
+        "robot-plan cannot plan this joint's motion, so no plan was written",
+    );
+    if !missing.is_empty() {
+        report::diagnostics(&missing, &source);
+        return ExitCode::from(EXIT_INDETERMINATE);
+    }
     // (With `--infer` the parts are those of an import, and no connector is read.)
     #[cfg(feature = "occt")]
     let looked = match infer {

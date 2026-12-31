@@ -19,6 +19,8 @@ pub type Required = BTreeMap<(ShapeId, ShapeId), BTreeSet<(usize, usize)>>;
 /// How near the parts of one requirement come in one sweep.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Way {
+    #[serde(default)]
+    pub(crate) basis: datum_core::basis::Basis,
     /// The two shapes the requirement names.
     of: (usize, usize),
     /// Which `emit` of the program was swept.
@@ -187,7 +189,7 @@ impl<'s> Group<'s> {
     }
 
     fn text(&self, design: &Design, sweep: &Sweep, name: &impl Fn(usize) -> String) -> String {
-        let shown = Shown::of(design, sweep.joint);
+        let shown = Shown::component(design, sweep.joint, sweep.component);
         let drive = joint_name(design, sweep.joint);
         let who = |one: Option<&PairGap>, n: usize| match one {
             Some(g) => names(g, name),
@@ -252,7 +254,7 @@ impl<'s> Group<'s> {
         emit: usize,
         name: &impl Fn(usize) -> String,
     ) -> Value {
-        let scale = Scale::of(design, sweep.joint);
+        let scale = Scale::component(design, sweep.joint, sweep.component);
         let pair = self.named();
         let (hit, seen) = match self.told() {
             Told::Collision(p) => (p.at.map(|q| scale.value(q)), None),
@@ -290,6 +292,7 @@ pub fn ways(
     let way = |(&(a, b), pairs): (&(ShapeId, ShapeId), &BTreeSet<_>)| {
         let group = Group::of(sweep, pairs)?;
         Some(Way {
+            basis: Default::default(),
             of: (a.0, b.0),
             emit,
             text: group.text(design, sweep, &name),
@@ -339,6 +342,8 @@ fn main() {
         };
         let sweep = Sweep {
             joint: 0,
+            component: 0,
+            beyond: Default::default(),
             lo: 0.0,
             hi: 30.0,
             moved_with: vec![0],

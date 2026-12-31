@@ -46,14 +46,14 @@ pub fn pose_value(design: &Design, j: usize) -> Vec<f64> {
     let Some(spec) = design.mech_joints.get(j) else {
         return Vec::new();
     };
-    let n = coordinate_count(spec.kind);
-    let mut q = vec![0.0; n];
-    if let (Some(at), Some(slot)) = (spec.at, q.first_mut()) {
-        if !spec.kind.table().support {
-            *slot = at;
-        }
-    }
-    q
+    (0..coordinate_count(spec.kind))
+        .map(|c| {
+            spec.limit(c)
+                .at
+                .filter(|_| !spec.kind.table().support)
+                .unwrap_or(0.0)
+        })
+        .collect()
 }
 
 /// The motion `K(q)` of mechanism joint `j` at coordinates `q`: the transform from the
@@ -358,7 +358,7 @@ pub(crate) struct CutEdge {
     pub(crate) joint: Option<usize>,
     /// A cut mechanism joint's driver value (its `at`, or the override that fixes it —
     /// see [`solve_pose`]), checked as an extra equation.
-    pub(crate) at: Option<f64>,
+    pub(crate) at: Vec<Option<f64>>,
     hinge: Option<crate::spring::flexure::Hinge>,
     /// A loop-closing `rail_along`: its error is read past the travel its frames show
     /// (the projection onto its path), or past its driver.
@@ -377,11 +377,21 @@ impl CutEdge {
     fn error(&self, a: &Transform, b: &Transform) -> Transform {
         let e = self.k_inv.compose(&a.inverse()).compose(b);
         if let Some(path) = &self.path {
-            let u = self.at.unwrap_or_else(|| path.coordinate(&e, e.trans[2]));
+            let u = self
+                .at
+                .first()
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| path.coordinate(&e, e.trans[2]));
             return path.motion(u).inverse().compose(&e);
         }
         if let Some(hinge) = self.hinge {
-            let q = self.at.unwrap_or_else(|| e.rot[1][0].atan2(e.rot[0][0]));
+            let q = self
+                .at
+                .first()
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| e.rot[1][0].atan2(e.rot[0][0]));
             hinge.motion(q).inverse().compose(&e)
         } else {
             e
@@ -634,7 +644,12 @@ impl FastWalk {
                 .mech_joint()
                 .and_then(|j| design.mech_joints.get(j))
                 .filter(|m| !m.kind.table().support)
-                .and_then(|m| m.at);
+                .map(|m| {
+                    (0..coordinate_count(m.kind))
+                        .map(|i| m.limit(i).at)
+                        .collect()
+                })
+                .unwrap_or_default();
             cuts.push(CutEdge {
                 connector: ci,
                 kind: conn.kind,
@@ -786,7 +801,7 @@ impl FastWalk {
         let wa = pa.compose(&c.f_a);
         let wb = pb.compose(&c.f_b);
         let e = c.error(&wa, &wb);
-        constrained_components(c.kind, &e, c.at, r);
+        constrained_components(c.kind, &e, &c.at, r);
         true
     }
 
@@ -1037,7 +1052,7 @@ impl StaticsWalk {
                 }
                 coordinates.push((joint, c));
                 if !spec.kind.table().support {
-                    if let Some(target) = driver(joint, c, spec.at) {
+                    if let Some(target) = driver(joint, c, spec.limit(c).at) {
                         drivers.push((joint, c, target));
                     }
                 }
@@ -1050,7 +1065,9 @@ impl StaticsWalk {
                     .get(j)
                     .is_some_and(|s| !s.kind.table().support)
                 {
-                    cut.at = driver(j, 0, cut.at);
+                    for (i, v) in cut.at.iter_mut().enumerate() {
+                        *v = driver(j, i, *v);
+                    }
                 }
             }
         }
@@ -1194,7 +1211,7 @@ impl StaticsWalk {
             };
             let e = c.error(&a.compose(&c.f_a), &b.compose(&c.f_b));
             rows.clear();
-            constrained_components(c.kind, &e, c.at, rows);
+            constrained_components(c.kind, &e, &c.at, rows);
             for (i, &v) in rows.iter().enumerate() {
                 let table = c.kind.table();
                 let (p, r) = table.rows();
@@ -1202,11 +1219,25 @@ impl StaticsWalk {
                 let kind = match (c.kind, c.joint, i) {
                     (ConnectorKind::Nested, _, 2) => StaticsConstraint::NestLift { connector: c.connector },
                     (ConnectorKind::Dovetail { .. }, _, 2)
-                    | (ConnectorKind::Nested | ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. }, _, 5) =>
-                        StaticsConstraint::UnmodeledReaction { connector: c.connector },
-                    _ if table.support => StaticsConstraint::UnmodeledReaction { connector: c.connector },
-                    (_, Some(joint), _) if i >= p+r => {
-                        let component = i-p-r;
+                    | (
+                        ConnectorKind::Nested
+                        | ConnectorKind::Bolted { .. }
+                        | ConnectorKind::BoltedWithWasher { .. },
+                        _,
+                        5,
+                    ) => StaticsConstraint::UnmodeledReaction {
+                        connector: c.connector,
+                    },
+                    _ if table.support => StaticsConstraint::UnmodeledReaction {
+                        connector: c.connector,
+                    },
+                    (_, Some(joint), _) if i >= p + r => {
+                        let component =
+                            c.at.iter()
+                                .enumerate()
+                                .filter(|(_, at)| at.is_some())
+                                .nth(i - p - r)
+                                .map_or(i - p - r, |(k, _)| k);
                         angular = table.motions().get(component).is_some_and(|m| m.angular());
                         StaticsConstraint::Driver { joint, component }
                     }
@@ -1353,8 +1384,13 @@ fn relative(solved: &crate::assembly::SolveResult, a: usize, b: usize) -> Transf
 /// frame seen from the first) for a connector of `kind`: what must be zero for the loop
 /// to close (positions in mm, rotations × `ROT_SCALE_MM`). A cut joint with a pose `at`
 /// also pins its coordinate.
-fn constrained_components(kind: ConnectorKind, e: &Transform, at: Option<f64>, out: &mut Vec<f64>) {
-    kind.table().components(e, &[at], out);
+fn constrained_components(
+    kind: ConnectorKind,
+    e: &Transform,
+    at: &[Option<f64>],
+    out: &mut Vec<f64>,
+) {
+    kind.table().components(e, at, out);
 }
 
 /// Which rows of [`constrained_components`] are the components of one vector in the frame the
@@ -1466,6 +1502,41 @@ pub(crate) fn near_range(spec: &crate::ir::MechJoint, x: f64) -> f64 {
     }
 }
 
+/// The first violated limit in product order, in mm or radians.
+pub(crate) fn link_limit(
+    spec: &crate::ir::MechJoint,
+    values: &[f64],
+) -> Option<(usize, f64, f64, f64)> {
+    let table = spec.kind.table();
+    let mut turns = table
+        .motions()
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.angular());
+    let middle = turns
+        .nth(1)
+        .map(|(i, _)| i)
+        .filter(|_| turns.next().is_some());
+    for (i, (&raw, m)) in values.iter().zip(table.motions()).enumerate() {
+        let angle = 80f64.to_radians();
+        let range = spec
+            .limit(i)
+            .range
+            .or_else(|| (middle == Some(i)).then_some((-angle, angle)));
+        let Some((lo, hi)) = range else { continue };
+        let x = if m.angular() {
+            let mid = (lo + hi) * 0.5;
+            mid + wrap_angle(raw - mid)
+        } else {
+            raw
+        };
+        if !x.is_finite() || x < lo - 1e-7 || x > hi + 1e-7 {
+            return Some((i, x, lo, hi));
+        }
+    }
+    None
+}
+
 /// `E0777` for every ranged joint whose solved coordinate lies outside its range (a
 /// dependent joint the drivers push past its stop), with the value.
 pub fn range_diagnostics(
@@ -1515,6 +1586,33 @@ pub fn range_diagnostics(
     let is_geared = |j: usize| geared.get(j).copied().unwrap_or(false);
     for (j, v) in (values_of(design, graph, solved, &geared).into_iter()).enumerate() {
         let spec = &design.mech_joints[j];
+        if let crate::ir::MechKind::Motions(_) = spec.kind {
+            let Some(v) = v else { continue };
+            if let Some((i, x, lo, hi)) = link_limit(spec, &v) {
+                let m = spec.kind.table().motions()[i];
+                let show = |v: f64| {
+                    if m.angular() {
+                        format!("{:.3}°", v.to_degrees())
+                    } else {
+                        format!("{v:.4}mm")
+                    }
+                };
+                out.push(
+                    Diagnostic::error(
+                        format!(
+                            "this link's `{}` is at {}, outside its range {} .. {}",
+                            m.name(),
+                            show(x),
+                            show(lo),
+                            show(hi)
+                        ),
+                        spec.span,
+                    )
+                    .with_code("E0777"),
+                );
+            }
+            continue;
+        }
         let (Some(v), Some((lo, hi))) = (v, spec.range) else {
             continue;
         };
@@ -1923,7 +2021,11 @@ fn geometric_pose(
 ) -> PoseSolution {
     let drawn = drawn(design);
     let mut fixed: Vec<Vec<bool>> = (design.mech_joints.iter().zip(&drawn))
-        .map(|(m, q)| vec![m.at.is_some() && !m.kind.table().support; q.len()])
+        .map(|(m, q)| {
+            (0..q.len())
+                .map(|i| m.limit(i).at.is_some() && !m.kind.table().support)
+                .collect()
+        })
         .collect();
     let set: Vec<usize> = overrides.iter().map(|o| o.0).collect();
     let walk = FastWalk::led_by(design, graph, &drawn, &set);
@@ -1948,27 +2050,44 @@ fn geometric_pose(
                 continue;
             };
             let guess = all[j].first().copied().unwrap_or(0.0);
-            let read = cut.read(design, j, &placed, guess);
-            if let (Some(x), [v]) = (read, &mut all[j][..]) {
-                *v = standing(&design.mech_joints[j], x);
+            let Some(a) = placed[cut.member_a] else {
+                continue;
+            };
+            let Some(b) = placed[cut.member_b] else {
+                continue;
+            };
+            let e = a.compose(&cut.f_a).inverse().compose(&b.compose(&cut.f_b));
+            if let Some(values) = read_coordinates(design, j, &e, Some(guess)) {
+                for (i, (v, x)) in all[j].iter_mut().zip(values).enumerate() {
+                    *v = if i == 0 {
+                        standing(&design.mech_joints[j], x)
+                    } else {
+                        x
+                    };
+                }
             }
         }
     };
     // The way of every driver that closes a loop.
-    let cuts =
-        |from: &[Vec<f64>], fixed: &[Vec<bool>], to: &[Vec<f64>]| -> Vec<Option<(f64, f64)>> {
-            let way = |cut: &CutEdge| {
-                let j = cut.joint?;
-                let driven =
-                    !design.mech_joints.get(j)?.kind.table().support && *fixed.get(j)?.first()?;
-                driven.then_some((*from.get(j)?.first()?, *to.get(j)?.first()?))
-            };
-            walk.cuts.iter().map(way).collect()
-        };
+    let cuts = |from: &[Vec<f64>], fixed: &[Vec<bool>], to: &[Vec<f64>]| {
+        walk.cuts
+            .iter()
+            .map(|cut| {
+                let Some(j) = cut.joint else {
+                    return Vec::new();
+                };
+                fixed[j]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &driven)| driven.then_some((from[j][i], to[j][i])))
+                    .collect()
+            })
+            .collect()
+    };
 
     let to = full_coords(design, &[]);
     let mut first = drawn.clone();
-    read(&drawn, &mut first, &|j| design.mech_joints[j].at.is_some());
+    read(&drawn, &mut first, &|j| fixed[j].iter().any(|d| *d));
     let drivers = cuts(&first, &fixed, &to);
     let leg = Leg::new(design, &walk, fixed.clone(), first, to.clone(), drivers);
     let mut work = Work::of_a_pose();
@@ -2011,7 +2130,11 @@ fn geometric_pose(
             *to = if whole {
                 v
             } else {
-                asked(&design.mech_joints[j], *from, v)
+                if c == 0 {
+                    asked(&design.mech_joints[j], *from, v)
+                } else {
+                    v
+                }
             };
             *f = true;
             wanted.push((j, *to));

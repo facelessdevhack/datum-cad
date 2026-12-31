@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use datum_core::basis::{Basis, OpenKind, OpenPoint};
 use datum_core::diag::{in_source_order, render_all_mapped, Diagnostic, Severity, SourceMap};
 use datum_core::discharge::Status;
 use datum_core::insertion::InsertionOrder;
@@ -30,6 +31,7 @@ pub use datum_core::diag::Style;
 /// `--brief` and `--json`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Flags {
+    pub proven: bool,
     pub brief: bool,
     pub json: bool,
 }
@@ -108,6 +110,7 @@ fn flags() -> Flags {
 }
 
 thread_local! {
+    static OPEN: RefCell<Vec<OpenPoint>> = const { RefCell::new(Vec::new()) };
     static HEARD: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
@@ -140,6 +143,13 @@ fn told(text: impl Display) {
 }
 
 /// Whether `--brief` asks for the short report.
+pub fn proven(project: Option<&datum_core::naming::LoadedProject>) -> bool {
+    flags().proven
+        || project
+            .and_then(|p| p.spec.as_ref())
+            .is_some_and(|s| s.proven)
+}
+
 pub fn brief() -> bool {
     flags().brief
 }
@@ -379,22 +389,34 @@ fn omit(what: impl FnOnce(&mut Omitted)) {
 
 /// One of the checks datum makes of its own accord (`what`: which), as `TAG: text`.
 pub fn check(what: &'static str, status: Status, tag: &str, text: impl Display) {
+    check_on(what, status, tag, text, Basis::Proven);
+}
+
+pub fn check_on(what: &'static str, status: Status, tag: &str, text: impl Display, basis: Basis) {
     if flags().brief && status == Status::Pass {
         omit(|o| *o.passed.entry(what).or_default() += 1);
     } else {
-        finding(what, status, tag, text);
+        finding_on(what, status, tag, text, basis);
     }
 }
 
 /// A verdict that is always listed, passed or not: on something the design itself asks for (an
 /// obligation, a motion), or one that says something about the machine (the insertion order).
 pub fn finding(what: &str, status: Status, tag: &str, text: impl Display) {
+    finding_on(what, status, tag, text, Basis::Proven);
+}
+
+pub fn finding_on(what: &str, status: Status, tag: &str, text: impl Display, basis: Basis) {
     if heard() {
         if status != Status::Pass {
             told(format_args!("{tag}: {text}\n"));
         }
     } else if flags().json {
-        object(found(what, status, text));
+        let mut v = found(what, status, text);
+        v["basis"] = basis.name().into();
+        object(v);
+    } else if basis != Basis::Proven && status == Status::Pass {
+        println!("{}: {text}", basis.tag());
     } else {
         println!("{tag}: {text}");
     }
@@ -403,6 +425,7 @@ pub fn finding(what: &str, status: Status, tag: &str, text: impl Display) {
 fn found(what: &str, status: Status, text: impl Display) -> Value {
     json!({
         "kind": "check",
+        "basis": Basis::Proven.name(),
         "check": what,
         "status": status.tag().to_lowercase(),
         "text": text.to_string(),
@@ -448,13 +471,14 @@ pub fn order(what: &str, order: &InsertionOrder) {
 
 /// The verdict on a requirement of the design. `on_the_way`: for `--json`, how near its parts come in
 /// every motion that moves them.
-pub fn requirement(status: Status, text: impl Display, on_the_way: Vec<Value>) {
+pub fn requirement(status: Status, text: impl Display, on_the_way: Vec<Value>, basis: Basis) {
     const WHAT: &str = "obligation";
     if on_the_way.is_empty() || !flags().json {
-        finding(WHAT, status, status.tag(), text);
+        finding_on(WHAT, status, status.tag(), text, basis);
     } else {
         let mut all = found(WHAT, status, text);
         all["on_the_way"] = on_the_way.into();
+        all["basis"] = basis.name().into();
         object(all);
     }
 }
@@ -488,6 +512,7 @@ pub fn table(what: &'static str, status: Status, rows: usize, table: &str, holds
     } else if flags().json {
         object(json!({
             "kind": "table",
+            "basis": Basis::Proven.name(),
             "check": what,
             "status": status.tag().to_lowercase(),
             "lines": lines(table),
@@ -538,13 +563,44 @@ pub fn omitted() {
     }
 }
 
+/// Open points belong to the caller, outside any replayed report.
+pub fn open(points: &[OpenPoint]) {
+    if heard() {
+        for p in points {
+            told(format_args!("{}\n", p.line()));
+        }
+    } else {
+        OPEN.with_borrow_mut(|out| out.extend_from_slice(points));
+    }
+}
+
 /// The end of the command: what was left out, and with `--json` the exit code.
 pub fn finish(code: ExitCode) -> ExitCode {
     omitted();
+    let points = OPEN.take();
+    let mut tested = 0;
+    let mut assumed = 0;
+    let mut unchecked = 0;
+    for p in points {
+        match p.kind {
+            OpenKind::Tested => tested += 1,
+            OpenKind::Assumed => assumed += 1,
+            OpenKind::NotChecked => unchecked += 1,
+        }
+        if flags().json {
+            object(
+                json!({"kind":"open","basis":p.kind.tag().to_lowercase(),"what":p.what,"why":p.why}),
+            );
+        } else {
+            println!("{}", p.line());
+        }
+    }
     if flags().json {
         // `ExitCode` does not say its number.
         let exit = (0..=u8::MAX).find(|n| code == ExitCode::from(*n));
-        object(json!({ "kind": "result", "exit": exit }));
+        object(
+            json!({ "kind": "result", "exit": exit,"tested":tested,"assumed":assumed,"not_checked":unchecked }),
+        );
     }
     code
 }

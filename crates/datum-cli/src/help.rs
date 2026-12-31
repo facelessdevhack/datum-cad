@@ -305,6 +305,7 @@ fn cell_end(row: &str) -> usize {
 
 /// The name a code span begins with: `bolt` of `bolt(a, b, screw)`.
 fn head(span: &str) -> &str {
+    let span = span.trim_start();
     let end = span
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(span.len());
@@ -519,19 +520,26 @@ fn builtins() -> String {
         same.find(|f| f.section == section).map(|f| f.table)
     };
     let mut out = String::from(
-        "Every builtin, by section of LANGUAGE.md. More: `datum help cylinder`, `datum help 8.1`.\n",
+        "Every builtin by section of LANGUAGE.md. Indented calls share the return type above.\n",
     );
     let mut under = "";
+    let mut previous = None;
     for form in &forms {
         if home(head(&form.signature)) != Some(form.table) {
             continue;
         }
         if form.section != under {
             under = form.section;
+            previous = None;
             out += &format!("\n{under}\n");
         }
+        let same = form.returns.is_some() && form.returns == previous;
+        previous = form.returns;
+        if same {
+            out.push_str("  ");
+        }
         out += &form.signature;
-        if let Some(returns) = form.returns {
+        if let Some(returns) = form.returns.filter(|_| !same) {
             out += &format!(" -> {returns}");
         }
         out.push('\n');

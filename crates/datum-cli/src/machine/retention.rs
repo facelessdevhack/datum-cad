@@ -31,7 +31,7 @@ impl Machine<'_> {
                 Status::Indeterminate => "INDETERMINATE",
             };
             let text = format!("part #{} {on} {way} — {}", r.member, r.detail);
-            report::check("retention", r.status, tag, text);
+            report::check_on("retention", r.status, tag, text, r.basis);
             // (What passed is counted there.)
             if report::json() && !(report::brief() && r.status == Status::Pass) {
                 self.claim(r, way);
@@ -56,6 +56,7 @@ impl Machine<'_> {
         };
         let value = json!({
             "part": self.name(r.member),
+            "basis": r.basis.name(),
             "partner": self.name(r.claim.partner),
             "connector": connector.map(|c| c.kind.name()),
             "joint": connector.and_then(|c| c.kind.mech_joint()).map(|j| self.joint_name(j)),

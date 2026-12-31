@@ -22,9 +22,13 @@ pub struct Scale {
 
 impl Scale {
     pub fn of(design: &Design, joint: usize) -> Scale {
+        Self::component(design, joint, 0)
+    }
+
+    pub fn component(design: &Design, joint: usize, component: usize) -> Scale {
         Scale {
-            shown: Shown::of(design, joint),
-            angular: design.mech_joints[joint].kind.is_angular(),
+            shown: Shown::component(design, joint, component),
+            angular: design.mech_joints[joint].kind.angular(component),
         }
     }
 

@@ -105,6 +105,7 @@ pub enum Type {
     /// (`j.mover_top`, `j.receiver_bottom`, `j.receiver_width` — `Length`s).
     /// Annotatable as `Joint` (`fn link(j: Joint) -> Solid`).
     Joint,
+    Motion,
     JointRef,
     MotionRef,
     /// A DOVETAIL spec: the result of `dovetail_joint(...)` — its fields are the two
@@ -217,6 +218,8 @@ impl Type {
             "SpringGuide" => Some(Type::SpringGuide),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
+            "Face" => Some(Type::Face),
+            "Motion" => Some(Type::Motion),
             "JointRef" => Some(Type::JointRef),
             "MotionRef" => Some(Type::MotionRef),
             // A dovetail spec (`fn half(d: Dovetail)`).
@@ -310,6 +313,7 @@ impl Type {
             Type::StopSite => "StopSite".to_string(),
             Type::SpringGuide => "SpringGuide".to_string(),
             Type::Joint => "Joint".to_string(),
+            Type::Motion => "Motion".to_string(),
             Type::JointRef => "JointRef".to_string(),
             Type::MotionRef => "MotionRef".to_string(),
             Type::Dovetail => "Dovetail".to_string(),

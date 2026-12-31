@@ -109,7 +109,7 @@ pub(super) struct Leg<'a> {
     from: Vec<Vec<f64>>,
     to: Vec<Vec<f64>>,
     /// A driver that closes a loop is no coordinate of the tree but an equation of its cut.
-    cuts: Vec<Option<(f64, f64)>>,
+    cuts: Vec<Vec<Option<(f64, f64)>>>,
     unknowns: Vec<(usize, usize)>,
     reach: Vec<CoordinateReach>,
     /// What a radian of each mechanism joint counts in mm: its own arm ([`Leg::measure_arms`]).
@@ -253,7 +253,7 @@ impl<'a> Leg<'a> {
         mut fixed: Vec<Vec<bool>>,
         mut from: Vec<Vec<f64>>,
         mut to: Vec<Vec<f64>>,
-        cuts: Vec<Option<(f64, f64)>>,
+        cuts: Vec<Vec<Option<(f64, f64)>>>,
     ) -> Leg<'a> {
         // A pivot that a rack or other gears turn is no unknown.
         for c in &walk.couplings {
@@ -279,7 +279,7 @@ impl<'a> Leg<'a> {
         }
         // What each unknown moves, for the Jacobian's columns.
         let reach = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
-        let still = from == to && cuts.iter().flatten().all(|(a, b)| a == b);
+        let still = from == to && cuts.iter().flatten().flatten().all(|(a, b)| a == b);
         Leg {
             design,
             walk: walk.clone(),
@@ -306,7 +306,10 @@ impl<'a> Leg<'a> {
         }
         let mut walk = self.walk.clone();
         for (cut, driver) in walk.cuts.iter_mut().zip(&self.cuts) {
-            cut.at = driver.map(|(a, b)| between(a, b));
+            cut.at = driver
+                .iter()
+                .map(|way| way.map(|(a, b)| between(a, b)))
+                .collect();
         }
         walk
     }
@@ -316,8 +319,8 @@ impl<'a> Leg<'a> {
         let cut = self.walk.cuts.iter().zip(&self.cuts);
         let mut cut = cut.filter(|(cut, _)| cut.joint == Some(j));
         let of = |q: &[Vec<f64>]| q.get(j).and_then(|q| q.get(c)).copied().unwrap_or(0.0);
-        let (from, to) = match cut.next() {
-            Some((_, Some(way))) => *way,
+        let (from, to) = match cut.next().and_then(|(_, ways)| ways.get(c)) {
+            Some(Some(way)) => *way,
             _ => (of(&self.from), of(&self.to)),
         };
         from + (to - from) * s
@@ -391,7 +394,7 @@ impl<'a> Leg<'a> {
     fn moved_loops(&self) -> Option<Leg<'a>> {
         let mut moved = vec![false; self.walk.cuts.len()];
         for (moved, driver) in moved.iter_mut().zip(&self.cuts) {
-            *moved = driver.is_some_and(|(from, to)| from != to);
+            *moved = driver.iter().flatten().any(|(from, to)| from != to);
         }
         for j in (0..self.from.len()).filter(|&j| self.from[j] != self.to[j]) {
             if self.fixed[j].iter().any(|f| *f) {
@@ -461,7 +464,7 @@ impl<'a> Leg<'a> {
             fixed: self.fixed.clone(),
             from: self.from.clone(),
             to: self.to.clone(),
-            cuts: cuts.iter().map(|&c| self.cuts[c]).collect(),
+            cuts: cuts.iter().map(|&c| self.cuts[c].clone()).collect(),
             reach: unknowns.iter().map(|&(j, _)| walk.reach(j)).collect(),
             unknowns,
             walk,
@@ -490,8 +493,12 @@ impl<'a> Leg<'a> {
             }
         }
         for (cut, driver) in self.walk.cuts.iter().zip(&self.cuts) {
-            if let (Some(j), Some((from, to))) = (cut.joint, driver) {
-                speed = speed.max((to - from).abs() * self.scale((j, 0)));
+            if let Some(j) = cut.joint {
+                for (c, way) in driver.iter().enumerate() {
+                    if let Some((from, to)) = way {
+                        speed = speed.max((to - from).abs() * self.scale((j, c)));
+                    }
+                }
             }
         }
         speed * part
@@ -665,15 +672,18 @@ impl<'a> Leg<'a> {
                 || (x[j].iter().zip(&y[j]).enumerate()).all(|(c, (x, y))| little(j, *x, *y, c))
         });
         let cuts = self.walk.cuts.iter().zip(&self.cuts);
-        tree && cuts
-            .into_iter()
-            .all(|(cut, driver)| match (cut.joint, driver) {
-                (Some(j), Some((first, last))) => {
-                    let at = |s: f64| first + (last - first) * s;
-                    little(j, at(from), at(to), 0)
-                }
-                _ => true,
-            })
+        tree && cuts.into_iter().all(|(cut, driver)| {
+            driver
+                .iter()
+                .enumerate()
+                .all(|(c, way)| match (cut.joint, way) {
+                    (Some(j), Some((first, last))) => {
+                        let at = |s: f64| first + (last - first) * s;
+                        little(j, at(from), at(to), c)
+                    }
+                    _ => true,
+                })
+        })
     }
 
     /// Whether the linkage gets from `a` to `b` without another pose of it coming near.

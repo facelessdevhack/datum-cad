@@ -179,7 +179,9 @@ pub fn joint_names(design: &Design, emits: &[EmittedDeliverable]) -> Vec<(JointN
                 continue;
             };
             let kind = design.mech_joints.get(joint).map(|j| j.kind);
-            let Some(kind) = kind.filter(|kind| *kind != MechKind::Rest) else {
+            let Some(kind) =
+                kind.filter(|kind| !matches!(kind, MechKind::Rest | MechKind::Motions(_)))
+            else {
                 continue;
             };
             let (Some(a), Some(b)) = (members.get(edge.a), members.get(edge.b)) else {

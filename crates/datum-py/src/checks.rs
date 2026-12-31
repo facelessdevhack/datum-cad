@@ -275,6 +275,8 @@ impl PyLoosePartInfo {
 #[derive(Clone, Debug)]
 pub struct PyRetentionClaimInfo {
     #[pyo3(get)]
+    pub basis: String,
+    #[pyo3(get)]
     pub part: String,
     /// Claim kind: `"lift"`, `"spin"`, `"axial"`, or `"travel"`.
     #[pyo3(get)]
@@ -302,6 +304,8 @@ impl PyRetentionClaimInfo {
 #[pyclass(name = "RestContactInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyRestContactInfo {
+    #[pyo3(get)]
+    pub basis: String,
     #[pyo3(get)]
     pub part: String,
     #[pyo3(get)]
@@ -587,6 +591,8 @@ impl PyMotionGapInfo {
 #[pyclass(name = "MotionSweepInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyMotionSweepInfo {
+    #[pyo3(get)]
+    pub basis: String,
     /// The joint that drives, such as `"rail #0"`.
     #[pyo3(get)]
     pub joint: String,
@@ -964,6 +970,7 @@ pub(crate) fn run_retention(
             )),
         }
         claims.push(PyRetentionClaimInfo {
+            basis: c.basis.name().to_string(),
             part,
             kind,
             status,
@@ -983,6 +990,7 @@ pub(crate) fn run_retention(
             r.detail
         ));
         rests.push(PyRestContactInfo {
+            basis: r.basis.name().to_string(),
             part,
             support,
             status,
@@ -1241,6 +1249,7 @@ pub(crate) fn run_motion(
     names: &[String],
     backend: &mut OcctBackend,
     steps: usize,
+    support: &retention::Support,
 ) -> (PyMotionCheckReport, MotionReport) {
     let view = (!scoped.threads.is_empty()).then(|| mechanism::check_view(scoped));
     let active = view.as_ref().unwrap_or(scoped);
@@ -1283,7 +1292,8 @@ pub(crate) fn run_motion(
     let mut sweeps = Vec::with_capacity(motion.sweeps.len());
     for s in &motion.sweeps {
         let spec = &scoped.mech_joints[s.joint];
-        let shown = Shown::of(scoped, s.joint);
+        let shown = Shown::component(scoped, s.joint, s.component);
+        let basis = support.motion(scoped, graph, s);
         let joint_label = format!("{} #{}", spec.kind.form(), s.joint);
         let sweep_status = s.status().tag().to_string();
 
@@ -1299,7 +1309,7 @@ pub(crate) fn run_motion(
             .count();
         lines.push(format!(
             "motion [{}] of {} from {} to {} ({} samples): {} pair(s) certified clear, {} clear at every sample",
-            sweep_status,
+            if s.status() == Status::Pass && basis != datum_core::basis::Basis::Proven { basis.tag() } else { sweep_status.as_str() },
             joint_label,
             shown.text(s.lo),
             shown.text(s.hi),
@@ -1425,6 +1435,7 @@ pub(crate) fn run_motion(
         core_diags.extend(s.spring_diagnostics.clone());
 
         sweeps.push(PyMotionSweepInfo {
+            basis: basis.name().to_string(),
             joint: joint_label,
             lo: lo_shown,
             hi: hi_shown,
@@ -1520,7 +1531,14 @@ pub(crate) fn check_motion_on(
     let scoped = shared.design.scoped_to(shared.root);
     let graph = assembly::build_graph_for(&scoped, shared.root);
     let names = member_display_names(&scoped, &graph);
-    run_motion(shared, &scoped, &graph, &names, backend, steps).0
+    let ret = if scoped.mech_joints.iter().any(|m| m.assumption.is_some()) {
+        let solved = assembly::solve(&scoped, &graph);
+        run_retention(shared, &scoped, &graph, &solved, &names, backend).2
+    } else {
+        RetentionReport::default()
+    };
+    let support = ret.support(&scoped, &graph);
+    run_motion(shared, &scoped, &graph, &names, backend, steps, &support).0
 }
 
 // ---------------------------------------------------------------------------

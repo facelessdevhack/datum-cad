@@ -789,6 +789,10 @@ pub fn lower_joints<B: GeometryBackend>(
     let mut kind_of: BTreeMap<usize, JointKind> = BTreeMap::new();
     for m in order {
         let Some(ei) = s.parents[m] else { continue };
+        let conn = &design.connectors[s.graph.edges[ei].connector];
+        if matches!(conn.kind, ConnectorKind::Motions { .. }) {
+            continue;
+        }
         let joint = member_joint(&mut sx, plan, paths, &s, m, ei).map_err(one)?;
         kind_of.insert(ei, joint.kind);
         sx.cx.builder.joint(joint);
@@ -1337,6 +1341,9 @@ fn loop_warnings<B: GeometryBackend>(
     let design = sx.cx.design();
     let mut moving_loops = Vec::new();
     for &c in &s.solved.redundant_connectors {
+        if matches!(design.connectors[c].kind, ConnectorKind::Motions { .. }) {
+            continue;
+        }
         let Some(ei) = edge_of(s, c) else { continue };
         let e = s.graph.edges[ei];
         // The tree path between the two members: each one's parent chain.

@@ -135,7 +135,8 @@ pub fn print_obligation_results(
             Some(o) if !ways.is_empty() => gaps::Way::under(ways, o),
             _ => Vec::new(),
         };
-        report::requirement(r.status, text, gaps::Way::records(&on_the_way));
+        let basis = on_the_way.iter().map(|w| w.basis).max().unwrap_or_default();
+        report::requirement(r.status, text, gaps::Way::records(&on_the_way), basis);
         for line in gaps::Way::lines(&on_the_way) {
             report::line(format_args!("  gap: {line}"));
         }

@@ -13,12 +13,16 @@ pub struct Shown {
 
 impl Shown {
     pub fn of(design: &Design, joint: usize) -> Shown {
+        Self::component(design, joint, 0)
+    }
+
+    pub fn component(design: &Design, joint: usize, component: usize) -> Shown {
         Shown {
             offset: crate::mechanism::shown_value(design, joint, 0.0),
             angular: design
                 .mech_joints
                 .get(joint)
-                .is_some_and(|j| j.kind.is_angular()),
+                .is_some_and(|j| j.kind.angular(component)),
         }
     }
 

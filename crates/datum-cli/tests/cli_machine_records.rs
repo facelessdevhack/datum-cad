@@ -1050,3 +1050,31 @@ fn main() {
     });
     assert!(told, "{checks:?}");
 }
+
+#[test]
+fn an_assumed_cap_limits_the_claim_and_the_motion() {
+    let source = lever(FAR, "0.1", "")
+        .replace("glue(provide(base.top", "assume(link(provide(base.top")
+        .replace(
+            "pin(4mm, 11mm, 1mm)));",
+            "pin(4mm, 11mm, 1mm))), \"cap is bonded\");",
+        );
+    let records = assembly(&source, &[]);
+    let claims = of_kind(&records, "retention");
+    assert_eq!(claims.len(), 2, "{records:?}");
+    assert!(
+        claims
+            .iter()
+            .any(|r| r["held_by"] == "head" && r["basis"] == "assumed"),
+        "{claims:?}"
+    );
+    let motion = of_kind(&records, "motion");
+    assert!(motion.iter().any(|r| r["basis"] == "assumed"), "{motion:?}");
+    let text = datum(design(&source).path(), &["assembly", "d.datum"], None);
+    assert_eq!(text.exit, 0, "{} {}", text.stdout, text.stderr);
+    assert!(
+        !text.stdout.contains("RETAINED: part #1"),
+        "{}",
+        text.stdout
+    );
+}

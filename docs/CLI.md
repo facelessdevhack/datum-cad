@@ -73,6 +73,13 @@ passed, not listed: part pairs 3, retention 2, screw access 2
 left out by --brief: Assembly instructions, Mounting instructions (verified order)
 ```
 
+`check`, `verify`, `assembly`, `build` and `export` end with open points even in
+`--brief` mode. In JSON Lines each check carries a `basis` of `proven`, `tested` or
+`assumed`. Open points have kind `open`. The final `result` counts `tested`,
+`assumed` and `not_checked`. Add `--proven` to any of these commands, or set
+`proven = true` under `[check]` in `datum.toml`, to refuse open points with exit 3
+before writing. This also applies when a cached result is reused. See LANGUAGE.md §9.5.
+
 **`--json`** (the same five commands) writes JSON Lines to stdout, one object per line. With `--brief` it holds what
 `--brief` keeps. stderr may still carry a `note:` about the run itself, for example that a cache was used. An option that does not exist
 is refused before the report begins, as text and with exit `2`.
@@ -88,7 +95,8 @@ is refused before the report begins, as text and with exit `2`.
 | `omitted` | what `--brief` left out: `passed` (how many of each check), `steps` (the titles) |
 | `freedom`, `joint`, `body`, `motion`, `retention`, `pose` | the machine as numbers: [What `datum assembly` hands out](#what-datum-assembly-hands-out) |
 | `place_requirement` | the numbers of a requirement on where a part is, in the same table; from `check`, `verify`, `build` and `export` too |
-| `result` | `exit`: the exit code. Always the last line. |
+| `open` | `basis`, `what`, `why` |
+| `result` | `exit`, `tested`, `assumed`, `not_checked`. Always the last line. |
 
 ### What `datum assembly` hands out
 
@@ -160,10 +168,10 @@ It prints the few that say most, and of a long section its beginning and the lis
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Accepted — and, where obligations are discharged, every one was MEASURED and passed. |
+| `0` | Accepted. The last lines list whatever is only tested, assumed or not checked. |
 | `1` | Rejected (any Error-severity diagnostic), a measured hard-FAIL obligation (`D0001`), or a loose / colliding / obstructed assembly / geometry build failure. **This is a source target — fix the design.** |
 | `2` | Usage / I/O error in the invocation itself: a **missing entry file** (uniform across `check`/`build`/`verify`/`assembly`/`export`/`bom`/`lex`), ambiguous `-o` over multiple emits (use `datum export -o <dir>` to write every part), an `export -o` that is not a directory (`E0508`) or a design with nothing to fabricate (`E0509`), optimizer arg errors. **Fix the command, not the file.** (Note: a *bad output extension* — e.g. `.xyz` — prints "geometry build failed" and is exit `1`, not 2.) |
-| `3` | INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without a geometry kernel), or FEM obligations were not run (`build`/`verify`/`assembly` without `--fem`, `W0800`). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3**, but for one kind: `datum assembly` found no way in for a part, and no proof that there is none (`no way found for …`: it says what is in the way, `datum help INDETERMINATE`). |
+| `3` | Open points with `--proven`, or INDETERMINATE — a check could not be MEASURED (geometry build failed to measure, or this `datum` was built without a geometry kernel), or FEM obligations were not run (`build`/`verify`/`assembly` without `--fem`, `W0800`). The design was never verified, so CI never green-lights it. **Not a source bug — do not rewrite source in response to exit 3**, but for one kind: `datum assembly` found no way in for a part, and no proof that there is none (`no way found for …`: it says what is in the way, `datum help INDETERMINATE`). |
 | `141` | The reader of the output closed the pipe (`datum help export \| head`): datum ends at once, without a word. What it had not done yet is not done. `datum mcp` and the viewer of `datum configure` do not end so: they drop a line that nobody can read, and serve on. |
 
 (Note: a missing _entry_ file is caught uniformly by `missing_file_guard` → exit

@@ -1708,7 +1708,7 @@ impl ConnectorKind {
             ConnectorKind::Rail { .. } => "rail",
             ConnectorKind::PathRail { .. } => "rail_along",
             ConnectorKind::Rest { .. } => "rest",
-            ConnectorKind::Motions { .. } => "joint",
+            ConnectorKind::Motions { .. } => "link",
             ConnectorKind::Attach => "attached reference",
             ConnectorKind::Dovetail { .. } => "dovetail",
         }
@@ -2171,7 +2171,7 @@ impl MechKind {
             MechKind::Rail => "rail",
             MechKind::PathRail { .. } => "rail_along",
             MechKind::Rest => "rest",
-            MechKind::Motions(_) => "joint",
+            MechKind::Motions(_) => "link",
         }
     }
 }
@@ -2181,8 +2181,11 @@ impl MechKind {
 /// coordinate is the hub's turn about the axle's `+Z` (radians); a slide's / rail's the
 /// carriage's travel along the guide's `+Z` (mm); a rest has three in-plane coordinates
 /// and no range.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct MechJoint {
+    pub assumption: Option<String>,
+    /// Coordinates after the first in product order.
+    pub additional: Vec<MotionLimit>,
     pub kind: MechKind,
     /// The declared range `(lo, hi)` (radians for a pivot, mm otherwise); `None` = free
     /// (a pivot without a range turns freely; a rest is never ranged).
@@ -2195,6 +2198,56 @@ pub struct MechJoint {
     /// (mm): `(outer member, inner member)` = (hub / carriage bore, axle / guide).
     pub fit: Option<(f64, f64)>,
     pub span: Span,
+}
+
+impl std::fmt::Debug for MechJoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            kind,
+            range,
+            at,
+            fit,
+            span,
+            additional,
+            assumption,
+        } = self;
+        let mut d = f.debug_struct("MechJoint");
+        d.field("kind", kind)
+            .field("range", range)
+            .field("at", at)
+            .field("fit", fit)
+            .field("span", span);
+        if !additional.is_empty() {
+            d.field("additional", additional);
+        }
+        if let Some(reason) = assumption {
+            d.field("assumption", reason);
+        }
+        d.finish()
+    }
+}
+
+/// Millimetres or radians in the joint's local frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MotionLimit {
+    pub range: Option<(f64, f64)>,
+    pub at: Option<f64>,
+}
+
+impl MechJoint {
+    pub fn limit(&self, component: usize) -> MotionLimit {
+        if component == 0 {
+            MotionLimit {
+                range: self.range,
+                at: self.at,
+            }
+        } else {
+            self.additional
+                .get(component - 1)
+                .copied()
+                .unwrap_or_default()
+        }
+    }
 }
 
 /// A stable index into [`Design::parts`]. Newtyped so it cannot be confused with a

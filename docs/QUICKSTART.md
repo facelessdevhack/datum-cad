@@ -1,5 +1,8 @@
 # datum quick start
 
+Use `link(a, b, slide_x(0mm, 20mm))` for a joint of your own. Its hold is tested at sampled poses.
+Open points are listed last. Add `--proven` to refuse tested, assumed or unchecked results.
+
 Write one `.datum` file with one `fn main` and one `emit` for one export. Here is a hex spacer:
 
 ```datum

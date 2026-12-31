@@ -158,6 +158,8 @@ mod tests {
         );
         let mut sweep = crate::motion_check::Sweep {
             joint: 3,
+            component: 0,
+            beyond: Default::default(),
             lo: 0.0,
             hi: 6.0,
             moved_with: vec![3],

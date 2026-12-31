@@ -68,6 +68,7 @@ pub fn misplaced(
 /// Which of the design's own requirements a file has to meet.
 #[derive(Clone, Copy, Debug)]
 pub struct Checks {
+    pub proven: bool,
     pub obligations: bool,
     /// Solve what needs FEM; else it is indeterminate.
     pub fem: bool,
@@ -93,6 +94,11 @@ pub fn pre_write_gate(
 ) -> Result<Vec<gaps::Way>, ExitCode> {
     use datum_core::discharge::Status;
 
+    let holds =
+        crate::evidence::assess(design, roots, source, crate::evidence::Stage::Write, checks);
+    if holds != ExitCode::SUCCESS {
+        return Err(holds);
+    }
     let (report, orders) = gate_verdict(design, roots);
     let joints = joint_gate(&report, &orders, source, false, undecided);
     if joints == Err(ExitCode::FAILURE) && motion_report.is_none() {

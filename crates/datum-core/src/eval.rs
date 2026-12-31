@@ -1262,6 +1262,7 @@ enum Value {
     SpringStrip(crate::spring::strip::StripStock, bool),
     /// A retained-joint spec (W5), by index into [`Design::joints`].
     Joint(usize),
+    Motion(crate::joint_table::Motion, crate::ir::MotionLimit),
     JointRef(crate::ir::JointRef),
     MotionRef(crate::ir::MotionRef),
     /// A dovetail spec, by index into [`Design::dovetails`].
@@ -1337,6 +1338,7 @@ impl Value {
             Value::SpringGuide(_) => "spring guide",
             Value::SpringStrip(..) => "spring strip stock",
             Value::Joint(_) => "joint",
+            Value::Motion(..) => "Motion",
             Value::JointRef(_) => "JointRef",
             Value::MotionRef(_) => "MotionRef",
             Value::Dovetail(_) => "dovetail",
@@ -6012,7 +6014,32 @@ impl<'a> Evaluator<'a> {
         argprov: &[crate::ir::Provenance],
         span: Span,
     ) -> EvalOut<Option<Value>> {
+        if let Some(m) = crate::joint_table::Motion::named(name) {
+            return self.eval_motion(m, argv, span).map(Some);
+        }
         match name {
+            "assume" => {
+                if let [(Value::JointRef(j), _), (Value::Text(reason), _)] = argv {
+                    let why = reason.content().trim();
+                    if !why.is_empty() {
+                        if let Some(spec) = self.design.mech_joints.get_mut(j.0) {
+                            if spec.assumption.is_some() {
+                                self.fatal("this joint already has an assumption", span, "E0637");
+                                return Err(Abort);
+                            }
+                            spec.assumption = Some(why.to_string());
+                            return Ok(Some(Value::JointRef(*j)));
+                        }
+                    }
+                }
+                self.fatal(
+                    "`assume` needs a joint and a non-empty reason",
+                    span,
+                    "E0637",
+                );
+                Err(Abort)
+            }
+            "link" => self.eval_link(argv, span).map(Some),
             "compression_spring"
             | "extension_spring"
             | "torsion_spring"
@@ -9042,8 +9069,14 @@ impl<'a> Evaluator<'a> {
                 "flexure_joint",
                 [a, b, (Value::Spring(spring, _), at), (Value::Number(lo, _), _), (Value::Number(hi, _), _), pose @ ..],
             ) => {
-                let a = self.spring_frame(a)?;
-                let b = self.spring_frame(b)?;
+                let a = PartFrame {
+                    interface: self.joint_operand(&a.0, a.1)?,
+                    span: a.1,
+                };
+                let b = PartFrame {
+                    interface: self.joint_operand(&b.0, b.1)?,
+                    span: b.1,
+                };
                 if !matches!(
                     self.design.springs.get(spring.0).map(|s| s.kind),
                     Some(SpringKind::Flexure(_))
@@ -9097,6 +9130,8 @@ impl<'a> Evaluator<'a> {
                     self.register_spring_site(*spring, a, b, SpringMount::Flexure { joint }, span)?;
                 self.positions.push(position);
                 self.design.mech_joints.push(crate::ir::MechJoint {
+                    assumption: None,
+                    additional: Vec::new(),
                     kind: crate::ir::MechKind::Flexure { site },
                     range: Some((lo, hi)),
                     at,
@@ -10116,21 +10151,10 @@ impl<'a> Evaluator<'a> {
                         return Err(Abort);
                     }
                 };
-                match crate::history::construction_frame(&self.design, loc_id) {
-                    Ok(f) => (Some(f), Some(loc_id)),
-                    Err(why) => {
-                        self.fatal(
-                            format!(
-                                "cannot derive a mate frame from this locator: {why}. Pass a \
-                                 solid built from one primitive by `move`/`rotate` (and \
-                                 frame-preserving ops such as `cut`/`fuse` on its first operand)"
-                            ),
-                            loc_expr.span(),
-                            "E0356",
-                        );
-                        return Err(Abort);
-                    }
-                }
+                (
+                    Some(self.locator_frame(loc_id, loc_expr.span())?),
+                    Some(loc_id),
+                )
             }
         };
         if located_repeat
@@ -12273,8 +12297,8 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let a = self.resolve_connect_operand(exprs[0], scope)?;
-        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let a = self.resolve_joint_operand(exprs[0], scope)?;
+        let b = self.resolve_joint_operand(exprs[1], scope)?;
         let nut = match exprs.get(2) {
             Some(nut_expr) => Some(self.eval_panel_nut(nut_expr, a, b, span, scope)?),
             None => None,
@@ -12736,6 +12760,178 @@ impl<'a> Evaluator<'a> {
         })
     }
 
+    fn motion_limit(
+        &mut self,
+        kind: crate::ir::MechKind,
+        form: &str,
+        nums: &[f64],
+        span: Span,
+    ) -> EvalOut<crate::ir::MotionLimit> {
+        let show = |v: f64| show_coordinate(kind, v);
+        let range = if nums.len() >= 2 {
+            Some((nums[0], nums[1]))
+        } else {
+            None
+        };
+        let at = nums.get(2).copied();
+        if let Some((lo, hi)) = range {
+            if lo >= hi {
+                self.fatal(
+                    format!(
+                        "the range of `{form}` must have lo < hi, found {} .. {}",
+                        show(lo),
+                        show(hi)
+                    ),
+                    span,
+                    "E0773",
+                );
+                return Err(Abort);
+            }
+            if kind.is_angular() && hi - lo > std::f64::consts::TAU + 1e-12 {
+                self.fatal(
+                    format!(
+                        "a `pivot` range covers at most one full turn, found {} .. {}; leave the \
+                         range out for a pivot that turns freely",
+                        show(lo),
+                        show(hi)
+                    ),
+                    span,
+                    "E0773",
+                );
+                return Err(Abort);
+            }
+            if let Some(why) = at.and_then(|v| pose_outside_range(kind, (lo, hi), v)) {
+                self.fatal(why.replace(kind.form(), form), span, "E0773");
+                return Err(Abort);
+            }
+            match at {
+                None if lo > 1e-12 || hi < -1e-12 => {
+                    self.fatal(
+                        format!(
+                            "the modeled pose of `{form}` (its two frames coincident, coordinate 0) \
+                             lies outside its range {} .. {}; give the pose explicitly as the 5th \
+                             argument `at`",
+                            show(lo),
+                            show(hi)
+                        ),
+                        span,
+                        "E0773",
+                    );
+                    return Err(Abort);
+                }
+                _ => {}
+            }
+        }
+        Ok(crate::ir::MotionLimit {
+            range,
+            at: match range {
+                Some((lo, hi)) => at.map(|v| crate::range_sample::within(v, lo, hi)),
+                None => at,
+            },
+        })
+    }
+
+    fn eval_motion(
+        &mut self,
+        m: crate::joint_table::Motion,
+        argv: &[(Value, Span)],
+        span: Span,
+    ) -> EvalOut<Value> {
+        use crate::ir::MechKind;
+        let mut nums = Vec::new();
+        for (v, sp) in argv {
+            let Value::Number(q, _) = v else {
+                self.fatal("expected a motion coordinate", *sp, "E0635");
+                return Err(Abort);
+            };
+            if !q.value.is_finite() {
+                self.fatal("a motion coordinate must be finite", *sp, "E0635");
+                return Err(Abort);
+            }
+            nums.push(q.value);
+        }
+        let kind = if m.angular() {
+            MechKind::Pivot
+        } else {
+            MechKind::Slide
+        };
+        Ok(Value::Motion(
+            m,
+            self.motion_limit(kind, m.name(), &nums, span)?,
+        ))
+    }
+
+    fn eval_link(&mut self, argv: &[(Value, Span)], span: Span) -> EvalOut<Value> {
+        use crate::ir::{JointRef, MechJoint, MechKind};
+        let [a, b, rest @ ..] = argv else {
+            self.fatal("`link` needs two faces", span, "E0635");
+            return Err(Abort);
+        };
+        let a = self.joint_operand(&a.0, a.1)?;
+        let b = self.joint_operand(&b.0, b.1)?;
+        self.check_located_pair("link", a, b, span, true, false)?;
+        let mut ways = Vec::new();
+        let mut limits = Vec::new();
+        for (v, sp) in rest {
+            let Value::Motion(m, limit) = v else {
+                self.fatal("`link` expects motions after the faces", *sp, "E0635");
+                return Err(Abort);
+            };
+            if ways.contains(m) {
+                self.fatal(
+                    format!("duplicate direction `{}` in this `link`", m.name()),
+                    *sp,
+                    "E0635",
+                );
+                return Err(Abort);
+            }
+            ways.push(*m);
+            limits.push(*limit);
+        }
+        let Some(list) = crate::joint_table::Motions::new(&ways) else {
+            self.fatal("a link has at most six distinct directions", span, "E0635");
+            return Err(Abort);
+        };
+        let turns: Vec<_> = ways
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.angular())
+            .collect();
+        if let [_, (i, m), _] = turns.as_slice() {
+            if limits[*i]
+                .range
+                .is_some_and(|(lo, hi)| lo < -80f64.to_radians() || hi > 80f64.to_radians())
+            {
+                self.fatal(
+                    format!(
+                        "the middle turn `{}` must stay within ±80 degrees",
+                        m.name()
+                    ),
+                    span,
+                    "E0635",
+                );
+                return Err(Abort);
+            }
+        }
+        let mut limits = limits.into_iter();
+        let first = limits.next().unwrap_or_default();
+        let kind = MechKind::Motions(list);
+        let j = self.design.mech_joints.len();
+        self.positions.push(None);
+        self.design.mech_joints.push(MechJoint {
+            assumption: None,
+            kind,
+            range: first.range,
+            at: first.at,
+            additional: limits.collect(),
+            fit: None,
+            span,
+        });
+        self.design
+            .add_connector(Connector::new(kind.connector(j), a, b, span));
+        Ok(Value::JointRef(JointRef(j)))
+    }
+
     /// `pivot(axle, hub [, lo, hi [, at]])`, `slide(guide, carriage, lo, hi [, at])`,
     /// `rail(guide, carriage, lo, hi [, at])`, `rest(support, part)` — the MECHANISM joints
     /// (`crate::mechanism`). Both operands are LOCATED provided interfaces. A pivot's range
@@ -12774,8 +12970,8 @@ impl<'a> Evaluator<'a> {
             );
             return Err(Abort);
         }
-        let a = self.resolve_connect_operand(exprs[0], scope)?;
-        let b = self.resolve_connect_operand(exprs[1], scope)?;
+        let a = self.resolve_joint_operand(exprs[0], scope)?;
+        let b = self.resolve_joint_operand(exprs[1], scope)?;
         self.check_located_pair(form, a, b, span, true, false)?;
         let (dim, unit) = if kind == MechKind::Pivot {
             (Dimension::Angle, "an angle")
@@ -12805,61 +13001,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        let show = |v: f64| show_coordinate(kind, v);
-        let range = if nums.len() >= 2 {
-            Some((nums[0], nums[1]))
-        } else {
-            None
-        };
-        let at = nums.get(2).copied();
-        if let Some((lo, hi)) = range {
-            if lo >= hi {
-                self.fatal(
-                    format!(
-                        "the range of `{form}` must have lo < hi, found {} .. {}",
-                        show(lo),
-                        show(hi)
-                    ),
-                    span,
-                    "E0773",
-                );
-                return Err(Abort);
-            }
-            if kind == MechKind::Pivot && hi - lo > std::f64::consts::TAU + 1e-12 {
-                self.fatal(
-                    format!(
-                        "a `pivot` range covers at most one full turn, found {} .. {}; leave the \
-                         range out for a pivot that turns freely",
-                        show(lo),
-                        show(hi)
-                    ),
-                    span,
-                    "E0773",
-                );
-                return Err(Abort);
-            }
-            if let Some(why) = at.and_then(|v| pose_outside_range(kind, (lo, hi), v)) {
-                self.fatal(why, span, "E0773");
-                return Err(Abort);
-            }
-            match at {
-                None if lo > 1e-12 || hi < -1e-12 => {
-                    self.fatal(
-                        format!(
-                            "the modeled pose of `{form}` (its two frames coincident, coordinate 0) \
-                             lies outside its range {} .. {}; give the pose explicitly as the 5th \
-                             argument `at`",
-                            show(lo),
-                            show(hi)
-                        ),
-                        span,
-                        "E0773",
-                    );
-                    return Err(Abort);
-                }
-                _ => {}
-            }
-        }
+        let limit = self.motion_limit(kind, form, &nums, span)?;
         // The fit: the outer member's bore against the inner member's pin / guide, when
         // both locators are cylinders (diameters through move / rotate).
         // A keyed rail (a dovetail) and a rest have no round fit to check.
@@ -12895,13 +13037,11 @@ impl<'a> Evaluator<'a> {
         let j = self.design.mech_joints.len();
         self.positions.push(position);
         self.design.mech_joints.push(crate::ir::MechJoint {
+            assumption: None,
+            additional: Vec::new(),
             kind,
-            range,
-            // (What `E0773` let pass as rounding stands on the end.)
-            at: match range {
-                Some((lo, hi)) => at.map(|v| crate::range_sample::within(v, lo, hi)),
-                None => at,
-            },
+            range: limit.range,
+            at: limit.at,
             fit,
             span,
         });
@@ -12941,6 +13081,7 @@ impl<'a> Evaluator<'a> {
                 part: None,
                 ..
             } => id,
+            Value::Interface(i) => self.design.interfaces[i].face.shape,
             other => {
                 self.fatal(
                     format!(
@@ -12954,7 +13095,7 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
-        let carriage = self.resolve_connect_operand(exprs[1], scope)?;
+        let carriage = self.resolve_joint_operand(exprs[1], scope)?;
         let Some(cframe) = self.design.interfaces.get(carriage).and_then(|i| i.frame) else {
             let name = self.design.interfaces[carriage].face.name.clone();
             self.fatal(
@@ -13224,6 +13365,8 @@ impl<'a> Evaluator<'a> {
         let j = self.design.mech_joints.len();
         self.positions.push(position);
         self.design.mech_joints.push(crate::ir::MechJoint {
+            assumption: None,
+            additional: Vec::new(),
             kind: crate::ir::MechKind::PathRail { rail: k },
             range: Some((lo - home, hi - home)),
             at: at.map(|v| crate::range_sample::within(v, lo, hi) - home),
@@ -13861,17 +14004,65 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    fn locator_frame(&mut self, loc_id: ShapeId, span: Span) -> EvalOut<crate::ir::MateFrame> {
+        match crate::history::construction_frame(&self.design, loc_id) {
+            Ok(f) => Ok(f),
+            Err(why) => {
+                self.fatal(
+                    format!(
+                        "cannot derive a mate frame from this locator: {why}. Pass a \
+                                 solid built from one primitive by `move`/`rotate` (and \
+                                 frame-preserving ops such as `cut`/`fuse` on its first operand)"
+                    ),
+                    span,
+                    "E0356",
+                );
+                Err(Abort)
+            }
+        }
+    }
+
+    fn joint_operand(&mut self, v: &Value, span: Span) -> EvalOut<usize> {
+        let Some(shape) = v.as_solid() else {
+            return self.provided_operand(v, span);
+        };
+        let frame = self.locator_frame(shape, span)?;
+        let name = crate::assembly::source_name(&self.design, shape)
+            .unwrap_or_else(|| format!("locator{}", self.design.interfaces.len()));
+        let index = self.design.interfaces.len();
+        self.design.interfaces.push(Interface {
+            face: FaceRef { shape, name },
+            signature: Signature::Generic {
+                struct_name: "Locator".into(),
+                fields: BTreeMap::new(),
+            },
+            span,
+            frame: Some(frame),
+            locator: Some(shape),
+        });
+        Ok(index)
+    }
+
+    fn resolve_joint_operand(&mut self, arg: &Expr, scope: &mut Scope) -> EvalOut<usize> {
+        let value = self.eval_expr(arg, scope)?;
+        self.joint_operand(&value, arg.span())
+    }
+
     fn resolve_connect_operand(&mut self, arg: &Expr, scope: &mut Scope) -> EvalOut<usize> {
         let v = self.eval_expr(arg, scope)?;
+        self.provided_operand(&v, arg.span())
+    }
+
+    fn provided_operand(&mut self, v: &Value, span: Span) -> EvalOut<usize> {
         match v {
-            Value::Interface(idx) => Ok(idx),
+            Value::Interface(idx) => Ok(*idx),
             Value::Face(face) => {
                 self.fatal(
                     format!(
                         "`connect` operand names face `{}` but no interface is provided there",
                         face.name
                     ),
-                    arg.span(),
+                    span,
                     "E0326",
                 );
                 Err(Abort)
@@ -13882,7 +14073,7 @@ impl<'a> Evaluator<'a> {
                         "`connect` operands must be provided interfaces, found {}",
                         other.kind_name()
                     ),
-                    arg.span(),
+                    span,
                     "E0327",
                 );
                 Err(Abort)
@@ -16436,120 +16627,123 @@ fn placed_loft_section(value: &Value) -> Option<crate::ir::LoftSection> {
 /// accessor) the evaluator dispatches in [`Evaluator::eval_builtin`]. A built-in
 /// name takes precedence over a same-named user function (matching v1).
 pub(crate) fn is_builtin(name: &str) -> bool {
-    matches!(
-        name,
-        "datum_z"
-            | "compression_spring"
-            | "extension_spring"
-            | "torsion_spring"
-            | "torsion_on"
-            | "spring_strip"
-            | "disc_spring"
-            | "wave_spring"
-            | "living_hinge"
-            | "flexure_joint"
-            | "printed_leaf"
-            | "printed_coil"
-            | "leaf_between"
-            | "spring_fem"
-            | "o_ring"
-            | "o_ring_gland"
-            | "spring"
-            | "spring_rod"
-            | "spring_bore"
-            | "wire_tensile_strength"
-            | "spring_stop"
-            | "load"
-            | "cylinder"
-            | "cone"
-            | "box"
-            | "revolve"
-            | "bore_hole"
-            | "cut"
-            | "fillet"
-            | "chamfer"
-            | "fillet_in"
-            | "chamfer_in"
-            | "move"
-            | "rotate"
-            | "rect_profile"
-            | "surface_patch"
-            | "ellipse_profile"
-            | "spline_profile"
-            | "circle_profile"
-            | "regular_profile"
-            | "rounded_rect_profile"
-            | "line_to"
-            | "arc_through"
-            | "outline_profile"
-            | "sector_profile"
-            | "polygon_profile"
-            | "trim_surface"
-            | "mirror"
-            | "intersect"
-            | "cut_opt"
-            | "offset_profile"
-            | "fillet_profile"
-            | "extrude"
-            | "path_line"
-            | "path_turn"
-            | "path_bend"
-            | "segment_path"
-            | "arc_path"
-            | "helix_path"
-            | "point_path"
-            | "closed_point_path"
-            | "sphere"
-            | "sweep"
-            | "sweep_sections"
-            | "path_length"
-            | "path_point"
-            | "sub_path"
-            | "on_path"
-            | "trace_path"
-            | "path_stations"
-            | "rolling_stations"
-            | "rack_along"
-            | "loft"
-            | "stitch"
-            | "thicken"
-            | "loft_sections"
-            | "shell"
-            | "fillet_edges"
-            | "chamfer_edges"
-            | "pocket_to_fit"
-            | "insertion_bevel"
-            | "swept_volume"
-            | "insertion_channel"
-            | "insertion_channel_fit"
-            | "insertion_channel_through"
-            | "edge_between"
-            | "spur_gear"
-            | "helical_gear"
-            | "ring_gear"
-            | "worm"
-            | "printed_thread"
-            | "printed_thread_hole"
-            | "printed_thread_iso"
-            | "printed_thread_hole_iso"
-            | "reference"
-            | "place"
-            | "union"
-            | "fuse"
-            | "linear_pattern"
-            | "circular_pattern"
-            | "assembly"
-            | "mesh"
-            | "center_distance"
-            | "clearance"
-            | "interference"
-            | "volume"
-            | "mass"
-            | "weight"
-            | "standard_gravity"
-            | "len"
-            | "concat"
-    ) || crate::units::is_math_builtin(name)
+    matches!(name, "link" | "assume")
+        || crate::joint_table::Motion::named(name).is_some()
+        || matches!(
+            name,
+            "datum_z"
+                | "compression_spring"
+                | "extension_spring"
+                | "torsion_spring"
+                | "torsion_on"
+                | "spring_strip"
+                | "disc_spring"
+                | "wave_spring"
+                | "living_hinge"
+                | "flexure_joint"
+                | "printed_leaf"
+                | "printed_coil"
+                | "leaf_between"
+                | "spring_fem"
+                | "o_ring"
+                | "o_ring_gland"
+                | "spring"
+                | "spring_rod"
+                | "spring_bore"
+                | "wire_tensile_strength"
+                | "spring_stop"
+                | "load"
+                | "cylinder"
+                | "cone"
+                | "box"
+                | "revolve"
+                | "bore_hole"
+                | "cut"
+                | "fillet"
+                | "chamfer"
+                | "fillet_in"
+                | "chamfer_in"
+                | "move"
+                | "rotate"
+                | "rect_profile"
+                | "surface_patch"
+                | "ellipse_profile"
+                | "spline_profile"
+                | "circle_profile"
+                | "regular_profile"
+                | "rounded_rect_profile"
+                | "line_to"
+                | "arc_through"
+                | "outline_profile"
+                | "sector_profile"
+                | "polygon_profile"
+                | "trim_surface"
+                | "mirror"
+                | "intersect"
+                | "cut_opt"
+                | "offset_profile"
+                | "fillet_profile"
+                | "extrude"
+                | "path_line"
+                | "path_turn"
+                | "path_bend"
+                | "segment_path"
+                | "arc_path"
+                | "helix_path"
+                | "point_path"
+                | "closed_point_path"
+                | "sphere"
+                | "sweep"
+                | "sweep_sections"
+                | "path_length"
+                | "path_point"
+                | "sub_path"
+                | "on_path"
+                | "trace_path"
+                | "path_stations"
+                | "rolling_stations"
+                | "rack_along"
+                | "loft"
+                | "stitch"
+                | "thicken"
+                | "loft_sections"
+                | "shell"
+                | "fillet_edges"
+                | "chamfer_edges"
+                | "pocket_to_fit"
+                | "insertion_bevel"
+                | "swept_volume"
+                | "insertion_channel"
+                | "insertion_channel_fit"
+                | "insertion_channel_through"
+                | "edge_between"
+                | "spur_gear"
+                | "helical_gear"
+                | "ring_gear"
+                | "worm"
+                | "printed_thread"
+                | "printed_thread_hole"
+                | "printed_thread_iso"
+                | "printed_thread_hole_iso"
+                | "reference"
+                | "place"
+                | "union"
+                | "fuse"
+                | "linear_pattern"
+                | "circular_pattern"
+                | "assembly"
+                | "mesh"
+                | "center_distance"
+                | "clearance"
+                | "interference"
+                | "volume"
+                | "mass"
+                | "weight"
+                | "standard_gravity"
+                | "len"
+                | "concat"
+        )
+        || crate::units::is_math_builtin(name)
 }
 
 /// The tunable DIMENSION of a declared parameter type (`Length`/`Angle`/`Count`),

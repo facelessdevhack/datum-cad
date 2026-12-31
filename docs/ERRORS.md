@@ -1852,6 +1852,40 @@ A field names a motion the joint does not have, or a `JointRef` with several mot
 used where a single `MotionRef` was expected. Choose a field from the list in the error.
 For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.slide_z`.
 
+#### E0635 — invalid link or motion (type check, eval)
+
+Give `link` two located faces first, followed by distinct motions. Spread only lists
+of motions. Use no arguments for a free motion, or two finite limits and an optional
+pose. With three turns, keep the middle one within ±80°. See also E0773 for ranges.
+
+#### E0636 — link leaves a part loose (assembly)
+
+A link with an unrestricted motion can close a loop, but cannot alone locate a
+part. Give the motion limits containing zero or a pose, or add its actual guide.
+
+#### E0637 — missing or duplicate assumption (eval)
+
+Write `assume(joint, "reason")` once for a joint. Give a non-blank reason.
+
+#### E0638 — link has no stop (measurement)
+
+The body went 2 mm in a held direction without meeting its partner. Check the
+reported pose, the slot ends and the distance between the finished bodies.
+
+#### W0635 — unnecessary assumption
+
+Every claim for this joint holds without the assumption. Remove `assume`.
+
+#### W0636 — link push could not be measured
+
+The geometry, pose or continuous sweep was indeterminate. The hold is unverified.
+
+#### W0637 — link motion unavailable in this output
+
+Drawings, viewing and mounting instructions show a solved pose. Dragging is
+unavailable for this assembly. `robot-plan` cannot plan link motion and exits 3.
+Fusion writes placed parts without the link joint (W0910, refused by `--strict`).
+
 #### E0770 — `screw` operands are not a printed screw and its hole (eval)
 `screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
 receiving part) and the PLACED `printed_thread(…)` (the one fused into the screwed part), moved /
@@ -3022,7 +3056,10 @@ model (`docs/targets/MODEL.md`): the part function's parameters become the model
 number its expression, every shape the features of the same meaning. What cannot follow the
 parameters is stated, never dropped.
 
-#### W0910 — a subtree is exported as a frozen body (warning)
+#### W0910 — a frozen body or a link exported at its pose (warning)
+
+A `link` has no Fusion joint. The parts keep their solved poses and the warning
+names the motion omitted. Use `--strict` to refuse this export before writing.
 A shape (and everything it is built from) has no parametric feature form — a gear, an imported
 solid, a `pocket_to_fit`, an insertion bevel or channel, a `swept_volume`, a joint's generated
 geometry, or a construct the target cannot express — so it is exported as its EXACT geometry at export (a

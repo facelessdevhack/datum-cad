@@ -131,11 +131,13 @@ impl Leg<'_> {
             }
         };
         for &(j, c) in &self.unknowns {
-            look(j, pose.q[j][c]);
+            if c == 0 {
+                look(j, pose.q[j][c]);
+            }
         }
         let placed = self.walk.place(self.design, &pose.q);
         for (cut, driver) in self.walk.cuts.iter().zip(&self.cuts) {
-            let passive = cut.joint.filter(|_| driver.is_none());
+            let passive = cut.joint.filter(|_| driver.iter().all(Option::is_none));
             let Some(j) = passive else { continue };
             if let Some(x) = cut.read(self.design, j, &placed, 0.0) {
                 look(j, x);

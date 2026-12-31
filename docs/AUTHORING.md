@@ -1665,6 +1665,12 @@ For a loose COLLECTION of solids that is not mounted (a print bed, a kit of sepa
 0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
 imports one product of a supplied STEP.
 
+**`link` and `assume`.** For a joint of your own, return a `[Motion]` from a function and spread it into
+`link(a, b, ..motions)`. For example `[slide_x(-5mm, 5mm), turn_z()]` lets a pin
+move along X and turn about its own Z. See LANGUAGE.md §9.5.
+An external hold like `assume(link(a,b), "a magnet holds it")` appears at
+the end of the report. An assumption cannot undo a measured failure.
+
 ### 6.14 A spring-loaded part
 
 Assemble the base and cap with a rigid connector. Locate the coil on two planar seats with

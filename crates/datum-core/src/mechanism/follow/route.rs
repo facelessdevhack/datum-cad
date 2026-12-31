@@ -13,6 +13,7 @@ const WALK: usize = 100_000;
 /// The poses of a driver over its range, every other override held.
 pub struct Route {
     joint: usize,
+    pub(crate) component: usize,
     held: Vec<CoordOverride>,
     ends: (f64, f64),
     /// Towards the lower and the upper end, from the built pose on.
@@ -25,8 +26,18 @@ type Mark = (f64, Vec<Vec<f64>>);
 impl Route {
     /// Coordinate 0 of `joint` from `ends.0` to `ends.1`.
     pub fn new(joint: usize, held: Vec<CoordOverride>, ends: (f64, f64)) -> Route {
+        Self::for_component(joint, 0, held, ends)
+    }
+
+    pub(crate) fn for_component(
+        joint: usize,
+        component: usize,
+        held: Vec<CoordOverride>,
+        ends: (f64, f64),
+    ) -> Route {
         Route {
             joint,
+            component,
             held,
             ends,
             marks: [OnceLock::new(), OnceLock::new()],
@@ -36,7 +47,7 @@ impl Route {
     /// What is asked for with the driver at `v`.
     pub(crate) fn overrides(&self, v: f64) -> Vec<CoordOverride> {
         let mut all = self.held.clone();
-        all.push((self.joint, 0, v));
+        all.push((self.joint, self.component, v));
         all
     }
 

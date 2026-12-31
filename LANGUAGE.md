@@ -2691,13 +2691,13 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
 | `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; pass the same variables that were `cut` and `fuse`d, a second call of their function makes other solids; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
-| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub's part turns about the axle's `+Z`: `pivot(provide(base.pin, Fit { d: 8mm }, m), provide(arm.bore, Fit { d: 8.6mm }, m), -90deg, 90deg);` (§9.5) |
-| `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
-| `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
-| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
+| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | two located `Face` or placed `Solid` operands, `Angle`s | the hub turns about `+Z`: `pivot(shaft, bore, -90deg, 90deg);` (§9.5) |
+| `slide(guide, carriage, lo, hi [, at])` | 4–5 | two located `Face` or placed `Solid` operands, `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
+| `rail(guide, carriage, lo, hi [, at])` | 4–5 | two located `Face` or placed `Solid` operands, `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
+| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), located `Face` or placed `Solid`, `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
 | `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the `rail_along` on the rack's path ROLLS the pinion on the rack; it holds nothing (§9.5) |
 | `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
-| `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
+| `rest(support, part)` | 2 | two located `Face` or placed `Solid` operands | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 | `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, and what goes in after the first bolt into `x` has to pass it (§9.5); joins nothing |
 | `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite`; it pushes and holds nothing: both parts need connectors of their own (§9.6) |
@@ -4042,6 +4042,63 @@ that each hold all six DOF (a panel mount, a bond, …; no screw) — while the 
 `check` prints the hint `W0772` (a nut on a stud?); `turning(thread)` silences it. So does
 `turning(hole)` on a HELD hole part while the thread's part is free (the part that really turns is
 then never swept); `turning(hole, thread)` silences that one.
+
+**Joint operands.** A joint may take a located `Face` or the placed solid itself.
+For example, `pivot(shaft, bore, -30deg, 30deg)` uses the shaft fused to one part
+and the cutter removed from the other. The construction frame of each solid is
+its locator, just as in `provide`. Use the actual placed feature in exactly one
+assembly member. A copied marker with the same dimensions has no such owner.
+A path rail still reads its path in the track's coordinates.
+
+Local functions named `link`, `assume`, `slide_x`, `slide_y`, `slide_z`, `turn_x`,
+`turn_y` or `turn_z` take precedence over the builtin in their own module.
+
+**`link(a, b, motions…)`** joins two located faces. List the freedoms in the first
+face's local frame. With no motions the link is rigid. Each direction may appear once.
+The order is the transform product, so `slide_x` followed by `turn_z` gives Tx · Rz.
+With three turns the middle angle must stay within ±80°. A range includes both ends,
+and must contain the initial value (`at` or the drawn zero).
+
+| Call | Arguments | Returns |
+| --- | --- | --- |
+| `slide_x([lo, hi[, at]])` | lengths along X | `Motion` |
+| `slide_y([lo, hi[, at]])` | lengths along Y | `Motion` |
+| `slide_z([lo, hi[, at]])` | lengths along Z | `Motion` |
+| `turn_x([lo, hi[, at]])` | angles about X | `Motion` |
+| `turn_y([lo, hi[, at]])` | angles about Y | `Motion` |
+| `turn_z([lo, hi[, at]])` | angles about Z | `Motion` |
+| `link(a, b[, …])` | two faces or placed solids and up to six motions | `JointRef` |
+| `assume(joint, reason)` | `JointRef`, `Text` | `JointRef` |
+
+A link closes a loop using exactly the directions it holds and any explicit
+driver values. Other joints place the parts first. Only a link with a range for
+every motion can place a part on its own. An undecided freedom leaves it loose (E0636).
+
+A `Motion` is a value. Given two lists of type `[Motion]`, write
+`link(a, b, ..of_slot, ..of_pin)`. The result names the joint. Its fields select
+the motions you gave it, for example `j.slide_x`.
+
+**`assume(joint, "reason")`** records why a hold may be taken on trust. The reason
+must contain text. For example, `assume(link(seat, lid), "a magnet holds it")` skips
+the push test. On a pivot, slide, rail or rest only an indeterminate retention claim
+can be assumed. A known escape, collision, open loop, exceeded limit or broken
+requirement still fails. A fully proved hold needs no assumption (W0635).
+
+For each direction a link holds, datum pushes the finished bodies both ways by up
+to 2 mm, or turns them by the corresponding arc at the outer radius. It samples
+both ends and intermediate poses, up to 33 per drive. The push itself is swept
+continuously. A stop at every sample is **TESTED**, with the largest measured play.
+This is a local test. A pin that engages a slot by 0.1 mm may pass even if the
+play in a second joint lets it rise 0.5 mm and then escape sideways. The test
+neither combines those pushes nor proves the hold between sampled poses.
+
+A **PROVEN** result needs no open point. **TESTED** means the hold was tried
+at the reported poses. **ASSUMED** relies on the stated reason. A stop, a group,
+a bolt or a motion depending on one of these carries the weaker basis. Reports
+end with all open points, including anything explicitly **NOT CHECKED**, even
+with `--brief`. Open points alone allow exit 0. Request `--proven` on `check`,
+`verify`, `assembly`, `build` or `export` to make them exit 3 before writing.
+Set `proven = true` under `[check]` in `datum.toml` for the whole project.
 
 **Naming a joint and its motions.** Bind the result of a joint call to refer to the joint
 already made. Both `JointRef` and `MotionRef` can be used as annotations, list elements,

@@ -9,6 +9,7 @@
 use std::process::ExitCode;
 
 pub mod circulation;
+pub mod evidence;
 pub mod export;
 pub mod fields;
 pub mod gaps;

@@ -997,6 +997,7 @@ impl PyDesign {
         format: &str,
         options: StlOptions,
         undecided: &Undecided,
+        proven: bool,
     ) -> Result<(BTreeMap<String, String>, String), String> {
         // With the files of the project.
         let mut map = self.shared.source_map.clone();
@@ -1057,6 +1058,7 @@ impl PyDesign {
         let inputs = self.shared.inputs();
         let roots: Vec<ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
         let checks = Checks {
+            proven: proven || datum_gate::report::proven(project.as_ref()),
             obligations: true,
             fem: false,
         };
@@ -1109,6 +1111,38 @@ impl PyDesign {
         );
         add_new(&mut all_diags, phase_diags);
         (all_diags, deferred_obligations)
+    }
+
+    fn evidence(&self, stage: datum_gate::evidence::Stage, roots: &[ShapeId]) -> (bool, String) {
+        let mut map = self.shared.source_map.clone();
+        let (project, errors) = self.shared.made_from.project(&mut map).unzip();
+        let checks = Checks {
+            proven: datum_gate::report::proven(project.as_ref()),
+            obligations: true,
+            fem: false,
+        };
+        if let Some(errors) = errors.filter(|all| all.iter().any(|d| d.severity == Severity::Error))
+        {
+            return (false, render_all_mapped(&errors, &map, Style::Plain));
+        }
+        let (code, said) =
+            hear(|| datum_gate::evidence::assess(&self.shared.design, roots, &map, stage, checks));
+        (code == std::process::ExitCode::SUCCESS, said)
+    }
+
+    fn before_write(&self, py: Python<'_>) -> PyResult<()> {
+        let (ok, said) =
+            py.detach(|| self.evidence(datum_gate::evidence::Stage::Write, &[self.shared.root]));
+        if !ok {
+            return Err(PyRuntimeError::new_err(format!(
+                "{said}nothing was written"
+            )));
+        }
+        if !said.is_empty() {
+            let text = CString::new(said.replace('\0', ""))?;
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &text, 1)?;
+        }
+        Ok(())
     }
 
     fn check_inner(&self) -> PyCheckReport {
@@ -1273,6 +1307,11 @@ impl PyDesign {
                 Some(h) => format!("`{part}` held by `{}` — {}", nm(h), claim.detail),
                 None => format!("`{part}` [{}] — {}", claim.status.tag(), claim.detail),
             };
+            let line = if claim.basis == datum_core::basis::Basis::Proven {
+                line
+            } else {
+                format!("{}: {line}", claim.basis.tag())
+            };
             report_lines.push(format!("retention: {line}"));
             held_by.push(line);
         }
@@ -1431,7 +1470,9 @@ impl PyDesign {
         }
 
         // 5. Full-range mechanism motion sweep
-        let (motion_report, motion) = run_motion(&self.shared, &scoped, &graph, &names, backend, 0);
+        let support = ret.support(&scoped, &graph);
+        let (motion_report, motion) =
+            run_motion(&self.shared, &scoped, &graph, &names, backend, 0, &support);
         let motion_status = motion.status().tag().to_string();
         let motion_ok = motion.status() == Status::Pass;
         let mut motion_details = Vec::new();
@@ -1454,7 +1495,8 @@ impl PyDesign {
         }
         for s in &motion.sweeps {
             let spec = &scoped.mech_joints[s.joint];
-            let shown = Shown::of(&scoped, s.joint);
+            let shown = Shown::component(&scoped, s.joint, s.component);
+            let basis = support.motion(&scoped, &graph, s);
             let certified = s
                 .pairs
                 .iter()
@@ -1467,7 +1509,7 @@ impl PyDesign {
                 .count();
             let header = format!(
                 "motion [{}] of {} #{} from {} to {} ({} samples): {} pair(s) certified clear, {} clear at every sample",
-                s.status().tag(),
+                if s.status() == Status::Pass && basis != datum_core::basis::Basis::Proven { basis.tag() } else { s.status().tag() },
                 spec.kind.form(),
                 s.joint,
                 shown.text(s.lo),
@@ -1616,7 +1658,14 @@ impl PyDesign {
             });
         }
 
-        let passed = disconnected.is_empty()
+        let (holds, said) =
+            self.evidence(datum_gate::evidence::Stage::Assembly, &[self.shared.root]);
+        if !holds {
+            failures.push(said.trim_end().to_string());
+        }
+        report_lines.extend(said.lines().map(String::from));
+        let passed = holds
+            && disconnected.is_empty()
             && !loose.has_loose()
             && !collisions.has_collision()
             && collisions.indeterminate() == 0
@@ -2298,7 +2347,14 @@ impl PyDesign {
     /// `ensure`, located frames, seating, unjoined connectors, mechanism fits, part names,
     /// process settings and design for manufacture. An `obligation` is counted, not measured.
     pub fn check(&self, py: Python<'_>) -> PyCheckReport {
-        py.detach(|| self.check_inner())
+        py.detach(|| {
+            let mut r = self.check_inner();
+            let (holds, said) =
+                self.evidence(datum_gate::evidence::Stage::Check, &self.emitted_roots);
+            r.accepted &= holds;
+            r.rendered.push_str(&said);
+            r
+        })
     }
 
     /// Return the live lowered [`Body`] handles of this design from its cached geometry session.
@@ -2762,8 +2818,14 @@ impl PyDesign {
     /// Run connectivity, no-loose-parts (including multi-body groups), nest/joint retention,
     /// and `rest` contact proofs reusing this design's cached kernel session.
     pub fn check_retention(&self, py: Python<'_>) -> PyResult<PyRetentionCheckReport> {
-        py.detach(|| self.with_design_backend(check_retention_on))
-            .map_err(PyErr::from)
+        let mut r = py
+            .detach(|| self.with_design_backend(check_retention_on))
+            .map_err(PyErr::from)?;
+        let (holds, said) =
+            py.detach(|| self.evidence(datum_gate::evidence::Stage::Assembly, &[self.shared.root]));
+        r.passed &= holds;
+        r.rendered.push_str(&said);
+        Ok(r)
     }
 
     /// Solve a collision-free mounting / disassembly order reusing this design's cached
@@ -2803,6 +2865,7 @@ impl PyDesign {
     /// Export this design (single part or multi-part assembly) to a STEP file. A file that the design
     /// was made from is not written over (`E0510`).
     pub fn export_step(&self, py: Python<'_>, path: &str) -> PyResult<String> {
+        self.before_write(py)?;
         let out_path = Path::new(path).to_path_buf();
         py.detach(|| -> Result<_, GeometryError> {
             let target = self.shared.target(&out_path)?;
@@ -2856,6 +2919,7 @@ impl PyDesign {
         on_bed: bool,
     ) -> PyResult<usize> {
         crate::interop::check_deflection(deflection)?;
+        self.before_write(py)?;
         let out_path = Path::new(path).to_path_buf();
         py.detach(|| -> Result<_, GeometryError> {
             let target = self.shared.target(&out_path)?;
@@ -3057,13 +3121,12 @@ impl PyDesign {
     /// written: a retained joint that fails or cannot be put together, a spring that fails, also in its
     /// motion, a required force, a chain that does not go round, a part that is not where it is required
     /// to be, a name that is not registered, a plate that no laser can cut. So is a proof that could not
-    /// be decided, unless `allow_indeterminate=True`: then the files are written, and a `UserWarning` says
-    /// what is not proven. Nothing else is asked: `check_assembly()` finds collisions, it and `verify()`
-    /// measure the other obligations.
+    /// be decided, unless `allow_indeterminate=True`. A `UserWarning` lists open points.
+    /// Use `proven=True` to refuse them before writing. Run `check_assembly()` for all assembly checks.
     ///
     /// Returns a mapping of `{stem: written_path}` (or `{stem.ext: path}` for `"both"`).
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false, on_bed=true, *, allow_indeterminate=false))]
+    #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false, on_bed=true, *, allow_indeterminate=false, proven=false))]
     pub fn export_parts(
         &self,
         py: Python<'_>,
@@ -3073,6 +3136,7 @@ impl PyDesign {
         ascii: bool,
         on_bed: bool,
         allow_indeterminate: bool,
+        proven: bool,
     ) -> PyResult<BTreeMap<String, String>> {
         if !matches!(format, "stl" | "step" | "both") {
             return Err(PyValueError::new_err(format!(
@@ -3091,9 +3155,9 @@ impl PyDesign {
         };
         let undecided = Undecided::new(allow_indeterminate);
         let (written, said) = py
-            .detach(|| self.write_parts(dir, format, options, &undecided))
+            .detach(|| self.write_parts(dir, format, options, &undecided, proven))
             .map_err(PyRuntimeError::new_err)?;
-        if undecided.written() {
+        if undecided.written() || !said.is_empty() {
             let said = CString::new(said.replace('\0', ""))?;
             PyErr::warn(py, &py.get_type::<PyUserWarning>(), &said, 1)?;
         }
@@ -3110,6 +3174,7 @@ impl PyDesign {
         out_dir: &str,
         stem: Option<String>,
     ) -> PyResult<PyFusionExportResult> {
+        self.before_write(py)?;
         // Perturbation checks may invoke the Python `re_eval` callback, so run while holding GIL.
         let report = self.build_dependency_report(py)?;
         let dir = Path::new(out_dir).to_path_buf();

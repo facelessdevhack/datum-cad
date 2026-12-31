@@ -43,7 +43,7 @@ The Rust API docs (rustdoc) describe the compiler's insides. They do not help wi
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Accepted, and everything that was to be measured was measured and passed. |
+| `0` | Accepted. Whatever is only tested, assumed or not checked is listed at the end. Use `--proven` to refuse open points (exit 3). |
 | `1` | Rejected, or a measured failure (obligation, collision, loose part). **Fix the design.** |
 | `2` | Wrong invocation: missing file, ambiguous `-o`, wrong option. **Fix the command.** |
 | `3` | INDETERMINATE: something could not be measured, or no way in was found for a part. **Not a pass**, and no proven error either. |

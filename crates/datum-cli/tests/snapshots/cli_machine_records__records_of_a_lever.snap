@@ -5,6 +5,7 @@ expression: told
 {
   "assembly": "m",
   "assembly_number": 1,
+  "basis": "proven",
   "column": 5,
   "connector": "pivot",
   "direction": [
@@ -44,6 +45,7 @@ expression: told
 {
   "assembly": "m",
   "assembly_number": 1,
+  "basis": "proven",
   "column": 5,
   "connector": "pivot",
   "direction": [
@@ -141,6 +143,7 @@ expression: told
 {
   "assembly": "m",
   "assembly_number": 1,
+  "basis": "proven",
   "column": 5,
   "drive": "pivot #0",
   "end_column": 140,
@@ -356,7 +359,10 @@ expression: told
   "volume_mm3": "a number"
 }
 {
+  "assumed": 0,
   "exit": 0,
   "kind": "result",
-  "pairs": null
+  "not_checked": 0,
+  "pairs": null,
+  "tested": 0
 }

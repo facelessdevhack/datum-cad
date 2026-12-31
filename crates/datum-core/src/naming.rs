@@ -339,6 +339,7 @@ pub struct Convention {
 /// A parsed project file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectSpec {
+    pub proven: bool,
     /// `[project] name`, informational.
     pub name: Option<String>,
     pub convention: Option<Convention>,
@@ -367,10 +368,25 @@ pub fn parse_project(text: &str, base: usize) -> (Option<ProjectSpec>, Vec<Diagn
     };
     r.only(
         &root,
-        &["project", "naming", "field", "tree", "partlist", "printer"],
+        &[
+            "project", "naming", "field", "tree", "partlist", "printer", "check",
+        ],
         "the project file",
     );
     let mut spec = ProjectSpec::default();
+    if let Some((_, _, v, vs)) = get(&root, "check") {
+        if let Tv::Table(t) = v {
+            r.only(t, &["proven"], "[check]");
+            if let Some((_, _, value, at)) = get(t, "proven") {
+                match value {
+                    Tv::Bool(b) => spec.proven = *b,
+                    _ => r.err("[check] proven must be true or false", *at),
+                }
+            }
+        } else {
+            r.err("[check] must be a table", *vs);
+        }
+    }
     if let Some((_, _, v, vs)) = get(&root, "printer") {
         match v {
             Tv::Table(t) => {

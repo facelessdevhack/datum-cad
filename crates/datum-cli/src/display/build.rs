@@ -147,6 +147,16 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
             );
             let r = if args.listed { r.into_machine() } else { r };
             let not_looked_into = r.groups_not_looked_into();
+            let limits = r
+                .design
+                .as_ref()
+                .map(|d| {
+                    crate::link_limits(
+                        d,
+                        "the viewer shows the solved pose, dragging this assembly is unavailable",
+                    )
+                })
+                .unwrap_or_default();
             let project = r.project.as_ref();
             Compiled {
                 source: r.source_map(&name),
@@ -168,7 +178,12 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                     .collect(),
                 program: r.program,
                 asset_paths: r.asset_paths,
-                diagnostics: r.diagnostics.into_iter().chain(not_looked_into).collect(),
+                diagnostics: r
+                    .diagnostics
+                    .into_iter()
+                    .chain(not_looked_into)
+                    .chain(limits)
+                    .collect(),
                 design: r.design,
                 joints: r.joints,
                 sought: Vec::new(),
@@ -1142,4 +1157,20 @@ struct Members {
     /// Where bolts and springs go: the deliverable's own group.
     group: Option<u32>,
     members: BTreeMap<ShapeId, u32>,
+}
+
+#[test]
+fn viewer_reports_a_link_at_its_solved_pose_without_dragging() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scissor_lift.datum");
+    let args = BuildArgs {
+        joints: Some(JointValues::default()),
+        ..BuildArgs::default()
+    };
+    let compiled = compile_for_viewer(&path, &args);
+    let (design, _) = compiled.emitted().expect("lift");
+    assert!(compiled.diagnostics.iter().any(|d| {
+        d.code.as_deref() == Some("W0637") && d.message.contains("dragging")
+    }));
+    let graph = datum_core::assembly::build_graph(design);
+    assert!(datum_core::drag::Drag::new(design, &graph, &[]).is_none());
 }

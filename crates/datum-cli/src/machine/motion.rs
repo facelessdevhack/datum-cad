@@ -74,7 +74,7 @@ impl Machine<'_> {
         if !report::json() {
             return;
         }
-        let scale = Scale::of(self.design, s.joint);
+        let scale = Scale::component(self.design, s.joint, s.component);
         let mut pairs: Vec<(usize, usize)> = (s.pairs.iter().map(|p| (p.a, p.b)))
             .chain(s.gaps.iter().map(|g| (g.a, g.b)))
             .map(|(a, b)| (a.min(b), a.max(b)))
@@ -102,7 +102,8 @@ impl Machine<'_> {
             .collect();
         let out_of_range: Vec<Value> = (s.out_of_range.iter())
             .map(|&(k, q, v)| {
-                let other = Scale::of(self.design, k);
+                let other =
+                    Scale::component(self.design, k, s.beyond.get(&k).copied().unwrap_or(0));
                 json!({
                     "joint": self.joint_name(k),
                     "at_drive": scale.value(q),
@@ -139,6 +140,7 @@ impl Machine<'_> {
             "to": scale.value(s.hi),
             "samples": s.samples,
             "status": status(s.status()),
+            "basis": self.support.motion(self.design,self.graph,s).name(),
             "reason": self.why(s, scale),
             "joints": joints,
             "pairs_left_out": all - listed.len(),
@@ -268,7 +270,7 @@ impl Machine<'_> {
     }
 
     fn pose(&self, s: &Sweep, (step, steps): (usize, usize), pose: &SteppedPose) {
-        let scale = Scale::of(self.design, s.joint);
+        let scale = Scale::component(self.design, s.joint, s.component);
         let joints: Vec<(usize, Scale, f64)> = (pose.values.iter().enumerate())
             .filter_map(|(k, v)| {
                 let scale = Scale::of(self.design, k);

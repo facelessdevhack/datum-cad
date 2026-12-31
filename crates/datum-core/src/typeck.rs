@@ -2339,6 +2339,16 @@ impl Checker {
             }
         }
 
+        if b.ret == Type::Motion && args.len() == 1 {
+            self.error_code(
+                format!("`{name}` takes no arguments or lo, hi and optionally at"),
+                span,
+                "E0635",
+            );
+        }
+        if name == "link" && (args.len() < 2 || lists.keys().any(|&i| i < 2)) {
+            self.error_code("`link` needs two faces before its motions", span, "E0635");
+        }
         let has_spread = args.iter().any(|a| matches!(a.value, Expr::Spread { .. }));
         let arity_ok = match (b.variadic_min, b.required) {
             (Some(_), _) if has_spread => true,
@@ -2390,6 +2400,12 @@ impl Checker {
                     ),
                     *aspan,
                 );
+                continue;
+            }
+            if i < 2
+                && matches!(name, "link" | "flexure_joint")
+                && matches!(at, Type::Solid | Type::Part)
+            {
                 continue;
             }
             // `rack_along`'s pitch point is `(x, y)` or `(x, y, z)` (z: along the tangent).
@@ -2616,10 +2632,10 @@ impl Checker {
                     );
                 }
                 for (t, s) in arg_types.iter().take(2) {
-                    if !matches!(t, Type::Face | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error(
                             format!(
-                                "`panel_mount` operands must be provided interfaces, found `{}`",
+                                "`panel_mount` operands must be provided interfaces or placed solids, found `{}`",
                                 t.display()
                             ),
                             *s,
@@ -2709,10 +2725,10 @@ impl Checker {
                     );
                 }
                 for (t, s) in arg_types.iter().take(2) {
-                    if !matches!(t, Type::Face | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error(
                             format!(
-                                "`{name}` operands must be provided interfaces, found `{}`",
+                                "`{name}` operands must be provided interfaces or placed solids, found `{}`",
                                 t.display()
                             ),
                             *s,
@@ -2753,7 +2769,7 @@ impl Checker {
                     );
                 }
                 if let Some((t, s)) = arg_types.first() {
-                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error_code(
                             format!(
                                 "the first argument of `rail_along` is the track solid the path \
@@ -2766,10 +2782,10 @@ impl Checker {
                     }
                 }
                 if let Some((t, s)) = arg_types.get(1) {
-                    if !matches!(t, Type::Face | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error(
                             format!(
-                                "the carriage of `rail_along` must be a provided interface, \
+                                "the carriage of `rail_along` must be a provided interface or placed solid, \
                                  found `{}`",
                                 t.display()
                             ),
@@ -2840,10 +2856,10 @@ impl Checker {
                 self.expect_arity(name, 2, &arg_types, span);
                 // Both operands are provided (and, checked at eval, LOCATED) interfaces.
                 for (t, s) in arg_types.iter().take(2) {
-                    if !matches!(t, Type::Face | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error(
                             format!(
-                                "`{name}` operands must be provided interfaces, found `{}`",
+                                "`{name}` operands must be provided interfaces or placed solids, found `{}`",
                                 t.display()
                             ),
                             *s,
@@ -3749,68 +3765,71 @@ impl Scope {
 /// The forms added after user programs existed (the mechanism connectors and
 /// `reference`): a user function of the same name takes precedence over them.
 pub fn is_yielding_builtin(name: &str) -> bool {
-    matches!(
-        name,
-        "label"
-            | "text_profile"
-            | "text_width"
-            | "line_to"
-            | "path_line"
-            | "path_turn"
-            | "path_bend"
-            | "segment_path"
-            | "path_point"
-            | "arc_through"
-            | "outline_profile"
-            | "sector_profile"
-            | "screw"
-            | "turning"
-            | "pivot"
-            | "slide"
-            | "rail"
-            | "rail_along"
-            | "rack_drive"
-            | "gear_drive"
-            | "ring_gear"
-            | "rest"
-            | "attach"
-            | "reference"
-            | "place"
-            | "compression_spring"
-            | "extension_spring"
-            | "torsion_spring"
-            | "torsion_on"
-            | "spring_strip"
-            | "disc_spring"
-            | "wave_spring"
-            | "living_hinge"
-            | "flexure_joint"
-            | "printed_leaf"
-            | "printed_coil"
-            | "leaf_between"
-            | "spring_fem"
-            | "o_ring"
-            | "o_ring_gland"
-            | "spring_torque"
-            | "spring"
-            | "spring_rod"
-            | "spring_bore"
-            | "wire_tensile_strength"
-            | "spring_force"
-            | "spring_stop"
-            | "load"
-            | "stop_reaction"
-            | "drive_force"
-            | "drive_torque"
-            | "point_distance"
-            | "frame_angle"
-            | "backtrack"
-            | "dovetail_joint"
-            | "lap_dovetail"
-            | "contact"
-            | "tied"
-            | "joint_gap"
-    )
+    crate::joint_table::Motion::named(name).is_some()
+        || matches!(
+            name,
+            "link"
+                | "assume"
+                | "label"
+                | "text_profile"
+                | "text_width"
+                | "line_to"
+                | "path_line"
+                | "path_turn"
+                | "path_bend"
+                | "segment_path"
+                | "path_point"
+                | "arc_through"
+                | "outline_profile"
+                | "sector_profile"
+                | "screw"
+                | "turning"
+                | "pivot"
+                | "slide"
+                | "rail"
+                | "rail_along"
+                | "rack_drive"
+                | "gear_drive"
+                | "ring_gear"
+                | "rest"
+                | "attach"
+                | "reference"
+                | "place"
+                | "compression_spring"
+                | "extension_spring"
+                | "torsion_spring"
+                | "torsion_on"
+                | "spring_strip"
+                | "disc_spring"
+                | "wave_spring"
+                | "living_hinge"
+                | "flexure_joint"
+                | "printed_leaf"
+                | "printed_coil"
+                | "leaf_between"
+                | "spring_fem"
+                | "o_ring"
+                | "o_ring_gland"
+                | "spring_torque"
+                | "spring"
+                | "spring_rod"
+                | "spring_bore"
+                | "wire_tensile_strength"
+                | "spring_force"
+                | "spring_stop"
+                | "load"
+                | "stop_reaction"
+                | "drive_force"
+                | "drive_torque"
+                | "point_distance"
+                | "frame_angle"
+                | "backtrack"
+                | "dovetail_joint"
+                | "lap_dovetail"
+                | "contact"
+                | "tied"
+                | "joint_gap"
+        )
 }
 
 /// Whether `name` is a reserved contract form handled by [`Checker::check_reserved`].
@@ -3960,6 +3979,17 @@ fn builtin(name: &str) -> Option<Builtin> {
         required: None,
     };
     use crate::spring::SpringFamily;
+    if let Some(m) = crate::joint_table::Motion::named(name) {
+        let unit = if m.angular() {
+            Type::angle()
+        } else {
+            Type::length()
+        };
+        return Some(Builtin {
+            required: Some(0),
+            ..b(vec![unit; 3], Type::Motion)
+        });
+    }
     let length = Type::length;
     let force = Type::Scalar(Dimension::Force);
     let torque = Type::Scalar(Dimension::Torque);
@@ -4479,6 +4509,13 @@ fn builtin(name: &str) -> Option<Builtin> {
                 ],
                 Type::Solid,
             )
+        },
+        "assume" => b(vec![Type::JointRef, Type::Text], Type::JointRef),
+        "link" => Builtin {
+            params: vec![Type::Face, Type::Face, Type::Motion],
+            ret: Type::JointRef,
+            variadic_min: Some(2),
+            required: None,
         },
         "union" => Builtin {
             params: vec![Type::Solid],

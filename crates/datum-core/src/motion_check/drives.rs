@@ -144,12 +144,57 @@ pub(super) fn joints_of(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
     joints
 }
 
+/// A link that closes a loop contributes limits on dependent coordinates.
+/// Only explicit positions drive those coordinates.
+fn dependent_links(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
+    if !graph.edges.iter().any(|e| {
+        matches!(
+            design.connectors[e.connector].kind,
+            crate::ir::ConnectorKind::Motions { .. }
+        )
+    }) {
+        return Vec::new();
+    }
+    let solved = crate::assembly::walk_with(design, graph, &crate::mechanism::drawn(design)).0;
+    solved
+        .redundant_connectors
+        .into_iter()
+        .filter_map(|c| match design.connectors[c].kind {
+            crate::ir::ConnectorKind::Motions { joint, .. } => Some(joint),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn additional_drives(
+    design: &Design,
+    graph: &AssemblyGraph,
+) -> Vec<(usize, usize, (f64, f64))> {
+    let mut out = Vec::new();
+    if !design.mech_joints.iter().any(|m| !m.additional.is_empty()) {
+        return out;
+    }
+    let passive = dependent_links(design, graph);
+    for j in joints_of(design, graph) {
+        for (i, limit) in design.mech_joints[j].additional.iter().enumerate() {
+            if limit.at.is_none() && passive.contains(&j) {
+                continue;
+            }
+            if let Some(range) = limit.range {
+                out.push((j, i + 1, range));
+            }
+        }
+    }
+    out
+}
+
 /// Of those the ones with a range (a rest and a free pivot have none), ascending.
 pub(super) fn ranged_joints(design: &Design, graph: &AssemblyGraph) -> Vec<usize> {
     let mut joints = joints_of(design, graph);
+    let passive = dependent_links(design, graph);
     joints.retain(|&j| {
         let m = &design.mech_joints[j];
-        m.range.is_some() && m.kind != MechKind::Rest
+        m.range.is_some() && m.kind != MechKind::Rest && (m.at.is_some() || !passive.contains(&j))
     });
     joints
 }
@@ -169,7 +214,7 @@ pub(crate) fn moves(design: &Design, graph: &AssemblyGraph) -> bool {
     if crate::spring_statics::requested(design) {
         retain_driven(design, &mut ranged);
     }
-    !ranged.is_empty()
+    !ranged.is_empty() || !additional_drives(design, graph).is_empty()
 }
 
 /// The coordinate `v` of joint `k` as the source counts it. A turn is read off the frames within
@@ -626,9 +671,18 @@ pub(super) fn at_samples(
     j: usize,
     range: (f64, f64),
 ) -> Drive {
+    at_component(posing, ranged, base_values, (j, 0, range))
+}
+
+pub(super) fn at_component(
+    posing: &Posing<'_>,
+    ranged: &[usize],
+    base_values: &[Option<Vec<f64>>],
+    (j, component, range): (usize, usize, (f64, f64)),
+) -> Drive {
     use rayon::prelude::*;
     let (design, graph) = (posing.design, posing.graph);
-    let route = Arc::new(Route::new(j, Vec::new(), range));
+    let route = Arc::new(Route::for_component(j, component, Vec::new(), range));
     // (Along a path as many more as its turning asks for: whole laps are one pose.)
     let (qs, undersampled) = initial_samples(design, j, range);
     let (qs, unspun) = match undersampled {

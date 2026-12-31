@@ -784,15 +784,16 @@ pub(crate) fn walk_with(
     let mut redundant = Vec::new();
     // BFS from ground. A simple FIFO queue keeps propagation order deterministic.
     let mut queue = std::collections::VecDeque::new();
-    queue.push_back(0usize);
+    queue.push_back((0usize, None));
+    let mut deferred = std::collections::VecDeque::new();
     let mut edge_used = vec![false; graph.edges.len()];
-    while let Some(cur) = queue.pop_front() {
+    while let Some((cur, only)) = queue.pop_front().or_else(|| deferred.pop_front()) {
         let cur_tf = match placements[cur] {
             Some(tf) => tf,
             None => continue,
         };
         for &(other, ei) in &adj[cur] {
-            if edge_used[ei] {
+            if edge_used[ei] || only.is_some_and(|one| one != ei) {
                 continue;
             }
             if placements[other].is_some() {
@@ -803,6 +804,18 @@ pub(crate) fn walk_with(
                 continue;
             }
             let edge = &graph.edges[ei];
+            if let Some(ConnectorKind::Motions { joint, .. }) =
+                design.connectors.get(edge.connector).map(|c| c.kind)
+            {
+                if only.is_none() {
+                    deferred.push_back((cur, Some(ei)));
+                    continue;
+                }
+                let spec = &design.mech_joints[joint];
+                if (0..spec.kind.table().motions().len()).any(|i| spec.limit(i).range.is_none()) {
+                    continue;
+                }
+            }
             let ride_edge = design
                 .connectors
                 .get(edge.connector)
@@ -835,7 +848,7 @@ pub(crate) fn walk_with(
             edge_used[ei] = true;
             placements[other] = Some(cur_tf.compose(&rel));
             parent[other] = Some(ei);
-            queue.push_back(other);
+            queue.push_back((other, None));
         }
     }
 
@@ -1816,6 +1829,21 @@ pub(crate) fn connector_frame_diagnostics(
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
         };
+        if let ConnectorKind::Motions { joint, .. } = conn.kind {
+            if solved.placement(e.a).is_none() || solved.placement(e.b).is_none() {
+                let spec = &design.mech_joints[joint];
+                if let Some((_, m)) = spec
+                    .kind
+                    .table()
+                    .motions()
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| spec.limit(*i).range.is_none())
+                {
+                    diags.push(Diagnostic::error(format!("loose part: no other joint decides `{}` of this link. Give it a range or locate the part independently", m.name()), conn.span).with_code("E0636"));
+                }
+            }
+        }
         // A ride's frames are the members' own (its placement is the solved chain's);
         // a ride that cannot be resolved is the ride diagnostics' E0751.
         if !connector_is_located(design, conn) || conn.kind.ride().is_some() {
@@ -2056,6 +2084,30 @@ fn driver_conflict_diagnostic(
     let conn = design.connectors.get(ci)?;
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let spec = design.mech_joints.get(conn.kind.mech_joint()?)?;
+    if matches!(spec.kind, MechKind::Motions(_)) {
+        let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
+        let table = spec.kind.table();
+        let coords = table.read(&wa.inverse().compose(wb))?;
+        for (i, (&x, m)) in coords.iter().zip(table.motions()).enumerate() {
+            if let Some(at) = spec.limit(i).at {
+                let error = if m.angular() {
+                    crate::mechanism::wrap_angle(x - at).abs() > 1e-6
+                } else {
+                    (x - at).abs() > 1e-3
+                };
+                if error {
+                    return Some(
+                        Diagnostic::error(
+                            format!("the pose of `{}` conflicts with this link's loop", m.name()),
+                            spec.span,
+                        )
+                        .with_code("E0776"),
+                    );
+                }
+            }
+        }
+        return None;
+    }
     let at = spec.at?;
     // The coordinate's error: `(W_a·K(at))⁻¹·W_b` is the joint's own motion past its `at`.
     let e = want.inverse().compose(wb);

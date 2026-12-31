@@ -13,6 +13,12 @@ pub enum Motion {
 use Motion::{About, Along};
 
 impl Motion {
+    pub fn named(name: &str) -> Option<Self> {
+        [Along(0), Along(1), Along(2), About(0), About(1), About(2)]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
+
     pub fn angular(self) -> bool {
         matches!(self, About(_))
     }
@@ -82,6 +88,17 @@ pub struct JointTable {
 }
 
 impl MechKind {
+    pub fn link_motions(self) -> Option<String> {
+        let Self::Motions(_) = self else { return None };
+        let table = self.table();
+        let names = table.motions().iter().map(|m| m.name()).collect::<Vec<_>>();
+        Some(if names.is_empty() {
+            "rigid hold".into()
+        } else {
+            names.join(", ")
+        })
+    }
+
     pub fn connector(self, joint: usize) -> ConnectorKind {
         match self {
             Self::Pivot => ConnectorKind::Pivot { joint },
@@ -285,6 +302,27 @@ impl JointTable {
         if det.abs() <= SINGULAR { return None; }
         q.slide = [0,1,2].map(|a| dot(e.trans, cross(axes[(a+1)%3], axes[(a+2)%3]))/det);
         Some(q)
+    }
+
+    /// Unit normal of a held row in the first mate frame, at the relative pose `e`.
+    pub(crate) fn held_axis(self, e: &Transform, i: usize) -> Option<[f64; 3]> {
+        let q = self.local(e)?;
+        let unit = Transform::IDENTITY.rot;
+        if i >= 3 {
+            let ([a, _, _], turns) = self.turn_axes();
+            let axis = unit[i - 3];
+            return Some(if turns == 2 {
+                rotation(a, q.turn[a]).apply_dir(axis)
+            } else {
+                axis
+            });
+        }
+        let mut normal = [0.; 3];
+        for (x, trans) in normal.iter_mut().zip(unit) {
+            *x = self.local(&Transform { trans, ..*e })?.slide[i];
+        }
+        let length = dot(normal, normal).sqrt();
+        (length > SINGULAR).then(|| normal.map(|v| v / length))
     }
 
     pub(crate) fn read(self, e: &Transform) -> Option<Vec<f64>> {
