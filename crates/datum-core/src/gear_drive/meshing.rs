@@ -189,13 +189,13 @@ fn of_gears(
             let more = drive.turned_by_slides(&way.frames, (RUN_OUT_MM, each))?;
             return Some((way.drive, (Slid::Each(each), more)));
         }
-        let slid = match leans(way.drive) == 0.0 {
+        let play = match leans(way.drive) == 0.0 {
             true => [0.0; 2],
             false => rooms.between(way)?.1,
         };
-        let most = slid[0].abs().max(slid[1].abs());
+        let most = play[0].abs().max(play[1].abs());
         let more = most * leans(way.drive).abs() * f64::from(drive.gears[0].teeth) + lag;
-        Some((way.drive, (Slid::Along(slid), more)))
+        Some((way.drive, (Slid::Along(way.with_float(play)), more)))
     });
     let slid: BTreeMap<usize, (Slid, f64)> = slid.collect();
     let more = slid.iter().map(|(&drive, (_, more))| (drive, *more));

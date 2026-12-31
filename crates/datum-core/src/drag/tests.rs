@@ -1402,3 +1402,19 @@ fn pulling_either_jaw_moves_the_other_back() {
         assert!(!machine.let_go(&drag, &moved.pose).other_side);
     }
 }
+
+#[test]
+fn pose_of_rejects_an_unreachable_rack() {
+    let machine = alone(include_str!("../../../../examples/rack_gripper.datum"));
+    let drag = machine.drag();
+    let mut q = drag.home().coordinates.clone();
+    for sign in [-1.0, 1.0] {
+        q[0][0] = sign;
+        let pose = drag.pose_of(&q).expect("at the stops");
+        assert!((pose.coordinates[2][0] - 6.0 * sign).abs() < 1e-9);
+        // 1.01 rad at r = 6 mm asks each jaw for 6.06 mm.
+        q[0][0] = 1.01 * sign;
+        assert!(matches!(drag.pose_of(&q), Err(Refused::NoPose)));
+        assert!(drag.let_go(&q, &BTreeMap::new()).is_err());
+    }
+}

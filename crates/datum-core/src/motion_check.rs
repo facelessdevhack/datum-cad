@@ -149,6 +149,33 @@ pub use springs::SpringRange;
 pub use statics::StaticsRange;
 pub use undecided::Undecided;
 
+/// The analytical travel bound (mm) before the fallback to sampled poses, for kernel tests.
+#[doc(hidden)]
+pub fn test_travel_bound(
+    design: &Design,
+    graph: &AssemblyGraph,
+    boxes: &[Option<BBox>],
+    driver: usize,
+    [moving, fixed]: [usize; 2],
+    [a, b]: [f64; 2],
+) -> Option<f64> {
+    design.mech_joints.get(driver)?;
+    let pose = crate::assembly::solve(design, graph);
+    let path = PathSweep::of_mechanism(
+        design,
+        graph,
+        (&pose.placements, boxes),
+        &pose.coords,
+        (driver, &[driver]),
+        &|_| false,
+        false,
+    );
+    Some(
+        path.between(moving, fixed, path.span(a, b).as_ref())?
+            .travel,
+    )
+}
+
 /// One pair's verdict over one sweep.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairMotion {

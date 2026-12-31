@@ -75,18 +75,21 @@ fn a_jaw_on_a_plain_rail_turns_the_pinion_and_its_finger_meets_the_post() {
     }
 }
 
+include!("../../datum-core/tests/fixtures/jaw_bound.rs");
+
 #[test]
-fn the_second_jaws_peg_hits_a_post_between_the_sixteen_steps() {
-    // Δφ = 2/16 rad gives Δx = 0.75 mm. A pair of 0.2 mm wide tabs
-    // 0.375 mm apart first meet at (0.375 - 0.2) / 6 radians.
+fn the_second_jaws_peg_hits_between_refined_poses() {
+    // At 129 even samples the neighbours are 0 and 1/64 rad. At 1/256 rad
+    // the jaw has gone 6/256 = 0.0234375 mm. Even the midpoint misses:
+    // 0.0234375 > 0.018 mm. Full overlap is 0.018 × 0.5 × 4 = 0.036 mm³.
     let source = include_str!("../../../examples/rack_gripper.datum")
         .replace(
             "fuse(slide_body, rack,",
-            "fuse(slide_body, rack, move(box(0.2mm, 2mm, 2mm), -0.1mm, side * 18mm - 1mm, 5mm),",
+            "fuse(slide_body, rack, move(box(0.018mm, 2mm, 4mm), -0.009mm, side * 18mm - 1mm, 3mm),",
         )
         .replace(
             "fuse(floor, wall,",
-            "fuse(floor, wall, move(box(0.2mm, 0.5mm, 9mm), 0.275mm, -18.8mm, -1mm),",
+            "fuse(floor, wall, move(box(0.018mm, 0.5mm, 9mm), 0.0144375mm, -18.8mm, -1mm),",
         );
     let result = compile(&source);
     assert!(!result.has_errors(), "{:?}", result.diagnostics);
@@ -94,12 +97,16 @@ fn the_second_jaws_peg_hits_a_post_between_the_sixteen_steps() {
     let graph = datum_core::assembly::build_graph(&design);
     let report = check_motion(&design, &graph, &mut OcctBackend::new());
     assert_eq!(report.sweeps.len(), 1);
-    let hit = report.sweeps[0]
+    let sweep = &report.sweeps[0];
+    assert_eq!((sweep.lo, sweep.hi, sweep.samples), (-1.0, 1.0, 129));
+    let hit = sweep
         .pairs
         .iter()
         .find(|p| (p.a, p.b) == (0, 3))
         .expect("base and right jaw");
     assert_eq!(hit.status, Status::Fail, "{hit:?}");
     let angle = hit.at.expect("a place");
-    assert!((6.0 * angle - 0.375).abs() < 0.2, "{angle}");
+    assert!(angle > 0.0 && angle < 1.0 / 128.0);
+    assert!((6.0 * angle - 0.0234375).abs() < 0.018, "{angle}");
+    check_jaw_bound(&design, &graph);
 }

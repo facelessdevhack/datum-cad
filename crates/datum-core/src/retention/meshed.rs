@@ -46,11 +46,11 @@ pub(super) struct Trains {
 pub(crate) struct Rooms(BTreeMap<usize, (usize, OnItsPin)>);
 
 impl Rooms {
-    /// How far (mm) the axes of the two gears of `way` get from where they are drawn, and from where to where the second one
-    /// slides along the first one's `+Z` seen from that one. `None`: it is not shown that they stay on their pins.
+    /// Play on the pins (mm) across the axes and along the first gear's `+Z`, beyond the guide stroke.
+    /// `None`: it is not shown that they stay on their pins.
     pub(crate) fn between(&self, way: &Way) -> Option<(f64, [f64; 2])> {
         let axis = way.frames[0].z_axis();
-        let (mut aside, mut slid) = (0.0, way.height);
+        let (mut aside, mut slid) = (0.0, [0.0; 2]);
         for (j, far) in &way.pivots {
             let (moves, room) = self.0.get(j)?;
             // The way of the side of the second gear along the first one's axis.
@@ -215,12 +215,14 @@ fn off_in(design: &Design, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Op
         let slides = rooms.across(way)?;
         return drive.off_held_across(&way.frames, [&flanks[0], &flanks[1]], way.turn, slides);
     }
-    let (aside, slid) = rooms.between(way)?;
+    let (aside, play) = rooms.between(way)?;
+    let slid = way.with_float(play);
     drive.off_held(
         &way.frames,
         [&flanks[0], &flanks[1]],
         way.turn_slid(drive.gears[0].turn_per_mm(), slid)?,
         (aside, slid),
+        play,
     )
 }
 
@@ -377,4 +379,38 @@ fn in_rack(
         true => InRack::Out,
         false => InRack::Unshown,
     }
+}
+
+#[test]
+fn a_commanded_stroke_is_not_end_float() {
+    use crate::mechanism::gears::tests::wheels;
+    let src = wheels(
+        &[("a", 16, 0.0, 0.0, ""), ("b", 24, 7.5, 20.1, "")],
+        "gear_drive(a, b);",
+    );
+    let design = crate::pipeline::compile(&src).design.expect("gear pair");
+    let graph = crate::assembly::build_graph(&design);
+    let mut way = ways(&design, &graph).remove(0);
+    way.height = [0.0, 3.0];
+    let room = |along| {
+        let mut rooms = Rooms::default();
+        for &(j, member) in &way.pivots {
+            rooms.0.insert(
+                j,
+                (
+                    member,
+                    OnItsPin {
+                        d: [0.0, 0.0, 1.0],
+                        along,
+                        aside: 0.0,
+                    },
+                ),
+            );
+        }
+        rooms.between(&way).expect("both pins").1
+    };
+    // Two pins without play add zero, two with 0.1 mm each side add ±0.2.
+    assert_eq!(room([0.0; 2]), [0.0; 2]);
+    assert_eq!(room([-0.1, 0.1]), [-0.2, 0.2]);
+    assert_eq!(way.with_float(room([-0.1, 0.1])), [-0.2, 3.2]);
 }

@@ -4126,8 +4126,9 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   the machine turns. A joint with an `at` leads, then a pivot with a range. A differential has two that lead.
 - **Axial travel.** A `rail` or `slide` parallel to the shafts can carry a turning gear along its axis.
   The faces must overlap by at least one module or the width of the narrower face, whichever is smaller,
-  over the entire stroke. Moving a helical gear by Δz along its own +Z adds Δz · tan(β) / r radians
-  to its turn with the mate held still. The helix angle β carries its sign.
+  over the entire stroke. When a rack drives the guide, the stroke comes from the train. Datum
+  checks contact ratio and lag at both ends. Moving a helical gear by Δz along its own +Z adds
+  Δz · tan(β) / r radians to its turn, even with its mate fixed to the frame. The helix angle β carries its sign.
 - **`datum check`** compares module, pressure angle and helix angle (gears beside each other: opposite hands; a gear in a ring:
   the same hand), and asks that the axes are parallel and as far apart as the pitch radii say (`center_distance(a, b)`) or up to half a module
   more, in a ring gear up to half a module less (`E0526`); that a tooth stands in a gap (`E0527`, with the turn that is

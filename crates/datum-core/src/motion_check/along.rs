@@ -177,12 +177,12 @@ struct Following<'a> {
 
 impl Following<'_> {
     fn across(&self, span: &Span) -> (f64, f64, f64) {
-        let [a, b] = span
+        let [Some(a), Some(b)] = span
             .from_to
-            .map(|v| self.by.at(self.design, &self.base, Some((self.driver, v))));
-        if !a.is_finite() || !b.is_finite() {
+            .map(|v| self.by.at(self.design, &self.base, Some((self.driver, v))))
+        else {
             return (f64::INFINITY, f64::INFINITY, f64::INFINITY);
-        }
+        };
         let (s, t) = (self.rail.shown(a), self.rail.shown(b));
         let turn = self.rail.frames.0.turning(s, t);
         (
@@ -572,7 +572,10 @@ impl Turned {
         let rate = c.rate(design, self.j, &|s| self.is_still(s))?;
         let spin = Spin::of(k, rate, c.racks.len() > 1);
         Some(match design.mech_joints[self.j].kind {
-            MechKind::Pivot => spin.exactly(c.turns_with(self.j)),
+            MechKind::Pivot => Spin {
+                turns: c.turns_with(self.j),
+                ..spin
+            },
             _ => spin,
         })
     }
@@ -1428,7 +1431,7 @@ fn main() {
             let mut q = crate::mechanism::drawn(&d);
             q[0][0] = s;
             let of = walk.coupling(3);
-            of.expect("a carrier").value(&d, &q).abs()
+            of.expect("a carrier").value(&d, &q).expect("a pose").abs()
         };
         for [from, to] in [[0.0, 80.0], [10.0, 30.0]] {
             // (The path turns one way only.)
@@ -1762,14 +1765,17 @@ fn main() {
         assert!(judge(Some(&bound)).collision.is_some());
     }
 
+    use crate as datum_core;
+    include!("../../tests/fixtures/jaw_bound.rs");
+
     #[test]
     fn a_peg_on_the_second_jaw_hits_between_samples() {
         let d = design_of(include_str!("../../../../examples/rack_gripper.datum"));
         let g = build_graph(&d);
         let (base, coords) = posed(&d, &g, &[]);
         let boxes = vec![block([-30.0; 3], [30.0; 3]); g.parts.len()];
-        // A peg on the second jaw at x = 9 and a post at x = 9.375, radii 0.1.
-        // On the 16 intervals of -1 .. 1 rad, x advances 0.75 mm per interval.
+        // Consecutive samples 0 and 1/64 rad move the jaw 6/64 mm. The post
+        // is at a quarter of that step. Two 0.018 mm tabs clear the midpoint too.
         let path = PathSweep::of_mechanism(
             &d,
             &g,
@@ -1781,14 +1787,16 @@ fn main() {
         );
         let gap = |q| {
             let at = posed(&d, &g, &[(0, 0, q)]).0;
-            let peg = at[3].expect("jaw").apply([9.0, 0.0, 0.0]);
-            (peg[0] - 9.375).abs() - 0.2
+            let peg = at[3].expect("jaw").apply([0.0, -18.5, 5.0]);
+            (peg[0] - 0.0234375).abs() - 0.018
         };
-        let ends = gap(0.0) + gap(0.125);
-        assert!(ends > 0.0 && gap(0.0625) < 0.0);
-        let step = path.span(0.0, 0.125);
+        let end = 1.0 / 64.0;
+        assert!(gap(0.0) > 0.0 && gap(end) > 0.0 && gap(end / 2.0) > 0.0);
+        assert!(gap(end / 4.0) < 0.0);
+        let step = path.span(0.0, end);
         let bound = path.between(3, 0, step.as_ref()).expect("jaw travel");
-        assert!(bound.travel >= 0.75 && ends < bound.travel);
+        check_jaw_bound(&d, &g);
+        assert!(gap(0.0) + gap(end) < bound.travel);
         assert!(path.period(3, 0).is_none());
     }
 

@@ -376,7 +376,9 @@ fn curved_carriage_comes_back_to_the_same_station() {
             back.coords
         );
     }
-    assert!(!pose(ties.pivot, 100.0).converged);
+    let invalid = pose(ties.pivot, 100.0);
+    assert!(!invalid.converged);
+    assert!(invalid.coords.iter().flatten().all(|v| v.is_finite()));
 }
 
 #[test]
@@ -431,18 +433,21 @@ fn two_modules_on_one_shaft_use_their_own_radii() {
     assert!((at[3].trans[0] - 8.25).abs() < 1e-9);
 }
 
-#[test]
-fn different_radii_on_the_same_side_lock_one_carriage() {
-    let source = compound()
+fn stacked_jaw() -> String {
+    compound()
         .replace("(-8.45mm, 10mm), (1, 0)", "(8.45mm, 10mm), (-1, 0)")
         .replace("let axle =", "let jaw = fuse(upper, lower); let axle =")
         .replace("provide(upper.a", "provide(jaw.a")
-        .replace("upper, lower);\n}", "jaw);\n}");
-    let source = source
+        .replace("upper, lower);\n}", "jaw);\n}")
         .lines()
         .filter(|l| !l.contains("provide(base.b,"))
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+#[test]
+fn different_radii_on_the_same_side_lock_one_carriage() {
+    let source = stacked_jaw();
     let why = refused(&source, "E0529").message;
     assert!(why.contains("jaw") && why.contains("pinion"), "{why}");
 }
@@ -454,4 +459,115 @@ fn a_rack_can_end_before_its_rails_stop() {
     let source = pushed("rail(a, b, -30mm, 30mm);")
         .replace("hole(station(8))));", "hole(station(8))), -1rad, 1rad);");
     placed(&source);
+}
+
+#[test]
+fn the_shaft_drives_two_equal_racks_on_a_single_jaw() {
+    // The gears are at different heights, both on +Y. 6 mm × 0.5 rad = 3 mm to -X.
+    let src = stacked_jaw()
+        .replace("1.375mm", "1mm")
+        .replace(
+            "(8.45mm, 10mm), (-1, 0), station(2.5)",
+            "(6.2mm, 10mm), (-1, 0), 5mm",
+        )
+        .replace("axle));", "axle), -1rad, 1rad, 0.5rad);")
+        .replace("-6mm, 6mm, -6mm", "-6mm, 6mm");
+    let at = placed(&src);
+    assert!((at[2].trans[0] + 3.0).abs() < 1e-9);
+}
+
+fn axial_jaw(order: [usize; 5], stroke: &str, pivot: &str) -> String {
+    let src = pushed("AXIAL").replace(
+        "hole(station(8))));",
+        &format!("hole(station(8))), {pivot});"),
+    );
+    let input = src
+        .lines()
+        .find(|line| line.contains("pivot(provide(base.post"))
+        .expect("rack pivot");
+    let calls = [
+        format!("rail(a, b, {stroke});"),
+        "pivot(provide(base.first, Seat { d: 4mm }, x), provide(first.h, Seat { d: 4.6mm }, x), -1rad, 1rad);".into(),
+        "pivot(provide(jaw.mid, Seat { d: 4mm }, y), provide(mid.h, Seat { d: 4.6mm }, y));".into(),
+        "pivot(provide(jaw.last, Seat { d: 4mm }, z), provide(last.h, Seat { d: 4.6mm }, z));".into(),
+        input.into(),
+    ];
+    let joins = order.map(|i| calls[i].as_str()).join("\n");
+    let more = format!("
+    let x = along(0mm, 0mm, 0mm);
+    let y = along(0mm, 0mm, -20.1mm);
+    let z = along(0mm, 0mm, -40.2mm);
+    let first = rotate(helical_gear(1mm, 16, 20deg, 6mm, -15deg), 0, 1, 0, 90deg);
+    let mid = move(rotate(rotate(helical_gear(1mm, 24, 20deg, 6mm, 15deg), 0, 0, 1, 7.5deg), 0, 1, 0, 90deg), 0mm, 0mm, -20.1mm);
+    let last = move(rotate(helical_gear(1mm, 16, 20deg, 6mm, -15deg), 0, 1, 0, 90deg), 0mm, 0mm, -40.2mm);
+    {joins}
+    gear_drive(first, mid);
+    gear_drive(mid, last);
+    ");
+    src.replace(input, "").replace("AXIAL", &more).replace(
+        "assembly(base, jaw, pinion)",
+        "assembly(base, jaw, pinion, first, mid, last)",
+    )
+}
+
+#[test]
+fn a_rack_drives_a_helical_stage_in_every_declaration_order() {
+    // -0.6 rad on r=5 gives +3 mm. At r=12 the added turn is 3 tan(15°)/12.
+    // The 16-tooth wheel behind it turns -24/16 of that.
+    let turn = 3.0 * 15f64.to_radians().tan() / 12.0;
+    // All 5! orders of the input pivot, rail and three gear pivots.
+    for mut n in 0..120 {
+        let mut order = [0, 1, 2, 3, 4];
+        for size in (2..=5).rev() {
+            order.swap(n % size, size - 1);
+            n /= size;
+        }
+        let joint = |i| order.iter().position(|&j| j == i).expect("joint");
+        let src = axial_jaw(order, "-4mm, 4mm", "-0.6rad, 0.6rad, 0rad");
+        let out = compile(&src);
+        assert!(out.accepted(), "{:?}", out.diagnostics);
+        let d = out.design.expect("design");
+        let g = build_graph(&d);
+        let pose = datum_core::mechanism::solve_pose(&d, &g, &[(joint(4), 0, -0.6)]);
+        let at = |i| pose.coords[joint(i)][0];
+        assert!(
+            pose.converged
+                && (at(0) - 3.0).abs() < 1e-9
+                && (at(2) - turn).abs() < 1e-9
+                && (at(3) + 1.5 * turn).abs() < 1e-9,
+            "{order:?}: {:?}",
+            pose.coords
+        );
+    }
+}
+
+#[test]
+fn the_axial_stroke_is_the_way_of_the_rack() {
+    // ±0.4 rad on r=5 means ±2 mm, leaving 4 mm of the 6 mm faces.
+    let source = axial_jaw([4, 0, 1, 2, 3], "-10mm, 10mm", "-0.4rad, 0.4rad, 0.2rad");
+    placed(&source);
+    let why = refused(&source.replace("0.4rad", "1.1rad"), "E0526").message;
+    assert!(why.contains("0.5000mm"), "{why}");
+}
+
+#[test]
+fn a_rack_driven_guides_turns_reach_the_next_gear() {
+    let source = axial_jaw([3, 2, 1, 0, 4], "-4mm, 4mm", "-0.6rad, 0.6rad, 0rad");
+    let d = compile(&source).design.expect("gear train");
+    let g = build_graph(&d);
+    let ratios = datum_core::gear_drive::turns_with(&d, &g);
+    // Input 4 gives -5 mm/rad. Pivot 1 turns by tan(15°)/12 per mm.
+    // The following pivot 0 turns -24/16 times as far.
+    let middle = -5.0 * 15f64.to_radians().tan() / 12.0;
+    for (j, want) in [(0, -1.5 * middle), (1, middle)] {
+        let turns = ratios
+            .iter()
+            .find(|r| r.0 == 4)
+            .and_then(|r| r.1.iter().find(|t| t.0 == j));
+        assert!(
+            turns.is_some_and(|t| (t.1 - want).abs() < 1e-10),
+            "{ratios:?}"
+        );
+    }
+    assert!(ratios.iter().all(|(j, _)| *j != 3));
 }

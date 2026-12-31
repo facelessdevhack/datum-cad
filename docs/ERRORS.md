@@ -5038,8 +5038,8 @@ whole number of tooth pitches a lap, or give the mesh more backlash; emit the tr
 most, with more teeth than the gear in it), both with the same module and pressure angle (on crossed shafts: across the teeth, see below). A solid that is CUT with a gear
 is no ring gear (draw it with `ring_gear`), and a gear made of turned copies of itself is refused as well (use `backlash`).
 A guide between the gears may carry one gear along its shaft. The same minimum face
-overlap must hold at both ends of that travel. Shorten the stroke or increase the face width
-if the message gives less overlap there.
+overlap and the limit on lag must hold at both ends of that travel. When the teeth lose
+contact there, shorten the driving stroke or increase the face width.
 On the assembled pose the axes are parallel, as far apart as the two pitch radii or up to half a module more (in a ring
 gear: as their difference, or up to half a module less), the faces share at least a module of width (or the narrower
 face), and each gear sits on the axis of its own `pivot`, both pivots on one part, or on parts that are fixed to each
@@ -5184,6 +5184,8 @@ how a pinion rolls. Together they ask for something that cannot be:
   teeth, or take one pair apart.
 - `the other poses and racks of the train turn a pivot to 12.000°, but its at says 30.000°`. **Fix:** drop that
   `at`, or give it the angle that is named.
+- If the axial guide of a helical gear is driven by a rack that depends on the same gear's
+  turn, datum cannot establish the travel around that loop. Give the guide an independent drive.
 - `the tooth counts of this train multiply past what is worked out exactly`. **Fix:** fewer pairs in one train.
 
 The span identifies a `gear_drive` or `rack_drive` involved. Labels identify the others. Trains that have no

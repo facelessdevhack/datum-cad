@@ -11,7 +11,7 @@ use super::{CLOSED_MM, DEPENDENT, RANGE_SLACK};
 use crate::assembly::AssemblyGraph;
 use crate::ir::{Design, MechKind};
 use crate::joints::{JointSource, SetBy};
-use crate::mechanism::{coordinate_count, wrap_angle, EdgeMotion, FastWalk, FD_STEP};
+use crate::mechanism::{coordinate_count, wrap_angle, EdgeMotion, FastWalk};
 
 /// What all movement costs beside the distance to the pointer, so that no more moves than has to.
 const MOVE_COST: f64 = 1e-6;
@@ -87,7 +87,7 @@ impl Drag {
             design: free,
             walk,
         };
-        drag.home = drag.pose(drag.home.coordinates.clone(), None);
+        drag.home = drag.pose(drag.home.coordinates.clone(), None)?;
         drag.turn_followers_home();
         for (read, given) in drag.home.coordinates.iter_mut().zip(&drag.given) {
             // A joint that closes a loop was read from its frames, not to the last digit.
@@ -504,14 +504,14 @@ impl Drag {
             };
             let per_row = freedom * back;
             let mut moves: BTreeMap<usize, DMatrix<f64>> = BTreeMap::new();
-            self.each_nudged(pose, unknowns, |k, nudged| {
+            self.each_nudged(pose, unknowns, |k, nudged, by| {
                 for &e in &unknowns.reach[k].edges {
                     let m = self.walk.tree[e].child;
                     let (Some(Some(was)), Some(Some(is))) = (pose.members.get(m), nudged.get(m))
                     else {
                         continue;
                     };
-                    let slope = |is: f64, was: f64| (is - was) / FD_STEP / unknowns.weight[k];
+                    let slope = |is: f64, was: f64| (is - was) / by / unknowns.weight[k];
                     let moved =
                         (moves.entry(m)).or_insert_with(|| DMatrix::zeros(12, unknowns.len()));
                     for i in 0..3 {

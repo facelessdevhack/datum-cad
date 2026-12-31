@@ -1252,7 +1252,7 @@ impl<'a> Run<'a> {
             *q.get_mut(r.joint)? = vec![at];
         }
         for t in &self.turning {
-            let turn = (t.by.follower, t.by.value(self.design, &q));
+            let turn = (t.by.follower, t.by.value(self.design, &q)?);
             let hub = self.across(&p, t.pivot, t.post, turn)?;
             let turned = hub.compose(&self.now.placement(t.hub)?.inverse());
             for ((at, now), _) in p.iter_mut().zip(now).zip(&t.body).filter(|(_, b)| **b) {

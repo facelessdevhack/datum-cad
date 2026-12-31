@@ -984,7 +984,13 @@ fn the_halves_of_a_herringbone_gear_have_to_agree() {
 /// `aside` mm from where they are drawn and the second one from `slid[0]` to `slid[1]` mm higher.
 fn off_by(of: &GearDrive, frames: &[Transform; 2], aside: f64, slid: [f64; 2]) -> Option<f64> {
     let whole = of.gears.map(|g| Flanks::drawn(&g));
-    let off = of.off_held(frames, [&whole[0], &whole[1]], [-0.5, 0.5], (aside, slid));
+    let off = of.off_held(
+        frames,
+        [&whole[0], &whole[1]],
+        [-0.5, 0.5],
+        (aside, slid),
+        slid,
+    );
     Some((off? / f64::from(of.gears[1].teeth)).to_degrees())
 }
 
@@ -1231,6 +1237,7 @@ fn a_gear_lags_by_the_stretch_without_contact() {
             [&turned[0], &turned[1]],
             [-0.5, 0.5],
             (0.0, [0.0; 2]),
+            [0.0; 2],
         );
         off.map(|off| (off / 18.0).to_degrees())
     };

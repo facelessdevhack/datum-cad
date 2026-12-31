@@ -695,7 +695,9 @@ impl FastWalk {
             q
         } else {
             let mut c = q.to_vec();
-            self.couple(design, &mut c);
+            if self.couple(design, &mut c).is_none() {
+                return vec![None; self.n];
+            }
             coupled = c;
             &coupled[..]
         };
@@ -709,14 +711,13 @@ impl FastWalk {
         self.couplings.iter().find(|c| c.follower == joint)
     }
 
-    /// Set each follower coordinate in `q`.
-    pub(crate) fn couple(&self, design: &Design, q: &mut [Vec<f64>]) {
+    /// None if any follower cannot reach its position. The caller must discard that pose.
+    pub(crate) fn couple(&self, design: &Design, q: &mut [Vec<f64>]) -> Option<()> {
         for c in &self.couplings {
-            let turn = c.value(design, q);
-            if let Some(slot) = q.get_mut(c.follower).and_then(|v| v.first_mut()) {
-                *slot = turn;
-            }
+            let value = c.value(design, q)?;
+            *q.get_mut(c.follower)?.first_mut()? = value;
         }
+        Some(())
     }
 
     /// Place one tree edge's child from its parent's placement in `p` (left unplaced when
@@ -873,7 +874,7 @@ impl FastWalk {
         if self
             .couplings
             .iter()
-            .any(|c| c.inverse.is_some() && !c.value(design, q).is_finite())
+            .any(|c| c.inverse.is_some() && c.value(design, q).is_none())
         {
             return f64::INFINITY;
         }
@@ -899,7 +900,10 @@ impl FastWalk {
             }
             for c in &self.couplings {
                 let stands = read.get(c.follower).and_then(|v| v.first().copied());
-                let delta = c.value(design, &read) - stands.unwrap_or(f64::NAN);
+                let Some((requested, actual)) = c.value(design, &read).zip(stands) else {
+                    return f64::INFINITY;
+                };
+                let delta = requested - actual;
                 let turn = if c.inverse.is_some() {
                     delta
                 } else {
@@ -925,15 +929,25 @@ impl FastWalk {
         ((j, c), reach, by): ((usize, usize), &CoordinateReach, f64),
         (p0, p): (&[Option<Transform>], &mut [Option<Transform>]),
         seen: impl FnOnce(&[Option<Transform>]),
-    ) {
+    ) -> bool {
         let Some(slot) = q.get_mut(j).and_then(|v| v.get_mut(c)) else {
-            return;
+            return false;
         };
         let saved = *slot;
         *slot = saved + by;
-        self.couple(design, q);
+        let mut coupled;
+        let moved = if self.couplings.is_empty() {
+            &q[..]
+        } else {
+            coupled = q.to_vec();
+            if self.couple(design, &mut coupled).is_none() {
+                q[j][c] = saved;
+                return false;
+            }
+            &coupled[..]
+        };
         for &e in &reach.edges {
-            Self::place_edge(design, &self.tree[e], q, &[], p);
+            Self::place_edge(design, &self.tree[e], moved, &[], p);
         }
         seen(p);
         for &e in &reach.edges {
@@ -941,7 +955,7 @@ impl FastWalk {
             p[child] = p0[child];
         }
         q[j][c] = saved;
-        self.couple(design, q);
+        true
     }
 }
 
@@ -2108,8 +2122,7 @@ fn geometric_pose(
     }
 
     // From a pose that does not close nothing can be followed: from the drawn one, then.
-    let closed = leg.closes(&built);
-    walk.couple(design, &mut built);
+    let closed = leg.closes(&built) && walk.couple(design, &mut built).is_some();
     let mut from = if closed { built } else { drawn };
     let mut to = if closed { from.clone() } else { to };
     let tree = from.clone();

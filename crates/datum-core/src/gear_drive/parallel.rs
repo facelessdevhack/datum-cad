@@ -123,14 +123,39 @@ impl GearDrive {
         None
     }
 
+    fn contact_misfit(&self, distance: f64, overlap: f64) -> Option<String> {
+        let far = distance + self.apart() * RUN_OUT_MM;
+        let ratio = self.contact_ratio(far, overlap);
+        if ratio < 1.0 && self.lag_drawn(far, overlap).is_none() {
+            let (way, back) = match self.apart() < 0.0 {
+                false => ("farther apart", "closer"),
+                true => ("closer", "farther apart"),
+            };
+            return Some(format!(
+                "the next pair of teeth meets only after the last one has let go (contact ratio \
+                 {ratio:.3} with the axes {RUN_OUT_MM}mm {way}, which a pivot beside the axis of its gear \
+                 can do in a turn). With at least 1 the gears turn each other evenly, below that the edges of the tips have \
+                 to push on, and here the driven gear lags by more than {:.4}mm (0.02 modules) before they do. Move the axes \
+                 {back}, or take more teeth",
+                MOST_LAG * self.form().0
+            ));
+        }
+        None
+    }
+
     /// The second gear's axial displacement along the first gear's +Z, in mm.
     pub(crate) fn axial_misfit(&self, frames: &[Transform; 2], height: [f64; 2]) -> Option<String> {
+        let distance = self.geometry(frames).distance;
         height.into_iter().find_map(|by| {
             let mut facing = self.facing(frames);
             facing.along += by;
             let [low, high] = self.common(&facing);
-            self.short_face(high - low)
-                .map(|why| format!("at the end of the axial travel {why}"))
+            let overlap = high - low;
+            self.short_face(overlap)
+                .or_else(|| self.contact_misfit(distance, overlap))
+                .map(|why| {
+                    format!("at the end of the axial travel ({by:.4}mm from this pose) {why}")
+                })
         })
     }
 
@@ -339,24 +364,8 @@ pub(super) fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<Misfit> {
             ),
         ));
     }
-    let far = g.distance + drive.apart() * RUN_OUT_MM;
-    let ratio = drive.contact_ratio(far, g.overlap);
-    if ratio < 1.0 && drive.lag_drawn(far, g.overlap).is_none() {
-        let (way, back) = match drive.apart() < 0.0 {
-            false => ("farther apart", "closer"),
-            true => ("closer", "farther apart"),
-        };
-        return Some((
-            "E0526",
-            format!(
-                "{distance}: the next pair of teeth meets only after the last one has let go (contact ratio \
-                 {ratio:.3} with the axes {RUN_OUT_MM}mm {way}, which a pivot beside the axis of its gear \
-                 can do in a turn). With at least 1 the gears turn each other evenly, below that the edges of the tips have \
-                 to push on, and here the driven gear lags by more than {:.4}mm (0.02 modules) before they do. Move the axes \
-                 {back}, or take more teeth",
-                MOST_LAG * m
-            ),
-        ));
+    if let Some(why) = drive.contact_misfit(g.distance, g.overlap) {
+        return Some(("E0526", format!("{distance}: {why}")));
     }
     if let Some(why) = drive.short_face(g.overlap) {
         return Some(("E0526", why));
@@ -770,13 +779,15 @@ impl GearDrive {
 
     /// As [`Self::off_drawn`], for the finished gears while the first one turns over `turn`, the axes get up to `aside`
     /// mm from where they are drawn and the second gear stands from `slid[0]` to `slid[1]` mm higher along the first
-    /// one's `+Z`. `None`: it is not shown that their teeth hold each other all the while.
+    /// one's `+Z`. Only the end float `play` adds uncertainty to the tooth equation.
+    /// `None`: it is not shown that their teeth hold each other all the while.
     pub(crate) fn off_held(
         &self,
         frames: &[Transform; 2],
         flanks: [&Flanks; 2],
         turn: [f64; 2],
         (aside, slid): (f64, [f64; 2]),
+        play: [f64; 2],
     ) -> Option<f64> {
         let Slack { lag, gap } = self.slack(frames, flanks, Some(turn), (aside, slid))?;
         let gap = gap.map_or(0.0, |gap| gap.pitches);
@@ -786,7 +797,7 @@ impl GearDrive {
             true => 0.0,
             false => (0.45 - g.backlash / (PI * g.module)).max(0.0),
         });
-        let slides = slid[0].abs().max(slid[1].abs());
+        let slides = play[0].abs().max(play[1].abs());
         (gap <= thick.fold(f64::INFINITY, f64::min)).then(|| {
             let sits = self.geometry(frames);
             self.off(&sits, aside, slides) + (gap * TAU).max(self.as_turn(lag, sits.distance))
