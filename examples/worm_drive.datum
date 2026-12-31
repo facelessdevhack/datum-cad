@@ -51,7 +51,7 @@ fn winch() -> Part {
     // The housing: a round room for the wheel and one across it for the worm, whose end at +X is open.
     let walls = fuse(post(57mm, -13.6mm, 13.6mm), move(box(38mm, 30mm, 27.2mm), -15.4mm, -45mm, -13.6mm),
                      move(box(57mm, 28.5mm, 27.2mm), -28.5mm, 0mm, -13.6mm));
-    let room = fuse(post(50mm, -10.6mm, 14mm), move(box(22mm, 24mm, 24.6mm), -9.4mm, -41.5mm, -10.6mm),
+    let room = fuse(post(50mm, -10.6mm, 14mm), move(box(22mm, 24.2mm, 24.6mm), -9.4mm, -41.7mm, -10.6mm),
                     on_worm(post(8.2mm, -16mm, 0mm)), on_worm(post(21mm, 0mm, 23mm)));
     let housing = fuse(cut(walls, room), post(18mm, -11mm, -4.4mm), post(8mm, -5mm, 7.6mm));
 
