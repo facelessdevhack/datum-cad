@@ -281,7 +281,7 @@ impl Sweep {
     }
 
     /// mm in space.
-    fn length(&self, c: &Chain) -> f64 {
+    pub(super) fn length(&self, c: &Chain) -> f64 {
         let k = &self.curves[c.curve];
         let mut long = 0.0;
         let mut p = self.curve_point(k, c.ta);
@@ -402,9 +402,8 @@ impl Sweep {
     fn is_one_line(&self, [q, r]: [usize; 2], m: usize) -> bool {
         let behind = |h: usize| {
             let c = &self.chains[h / 2];
-            c.kind == Kind::Wall
-                && (h & 1 == 0) != c.inside_left
-                && self.left_end(h, m).o.k.is_none()
+            let side = c.flat.map_or_else(|| self.left_end(h, m).o, |s| s[h & 1]);
+            c.kind == Kind::Wall && (h & 1 == 0) != c.inside_left && side.k.is_none()
         };
         // Only a recessed strip between two projected borders. A face's own edge or a ridge must stay.
         let room = if self.options.grown && behind(q) && behind(r) {
@@ -1185,6 +1184,11 @@ mod tests {
         };
         let mut s = recess(1e-6, 2e-6);
         assert!(s.is_one_line([0, 3], 0));
+        let mut sides = s.chains[0].e[0].map(|e| e.o);
+        sides[0].k = Some(0);
+        s.chains[0].flat = Some(sides);
+        assert!(!s.is_one_line([0, 3], 0));
+        s.chains[0].flat = None;
         s.chains[0].inside_left = true;
         assert!(!s.is_one_line([0, 3], 0));
         assert!(!recess(1e-5, 1e-4).is_one_line([0, 3], 0));

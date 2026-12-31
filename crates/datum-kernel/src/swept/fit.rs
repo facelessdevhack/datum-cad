@@ -380,9 +380,9 @@ impl Sweep {
         let c = &self.chains[i];
         c.drawn != Some((c.ta, c.tb))
             || (c.kind == Kind::Wall
-                && self
-                    .reversed_at_tip(i)
-                    .is_some_and(|reversed| c.flat.is_some() || reversed))
+                && self.table.tip_height(i, c.m).is_some_and(|h| {
+                    c.flat.is_some() || (c.split.is_none() && Self::reversed_at_tip(c, h))
+                }))
             || self
                 .ends_of(i)
                 .into_iter()
@@ -464,10 +464,8 @@ impl Sweep {
     }
 
     /// Whether the order of the borders disagrees with the open end of a tapered wall.
-    fn reversed_at_tip(&self, i: usize) -> Option<bool> {
-        let c = &self.chains[i];
-        let height = self.table.tip_height(i, c.m)?;
-        Some((height > 0.0) != (c.inside_left == (c.m == 1)))
+    fn reversed_at_tip(c: &Chain, height: f64) -> bool {
+        (height > 0.0) != (c.inside_left == (c.m == 1))
     }
 
     fn draw_wall(&self, i: usize, r: &mut Chain) -> Step {
@@ -508,18 +506,22 @@ impl Sweep {
         let (mut ge, mut gf) = (front(1.0)?, behind(1.0)?);
         // Where the two leave one point in nearly the same direction they are closer than they are exact: they must not
         // cross for that.
-        let reversed = self.reversed_at_tip(i);
+        let height = self.table.tip_height(i, m);
+        let reversed = height.map(|h| Self::reversed_at_tip(c, h));
+        let tall = height.is_some_and(|h| h.abs() > self.length(c));
         let order = |a: &Fitted, b: &Fitted| {
             let (lo, hi) = if m == 0 { (a, b) } else { (b, a) };
-            let head = reversed.unwrap_or_else(|| self.stands_on_its_head(lo, hi));
-            (
-                head,
-                if head {
-                    crossing(hi, lo)
-                } else {
-                    crossing(lo, hi)
-                },
-            )
+            let head = reversed
+                .filter(|_| tall)
+                .unwrap_or_else(|| self.stands_on_its_head(lo, hi));
+            let (lo, hi) = if head { (hi, lo) } else { (lo, hi) };
+            let meet = crossing(lo, hi);
+            // A crossing confined to one end does not reverse a long wall.
+            if reversed == Some(!head) && meet.is_some() && meet == end_on_wall(lo) {
+                (!head, crossing(hi, lo))
+            } else {
+                (head, meet)
+            }
         };
         let mut finer = 1.0;
         let (mut head, mut meet) = order(&ge, &gf);

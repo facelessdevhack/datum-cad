@@ -1023,6 +1023,54 @@ mod tests {
     }
 
     #[test]
+    fn a_crossing_near_the_open_end_keeps_the_order_in_the_middle() -> super::super::Step {
+        let (w, h) = (0.04, -1e-5);
+        let mut s = tapered_wall(w, h);
+        let poles = [(0.0, h), (w / 2.0, 0.01), (w, 0.0)]
+            .into_iter()
+            .flat_map(|(x, z)| [-1.0, 1.0].map(|y| Pnt::new(x, y, z)))
+            .collect::<Vec<_>>();
+        let top = occt_geom::BSplineSurface::new(
+            &poles,
+            2,
+            &[0.0, w],
+            &[-1.0, 1.0],
+            &[3, 3],
+            &[2, 2],
+            2,
+            1,
+            false,
+            false,
+        )?;
+        let face = &mut s.faces[1];
+        face.s = Arc::new(top.into());
+        face.u0 = 0.0;
+        face.su0 = 0.0;
+        face.u1 = w;
+        face.su1 = w;
+        face.uv = vec![
+            Pnt2d::new(0.0, -1.0),
+            Pnt2d::new(w, -1.0),
+            Pnt2d::new(w, 1.0),
+            Pnt2d::new(0.0, 1.0),
+        ];
+        face.p = face.uv.iter().map(|&q| face.at(q)).collect();
+        face.t0 = vec![[0, 1, 2], [0, 2, 3]];
+        face.g = face
+            .uv
+            .iter()
+            .map(|q| face.normal_z(q.x(), q.y()))
+            .collect();
+        face.sn = vec![-1; 4];
+        s.make_locator();
+        s.geometry()?;
+        let c = &s.chains[0];
+        assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
+        assert!(c.inside_left && c.flat.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_projected_border_remains_on_its_sheet_until_the_corners_are_known() -> super::super::Step {
         use super::super::{fit::stretch, CurveSide};
         let (w, h) = (2e-6, 0.02);
