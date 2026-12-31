@@ -146,7 +146,7 @@ impl Loop {
     }
 
     /// The loop with every point put through `to`, which moves or scales.
-    fn mapped(&self, to: impl Fn((f64, f64)) -> (f64, f64) + Copy) -> Loop {
+    pub(crate) fn mapped(&self, to: impl Fn((f64, f64)) -> (f64, f64) + Copy) -> Loop {
         Loop {
             vertices: self
                 .vertices
@@ -180,8 +180,18 @@ impl Loop {
 }
 
 impl Edge {
+    pub(crate) fn reversed(self) -> Edge {
+        match self {
+            Edge::Cubic { first, second } => Edge::Cubic {
+                first: second,
+                second: first,
+            },
+            same => same,
+        }
+    }
+
     /// The same edge with every point it holds put through `f`.
-    fn map(self, f: impl Fn((f64, f64)) -> (f64, f64)) -> Edge {
+    pub(crate) fn map(self, f: impl Fn((f64, f64)) -> (f64, f64)) -> Edge {
         match self {
             Edge::Line => Edge::Line,
             Edge::Arc { through } => Edge::Arc {
@@ -258,14 +268,7 @@ impl Curve {
 
     /// The same curve from its other end.
     pub fn turned(&self) -> Curve {
-        let edge = match self.edge {
-            Edge::Cubic { first, second } => Edge::Cubic {
-                first: second,
-                second: first,
-            },
-            same => same,
-        };
-        Curve::new(self.to, edge, self.from)
+        Curve::new(self.to, self.edge.reversed(), self.from)
     }
 
     /// The curve as a cubic Bézier curve; not for an arc.

@@ -32,9 +32,11 @@
 //! Whether two gears roll on each other without digging in: [`roll`]. The screw that turns a helical gear: [`worm`].
 
 pub mod roll;
+pub mod smooth;
 pub mod worm;
 
 use crate::ir::ShapeKind;
+use crate::text::{Area, Edge, Loop, LoopVertex};
 use std::f64::consts::PI;
 
 /// The involute function `inv(a) = tan(a) − a`.
@@ -342,6 +344,19 @@ impl GearTeeth {
         self.opening_round(self.teeth)
     }
 
+    pub(crate) fn opening_with<T>(&self, outline: T) -> Opening<T> {
+        let past = self.past();
+        let height = self.width + 2.0 * past;
+        let per_mm = self.twist() / self.width;
+        Opening {
+            outline,
+            height,
+            twist: per_mm * height,
+            foot: -past,
+            turn: -per_mm * past,
+        }
+    }
+
     /// How far (mm) the cutter of a ring reaches past each of its faces.
     fn past(&self) -> f64 {
         (0.1 * self.width).max(1.0)
@@ -350,9 +365,8 @@ impl GearTeeth {
     /// The copies of its outline that it is built from, one above the other. `None`: it is not twisted.
     fn copies(&self) -> Option<Copies> {
         let (foot, height, turn, twist) = if self.ring {
-            let past = self.past();
-            let (height, per_mm) = (self.width + 2.0 * past, self.twist() / self.width);
-            (-past, height, -per_mm * past, per_mm * height)
+            let tool = self.opening_with(());
+            (tool.foot, tool.height, tool.turn, tool.twist)
         } else {
             (0.0, self.width, 0.0, self.twist())
         };
@@ -440,24 +454,14 @@ impl GearTeeth {
     }
 
     fn opening_round(&self, drawn: u32) -> Opening {
-        let past = self.past();
-        let height = self.width + 2.0 * past;
-        let per_mm = self.twist() / self.width;
-        let twist = per_mm * height;
-        let layers = layers(twist);
+        let mut tool = self.opening_with(self.ring_outline(drawn));
         // Half way between two copies of the outline the walls stand this much nearer to the axis.
-        let nearer = (twist / layers / 2.0).cos();
-        Opening {
-            outline: self
-                .ring_outline(drawn)
-                .into_iter()
-                .map(|(x, y)| (x / nearer, y / nearer))
-                .collect(),
-            height,
-            twist,
-            foot: -past,
-            turn: -per_mm * past,
+        let nearer = (tool.twist / layers(tool.twist) / 2.0).cos();
+        for (x, y) in &mut tool.outline {
+            *x /= nearer;
+            *y /= nearer;
         }
+        tool
     }
 }
 
@@ -582,8 +586,8 @@ impl AnyGear {
 /// The teeth and the hole of a ring gear as one body: `outline` drawn up by `height` and turned by `twist` on the way,
 /// its lower end at `z = foot` turned by `turn` (mm, rad).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Opening {
-    pub outline: Vec<(f64, f64)>,
+pub struct Opening<T = Vec<(f64, f64)>> {
+    pub outline: T,
     pub height: f64,
     pub twist: f64,
     pub foot: f64,
@@ -666,6 +670,66 @@ fn drawn_flank(r: &GearRadii, pressure_angle: f64, half_pitch: f64, outside: boo
 
 fn polar(rad: f64, a: f64) -> (f64, f64) {
     (rad * a.cos(), rad * a.sin())
+}
+
+/// The angle unwound from the base circle at this radius (rad).
+fn roll_angle(base: f64, radius: f64) -> f64 {
+    ((radius / base).powi(2) - 1.0).max(0.0).sqrt()
+}
+
+/// Point on a flank from its signed unwinding angle. Positive below +X.
+fn involute_point(base: f64, at_base: f64, t: f64) -> (f64, f64) {
+    let (sin, cos) = (at_base + t).sin_cos();
+    (base * (cos + t * sin), base * (sin - t * cos))
+}
+
+/// The flank below +X, going outwards, mirrored across the tooth centre
+/// and repeated around the wheel. A zero-width root land has no arc.
+fn tooth_section(
+    teeth: u32,
+    flank: &[LoopVertex],
+    tip: (f64, f64),
+    outer: f64,
+    inner: Option<f64>,
+) -> Area {
+    let mirror = |(x, y): (f64, f64)| (x, -y);
+    let mut tooth = flank.to_vec();
+    tooth.push(LoopVertex {
+        at: tip,
+        edge: Edge::Arc {
+            through: (outer, 0.0),
+        },
+    });
+    let mut before = tip;
+    for corner in flank.iter().rev() {
+        tooth.push(LoopVertex {
+            at: mirror(before),
+            edge: corner.edge.reversed().map(mirror),
+        });
+        before = corner.at;
+    }
+    let half = PI / f64::from(teeth);
+    if let Some(inner) = inner {
+        tooth.push(LoopVertex {
+            at: mirror(before),
+            edge: Edge::Arc {
+                through: polar(inner, half),
+            },
+        });
+    }
+    let tooth = Loop { vertices: tooth };
+    let vertices = (0..teeth).flat_map(|k| {
+        let (sin, cos) = (std::f64::consts::TAU * f64::from(k) / f64::from(teeth)).sin_cos();
+        tooth
+            .mapped(|(x, y)| (cos * x - sin * y, sin * x + cos * y))
+            .vertices
+    });
+    Area {
+        outer: Loop {
+            vertices: vertices.collect(),
+        },
+        holes: Vec::new(),
+    }
 }
 
 /// The first `drawn` of `teeth` teeth that point outward from `r.dedendum` to `r.addendum` as a CCW outline, closed where

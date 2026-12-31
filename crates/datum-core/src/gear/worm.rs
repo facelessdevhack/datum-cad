@@ -8,7 +8,7 @@
 
 use super::{inv, GearRadii, GearTeeth, LEAST_MM};
 use crate::ir::ShapeKind;
-use crate::text::{Area, Edge, Loop, LoopVertex};
+use crate::text::{Area, Edge, LoopVertex};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// The most starts of a worm.
@@ -143,17 +143,14 @@ impl Worm {
 
     fn section_between(&self, r: GearRadii) -> Area {
         // Where the involute of the base circle is, by the angle that its thread has rolled off.
-        let rolled = |radius: f64| ((radius / r.base).powi(2) - 1.0).max(0.0).sqrt();
-        let [from, to] = [r.base.max(r.dedendum), r.addendum].map(rolled);
+        let [from, to] =
+            [r.base.max(r.dedendum), r.addendum].map(|radius| super::roll_angle(r.base, radius));
         // (Where the flank begins on the base circle it bends the most.)
         let pieces = ((to - from) / 0.4).ceil() as u32 + if from < 0.3 { 3 } else { 1 };
         let turn = |length: f64| length * TAU / self.lead();
         // The flank below `+X` in the frame of its thread, whose middle is on `+X`.
         let at_base = -turn(self.half_thread(r.base));
-        let place = |t: f64| {
-            let (sin, cos) = (at_base + t).sin_cos();
-            (r.base * (cos + t * sin), r.base * (sin - t * cos))
-        };
+        let place = |t| super::involute_point(r.base, at_base, t);
         let along = |t: f64| (at_base + t).sin_cos();
         let mut flank = Vec::new();
         if r.dedendum < r.base {
@@ -180,64 +177,13 @@ impl Worm {
                 },
             });
         }
-        let tip = place(to);
-        let mirrored = |(x, y): (f64, f64)| (x, -y);
-        // One thread: up this flank, over the tip, down the other one, and along the roots to the next thread.
-        let mut thread = flank.clone();
-        thread.push(LoopVertex {
-            at: tip,
-            edge: Edge::Arc {
-                through: (r.addendum, 0.0),
-            },
-        });
-        let mut before = tip;
-        for corner in flank.iter().rev() {
-            thread.push(LoopVertex {
-                at: mirrored(before),
-                edge: match corner.edge {
-                    Edge::Cubic { first, second } => Edge::Cubic {
-                        first: mirrored(second),
-                        second: mirrored(first),
-                    },
-                    edge => edge,
-                },
-            });
-            before = corner.at;
-        }
-        let starts = self.starts.max(1);
-        let (sin, cos) = (PI / f64::from(starts)).sin_cos();
-        thread.push(LoopVertex {
-            at: mirrored(before),
-            edge: Edge::Arc {
-                through: (r.dedendum * cos, r.dedendum * sin),
-            },
-        });
-        let vertices = (0..starts).flat_map(|k| {
-            let (sin, cos) = (TAU * f64::from(k) / f64::from(starts)).sin_cos();
-            let turned = move |(x, y): (f64, f64)| (cos * x - sin * y, sin * x + cos * y);
-            thread.iter().map(move |corner| LoopVertex {
-                at: turned(corner.at),
-                edge: match corner.edge {
-                    Edge::Line => Edge::Line,
-                    Edge::Arc { through } => Edge::Arc {
-                        through: turned(through),
-                    },
-                    Edge::Quad { control } => Edge::Quad {
-                        control: turned(control),
-                    },
-                    Edge::Cubic { first, second } => Edge::Cubic {
-                        first: turned(first),
-                        second: turned(second),
-                    },
-                },
-            })
-        });
-        Area {
-            outer: Loop {
-                vertices: vertices.collect(),
-            },
-            holes: Vec::new(),
-        }
+        super::tooth_section(
+            self.starts.max(1),
+            &flank,
+            place(to),
+            r.addendum,
+            Some(r.dedendum),
+        )
     }
 
     /// Whether a worm of these numbers can be. The error says what is wrong.

@@ -3327,6 +3327,97 @@ pub trait GeometryBackend {
     ) -> GeometryResult<usize>;
 }
 
+/// The body used by gear lowering. Only a ring takes an outer diameter (mm).
+pub fn gear_body(
+    backend: &mut impl GeometryBackend,
+    gear: crate::gear::GearTeeth,
+    diameter: f64,
+) -> GeometryResult<Handle> {
+    if !gear.ring {
+        return backend.gear_prism(&gear.outline(), gear.width, gear.twist());
+    }
+    cut_ring(
+        backend,
+        diameter,
+        gear.width,
+        gear.opening(),
+        |b, outline, height, twist| b.gear_prism(outline, height, twist),
+    )
+}
+
+fn cut_ring<B: GeometryBackend, T>(
+    backend: &mut B,
+    diameter: f64,
+    width: f64,
+    gone: crate::gear::Opening<T>,
+    draw: impl FnOnce(&mut B, &T, f64, f64) -> GeometryResult<Handle>,
+) -> GeometryResult<Handle> {
+    let disc = backend.cylinder(diameter, width)?;
+    let tool = draw(backend, &gone.outline, gone.height, gone.twist)?;
+    let tool = match gone.turn {
+        0.0 => tool,
+        turn => backend.rotate_z(tool, turn)?,
+    };
+    let tool = backend.translate(tool, 0.0, 0.0, gone.foot)?;
+    backend.construct(BooleanOp::Cut, &[disc, tool])
+}
+
+/// Smooth gear for kernel tests. Only a ring takes an outer diameter (mm).
+pub fn smooth_gear(
+    backend: &mut impl GeometryBackend,
+    gear: crate::gear::GearTeeth,
+    diameter: f64,
+) -> GeometryResult<Handle> {
+    if !gear.width.is_finite() || gear.width <= 0.0 || !gear.twist().is_finite() {
+        return Err(GeometryError::new("invalid gear width or twist"));
+    }
+    let mut area = crate::gear::smooth::section(gear).map_err(GeometryError::new)?;
+    let twist = gear.twist();
+    if gear.ring {
+        if !diameter.is_finite() || diameter * 0.5 <= gear.radii().dedendum {
+            return Err(GeometryError::new("the ring needs a wall beyond its roots"));
+        }
+        // A screw sweep takes the outer wire alone.
+        if twist != 0.0 {
+            return cut_ring(
+                backend,
+                diameter,
+                gear.width,
+                gear.opening_with(area),
+                screw_section,
+            );
+        }
+        area = crate::gear::smooth::with_rim(area, diameter);
+    }
+    if twist != 0.0 {
+        return screw_section(backend, &area, gear.width, twist);
+    }
+    let face = backend.profile_area(&area)?;
+    backend.extrude(face, gear.width)
+}
+
+fn screw_section(
+    backend: &mut impl GeometryBackend,
+    area: &crate::text::Area,
+    height: f64,
+    twist: f64,
+) -> GeometryResult<Handle> {
+    let face = backend.profile_area(area)?;
+    let path = PathSpec {
+        kind: PathSpecKind::Screw {
+            height,
+            twist: twist.abs(),
+        },
+        points: vec![(0.0, 0.0, 0.0), (0.0, 0.0, height)],
+    };
+    let body = backend.sweep(face, &path)?;
+    if twist < 0.0 {
+        backend.mirror(body, 0.0, 1.0, 0.0)
+    } else {
+        Ok(body)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The dependency-free stub backend
 // ---------------------------------------------------------------------------
@@ -8590,25 +8681,11 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let Some(gear) = crate::gear::GearTeeth::of(kind) else {
             return Err(Diagnostic::error("this shape is no gear", span).with_code("E0404"));
         };
-        let backend = &mut *self.backend;
-        let built = match kind {
-            ShapeKind::RingGear { outer_diameter, .. } => {
-                let gone = gear.opening();
-                backend
-                    .cylinder(outer_diameter.value, gear.width)
-                    .and_then(|disc| {
-                        let tool = backend.gear_prism(&gone.outline, gone.height, gone.twist)?;
-                        let tool = match gone.turn {
-                            0.0 => tool,
-                            turn => backend.rotate_z(tool, turn)?,
-                        };
-                        let tool = backend.translate(tool, 0.0, 0.0, gone.foot)?;
-                        backend.construct(BooleanOp::Cut, &[disc, tool])
-                    })
-            }
-            _ => backend.gear_prism(&gear.outline(), gear.width, gear.twist()),
+        let diameter = match kind {
+            ShapeKind::RingGear { outer_diameter, .. } => outer_diameter.value,
+            _ => 0.0,
         };
-        built.map_err(|e| e.into_diagnostic(span))
+        gear_body(self.backend, gear, diameter).map_err(|e| e.into_diagnostic(span))
     }
 
     /// A worm: its section across the axis drawn up along an exact screw, fused with a cylinder up to the roots and cut out
@@ -8623,17 +8700,14 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // How far the threads reach past both ends, and the core past them.
         let past = 0.5 * worm.module;
         let height = worm.length + 2.0 * past;
-        let path = PathSpec {
-            kind: PathSpecKind::Screw {
-                height,
-                twist: per_mm * height,
-            },
-            points: vec![(0.0, 0.0, 0.0), (0.0, 0.0, height)],
-        };
         let backend = &mut *self.backend;
         let mut build = || {
-            let face = backend.profile_area(&worm.section_past_its_ends())?;
-            let threads = backend.sweep(face, &path)?;
+            let threads = screw_section(
+                backend,
+                &worm.section_past_its_ends(),
+                height,
+                per_mm * height,
+            )?;
             let threads = backend.rotate_z(threads, -per_mm * past)?;
             let threads = backend.translate(threads, 0.0, 0.0, -past)?;
             let mut bar = |radius: f64| {
