@@ -21,9 +21,10 @@ WORKFLOW = "ci.yml"
 # Files and folders, from the root of the repository: the workflows, their scripts, what says which run counts as a test.
 # `target` is no part of the repository: a file there could stand in for the list of tests that the build writes.
 PROTECTED = (".github", ".gstack", "crates/kernel/test_all.py", "crates/kernel/bench", "target")
-# In any folder: git, cargo and rustup obey them, for example a program that runs in place of every test.
-PROTECTED_NAMES = (".cargo", ".clippy.toml", ".gitattributes", ".rustfmt.toml", "clippy.toml", "rust-toolchain",
-                   "rust-toolchain.toml", "rustfmt.toml")
+# In any folder: git, cargo, rustup and kache obey them, for example a program that runs in place of every test, or a
+# foreign store of compiled ones.
+PROTECTED_NAMES = (".cargo", ".clippy.toml", ".gitattributes", ".kache.toml", ".rustfmt.toml", "clippy.toml",
+                   "rust-toolchain", "rust-toolchain.toml", "rustfmt.toml")
 WAIT_S = 60  # GitHub creates the run of `ci` beside this one, so it may come a moment later
 
 
