@@ -9,9 +9,8 @@
 // so the top of the gear is rotated relative to the bottom — the teeth wind around
 // the axis. Helical gears run quieter and carry more load than spur gears; a meshing
 // pair uses OPPOSITE hands (one right-, one left-handed — `+helix` vs `-helix`) so
-// the spiraling flanks stay conjugate. (For a meshing pair with the interference
-// obligation, see `gear_pair`, which uses spur teeth; the faceted helical loft leaves
-// sub-millimetre contact-facet noise that a strict `interference <= 0` would trip.)
+// the spiraling flanks stay conjugate. `gear_drive(a, b)` checks that of two gears that mesh, and
+// their distance, phase and play (see `gear_differential.datum` for a train of gears).
 //
 //   datum build examples/helical_gear.datum -o /tmp/helical.stl   # a toothed helical gear, exit 0
 //

@@ -203,3 +203,25 @@ fn a_load_on_another_machine_of_the_file_leaves_the_gears_swept() {
         "{out}"
     );
 }
+
+// Value: protects=the shipped example is a whole machine: held, mounted, both drives swept, and it turns as Willis'
+// formula says (both suns alike, so the carrier goes half of their sum, a planet 18 of 12 of what its sun turns against
+// it); fails_when=a part of the example is loose, collides or has no way in, or a ratio is wrong; why_new=the examples'
+// goldens only run `datum check`; seam=the program
+#[test]
+fn the_differential_of_the_examples_is_whole() {
+    let example = include_str!("../../../examples/gear_differential.datum");
+    let (code, out) = assembly("differential", example);
+    assert_eq!(code, Some(0), "{out}");
+    for line in [
+        // The carrier turned once, the lower sun at rest; then the lower sun, the carrier at rest.
+        "gears: turns for one turn of pivot #0: pivot #2 2.0000, pivot #3 1.5000, pivot #4 -1.5000\n",
+        "gears: turns for one turn of pivot #1: pivot #2 -1.0000, pivot #3 -1.5000, pivot #4 1.5000\n",
+        "PASS: motion of pivot #0 from 0.00° to 360.00°",
+        "PASS: motion of pivot #1 from 0.00° to 360.00°",
+        "ORDERED: ",
+    ] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    assert_eq!(out.matches("PASS: gears ").count(), 3, "{out}");
+}

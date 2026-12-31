@@ -24,7 +24,7 @@ emits: [
                 2,
             ),
         ),
-        span: 1143..1220,
+        span: 1076..1153,
     },
 ]
 args of `pinion`: Ok(
@@ -50,10 +50,10 @@ args of `pinion`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1239..1261,
+                    1172..1194,
                 ),
                 set_at: Some(
-                    1256..1261,
+                    1189..1194,
                 ),
             },
             ArgRow {
@@ -70,10 +70,10 @@ args of `pinion`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1267..1284,
+                    1200..1217,
                 ),
                 set_at: Some(
-                    1282..1284,
+                    1215..1217,
                 ),
             },
             ArgRow {
@@ -90,10 +90,10 @@ args of `pinion`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1290..1307,
+                    1223..1240,
                 ),
                 set_at: Some(
-                    1302..1307,
+                    1235..1240,
                 ),
             },
             ArgRow {
@@ -110,10 +110,10 @@ args of `pinion`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1313..1334,
+                    1246..1267,
                 ),
                 set_at: Some(
-                    1328..1334,
+                    1261..1267,
                 ),
             },
             ArgRow {
@@ -130,10 +130,10 @@ args of `pinion`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1340..1360,
+                    1273..1293,
                 ),
                 set_at: Some(
-                    1355..1360,
+                    1288..1293,
                 ),
             },
         ],
@@ -191,7 +191,7 @@ design: Design {
                 0,
             ),
             kind: Axis,
-            span: 1421..1430,
+            span: 1354..1363,
             inputs: [],
         },
         Shape {
@@ -221,7 +221,7 @@ design: Design {
                 },
                 backlash: None,
             },
-            span: 1537..1581,
+            span: 1470..1514,
             inputs: [],
         },
         Shape {
@@ -234,7 +234,7 @@ design: Design {
                     dim: Length,
                 },
             },
-            span: 1527..1595,
+            span: 1460..1528,
             inputs: [
                 ShapeId(
                     1,
@@ -256,7 +256,7 @@ design: Design {
         Requirement {
             holds: true,
             description: "teeth >= 8",
-            span: 1387..1397,
+            span: 1320..1330,
         },
     ],
     ensures: [],
