@@ -9553,6 +9553,8 @@ impl<'a> Evaluator<'a> {
         {
             return Ok(None);
         }
+        crate::ir::Measurement::orient(&mut calls, &left, op, &[]);
+        crate::ir::Measurement::orient(&mut calls, &right, op.flipped(), &[]);
         Ok(Some(Box::new(crate::ir::Calculation {
             always,
             calls,
@@ -9571,7 +9573,12 @@ impl<'a> Evaluator<'a> {
     ) -> EvalOut<bool> {
         use crate::ir::{Measurement, Term};
         self.spend(expr.span())?;
-        if let Some((metric, a, b)) = self.match_metric_call(expr, scope) {
+        if !mentions_measurement(expr) {
+            let Some(value) = self.obligation_constant(expr, scope)? else {
+                return Ok(false);
+            };
+            out.push(Term::Number(value.value));
+        } else if let Some((metric, a, b)) = self.match_metric_call(expr, scope) {
             if metric.fem_case().is_some() {
                 return Ok(false);
             }
@@ -9613,8 +9620,6 @@ impl<'a> Evaluator<'a> {
                 return Ok(false);
             }
             out.push(Term::Mul);
-        } else if let Some(value) = self.obligation_constant(expr, scope)? {
-            out.push(Term::Number(value.value));
         } else {
             return Ok(false);
         }

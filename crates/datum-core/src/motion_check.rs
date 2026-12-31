@@ -140,6 +140,7 @@ pub(crate) use along::tests::{a_geared_run_is_bounded, a_run_is_bounded, MACHINE
 use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use free::WRITE_A_RANGE;
+pub(crate) use nearest::pairs_of;
 pub use nearest::{required_gaps, FittedGap, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
 pub(crate) use poses::standing;
 pub use poses::{NoPose, SteppedPose, NO_REST};
@@ -247,9 +248,26 @@ impl Sweep {
     }
 }
 
+/// World placements at all positions the sweep used for a requirement, including subdivisions.
+/// Positions are in drive order. The extra pairs are against fixed reference geometry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Samples {
+    pub positions: Vec<(f64, Option<Vec<Option<Transform>>>)>,
+    pub pairs: Vec<PairMotion>,
+    pub gaps: Vec<PairGap>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Trace {
+    pub base: Vec<Option<Transform>>,
+    pub external: Vec<crate::ir::ShapeId>,
+    pub samples: std::collections::BTreeMap<usize, Samples>,
+}
+
 /// The whole motion check.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MotionReport {
+    pub(crate) trace: Trace,
     pub sweeps: Vec<Sweep>,
     /// Several independent motions: each was swept with the others at their pose.
     pub independent: usize,
@@ -1057,40 +1075,9 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
     side: Option<&(dyn Fn() -> S + Sync)>,
     steps: usize,
 ) -> MotionReport {
-    run_motion(design, actual, graph, backend, side, Keep::Even(steps))
-}
-
-enum Keep<'a> {
-    Even(usize),
-    Samples(&'a mut Vec<Option<Transform>>),
-}
-
-/// The actual samples of every sweep, and the world placements of the handles at build time.
-pub(crate) fn for_requirements(
-    design: &Design,
-    graph: &AssemblyGraph,
-    backend: &mut impl GeometryBackend,
-) -> (MotionReport, Vec<Option<Transform>>) {
-    let mut base = Vec::new();
-    let report = run_motion::<crate::geom::StubBackend>(
-        design,
-        design,
-        graph,
-        backend,
-        None,
-        Keep::Samples(&mut base),
-    );
-    (report, base)
-}
-
-fn run_motion<S: GeometryBackend>(
-    design: &Design,
-    actual: &Design,
-    graph: &AssemblyGraph,
-    backend: &mut impl GeometryBackend,
-    side: Option<&(dyn Fn() -> S + Sync)>,
-    mut keep: Keep<'_>,
-) -> MotionReport {
+    let keep = actual.obligations.iter().any(crate::ir::Obligation::always);
+    // The spring half uses the same pose cache for a requirement.
+    let side = side.filter(|_| !keep);
     let t_fn = crate::profile::Stamp::now();
     let mut report = MotionReport::default();
     // (Forces of another assembly settle no gears.)
@@ -1357,6 +1344,34 @@ fn run_motion<S: GeometryBackend>(
             );
         }
         note_motion("the drives", t_sub);
+        let mut external = Vec::new();
+        if keep {
+            report.trace.base.clone_from(&base_pl);
+            let calls = actual
+                .obligations
+                .iter()
+                .filter(|o| o.always())
+                .flat_map(|o| o.measurements());
+            let mut ids = std::collections::BTreeSet::new();
+            for p in calls.filter(|p| p.metric == crate::ir::Metric::Clearance) {
+                for part in [p.a, p.b]
+                    .into_iter()
+                    .flat_map(|id| crate::assembly::leaf_members(actual, id))
+                {
+                    if !graph.parts.iter().any(|m| m.shape == part) && actual.is_reference(part) {
+                        ids.insert(part);
+                    }
+                }
+            }
+            for part in ids {
+                let handle = crate::geom::lower_shape_to(design, backend, part)
+                    .ok()
+                    .map(|(h, _)| h);
+                external.push(handle);
+                report.trace.external.push(part);
+            }
+        }
+        let wall_pairs = nearest::external_pairs(actual, graph, &report.trace.external);
         let asked = nearest::held_apart(actual, graph);
         let crossed = crate::mechanism::gears::crossed(actual, graph).into_iter();
         let crossed = crossed.map(|[a, b]| (a.min(b), a.max(b))).collect();
@@ -1531,36 +1546,18 @@ fn run_motion<S: GeometryBackend>(
                 }
                 None => true,
             });
-            match &mut keep {
-                Keep::Samples(base) => {
-                    if base.is_empty() {
-                        **base = base_pl.clone();
-                    }
-                    sweep.poses = qs
-                        .iter()
-                        .zip(&poses)
-                        .filter_map(|(&q, (at, _))| {
-                            Some(SteppedPose {
-                                q,
-                                placements: Ok(at.as_ref()?.clone()),
-                                values: Vec::new(),
-                            })
-                        })
-                        .collect();
-                }
-                Keep::Even(steps) => poses::even(
-                    (design, graph),
-                    &mut sweep,
-                    *steps,
-                    &poses::Finder {
-                        at: &at,
-                        stop: &|q| posing.stop(&route, q),
-                        unsettled: &unsettled,
-                    },
-                    (&qs, &values),
-                    &base_values,
-                ),
-            }
+            poses::even(
+                (design, graph),
+                &mut sweep,
+                steps,
+                &poses::Finder {
+                    at: &at,
+                    stop: &|q| posing.stop(&route, q),
+                    unsettled: &unsettled,
+                },
+                (&qs, &values),
+                &base_values,
+            );
             let mut plan = SweepPlan {
                 joint: j,
                 lo,
@@ -1639,6 +1636,7 @@ fn run_motion<S: GeometryBackend>(
             let t_sub = crate::profile::Stamp::now();
             // (The clips that the gaps are measured on live until those are.)
             let mark = backend.arena_mark();
+            let mut extra = Samples::default();
             let mut left = nearest::Left::new();
             if pls.len() >= 2 {
                 sweep.pairs = check_pairs(
@@ -1656,7 +1654,7 @@ fn run_motion<S: GeometryBackend>(
                     &path,
                     Shown::of(design, j),
                     &|a, b| hardware.asks(&all, a, b),
-                    Some(&mut left),
+                    Some((&mut left, n)),
                 );
             }
             let swept = hardware::Swept {
@@ -1705,7 +1703,7 @@ fn run_motion<S: GeometryBackend>(
                     &path,
                     Shown::of(design, j),
                     &|a, b| past.hardware.asks(&all, a, b),
-                    Some(&mut seen),
+                    Some((&mut seen, n)),
                 );
                 left.extend(seen.into_iter().filter(|(both, _)| both.1 < n));
                 let swept = hardware::Swept {
@@ -1755,13 +1753,96 @@ fn run_motion<S: GeometryBackend>(
                 sweep.gaps = nearest::gaps(backend, &swept, left, &sweep.pairs, &mut pose_at);
                 let beside = nearest::gaps(backend, &swept, beside, &[], &mut pose_at);
                 sweep.fitted_gaps = hardware.near(beside, &sweep.gaps, &all, &names);
+                if !wall_pairs.is_empty() && pls.len() >= 2 {
+                    let mut shapes = handles.clone();
+                    shapes.extend_from_slice(&external);
+                    let mut boxes = world_boxes.clone();
+                    let mut local = local_boxes.clone();
+                    let mut bodies = nuts.clone();
+                    for &h in &external {
+                        let b = h.and_then(|h| backend.measure_bbox(h).ok());
+                        boxes.push(b);
+                        local.push(
+                            b.zip(base_pl[0])
+                                .map(|(b, home)| moved_box(&b, &home.inverse())),
+                        );
+                        bodies.trouble.push(None);
+                        bodies.moved_with.push(0);
+                    }
+                    bodies.samples *= drive.laps;
+                    let mut left = nearest::Left::new();
+                    extra.pairs = check_pairs(
+                        backend,
+                        &shapes,
+                        &boxes,
+                        &local,
+                        &base_pl,
+                        &pls,
+                        &qv,
+                        &names,
+                        &bodies,
+                        &untraced,
+                        &mut pose_at,
+                        &path,
+                        swept.shown,
+                        &|a, b| wall_pairs.contains(&(a, b)),
+                        Some((&mut left, shapes.len())),
+                    );
+                    let walls = nearest::Swept {
+                        asked: &wall_pairs,
+                        ..swept
+                    };
+                    extra.gaps = nearest::gaps(backend, &walls, left, &extra.pairs, &mut pose_at);
+                }
+            }
+            if keep {
+                let seen =
+                    sweep
+                        .gaps
+                        .iter()
+                        .chain(&extra.gaps)
+                        .filter_map(|gap| match gap.nearest {
+                            Nearest::Seen { at, .. } => Some(at),
+                            _ => None,
+                        });
+                let collisions = sweep
+                    .pairs
+                    .iter()
+                    .chain(&extra.pairs)
+                    .filter_map(|pair| pair.at);
+                let offset = Shown::of(design, j).value(0.);
+                for shown in collisions.chain(seen) {
+                    let q = shown - offset;
+                    if !qv.contains(&q) {
+                        pose_at(q);
+                    }
+                }
             }
             let _ = backend.arena_truncate(mark);
             note_motion(&format!("joint {j}: gaps"), t_sub);
+            if keep {
+                extra
+                    .positions
+                    .extend(qs.iter().zip(&poses).map(|(&q, (p, _))| (q, p.clone())));
+                extra
+                    .positions
+                    .extend(sweep.poses.iter().map(|p| (p.q, p.placements.clone().ok())));
+            }
             let springs = inline_plan.map(|mut plan| {
                 plan.poses = poses;
                 inline_side.sweep(&plan, &mut pose_at, backend)
             });
+            if keep {
+                extra
+                    .positions
+                    .extend(solved_at.into_iter().map(|(q, p)| (f64::from_bits(q), p)));
+                extra.positions.sort_by(|a, b| a.0.total_cmp(&b.0));
+                extra.positions.dedup_by(|a, b| a.0 == b.0);
+                if lo > hi {
+                    extra.positions.reverse();
+                }
+                report.trace.samples.insert(j, extra);
+            }
             sweeps.push((sweep, springs));
         }
         // The side lane's halves, in sweep order (it took every plan sent, in order); and
@@ -2461,7 +2542,7 @@ fn check_pairs(
     path: &PathSweep,
     shown: Shown,
     include: &dyn Fn(usize, usize) -> bool,
-    mut left: Option<&mut nearest::Left>,
+    mut left: Option<(&mut nearest::Left, usize)>,
 ) -> Vec<PairMotion> {
     let n = handles.len();
     let mut out = Vec::new();
@@ -2681,8 +2762,8 @@ fn check_pairs(
                     )));
                 }
                 let is_far = || boxes_apart(&swept, &sbox, NEAR_MM + slack);
-                let of_members = j < bodies.carried.len();
-                if let Some(left) = left.as_mut().filter(|_| of_members || !is_far()) {
+                if let Some((left, _)) = left.as_mut().filter(|(_, count)| j < *count || !is_far())
+                {
                     left.insert((i, j), nearest::Checked::by_boxes(task));
                 }
                 continue;
@@ -2805,7 +2886,7 @@ fn check_pairs(
         }
         let _ = backend.arena_truncate(mark);
     }
-    if let Some(left) = left {
+    if let Some((left, _)) = left {
         for (task, told) in tasks.into_iter().zip(found) {
             left.insert((task.i, task.j), nearest::Checked { task, told });
         }

@@ -85,8 +85,9 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
 
 - **Motion envelope.** To stay inside a space, make its walls with `reference(cut(outside, inside))`
   and ask `obligation(always(clearance(table, walls) >= 0mm), fdm);`. Contact is allowed. Overlap fails at
-  the reported drive position. Attach the walls to the base and include them in the assembly for the
-  sweep's bound between samples. A calculation with several gaps is TESTED at samples. Several independent
+  the reported drive position. Walls left outside the emitted assembly stand still for this check.
+  The sweep bounds the gap to them between samples, and the mounting order leaves them out. A calculation
+  with several gaps is TESTED at the measured positions. Several independent
   drives leave positions where they move together open (LANGUAGE.md §9.7).
 - **Keep-out:** a `reference(…)`, `attach`ed to the ground or to the part it travels with. For a gap all the way draw it that much
   larger, not a second one round it: two may not overlap. If it closes the machine in, add `place(room);`, else no part gets in.

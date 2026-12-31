@@ -38,7 +38,7 @@ use fit::frames_in;
 pub(super) use fit::is_material_of;
 use measuring::{Amiss, CutOut};
 pub(super) use places::moved_with;
-use places::With;
+pub(super) use places::With;
 pub(super) use together::{Beside, Only, Together};
 
 /// The detail of an obligation whose two operands the emitted deliverable moves differently.

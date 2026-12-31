@@ -119,7 +119,13 @@ fn expressions_use_the_first_breaking_sample() {
         obligation(always(clearance(car, base) + 1mm > 1.9mm), fdm);",
     );
     assert_eq!(r[0].status, Status::Fail, "{r:?}");
-    assert!(r[0].detail.contains("rail #0 at 0.250mm"), "{r:?}");
+    // Gap² = 1 + (6 - q)². At 1/8 mm it exceeds 5.9². At the midpoint
+    // between 1/8 and 1/4 mm, q = 3/16 mm, it has fallen below 5.9².
+    assert_eq!(
+        r[0].computed.as_ref().and_then(|c| c.at),
+        Some((0, 3. / 16.)),
+        "{r:?}"
+    );
     assert_eq!(r[1].status, Status::Pass, "{r:?}");
     assert!(r[1].detail.contains("TESTED"), "{r:?}");
 }

@@ -5002,23 +5002,31 @@ Compare two expressions using `<`, `<=`, `>`, `>=` or `==`. Both sides can combi
 apply. A bare integer `0` compared with a calculation takes its unit. For example,
 `obligation(clearance(a, b) + clearance(b, c) <= 5mm, fdm);` limits the sum of two gaps.
 
-Each call keeps its own placement and uncertainty. The report lists each value and the comparison.
-The calculation rounds the ends of its possible range outwards at every operation. It passes or fails
-only if every possible value gives that answer. Overlapping bands, even for `==`, leave the comparison
-INDETERMINATE. A divisor whose range includes zero always leaves it INDETERMINATE. The existing limit
-rules for a single measurement and a constant still apply.
+Each measurement uses the geometry and uncertainty of its own check. For instance, adding 1 mm to
+both sides of a lower clearance limit still checks the turn envelope of a screwed part. Expressions
+without measurements evaluate as usual, so `0mm + 0mm` is exactly `0mm`. Arithmetic with measurements
+rounds the ends of the possible range outwards. A comparison passes or fails only if every possible
+value gives that answer. Overlapping bands, even for `==`, leave it INDETERMINATE. A divisor whose
+range includes zero always leaves it INDETERMINATE. The existing limit rules for a single measurement
+and a constant still apply.
 
-**Over the motion.** Wrap the whole comparison in `always(…)`. A lower limit on one clearance,
-`obligation(always(clearance(table, lamp) >= 1mm), fdm);`, is PROVEN when the sweep bounds the gap
-between every pair of members over the whole range. A smaller gap seen along the way fails with the drive
-position. At a zero limit contact is allowed and overlap fails. If the bound cannot settle the comparison,
-the result is INDETERMINATE. A minimum cannot prove an upper limit.
+**Over the motion.** Wrap the whole comparison in `always(…)`. A machine without a drive has one
+pose. One measurement also decides the gap of parts fixed to each other. A member has zero clearance
+to itself, including when one side names a group containing the other side.
 
-For other calculations each sweep sample is checked. The first violation names the drive and position.
-A pass is TESTED and leaves the space between samples open. Independent drives are swept one at a time
-with the others parked. A pass on these sweeps leaves combinations of drives open, even for one clearance.
-`datum verify` and `datum assembly` list open points even with `--brief`. In `--json` the obligation check
-carries `basis` (`proven` or `tested`), and the measurements in source order.
+A lower limit such as `obligation(always(clearance(table, lamp) >= 1mm), fdm);` is PROVEN when
+every moving pair is covered over the whole range. The lower bound must clear the same uncertainty
+band as a measured gap. A smaller gap seen along the way fails with the drive position. At a zero
+limit contact is allowed and overlap fails. Uncertain overlap, missing positions or an insufficient
+bound leave the requirement INDETERMINATE. A minimum cannot prove an upper limit.
+
+For other calculations each sweep sample is checked, including the additional positions measured
+between the original samples. The first violation names the drive and position. A pass is TESTED.
+Independent drives are swept one at a time with the others parked. Combinations of drives remain an
+open point even if one of the individual sweeps leaves a limit undecided. `datum verify` and
+`datum assembly` list open points even with `--brief`. The JSON check includes the measurements
+in source order and the ranges of the two expressions, `result_range` and `limit_range` (§9.7,
+[CLI.md](docs/CLI.md)).
 
 An obligation speaks about what is emitted, and nothing else that stands in the source changes a
 verdict. An operand is measured where the emitted deliverables place it, and how much that says depends on

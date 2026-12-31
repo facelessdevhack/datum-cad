@@ -798,25 +798,72 @@ pub fn required_gaps(
     design: &crate::ir::Design,
     graph: &crate::assembly::AssemblyGraph,
 ) -> BTreeMap<(ShapeId, ShapeId), BTreeSet<(usize, usize)>> {
-    use crate::assembly::leaf_members;
-    let of = |s| -> Vec<usize> {
-        let leaves = leaf_members(design, s);
-        let here = |m: &usize| leaves.contains(&graph.parts[*m].shape);
-        (0..graph.parts.len()).filter(here).collect()
-    };
     let mut out = BTreeMap::new();
     for p in design.obligations.iter().flat_map(|o| o.measurements()) {
         if p.metric == crate::ir::Metric::Clearance {
-            out.entry((p.a, p.b)).or_insert_with(|| {
-                let (a, b) = (of(p.a), of(p.b));
-                (a.iter()
-                    .flat_map(|&x| b.iter().map(move |&y| (x.min(y), x.max(y)))))
-                .filter(|(x, y)| x != y)
-                .collect()
-            });
+            out.entry((p.a, p.b))
+                .or_insert_with(|| pairs_of(design, graph, &[], p).0);
         }
     }
     out
+}
+
+/// All pairs, including a member against itself, and whether both operands are represented in full.
+pub(crate) fn pairs_of(
+    design: &crate::ir::Design,
+    graph: &crate::assembly::AssemblyGraph,
+    external: &[ShapeId],
+    p: &crate::ir::ObligationPredicate,
+) -> (BTreeSet<(usize, usize)>, bool) {
+    let of = |id| {
+        let leaves = crate::assembly::leaf_members(design, id);
+        let all: Vec<_> = graph
+            .parts
+            .iter()
+            .map(|m| m.shape)
+            .chain(external.iter().copied())
+            .collect();
+        let indices: Vec<_> = all
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| leaves.contains(m).then_some(i))
+            .collect();
+        let complete = !indices.is_empty() && leaves.iter().all(|l| all.contains(l));
+        (indices, complete)
+    };
+    let ((a, one), (b, two)) = (of(p.a), of(p.b));
+    let pairs = a
+        .iter()
+        .flat_map(|&x| b.iter().map(move |&y| (x.min(y), x.max(y))))
+        .collect();
+    (pairs, one && two)
+}
+
+pub(super) fn external_pairs(
+    design: &crate::ir::Design,
+    graph: &crate::assembly::AssemblyGraph,
+    external: &[ShapeId],
+) -> BTreeSet<(usize, usize)> {
+    if external.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut pairs = BTreeSet::new();
+    for p in design
+        .obligations
+        .iter()
+        .filter(|o| o.always())
+        .flat_map(|o| o.measurements())
+    {
+        if p.metric == crate::ir::Metric::Clearance {
+            pairs.extend(
+                pairs_of(design, graph, external, p)
+                    .0
+                    .into_iter()
+                    .filter(|&(a, b)| a < graph.parts.len() && b >= graph.parts.len()),
+            );
+        }
+    }
+    pairs
 }
 
 /// All of [`required_gaps`] together.

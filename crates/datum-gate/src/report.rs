@@ -470,6 +470,8 @@ pub fn requirement(
         }).collect();
         all["measurements"] = values.into();
         all["result"] = json!(result.measured);
+        all["result_range"] = json!(result.range);
+        all["limit_range"] = json!(c.limit_range);
         all["comparison"] = c.op.symbol().into();
         all["limit"] = json!(result.threshold);
         if let Some(basis) = c.basis {

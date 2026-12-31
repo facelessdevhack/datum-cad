@@ -1,82 +1,260 @@
-//! A requirement on an emitted machine, at the poses and with the bounds of its motion check.
+//! An obligation over all the poses the motion check used and its bounds between them.
 
 use super::{
-    indeterminate_obligation, measure, trim, At, ObligationResult, Poses, Reading, Status, Sure,
+    indeterminate_obligation, trim, At, Held, ObligationResult, Piece, Poses, Reading, Status,
+    Views,
 };
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::basis::{Basis, OpenKind, OpenPoint};
-use crate::geom::{GeometryBackend, Handle};
-use crate::ir::{Calculation, CompareOp, Design, Measurement, Obligation, ShapeId};
-use crate::motion_check::{self, MotionReport, Nearest, Shown, Sweep};
+use crate::geom::{GeometryBackend, GeometryError, GeometryResult, Handle};
+use crate::ir::{Calculation, CompareOp, Design, Measurement, Metric, Obligation, ShapeId};
+use crate::motion_check::{self, MotionReport, Samples, Shown, Sweep};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-type Pairs = BTreeSet<(usize, usize)>;
+/// From the built placements to one position of this machine, in world coordinates.
+pub(super) struct Sample {
+    pub root: ShapeId,
+    delta: BTreeMap<ShapeId, Transform>,
+}
+
+impl Sample {
+    fn new(
+        root: ShapeId,
+        graph: &AssemblyGraph,
+        base: &[Option<Transform>],
+        at: &[Option<Transform>],
+    ) -> Self {
+        let delta = graph
+            .parts
+            .iter()
+            .zip(base)
+            .zip(at)
+            .filter_map(|((m, home), now)| {
+                Some((m.shape, now.as_ref()?.compose(&home.as_ref()?.inverse())))
+            })
+            .collect();
+        Self { root, delta }
+    }
+
+    pub(super) fn member(
+        &self,
+        shape: ShapeId,
+        h: Handle,
+        backend: &mut impl GeometryBackend,
+    ) -> GeometryResult<Handle> {
+        let unknown =
+            || GeometryError::new("could not place the measured part at this drive position");
+        let delta = self.delta.get(&shape).ok_or_else(unknown)?;
+        let (axis, angle) = delta.axis_angle().ok_or_else(unknown)?;
+        backend.locate(h, axis, angle, delta.trans)
+    }
+
+    pub(super) fn place(
+        &self,
+        design: &Design,
+        held: &Held,
+        piece: Piece,
+        h: Handle,
+        backend: &mut impl GeometryBackend,
+    ) -> Option<Handle> {
+        use super::held::With;
+        let part = match piece.at {
+            At::Placed => return self.member(piece.shape, h, backend).ok(),
+            At::Built if held.is_free(design, piece.shape) => return Some(h),
+            At::Built => piece.shape,
+            At::Seated(p) | At::With(With::Pocket(p)) => p,
+            At::With(With::Member(m) | With::Copies { member: m, .. }) => m,
+        };
+        let owner = if self.delta.contains_key(&part) {
+            part
+        } else {
+            let mut owners = self
+                .delta
+                .keys()
+                .filter(|&&m| crate::seating::construction_of(design, &[m])[part.0]);
+            let &one = owners.next()?;
+            if owners.next().is_some() {
+                return None;
+            }
+            one
+        };
+        self.member(owner, h, backend).ok()
+    }
+}
+
+impl Poses {
+    pub(super) fn at_physical(
+        &self,
+        design: &Design,
+        part: ShapeId,
+        original: &Reading,
+    ) -> Reading {
+        let mut reading = original.clone();
+        let Some(sample) = self.sample.as_ref() else {
+            return reading;
+        };
+        let separate = super::bodies(design, &[part]).iter().any(|body| {
+            let mut deltas = body.iter().map(|m| sample.delta.get(m));
+            deltas
+                .next()
+                .is_some_and(|first| deltas.any(|delta| delta != first))
+        });
+        if separate {
+            reading.range = None;
+            reading.note = "the pieces of the measured body move relative to one another".into();
+        }
+        reading
+    }
+
+    /// Compounds are placed at the current sample. Only the handles at home survive the arena mark.
+    fn sampling(&mut self, sample: Option<Arc<Sample>>) {
+        self.sample = sample;
+        self.compounds.clear();
+    }
+}
+
+impl Views<'_, '_> {
+    fn sampling(&mut self, sample: Option<Arc<Sample>>) {
+        self.poses.sampling(sample.clone());
+        if let Some((_, poses, _)) = &mut self.checked {
+            poses.sampling(sample);
+        }
+    }
+
+    fn at(
+        &mut self,
+        requirement: &Requirement<'_>,
+        backend: &mut impl GeometryBackend,
+    ) -> ObligationResult {
+        let Requirement {
+            calc,
+            obligation,
+            built,
+            ..
+        } = *requirement;
+        let readings = self.readings(calc, Some(built), backend);
+        let mut result = calc.evaluate(obligation, readings);
+        if let Some((op, limit)) = calc.gap_limit() {
+            let gap = result
+                .computed
+                .as_ref()
+                .and_then(|c| c.readings.first()?.range);
+            let Some(range) = gap else {
+                result.status = Status::Indeterminate;
+                return result;
+            };
+            let mut pred = calc.calls[0].predicate.clone();
+            pred.op = op;
+            pred.threshold = crate::ir::Quantity::mm(limit);
+            result.status = super::evaluate_between(range, &pred);
+            if op == CompareOp::Ge && limit == 0. && range[0] <= super::NEAR_BOUNDARY_EPSILON {
+                pred.metric = Metric::Interference;
+                pred.op = CompareOp::Le;
+                pred.threshold = crate::ir::Quantity::count(0.);
+                let mut check = Measurement {
+                    name: calc.calls[0].name.replacen("clearance", "interference", 1),
+                    predicate: pred,
+                };
+                let original = [[check.predicate.a, check.predicate.b]];
+                let pairs = requirement.distinct.as_deref().unwrap_or(&original);
+                for &[a, b] in pairs {
+                    check.predicate.a = a;
+                    check.predicate.b = b;
+                    let volume = self.read(&check, backend).range;
+                    match volume.map(|band| super::evaluate_between(band, &check.predicate)) {
+                        Some(Status::Pass) => {}
+                        Some(Status::Fail) => {
+                            result.status = Status::Fail;
+                            let amount = volume.map(|v| trim(v[0])).unwrap_or_default();
+                            if let Some(call) =
+                                result.computed.as_ref().and_then(|c| c.readings.first())
+                            {
+                                result.detail = format!(
+                                    "{}, {amount}mm³ overlap violates the clearance limit",
+                                    call.text()
+                                );
+                            }
+                            break;
+                        }
+                        _ => {
+                            if result.status != Status::Indeterminate {
+                                result.detail.push_str(" (overlap could not be ruled out)");
+                            }
+                            result.status = Status::Indeterminate;
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+}
 
 struct Motion {
     graph: AssemblyGraph,
-    report: MotionReport,
-    base: Vec<Option<Transform>>,
-    pairs: BTreeMap<(ShapeId, ShapeId), Pairs>,
+    report: Arc<MotionReport>,
+    rigid: Vec<usize>,
 }
 
-#[derive(Default)]
-pub(super) struct Motions(BTreeMap<usize, Motion>);
+pub(super) struct Motions {
+    known: BTreeMap<ShapeId, Arc<MotionReport>>,
+    machines: BTreeMap<ShapeId, Motion>,
+}
 
 impl Motions {
+    pub(super) fn new(opts: &super::DischargeOptions) -> Self {
+        Self {
+            known: opts.motions.clone(),
+            machines: BTreeMap::new(),
+        }
+    }
+
     pub(super) fn judge(
         &mut self,
-        design: &Design,
-        poses: &mut Poses,
+        views: &mut Views<'_, '_>,
         backend: &mut impl GeometryBackend,
         obligation: &Obligation,
         calc: &Calculation,
         built: Vec<Reading>,
     ) -> ObligationResult {
+        let design = views.design;
         let mut worst: Option<ObligationResult> = None;
-        for i in 0..poses.poses.len() {
-            let pose = &poses.poses[i];
-            let asks = |m: &Measurement| {
-                let p = &m.predicate;
-                p.metric.is_physical()
-                    || poses
+        for i in 0..views.poses.poses.len() {
+            let pose = &views.poses.poses[i];
+            let Some(root) = pose.root else { continue };
+            if !calc.calls.iter().all(|m| {
+                m.predicate.metric.is_physical()
+                    || views
+                        .poses
                         .held
-                        .told_in(design, pose.root, &pose.frames, p)
+                        .told_in(design, pose.root, &pose.frames, &m.predicate)
                         .is_some()
-            };
-            if !calc.calls.iter().all(asks) {
+            }) {
                 continue;
             }
-            let motion = self.0.entry(i).or_insert_with(|| {
-                let scoped = crate::joint::scoped_design(design, pose.root);
+            let motion = self.machines.entry(root).or_insert_with(|| {
+                let scoped = crate::joint::scoped_design(design, Some(root));
                 let graph = crate::assembly::build_graph(&scoped);
-                let pairs = motion_check::required_gaps(&scoped, &graph);
-                let (report, base) = motion_check::for_requirements(&scoped, &graph, backend);
+                let rigid = crate::retention::rigid_clusters(&scoped, &graph);
+                let report = self.known.get(&root).cloned().unwrap_or_else(|| {
+                    let check = (!scoped.check_view).then(|| crate::mechanism::check_view(&scoped));
+                    Arc::new(motion_check::check_motion_in_view(
+                        check.as_ref().unwrap_or(&scoped),
+                        &scoped,
+                        &graph,
+                        backend,
+                    ))
+                });
                 Motion {
                     graph,
                     report,
-                    base,
-                    pairs,
+                    rigid,
                 }
             });
-            let unsupported = pose.error.is_some()
-                || !pose.left_out.is_empty()
-                || !pose.untraced.is_empty()
-                || !design.printed_leaves.is_empty();
-            let mut r = if unsupported {
-                indeterminate_obligation(
-                    obligation,
-                    "the moving parts could not all be placed as rigid bodies",
-                )
-            } else {
-                let calls = calc
-                    .calls
-                    .iter()
-                    .zip(&built)
-                    .map(|(call, fixed)| motion.input(design, poses, backend, i, call, fixed))
-                    .collect::<Vec<_>>();
-                motion.judge(design, backend, obligation, calc, &calls)
-            };
-            if poses.poses.len() > 1 {
+            let req = Requirement::new(views, motion, root, obligation, calc, &built);
+            let mut r = motion.judge(views, backend, &req);
+            if views.poses.poses.len() > 1 {
                 r.detail.push_str(&format!(" (emit #{})", i + 1));
             }
             if r.status == Status::Fail {
@@ -100,202 +278,317 @@ impl Motions {
     }
 }
 
-struct Body {
-    handle: Handle,
-    member: Option<usize>,
+struct Requirement<'a> {
+    root: ShapeId,
+    obligation: &'a Obligation,
+    calc: &'a Calculation,
+    built: &'a [Reading],
+    pairs: BTreeSet<(usize, usize)>,
+    complete: bool,
+    distinct: Option<Vec<[ShapeId; 2]>>,
+    fixed: bool,
 }
 
-enum Input {
-    Fixed(Reading),
-    Moving([Vec<Body>; 2]),
-    Unknown,
+impl<'a> Requirement<'a> {
+    fn new(
+        views: &Views<'_, '_>,
+        motion: &Motion,
+        root: ShapeId,
+        obligation: &'a Obligation,
+        calc: &'a Calculation,
+        built: &'a [Reading],
+    ) -> Self {
+        let design = views.design;
+        let external = &motion.report.trace.external;
+        let shape = |i: usize| {
+            motion.graph.parts.get(i).map(|p| p.shape).or_else(|| {
+                external
+                    .get(i.checked_sub(motion.graph.parts.len())?)
+                    .copied()
+            })
+        };
+        let accounted = |i: usize| {
+            i < motion.graph.parts.len()
+                || shape(i).is_some_and(|s| views.poses.held.is_free(design, s))
+        };
+        let mut pairs = BTreeSet::new();
+        let mut complete = true;
+        let mut fixed = true;
+        for call in &calc.calls {
+            let p = &call.predicate;
+            if p.metric.is_physical() {
+                fixed &= super::bodies(design, &[p.a])
+                    .iter()
+                    .all(|body| body.len() <= 1);
+                continue;
+            }
+            let (all, represented) =
+                motion_check::pairs_of(design, &motion.graph, &motion.report.trace.external, p);
+            complete &= represented && all.iter().all(|&(a, b)| accounted(a) && accounted(b));
+            fixed &= complete && all.iter().all(|&(a, b)| motion.together(a, b));
+            pairs.extend(all);
+        }
+        let distinct =
+            (calc.gap_limit().is_some() && pairs.iter().any(|(a, b)| a == b)).then(|| {
+                pairs
+                    .iter()
+                    .filter(|(a, b)| a != b)
+                    .filter_map(|&(a, b)| Some([shape(a)?, shape(b)?]))
+                    .collect()
+            });
+        Self {
+            root,
+            obligation,
+            calc,
+            built,
+            pairs,
+            complete,
+            distinct,
+            fixed: fixed && !calc.calls.iter().all(|m| m.predicate.metric.is_physical()),
+        }
+    }
+
+    fn as_built(
+        &self,
+        views: &mut Views<'_, '_>,
+        backend: &mut impl GeometryBackend,
+    ) -> ObligationResult {
+        let mut result = self.calc.evaluate(self.obligation, self.built.to_vec());
+        if let [call] = &self.calc.calls[..] {
+            if let Some(limit) = self.calc.single_limit() {
+                let mut p = call.predicate.clone();
+                p.threshold.value = limit;
+                let direct = Obligation {
+                    description: call.name.clone(),
+                    target: self.obligation.target.clone(),
+                    span: p.span,
+                    predicate: Some(p.clone()),
+                    calculation: None,
+                    way_out: None,
+                };
+                let single = views.measure(&direct, &p, backend);
+                result.status = single.status;
+                result.detail = single.detail;
+            }
+        }
+        if result.status == Status::Pass {
+            if let Some(c) = &mut result.computed {
+                c.basis = Some(Basis::Proven);
+            }
+            result.detail.push_str(" (PROVEN in one fixed pose)");
+        }
+        result
+    }
+
+    fn covered(
+        &self,
+        motion: &Motion,
+        sweep: &Sweep,
+        samples: &Samples,
+        limit: f64,
+    ) -> Option<f64> {
+        if !self.complete || !sweep.others_apart {
+            return None;
+        }
+        let mut least = f64::INFINITY;
+        let mut pred = self.calc.calls.first()?.predicate.clone();
+        pred.threshold = crate::ir::Quantity::mm(limit);
+        for &(a, b) in &self.pairs {
+            let gap = if a == b {
+                0.
+            } else if motion.together(a, b) {
+                self.built.first()?.range?[0]
+            } else {
+                let same = |x: usize, y: usize| (x.min(y), x.max(y)) == (a, b);
+                if sweep
+                    .pairs
+                    .iter()
+                    .chain(&samples.pairs)
+                    .filter(|p| same(p.a, p.b))
+                    .any(|p| p.status != Status::Pass || !p.certified)
+                {
+                    return None;
+                }
+                let g = sweep
+                    .gaps
+                    .iter()
+                    .chain(&samples.gaps)
+                    .find(|g| same(g.a, g.b))?;
+                g.nearest.least()
+            };
+            if super::evaluate_predicate(gap, &pred) != Status::Pass {
+                return None;
+            }
+            least = least.min(gap);
+        }
+        least.is_finite().then_some(least)
+    }
 }
 
 impl Motion {
-    fn input(
-        &self,
-        design: &Design,
-        poses: &mut Poses,
-        backend: &mut impl GeometryBackend,
-        i: usize,
-        call: &Measurement,
-        fixed: &Reading,
-    ) -> Input {
-        let p = &call.predicate;
-        if p.metric.is_physical() {
-            let moves_apart = super::bodies(design, &[p.a]).iter().any(|body| {
-                body.len() > 1
-                    && body
-                        .iter()
-                        .any(|&part| self.graph.parts.iter().any(|m| m.shape == part))
-            });
-            return if moves_apart {
-                Input::Unknown
-            } else {
-                Input::Fixed(fixed.clone())
-            };
-        }
-        let pose = &poses.poses[i];
-        let Some(super::Answer {
-            some: false,
-            told: Ok(told),
-            own: None,
-        }) = poses.held.told_in(design, pose.root, &pose.frames, p)
-        else {
-            return Input::Unknown;
-        };
-        if told.sure != Sure::Exactly {
-            return Input::Unknown;
-        }
-        let mut side = |id| {
-            let pieces = super::one_by_one(design, told.of(id));
-            if pieces.is_empty() {
-                return None;
-            }
-            pieces
-                .into_iter()
-                .map(|piece| {
-                    let member = match piece.at {
-                        At::Placed => Some(
-                            self.graph
-                                .parts
-                                .iter()
-                                .position(|m| m.shape == piece.shape)?,
-                        ),
-                        At::Built if poses.held.is_free(design, piece.shape) => None,
-                        _ => return None,
-                    };
-                    let handle = poses.handle(design, told.root, piece, backend)?;
-                    Some(Body { handle, member })
-                })
-                .collect::<Option<Vec<_>>>()
-        };
-        match (side(p.a), side(p.b)) {
-            (Some(a), Some(b)) => Input::Moving([a, b]),
-            _ => Input::Unknown,
-        }
+    fn together(&self, a: usize, b: usize) -> bool {
+        let body = |i| self.rigid.get(i).or_else(|| self.rigid.first());
+        body(a) == body(b)
     }
 
     fn judge(
         &self,
-        design: &Design,
+        views: &mut Views<'_, '_>,
         backend: &mut impl GeometryBackend,
-        obligation: &Obligation,
-        calc: &Calculation,
-        calls: &[Input],
+        req: &Requirement<'_>,
     ) -> ObligationResult {
         let report = &self.report;
-        let mut open = report.error.clone();
-        if report.sweeps.is_empty()
+        let design = views.design;
+        let unresolved = report.error.is_some()
             || !report.unswept.is_empty()
             || !report.unswept_free.is_empty()
             || !report.unturned.is_empty()
-        {
-            open = Some("no complete sweep of the machine's drives".into());
+            || report.sweeps.iter().any(|s| {
+                let samples = report.trace.samples.get(&s.joint);
+                !s.unsolved.is_empty()
+                    || !s.undecided.is_empty()
+                    || !s.unsettled.is_empty()
+                    || !s.out_of_range.is_empty()
+                    || !s.partly.is_empty()
+                    || samples.is_none_or(|seen| {
+                        seen.positions.is_empty() || seen.positions.iter().any(|(_, p)| p.is_none())
+                    })
+            });
+        let multi = (report.independent > 1).then(|| {
+            let drives = report
+                .sweeps
+                .iter()
+                .map(|s| format!("{} #{}", design.mech_joints[s.joint].kind.form(), s.joint))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let why = format!(
+                "{drives} swept one at a time with the others parked, combinations moving together untested"
+            );
+            OpenPoint {
+                kind: OpenKind::Tested,
+                what: req.obligation.description.clone(),
+                why: Some(why),
+            }
+        });
+        let unsupported = views.poses.poses.iter().any(|p| {
+            p.root == Some(req.root)
+                && (p.error.is_some()
+                    || !p.left_out.is_empty()
+                    || !p.untraced.is_empty()
+                    || !design.printed_leaves.is_empty())
+        });
+        if !unresolved && (report.sweeps.is_empty() || req.fixed && !unsupported) {
+            return req.as_built(views, backend);
         }
-        let limit = calc.gap_limit();
-        let lower = matches!(limit, Some((CompareOp::Ge | CompareOp::Gt, _)));
-        let mut samples = 0;
+        let mut r = if unsupported {
+            indeterminate_obligation(
+                req.obligation,
+                "the moving parts could not all be placed as rigid bodies",
+            )
+        } else {
+            self.over_travel(views, backend, req, unresolved)
+        };
+        if let Some(point) = multi {
+            if r.computed.is_none() {
+                r.computed = req
+                    .calc
+                    .evaluate(req.obligation, req.built.to_vec())
+                    .computed;
+            }
+            if let Some(c) = &mut r.computed {
+                c.basis = Some(Basis::Tested);
+                c.open = Some(point);
+            }
+        }
+        r
+    }
+
+    fn over_travel(
+        &self,
+        views: &mut Views<'_, '_>,
+        backend: &mut impl GeometryBackend,
+        req: &Requirement<'_>,
+        missing: bool,
+    ) -> ObligationResult {
+        let report = &self.report;
+        let design = views.design;
+        let mut open =
+            missing.then(|| "the machine has an unresolved or unswept motion".to_owned());
+        let limit = req.calc.gap_limit();
+        let mut count = 0;
         let mut least = f64::INFINITY;
         let mut example: Option<ObligationResult> = None;
         let mut uncertain = None;
-        let mut drives = Vec::new();
         for sweep in &report.sweeps {
             let joint = sweep.joint;
             let name = format!("{} #{joint}", design.mech_joints[joint].kind.form());
-            drives.push(name.clone());
-            let shown = Shown::of(design, joint);
-            if sweep.poses.len() != sweep.samples
-                || !sweep.unsolved.is_empty()
-                || !sweep.undecided.is_empty()
-                || !sweep.unsettled.is_empty()
-                || !sweep.out_of_range.is_empty()
-                || !sweep.partly.is_empty()
-            {
-                open = Some(format!("some positions of {name} were not resolved"));
-            }
-            if let Some((op, threshold)) = limit {
-                let call = &calc.calls[0];
-                let p = &call.predicate;
-                let pairs = self.pairs.get(&(p.a, p.b));
-                let gap = Bound::of(sweep, pairs, calls.first());
-                least = least.min(gap.least);
-                if let Some((value, at, collision)) = gap.seen.filter(|_| lower) {
-                    let mut r = calc.evaluate(obligation, vec![reading(call, Some([value; 2]))]);
-                    if collision && threshold >= 0. {
-                        overlap_failure(&mut r, None);
+            let Some(samples) = report.trace.samples.get(&joint) else {
+                open = Some(format!("no positions retained for {name}"));
+                continue;
+            };
+            if let Some((op, value)) = limit {
+                match req.covered(self, sweep, samples, value) {
+                    Some(gap) if matches!(op, CompareOp::Ge | CompareOp::Gt) => {
+                        least = least.min(gap)
                     }
-                    if r.status == Status::Fail {
-                        return at_position(r, design, joint, at);
+                    _ => {
+                        open.get_or_insert_with(|| {
+                            format!(
+                            "the sweep does not bound this comparison on the whole travel of {name}"
+                        )
+                        });
                     }
                 }
-                let covers = gap.complete
-                    && match op {
-                        CompareOp::Ge => gap.least >= threshold,
-                        CompareOp::Gt => gap.least > threshold,
-                        _ => false,
-                    };
-                if !covers {
-                    open = Some(format!(
-                        "the sweep does not bound this comparison on the whole travel of {name}"
-                    ));
-                }
             }
-            for sample in &sweep.poses {
-                let Ok(placements) = &sample.placements else {
+            for (q, placements) in &samples.positions {
+                let Some(at) = placements else {
                     open = Some(format!("a position of {name} could not be measured"));
                     continue;
                 };
-                samples += 1;
+                count += 1;
+                let sample = Sample::new(req.root, &self.graph, &report.trace.base, at);
                 let mark = backend.arena_mark();
-                let mut overlap = None;
-                let readings = calls
-                    .iter()
-                    .zip(&calc.calls)
-                    .map(|(input, call)| {
-                        input.at(
-                            call,
-                            &self.base,
-                            placements,
-                            backend,
-                            limit.is_some_and(|(_, v)| lower && v == 0.),
-                            &mut overlap,
-                        )
-                    })
-                    .collect();
+                views.sampling(Some(Arc::new(sample)));
+                let mut r = views.at(req, backend);
+                views.sampling(None);
                 let _ = backend.arena_truncate(mark);
-                let mut r = calc.evaluate(obligation, readings);
-                if let Some(volume) = overlap {
-                    overlap_failure(&mut r, Some(volume));
-                }
-                let at = shown.value(sample.q);
-                match r.status {
-                    Status::Fail => return at_position(r, design, joint, at),
-                    Status::Indeterminate if uncertain.is_none() => {
-                        uncertain = Some(at_position(r.clone(), design, joint, at));
-                    }
-                    _ => {}
-                }
-                let smaller = |old: &ObligationResult| {
-                    let value = |x: &ObligationResult| match calc.left.as_slice() {
-                        [crate::ir::Term::Call(_)] => x.measured,
-                        _ => x.threshold,
-                    };
-                    lower && value(&r) < value(old)
+                let shown = Shown::of(design, joint);
+                let position = shown.value(*q);
+                let value = |x: &ObligationResult| {
+                    x.computed
+                        .as_ref()?
+                        .readings
+                        .first()?
+                        .range
+                        .map(|range| range[0])
                 };
-                if example.as_ref().is_none_or(smaller) {
-                    example = Some(at_position(r, design, joint, at));
+                let keep = example
+                    .as_ref()
+                    .is_none_or(|old| limit.is_some() && value(&r) < value(old));
+                if r.status != Status::Pass || keep {
+                    r.detail
+                        .push_str(&format!(", {name} at {}", shown.text(*q)));
+                    if let Some(c) = &mut r.computed {
+                        c.at = Some((joint, position));
+                        if r.status == Status::Fail {
+                            c.basis = Some(Basis::Tested);
+                        }
+                    }
+                }
+                match r.status {
+                    Status::Fail => return r,
+                    Status::Indeterminate if uncertain.is_none() => uncertain = Some(r),
+                    _ if keep => example = Some(r),
+                    _ => {}
                 }
             }
         }
-        if !lower || open.is_some() {
-            if let Some(r) = uncertain {
-                return r;
-            }
+        if let Some(r) = uncertain {
+            return r;
         }
         let Some(mut r) = example else {
             return indeterminate_obligation(
-                obligation,
+                req.obligation,
                 open.as_deref().unwrap_or("no motion samples"),
             );
         };
@@ -304,29 +597,17 @@ impl Motion {
             r.detail.push_str(&format!(" ({why})"));
             return r;
         }
-        let multi = report.independent > 1;
-        let basis = if lower && !multi {
-            Basis::Proven
-        } else {
-            Basis::Tested
-        };
-        r.status = Status::Pass;
         if let Some(c) = &mut r.computed {
-            c.basis = Some(basis);
-            if basis == Basis::Tested {
-                let reason = if multi {
-                    format!("{samples} samples, {} swept one at a time with the others parked, combinations moving together untested", drives.join(", "))
-                } else {
-                    format!("{samples} samples, between samples untested")
-                };
+            if report.independent > 1 || limit.is_none() {
+                c.basis = Some(Basis::Tested);
                 c.open = Some(OpenPoint {
                     kind: OpenKind::Tested,
-                    what: obligation.description.clone(),
-                    why: Some(reason),
+                    what: req.obligation.description.clone(),
+                    why: Some(format!("{count} samples, between samples untested")),
                 });
-                r.detail
-                    .push_str(&format!(" (TESTED at {samples} samples)"));
+                r.detail.push_str(&format!(" (TESTED at {count} samples)"));
             } else {
+                c.basis = Some(Basis::Proven);
                 r.detail.push_str(&format!(
                     " (PROVEN, gap at least {}mm over the whole motion)",
                     trim(least)
@@ -334,146 +615,5 @@ impl Motion {
             }
         }
         r
-    }
-}
-
-fn reading(call: &Measurement, range: Option<[f64; 2]>) -> Reading {
-    Reading {
-        name: call.name.clone(),
-        metric: call.predicate.metric,
-        range,
-        note: String::new(),
-    }
-}
-
-impl Input {
-    fn at(
-        &self,
-        call: &Measurement,
-        base: &[Option<Transform>],
-        placements: &[Option<Transform>],
-        backend: &mut impl GeometryBackend,
-        check_overlap: bool,
-        overlap: &mut Option<f64>,
-    ) -> Reading {
-        let sides = match self {
-            Self::Fixed(value) => return value.clone(),
-            Self::Unknown => return reading(call, None),
-            Self::Moving(sides) => sides,
-        };
-        let mut place = |parts: &[Body]| {
-            let mut handles = Vec::new();
-            for body in parts {
-                let handle = if let Some(i) = body.member {
-                    let delta = placements
-                        .get(i)?
-                        .as_ref()?
-                        .compose(&base.get(i)?.as_ref()?.inverse());
-                    let (axis, angle) = delta.axis_angle()?;
-                    backend.locate(body.handle, axis, angle, delta.trans).ok()?
-                } else {
-                    body.handle
-                };
-                handles.push(handle);
-            }
-            match handles.as_slice() {
-                [one] => Some(*one),
-                _ => backend.compound(&handles).ok(),
-            }
-        };
-        let (Some(a), Some(b)) = (place(&sides[0]), place(&sides[1])) else {
-            return reading(call, None);
-        };
-        let measured = measure(call.predicate.metric, a, b, backend);
-        let mut range = match measured {
-            Ok(v) if v.is_finite() && v >= 0. => Some([v; 2]),
-            Ok(_) => None,
-            Err(e) => e.between,
-        };
-        if check_overlap && range.is_some_and(|[lo, _]| lo <= super::NEAR_BOUNDARY_EPSILON) {
-            match backend.common_volume(a, b) {
-                Ok(v) if v > super::NEAR_BOUNDARY_EPSILON => *overlap = Some(v),
-                Ok(0.) => {}
-                _ => range = None,
-            }
-        }
-        reading(call, range)
-    }
-}
-
-fn overlap_failure(r: &mut ObligationResult, volume: Option<f64>) {
-    r.status = Status::Fail;
-    let amount = volume
-        .map(|v| format!("{}mm³ ", trim(v)))
-        .unwrap_or_default();
-    if let Some(call) = r.computed.as_ref().and_then(|c| c.readings.first()) {
-        r.detail = format!(
-            "{}, {amount}overlap violates the clearance limit",
-            call.text()
-        );
-    }
-}
-
-fn at_position(
-    mut r: ObligationResult,
-    design: &Design,
-    joint: usize,
-    at: f64,
-) -> ObligationResult {
-    let shown = Shown::of(design, joint);
-    let position = shown.text(at - shown.value(0.));
-    let form = design.mech_joints[joint].kind.form();
-    r.detail
-        .push_str(&format!(", {form} #{joint} at {position}"));
-    if let Some(c) = &mut r.computed {
-        c.at = Some((joint, at));
-        if r.status == Status::Fail {
-            c.basis = Some(Basis::Tested);
-        }
-    }
-    r
-}
-
-struct Bound {
-    least: f64,
-    seen: Option<(f64, f64, bool)>,
-    complete: bool,
-}
-
-impl Bound {
-    fn of(sweep: &Sweep, pairs: Option<&Pairs>, input: Option<&Input>) -> Self {
-        let mut out = Self {
-            least: f64::INFINITY,
-            seen: None,
-            complete: false,
-        };
-        let (Some(pairs), Some(Input::Moving(parts))) = (pairs, input) else {
-            return out;
-        };
-        out.complete = sweep.others_apart
-            && !pairs.is_empty()
-            && parts.iter().flatten().all(|body| body.member.is_some());
-        for &(a, b) in pairs {
-            let same = |i: usize, j: usize| (i.min(j), i.max(j)) == (a, b);
-            for p in sweep.pairs.iter().filter(|p| same(p.a, p.b)) {
-                if p.status == Status::Fail {
-                    out.seen = p.at.map(|at| (0., at, true));
-                    out.complete = false;
-                    return out;
-                }
-                out.complete &= p.status == Status::Pass && p.certified;
-            }
-            let Some(gap) = sweep.gaps.iter().find(|g| same(g.a, g.b)) else {
-                out.complete = false;
-                continue;
-            };
-            out.least = out.least.min(gap.nearest.least());
-            if let Nearest::Seen { gap, at, .. } = gap.nearest {
-                if out.seen.is_none_or(|(v, _, _)| gap < v) {
-                    out.seen = Some((gap, at, false));
-                }
-            }
-        }
-        out
     }
 }
