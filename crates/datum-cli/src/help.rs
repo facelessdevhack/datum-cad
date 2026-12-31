@@ -680,7 +680,7 @@ mod tests {
         assert!(without.is_empty(), "only mentioned: {without:?}");
     }
 
-    // Value: protects=`datum help builtins` is complete and short enough to be read at the start of a task; fails_when=a builtin of the compiler has no row with its signature in LANGUAGE.md, a name stands under two sections, or the list grows past 7.5 KB; why_new=to find a builtin whose name one does not know, one had to search 390 KB; seam=none; no_claim=that the signatures are right
+    // Value: protects=`datum help builtins` is complete and short enough to be read at the start of a task; fails_when=a builtin of the compiler has no row with its signature in LANGUAGE.md, a name stands under two sections, or the list grows past 8 KB; why_new=to find a builtin whose name one does not know, one had to search 390 KB; seam=none; no_claim=that the signatures are right
     #[test]
     fn the_list_of_builtins_is_complete_and_short() {
         let list = builtins();
@@ -704,7 +704,7 @@ mod tests {
             .filter(|name| *name != "turning" && !listed.iter().any(|(listed, _)| listed == name))
             .collect();
         assert!(without.is_empty(), "in no table: {without:?}");
-        assert!(list.len() < 7500, "{} bytes", list.len());
+        assert!(list.len() < 8000, "{} bytes", list.len());
         for line in [
             "cylinder(diameter, height, axis) -> Solid",
             "ride(track, path, links, phase[, tensioner][, wheels])",

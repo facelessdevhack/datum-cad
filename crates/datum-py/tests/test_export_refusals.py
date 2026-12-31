@@ -153,13 +153,19 @@ class TestFilesOfTheDesign(unittest.TestCase):
                 self.refused(lambda: design.export_stl(str(path)), path)
 
     def test_the_fusion_export_stays_in_its_folder(self) -> None:
-        design = datum.compile("fn main() { process fdm; emit box(30mm, 20mm, 5mm); }")
+        @datum.part
+        def plate(width=30 * mm):
+            return datum.box(width, 20 * mm, 5 * mm)
+
+        design = plate()
         beside = self.at / "bracket.ts"
         beside.write_text("mine")
         for stem in ("../bracket", str(self.at / "bracket"), "..", ""):
             with self.subTest(stem=stem), self.assertRaisesRegex(ValueError, "without a folder"):
                 design.export_fusion(str(self.at / "out"), stem=stem)
         self.assertEqual(beside.read_text(), "mine")
+        written = design.export_fusion(str(self.at / "out"), stem="bracket").files
+        self.assertEqual({Path(file).parent for file in written}, {self.at / "out"})
 
     def test_a_python_source_stays(self) -> None:
         script = self.at / "spacer.py"

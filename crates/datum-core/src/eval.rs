@@ -7281,6 +7281,7 @@ impl<'a> Evaluator<'a> {
                 // (How many a `..list` has is known only here.)
                 if ids.len() < 2 {
                     self.diagnostics.push(crate::geom::fuse_of_one(span));
+                    self.aborted = true;
                     return Err(Abort);
                 }
                 let id = geom_stub::fuse(&mut self.design, &ids, span);
