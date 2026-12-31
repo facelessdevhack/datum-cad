@@ -289,7 +289,7 @@ the one in Rust. CI only compiles this side (clippy), it runs none of its tests.
 
 ```sh
 cargo build -p datum-cli --features opencascade   # the `datum` command
-cargo clippy --all-targets --features datum-occt/opencascade -- -D warnings
+cargo clippy --all-targets --features datum-occt/opencascade,datum-py/opencascade -- -D warnings
 cargo test -p datum-occt --features opencascade --test measure_batch
 ```
 

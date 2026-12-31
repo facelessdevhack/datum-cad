@@ -191,7 +191,7 @@ jobs:
       # Nothing else in CI compiles the C++ kernel: a change of the bridge would break the way back to it unseen.
       - name: Clippy, C++ kernel
         if: ${{ !cancelled() }}
-        run: cargo clippy --all-targets --features datum-occt/opencascade -- -D warnings
+        run: cargo clippy --all-targets --features datum-occt/opencascade,datum-py/opencascade -- -D warnings
       # Only main saves, and pull requests read that: a cache that one of them saves is no use to another. And only
       # when all went well: `proven` takes a cache for a job that passed. It came with what earlier commits needed.
       # (kache counts in hours: what the last hour used stays.)
@@ -222,7 +222,8 @@ jobs:
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
     env:
-      FIRST_PACKAGES: git ca-certificates curl build-essential pkg-config python3 zstd
+      # (python3-dev: the tests of crates/datum-py have Python in them.)
+      FIRST_PACKAGES: git ca-certificates curl build-essential pkg-config python3-dev zstd
     steps:
       - &free-disk
         name: Delete the VM's unused tools (it starts with 13 GB free)
@@ -285,7 +286,7 @@ jobs:
       FIRST_PACKAGES: git ca-certificates python3 zstd
       # (Gmsh, which the FEM tests load, brings libraries of OpenCASCADE for itself; datum links none.)
       PACKAGES: &run-packages >-
-        acl libgmsh4.14 libvulkan1 mesa-vulkan-drivers
+        acl libgmsh4.14 libpython3.14 libvulkan1 mesa-vulkan-drivers
     strategy:
       fail-fast: false
       matrix:
