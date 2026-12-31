@@ -406,8 +406,28 @@ impl GearTeeth {
 
     /// The least and the greatest [`Section::scale`] over its width.
     pub fn scales(&self) -> [f64; 2] {
-        self.copies()
-            .map_or([1.0; 2], |c| [c.larger * (c.each / 2.0).cos(), c.larger])
+        self.scales_in([0.0, self.width])
+    }
+
+    /// The same at the heights `z` (mm).
+    pub fn scales_in(&self, z: [f64; 2]) -> [f64; 2] {
+        let Some(c) = self.copies() else {
+            return [1.0; 2];
+        };
+        let up = z.map(|z| ((z - c.foot) / c.height).clamp(0.0, c.layers));
+        let ends = z.map(|z| self.section(z).scale);
+        // (A section is largest where a copy lies, and smallest half way between two.)
+        let has = |off: f64| (up[0] - off).ceil() <= (up[1] - off).floor();
+        [
+            match has(0.5) {
+                true => c.larger * (c.each / 2.0).cos(),
+                false => ends[0].min(ends[1]),
+            },
+            match has(0.0) {
+                true => c.larger,
+                false => ends[0].max(ends[1]),
+            },
+        ]
     }
 
     fn opening_round(&self, drawn: u32) -> Opening {

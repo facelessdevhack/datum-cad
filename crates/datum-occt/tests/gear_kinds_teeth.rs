@@ -284,3 +284,21 @@ fn a_tip_that_comes_on_the_end_of_a_ring_s_tooth_is_refused() {
         in_forty(Some(side)).fails(&["end on", "9 teeth more"]);
     }
 }
+
+// Value: protects=a helical gear that was faced down is as large as what is left of it; fails_when=the flats between the copies of
+// its whole blank are taken off; why_new=found by a second reader; seam=Flanks::of
+// Expected by hand: 8.8 mm at 15 degrees are two flats of 0.118 rad; the lowest 0.4 mm of them are 0.99943 as large as the outline
+// and hold with tips at 10.619 mm (ratio 1.0 at 10.612 mm), the middle of the first flat is 0.9983 as large (10.600 mm).
+#[test]
+fn helical_gears_that_are_faced_down_hold_with_what_is_left() {
+    let gear = |hand: &str| {
+        format!(
+            "intersect(helical_gear(1mm, 20, 20deg, 8.8mm, {hand}15deg, 0.03mm), move(cylinder(21.238mm, 1mm, z), 0mm, 0mm, -0.6mm))"
+        )
+    };
+    let mut pair = Pair::new(&gear(""), &gear("-"), 20.02);
+    pair.spin = 180.0 + 9.0;
+    // (More than a pitch of 18 degrees.)
+    pair.range = [-10.0, 10.0];
+    pair.passes();
+}

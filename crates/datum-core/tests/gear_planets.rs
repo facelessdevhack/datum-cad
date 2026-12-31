@@ -410,3 +410,37 @@ fn a_tooth_count_is_a_whole_number() {
         );
     }
 }
+
+// Value: protects=a part with a drawn gear meshes at the distance of its teeth, whatever flange it has; fails_when=the widest
+// round thing of a part is taken for its gear; why_new=a flange of 22 mm on 18 teeth gave 26 instead of 24 mm; seam=pitch_circle
+#[test]
+fn the_distance_of_two_gears_is_that_of_their_teeth() {
+    let flange =
+        |gear: &str| format!("fuse({gear}, move(cylinder(22mm, 2mm, datum_z()), 0mm, 0mm, 5mm))");
+    let pinion = flange("spur_gear(1mm, 18, 20deg, 5mm)");
+    for (first, second, right) in [
+        ("spur_gear(1mm, 30, 20deg, 5mm)", pinion.as_str(), "24mm"),
+        (
+            "ring_gear(1mm, 60, 20deg, 5mm, 72mm)",
+            pinion.as_str(),
+            "21mm",
+        ),
+        // Without teeth the widest cylinder is the pitch cylinder, as it was.
+        (
+            "cylinder(30mm, 5mm, datum_z())",
+            "cylinder(18mm, 5mm, datum_z())",
+            "24mm",
+        ),
+        (
+            "cylinder(30mm, 5mm, datum_z())",
+            &flange("cylinder(18mm, 5mm, datum_z())"),
+            "26mm",
+        ),
+    ] {
+        let source = format!(
+            "fn main() {{ process fdm; let a = {first}; let b = {second}; \
+             ensure(center_distance(a, b) == {right}); emit a; }}\n"
+        );
+        assert_eq!(errors(&source), [], "{first} and {second}");
+    }
+}

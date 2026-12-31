@@ -5368,9 +5368,9 @@ where the module is entered. **Exit code unchanged** — not a failure.
 
 ### W0420 — gear chain tilted off-axis (warning, non-fatal)
 A solved gear member sits off the mesh axis (an even-tooth driven-gear phase tilt). The meshes stay
-interference-free; only the pose is bent. Message: `gear part #N is placed Xmm off the mesh axis …`.
+interference-free; only the pose is bent (of a sun, a planet and a ring the ring's axis lies beside the sun's). `check`, `build`, `verify`, `export` and `assembly` say it. Message: `gear part #N is placed Xmm off the mesh axis …`.
 **Fix (optional):** adjust tooth counts to avoid the even-driven phase tilt if a perfectly on-axis
-layout matters; otherwise it's safe to ship.
+layout matters; otherwise it's safe to ship. Where the axes matter (a planetary gearbox), place the gears with `pivot`s and `gear_drive`.
 
 _(`W0421` was retired: a no-op cut — the tool removes no material — is now the hard error `E0468`, not a
 collected warning. See `E0468` above.)_

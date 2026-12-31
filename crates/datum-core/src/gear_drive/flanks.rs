@@ -81,7 +81,7 @@ impl Flanks {
         let mut kinds: Vec<Flank> = Vec::new();
         let of = pieces.iter().map(|sides| {
             sides.each_ref().map(|pieces| {
-                let flank = built(strips(pieces, whole), gear.scales());
+                let flank = built(strips(pieces, whole), gear);
                 let known = kinds.iter().position(|k| is_like(k, &flank));
                 known.unwrap_or_else(|| {
                     kinds.push(flank);
@@ -127,38 +127,56 @@ impl Flanks {
     }
 }
 
-/// A flank that was read off a gear with straight teeth, at the radii it has as built: a section is `scales` times as large
-/// (from least to most), so what lies where two strips meet is there at the heights that both have.
-fn built(flank: Flank, [least, most]: [f64; 2]) -> Flank {
-    if least == most {
+/// A flank that was read off a gear with straight teeth, at the radii it has as built ([`crate::gear::GearTeeth::section`]):
+/// between two heights those are there that every section between them has.
+fn built(flank: Flank, gear: &Gear) -> Flank {
+    if gear.scales() == [1.0; 2] {
         return flank;
     }
-    let mut out: Flank = Vec::new();
-    for (k, strip) in flank.iter().enumerate() {
-        let r = [strip.r[0] * most, strip.r[1] * least];
-        if let Some(before) = k
-            .checked_sub(1)
-            .map(|k| &flank[k])
-            .filter(|b| b.r[1] == strip.r[0])
-        {
-            let both = before
-                .z
-                .iter()
-                .flat_map(|a| strip.z.iter().map(move |b| (a, b)));
-            let z: Vec<[f64; 2]> = both
-                .map(|(a, b)| [a[0].max(b[0]), a[1].min(b[1])])
-                .filter(|z| z[1] > z[0])
-                .collect();
-            out.push(Strip {
-                r: [strip.r[0] * least, r[0]],
-                z,
-            });
+    let ordered = |mut all: Vec<f64>| {
+        all.sort_by(f64::total_cmp);
+        all.dedup();
+        all
+    };
+    let heights = ordered(
+        flank
+            .iter()
+            .flat_map(|s| s.z.iter().flatten().copied())
+            .collect(),
+    );
+    let mut there: Vec<Strip> = Vec::new();
+    for z in heights.array_windows() {
+        let [least, most] = gear.scales_in(*z);
+        let mut joined: Vec<[f64; 2]> = Vec::new();
+        let has = |s: &&Strip| s.z.iter().any(|h| h[0] <= z[0] && z[1] <= h[1]);
+        for strip in flank.iter().filter(has) {
+            match joined.last_mut() {
+                Some(last) if last[1] == strip.r[0] => last[1] = strip.r[1],
+                _ => joined.push(strip.r),
+            }
         }
-        if r[1] > r[0] {
-            out.push(Strip {
-                r,
-                z: strip.z.clone(),
-            });
+        let as_built = joined.into_iter().map(|r| [r[0] * most, r[1] * least]);
+        there.extend(
+            as_built
+                .filter(|r| r[0] < r[1])
+                .map(|r| Strip { r, z: vec![*z] }),
+        );
+    }
+    let radii = ordered(there.iter().flat_map(|s| s.r).collect());
+    let mut out: Flank = Vec::new();
+    for r in radii.array_windows() {
+        let mut z: Vec<[f64; 2]> = Vec::new();
+        let here = there.iter().filter(|s| s.r[0] <= r[0] && r[1] <= s.r[1]);
+        for h in here.flat_map(|s| &s.z) {
+            match z.last_mut() {
+                Some(last) if last[1] == h[0] => last[1] = h[1],
+                _ => z.push(*h),
+            }
+        }
+        match out.last_mut() {
+            _ if z.is_empty() => {}
+            Some(last) if last.r[1] == r[0] && last.z == z => last.r[1] = r[1],
+            _ => out.push(Strip { r: *r, z }),
         }
     }
     out

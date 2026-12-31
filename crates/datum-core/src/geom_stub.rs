@@ -691,7 +691,7 @@ pub fn ring_gear(
 /// The pitch circle that a shape rolls on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PitchCircle {
-    /// The one of an outer gear or a pitch cylinder: the largest diameter in its history.
+    /// The one of an outer gear, the largest in its history, or where no gear is drawn that of the largest cylinder.
     Outside(Quantity),
     /// The one of the only toothed thing in its history, a ring gear: what meshes with it stands inside.
     Ring(Quantity),
@@ -726,6 +726,7 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
     let mut visited = vec![false; design.shapes.len()];
     let mut worklist = vec![shape];
     let mut best: Option<Quantity> = None;
+    let mut geared: Option<Quantity> = None;
     let mut ring: Option<Quantity> = None;
     let mut gears = 0_u32;
 
@@ -754,7 +755,7 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
                 // A gear's PITCH diameter is module * teeth (what meshing center
                 // distance is derived from — not the larger tip diameter).
                 let pd = module.value * teeth.value;
-                best = Some(match best {
+                geared = Some(match geared {
                     Some(b) if b.value >= pd => b,
                     _ => Quantity::new(pd, Dimension::Length),
                 });
@@ -855,7 +856,7 @@ pub fn pitch_circle(design: &Design, shape: ShapeId) -> Option<PitchCircle> {
     match ring {
         Some(_) if gears > 1 => Some(PitchCircle::Several),
         Some(diameter) => Some(PitchCircle::Ring(diameter)),
-        None => best.map(PitchCircle::Outside),
+        None => geared.or(best).map(PitchCircle::Outside),
     }
 }
 
