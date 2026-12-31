@@ -930,6 +930,12 @@ gears: turns for one turn of pivot #1: pivot #0 3.5000, pivot #2 -3.3333, pivot 
 These are the gears only: nothing keeps the parts on their pins yet, and the report says so. A gearbox that is
 complete, with its stops and its mounting order, is `examples/gear_differential.datum`.
 
+**Helical teeth** (a `helix_angle` in all of them: opposite signs side by side, the same sign in a ring) run quieter and push along
+their axis, so give every gear a stop on both sides. A helical gear goes in between teeth that are in already only if it turns
+while it slides. datum looks for that way and the instructions name it: ``Slide `planet` down (−Z) until its teeth meet the
+others, then turn it 9.27° clockwise, seen the way it goes, while it slides on for 4.00 mm``. Make a herringbone gear of two parts:
+in one piece it has no way in.
+
 **What a message means and which number repairs it:**
 
 | Message | Change |
