@@ -134,7 +134,7 @@ pub fn shape_z_interval(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
 
 /// An interval of `+Z` that holds all of the blank of a bore: [`shape_z_interval`], through what only
 /// takes material away, too (`cut`, `intersect`, `fillet`, `chamfer`). A cutter over it goes right through.
-pub(crate) fn bore_span(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
+pub fn bore_span(design: &Design, id: ShapeId) -> Option<(f64, f64)> {
     interval_of(design, z_slots(design, id, true)?)
 }
 
@@ -243,10 +243,7 @@ pub fn strip_rigid_transforms(design: &Design, id: ShapeId) -> ShapeId {
 /// A `union` or a `linear_pattern`/`circular_pattern` on the walk has no single
 /// frame (its members/copies sit at different poses) → `Err` with the reason, which
 /// the caller reports as `E0356`. Iterative, BOUNDED by `design.shapes.len() + 1`.
-pub(crate) fn construction_frame(
-    design: &Design,
-    id: ShapeId,
-) -> Result<crate::ir::MateFrame, String> {
+pub fn construction_frame(design: &Design, id: ShapeId) -> Result<crate::ir::MateFrame, String> {
     use crate::assembly::Transform;
     let mut acc = Transform::IDENTITY;
     let mut cur = id;
@@ -315,6 +312,7 @@ pub(crate) fn construction_frame(
             | ShapeKind::Gear { .. }
             | ShapeKind::RingGear { .. }
             | ShapeKind::Worm { .. }
+            | ShapeKind::BevelGear { .. }
             | ShapeKind::ImportedSolid { .. }
             | ShapeKind::Opaque => break,
             // Every other op keeps its base operand's coordinates.

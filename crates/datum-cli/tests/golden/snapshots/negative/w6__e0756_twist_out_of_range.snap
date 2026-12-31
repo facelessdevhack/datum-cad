@@ -4,20 +4,18 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum
 exit: 1
 stdout: 0 bytes
-stderr: 1693 bytes, sha256 a28f1d3c0c996ba31a34becc90039f93266393e2a64f788916cfff3f4c3a456d
+stderr: 1251 bytes, sha256 8e81f335795559f81ede0e2626d2c97a8838b12e08b23352738305367959230b
 ----- stdout -----
 ----- stderr -----
 [E0756] Error: at the build phase (0 mm) the joint between links 0 and 1 (a0 / b1) is at twist 62.685°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
   at crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:69:5-20
     69 |     joint(a0f, b1r);
+[E0756] Error again at crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:73:5-20: links 4 and 5 (a4 / b5), twist 62.671°
+    73 |     joint(a4f, b5r);
 [E0756] Error: at the build phase (0 mm) the joint between links 1 and 2 (b1 / a2) is at twist 61.387°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
   at crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:70:5-20
     70 |     joint(a2r, b1f);
-[E0756] Error: at the build phase (0 mm) the joint between links 4 and 5 (a4 / b5) is at twist 62.671°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
-  at crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:73:5-20
-    73 |     joint(a4f, b5r);
-[E0756] Error: at the build phase (0 mm) the joint between links 5 and 6 (b5 / a6) is at twist 61.58°, outside its operating range (twist ≤ 40°): the track bends the chain more than the joint allows — widen the joint's range, use a shorter pitch, or ease the track's bends
-  at crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:74:5-20
+[E0756] Error again at crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum:74:5-20: links 5 and 6 (b5 / a6), twist 61.58°
     74 |     joint(a6r, b5f);
 error: `crates/datum-cli/tests/golden/negative/w6__e0756_twist_out_of_range.datum` rejected with 4 errors
 ----- evaluated values (in-process compile_path, {:#?}) -----

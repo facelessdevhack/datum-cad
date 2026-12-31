@@ -663,18 +663,22 @@ impl Maker<'_> {
         let columns = [(&first, chain.ta), (&last, chain.tb)];
         let place = |p: &Pnt, t: f64| w.uv(t, &Pnt::new(p.x(), p.y(), p.z() - up));
         if !flat {
-            let line = |e: &Edge, t: f64| {
-                let p = tool::pnt(&top_exp::first_vertex(e, false));
-                let line = Line2d::from_pnt_dir(place(&p, t), Dir2d::DY);
-                Some(Arc::new(Curve2d::from(line)))
+            let line = |e: &Edge, t: f64| -> Step<Option<HCurve2d>> {
+                let (a, b) = top_exp::vertices(e, false);
+                let (p, q) = (tool::pnt(&a), tool::pnt(&b));
+                Ok(Some(column_curve(
+                    place(&p, t),
+                    place(&q, t),
+                    p.distance(&q),
+                )?))
             };
             for (end, (column, t)) in columns.into_iter().enumerate() {
                 for e in column {
                     // The wall over a ring has the same edges at both ends.
                     if !columns[1 - end].0.iter().any(|x| x.is_same(e)) {
-                        Builder.update_edge_pcurve(e, line(e, t), Some(&on), &here, 1e-7)?;
+                        Builder.update_edge_pcurve(e, line(e, t)?, Some(&on), &here, 1e-7)?;
                     } else if end == 1 {
-                        let (a, b) = (line(e, chain.ta), line(e, chain.tb));
+                        let (a, b) = (line(e, chain.ta)?, line(e, chain.tb)?);
                         let (a, b) = if w.flip { (a, b) } else { (b, a) };
                         Builder.update_edge_pcurves(e, a, b, Some(&on), &here, 1e-7)?;
                     }
@@ -727,6 +731,15 @@ impl Maker<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// The edge parameter is distance in space. Its projection onto the wall spans only the change in height.
+fn column_curve(a: Pnt2d, b: Pnt2d, length: f64) -> Step<HCurve2d> {
+    if b.y() - a.y() == length {
+        Ok(Arc::new(Line2d::from_pnt_dir(a, Dir2d::DY).into()))
+    } else {
+        super::fit::stretch(a, b, 0.0, length)
     }
 }
 
@@ -823,6 +836,16 @@ pub(in crate::swept) mod tests {
     use crate::swept::creases::tests::folded;
     use crate::swept::{Chain, Curve, End, Hit, PlanarMap, Wall};
     use crate::volumes::signed_volume;
+
+    #[test]
+    fn a_column_ends_at_its_projected_height() -> Step {
+        let start = Pnt2d::new(1.0, 7.0);
+        let end = Pnt2d::new(1.0, 7.004);
+        let c = column_curve(start, end, 0.005)?;
+        assert!(c.d0(0.0025)?.distance(&Pnt2d::new(1.0, 7.002)) < 1e-12);
+        assert!(c.d0(0.005)?.distance(&end) < 1e-12);
+        Ok(())
+    }
 
     /// A horizontal plane of the solid. `sign`: -1 where it is seen from below.
     fn level(z: f64, sign: f64) -> Surf {

@@ -1,4 +1,4 @@
-//! The VERDICT CACHE (`DATUM_GATE_CACHE`, `src/verdict_cache.rs`) and STEP files that load
+//! The VERDICT CACHE (`DATUM_GATE_CACHE`, `datum-gate/src/verdict_cache.rs`) and STEP files that load
 //! ANOTHER file. A verdict is keyed on the bytes of every imported asset; a STEP assembly whose
 //! component is an external reference makes OpenCASCADE read the referenced file too, and no key
 //! holds its bytes — so the cache stands down for the run. OCCT 7.9 follows such a reference

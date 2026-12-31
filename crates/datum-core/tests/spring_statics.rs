@@ -669,3 +669,19 @@ fn held_rack_followers_are_checked_for_each_kind_of_effort() {
         );
     }
 }
+
+#[test]
+fn the_pinion_driving_into_a_bend_keeps_both_torques() {
+    // At 2 radians the pinion has rolled 10 mm from home to the join.
+    let source = bending_rack()
+        .replace("path,29.99mm,30.01mm,30mm", "path,20mm,90mm")
+        .replace("pivot(axle,bore);", "pivot(axle,bore,1.9rad,2.1rad,2rad);")
+        .replace("obligation(drive_force(track,guide) <= 11N,fdm);", "");
+    let eq = accepted(&source);
+    near(eq.pose.coords[0][0], 10.0);
+    let Effort::Sides([straight, bend]) = eq.drivers[0].effort else {
+        panic!("expected two one-sided torques, got {:?}", eq.drivers);
+    };
+    near(straight, 50.0);
+    near(bend, 62.5);
+}

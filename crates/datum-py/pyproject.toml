@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "datum-cad"
+version = "0.1.0"
+description = "Python bindings for datum CAD: compiler-verified CAD modeling with symbolic parameter tracking and source mapping."
+requires-python = ">=3.10"
+# PyPI refuses an upload with this.
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "datum._native"
+features = ["extension-module"]

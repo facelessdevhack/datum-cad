@@ -4,7 +4,7 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check crates/datum-cli/tests/golden/negative/w7__e0385_private_struct
 exit: 1
 stdout: 0 bytes
-stderr: 1081 bytes, sha256 d73394aad2fdc88c3a29cdd0c99b24c9f5c6f59d566e6a9bd7260ab61d691e80
+stderr: 986 bytes, sha256 78b3f8fdb2dc8ccf53a14441a0180be83258bd4b63878589555d25656dd2f54d
 ----- stdout -----
 ----- stderr -----
 [E0385] Error: struct `Seat` is private to module `lib`; only a `pub struct` is visible across a module boundary
@@ -12,8 +12,7 @@ stderr: 1081 bytes, sha256 d73394aad2fdc88c3a29cdd0c99b24c9f5c6f59d566e6a9bd7260
     4 | fn depth(s: lib::Seat) -> Length {
   at crates/datum-cli/tests/golden/negative/w7__e0385_private_struct/lib/seat.datum:2:8-12: `Seat` is declared here without `pub`
     2 | struct Seat { d: Length, depth: Length, n: Count, body: Solid, steps: [Length] }
-[E0385] Error: struct `Seat` is private to module `lib`; only a `pub struct` is visible across a module boundary
-  at crates/datum-cli/tests/golden/negative/w7__e0385_private_struct/uses.datum:10:18-22
+[E0385] Error again at crates/datum-cli/tests/golden/negative/w7__e0385_private_struct/uses.datum:10:18-22
     10 |     let s = lib::Seat { d: 1mm, depth: 1mm, n: 1, body: box(1mm, 1mm, 1mm), steps: [1mm] };
   at crates/datum-cli/tests/golden/negative/w7__e0385_private_struct/lib/seat.datum:2:8-12: `Seat` is declared here without `pub`
     2 | struct Seat { d: Length, depth: Length, n: Count, body: Solid, steps: [Length] }

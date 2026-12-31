@@ -202,3 +202,31 @@ fn a_worm_that_cannot_turn_the_other_gear_is_refused() {
         &["second gear module 1.001"],
     );
 }
+
+#[test]
+fn worm_holding_torque() {
+    let pair = Crossed {
+        second: "helical_gear(1mm, 30, 20deg, 16mm, 5deg, 0.05mm)",
+        distance: 15.0 + 0.5 / 5f64.to_radians().tan(),
+        ..WORM
+    }
+    .in_mesh();
+    let src = pair
+        .source()
+        .replace("-180deg, 180deg);", "-180deg, 180deg, 30deg);")
+        .replace(
+            "emit assembly",
+            "load(provide(b.end, Seat { d: 4mm }, aside(pin())),
+            (0N,0N,0N),(0N*1mm,300N*1mm,0N*1mm)); emit assembly",
+        );
+    let report = compile(&src);
+    assert!(report.accepted(), "{:?}", report.diagnostics);
+    let design = report.design.expect("design");
+    let graph = datum_core::assembly::build_graph(&design);
+    let eq = datum_core::spring_statics::solve(&design, &graph, &[])
+        .expect("settled")
+        .expect("load");
+    // +Y is -300 N·mm on the wheel's -Y axis. One start on 30 teeth needs +10.
+    let got = eq.drivers[0].effort.value().expect("unique");
+    assert!((got - 10.0).abs() < 1e-5, "{got}");
+}

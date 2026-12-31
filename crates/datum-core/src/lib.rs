@@ -112,8 +112,13 @@ pub mod standard;
 pub mod check;
 pub mod configure;
 pub mod eval;
+pub mod export_files;
+/// What the kernel reads for the imports of a design.
+pub mod imported_files;
 /// The numbers of a whole design that can be tried out without editing it.
 pub mod tune;
+/// The files of the user's that no command and no call writes over.
+pub mod writes;
 // Parametric export, Phase 1: the expression graph over a part function's parameters
 // and the evaluator's symbolic shadow of every number (`Design::param`). Pure, no OCCT.
 pub mod fit;
@@ -139,6 +144,8 @@ pub mod geom_stub;
 /// The per-part naming and distinct-print rules shared by `datum export` and the
 /// parametric export (file stems, print keys, print names).
 pub mod part_plan;
+/// What a part keeps of its process, material and print orientation when it is moved, cut, rounded, ….
+mod part_settings;
 mod places;
 /// What a STEP file holds, counted in its text (every STEP datum writes is checked by it).
 pub mod step_count;
@@ -364,10 +371,14 @@ mod range_sample;
 
 // ---- convenient top-level re-exports ----
 pub use diag::{Diagnostic, Severity};
+pub use eval::{
+    evaluate_fn_call, evaluate_fn_call_calibrated, CallArg, CallReplay, EvalValue, FnCallResult,
+};
 pub use pipeline::{
     compile, compile_path, compile_path_up_to, compile_path_up_to_with_overrides,
     compile_path_with_overrides, compile_up_to, compile_up_to_with_overrides,
-    compile_with_overrides, CompileResult, Phase,
+    compile_with_overrides, load_module_path, load_module_source, CompileResult, ContextMeta,
+    FnMeta, LoadedModule, ParamMeta, Phase,
 };
 pub use span::{Span, Spanned};
 

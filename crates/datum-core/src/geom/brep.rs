@@ -440,6 +440,97 @@ pub struct BrepDesc {
 }
 
 impl BrepDesc {
+    /// The solid between the heights `from` and `to` (mm, `from < to`) whose sides are flat, one for each side of its
+    /// section, and all run through one point: `section` tells the corners (mm) at a height, the same ones CCW at both.
+    pub fn pointed(section: impl Fn(f64) -> Vec<(f64, f64)>, [from, to]: [f64; 2]) -> BrepDesc {
+        const TOLERANCE: f64 = 1e-7;
+        let [lower, upper] = [from, to].map(|z| {
+            let corners = section(z).into_iter().map(|(x, y)| [x, y, z]);
+            corners.collect::<Vec<[f64; 3]>>()
+        });
+        let n = lower.len().min(upper.len());
+        let line = |[start, end]: [usize; 2], [a, b]: [[f64; 3]; 2]| {
+            let way = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let length = dot(way, way).sqrt();
+            BrepEdge {
+                curve: Some(BrepCurve::Line {
+                    origin: a,
+                    dir: way.map(|v| v / length),
+                }),
+                range: [0.0, length],
+                start,
+                end,
+                tolerance: TOLERANCE,
+            }
+        };
+        let vertices = (lower[..n].iter().chain(&upper[..n]))
+            .map(|&point| BrepVertex {
+                point,
+                tolerance: TOLERANCE,
+            })
+            .collect();
+        // First the lower polygon, then the upper one, then what joins them, corner by corner.
+        let next = |i: usize| (i + 1) % n;
+        let edges = (0..n)
+            .map(|i| line([i, next(i)], [lower[i], lower[next(i)]]))
+            .chain((0..n).map(|i| line([n + i, n + next(i)], [upper[i], upper[next(i)]])))
+            .chain((0..n).map(|i| line([i, n + i], [lower[i], upper[i]])))
+            .collect();
+        let coedge = |edge: usize, reversed: bool| BrepCoedge {
+            edge,
+            reversed,
+            pcurve: None,
+        };
+        let face =
+            |origin: [f64; 3], x: [f64; 3], z: [f64; 3], coedges: Vec<BrepCoedge>| BrepFace {
+                surface: BrepSurface::Plane {
+                    frame: BrepFrame {
+                        origin,
+                        x,
+                        y: cross(z, x),
+                        z,
+                    },
+                },
+                reversed: false,
+                loops: vec![BrepLoop { coedges }],
+                tolerance: TOLERANCE,
+            };
+        let unit = |v: [f64; 3]| {
+            let length = dot(v, v).sqrt();
+            v.map(|c| c / length)
+        };
+        let side = |i: usize| {
+            let [a, b, up] = [lower[i], lower[next(i)], upper[i]];
+            let along = unit([b[0] - a[0], b[1] - a[1], 0.0]);
+            let out = unit(cross(along, [up[0] - a[0], up[1] - a[1], up[2] - a[2]]));
+            let around = vec![
+                coedge(i, false),
+                coedge(2 * n + next(i), false),
+                coedge(n + i, true),
+                coedge(2 * n + i, true),
+            ];
+            face(a, along, out, around)
+        };
+        let x = [1.0, 0.0, 0.0];
+        let below = (0..n).rev().map(|i| coedge(i, true)).collect();
+        let above = (0..n).map(|i| coedge(n + i, false)).collect();
+        let ends = [
+            face([0.0, 0.0, from], x, [0.0, 0.0, -1.0], below),
+            face([0.0, 0.0, to], x, [0.0, 0.0, 1.0], above),
+        ];
+        BrepDesc {
+            vertices,
+            edges,
+            faces: (0..n).map(side).chain(ends).collect(),
+            shells: vec![BrepShell {
+                faces: (0..n + 2).collect(),
+                closed: true,
+            }],
+            solids: vec![BrepSolid { shells: vec![0] }],
+            loose_faces: Vec::new(),
+        }
+    }
+
     /// Whether `edge` is a SEAM of face `face`: the face's loops use it twice (once each
     /// way). A target that needs no seams drops both coedges and splits the loop there.
     pub fn is_seam(&self, face: usize, edge: usize) -> bool {

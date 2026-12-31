@@ -17,6 +17,7 @@ fn gear(teeth: u32, backlash: f64) -> Gear {
             ring: false,
         },
         worm: None,
+        bevel: None,
     }
 }
 

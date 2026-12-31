@@ -1,4 +1,4 @@
-//! The pre-write gate's VERDICT CACHE (`DATUM_GATE_CACHE`, `src/gate_cache.rs`): a command
+//! The pre-write gate's VERDICT CACHE (`DATUM_GATE_CACHE`, `datum-gate/src/gate_cache.rs`): a command
 //! on an unchanged design reuses the joint proofs + insertion orders a previous command
 //! computed (`note: gate verdict reused from cache (key …)` on stderr), with the same
 //! reports and the same write decision; anything that could change the verdict misses.

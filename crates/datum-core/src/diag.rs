@@ -9,6 +9,8 @@
 //! This type is FROZEN. Downstream stages construct Diagnostics; the CLI and
 //! tests consume them.
 
+mod repeated;
+
 use crate::span::Span;
 use ariadne::{Color, Config, Label as AriadneLabel, Report, ReportKind};
 
@@ -380,6 +382,15 @@ impl Diagnostic {
         String::from_utf8(buf).ok()
     }
 
+    /// `[E0100] Error`
+    fn kind(&self) -> String {
+        let name = self.severity.name();
+        match &self.code {
+            Some(code) => format!("[{code}] {name}"),
+            None => name.into(),
+        }
+    }
+
     /// ```text
     /// [E0100] Error: unknown name `nope`
     ///   at lib.datum:3:12-16
@@ -388,33 +399,63 @@ impl Diagnostic {
     ///     3 |     emit lib::f();
     /// ```
     fn plain(&self, map: &SourceMap) -> String {
-        let mut out = String::new();
-        if let Some(code) = &self.code {
-            out += &format!("[{code}] ");
-        }
-        out += &format!("{}: {}\n", self.severity.name(), self.message);
+        let (kind, place) = (self.kind(), map.place(self.span));
         if self.is_unplaced() {
             // The first line of the file would only mislead.
-            return out + &format!("  in {}\n", map.place(self.span).file);
+            return format!("{kind}: {}\n  in {}\n", self.message, place.file);
         }
-        let mut quoted: Vec<(&str, usize, usize)> = Vec::new();
-        let spans = std::iter::once((self.span, None))
-            .chain(self.labels.iter().map(|l| (l.span, Some(&l.message))));
-        for (span, said) in spans {
-            let place = map.place(span);
-            out += &format!("  at {}", place.shown());
-            if let Some(said) = said {
-                out += &format!(": {said}");
-            }
-            out.push('\n');
-            // Several labels on one line quote it once.
-            let lines = (place.file, place.line, place.end_line);
-            if !quoted.contains(&lines) {
-                out += &place.lines();
-                quoted.push(lines);
-            }
+        let at = place.shown();
+        format!("{kind}: {}\n  at {at}\n", self.message) + &self.quoted(map)
+    }
+
+    /// One more of the wording of an earlier one. `own`: what its message says otherwise; of its
+    /// labels those marked in `labels` are told. An error has all that [`Self::plain`] writes
+    /// under its place.
+    ///
+    /// ```text
+    /// [W0486] Warning again at lib.datum:7:12-31: radius 4.5 mm
+    /// ```
+    fn plain_again(&self, map: &SourceMap, own: &str, labels: &[bool]) -> String {
+        let place = map.place(self.span);
+        let at = match self.is_unplaced() {
+            true => format!("in {}", place.file),
+            false => format!("at {}", place.shown()),
+        };
+        let colon = if own.is_empty() { "" } else { ": " };
+        let mut out = format!("{} again {at}{colon}{own}\n", self.kind());
+        if self.severity == Severity::Error && !self.is_unplaced() {
+            return out + &self.quoted(map);
+        }
+        for (label, _) in self.labels.iter().zip(labels).filter(|(_, told)| **told) {
+            out += &label.plain(map);
         }
         out
+    }
+
+    /// The source lines of its place, then its labels with theirs. A line is quoted once.
+    fn quoted(&self, map: &SourceMap) -> String {
+        let mut quoted: Vec<(&str, usize, usize)> = Vec::new();
+        let mut lines = |span: Span| {
+            let place = map.place(span);
+            let lines = (place.file, place.line, place.end_line);
+            if quoted.contains(&lines) {
+                return String::new();
+            }
+            quoted.push(lines);
+            place.lines()
+        };
+        let mut out = lines(self.span);
+        for label in &self.labels {
+            out += &label.plain(map);
+            out += &lines(label.span);
+        }
+        out
+    }
+}
+
+impl Label {
+    fn plain(&self, map: &SourceMap) -> String {
+        format!("  at {}: {}\n", map.place(self.span).shown(), self.message)
     }
 }
 
@@ -428,15 +469,18 @@ pub fn in_source_order(diags: &[Diagnostic]) -> Vec<&Diagnostic> {
 /// Render a batch of diagnostics against a [`SourceMap`], [`in_source_order`]. Each is shown
 /// under the path + line of the file its span came from, so an error raised inside an IMPORTED
 /// module points at that module's file.
+///
+/// In [`Style::Plain`] those of one code, severity and wording stand together, at the first of
+/// them: it is written in full, of the others only the place and what is different. (The wording
+/// is the text of a message and its labels without the numbers and the quoted names.)
 pub fn render_all_mapped(diags: &[Diagnostic], map: &SourceMap, style: Style) -> String {
-    let mut out = String::new();
-    for d in in_source_order(diags) {
-        out += &d.render_mapped(map, style);
-        if style != Style::Plain {
-            out.push('\n');
-        }
+    let sorted = in_source_order(diags);
+    if style == Style::Plain {
+        let groups = repeated::groups(&sorted);
+        return groups.iter().map(|group| group.plain(map)).collect();
     }
-    out
+    let drawn = sorted.iter().map(|d| d.render_mapped(map, style) + "\n");
+    drawn.collect()
 }
 
 /// [`render_all_mapped`] for one source without a file table.

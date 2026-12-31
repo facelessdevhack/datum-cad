@@ -209,7 +209,7 @@ fn spring_balance(design: &Design, graph: Option<&AssemblyGraph>) -> bool {
             || design.mech_joints.iter().any(|m| m.at.is_none());
     };
     graph.gears.iter().any(|s| s.members().is_some())
-        || design.rack_drives.iter().any(|d| d.in_graph(design, graph))
+        || crate::path_rail::seat::tied(graph).next().is_some()
         || graph.edges.iter().any(|edge| {
             design
                 .connectors
@@ -334,10 +334,7 @@ fn resolve_drive(
                 .interfaces
                 .get(first)
                 .is_some_and(|i| i.locator.is_some())
-                && design
-                    .rack_drives
-                    .iter()
-                    .any(|d| d.rail_joint == j && d.in_graph(design, graph))
+                && crate::path_rail::seat::tied(graph).any(|(_, t)| t.rail == j && t.on_path)
         };
         (c.b == second && (c.a == first || track())).then_some(j)
     });
@@ -359,11 +356,9 @@ fn resolve_drive(
             "E0841",
         ));
     };
-    let carriage = design.rack_drives.iter().find_map(|d| {
-        (d.pivot_joint == j
-            && design.mech_joints.get(d.rail_joint)?.at.is_some()
-            && d.in_graph(design, graph))
-        .then_some(d.rail_joint)
+    let carriage = crate::path_rail::seat::tied(graph).find_map(|(_, t)| {
+        (t.pivot == j && spec.at.is_none() && design.mech_joints.get(t.rail)?.at.is_some())
+            .then_some(t.rail)
     });
     if spec.kind == MechKind::Rest || (spec.at.is_none() && carriage.is_none()) {
         return Err(diagnostic(
@@ -1052,7 +1047,7 @@ impl Model<'_> {
 
     fn sample(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
         self.charge(base.len())?;
-        let q = self.expand(base, x);
+        let q = self.expand(base, x)?;
         let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
         let placements = self.walk.placements(self.design, &q, virtual_q);
         let (constraints, layout) = self
@@ -1206,15 +1201,15 @@ impl Model<'_> {
         })
     }
 
-    fn expand(&self, base: &[Vec<f64>], x: &[f64]) -> Vec<Vec<f64>> {
+    fn expand(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Vec<Vec<f64>>> {
         let mut q = base.to_vec();
         for (&(j, c), &v) in self.walk.coordinates.iter().zip(x) {
             if let Some(slot) = q.get_mut(j).and_then(|row| row.get_mut(c)) {
                 *slot = v;
             }
         }
-        self.walk.couple(self.design, &mut q);
-        q
+        self.walk.couple(self.design, &mut q)?;
+        Some(q)
     }
 
     fn rate(&self, index: usize, v: f64) -> f64 {
@@ -1294,7 +1289,7 @@ impl Model<'_> {
                     .all(|v| v.is_finite())
             });
         let mut perturbed = x.to_vec();
-        let mut q = self.expand(base, x);
+        let mut q = self.expand(base, x)?;
         for (j, &v) in x.iter().enumerate() {
             let h = self.step(j, v)?;
             if skip_unobserved && !self.observed.get(j).copied().unwrap_or(true) {
@@ -1317,12 +1312,10 @@ impl Model<'_> {
                 continue;
             }
             let joint = self.walk.coordinates.get(j).map(|p| p.0);
-            let rail = joint
-                .filter(|_| self.walk.geared())
-                .and_then(|k| crate::path_rail::of_joint(self.design, k));
-            let ([lo, hi], join) = rail.map_or(([-h, h], false), |r| {
-                r.frames.0.difference(r.shown(v), h, before)
-            });
+            let ([lo, hi], join) = match joint.filter(|_| self.walk.geared()) {
+                Some(k) => self.walk.difference(self.design, &q, k, h, before)?,
+                None => ([-h, h], false),
+            };
             out.at_join |= join;
             if v + hi == v + lo {
                 return None;
@@ -1339,7 +1332,7 @@ impl Model<'_> {
                     }
                 };
                 slot(&mut q, value);
-                self.walk.couple(self.design, &mut q);
+                self.walk.couple(self.design, &mut q)?;
                 let out = self.sample_moved(sample, &q, &perturbed, j);
                 // Debug builds check every incremental column against a full sample.
                 #[cfg(debug_assertions)]
@@ -1723,7 +1716,9 @@ impl Model<'_> {
                 step /= 2.0;
                 continue;
             }
-            let coordinates = self.expand(&base, &trial);
+            let coordinates = self
+                .expand(&base, &trial)
+                .ok_or_else(|| fail("a follower cannot reach the continuation pose"))?;
             let placed = assembly::walk_with(self.design, self.graph, &coordinates).0;
             if self.outside_range(&placed).is_some() {
                 step /= 2.0;
@@ -1808,7 +1803,9 @@ impl Model<'_> {
                 .all(|(a, b)| a.to_bits() == b.to_bits()))
         .then_some((&sample, &seed_diff));
         let report = self.finish(&ramp, &x, &active, seed_at)?;
-        let coords = self.expand(&base, &x);
+        let coords = self
+            .expand(&base, &x)
+            .ok_or_else(|| fail("a follower cannot reach the settled pose"))?;
         let solved = assembly::walk_with(self.design, self.graph, &coords).0;
         if !self.walk.closes(&solved.placements) {
             return Err(fail(

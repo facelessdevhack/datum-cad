@@ -1,0 +1,110 @@
+// An open differential. Count both half shafts about the frame's +Z.
+// In the cage, one turn of a planet gives one side gear a turn and
+// the opposite gear a turn back. Thus (lower - cage) + (upper - cage) = 0.
+// For one turn of the cage, lower + upper = 2.
+//
+// The cage rides on the sleeve of the frame. The lower shaft runs
+// inside that sleeve, the upper one through the bridge. Glue the
+// four small collars and the large one after putting the gears in.
+// Print the gears on their flat backs and the shafts standing on end.
+
+struct Fit { d: Length }
+
+fn post(d: Length, lo: Length, hi: Length) -> Solid {
+    return move(cylinder(d, hi - lo, datum_z()), 0mm, 0mm, lo);
+}
+
+fn collar(d: Length, bore: Length, lo: Length, hi: Length) -> Solid {
+    return cut(post(d, lo, hi), post(bore, lo - 1mm, hi + 1mm));
+}
+
+fn across(body: Solid) -> Solid {
+    return rotate(body, 0, 1, 0, 90deg);
+}
+
+fn down(body: Solid) -> Solid {
+    return rotate(body, 1, 0, 0, 180deg);
+}
+
+fn bond(a: Solid, b: Solid, seat: Solid) {
+    glue(provide(a.joint_face, Fit { d: 1mm }, seat), provide(b.seat, Fit { d: 1mm }, seat));
+}
+
+fn miter(bore: Length) -> Solid {
+    let blank = bevel_gear(1mm, 18, 20deg, 4mm, 45deg, 0.1mm);
+    return cut(blank, post(bore, 4mm, 12mm));
+}
+
+fn planet() -> Solid {
+    // At 18 teeth the two gaps on the pin axis are half a tooth from +X and -X.
+    return across(rotate(miter(4.6mm), 0, 0, 1, 10deg));
+}
+
+fn differential() -> Part {
+    // Floor with the sleeve, an upright at the back and the removable top bearing.
+    let floor = cut(fuse(post(54mm, -24mm, -18.4mm), post(14mm, -19mm, -11.4mm)),
+                    post(6.6mm, -25mm, -11mm));
+    let upright = move(box(9mm, 5mm, 29.8mm), -4.5mm, -24mm, -18.4mm);
+    let bridge = cut(fuse(post(15mm, 11.4mm, 16.4mm), move(box(9mm, 24mm, 5mm), -4.5mm, -24mm, 11.4mm)),
+                     post(6.6mm, 11mm, 17mm));
+
+    // The cage carries a crossbar on one post. Both planets run on the same pin.
+    // 0.15 mm to each cage stop. Its end float adds to that of either half shaft.
+    let cage = fuse(collar(34mm, 14.6mm, -18.25mm, -13.75mm), move(box(6mm, 3mm, 12mm), -3mm, 13mm, -15mm));
+    let keeper = collar(19mm, 14.2mm, -13.6mm, -11.4mm);
+    let bar = cut(fuse(move(box(12.8mm, 6mm, 6mm), -6.4mm, -3mm, -3mm),
+                       move(box(6mm, 15mm, 6mm), -3mm, 1mm, -3mm)), across(post(4.2mm, -7mm, 7mm)));
+    let pin = across(post(4mm, -13mm, 13mm));
+    let east = planet();
+    let west = rotate(planet(), 0, 0, 1, 180deg);
+    let east_cap = across(collar(7mm, 4.2mm, 10.1mm, 13mm));
+    let west_cap = across(collar(7mm, 4.2mm, -13mm, -10.1mm));
+
+    // Each shaft has a shoulder against the back of the gear.
+    let lower = down(miter(6.2mm));
+    let upper = miter(6.2mm);
+    let bottom = fuse(post(6mm, -27.4mm, -7mm), post(9mm, -11mm, -9.9mm));
+    let top = fuse(post(6mm, 7mm, 19.8mm), post(9mm, 9.9mm, 11mm));
+    let bottom_cap = collar(10mm, 6.2mm, -27.4mm, -24.4mm);
+    let top_cap = collar(10mm, 6.2mm, 16.8mm, 19.8mm);
+
+    // Independent inputs. The gear equations determine the other three turns.
+    let sleeve = post(14mm, -18.25mm, -13.75mm);
+    pivot(provide(floor.sleeve, Fit { d: 14mm }, sleeve), provide(cage.hub, Fit { d: 14.6mm }, sleeve), 0deg, 20deg);
+    let low = post(6mm, -24mm, -11.4mm);
+    pivot(provide(floor.bearing, Fit { d: 6mm }, low), provide(bottom.axle, Fit { d: 6.6mm }, low), 0deg, 20deg);
+    let high = post(6mm, 11.4mm, 16.4mm);
+    pivot(provide(bridge.bearing, Fit { d: 6mm }, high), provide(top.axle, Fit { d: 6.6mm }, high));
+    let right = across(post(4mm, 6.4mm, 10.1mm));
+    let left = across(post(4mm, -10.1mm, -6.4mm));
+    pivot(provide(pin.right, Fit { d: 4mm }, right), provide(east.hub, Fit { d: 4.6mm }, right));
+    pivot(provide(pin.left, Fit { d: 4mm }, left), provide(west.hub, Fit { d: 4.6mm }, left));
+    gear_drive(lower, east);
+    gear_drive(lower, west);
+    gear_drive(upper, east);
+    gear_drive(upper, west);
+
+    bond(floor, upright, move(post(1mm, -18.4mm, -18mm), 0mm, -21mm, 0mm));
+    bond(upright, bridge, move(post(1mm, 11.4mm, 12mm), 0mm, -21mm, 0mm));
+    bond(floor, keeper, post(14mm, -13.6mm, -11.4mm));
+    bond(cage, bar, move(post(1mm, -3mm, -2mm), 0mm, 14mm, 0mm));
+    bond(bar, pin, across(post(4mm, -6.4mm, 6.4mm)));
+    bond(pin, east_cap, across(post(4mm, 10.1mm, 13mm)));
+    bond(pin, west_cap, across(post(4mm, -13mm, -10.1mm)));
+    bond(bottom, lower, post(6mm, -9.8mm, -7mm));
+    bond(top, upper, post(6mm, 7mm, 9.8mm));
+    bond(bottom, bottom_cap, post(6mm, -27.4mm, -24.4mm));
+    bond(top, top_cap, post(6mm, 16.8mm, 19.8mm));
+
+    upper.print_up = (0, 0, -1);
+    east.print_up = (-1, 0, 0);
+    west.print_up = (1, 0, 0);
+    pin.print_up = (1, 0, 0);
+    return assembly(floor, upright, bridge, cage, keeper, bar, pin, lower, bottom, bottom_cap,
+                    upper, top, top_cap, east, west, east_cap, west_cap);
+}
+
+fn main() {
+    process fdm;
+    emit differential();
+}

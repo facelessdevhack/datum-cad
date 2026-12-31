@@ -370,6 +370,8 @@ pub struct AssemblyGraph {
     /// Additional bearing connector to the pivot placing the same two rigid bodies.
     /// Each additional bearing still has to close at the resulting placement.
     pub secondary_bearings: BTreeMap<usize, usize>,
+    /// The `rack_drive`s that it has the rack or the pinion of.
+    pub racks: Vec<crate::path_rail::seat::RackSeat>,
     /// By member, for those that the source has in a group which is moved as a whole.
     pub stands: BTreeMap<usize, Stand>,
     /// By interface the shape that it is on here, where that is not the one of [`Design::interfaces`]
@@ -599,6 +601,7 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
     let mut graph = crate::seating::connect(design, roots, members);
     graph.gears = crate::seating::gear_seats(design, &graph);
     graph.secondary_bearings = graph.bearing_pairs(design);
+    graph.racks = crate::path_rail::seat::rack_seats(design, &graph);
     graph
 }
 
@@ -1338,7 +1341,7 @@ pub enum GearMate {
     Outside { teeth: f64 },
     /// A ring gear: what meshes with it stands inside.
     Ring { teeth: f64 },
-    /// A gear whose shaft crosses that of its mate, by the word that builds it.
+    /// A gear whose shaft is not parallel to that of its mate, by the word that builds it.
     Crossed { word: &'static str },
 }
 
@@ -1445,7 +1448,7 @@ pub(crate) fn not_as_drawn(design: &Design, side: &crate::ir::Interface) -> Opti
 
 /// The two sides of a gear mesh, `None` where the interface is no `GearMesh`. A side is a ring gear where its part is
 /// made with one and with no outer gear; of a part with both kinds those count that have the numbers of the interface.
-/// In the same way it is a crossed one where it is made with a worm.
+/// In the same way it is a crossed one where it is made with a worm or a bevel gear.
 pub fn gear_mates(design: &Design, sides: [&crate::ir::Interface; 2]) -> [Option<GearMate>; 2] {
     use crate::gear::AnyGear;
     sides.map(|side| {
@@ -2028,11 +2031,9 @@ pub(crate) fn connector_frame_diagnostics(
         }
     }
     diags.extend(crate::mechanism::range_diagnostics(design, graph, solved));
-    if !design.rack_drives.is_empty() {
-        diags.extend(crate::mechanism::rack_drive_diagnostics(
-            design, graph, solved,
-        ));
-    }
+    diags.extend(crate::mechanism::rack_drive_diagnostics(
+        design, graph, solved,
+    ));
     diags.extend(crate::mechanism::gears::diagnostics(design, graph, solved));
     diags
 }

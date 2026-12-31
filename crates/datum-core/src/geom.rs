@@ -298,6 +298,70 @@ pub struct TriMesh {
     pub tris: Vec<[u32; 3]>,
 }
 
+impl TriMesh {
+    /// The box round its triangles. An error for a mesh without a triangle, with a corner that is not finite or
+    /// with a triangle that names one that is not there.
+    pub fn bounds(&self) -> GeometryResult<BBox> {
+        let mut b = BBox {
+            min: [f64::INFINITY; 3],
+            max: [f64::NEG_INFINITY; 3],
+        };
+        if self.tris.is_empty() {
+            return Err(GeometryError::new("the mesh has no triangles"));
+        }
+        for &i in self.tris.iter().flatten() {
+            let p = self.positions.get(i as usize).ok_or_else(|| {
+                GeometryError::new("a triangle names a vertex that does not exist")
+            })?;
+            if p.iter().any(|c| !c.is_finite()) {
+                return Err(GeometryError::new("the mesh has a non-finite coordinate"));
+            }
+            for k in 0..3 {
+                b.min[k] = b.min[k].min(p[k]);
+                b.max[k] = b.max[k].max(p[k]);
+            }
+        }
+        Ok(b)
+    }
+
+    /// Moves it along Z alone, so that its lowest corner is at `z = 0`: it stands on the bed of a printer.
+    /// Whether it had to move.
+    pub fn stand_on_bed(&mut self) -> GeometryResult<bool> {
+        let low = self.bounds()?.min[2];
+        if low == 0.0 {
+            return Ok(false);
+        }
+        for p in &mut self.positions {
+            p[2] -= low;
+        }
+        Ok(true)
+    }
+}
+
+/// How a print STL is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StlOptions {
+    /// The largest distance (mm) between the triangles and the exact surface.
+    pub deflection: f64,
+    /// Text, asked for. (Text also stands in where 32-bit coordinates are too coarse.)
+    pub ascii: bool,
+    /// Whether it is moved onto the print bed ([`TriMesh::stand_on_bed`]).
+    pub on_bed: bool,
+}
+
+/// `part` turned about its origin so that its `print_up` direction (a unit vector) points to `+Z`
+/// ([`crate::process::print_rotation`]): `part` itself where it does already.
+pub fn turned_to_print(
+    backend: &mut impl GeometryBackend,
+    part: Handle,
+    print_up: [f64; 3],
+) -> GeometryResult<Handle> {
+    match crate::process::print_rotation(print_up) {
+        Some(([x, y, z], angle)) => backend.rotate(part, x, y, z, angle),
+        None => Ok(part),
+    }
+}
+
 /// Whether a projected drawing edge is directly VISIBLE or HIDDEN behind material.
 /// Hidden edges (a through-bore seen edge-on, the back corners of an iso box) are drawn
 /// DASHED — the engineering convention — so an occluded feature is shown, never dropped.
@@ -3547,6 +3611,10 @@ pub enum StubNode {
         inner: Handle,
         path_points: usize,
     },
+    /// `build_brep(desc)`: how many faces the description has.
+    Brep {
+        faces: usize,
+    },
     /// `loft(sections)` — the ordered profile-face sections blended (the stub records
     /// the section count, not the geometry).
     Loft {
@@ -4257,6 +4325,13 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn build_brep(&mut self, desc: &BrepDesc) -> GeometryResult<Handle> {
+        desc.validate().map_err(GeometryError::new)?;
+        Ok(self.push(StubNode::Brep {
+            faces: desc.faces.len(),
+        }))
+    }
+
     fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
         Ok(self.import_stub(path))
     }
@@ -4823,6 +4898,36 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                 );
             }
             if let Some(Err(why)) = crate::gear::worm::Worm::of(kind).map(|worm| worm.check()) {
+                return reject(&why, "E0404");
+            }
+        }
+        ShapeKind::BevelGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            cone_angle,
+            backlash,
+        } => {
+            finite_param(module.value, "bevel gear module", span)?;
+            finite_param(teeth.value, "bevel gear teeth", span)?;
+            finite_param(pressure_angle.value, "bevel gear pressure angle", span)?;
+            finite_param(width.value, "bevel gear width", span)?;
+            finite_param(cone_angle.value, "bevel gear cone angle", span)?;
+            if let Some(backlash) = backlash {
+                finite_param(backlash.value, "bevel gear backlash", span)?;
+            }
+            if module.value <= 0.0 || width.value <= 0.0 {
+                return reject("a bevel gear's module and width must be positive", "E0404");
+            }
+            if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
+                return reject(
+                    "a bevel gear's pressure angle must be between 0° and 85°",
+                    "E0404",
+                );
+            }
+            if let Some(Err(why)) = crate::gear::bevel::BevelGear::of(kind).map(|gear| gear.check())
+            {
                 return reject(&why, "E0404");
             }
         }
@@ -6627,6 +6732,17 @@ impl LoweringMemo {
     }
 }
 
+/// `E0480`: a `fuse` with fewer than two solids.
+pub(crate) fn fuse_of_one(span: Span) -> Diagnostic {
+    Diagnostic::error(
+        "fuse needs at least two solids to weld into one body — a fuse of a \
+         single solid is meaningless. Pass 2+ overlapping solids, or use the \
+         solid directly.",
+        span,
+    )
+    .with_code("E0480")
+}
+
 #[cfg(test)]
 mod lowering_memo_tests {
     use super::*;
@@ -8333,6 +8449,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_gear(&shape.kind, span)?
             }
             ShapeKind::Worm { .. } => self.lower_worm(&shape.kind, span)?,
+            ShapeKind::BevelGear { .. } => self.lower_bevel_gear(&shape.kind, span)?,
             // W3: `sphere(d)` and the general `revolve(profile, angle, axis_offset)` —
             // validation + kernel-failure -> E-code mapping live in `crate::modeling`.
             ShapeKind::SurfacePatch { net } => {
@@ -8650,6 +8767,23 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 true => backend.mirror(right, 0.0, 1.0, 0.0),
                 false => Ok(right),
             }
+        };
+        build().map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// A bevel gear: [`crate::gear::bevel::Drawing`].
+    fn lower_bevel_gear(&mut self, kind: &ShapeKind, span: Span) -> Result<Handle, Diagnostic> {
+        let Some(gear) = crate::gear::bevel::BevelGear::of(kind) else {
+            return Err(Diagnostic::error("this shape is no bevel gear", span).with_code("E0404"));
+        };
+        let drawing = gear.drawing();
+        let backend = &mut *self.backend;
+        let mut build = || {
+            let teeth = backend.build_brep(&drawing.teeth)?;
+            let whole = backend.build_brep(&drawing.whole)?;
+            let front = backend.build_brep(&drawing.front)?;
+            let teeth = backend.construct(BooleanOp::Intersect, &[teeth, whole])?;
+            backend.construct(BooleanOp::Cut, &[teeth, front])
         };
         build().map_err(|e| e.into_diagnostic(span))
     }
@@ -11499,13 +11633,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             self.placements.push((input, member));
         }
         if placed.len() < 2 {
-            return Err(Diagnostic::error(
-                "fuse needs at least two solids to weld into one body — a fuse of a \
-                 single solid is meaningless. Pass 2+ overlapping solids, or use the \
-                 solid directly.",
-                span,
-            )
-            .with_code("E0480"));
+            return Err(fuse_of_one(span));
         }
         // One welded body: a single n-ary boolean union (the stub folds binary fuses).
         self.memoized_boolean_result(shape, |backend| {
@@ -11844,6 +11972,41 @@ mod tests {
     "#;
 
     // ---- StubBackend smoke tests -----------------------------------------
+
+    // Value: protects=a mesh stands on the bed by the corners its triangles have, moved along Z alone; fails_when=a
+    // corner that no triangle has counts, or X or Y move; why_new=print STLs are put on the bed; seam=none;
+    // no_claim=which files are.
+    #[test]
+    fn a_mesh_stands_on_the_bed_by_the_corners_of_its_triangles() {
+        let unused = [0.0, 0.0, -100.0];
+        let mesh = |low: f64| TriMesh {
+            positions: vec![
+                [1.0, 2.0, low + 0.5],
+                [4.0, 2.0, low],
+                [1.0, 9.0, low],
+                unused,
+            ],
+            tris: vec![[0, 1, 2]],
+        };
+        for low in [0.3, -27.0, 1e-16] {
+            let mut moved = mesh(low);
+            assert!(moved.stand_on_bed().unwrap());
+            let b = moved.bounds().unwrap();
+            assert_eq!((b.min, [b.max[0], b.max[1]]), ([1.0, 2.0, 0.0], [4.0, 9.0]));
+            assert!((b.max[2] - 0.5).abs() < 1e-15, "{b:?}");
+        }
+        let mut there = mesh(0.0);
+        assert!(!there.stand_on_bed().unwrap());
+        assert_eq!(there, mesh(0.0));
+        let mut nowhere = mesh(f64::NAN);
+        assert!(nowhere.stand_on_bed().is_err());
+        assert!(TriMesh::default().bounds().is_err());
+        let missing = TriMesh {
+            tris: vec![[0, 1, 4]],
+            ..mesh(0.0)
+        };
+        assert!(missing.bounds().is_err());
+    }
 
     #[test]
     fn stub_records_calls_in_order() {
@@ -14009,6 +14172,7 @@ mod tests {
                 StubNode::ChamferIn { .. } => "chamfer_in",
                 StubNode::Sweep { .. } => "sweep",
                 StubNode::Loft { .. } => "loft",
+                StubNode::Brep { .. } => "brep",
                 StubNode::Stitch { .. } => "stitch",
                 StubNode::Thicken { .. } => "thicken",
                 StubNode::Imported { .. } => "imported",

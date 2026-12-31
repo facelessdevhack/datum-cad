@@ -71,7 +71,7 @@
 //!
 //! **Snapshot body.** The command, the exit status, then each stream's raw byte length +
 //! SHA-256, then the stream itself, as it is written where no person watches a terminal
-//! (plain, `src/report.rs`). The canonical workspace root, if it ever appears, is first
+//! (plain, `datum-gate/src/report.rs`). The canonical workspace root, if it ever appears, is first
 //! replaced by `<ROOT>`.
 //!
 //! **Value dump.** A successful `datum check` prints only a headline, so a change that
