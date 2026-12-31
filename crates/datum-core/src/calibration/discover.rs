@@ -195,6 +195,7 @@ fn append(out: &mut Loaded, path: &Path, text: &str) -> usize {
     let base = out.source.len();
     out.source.push_str(text);
     out.files.push(SourceFile {
+        bundled: false,
         path: path.display().to_string(),
         start: base,
         len: text.len(),

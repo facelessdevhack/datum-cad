@@ -261,7 +261,7 @@ type := Ident                              ; a named type
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
 | Axis | `Axis` | `datum_z()` |
-| Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)`; `provide(...)` (the interface it registers) |
+| Face | `Face` | field access on a Solid/Part (`body.inner`), `mesh(...)`, or the interface registered by `provide(...)` |
 | FaceSet | *(not writable as an annotation)* | a `.face_<tag>` access on a Solid/Part (`b.face_top`) — a deterministic set of faces |
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
 | Surface | `Surface` | a 3D patch built by `surface_patch` or `trim_surface`, finished with `stitch` or `thicken` |
@@ -289,11 +289,11 @@ type := Ident                              ; a named type
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
-`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`,
+`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`, `Face`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
 `Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, `Font`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
-`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
+`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
 `Profile` and `Path` *are* writable (like `Solid`), so a helper may declare
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
@@ -405,9 +405,21 @@ import "lib/parts.datum";    // alias = parts       (trailing .datum stripped)
 The **alias** is the path's last `/`-segment with a trailing `.datum` stripped. Qualify
 imported `pub` names with `::`. `import` binds nothing exportable (always private).
 
+**Bundled module.** `import "std/links";` gives the alias `links`. The program includes
+`std/links.datum` as source. Its `links::hinge_pin(axle, hub, lo, hi)` calls `pivot` with
+two located `Face` interfaces and two `Angle` limits. Errors in the helper point into
+`std/links.datum`. If the importing directory has its own `std` entry, the ordinary
+project import wins, including errors for a missing `links` module or a sandbox escape.
+Only the exact spelling `"std/links"` selects the bundled module.
+The viewer tracks the bundled text and checks for a new local `std` entry beside the
+importer. It never opens the diagnostic name relative to the working directory.
+`datum help std/links` shows its public functions and comments. Use
+`datum help links::hinge_pin` for just that function.
+
 **Sandbox.** Imports are project-relative. A resolved path that leaves the project root — an
 absolute path, a `../..` that climbs out, or a symlink pointing outside — is rejected with
-`E0389`. Symlinks are followed behind a missing folder too (`gone/../link.step`). Import cycles are
+`E0389`. The same check applies to each source file in an imported directory.
+Symlinks are followed behind a missing folder too (`gone/../link.step`). Import cycles are
 `E0387`; an ambiguous alias is `E0388`.
 
 **Modules are directories.** All `.datum` files in one directory share a scope (sibling files
@@ -516,6 +528,13 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> So
   tuple type.
 - A non-unit function **must contain a `return`** (bodies are flat). Unit functions need none.
 - `pub` exports the function to importing modules; the default is private (module-local).
+
+A `Face` parameter or result carries the interface returned by `provide(...)`, including
+its locator. It can also be stored in a struct field, a list `[Face]` or a tuple `(Face, Face)`.
+
+```datum
+fn turning(a: Face, b: Face) { pivot(a, b, -30deg, 30deg); }
+```
 
 ### 3.4 Visibility and the entry point
 
@@ -2222,8 +2241,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     At three places of each wall all of the part goes by. On the faces there are up to about 20,000 places more. What is
     too near between these places, in the middle of a face above all, is not seen. Too much play is not measured on the result.
     The grown faces and roundings are held one by one against the same 1 % and 0.002 mm, and what would stay empty by no
-    more than 0.002 mm is filled. Measured on a scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to
-    0.3016 mm on the faces, at least 0.2997 mm beside the walls.
+    more than 0.002 mm is filled. In a development test on a scan of 15,917 faces with `0.3mm` clearance, all 37
+    directions tested gave valid volumes and cavities. The sampled clearance was 0.2997 to 0.3016 mm on the faces
+    and at least 0.2984 mm beside the walls. Of those sweeps, 31 needed local repairs (`W0967`).
   - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
     the part begins, end where the part ends plus the travel, and be solid in between, and there the travel must have
     closed every gap of the part. The places are the middles of up
@@ -2239,8 +2259,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     places, how far and where.
   - **A gap of the part must be closed by the travel**: a void in it, a groove or a hole across the move, the way from
     one body to the next one over it or beside it. With a shorter travel something in the middle would stay empty, and a
-    volume with a hollow in it is not built: that is `E0967`. The gap is measured where it is widest, and the message
-    names the travel that closes it. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
+    volume with a hollow in it is not built: that is `E0967`. The message gives the travel needed for the widest gap found.
+    A longer travel can reveal another gap. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
     volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. Where
     two bodies, or two parts of one, only touch beside each other, seen along the move, the travel has to close the gap
     wholly, or the volume would hang together in a line there. With a clearance the gaps of the grown part count: a void
@@ -2254,13 +2274,13 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       programs, often does not come out.
     - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
     - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
-    - A scan does not come out in every direction: the one above did in 34 of 37 with `0.3mm`. Try one a few
-      degrees off.
+    - The sweep keeps the requested direction. A scan can still be refused where the move runs nearly parallel
+      to a face or where a curved surface folds back on itself. If the design permits, try a direction a few degrees off.
     - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
       lies on a face of the volume. Make the block a little larger or smaller.
     - `datum assembly` does not check the fit of such a cavity.
-  - **Time.** Most parts take seconds. The scan took 5 to 18 minutes of processor time and more than 5 GB of memory
-    along those four directions. The geometry cache keeps the result, with its warning.
+  - **Time.** Most parts take seconds. The scan took several minutes per direction and could use more than 5 GB of
+    memory. The geometry cache keeps the result, with its warning.
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
@@ -3985,6 +4005,11 @@ links are checked against the structure, not against each other.
 ---
 
 ### 9.5 Mechanism assemblies — printed screws, pivots, slides, rests, poses
+
+For joint choices use `datum help mechanisms`. For mechanisms without a dedicated
+operation, try the usual name, for example `datum help pin slot` or `datum help "cam follower"`.
+The answer names available operations and their limits. `datum help slot` also covers
+rounding the slot entry. An unknown word returns nearby names and the joint guide.
 
 #### Stating the mounting order with `steps:` and `way`
 

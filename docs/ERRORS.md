@@ -283,7 +283,7 @@ element type must match the variadic param (`[Solid]` for `union` and `fuse`, `[
 ### E0120 — a struct named like a built-in type or process
 A `struct` declaration takes the name of a built-in type (`Length`, `Angle`, `Count`,
 `Dimensionless`, `Area`, `Volume`, `Mass`, `Time`, `Force`, `Stress`, `Torque`, `Stiffness`,
-`Density`, `Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `FitClass`, `StandardPart`,
+`Density`, `Bool`, `Solid`, `Part`, `Axis`, `Face`, `Profile`, `Path`, `FitClass`, `StandardPart`,
 `Material`) or of a built-in process (`fdm`, `sla`, `cnc_mill`, `turning`, `casting`, `laser_cut`).
 Annotations resolve built-ins first, and `sla { … }` is a process settings literal, so such a
 struct could never be named. Message: `` struct `Time` has the name of a built-in type; rename
@@ -4090,6 +4090,8 @@ project root: imports must resolve to a file or directory INSIDE the project tre
 no `..` that climbs out, no symlink out of the tree) ``. The file of an `import_geometry`,
 `import_assembly` or `import_font` is held to the same rule at `datum check`, also when it is missing.
 Symlinks are followed behind a missing folder too: `"gone/../link.step"` is `link.step`.
+Each source file in an imported folder must also resolve inside the project. A symlink
+to a file outside the project reports `E0389` at the import before reading the file.
 ```
 import "../outside";
 fn main() { emit cylinder(2.0mm, 3.0mm, datum_z()); }   // [E0389]

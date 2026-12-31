@@ -12,6 +12,7 @@ datum-occt = { path = "../datum-occt", optional = true }
 # (A number comes back from the verdict cache as it was stored.)
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde.workspace = true
+pyo3 = { version = "0.30.1", optional = true }
 # Each lane of `datum assembly` runs its parallel batches on a pool of its own (src/phases.rs).
 rayon.workspace = true
 # Whether an agent runs the command: it gets plain text (src/report.rs).
@@ -33,3 +34,4 @@ sha2 = "0.10"
 [features]
 # The geometry kernel. Without it everything measured is indeterminate.
 occt = ["dep:datum-occt"]
+python = ["dep:pyo3"]
