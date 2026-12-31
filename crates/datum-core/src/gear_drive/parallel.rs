@@ -9,6 +9,7 @@ use super::section::Room;
 use super::{GearDrive, Misfit, Pitch, ON_GEAR_MM};
 use crate::assembly::Transform;
 use crate::collide::{add, cross, dot, scale, sub};
+use crate::gear::helix_misfit;
 use crate::gear::roll::{Outline, Pushed, Rolling};
 use crate::mechanism::gears::gcd;
 use std::collections::BTreeMap;
@@ -219,22 +220,8 @@ pub(super) fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<Misfit> {
         ));
     }
     let [a, b] = &drive.gears;
-    let wanted = drive.apart() * -a.helix_angle + 0.0;
-    if (b.helix_angle - wanted).abs() > 1e-9 {
-        let rule = match drive.apart() < 0.0 {
-            true => "a gear has the same helix angle as the ring gear it runs in, by the same hand",
-            false => "gears beside each other have the same helix angle by opposite hands, one of them negative",
-        };
-        return Some((
-            "E0526",
-            format!(
-                "the teeth of the first gear stand at {:.4}° to its axis, those of the second one at {:.4}°: on parallel \
-                 axes {rule}. Give the second one {:.4}°",
-                a.helix_angle.to_degrees(),
-                b.helix_angle.to_degrees(),
-                wanted.to_degrees()
-            ),
-        ));
+    if let Some(why) = helix_misfit(a.helix_angle, b.helix_angle, drive.apart() < 0.0) {
+        return Some(("E0526", why));
     }
     let farther = drive.apart() * (g.distance - nominal);
     let [ra, rb] = drive.gears.map(|g| g.pitch_radius());

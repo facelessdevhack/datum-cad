@@ -5412,11 +5412,22 @@ impl<'a> Evaluator<'a> {
                 d: get_q(self, "d")?,
                 fit: get_fit(self, "fit")?,
             }),
-            "GearMesh" => Ok(Signature::GearMesh {
-                module: get_q(self, "module")?,
-                pa: get_q(self, "pa")?,
-                teeth: get_q(self, "teeth")?,
-            }),
+            "GearMesh" => {
+                let teeth = get_q(self, "teeth")?;
+                if let Err(why) = crate::gear::check_teeth(teeth.value) {
+                    self.fatal(
+                        format!("field `teeth` of this `GearMesh`: {why}"),
+                        span,
+                        "E0404",
+                    );
+                    return Err(Abort);
+                }
+                Ok(Signature::GearMesh {
+                    module: get_q(self, "module")?,
+                    pa: get_q(self, "pa")?,
+                    teeth,
+                })
+            }
             other => {
                 let mut generic = BTreeMap::new();
                 for (k, (v, _)) in values {

@@ -578,21 +578,25 @@ impl Checker<'_> {
             );
         }
         use crate::assembly::GearMate;
-        let why = match crate::assembly::gear_mates(self.design, [lhs, rhs]) {
+        let misfit = match crate::assembly::gear_mates(self.design, [lhs, rhs]) {
             [Some(GearMate::Ring { .. }), Some(GearMate::Ring { .. })] => {
-                "two ring gears do not mesh: what meshes with a ring gear stands inside it"
-                    .to_string()
+                let why =
+                    "two ring gears do not mesh: what meshes with a ring gear stands inside it";
+                Some(why.to_string())
             }
             [Some(GearMate::Ring { teeth: ring }), Some(GearMate::Outside { teeth })]
             | [Some(GearMate::Outside { teeth }), Some(GearMate::Ring { teeth: ring })]
                 if teeth >= ring =>
             {
-                format!(
+                Some(format!(
                     "a gear of {teeth} teeth does not stand inside a ring gear of {ring}: it needs \
                      fewer teeth than the ring"
-                )
+                ))
             }
-            _ => return,
+            _ => crate::assembly::hands_misfit(self.design, [lhs, rhs]),
+        };
+        let Some(why) = misfit else {
+            return;
         };
         self.error_labeled(
             why,

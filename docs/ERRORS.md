@@ -4110,7 +4110,7 @@ disambiguation.
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
 | E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
-| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth or more than 10000 / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / teeth of a `spur_gear` or `helical_gear` that overlap at their roots (many teeth at more than about 33°) / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / teeth that turn too far over the width / `bore_hole has no blank to drill into` |
+| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; helical gears of the wrong hand for each other; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth, more than 10000 or no whole number of them (also in a `GearMesh`) / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / teeth of a `spur_gear` or `helical_gear` that overlap at their roots (many teeth at more than about 33°) / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / teeth that turn too far over the width / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B`; or a `GearMesh` says another module, pressure angle or tooth count than the gear that is drawn in its part | `bore_hole's blank is a construction datum, not a solid` |
 | E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
@@ -4201,7 +4201,9 @@ disambiguation.
 - **`E0404` (check): two connected interfaces don't unify.** You connected interfaces whose
   signatures disagree. **Fix:** connect matching interface kinds (a `GearMesh` to a `GearMesh`, a
   `Bore` to the mating `Shaft`, etc.) with consistent parameters. `two ring gears do not mesh` and `a gear of 60 teeth
-  does not stand inside a ring gear of 60`: a `ring_gear` meshes with an outer gear of fewer teeth.
+  does not stand inside a ring gear of 60`: a `ring_gear` meshes with an outer gear of fewer teeth. `the teeth of the first gear
+  stand at …`: two helical gears that are drawn in the parts lean the wrong way for each other; the message has the helix angle
+  that the second one needs.
 - **`E0405`/`E0406` (check): gear meshes disagree on module / pressure angle.** **Fix:** mating
   gears must share the same `module` and pressure angle. `this GearMesh says …, but the gear drawn in its part has …`
   (`E0405`): `connect` places by the numbers in the interface, so write those of the gear. A part without a drawn gear
@@ -4210,7 +4212,7 @@ disambiguation.
   (two shafts) has no defined interference. **Fix:** pair exactly one hole (uppercase, e.g. `H7`)
   with one shaft (lowercase, e.g. `g6`/`p6`/`s6`).
 - **`E0404` (check / geom): degenerate gear.** A gear with `< 1` tooth or more than 10000, non-positive module/width, or a
-  pressure angle outside `(0°, 85°)`, or a `backlash` (how much thinner each tooth is, along the pitch
+  pressure angle outside `(0°, 85°)`, `a gear has a whole number of teeth, not 30.49` (also of the field `teeth` of a `GearMesh`), or a `backlash` (how much thinner each tooth is, along the pitch
   circle) that is negative, more than half of the tooth (`π · module / 4`) or so much that the teeth end in a
   point. **Fix:** give a real tooth count (≥ 1; ≥ 8 is the usual
   `require`), positive module/width, a pressure angle like `20deg`, and a `backlash` up to what the error names.

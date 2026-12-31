@@ -220,21 +220,6 @@ fn a_gear_mesh_that_says_other_teeth_than_are_drawn_is_refused() {
              connect(mesh(a), mesh(b)); emit assembly(a, b); }}\n"
         )
     };
-    let errors = |source: &str| -> Vec<(String, String)> {
-        let result = compile(source);
-        let errors = result
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == datum_core::diag::Severity::Error);
-        errors
-            .map(|d| {
-                (
-                    d.code.clone().unwrap_or_default().to_string(),
-                    d.message.clone(),
-                )
-            })
-            .collect()
-    };
     let second = "spur_gear(1mm, 25, 20deg, 5mm)";
     let right = "spur_gear(1mm, 21, 20deg, 5mm)";
     assert_eq!(errors(&with(right, "21", second)), []);
@@ -290,5 +275,138 @@ fn teeth_that_overlap_at_their_roots_are_refused() {
         "spur_gear(1mm, 8, 30deg, 5mm)",
     ] {
         assert!(code(gear).is_none(), "{gear}");
+    }
+}
+
+/// What `compile` says is wrong: the code and the message of each error.
+fn errors(source: &str) -> Vec<(String, String)> {
+    let result = compile(source);
+    let errors = (result.diagnostics.iter())
+        .filter(|d| d.severity == datum_core::diag::Severity::Error)
+        .map(|d| {
+            (
+                d.code.clone().unwrap_or_default().to_string(),
+                d.message.clone(),
+            )
+        });
+    errors.collect()
+}
+
+/// Two parts with a `GearMesh` of module 1 at 20 degrees each, put together by `connect`.
+fn connected([first, one]: [&str; 2], [second, other]: [&str; 2]) -> String {
+    format!(
+        "struct GearMesh {{ module: Length, pa: Angle, teeth: Count }}\nfn main() {{ process fdm;\n    \
+         let a = {first};\n    let b = {second};\n    \
+         provide(a.axis, GearMesh {{ module: 1mm, pa: 20deg, teeth: {one} }}); \
+         provide(b.axis, GearMesh {{ module: 1mm, pa: 20deg, teeth: {other} }});\n    \
+         connect(mesh(a), mesh(b)); emit assembly(a, b); }}\n"
+    )
+}
+
+// Value: protects=of several gears in one part the one that a `GearMesh` names by all of its numbers says how the mate stands;
+// fails_when=the pressure angle is left out of the choice; why_new=found by a second reader; seam=gear_mates
+// Expected: 60 and 18 teeth of module 1: 30 - 9 = 21 mm in the ring, 39 mm beside the other gear.
+#[test]
+fn a_gear_mesh_means_the_gear_that_has_its_pressure_angle() {
+    let two = |ring: &str, spur: &str| {
+        format!(
+            "fuse(ring_gear(1mm, 60, {ring}, 5mm, 72mm), move(spur_gear(1mm, 60, {spur}, 5mm), 0mm, 0mm, 5mm))"
+        )
+    };
+    let planet = ["spur_gear(1mm, 18, 20deg, 5mm)", "18"];
+    for (part, right) in [(two("20deg", "25deg"), 21.0), (two("25deg", "20deg"), 39.0)] {
+        let result = compile(&connected([&part, "60"], planet));
+        assert!(result.accepted(), "{:#?}", result.diagnostics);
+        let design = result.design.expect("a design");
+        let graph = datum_core::assembly::build_graph(&design);
+        let placed = datum_core::assembly::solve(&design, &graph).placement(1);
+        let [x, y, _] = placed.expect("a place").trans;
+        assert!((x.hypot(y) - right).abs() < 1e-9, "{part}: {x}, {y}");
+    }
+}
+
+// Value: protects=`connect` takes helical gears only by the hands that go with each other, as `gear_drive` does; fails_when=the
+// drawn helix angles are not compared; why_new=found by a second reader; seam=unify_gear_mesh
+#[test]
+fn connect_asks_for_the_hand_of_helical_teeth() {
+    let gear = |teeth: u32, helix: &str| format!("helical_gear(1mm, {teeth}, 20deg, 5mm, {helix})");
+    let ring = |helix: &str| format!("ring_gear(1mm, 60, 20deg, 5mm, 72mm, {helix})");
+    let both = |teeth: u32| {
+        format!(
+            "fuse({}, move({}, 0mm, 0mm, 5mm))",
+            gear(teeth, "20deg"),
+            gear(teeth, "-20deg")
+        )
+    };
+    let straight = "spur_gear(1mm, 18, 20deg, 5mm)".to_string();
+    let bought = "cylinder(18mm, 5mm, datum_z())".to_string();
+    for (first, teeth, second, fits) in [
+        (ring("20deg"), "60", gear(18, "20deg"), true),
+        (ring("20deg"), "60", gear(18, "-20deg"), false),
+        (ring("20deg"), "60", straight.clone(), false),
+        (gear(24, "20deg"), "24", gear(18, "-20deg"), true),
+        (gear(24, "20deg"), "24", gear(18, "20deg"), false),
+        (gear(24, "20deg"), "24", gear(18, "-15deg"), false),
+        (gear(24, "20deg"), "24", straight, false),
+        (gear(24, "20deg"), "24", bought, true),
+        (both(24), "24", both(18), true),
+    ] {
+        for turned_round in [false, true] {
+            let ends = match turned_round {
+                false => connected([&first, teeth], [&second, "18"]),
+                true => connected([&second, "18"], [&first, teeth]),
+            };
+            let found = errors(&ends);
+            match (&found[..], fits) {
+                ([], true) => {}
+                ([(code, message)], false) => {
+                    assert!(
+                        code == "E0404" && message.contains("helix angle"),
+                        "{code} {message}"
+                    )
+                }
+                _ => panic!("{first} and {second}: {found:?}"),
+            }
+        }
+    }
+}
+
+// Value: protects=a gear has as many teeth as its numbers say; fails_when=a part of a tooth is rounded away where it is drawn and
+// counted where it is placed; why_new=30.49 teeth were drawn as 30 and placed as 30.49; seam=check_dimensions, GearMesh
+#[test]
+fn a_tooth_count_is_a_whole_number() {
+    let one = |gear: &str| format!("fn main() {{ process fdm; let n = 90 / 3; emit {gear}; }}\n");
+    let with = |teeth: &str| {
+        [
+            format!("spur_gear(1mm, {teeth}, 20deg, 5mm)"),
+            format!("helical_gear(1mm, {teeth}, 20deg, 5mm, 10deg)"),
+            format!("ring_gear(1mm, {teeth}, 20deg, 5mm, 50mm)"),
+        ]
+    };
+    for whole in ["30", "n", "0.1 * 300"] {
+        for gear in with(whole) {
+            assert_eq!(errors(&one(&gear)), [], "{gear}");
+        }
+    }
+    for part in ["30.49", "29.5", "30.001"] {
+        for gear in with(part) {
+            let found = errors(&one(&gear));
+            let [(code, message)] = &found[..] else {
+                panic!("{gear}: {found:?}");
+            };
+            assert!(
+                code == "E0404" && message.contains("whole number"),
+                "{message}"
+            );
+        }
+        // Of a gear that nobody drew the number in its `GearMesh` is all there is.
+        let bought = ["cylinder(30mm, 5mm, datum_z())", part];
+        let found = errors(&connected(bought, ["spur_gear(1mm, 18, 20deg, 5mm)", "18"]));
+        assert!(
+            found
+                .iter()
+                .any(|(code, says)| code == "E0404" && says.contains("whole number")),
+            "{part}: {found:?}"
+        );
     }
 }
