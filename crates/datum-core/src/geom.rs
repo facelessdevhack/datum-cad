@@ -491,6 +491,9 @@ pub enum PathSpecKind {
     /// `points` (a helix is not a single analytic OCCT edge primitive, but its sample
     /// set is exact and fixed-resolution, so it stays deterministic).
     Helix { radius: f64, pitch: f64, turns: f64 },
+    /// The `Z` axis for a profile that lies ACROSS it, round the origin: raised by `height` (mm) and turned about
+    /// `+Z` by `twist` (rad, positive: a right-hand screw) on the way. The walls are exact screws, both ends flat.
+    Screw { height: f64, twist: f64 },
 }
 
 /// An axis in a profile's own `Z = 0` section plane — the line a
@@ -4788,6 +4791,41 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                 }
             }
         }
+        ShapeKind::Worm {
+            module,
+            starts,
+            pressure_angle,
+            length,
+            lead_angle,
+            backlash,
+        } => {
+            finite_param(module.value, "worm module", span)?;
+            finite_param(starts.value, "worm starts", span)?;
+            finite_param(pressure_angle.value, "worm pressure angle", span)?;
+            finite_param(length.value, "worm length", span)?;
+            finite_param(lead_angle.value, "worm lead angle", span)?;
+            if let Some(backlash) = backlash {
+                finite_param(backlash.value, "worm backlash", span)?;
+            }
+            if module.value <= 0.0 || length.value <= 0.0 {
+                return reject("a worm's module and length must be positive", "E0404");
+            }
+            if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
+                return reject(
+                    "a worm's pressure angle must be between 0° and 85°",
+                    "E0404",
+                );
+            }
+            if lead_angle.value.abs() > 45.0_f64.to_radians() {
+                return reject(
+                    "a worm's lead angle must be at most 45°, as the helix angle of its wheel",
+                    "E0421",
+                );
+            }
+            if let Some(Err(why)) = crate::gear::worm::Worm::of(kind).map(|worm| worm.check()) {
+                return reject(&why, "E0404");
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -8294,6 +8332,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             ShapeKind::Gear { .. } | ShapeKind::RingGear { .. } => {
                 self.lower_gear(&shape.kind, span)?
             }
+            ShapeKind::Worm { .. } => self.lower_worm(&shape.kind, span)?,
             // W3: `sphere(d)` and the general `revolve(profile, angle, axis_offset)` —
             // validation + kernel-failure -> E-code mapping live in `crate::modeling`.
             ShapeKind::SurfacePatch { net } => {
@@ -8570,6 +8609,49 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
             _ => backend.gear_prism(&gear.outline(), gear.width, gear.twist()),
         };
         built.map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// A worm: its section across the axis drawn up along an exact screw, fused with a cylinder up to the roots and cut out
+    /// by one up to the tips. (So these are true cylinders, which a sweep has as splines: sight lines along such a wall
+    /// take minutes.) A left-hand one is the mirror image.
+    fn lower_worm(&mut self, kind: &ShapeKind, span: Span) -> Result<Handle, Diagnostic> {
+        let Some(worm) = crate::gear::worm::Worm::of(kind) else {
+            return Err(Diagnostic::error("this shape is no worm", span).with_code("E0404"));
+        };
+        let radii = worm.radii();
+        let per_mm = std::f64::consts::TAU / worm.lead();
+        // How far the threads reach past both ends, and the core past them.
+        let past = 0.5 * worm.module;
+        let height = worm.length + 2.0 * past;
+        let path = PathSpec {
+            kind: PathSpecKind::Screw {
+                height,
+                twist: per_mm * height,
+            },
+            points: vec![(0.0, 0.0, 0.0), (0.0, 0.0, height)],
+        };
+        let backend = &mut *self.backend;
+        let mut build = || {
+            let face = backend.profile_area(&worm.section_past_its_ends())?;
+            let threads = backend.sweep(face, &path)?;
+            let threads = backend.rotate_z(threads, -per_mm * past)?;
+            let threads = backend.translate(threads, 0.0, 0.0, -past)?;
+            let mut bar = |radius: f64| {
+                let bar = backend.cylinder(2.0 * radius, height + 2.0 * past)?;
+                backend.translate(bar, 0.0, 0.0, -2.0 * past)
+            };
+            let [core, tips] = [bar(radii.dedendum)?, bar(radii.addendum)?];
+            let screw = backend.construct(BooleanOp::Fuse, &[core, threads])?;
+            let screw = backend.construct(BooleanOp::Intersect, &[tips, screw])?;
+            // (The ends on their own: where the rim of a bar runs into a thread at a small angle, the kernel gives up.)
+            let ends = backend.cylinder(4.0 * radii.addendum, worm.length)?;
+            let right = backend.construct(BooleanOp::Intersect, &[ends, screw])?;
+            match worm.lead_angle < 0.0 {
+                true => backend.mirror(right, 0.0, 1.0, 0.0),
+                false => Ok(right),
+            }
+        };
+        build().map_err(|e| e.into_diagnostic(span))
     }
 
     /// Lower a `bore_hole(blank, bore, axis)` to `cut(blank, cutter)`, where the

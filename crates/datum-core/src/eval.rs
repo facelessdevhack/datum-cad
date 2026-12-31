@@ -1603,6 +1603,7 @@ enum NoGear {
     Many(usize),
     Helical,
     Ring,
+    Worm,
     /// A gear without a tooth.
     Bare,
 }
@@ -7280,6 +7281,22 @@ impl<'a> Evaluator<'a> {
                     }
                     self.bind_obj(IrObject::Shape(id), &src, span);
                 }
+                Ok(Some(Value::Shape(id)))
+            }
+            // A worm: the screw that turns a `helical_gear`.
+            "worm" => {
+                let module = self.arg_number(name, argv, 0, span)?;
+                let starts = self.arg_number(name, argv, 1, span)?;
+                let pa = self.arg_number(name, argv, 2, span)?;
+                let length = self.arg_number(name, argv, 3, span)?;
+                let lead = self.arg_number(name, argv, 4, span)?;
+                let backlash = match argv.len() {
+                    6.. => Some(self.arg_number(name, argv, 5, span)?),
+                    _ => None,
+                };
+                let design = &mut self.design;
+                let id = geom_stub::worm(design, module, starts, pa, length, lead, backlash, span);
+                self.bind_args(IrObject::Shape(id), argv, &[0, 1, 2, 3, 4, 5], span);
                 Ok(Some(Value::Shape(id)))
             }
             "union" => {
@@ -13243,7 +13260,7 @@ impl<'a> Evaluator<'a> {
         let found = self.history_picks(operand, at, |me, id| match of {
             Teeth::Rack => me.racks.iter().any(|r| r.0 == id),
             Teeth::Gear => (me.design.shapes.get(id.0))
-                .is_some_and(|s| crate::gear::GearTeeth::of(&s.kind).is_some()),
+                .is_some_and(|s| crate::gear::AnyGear::of(&s.kind).is_some()),
         })?;
         Ok(match found[..] {
             [one] => Ok(one),
@@ -13262,7 +13279,10 @@ impl<'a> Evaluator<'a> {
             Err(many) => return Ok(Err(NoGear::Many(many))),
         };
         let kind = self.design.shapes.get(shape.0).map(|s| &s.kind);
-        let form = kind.and_then(crate::gear::GearTeeth::of).ok_or(Abort)?;
+        let form = match kind.and_then(crate::gear::AnyGear::of).ok_or(Abort)? {
+            crate::gear::AnyGear::Round(gear) => gear,
+            crate::gear::AnyGear::Worm(_) => return Ok(Err(NoGear::Worm)),
+        };
         if form.teeth == 0 {
             return Ok(Err(NoGear::Bare));
         }
@@ -13390,6 +13410,10 @@ impl<'a> Evaluator<'a> {
                     NoGear::Ring => {
                         "`rack_drive` rolls a `spur_gear` on its rack: this pinion is a ring \
                                      gear"
+                            .into()
+                    }
+                    NoGear::Worm => {
+                        "`rack_drive` rolls a `spur_gear` on its rack: this pinion is a `worm`"
                             .into()
                     }
                     NoGear::Bare => "the pinion has no teeth".into(),
@@ -13640,6 +13664,7 @@ impl<'a> Evaluator<'a> {
                     "this solid holds {n} gears: name the one that meshes, before it is joined to the \
                      others"
                 ),
+                NoGear::Worm => "this is a `worm`, whose shaft crosses that of its wheel: not checked yet".into(),
                 NoGear::Bare | NoGear::Helical | NoGear::Ring => "this gear has no teeth".into(),
             };
             return bad(self, msg, at);
@@ -16489,6 +16514,7 @@ pub(crate) fn is_builtin(name: &str) -> bool {
             | "spur_gear"
             | "helical_gear"
             | "ring_gear"
+            | "worm"
             | "printed_thread"
             | "printed_thread_hole"
             | "printed_thread_iso"
