@@ -683,7 +683,7 @@ pub(super) fn at_samples(
     let mut range_failures = Vec::new();
     if !design.couples.is_empty() {
         let base = &posing.base.coords;
-        let held = |k: usize| design.mech_joints[k].at.is_some();
+        let held = |k: usize| design.mech_joints[k].drivers().all(|a| a.is_some());
         let train = along::Turned::of(design, graph, (driver, &[j]), &held, false);
         range_failures = super::coupled::range_failures(design, &train, range, base);
         let result = super::coupled::Curves::of(design, &train, range, base)

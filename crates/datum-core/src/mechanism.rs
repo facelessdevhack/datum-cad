@@ -982,16 +982,20 @@ impl FastWalk {
                 .any(|c| c.prescribed.is_some() && (c.follower == j || c.follows(j)))
     }
 
-    /// Per mechanism joint, whether it is a pivot of a train that the walk turns: its coordinate is counted on
-    /// over whole turns, which its frames do not show.
+    /// Per motion, whether to count whole turns, which the frames do not show.
     fn geared(&self, design: &Design) -> Vec<bool> {
         let mut geared = vec![false; design.slot_count()];
         for c in &self.couplings {
             for m in std::iter::once(c.follower).chain(c.sources()) {
                 let turned = |e: &TreeEdge| matches!(e.motion,EdgeMotion::Joint {joint,..} if joint==m.joint);
                 let slot = m.slot(design);
-                geared[slot] |= design.motion_angular(slot)
-                    && (c.prescribed.is_some() || self.tree.iter().any(turned));
+                if design.motion_angular(slot)
+                    && (c.prescribed.is_some() || self.tree.iter().any(turned))
+                {
+                    // A rest has a single report row but a law can name its other motions.
+                    geared.resize(geared.len().max(slot + 1), false);
+                    geared[slot] = true;
+                }
             }
         }
         geared
@@ -1615,7 +1619,7 @@ pub fn joint_values(
     values_of(design, graph, solved, &geared_pivots(design, graph))
 }
 
-/// Per mechanism joint, whether racks or other gears turn it or it turns them: its coordinate is then the
+/// Per motion, whether a train or law uses it: its coordinate is then the
 /// solver's own count, past any number of whole turns. Empty: there are none.
 pub(crate) fn geared_pivots(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<bool> {
     if design.couples.is_empty() && graph.racks.is_empty() && graph.gears.is_empty() {

@@ -354,11 +354,12 @@ impl Drag {
         let members = self.walk.place(&self.design, &q);
         for f in &self.followers {
             let driven = |m| self.walk.coupling(m).is_some() || self.walk.leads(m);
-            if self
-                .design
-                .motion_slots(f.joint)
-                .all(|s| driven(self.design.motion_ref(s)))
-            {
+            if (0..q[f.joint].len()).all(|component| {
+                driven(MotionRef {
+                    joint: f.joint,
+                    component,
+                })
+            }) {
                 continue;
             }
             let before = near.and_then(|n| n.get(f.joint));
@@ -479,16 +480,12 @@ impl Drag {
     pub fn turns_next_to(&self, coordinates: &mut Coordinates, near: &Coordinates) {
         let joints = coordinates.iter_mut().zip(near);
         for (j, (joint, (q, near))) in self.design.mech_joints.iter().zip(joints).enumerate() {
-            if self
-                .design
-                .couples
-                .iter()
-                .any(|c| c.follower.joint == j || c.leader.joint == j)
-            {
-                continue;
-            }
             for (c, (v, near)) in q.iter_mut().zip(near).enumerate() {
-                if joint.kind.angular(c) {
+                let m = MotionRef {
+                    joint: j,
+                    component: c,
+                };
+                if joint.kind.angular(c) && !self.walk.prescribed_turn(&self.design, m) {
                     *v = near + wrap_angle(*v - near);
                 }
             }
