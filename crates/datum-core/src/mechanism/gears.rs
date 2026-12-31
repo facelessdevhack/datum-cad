@@ -500,6 +500,27 @@ pub(crate) fn frees(design: &Design, graph: &AssemblyGraph) -> Vec<Free> {
     frees_of(&order, &rows, &train.pinions)
 }
 
+/// After how many turns of `pivot`, the only one that is turned, every gear that turns with it stands as before (`1`: none
+/// does). `None`: too many to count, or a rack turns it.
+pub(crate) fn turns_until_home(
+    design: &Design,
+    graph: &AssemblyGraph,
+    pivot: usize,
+) -> Option<i128> {
+    let train = Train::drawn(design, graph);
+    let rows: Vec<_> = train.rows().into_iter().map(|r| r.1).collect();
+    let is_in = |r: &&[(usize, i128)]| r.iter().any(|t| t.0 == pivot);
+    if !rows.iter().any(is_in) && train.pinions.iter().all(|p| p.pivot != pivot) {
+        return Some(1);
+    }
+    let order = Order {
+        design,
+        set: &[pivot],
+    };
+    let free = frees_of(&order, &rows, &train.pinions);
+    free.iter().find(|f| f.pivot == pivot)?.turns.map(|t| t.0)
+}
+
 impl Coupling {
     /// The joints whose coordinate it follows.
     pub(crate) fn sources(&self) -> impl Iterator<Item = usize> + '_ {

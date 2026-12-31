@@ -1345,3 +1345,40 @@ fn a_glide_tree_counts_the_turns_of_every_gear_640() {
         assert!(off < 1e-9, "{degrees}: {got:?}, by hand {want:?}");
     }
 }
+
+// Value: protects=a train without a range stays where it was let go; fails_when=its first gear is numbered within half a turn,
+// after which the gears behind it stand elsewhere; why_new=new; seam=Drag::let_go
+#[test]
+fn a_train_is_let_go_where_it_was_pulled_to() {
+    // 24 teeth on 18: the second gear stands as before after three turns of the first one, not after one.
+    let of = [("a", 24, 0.0, 0.0, ""), ("b", 18, 10.0, 21.1, "")];
+    let source = crate::mechanism::gears::tests::wheels(&of, "    gear_drive(a, b);");
+    let machine = alone(&source);
+    let drag = machine.drag();
+    let home = &drag.home().coordinates;
+    let first = |numbers: &Numbers| numbers.rows[0].1;
+    for (pulled, told) in [
+        (100.0, 100.0),
+        (370.0, 370.0),
+        (-500.0, -500.0),
+        (1090.0, 10.0),
+    ] {
+        let there = machine.set(&drag, home, 0, f64::to_radians(pulled));
+        assert_eq!(there.end, End::Reached, "{pulled}");
+        let numbers = machine.let_go(&drag, &there.pose);
+        assert!(
+            (first(&numbers) - told).abs() < 1e-6,
+            "{pulled}: {numbers:?}"
+        );
+        for (is, was) in numbers.pose.members.iter().zip(&there.pose.members) {
+            assert!(far(is, was) < 1e-3, "{pulled}: {is:?} {was:?}");
+        }
+    }
+    // A pivot that turns nothing else is numbered as it always was.
+    let of = [("a", 24, 0.0, 0.0, ""), ("b", 18, 10.0, 61.1, "")];
+    let machine = alone(&crate::mechanism::gears::tests::wheels(&of, ""));
+    let drag = machine.drag();
+    let there = machine.set(&drag, &drag.home().coordinates, 0, f64::to_radians(370.0));
+    let numbers = machine.let_go(&drag, &there.pose);
+    assert!((first(&numbers) - 10.0).abs() < 1e-6, "{numbers:?}");
+}

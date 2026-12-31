@@ -184,7 +184,11 @@ impl Drag {
         let turns = self.design.mech_joints[joint].kind.is_angular();
         let mut now = at.coordinates[joint][0];
         if turns && self.range(joint).is_none() {
-            now = wrap_angle(now);
+            // (After one turn of it the gears behind it need not stand as before.)
+            let home = mechanism::gears::turns_until_home(&self.design, &self.graph, joint);
+            if let Some(turns) = home {
+                now = wrap_angle(now / turns as f64) * turns as f64;
+            }
         }
         let shown = self.shown(joint, now);
         let grid = 10f64.powi(if turns { 2 } else { 3 } + more);
