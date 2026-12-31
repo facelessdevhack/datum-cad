@@ -1075,3 +1075,119 @@ fn a_pinion_of_the_unit_turns_on_the_way_past_the_track_and_the_unit_itself() {
         "{order:#?}"
     );
 }
+
+/// The second gear of [`with_a_train`] on a pivot of the block.
+const OWN_PIVOT: &str = r#"    let side = move(cylinder(3.6mm, 4mm, z), gx, gy, 12mm);
+    pivot(provide(carriage.side, Seat { d: 3mm }, side), provide(second.bore, Seat { d: 3.6mm }, side));
+"#;
+
+/// [`with_a_pinion`] with a gear `tooth` of 11 teeth beside the pinion (12), round a second post of the block and under the
+/// roof as well: the pinion turns it 12/11 times as far. `turns`: what it is part of, bored to `bore`; `more`: how that is
+/// held.
+fn with_a_train(
+    turns: &str,
+    bore: &str,
+    more: &str,
+    set: &[(&str, &str)],
+) -> (InsertionOrder, String) {
+    // (60 degrees down from the line to the rack, where the pinion has a gap, 11.6 mm away.)
+    let gear = r#"    let (gx, gy) = (hx + 5.8mm, 5.25mm - 11.6mm * sin(60deg));
+    let tooth = move(rotate(spur_gear(1.0mm, 11, 20deg, 4.0mm), 0, 0, 1, 120deg), gx, gy, 12mm);
+    let second = cut(TURNS, move(cylinder(BORE, 8mm, z), gx, gy, 11mm));
+    gear_drive(pinion, second);
+"#;
+    let more = gear.replace("TURNS", turns).replace("BORE", bore) + more;
+    let given = |at: &str| set.iter().find(|s| s.0 == at).map_or("", |s| s.1);
+    let post = ", move(cylinder(3mm, 8mm, z), 5.8mm, 5.25mm - 11.6mm * sin(60deg), 9.5mm)";
+    let block = format!("{post}{}", given("BLOCK"));
+    let own = [
+        ("MORE", more.as_str()),
+        ("BLOCK", block.as_str()),
+        ("LONG", "32mm"),
+        ("STATION", "4"),
+        ("RANGE", "13mm, 17mm"),
+        ("END", "move(box(4mm, 4mm, 4mm), 10mm, -18mm, -8mm)"),
+    ];
+    let set = set.iter().filter(|s| s.0 != "BLOCK").copied();
+    let order = [("ORDER", "track, carriage, pinion, second")];
+    with_a_pinion(
+        "gear",
+        &own.into_iter().chain(set).chain(order).collect::<Vec<_>>(),
+    )
+}
+
+/// The shaft of the second gear in [`with_a_train`] as a part of its own, a tube round the post of the block with a flag
+/// 9.5 mm long over the gears (z 16.5 .. 17.5), and a peg of the block that stands 9 mm from the axis, opposite to the
+/// flag, up into its plane. `SHAFT` joins it to the block, `GEAR` the gear to it.
+fn with_a_shaft(bore: &str, shaft: &str, gear: &str) -> (InsertionOrder, String) {
+    let more = r#"    let tube = move(cylinder(5mm, 7mm, z), 0mm, 0mm, 11mm);
+    let flag = rotate(move(box(9.5mm, 1mm, 1mm), 0mm, -0.5mm, 16.5mm), 0, 0, 1, 17.3deg);
+    let shaft = move(cut(fuse(tube, flag), move(cylinder(3.6mm, 9mm, z), 0mm, 0mm, 10mm)), gx, gy, 0mm);
+    let foot = move(cylinder(3.6mm, 4mm, z), gx, gy, 12mm);
+    let seat = move(cylinder(5mm, 4mm, z), gx, gy, 12mm);
+    SHAFT(provide(carriage.side, Seat { d: 3mm }, foot), provide(shaft.foot, Seat { d: SEAT }, foot));
+    GEAR(provide(shaft.seat, Seat { d: 5mm }, seat), provide(second.bore, Seat { d: BORE }, seat));
+"#;
+    let more = (more.replace("SHAFT", shaft).replace("GEAR", gear))
+        .replace("SEAT", if shaft == "pivot" { "3.6mm" } else { "3mm" })
+        .replace("BORE", bore);
+    let peg = ", move(cylinder(2mm, 7.7mm, z), 5.8mm - 9.0mm * cos(17.3deg), 5.25mm - 11.6mm * sin(60deg) - 9.0mm * sin(17.3deg), 9.5mm)";
+    with_a_train(
+        "tooth",
+        bore,
+        &more,
+        &[
+            ("ROOF", &roof("")),
+            ("BLOCK", peg),
+            ("ORDER", "track, carriage, pinion, second, shaft"),
+        ],
+    )
+}
+
+#[test]
+fn the_gears_that_the_pinion_of_a_unit_turns_go_round_with_it() {
+    // Value: protects=a carriage with a train of gears goes in as one unit, every gear turned by the teeth: past the
+    // track, past the unit itself and past each other; fails_when=a gear stands still while the pinion rolls (the teeth of
+    // the two are then in each other's way and no order is found), or turns by another ratio; why_new=only the pinion
+    // turned; seam=none; no_claim=the poses (threading's own tests)
+    // (Open at both ends, the near one behind a rib that only teeth meet.)
+    let rib = roof(", move(box(3mm, 3mm, 8mm), 2mm, -1.5mm, 12mm)");
+    let (order, _) = with_a_train("tooth", "3.6mm", OWN_PIVOT, &[("ROOF", &rib)]);
+    assert!(order.is_ordered(), "{order:#?}");
+    let mut unit = benches(&order).concat();
+    unit.sort_unstable();
+    assert_eq!(unit, [1, 2, 3]);
+    assert_eq!(threaded(&order), [(1, 32.0)]);
+}
+
+#[test]
+fn a_train_that_meets_teeth_that_stand_does_not_go_in() {
+    // Value: protects=a run is not shown where the teeth of a gear that turns run into teeth that do not: here a third gear
+    // that is one with the block, 10.6 mm from the second one, tooth in gap as it is drawn; fails_when=the pairs of a
+    // gear that turns are left out of the sweep, or the third gear is taken to turn as well; why_new=new; seam=none
+    // (The second gear has the middle of a gap 5.45 degrees above the line to the third one, so that has a tooth at 174.)
+    let third = ", move(box(12mm, 4mm, 4mm), 8mm, -6.8mm, 6mm), move(cylinder(6mm, 3mm, z), 16.4mm, 5.25mm - 11.6mm * sin(60deg), 9.5mm), \
+        move(rotate(spur_gear(1.0mm, 10, 20deg, 4.0mm), 0, 0, 1, 30deg), 16.4mm, 5.25mm - 11.6mm * sin(60deg), 12mm)";
+    let set = [("ROOF", roof("")), ("BLOCK", third.to_string())];
+    let set = set.each_ref().map(|(at, what)| (*at, what.as_str()));
+    let (order, _) = with_a_train("tooth", "3.6mm", OWN_PIVOT, &set);
+    assert!(
+        order.is_indeterminate() && order.detail.contains("`carriage` and `second` collide"),
+        "{order:#?}"
+    );
+}
+
+#[test]
+fn a_gear_that_is_stiff_on_its_shaft_turns_that_and_a_loose_one_does_not() {
+    // Value: protects=what a gear is fixed to turns with it: the flag on the shaft meets a peg of the block half a turn on
+    // where the gear is glued to the shaft, and never where the gear turns on a shaft that is glued to the block;
+    // fails_when=the gear turns alone (a false pass), or takes along what it only turns on; why_new=new; seam=none
+    let (order, _) = with_a_shaft("5mm", "pivot", "glue");
+    assert!(
+        order.is_indeterminate() && order.detail.contains("`carriage` and `shaft` collide"),
+        "{order:#?}"
+    );
+    let (order, _) = with_a_shaft("5.6mm", "glue", "pivot");
+    assert!(order.is_ordered(), "{order:#?}");
+    assert_eq!(threaded(&order).len(), 1);
+}

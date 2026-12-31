@@ -55,16 +55,15 @@ pub(super) struct Span {
 }
 
 /// Which part of a sweep along a path a member belongs to.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Side {
     /// Rigid with the track, with the carriage.
     Track,
     Carriage,
-    /// Turned by a `rack_drive` (index into [`Design::rack_drives`]) about the pivot frame
-    /// `axis` (world, build pose), which is rigid with the track or the carriage.
-    Pinion {
-        drive: usize,
-        axis: Transform,
+    /// Turned by the racks of the path: `by` are the pivots from the track or the carriage outward to it, each with
+    /// what turns it and its axis (the `+Z` of a frame, world, build pose).
+    Turned {
+        by: Vec<(Coupling, Transform)>,
         on_track: bool,
     },
     /// Anything else: only the poses tell how it moves.
@@ -249,27 +248,27 @@ fn swing(turn: f64, reach: f64) -> f64 {
 type Chain = (bool, Vec<(Spin, Transform)>);
 
 impl<'a> Driven<'a> {
-    /// The `rail_along` with its track's and its carriage's mate frames `(wa, wb)` and the
+    /// The `rail_along` (`joint`) with its track's and its carriage's mate frames `(wa, wb)` and the
     /// members' boxes, all in the world at the build pose; `sides` says how each member moves.
     fn new(
         design: &Design,
-        rail: &'a PathRailSpec,
+        (joint, rail): (usize, &'a PathRailSpec),
         (wa, wb): (Transform, Transform),
         boxes: &[Option<BBox>],
         sides: &[Side],
     ) -> Driven<'a> {
-        let chain = |side: &Side| match *side {
+        // (Another path that rolls one of its racks moves in a way nobody knows.)
+        let still = |j: usize| path_rail(design, j).is_none();
+        let spin = |(c, axis): &(Coupling, Transform)| {
+            let rate = c.rate(design, joint, &still)?;
+            Some((Spin::of(c.pivot, rate, c.racks.len() > 1), *axis))
+        };
+        let chain = |side: &Side| match side {
             Side::Track => Some((true, Vec::new())),
             Side::Carriage => Some((false, Vec::new())),
-            Side::Pinion {
-                drive,
-                axis,
-                on_track,
-            } => {
-                let d = design.rack_drives.get(drive)?;
-                let offset = norm([d.pitch_point.0, d.pitch_point.1, d.pitch_z]);
-                let rate = (1.0 / d.pitch_radius(), offset / d.pitch_radius());
-                Some((on_track, vec![(Spin::of(d.pivot_joint, rate, false), axis)]))
+            Side::Turned { by, on_track } => {
+                let spins: Option<Vec<_>> = by.iter().map(spin).collect();
+                Some((*on_track, spins?))
             }
             Side::Loose => None,
         };
@@ -711,15 +710,20 @@ impl<'a> PathSweep<'a> {
     /// members do, `frames` the two mate frames at the build pose.
     pub(super) fn of_run(
         design: &Design,
-        rail: &'a PathRailSpec,
+        rail: (usize, &'a PathRailSpec),
         frames: (Transform, Transform),
         boxes: &[Option<BBox>],
         sides: &[Side],
     ) -> PathSweep<'a> {
+        let driven = Driven::new(design, rail, frames, boxes, sides);
         PathSweep {
-            driven: Some(Driven::new(design, rail, frames, boxes, sides)),
+            loose: (sides.iter().zip(&driven.riders)).any(|(side, rider)| match side {
+                Side::Loose => true,
+                Side::Turned { .. } => rider.is_none(),
+                _ => false,
+            }),
+            driven: Some(driven),
             dependents: Vec::new(),
-            loose: sides.contains(&Side::Loose),
             ..PathSweep::default()
         }
     }
@@ -1535,10 +1539,34 @@ fn main() {
     ) {
         let boxes = machine_boxes();
         let rail = path_rail(design, 0).expect("the path");
-        let path = PathSweep::of_run(design, rail, run.frames, &boxes, run.sides);
+        let path = PathSweep::of_run(design, (0, rail), run.frames, &boxes, run.sides);
         assert!(!path.loose);
         let at = |u: f64| (run.pose)(u).expect("a pose");
         holds(&path, (run.base, &boxes), &at, range, &|m| m >= 2, what);
+    }
+
+    /// The same of a run whose pinions turn gears: member `m` has the box `boxes[m]`, `turns` says which ones turn.
+    pub(crate) fn a_geared_run_is_bounded(
+        design: &Design,
+        run: &super::super::Leaving,
+        boxes: &[Option<BBox>],
+        (lo, hi): (f64, f64),
+        turns: &dyn Fn(usize) -> bool,
+        what: &str,
+    ) {
+        const STEPS: usize = 120;
+        let rail = path_rail(design, 0).expect("the path");
+        let path = PathSweep::of_run(design, (0, rail), run.frames, boxes, run.sides);
+        assert!(!path.loose, "{what}");
+        for k in 0..12 {
+            let u = |i: usize| lo + (hi - lo) * (k as f64 + i as f64 / STEPS as f64) / 12.0;
+            let poses: Vec<_> = (0..=STEPS)
+                .map(|i| (run.pose)(u(i)).expect("a pose"))
+                .collect();
+            let span = path.span(u(0), u(STEPS));
+            let bound = |m: usize, other: usize| path.between(m, other, span.as_ref());
+            no_point_outruns((run.base, boxes), &poses, &bound, turns, what);
+        }
     }
 
     #[test]

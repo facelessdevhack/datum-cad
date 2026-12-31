@@ -49,6 +49,8 @@ pub(crate) struct Rolled {
 pub(crate) struct Mesh {
     pub(crate) drive: usize,
     pub(crate) members: [usize; 2],
+    /// Every member on the way from the one to the other, both among them.
+    pub(crate) way: Vec<usize>,
     /// The frames of the gears in the world.
     pub(crate) frames: [Transform; 2],
     /// Its equation: the pivots and their coefficients, those on the axis of gear 0 first.
@@ -299,6 +301,33 @@ pub fn turns_with(design: &Design, graph: &AssemblyGraph) -> Vec<(usize, Vec<(us
     leads.into_iter().collect()
 }
 
+/// How the pivots of `graph` turn with the pinions of the rack drives that are `rolled`, all other joints at rest. Of
+/// the gears only those count whose way to each other is `whole`: all members on it are there and go together. `None`:
+/// they hold each other, so none of them turns.
+pub(crate) fn rolled_by(
+    design: &Design,
+    graph: &AssemblyGraph,
+    rolled: &dyn Fn(usize) -> bool,
+    whole: &dyn Fn(&[usize]) -> bool,
+) -> Option<Vec<Coupling>> {
+    if design.rack_drives.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut train = Train::drawn(design, graph);
+    train.pinions.retain(|p| rolled(p.drive));
+    let is_there = |m: &Result<Mesh, NoMesh>| m.as_ref().is_ok_and(|m| whole(&m.way));
+    train.meshes.retain(|(_, m)| is_there(m));
+    let rows: Vec<_> = train.rows().into_iter().map(|r| r.1).collect();
+    let (mut couplings, faults) = settle(&Order { design, set: &[] }, &rows, &train.pinions);
+    let holds = |f: &Fault| match f {
+        Fault::Racks(racks) => slip(design, racks).is_some(),
+        Fault::Posed(_) => false,
+        Fault::Locked(_) | Fault::TooLarge => true,
+    };
+    couplings.retain(|c| !c.racks.is_empty());
+    (!faults.iter().any(holds)).then_some(couplings)
+}
+
 /// The [`Free`] pivots of a train, ascending.
 fn frees_of(order: &Order, rows: &[&[(usize, i128)]], pinions: &[Pinion]) -> Vec<Free> {
     let Some(solved) = solve(order, rows, pinions) else {
@@ -433,6 +462,7 @@ pub(crate) fn mesh(
     let senses = senses.ok_or_else(|| {
         wrong("both gears turn about one axis, so their teeth meet nowhere: put them beside each other".into())
     })?;
+    let passed = way.iter().flat_map(|(e, _)| [e.parent, e.child]).collect();
     // Along the way first pivots on the axis of gear 0, then on that of gear 1.
     let mut row: Vec<(usize, i128)> = Vec::new();
     let (mut first, mut side) = (0, 0);
@@ -484,6 +514,7 @@ pub(crate) fn mesh(
     Ok(Mesh {
         drive: seat.drive,
         members,
+        way: passed,
         frames,
         row,
         first,
