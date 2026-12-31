@@ -38,10 +38,28 @@ pub(crate) fn on_a_rack<T>(
     off: f64,
     see: impl FnOnce(Mesh) -> T,
 ) -> T {
+    on_a_rack_beside(rail, 0.0, dir, (teeth, off), see)
+}
+
+/// The same with the pitch line of the rack `beside` mm along `+X` from the path.
+fn on_a_rack_beside<T>(
+    rail: Rail,
+    beside: f64,
+    dir: f64,
+    (teeth, off): (u32, f64),
+    see: impl FnOnce(Mesh) -> T,
+) -> T {
     let length = rail.length();
-    let locus = rail.rolling([0.0; 3], 0.0, length).unwrap();
+    let locus = rail.rolling([beside, 0.0, 0.0], 0.0, length).unwrap();
     let first = 2.0;
-    let count = ((length - 4.0) / PI).floor();
+    let whole = |mm: f64| (mm / PI + 1e-9).floor();
+    let last = match rail.is_closed() {
+        true => first + (whole(length) - 1.0) * PI,
+        // (As long on the pitch line, which runs evenly beside an arc.)
+        false => {
+            first + whole((length - 4.0) * locus.length() / length) * PI * length / locus.length()
+        }
+    };
     let drive = RackDrive {
         rack_on: ShapeId(0),
         gear_on: ShapeId(1),
@@ -52,11 +70,11 @@ pub(crate) fn on_a_rack<T>(
         module: 1.0,
         pressure_angle: 20f64.to_radians(),
         rack_width: 4.0,
-        pitch_point: (0.0, 0.0),
+        pitch_point: (beside, 0.0),
         pitch_z: 0.0,
         dir: (dir, 0.0),
         rack_s0: first,
-        rack_s1: first + count * PI,
+        rack_s1: last,
         rack_backlash: 0.0,
         teeth,
         gear_width: 4.0,
@@ -76,7 +94,7 @@ pub(crate) fn on_a_rack<T>(
     let y = cross(axis, x);
     let local = Transform {
         rot: std::array::from_fn(|k| [x[k], y[k], axis[k]]),
-        trans: [dir * (0.5 * f64::from(teeth) + off), -2.0, 0.0],
+        trans: [beside + dir * (0.5 * f64::from(teeth) + off), -2.0, 0.0],
     };
     let sits = DriveGeometry {
         sign: 1.0,
@@ -351,5 +369,35 @@ fn a_bent_rack_says_how_unevenly_it_turns_the_pinion() {
             }
             held => panic!("{radius} {dir} {tip}: {held:?}"),
         }
+    }
+}
+
+// Value: protects=a pinion that is out of its rack is not held by it, however short the way on a guide far outside of the rack is;
+// fails_when=a stretch without contact is followed along the guide, on which the rack is shorter; why_new=rack at 30 mm, guide at
+// 90 mm: half a pitch of the guide is a sixth of one of the rack; seam=Mesh::held
+// By hand: nothing touches, so the stretch is the way and half a tooth pitch at both ends of it, on the pitch line.
+#[test]
+fn a_stretch_without_contact_is_followed_half_a_pitch_on_the_pitch_line() {
+    for (radius, beside) in [(90.0, 60.0), (90.0, 0.0), (30.0, -60.0)] {
+        let rail = Rail::arc(radius, 1.5).unwrap();
+        on_a_rack_beside(rail, beside, 1.0, (12, 0.3), |mesh| {
+            let rolls = (radius - beside) / radius;
+            let way = [mesh.home - 0.1 / rolls, mesh.home + 0.1 / rolls];
+            let ask = Ask {
+                beyond: 0.5 * PI,
+                ..AS_DRAWN
+            };
+            let out = Flanks::drawn(&mesh.gear).lasting([4.5, 4.5]);
+            match mesh.held(way, (&out, [0.0; 2]), &mesh.laid.whole(), ask) {
+                Held::Loose(loose) => {
+                    let want = PI + 0.2;
+                    assert!(
+                        (loose.longest - want).abs() < 0.01,
+                        "{radius} {beside}: {loose:?}"
+                    );
+                }
+                held => panic!("{radius} {beside}: {held:?}"),
+            }
+        });
     }
 }

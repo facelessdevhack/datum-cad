@@ -27,19 +27,33 @@ fn walls(lines: &[Vec<(Transform, [f64; 2])>], z: [f64; 2]) -> TriMesh {
 /// `off` mm from the pitch line, a rack 4 mm wide with a ledge in each gap that stands out of both flanks by `ledge` mm up to
 /// 0.5 mm below the pitch line.
 fn rolled(rail: Rail, dir: f64, pinion: (u32, f64), ledge: f64) -> Result<Passing, &'static str> {
-    rolled_past(rail, dir, pinion, [-2.0, 2.0], |_| ledge, None)
+    rolled_past(rail, dir, pinion, [-2.0, 2.0], |_| [ledge, -0.5], None)
 }
 
-/// The same over the `way` in pitches from the middle tooth, with the `ledge` that each gap has, counted from the one before
-/// that tooth. The tooth `high` of the pinion is 0.9 mm higher than the others.
+/// The same over the `way` in pitches from the middle tooth. `ledge`: how far the one in each gap, counted from the gap before that
+/// tooth, stands out, and up to where. `high`: a tooth of the pinion, and how much higher than the others it is.
 fn rolled_past(
     rail: Rail,
     dir: f64,
     (teeth, off): (u32, f64),
     way: [f64; 2],
-    ledge: impl Fn(i64) -> f64,
-    high: Option<u32>,
+    ledge: impl Fn(i64) -> [f64; 2],
+    high: Option<(u32, f64)>,
 ) -> Result<Passing, &'static str> {
+    seen(rail, dir, (teeth, off), (ledge, high), |rack| {
+        let way = way.map(|k| rack.mesh.home + k * PI);
+        Ok(passing(rack, way)?.0)
+    })
+}
+
+/// Shows such a rack with its pinion to `see`.
+fn seen<T>(
+    rail: Rail,
+    dir: f64,
+    (teeth, off): (u32, f64),
+    (ledge, high): (impl Fn(i64) -> [f64; 2], Option<(u32, f64)>),
+    see: impl FnOnce(&Finished) -> T,
+) -> T {
     on_a_rack(rail, dir, teeth, off, |mesh| {
         let lean = 20f64.to_radians().tan();
         let side = |v: f64| PI / 4.0 + v * lean;
@@ -47,12 +61,12 @@ fn rolled_past(
         let tooth = |k: usize| {
             let middle = mesh.laid.count() / 2;
             let half = |gap: usize, on: f64| {
-                let ledge = ledge(gap as i64 - middle as i64);
+                let [ledge, top] = ledge(gap as i64 - middle as i64);
                 let gap = mesh.laid.gap(gap);
                 let mut line = vec![[on * (side(-1.25) - ledge), -1.25]];
                 if ledge > 0.0 {
-                    line.push([on * (side(-0.5) - ledge), -0.5]);
-                    line.push([on * side(-0.5), -0.5]);
+                    line.push([on * (side(top) - ledge), top]);
+                    line.push([on * side(top), top]);
                 }
                 line.push([on * side(1.0), 1.0]);
                 line.into_iter().map(|p| (gap, p)).collect::<Vec<_>>()
@@ -66,10 +80,10 @@ fn rolled_past(
         let tip = mesh.gear.radii().addendum;
         let raised = |&(x, y): &(f64, f64)| {
             let tooth = (y.atan2(x) / (2.0 * PI / f64::from(teeth))).round() as i64;
-            let is_high = high.is_some_and(|h| tooth.rem_euclid(i64::from(teeth)) == i64::from(h));
-            let by = match is_high && x.hypot(y) > tip - 1e-6 {
-                true => 1.0 + 0.9 / tip,
-                false => 1.0,
+            let more = high.filter(|h| tooth.rem_euclid(i64::from(teeth)) == i64::from(h.0));
+            let by = match more {
+                Some((_, more)) if x.hypot(y) > tip - 1e-6 => 1.0 + more / tip,
+                _ => 1.0,
             };
             (by * x, by * y)
         };
@@ -78,7 +92,6 @@ fn rolled_past(
         let cog = cog.map(|p| (Transform::IDENTITY, [p.0, p.1])).collect();
         let cog = walls(&[cog], [0.0, 4.0]);
         let (pinion, rack) = (Flanks::drawn(&mesh.gear), mesh.laid.whole());
-        let way = way.map(|k| mesh.home + k * PI);
         let teeth = Finished {
             rack,
             pinion,
@@ -87,7 +100,7 @@ fn rolled_past(
             unread: None,
             mesh,
         };
-        Ok(passing(&teeth, way)?.0)
+        see(&teeth)
     })
 }
 
@@ -190,7 +203,7 @@ fn what_stands_on_one_tooth_is_met_where_that_tooth_is() {
         // The pinion goes four pitches ahead; the ledge is three gaps ahead or three behind. (Round a bend the flat teeth hold
         // the tips up to 0.06 mm off the flanks: a ledge of 0.1 mm stands out farther than that.)
         for (at, jams) in [(3, true), (-3, false)] {
-            let on = |gap: i64| if gap == at { 0.1 } else { 0.0 };
+            let on = |gap: i64| [if gap == at { 0.1 } else { 0.0 }, -0.5];
             let got = rolled_past(rail(), dir, (12, 0.3), [0.0, 4.0], on, None);
             assert_eq!(
                 matches!(got, Ok(Passing::Blocked { .. })),
@@ -202,7 +215,14 @@ fn what_stands_on_one_tooth_is_met_where_that_tooth_is() {
         // turns against its own `+Z` where the teeth of the rack look along `+X`: after 3.5 pitches tooth 4 faces the rack, else
         // tooth 9.
         for tooth in [4, 9] {
-            let got = rolled_past(rail(), dir, (12, 0.3), [0.0, 4.0], |_| 0.0, Some(tooth));
+            let got = rolled_past(
+                rail(),
+                dir,
+                (12, 0.3),
+                [0.0, 4.0],
+                |_| [0.0; 2],
+                Some((tooth, 0.9)),
+            );
             assert_eq!(
                 matches!(got, Ok(Passing::Blocked { .. })),
                 (tooth == 4) == (dir > 0.0),
@@ -211,10 +231,38 @@ fn what_stands_on_one_tooth_is_met_where_that_tooth_is() {
         }
         // Where it hardly moves, the tooth one and a half pitches ahead already comes to the tips of the rack.
         let ahead = if dir > 0.0 { 2 } else { 11 };
-        let got = rolled_past(rail(), dir, (12, 0.3), [0.0, 0.2], |_| 0.0, Some(ahead));
+        let got = rolled_past(
+            rail(),
+            dir,
+            (12, 0.3),
+            [0.0, 0.2],
+            |_| [0.0; 2],
+            Some((ahead, 0.9)),
+        );
         assert!(
             matches!(got, Ok(Passing::Blocked { .. })),
             "{name}, tooth {ahead}: {got:?}"
         );
+    }
+}
+
+// Value: protects=a pinion on a rack round a circle is asked with the teeth that it brings on every lap, and not again when they
+// come round; fails_when=a lap counts as the first one again; why_new=62 teeth on 12: each lap brings other pairs; seam=stretches
+// By hand: 62 teeth are 5 turns of 12 teeth and 2 more, so 6 laps have other pairs and the seventh has those of the first.
+#[test]
+fn a_pinion_on_a_circle_meets_each_gap_with_other_teeth_on_the_next_laps() {
+    for (radius, teeth, pairs) in [(31.0, 12, 6), (30.0, 12, 1), (31.0, 31, 1), (31.0, 13, 13)] {
+        let rail = Rail::arc(radius, 2.0 * PI).unwrap();
+        seen(rail, -1.0, (teeth, 0.3), (|_| [0.0; 2], None), |rack| {
+            let lap = 2.0 * PI * radius;
+            let all = stretches(rack, &bends(rack), [0.0, 40.0 * lap]).unwrap();
+            let whole = |s: &&Stretch| (s.rolled[1] - s.rolled[0] - lap).abs() < 1e-6;
+            // (The circle may be more than one stretch.)
+            let laps: Vec<f64> = all.iter().map(|s| s.lap).collect();
+            let teeth_on = |x: f64| (x / PI).round() as i64 % i64::from(teeth);
+            let met: std::collections::BTreeSet<i64> = laps.iter().map(|x| teeth_on(*x)).collect();
+            assert_eq!(met.len(), pairs, "{radius} {teeth}: {laps:?}");
+            assert!(all.iter().filter(whole).count() <= pairs, "{laps:?}");
+        });
     }
 }

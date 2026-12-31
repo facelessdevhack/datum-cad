@@ -303,6 +303,15 @@ fn on_racks(
 /// How far (modules) a pinion may lag in its rack and still be held by it: far less than a tooth is thick (1.57).
 const LAG_IN_RACK: f64 = 0.3;
 
+/// The way `slid` (mm) of a part along its axis in pieces of at most a quarter of its `width`: what touches in all of a piece is
+/// what touches at both of its ends.
+fn pieces([from, to]: [f64; 2], width: f64) -> impl Iterator<Item = [f64; 2]> {
+    const MOST: f64 = 64.0;
+    let count = ((to - from) / (0.25 * width)).ceil().clamp(1.0, MOST);
+    let at = move |k: usize| from + (to - from) * (k as f64 / count);
+    (0..count as usize).map(move |k| [at(k), at(k + 1)])
+}
+
 /// What a rack does to the turn of its pinion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum InRack {
@@ -332,17 +341,28 @@ fn in_rack(
         beyond: 0.5 * drive.pitch(),
         lag: LAG_IN_RACK,
     };
-    let wider = [way[0] - aside, way[1] + aside];
-    let loose = match mesh.held(wider, (&teeth.pinion, slid), &teeth.rack, ask) {
-        Held::Whole { lag, uneven, .. } => return InRack::Off(lag + uneven),
-        Held::Unknown(_) => return InRack::Unshown,
-        Held::Loose(loose) => loose,
+    let ends = [(way[0], -aside), (way[1], aside)].map(|(s, by)| mesh.rolled_on(s, by));
+    let [Some(from), Some(to)] = ends else {
+        return InRack::Unshown;
     };
     // Where no flanks touch, a tooth still stands in the way of the next one as soon as it lags by the length of that stretch,
     // as long as it is thicker than that.
-    let thinner = drive.rack_backlash.max(mesh.gear.backlash);
-    if loose.longest <= 0.45 * drive.pitch() - thinner {
-        return InRack::Off(loose.longest + loose.uneven);
+    let thick = 0.45 * drive.pitch() - drive.rack_backlash.max(mesh.gear.backlash);
+    let mut off: Option<f64> = Some(0.0);
+    for slid in pieces(slid, drive.gear_width) {
+        let by = match mesh.held([from, to], (&teeth.pinion, slid), &teeth.rack, ask) {
+            Held::Whole { lag, uneven, .. } => lag + uneven,
+            Held::Loose(loose) if loose.longest <= thick => loose.longest + loose.uneven,
+            Held::Unknown(_) => return InRack::Unshown,
+            Held::Loose(_) => {
+                off = None;
+                break;
+            }
+        };
+        off = off.map(|off| off.max(by));
+    }
+    if let Some(off) = off {
+        return InRack::Off(off);
     }
     let gone = |at: f64| {
         let there = mesh.held(way, (&teeth.pinion, [at; 2]), &teeth.rack, AS_DRAWN);

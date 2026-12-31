@@ -4130,7 +4130,7 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns, and by how much
   tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
   Low tips may leave a contact ratio below 1: the edge of a tip then pushes on up to the next pair of teeth, and the report says how far the
-  driven gear lags there. Up to 0.02 modules pass, more is `E0526`, and so is a missing tooth.
+  driven gear lags there. Up to 0.02 modules pass, more is `E0526`, and so is a missing tooth. (On crossed shafts the ratio has to be 1 at least.)
   A `rack_drive` is asked the same, over the range of its rail: `PASS: rack … the finished teeth hold each other over the whole way`. A
   pinion of few teeth needs some distance from its rack: 0.06 modules with 10 teeth, 0.1 with 8 (`E0526`).
   On crossed shafts, too, the finished tips have to pass the finished mate beside its flanks (a worm on a wheel of fewer than some 17

@@ -10,7 +10,7 @@ use super::racks::Finished;
 use super::section::{between, edges, outline, Room};
 use super::ON_GEAR_MM;
 use crate::gear::roll::{Outline, Rolling, Side};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 /// The teeth of the wheel that a straight rack is: over 5 mm it is off a straight line by 0.0003 mm with module 1.
@@ -354,7 +354,7 @@ fn bends(teeth: &Finished) -> Vec<Bend> {
 }
 
 /// The parts of the way on each of `bends`, the way as how far (mm) the pinion has rolled from the first tooth at both `ends`.
-/// What is whole is there once, not again for each lap.
+/// What is whole is there once for all laps that bring the same teeth of the pinion to it.
 fn stretches(
     teeth: &Finished,
     bends: &[Bend],
@@ -375,9 +375,11 @@ fn stretches(
         }
     };
     let last = teeth.mesh.laid.count() as i64 - 1;
+    let around = round.map_or(0, |lap| (lap / drive.pitch()).round() as i64);
     let mut out = Vec::new();
-    let mut whole = vec![false; bends.len()];
+    let mut whole = BTreeSet::new();
     for lap in laps {
+        let brings = (lap * around).rem_euclid(i64::from(drive.teeth.max(1)));
         let lap = lap as f64 * round.unwrap_or(0.0);
         for (k, bend) in bends.iter().enumerate() {
             let [a, b] = bend.teeth;
@@ -393,10 +395,12 @@ fn stretches(
                 },
             ];
             let rolled = [own[0].max(ends[0]), own[1].min(ends[1])];
-            if rolled[1] < rolled[0] || whole[k] {
+            if rolled[1] < rolled[0] || whole.contains(&(k, brings)) {
                 continue;
             }
-            whole[k] = rolled == own;
+            if rolled == own {
+                whole.insert((k, brings));
+            }
             out.push(Stretch {
                 bend: k,
                 rolled,

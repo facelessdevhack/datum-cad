@@ -303,7 +303,7 @@ pub(crate) struct Ask {
     pub(crate) aside: f64,
     /// Which part of the width that teeth are asked for has to touch.
     pub(crate) part: f64,
-    /// How far past the ends of the way (mm) a stretch without contact is followed that reaches into it.
+    /// How far past the ends of the way (mm along the pitch line) a stretch without contact is followed that reaches into it.
     pub(crate) beyond: f64,
     /// The most (modules) that what is driven may lag where no flanks touch.
     pub(crate) lag: f64,
@@ -643,6 +643,22 @@ impl Mesh<'_> {
         out
     }
 
+    /// The arc length at which the pinion has rolled `by` mm farther than at `s`.
+    pub(crate) fn rolled_on(&self, s: f64, by: f64) -> Option<f64> {
+        const DOUBLED: u32 = 16;
+        if by == 0.0 {
+            return Some(s);
+        }
+        let target = self.drive.rolled(s)? + by;
+        let far = (0..DOUBLED).map(|k| s + by * f64::from(1u32 << k));
+        let mut past = far.filter(|s| {
+            let there = self.drive.rolled(*s);
+            there.is_some_and(|there| (there - target) * by >= 0.0)
+        });
+        let far = past.next()?;
+        Some(self.drive.s_at(target, s.min(far), s.max(far)))
+    }
+
     /// Whether the teeth hold each other while the pinion goes from `way[0]` to `way[1]` (arc lengths of the rack's path),
     /// with its axis as far from the rack as it is drawn and as `ask` has it, and wherever it slides from `slid[0]` to `slid[1]`
     /// mm along its own `+Z`. The flanks on both sides are asked: which part pushes the other is not known.
@@ -659,7 +675,10 @@ impl Mesh<'_> {
         let least = ask.part * (least - ON_GEAR_MM).max(0.5 * least).max(1e-6);
         let lasting = pinion.lasting(slid);
         let pinion = if slid == [0.0; 2] { pinion } else { &lasting };
-        let [from, to] = [way[0] - ask.beyond, way[1] + ask.beyond];
+        let ends = [(way[0], -ask.beyond), (way[1], ask.beyond)];
+        let [Some(from), Some(to)] = ends.map(|(s, by)| self.rolled_on(s, by)) else {
+            return Held::Unknown(LOST);
+        };
         let pieces = ((to - from) / self.drive.pitch() * PIECES).ceil().max(1.0);
         if pieces > MOST_PIECES {
             return Held::Unknown("its way is too long");

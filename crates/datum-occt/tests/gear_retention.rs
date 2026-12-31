@@ -386,3 +386,31 @@ fn the_play_of_a_rack_and_the_pin_belongs_to_the_angle_of_a_pinion() {
     };
     assert_eq!([3.0, 3.35].map(at), [true, false]);
 }
+
+// Value: protects=a narrow pinion that slides past a wide rack farther than it is wide itself is held by it all the way;
+// fails_when=only what of its teeth touches in all of its places at once counts; why_new=2 mm of teeth that slide by 3 mm share no
+// height with themselves; seam=prove_retention
+#[test]
+fn a_narrow_pinion_that_stays_in_a_wide_rack_is_held() {
+    let at = |rack: &str| {
+        let source = Lifts {
+            lift: 3.0,
+            way: 0.5,
+            ..LIFTS
+        }
+        .source();
+        // The teeth of the pinion are 4 to 6 mm up, those of the rack from 3 mm on.
+        let put = |source: String, from: &str, to: &str| {
+            assert_eq!(source.matches(from).count(), 1, "{from}");
+            source.replace(from, to)
+        };
+        let source = put(source, "4mm, (8mm, 6mm)", rack);
+        let source = put(source, "10, 20deg, 4mm)", "10, 20deg, 2mm)");
+        let top = "cylinder(8mm, 6mm, z), 0mm, 0mm, 4mm)";
+        let source = put(source, top, "cylinder(7.4mm, 8.5mm, z), 0mm, 0mm, 1.5mm)");
+        told(&source, 2).map(|r| r.0)
+    };
+    assert_eq!(at("7mm, (8mm, 6.5mm)"), [Status::Pass; 2]);
+    // One that ends 7 mm up: the pinion comes to 7 to 9 mm.
+    assert!(at("4mm, (8mm, 5mm)").contains(&Status::Fail));
+}

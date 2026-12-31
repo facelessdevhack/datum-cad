@@ -5095,7 +5095,8 @@ half of the usual play; more is E0526, also in `datum check` for gears as they a
 on 20 about 0.8, for a pinion of 29 teeth on a rack below 0.5, for one of 10 teeth 0.5 to 0.7 (the farther from the rack, the more). The report then says so:
 `contact ratio 0.86 (between two pairs of teeth the edge of a tip pushes on, and the driven gear lags up to 0.005mm there; …)`. **For an even
 drive** leave the tips higher or move the axes closer. An edge pushes on only up to the NEXT tooth: a tooth that is missing on the way
-is E0526, however little the gear would lag over it.
+is E0526, however little the gear would lag over it. Gears on crossed shafts (a worm and its wheel) are not let off like this: how far they
+would lag is not worked out, and a contact ratio below 1 stays E0526.
 
 The message names the turn where the first gap is, the teeth
 that are missing there and how far their flanks go. In a train with helical gears a gear that lacks teeth is INDETERMINATE
