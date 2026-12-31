@@ -4778,7 +4778,7 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                         finite_param(outer_diameter.value, "ring gear outer diameter", span)?;
                         gear.check_ring(outer_diameter.value)
                     }
-                    _ => Ok(()),
+                    _ => gear.check_roots(),
                 };
                 if let Err(why) = gear.check_backlash().and(ring).and(gear.check_twist()) {
                     return reject(&why, "E0404");

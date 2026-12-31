@@ -243,3 +243,35 @@ fn a_gear_mesh_that_says_other_teeth_than_are_drawn_is_refused() {
         );
     }
 }
+
+// Expected: half of a tooth at its root is pi / 2z + inv(a) - inv(a at the root) of a turn's angle, worked out by hand:
+// 1.04 of the pitch for 100 teeth at 35 degrees, 0.98 at 32.
+#[test]
+fn teeth_that_overlap_at_their_roots_are_refused() {
+    let code = |gear: &str| {
+        let source = format!("fn main() {{ process fdm; emit {gear}; }}");
+        let result = datum_core::pipeline::compile(&source);
+        let design = result.design.expect("a design");
+        let mut backend = datum_core::geom::StubBackend::new();
+        let built = datum_core::geom::lower(&design, &mut backend);
+        built
+            .err()
+            .map(|all| all[0].clone())
+            .map(|d| (d.code.clone().unwrap_or_default().to_string(), d.message))
+    };
+    for gear in [
+        "spur_gear(1mm, 100, 35deg, 5mm)",
+        "helical_gear(1mm, 100, 35deg, 5mm, 10deg)",
+    ] {
+        let (code, message) = code(gear).expect("overlapping teeth");
+        assert_eq!(code, "E0404", "{message}");
+        assert!(message.contains("overlap at their roots"), "{message}");
+    }
+    for gear in [
+        "spur_gear(1mm, 100, 32deg, 5mm)",
+        "spur_gear(1mm, 20, 35deg, 5mm)",
+        "spur_gear(1mm, 8, 30deg, 5mm)",
+    ] {
+        assert!(code(gear).is_none(), "{gear}");
+    }
+}

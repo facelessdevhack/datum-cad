@@ -260,6 +260,22 @@ impl GearTeeth {
         ))
     }
 
+    /// Whether the teeth of an outer gear leave a space between their roots. (For a ring: [`Self::check_ring`].)
+    pub fn check_roots(&self) -> Result<(), String> {
+        let root = self.drawn_flank().root;
+        let space = 2.0 * self.radii().dedendum * (2.0 * self.quarter_pitch() - root);
+        if self.ring || space > 1e-6 {
+            return Ok(());
+        }
+        Err(format!(
+            "the {} teeth of this gear overlap at their roots at a pressure angle of {:.4}° (each takes {:.3} of its pitch \
+             there): give it a smaller pressure angle or fewer teeth",
+            self.teeth,
+            self.pressure_angle.to_degrees(),
+            root / (2.0 * self.quarter_pitch())
+        ))
+    }
+
     /// Whether its teeth can be drawn as far as they turn over its width. The error names the most.
     pub fn check_twist(&self) -> Result<(), String> {
         // (What cuts a ring's teeth reaches past both its faces.)
