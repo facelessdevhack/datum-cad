@@ -406,13 +406,12 @@ impl Sweep {
             c.kind == Kind::Wall && (h & 1 == 0) != c.inside_left && side.k.is_none()
         };
         // Only a recessed strip between two projected borders. A face's own edge or a ridge must stay.
-        let room = if self.options.grown && behind(q) && behind(r) {
+        let (limit, uncertainty) = if self.options.grown && behind(q) && behind(r) {
             let dev = |h: usize| self.curve_of(h / 2, m, h & 1 == 0).dev;
-            (dev(q) + dev(r))
-                .min(self.missed_at(q / 2).max(self.missed_at(r / 2)))
-                .min(self.options.fit)
+            let missed = self.missed_at(q / 2).max(self.missed_at(r / 2));
+            (missed.min(self.options.fit), dev(q) + dev(r))
         } else {
-            0.0
+            (0.0, 0.0)
         };
         (1..8).all(|i| {
             occt_parallel::tick();
@@ -434,7 +433,7 @@ impl Sweep {
                 }
             }
             let apart = far((a + b) / 2.0).min(far(1.0 - w));
-            apart <= ONE_LINE.max(room)
+            apart <= ONE_LINE || (apart <= limit && uncertainty > 0.0 && is_one(apart, uncertainty))
         })
     }
 
@@ -1194,6 +1193,12 @@ mod tests {
         assert!(!recess(1e-5, 1e-4).is_one_line([0, 3], 0));
         assert!(!recess(3e-6, 2e-6).is_one_line([0, 3], 0));
         assert!(!recess(1e-6, 8e-7).is_one_line([0, 3], 0));
+        let mut bounded = recess(2.5e-5, 1e-4);
+        for chain in &mut bounded.chains {
+            chain.hi.dev = 1.5e-5;
+        }
+        assert!(!bounded.is_one_line([0, 3], 0));
+        assert!(recess(2.5e-6, 4e-6).is_one_line([0, 3], 0));
         assert!(!recess(1e-6, 0.0).is_one_line([0, 3], 0));
     }
 

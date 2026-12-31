@@ -1013,6 +1013,25 @@ mod tests {
     }
 
     #[test]
+    fn a_projected_height_within_fit_still_needs_both_sources_of_error() -> super::super::Step {
+        let mut s = tapered_wall(0.01, 1.7e-6);
+        s.options.grown = true;
+        s.table.corners[0].off = 1e-7;
+        s.table.corners[1].off = 1e-7;
+        s.table.corners[2].off = 3e-6;
+        s.geometry()?;
+        let mut c = s.chains[0].clone();
+        assert!(s.without_height(0, &c).is_none());
+        c.hi.dev = 1.2e-6;
+        assert!(s.without_height(0, &c).is_some());
+        s.table.corners[2].off = 1e-8;
+        s.table.corners[0].off = 1e-8;
+        s.table.corners[1].off = 1e-8;
+        assert!(s.without_height(0, &c).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_tip_cannot_force_an_inverted_wall_over_its_entire_length() -> super::super::Step {
         let mut s = tapered_wall(0.004, -0.002);
         s.table.corners[1].p = Some(Pnt::new(0.0, 0.0, 0.06));

@@ -585,7 +585,7 @@ impl Sweep {
     /// face, not by the height: a face can lie over itself by less than a ten-thousandth of a mm, and then there is a wall.
     ///
     /// None if it has one. Else per side of the wall what it is a border of there.
-    fn without_height(&self, i: usize, c: &Chain) -> Option<[Side; 2]> {
+    pub(super) fn without_height(&self, i: usize, c: &Chain) -> Option<[Side; 2]> {
         let e = &c.e[c.m];
         // What is carried on over a spot lies a thousandth of a mm above the rest, on purpose.
         let is_post = |e: &End| e.h.is_some_and(|h| h.face >= self.own_faces);
@@ -602,12 +602,16 @@ impl Sweep {
             if !self.options.grown {
                 return None;
             }
-            // A crossing in the grown seam must fit both the corner error and the sheet tolerance.
-            if c.split.is_some()
-                && h.abs() <= self.options.zeps
+            // Without a crossing, the measured curve deviations must also account for the opening.
+            let (limit, uncertainty) = if c.split.is_some() {
+                (self.options.zeps, off)
+            } else {
+                (self.options.fit, off.min(c.lo.dev + c.hi.dev))
+            };
+            if h.abs() <= limit
                 && (0..=PLACES).all(|n| {
                     let d = separation(n);
-                    d <= self.options.zeps && is_one(d, off)
+                    d <= limit && is_one(d, uncertainty)
                 })
             {
                 return Some(e.map(|end| end.o));
