@@ -97,6 +97,8 @@ After a successful search, look for `steps: [...]` to paste after the base argum
 `assembly`. The list places named spring sites before their closing part and groups the
 links of a ride in one entry. Bind each spring site with `let` in scope at the assembly
 call. If a step needs an operation the list cannot express, the report identifies it.
+Give the base separately and bind a list of parts to a name before spreading it. This lets
+the report refer to each element without repeating the call that made the parts.
 
 An order written in the source is checked as given. A blocked step exits 1 and identifies
 the member, the obstruction and the leg. An undecided measurement exits 3.
@@ -108,7 +110,10 @@ An unstated order still needs a search for a joint that requires an insertion pr
 a spring or a chain.
 A skipped search can exit 0. Look for `NOT CHECKED: mounting order` near the end, even
 with `--brief`. With `--json`, each open point is a `check` with status `not_checked`.
-The final `result` includes their count as `not_checked` when any were skipped.
+The final `result` includes their count as `not_checked` when any were skipped, including
+when a separate check failed. On a bench with no stated order, the tool may have reached
+a screw before the lid went on. A nut may also have gone in sideways. These paths are part
+of the skipped search.
 
 ### What `datum assembly` hands out
 

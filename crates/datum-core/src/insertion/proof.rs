@@ -345,6 +345,20 @@ impl LocatedGeom<'_> {
         (found, hopeless)
     }
 
+    pub(super) fn joint_release(&self, m: usize, present: &[bool]) -> Option<f64> {
+        if self.slid[m] {
+            return self.cands[m].first().map(|c| c.retraction);
+        }
+        self.graph
+            .edges
+            .iter()
+            .filter(|e| (e.a == m || e.b == m) && present[e.a] && present[e.b])
+            .filter_map(|e| self.design.connectors[e.connector].kind.joint())
+            .filter_map(|j| self.design.joints.get(j))
+            .map(release_distance)
+            .reduce(f64::max)
+    }
+
     /// The way that the joint of `m` prescribes, past the other part of the joint alone: the turn, and the push for as
     /// long as one is in the other.
     fn joint_proof(
@@ -388,7 +402,7 @@ impl LocatedGeom<'_> {
             return None;
         }
         // (Until the ball or the pin is out of the lips.)
-        let travel = joint.dims.lip_top + 0.5 * joint.dims.d;
+        let travel = release_distance(joint);
         let (body, body_box) = self.moving_of(&mover, m, (m, 0), other);
         let push = SweepSpec {
             from: SweepFrom::Seat(body),
@@ -402,6 +416,15 @@ impl LocatedGeom<'_> {
         };
         (self.swept(backend, &push) == Status::Fail).then(|| blocked("by a straight push"))
     }
+}
+
+/// Axial travel in mm to bring the trailing edge past the retaining lip.
+fn release_distance(joint: &crate::joint::JointSpec) -> f64 {
+    joint
+        .tongue()
+        .map_or(joint.dims.lip_top + 0.5 * joint.dims.d, |t| {
+            t.dims.tongue_top
+        })
 }
 
 /// The last word on an `order` that was not found: the proof that there is none, where it has none yet and two bodies

@@ -64,8 +64,48 @@ pub struct RigidPath {
     /// So many of the first legs (from the seat) turn as the teeth of a helical gear lead: evenly, about the line
     /// through the pivot that they go along.
     pub along_teeth: usize,
+    /// When the authored approach turns about a different point, the tooth
+    /// poses through `along_teeth` are followed by the same pose about `pivot`.
+    pub tooth_pivot: Option<[f64; 3]>,
     pub joints: Vec<PathJoint>,
     pub poses: Vec<RigidWaypoint>,
+}
+
+impl RigidPath {
+    pub(crate) fn transforms(&self) -> Vec<Transform> {
+        self.poses
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let pivot = self
+                    .tooth_pivot
+                    .filter(|_| i <= self.along_teeth)
+                    .unwrap_or(self.pivot);
+                p.transform(pivot)
+            })
+            .collect()
+    }
+}
+
+impl RigidWaypoint {
+    fn transform(&self, pivot: [f64; 3]) -> Transform {
+        crate::mounting::moves::turned(pivot, self.rotation, norm(self.rotation), self.offset)
+    }
+    pub(super) fn about(self, old: [f64; 3], new: [f64; 3]) -> Self {
+        Self {
+            offset: sub(self.transform(old).apply(new), new),
+            ..self
+        }
+    }
+
+    pub(super) fn at(pose: Transform, pivot: [f64; 3]) -> Option<Self> {
+        let (axis, r) = pose.axis_angle()?;
+        Some(Self {
+            offset: sub(pose.apply(pivot), pivot),
+            rotation: scale(axis, r),
+            ..Self::default()
+        })
+    }
 }
 
 pub(super) type Solid = (Handle, BBox);
@@ -369,10 +409,14 @@ impl Leg {
             let radius = corners(bounds).map(radius).fold(0.0, f64::max);
             return norm(self.travel).hypot(radius * self.sweep);
         }
+        norm(self.travel) + self.turn_speed(bounds)
+    }
+
+    fn turn_speed(self, bounds: BBox) -> f64 {
         let radius = corners(bounds)
             .map(|p| norm(sub(p, self.pivot)))
             .fold(0.0, f64::max);
-        norm(self.travel) + radius * self.sweep.abs()
+        radius * self.sweep.abs()
     }
 }
 
@@ -719,6 +763,7 @@ impl Search<'_> {
         let certified = |poses| RigidPath {
             pivot: self.pivot,
             threaded_lead,
+            tooth_pivot: None,
             along_teeth: 0,
             joints: self.joints.iter().map(|j| j.motion.clone()).collect(),
             poses,
@@ -956,12 +1001,114 @@ impl Search<'_> {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Stop {
     pub other: Option<Handle>,
+    pub spring_envelope: bool,
     pub leg: usize,
     pub distance: f64,
     pub blocked: bool,
 }
 
 impl Search<'_> {
+    /// During a turn the speed along a plane normal is bounded by the
+    /// rotational speed times the sine of the angle to the axis. The slab
+    /// depth times the fixed box's face area bounds common volume in mm³.
+    fn slab_clear(&self, leg: Leg, body: Solid, fixed: Solid) -> bool {
+        let Some(start) = leg.sample(0.) else {
+            return false;
+        };
+        let at = transformed(body.1, start);
+        let speed = leg.turn_speed(body.1);
+        (0..3).any(|k| {
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            let sine = leg.axis[i].hypot(leg.axis[j]) / norm(leg.axis);
+            let drift = speed * sine;
+            let lo = at.min[k] + leg.travel[k].min(0.) - drift;
+            let hi = at.max[k] + leg.travel[k].max(0.) + drift;
+            let b = fixed.1;
+            let area = (b.max[i] - b.min[i]) * (b.max[j] - b.min[j]);
+            let depth = hi.min(b.max[k]) - lo.max(b.min[k]);
+            drift.is_finite()
+                && depth.is_finite()
+                && depth.max(0.) * area < (self.shares)(body.0, fixed.0).nothing()
+        })
+    }
+
+    fn stated_interval(
+        &self,
+        backend: &mut impl GeometryBackend,
+        path: &[RigidWaypoint],
+        end: RigidWaypoint,
+        meshes: &Meshes,
+    ) -> bool {
+        let Some(leg) = path.last().and_then(|a| Leg::rigid(self.pivot, *a, end)) else {
+            return false;
+        };
+        // The ordinary straight sweep already has the seat contact certificate.
+        // On a turn or from a joint's entry pose, bound the whole slab instead.
+        if leg.sweep == 0. && straight_on(path).is_some() {
+            return self.certify(backend, path, end, meshes);
+        }
+        let near: Vec<_> = self
+            .fixed
+            .iter()
+            .copied()
+            .filter(|&f| !self.moving.iter().all(|&m| self.slab_clear(leg, m, f)))
+            .collect();
+        Search {
+            fixed: &near,
+            ..*self
+        }
+        .certify(backend, path, end, meshes)
+    }
+
+    /// A failed interval certificate can only reject the stated way when a
+    /// pose witnesses positive excess common volume. Distances are in mm.
+    fn witnessed(
+        &self,
+        backend: &mut impl GeometryBackend,
+        leg: Leg,
+        at: f64,
+        other: Handle,
+    ) -> bool {
+        let travel = norm(leg.travel);
+        // Probe just inside the uncertain stretch and successively farther in.
+        for mm in [0.05, 0.5, 2., 0.005, 0., 5., 10., 25.] {
+            let time = (at + mm / travel).min(1.);
+            let Some(pose) = leg.sample(time) else {
+                return false;
+            };
+            for &(body, _) in self.moving {
+                if !self.budget.spend(KERNEL_WORK) {
+                    return false;
+                }
+                let mark = backend.arena_mark();
+                let measured = crate::mechanism::place(backend, body, &pose)
+                    .and_then(|placed| backend.common_volume(placed, other));
+                if backend.arena_truncate(mark).is_err() {
+                    return false;
+                }
+                let shares = (self.shares)(body, other);
+                let Ok(volume) = measured else {
+                    continue;
+                };
+                if !volume.is_finite() || volume <= shares.nothing() {
+                    continue;
+                }
+                let allowed = if shares.excuses() {
+                    let Ok(seat) = backend.common_volume(body, other) else {
+                        continue;
+                    };
+                    shares.at_a_sample(seat)
+                } else {
+                    shares.nothing()
+                };
+                if volume > allowed {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Append the reverse of the author's approach to a certified joint motion.
     pub(super) fn stated(
         &self,
@@ -1025,7 +1172,7 @@ impl Search<'_> {
             if !length.is_finite() || length == 0. {
                 return Err(missing());
             }
-            if !self.certify(backend, prior, b, &meshes) {
+            if !self.stated_interval(backend, prior, b, &meshes) {
                 let mut stop = Stop {
                     leg: legs.len().saturating_sub(end - first).max(1),
                     distance,
@@ -1039,12 +1186,15 @@ impl Search<'_> {
                     return Err(stop);
                 };
                 let mut best = 1.;
-                for fixed in self.fixed {
+                // Isolate spring bounds from the individual rigid bodies when locating a stop.
+                let springs = (!self.envelopes.is_empty()).then_some(None);
+                for fixed in self.fixed.iter().map(Some).chain(springs) {
                     let one = Search {
-                        fixed: std::slice::from_ref(fixed),
+                        fixed: fixed.map_or(&[][..], std::slice::from_ref),
+                        envelopes: if fixed.is_none() { self.envelopes } else { &[] },
                         ..*self
                     };
-                    if one.certify(backend, prior, b, &meshes) {
+                    if one.stated_interval(backend, prior, b, &meshes) {
                         continue;
                     }
                     let (mut lo, mut hi) = (0., 1.);
@@ -1061,7 +1211,7 @@ impl Search<'_> {
                             rotation: scale(axis, r),
                             ..b
                         };
-                        if one.certify(backend, &[b], to, &meshes) {
+                        if one.stated_interval(backend, &[b], to, &meshes) {
                             lo = t;
                         } else {
                             hi = t;
@@ -1070,11 +1220,15 @@ impl Search<'_> {
                             return Err(stop);
                         }
                     }
-                    if lo < best {
-                        best = lo;
-                        stop.other = Some(fixed.0);
-                        stop.distance = distance + lo * length;
-                        stop.blocked = true;
+                    if lo < best || !stop.blocked {
+                        let hit = fixed.is_some_and(|f| self.witnessed(backend, leg, hi, f.0));
+                        if hit || (!stop.blocked && lo < best) {
+                            best = lo;
+                            stop.other = fixed.map(|f| f.0);
+                            stop.spring_envelope = fixed.is_none();
+                            stop.distance = distance + lo * length;
+                            stop.blocked = hit;
+                        }
                     }
                 }
                 return Err(stop);

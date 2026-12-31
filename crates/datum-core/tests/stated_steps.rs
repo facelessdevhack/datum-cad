@@ -180,3 +180,55 @@ fn the_ride_links_are_one_step() {
         assert!(r.has_errors(), "{bad}");
     }
 }
+
+#[test]
+fn unsupported_bench_installations_name_what_must_move() {
+    let disc = |body: &str| {
+        include_str!("../../../examples/disc_spring.datum")
+            .replace("return assembly(base, lid);", body)
+    };
+    let loaded = disc(
+        "let frame=move(box(44mm,30mm,2mm),-16mm,-15mm,-5mm);
+        glue(provide(frame.s,Seat {d:1mm},origin),provide(base.foot,Seat {d:1mm},origin));
+        let pack=assembly(base,steps:[bias,lid]);
+        return assembly(frame,steps:[pack]);",
+    );
+    let bridge = disc(
+        "let foot=move(box(44mm,30mm,2mm),-16mm,-15mm,-5mm);
+        glue(provide(foot.s,Seat {d:1mm},origin),provide(base.foot,Seat {d:1mm},origin));
+        let crown=move(box(44mm,30mm,2mm),-16mm,-15mm,3mm);
+        glue(provide(lid.s,Seat {d:1mm},origin),provide(crown.foot,Seat {d:1mm},origin));
+        let lower=assembly(base,foot);
+        let upper=assembly(lid,crown);
+        return assembly(lower,steps:[bias,upper]);",
+    );
+    let chain = include_str!("../../../examples/stand_in_chain.datum")
+        .replace(
+            "assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7)",
+            "assembly(track,steps:[post,[a0,b1,a2,b3,a4,b5,a6,b7]])",
+        )
+        .replace(
+            "emit chain;",
+            "let frame=move(box(100mm,100mm,2mm),-50mm,-50mm,-30mm);
+            let p=cylinder(1mm,1mm,datum_z());
+            glue(provide(frame.t,Seat {d:1mm},p),provide(track.f,Seat {d:1mm},p));
+            emit assembly(frame,steps:[chain]);",
+        );
+    let hinge = include_str!("../../../examples/printed_living_hinge.datum")
+        .replace("assembly(base, lid)", "assembly(base, steps: [hinge, lid])");
+    for (src, what) in [
+        (loaded, "loaded spring #0"),
+        (bridge, "spring #0 between groups"),
+        (chain, "chain on the bench"),
+        (hinge, "living-hinge print"),
+    ] {
+        let r = compile(&src);
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0616") && d.message.contains(what)),
+            "{what}: {:?}",
+            r.diagnostics
+        );
+    }
+}

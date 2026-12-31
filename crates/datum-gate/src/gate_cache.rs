@@ -74,7 +74,7 @@ use sha2::{Digest, Sha256};
 use crate::sources::Program;
 
 /// Bump when the stored format changes (the source hash covers every code change).
-pub const CACHE_FORMAT_VERSION: u32 = 13;
+pub const CACHE_FORMAT_VERSION: u32 = 14;
 
 /// The file extension of a [`crate::verdict_cache`] entry in the same directory: the
 /// rendered check reports share the directory, the switch and the cap with the gate
@@ -468,6 +468,7 @@ struct RigidPathRec {
     pivot: [u64; 3],
     threaded_lead: bool,
     along_teeth: usize,
+    tooth_pivot: Option<[u64; 3]>,
     joints: Vec<PathJointRec>,
     poses: Vec<([u64; 3], [u64; 3], [u64; 2])>,
 }
@@ -715,6 +716,7 @@ fn rigid_path_rec(member: usize, path: &datum_core::insertion::RigidPath) -> Rig
         member,
         pivot: vec_bits(path.pivot),
         threaded_lead: path.threaded_lead,
+        tooth_pivot: path.tooth_pivot.map(vec_bits),
         along_teeth: path.along_teeth,
         joints: path
             .joints
@@ -745,6 +747,7 @@ fn rigid_path_of(path: RigidPathRec) -> datum_core::insertion::RigidPath {
     datum_core::insertion::RigidPath {
         pivot: vec_of_bits(path.pivot),
         threaded_lead: path.threaded_lead,
+        tooth_pivot: path.tooth_pivot.map(vec_of_bits),
         along_teeth: path.along_teeth,
         joints: path
             .joints
@@ -1811,6 +1814,7 @@ mod tests {
                             turning: 2.0 * tight,
                             path: Some(datum_core::insertion::RigidPath {
                                 pivot: [tight, 0.0, 1.0],
+                                tooth_pivot: None,
                                 threaded_lead: true,
                                 along_teeth: 0,
                                 joints: Vec::new(),
@@ -1889,6 +1893,7 @@ mod tests {
                         1,
                         datum_core::insertion::RigidPath {
                             pivot: [0.0, tight, 3.0],
+                            tooth_pivot: None,
                             threaded_lead: false,
                             along_teeth: 1,
                             joints: vec![datum_core::insertion::PathJoint {

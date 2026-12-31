@@ -447,24 +447,24 @@ impl<'a> Writer<'a> {
             kind: LineKind::Part,
             step,
         });
-        // (What is fastened on the bench is, before the group goes in: but for what holds it to
-        // something else there, a link of a chain, which is after it.)
-        let fastened = self.fastening.iter();
-        let fastened = fastened.filter(|f| f.bench && f.at == at);
-        let (own, others): (Vec<&Fastening>, Vec<&Fastening>) = fastened.partition(|f| {
-            let within = |sub: &Subassembly| f.holds.iter().all(|m| sub.members.contains(m));
-            sub.is_none_or(within)
-        });
-        let [own, others] = [own, others].map(|f| f.into_iter().map(Fastening::line));
-        let (own, others): (Vec<Line>, Vec<Line>) = (own.collect(), others.collect());
-        self.lines.extend(own);
-        // The last member of a pre-assembled group: the whole group goes in.
+        let mut pending: Vec<_> = self
+            .fastening
+            .iter()
+            .filter(|f| f.bench && f.at == at)
+            .map(|f| (f.holds.clone(), f.line()))
+            .collect();
         for sub in order
             .subassemblies
             .iter()
             .rev()
             .filter(|sub| sub.members.last() == Some(&m))
         {
+            // The innermost unit containing both sides takes this fitting.
+            let (own, outer): (Vec<_>, Vec<_>) = pending
+                .into_iter()
+                .partition(|(holds, _)| holds.iter().all(|m| sub.members.contains(m)));
+            self.lines.extend(own.into_iter().map(|(_, line)| line));
+            pending = outer;
             let mut step = self.unit(at, sub);
             if self.link(m).is_some() || sub.parent.is_some() {
                 step.place = Place::Bench;
@@ -475,7 +475,7 @@ impl<'a> Writer<'a> {
                 step,
             });
         }
-        self.lines.extend(others);
+        self.lines.extend(pending.into_iter().map(|(_, line)| line));
     }
 
     /// The first member of a group that is put together on its own.

@@ -1877,32 +1877,6 @@ impl<'a> Evaluator<'a> {
         if self.aborted {
             return;
         }
-        if !self.design.stated_orders.is_empty()
-            && (!self.design.spring_sites.is_empty()
-                || !self.design.rides.is_empty()
-                || self
-                    .design
-                    .stated_orders
-                    .iter()
-                    .flat_map(|o| &o.members)
-                    .any(|s| matches!(s.member, crate::ir::StepMember::Chain(_))))
-        {
-            for i in 0..self.emits.len() {
-                let Some(root) = self.emits[i].shape else {
-                    continue;
-                };
-                let span = self.design.shapes[root.0].span;
-                if self.spend_n(self.design.shapes.len() as u64, span).is_err() {
-                    return;
-                }
-                let graph = crate::assembly::build_graph_for(&self.design, root);
-                if let Err((why, at)) = crate::insertion::validate_steps(&self.design, &graph, span)
-                {
-                    self.fatal(why, at, "E0616");
-                    return;
-                }
-            }
-        }
         self.buy_by_group();
         if self.aborted {
             return;
@@ -5754,10 +5728,12 @@ impl<'a> Evaluator<'a> {
     fn eval_steps(&mut self, args: &[Arg], span: Span, scope: &mut Scope) -> EvalOut<Value> {
         use crate::ir::StepMember;
         use std::borrow::Cow;
-        let entries = crate::typeck::steps(args, span).map_err(|(why, at, code)| {
-            self.fatal(why, at, code);
-            Abort
-        })?;
+        let builtin_way = !self.module.is_empty() || !self.fns.contains_key("way");
+        let entries =
+            crate::typeck::steps(args, span, builtin_way).map_err(|(why, at, code)| {
+                self.fatal(why, at, code);
+                Abort
+            })?;
         let mut argv = Vec::new();
         let mut members = Vec::new();
         let mut seen = std::collections::BTreeSet::new();

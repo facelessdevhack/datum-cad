@@ -12,6 +12,15 @@ pub fn applies(design: &Design, graph: &AssemblyGraph) -> bool {
         .any(|o| graph.groups.contains(&o.root))
 }
 
+fn root_of(d: &Design, graph: &AssemblyGraph) -> Option<ShapeId> {
+    graph
+        .groups
+        .iter()
+        .rev()
+        .copied()
+        .find(|r| d.manufacturing.assemblies.contains(r))
+}
+
 pub(crate) fn validate_steps(
     d: &Design,
     graph: &AssemblyGraph,
@@ -20,6 +29,7 @@ pub(crate) fn validate_steps(
     if !applies(d, graph) {
         return Ok(());
     }
+    let root = root_of(d, graph);
     let chain = crate::ride_assembly::chain_links(d, graph);
     let mut listed = false;
     let orders = d
@@ -27,8 +37,11 @@ pub(crate) fn validate_steps(
         .iter()
         .filter(|o| graph.groups.contains(&o.root));
     let mut given = BTreeMap::new();
-    for step in orders.flat_map(|o| &o.members) {
+    for (owner, step) in orders.flat_map(|o| o.members.iter().map(move |step| (o.root, step))) {
         if let StepMember::Chain(ids) = &step.member {
+            if Some(owner) != root {
+                return Err(("cannot certify installing a chain on the bench and moving it in a group. Put the link list in the outer assembly".into(),step.span));
+            }
             let links = chain.iter().filter_map(|l| l.first());
             let expected = links.map(|&m| graph.parts[m].shape);
             let mut all: BTreeSet<_> = chain
@@ -58,9 +71,37 @@ pub(crate) fn validate_steps(
     if !chain.is_empty() && !listed {
         return Err(("give the ride's links as one list in `steps:`".into(), span));
     }
+    if d.spring_sites.is_empty() {
+        return Ok(());
+    }
     let bindings = crate::spring::SpringBindings::new(d, graph);
+    let benches: Vec<BTreeSet<_>> = graph
+        .groups
+        .iter()
+        .copied()
+        .filter(|id| Some(*id) != root && d.manufacturing.assemblies.contains(id))
+        .map(|id| {
+            crate::assembly::leaf_members(d, id)
+                .into_iter()
+                .map(|leaf| d.seated.get(&leaf).copied().unwrap_or(leaf))
+                .collect()
+        })
+        .collect();
     for (i, site) in d.spring_sites.iter().enumerate() {
-        if matches!(bindings.resolve(site), Ok(Some(_))) {
+        if let Ok(Some(ends)) = bindings.resolve(site) {
+            for group in &benches {
+                let inside =
+                    |m: usize| graph.parts.get(m).is_some_and(|p| group.contains(&p.shape));
+                if inside(0) {
+                    continue;
+                }
+                if inside(ends.a) && inside(ends.b) {
+                    return Err((format!("cannot certify a moving bench group with loaded spring #{i}. Install its closing part in the outer order"), site.span));
+                }
+                if inside(ends.b) {
+                    return Err((format!("cannot close spring #{i} between groups by moving a whole group. Give its closing part a separate step"), site.span));
+                }
+            }
             if matches!(site.mount, crate::spring::SpringMount::Flexure { .. }) {
                 return Err((format!("spring #{i} is part of a living-hinge print and has no separate mounting step"), site.span));
             }
@@ -93,8 +134,9 @@ struct Walk<'a, 'g, B> {
     state: Dismantling,
     result: InsertionOrder,
     names: Vec<String>,
+    bench_hardware: BTreeSet<usize>,
     solids: crate::mounting_pose::Solids<'g>,
-    benches: Vec<(usize, bool, Vec<Entry>)>,
+    benches: Vec<Bench>,
     scene: Option<Scene<'a>>,
     search: OrderSearch,
     collars: &'a [links::Park],
@@ -106,6 +148,24 @@ struct Entry {
     step: Step,
     number: usize,
     members: Vec<usize>,
+}
+
+impl Entry {
+    fn is_group(&self, design: &Design) -> bool {
+        self.members.len() > 1
+            || matches!(self.step.member, StepMember::Part(id) if design.manufacturing.assemblies.contains(&id))
+    }
+}
+
+struct Bench {
+    stated: bool,
+    entries: Vec<Entry>,
+    fittings: Vec<usize>,
+}
+
+struct Start {
+    pose: crate::assembly::Transform,
+    turning: Option<usize>,
 }
 
 enum Job {
@@ -138,6 +198,7 @@ pub(super) fn check(
         backend,
         judge: Judge::new(geom, search),
         state: Dismantling::new(geom.everything()),
+        bench_hardware: BTreeSet::new(),
         names: crate::assembly::member_display_names(geom.design, geom.graph),
         solids: crate::mounting_pose::Solids::new(geom.design),
         benches: Vec::new(),
@@ -152,13 +213,7 @@ pub(super) fn check(
             ..Default::default()
         },
     };
-    let Some(&root) = geom
-        .graph
-        .groups
-        .iter()
-        .rev()
-        .find(|r| geom.design.manufacturing.assemblies.contains(r))
-    else {
+    let Some(root) = root_of(geom.design, geom.graph) else {
         return unknown("cannot identify the assembly");
     };
     let mut jobs = vec![Job::Scope(root, None)];
@@ -312,11 +367,11 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
     }
 
     /// Reuse a translated bench only when the solids, relative poses, allowed
-    /// directions and stated legs match. Hardware and carried loads have their
-    /// own tool and motion checks.
-    fn repeat_bench(&mut self, id: usize, entries: &[Entry], stated: bool) -> bool {
+    /// directions, stated legs and located fasteners match.
+    fn repeat_bench(&mut self, entries: &[Entry], stated: bool) -> bool {
         let g = self.geom;
-        if self.state.present.iter().filter(|&&p| p).count() != entries.len()
+        let fittings: Vec<_> = g.hardware().filter(|&h| self.state.present[h]).collect();
+        if self.state.present.iter().filter(|&&p| p).count() != entries.len() + fittings.len()
             || entries.iter().any(|e| {
                 e.members.len() != 1
                     || !advanced::plain(g, e.members[0])
@@ -325,14 +380,23 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
             || g.graph.edges.iter().any(|e| {
                 self.state.present[e.a]
                     && self.state.present[e.b]
-                    && g.design.connectors[e.connector].kind != ConnectorKind::Glued
+                    && !matches!(
+                        g.design.connectors[e.connector].kind,
+                        ConnectorKind::Glued
+                            | ConnectorKind::Bolted { .. }
+                            | ConnectorKind::BoltedWithWasher { .. }
+                    )
             })
         {
             return false;
         }
         let shape = |m: usize| g.graph.parts[m].shape;
-        for (old, called, previous) in &self.benches {
-            if *called != stated || previous.len() != entries.len() {
+        for old in &self.benches {
+            let previous = &old.entries;
+            if old.stated != stated
+                || previous.len() != entries.len()
+                || old.fittings.len() != fittings.len()
+            {
                 continue;
             }
             let mut shift = None;
@@ -355,25 +419,59 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 continue;
             }
             let Some(delta) = shift else { continue };
-            let members = &self.result.subassemblies[*old].members;
-            if !members.iter().all(|m| matched.contains_key(m)) {
+            let edge = |connector| g.graph.edges.iter().find(|e| e.connector == connector);
+            let same = old.fittings.iter().zip(&fittings).all(|(&x, &y)| {
+                let Some((a, b)) = g.item(x).zip(g.item(y)) else {
+                    return false;
+                };
+                let Some((ea, eb)) = edge(a.connector).zip(edge(b.connector)) else {
+                    return false;
+                };
+                a.members
+                    .iter()
+                    .zip(b.members)
+                    .all(|(m, n)| matched.get(m) == Some(&n))
+                    && a.same_seat(b, delta)
+                    && self.solids.same_connector((g.graph, ea), (g.graph, eb))
+            });
+            if !same {
                 continue;
             }
-            for &m in members.iter().rev() {
-                let next = matched[&m];
+            matched.extend(old.fittings.iter().copied().zip(fittings.iter().copied()));
+            let Some(pieces) = self.state.bench_copy(g, &matched) else {
+                continue;
+            };
+            for (&m, &next) in matched.iter().filter(|(m, _)| **m < g.graph.parts.len()) {
                 self.result.withdrawals[next] = self.result.withdrawals[m];
                 if let Some(mut path) = self.result.rigid_paths.get(&m).cloned() {
                     path.pivot = std::array::from_fn(|i| path.pivot[i] + delta[i]);
                     self.result.rigid_paths.insert(next, path);
                 }
-                if next != 0 {
-                    self.state.take(g, next, None);
-                }
+            }
+            for piece in pieces {
+                self.take_on_bench(piece);
             }
             return true;
         }
-        self.benches.push((id, stated, entries.to_vec()));
+        self.benches.push(Bench {
+            stated,
+            entries: entries.to_vec(),
+            fittings,
+        });
         false
+    }
+
+    fn take_on_bench(&mut self, piece: Piece) {
+        let g = self.geom;
+        match piece {
+            Piece::Member(m, k) => {
+                self.state.take(g, m, k);
+                if let Some(k) = k {
+                    self.result.withdrawals[m] = Some(g.cands[m][k].axis);
+                }
+            }
+            Piece::Hardware(h, k) => self.state.take_bench_hardware(g, h, k, 0),
+        }
     }
 
     fn scope(
@@ -439,16 +537,36 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 });
             }
         }
+        // A fitting inside a child is unavailable until we are on that child's bench.
+        for h in g.hardware().filter(|&h| self.state.present[h]) {
+            self.bench_hardware.remove(&h);
+        }
+        for e in entries.iter().filter(|e| e.is_group(d)) {
+            let unit = g.bench_unit(&e.members, &self.state.present);
+            self.bench_hardware
+                .extend(unit.into_iter().filter(|&x| g.item(x).is_some()));
+        }
         let Some(base) = entries.first().and_then(|e| e.members.first()).copied() else {
             return Err(missing("no ground part"));
         };
-        if let Some(id) = parent {
-            if self.scene.is_none()
-                && !OrderPolicy::skip(d, g.graph)
-                && self.repeat_bench(id, &entries, plan.is_some())
-            {
-                return Ok(());
+        if parent.is_some()
+            && self.scene.is_none()
+            && !OrderPolicy::skip(d, g.graph)
+            && self.repeat_bench(&entries, plan.is_some())
+        {
+            return Ok(());
+        }
+        if plan.is_none() && OrderPolicy::skip(d, g.graph) {
+            self.result.outcome = OrderOutcome::NotChecked;
+            for h in g.hardware().filter(|h| !self.bench_hardware.contains(h)) {
+                self.state.present[h] = false;
             }
+            // Descend into any specified child orders even on an unchecked bench.
+            for mut entry in entries {
+                entry.number = 0;
+                jobs.push(Job::Move(entry, parent));
+            }
+            return Ok(());
         }
         if plan.is_none()
             && self.scene.as_ref().is_some_and(|s| {
@@ -474,39 +592,12 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         }
         if plan.is_none() && entries.iter().all(|e| e.members.len() == 1) {
             let unit: Vec<_> = advanced::remaining(&self.state.present, &[]).collect();
-            if OrderPolicy::skip(d, g.graph) {
-                self.result.outcome = OrderOutcome::NotChecked;
-                for h in g.hardware().filter(|&h| unit.contains(&h)) {
-                    let Some(k) = self
-                        .judge
-                        .first_clear(g, self.backend, h, &self.state.present)
-                    else {
-                        return Err(missing("could not check a fastening on the bench"));
-                    };
-                    self.state.take_bench_hardware(g, h, k, 0);
-                }
-                for entry in entries.iter().rev() {
-                    let m = entry.members[0];
-                    if m != 0 {
-                        self.state.take(g, m, None);
-                    }
-                }
-                return Ok(());
-            }
             let mut bench = bench::Workbench::new(g, base, &unit, vec![]);
             if !bench.take_apart(self.backend) {
                 return Err(missing("no mounting order found on the bench"));
             }
             for piece in bench.off {
-                match piece {
-                    Piece::Member(m, k) => {
-                        self.state.take(g, m, k);
-                        if let Some(k) = k {
-                            self.result.withdrawals[m] = Some(g.cands[m][k].axis);
-                        }
-                    }
-                    Piece::Hardware(h, k) => self.state.take_bench_hardware(g, h, k, 0),
-                }
+                self.take_on_bench(piece);
             }
             if base != 0 {
                 self.state.take(g, base, None);
@@ -530,10 +621,14 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         let StepMember::Part(part) = entry.step.member else {
             return self.chain(&entry, parent);
         };
-        let group = g.design.manufacturing.assemblies.contains(&part);
         let full = self.scene.as_ref().map(|_| self.state.present.clone());
-        let held = if group {
+        let group = entry.is_group(g.design);
+        let bench = group.then(|| g.bench_unit(&entry.members, &self.state.present));
+        let held = if let Some(unit) = &bench {
             g.holding(&entry.members, &self.state.present)
+                .into_iter()
+                .filter(|h| !unit.contains(h))
+                .collect()
         } else {
             g.fittings(m, &self.state.present)
         };
@@ -573,7 +668,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         for (h, k) in first {
             self.hardware(h, k, parent);
         }
-        let unit = g.with_hardware(&entry.members, &self.state.present);
+        let unit = bench.unwrap_or_else(|| g.with_hardware(&entry.members, &self.state.present));
         if !self.state.present[m] {
             return Err(missing("a member left with another step"));
         }
@@ -593,7 +688,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 let Some(h) = stop
                     .other
                     .and_then(|h| g.whose(h))
-                    .filter(|&x| g.item(x).is_some())
+                    .filter(|&x| g.item(x).is_some() && !self.bench_hardware.contains(&x))
                 else {
                     break;
                 };
@@ -633,7 +728,13 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                         .other
                         .and_then(|h| g.whose(h))
                         .map(|o| dismantle::called(g, &self.names, o).1)
-                        .unwrap_or_else(|| "the joint or its surroundings".into());
+                        .unwrap_or_else(|| {
+                            if stop.spring_envelope {
+                                "the spring envelope".into()
+                            } else {
+                                "the joint or its surroundings".into()
+                            }
+                        });
                     let who = crate::assembly::member_in_words(&self.names, m);
                     let verb = if stop.blocked {
                         "meets"
@@ -687,6 +788,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
             if entry.members.len() != 1 {
                 return Err(missing("a compound solid has more than one mounting step"));
             }
+            let straight = path.is_none().then_some(way).flatten();
             if let Some(path) = path {
                 self.result.rigid_paths.insert(m, path);
             }
@@ -694,7 +796,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 self.result.withdrawals[m] = Some(g.cands[m][k].axis);
             }
             if m != 0 {
-                self.state.take(g, m, way);
+                self.state.take(g, m, straight);
             }
         }
         Ok(())
@@ -718,7 +820,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                     "the track {} must be in first",
                     self.names[ride.track_member]
                 ),
-                true,
+                false,
             ));
         }
         let links = crate::ride_assembly::chain_links(g.design, g.graph);
@@ -750,7 +852,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
             &table,
             self.solved,
             (&g.seated.0, &bench.loads),
-            Some(&present),
+            Some((&present, &self.bench_hardware)),
             &mut self.judge,
             self.backend,
         )
@@ -811,7 +913,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                         at: Some((m, *at)),
                         detail: format!("step {}: spring #{} cannot be installed here. {} is not its closing member at this step",
                             entry.number - named.len() + i, id.0, self.names[m]),
-                        blocked: true,
+                        blocked: false,
                     });
         }
         if let Some(site) = sites
@@ -824,7 +926,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                     "step {}: spring #{site} must be seated immediately before {}",
                     entry.number, self.names[m]
                 ),
-                blocked: true,
+                blocked: false,
             });
         }
         if (group || !entry.step.legs.is_empty() || unit.len() > 1)
@@ -865,7 +967,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         Failure {
             at: Some((m, span)),
             detail,
-            blocked: d.severity == crate::diag::Severity::Error,
+            blocked: d.code.as_deref() == Some("E0615"),
         }
     }
 
@@ -938,13 +1040,15 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                             let from = at.get(m).copied().flatten().ok_or_else(missing)?;
                             let back = from
                                 .compose(&self.solved.placement(m).ok_or_else(missing)?.inverse());
-                            let (axis, angle) = back.axis_angle().ok_or_else(missing)?;
-                            let lead = RigidWaypoint {
-                                offset: back.trans,
-                                rotation: axis.map(|x| x * angle),
-                                ..Default::default()
-                            };
-                            Some(self.path(unit, legs, Some(([0.; 3], vec![lead])), None)?)
+                            Some(self.path(
+                                unit,
+                                legs,
+                                Some(Start {
+                                    pose: back,
+                                    turning: None,
+                                }),
+                                None,
+                            )?)
                         };
                         self.result.threadings.extend(r.threadings);
                         return Ok((None, path));
@@ -956,15 +1060,39 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         let helical = teeth::helical(g.design, g.graph);
         let gears = teeth::screws(g.design, self.solved, &helical, (unit, present));
         let joint = screw || retained || (e.members.len() == 1 && !advanced::plain(g, m));
-        if e.members.len() == 1 && (legs.is_empty() || joint) {
+        let is_unit = unit.iter().any(|&x| x != m && !g.aboard.on(m).contains(&x));
+        if !is_unit && (legs.is_empty() || joint) {
             let mut status = Status::Fail;
             let mut refused = None;
+            let mut short = (!legs.is_empty()).then(|| g.clone());
+            let mut lead_judge = short
+                .as_ref()
+                .map(|view| Judge::new(view, OrderSearch::Pruned));
             for k in 0..g.cands[m].len() {
-                let st = self.judge.along(g, self.backend, (m, k), present);
+                let mut c = g.cands[m][k];
+                let thread =
+                    crate::mounting::helix(g.design, g.graph, self.solved, m, c.axis, |x| {
+                        present[x]
+                    });
+                let st = if let (Some(view), Some(judge)) = (&mut short, &mut lead_judge) {
+                    let travel = if screw {
+                        thread.as_ref().map(|h| h.release)
+                    } else {
+                        g.joint_release(m, present)
+                    };
+                    let Some(travel) = travel.filter(|v| v.is_finite() && *v > 0.) else {
+                        status = better(status, Status::Indeterminate);
+                        continue;
+                    };
+                    c.retraction = travel;
+                    view.cands[m][k] = c;
+                    judge.along(view, self.backend, (m, k), present)
+                } else {
+                    self.judge.along(g, self.backend, (m, k), present)
+                };
                 let hub = active.is_some_and(|s| unit.len() == 1 && s.torsion_hub(present, m));
                 if st == Status::Pass || hub {
                     if let Some(scene) = active {
-                        let c = g.cands[m][k];
                         let mark = self.backend.arena_mark();
                         let result = spring_transition(
                             scene,
@@ -1010,28 +1138,30 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                     if legs.is_empty() {
                         return Ok((Some(k), None));
                     }
-                    let c = g.cands[m][k];
-                    let (pivot, rot) = match g.motions[m] {
-                        JointMotion::Keyed { axis, loc, angle } => (loc, axis.map(|x| x * angle)),
-                        _ => ([0.; 3], [0.; 3]),
+                    let offset = c.axis.map(|x| x * c.retraction);
+                    let start = match thread {
+                        Some(h) if h.by == m => Start {
+                            pose: h.pose(c.retraction),
+                            turning: Some(m),
+                        },
+                        _ => {
+                            let pose = match g.motions[m] {
+                                JointMotion::Keyed { axis, loc, angle } => {
+                                    crate::mounting::moves::turned(loc, axis, angle, offset)
+                                }
+                                _ => crate::assembly::Transform {
+                                    trans: offset,
+                                    ..crate::assembly::Transform::IDENTITY
+                                },
+                            };
+                            Start {
+                                pose,
+                                turning: None,
+                            }
+                        }
                     };
-                    let lead = RigidWaypoint {
-                        offset: c.axis.map(|x| x * c.retraction),
-                        rotation: rot,
-                        ..Default::default()
-                    };
-                    let mut poses = vec![lead];
-                    if let JointMotion::Keyed { .. } = g.motions[m] {
-                        poses.insert(
-                            0,
-                            RigidWaypoint {
-                                offset: [0.; 3],
-                                ..lead
-                            },
-                        );
-                    }
                     return self
-                        .path(unit, legs, Some((pivot, poses)), None)
+                        .path(unit, legs, Some(start), None)
                         .map(|mut p| {
                             p.threaded_lead = screw;
                             (Some(k), Some(p))
@@ -1063,6 +1193,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 let (far, _) = g.farthest(self.backend, m, &self.state.present);
                 return Err(rigid_path::Stop {
                     other: o.map(|x| g.handles[x]),
+                    spring_envelope: false,
                     leg: 1,
                     distance: far.map_or(0., |p| p.0),
                     blocked: status == Status::Fail,
@@ -1110,22 +1241,25 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         &mut self,
         unit: &[usize],
         legs: &[Leg],
-        start: Option<([f64; 3], Vec<RigidWaypoint>)>,
+        start: Option<Start>,
         gear: Option<&rigid_path::Screw>,
     ) -> Result<RigidPath, rigid_path::Stop> {
         let g = self.geom;
         let missing = rigid_path::Stop::default;
-        let moving = advanced::solids(g, unit.iter().copied()).ok_or_else(missing)?;
+        let mut moving = advanced::solids(g, unit.iter().copied()).ok_or_else(missing)?;
+        if let Some(m) = start.as_ref().and_then(|s| s.turning) {
+            if let Some(body) = g.seated.1.at_entry(m) {
+                let i = unit.iter().position(|&x| x == m).ok_or_else(missing)?;
+                moving[i] = (
+                    body,
+                    self.backend.measure_bbox(body).map_err(|_| missing())?,
+                );
+            }
+        }
         let fixed = advanced::solids(g, advanced::remaining(&self.state.present, unit))
             .ok_or_else(missing)?;
-        let (mut pivot, mut poses) = start.unwrap_or((
-            rigid_path::center(&moving).ok_or_else(missing)?,
-            vec![RigidWaypoint::default()],
-        ));
-        if let Some(screw) = gear {
-            pivot = screw.point;
-            poses = rigid_path::Search::along(screw);
-        }
+        let centre = rigid_path::center(&moving).ok_or_else(missing)?;
+        let pivot = gear.map_or(centre, |s| s.point);
         let search = rigid_path::Search {
             moving: &moving,
             fixed: &fixed,
@@ -1152,17 +1286,30 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 return search.on_from(self.backend, s).ok_or_else(missing);
             }
         }
+        let mut poses = Vec::new();
+        let mut along_teeth = 0;
+        if let Some(screw) = gear {
+            poses = rigid_path::Search::along(screw);
+            along_teeth = poses.len().saturating_sub(1);
+            let entry = poses.last().copied().ok_or_else(missing)?;
+            poses.push(entry.about(screw.point, centre));
+        } else if let Some(start) = start {
+            poses.push(RigidWaypoint::at(start.pose, centre).ok_or_else(missing)?);
+        } else {
+            poses.push(RigidWaypoint::default());
+        }
         let path = RigidPath {
-            pivot,
+            pivot: centre,
+            tooth_pivot: gear.map(|s| s.point),
             joints: vec![],
             threaded_lead: false,
-            along_teeth: if gear.is_some() {
-                poses.len().saturating_sub(1)
-            } else {
-                0
-            },
+            along_teeth,
             poses,
         };
-        search.stated(self.backend, legs, &g.boxes, path)
+        let approach = rigid_path::Search {
+            pivot: centre,
+            ..search
+        };
+        approach.stated(self.backend, legs, &g.boxes, path)
     }
 }

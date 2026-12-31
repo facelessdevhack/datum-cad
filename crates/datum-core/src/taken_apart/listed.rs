@@ -1148,6 +1148,27 @@ impl<'d> Maker<'d> {
             if source.manufacturing.assemblies.contains(&shape) {
                 design.manufacturing.assemblies.insert(made);
             }
+            if let Some(args) = source.assembly_sources.get(&shape) {
+                design.assembly_sources.insert(made, args.clone());
+            }
+            if let Some(sites) = source.assembly_springs.get(&shape) {
+                design.assembly_springs.insert(made, sites.clone());
+            }
+            if let Some(order) = source.stated_orders.iter().find(|o| o.root == shape) {
+                let mut copy = order.clone();
+                copy.root = made;
+                let shapes = copy
+                    .members
+                    .iter_mut()
+                    .flat_map(|step| match &mut step.member {
+                        crate::ir::StepMember::Part(id) => std::slice::from_mut(id),
+                        crate::ir::StepMember::Chain(links) => links.as_mut_slice(),
+                    });
+                for (id, &input) in shapes.zip(&design.shapes[made.0].inputs) {
+                    *id = input;
+                }
+                design.stated_orders.push(copy);
+            }
             if let Some(names) = source.union_names.get(&shape) {
                 design.union_names.insert(made, names.clone());
             }

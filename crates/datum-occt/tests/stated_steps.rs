@@ -400,3 +400,53 @@ fn paste_chain() {
         "[a0, b1, a2, b3, a4, b5, a6, b7]",
     );
 }
+
+// The plate can rise 12 mm under the roof, far enough to pass the lip, then move sideways.
+const UNDER_ROOF: &str = r#"struct Seat { d:Length }
+fn main() {
+    process fdm;
+    let j = ball_joint(10mm, 20deg, 30deg, keyed);
+    let sock = move(j.socket, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let cup = fuse(move(box(20mm, 12mm, 4mm), 0mm, -6mm, 0mm), sock);
+    cup.material = pla;
+    let ball = move(j.ball, 10mm, 0mm, 4mm + j.receiver_bottom);
+    let hanger = fuse(move(box(20mm, 12mm, 3mm), 0mm, -6mm, 4mm + j.receiver_bottom + j.mover_top), ball);
+    hanger.material = pla;
+    joint(sock, ball);
+    let roof = move(box(60mm,40mm,2mm), -20mm, -20mm, 4mm + j.receiver_bottom + j.mover_top + 3mm + 12mm);
+    let p=cylinder(1mm,1mm,datum_z());
+    glue(provide(cup.s,Seat { d:1mm },p),provide(roof.s,Seat { d:1mm },p));
+    emit assembly(cup,steps:[roof,way(hanger,(40mm,0mm,0mm))]);
+}"#;
+
+#[test]
+fn the_keyed_ball_turns_then_clears_the_lip() {
+    let (order, text) = check(UNDER_ROOF);
+    assert!(order.is_ordered(), "{text}");
+    assert!(text.contains("90.000000°"), "{text}");
+}
+
+#[test]
+fn the_snap_exits_sideways_after_the_lip() {
+    let (order, text) = check(&UNDER_ROOF.replace("30deg, keyed", "360deg, snap, pla"));
+    assert!(order.is_ordered(), "{text}");
+}
+
+#[test]
+fn the_chain_list_cannot_repeat_a_computed_spread() {
+    let source = include_str!("../../../examples/stand_in_chain.datum").replace(
+        "assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7)",
+        "assembly(track, post, ..[a0, b1, a2, b3, a4, b5, a6, b7])",
+    );
+    let r = pipeline::compile(&source);
+    let design = r.design.expect("design");
+    let graph = assembly::build_graph_for(&design, r.emits[0].shape.expect("shape"));
+    let solved = assembly::solve(&design, &graph);
+    let order = insertion::solve_order(&design, &graph, &solved, &mut OcctBackend::new());
+    let map = datum_core::diag::SourceMap::single("machine.datum", source);
+    let line = mounting::suggested_steps(&design, &graph, &order, &map).expect("explanation");
+    assert!(
+        line.starts_with("steps: cannot express") && line.contains("computed list"),
+        "{line}"
+    );
+}

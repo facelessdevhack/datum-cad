@@ -16,16 +16,72 @@ use crate::spring_pose::PoseSet;
 
 pub(super) use chain::ChainMoves;
 
+/// The thread member `m` goes onto or into at one of the `placed` members, coming off it
+/// along `out`.
+pub(crate) fn helix(
+    design: &Design,
+    graph: &AssemblyGraph,
+    solved: &SolveResult,
+    m: usize,
+    out: Vec3,
+    placed: impl Fn(usize) -> bool,
+) -> Option<Helix> {
+    graph.edges.iter().find_map(|e| {
+        let conn = design.connectors.get(e.connector)?;
+        let ConnectorKind::Screw { screw } = conn.kind else {
+            return None;
+        };
+        // The hole's part is the first.
+        let other = if e.a == m { e.b } else { e.a };
+        if (e.a != m && e.b != m) || !placed(other) {
+            return None;
+        }
+        let spec = design.screws.get(screw)?;
+        let thread = design.threads.get(spec.thread)?;
+        let hole = design.threads.get(spec.hole)?;
+        let frame = world_interface_frame(design, graph, solved, conn.a, e.a)?;
+        // Its +Z leads into the hole.
+        let into = dot(frame.z_axis(), out) * if e.b == m { 1.0 } else { -1.0 };
+        if into.abs() < 1.0 - 1e-6 {
+            return None;
+        }
+        let turns = spec.turns();
+        let own = if e.b == m {
+            turns.thread()
+        } else {
+            turns.hole()
+        };
+        Some(Helix {
+            by: if own { m } else { other },
+            pivot: frame.trans,
+            out,
+            pitch: thread.pitch,
+            release: if into < 0. {
+                thread.length
+            } else {
+                hole.length
+            },
+            // On through the hole it has to pass all of it.
+            engaged: if into < 0.0 {
+                spec.engaged
+            } else {
+                hole.length
+            },
+        })
+    })
+}
+
 /// How a part turns in its thread.
-struct Helix {
+pub(crate) struct Helix {
     /// Which member turns: the part itself, or what it goes onto.
-    by: usize,
+    pub(crate) by: usize,
     /// A point of the axis, and the unit direction the part comes OFF along.
-    pivot: Vec3,
+    pub(crate) pivot: Vec3,
     out: Vec3,
     pitch: f64,
     /// How far it is in the thread.
     engaged: f64,
+    pub(crate) release: f64,
 }
 
 impl Helix {
@@ -36,7 +92,7 @@ impl Helix {
     }
 
     /// The part `off` its seat.
-    fn pose(&self, off: f64) -> Transform {
+    pub(crate) fn pose(&self, off: f64) -> Transform {
         turned(self.pivot, self.out, self.angle(off), scale(self.out, off))
     }
 
@@ -207,61 +263,12 @@ impl Motions<'_> {
         vec![moves.collect()]
     }
 
-    /// The thread member `m` goes onto or into at one of the `placed` members, coming off it
-    /// along `out`.
-    fn helix(&self, m: usize, out: Vec3, placed: impl Fn(usize) -> bool) -> Option<Helix> {
-        self.graph.edges.iter().find_map(|e| {
-            let conn = self.design.connectors.get(e.connector)?;
-            let ConnectorKind::Screw { screw } = conn.kind else {
-                return None;
-            };
-            // The hole's part is the first.
-            let other = if e.a == m { e.b } else { e.a };
-            if (e.a != m && e.b != m) || !placed(other) {
-                return None;
-            }
-            let spec = self.design.screws.get(screw)?;
-            let thread = self.design.threads.get(spec.thread)?;
-            let hole = self.design.threads.get(spec.hole)?;
-            let frame = world_interface_frame(self.design, self.graph, self.solved, conn.a, e.a)?;
-            // Its +Z leads into the hole.
-            let into = dot(frame.z_axis(), out) * if e.b == m { 1.0 } else { -1.0 };
-            if into.abs() < 1.0 - 1e-6 {
-                return None;
-            }
-            let turns = spec.turns();
-            let own = if e.b == m {
-                turns.thread()
-            } else {
-                turns.hole()
-            };
-            Some(Helix {
-                by: if own { m } else { other },
-                pivot: frame.trans,
-                out,
-                pitch: thread.pitch,
-                // On through the hole it has to pass all of it.
-                engaged: if into < 0.0 {
-                    spec.engaged
-                } else {
-                    hole.length
-                },
-            })
-        })
-    }
-
     /// Member `m` goes in, onto the `placed` ones.
     pub fn member(&self, m: usize, placed: impl Fn(usize) -> bool) -> Vec<Vec<Move>> {
         let stands = self.standing_member(m, self.order.maneuvers.len());
         if let Some(mut threading) = self.threading(m, None) {
             if let Some(path) = self.order.rigid_paths.get(&m) {
-                let poses = path
-                    .poses
-                    .iter()
-                    .map(|p| turned(path.pivot, p.rotation, norm(p.rotation), p.offset));
-                let (from, poses) = inwards(poses.collect(), true);
-                let items = self.with_hardware(&[m], |_| false);
-                let approach = Move::along(items, from, path.pivot, poses);
+                let (approach, _) = Self::approach(path, self.with_hardware(&[m], |_| false));
                 threading.insert(0, vec![approach.shifted(stands)]);
             }
             return threading;
@@ -269,8 +276,10 @@ impl Motions<'_> {
         let out = self.order.withdrawals.get(m).copied().flatten();
         let pre = self.order.withdrawal_pre.get(m).copied().flatten();
         let first = pre.map(|(axis, _)| axis).or(out);
-        let helix = first.and_then(|axis| self.helix(m, axis, placed));
+        let helix =
+            first.and_then(|axis| helix(self.design, self.graph, self.solved, m, axis, placed));
         let own = helix.as_ref().filter(|h| h.by == m);
+        let mut approach = None;
         let way = if let Some(path) = self.order.fastener_paths.get(&m) {
             let poses = path.poses.iter();
             let poses = poses.map(|p| turned(path.pivot, path.axis, p.angle, p.offset));
@@ -279,7 +288,19 @@ impl Motions<'_> {
         } else if let Some(path) = self.order.rigid_paths.get(&m) {
             let at = self.at(m);
             let is_in = |h: &HardwareStep| at.is_some_and(|at| h.after <= at);
-            return self.path(vec![Item::Member(m)], path, own, stands, is_in);
+            if out.is_none() || !crate::insertion::has_stated_order(self.design, self.graph) {
+                return self.path(vec![Item::Member(m)], path, own, stands, is_in);
+            }
+            // The authored way already includes the orientation at engagement.
+            let (coming, at) = Self::approach(path, vec![Item::Member(m)]);
+            approach = Some(coming.shifted(stands));
+            let mut seating = self.straight(m, out, None, own);
+            seating.from = None;
+            if let Some(at) = at {
+                seating.poses.insert(0, at);
+            }
+            seating.poses.dedup();
+            seating
         } else {
             self.straight(m, out, pre, own)
         };
@@ -310,7 +331,19 @@ impl Motions<'_> {
                 vec![home.shifted(stands), turn(other([from, 0.0]))],
             ];
         }
+        if let Some(approach) = approach {
+            stages.insert(0, vec![approach]);
+        }
         stages
+    }
+
+    fn approach(path: &RigidPath, items: Vec<Item>) -> (Move, Option<Transform>) {
+        let (from, poses) = inwards(path.transforms(), true);
+        let at = poses.last().copied();
+        (
+            Move::along(items, from, path.pivot, one_in_quarters(path.pivot, poses)),
+            at,
+        )
     }
 
     /// Straight in, round a corner where there is one; a part of a retained joint, and a hub
@@ -418,6 +451,22 @@ impl Motions<'_> {
         stands: Vec3,
         is_in: impl Fn(&HardwareStep) -> bool,
     ) -> Vec<Vec<Move>> {
+        if let Some(axis) = path.tooth_pivot {
+            let mut threaded = path.transforms();
+            let from = threaded.split_off((path.along_teeth + 1).min(threaded.len()));
+            let (outside, poses) = inwards(from, true);
+            threaded.reverse();
+            return vec![
+                vec![Move::along(
+                    items.clone(),
+                    outside,
+                    path.pivot,
+                    one_in_quarters(path.pivot, poses),
+                )
+                .shifted(stands)],
+                vec![Move::along(items, None, axis, threaded).shifted(stands)],
+            ];
+        }
         let joints: Vec<Vec<f64>> = (0..path.joints.len())
             .map(|j| {
                 let at = path.poses.iter();
@@ -425,12 +474,8 @@ impl Motions<'_> {
                     .collect()
             })
             .collect();
-        let poses = path.poses.iter().map(|p| {
-            let angle = norm(p.rotation);
-            turned(path.pivot, p.rotation, angle, p.offset)
-        });
         let still = |j: &Vec<f64>| matches!(j.as_slice(), [.., a, b] if (a - b).abs() < 1e-12);
-        let (from, poses) = inwards(poses.collect(), joints.iter().all(still));
+        let (from, poses) = inwards(path.transforms(), joints.iter().all(still));
         if path.joints.is_empty() {
             let way = self.after_lead(thread, from, path.pivot, poses);
             let coming = Move::along(items, way.from, way.pivot, way.poses);
@@ -535,6 +580,7 @@ impl Motions<'_> {
             out,
             pitch: pitch.value,
             engaged: h.turning,
+            release: h.turning,
         })
     }
 

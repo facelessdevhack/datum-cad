@@ -209,9 +209,16 @@ pub struct AccessibilityReport {
 
 impl AccessibilityReport {
     /// Tool paths covered by a third part when there is no mounting sequence.
-    pub fn unchecked_tools(&mut self) -> Vec<String> {
+    pub fn unchecked_tools(&mut self, order: &crate::insertion::InsertionOrder) -> Vec<String> {
         let mut points = Vec::new();
         self.fasteners.retain(|f| {
+            if order
+                .stuck_hardware
+                .iter()
+                .any(|s| s.connector == f.connector)
+            {
+                return true;
+            }
             if let Reach::Obstructed { blocker } = f.reach {
                 points.push(format!(
                     "tool access for fastener at connector #{} under part #{blocker}",

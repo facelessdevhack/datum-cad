@@ -344,6 +344,55 @@ fn check_evaluated_design_inner(
         None => (source, source_emits),
     };
     let roots: Vec<crate::ir::ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
+    if !source.stated_orders.is_empty() {
+        let mut owners = std::collections::BTreeSet::new();
+        for &root in &roots {
+            let graph = crate::assembly::build_graph_for(design, root);
+            if let Some(shape) = design.shapes.get(root.0) {
+                if let Err((why, at)) = crate::insertion::validate_steps(design, &graph, shape.span)
+                {
+                    diagnostics.push(Diagnostic::error(why, at).with_code("E0616"));
+                }
+            }
+            for &id in &graph.groups {
+                let order = design.stated_orders.iter().find(|o| o.root == id);
+                if order.is_none() {
+                    continue;
+                }
+                let mut original = design
+                    .written
+                    .as_ref()
+                    .and_then(|w| w.from.get(&id))
+                    .copied()
+                    .unwrap_or(id);
+                while let Some(shape) = source.shapes.get(original.0) {
+                    if source.manufacturing.assemblies.contains(&original) {
+                        break;
+                    }
+                    let Some(&next) = shape.grouped().first().filter(|&&s| s < original) else {
+                        break;
+                    };
+                    original = next;
+                }
+                owners.insert(original);
+            }
+        }
+        for order in source
+            .stated_orders
+            .iter()
+            .filter(|o| !owners.contains(&o.root))
+        {
+            if let Some(shape) = source.shapes.get(order.root.0) {
+                diagnostics.push(
+                    Diagnostic::error(
+                        "this stated order has no owning assembly in the emitted machine",
+                        shape.span,
+                    )
+                    .with_code("E0617"),
+                );
+            }
+        }
+    }
     let check = crate::check::check_design_for_roots(design, roots.iter().copied());
     let deferred_obligations = check.deferred_obligations;
     diagnostics.extend(check.diagnostics);

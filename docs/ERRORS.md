@@ -5393,9 +5393,10 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 | E0611 | Give `assembly` a single base followed by `steps: [...]`. Give a solid or part as the base or inside `way`. A spring site or chain list goes directly in `steps:`. |
 | E0612 | Empty `steps:` list, including after spreading. Add a member or use `assembly(base)`. |
 | E0613 | Give `way` a part and 1 to 32 legs. Each leg needs three finite lengths with a nonzero displacement and optionally three finite angles. |
-| E0614 | A member or spring site occurs twice in the stated assembly. Give each once. |
+| E0614 | A member or spring site occurs twice in the stated assembly, including through a group. Give each once. |
 | E0615 | A step of this stated order is blocked. Check the named leg, spring installation or chain entry and the obstruction. Other orders may work. |
-| E0616 | Missing, misplaced or foreign spring site or chain in `steps:`. List each site once before its closing part. A living hinge is printed together and has no separate spring step. Give the complete list of ride links in chain order, followed in that list by any collars and carried parts. |
+| E0616 | Missing, misplaced or foreign spring site or chain in `steps:`. List each site once before its closing part. A living hinge is printed together and has no separate spring step. Give the complete list of ride links in chain order, followed in that list by any collars and carried parts. Put the chain in the outer order. Leave the closing part separate so a bench group does not have to carry or compress a spring. |
+| E0617 | An order has no owning assembly in the emitted machine. Emit that assembly or include it as a member. |
 
 ## 7. Notes, warnings, and discharge results
 

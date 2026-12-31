@@ -543,6 +543,12 @@ impl Standing {
         all
     }
 
+    /// Body before the turn envelope, for a screw at a known angle. A
+    /// second turn acting on the body still needs its own envelope.
+    pub(crate) fn at_entry(&self, m: usize) -> Option<Handle> {
+        self.alone.get(&m).copied()
+    }
+
     /// The solids of the members with those that turn together as they are drawn: a bolt has its head and its thread there.
     pub fn as_drawn(&self, solids: &[Option<Handle>]) -> Vec<Option<Handle>> {
         let all = solids.iter().enumerate();

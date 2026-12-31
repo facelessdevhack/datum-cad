@@ -19,6 +19,7 @@
 //! Kernel-free and deterministic: it only reads the order, the directions and the IR.
 
 mod motions;
+pub(crate) use motions::helix;
 pub mod moves;
 mod write;
 
@@ -36,8 +37,7 @@ pub fn suggested_steps(
     order: &InsertionOrder,
     source: &crate::diag::SourceMap,
 ) -> Option<String> {
-    if !order.is_ordered() || crate::insertion::has_stated_order(d, graph) || order.order.len() < 2
-    {
+    if !order.is_ordered() || crate::insertion::has_stated_order(d, graph) {
         return None;
     }
     let reason = |step: usize, why: &str| {
@@ -46,8 +46,20 @@ pub fn suggested_steps(
             step.max(1)
         ))
     };
+    if !crate::part_plan::hinge_prints(d, graph).is_empty() {
+        return reason(
+            1,
+            "a living hinge is printed with both halves and has no separate mounting step",
+        );
+    }
+    if order.order.len() < 2 {
+        return None;
+    }
     if !order.carries.is_empty() {
         return reason(1, "the closing member rides in on its guides");
+    }
+    if order.spring_steps.is_empty() && crate::mounting_pose::has_springs(d, graph) {
+        return reason(1, "the order has no separate spring installation");
     }
     if let Some(m) = order.maneuvers.first() {
         return reason(
@@ -63,13 +75,28 @@ pub fn suggested_steps(
     else {
         return reason(1, "no assembly argument list at this site");
     };
+    if spans.first().is_some_and(|(_, i)| i.is_some()) {
+        return reason(
+            1,
+            "a spread supplies the base too. Give the base separately",
+        );
+    }
     let inputs = &d.shapes.get(root.0)?.inputs;
     let mut args = std::collections::BTreeMap::new();
     for (&input, &(span, index)) in inputs.iter().zip(spans) {
         let (_, text, local) = source.locate(span);
         let expr = text.get(local.start..local.end)?.trim();
         let name = match index {
-            Some(i) => format!("{}[{i}]", expr.strip_prefix("..")?.trim()),
+            Some(i) => {
+                let list = expr.strip_prefix("..")?.trim();
+                if !list.chars().all(|c| c == '_' || c.is_alphanumeric()) {
+                    return reason(
+                        args.len(),
+                        "parts come from one call or computed list. Bind the list to a name first",
+                    );
+                }
+                format!("{list}[{i}]")
+            }
             None => expr.to_string(),
         };
         if name.contains('\n') {
@@ -114,6 +141,14 @@ pub fn suggested_steps(
         let Some((name, members)) = args.get(&m) else {
             return reason(at, "member has no source binding");
         };
+        if members.len() > 1
+            && order
+                .spring_steps
+                .iter()
+                .any(|s| members.contains(&s.closer))
+        {
+            return reason(at, "the spring's closing part is inside a group");
+        }
         if members.len() > 1
             && !order.subassemblies.iter().any(|g| {
                 g.members.len() == members.len() && members.iter().all(|x| g.members.contains(x))
@@ -170,6 +205,9 @@ pub fn suggested_steps(
         }
         if legs.len() > 32 || legs.contains(&[0.; 3]) {
             return reason(at, "the path needs different legs");
+        }
+        if !legs.is_empty() && order.spring_steps.iter().any(|s| s.closer == m) {
+            return reason(at, "the spring needs a separate straight closing stroke");
         }
         if legs.is_empty() {
             steps.push(name.clone());
@@ -358,6 +396,7 @@ fn rigid_path_line(
     let poses = path
         .poses
         .iter()
+        .skip(path.tooth_pivot.map_or(0, |_| path.along_teeth + 1))
         .rev()
         .map(|p| {
             let a = p.rotation[0].hypot(p.rotation[1]).hypot(p.rotation[2]);
@@ -388,6 +427,13 @@ fn rigid_path_line(
         .join(" → ");
     line.push_str(&format!(" {poses}."));
     if let Some(led) = teeth {
+        if let Some(pivot) = path.tooth_pivot {
+            line.push_str(&format!(
+                " Follow the teeth {} about the axis through {} mm.",
+                direction_words(led.inward),
+                vec(pivot)
+            ));
+        }
         let what = match led.turns {
             0 => "the helical teeth lead it: it turns",
             _ => "the thread leads it: it is screwed in,",
@@ -1046,6 +1092,7 @@ fn main() {
                 3,
                 crate::insertion::RigidPath {
                     pivot: [55.0, 20.0, 2.0],
+                    tooth_pivot: None,
                     threaded_lead: false,
                     along_teeth: 0,
                     joints: vec![crate::insertion::PathJoint {
@@ -1098,6 +1145,7 @@ fn main() {
             };
             let path = crate::insertion::RigidPath {
                 pivot: [0.0; 3],
+                tooth_pivot: None,
                 threaded_lead: false,
                 along_teeth: 2,
                 joints: Vec::new(),

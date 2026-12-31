@@ -429,7 +429,7 @@ impl<'d> Solids<'d> {
 
     /// The same connector at the same places of its two members, with the same hardware. Its
     /// pose (`at`) and the range declared for it may differ.
-    fn same_connector(
+    pub(crate) fn same_connector(
         &mut self,
         (h, x): (&AssemblyGraph, &AssemblyEdge),
         (t, y): (&AssemblyGraph, &AssemblyEdge),

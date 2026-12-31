@@ -1606,7 +1606,14 @@ impl<'a> Scene<'a> {
                 .map_err(|e| self.diagnostic(p, phase, e.message, false))?;
             if let Ok(v) = overlap {
                 if v.is_finite() && v > SPRING_OVERLAP_EPS {
-                    return Err(self.diagnostic(p, phase, format!("coil overlaps the obstacle by {v:.6} mm³ at length {length:.6} mm and {:.6} mm along the checked path", path.shift[0].hypot(path.shift[1]).hypot(path.shift[2]) * t), true));
+                    let d = self.diagnostic(p, phase, format!("coil overlaps the obstacle by {v:.6} mm³ at length {length:.6} mm and {:.6} mm along the checked path", path.shift[0].hypot(path.shift[1]).hypot(path.shift[2]) * t), true);
+                    return Err(
+                        if crate::insertion::has_stated_order(self.design, self.graph) {
+                            d.with_code("E0615")
+                        } else {
+                            d
+                        },
+                    );
                 }
             }
         }
