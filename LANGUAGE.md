@@ -4039,7 +4039,7 @@ through it are solved like any joint's (the frame is smooth along the spine).
 
 **`rack_drive(rack, pinion)`** — a pinion DRIVEN by the travel along a rack: the pinion's
 `pivot` (free: no `at`) turns so that it ROLLS on the rack. `rack`
-holds exactly one `rack_along` rack (the rack itself, or the part it is fused into), `pinion`
+holds exactly one `rack_along` rack (the rack itself, or the part it is fused into; one printed in pieces is one `rack_along` cut apart), `pinion`
 exactly one `spur_gear` (the gear, or the pinion part) with the rack's module and pressure angle;
 which joints it means is read in each assembly from the parts: the pinion turns on a `pivot` of the
 carriage, and the carriage travels on a `rail_along` on the rack's path. A STRAIGHT rack may also go
@@ -4092,7 +4092,8 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
   Low tips may leave a contact ratio below 1: the edge of a tip then pushes on up to the next pair of teeth, and the report says how far the
   driven gear lags there. Up to 0.02 modules pass, more is `E0526`, and so is a missing tooth.
-  A `rack_drive` is asked the same, over the range of its rail: `PASS: rack … the finished teeth hold each other over the whole way`.
+  A `rack_drive` is asked the same, over the range of its rail: `PASS: rack … the finished teeth hold each other over the whole way`. A
+  pinion of few teeth needs some distance from its rack: 0.06 modules with 10 teeth, 0.1 with 8 (`E0526`).
 - **A train without a range** is swept until every gear stands as before, at most 24 turns of the fastest gear; past that it is
   INDETERMINATE until a `pivot` has a range. If the machine really turns through a part of that only, write this range: without
   it a collision anywhere on the way is a FAIL.

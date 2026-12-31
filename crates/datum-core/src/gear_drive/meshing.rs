@@ -317,6 +317,16 @@ fn read(
     Ok(([first.0, second.0], [first.1, second.1]))
 }
 
+/// What is said where tips touch so far (mm) before the flanks do.
+pub(super) fn early_tips(early: f64) -> String {
+    match early > 0.0 {
+        true => format!(
+            ". Tips touch up to {early:.3}mm before the flanks do: the drive is that much uneven"
+        ),
+        false => String::new(),
+    }
+}
+
 /// What a drive says of itself where the edge of a tooth has to push on between two pairs of teeth. `driven`: what lags then,
 /// by up to `lag` mm; `nearer`: what brings the teeth deeper into each other.
 pub(super) fn lagging(lag: f64, driven: &str, nearer: &str) -> String {
@@ -366,12 +376,7 @@ fn teeth_of(
                 true => "the axes farther apart",
                 false => "the axes closer",
             };
-            let uneven = match early > 0.0 {
-                true => format!(
-                    ". Tips touch up to {early:.3}mm before the flanks do: the drive is that much uneven"
-                ),
-                false => String::new(),
-            };
+            let uneven = early_tips(early);
             let said_of = format!(
                 "the finished teeth hold each other {how}: contact ratio {ratio:.2}{}, {a} teeth on {b}, play \
                  {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°){uneven}",

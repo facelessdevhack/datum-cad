@@ -5085,8 +5085,23 @@ finished rack must have the flanks that touch, on both sides of the teeth, with 
 rack's teeth are taken where they stand along the path. The message names the place of the carriage where they let go, the tooth of
 the rack by its `s` on the path, and the height on it (or the radius on the pinion) where the flank is missing. At the end of a rack only the last tooth
 is left, which holds one way: lay the teeth one or two farther than the way goes. A rack on a bend turns its pinion a little unevenly by
-itself, since its flanks are flat: the report says by how much at most. **INDETERMINATE** where a finished part
+itself, since its flanks are flat: the report says by how much at most. (On a bend that climbs or twists the width that two teeth share is that
+at the middle of the rack's face, where the pinion touches first.) **INDETERMINATE** where a finished part
 is in several pieces, or where a `rail` has no range.
+
+The outlines of the finished rack and pinion are rolled past each other as those of two gears are, with one part pushing the other either way:
+
+- `the teeth go … into each other beside the place where their flanks push`: the tips of the rack go into the roots of a pinion with
+  few teeth that stands too near. A whole pinion of module 1 needs its pitch circle about 0.10 mm (8 teeth), 0.06 mm (10), 0.03 mm (12) or 0.01 mm
+  (14) from the pitch line, from 17 teeth on nothing but a little play. **Fix:** the distance or the `backlash` that the message names.
+- `the tips of the teeth meet something end on`: a ledge or a rib in a gap that the tips pass in the middle of their play and run on when the
+  flanks push. **Fix:** take it away; more play does not help.
+
+Below these numbers the tips of the rack still touch a pinion of few teeth a little before the flanks do (`Tips touch up to 0.012mm before
+the flanks do`, 10 teeth 0.15 mm off): the drive is that much uneven, which is no error.
+
+A rack that is printed in pieces is ONE `rack_along` over the whole travel, cut apart (`intersect` with a box for each piece). Two `rack_along`
+one behind the other are two racks, and `rack_drive` takes one.
 
 ### E0527 — teeth out of phase (a tooth on a tooth)
 

@@ -335,6 +335,16 @@ impl RackDrive {
         }
     }
 
+    /// The rack's own frame at its pitch point in that of the path: `x` along the path, `y` the way its teeth point, `z`
+    /// across its face.
+    pub(crate) fn tooth_plane(&self) -> Transform {
+        let ((px, py), (dx, dy)) = (self.pitch_point, self.dir);
+        Transform {
+            rot: [[0.0, dx, -dy], [0.0, dy, dx], [1.0, 0.0, 0.0]],
+            trans: [px, py, self.pitch_z],
+        }
+    }
+
     /// How far (mm) the gear's farthest point lies from its frame's origin (the tip circle, the
     /// face width along the axis): times a tilt (rad), how far that moves the gear.
     pub fn reach(&self) -> f64 {
@@ -442,7 +452,7 @@ impl RackDrive {
 
     /// The arc length in `[lo, hi]` where the rolling advance [`RackDrive::rolled`] reaches
     /// `target` (an end of the range when it lies outside): bisection, 64 steps.
-    fn s_at(&self, target: f64, lo: f64, hi: f64) -> f64 {
+    pub(crate) fn s_at(&self, target: f64, lo: f64, hi: f64) -> f64 {
         let (mut a, mut b) = (lo, hi);
         for _ in 0..64 {
             let m = 0.5 * (a + b);

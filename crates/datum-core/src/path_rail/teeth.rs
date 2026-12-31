@@ -41,12 +41,20 @@ struct Face {
 #[derive(Clone, Debug)]
 pub(crate) struct Laid {
     faces: Vec<[Face; 2]>,
+    /// The frame in the middle of each tooth, on the pitch line as those of the gaps are.
+    middles: Vec<Transform>,
+    /// Whether the last tooth stands before the first one, all round a loop.
+    closed: bool,
     /// The arc lengths of the middles of the teeth.
     stations: Vec<f64>,
     /// Half of the width of a gap at the pitch line, and how much wider it gets on each side per mm of height.
     half_gap: f64,
     lean: f64,
+    /// Of the roots and of the tips where the rack goes straight on.
     height: [f64; 2],
+    /// How high the tip of each flank stands in the frame of its gap: the tips lie along the path, so round a hollow bend they
+    /// are a little higher there.
+    tips: Vec<[f64; 2]>,
     width: f64,
 }
 
@@ -82,31 +90,100 @@ impl Laid {
             Some(Face { gap, side })
         };
         let faces = (0..laid.teeth.len()).map(|k| Some([face(k, 1.0)?, face(k + 1, -1.0)?]));
-        Some(Laid {
+        let plane = drive.tooth_plane();
+        let middle = |s: &f64| Some(drive.frames.frame(*s)?.compose(&plane));
+        let round = drive.pitch() * laid.teeth.len() as f64;
+        let mut out = Laid {
             faces: faces.collect::<Option<_>>()?,
+            tips: Vec::new(),
+            middles: laid.teeth.iter().map(middle).collect::<Option<_>>()?,
+            closed: rail.is_closed()
+                && (drive.locus.0.length() - round).abs() < 0.5 * drive.pitch(),
             stations: laid.teeth,
             half_gap: PI * m / 4.0 + 0.5 * drive.rack_backlash,
             lean: drive.pressure_angle.tan(),
             height: [-1.25 * m, m],
             width: drive.rack_width,
-        })
+        };
+        let stations = laid.gap_stations.array_windows::<2>();
+        out.tips = (out.faces.iter().zip(stations))
+            .map(|(faces, at)| Some([0, 1].map(|k| out.tip_of(drive, &faces[k], at[k]))))
+            .map(|tips| tips.and_then(|[a, b]| Some([a?, b?])))
+            .collect::<Option<_>>()?;
+        Some(out)
     }
 
-    /// The line that a flank on the side `+1` of its gap lies on, some way past its tip and its root: round a hollow bend
-    /// the tips are a little higher than their numbers.
+    /// How high (mm) over the pitch line of its gap, which stands at the arc length `s`, a flank meets the band that the tips
+    /// lie on.
+    fn tip_of(&self, drive: &RackDrive, face: &Face, mut s: f64) -> Option<f64> {
+        const STEPS: usize = 16;
+        let plane = drive.tooth_plane();
+        let mut height = self.height[1];
+        for _ in 0..STEPS {
+            let along = face.side * (self.half_gap + height * self.lean);
+            let point = face.gap.apply([along, height, 0.0]);
+            // In the section of the band that it lies in.
+            let own = drive
+                .frames
+                .frame(s)?
+                .compose(&plane)
+                .inverse()
+                .apply(point);
+            s += own[0];
+            height += self.height[1] - own[1];
+        }
+        let more = self.more();
+        Some(height.clamp(self.height[1] - more, self.height[1] + more))
+    }
+
+    /// How far (mm) past its tip and its root a flank is looked for.
+    fn more(&self) -> f64 {
+        0.25 * (self.height[1] - self.height[0])
+    }
+
+    /// The line that a flank on the side `+1` of its gap lies on, some way past its tip and its root.
     fn drawn(&self) -> [[f64; 2]; 2] {
-        let more = 0.25 * (self.height[1] - self.height[0]);
+        let more = self.more();
         let at = |v: f64| [self.half_gap + v * self.lean, v];
         [at(self.height[1] + more), at(self.height[0] - more)]
     }
 
+    /// How many teeth it has.
+    pub(crate) fn count(&self) -> usize {
+        self.faces.len()
+    }
+
+    /// The frame of the gap before the tooth `k`; behind the last one there is one more.
+    pub(crate) fn gap(&self, k: usize) -> Transform {
+        match self.faces.get(k) {
+            Some(tooth) => tooth[0].gap,
+            None => self.faces[self.faces.len() - 1][1].gap,
+        }
+    }
+
+    /// The frame of the tooth `k`, or of the `gap` before it, all round a loop also past its ends. `None`: there is none.
+    pub(crate) fn cell(&self, k: i64, gap: bool) -> Option<Transform> {
+        let count = self.faces.len() as i64;
+        let k = match self.closed {
+            true => k.rem_euclid(count),
+            false => k,
+        };
+        let k = usize::try_from(k).ok()?;
+        match gap {
+            true => (k <= self.faces.len()).then(|| self.gap(k)),
+            false => self.middles.get(k).copied(),
+        }
+    }
+
     pub(crate) fn whole(&self) -> RackFlanks {
         let half = 0.5 * self.width;
-        let strip = Strip {
-            r: self.height,
-            z: vec![[-half, half]],
+        let strip = |tip: f64| {
+            vec![Strip {
+                r: [self.height[0], tip],
+                z: vec![[-half, half]],
+            }]
         };
-        vec![[vec![strip.clone()], vec![strip]]; self.faces.len()]
+        self.tips.iter().map(|tips| tips.map(strip)).collect()
     }
 
     /// Read off the finished parts' `meshes`, in which the coordinates of the rack's path are at `at`.
@@ -151,9 +228,11 @@ impl Laid {
                 }
             }
         }
-        let whole = [self.height, [-0.5 * self.width, 0.5 * self.width]];
-        let read = |of: &[Vec<Piece>; 2]| of.each_ref().map(|p| strips(p, whole));
-        pieces.iter().map(read).collect()
+        let wide = [-0.5 * self.width, 0.5 * self.width];
+        let read = |(of, tips): (&[Vec<Piece>; 2], &[f64; 2])| {
+            [0, 1].map(|k| strips(&of[k], [[self.height[0], tips[k]], wide]))
+        };
+        pieces.iter().zip(&self.tips).map(read).collect()
     }
 }
 
@@ -241,6 +320,8 @@ pub(crate) const AS_DRAWN: Ask = Ask {
 /// One place on the way: the frame that the drawn gear is carried to (it does not turn), and how far (rad) the pinion has
 /// then turned about its own `+Z`.
 struct Place {
+    /// The arc length of the rack's path.
+    s: f64,
     gear: Transform,
     turned: f64,
     /// The direction from the pinion to the rack, and the one that the pinion goes, in the gear's frame.
@@ -284,9 +365,17 @@ impl Read {
 struct Edges<'a> {
     /// What is driven is behind by up to so many mm (along the pitch line).
     lag: f64,
-    /// The heights of the pinion at which the flanks of a tooth of the rack (on its lap) touch at some place: an edge pushes on
-    /// only up to the next pair of teeth.
-    flanked: &'a BTreeMap<i64, Vec<[f64; 2]>>,
+    /// An edge pushes on only up to the next pair of teeth.
+    flanked: &'a BTreeMap<i64, Flanked>,
+}
+
+/// Where the flanks of a tooth of the rack (on its lap) touch: from which place of the way (arc length) to which one, and at
+/// which heights of the pinion.
+#[derive(Clone, Debug)]
+struct Flanked {
+    from: f64,
+    to: f64,
+    z: Vec<[f64; 2]>,
 }
 
 /// One height of the pinion, where the line of a flank of the rack would touch the involute `t` mm from the base circle
@@ -361,6 +450,17 @@ fn within([a, b]: [f64; 2], ends: [f64; 2], [lo, hi]: [f64; 2]) -> [f64; 2] {
 }
 
 impl Mesh<'_> {
+    /// `±1`: whether the pinion turns about its own `+Z` as it goes along the path, and the direction from it to the rack in
+    /// its own frame.
+    pub(crate) fn sense(&self) -> Option<(f64, [f64; 3])> {
+        let d = self.drive;
+        let frame = d.frames.frame(self.home)?;
+        let away = frame.apply_dir([d.dir.0, d.dir.1, 0.0]);
+        let gear = frame.compose(&self.local);
+        let ahead = dot(cross(gear.z_axis(), away), frame.z_axis()).signum();
+        Some((ahead, gear.inverse().apply_dir(scale(away, -1.0))))
+    }
+
     fn place(&self, s: f64, farther: f64) -> Option<Place> {
         let d = self.drive;
         let frame = d.frames.frame(s)?;
@@ -370,6 +470,7 @@ impl Mesh<'_> {
         let ahead = dot(cross(gear.z_axis(), away), frame.z_axis()).signum();
         let rolled = d.rolled(s)?;
         Some(Place {
+            s,
             to_rack: gear.inverse().apply_dir(scale(away, -1.0)),
             ahead: gear.inverse().apply_dir(frame.z_axis()),
             turned: ahead * (rolled - d.rolled(self.home)?) / d.pitch_radius(),
@@ -517,8 +618,14 @@ impl Mesh<'_> {
                                 for on in pushes {
                                     let middle = across_at(0.5 * (on[0] + on[1]));
                                     let past = middle.t > unrolled[1] || middle.h < heights[0];
-                                    let next = tooth_on + if past { goes_on } else { -goes_on };
-                                    let beside = flanked.get(&next).into_iter().flatten();
+                                    let way = if past { goes_on } else { -goes_on };
+                                    let next = flanked.get(&(tooth_on + way));
+                                    // (One that has touched before does not take over any more.)
+                                    let next = next.filter(|n| match way > 0 {
+                                        true => at.s <= n.to,
+                                        false => n.from <= at.s,
+                                    });
+                                    let beside = next.into_iter().flat_map(|n| &n.z);
                                     let both = beside.map(|b| [on[0].max(b[0]), on[1].min(b[1])]);
                                     z.extend(both.filter(|z| z[1] > z[0]));
                                 }
@@ -650,19 +757,28 @@ impl Mesh<'_> {
     ) -> Option<f64> {
         let step = self.drive.pitch() / PIECES;
         // Which teeth of the rack touch with their flanks a little before and behind.
-        let mut flanked: BTreeMap<i64, Vec<[f64; 2]>> = BTreeMap::new();
+        let mut flanked: BTreeMap<i64, Flanked> = BTreeMap::new();
         let beside = 1.5 * self.drive.pitch();
         let count = ((gap[1] - gap[0] + 2.0 * beside) / step).ceil();
         if count > 100.0 * PIECES {
             return None;
         }
         for k in 0..=count as usize {
-            let place = self.place(gap[0] - beside + step * k as f64, farther)?;
+            let s = gap[0] - beside + step * k as f64;
+            let place = self.place(s, farther)?;
             for touch in self.touches(&place, side, read, None, |_, _, _| {}) {
-                flanked.entry(touch.pair.0).or_default().extend(touch.z);
+                let of = flanked.entry(touch.pair.0).or_insert(Flanked {
+                    from: s,
+                    to: s,
+                    z: Vec::new(),
+                });
+                of.to = s;
+                of.z.extend(touch.z);
             }
         }
-        let flanked = flanked.into_iter().map(|(k, z)| (k, joined(z))).collect();
+        for of in flanked.values_mut() {
+            of.z = joined(std::mem::take(&mut of.z));
+        }
         let pieces = ((gap[1] - gap[0]) / step).ceil().max(1.0);
         let at = |k: usize| gap[0] + (gap[1] - gap[0]) * (k as f64 / pieces);
         least_lag(most * self.drive.module, |lag| {
@@ -839,4 +955,4 @@ pub(crate) fn members(seat: &RackSeat) -> Option<[(usize, Transform); 2]> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

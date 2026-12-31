@@ -371,7 +371,7 @@ const DEEP_MM: f64 = 2.0 * ON_GEAR_MM;
 
 /// What the teeth of two gears do beside the place where their flanks push each other.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Rolls {
+pub(super) enum Rolls {
     /// They pass. Some may touch before the flanks do: the driven gear is then ahead by up to `early` mm (along the pitch
     /// circles).
     Free { early: f64 },
@@ -379,6 +379,28 @@ enum Rolls {
     Full { deep: f64 },
     /// Where one gear pushes the other a tip comes on the end of a tooth, so far (mm) from its edge.
     Stuck { off: f64 },
+}
+
+/// How two outlines pass each other, with the axes as they are drawn and [`RUN_OUT_MM`] nearer and farther: `at` has the two
+/// for that, the way of the first one, and how far ([`Rolling::pushed`]) one pushes the other to a side. `None`: too many teeth
+/// pass.
+pub(super) fn rolls<'o>(at: impl Fn(f64) -> (Rolling<'o>, Option<[f64; 2]>, f64)) -> Option<Rolls> {
+    let mut early: f64 = 0.0;
+    for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
+        let (rolling, way, to_side) = at(farther);
+        let deep = rolling.depth(0.0, way, DEEP_MM)?;
+        if deep > 0.0 {
+            return Some(Rolls::Full { deep });
+        }
+        for shift in [to_side, -to_side] {
+            match rolling.pushed(shift, way, DEEP_MM)? {
+                Pushed::Stuck(off) => return Some(Rolls::Stuck { off }),
+                Pushed::Ahead(by) if farther == 0.0 => early = early.max(by),
+                Pushed::Ahead(_) => {}
+            }
+        }
+    }
+    Some(Rolls::Free { early })
 }
 
 impl GearDrive {
@@ -407,8 +429,7 @@ impl GearDrive {
         distance: f64,
         turn: Option<[f64; 2]>,
     ) -> Option<Rolls> {
-        let mut early: f64 = 0.0;
-        for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
+        rolls(|farther| {
             let distance = distance + farther;
             let rolling = Rolling {
                 gears,
@@ -416,21 +437,9 @@ impl GearDrive {
                 angle: facing.angle,
                 over: facing.over,
             };
-            let way = self.way(facing, distance, turn);
-            let deep = rolling.depth(0.0, way, DEEP_MM)?;
-            if deep > 0.0 {
-                return Some(Rolls::Full { deep });
-            }
             let to_side = 0.5 * self.play(distance).max(0.0) * self.count().abs() / distance;
-            for shift in [to_side, -to_side] {
-                match rolling.pushed(shift, way, DEEP_MM)? {
-                    Pushed::Stuck(off) => return Some(Rolls::Stuck { off }),
-                    Pushed::Ahead(by) if farther == 0.0 => early = early.max(by),
-                    Pushed::Ahead(_) => {}
-                }
-            }
-        }
-        Some(Rolls::Free { early })
+            (rolling, self.way(facing, distance, turn), to_side)
+        })
     }
 
     /// The turns (rad) in which a section of the first gear passes its mate while the gear turns over `turn`, whichever of
@@ -476,7 +485,7 @@ impl GearDrive {
 }
 
 /// The least number of hundredths of a millimetre, up to `most`, of which `enough` says so, if it says so of `most`.
-fn least_hundredths(most: f64, enough: impl Fn(f64) -> bool) -> Option<f64> {
+pub(super) fn least_hundredths(most: f64, enough: impl Fn(f64) -> bool) -> Option<f64> {
     let (mut lo, mut hi) = (0, (100.0 * most).floor() as u32);
     if hi < 1 || !enough(0.01 * f64::from(hi)) {
         return None;

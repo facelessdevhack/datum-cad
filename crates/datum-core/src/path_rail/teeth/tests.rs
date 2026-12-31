@@ -19,6 +19,24 @@ fn held_on(
     tip: f64,
     change: impl Fn(&mut RackFlanks),
 ) -> Held {
+    on_a_rack(rail, dir, teeth, off, |mesh| {
+        let (mut pinion, mut rack) = (Flanks::drawn(&mesh.gear), mesh.laid.whole());
+        let end = &mut pinion.kinds[0][0].r[1];
+        *end = end.min(tip);
+        change(&mut rack);
+        let way = [mesh.home - 2.0 * PI, mesh.home + 2.0 * PI];
+        mesh.held(way, (&pinion, [0.0; 2]), &rack, AS_DRAWN)
+    })
+}
+
+/// Shows such a rack with its pinion, which stands on the middle one of its teeth, to `see`.
+pub(crate) fn on_a_rack<T>(
+    rail: Rail,
+    dir: f64,
+    teeth: u32,
+    off: f64,
+    see: impl FnOnce(Mesh) -> T,
+) -> T {
     let length = rail.length();
     let locus = rail.rolling([0.0; 3], 0.0, length).unwrap();
     let first = 2.0;
@@ -76,24 +94,14 @@ fn held_on(
         operand: ShapeId(1),
         form: drive.pinion(),
     };
-    let (mut pinion, mut rack) = (Flanks::drawn(&gear), laid.whole());
-    let end = &mut pinion.kinds[0][0].r[1];
-    *end = end.min(tip);
-    change(&mut rack);
-    let mesh = Mesh {
+    see(Mesh {
         drive: &drive,
         laid,
         gear,
         local,
         home,
         sits,
-    };
-    mesh.held(
-        [home - 2.0 * PI, home + 2.0 * PI],
-        (&pinion, [0.0; 2]),
-        &rack,
-        AS_DRAWN,
-    )
+    })
 }
 
 // Value: protects=how long a pair of teeth touches on a bend; fails_when=the rack is taken for a straight one, hollow and
@@ -120,6 +128,63 @@ fn teeth_round_a_bend_touch_as_long_as_the_outlines_do() {
                 held => panic!("{teeth} {dir}: {held:?}"),
             }
         }
+    }
+}
+
+// Value: protects=the flanks of a rack on a bend are asked for up to the tips that it has; fails_when=they end where those of a
+// straight rack do; why_new=on a hollow bend the upper end of a flank was not seen; seam=Laid
+// By hand: the tips lie on a circle 1 mm inside the bend (outside of a round one), and the flank meets it at the height v with
+// (R - v)^2 + x^2 = (R - 1)^2, x = pi / 4 + v tan 20 deg.
+#[test]
+fn the_flanks_of_a_rack_on_a_bend_go_up_to_its_tips() {
+    for (radius, dir, want) in [
+        (40.0, 1.0, 1.0171),
+        (40.0, -1.0, 0.984),
+        (20.0, 1.0, 1.0356),
+        (20.0, -1.0, 0.9691),
+    ] {
+        let rail = Rail::arc(radius, 45.0 / radius).unwrap();
+        on_a_rack(rail, dir, 10, 0.2, |mesh| {
+            // Both walls of each gap, from the roots to 1.2 mm above the pitch line, less what is above `want`.
+            let mut track = TriMesh {
+                positions: Vec::new(),
+                tris: Vec::new(),
+            };
+            for gap in (0..=mesh.laid.count()).map(|k| mesh.laid.gap(k)) {
+                for side in [1.0, -1.0] {
+                    let first = track.positions.len() as u32;
+                    let at = |v: f64, z: f64| {
+                        gap.apply([side * (PI / 4.0 + v * 20f64.to_radians().tan()), v, z])
+                    };
+                    let corners = [
+                        at(-1.25, -2.0),
+                        at(want, -2.0),
+                        at(want, 2.0),
+                        at(-1.25, 2.0),
+                    ];
+                    track.positions.extend(corners);
+                    // (The material lies beside the gap.)
+                    let tris = match side > 0.0 {
+                        true => [[0, 2, 1], [0, 3, 2]],
+                        false => [[0, 1, 2], [0, 2, 3]],
+                    };
+                    track
+                        .tris
+                        .extend(tris.map(|t: [u32; 3]| t.map(|i| first + i)));
+                }
+            }
+            let read = mesh.laid.finished(&[&track], &Transform::IDENTITY);
+            for flanks in [&read, &mesh.laid.whole()] {
+                // (Those at the ends of the path lie half beyond it.)
+                for flank in flanks[1..flanks.len() - 1].iter().flatten() {
+                    let tip = flank.iter().map(|s| s.r[1]).fold(0.0, f64::max);
+                    assert!(
+                        (tip - want).abs() < 5e-4,
+                        "{radius} {dir}: {tip}, not {want}"
+                    );
+                }
+            }
+        });
     }
 }
 
@@ -220,6 +285,48 @@ fn a_tooth_that_a_rack_lacks_is_a_gap_however_little_the_pinion_lags() {
     }
     let got = held_on(straight(), 1.0, 60, 0.1, 31.0, without(Some([-1.0, 1.0])));
     assert!(matches!(got, Held::Whole { lag: 0.0, .. }), "{got:?}");
+}
+
+// Value: protects=an edge pushes on up to a pair of teeth that touches there or later; fails_when=one that has let go before counts
+// as the next one; why_new=only that the next pair touches at some place was kept; seam=Mesh::touches
+#[test]
+fn a_pair_of_teeth_that_has_let_go_takes_over_no_more() {
+    on_a_rack(straight(), 1.0, 29, 0.5, |mesh| {
+        let mut pinion = Flanks::drawn(&mesh.gear);
+        pinion.kinds[0][0].r[1] = 14.9;
+        let read = Read::of(&pinion, &mesh.laid.whole());
+        let mut pushed = 0;
+        for k in 0..64 {
+            let s = mesh.home + PI * f64::from(k) / 64.0;
+            let place = mesh.place(s, 0.0).unwrap();
+            for side in [0, 1] {
+                // All teeth touch between these two places.
+                let touch = |from: f64, to: f64| {
+                    let z = vec![[0.0, 4.0]];
+                    let of = (0..mesh.laid.count() as i64).map(|k| {
+                        let z = z.clone();
+                        (k, Flanked { from, to, z })
+                    });
+                    let flanked = of.collect();
+                    let edges = Edges {
+                        lag: 0.02,
+                        flanked: &flanked,
+                    };
+                    let touches = mesh.touches(&place, side, &read, Some(edges), |_, _, _| {});
+                    touches.len()
+                };
+                let flat = mesh.touches(&place, side, &read, None, |_, _, _| {});
+                let any = touch(s - 1.0, s + 1.0);
+                assert_eq!(touch(s + 1e-6, s - 1e-6), flat.len());
+                assert_eq!(
+                    touch(s - 1.0, s - 1e-6) + touch(s + 1e-6, s + 1.0),
+                    any + flat.len()
+                );
+                pushed += usize::from(any > flat.len());
+            }
+        }
+        assert!(pushed > 16, "{pushed}");
+    });
 }
 
 // Value: protects=how unevenly a bent rack turns its pinion is told; fails_when=the first pair that meets is not the one that

@@ -159,6 +159,71 @@ fn a_pinion_with_low_tips_says_how_far_it_lags() {
     }
 }
 
+// Value: protects=how far the tips of a rack push a pinion of few teeth ahead is told, and what stands in the way of its tips
+// where one part pushes the other is refused; fails_when=the outlines are not rolled on each other, or only in the middle of
+// the play; why_new=the sweep turns the pinion in the middle of its play; seam=check_motion
+#[test]
+fn the_tips_beside_the_flanks_that_push_are_rolled_past_the_mate() {
+    // `rack.py` (closed forms): the rack's tips touch the flank below the base circle 0.0119 mm early.
+    let said = jaw("rack", "gear").detail;
+    let told = said.split("Tips touch up to ").nth(1).expect("early tips");
+    let early: f64 = told
+        .split("mm")
+        .next()
+        .expect("mm")
+        .parse()
+        .expect("a number");
+    assert!((early - 0.0119).abs() < 0.0025, "{said}");
+    // Tips that are turned down to 5 mm lag, and touch no earlier for it.
+    let low = jaw("rack", "intersect(gear, round(at, 10.0mm))").detail;
+    let told = low.split("Tips touch up to ").nth(1).expect("early tips");
+    let early: f64 = told
+        .split("mm")
+        .next()
+        .expect("mm")
+        .parse()
+        .expect("a number");
+    assert!((early - 0.0119).abs() < 0.0025, "{low}");
+    // On both flanks of tooth `k` a ledge that ends 0.5 mm below the pitch line (y = 8.5) and stands out by `wide`. Half of the play
+    // is 0.0546 mm, so the tips pass 0.045 mm in the middle of it and come on it end on where the flanks push.
+    let ledge = |k: u32, wide: f64| {
+        let side = |sign: f64| {
+            let at = |v: f64, out: f64| {
+                let x = sign * (std::f64::consts::FRAC_PI_4 - v * 20f64.to_radians().tan() + out);
+                format!("(station({k}) + {x}mm, {}mm)", 8.0 - v)
+            };
+            let mut line = [
+                at(-1.25, 0.0),
+                at(-0.5, 0.0),
+                at(-0.5, wide),
+                at(-1.25, wide),
+            ];
+            if sign > 0.0 {
+                line.reverse();
+            }
+            let line = line.join(", ");
+            format!("move(extrude(polygon_profile([{line}]), 4mm, datum_z()), 0mm, 0mm, 4mm)")
+        };
+        jaw(
+            &format!("fuse(rack, {}, {})", side(1.0), side(-1.0)),
+            "gear",
+        )
+    };
+    let jams = ledge(9, 0.045);
+    assert_eq!(jams.status, Status::Fail, "{}", jams.detail);
+    assert!(jams.detail.contains("end on"), "{}", jams.detail);
+    // Gaps that are closed over 0.8 mm at one side, where the pinion is cut away: nothing meets there.
+    let closed = "fuse(rack, move(box(100mm, 2.3mm, 0.8mm), 0mm, 7mm, 7.2mm))";
+    let narrow = "cut(gear, move(box(14mm, 14mm, 2mm), at - 7mm, -4.15mm, 7mm))";
+    let beside = jaw(closed, narrow);
+    assert_eq!(beside.status, Status::Pass, "{}", beside.detail);
+    let through = jaw(closed, "gear");
+    assert_eq!(through.status, Status::Fail, "{}", through.detail);
+    // Tooth 20 does not come to the pinion.
+    let beside = ledge(20, 0.045);
+    assert_eq!(beside.status, Status::Pass, "{}", beside.detail);
+}
+
 const TRAVEL: &str = include_str!("../../../examples/path_rail_drive.datum");
 
 // Value: protects=the teeth of a rack on a climbing bend are read where they stand; fails_when=they are looked for on a

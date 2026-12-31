@@ -4,10 +4,12 @@
 use super::flanks::Flanks;
 use super::lag::MOST_LAG;
 use super::meshing::{Meshed, Surfaces, Teeth};
+use super::parallel::Rolls;
+use super::rack_roll::{passing, Passing};
 use super::Gear;
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::discharge::Status;
-use crate::geom::{GeometryBackend, Handle};
+use crate::geom::{GeometryBackend, Handle, TriMesh};
 use crate::ir::Design;
 use crate::path_rail::seat::{RackSeat, RackTies};
 use crate::path_rail::teeth::{
@@ -66,11 +68,26 @@ pub(crate) struct Finished<'a> {
     pub(crate) mesh: Mesh<'a>,
     pub(crate) rack: RackFlanks,
     pub(crate) pinion: Flanks,
+    /// The finished parts, with the frame of the rack's path and that of the drawn gear in them.
+    pub(crate) track: (Vec<&'a TriMesh>, Transform),
+    pub(crate) cog: (&'a TriMesh, Transform),
     /// Why a further part of the rack cannot be read.
-    unread: Option<String>,
+    pub(crate) unread: Option<String>,
 }
 
 impl Finished<'_> {
+    /// All faces of the finished rack in the frame of its path.
+    pub(crate) fn rack_faces(&self) -> Vec<[[f64; 3]; 3]> {
+        let (meshes, at) = &self.track;
+        let own = at.inverse();
+        let of = |mesh: &&TriMesh| {
+            let points: Vec<[f64; 3]> = mesh.positions.iter().map(|p| own.apply(*p)).collect();
+            let corners = |tri: &[u32; 3]| tri.map(|i| points[i as usize]);
+            mesh.tris.iter().map(corners).collect::<Vec<_>>()
+        };
+        meshes.iter().flat_map(of).collect()
+    }
+
     /// How far (rad) the pinion may stand off an even turn with the way of the carriage, with its axis up to `aside` mm from
     /// where it is drawn and `more` mm (along the pitch line) besides the play.
     pub(crate) fn off(&self, (aside, more): (f64, f64)) -> f64 {
@@ -87,7 +104,7 @@ pub(crate) fn finished<'a>(
     (design, graph, drawn): (&'a Design, &AssemblyGraph, &SolveResult),
     seat: &RackSeat,
     (handles, placements): (&[Option<Handle>], &[Option<Transform>]),
-    meshes: &mut Surfaces,
+    meshes: &'a mut Surfaces,
     backend: &mut impl GeometryBackend,
 ) -> Result<Finished<'a>, String> {
     const NO_PLACE: &str = "the rack or the pinion has no place in the assembly";
@@ -99,6 +116,7 @@ pub(crate) fn finished<'a>(
             .entry(m)
             .or_insert_with(|| super::meshing::surface(handles.get(m).copied().flatten(), backend));
     }
+    let meshes = &*meshes;
     let placed = |k: usize| {
         let at = drawn.placement(on[k].0).ok_or(NO_PLACE)?;
         Ok::<_, String>(at.compose(&on[k].1))
@@ -132,6 +150,8 @@ pub(crate) fn finished<'a>(
     Ok(Finished {
         rack: laid.finished(&racks, &track_at),
         pinion: Flanks::of(&gear, cog, &cog_at),
+        track: (racks, track_at),
+        cog: (cog, cog_at),
         unread: others.filter_map(|m| m.as_ref().err()).next().cloned(),
         mesh: Mesh {
             drive,
@@ -148,13 +168,15 @@ pub(crate) fn finished<'a>(
 fn rack_teeth(
     design: &Design,
     (drive, ties): (&RackDrive, &RackTies),
-    Finished {
+    teeth: &Finished,
+) -> (Status, Option<f64>, String, f64) {
+    let Finished {
         mesh,
         rack,
         pinion,
         unread,
-    }: &Finished,
-) -> (Status, Option<f64>, String, f64) {
+        ..
+    } = teeth;
     let unknown = |why: String| (Status::Indeterminate, None, why, 0.0);
     let rail = design.mech_joints.get(ties.rail);
     let form = rail.map_or("rail", |m| m.kind.form());
@@ -169,9 +191,25 @@ fn rack_teeth(
         (at * 1e3).round() / 1e3 + 0.0
     };
     let of = if ties.on_path { "s = " } else { "" };
-    match mesh.held(way_of(ties, range), (pinion, [0.0; 2]), rack, AS_DRAWN) {
+    let shown_ends = |ends: [f64; 2]| {
+        let mut ends = ends.map(shown);
+        ends.sort_by(f64::total_cmp);
+        ends
+    };
+    let way = way_of(ties, range);
+    match mesh.held(way, (pinion, [0.0; 2]), rack, AS_DRAWN) {
         Held::Whole { ratio, lag, uneven } => {
             let play = mesh.sits.backlash.max(0.0);
+            let (early, uneven) = match passing(teeth, way) {
+                Ok((Passing::Free { early, bent }, _)) => (early, uneven.max(bent)),
+                Ok((Passing::Blocked { rolls, at }, helps)) => {
+                    let [a, b] = shown_ends(at);
+                    let place = format!("with the `{form}` between {of}{a:.3}mm and {b:.3}mm");
+                    let why = blocked(drive, (rolls, play), &place, &helps);
+                    return (Status::Fail, None, why, 0.0);
+                }
+                Err(why) => return unknown(why.into()),
+            };
             let turn = (play / drive.pitch_radius()).to_degrees();
             let ends = [range.0, range.1]
                 .map(|u| crate::mechanism::shown_value(design, ties.rail, u) + 0.0);
@@ -182,9 +220,10 @@ fn rack_teeth(
                 ),
                 false => String::new(),
             };
+            let early = super::meshing::early_tips(early);
             let said = format!(
                 "the finished teeth hold each other over the whole way ({of}{:.2}mm to {:.2}mm of the `{form}`): contact \
-                 ratio {ratio:.2}{}, {} teeth on the pinion, play {play:.3}mm (the pinion turns {turn:.2}° in it){bent}",
+                 ratio {ratio:.2}{}, {} teeth on the pinion, play {play:.3}mm (the pinion turns {turn:.2}° in it){early}{bent}",
                 ends[0],
                 ends[1],
                 super::meshing::lagging(lag, "the pinion", "less distance to the rack"),
@@ -200,8 +239,7 @@ fn rack_teeth(
                     "a part of the rack could not be read ({why}), so nobody knows whether its teeth are there"
                 ));
             }
-            let mut ends = [shown(loose.from), shown(loose.to)];
-            ends.sort_by(f64::total_cmp);
+            let ends = shown_ends([loose.from, loose.to]);
             let which = loose.short.iter().take(2).map(|short| match short {
                 Short::Rack { station, height } => format!(
                     "the rack's tooth at s = {station:.2}mm of its path would be touched {:.3}mm {} its pitch line, where \
@@ -236,4 +274,33 @@ fn rack_teeth(
             (Status::Fail, None, said, 0.0)
         }
     }
+}
+
+/// Why the outlines of a pinion and its rack do not pass each other at a `place` of the way, and what `helps`.
+fn blocked(
+    drive: &RackDrive,
+    (rolls, play): (Rolls, f64),
+    place: &str,
+    helps: &[String],
+) -> String {
+    let how = match rolls {
+        Rolls::Stuck { off } => format!(
+            "where one part pushes the other the tips of the teeth meet something end on, {off:.4}mm from their edges, beside \
+             the place where the flanks push, and the drive jams"
+        ),
+        Rolls::Full { deep } | Rolls::Free { early: deep } => format!(
+            "the teeth go {deep:.4}mm into each other beside the place where their flanks push, with the play of {play:.4}mm in \
+             equal parts on both sides"
+        ),
+    };
+    let helps = match helps.is_empty() {
+        true => format!(
+            "Take a pinion with more than {} teeth, or take away what stands out of the drawn teeth",
+            drive.teeth
+        ),
+        false => format!("Any of these is enough: {}", helps.join("; ")),
+    };
+    format!(
+        "{how}, {place}. The tips of a rack go into the roots of a pinion with few teeth where the two stand too near. {helps}"
+    )
 }
