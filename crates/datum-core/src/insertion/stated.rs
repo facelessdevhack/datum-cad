@@ -1,13 +1,88 @@
 //! A prescribed walk of the located dismantler. Indices in a bench state
 //! are the indices of the full machine, including the hardware after its parts.
 use super::*;
-use crate::ir::{Leg, ShapeId, Step};
+use crate::ir::{Leg, ShapeId, Step, StepMember};
+use crate::span::Span;
+use crate::spring_mount::Scene;
 
 pub fn applies(design: &Design, graph: &AssemblyGraph) -> bool {
     design
         .stated_orders
         .iter()
         .any(|o| graph.groups.contains(&o.root))
+}
+
+pub(crate) fn validate_steps(
+    d: &Design,
+    graph: &AssemblyGraph,
+    span: Span,
+) -> Result<(), (String, Span)> {
+    if !applies(d, graph) {
+        return Ok(());
+    }
+    let chain = crate::ride_assembly::chain_links(d, graph);
+    let mut listed = false;
+    let orders = d
+        .stated_orders
+        .iter()
+        .filter(|o| graph.groups.contains(&o.root));
+    let mut given = BTreeMap::new();
+    for step in orders.flat_map(|o| &o.members) {
+        if let StepMember::Chain(ids) = &step.member {
+            let links = chain.iter().filter_map(|l| l.first());
+            let expected = links.map(|&m| graph.parts[m].shape);
+            let mut all: BTreeSet<_> = chain
+                .iter()
+                .flatten()
+                .map(|&m| graph.parts[m].shape)
+                .collect();
+            let actual: Vec<_> = ids
+                .iter()
+                .map(|id| d.seated.get(id).copied().unwrap_or(*id))
+                .collect();
+            if listed
+                || !actual.iter().copied().take(chain.len()).eq(expected)
+                || !actual.iter().all(|id| all.remove(id))
+                || !all.is_empty()
+            {
+                return Err(("give the complete list of ride links in chain order, followed by any parts they carry".into(), step.span));
+            }
+            listed = true;
+        }
+        for &(id, at) in &step.springs {
+            if given.insert(id.0, at).is_some() {
+                return Err((format!("spring #{} occurs in two groups", id.0), at));
+            }
+        }
+    }
+    if !chain.is_empty() && !listed {
+        return Err(("give the ride's links as one list in `steps:`".into(), span));
+    }
+    let bindings = crate::spring::SpringBindings::new(d, graph);
+    for (i, site) in d.spring_sites.iter().enumerate() {
+        if matches!(bindings.resolve(site), Ok(Some(_))) {
+            if matches!(site.mount, crate::spring::SpringMount::Flexure { .. }) {
+                return Err((format!("spring #{i} is part of a living-hinge print and has no separate mounting step"), site.span));
+            }
+            if given.remove(&i).is_none() {
+                let site_id = crate::spring::SpringSiteId(i);
+                let name = graph
+                    .groups
+                    .iter()
+                    .find_map(|r| d.assembly_springs.get(r)?.get(&site_id));
+                let put =
+                    name.map_or_else(|| "its SpringSite".to_string(), |name| format!("`{name}`"));
+                return Err((format!("spring #{i} is missing from `steps:`. Put {put} immediately before the closing member"), site.span));
+            }
+        }
+    }
+    if let Some((i, at)) = given.into_iter().next() {
+        return Err((
+            format!("spring #{i} has no pair of seats in this assembly"),
+            at,
+        ));
+    }
+    Ok(())
 }
 
 struct Walk<'a, 'g, B> {
@@ -20,6 +95,10 @@ struct Walk<'a, 'g, B> {
     names: Vec<String>,
     solids: crate::mounting_pose::Solids<'g>,
     benches: Vec<(usize, bool, Vec<Entry>)>,
+    scene: Option<Scene<'a>>,
+    search: OrderSearch,
+    collars: &'a [links::Park],
+    releases: BTreeMap<usize, usize>,
 }
 
 #[derive(Clone)]
@@ -48,6 +127,8 @@ pub(super) fn check(
     geom: &LocatedGeom<'_>,
     solved: &SolveResult,
     search: OrderSearch,
+    scene: Option<Scene<'_>>,
+    collars: &[links::Park],
     backend: &mut impl GeometryBackend,
 ) -> InsertionOrder {
     let n = geom.graph.parts.len();
@@ -60,6 +141,10 @@ pub(super) fn check(
         names: crate::assembly::member_display_names(geom.design, geom.graph),
         solids: crate::mounting_pose::Solids::new(geom.design),
         benches: Vec::new(),
+        scene,
+        search,
+        collars,
+        releases: BTreeMap::new(),
         result: InsertionOrder {
             withdrawals: vec![None; n],
             withdrawal_pre: vec![None; n],
@@ -105,7 +190,7 @@ pub(super) fn check(
                 Ok(())
             }
             Job::Restore(out, id) => {
-                walk.state.settle(geom, &mut walk.judge, walk.backend);
+                walk.settle();
                 let sub = &mut walk.result.subassemblies[id];
                 let ground = sub.members.contains(&0);
                 let count = sub.members.len() - usize::from(ground);
@@ -125,7 +210,7 @@ pub(super) fn check(
             return walk.failure(why);
         }
     }
-    walk.state.settle(geom, &mut walk.judge, walk.backend);
+    walk.settle();
     let (order, hardware, _) = walk.state.mounted();
     if geom
         .hardware()
@@ -134,14 +219,62 @@ pub(super) fn check(
     {
         return unknown("a member or fastening has no step");
     }
-    walk.result.detail = order_detail(&order_excluding_ground(&order));
+    let detail = order_detail(&order_excluding_ground(&order));
+    walk.result.detail.insert_str(0, &detail);
+    if !crate::ride_assembly::chain_links(geom.design, geom.graph).is_empty()
+        && walk.result.chain_ways.is_empty()
+    {
+        return unknown("the chain has no verified mounting step");
+    }
+    if let Some(scene) = &walk.scene {
+        let steps = &mut walk.result.spring_steps;
+        if steps.len() != scene.site_count() {
+            return unknown("a spring has no verified mounting step");
+        }
+        steps.reverse();
+        finish_holds(steps, &walk.releases, &order, &mut walk.result.detail);
+    }
     walk.result.order = order;
     walk.result.hardware = hardware;
     walk.result
 }
 
+fn hardware_way(
+    g: &LocatedGeom<'_>,
+    scene: Option<&Scene<'_>>,
+    judge: &mut Judge,
+    backend: &mut impl GeometryBackend,
+    h: usize,
+    present: &[bool],
+) -> Result<Option<usize>, crate::Diagnostic> {
+    let Some(scene) = scene.filter(|s| !s.standing_springs(present).is_empty()) else {
+        return Ok(judge.first_clear(g, backend, h, present));
+    };
+    let there = g.with_own_reference(h, present);
+    for (k, way) in g.cands[h].iter().enumerate() {
+        if g.item(h).is_some_and(|item| item.goes_off_along(way))
+            && judge.along(g, backend, (h, k), &there) == Status::Pass
+        {
+            scene.hardware_way_in(backend, present, h - g.graph.parts.len())?;
+            return Ok(Some(k));
+        }
+    }
+    Ok(None)
+}
+
+enum Obstruction {
+    Rigid(rigid_path::Stop),
+    Spring(Failure),
+}
+
+impl From<rigid_path::Stop> for Obstruction {
+    fn from(stop: rigid_path::Stop) -> Self {
+        Self::Rigid(stop)
+    }
+}
+
 struct Failure {
-    at: Option<(usize, Step)>,
+    at: Option<(usize, Span)>,
     detail: String,
     blocked: bool,
 }
@@ -154,14 +287,21 @@ fn missing(why: &str) -> Failure {
 }
 
 impl<B: GeometryBackend> Walk<'_, '_, B> {
+    fn settle(&mut self) {
+        // A fastening must stay at the state where its spring clearance and release were checked.
+        if self.scene.is_none() {
+            self.state.settle(self.geom, &mut self.judge, self.backend);
+        }
+    }
+
     fn failure(&self, why: Failure) -> InsertionOrder {
-        let Some((m, step)) = why.at else {
+        let Some((m, span)) = why.at else {
             return unknown(&why.detail);
         };
         if !why.blocked {
             return unknown(&why.detail);
         }
-        let d = crate::Diagnostic::error(&why.detail, step.span).with_code("E0615");
+        let d = crate::Diagnostic::error(&why.detail, span).with_code("E0615");
         InsertionOrder {
             outcome: OrderOutcome::StatedBlocked,
             detail: why.detail,
@@ -180,7 +320,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
             || entries.iter().any(|e| {
                 e.members.len() != 1
                     || !advanced::plain(g, e.members[0])
-                    || g.design.manufacturing.assemblies.contains(&e.step.member)
+                    || !matches!(e.step.member, StepMember::Part(id) if !g.design.manufacturing.assemblies.contains(&id))
             })
             || g.graph.edges.iter().any(|e| {
                 self.state.present[e.a]
@@ -255,7 +395,8 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 .inputs
                 .iter()
                 .map(|&member| Step {
-                    member,
+                    member: StepMember::Part(member),
+                    springs: vec![],
                     legs: vec![],
                     span: shape.span,
                 })
@@ -263,9 +404,16 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         };
         let mut entries = Vec::new();
         let mut seen = BTreeSet::new();
-        for (number, step) in steps.into_iter().enumerate() {
+        let mut next = 0;
+        for step in steps {
+            let number = next + step.springs.len();
+            next = number + 1;
             let mut members = Vec::new();
-            for id in crate::assembly::leaf_members(d, step.member) {
+            let leaves = match &step.member {
+                StepMember::Part(id) => crate::assembly::leaf_members(d, *id),
+                StepMember::Chain(links) => links.clone(),
+            };
+            for id in leaves {
                 let built = d.seated.get(&id).copied().unwrap_or(id);
                 let Some(m) = g.graph.parts.iter().position(|p| p.shape == built) else {
                     return Err(missing("member has no solved position"));
@@ -276,7 +424,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 if m == 0 || g.aboard.has_a_step(m) {
                     members.push(m);
                 } else if !step.legs.is_empty()
-                    && !d.manufacturing.assemblies.contains(&step.member)
+                    && matches!(step.member, StepMember::Part(id) if !d.manufacturing.assemblies.contains(&id))
                 {
                     return Err(missing(
                         "a member carried with another part cannot take a separate way",
@@ -295,9 +443,25 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
             return Err(missing("no ground part"));
         };
         if let Some(id) = parent {
-            if !OrderPolicy::skip(d, g.graph) && self.repeat_bench(id, &entries, plan.is_some()) {
+            if self.scene.is_none()
+                && !OrderPolicy::skip(d, g.graph)
+                && self.repeat_bench(id, &entries, plan.is_some())
+            {
                 return Ok(());
             }
+        }
+        if plan.is_none()
+            && self.scene.as_ref().is_some_and(|s| {
+                self.state
+                    .present
+                    .iter()
+                    .enumerate()
+                    .any(|(m, &there)| there && s.installs(m))
+            })
+        {
+            return Err(missing(
+                "state the order of the group containing the spring seats",
+            ));
         }
         if plan.is_none()
             && entries.len() > 1
@@ -363,20 +527,36 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
     ) -> Result<(), Failure> {
         let g = self.geom;
         let m = entry.members[0];
-        let group = g
-            .design
-            .manufacturing
-            .assemblies
-            .contains(&entry.step.member);
+        let StepMember::Part(part) = entry.step.member else {
+            return self.chain(&entry, parent);
+        };
+        let group = g.design.manufacturing.assemblies.contains(&part);
+        let full = self.scene.as_ref().map(|_| self.state.present.clone());
         let held = if group {
             g.holding(&entry.members, &self.state.present)
         } else {
             g.fittings(m, &self.state.present)
         };
-        let unfasten = hardware::take_off(held, &self.state.present, &mut |h, left| {
-            self.judge.first_clear(g, self.backend, h, left)
-        });
+        let mut spring_issue = None;
+        let mut way = |h, left: &[bool]| match hardware_way(
+            g,
+            self.scene.as_ref(),
+            &mut self.judge,
+            self.backend,
+            h,
+            left,
+        ) {
+            Ok(k) => k,
+            Err(d) => {
+                spring_issue = Some(d);
+                None
+            }
+        };
+        let unfasten = hardware::take_off(held, &self.state.present, &mut way);
         let Some((first, _)) = unfasten else {
+            if let Some(d) = spring_issue {
+                return Err(self.spring_failure(&entry, d));
+            }
             let stuck = stuck_hardware(g, &mut self.judge, self.backend, &self.state.present);
             let why = stuck
                 .first()
@@ -385,7 +565,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 != Status::Indeterminate
                 && !stuck.is_empty();
             return Err(Failure {
-                at: Some((m, entry.step)),
+                at: Some((m, entry.step.span)),
                 detail: format!("step {} for {}: {why}", entry.number, self.names[m]),
                 blocked: fail,
             });
@@ -402,9 +582,14 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         if entry.number != 0 {
             let began = std::time::Instant::now();
             let mut tried = 1;
+            if let Some(scene) = &self.scene {
+                self.check_sites(scene, &entry, &unit, group)?;
+            }
             let mut result = self.motion(&entry, &unit);
             for _ in 0..g.items.len() {
-                let Err(stop) = &result else { break };
+                let Err(Obstruction::Rigid(stop)) = &result else {
+                    break;
+                };
                 let Some(h) = stop
                     .other
                     .and_then(|h| g.whose(h))
@@ -412,9 +597,15 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 else {
                     break;
                 };
-                let Some(k) = self
-                    .judge
-                    .first_clear(g, self.backend, h, &self.state.present)
+                let Some(k) = hardware_way(
+                    g,
+                    self.scene.as_ref(),
+                    &mut self.judge,
+                    self.backend,
+                    h,
+                    &self.state.present,
+                )
+                .map_err(|d| self.spring_failure(&entry, d))?
                 else {
                     break;
                 };
@@ -436,7 +627,8 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                     way = k;
                     path = p;
                 }
-                Err(stop) => {
+                Err(Obstruction::Spring(why)) => return Err(why),
+                Err(Obstruction::Rigid(stop)) => {
                     let other = stop
                         .other
                         .and_then(|h| g.whose(h))
@@ -455,15 +647,27 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                         stop.distance
                     );
                     return Err(Failure {
-                        at: Some((m, entry.step)),
+                        at: Some((m, entry.step.span)),
                         detail,
                         blocked: stop.blocked,
                     });
                 }
             }
         }
+        if let (Some(scene), Some(full)) = (&self.scene, full) {
+            let mut before = self.state.present.clone();
+            for &x in &unit {
+                before[x] = false;
+            }
+            let released = scene
+                .hold_transition(&full, &before)
+                .map_err(|d| self.spring_failure(&entry, d))?;
+            for site in released {
+                self.releases.insert(site, m);
+            }
+        }
         if group {
-            self.state.settle(g, &mut self.judge, self.backend);
+            self.settle();
             let id = self.result.subassemblies.len();
             self.result.subassemblies.push(Subassembly {
                 members: entry.members,
@@ -478,7 +682,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 self.state.present[x] = true;
             }
             jobs.push(Job::Restore(outside, id));
-            jobs.push(Job::Scope(entry.step.member, Some(id)));
+            jobs.push(Job::Scope(part, Some(id)));
         } else {
             if entry.members.len() != 1 {
                 return Err(missing("a compound solid has more than one mounting step"));
@@ -496,6 +700,85 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         Ok(())
     }
 
+    fn chain(&mut self, entry: &Entry, parent: Option<usize>) -> Result<(), Failure> {
+        let g = self.geom;
+        let m = entry.members[0];
+        let fail = |detail: String, blocked| Failure {
+            at: Some((m, entry.step.span)),
+            detail: format!("step {} for the chain: {detail}", entry.number),
+            blocked,
+        };
+        let setups = crate::ride::setups(g.design, g.graph);
+        let [Ok(ride)] = setups.as_slice() else {
+            return Err(fail("cannot identify the ride".into(), false));
+        };
+        if !self.state.present[ride.track_member] {
+            return Err(fail(
+                format!(
+                    "the track {} must be in first",
+                    self.names[ride.track_member]
+                ),
+                true,
+            ));
+        }
+        let links = crate::ride_assembly::chain_links(g.design, g.graph);
+        if !links.iter().flatten().all(|&x| self.state.present[x]) {
+            return Err(fail("a link or load is missing".into(), false));
+        }
+        self.settle();
+        let present = self.state.present.clone();
+        let mut bench = ChainBench::default();
+        let mut table = g.clone();
+        bench.take_chain(
+            (&mut table, self.solved),
+            (&mut self.judge, self.search, false),
+            self.backend,
+            &mut self.state,
+            (&links, self.collars),
+            (
+                &mut self.result.withdrawals,
+                &mut self.result.withdrawal_pre,
+            ),
+        );
+        if let Some((status, why)) = bench.shut_in.first() {
+            return Err(fail(why.clone(), *status == Status::Fail));
+        }
+        if let Some((status, hardware)) = bench.stuck.first() {
+            return Err(fail(hardware.why.clone(), *status == Status::Fail));
+        }
+        let (checked, last) = chain_assemblies(
+            &table,
+            self.solved,
+            (&g.seated.0, &bench.loads),
+            Some(&present),
+            &mut self.judge,
+            self.backend,
+        )
+        .map_err(|why| fail(why.message, false))?;
+        let [ca] = checked.as_slice() else {
+            return Err(fail("the ride could not be measured".into(), false));
+        };
+        let summary = ca.summary(&self.names);
+        if ca.status() != Status::Pass {
+            return Err(fail(summary, ca.status() == Status::Fail));
+        }
+        let Some(mut way) = ca.way.clone() else {
+            return Err(fail("the chain's path could not be measured".into(), false));
+        };
+        if let Some(on) = bench.loads.get(&ca.ride) {
+            way.loaded.clone_from(&on.first);
+        }
+        for (h, k) in last {
+            self.state.take_after_chain(g, h, k, parent.is_some());
+        }
+        self.result.chain_ways.push(way);
+        self.result.detail.push_str(&format!("; {summary}"));
+        self.result.rigid_paths.extend(bench.paths);
+        self.result.subassemblies.extend(bench.groups);
+        self.settle();
+        Ok(())
+    }
+
     fn hardware(&mut self, h: usize, k: usize, parent: Option<usize>) {
         if parent.is_some() {
             self.state.take_bench_hardware(self.geom, h, k, 0);
@@ -504,15 +787,106 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         }
     }
 
+    fn check_sites(
+        &self,
+        scene: &Scene<'_>,
+        entry: &Entry,
+        unit: &[usize],
+        group: bool,
+    ) -> Result<(), Failure> {
+        let m = entry.members[0];
+        let present = &self.state.present;
+        let mut before = present.clone();
+        for &x in unit {
+            before[x] = false;
+        }
+        let sites = scene.closing_sites(&before, present);
+        let named = &entry.step.springs;
+        let wrong = named
+            .iter()
+            .enumerate()
+            .find(|(_, (id, _))| !sites.contains(&id.0));
+        if let Some((i, (id, at))) = wrong {
+            return Err(Failure {
+                        at: Some((m, *at)),
+                        detail: format!("step {}: spring #{} cannot be installed here. {} is not its closing member at this step",
+                            entry.number - named.len() + i, id.0, self.names[m]),
+                        blocked: true,
+                    });
+        }
+        if let Some(site) = sites
+            .iter()
+            .find(|&&site| !named.iter().any(|(id, _)| id.0 == site))
+        {
+            return Err(Failure {
+                at: Some((m, entry.step.span)),
+                detail: format!(
+                    "step {}: spring #{site} must be seated immediately before {}",
+                    entry.number, self.names[m]
+                ),
+                blocked: true,
+            });
+        }
+        if (group || !entry.step.legs.is_empty() || unit.len() > 1)
+            && !scene.springs_unchanged(present, &before)
+        {
+            return Err(missing(
+                "a spring closure needs a single closing member on a straight approach",
+            ));
+        }
+        if let Some(site) = scene.installed_coil_guided_by(present, m) {
+            return Err(missing(&format!(
+                "step {}: {} guides spring #{site} and must be in before its closing member",
+                entry.number, self.names[m]
+            )));
+        }
+        Ok(())
+    }
+
+    fn spring_failure(&self, e: &Entry, d: crate::Diagnostic) -> Failure {
+        let m = e.members[0];
+        let spring = e.step.springs.iter().enumerate().find(|(_, (id, _))| {
+            self.geom
+                .design
+                .spring_sites
+                .get(id.0)
+                .is_some_and(|site| site.span == d.span)
+        });
+        let (number, span) = spring.map_or((e.number, e.step.span), |(i, (_, at))| {
+            (e.number - e.step.springs.len() + i, *at)
+        });
+        let mut detail = format!("step {number} for {}: ", self.names[m]);
+        if let Some((_, (id, _))) = spring {
+            if !d.message.starts_with("spring #") {
+                detail.push_str(&format!("spring #{}: ", id.0));
+            }
+        }
+        detail.push_str(&d.message);
+        Failure {
+            at: Some((m, span)),
+            detail,
+            blocked: d.severity == crate::diag::Severity::Error,
+        }
+    }
+
     fn motion(
         &mut self,
         e: &Entry,
         unit: &[usize],
-    ) -> Result<(Option<usize>, Option<RigidPath>), rigid_path::Stop> {
+    ) -> Result<(Option<usize>, Option<RigidPath>), Obstruction> {
         let g = self.geom;
         let m = e.members[0];
         let legs = &e.step.legs;
         let present = &self.state.present;
+        let active = self
+            .scene
+            .as_ref()
+            .filter(|s| !s.standing_springs(present).is_empty());
+        if active.is_some() && e.members.len() == 1 && !advanced::plain(g, m) {
+            return Err(Obstruction::Spring(missing(
+                "cannot bound this joint motion past the springs",
+            )));
+        }
         let special = g.graph.edges.iter().filter(|edge| {
             present[edge.a] && present[edge.b] && (unit.contains(&edge.a) != unit.contains(&edge.b))
         });
@@ -523,6 +897,11 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
             screw |= kind.screw().is_some();
             retained |= kind.joint().is_some() || kind.lock().is_some();
             if matches!(kind, ConnectorKind::PathRail { .. }) {
+                if active.is_some() {
+                    return Err(Obstruction::Spring(missing(
+                        "cannot bound threading past the springs",
+                    )));
+                }
                 let thread = threading::thread_member(
                     g,
                     self.solved,
@@ -571,7 +950,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                         return Ok((None, path));
                     }
                 }
-                return Err(Default::default());
+                return Err(rigid_path::Stop::default().into());
             }
         }
         let helical = teeth::helical(g.design, g.graph);
@@ -579,9 +958,55 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
         let joint = screw || retained || (e.members.len() == 1 && !advanced::plain(g, m));
         if e.members.len() == 1 && (legs.is_empty() || joint) {
             let mut status = Status::Fail;
+            let mut refused = None;
             for k in 0..g.cands[m].len() {
                 let st = self.judge.along(g, self.backend, (m, k), present);
-                if st == Status::Pass {
+                let hub = active.is_some_and(|s| unit.len() == 1 && s.torsion_hub(present, m));
+                if st == Status::Pass || hub {
+                    if let Some(scene) = active {
+                        let c = g.cands[m][k];
+                        let mark = self.backend.arena_mark();
+                        let result = spring_transition(
+                            scene,
+                            self.backend,
+                            (&g.to_pass(m, present), present),
+                            (m, &g.along(m, present)),
+                            c,
+                            st == Status::Pass,
+                            e.step.span,
+                        );
+                        self.backend
+                            .arena_truncate(mark)
+                            .map_err(|e| Obstruction::Spring(missing(&e.message)))?;
+                        match result {
+                            Ok(mut actions) => {
+                                let named = &e.step.springs;
+                                if actions.len() != named.len()
+                                    || actions
+                                        .iter()
+                                        .any(|s| !named.iter().any(|(id, _)| s.site == id.0))
+                                {
+                                    return Err(Obstruction::Spring(missing(
+                                        "could not match the stated spring actions",
+                                    )));
+                                }
+                                actions.sort_by_key(|s| {
+                                    named.iter().position(|(id, _)| id.0 == s.site)
+                                });
+                                self.result.spring_steps.extend(actions.into_iter().rev());
+                            }
+                            Err(d) => {
+                                let why = self.spring_failure(e, d);
+                                if refused
+                                    .as_ref()
+                                    .is_none_or(|old: &Failure| why.blocked && !old.blocked)
+                                {
+                                    refused = Some(why);
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     if legs.is_empty() {
                         return Ok((Some(k), None));
                     }
@@ -610,9 +1035,13 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                         .map(|mut p| {
                             p.threaded_lead = screw;
                             (Some(k), Some(p))
-                        });
+                        })
+                        .map_err(Into::into);
                 }
                 status = better(status, st);
+            }
+            if let Some(why) = refused {
+                return Err(Obstruction::Spring(why));
             }
             if gears.is_empty() || joint {
                 if !joint && status == Status::Fail {
@@ -623,7 +1052,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                         };
                         if let Err(stop) = self.path(unit, &[leg], None, None) {
                             if stop.blocked {
-                                return Err(stop);
+                                return Err(stop.into());
                             }
                         }
                     }
@@ -637,11 +1066,12 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                     leg: 1,
                     distance: far.map_or(0., |p| p.0),
                     blocked: status == Status::Fail,
-                });
+                }
+                .into());
             }
         }
         if joint {
-            return Err(Default::default());
+            return Err(rigid_path::Stop::default().into());
         }
         let mut failed = None;
         for screw in &gears {
@@ -651,10 +1081,10 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
             }
         }
         if let Some(s) = failed {
-            return Err(s);
+            return Err(s.into());
         }
         if !legs.is_empty() {
-            return self.path(unit, legs, None, None).map(|p| (None, Some(p)));
+            return Ok((None, Some(self.path(unit, legs, None, None)?)));
         }
         let mut fail = None;
         for &x in &e.members {
@@ -673,7 +1103,7 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
                 }
             }
         }
-        Err(fail.unwrap_or_default())
+        Err(fail.unwrap_or_default().into())
     }
 
     fn path(
@@ -700,7 +1130,10 @@ impl<B: GeometryBackend> Walk<'_, '_, B> {
             moving: &moving,
             fixed: &fixed,
             shares: &|m, o| g.shares_of(m, o),
-            envelopes: &[],
+            envelopes: &self
+                .scene
+                .as_ref()
+                .map_or_else(Vec::new, |s| s.departure_spring_bounds(&self.state.present)),
             joints: &[],
             pivot,
             preferred: &[],

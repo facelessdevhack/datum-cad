@@ -948,7 +948,14 @@ impl<'a> Writer<'a> {
         // before what goes in after it.
         let last = self.order.maneuvers.len();
         let end = self.order.order.len().saturating_sub(1);
-        let chained = !self.links.is_empty();
+        let chain_at = if crate::insertion::has_stated_order(self.design, self.graph) {
+            self.lines
+                .iter()
+                .find(|line| matches!(line.kind, LineKind::Chain))
+                .map(|line| line.at)
+        } else {
+            (!self.links.is_empty()).then_some(end)
+        };
         let fastened = self.fastening.iter();
         let later = fastened.filter(|f| f.holds.iter().any(|&m| self.loaded_later(m)));
         let later: Vec<usize> = later.map(|f| f.number).collect();
@@ -963,7 +970,7 @@ impl<'a> Writer<'a> {
                 LineKind::Snapped => (0, 1),
                 LineKind::IntoPlace { displaced: None } => (4, 0),
                 LineKind::Hardware { .. } | LineKind::IntoPlace { .. }
-                    if chained && line.at == end =>
+                    if chain_at == Some(line.at) =>
                 {
                     (3, 0)
                 }

@@ -3113,7 +3113,11 @@ pub fn check_threading<B: GeometryBackend>(
                     .is_some_and(|c| c.kind.ride().is_none())
         })
     };
+    let stated = crate::insertion::has_stated_order(design, graph);
     let structure: Vec<usize> = (0..nm)
+        .filter(|&m| {
+            !stated || crate::geom::placement_of(&fitted.members, graph.parts[m].shape).is_some()
+        })
         .filter(|&m| {
             matches!(
                 carriers[m],

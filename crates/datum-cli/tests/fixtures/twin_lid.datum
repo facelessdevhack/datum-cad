@@ -1,0 +1,41 @@
+
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let rod_a = move(cylinder(16.3mm, 14mm, datum_z()), 15mm, 15mm, 3mm);
+    let rod_b = move(cylinder(16.3mm, 14mm, datum_z()), 47mm, 15mm, 3mm);
+    let base = fuse(move(box(36mm, 40mm, 3mm), 0mm, -10mm, 0mm), rod_a);
+    let stand = fuse(move(box(25mm, 40mm, 3mm), 37mm, -10mm, 0mm), rod_b);
+    let bore_a = move(cylinder(17mm, 4mm, datum_z()), 15mm, 15mm, 0mm);
+    let bore_b = move(cylinder(17mm, 4mm, datum_z()), 47mm, 15mm, 0mm);
+    let bush1 = move(cylinder(5mm, 4mm, datum_z()), 31mm, 6mm, -0.5mm);
+    let bush2 = move(cylinder(5mm, 4mm, datum_z()), 31mm, 24mm, -0.5mm);
+    let lid = cut(cut(cut(cut(box(62mm, 30mm, 3mm), bore_a), bore_b), bush1), bush2);
+    let coil = printed_coil(20mm, 3mm, 1.2mm, 14mm, 5, pla, (0, 0, 1));
+    spring(provide(base.seat, Seat { d: 20mm }, rod_a), provide(lid.seat_a, Seat { d: 20mm }, bore_a), coil,
+           spring_rod(provide(base.rod, Seat { d: 16.3mm }, rod_a), 0.6mm));
+    spring(provide(stand.seat, Seat { d: 20mm }, rod_b), provide(lid.seat_b, Seat { d: 20mm }, bore_b), coil,
+           spring_rod(provide(stand.rod, Seat { d: 16.3mm }, rod_b), 0.6mm));
+    let pin1 = move(cylinder(4mm, 16mm, datum_z()), 31mm, 6mm, 3mm);
+    let pin2 = move(cylinder(4mm, 16mm, datum_z()), 31mm, 24mm, 3mm);
+    let keeper1 = fuse(pin1, move(cylinder(8mm, 4mm, datum_z()), 31mm, 6mm, 18mm));
+    let keeper2 = fuse(pin2, move(cylinder(8mm, 4mm, datum_z()), 31mm, 24mm, 18mm));
+    let foot1 = move(cylinder(1mm, 1mm, datum_z()), 31mm, 6mm, 3mm);
+    let foot2 = move(cylinder(1mm, 1mm, datum_z()), 31mm, 24mm, 3mm);
+    glue(provide(base.keeper1, Seat { d: 1mm }, foot1), provide(keeper1.base, Seat { d: 1mm }, foot1));
+    glue(provide(base.keeper2, Seat { d: 1mm }, foot2), provide(keeper2.base, Seat { d: 1mm }, foot2));
+    let sleeve1 = move(cylinder(5mm, 15.5mm, datum_z()), 31mm, 6mm, -12mm);
+    let sleeve2 = move(cylinder(5mm, 15.5mm, datum_z()), 31mm, 24mm, -12mm);
+    slide(provide(keeper1.guide, Seat { d: 4mm }, pin1), provide(lid.bush1, Seat { d: 5mm }, sleeve1),
+          -2mm, 0mm, 0mm);
+    slide(provide(keeper2.guide, Seat { d: 4mm }, pin2), provide(lid.bush2, Seat { d: 5mm }, sleeve2),
+          -2mm, 0mm);
+    // the clamp bonds the stand to the base, its arm over the lid and the keepers: it goes in last
+    let clamp = fuse(move(box(30mm, 6mm, 3mm), 20mm, -9mm, 3mm), move(box(6mm, 6mm, 20mm), 28mm, -9mm, 3mm),
+                     move(box(6mm, 38mm, 3mm), 28mm, -9mm, 23mm));
+    let dot1 = move(cylinder(1mm, 1mm, datum_z()), 25mm, -6mm, 3mm);
+    let dot2 = move(cylinder(1mm, 1mm, datum_z()), 45mm, -6mm, 3mm);
+    glue(provide(base.clamp, Seat { d: 1mm }, dot1), provide(clamp.base, Seat { d: 1mm }, dot1));
+    glue(provide(clamp.stand, Seat { d: 1mm }, dot2), provide(stand.clamp, Seat { d: 1mm }, dot2));
+    emit assembly(base, stand, lid, keeper1, keeper2, clamp);
+}

@@ -506,6 +506,7 @@ impl GeneralInstalled {
                 true,
             ));
         }
+        let mut obstacle = None;
         let measured = (|| {
             // The finished first and second supports are planes of contact.
             // During closure the stock remains between those planes. Check the
@@ -537,6 +538,7 @@ impl GeneralInstalled {
                         || overlap(backend, entry, member.handle)?
                 };
                 if hits {
+                    obstacle = Some(i);
                     return Ok(Some(format!("installation envelope meets member #{i}")));
                 }
             }
@@ -573,7 +575,13 @@ impl GeneralInstalled {
         })()
         .map_err(|e: GeometryError| fail(e.message, false))?;
         if let Some(why) = measured {
-            return Err(fail(why, false));
+            let d = fail(why, false);
+            return Err(match obstacle {
+                Some(i) if crate::insertion::has_stated_order(scene.design, scene.graph) => {
+                    scene.member_label(d, i)
+                }
+                _ => d,
+            });
         }
         Ok(self.step(action, moving, scale(up, -1.0), stroke, peak))
     }

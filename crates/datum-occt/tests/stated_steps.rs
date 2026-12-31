@@ -221,3 +221,182 @@ fn only_the_bench_reaches_the_inner_bolts() {
     let (bad, text) = check(&BOLTS.replace("base, plate, lid", "lid,steps:[base,plate]"));
     assert!(!bad.is_ordered(), "{text}");
 }
+
+#[test]
+fn stated_twin_lid_is_released_once_after_the_clamp() {
+    let source = include_str!("../../datum-cli/tests/fixtures/twin_lid.datum")
+        .replace("spring(provide(base", "let left = spring(provide(base")
+        .replace("spring(provide(stand", "let right = spring(provide(stand")
+        .replace(
+            "base, stand, lid, keeper1, keeper2, clamp);",
+            "base, steps: [stand, right, left, lid, keeper1, keeper2, clamp]);",
+        );
+    let (order, text) = check(&source);
+    assert!(order.is_ordered(), "{text}");
+    assert_eq!(
+        text.matches("HOLD `lid` there until `clamp` is in (step 8)")
+            .count(),
+        2,
+        "{text}"
+    );
+    assert!(
+        text.contains("3. Seat spring #1 on `stand`")
+            && text.contains("4. Seat spring #0 on `base`"),
+        "{text}"
+    );
+    assert_eq!(text.matches("Release the hold on").count(), 1, "{text}");
+    assert!(
+        text.contains("9. Release the hold on `lid`: with `clamp` in"),
+        "{text}"
+    );
+}
+
+#[test]
+fn relaxed_spring_entry_names_the_step_and_obstacle() {
+    // The lip at z=49 is above the relaxed coil (4 + 38 = 42 mm).
+    // Only the sliding coil meets it. The lid has a notch under the lip.
+    let src = include_str!("../../../examples/compression_spring.datum")
+        .replace(
+            "post, pin);",
+            "post, pin, move(box(2mm,8mm,50mm),0mm,8mm,3mm), move(box(5mm,8mm,4mm),1mm,8mm,49mm));",
+        )
+        .replace(
+            "let cap = cut(box(48mm, 24mm, 4mm), hole);",
+            "let cap = cut(cut(box(48mm,24mm,4mm),hole),move(box(8mm,10mm,6mm),-1mm,7mm,-1mm));",
+        )
+        .replace("assembly(base, cap)", "assembly(base, steps: [bias, cap])");
+    let (order, text) = check(&src);
+    assert_eq!(
+        order.outcome,
+        insertion::OrderOutcome::StatedBlocked,
+        "{text}"
+    );
+    for expected in ["step 1", "spring #0", "base", "relaxed spring entry"] {
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+fn covered_chain(entries: &str) -> String {
+    // At z=30 the cover is above the closed chain. Its post stands
+    // outside the stadium, on the corner of the track plate.
+    include_str!("../../../examples/stand_in_chain.datum").replace(
+        "let chain = assembly(track, post, a0, b1, a2, b3, a4, b5, a6, b7);",
+        &format!("let links = [a0, b1, a2, b3, a4, b5, a6, b7];
+    let floor = -(4mm + j.receiver_bottom) - 4.5mm;
+    let foot = move(box(4mm, 4mm, 30mm - floor), 54mm, 40mm, floor);
+    let cover = fuse(foot, move(box(120mm,90mm,2mm),-60mm,-45mm,30mm));
+    let seat = move(cylinder(1mm,1mm,datum_z()),56mm,42mm,floor);
+    glue(provide(track.top, Seat {{ d: 1mm }}, seat), provide(cover.mount, Seat {{ d: 1mm }}, seat));
+    let chain = assembly(track, steps: [post, {entries}]);"))
+}
+
+#[test]
+fn chain_before_cover() {
+    let (order, text) = check(&covered_chain("links, cover"));
+    assert!(order.is_ordered(), "{text}");
+    assert!(
+        text.find("Snap the 8 links").expect("snap")
+            < text.find("that closes the chain").expect("close")
+    );
+    assert!(
+        text.find("that closes the chain").expect("close")
+            < text.find("Bond `cover`").expect("cover"),
+        "{text}"
+    );
+}
+
+#[test]
+fn cover_before_chain() {
+    let (order, text) = check(&covered_chain("cover, links"));
+    assert_eq!(
+        order.outcome,
+        insertion::OrderOutcome::StatedBlocked,
+        "{text}"
+    );
+    for expected in ["step 3", "chain", "cover"] {
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[test]
+fn a_later_way_must_clear_the_finished_chain() {
+    // At the middle of the stadium the tab can stand between the two runs,
+    // but its approach from -Y must cross the lower one.
+    let src = covered_chain("links, way(cover, (0mm, 10mm, 0mm))")
+        .replace(
+            "let foot = move(box(4mm, 4mm, 30mm - floor), 54mm, 40mm, floor);",
+            "let foot = move(box(4mm,4mm,10mm - floor), -2mm,-2mm,floor);",
+        )
+        .replace(
+            "fuse(foot, move(box(120mm,90mm,2mm),-60mm,-45mm,30mm))",
+            "foot",
+        )
+        .replace("56mm,42mm,floor", "0mm,0mm,floor");
+    let (order, text) = check(&src);
+    assert_eq!(
+        order.outcome,
+        insertion::OrderOutcome::StatedBlocked,
+        "{text}"
+    );
+    assert!(
+        text.contains("step 3") && text.contains("cover") && text.contains("links"),
+        "{text}"
+    );
+}
+
+fn paste_found(source: &str, members: &str, includes: &str) {
+    let r = pipeline::compile(source);
+    let design = r.design.expect("design");
+    let graph = assembly::build_graph_for(&design, r.emits[0].shape.expect("shape"));
+    let solved = assembly::solve(&design, &graph);
+    let found = insertion::solve_order(&design, &graph, &solved, &mut OcctBackend::new());
+    assert!(found.is_ordered(), "{}", found.detail);
+    let map = datum_core::diag::SourceMap::single("machine.datum", source);
+    let line = mounting::suggested_steps(&design, &graph, &found, &map).expect("steps");
+    assert!(
+        line.starts_with("steps: [") && line.contains(includes),
+        "{line}"
+    );
+    let stated = source.replace(&format!(", {members});"), &format!(", {line});"));
+    assert_ne!(source, stated);
+    let (checked, text) = check(&stated);
+    assert!(checked.is_ordered(), "{line}: {text}");
+    let plain = mounting::instructions(&design, &graph, &solved, &found).render();
+    assert_eq!(text, plain, "{line}");
+}
+
+#[test]
+fn paste_compression() {
+    paste_found(
+        include_str!("../../../examples/compression_spring.datum"),
+        "cap",
+        "bias, cap",
+    );
+}
+
+#[test]
+fn paste_plunger() {
+    paste_found(
+        include_str!("../../../examples/spring_plunger.datum"),
+        "moving, cap",
+        "bias, moving",
+    );
+}
+
+#[test]
+fn paste_torsion() {
+    paste_found(
+        include_str!("../../../examples/torsion_spring.datum"),
+        "flap, roof_a, floor_b, cap, stop, cheek_a",
+        "bias, flap",
+    );
+}
+
+#[test]
+fn paste_chain() {
+    paste_found(
+        include_str!("../../../examples/stand_in_chain.datum"),
+        "post, a0, b1, a2, b3, a4, b5, a6, b7",
+        "[a0, b1, a2, b3, a4, b5, a6, b7]",
+    );
+}

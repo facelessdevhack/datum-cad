@@ -46,14 +46,8 @@ pub fn suggested_steps(
             step.max(1)
         ))
     };
-    if let Some(s) = order.spring_steps.first() {
-        return reason(
-            order.order.iter().position(|&x| x == s.closer).unwrap_or(1),
-            "spring",
-        );
-    }
-    if !order.chain_ways.is_empty() {
-        return reason(order.order.len(), "chain");
+    if !order.carries.is_empty() {
+        return reason(1, "the closing member rides in on its guides");
     }
     if let Some(m) = order.maneuvers.first() {
         return reason(
@@ -92,10 +86,29 @@ pub fn suggested_steps(
             args.insert(m, (name.clone(), members.clone()));
         }
     }
+    let chain = crate::ride_assembly::chain_links(d, graph);
+    let links = chain.iter().filter_map(|group| group.first().copied());
+    let loads = chain.iter().flat_map(|group| group.iter().skip(1).copied());
+    let chain: Vec<_> = links.chain(loads).collect();
     let mut steps = Vec::new();
     let mut used = std::collections::BTreeSet::new();
     for (at, &m) in order.order.iter().enumerate() {
         if used.contains(&m) {
+            continue;
+        }
+        if chain.contains(&m) {
+            let names: Option<Vec<_>> = chain
+                .iter()
+                .map(|x| {
+                    let (name, members) = args.get(x)?;
+                    (members.len() == 1).then_some(name.as_str())
+                })
+                .collect();
+            let Some(names) = names else {
+                return reason(at, "give each link and load its own source binding");
+            };
+            steps.push(format!("[{}]", names.join(", ")));
+            used.extend(chain.iter().copied());
             continue;
         }
         let Some((name, members)) = args.get(&m) else {
@@ -118,6 +131,20 @@ pub fn suggested_steps(
         used.extend(members.iter().copied());
         if at == 0 {
             continue;
+        }
+        for spring in order.spring_steps.iter().filter(|s| s.closer == m) {
+            let site = crate::spring::SpringSiteId(spring.site);
+            let Some(binding) = d
+                .assembly_springs
+                .get(&root)
+                .and_then(|sites| sites.get(&site))
+            else {
+                return reason(
+                    at,
+                    &format!("give spring #{} a source binding", spring.site),
+                );
+            };
+            steps.push(binding.clone());
         }
         if order.fastener_paths.contains_key(&m) {
             return reason(at, "a printed screw is tilted");

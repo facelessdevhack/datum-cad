@@ -81,7 +81,7 @@ fn only_stated_orders_appear_in_dumps() {
 }
 
 #[test]
-fn no_spring_or_chain_yet() {
+fn missing_spring_or_separate_links_are_rejected() {
     for s in [
         include_str!("../../datum-cli/tests/fixtures/spring_two_poses.datum").replace(
             "base, lid, rod1, rod2, gauge, tab",
@@ -111,4 +111,72 @@ fn no_geometry_never_certifies_an_order() {
     let s = assembly::solve(&d, &g);
     let order = insertion::solve_order(&d, &g, &s, &mut StubBackend::new());
     assert!(order.is_indeterminate(), "{order:?}");
+}
+
+#[test]
+fn a_spring_site_is_a_step_but_not_a_body() {
+    let src = include_str!("../../../examples/compression_spring.datum");
+    let old = compile(src).design.expect("design");
+    let r = compile(&src.replace("assembly(base, cap)", "assembly(base, steps: [bias, cap])"));
+    assert!(!r.has_errors(), "{:?}", r.diagnostics);
+    let new = r.design.expect("design");
+    assert_eq!(old.member_names, new.member_names);
+    assert_eq!(old.shapes.len(), new.shapes.len());
+    assert_eq!(old.spring_sites.len(), new.spring_sites.len());
+}
+
+#[test]
+fn spring_entries_need_a_unique_site_and_a_closer() {
+    let source = include_str!("../../../examples/compression_spring.datum");
+    for (steps, code, name) in [
+        ("cap", "E0616", "bias"),
+        ("cap, bias", "E0616", "spring #0"),
+        ("bias, bias, cap", "E0614", "spring #0"),
+        ("way(bias,(0mm,0mm,1mm)), cap", "E0611", ""),
+    ] {
+        let r = compile(&source.replace(
+            "assembly(base, cap)",
+            &format!("assembly(base, steps: [{steps}])"),
+        ));
+        assert!(
+            r.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some(code) && d.message.contains(name)),
+            "{steps}: {:?}",
+            r.diagnostics
+        );
+    }
+}
+
+#[test]
+fn the_ride_links_are_one_step() {
+    let src = include_str!("../../../examples/stand_in_chain.datum");
+    let links = "a0, b1, a2, b3, a4, b5, a6, b7";
+    let args = format!("assembly(track, post, {links})");
+    let stated = src.replace(&args, &format!("assembly(track, steps: [post, [{links}]])"));
+    let old = compile(src).design.expect("design");
+    let r = compile(&stated);
+    assert!(!r.has_errors(), "{:?}", r.diagnostics);
+    let new = r.design.expect("design");
+    assert_eq!(old.member_names, new.member_names);
+    assert_eq!(old.parts.len(), new.parts.len());
+    let bound = src
+        .replace(&args, "assembly(track, steps: [post, links])")
+        .replace(
+            "let chain =",
+            &format!("let links = [{links}]; let chain ="),
+        );
+    let r = compile(&bound);
+    assert!(!r.has_errors(), "{:?}", r.diagnostics);
+    let design = r.design.expect("design");
+    let g = datum_core::assembly::build_graph_for(&design, r.emits[0].shape.expect("shape"));
+    let names = datum_core::assembly::member_display_names(&design, &g);
+    assert_eq!(&names[..3], ["track", "post", "links 1"]);
+    for bad in [
+        "post, [a0, b1], a2, b3, a4, b5, a6, b7",
+        "post, [b1,a0,a2,b3,a4,b5,a6,b7]",
+    ] {
+        let r = compile(&src.replace(&args, &format!("assembly(track, steps: [{bad}])")));
+        assert!(r.has_errors(), "{bad}");
+    }
 }

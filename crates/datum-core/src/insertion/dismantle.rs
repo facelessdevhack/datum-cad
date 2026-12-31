@@ -365,6 +365,22 @@ impl Dismantling {
         }
     }
 
+    /// Hardware cleared with the chain already in place, after the last settled step.
+    pub(super) fn take_after_chain(
+        &mut self,
+        geom: &LocatedGeom<'_>,
+        h: usize,
+        k: usize,
+        bench: bool,
+    ) {
+        if bench {
+            self.take_bench_hardware(geom, h, k, 0);
+        } else {
+            self.take_hardware(geom, h, k, 0);
+        }
+        self.taken[self.since..].rotate_right(1);
+    }
+
     /// Take hardware `h` out over its `lead` and then along `path`.
     pub(super) fn take_hardware_along(
         &mut self,

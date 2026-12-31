@@ -1088,6 +1088,10 @@ order (exit 0). Two bolts into one bore in the middle are refused: each needs a 
 To check a specific order, use `assembly(base, steps: [plate, cover])`. To specify the route of
 one member, replace that entry with `way(cover, (0mm, 0mm, -30mm), (10mm, 0mm, 0mm))`.
 Give the legs in insertion order. See [the group and corner example](../examples/stated_steps.datum).
+If two springs push on the same lid, bind their sites with `let left = spring(...);`
+and `let right = spring(...);` and write `assembly(base, steps: [left, right, lid])`.
+If a cover would block a chain's entry, put the entire link list before the cover,
+as in `assembly(track, steps: [post, links, cover])`.
 
 ### 6.4a Located connectors: nest + bolted cover + glue, and the assembled STEP
 

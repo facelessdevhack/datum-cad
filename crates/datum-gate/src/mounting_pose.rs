@@ -38,8 +38,9 @@ pub fn settle(
         return own;
     }
     let mut may_go_together = false;
+    let stated = datum_core::insertion::has_stated_order(design, &here.graph);
     for (k, &other) in roots.iter().enumerate() {
-        if other == root {
+        if stated || other == root {
             continue;
         }
         let there = Deliverable::new(design, other);
@@ -226,5 +227,23 @@ mod tests {
             );
         }
         assert!(settled(Some(InsertionOrder::default())).is_ordered());
+    }
+
+    #[test]
+    fn a_stated_order_cannot_borrow_another_poses_order() {
+        let (mut design, roots) = poses();
+        let root = roots[1].expect("pressed pose");
+        design.stated_orders.push(datum_core::ir::StatedOrder {
+            root,
+            members: vec![],
+        });
+        let blocked = InsertionOrder {
+            outcome: OrderOutcome::StatedBlocked,
+            ..Default::default()
+        };
+        let order = settle(&design, &roots, 1, blocked, &[], |_| {
+            Some(InsertionOrder::default())
+        });
+        assert_eq!(order.outcome, OrderOutcome::StatedBlocked);
     }
 }

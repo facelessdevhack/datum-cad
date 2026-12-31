@@ -383,7 +383,14 @@ impl<'a> Scene<'a> {
         )
     }
 
-    fn member_label(&self, d: Diagnostic, member: usize) -> Diagnostic {
+    fn member_label(&self, mut d: Diagnostic, member: usize) -> Diagnostic {
+        if crate::insertion::has_stated_order(self.design, self.graph) {
+            let names = crate::assembly::member_display_names(self.design, self.graph);
+            d.message.push_str(&format!(
+                " ({})",
+                crate::assembly::member_in_words(&names, member)
+            ));
+        }
         let Some(shape) = self
             .graph
             .parts
@@ -583,6 +590,25 @@ impl<'a> Scene<'a> {
             .map(|s| s.pose.members)
             .chain(self.general.iter().map(|s| s.pose.members))
             .any(|ends| [ends.a, ends.b].contains(&member))
+    }
+
+    pub(crate) fn site_count(&self) -> usize {
+        self.springs.len() + self.general.len()
+    }
+
+    /// The sites installed by the change from `before` to `present` in mounting order.
+    pub(crate) fn closing_sites(&self, before: &[bool], present: &[bool]) -> Vec<usize> {
+        let coils = self
+            .springs
+            .iter()
+            .filter(|s| Self::installed(s, present) && !Self::installed(s, before))
+            .map(|s| s.pose.site.0);
+        let other = self
+            .general
+            .iter()
+            .filter(|s| s.installed(present) && !s.installed(before))
+            .map(|s| s.pose.site.0);
+        coils.chain(other).collect()
     }
 
     /// Whether every spring is as installed in `after` as in `present`, and no leaf relaxes.
