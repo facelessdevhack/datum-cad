@@ -49,14 +49,28 @@ fn a_differential_of_two_planets_turns_its_carrier_by_the_mean() {
 #[test]
 fn a_ring_of_three_locks_and_one_of_four_does_not() {
     let mesh = |a: usize, b: usize| [(a, 20), (b, 20)];
-    let (_, faults) = turns(&[&mesh(0, 1), &mesh(1, 2), &mesh(2, 0)]);
-    assert_eq!(faults.len(), 3);
-    assert!(faults.iter().all(|f| matches!(f, Fault::Locked(_))));
+    let still = |pairs: &[(&[(usize, i128)], usize)]| {
+        let (design, set) = (Design::default(), &[]);
+        locked(
+            &Order {
+                design: &design,
+                set,
+            },
+            pairs,
+            &[],
+        )
+        .len()
+    };
+    assert_eq!(
+        still(&[(&mesh(0, 1), 1), (&mesh(1, 2), 1), (&mesh(2, 0), 1)]),
+        3
+    );
     let (got, faults) = turns(&[&mesh(0, 1), &mesh(1, 2), &mesh(2, 3), &mesh(3, 0)]);
     assert_eq!((got.len(), faults), (3, vec![]));
     // Four in a ring with other teeth on the way: two gears on one part ask for two turns.
-    let (_, faults) = turns(&[&mesh(0, 1), &mesh(1, 2), &[(2, 10), (3, 20)], &mesh(3, 0)]);
-    assert!(!faults.is_empty());
+    let other = [(2, 10), (3, 20)];
+    let four = [&mesh(0, 1), &mesh(1, 2), &other, &mesh(3, 0)];
+    assert_eq!(still(&four.map(|m| (&m[..], 1))), 4);
 }
 
 #[test]
@@ -505,5 +519,255 @@ fn a_leader_beside_one_with_a_range_is_free() {
     assert_eq!(
         free(&mut design, &[]),
         [(0, Some((4, 4))), (1, Some((4, 4)))]
+    );
+}
+
+// Value: protects=the teeth that a gear needs behind other pairs: it stands off its equation by the play of each of them;
+// fails_when=the way of a pair is only what the equations say, or its own play is counted twice; why_new=the third gear of
+// a row could lack a tooth that its pair needs; seam=ways
+#[test]
+fn the_way_of_a_pair_grows_by_the_play_of_the_pairs_before_it() {
+    // Four gears of 20 teeth, 20.1 mm apart, a range on the first one. By hand: cos a' = 20 cos 20 / 20.1, half the play
+    // 20.1 (inv a' - inv 20) = 0.0368 mm; at a radius of 10.05 mm that is 0.2097 deg for each pair before.
+    let row = [
+        ("a", 0.0, 0.0),
+        ("b", 9.0, 20.1),
+        ("c", 0.0, 40.2),
+        ("d", 9.0, 60.3),
+    ];
+    let row = row.map(|(name, spin, x)| {
+        (
+            name,
+            20,
+            spin,
+            x,
+            if name == "a" { ", -10deg, 10deg" } else { "" },
+        )
+    });
+    let drives = "    gear_drive(a, b);\n    gear_drive(b, c);\n    gear_drive(c, d);";
+    let source = wheels(&row, drives);
+    assert_eq!(errors(&source), []);
+    let (d, g) = built(&source);
+    let more: Vec<f64> = (ways(&d, &g).iter())
+        .map(|way| {
+            let [lo, hi] = way.turn.expect("a way").map(f64::to_degrees);
+            assert!((lo + hi).abs() < 1e-9, "{lo} {hi}");
+            hi - 10.0
+        })
+        .collect();
+    // (The axes may stand 0.004 mm beside where they are drawn: that, the play it makes and the flats of the teeth, 0.001 mm,
+    // are 0.007 mm at a base radius of 9.4 mm, or 0.043 deg at most.)
+    let by_hand = 0.2097;
+    assert!(more[0].abs() < 1e-9, "{more:?}");
+    for (k, more) in (0..).map(f64::from).zip(&more) {
+        assert!(
+            (k * by_hand - 1e-3..k * (by_hand + 0.043) + 1e-9).contains(more),
+            "{k}: {more}"
+        );
+    }
+}
+
+/// What the first error with `code` says and the source that it stands at.
+fn told(src: &str, code: &str) -> (String, String) {
+    let found = crate::pipeline::compile(src).diagnostics;
+    let one = (found.iter().find(|d| d.code.as_deref() == Some(code)))
+        .unwrap_or_else(|| panic!("no {code} in {found:?}"));
+    (
+        one.message.clone(),
+        src[one.span.start..one.span.end].into(),
+    )
+}
+
+// Value: protects=two gears whose axes a free joint can tilt or part are no pair; fails_when=the joint is taken as stiff
+// since the walk does not move it; why_new=a hinge between the halves of a carrier passed; seam=mesh
+#[test]
+fn a_joint_that_turns_as_it_likes_carries_no_gear() {
+    use crate::ir::ConnectorKind as Kind;
+    let source = wheels(
+        &[("a", 16, 0.0, 0.0, ""), ("b", 24, 7.5, 20.1, "")],
+        "    gear_drive(a, b);",
+    );
+    let glue = |k: usize| {
+        let seat = format!(
+            "Seat {{ d: 6mm }}, move(cylinder(6mm, 5mm, datum_z()), 20.1mm, {}mm, -5mm)",
+            7 * k
+        );
+        format!("    glue(provide(plate.h{k}, {seat}), provide(half.h{k}, {seat}));\n")
+    };
+    let halves = |glues: usize| {
+        let half = "    let half = move(box(20mm, 20mm, 5mm), 10.1mm, -10mm, -10mm);\n";
+        source
+            .replace("provide(plate.b, ", "provide(half.b, ")
+            .replace(
+                "    let b = ",
+                &format!(
+                    "{half}{}    let b = ",
+                    (0..glues).map(glue).collect::<String>()
+                ),
+            )
+            .replace("assembly(plate, a, b)", "assembly(plate, half, a, b)")
+    };
+    let of = |glues: usize, kinds: &[Kind]| {
+        let mut design = crate::motion_check::tests::design_of(&halves(glues));
+        let glued = design
+            .connectors
+            .iter_mut()
+            .filter(|c| c.kind == Kind::Glued);
+        glued.zip(kinds).for_each(|(c, kind)| c.kind = *kind);
+        let graph = crate::assembly::build_graph(&design);
+        match &Train::drawn(&design, &graph).meshes[0].1 {
+            Ok(_) => String::new(),
+            Err(NoMesh::Wrong(why)) => why.clone(),
+            Err(NoMesh::Absent) => panic!("no gears"),
+        }
+    };
+    assert_eq!(of(1, &[Kind::Glued]), "");
+    for kind in [Kind::Hinge { joint: 0 }, Kind::Ball { joint: 0 }] {
+        let why = of(1, &[kind]);
+        assert!(
+            why.contains(kind.name()) && why.contains("lock that joint"),
+            "{why}"
+        );
+        // Locked by its collar, or glued as well, it is stiff.
+        assert_eq!(of(2, &[kind, Kind::Lock { joint: 0 }]), "");
+        assert_eq!(of(2, &[kind, Kind::Glued]), "");
+    }
+}
+
+// Value: protects=gears that lock each other are found whatever pivots they stand on, and a pivot that merely stands still
+// is no lock; fails_when=only a single pivot that is forced to stand counts; why_new=two pivots in a row on each axis hid a
+// lock; seam=train_diagnostics
+#[test]
+fn a_pair_is_locked_when_its_gears_cannot_turn() {
+    type Pair<'a> = (&'a [(usize, i128)], usize);
+    let of = |pairs: &[Pair]| {
+        locked(
+            &Order {
+                design: &Design::default(),
+                set: &[],
+            },
+            pairs,
+            &[],
+        )
+    };
+    // Gears of 20 teeth, each on two pivots in a row: three in a ring, four in a ring.
+    let mesh = |a: usize, b: usize| [(2 * a, 20), (2 * a + 1, 20), (2 * b, 20), (2 * b + 1, 20)];
+    assert_eq!(
+        of(&[(&mesh(0, 1), 2), (&mesh(1, 2), 2), (&mesh(2, 0), 2)]),
+        [0, 1, 2]
+    );
+    let four = [mesh(0, 1), mesh(1, 2), mesh(2, 3), mesh(3, 0)];
+    assert_eq!(of(&four.each_ref().map(|m| (&m[..], 2))), [0usize; 0]);
+    // A sun (0) and a planet (2) on a carrier (1), 20 teeth on 40 and 30 on 30: they go round only as one piece.
+    let twice = [[(0, 20), (1, -20), (2, 40)], [(0, 30), (1, -30), (2, 30)]];
+    assert_eq!(of(&twice.each_ref().map(|m| (&m[..], 2))), [0, 1]);
+    // A carrier (1) between a sun (0, 20) and a ring (3, 60) that other gears turn by -1/3 of the sun: by Willis it stands,
+    // the planet (2, 20) turns.
+    let still: [(&[(usize, i128)], usize); 3] = [
+        (&[(0, 20), (1, -20), (2, 20)], 2),
+        (&[(2, 20), (3, -60), (1, 60)], 1),
+        (&[(0, 20), (3, 60)], 1),
+    ];
+    assert_eq!(of(&still), [0usize; 0]);
+}
+
+// Value: protects=a turn asked of a pivot of a train counts all its whole turns; fails_when=it is taken as the same place;
+// why_new=360 deg on the input left the other gear where it was; seam=solve_pose
+#[test]
+fn whole_turns_asked_of_a_train_turn_its_followers() {
+    for range in ["", ", 0deg, 180deg"] {
+        let (d, g) = built(&wheels(
+            &[("a", 16, 0.0, 0.0, range), ("b", 24, 7.5, 20.1, "")],
+            "    gear_drive(a, b);",
+        ));
+        // 16 teeth on 24: a turn of the first gear is -240 deg of the second one.
+        for turns in [1.0, 3.0, -2.0] {
+            let to = turns * std::f64::consts::TAU;
+            let pose = crate::mechanism::solve_pose(&d, &g, &[(0, 0, to)]);
+            assert!(pose.reached(), "{pose:?}");
+            let [a, b] = [pose.coords[0][0], pose.coords[1][0]];
+            assert!(
+                (a - to).abs() < 1e-12 && (b + to * 2.0 / 3.0).abs() < 1e-9,
+                "{a} {b}"
+            );
+        }
+    }
+}
+
+// Value: protects=the pinion of a rack is out of its range when it is there only up to whole turns, without any
+// `gear_drive`; fails_when=its turn is read off the frames; why_new=main passes it; seam=range_diagnostics
+#[test]
+fn a_pinion_on_a_rack_a_whole_turn_past_its_range_is_out_of_it() {
+    // 10 teeth of module 1 on a carriage that has gone about 31.4 mm: a whole turn. (On main: no error.)
+    let machine = crate::motion_check::MACHINE.replace("ORDER", "carriage, track, pinion, flag");
+    let ranged = machine.replace("d: 1.2mm }, seat));", "d: 1.2mm }, seat), -30deg, 30deg);");
+    let at = |at: &str| {
+        ranged.replace(
+            "path, 20.0mm, 80.0mm)",
+            &format!("path, 20.0mm, 80.0mm{at})"),
+        )
+    };
+    assert_ne!(at(", 65.07mm"), ranged);
+    assert_eq!(errors(&at("")), []);
+    let found = errors(&at(", 65.07mm"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].0 == "E0777" && found[0].1.contains("is at 36"),
+        "{found:?}"
+    );
+}
+
+// Value: protects=the pair that asks for another angle is named, not one that agrees; fails_when=a part of the train is
+// asked with the angles that the whole train gives; why_new=the wrong pair was named; seam=train_diagnostics
+#[test]
+fn the_pair_that_disagrees_is_the_one_that_is_named() {
+    let train = |at: [&str; 3]| {
+        let names = ["a", "b", "c"];
+        let ranges = at.map(|at| format!(", -90deg, 90deg, {at}deg"));
+        let row: Vec<_> = (0..3)
+            .map(|k| {
+                (
+                    names[k],
+                    20,
+                    [0.0, 9.0][k % 2],
+                    20.1 * k as f64,
+                    &ranges[k][..],
+                )
+            })
+            .collect();
+        wheels(&row, "    gear_drive(a, b);\n    gear_drive(b, c);")
+    };
+    // Equal gears turn against each other: 0 and 5 deg disagree, 5 and -5 deg go together.
+    let (why, at) = told(&train(["0", "5", "-5"]), "E0529");
+    assert_eq!(at, "gear_drive(a, b)", "{why}");
+    let (why, at) = told(&train(["5", "-5", "0"]), "E0529");
+    assert_eq!(at, "gear_drive(b, c)", "{why}");
+    assert_eq!(errors(&train(["5", "-5", "5"])), []);
+}
+
+// Value: protects=what is wrong with one gearbox is told beside what is wrong with another one; fails_when=the first error
+// keeps the others back; why_new=they were hidden; seam=diagnostics
+#[test]
+fn the_faults_of_two_gearboxes_are_both_told() {
+    let source = wheels(
+        &[
+            ("a", 20, 0.0, 0.0, ""),
+            ("b", 20, 9.0, 25.0, ""),
+            ("c", 20, 0.0, 60.0, ", -90deg, 90deg, 0deg"),
+            ("d", 20, 9.0, 80.1, ", -90deg, 90deg, 5deg"),
+        ],
+        "    gear_drive(a, b);\n    gear_drive(c, d);",
+    );
+    assert_eq!(told(&source, "E0526").1, "gear_drive(a, b)");
+    assert_eq!(told(&source, "E0529").1, "gear_drive(c, d)");
+    // What a train does is not asked where one of its own pairs does not mesh.
+    let one = source.replace(
+        "gear_drive(c, d)",
+        "gear_drive(b, c);\n    gear_drive(c, d)",
+    );
+    assert!(
+        errors(&one).iter().all(|e| e.0 != "E0529"),
+        "{:?}",
+        errors(&one)
     );
 }

@@ -2,7 +2,7 @@ use super::flanks::{Flank, Flanks, Strip};
 use super::parallel::Hold;
 use super::*;
 use crate::mechanism::rot_z_transform;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 fn pair(module: f64, angle: f64, teeth: [u32; 2]) -> GearDrive {
     let gear = |side: usize| Gear {
@@ -757,4 +757,115 @@ fn the_halves_of_a_herringbone_gear_have_to_agree() {
     let mut beside = half(1, 0.0);
     beside.frames[0] = Transform::translation(-50.2, 0.0, 6.0);
     assert!(planets::between(&half(0, 0.0), &beside).is_none());
+}
+
+/// How far two gears may be off their equation (deg of the second one) by [`GearDrive::off_held`], with their axes up to
+/// `aside` mm from where they are drawn and the second one from `slid[0]` to `slid[1]` mm higher.
+fn off_by(of: &GearDrive, frames: &[Transform; 2], aside: f64, slid: [f64; 2]) -> Option<f64> {
+    let whole = of.gears.map(|g| Flanks::drawn(&g));
+    let off = of.off_held(frames, [&whole[0], &whole[1]], [-0.5, 0.5], (aside, slid));
+    Some((off? / f64::from(of.gears[1].teeth)).to_degrees())
+}
+
+// Value: protects=how far a gear can turn while its mate stands still, wherever the pins let both be, is never told too
+// small; fails_when=the play, a move to the side, one along the line of contact or the stretch where no flanks touch is
+// left out; why_new=the angles at which a part is held rest on it; seam=none
+#[test]
+fn a_gear_is_never_farther_off_than_is_told() {
+    // Nothing but the drawn outlines: with the axis of the second gear moved by up to `aside`, whatever the first gear's
+    // angle, the second one runs into it before it is off by what is told, either way.
+    let ring = in_ring(0, 1.0, [60, 24]);
+    for (of, distance, aside) in [
+        (pair(1.0, 20.0, [24, 18]), 21.1, 0.0),
+        (pair(1.0, 20.0, [24, 18]), 21.1, 0.3),
+        (pair(1.0, 20.0, [24, 18]), 21.1, 0.7),
+        (ring.clone(), 17.9, 0.0),
+        (ring, 17.9, 0.3),
+    ] {
+        let teeth = of.gears.each_ref().map(|g| g.count());
+        // A tooth of the first gear on +X, a gap of the second one (in a ring: a space and a tooth).
+        let drawn = if of.gears[0].ring {
+            0.0
+        } else {
+            PI / teeth[1] + PI
+        };
+        let frames = [
+            Transform::IDENTITY,
+            Transform {
+                trans: [distance, 0.0, 0.0],
+                ..rot_z_transform(drawn)
+            },
+        ];
+        assert!(of.geometry(&frames).phase.abs() < 1e-9);
+        let told = off_by(&of, &frames, aside, [0.0; 2]).expect("teeth that hold");
+        let mut most: f64 = 0.0;
+        for (step, way) in (0..12).flat_map(|k| (0..8).map(move |w| (k, w))) {
+            let turn = f64::from(step) / 12.0 * TAU / teeth[0];
+            let to = f64::from(way) * PI / 4.0;
+            let (x, y) = (distance + aside * to.cos(), aside * to.sin());
+            // (Seen from a frame that turns with the line of centres.)
+            let (far, seen) = (x.hypot(y), y.atan2(x));
+            let runs = |off: f64| {
+                let second = drawn - turn * teeth[0] / teeth[1] + off.to_radians();
+                outlines_cross(&of, far, [turn - seen, second - seen])
+            };
+            assert!(
+                runs(told) && runs(-told),
+                "{told} at {step}, {way}, {aside}"
+            );
+            let free = (0..60)
+                .map(|k| f64::from(k) / 60.0 * told)
+                .filter(|off| !runs(*off));
+            most = free.fold(most, f64::max);
+        }
+        assert!(most > 0.45 * told, "{most} of {told} at {aside}");
+    }
+}
+
+// Value: protects=teeth hold each other only as far as they reach over each other wherever both gears slide, and helical
+// ones turn on the way; fails_when=the faces are taken as drawn, one end of the way or the side of a gear upside down is
+// mixed up; why_new=gears lift on their pins; seam=none
+#[test]
+fn teeth_hold_as_long_as_they_reach_over_each_other() {
+    // Faces of 4 mm and 6 mm, the second one from -1 to 5 mm: 4.5 mm higher or lower it still shares 0.5 mm with the first.
+    let of = pair(1.0, 20.0, [24, 18]);
+    let level = |of: &GearDrive, over: bool, up: f64| {
+        let turn = rot_z_transform(PI / 18.0);
+        let mut second = Transform {
+            trans: [21.1, 0.0, -1.0 + up],
+            ..turn
+        };
+        if over {
+            // Turned over about its own X, its frame at the upper face.
+            let head = Transform {
+                rot: [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+                trans: [0.0; 3],
+            };
+            second.rot = turn.compose(&head).rot;
+            second.trans[2] = 5.0 + up;
+        }
+        let frames = [Transform::IDENTITY, second];
+        assert!(of.geometry(&frames).phase.abs() < 1e-9);
+        frames
+    };
+    for over in [false, true] {
+        let holds = |slid: [f64; 2]| off_by(&of, &level(&of, over, 0.0), 0.0, slid).is_some();
+        for (slid, held) in [
+            ([0.0, 4.4], true),
+            ([0.0, 4.6], false),
+            ([-4.4, 0.0], true),
+            ([-4.6, 0.0], false),
+            // One height has to be there for both ends.
+            ([-3.0, 3.0], false),
+            ([-2.0, 3.4], true),
+        ] {
+            assert_eq!(holds(slid), held, "{slid:?}, upside down: {over}");
+        }
+    }
+    // By hand: a helix of 20 deg turns a gear by tan 20 / 9 rad for each mm.
+    let twisted = helical(of.clone(), [20.0, -20.0]);
+    let at = |slid: f64| off_by(&twisted, &level(&of, false, 0.0), 0.0, [0.0, slid]);
+    let more = at(1.0).expect("held") - at(0.0).expect("held");
+    let by_hand = (20f64.to_radians().tan() / 9.0).to_degrees();
+    assert!((more / by_hand - 1.0).abs() < 1e-6, "{more}, {by_hand}");
 }

@@ -443,15 +443,15 @@ pub(crate) struct FastWalk {
     pub(crate) couplings: Vec<Coupling>,
 }
 
-/// The rolling sense of every `rack_drive` of `design` whose geometry reads in the placed
-/// pose `solved` (the modeled one: every coordinate `0`), as `(drive, sign)`. A drive whose
+/// How the pinion of every `rack_drive` of `design` whose geometry reads in the placed
+/// pose `solved` (the modeled one: every coordinate `0`) sits on its rack, as `(drive, geometry)`. A drive whose
 /// geometry cannot be read is left out (its pinion stays at its modeled angle; the check's
 /// `E0526` names why).
-fn drive_signs(
+fn seated_drives(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
     solved: &crate::assembly::SolveResult,
-) -> Vec<(usize, f64)> {
+) -> Vec<(usize, crate::path_rail::DriveGeometry)> {
     design
         .rack_drives
         .iter()
@@ -459,7 +459,7 @@ fn drive_signs(
         .filter_map(|(k, d)| {
             let (rail, pose) = drive_pose(design, graph, solved, d).ok()?;
             let g = crate::path_rail::drive_geometry(d, rail, &pose)?;
-            Some((k, g.sign))
+            Some((k, g))
         })
         .collect()
 }
@@ -2127,13 +2127,24 @@ fn geometric_pose(
         let asked = overrides.iter().any(|&(k, _, _)| k == j);
         asked && !(closed && design.mech_joints[j].at.is_some())
     });
+    // (A pivot that gears turn, or that turns them, is not at the same place a whole turn on: they are elsewhere.)
+    let counted = match graph.gears.is_empty() {
+        true => Vec::new(),
+        false => walk.geared(design),
+    };
     for &(j, c, v) in overrides {
         if let (Some(from), Some(to), Some(f)) = (
             from.get(j).and_then(|q| q.get(c)),
             to.get_mut(j).and_then(|q| q.get_mut(c)),
             fixed.get_mut(j).and_then(|q| q.get_mut(c)),
         ) {
-            (*to, *f) = (asked(&design.mech_joints[j], *from, v), true);
+            let whole = counted.get(j).copied().unwrap_or(false);
+            *to = if whole {
+                v
+            } else {
+                asked(&design.mech_joints[j], *from, v)
+            };
+            *f = true;
             wanted.push((j, *to));
         }
     }

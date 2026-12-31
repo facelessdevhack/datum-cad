@@ -1100,6 +1100,12 @@ What is not known is `INDETERMINATE` (exit `3`; the part's own line then starts 
   collisions.
 - ``… it is not shown that it can turn that far``: the way round to that angle is too long to be looked at
   finely enough. Give the `pivot` the range it has.
+- ``… it is not shown that its gears stay in their mates and keep it from that angle …``: a gear of a `gear_drive` (or
+  what is fixed to one) may lie below its stop at the angles that its train gives it and beside it at others. The teeth
+  give it these angles only as long as they reach over each other, by half a module of width at least, with every part
+  between the two gears wherever it can slide on its pin; and it may be off them by the play between the teeth and by
+  that of the pins in their bores. The teeth of a rack are not taken for this. Make the stop reach all round, or farther
+  over the part, leave the part less way along its pin, or make the gears wider.
 - ``… it is not shown that this stop is in its way at every angle …``: the stop catches the part by hardly
   more than its play, or only here and there. Make it reach farther.
 - ``… is not decided between the samples`` / ``… but too little for a stop``: the two graze each other
@@ -5017,7 +5023,8 @@ most, with more teeth than the gear in it), both with the same module and pressu
 is no ring gear (draw it with `ring_gear`), and a gear made of turned copies of itself is refused as well (use `backlash`).
 On the assembled pose the axes are parallel, as far apart as the two pitch radii or up to half a module more (in a ring
 gear: as their difference, or up to half a module less), the faces share at least a module of width (or the narrower
-face), and each gear sits on the axis of its own `pivot`, both pivots on one part. Helical gears beside each other have
+face), and each gear sits on the axis of its own `pivot`, both pivots on one part, or on parts that are fixed to each
+other: a `hinge` or `ball` between them lets the axes move apart, unless its lock collar is on. Helical gears beside each other have
 the same helix angle by opposite hands, a gear in a ring gear the same angle by the same hand. The gears need a little
 play: a pivot beside the axis of its gear brings the axes up to 0.004 mm nearer to each other's teeth in a turn. The message has the number
 that is off and the one to write.
@@ -5027,7 +5034,7 @@ pitch as they stand, dig into each other (`datum assembly`, with the tips that t
 with few teeth stand where the tips of a large one go. **Fix:** the tooth count or the `backlash` that the message names.
 
 `datum assembly` asks the FINISHED parts as well: `the teeth on the finished parts let go of each other`. On
-the whole way that the ranges of the train allow, the teeth that touch at one time have to share a module of
+the whole way that the ranges of the train allow, and what the play of the other pairs on the way there adds, the teeth that touch at one time have to share a module of
 width in all (or the narrower finished gear), with both flanks there. (Helical teeth touch at another height at another time.) Tips that were turned down on purpose are fine as long as that holds, and so is a
 sector of a gear that has every tooth it needs. The message names the turn where the first gap is, the teeth
 that are missing there and how far their flanks go. **Fix:** keep the bore, the relief or the cut away from
@@ -5069,8 +5076,9 @@ transitions leave a shorter arc between them, make them take up the whole curve.
 Every `gear_drive` says how two gears turn against the part that carries both their pivots, every `rack_drive`
 how a pinion rolls. Together they ask for something that cannot be:
 
-- `these 3 pairs of gears lock each other`: followed round the train, a gear would have to turn both ways at
-  once. **Fix:** an even number of outer gears in a ring, or take one pair apart.
+- `these 3 pairs of gears lock each other`: followed round the train, each way asks for another turn of the same
+  gear, so none of them can turn against the part that carries it. If that part turns itself, they go round with it as
+  one piece at most. **Fix:** an even number of outer gears in a ring, or take one pair apart.
 - `the two gears cannot turn: one of them stands still on the part that carries the other one's pivot`.
   **Fix:** a pivot of its own for each gear, or put the other gear on a part that turns.
 - `two ways through the train ask one gear for different turns`: two racks on one path turn their pinions, and
@@ -5080,7 +5088,8 @@ how a pinion rolls. Together they ask for something that cannot be:
   `at`, or give it the angle that is named.
 - `the tooth counts of this train multiply past what is worked out exactly`. **Fix:** fewer pairs in one train.
 
-The span is that of the first `gear_drive` that is needed for it; the labels name the others.
+The span is that of the first `gear_drive` that is needed for it; the labels name the others. Trains that have no
+`pivot` in common are asked one by one, each once its own pairs mesh.
 
 ### Text on parts (`text_profile`, `label`, `import_font`)
 

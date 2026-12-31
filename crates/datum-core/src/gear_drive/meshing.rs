@@ -50,19 +50,41 @@ pub(crate) fn check(
             continue;
         };
         for m in way.members {
-            meshes.entry(m).or_insert_with(|| {
-                let handle = handles.get(m).copied().flatten().ok_or("it is not built")?;
-                match backend.connected_pieces(handle).map_err(|e| e.message)? {
-                    1 => {}
-                    n => return Err(format!("it is in {n} pieces, which need not turn together")),
-                }
-                let mesh = backend.triangulate(handle, DEFLECTION_MM);
-                mesh.map_err(|e| e.message)
-            });
+            meshes
+                .entry(m)
+                .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend));
         }
         out.push(teeth_of(drive, &way, &meshes, placements));
     }
     out
+}
+
+/// The surface of a finished part with a gear, if it is one piece.
+fn surface(handle: Option<Handle>, backend: &mut impl GeometryBackend) -> Result<TriMesh, String> {
+    let handle = handle.ok_or("it is not built")?;
+    match backend.connected_pieces(handle).map_err(|e| e.message)? {
+        1 => {}
+        n => return Err(format!("it is in {n} pieces, which need not turn together")),
+    }
+    let mesh = backend.triangulate(handle, DEFLECTION_MM);
+    mesh.map_err(|e| e.message)
+}
+
+/// The flanks of both gears of `way` on the finished parts. `None`: one cannot be read.
+pub(crate) fn flanks_of(
+    design: &Design,
+    way: &Way,
+    (handles, placements): (&[Option<Handle>], &[Option<Transform>]),
+    backend: &mut impl GeometryBackend,
+) -> Option<[Flanks; 2]> {
+    let drive = design.gear_drives.get(way.drive)?;
+    let mut of = |side: usize| {
+        let m = way.members[side];
+        let mesh = surface(handles.get(m).copied().flatten(), backend).ok()?;
+        let own = placements.get(m).copied().flatten()?.compose(&way.on[side]);
+        Some(Flanks::of(&drive.gears[side], &mesh, &own))
+    };
+    Some([of(0)?, of(1)?])
 }
 
 fn teeth_of(

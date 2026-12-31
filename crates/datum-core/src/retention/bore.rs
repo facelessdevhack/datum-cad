@@ -365,6 +365,20 @@ impl Rod {
         there.map(|h| h.2).reduce(f64::min)
     }
 
+    /// The same wherever the hub stands from `from` to `to` (mm along the pin frame's `+Z`).
+    pub(super) fn play_over(&self, [from, to]: [f64; 2]) -> Option<f64> {
+        let mut ends = vec![from, to];
+        ends.extend(self.holds().flat_map(|h| [h.0, h.1]));
+        ends.retain(|x| (from..=to).contains(x));
+        ends.sort_by(f64::total_cmp);
+        let mut most: f64 = 0.0;
+        for [a, b] in ends.array_windows() {
+            let there = self.holds().filter(|h| h.0 <= *a && *b <= h.1);
+            most = most.max(there.map(|h| h.2).reduce(f64::min)?);
+        }
+        Some(most)
+    }
+
     /// How far (mm) the hub may move `(against, along)` the pin frame's `+Z` and is held sideways all the way: a
     /// lower bound. It goes on from one pair of stretches to the next only where both hold. `None`: it is not
     /// held where it stands. Only a round bore holds: the wall next to it, whole but for a slit. A counterbore does not hold here, nor a square hole, nor a pin only as thick as it is as a whole.
