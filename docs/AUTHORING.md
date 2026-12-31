@@ -589,6 +589,28 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `joint(socket: Solid, tail: Solid)` over a `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | a STACKED LAP's dovetail: a plain tail (no ledge, no fillet) in one layer of the lap, its socket a pocket whose floor is the lap plane; screws through both layers hold the lift (idiom 6.16) | `joint(move(d.socket, 12mm, 0mm, 5mm), move(d.tail, 12mm, 0mm, 5mm));` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
 
+**Calculating with measurements.** Compare a ratio, a difference or a sum with another expression.
+Here the two boxes hold 4000 and 2000 mm³. Their ratio is 2, so `datum verify` passes.
+
+```datum
+fn main() {
+    process fdm;
+    let a = box(20mm, 20mm, 10mm);
+    let b = move(box(10mm, 20mm, 10mm), 22mm, 0mm, 0mm);
+    obligation(volume(a) / volume(b) >= 1.5, fdm);
+    emit union(a, b);
+}
+```
+
+Name each shape. Combine `clearance`, `interference`, `volume`, `mass` and `weight` with `+ - * /`.
+Both sides must agree in units. A limit inside the error band or a divisor that could be zero
+leaves the result INDETERMINATE (LANGUAGE.md §9.7).
+
+For a moving assembly, put `always` around the comparison, as in
+`obligation(always(clearance(table, lamp) >= 1mm), fdm);`. A single minimum gap can be proven
+between samples. A calculation such as `always(clearance(a, b) + clearance(b, c) <= 5mm)` is
+tested at the samples. Read the TESTED lines for any combinations of drives left open.
+
 Notes:
 - `bayonet(a, b, angle)` seats the mated part coaxially and turns it by `angle` to lock. The twist
   locks the axial spin, so **one** bayonet fully constrains the part (all 6 DOF) — unlike a single

@@ -448,15 +448,48 @@ pub fn order(what: &str, order: &InsertionOrder) {
 
 /// The verdict on a requirement of the design. `on_the_way`: for `--json`, how near its parts come in
 /// every motion that moves them.
-pub fn requirement(status: Status, text: impl Display, on_the_way: Vec<Value>) {
+pub fn requirement(
+    result: &datum_core::discharge::ObligationResult,
+    text: impl Display,
+    on_the_way: Vec<Value>,
+) {
     const WHAT: &str = "obligation";
-    if on_the_way.is_empty() || !flags().json {
+    let status = result.status;
+    if !flags().json || (on_the_way.is_empty() && result.computed.is_none()) {
         finding(WHAT, status, status.tag(), text);
-    } else {
-        let mut all = found(WHAT, status, text);
-        all["on_the_way"] = on_the_way.into();
-        object(all);
+        return;
     }
+    let mut all = found(WHAT, status, text);
+    if !on_the_way.is_empty() {
+        all["on_the_way"] = on_the_way.into();
+    }
+    if let Some(c) = &result.computed {
+        let values: Vec<_> = c.readings.iter().map(|m| {
+            let value = m.range.and_then(|[lo,hi]| datum_core::discharge::shown_as_one((lo,hi)));
+            json!({"name":m.name, "value":value, "unit":m.metric.unit(), "range":m.range, "note":m.note})
+        }).collect();
+        all["measurements"] = values.into();
+        all["result"] = json!(result.measured);
+        all["comparison"] = c.op.symbol().into();
+        all["limit"] = json!(result.threshold);
+        if let Some(basis) = c.basis {
+            use datum_core::basis::Basis;
+            all["basis"] = match basis {
+                Basis::Proven => "proven",
+                Basis::Tested => "tested",
+                Basis::Assumed => "assumed",
+            }
+            .into();
+        }
+        if let Some(point) = &c.open {
+            all["open_point"] = point.line().into();
+        }
+        if let Some((joint, at)) = c.at {
+            all["joint"] = joint.into();
+            all["at"] = at.into();
+        }
+    }
+    object(all);
 }
 
 /// `LOOSE: …` on stderr, a part that nothing holds; `UNPROVEN: …`, one that is not shown to be

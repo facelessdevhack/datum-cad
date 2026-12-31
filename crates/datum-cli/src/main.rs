@@ -2299,10 +2299,16 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
     let unswept = |scoped: &_, graph: &_| !spring_report::measured_at_all(scoped, graph);
     if let Some(motions) = datum_core::motion_check::position::motions_text(design, &roots, unswept)
     {
-        report::line(format_args!(
-            "NOT CHECKED: the motion of {motions}. `datum verify` measures the machine as built; \
-             `datum assembly` sweeps it."
-        ));
+        if design.obligations.iter().any(|o| o.always()) {
+            report::line(format_args!(
+                "NOT CHECKED: other collisions during the motion of {motions}. `datum assembly` checks the whole machine."
+            ));
+        } else {
+            report::line(format_args!(
+                "NOT CHECKED: the motion of {motions}. `datum verify` measures the machine as built; \
+                 `datum assembly` sweeps it."
+            ));
+        }
     }
     code
 }

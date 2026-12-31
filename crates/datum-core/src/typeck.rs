@@ -2434,6 +2434,39 @@ impl Checker {
             .collect()
     }
 
+    fn obligation_type(&mut self, expr: &Expr, scope: &mut Scope) -> Type {
+        let expr = match expr {
+            Expr::Call { callee, args, span } if matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "always") =>
+            {
+                let [arg] = args.as_slice() else {
+                    self.error_code("`always` takes one comparison", *span, "E0655");
+                    return Type::Error;
+                };
+                if arg.name.is_some() {
+                    self.error_code("`always` takes a positional comparison", *span, "E0655");
+                }
+                &arg.value
+            }
+            _ => expr,
+        };
+        if let Expr::Binary { op, lhs, rhs, .. } = expr {
+            for (side, limit) in [(lhs, rhs), (rhs, lhs)] {
+                if op.is_comparison()
+                    && matches!(limit.as_ref(), Expr::Int { value: 0, .. })
+                    && matches!(side.as_ref(), Expr::Binary { .. })
+                    && crate::eval::mentions_measurement(side)
+                {
+                    let ty = self.infer_expr(side, scope);
+                    if !matches!(ty, Type::Scalar(_) | Type::Error) {
+                        self.error("expected a numeric measurement", side.span());
+                    }
+                    return Type::Bool;
+                }
+            }
+        }
+        self.infer_expr(expr, scope)
+    }
+
     /// Handle the reserved contract forms: `require`, `ensure`, `obligation`,
     /// `provide`, `connect`, `bolt`. They type-check their arguments for internal
     /// consistency and basic shape; their deeper semantics run over the IR in
@@ -2446,10 +2479,26 @@ impl Checker {
         }
         let arg_types: Vec<(Type, Span)> = args
             .iter()
-            .map(|a| (self.infer_expr(&a.value, scope), a.value.span()))
+            .enumerate()
+            .map(|(i, a)| {
+                let ty = if name == "obligation" && i == 0 {
+                    self.obligation_type(&a.value, scope)
+                } else {
+                    self.infer_expr(&a.value, scope)
+                };
+                (ty, a.value.span())
+            })
             .collect();
 
         match name {
+            "always" => {
+                self.error_code(
+                    "`always` must be the whole predicate of `obligation`",
+                    span,
+                    "E0655",
+                );
+                return Type::Error;
+            }
             "require" | "ensure" => {
                 self.expect_arity(name, 1, &arg_types, span);
                 if let Some((t, s)) = arg_types.first() {
@@ -3820,6 +3869,7 @@ fn is_reserved_callee(name: &str) -> bool {
         "require"
             | "ensure"
             | "obligation"
+            | "always"
             | "provide"
             | "connect"
             | "bolt"

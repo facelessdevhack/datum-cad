@@ -1057,6 +1057,40 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
     side: Option<&(dyn Fn() -> S + Sync)>,
     steps: usize,
 ) -> MotionReport {
+    run_motion(design, actual, graph, backend, side, Keep::Even(steps))
+}
+
+enum Keep<'a> {
+    Even(usize),
+    Samples(&'a mut Vec<Option<Transform>>),
+}
+
+/// The actual samples of every sweep, and the world placements of the handles at build time.
+pub(crate) fn for_requirements(
+    design: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+) -> (MotionReport, Vec<Option<Transform>>) {
+    let mut base = Vec::new();
+    let report = run_motion::<crate::geom::StubBackend>(
+        design,
+        design,
+        graph,
+        backend,
+        None,
+        Keep::Samples(&mut base),
+    );
+    (report, base)
+}
+
+fn run_motion<S: GeometryBackend>(
+    design: &Design,
+    actual: &Design,
+    graph: &AssemblyGraph,
+    backend: &mut impl GeometryBackend,
+    side: Option<&(dyn Fn() -> S + Sync)>,
+    mut keep: Keep<'_>,
+) -> MotionReport {
     let t_fn = crate::profile::Stamp::now();
     let mut report = MotionReport::default();
     // (Forces of another assembly settle no gears.)
@@ -1497,18 +1531,36 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 }
                 None => true,
             });
-            poses::even(
-                (design, graph),
-                &mut sweep,
-                steps,
-                &poses::Finder {
-                    at: &at,
-                    stop: &|q| posing.stop(&route, q),
-                    unsettled: &unsettled,
-                },
-                (&qs, &values),
-                &base_values,
-            );
+            match &mut keep {
+                Keep::Samples(base) => {
+                    if base.is_empty() {
+                        **base = base_pl.clone();
+                    }
+                    sweep.poses = qs
+                        .iter()
+                        .zip(&poses)
+                        .filter_map(|(&q, (at, _))| {
+                            Some(SteppedPose {
+                                q,
+                                placements: Ok(at.as_ref()?.clone()),
+                                values: Vec::new(),
+                            })
+                        })
+                        .collect();
+                }
+                Keep::Even(steps) => poses::even(
+                    (design, graph),
+                    &mut sweep,
+                    *steps,
+                    &poses::Finder {
+                        at: &at,
+                        stop: &|q| posing.stop(&route, q),
+                        unsettled: &unsettled,
+                    },
+                    (&qs, &values),
+                    &base_values,
+                ),
+            }
             let mut plan = SweepPlan {
                 joint: j,
                 lo,

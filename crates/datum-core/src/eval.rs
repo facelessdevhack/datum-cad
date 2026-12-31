@@ -5452,6 +5452,14 @@ impl<'a> Evaluator<'a> {
                 );
                 return Err(Abort);
             }
+            "always" => {
+                self.fatal(
+                    "`always` must be the whole predicate of `obligation`",
+                    span,
+                    "E0655",
+                );
+                return Err(Abort);
+            }
             "require" => (Some(self.eval_require(args, span, scope)), untracked),
             "ensure" => (Some(self.eval_ensure(args, span, scope)), untracked),
             "obligation" => (Some(self.eval_obligation(args, span, scope)), untracked),
@@ -8552,6 +8560,7 @@ impl<'a> Evaluator<'a> {
         let target = self.default_process.clone().unwrap_or_default();
         // interference(pocket, imported) <= 0.0 — the hard fit gate.
         self.design.obligations.push(Obligation {
+            calculation: None,
             way_out: None,
             description:
                 "interference(pocket, imported_part) <= 0.0 (auto: the part fits the pocket)"
@@ -8570,6 +8579,7 @@ impl<'a> Evaluator<'a> {
         });
         // clearance(pocket, imported) >= 0.0mm — measurable, non-overlapping companion.
         self.design.obligations.push(Obligation {
+            calculation: None,
             way_out: None,
             description:
                 "clearance(pocket, imported_part) >= 0.0mm (auto: the part seats with a gap)"
@@ -9270,8 +9280,21 @@ impl<'a> Evaluator<'a> {
             return Err(Abort);
         }
         let description = describe_expr(exprs[0]);
+        let always = match exprs[0] {
+            Expr::Call { callee, args, .. } if matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "always") =>
+            {
+                let [arg] = args.as_slice() else {
+                    self.fatal("`always` takes one comparison", exprs[0].span(), "E0655");
+                    return Err(Abort);
+                };
+                Some(&arg.value)
+            }
+            _ => None,
+        };
         let statics_metric = mentions_call(exprs[0], |name| self.is_statics_metric(name), true);
-        let predicate = if statics_metric {
+        let predicate = if always.is_some() {
+            None
+        } else if statics_metric {
             let normalized = self.normalize_statics_metric(exprs[0], scope)?;
             if normalized.is_none() {
                 let message = if mentions_call(
@@ -9301,7 +9324,22 @@ impl<'a> Evaluator<'a> {
         } else {
             self.normalize_obligation_predicate(exprs[0], scope)?
         };
-        self.check_fem_obligation(exprs[0], predicate.as_ref())?;
+        if always.is_none() {
+            self.check_fem_obligation(exprs[0], predicate.as_ref())?;
+        }
+        let calculation = if predicate.is_none() {
+            self.calculation(always.unwrap_or(exprs[0]), scope, always.is_some())?
+        } else {
+            None
+        };
+        if always.is_some() && calculation.is_none() {
+            self.fatal(
+                "`always` needs a comparison of clearance, interference, volume, mass or weight on named shapes",
+                exprs[0].span(),
+                "E0655",
+            );
+            return Err(Abort);
+        }
         let target_v = self.eval_expr(exprs[1], scope)?;
         let target = match target_v {
             Value::Target(name) => name,
@@ -9317,11 +9355,13 @@ impl<'a> Evaluator<'a> {
                 return Err(Abort);
             }
         };
-        let way_out = match predicate {
-            Some(_) => None,
-            None => self.way_out(exprs[0], scope)?,
+        let way_out = if predicate.is_none() && calculation.is_none() {
+            self.way_out(exprs[0], scope)?
+        } else {
+            None
         };
         self.design.obligations.push(Obligation {
+            calculation,
             way_out,
             description,
             target,
@@ -9489,6 +9529,98 @@ impl<'a> Evaluator<'a> {
         Ok(None)
     }
 
+    fn calculation(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+        always: bool,
+    ) -> EvalOut<Option<Box<crate::ir::Calculation>>> {
+        let Expr::Binary { op, lhs, rhs, .. } = expr else {
+            return Ok(None);
+        };
+        let Some(op) = comparison(*op) else {
+            return Ok(None);
+        };
+        if !mentions_measurement(expr) {
+            return Ok(None);
+        }
+        let mut calls = Vec::new();
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        if !self.calculation_terms(lhs, scope, &mut calls, &mut left)?
+            || !self.calculation_terms(rhs, scope, &mut calls, &mut right)?
+            || calls.is_empty()
+        {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(crate::ir::Calculation {
+            always,
+            calls,
+            left,
+            op,
+            right,
+        })))
+    }
+
+    fn calculation_terms(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+        calls: &mut Vec<crate::ir::Measurement>,
+        out: &mut Vec<crate::ir::Term>,
+    ) -> EvalOut<bool> {
+        use crate::ir::{Measurement, Term};
+        self.spend(expr.span())?;
+        if let Some((metric, a, b)) = self.match_metric_call(expr, scope) {
+            if metric.fem_case().is_some() {
+                return Ok(false);
+            }
+            out.push(Term::Call(calls.len()));
+            calls.push(Measurement {
+                name: describe_expr(expr),
+                predicate: ObligationPredicate {
+                    metric,
+                    a,
+                    b,
+                    span: expr.span(),
+                    reference: None,
+                    op: CompareOp::Eq,
+                    threshold: Quantity::count(0.0),
+                },
+            });
+        } else if let Expr::Binary { op, lhs, rhs, .. } = expr {
+            let term = match op {
+                BinOp::Add => Term::Add,
+                BinOp::Sub => Term::Sub,
+                BinOp::Mul => Term::Mul,
+                BinOp::Div => Term::Div,
+                _ => return Ok(false),
+            };
+            if !self.calculation_terms(lhs, scope, calls, out)?
+                || !self.calculation_terms(rhs, scope, calls, out)?
+            {
+                return Ok(false);
+            }
+            out.push(term);
+        } else if let Expr::Unary {
+            op: UnOp::Neg,
+            operand,
+            ..
+        } = expr
+        {
+            out.push(Term::Number(-1.0));
+            if !self.calculation_terms(operand, scope, calls, out)? {
+                return Ok(false);
+            }
+            out.push(Term::Mul);
+        } else if let Some(value) = self.obligation_constant(expr, scope)? {
+            out.push(Term::Number(value.value));
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn normalize_obligation_predicate(
         &mut self,
         pred: &Expr,
@@ -9497,22 +9629,10 @@ impl<'a> Evaluator<'a> {
         let Expr::Binary { op, lhs, rhs, span } = pred else {
             return Ok(None);
         };
-        let cmp = match op {
-            BinOp::Ge => CompareOp::Ge,
-            BinOp::Gt => CompareOp::Gt,
-            BinOp::Le => CompareOp::Le,
-            BinOp::Lt => CompareOp::Lt,
-            BinOp::Eq => CompareOp::Eq,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return Ok(None),
+        let Some(cmp) = comparison(*op) else {
+            return Ok(None);
         };
-        let flip = |op: CompareOp| match op {
-            CompareOp::Ge => CompareOp::Le,
-            CompareOp::Le => CompareOp::Ge,
-            CompareOp::Gt => CompareOp::Lt,
-            CompareOp::Lt => CompareOp::Gt,
-            CompareOp::Eq => CompareOp::Eq,
-        };
-        for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
+        for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, cmp.flipped())] {
             if let Some((metric, a, b)) = self.match_metric_call(side, scope) {
                 // A FEM COMPARISON: `max_deflection(a, c) <= k * max_deflection(b, d)`.
                 if metric.fem_case().is_some() {
@@ -9549,7 +9669,10 @@ impl<'a> Evaluator<'a> {
         // B14: a physical-property metric SCALED by a constant (`2 * weight(chain) <= hold`,
         // `2 * standard_gravity() * mass(chain) <= hold`) — `k · m op T` is `m op T / k`
         // (the comparison flips for a negative k; a zero k decides nothing).
-        for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, flip(cmp))] {
+        for (side, other, op) in [(lhs, rhs, cmp), (rhs, lhs, cmp.flipped())] {
+            if mentions_measurement(other) {
+                continue;
+            }
             if let Some((metric, a, k)) = self.match_scaled_physical(side, scope)? {
                 let Some(t) = self.obligation_constant(other, scope)? else {
                     return Ok(None);
@@ -9568,7 +9691,7 @@ impl<'a> Evaluator<'a> {
                 if threshold.dim != expected {
                     return Ok(None);
                 }
-                let op = if k.value < 0.0 { flip(op) } else { op };
+                let op = if k.value < 0.0 { op.flipped() } else { op };
                 return Ok(Some(ObligationPredicate {
                     metric,
                     a,
@@ -9589,7 +9712,7 @@ impl<'a> Evaluator<'a> {
     /// arithmetic is folded purely (as before); anything else (a call of a function, a
     /// module-qualified call, a material property) runs through the fueled evaluator.
     /// A side that itself measures (`clearance(…)` on both sides) is not a constant
-    /// (`None`: the obligation is then an unsupported predicate, as before).
+    /// (`None`: try a calculation).
     fn obligation_constant(&mut self, expr: &Expr, scope: &mut Scope) -> EvalOut<Option<Quantity>> {
         if let Some(q) = self.const_quantity(expr, scope) {
             return Ok(Some(q));
@@ -9663,6 +9786,9 @@ impl<'a> Evaluator<'a> {
             BinOp::Div => (lhs, rhs, true),
             _ => return Ok(None),
         };
+        if mentions_measurement(factor) {
+            return Ok(None);
+        }
         let Some((m, a, k)) = self.match_scaled_physical(metric_side, scope)? else {
             return Ok(None);
         };
@@ -15923,15 +16049,13 @@ impl<'a> Evaluator<'a> {
             .design
             .obligations
             .iter()
-            .filter_map(|o| o.predicate.as_ref().map(|p| (o, p)))
-            .filter(|(_, p)| matches!(p.metric, Metric::Mass | Metric::Weight))
-            .map(|(o, p)| {
-                (
-                    p.a,
-                    p.span,
-                    metric_argument(&o.description, p.metric.name()),
-                )
+            .flat_map(|o| {
+                let single = o.predicate.iter().map(|p| (&o.description, p));
+                let calls = o.calculation.iter().flat_map(|c| &c.calls);
+                single.chain(calls.map(|m| (&m.name, &m.predicate)))
             })
+            .filter(|(_, p)| matches!(p.metric, Metric::Mass | Metric::Weight))
+            .map(|(name, p)| (p.a, p.span, metric_argument(name, p.metric.name())))
             .collect();
         if needs.is_empty() {
             return;
@@ -15996,6 +16120,17 @@ fn metric_argument(description: &str, metric: &str) -> Option<String> {
     None
 }
 
+fn comparison(op: BinOp) -> Option<CompareOp> {
+    Some(match op {
+        BinOp::Ge => CompareOp::Ge,
+        BinOp::Gt => CompareOp::Gt,
+        BinOp::Le => CompareOp::Le,
+        BinOp::Lt => CompareOp::Lt,
+        BinOp::Eq => CompareOp::Eq,
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => return None,
+    })
+}
+
 /// The measurement calls an obligation predicate may contain (they never evaluate).
 const MEASUREMENTS: [&str; 8] = [
     "clearance",
@@ -16010,7 +16145,7 @@ const MEASUREMENTS: [&str; 8] = [
 
 /// Whether `e` calls a measurement ([`MEASUREMENTS`]) anywhere — such a side is never
 /// evaluated as an obligation constant.
-fn mentions_measurement(e: &Expr) -> bool {
+pub(crate) fn mentions_measurement(e: &Expr) -> bool {
     mentions_call(e, |name| MEASUREMENTS.contains(&name), false)
 }
 

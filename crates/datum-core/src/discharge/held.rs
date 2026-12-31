@@ -816,7 +816,7 @@ impl Held {
 
     /// Whether the shape is a body of its own that is measured where it was built although no deliverable holds it,
     /// such as a keep-out room or a reference.
-    fn is_free(&self, design: &Design, id: ShapeId) -> bool {
+    pub(super) fn is_free(&self, design: &Design, id: ShapeId) -> bool {
         self.free && self.is_unrelated(design, id)
     }
 
@@ -1380,6 +1380,9 @@ impl Held {
         let (on, id) = match sure {
             Sure::Exactly => return String::new(),
             Sure::Alone(id) => return format!("; of {}, which no deliverable holds", operand(id)),
+            Sure::ForLess(id) if obligation.predicate.is_none() => {
+                return format!("; bounded by {} before the cut", operand(id));
+            }
             Sure::ForLess(id) => return self.before_the_cut(design, operand(id), id, proven),
             Sure::ForAll(id, _) => (
                 format!(
@@ -1397,6 +1400,7 @@ impl Held {
             ),
         };
         match proven {
+            _ if obligation.predicate.is_none() => format!("; bounded by {on}"),
             Some(_) => format!("; measured on {on}"),
             None => format!(
                 "; but measured on {on}: not proven, left indeterminate (name {} instead)",

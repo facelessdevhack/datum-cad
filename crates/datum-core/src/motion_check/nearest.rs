@@ -109,6 +109,17 @@ pub enum Nearest {
     },
 }
 
+impl Nearest {
+    /// Lower bound on the gap in mm, including between resolved samples.
+    pub fn least(self) -> f64 {
+        match self {
+            Self::Seen { least, .. } | Self::Beyond { least } | Self::Unmeasured { least } => {
+                least.max(0.0)
+            }
+        }
+    }
+}
+
 /// How near a moving pair comes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairGap {
@@ -794,7 +805,7 @@ pub fn required_gaps(
         (0..graph.parts.len()).filter(here).collect()
     };
     let mut out = BTreeMap::new();
-    for p in (design.obligations.iter()).filter_map(|o| o.predicate.as_ref()) {
+    for p in design.obligations.iter().flat_map(|o| o.measurements()) {
         if p.metric == crate::ir::Metric::Clearance {
             out.entry((p.a, p.b)).or_insert_with(|| {
                 let (a, b) = (of(p.a), of(p.b));

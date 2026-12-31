@@ -2391,7 +2391,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | the sum of the pitch radii (also of a `worm` and its wheel, whose shafts cross), for a `ring_gear` and the gear inside it their difference; `E0312` if there is none |
-| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: of that `datum assembly` proves that nothing collides, and the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
+| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** unless wrapped in `always` (§9.7). In `datum assembly` the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³), what the solids of one part share counted once; an assembly sums its parts — same restriction as `clearance` (`E0313`) |
@@ -2678,7 +2678,8 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`, or where a part is: `point_distance`, `frame_angle`, `backtrack`, §9.8) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a post-build comparison under `process`. Use `+ - * /` with measurements and numbers on either side (§9.7), or compare one FEM, spring, effort or position measurement with a value (§9.2, §9.6, §9.8). A constant can be any numeric expression, including a module-qualified call like `core::chain_hold()`. |
+| `always(pred)` | 1 | `Bool` | the entire first argument of `obligation`. Check the comparison through the motion of the emitted machine, e.g. `obligation(always(clearance(table, walls) >= 0mm), fdm);` (§9.7, `E0655`). |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces: a gear mesh, a shaft in a bore (stays free to turn and to slide) or face on face (stays free to shift and to turn), so by itself it leaves the part loose; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener[, washer][, nut])` | 3–5 | `Face`, `Face`, `StandardPart`[, `StandardPart`[, `StandardPart`]] | joins two provided interfaces. After a cap screw, in any order: a `plain_washer` under its head, and a `hex_nut` or a `thread_insert` that it is put into, of the same size. One bolt leaves the spin about its axis free: a part is held by two. |
@@ -4996,6 +4997,29 @@ fn main() { process fdm; emit hinged_clip(); }
 
 ### 9.7 What an obligation is measured on
 
+Compare two expressions using `<`, `<=`, `>`, `>=` or `==`. Both sides can combine `clearance`, `interference`,
+`volume`, `mass` and `weight` with numbers and `+ - * /`. Name the shapes first. The ordinary rules for units
+apply. A bare integer `0` compared with a calculation takes its unit. For example,
+`obligation(clearance(a, b) + clearance(b, c) <= 5mm, fdm);` limits the sum of two gaps.
+
+Each call keeps its own placement and uncertainty. The report lists each value and the comparison.
+The calculation rounds the ends of its possible range outwards at every operation. It passes or fails
+only if every possible value gives that answer. Overlapping bands, even for `==`, leave the comparison
+INDETERMINATE. A divisor whose range includes zero always leaves it INDETERMINATE. The existing limit
+rules for a single measurement and a constant still apply.
+
+**Over the motion.** Wrap the whole comparison in `always(…)`. A lower limit on one clearance,
+`obligation(always(clearance(table, lamp) >= 1mm), fdm);`, is PROVEN when the sweep bounds the gap
+between every pair of members over the whole range. A smaller gap seen along the way fails with the drive
+position. At a zero limit contact is allowed and overlap fails. If the bound cannot settle the comparison,
+the result is INDETERMINATE. A minimum cannot prove an upper limit.
+
+For other calculations each sweep sample is checked. The first violation names the drive and position.
+A pass is TESTED and leaves the space between samples open. Independent drives are swept one at a time
+with the others parked. A pass on these sweeps leaves combinations of drives open, even for one clearance.
+`datum verify` and `datum assembly` list open points even with `--brief`. In `--json` the obligation check
+carries `basis` (`proven` or `tested`), and the measurements in source order.
+
 An obligation speaks about what is emitted, and nothing else that stands in the source changes a
 verdict. An operand is measured where the emitted deliverables place it, and how much that says depends on
 what they hold of it:
@@ -5108,7 +5132,7 @@ every part is held against every tray for what a part too near violates (`interf
 themselves FAILS whatever stands beside them, and `== x` has to hold of them, too. If one tray sees the others at
 more than 2048 places, the first three are INDETERMINATE unless one tray fails them. (Where a connector places something, nothing says how
 a seated part stands to another body.)
-In a machine that moves (§9.5) a `clearance` or `interference` between its parts is measured in
+Without `always`, a `clearance` or `interference` between the parts of a moving machine (§9.5) is measured in
 the built position, and the line says which: `; as built, with rail #0 at 0.000mm`. `datum verify`
 ends with `NOT CHECKED: the motion of …` for every drive it did not take through its range; `datum
 assembly` does that.

@@ -58,6 +58,9 @@ use crate::span::Span;
 use crate::spring::SpringSiteId;
 use crate::units::approx_eq;
 
+mod always;
+mod calculation;
+pub use calculation::{Computed, Reading};
 mod effort;
 mod held;
 mod references;
@@ -145,6 +148,9 @@ pub struct ObligationResult {
     pub code: Option<&'static str>,
     /// Of a requirement about the place of a part: its numbers.
     pub placed: Option<crate::position::Found>,
+    /// What a measurement can be, before applying the determinism band (canonical units).
+    pub range: Option<[f64; 2]>,
+    pub computed: Option<Box<Computed>>,
 }
 
 /// The full discharge report over a design's obligations, in IR (source) order.
@@ -312,6 +318,7 @@ pub fn discharge_with(
     let mut volumes = VolumeMemo::new(design, &poses.built(&opts.roots));
     let mut results = Vec::with_capacity(design.obligations.len());
     let mut placed = crate::position::judge(design, &opts.roots);
+    let mut motions = always::Motions::default();
     for (i, obligation) in design.obligations.iter().enumerate() {
         if let Some(result) = placed.remove(&i) {
             results.push(result);
@@ -319,6 +326,36 @@ pub fn discharge_with(
         }
         if is_spring_metric(obligation) {
             results.push(spring_forces.discharge(i, obligation));
+            continue;
+        }
+        if let Some(calc) = &obligation.calculation {
+            let readings = calc
+                .calls
+                .iter()
+                .map(|call| {
+                    let pred = &call.predicate;
+                    let input = Obligation {
+                        description: call.name.clone(),
+                        target: obligation.target.clone(),
+                        span: pred.span,
+                        predicate: None,
+                        calculation: None,
+                        way_out: None,
+                    };
+                    let result = if pred.metric.is_physical() {
+                        poses.physical(design, &input, pred, &resolver, &mut volumes, backend)
+                    } else {
+                        poses.discharge(design, &input, pred, backend)
+                    };
+                    Reading::of(call, result)
+                })
+                .collect();
+            let result = if calc.always {
+                motions.judge(design, &mut poses, backend, obligation, calc, readings)
+            } else {
+                calc.evaluate(obligation, readings)
+            };
+            results.push(result);
             continue;
         }
         // B14: a physical property is measured part by part, not on the placements.
@@ -365,7 +402,7 @@ pub fn discharge_with(
             }
             (None, _) => match obligation.predicate.as_ref() {
                 Some(pred) => poses.discharge(design, obligation, pred, backend),
-                None => discharge_one(obligation, &Placements::new(), backend),
+                None => unsupported(obligation),
             },
         };
         results.push(result);
@@ -999,10 +1036,7 @@ impl Pose {
 
 /// Whether an obligation has an operand that the deliverable with these `frames` holds a piece of.
 fn is_asked_for(design: &Design, held: &Held, frames: &Frames) -> bool {
-    let predicates = design
-        .obligations
-        .iter()
-        .filter_map(|o| o.predicate.as_ref());
+    let predicates = design.obligations.iter().flat_map(|o| o.measurements());
     let mut operands = predicates.flat_map(|p| [p.a, p.b]);
     operands.any(|id| held.holds_some_of(design, frames, id))
 }
@@ -1365,12 +1399,22 @@ impl Poses {
                 }
             };
             if let Some(own) = own {
+                let range = calculation::hull(result.range, own.range);
                 let fails = own.status == Status::Fail;
                 if fails || own.status != Status::Pass && result.status == Status::Pass {
                     result = own;
                 }
+                result.range = range;
             }
-            if some {
+            if some && obligation.predicate.is_none() {
+                result.range = result.range.map(|[lo, hi]| {
+                    if pred.metric == Metric::Clearance {
+                        [0., hi]
+                    } else {
+                        [lo, f64::INFINITY]
+                    }
+                });
+            } else if some {
                 if !counts_of_some(&result, pred, is_whole) {
                     continue;
                 }
@@ -1409,6 +1453,15 @@ impl Poses {
         mut measured: ObligationResult,
     ) -> ObligationResult {
         if sure == Sure::Exactly {
+            return measured;
+        }
+        if obligation.predicate.is_none() {
+            measured.range = measured.range.map(|[lo, hi]| match sure {
+                Sure::Exactly | Sure::Alone(_) => [lo, hi],
+                _ if pred.metric == Metric::Clearance => [lo, f64::INFINITY],
+                _ => [0., hi],
+            });
+            measured.detail = self.held.how_sure(design, obligation, pred, sure, None);
             return measured;
         }
         // Whether the value for what is emitted is this one or larger; else it is this one or smaller.
@@ -1478,7 +1531,7 @@ impl Poses {
                 }
             }
         }
-        discharge_one(obligation, &mini, backend)
+        discharge_one(obligation, pred, &mini, backend)
     }
 
     /// The deliverable that puts the pieces somewhere.
@@ -1889,6 +1942,9 @@ fn worst_of(
         }
     }
     let mut r = results.swap_remove(best);
+    for other in results {
+        r.range = calculation::hull(r.range, other.range);
+    }
     r.detail = format!("{}; {note}", r.detail);
     r
 }
@@ -2363,6 +2419,8 @@ fn fem_indeterminate(
         span: pred.span,
         code: Some(code),
         placed: None,
+        range: None,
+        computed: None,
     }
 }
 
@@ -2616,6 +2674,8 @@ fn fem_deflection_despite_stress(
         span: pred.span,
         code,
         placed: None,
+        range: None,
+        computed: None,
     }
 }
 
@@ -2764,6 +2824,8 @@ pub fn fem_obligation_result(
                     span: pred.span,
                     code: None,
                     placed: None,
+                    range: None,
+                    computed: None,
                 };
             }
         }
@@ -2799,6 +2861,8 @@ pub fn fem_obligation_result(
                 span: fem_invalid_span(design, run.id, e).unwrap_or(pred.span),
                 code: Some(fem_invalid_code(e)),
                 placed: None,
+                range: None,
+                computed: None,
             }
         }
         FemOutcome::Measured(r) => r,
@@ -2978,6 +3042,8 @@ pub fn fem_obligation_result(
         span: pred.span,
         code,
         placed: None,
+        range: None,
+        computed: None,
     }
 }
 
@@ -2987,36 +3053,24 @@ fn fmt_point(p: &[f64; 3]) -> String {
 }
 
 /// Discharge a single obligation against the (already-built) placed geometry.
+fn unsupported(obligation: &Obligation) -> ObligationResult {
+    let way = obligation
+        .way_out
+        .as_ref()
+        .map(|way| format!("{way}; "))
+        .unwrap_or_default();
+    indeterminate_obligation(obligation, &format!(
+        "unsupported obligation predicate (no measurement defined for `{}`); {way}left indeterminate, not silently passed",
+        obligation.description
+    ))
+}
+
 fn discharge_one(
     obligation: &Obligation,
+    pred: &ObligationPredicate,
     placements: &Placements,
     backend: &mut impl GeometryBackend,
 ) -> ObligationResult {
-    // (1) Unsupported predicate (no structured form): indeterminate, never pass.
-    let Some(pred) = &obligation.predicate else {
-        return ObligationResult {
-            status: Status::Indeterminate,
-            description: obligation.description.clone(),
-            target: obligation.target.clone(),
-            measured: None,
-            threshold: None,
-            metric: None,
-            detail: format!(
-                "unsupported obligation predicate (no measurement defined for `{}`); \
-                 {}left indeterminate, not silently passed",
-                obligation.description,
-                obligation
-                    .way_out
-                    .as_ref()
-                    .map(|way| format!("{way}; "))
-                    .unwrap_or_default()
-            ),
-            span: obligation.span,
-            code: None,
-            placed: None,
-        };
-    };
-
     // (2) Resolve each referenced part to its PLACED handle.
     let (Some(ha), Some(hb)) = (
         placement_of(placements, pred.a),
@@ -3034,6 +3088,8 @@ fn discharge_one(
             span: pred.span,
             code: None,
             placed: None,
+            range: None,
+            computed: None,
         };
     };
 
@@ -3041,7 +3097,9 @@ fn discharge_one(
     let measurement = measure(pred.metric, ha, hb, backend);
     let (measured, status) = match decided(measurement, |v| evaluate_between(v, pred)) {
         Ok(decided) => decided,
-        Err(GeometryError { message, .. }) => {
+        Err(GeometryError {
+            message, between, ..
+        }) => {
             // (3a) Backend error (incl. the no-OCCT stub): indeterminate.
             return ObligationResult {
                 status: Status::Indeterminate,
@@ -3058,6 +3116,8 @@ fn discharge_one(
                 span: pred.span,
                 code: None,
                 placed: None,
+                range: between,
+                computed: None,
             };
         }
     };
@@ -3094,6 +3154,8 @@ fn decided_obligation(
         span: pred.span,
         code: None,
         placed: None,
+        range: Some(measured),
+        computed: None,
     }
 }
 
@@ -3128,14 +3190,17 @@ fn unmeasured_result(
 ) -> ObligationResult {
     match decided(Err(e), |range| evaluate_between(range, pred)) {
         Ok((range, status)) => decided_obligation(obligation, pred, range, status),
-        Err(e) => indeterminate_obligation(
-            obligation,
-            &format!(
-                "could not measure {}: {}; left indeterminate, not silently passed",
-                pred.metric.name(),
-                e.message
-            ),
-        ),
+        Err(e) => ObligationResult {
+            range: e.between,
+            ..indeterminate_obligation(
+                obligation,
+                &format!(
+                    "could not measure {}: {}; left indeterminate, not silently passed",
+                    pred.metric.name(),
+                    e.message
+                ),
+            )
+        },
     }
 }
 
@@ -3198,6 +3263,8 @@ fn within_result(
         span: pred.span,
         code: None,
         placed: None,
+        range: unproven.is_none().then_some(measured),
+        computed: None,
     }
 }
 
@@ -4376,6 +4443,7 @@ fn discharge_physical(
         made.detail,
         all.detail
     );
+    let range = calculation::hull(all.range, made.range);
     let (undecided, status) = (Status::Indeterminate, made.status);
     if status == all.status {
         all = made;
@@ -4389,6 +4457,7 @@ fn discharge_physical(
         }
         all.status = undecided;
     }
+    all.range = range;
     all.detail = detail;
     all
 }
@@ -4429,6 +4498,8 @@ fn physical_of(
         span: pred.span,
         code: None,
         placed: None,
+        range: None,
+        computed: None,
     };
     let unmeasured = |message: String| {
         indeterminate(format!(
@@ -4495,7 +4566,8 @@ fn physical_of(
     let mut whatever = "";
     let all_sparse = densities.values().all(|(least, _)| *least == 0.0);
     let open = all_sparse && decide((0.0, of_solid(&solids).0)) == Status::Indeterminate;
-    if open || decide(of_made(&solids)) != Status::Indeterminate {
+    if obligation.predicate.is_some() && (open || decide(of_made(&solids)) != Status::Indeterminate)
+    {
         if solids.bodies.iter().any(|b| b.members.len() > 1) {
             whatever = " whatever its solids share";
         }
@@ -4603,6 +4675,8 @@ fn physical_of(
         span: pred.span,
         code: None,
         placed: None,
+        range: Some([at_least, high]),
+        computed: None,
     }
 }
 
@@ -4760,6 +4834,8 @@ pub(crate) fn indeterminate_obligation(obligation: &Obligation, detail: &str) ->
             .unwrap_or(obligation.span),
         code: None,
         placed: None,
+        range: None,
+        computed: None,
     }
 }
 
@@ -5270,6 +5346,56 @@ mod tests {
         assert_eq!(evaluate_predicate(0.0, &pred), Status::Pass);
         // A clearly-positive volume well outside the band is still a confident FAIL.
         assert_eq!(evaluate_predicate(125.0, &pred), Status::Fail);
+    }
+
+    #[test]
+    fn calculation_checks_material_and_units() {
+        let src = |pred: &str| {
+            format!(
+                "fn main() {{ process fdm;
+            let a = box(10mm, 10mm, 10mm); a.material = pla;
+            let b = box(20mm, 10mm, 10mm);
+            obligation({pred}, fdm); emit union(a,b); }}"
+            )
+        };
+        assert!(!compile(&src("volume(a) + clearance(a,b) >= 1mm")).accepted());
+        let c = compile(&src("weight(a) + weight(b) <= 3N"));
+        assert!(
+            c.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0709") && d.message.contains("b")),
+            "{:?}",
+            c.diagnostics
+        );
+    }
+
+    #[test]
+    fn calculation_carries_unknown_and_bounded_values() {
+        let design = design_of(
+            "fn main() { process fdm;
+            let a = box(10mm,10mm,10mm);
+            let b = box(5mm,5mm,5mm);
+            obligation(clearance(a,b) + 2mm >= 1mm, fdm);
+            obligation(clearance(a,b) + 2mm < 1mm, fdm);
+            obligation(1mm / clearance(a,b) >= -1, fdm);
+            obligation(interference(a,b) * -2 < -3, fdm);
+            obligation(interference(a,b) * -2 < -5, fdm);
+            emit union(a,b); }",
+        );
+        let mut b = FakeBackend::with_common_volume(2.);
+        b.common_between = Some([2., 3.]);
+        let r = discharge(&design, &mut b);
+        assert_eq!(
+            r.results.iter().map(|x| x.status).collect::<Vec<_>>(),
+            [
+                Status::Pass,
+                Status::Fail,
+                Status::Indeterminate,
+                Status::Pass,
+                Status::Indeterminate
+            ],
+            "{r:?}"
+        );
     }
 
     #[test]

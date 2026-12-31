@@ -7842,7 +7842,7 @@ fn cacheable_compound_set(
     if design_is_unplaced(design) {
         let mut pinned = std::collections::BTreeSet::new();
         for o in &design.obligations {
-            if let Some(p) = &o.predicate {
+            for p in o.measurements() {
                 pinned.insert(p.a);
                 pinned.insert(p.b);
             }
@@ -7871,7 +7871,7 @@ fn cacheable_compound_set(
         }
     }
     for o in &design.obligations {
-        if let Some(p) = &o.predicate {
+        for p in o.measurements() {
             pinned.insert(p.a);
             pinned.insert(p.b);
         }
@@ -10568,7 +10568,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Collect the (pocket_node, imported_node) pairs first, so we do not hold
         // a borrow of `self.design.obligations` across the `&mut self` placement calls.
         let predicates = self.design.obligations.iter();
-        let predicates = predicates.filter_map(|ob| ob.predicate.as_ref());
+        let predicates = predicates.flat_map(|ob| ob.measurements());
         let pairs: std::collections::BTreeMap<ShapeId, ShapeId> = predicates
             .filter_map(|pred| self.design.fit_pair(pred.a, pred.b))
             .collect();

@@ -5387,6 +5387,13 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 
 ## 7. Notes, warnings, and discharge results
 
+### E0655 — misplaced or malformed `always`
+
+Use `always` only as the whole first argument of `obligation`, with one comparison of measurements
+on named shapes. For example, `obligation(always(clearance(table, lamp) >= 1mm), fdm);`.
+Use only `clearance`, `interference`, `volume`, `mass` and `weight` with `+ - * /` in that comparison.
+FEM, spring, effort and position measurements have their own rules (LANGUAGE.md §9.2, §9.6–9.8).
+
 ### N0001 — obligations deferred (informational, NOT an error)
 A note printed when obligations were recorded for post-build discharge. Message: `N obligation(s)
 deferred to post-build`. **This does not affect the exit code of `check`** — a `check` that prints
@@ -5416,10 +5423,9 @@ After geometry is built, the CLI measures each `obligation(...)` and attaches a 
 - **D0002** (warning) — the obligation was **INDETERMINATE** (could not be measured, or what was
   measured does not say it of what is emitted: LANGUAGE.md §9.7; the message says what to name instead). Drives exit
   **3**, as does an emitted deliverable that cannot be built (its own error is shown), also one that
-  no obligation asks for. An "unsupported obligation predicate" is one that is not ONE measurement call compared
-  with a number (its constant side may be any expression that evaluates to one — a call, a
-  module-qualified call, arithmetic): e.g. a sum of two measurements, or a measurement on both
-  sides. A measurement takes a shape by its NAME: for one written in place (`clearance(union(a, b), c)`)
+  no obligation asks for. In calculations the measurement bands may overlap, or a divisor may include zero.
+  Leave more margin or bound the divisor away from zero. An unsupported predicate can also give D0002.
+  Use a comparison with `+ - * /` on the measurements in LANGUAGE.md §9.7. A measurement takes a shape by its NAME: for one written in place (`clearance(union(a, b), c)`)
   the message gives the `let` that makes it measured.
 - **D0003** (note) — the obligation **PASSED**.
 
