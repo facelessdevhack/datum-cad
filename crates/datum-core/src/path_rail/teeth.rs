@@ -7,12 +7,13 @@
 
 use super::seat::{RackSeat, RackTies};
 use super::{frame_transform, DriveGeometry, RackDrive};
-use crate::assembly::Transform;
+use crate::assembly::{AssemblyGraph, Transform};
 use crate::collide::{add, cross, dot, scale, sub};
 use crate::gear_drive::flanks::{lies_on, strips, Flank, Flanks, Piece, Strip};
 use crate::gear_drive::parallel::RUN_OUT_MM;
 use crate::gear_drive::{Gear, ON_GEAR_MM};
 use crate::geom::TriMesh;
+use crate::ir::Design;
 use crate::path_frame::{rack_layout, RackSpec};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
@@ -103,10 +104,9 @@ impl Laid {
         vec![[vec![strip.clone()], vec![strip]]; self.faces.len()]
     }
 
-    /// Read off the finished part's `mesh`, in which the coordinates of the rack's path are at `at`.
-    pub(crate) fn finished(&self, mesh: &TriMesh, at: &Transform) -> RackFlanks {
+    /// Read off the finished parts' `meshes`, in which the coordinates of the rack's path are at `at`.
+    pub(crate) fn finished(&self, meshes: &[&TriMesh], at: &Transform) -> RackFlanks {
         let own = at.inverse();
-        let points: Vec<[f64; 3]> = mesh.positions.iter().map(|p| own.apply(*p)).collect();
         let drawn = self.drawn();
         // No point of a flank is farther from the middle of its gap; the gaps by the cells of that size they lie in.
         let high = drawn[0][1].abs().max(drawn[1][1].abs());
@@ -121,25 +121,28 @@ impl Laid {
             }
         }
         let mut pieces: Vec<[Vec<Piece>; 2]> = vec![Default::default(); self.faces.len()];
-        for tri in &mesh.tris {
-            let [a, b, c] = tri.map(|i| points[i as usize]);
-            let normal = cross(sub(b, a), sub(c, a));
-            if dot(normal, normal) == 0.0 {
-                continue;
-            }
-            let at = cell(a);
-            let around =
-                (0..27).map(|k| [at[0] + k / 9 - 1, at[1] + k / 3 % 3 - 1, at[2] + k % 3 - 1]);
-            for &(tooth, k) in around.filter_map(|c| near.get(&c)).flatten() {
-                let face = &self.faces[tooth][k];
-                let gap = face.gap.inverse();
-                let corners = [a, b, c].map(|p| {
-                    let [x, y, z] = gap.apply(p);
-                    ([face.side * x, y], z)
-                });
-                let out = gap.apply_dir(normal);
-                if self.lean * out[1] - face.side * out[0] > 0.0 && lies_on(&drawn, &corners) {
-                    pieces[tooth][k].push(corners.map(|([_, y], z)| [y, z]));
+        for mesh in meshes {
+            let points: Vec<[f64; 3]> = mesh.positions.iter().map(|p| own.apply(*p)).collect();
+            for tri in &mesh.tris {
+                let [a, b, c] = tri.map(|i| points[i as usize]);
+                let normal = cross(sub(b, a), sub(c, a));
+                if dot(normal, normal) == 0.0 {
+                    continue;
+                }
+                let at = cell(a);
+                let around =
+                    (0..27).map(|k| [at[0] + k / 9 - 1, at[1] + k / 3 % 3 - 1, at[2] + k % 3 - 1]);
+                for &(tooth, k) in around.filter_map(|c| near.get(&c)).flatten() {
+                    let face = &self.faces[tooth][k];
+                    let gap = face.gap.inverse();
+                    let corners = [a, b, c].map(|p| {
+                        let [x, y, z] = gap.apply(p);
+                        ([face.side * x, y], z)
+                    });
+                    let out = gap.apply_dir(normal);
+                    if self.lean * out[1] - face.side * out[0] > 0.0 && lies_on(&drawn, &corners) {
+                        pieces[tooth][k].push(corners.map(|([_, y], z)| [y, z]));
+                    }
                 }
             }
         }
@@ -159,6 +162,8 @@ fn width_of(rack: &RackFlanks) -> f64 {
 /// A place where the carriage's pinion lets go of the rack.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Loose {
+    /// How many pairs of teeth touch on average, on the side that has fewer.
+    pub(crate) ratio: f64,
     /// The arc lengths of the rack's path between which too little touches.
     pub(crate) from: f64,
     pub(crate) to: f64,
@@ -425,6 +430,7 @@ impl Mesh<'_> {
             return Held::Whole { ratio };
         };
         Held::Loose(Loose {
+            ratio,
             from,
             to,
             least,
@@ -501,6 +507,21 @@ fn too_little(
 pub(crate) fn way_of(ties: &RackTies, (lo, hi): (f64, f64)) -> [f64; 2] {
     let ends = [lo, hi].map(|u| ties.home + ties.way * u);
     [ends[0].min(ends[1]), ends[0].max(ends[1])]
+}
+
+/// The members of the body of `rack` that are made with the rack of `drive`: it may be in several parts.
+pub(crate) fn also_racks(
+    design: &Design,
+    graph: &AssemblyGraph,
+    drive: &RackDrive,
+    rack: usize,
+) -> Vec<usize> {
+    let body = crate::retention::rigid_clusters(design, graph);
+    let has_it = |&m: &usize| {
+        let made = |shape| crate::seating::construction_of(design, &[shape])[drive.rack.0];
+        m != rack && body[m] == body[rack] && made(graph.parts[m].shape)
+    };
+    (0..graph.parts.len()).filter(has_it).collect()
 }
 
 /// The members of the rack and the pinion of `seat`, and the frames of their teeth on them.

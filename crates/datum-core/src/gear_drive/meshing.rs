@@ -11,7 +11,7 @@ use crate::geom::{GeometryBackend, Handle, TriMesh};
 use crate::ir::Design;
 use crate::mechanism::gears::{ways, Way};
 use crate::path_rail::seat::RackTies;
-use crate::path_rail::teeth::{members, way_of, Held, Laid, Mesh, Short};
+use crate::path_rail::teeth::{also_racks, members, way_of, Held, Laid, Mesh, Short};
 use crate::path_rail::{DriveGeometry, RackDrive};
 use std::collections::BTreeMap;
 
@@ -84,7 +84,8 @@ pub(crate) fn check(
         ) else {
             continue;
         };
-        for (m, _) in on {
+        let others = also_racks(design, graph, drive, on[0].0);
+        for m in on.iter().map(|o| o.0).chain(others.iter().copied()) {
             meshes
                 .entry(m)
                 .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend));
@@ -96,7 +97,8 @@ pub(crate) fn check(
             (Some(sits), Some(rack), Some(gear)) => {
                 let seen =
                     on.map(|(m, on)| (meshes.get(&m), placements.get(m).copied().flatten(), on));
-                rack_teeth(design, (drive, ties, sits), [rack, gear], seen)
+                let others = others.iter().filter_map(|m| meshes.get(m)).collect();
+                rack_teeth(design, (drive, ties, sits), [rack, gear], (seen, others))
             }
             _ => (
                 Status::Indeterminate,
@@ -122,12 +124,13 @@ type Seen<'m> = (
     Transform,
 );
 
-/// What the finished rack and pinion say of their teeth. `drawn`: where the rack's path and the gear stand as drawn.
+/// What the finished rack and pinion say of their teeth. `drawn`: where the rack's path and the gear stand as drawn;
+/// `others`: further parts of the rack.
 fn rack_teeth(
     design: &Design,
     (drive, ties, sits): (&RackDrive, &RackTies, DriveGeometry),
     drawn: [Transform; 2],
-    seen: [Seen; 2],
+    (seen, others): ([Seen; 2], Vec<&Result<TriMesh, String>>),
 ) -> (Status, Option<f64>, String) {
     let unknown = |why: String| (Status::Indeterminate, None, why);
     let mut read = Vec::new();
@@ -158,7 +161,9 @@ fn rack_teeth(
         operand: drive.gear,
         form: drive.pinion(),
     };
-    let rack = laid.finished(read[0].0, &read[0].1);
+    let mut racks = vec![read[0].0];
+    racks.extend(others.iter().filter_map(|m| m.as_ref().ok()));
+    let rack = laid.finished(&racks, &read[0].1);
     let pinion = Flanks::of(&gear, read[1].0, &read[1].1);
     let mesh = Mesh {
         drive,
@@ -189,6 +194,11 @@ fn rack_teeth(
         }
         Held::Unknown(why) => unknown(why.into()),
         Held::Loose(loose) => {
+            if let Some(why) = others.iter().find_map(|m| m.as_ref().err()) {
+                return unknown(format!(
+                    "a part of the rack could not be read ({why}), so nobody knows whether its teeth are there"
+                ));
+            }
             let mut ends = [shown(loose.from), shown(loose.to)];
             ends.sort_by(f64::total_cmp);
             let which = loose.short.iter().take(2).map(|short| match short {
@@ -213,8 +223,9 @@ fn rack_teeth(
             };
             let said = format!(
                 "the teeth on the finished parts let go of each other with the `{form}` between {of}{:.3}mm and \
-                 {:.3}mm: {which}. The flanks that touch at one time have to share at least {:.3}mm of width",
-                ends[0], ends[1], loose.least
+                 {:.3}mm: {which}. The flanks that touch at one time have to share at least {:.3}mm of width; on the whole way \
+                 {:.2} pairs of teeth touch on average (contact ratio)",
+                ends[0], ends[1], loose.least, loose.ratio
             );
             (Status::Fail, None, said)
         }

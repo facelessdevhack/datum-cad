@@ -173,3 +173,31 @@ fn a_rack_on_a_climbing_bend_is_read_along_its_path() {
     let said = teeth_of(&TRAVEL.replace(bore, &format!("cut(intersect(gear, {round}), bore)")));
     assert_eq!(said.status, Status::Fail, "{}", said.detail);
 }
+
+// Value: protects=a rack that is printed in two parts, one bonded to the other, has the teeth of both; fails_when=only the part
+// that the call names is looked at; why_new=a right machine was refused on the second half of its way; seam=check_motion
+#[test]
+fn a_rack_in_two_parts_has_the_teeth_of_both() {
+    let split = |glued: &str| {
+        let half = "move(box(100mm, 5mm, 6mm), station(8.5), 6mm, 3mm)";
+        let jaw = "let jaw = fuse(RACK, move(box(100mm, 4mm, 4mm), 0mm, 9mm, 4mm));";
+        assert!(JAW.contains(jaw));
+        let seat = "move(cylinder(1mm, 1mm, datum_z()), 60mm, 10.5mm, 4mm)";
+        let two = format!(
+            "let jaw = cut(fuse(rack, move(box(100mm, 4mm, 4mm), 0mm, 9mm, 4mm)), {half});
+    let other = intersect(rack, {half});
+    glue(provide(jaw.half, Seat {{ d: 1mm }}, {seat}), provide(other.half, Seat {{ d: 1mm }}, {seat}));"
+        );
+        let source = JAW.replace(jaw, &two).replace("PINION", "gear");
+        let source = source.replace("rack_drive(rack, gear)", "rack_drive(jaw, pinion)");
+        source.replace("assembly(base, jaw, pinion)", glued)
+    };
+    let whole = split("assembly(base, jaw, pinion, other)");
+    let said = teeth_of(&whole);
+    assert_eq!(said.status, Status::Pass, "{}", said.detail);
+    // Without the other part.
+    let alone: Vec<&str> = whole.lines().filter(|l| !l.contains("glue(")).collect();
+    let alone = alone.join("\n").replace("pinion, other)", "pinion)");
+    let said = teeth_of(&alone);
+    assert_eq!(said.status, Status::Fail, "{}", said.detail);
+}
