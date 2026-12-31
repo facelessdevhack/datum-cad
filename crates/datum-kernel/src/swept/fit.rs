@@ -138,7 +138,9 @@ fn owner_of(curve: usize, sides: [&End; 2]) -> Option<(usize, [usize; 2])> {
 /// Parameter on a border at column `u` of its wall.
 fn parameter_at(c: &HCurve2d, mut a: f64, mut b: f64, u: f64) -> f64 {
     let up = flat_at(c, b).x() > flat_at(c, a).x();
-    for _ in 0..50 {
+    const HALVINGS: usize = 50;
+    occt_parallel::ticks(HALVINGS);
+    for _ in 0..HALVINGS {
         let t = (a + b) / 2.0;
         if (flat_at(c, t).x() < u) == up {
             a = t;
@@ -377,6 +379,11 @@ impl Sweep {
     pub(super) fn is_stale(&self, i: usize) -> bool {
         let c = &self.chains[i];
         c.drawn != Some((c.ta, c.tb))
+            || (c.kind == Kind::Wall
+                && self
+                    .table
+                    .tip_height(i, c.m)
+                    .is_some_and(|h| c.flat || self.reversed_at_tip(c, h) == Some(true)))
             || self
                 .ends_of(i)
                 .into_iter()
@@ -457,6 +464,11 @@ impl Sweep {
         Ok(r)
     }
 
+    /// The open end gives the order on a tapered wall taller than its chain is long.
+    fn reversed_at_tip(&self, c: &Chain, height: f64) -> Option<bool> {
+        (height.abs() > self.length(c)).then_some((height > 0.0) != (c.inside_left == (c.m == 1)))
+    }
+
     fn draw_wall(&self, i: usize, r: &mut Chain) -> Step {
         let c = &self.chains[i];
         let m = c.m;
@@ -495,9 +507,11 @@ impl Sweep {
         let (mut ge, mut gf) = (front(1.0)?, behind(1.0)?);
         // Where the two leave one point in nearly the same direction they are closer than they are exact: they must not
         // cross for that.
+        let height = self.table.tip_height(i, m);
+        let reversed = height.and_then(|h| self.reversed_at_tip(c, h));
         let order = |a: &Fitted, b: &Fitted| {
             let (lo, hi) = if m == 0 { (a, b) } else { (b, a) };
-            let head = self.stands_on_its_head(lo, hi);
+            let head = reversed.unwrap_or_else(|| self.stands_on_its_head(lo, hi));
             (
                 head,
                 if head {
@@ -541,13 +555,13 @@ impl Sweep {
             std::mem::swap(&mut r.lo, &mut r.hi);
             r.inside_left = !r.inside_left;
         }
-        let sides = if is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
+        let sides = if height.is_none() && is_whole && !self.stands_on_its_head(&r.hi, &r.lo) {
             Some(r.e[m].map(|e| e.o))
         } else {
             self.without_height(i, r)
         };
+        r.flat = sides.is_some();
         if let Some(sides) = sides {
-            r.flat = true;
             for (e, o) in r.e[m].iter_mut().zip(sides) {
                 e.o = o;
             }
@@ -564,7 +578,7 @@ impl Sweep {
         let e = &c.e[c.m];
         // What is carried on over a spot lies a thousandth of a mm above the rest, on purpose.
         let is_post = |e: &End| e.h.is_some_and(|h| h.face >= self.own_faces);
-        if e.iter().any(is_post) {
+        if e.iter().any(is_post) || self.table.tip_height(i, c.m).is_some() {
             return None;
         }
         let off = self.missed_at(i);

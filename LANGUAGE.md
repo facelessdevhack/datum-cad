@@ -2205,8 +2205,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     At three places of each wall all of the part goes by. On the faces there are up to about 20,000 places more. What is
     too near between these places, in the middle of a face above all, is not seen. Too much play is not measured on the result.
     The grown faces and roundings are held one by one against the same 1 % and 0.002 mm, and what would stay empty by no
-    more than 0.002 mm is filled. Measured on a scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to
-    0.3016 mm on the faces, at least 0.2997 mm beside the walls.
+    more than 0.002 mm is filled. In a development test on a scan of 15,917 faces with `0.3mm` clearance, all 37
+    directions tested gave valid volumes and cavities. The sampled clearance was 0.2997 to 0.3016 mm on the faces
+    and at least 0.2984 mm beside the walls. Of those sweeps, 31 needed local repairs (`W0967`).
   - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
     the part begins, end where the part ends plus the travel, and be solid in between, and there the travel must have
     closed every gap of the part. The places are the middles of up
@@ -2222,8 +2223,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     places, how far and where.
   - **A gap of the part must be closed by the travel**: a void in it, a groove or a hole across the move, the way from
     one body to the next one over it or beside it. With a shorter travel something in the middle would stay empty, and a
-    volume with a hollow in it is not built: that is `E0967`. The gap is measured where it is widest, and the message
-    names the travel that closes it. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
+    volume with a hollow in it is not built: that is `E0967`. The message gives the travel needed for the widest gap found.
+    A longer travel can reveal another gap. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
     volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. Where
     two bodies, or two parts of one, only touch beside each other, seen along the move, the travel has to close the gap
     wholly, or the volume would hang together in a line there. With a clearance the gaps of the grown part count: a void
@@ -2237,13 +2238,13 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       programs, often does not come out.
     - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
     - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
-    - A scan does not come out in every direction: the one above did in 34 of 37 with `0.3mm`. Try one a few
-      degrees off.
+    - The sweep keeps the requested direction. A scan can still be refused where the move runs nearly parallel
+      to a face or where a curved surface folds back on itself. If the design permits, try a direction a few degrees off.
     - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
       lies on a face of the volume. Make the block a little larger or smaller.
     - `datum assembly` does not check the fit of such a cavity.
-  - **Time.** Most parts take seconds. The scan took 5 to 18 minutes of processor time and more than 5 GB of memory
-    along those four directions. The geometry cache keeps the result, with its warning.
+  - **Time.** Most parts take seconds. The scan took several minutes per direction and could use more than 5 GB of
+    memory. The geometry cache keeps the result, with its warning.
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)

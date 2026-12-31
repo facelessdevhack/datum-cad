@@ -260,6 +260,7 @@ impl Sweep {
                 self.is_alive(i)
                     && !self.corners_of(i).any(|x| is_old[x])
                     && self.is_within_corners(i, c.ta, c.tb)
+                    && (c.kind != Kind::Wall || self.table.tip_height(i, c.m).is_none())
             })
             .collect();
         for &i in &short {
@@ -280,7 +281,7 @@ impl Sweep {
     }
 
     /// mm in space.
-    fn length(&self, c: &Chain) -> f64 {
+    pub(super) fn length(&self, c: &Chain) -> f64 {
         let k = &self.curves[c.curve];
         let mut long = 0.0;
         let mut p = self.curve_point(k, c.ta);
@@ -393,6 +394,21 @@ impl Sweep {
 
     /// Whether the borders that two half chains are for the region on their left are one line, as they were drawn.
     fn is_one_line(&self, [q, r]: [usize; 2], m: usize) -> bool {
+        let behind = |h: usize| {
+            let c = &self.chains[h / 2];
+            c.kind == Kind::Wall
+                && (h & 1 == 0) != c.inside_left
+                && self.left_end(h, m).o.k.is_none()
+        };
+        // Only a recessed strip between two projected borders. A face's own edge or a ridge must stay.
+        let room = if self.options.grown && behind(q) && behind(r) {
+            let dev = |h: usize| self.curve_of(h / 2, m, h & 1 == 0).dev;
+            (dev(q) + dev(r))
+                .min(self.missed_at(q / 2).max(self.missed_at(r / 2)))
+                .min(self.options.fit)
+        } else {
+            0.0
+        };
         (1..8).all(|i| {
             occt_parallel::tick();
             let w = f64::from(i) / 8.0;
@@ -412,7 +428,8 @@ impl Sweep {
                     a = x;
                 }
             }
-            far((a + b) / 2.0).min(far(1.0 - w)) <= ONE_LINE
+            let apart = far((a + b) / 2.0).min(far(1.0 - w));
+            apart <= ONE_LINE.max(room)
         })
     }
 
@@ -1143,6 +1160,31 @@ mod tests {
         let mut s = beside_an_outline(Kind::Outline, 1e-9);
         assert!(!s.drop_empty());
         assert_eq!(s.life, [Life::Alive; 2]);
+    }
+
+    #[test]
+    fn only_a_recess_within_both_fit_and_corner_error_is_a_line() {
+        let recess = |width, miss| {
+            let mut s = beside_an_outline(Kind::Wall, width);
+            s.options.grown = true;
+            s.chains[0].inside_left = false;
+            s.chains[0].hi.dev = 1e-6;
+            s.chains[1].hi.dev = 1e-6;
+            s.node_xy = vec![[0.0, 0.0], [1.0, 0.0]];
+            s.fill_table();
+            for c in &mut s.table.corners {
+                c.off = miss;
+            }
+            s
+        };
+        let mut s = recess(1e-6, 2e-6);
+        assert!(s.is_one_line([0, 3], 0));
+        s.chains[0].inside_left = true;
+        assert!(!s.is_one_line([0, 3], 0));
+        assert!(!recess(1e-5, 1e-4).is_one_line([0, 3], 0));
+        assert!(!recess(3e-6, 2e-6).is_one_line([0, 3], 0));
+        assert!(!recess(1e-6, 8e-7).is_one_line([0, 3], 0));
+        assert!(!recess(1e-6, 0.0).is_one_line([0, 3], 0));
     }
 
     #[test]
