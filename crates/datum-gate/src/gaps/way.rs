@@ -30,9 +30,12 @@ pub struct Way {
 impl Way {
     /// Those of requirement `o`.
     pub fn under<'w>(all: &'w [Way], o: &Obligation) -> Vec<&'w Way> {
-        let named = o.predicate.iter().find(|p| p.metric == Metric::Clearance);
-        let of = named.map(|p| (p.a.0, p.b.0));
-        all.iter().filter(|w| Some(w.of) == of).collect()
+        all.iter()
+            .filter(|w| {
+                o.measurements()
+                    .any(|p| p.metric == Metric::Clearance && w.of == (p.a.0, p.b.0))
+            })
+            .collect()
     }
 
     /// The lines under a requirement. Where several emitted assemblies move it each says which.
@@ -53,11 +56,7 @@ impl Way {
 
 /// Nowhere on the way a pair is known to be nearer (mm).
 fn least(g: &PairGap) -> f64 {
-    match g.nearest {
-        Nearest::Seen { least, .. } | Nearest::Beyond { least } | Nearest::Unmeasured { least } => {
-            least.max(0.0)
-        }
-    }
+    g.nearest.least()
 }
 
 /// The pairs of a requirement that a sweep moves.

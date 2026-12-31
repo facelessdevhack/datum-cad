@@ -135,7 +135,7 @@ pub fn print_obligation_results(
             Some(o) if !ways.is_empty() => gaps::Way::under(ways, o),
             _ => Vec::new(),
         };
-        report::requirement(r.status, text, gaps::Way::records(&on_the_way));
+        report::requirement(r, text, gaps::Way::records(&on_the_way));
         for line in gaps::Way::lines(&on_the_way) {
             report::line(format_args!("  gap: {line}"));
         }
@@ -156,6 +156,13 @@ pub fn print_obligation_results(
             format!("; as built{but}, with {at}")
         })
     ));
+    for point in report
+        .results
+        .iter()
+        .filter_map(|r| r.computed.as_ref()?.open.as_ref())
+    {
+        report::line(point.line());
+    }
 }
 
 /// Map a discharge report's per-obligation results to localized diagnostics so
@@ -205,6 +212,8 @@ mod tests {
             span: Span::new(0, 0),
             code: None,
             placed: None,
+            range: None,
+            computed: None,
         }
     }
 

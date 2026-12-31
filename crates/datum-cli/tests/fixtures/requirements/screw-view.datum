@@ -1,0 +1,16 @@
+fn main() {
+    process fdm;
+    let hole = move(rotate(printed_thread_hole(6mm, 1mm, 8mm), 1, 0, 0, 180deg), 10mm, 10mm, 12mm);
+    let block = cut(box(20mm, 20mm, 12mm), hole);
+    let thread = printed_thread(6mm, 1mm, 5mm);
+    let shoulder = move(cylinder(7mm, 4.2mm, datum_z()), 0mm, 0mm, -4.2mm);
+    let lever = fuse(move(box(30mm, 4mm, 4mm), -15mm, -2mm, -8.2mm), shoulder, thread);
+    screw(hole, thread);
+    let wall = move(box(40mm, 5mm, 30mm), -10mm, 22mm, 0mm);
+    let demo = union(block, lever);
+    obligation(clearance(demo, wall) >= 1mm, fdm);
+    obligation(clearance(demo, wall) + 1mm >= 2mm, fdm);
+    obligation(interference(lever, wall) <= 0.001, fdm);
+    obligation(interference(lever, wall) + 0 <= 0.001, fdm);
+    emit demo;
+}

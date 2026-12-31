@@ -7836,9 +7836,8 @@ pub fn part_measurement_digests(design: &Design) -> Vec<Option<memo::GeomDigest>
 fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
     design_is_unplaced(design)
         && !design.obligations.iter().any(|o| {
-            o.predicate
-                .as_ref()
-                .is_some_and(|p| compound.inputs.iter().any(|&i| i == p.a || i == p.b))
+            o.measurements()
+                .any(|p| compound.inputs.iter().any(|&i| i == p.a || i == p.b))
         })
 }
 
@@ -10452,7 +10451,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Collect the (pocket_node, imported_node) pairs first, so we do not hold
         // a borrow of `self.design.obligations` across the `&mut self` placement calls.
         let predicates = self.design.obligations.iter();
-        let predicates = predicates.filter_map(|ob| ob.predicate.as_ref());
+        let predicates = predicates.flat_map(|ob| ob.measurements());
         let pairs: std::collections::BTreeMap<ShapeId, ShapeId> = predicates
             .filter_map(|pred| self.design.fit_pair(pred.a, pred.b))
             .collect();
