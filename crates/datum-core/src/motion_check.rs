@@ -122,6 +122,7 @@ const MAX_SETTLED_SWEEPS: usize = 8;
 pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
 mod along;
+mod coupled;
 pub mod drives;
 pub(crate) mod effort;
 mod free;
@@ -1359,7 +1360,10 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             // The other ranged joints stay at their pose.
             let mut fixed: Vec<crate::mechanism::CoordOverride> = Vec::new();
             for &k in &ranged {
-                if finished.is_some() || moved_with.contains(&k) {
+                if finished.is_some()
+                    || moved_with.contains(&k)
+                    || design.couples.iter().any(|c| c.follower.joint == k)
+                {
                     continue;
                 }
                 // (Its `at` says which turn it is on, what is read off the parts does not.)
@@ -1473,10 +1477,18 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                         .get(s)
                         .and_then(|t| t.get(k).copied().flatten())
                         .unwrap_or(v[0]);
-                    if outside(x, (lo_k, hi_k))
-                        && !sweep.out_of_range.iter().any(|(kk, _, _)| *kk == k)
-                    {
-                        sweep.out_of_range.push((k, *q, x));
+                    if outside(x, (lo_k, hi_k)) {
+                        let previous = sweep.out_of_range.iter_mut().find(|(kk, _, _)| *kk == k);
+                        if let Some(hit) = previous {
+                            let excess = |v: f64| (lo_k - v).max(v - hi_k);
+                            if design.couples.iter().any(|c| c.follower.joint == k)
+                                && excess(x) > excess(hit.2)
+                            {
+                                *hit = (k, *q, x);
+                            }
+                        } else {
+                            sweep.out_of_range.push((k, *q, x));
+                        }
                     }
                 }
             }
@@ -1747,6 +1759,21 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
         // Only the free pivots no sweep turned stay unchecked.
         let told = |k: usize| report.unturned.iter().any(|u| u.0 == k);
         (report.unswept_free).retain(|&k| !free_turned[k] && !told(k));
+        for call in crate::mechanism::couple::in_assembly(design, graph) {
+            let j = call.leader.joint;
+            if report.unswept_free.contains(&j)
+                && !design.couples.iter().any(|c| c.follower == call.leader)
+                && !report.unturned.iter().any(|u| u.0 == j)
+            {
+                report.unturned.push((
+                    j,
+                    format!(
+                        "the travel of {} is unknown. Give its leader {} a range",
+                        call.names[1], call.names[0]
+                    ),
+                ));
+            }
+        }
         report.independent = report.sweeps.len();
         for p in report.sweeps.iter_mut().flat_map(|s| s.pairs.iter_mut()) {
             if p.status != Status::Pass {

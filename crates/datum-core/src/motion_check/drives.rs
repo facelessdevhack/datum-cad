@@ -332,7 +332,13 @@ pub(super) fn choose(
     most: usize,
 ) -> Chosen {
     let design = posing.design;
-    let stated = |j: usize| design.mech_joints[j].at.is_some();
+    let stated = |j: usize| {
+        design.mech_joints[j].at.is_some()
+            || design
+                .couples
+                .iter()
+                .any(|c| c.leader.joint == j && c.leader.component == 0)
+    };
     let probe = Probe {
         design,
         posing,
@@ -341,6 +347,8 @@ pub(super) fn choose(
     };
     let mut order: Vec<usize> = ranged.iter().copied().filter(|&j| stated(j)).collect();
     order.extend(ranged.iter().copied().filter(|&j| !stated(j)));
+    let driven = |j| design.couples.iter().any(|c| c.follower.joint == j);
+    order.retain(|&j| !driven(j));
     let mut out: Vec<(Motion, Vec<Drive>)> = Vec::new();
     let mut covered: Vec<usize> = Vec::new();
     let mut left_out = Vec::new();
@@ -357,7 +365,7 @@ pub(super) fn choose(
             .moved_with
             .iter()
             .copied()
-            .filter(|&k| k != j)
+            .filter(|&k| k != j && !driven(k))
             .partition(|&k| !probe.moves_alone(&first, k));
         covered.push(j);
         let others: Vec<usize> = bound
@@ -630,11 +638,21 @@ pub(super) fn at_samples(
     let (design, graph) = (posing.design, posing.graph);
     let route = Arc::new(Route::new(j, Vec::new(), range));
     // (Along a path as many more as its turning asks for: whole laps are one pose.)
-    let (qs, undersampled) = initial_samples(design, j, range);
-    let (qs, unspun) = match undersampled {
+    let (qs, mut undersampled) = initial_samples(design, j, range);
+    let (mut qs, unspun) = match undersampled {
         Some(_) => (qs, None),
         None => geared_samples(design, graph, j, qs),
     };
+    if !design.couples.is_empty() {
+        let base = &posing.base.coords;
+        let walk = crate::mechanism::FastWalk::led_by(design, graph, base, &[j]);
+        let result = super::coupled::Curves::of(design, &walk, j, range, base)
+            .and_then(|curves| curves.split(&mut qs));
+        if let Err(why) = result {
+            undersampled = Some(why.into());
+            qs = initial_samples(design, j, range).0;
+        }
+    }
     // Where the path bends to and fro between two samples, what moves with it is looked for
     // there too.
     let between = along::path_rail(design, j)
@@ -713,6 +731,9 @@ pub(super) fn partly(
                 slack: (0.0, 0.0),
             };
             let t = if k == j { whole } else { travel(k)? };
+            if design.couples.iter().any(|c| c.follower.joint == k) {
+                return None;
+            }
             let range = design.mech_joints[k].range?;
             (!t.covers(range)).then_some((k, t.lo, t.hi))
         })

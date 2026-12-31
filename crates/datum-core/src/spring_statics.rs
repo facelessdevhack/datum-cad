@@ -252,6 +252,20 @@ fn forces<'a>(
 /// `E0841` where forces act in an assembly with a `gear_drive`: a load on one shaft of a train is not carried on to
 /// the others.
 pub(crate) fn geared_diagnostic(design: &Design, graph: &AssemblyGraph) -> Option<Diagnostic> {
+    if let Some(call) = crate::mechanism::couple::in_assembly(design, graph).next() {
+        let (what, span, _) =
+            forces(design, graph).find(|f| f.2.is_none_or(|s| is_elastic(design, s)))?;
+        let [leader, follower] = &call.names;
+        let why = format!("{what} in an assembly with `couple`: statics cannot transfer force or torque from {follower} to {leader}. The equilibrium and drive effort are unknown");
+        return Some(
+            Diagnostic::error(why, span)
+                .with_code("E0841")
+                .with_label(Label::new(
+                    call.span,
+                    "this motion needs a force transmission model",
+                )),
+        );
+    }
     let drive = graph.gears.iter().find(|s| s.members().is_some())?.drive;
     let drive = design.gear_drives.get(drive)?;
     let (what, span, _) =

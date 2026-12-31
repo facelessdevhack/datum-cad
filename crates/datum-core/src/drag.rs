@@ -376,7 +376,7 @@ impl Drag {
         let mut rows = Vec::new();
         for c in &self.walk.cuts {
             rows.clear();
-            FastWalk::cut_residuals(c, &members, &mut rows);
+            self.walk.loop_rows(&self.design, c, q, &members, &mut rows);
             out.push(rows.iter().fold(0.0, |m: f64, v| m.max(v.abs())));
         }
         out
@@ -433,7 +433,15 @@ impl Drag {
     /// part where it is: coordinates read from frames are all within half a turn of 0.
     pub fn turns_next_to(&self, coordinates: &mut Coordinates, near: &Coordinates) {
         let joints = coordinates.iter_mut().zip(near);
-        for (joint, (q, near)) in self.design.mech_joints.iter().zip(joints) {
+        for (j, (joint, (q, near))) in self.design.mech_joints.iter().zip(joints).enumerate() {
+            if self
+                .design
+                .couples
+                .iter()
+                .any(|c| c.follower.joint == j || c.leader.joint == j)
+            {
+                continue;
+            }
             for (c, (v, near)) in q.iter_mut().zip(near).enumerate() {
                 if joint.kind.is_angular() || (joint.kind == MechKind::Rest && c == 2) {
                     *v = near + wrap_angle(*v - near);
@@ -451,6 +459,9 @@ impl Drag {
             return Err(Refused::NoPose);
         }
         let pose = self.pose(coordinates.clone(), Some(coordinates));
+        if !self.walk.defined(&self.design, &pose.coordinates) {
+            return Err(Refused::NoPose);
+        }
         let open = self.how_open(&pose.coordinates);
         let closed = open.iter().zip(&self.open).all(|(is, may)| is <= may);
         closed.then_some(pose).ok_or(Refused::NoPose)

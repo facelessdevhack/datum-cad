@@ -398,3 +398,73 @@ fn a_spring_beside_gears_is_refused_where_every_joint_has_its_pose() {
         ],
     );
 }
+
+fn coupled_pair() -> String {
+    pair(20.1, 7.5, 0.)
+        .replace(
+            "pivot(provide(frame.p0",
+            "let first = pivot(provide(frame.p0",
+        )
+        .replace(
+            "pivot(provide(frame.p1",
+            "let second = pivot(provide(frame.p1",
+        )
+}
+
+#[test]
+fn couple_cannot_repeat_or_lock_the_gear_pair() {
+    // The gears turn in opposite directions, 16 teeth to 24.
+    for (ratio, code, why) in [
+        ("-16/24", "E0648", "not needed"),
+        ("-16/24+0.0000000005", "E0648", "not needed"),
+        ("1", "E0529", "cannot turn"),
+    ] {
+        let s = coupled_pair().replace(
+            "emit assembly",
+            &format!("couple(first,second,{ratio}); emit assembly"),
+        );
+        let r = compile(&s);
+        assert!(
+            r.diagnostics.iter().any(|d| d.code.as_deref() == Some(code)
+                && d.message.contains(why)
+                && !d.labels.is_empty()),
+            "{:?}",
+            r.diagnostics
+        );
+    }
+}
+
+#[test]
+fn split_the_stroke_through_gears() {
+    let s=coupled_pair().replace("emit assembly",r#"
+        let slide_body=box(3mm,3mm,3mm);
+        let travel=rail(provide(frame.guide,Seat { d: 6mm },pin(40mm,0mm)),
+                        provide(slide_body.eye,Seat { d: 6.6mm },pin(40mm,0mm)),0mm,3mm);
+        couple(second,travel,[(-121deg,0mm),(-10.5deg,0mm),(-10deg,5mm),(-9.5deg,0mm),(121deg,0mm)]);
+        emit assembly"#).replace("frame, a, b)","frame, a, b, slide_body)");
+    let short = compile(&s.replace("121deg", "119deg"));
+    assert!(
+        short
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0646") && d.message.contains("119")),
+        "{:?}",
+        short.diagnostics
+    );
+    let r = compile(&s);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.expect("design");
+    let g = datum_core::assembly::build_graph(&d);
+    let report =
+        datum_core::motion_check::check_motion(&d, &g, &mut datum_core::geom::StubBackend::new());
+    // -10° at the 24-tooth wheel is +15° at its 16-tooth drive.
+    assert!(
+        report
+            .sweeps
+            .iter()
+            .any(|s| s.out_of_range.iter().any(|&(j, x, y)| j == 2
+                && (x.to_degrees() - 15.).abs() < 1e-6
+                && (y - 5.).abs() < 1e-6)),
+        "{report:?}"
+    );
+}

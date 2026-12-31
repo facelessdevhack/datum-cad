@@ -132,7 +132,7 @@ impl Machine<'_> {
                 })
             })
             .collect();
-        let value = json!({
+        let mut value = json!({
             "drive": self.joint_name(s.joint),
             "unit": scale.unit(),
             "from": scale.value(s.lo),
@@ -149,6 +149,10 @@ impl Machine<'_> {
             "not_settled_at_drive": s.unsettled.iter().map(|u| scale.value(u.0)).collect::<Vec<_>>(),
             "undecided": undecided,
         });
+        let points = datum_core::mechanism::couple::assumptions(self.design, self.graph);
+        if !points.is_empty() {
+            value["assumptions"] = json!(points.iter().map(|p| p.line()).collect::<Vec<_>>());
+        }
         self.record("motion", self.design.mech_joints[s.joint].span, value);
     }
 

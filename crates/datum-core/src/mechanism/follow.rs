@@ -257,11 +257,14 @@ impl<'a> Leg<'a> {
     ) -> Leg<'a> {
         // A pivot that a rack or other gears turn is no unknown.
         for c in &walk.couplings {
-            if let Some(f) = fixed.get_mut(c.pivot).and_then(|v| v.first_mut()) {
+            if let Some(f) = fixed
+                .get_mut(c.pivot)
+                .and_then(|v| v.get_mut(c.component()))
+            {
                 *f = true;
             }
             for q in [&mut from, &mut to] {
-                if let Some(v) = q.get_mut(c.pivot).and_then(|v| v.first_mut()) {
+                if let Some(v) = q.get_mut(c.pivot).and_then(|v| v.get_mut(c.component())) {
                     *v = 0.0;
                 }
             }
@@ -275,6 +278,18 @@ impl<'a> Leg<'a> {
                         unknowns.push((joint, c));
                     }
                 }
+            }
+        }
+        for c in &walk.couplings {
+            let Some((_, leader, _)) = c.prescribed else {
+                continue;
+            };
+            let (j, k) = (leader.joint, leader.component);
+            if !fixed[j][k]
+                && !unknowns.contains(&(j, k))
+                && walk.cuts.iter().any(|cut| cut.joint == Some(j))
+            {
+                unknowns.push((j, k));
             }
         }
         // What each unknown moves, for the Jacobian's columns.
@@ -508,11 +523,11 @@ impl<'a> Leg<'a> {
     }
 
     /// How the parts stand at `placed`.
-    fn stand(&self, walk: &FastWalk, placed: &[Option<Transform>]) -> Stand {
+    fn stand(&self, walk: &FastWalk, q: &[Vec<f64>], placed: &[Option<Transform>]) -> Stand {
         let mut rows = Vec::new();
         let frame = |c: &CutEdge| {
             let first = rows.len();
-            if !FastWalk::cut_residuals(c, placed, &mut rows) {
+            if !walk.loop_rows(self.design, c, q, placed, &mut rows) {
                 return None;
             }
             let a = placed.get(c.member_a).copied()??.compose(&c.f_a);
@@ -536,7 +551,7 @@ impl<'a> Leg<'a> {
         // Rounding in the places of the parts, as the differences see it.
         let placed = walk.place(self.design, &q);
         let far = |t: &Transform| t.trans.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
-        let stand = self.stand(&walk, &placed);
+        let stand = self.stand(&walk, &q, &placed);
         let size = placed.iter().flatten().map(far).fold(1.0, f64::max);
         let rounding = 16.0 * f64::EPSILON * size / STEP;
         let columns = DVector::from_iterator(
@@ -725,7 +740,7 @@ impl<'a> Leg<'a> {
             if r.len() != a.residuals.len() {
                 return None;
             }
-            let stand = self.stand(&walk, &walk.place(self.design, q));
+            let stand = self.stand(&walk, q, &walk.place(self.design, q));
             let rows = DMatrix::from_column_slice(r.len(), 1, &r);
             let by = &a.inverse * a.stand.sees(&stand, on, rows);
             for (&(j, c), d) in self.unknowns.iter().zip(by.iter()) {
@@ -739,7 +754,7 @@ impl<'a> Leg<'a> {
         }
         let r = walk.residuals(self.design, &q);
         // One unit per coordinate has to do for the middle and the end.
-        let stand = self.stand(&walk, &walk.place(self.design, &q));
+        let stand = self.stand(&walk, &q, &walk.place(self.design, &q));
         let middle = change(a, &stand, &self.derivatives(&walk, &q, &r));
         if stretch(&middle.zip_map(&along, |m, e| m.abs().max(e.abs()))) > SURE_CHANGE {
             return false;

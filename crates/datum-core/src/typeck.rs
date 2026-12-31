@@ -2821,6 +2821,25 @@ impl Checker {
                     }
                 }
             }
+            "couple" => {
+                self.expect_arity(name, 3, &arg_types, span);
+                for (i, (ty, at)) in arg_types.iter().enumerate() {
+                    let ok = match i {
+                        0 | 1 => matches!(ty, Type::JointRef | Type::MotionRef),
+                        _ => matches!(ty, Type::Scalar(_) | Type::List(_)),
+                    };
+                    if !ok && !matches!(ty, Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`couple(leader, follower, law)` takes two motions and a ratio or table, found `{}` at argument {}",
+                                ty.display(), i + 1
+                            ),
+                            *at,
+                            "E0645",
+                        );
+                    }
+                }
+            }
             "gear_drive" => {
                 self.expect_arity(name, 2, &arg_types, span);
                 for (t, s) in arg_types.iter().take(2) {
@@ -3771,6 +3790,7 @@ pub fn is_yielding_builtin(name: &str) -> bool {
             | "rail_along"
             | "rack_drive"
             | "gear_drive"
+            | "couple"
             | "ring_gear"
             | "rest"
             | "attach"
@@ -3836,6 +3856,7 @@ fn is_reserved_callee(name: &str) -> bool {
             | "rail_along"
             | "rack_drive"
             | "gear_drive"
+            | "couple"
             | "rest"
             | "attach"
     )

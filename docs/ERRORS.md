@@ -1852,6 +1852,24 @@ A field names a motion the joint does not have, or a `JointRef` with several mot
 used where a single `MotionRef` was expected. Choose a field from the list in the error.
 For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.slide_z`.
 
+#### E0645 — wrong motion or units in `couple` (type check, eval)
+Choose a motion on each joint. Divide follower units by leader units for a ratio,
+or give each point as a pair in leader and follower units, in that order.
+
+#### E0646 — invalid motion table or ratio (eval)
+Use finite values, at least two points in strictly increasing leader order and
+cover the entire leader range without extrapolation. At zero the table must give
+zero within 1e-6 mm or radians. Offset the table to match the drawn pose.
+
+#### E0647 — conflicting motion drivers (eval, mechanism)
+A follower has an `at`, another leader or a gear or rack drive, or the couples form a
+cycle. Remove the conflicting declaration indicated by the second location. Use one
+independent driver for each chain and set its pose there.
+
+#### E0648 — redundant motion ratio (mechanism)
+The gears already impose this ratio within 1e-9. Remove the `couple` and keep
+the gear drive. A conflicting ratio prevents the train from turning (`E0529`).
+
 #### E0770 — `screw` operands are not a printed screw and its hole (eval)
 `screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
 receiving part) and the PLACED `printed_thread(…)` (the one fused into the screwed part), moved /
@@ -3742,7 +3760,9 @@ Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
 How gears carry a force from one shaft to another is not worked out yet: a
 spring, `spring_stop`, `load`, `drive_torque` or `drive_force` in an assembly
-with a `gear_drive` is refused. Another assembly of the file is not affected.
+with a `gear_drive` is refused. The same applies to a `couple` because statics
+cannot transfer the force or torque through its prescribed motion.
+Another assembly of the file is not affected.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent
 load path or model separating contact with a rail or pivot and a separate

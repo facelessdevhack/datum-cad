@@ -20,7 +20,7 @@ use crate::collide::dot;
 use crate::diag::{Diagnostic, Label};
 use crate::gear_drive::planets::{self, Meshing};
 use crate::gear_drive::{GearDrive, ON_GEAR_MM};
-use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::ir::{ConnectorKind, Design, MechKind, MotionRef};
 use crate::seating::GearSeat;
 use std::collections::BTreeMap;
 
@@ -31,6 +31,8 @@ const SAME_POSE: f64 = 1e-7;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Coupling {
     pub(crate) pivot: usize,
+    /// Index in `Design::couples`, leader and follower component.
+    pub(crate) prescribed: Option<(usize, MotionRef, usize)>,
     /// The pivots it follows, none of which follows another one.
     pub(crate) of: Vec<(usize, f64)>,
     pub(crate) racks: Vec<Rolled>,
@@ -287,6 +289,7 @@ pub(crate) fn settle(
             faults.push(Fault::Posed(pivot));
         }
         couplings.push(Coupling {
+            prescribed: None,
             pivot,
             of,
             racks,
@@ -532,10 +535,25 @@ pub(crate) fn turns_until_home(
 }
 
 impl Coupling {
+    pub(crate) fn component(&self) -> usize {
+        self.prescribed.map_or(0, |(_, _, k)| k)
+    }
+
+    pub(crate) fn prescribed(i: usize, law: &super::couple::Couple) -> Self {
+        Self {
+            pivot: law.follower.joint,
+            prescribed: Some((i, law.leader, law.follower.component)),
+            of: Vec::new(),
+            racks: Vec::new(),
+            whole: Vec::new(),
+        }
+    }
+
     /// The joints whose coordinate it follows.
     pub(crate) fn sources(&self) -> impl Iterator<Item = usize> + '_ {
         let of = self.of.iter().map(|s| s.0);
         of.chain(self.racks.iter().map(|r| r.rail))
+            .chain(self.prescribed.map(|(_, m, _)| m.joint))
     }
 
     pub(crate) fn follows(&self, joint: usize) -> bool {
@@ -552,6 +570,12 @@ impl Coupling {
 
     /// Its value where the joints stand at `q`.
     pub(crate) fn value(&self, design: &Design, q: &[Vec<f64>]) -> f64 {
+        if let Some((i, m, _)) = self.prescribed {
+            let at = q.get(m.joint).and_then(|v| v.get(m.component));
+            return at
+                .and_then(|&x| design.couples.get(i)?.law.value(x))
+                .unwrap_or(f64::NAN);
+        }
         let at = |j: usize| q.get(j).and_then(|v| v.first().copied()).unwrap_or(0.0);
         let racks = self.racks.iter().map(|r| {
             let rail = match design.mech_joints.get(r.rail).map(|m| m.kind) {
@@ -584,7 +608,7 @@ impl Coupling {
         j: usize,
         still: &dyn Fn(usize) -> bool,
     ) -> Option<(f64, f64)> {
-        if self.sources().any(|s| s != j && !still(s)) {
+        if self.prescribed.is_some() || self.sources().any(|s| s != j && !still(s)) {
             return None;
         }
         // (Both pitch points ride on one frame: what it runs is common to them, what it swings is not.)
@@ -954,6 +978,7 @@ fn reached(design: &Design, row: &[(usize, i128)], couplings: &[Coupling]) -> Op
         for r in &c.racks {
             // (A rack rolls its pinion one way all along.)
             let of = Coupling {
+                prescribed: None,
                 pivot: joint,
                 of: Vec::new(),
                 racks: vec![Rolled {
@@ -1175,6 +1200,74 @@ pub(crate) fn diagnostics(
         }
     }
     out.extend(phase_diagnostics(phases));
+    let mut ranges = BTreeMap::new();
+    if !design.couples.is_empty() {
+        let of = train.couplings(&Order {
+            design,
+            set: &ranged(design),
+        });
+        for c in &of {
+            if let Some([a, b]) = reached(design, &[(c.pivot, 1)], &of) {
+                ranges.insert(
+                    MotionRef {
+                        joint: c.pivot,
+                        component: 0,
+                    },
+                    (a, b),
+                );
+            }
+        }
+    }
+    for law in super::couple::in_assembly(design, graph) {
+        if ranges.contains_key(&law.leader) {
+            if let Err(d) = law.propagate(design, &mut ranges) {
+                out.push(d);
+            }
+        }
+        let leader = law.leader.joint;
+        let follower = law.follower.joint;
+        let Some((drive, _)) = train.meshes.iter().find(|(_, mesh)| {
+            mesh.as_ref()
+                .is_ok_and(|m| m.row.iter().any(|&(j, _)| j == follower))
+        }) else {
+            continue;
+        };
+        let Some(drive) = design.gear_drives.get(*drive) else {
+            continue;
+        };
+        let solved = train.couplings(&Order {
+            design,
+            set: &[leader],
+        });
+        let ratio = solved.iter().find_map(|c| match &c.of[..] {
+            [(j, by)] if *j == leader && c.pivot == follower && c.racks.is_empty() => Some(*by),
+            _ => None,
+        });
+        let Some(by) = ratio else {
+            out.push(law.conflict("a `gear_drive` already ties this motion", drive.span));
+            continue;
+        };
+        let same = match &law.law {
+            super::couple::Law::Ratio(r) => (r - by).abs() <= 1e-9,
+            super::couple::Law::Table(points) => points
+                .windows(2)
+                .all(|w| (super::couple::slope(w) - by).abs() <= 1e-9),
+        };
+        let (code, why) = if same {
+            ("E0648", "this `couple` is not needed")
+        } else {
+            ("E0529", "the train cannot turn with this `couple`")
+        };
+        let [a, b] = &law.names;
+        out.push(
+            Diagnostic::error(
+                format!("{why}: `gear_drive` already turns {b} by {by} times {a}"),
+                law.span,
+            )
+            .with_code(code)
+            .with_label(Label::new(drive.span, "the gear drive")),
+        );
+    }
     let of = |k: usize| graph.gears.iter().find(|s| s.drive == k)?.members();
     let parts: Vec<usize> = unfit.iter().filter_map(|k| of(*k)).flatten().collect();
     for train in train.apart() {

@@ -19,7 +19,7 @@
 use super::{corner_travel, MOTION_STEP_MM, RESOLVED};
 use crate::assembly::{interface_member_frame, AssemblyEdge, AssemblyGraph, Transform};
 use crate::geom::BBox;
-use crate::ir::Design;
+use crate::ir::{Design, MechKind};
 use crate::mechanism::gears::{gcd, Coupling};
 use crate::mechanism::FastWalk;
 use crate::path_rail::PathRailSpec;
@@ -46,6 +46,7 @@ pub(super) struct PathTravel {
 /// A stretch of the driven path between two coordinates ([`PathSweep::span`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Span {
+    interval: [f64; 2],
     /// Its length (mm).
     run: f64,
     /// How far the path is taken to turn over it, and how much of that its ends do not show (rad).
@@ -88,6 +89,8 @@ struct Rider {
 /// `bend` rad for every rad that the frame of its path turns.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Spin {
+    /// A translation instead of a turn, and its maximum excursion in mm.
+    slide: Option<f64>,
     joint: usize,
     /// The farthest that any point it carries gets from its axis, whatever the pivots further out do (mm).
     arm: f64,
@@ -102,6 +105,7 @@ struct Spin {
 impl Spin {
     fn of(joint: usize, (run, bend): (f64, f64), mixed: bool) -> Spin {
         Spin {
+            slide: None,
             joint,
             arm: 0.0,
             run,
@@ -154,6 +158,7 @@ impl Reach {
 
 /// What a sweep drives, a `rail_along` or (without one) a pivot that turns others, and how each member rides on it.
 struct Driven<'a> {
+    curves: Option<super::coupled::Curves>,
     rail: Option<&'a PathRailSpec>,
     riders: Vec<Option<Rider>>,
     /// The farthest point of anything off the track's body from the frame's origin, at the
@@ -184,6 +189,7 @@ pub(super) struct PathSweep<'a> {
     pub open: bool,
     /// The driven path's frames could not be read.
     unread: bool,
+    unbounded: Option<String>,
     /// It drives gears: a pair gets samples for every turn that they make ([`PathSweep::turns`]).
     pub geared: bool,
     /// Which rigid body each member is of (its lowest member; empty: not asked).
@@ -334,9 +340,13 @@ impl<'a> Driven<'a> {
             let vertices = corners(b.as_ref()?);
             let mut reach = Reach::default();
             let mut spins: Vec<Spin> = (chain.iter().rev())
-                .map(|(spin, axis)| Spin {
-                    arm: reach.extend(*axis, &vertices),
-                    ..*spin
+                .map(|(spin, axis)| {
+                    let arm = reach.extend(*axis, &vertices);
+                    if let Some(travel) = spin.slide {
+                        reach.reach += travel;
+                        reach.radius += travel;
+                    }
+                    Spin { arm, ..*spin }
                 })
                 .collect();
             spins.reverse();
@@ -358,6 +368,7 @@ impl<'a> Driven<'a> {
             .map(|p| norm(sub(p, origin)))
             .fold(0.0, f64::max);
         Driven {
+            curves: None,
             rail: path.map(|p| p.0),
             riders: chains.iter().zip(boxes).map(rider).collect(),
             reach,
@@ -381,7 +392,16 @@ impl<'a> Driven<'a> {
         // move otherwise.
         for (r, met) in [(m, false), (other, true)] {
             for spin in &r.spins[common..] {
-                let turn = span.run * spin.run + swing(span.turning, spin.bend);
+                let rate = self
+                    .curves
+                    .as_ref()
+                    .and_then(|curves| curves.slope(spin.joint, span.interval))
+                    .unwrap_or(spin.run);
+                let turn = span.run * rate + swing(span.turning, spin.bend);
+                if spin.slide.is_some() {
+                    out.travel += turn;
+                    continue;
+                }
                 let arm = if met { spin.arm + out.travel } else { spin.arm };
                 let swung = swing(turn, arm);
                 out.travel += swung;
@@ -461,9 +481,8 @@ impl Turned {
             k != j && (held(k) || !settled && !closed(k) && !felt[k].iter().any(|&c| moved[c]))
         };
         let mut still: Vec<bool> = joints.map(of).collect();
-        let alone = still.clone();
         for c in &walk.couplings {
-            still[c.pivot] = c.sources().all(|s| alone[s]);
+            still[c.pivot] = c.sources().all(|s| still[s]);
         }
         Turned { j, walk, still }
     }
@@ -578,7 +597,7 @@ impl<'a> PathSweep<'a> {
         let joint = |e: &AssemblyEdge| design.connectors.get(e.connector)?.kind.mech_joint();
         // (Every other design's sweeps have nothing to ask a path or a train.)
         let is_path = |e: &AssemblyEdge| joint(e).is_some_and(|k| path_rail(design, k).is_some());
-        if graph.gears.is_empty() && !graph.edges.iter().any(is_path) {
+        if design.couples.is_empty() && graph.gears.is_empty() && !graph.edges.iter().any(is_path) {
             return PathSweep::default();
         }
         let train = Turned::of(design, graph, (j, set), held, settled);
@@ -649,14 +668,49 @@ impl<'a> PathSweep<'a> {
             Some((rail, frames(e)?, [(track, true), (carriage, false)]))
         });
         // The pivots whose turn the drive bounds, and every body that hangs on such ones only.
+        let prescribed = train
+            .walk
+            .couplings
+            .iter()
+            .any(|c| c.prescribed.is_some() && !train.is_still(c.pivot));
+        let curves = if prescribed {
+            let limits = design.mech_joints[j].range;
+            match limits.and_then(|range| {
+                super::coupled::Curves::of(design, &train.walk, j, range, coords).ok()
+            }) {
+                Some(curves) => Some(curves),
+                None => {
+                    out.unbounded =
+                        Some("the coupled motion between samples cannot be bounded".into());
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let spins = graph.edges.iter().zip(&moves).filter(|(_, m)| **m);
         let spins: Vec<(usize, usize, Spin, Transform)> = spins
             .filter_map(|(e, _)| {
-                let spin = train.spin(design, joint(e)?)?;
+                let k = joint(e)?;
+                let kind = design.mech_joints[k].kind;
+                let spin = if let Some(travel) = curves.as_ref().and_then(|c| c.excursion(k)) {
+                    if kind.table().axial_turn() || matches!(kind, MechKind::Slide | MechKind::Rail)
+                    {
+                        let mut spin = Spin::of(k, (0.0, 0.0), false);
+                        if !kind.is_angular() {
+                            spin.slide = Some(travel);
+                        }
+                        spin
+                    } else {
+                        return None;
+                    }
+                } else {
+                    train.spin(design, k)?
+                };
                 Some((body[e.a], body[e.b], spin, frames(e)?.0))
             })
             .collect();
-        let turning = edge_of(j).filter(|_| train.turns_others(design));
+        let turning = edge_of(j).filter(|_| prescribed || train.turns_others(design));
         let roots = match (&driven, turning) {
             (Some((_, _, roots)), _) => roots.to_vec(),
             (None, Some(e)) => vec![(body[e.a], true)],
@@ -689,8 +743,14 @@ impl<'a> PathSweep<'a> {
         out.loose = roots.is_empty() || chains.contains(&None);
         out.driven = (!roots.is_empty()).then(|| {
             let path = driven.map(|(rail, (wa, wb), _)| (rail, wa, wb));
-            Driven::on(path, boxes, &chains)
+            let mut bounded = Driven::on(path, boxes, &chains);
+            bounded.curves = curves;
+            bounded
         });
+        if prescribed && out.loose {
+            out.unbounded = Some("a loop or path moves with a coupled joint and its travel between samples cannot be bounded".into());
+        }
+        out.loose |= out.unbounded.is_some();
         out.geared = path_rail(design, j).is_none() || !graph.gears.is_empty();
         out.tied = train.tied(graph);
         out.unread = out.driven.is_none() && path_rail(design, j).is_some();
@@ -770,6 +830,7 @@ impl<'a> PathSweep<'a> {
     pub(super) fn span(&self, u0: f64, u1: f64) -> Option<Span> {
         let Some(rail) = self.driven.as_ref()?.rail else {
             return Some(Span {
+                interval: [u0, u1],
                 run: (u1 - u0).abs(),
                 turning: 0.0,
                 back: 0.0,
@@ -778,6 +839,7 @@ impl<'a> PathSweep<'a> {
         };
         let (s0, s1) = (rail.shown(u0), rail.shown(u1));
         Some(Span {
+            interval: [u0, u1],
             run: (u1 - u0).abs(),
             turning: rail
                 .frames
@@ -808,7 +870,10 @@ impl<'a> PathSweep<'a> {
     /// After how far (rad) of the driven pivot `m` and `other` stand to each other as they did, wherever they begin: every
     /// pivot between them has made whole turns then. `None`: not known, or nothing between them turns.
     pub(super) fn period(&self, m: usize, other: usize) -> Option<f64> {
-        let driven = self.driven.as_ref().filter(|d| d.rail.is_none())?;
+        let driven = self
+            .driven
+            .as_ref()
+            .filter(|d| d.rail.is_none() && d.curves.is_none())?;
         let rider = |m: usize| driven.riders.get(m)?.as_ref();
         let (turns, of) = rider(m)?.period(rider(other)?)?;
         Some(turns as f64 / of as f64 * std::f64::consts::TAU)
@@ -827,7 +892,19 @@ impl<'a> PathSweep<'a> {
             let (m, other) = (rider(m)?, rider(other)?);
             let common = m.common(other);
             let spins = m.spins[common..].iter().chain(&other.spins[common..]);
-            Some(spins.map(|s| far(s, &span)).fold(0.0, f64::max))
+            let travel = |s: &Spin| {
+                driven
+                    .curves
+                    .as_ref()
+                    .and_then(|curves| curves.slope(s.joint, span.interval))
+                    .map_or_else(|| far(s, &span), |v| v * span.run)
+            };
+            Some(
+                spins
+                    .filter(|s| s.slide.is_none())
+                    .map(travel)
+                    .fold(0.0, f64::max),
+            )
         };
         fastest().unwrap_or(0.0) / std::f64::consts::TAU
     }
@@ -883,6 +960,9 @@ impl<'a> PathSweep<'a> {
         poses: &[Option<&Vec<Option<Transform>>>],
         boxes: &[Option<BBox>],
     ) -> Option<String> {
+        if let Some(why) = &self.unbounded {
+            return Some(why.clone());
+        }
         let seen = |i: usize| -> f64 {
             let (Some(Some(a)), Some(Some(b))) = (poses.get(i), poses.get(i + 1)) else {
                 return 0.0;
@@ -1238,6 +1318,7 @@ fn main() {
                 });
                 let racks = racks.collect();
                 walk.couplings.push(Coupling {
+                    prescribed: None,
                     pivot,
                     of: Vec::new(),
                     racks,
@@ -1295,6 +1376,7 @@ fn main() {
         let rolled = pinion.expect("a pinion").racks[0];
         // The carrier (joint 3) turns 40 times as far as the pinion that it hangs on.
         walk.couplings.push(Coupling {
+            prescribed: None,
             pivot: 3,
             of: Vec::new(),
             racks: vec![crate::mechanism::gears::Rolled {

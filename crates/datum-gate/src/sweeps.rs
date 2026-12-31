@@ -50,6 +50,12 @@ pub fn print_motion(
 ) -> Vec<gaps::Way> {
     use datum_core::discharge::Status;
     use datum_core::motion_check::Shown;
+    let assumptions = datum_core::mechanism::couple::assumptions(design, graph);
+    let mut basis = String::new();
+    for point in assumptions {
+        report::line(point.line());
+        basis.push_str(&format!(", assumes {}", point.what));
+    }
     let names = datum_core::assembly::member_display_names(design, graph);
     let nm = |m: usize| {
         names
@@ -82,7 +88,7 @@ pub fn print_motion(
             .iter()
             .filter(|p| p.status == Status::Pass && !p.certified)
             .count();
-        report::finding("motion", s.status(), s.status().tag(), format_args!("motion of {} #{} from {} to {} ({} samples, {} joint(s) moving with it): {} moving pair(s) certified clear, {} clear at every sample",
+        report::finding("motion", s.status(), s.status().tag(), format_args!("motion of {} #{} from {} to {} ({} samples, {} joint(s) moving with it): {} moving pair(s) certified clear, {} clear at every sample{basis}",
             spec.kind.form(),
             s.joint,
             unit(s.lo),

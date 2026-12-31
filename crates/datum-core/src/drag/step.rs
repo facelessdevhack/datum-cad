@@ -12,7 +12,7 @@ use super::{
     Coordinates, Drag, Follower, Grab, Pose, Row, Scope, Sight, Unknowns, DEPENDENT, RANGE_SLACK,
 };
 use crate::assembly::Transform;
-use crate::mechanism::{jacobian, levenberg_marquardt, FastWalk, FD_STEP};
+use crate::mechanism::{jacobian, levenberg_marquardt, FD_STEP};
 
 /// A joint this near to the end of its range stands at the end.
 pub(super) const AT_END: f64 = 1e-6;
@@ -78,15 +78,25 @@ impl Drag {
         &self,
         at: &Pose,
         unknowns: &Unknowns,
-        mut seen: impl FnMut(usize, &[Option<Transform>]),
+        mut seen: impl FnMut(usize, f64, &[Option<Transform>]),
     ) {
         let mut q = at.coordinates.clone();
         let mut members = at.members.clone();
         for (k, (&of, reach)) in unknowns.of.iter().zip(&unknowns.reach).enumerate() {
             let both = (&at.members[..], &mut members[..]);
-            (self.walk).nudged(&self.design, &mut q, (of, reach, FD_STEP), both, |m| {
-                seen(k, m)
-            });
+            let mut step = FD_STEP;
+            if !self.design.couples.is_empty() {
+                let mut trial = q.clone();
+                trial[of.0][of.1] += step;
+                self.walk.couple(&self.design, &mut trial);
+                if !self.walk.defined(&self.design, &trial) {
+                    step = -step;
+                }
+            }
+            self.walk
+                .nudged(&self.design, &mut q, (of, reach, step), both, |m| {
+                    seen(k, step, m)
+                });
         }
     }
 
@@ -96,7 +106,8 @@ impl Drag {
         // By equation, the cut it is of.
         let mut of_cut = Vec::new();
         for (cut, c) in self.walk.cuts.iter().enumerate() {
-            FastWalk::cut_residuals(c, &at.members, &mut now);
+            self.walk
+                .loop_rows(&self.design, c, &at.coordinates, &at.members, &mut now);
             of_cut.resize(now.len(), cut);
         }
         let of = (&unknowns.of[..], &unknowns.reach[..]);
@@ -122,11 +133,11 @@ impl Drag {
             .filter_map(|f| Some((f, *at.coordinates.get(f.joint)?.first()?)))
             .collect();
         if !followers.is_empty() {
-            self.each_nudged(at, unknowns, |k, members| {
+            self.each_nudged(at, unknowns, |k, step, members| {
                 for &(f, value) in &followers {
                     let moved = self.read(f, members, Some(value));
                     if let (Some(v), Some(row)) = (moved, out.get_mut(&f.joint)) {
-                        let slope = (v[0] - value) / FD_STEP * self.weight(f.joint);
+                        let slope = (v[0] - value) / step * self.weight(f.joint);
                         if slope.abs() > ROUNDING {
                             row[k] = slope / unknowns.weight[k];
                         }
@@ -244,9 +255,9 @@ impl Drag {
             member.map(|m| Vector3::from(m.apply(grab.point)))
         };
         let was = place(&at.members);
-        self.each_nudged(at, unknowns, |k, members| {
+        self.each_nudged(at, unknowns, |k, step, members| {
             if let (Some(is), Some(was)) = (place(members), was) {
-                let moved = (is - was) / FD_STEP;
+                let moved = (is - was) / step;
                 let sure = moved.map(|v| if v.abs() > ROUNDING { v } else { 0.0 });
                 slope.set_column(k, &(sure / unknowns.weight[k]));
             }
@@ -382,6 +393,9 @@ impl Drag {
             }
         }
         let mut pose = self.pose(q, Some(&near.coordinates));
+        if !self.walk.defined(&self.design, &pose.coordinates) {
+            return None;
+        }
         for (&j, &v) in held {
             // A follower was read back from its frames: the same number but for the last digits.
             let read = &mut pose.coordinates[j][0];
