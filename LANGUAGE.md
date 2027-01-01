@@ -2026,6 +2026,7 @@ holds); see the tag catalog in §8.3.
     -> Solid` — a toothed rack along the path that meshes with `spur_gear(module, teeth,
     pressure_angle, width)` (the same ISO 53 basic rack: addendum `module`, dedendum `1.25 ·
     module`, tooth thickness `π · module / 2` on the pitch line, flanks at the pressure angle,
+    rounded roots of radius `0.38 · module` at 20°,
     no backlash unless `backlash` is given: every gap that much wider at the pitch line, the teeth as much thinner, centred on their stations — `0` … `π · module / 4`, else `E0523`; `rack_drive`'s phase check allows it). Its PITCH LINE is the line of the frame-fixed point `(x, y, z)` (`z`, default
     `0`, along the frame's tangent: a pinion carried `z` ahead of the carriage's reference
     station; its band is then the profile-plane band swept `z` further along — exact on a
@@ -2044,8 +2045,10 @@ holds); see the tag catalog in §8.3.
     so no face is coplanar; a rack all round a loop that closes within 0.001 mm is one ring, its
     first and last gap the same; one that closes with more room keeps its band's two ends in that
     gap, and each end gap cuts its own side of it). Fuse the band into a wall it sits in. Not along an `arc_path` or
-    `helix_path` (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
-    backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
+    `helix_path` (`E0520`). The gap at the root must be positive, so
+    `1.25 · module · tan(pressure_angle) < π · module / 4 + backlash / 2`. Without backlash
+    the upper limit is 32.14°. Where the basic rack has no room for a round, the corner
+    stays sharp. A bad module, pressure angle, width, direction or backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
     `0.1 · module` of tooth between them, or the band reaching past a bend's centre — is
     `E0524` naming the `s` where it happens.
 
@@ -2282,27 +2285,39 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     - `datum assembly` does not check the fit of such a cavity.
   - **Time.** Most parts take seconds. The scan took several minutes per direction and could use more than 5 GB of
     memory. The geometry cache keeps the result, with its warning.
-- `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
-  addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
-  angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
-  is what `center_distance`/`mesh` read. `backlash` (default 0) makes every tooth that much thinner, measured along
-  the pitch circle and taken half from each flank; the pitch circle, the tips and the roots stay. Two gears at
-  `center_distance` have the `backlash` of both as play (`rack_along` counts its own the same way). It is `0` …
-  `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most). The teeth of a helical gear
-  turn by at most 440° over its width, one with fewer than 80 teeth by at most `35200° / teeth`: at a helix angle of 45°
-  that is a width of 307 modules (a `ring_gear` half as much; `E0404` names the most).
-- `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` is an internal gear: a disc of the
-  diameter `outer_d` from `z = 0` to `width` with teeth that point inward, their tips 1 module inside the pitch circle
-  (in a small ring on the base circle, inside which a tooth has no involute flank), their roots 1.25 modules outside.
-  `outer_d` must be more than `module · (teeth + 2.5)`. Use it, and not a `cut` with a `spur_gear`: that leaves no room
-  between the tips of one gear and the roots of the other.
+- `spur_gear` and `helical_gear` have involute flanks and circular tips. With module `m` and
+  tooth count `z`, the pitch radius is `R = m · z / 2`. The tip radius is `R + m` and the root
+  radius is `R − 1.25m`. Drill the bore with `bore_hole`. A spur gear is a straight extrusion.
+  At height `h`, the same section of a helical gear has turned by `h · tan(helix_angle) / R`
+  radians. Its diameter and play are constant over the width.
+  - The root follows the rounded corner of the ISO 53 rack as it rolls on the pitch circle.
+    Its radius on the rack is `0.38m` at 20°. At other pressure angles the corner is as large as
+    the clearance and the rack tooth space allow, up to `0.38m`. On a small pinion the cutter
+    removes part of the involute. This is **undercut**. At 20° it begins below about 17.1 teeth.
+    The contact ratio uses the remaining involute. The root and involute are fitted separately,
+    with circular arcs at the tips and between the roots. If the rack has no room for
+    a corner radius, the involute must reach the root circle and leave space there.
+  - `backlash` defaults to zero. It takes half its length from each side of a tooth along
+    the pitch circle. It moves the cutting flank sideways and leaves the cutting depth unchanged.
+    At `center_distance`, the nominal play is the sum of both allowances. This also applies
+    to a pinion and a rack on the pitch line. Each allowance can be at most `π · m / 4`,
+    and less where the teeth would end in a point (`E0404`).
+- `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` is a disc of
+  diameter `outer_d` from `z = 0` to `width` with inward teeth. Its roots are `1.25m` outside
+  the pitch circle. The root fillet radius is at most `0.10m`, beyond the reach of a planet tip.
+  The tips are shortened to clear the rounded roots of the planets. With pressure angle `a` and
+  straight rack flank ending at depth `d` below pitch, the tip radius is the larger of `R − m`
+  and `hypot(R · cos(a), max(0, R · sin(a) − d / sin(a)))`. For 60 teeth at 20° this puts
+  the tips about `0.8701m` inside the pitch circle.
+  `outer_d` must exceed `module · (teeth + 2.5)` by at least 0.002 mm to leave a wall.
+  Cutting a `spur_gear` out of a disc leaves too little room for a planet's tips.
   - A **space** of the ring is on its `+X`, where a `spur_gear` has a tooth: `move(spur_gear(…), center_distance(ring,
     planet), 0mm, 0mm)` stands in the ring's teeth without being turned. `center_distance` is the difference of the pitch
     radii here. `connect` puts a gear inside its ring the same way, and a sun that meshes with that gear on the ring's
     axis (name the ring first).
   - A helical planet has the **same** `helix_angle` as its ring (two outer gears: the opposite one).
-  - The gear in it needs fewer teeth than the ring, at a pressure angle of 20° about 8 fewer, or their tips meet beside
-    the mesh.
+  - A planet needs fewer teeth than the ring. With too little difference, tips can still
+    meet end on away from the line of centres. Check the finished pair with `datum assembly`.
 - `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` is the screw of a worm drive, from `z = 0` to
   `length` on `+Z`, with 1 to 12 threads (`starts`). Its wheel is
   `helical_gear(module, teeth, pressure_angle, width, lead_angle[, backlash])`: **the same numbers in both**, the lead angle of
@@ -2351,8 +2366,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     across its axis. Fuse a hub to it and `cut` its bore with a cylinder:
     `bore_hole` is for gears that stand on `z = 0` (`E0465`).
   - `backlash` makes every tooth that much thinner along the pitch circle of the large end, half of it on each flank.
-  - The teeth are spherical involutes in 14 flats a flank. Every flat lies in a plane through the origin, its corners on
-    the exact curve and the rest inside the tooth, so flats never dig in.
+  - The flanks follow spherical involutes. A straight line through the apex connects corresponding
+    points of the small and large sections. The roots have a simple radial extension below the base cone.
   - Use `gear_drive(a, b)` (§9.5) on two `bevel_gear`s, each on a pivot. See
     [the differential](examples/bevel_differential.datum) for four pairs sharing a carrier.
   - `connect`, `center_distance` and `rack_drive` refuse a bevel gear: turn it into its place. The first one here stands on the
@@ -4247,7 +4262,7 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   narrower width if less. About their own positive axes, relative to their carrier, the turns obey
   `turn_b = -turn_a * teeth_a / teeth_b`. Turn the second gear into phase about its own axis **before** placing it
   (`E0527`). The virtual spur gears with `teeth / cos(cone_angle)` teeth must have a contact ratio of at least one.
-  The play at the large end is the sum of the two backlashes and must exceed the combined error of the flats.
+  The play at the large end is the sum of the two backlashes and must exceed the combined flank fit tolerance.
   Both the play and the module taper toward the apex. `datum assembly` measures common width at equal distances
   from the apex. The contact ratio in the report uses the finished flanks. If their tips run past the mate's
   base cone and clearance at the roots cannot be shown, the result is INDETERMINATE.
@@ -4258,11 +4273,11 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with
   both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the
   motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns, and by how much
-  tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
+  tips touch before the flanks do where that happens. Gears whose tips jam are `E0526`.
   Low tips may leave a contact ratio below 1: the edge of a tip then pushes on up to the next pair of teeth, and the report says how far the
   driven gear lags there. Up to 0.02 modules pass, more is `E0526`, and so is a missing tooth. (On crossed shafts the ratio has to be 1 at least.)
   A `rack_drive` is asked the same over the travel reached by its train: `PASS: rack … the finished teeth hold each other over the whole way`. A
-  pinion of few teeth needs some distance from its rack: 0.06 modules with 10 teeth, 0.1 with 8 (`E0526`).
+  small pinion can lose contact where undercut leaves too little involute. Check the full travel, including bends.
   On crossed shafts, too, the finished tips have to pass the finished mate beside its flanks (a worm on a wheel of fewer than some 17
   teeth comes to its roots), and the teeth have to touch wherever the two gears slide to on their pins: a short worm with much end
   float is INDETERMINATE until it is longer or its stops are closer.
@@ -4274,10 +4289,8 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses, and shafts do not
   tilt in loose bores: a worm wants two bearings far apart. How much the
   teeth carry, friction, and whether a worm locks itself: datum turns the worm by its wheel in the same way as the wheel by the worm.
-- **Refused or undecided today:** a
-  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`), a
-  `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
-  that load in an assembly without it).
+- A ring gear on a shaft that crosses, a worm on a parallel one and two worms are refused (`E0526`).
+  A load on the pinion can settle a free carriage (§9.6).
 - **A helical gear goes in between teeth that are in already** as they lead it: it turns while it slides along its axis, right-handed
   teeth like a right-handed screw. datum tries that way for the part and for the parts fastened to it, wherever no straight way
   is free, judges everything on it, and the instructions say how far and which way round it is turned. Where two mates ask for
@@ -4871,6 +4884,32 @@ A dovetail may slide along its insertion axis and a single bolt may spin.
 Statics checks whether the other connectors can balance the load while leaving
 those directions free. An equilibrium that needs an unsupported reaction
 produces `E0841`.
+
+**Gears and racks.** Each `gear_drive` or `rack_drive` transmits the work of the loads,
+springs and stops through the whole train, including planets on a moving carrier.
+The calculation ignores friction and worm self-locking.
+Give the driving joint the range and `at`. Leave `at` off its followers. With no
+prescribed drive, a spring on one shaft can balance a load on another.
+The holding effort cancels the work of the loads in the positive drive direction.
+For example, one radian on a 20-tooth gear turns its 60-tooth mate by −⅓ radian.
+A +300 N·mm couple on the mate therefore needs +100 N·mm on the first shaft.
+Two coaxial bearings can support the same shaft, even on separate parts fixed
+together. A second free `pivot` or a coaxial round `slide` allows shaft rotation.
+A keyed `rail` blocks it. A linkage loop that constrains a train joint or an
+extra hold on a follower gives `E0841`.
+
+On a rack put `at` on the driving pinion or the driving carriage. Use
+`drive_torque(axle, hub)` for the motor torque at the pinion. When the carriage
+drives, the same metric gives the equivalent torque on its free pinion.
+Use `drive_force` on the two faces of the driving `rail` or `slide`, or a located
+track face and the carriage face of `rail_along`. Multiply the torque by the
+signed pinion turn per mm to get the force. On a straight rack a 5 mm pitch
+radius makes 10 N equivalent to 50 N·mm in magnitude. A pinion of radius 6 mm
+closing two jaws against 10 N each needs 120 N·mm. On a bend the rolling
+advance at the pitch point determines the conversion. At a tangent join where
+the rate changes abruptly, the report gives the efforts from each side. A
+limit must hold on both sides. For a turn of radius 50 mm with the pitch line
+10 mm inward, the same 10 N takes 62.5 N·mm on the bend.
 
 Use located interfaces with both stop +Z axes pointing into the allowed half-space.
 The gap is the projection from the support plane to the hit plane along the support's

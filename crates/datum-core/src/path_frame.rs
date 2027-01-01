@@ -832,6 +832,13 @@ impl Rail {
         Some(table)
     }
 
+    pub(crate) fn difference(&self, s: f64, h: f64, before: bool) -> ([f64; 2], bool) {
+        match &self.spine {
+            Spine::Segments(path) => path.difference(self.u_of(s), h, before),
+            _ => ([-h, h], false),
+        }
+    }
+
     /// The world point of the frame-fixed `p` at arc length `s`.
     pub fn locus_point(&self, p: V3, s: f64) -> Result<V3, RailError> {
         Ok(self.frame(s)?.point(p))
@@ -1400,7 +1407,7 @@ pub enum Closing {
 /// accepts in a shape.
 pub const RACK_CLOSED_MM: f64 = 1e-3;
 
-/// The gaps' overshoot past the tip line and both width faces: `max(0.1 · module, 0.1 mm)`.
+/// Default overshoot past the tip line and both width faces (mm).
 fn rack_overshoot(module: f64) -> f64 {
     (0.1 * module).max(0.1)
 }
@@ -1426,8 +1433,7 @@ fn band_holds_gaps(
     let m = spec.module;
     let e = rack_overshoot(m);
     // The farthest a gap's flank point lies from its centre (along the path, across the rack).
-    let reach = (std::f64::consts::PI * m / 4.0
-        + spec.backlash / 2.0
+    let reach = (crate::gear::smooth::rack_half_gap(m, spec.backlash)
         + 2.25 * m * spec.pressure_angle.tan())
     .hypot(spec.width / 2.0)
     .hypot(2.25 * m);
@@ -1475,18 +1481,9 @@ pub const RACK_MIN_TOOTH: f64 = 0.1;
 pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError> {
     let m = spec.module;
     let alpha = spec.pressure_angle;
-    let max_alpha = (std::f64::consts::PI / 5.0).atan();
     if !(m.is_finite() && m > 0.0) {
         return Err(RackError::Spec(format!(
             "the module must be positive (got {m} mm)"
-        )));
-    }
-    if !(alpha.is_finite() && alpha > 0.0 && alpha < max_alpha) {
-        return Err(RackError::Spec(format!(
-            "the pressure angle must lie between 0° and {:.2}° (got {:.3}°): steeper flanks \
-             meet before the root",
-            max_alpha.to_degrees(),
-            alpha.to_degrees()
         )));
     }
     if !(spec.width.is_finite() && spec.width > 0.0) {
@@ -1511,6 +1508,16 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
              got {} mm",
             std::f64::consts::PI * spec.module / 4.0,
             spec.backlash
+        )));
+    }
+    let half_gap = crate::gear::smooth::rack_half_gap(m, spec.backlash);
+    let max_alpha = (half_gap / (1.25 * m)).atan();
+    if !(alpha.is_finite() && alpha > 0.0 && alpha < max_alpha) {
+        return Err(RackError::Spec(format!(
+            "the pressure angle must lie between 0° and {:.2}° (got {:.3}°): steeper flanks \
+             meet before the root",
+            max_alpha.to_degrees(),
+            alpha.to_degrees()
         )));
     }
     let (px, py) = spec.pitch_point;
@@ -1585,8 +1592,20 @@ pub fn rack_layout(rail: &Rail, spec: &RackSpec) -> Result<RackLayout, RackError
     ];
     // The gap prism: centred on the pitch line, flanks at the pressure angle, root flat.
     let e = rack_overshoot(m);
-    let hw = |v: f64| std::f64::consts::PI * m / 4.0 + spec.backlash / 2.0 + v * alpha.tan();
-    let (yr, yt) = (-1.25 * m, m + e);
+    let hw = |v: f64| half_gap + v * alpha.tan();
+    // Above a straight band only the cutter widens. In the direction
+    // normal to a flank it consumes 2 sin(α) per mm above the tip.
+    // Leave half the spare thickness beyond the required minimum.
+    let spare = (std::f64::consts::PI * m - 2.0 * hw(m)) * alpha.cos() - RACK_MIN_TOOTH * m;
+    let past = if spare > 0.0
+        && spare < 2.0 * e * alpha.sin()
+        && rail.turning(0.0, rail.length()) == Some(0.0)
+    {
+        spare / (4.0 * alpha.sin())
+    } else {
+        e
+    };
+    let (yr, yt) = (-1.25 * m, m + past);
     let gap_outline = [(-hw(yr), yr), (hw(yr), yr), (hw(yt), yt), (-hw(yt), yt)];
     let gap_z = (-(spec.width / 2.0 + e), spec.width / 2.0 + e);
     // The tooth-plane frame inside the profile frame: x along the path (local +Z), y the
@@ -2212,6 +2231,16 @@ mod tests {
             let x_at = |a: (f64, f64), b: (f64, f64)| a.0 + (b.0 - a.0) * (0.0 - a.1) / (b.1 - a.1);
             x_at(g[1], g[2]) - x_at(g[0], g[3])
         };
+        // A 33° straight flank leaves 0.0473 mm between the two
+        // corners with 0.10 mm backlash, and no land without it.
+        let steep = |b| RackSpec {
+            pressure_angle: 33_f64.to_radians(),
+            ..spec(b)
+        };
+        let rack = rack_layout(&rail, &steep(0.1)).expect("thinned teeth leave room");
+        let [a, b, ..] = rack.gap_outline;
+        assert!((b.0 - a.0 - 0.0473).abs() < 0.0001);
+        assert!(rack_layout(&rail, &steep(0.0)).is_err());
         let plain = rack_layout(&rail, &spec(0.0)).unwrap();
         let loose = rack_layout(&rail, &spec(0.2)).unwrap();
         assert!((width_at_pitch(&plain) - std::f64::consts::PI / 2.0).abs() < 1e-9);

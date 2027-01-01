@@ -21,7 +21,7 @@ use super::{corner_travel, MOTION_STEP_MM, RESOLVED};
 use crate::assembly::{interface_member_frame, AssemblyEdge, AssemblyGraph, Transform};
 use crate::geom::BBox;
 use crate::ir::{Design, MechKind};
-use crate::mechanism::gears::{gcd, Coupling};
+use crate::mechanism::gears::{gcd, Coupling, Rate};
 use crate::mechanism::FastWalk;
 use crate::path_rail::PathRailSpec;
 
@@ -97,8 +97,7 @@ struct Spin {
     arm: f64,
     /// For translation, the full stroke (mm). The rates then count mm instead of radians.
     stroke: Option<f64>,
-    run: f64,
-    bend: f64,
+    rate: Rate,
     /// Several racks turn it: it may turn back on a bend, which its ends do not show.
     mixed: bool,
     /// How many turns the body it carries makes about its axis for one of the pivot that is driven, exactly: a fraction
@@ -107,13 +106,12 @@ struct Spin {
 }
 
 impl Spin {
-    fn of(joint: usize, (run, bend): (f64, f64), mixed: bool) -> Spin {
+    fn of(joint: usize, rate: Rate, mixed: bool) -> Spin {
         Spin {
             joint,
             arm: 0.0,
             stroke: None,
-            run,
-            bend,
+            rate,
             mixed,
             turns: None,
         }
@@ -434,7 +432,11 @@ impl<'a> Driven<'a> {
         // move otherwise.
         for (r, met) in [(m, false), (other, true)] {
             for spin in &r.spins[common..] {
-                let turn = span.run * spin.run + swing(span.turning, spin.bend);
+                let turn = if span.turning.is_finite() {
+                    spin.rate.over(span.run, span.turning)
+                } else {
+                    f64::INFINITY
+                };
                 let arm = if met { spin.arm + out.travel } else { spin.arm };
                 if spin.stroke.is_some() {
                     if let Some(path) = self.paths.iter().find(|p| p.by.follower == spin.joint) {
@@ -460,13 +462,7 @@ impl<'a> Driven<'a> {
     }
 }
 
-/// The `rail_along` a mechanism joint is.
-pub(super) fn path_rail(design: &Design, j: usize) -> Option<&PathRailSpec> {
-    match design.mech_joints.get(j)?.kind {
-        MechKind::PathRail { rail } => design.path_rails.get(rail),
-        _ => None,
-    }
-}
+pub(super) use crate::path_rail::of_joint as path_rail;
 
 /// Whether the members of edge `e` are joined by the other edges too: a joint on a loop.
 fn on_a_loop(graph: &AssemblyGraph, e: usize) -> bool {
@@ -557,7 +553,14 @@ impl Turned {
                 return None;
             }
             let mut spin = if k == self.j {
-                Spin::of(k, (1.0, 0.0), false)
+                Spin::of(
+                    k,
+                    Rate {
+                        run: 1.0,
+                        bend: 0.0,
+                    },
+                    false,
+                )
             } else {
                 let c = self.walk.coupling(k)?;
                 let r = c.inverse?;
@@ -567,8 +570,15 @@ impl Turned {
                     return None;
                 }
                 let radius = design.rack_drives.get(r.drive)?.pitch_radius();
-                let (run, bend) = c.rate(design, self.j, &|s| self.is_still(s))?;
-                Spin::of(k, (run * radius, bend * radius), c.racks.len() > 1)
+                let Rate { run, bend } = c.rate(design, self.j, &|s| self.is_still(s))?;
+                Spin::of(
+                    k,
+                    Rate {
+                        run: run * radius,
+                        bend: bend * radius,
+                    },
+                    c.racks.len() > 1,
+                )
             };
             let (lo, hi) = joint.range?;
             spin.stroke = Some(hi - lo);
@@ -578,10 +588,20 @@ impl Turned {
             return None;
         }
         if k == self.j {
-            return Some(Spin::of(k, (1.0, 0.0), false).exactly((1, 1)));
+            return Some(
+                Spin::of(
+                    k,
+                    Rate {
+                        run: 1.0,
+                        bend: 0.0,
+                    },
+                    false,
+                )
+                .exactly((1, 1)),
+            );
         }
         if self.is_still(k) {
-            return Some(Spin::of(k, (0.0, 0.0), false).exactly((0, 1)));
+            return Some(Spin::of(k, Rate::default(), false).exactly((0, 1)));
         }
         let c = self.walk.coupling(k)?;
         let rate = c.rate(design, self.j, &|s| self.is_still(s))?;
@@ -655,25 +675,12 @@ fn rolls_beside(graph: &AssemblyGraph) -> bool {
     crate::path_rail::seat::tied(graph).any(|(_, t)| !t.on_path)
 }
 
-/// How far the train that joint `j` drives turns a pivot at most, `j` itself among them: `(rad per mm or rad of it,
-/// rad per rad that the frame of its path turns)`. Zero without gears and without racks beside a plain rail.
-pub(super) fn fastest(design: &Design, graph: &AssemblyGraph, j: usize) -> (f64, f64) {
-    // (A pinion on a `rail_along` is bounded by the path itself.)
+pub(super) fn fastest(design: &Design, graph: &AssemblyGraph, j: usize) -> Rate {
     if graph.gears.is_empty() && !rolls_beside(graph) {
-        return (0.0, 0.0);
+        return Rate::default();
     }
     let walk = FastWalk::led_by(design, graph, &crate::mechanism::drawn(design), &[j]);
-    let rates = walk
-        .couplings
-        .iter()
-        .filter(|c| c.inverse.is_none() && c.follows(j));
-    let own = match design.mech_joints.get(j).map(|m| m.kind) {
-        Some(MechKind::Pivot) => 1.0,
-        _ => 0.0,
-    };
-    rates
-        .filter_map(|c| c.rate(design, j, &|_| true))
-        .fold((own, 0.0), |m, r| (r.0.max(m.0), r.1.max(m.1)))
+    walk.fastest(design, j, |_| true)
 }
 
 impl<'a> PathSweep<'a> {
@@ -762,7 +769,7 @@ impl<'a> PathSweep<'a> {
             let f = interface_member_frame(design, iface, graph.parts.get(m)?.shape).ok()??;
             Some(base.get(m).copied().flatten()?.compose(&f))
         };
-        let edge_of = |k: usize| graph.edges.iter().find(|e| joint(e) == Some(k));
+        let edge_of = |k| graph.joint_edge(design, k);
         let frames = |e: &AssemblyEdge| {
             let c = design.connectors.get(e.connector)?;
             Some((world(c.a, e.a)?, world(c.b, e.b)?))
@@ -983,10 +990,6 @@ impl<'a> PathSweep<'a> {
     /// How many turns the fastest pivot between `m` and `other` makes at most while the driven coordinate goes from `u0` to
     /// `u1` (`0`: not known).
     pub(super) fn turns(&self, m: usize, other: usize, [u0, u1]: [f64; 2]) -> f64 {
-        let far = |s: &Spin, span: &Span| match s.bend == 0.0 {
-            true => s.run * span.run,
-            false => s.run * span.run + s.bend * span.turning,
-        };
         let fastest = || {
             let (driven, span) = self.driven.as_ref().zip(self.span(u0, u1))?;
             let rider = |m: usize| driven.riders.get(m)?.as_ref();
@@ -996,7 +999,7 @@ impl<'a> PathSweep<'a> {
             Some(
                 spins
                     .filter(|s| s.stroke.is_none())
-                    .map(|s| far(s, &span))
+                    .map(|s| s.rate.over(span.run, span.turning))
                     .fold(0.0, f64::max),
             )
         };
@@ -2121,7 +2124,7 @@ fn machine() -> Part {
         let d = crate::motion_check::tests::design_of(BESIDE);
         let graph = crate::assembly::build_graph(&d);
         // (One mm of way is one mm of its pitch circle, 5 mm from the axis, and a straight way turns no frame.)
-        let (run, _) = fastest(&d, &graph, 0);
+        let run = fastest(&d, &graph, 0).run;
         assert!((run - 0.2).abs() < 1e-12, "{run}");
     }
 

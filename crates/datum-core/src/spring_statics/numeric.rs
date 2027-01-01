@@ -27,6 +27,9 @@ pub(super) fn add_scaled(x: &mut [f64], y: &[f64], scale: f64) {
 
 pub(super) struct Linearization {
     pub gradient: Vec<f64>,
+    /// Signed pinion radians per mm of its carriage in this difference.
+    pub pinions: std::collections::BTreeMap<usize, f64>,
+    pub at_join: bool,
     pub force_scale: f64,
     pub equality: Vec<Vec<f64>>,
     pub stops: Vec<Vec<f64>>,
@@ -39,6 +42,8 @@ impl Linearization {
     pub fn new(n: usize, equalities: usize, stops: usize, loads: usize) -> Self {
         Self {
             gradient: vec![0.0; n],
+            pinions: Default::default(),
+            at_join: false,
             force_scale: 0.0,
             equality: vec![vec![0.0; n]; equalities],
             stops: vec![vec![0.0; n]; stops],
@@ -101,6 +106,8 @@ impl Linearization {
                 .iter()
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
+            && self.at_join == other.at_join
+            && self.pinions == other.pinions
             && self.force_scale.to_bits() == other.force_scale.to_bits()
             && rows(&self.equality) == rows(&other.equality)
             && rows(&self.stops) == rows(&other.stops)
@@ -110,6 +117,7 @@ impl Linearization {
     pub fn is_finite(&self) -> bool {
         self.gradient
             .iter()
+            .chain(self.pinions.values())
             .chain(self.equality.iter().flatten())
             .chain(self.stops.iter().flatten())
             .all(|v| v.is_finite())

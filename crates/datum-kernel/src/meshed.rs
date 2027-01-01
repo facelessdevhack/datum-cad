@@ -49,21 +49,34 @@ pub(crate) fn asked(deflection: f64) -> Parameters {
 
 /// `told`: the deflection that the user knows, for the message.
 pub(crate) fn mesh(s: &Shape, deflection: f64, told: f64) -> Answer<()> {
-    meshed(s, asked(deflection), told)
+    meshed(s, asked(deflection), told, |_| {})
 }
 
 /// The same with fewer triangles, for collisions: what is off by too much is split afterwards, where it is.
 pub(crate) fn mesh_coarsely(s: &Shape, deflection: f64) -> Answer<()> {
+    mesh_adjusted(s, deflection, |_| {})
+}
+
+pub(crate) fn mesh_adjusted(
+    s: &Shape,
+    deflection: f64,
+    adjust: impl FnOnce(&mut occt_mesh::ModelData),
+) -> Answer<()> {
     let given = Parameters {
         deflection,
         angle: 0.5,
         ..Parameters::default()
     };
-    meshed(s, given, deflection)
+    meshed(s, given, deflection, adjust)
 }
 
-fn meshed(s: &Shape, parameters: Parameters, told: f64) -> Answer<()> {
-    match IncrementalMesh::perform(s, parameters) {
+fn meshed(
+    s: &Shape,
+    parameters: Parameters,
+    told: f64,
+    adjust: impl FnOnce(&mut occt_mesh::ModelData),
+) -> Answer<()> {
+    match IncrementalMesh::with_edges(s, parameters, adjust) {
         Ok(_) => Ok(()),
         Err(e) => Err(not_meshed(e, told)),
     }
@@ -222,7 +235,7 @@ impl MeshedFace {
     }
 
     /// The sides of triangles that lie on an edge, sorted.
-    fn lines_of_edges(&self) -> Vec<Side> {
+    pub(crate) fn lines_of_edges(&self) -> Vec<Side> {
         if let Some(known) = &self.on_edges {
             return known.clone();
         }

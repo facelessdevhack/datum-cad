@@ -171,7 +171,12 @@ fn a_parallel_lowering_through_the_cache_is_the_serial_one() {
 fn examples_have_parts_for_the_workers() {
     let _alone = one_at_a_time();
     let dir = common::scratch("parallel_examples");
-    for name in ["glued_assembly", "import_connect", "infer_bayonet_assembly"] {
+    for name in [
+        "glued_assembly",
+        "import_connect",
+        "infer_bayonet_assembly",
+        "bevel_differential",
+    ] {
         let path = format!("../../examples/{name}.datum");
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
         let design = compile_path(&path).design.expect("a design");

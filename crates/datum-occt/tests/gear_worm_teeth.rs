@@ -303,21 +303,25 @@ fn small_drive(teeth: u32) -> Pair {
     pair
 }
 
-// Worked out with the exact flanks (jam.py: how far the wheel can turn at every angle of the worm): with 10 teeth the tips of
-// the worm take up to 0.029 mm of the play, the middle stays free; with 8 teeth at some angles nothing is left.
 #[test]
-fn a_wheel_of_few_teeth_turns_unevenly_or_not_at_all() {
-    for pair in [Pair::worm(10), small_drive(10)] {
-        let ten = pair.holds();
-        let early = number_after(&ten.detail, "Tips touch up to ");
-        assert!((early - 0.029).abs() < 0.003, "{}", ten.detail);
-    }
-}
-
-#[test]
-fn a_wheel_of_eight_teeth_is_jammed_by_the_tips_of_its_worm() {
-    let detail = small_drive(8).refused();
-    assert!(detail.contains("do not pass the second one"), "{detail}");
+fn a_worm_tip_clears_the_undercut_but_the_wheel_still_needs_contact() {
+    // At 5° lead, project the worm's tip across the width of the wheel.
+    // From each tip point subtract the wheel angle advanced by 1/z of
+    // the worm turn. Against the rolled rack the 10-tooth wheel leaves
+    // the full half-play (0.05 mm). Eight teeth lack a full contact pitch.
+    let ten = Pair::worm(10).holds();
+    assert!(!ten.detail.contains("Tips touch"), "{}", ten.detail);
+    let eight = compile(&small_drive(8).source());
+    assert!(
+        eight
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0526")
+                && d.message.contains("contact ratio")
+                && d.message.contains("at least 1")),
+        "{:?}",
+        eight.diagnostics
+    );
 }
 
 // Value: protects=a worm that slides on its pin has to find its wheel wherever it gets; fails_when=it is asked only where the worm is

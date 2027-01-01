@@ -108,6 +108,16 @@ skip an unstated order when no joint needs that proof. Read the `NOT CHECKED` li
   `>= -6N` (a torque: `6N * 50mm`). Beside a `load` or a spring places are undecided: `emit` the loaded machine by itself. If the drive turns or moves a
   linkage, a right design ends in exit `3` with `W0830`: measured at hundreds of poses, not between.
 
+### Which torque does my motor need?
+
+Put the range and `at` on the motor pivot and use `drive_torque(axle, hub)`.
+Leave the other shaft free and apply its load with `load`. A 20-tooth motor gear
+holding a 60-tooth gear against +300 N·mm needs +100 N·mm. On a rack, set `at`
+on the pinion or the carriage and ask for the torque at the pinion pivot. On a straight rack
+10 N at a 5 mm pitch radius takes 50 N·mm. Where a straight rack meets a bend,
+size the motor for both reported torques. Allow separately for friction.
+The calculation gives no credit for a self-locking worm.
+
 ## One command
 
 `datum assembly machine.datum --brief` measures every requirement and proves: poses and loops, no
