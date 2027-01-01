@@ -121,24 +121,36 @@ impl Leg<'_> {
     /// The joints the loops move that are out of their range in `pose`, and what they reach.
     fn beyond(&self, pose: &Place) -> Vec<(usize, f64)> {
         let mut found: Vec<(usize, f64)> = Vec::new();
-        let mut look = |j: usize, x: f64| {
+        let mut look = |j: usize, c: usize, x: f64| {
             let spec = &self.design.mech_joints[j];
-            let x = standing(spec, x);
-            let out = (spec.range)
+            let x = standing_at(spec, c, x);
+            let out = spec
+                .coordinate(c)
+                .range
                 .is_some_and(|(lo, hi)| !(x >= lo - RANGE_SLACK && x <= hi + RANGE_SLACK));
-            if out && spec.kind != MechKind::Rest {
-                found.push((j, x));
+            if out && !spec.kind.table().support {
+                found.push((
+                    crate::ir::MotionRef {
+                        joint: j,
+                        component: c,
+                    }
+                    .slot(self.design),
+                    x,
+                ));
             }
         };
         for &(j, c) in &self.unknowns {
-            look(j, pose.q[j][c]);
+            look(j, c, pose.q[j][c]);
         }
         let placed = self.walk.place(self.design, &pose.q);
-        for (cut, driver) in self.walk.cuts.iter().zip(&self.cuts) {
-            let passive = cut.joint.filter(|_| driver.is_none());
-            let Some(j) = passive else { continue };
-            if let Some(x) = cut.read(self.design, j, &placed, 0.0) {
-                look(j, x);
+        for cut in &self.walk.cuts {
+            let Some(j) = cut.joint else { continue };
+            if let Some(xs) = cut.read_all(self.design, j, &placed, 0.0) {
+                for (i, x) in xs.into_iter().enumerate() {
+                    if cut.at.get(i).is_some_and(Option::is_none) {
+                        look(j, i, x);
+                    }
+                }
             }
         }
         found

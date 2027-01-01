@@ -501,6 +501,17 @@ impl RackDrive {
         (u >= lo - 1e-9 && u <= hi + 1e-9 && error.abs() <= 1e-8).then_some(u)
     }
 
+    /// The rolling advance per mm of arc length at `s` ([`Self::rolled`]), and whether it jumps there: at a joint of the
+    /// path that of the piece which ends in it (`before`) or begins.
+    pub(crate) fn roll_rate(&self, s: f64, before: bool) -> Option<(f64, bool)> {
+        let r = &self.frames.0;
+        if self.frames.straight() || !r.is_closed() && !(0.0..=r.length()).contains(&s) {
+            return s.is_finite().then_some((1.0, false));
+        }
+        let rate = r.rolling_rate(self.locus.0.point(), s, before).ok()?;
+        (rate > 0.0).then(|| (rate, r.difference(s, 0.0, before).1))
+    }
+
     /// The pinion's turn (rad, about its pivot's axis, as the pivot's coordinate) where its contact has
     /// gone from the arc length `home` to `home + u`, with the rolling sense `sign` ([`drive_geometry`]): `sign ·
     /// (L(home + u) − L(home)) / r`.

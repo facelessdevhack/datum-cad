@@ -206,8 +206,8 @@ impl Motion {
         // Past its end it goes to the end, and says so.
         let value = drag.coordinate(joint, to.value);
         let mut moved = drag.set(&to.from, row, value).map_err(refused)?;
-        let away = moved.pose.coordinates.get(joint).and_then(|c| c.first());
-        moved.left = away.map_or(moved.left, |at| (drag.shown(joint, *at) - to.value).abs());
+        let away = drag::coordinate(&moved.pose.coordinates, joint);
+        moved.left = away.map_or(moved.left, |at| (drag.shown(joint, at) - to.value).abs());
         Ok(machine.stand(drag, &moved))
     }
 
@@ -384,7 +384,9 @@ impl Motion {
     ) -> Result<Vec<usize>, QueryError> {
         let still = |row: usize| {
             let joint = drag.rows().get(row).map(|r| r.joint);
-            joint.is_some_and(|j| settle.from.get(j) == settle.at.get(j))
+            joint.is_some_and(|j| {
+                drag::coordinate(&settle.from, j) == drag::coordinate(&settle.at, j)
+            })
         };
         let formula = |row: usize| machine.rows.get(row).is_some_and(|r| r.formula);
         if !now.rows.iter().any(|&(row, _)| formula(row) && still(row)) {
@@ -435,7 +437,7 @@ impl Motion {
             return Ok(Vec::new());
         };
         let same = |&(row, joint, value): &(usize, usize, f64)| {
-            let at = *pose.coordinates.get(joint)?.first()?;
+            let at = drag::coordinate(&pose.coordinates, joint)?;
             // As the numbers are rounded.
             let fine = if machine.is_turn(joint) { 0.01 } else { 0.001 };
             ((drag.shown(joint, at) - value).abs() <= fine).then_some(row)
@@ -524,7 +526,7 @@ impl Mechanism {
     fn stand(&self, drag: &Drag, moved: &Moved) -> Stand {
         let at: Coordinates = moved.pose.coordinates.clone();
         let value = |joint: usize| {
-            let at = at.get(joint).and_then(|c| c.first()).copied();
+            let at = drag::coordinate(&at, joint);
             drag.shown(joint, at.unwrap_or_default())
         };
         let end = match &moved.end {
@@ -678,16 +680,17 @@ fn mechanism(
             let mut edges = emitted.graph.edges.iter();
             edges.any(|e| {
                 let connector = emitted.design.connectors.get(e.connector);
-                connector.and_then(|c| c.kind.mech_joint()) == Some(joint)
+                connector.and_then(|c| c.kind.mech_joint()) == Some(design.motion_ref(joint).joint)
             })
         };
         for (name, joint) in report.names.iter().filter(|(_, j)| of_this(*j)) {
-            let (Some(source), Some(kind)) =
-                (report.sources.get(*joint), design.mech_joints.get(*joint))
-            else {
+            let (Some(source), Some(kind)) = (
+                report.sources.get(*joint),
+                design.mech_joints.get(design.motion_ref(*joint).joint),
+            ) else {
                 continue;
             };
-            let unit = if kind.kind.is_angular() { "deg" } else { "mm" };
+            let unit = if name.angular { "deg" } else { "mm" };
             let at = |span: Option<Span>, places: &mut Places<'_>| span.and_then(|s| places.at(s));
             let told = Joint {
                 name: name.to_string(),
@@ -704,7 +707,10 @@ fn mechanism(
                     _ => None,
                 },
                 unit: unit.to_string(),
-                unranged: kind.range.is_none(),
+                unranged: kind
+                    .coordinate(design.motion_ref(*joint).component)
+                    .range
+                    .is_none(),
             };
             let row = drag.rows().iter().position(|r| r.joints.contains(joint));
             let parameter = row.and_then(|r| drag.rows()[r].parameter.clone());
@@ -729,16 +735,12 @@ fn mechanism(
                     name: limit.name.clone(),
                 },
             };
-            let at = drag
-                .home()
-                .coordinates
-                .get(row.joint)
-                .and_then(|c| c.first());
+            let at = drag::coordinate(&drag.home().coordinates, row.joint);
             let range = drag.range(row.joint);
             machine.rows.push(MachineRow {
                 of: of.clone(),
                 unit: limit.unit.clone(),
-                value: drag.shown(row.joint, at.copied().unwrap_or_default()),
+                value: drag.shown(row.joint, at.unwrap_or_default()),
                 range: range.map(|(a, b)| [a, b].map(|end| drag.shown(row.joint, end))),
                 drawn,
                 source: limit.source.clone(),
@@ -851,7 +853,7 @@ fn nodes(assembled: &Assembled, here: &Deliverable<'_>) -> Vec<Vec<u32>> {
 
 /// Where a joint is, as the source writes it.
 fn shown_at(drag: &Drag, joint: usize, at: &Coordinates) -> f64 {
-    let at = at.get(joint).and_then(|q| q.first()).copied();
+    let at = drag::coordinate(at, joint);
     drag.shown(joint, at.unwrap_or_default())
 }
 

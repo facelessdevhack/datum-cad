@@ -1726,3 +1726,42 @@ fn a_labelled_plate_is_strictly_parametric_as_documents() {
     let resume = read(&out.join("plate.plate.fusion.resume.ts"));
     assert!(resume.len() > 30_000, "{}", resume.len());
 }
+
+#[test]
+fn couple_fusion_warns_and_strict_writes_nothing() {
+    let dir = tmp("couple");
+    let source = example("geneva.datum");
+    check_coupled_export(&dir, &source);
+}
+
+#[test]
+fn formula_fusion_warns_and_strict_writes_nothing() {
+    let dir = tmp("formula");
+    let file = dir.join("cam.datum");
+    let code = std::fs::read_to_string(example("geneva.datum"))
+        .expect("Geneva")
+        .replace(
+            "[(i * 1deg, index_angle(i * 1deg, r)) for i in 0..361]",
+            "index",
+        )
+        .replace(
+            "fn post",
+            "fn index(a: Angle) -> Angle { return index_angle(a,10mm); } fn post",
+        );
+    std::fs::write(&file, code).expect("formula");
+    check_coupled_export(&dir, file.to_str().expect("path"));
+}
+
+fn check_coupled_export(dir: &Path, source: &str) {
+    let out = dir.join("out");
+    let (code, _, stderr) = export(source, &out, &["--strict"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("E0920") && !out.exists(), "{stderr}");
+    let (code, _, stderr) = export(source, &out, &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains("W0920") && stderr.contains("motion of step with turn"),
+        "{stderr}"
+    );
+    assert!(out.is_dir());
+}

@@ -277,6 +277,8 @@ type := Ident                              ; a named type
 | ForceLoad | `ForceLoad` | `force(region, (Fx, Fy, Fz))` — a FEM load (§9.2) |
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
 | JointModel | `JointModel` | `contact()` / `contact(friction)` / `tied()` — how an assembly load case's touching faces behave (§9.2) |
+| Joint reference | `JointRef` | a mechanism joint made by a call in §9.5 |
+| Motion reference | `MotionRef` | one named motion of a `JointRef` (§9.5) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
 | Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
 | SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
@@ -299,7 +301,12 @@ annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
 
 Tuple types require **≥ 2** elements; `(T)` is not a tuple type. List elements may nest:
-`[[Count]]`. There are no generics, function types, optional/nullable types, or map types.
+`[[Count]]`. There are no generics, optional/nullable types, or map types.
+
+A function name can stand alone only as a direct argument to a builtin whose parameter
+expects a function. Only the third argument of `couple` (§9.5) accepts one. For example, `sin(lift)`
+expects an `Angle` and reports a function. You cannot write a function type, bind a function
+to a variable, store it in a list or struct, or call through a variable.
 
 ### 2.2 Assignability (`Type::assignable_to`)
 
@@ -407,7 +414,13 @@ imported `pub` names with `::`. `import` binds nothing exportable (always privat
 
 **Bundled module.** `import "std/links";` gives the alias `links`. The program includes
 `std/links.datum` as source. Its `links::hinge_pin(axle, hub, lo, hi)` calls `pivot` with
-two located `Face` interfaces and two `Angle` limits. Errors in the helper point into
+two located `Face` interfaces and two `Angle` limits. Its
+`links::pin_slot(slot: Face, pin: Face, lo: Length, hi: Length)` uses `link` to hold
+across the slot (Y) only. X travels between the limits, Z and all turns are free.
+See [the scissor lift](examples/scissor_lift.datum).
+`links::leadscrew(shaft: JointRef, nut: JointRef, lead: Length)` couples a shaft to
+a sliding nut by `lead / 360deg`. Each joint must have one motion.
+Errors in a helper point into
 `std/links.datum`. If the importing directory has its own `std` entry, the ordinary
 project import wins, including errors for a missing `links` module or a sandbox escape.
 Only the exact spelling `"std/links"` selects the bundled module.
@@ -2737,12 +2750,9 @@ See `examples/text_label.datum`.
 
 ## 9. Contracts and connectors
 
-Reserved callee names, parsed as ordinary calls; **positional args only**; all return `Unit`
-(so they are written as statements) except `provide`, which returns the interface it registers
-(`let seat = provide(...);`, §9.5) and may still be written as a statement.
-
-Every call of a builder function makes a new shape: bind a feature once with `let` and use that name
-both where it is cut or fused into its part and in the connector (else `E0368` / `W0368`).
+Use positional arguments. All calls work as statements. `provide` returns the interface.
+Mechanism joints return a `JointRef` (§9.5). Each builder call makes a new shape.
+Bind a feature once for both the solid and connector (`E0368` / `W0368`).
 
 | Form | Arity | Argument types | Notes |
 |---|---|---|---|
@@ -2760,13 +2770,14 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
 | `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; pass the same variables that were `cut` and `fuse`d, a second call of their function makes other solids; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
-| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub's part turns about the axle's `+Z`: `pivot(provide(base.pin, Fit { d: 8mm }, m), provide(arm.bore, Fit { d: 8.6mm }, m), -90deg, 90deg);` (§9.5) |
-| `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
-| `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
-| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
+| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | two located `Face` or placed `Solid` operands, `Angle`s | turn about `+Z`: `pivot(provide(base.pin, Fit {d: 8mm}, m), provide(arm.bore, Fit {d: 8.6mm}, m), -90deg, 90deg);` (§9.5) |
+| `slide(guide, carriage, lo, hi [, at])` | 4–5 | two located `Face` or placed `Solid` operands, `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
+| `rail(guide, carriage, lo, hi [, at])` | 4–5 | two located `Face` or placed `Solid` operands, `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
+| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), located `Face` or placed `Solid`, `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
 | `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the travel along the rack ROLLS the pinion on it; it holds nothing (§9.5) |
+| `couple(leader, follower, law)` | 3 | `MotionRef`, `MotionRef`, ratio, list of pairs or function name | one follows the other, it holds nothing (§9.5) |
 | `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
-| `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
+| `rest(support, part)` | 2 | two located `Face` or placed `Solid` operands | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 | `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, and what goes in after the first bolt into `x` has to pass it (§9.5); joins nothing |
 | `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite`; it pushes and holds nothing: both parts need connectors of their own (§9.6) |
@@ -4112,6 +4123,106 @@ someone thought to write down). `datum assembly` then places every part, proves 
 the mechanism moves, proves it can be mounted and writes the mounting instructions; `datum export`
 writes one global STEP per emitted assembly and one print file per distinct part.
 
+**`couple(leader, follower, law)`** makes one motion follow another. A joint with
+a single motion stands for it. Of a joint with several, select one field.
+Both coordinates start at zero in the drawn pose. Use a ratio in follower units per
+leader unit, as in `couple(turn, travel, 8mm / 360deg);` for a leadscrew. Two lengths
+or two angles take a scalar such as `-0.8`. A rail driving a pivot takes an angle per
+length. Use a table for straight segments, or a continuous function for exact motion,
+as in `couple(cam, lifter, lift);` with
+`fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }`.
+Set the pose on the leader. The motion is **ASSUMED**. The parts still have to be
+held, clear one another and stay in range. A requirement measured over it inherits
+the assumption. `--proven` refuses the file before writing.
+See [the cam follower](examples/cam_follower.datum).
+
+```datum
+couple(cam.turn_z, lifter.slide_z,
+       [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);
+```
+
+Use a function name for a continuous law you know exactly. The compiler evaluates
+the function at the leader position in every pose. Its first argument has the
+leader's unit. Further parameters need defaults, which can read earlier parameters.
+For example, `fn lift(a: Angle, k: Length = 10mm) -> Length` uses the default lift
+scale when passed to `couple`. The result has the follower's unit. Its value at zero must
+be within 1e-6 mm or radians of zero. Imported functions such as `cams::lift` work too.
+
+```datum
+fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }
+// Inside the assembly function
+couple(cam.turn_z, lifter.slide_z, lift);
+```
+
+A follower's range limits its motion. A follower may drive other motions, but
+cannot have an `at` or a second driver. The two motions belong to one assembly.
+A pinion can pull a rail that leads a couple. Its table covers the travel the
+pinion actually gives the rail. In the other direction, a couple may turn an
+independent pinion that pulls one or more racks. A couple may also drive a free
+input of a gear train. For a gear pair, leave the other shaft free to follow.
+A planetary train with two independent inputs can couple one to the other.
+A rail tied by a rack cannot also be a prescribed follower. Cycles through a train are errors.
+
+A branch boundary or table corner is a sweep boundary even through other tables,
+gears and racks. The travel bound counts repeated reversals, including on a curved track. A sweep whose travel cannot be bounded is INDETERMINATE.
+This includes a pinion driven by a rack whose travel through a linkage loop is unknown.
+An unswept leader needs a range. This includes a single selected motion on a
+`rest`. Without a sweep its travel is INDETERMINATE. A pivot keeps its whole
+turns through a closed loop, both as leader and as follower. For example, 270°
+of a leadscrew with 8 mm pitch advances 6 mm. When the geometry sample budget
+runs out, a table peak past a follower limit still fails. Intervals whose
+corner positions cannot be resolved by subdivision remain INDETERMINATE.
+
+For gears that already turn each other, omit the couple even if the ratio agrees.
+Ratios, tables and functions transmit effort by virtual work. Multiply the load
+by the signed slope at each stage. A 100 N opposing load on the lift above needs
+1 N·m at 90° and no drive torque at zero. Following the lift with a table of slope 2
+and a ratio of −½ reverses that torque to −1 N·m. Within 1e-6 mm or rad of a table knot the force has one
+value from each side, and a requirement must hold for both. A nearby change
+of slope takes precedence over a table endpoint. At a free table
+corner the energy must rise in every free direction, including combined motions.
+One slope between the two sides of each corner must balance all the free coordinates together. At a corner of a function
+statics refuses (`E0841`) if a load or constraint needs the slope. A load doing no work along a follower’s motion, such as a sideways force on
+a vertical rail, needs no slope through that law.
+Gears and racks before or after the couple pass the load on in the same way: 100 N on a
+nut of 8 mm per turn needs 0.127 N·m on its screw, and 0.0637 N·m on a shaft that turns
+twice as fast and drives the screw through a `gear_drive`. Friction and self-locking do
+not count. Statics needs both motions of a couple in the placement tree: one that closes
+a linkage loop gives `E0841`.
+
+Use arithmetic, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `hypot`, `sqrt`,
+`min` and `max`. Helpers, local variables and fixed-size loops are allowed.
+An input-dependent `if` must compare the input with a constant. Branches must meet
+within 1e-9 in the follower's units. A jump, including a full turn at the cut of
+`atan2`, is an error (`E0666`). Keep intermediate magnitudes within 1e9 in mm,
+radians or bare numbers (`E0665`). For a dwell use a constant branch.
+Dragging the follower stays on the current stretch of one slope sign.
+At a corner the drag follows the side that moves the follower toward the pull.
+At zero slope a unique monotone branch can still move by bisection. At an
+ambiguous reversal the follower stays put.
+
+The sweep bounds motion by the interval slope and allows for rounding and any
+join residual. It halves uncertain intervals within its budget. If that still
+cannot establish clearance, the result is INDETERMINATE. After finding a hit
+the sweep checks earlier intervals. “At the latest at” identifies a measured
+collision when an earlier hit cannot be ruled out. Use a table for measured
+positions or when you want straight segments between known points.
+
+Give at least two points with strictly increasing first coordinates. Cover the whole
+travel including zero. A downstream table is rejected for insufficient coverage
+only when an attained input exceeds an endpoint by more than 1e-6 mm or radians.
+If subdivision cannot establish coverage the sweep stays INDETERMINATE.
+The interpolated position at zero must be within 0.000001 mm
+or radians of zero. At an endpoint, a rounding difference within the range
+tolerance (0.000001 mm or radians) takes the endpoint value. Between points
+the motion is linear, so the lifter above rests
+from 90° to 180°. Each change of slope is a corner, even in a table sampled from a
+smooth formula. For example, sample a cosine lift at whole degrees including 360°.
+
+```datum
+couple(cam, lifter, [(i * 1deg, 6mm * (1 - cos(i * 1deg))) for i in 0..361]);
+```
+
 **`screw(hole, thread [, turning(…)])`** — a PRINTED screw in a printed thread. The operands are the PLACED
 features: the `printed_thread_hole(d, p, depth)` cutter that was cut from the receiving part and
 the `printed_thread(d, p, length)` fused into the screwed part (move / rotate only, like `joint`).
@@ -4161,6 +4272,97 @@ that each hold all six DOF (a panel mount, a bond, …; no screw) — while the 
 `check` prints the hint `W0772` (a nut on a stud?); `turning(thread)` silences it. So does
 `turning(hole)` on a HELD hole part while the thread's part is free (the part that really turns is
 then never swept); `turning(hole, thread)` silences that one.
+
+**Joint operands.** A joint may take a located `Face` or the placed solid itself.
+For example, `pivot(shaft, bore, -30deg, 30deg)` uses the shaft fused to one part
+and the cutter removed from the other. The construction frame of each solid is
+its locator, just as in `provide`. Use the actual placed feature in exactly one
+assembly member. A copied marker with the same dimensions has no such owner.
+A path rail still reads its path in the track's coordinates.
+
+Local functions named `link`, `assume`, `slide_x`, `slide_y`, `slide_z`, `turn_x`,
+`turn_y` or `turn_z` take precedence over the builtin in their own module.
+
+**`link(a, b, motions…)`** joins two located faces. List the freedoms in the first
+face's local frame. With no motions the link is rigid. Each direction may appear once.
+The order is the transform product, so `slide_x` followed by `turn_z` gives Tx · Rz.
+With three turns the middle angle must stay within ±80°. A range includes both ends,
+and must contain the initial value (`at` or the drawn zero).
+
+| Call | Arguments | Returns |
+| --- | --- | --- |
+| `slide_x([lo, hi[, at]])` | lengths along X | `Motion` |
+| `slide_y([lo, hi[, at]])` | lengths along Y | `Motion` |
+| `slide_z([lo, hi[, at]])` | lengths along Z | `Motion` |
+| `turn_x([lo, hi[, at]])` | angles about X | `Motion` |
+| `turn_y([lo, hi[, at]])` | angles about Y | `Motion` |
+| `turn_z([lo, hi[, at]])` | angles about Z | `Motion` |
+| `link(a, b[, …])` | two faces or placed solids and up to six motions | `JointRef` |
+| `assume(joint, reason)` | `JointRef`, `Text` | `JointRef` |
+
+A link closes a loop using exactly the directions it holds and any explicit
+driver values. Other joints place the parts first. Only a link with a range for
+every motion can place a part on its own. Several links may locate it together.
+With aligned frames, `link(a,b,slide_x())` and `link(a,b,slide_y())` together
+fix the pose. Two X slides leave X undecided (E0636).
+
+A `Motion` is a value. Given two lists of type `[Motion]`, write
+`link(a, b, ..of_slot, ..of_pin)`. The result names the joint. Its fields select
+the motions you gave it, for example `j.slide_x`.
+
+**`assume(joint, "reason")`** records why a hold may be taken on trust. The reason
+must contain text. For example, `assume(link(seat, lid), "a magnet holds it")` skips
+the push test. On a pivot, slide, rail or rest only an indeterminate retention claim
+can be assumed. A known escape, collision, open loop, exceeded limit or broken
+requirement still fails. A fully proved hold needs no assumption (W0635).
+
+For each direction a link holds, datum pushes the finished bodies both ways by up
+to 2 mm, or turns them by the corresponding arc at the outer radius. It samples
+both ends and intermediate poses, up to 33 per drive. With several drives it
+also tries the corners of their ranges and a fixed set of intermediate combinations,
+up to 33 additional positions. With more than five independent drives, all corners
+cannot fit within that limit and an otherwise successful probe remains indeterminate.
+The push itself is swept continuously. The test includes fitted hardware.
+Initial overlap gives no credit for a stop. A flush contact that adds no
+common material along the push can slide. A stop at every sample is **TESTED**,
+with the largest measured play, subject to the basis of its supports.
+This is a local test. A pin that engages a slot by 0.1 mm may pass even if the
+play in a second joint lets it rise 0.5 mm and then escape sideways. The test
+neither combines those pushes nor proves the hold between sampled poses.
+
+A **PROVEN** result needs no open point. **TESTED** means the hold was tried
+at the reported poses. **ASSUMED** relies on the stated reason. A stop, a group,
+a bolt, a motion or a spring reaction carries the weakest basis of the supports
+it uses. This includes rigid links with constant relative coordinates. Of two
+independent paths that each completely hold a body, the stronger one suffices.
+A flat rest alone leaves sliding and spin free. Reports
+end with all open points, including anything explicitly **NOT CHECKED**, even
+with `--brief`. Open points alone allow exit 0. Request `--proven` on `check`,
+`verify`, `assembly`, `build`, `draw` or `export` to refuse open points with exit 3.
+Before a strict write, datum runs the verification and assembly checks on all
+emitted machines. A measured failure takes priority and exits 1.
+Set `proven = true` under `[check]` in `datum.toml` for the whole project.
+
+**Naming a joint and its motions.** Bind the result of a joint call to refer to the joint
+already made. Both `JointRef` and `MotionRef` can be used as annotations, list elements,
+struct fields, parameters and function results.
+
+```datum
+fn turn(j: JointRef) -> MotionRef { return j.turn_z; }
+```
+
+With two located interfaces `axle` and `hub`, write `let j: JointRef = pivot(axle, hub);`
+and `let m: MotionRef = turn(j);`. Calling `turn` makes no further joint.
+
+| Joint | Motions in the first interface's frame |
+| --- | --- |
+| pivot | `j.turn_z` |
+| slide, rail, rail_along | `j.slide_z` (travel along the path for `rail_along`) |
+| rest | `j.slide_x`, `j.slide_y`, `j.turn_z` |
+
+Where a `MotionRef` is expected, `j` alone selects the only motion of a single-motion joint.
+A round slide's possible spin is uncontrolled. It has no `turn_z` to select. For a `rest`,
+choose one of the three motions explicitly. An unavailable or ambiguous choice gives `E0625`.
 
 **`pivot(axle, hub [, lo, hi [, at]])`** — the hub's part turns about the axle frame's `+Z`. At
 angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely and follows
@@ -4426,6 +4628,9 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   be in; and one of several does where they cannot all be in the other places (two screws in two holes). It is
   INDETERMINATE where it is hit in some places only, or where nobody knows them all. A nut is turned
   nobody knows how: what comes nearer than its corners but not nearer than its flats is INDETERMINATE.
+  At an interior turning point of a linkage, drive selection allows for the
+  distance to the neighbouring samples. A `couple` follower instead uses the
+  extrema of its law over the stretch its leader visited.
   Independent motions are each swept with the
   others at their pose. Only the joints of the assembly that is reported are swept. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
@@ -4451,8 +4656,9 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **Gaps.** A `gap:` line tells how near moving parts come: `` `car` / `post` — smallest gap seen
   0.300mm, with rail #0 at 5.156mm``, measured by the kernel at that pose (of poses that are as near,
   at the first sample). `elsewhere it may be down
-  to …` is the bound for the poses that were not measured, between the samples too. Beyond 2 mm no
-  number is given. `at any angle of
+  to …` is the bound for the poses that were not measured, between the samples too.
+  For gears and coupled motions this uses both bodies’ travel from the collision check.
+  Beyond 2 mm no number is given. `at any angle of
   the screw` and `with its panel nut` say what was measured beside the part as drawn. A screw (with a
   locator) or washer that something passes nearer than 1 mm, and nearer than the parts it is on, has a line of its
   own under the sweep. No requirement asks about it.
@@ -4934,7 +5140,8 @@ A +300 N·mm couple on the mate therefore needs +100 N·mm on the first shaft.
 Two coaxial bearings can support the same shaft, even on separate parts fixed
 together. A second free `pivot` or a coaxial round `slide` allows shaft rotation.
 A keyed `rail` blocks it. A linkage loop that constrains a train joint or an
-extra hold on a follower gives `E0841`.
+extra hold on a follower gives `E0841`. A `couple` passes loads on in the same way, and one
+with a motion that closes a loop gives `E0841` too (§9.5).
 
 On a rack put `at` on the driving pinion or the driving carriage. Use
 `drive_torque(axle, hub)` for the motor torque at the pinion. When the carriage
@@ -4958,6 +5165,8 @@ only when its support is independently rigidly anchored to ground, its hit membe
 fixed in all six DOF to the spring-loaded body, and the certified lower reaction bound
 stays strictly positive at the same finished pose with every `load(...)` removed.
 Reported reactions and `stop_reaction` obligations include the declared loads.
+For coupled straight rails the reaction bound includes the slopes at contact and
+across the contact tolerance, including any change in spring force.
 Pin and rail slide-off and nest retention are checked independently.
 
 Each emit with both operands gets its own check. Use separate emits for separate loads,

@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use datum_core::basis::{Basis, OpenKind, OpenPoint};
 use datum_core::diag::{in_source_order, render_all_mapped, Diagnostic, Severity, SourceMap};
 use datum_core::discharge::Status;
 use datum_core::insertion::InsertionOrder;
@@ -30,6 +31,7 @@ pub use datum_core::diag::Style;
 /// `--brief` and `--json`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Flags {
+    pub proven: bool,
     pub brief: bool,
     pub json: bool,
 }
@@ -107,8 +109,15 @@ fn flags() -> Flags {
     FLAGS.get().copied().unwrap_or_default()
 }
 
+static OPEN: Mutex<Vec<OpenPoint>> = Mutex::new(Vec::new());
 thread_local! {
-    static HEARD: RefCell<Option<String>> = const { RefCell::new(None) };
+    static HEARD: RefCell<Option<Heard>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Heard {
+    text: String,
+    open: Vec<OpenPoint>,
 }
 
 /// Run `f` and hear what it finds against the design, as plain text, instead of printing it: the
@@ -116,17 +125,24 @@ thread_local! {
 /// threads say is printed.)
 pub fn hear<R>(f: impl FnOnce() -> R) -> (R, String) {
     /// Also after a panic.
-    struct Before(Option<String>);
+    struct Before(Option<Heard>);
     impl Drop for Before {
         fn drop(&mut self) {
             HEARD.set(self.0.take());
         }
     }
-    let before = Before(HEARD.replace(Some(String::new())));
+    let before = Before(HEARD.replace(Some(Heard::default())));
     let result = f();
-    let said = HEARD.take().unwrap_or_default();
+    let Heard { mut text, open } = HEARD.take().unwrap_or_default();
+    for point in open {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&point.line());
+        text.push('\n');
+    }
     drop(before);
-    (result, said)
+    (result, text)
 }
 
 /// Whether [`hear`] listens on this thread.
@@ -136,10 +152,17 @@ pub fn heard() -> bool {
 
 fn told(text: impl Display) {
     let text = text.to_string();
-    HEARD.with_borrow_mut(|said| said.get_or_insert_default().push_str(&text));
+    HEARD.with_borrow_mut(|said| said.get_or_insert_default().text.push_str(&text));
 }
 
-/// Whether `--brief` asks for the short report.
+/// Whether the command or project requires proof.
+pub fn proven(project: Option<&datum_core::naming::LoadedProject>) -> bool {
+    flags().proven
+        || project
+            .and_then(|p| p.spec.as_ref())
+            .is_some_and(|s| s.proven)
+}
+
 pub fn brief() -> bool {
     flags().brief
 }
@@ -379,22 +402,34 @@ fn omit(what: impl FnOnce(&mut Omitted)) {
 
 /// One of the checks datum makes of its own accord (`what`: which), as `TAG: text`.
 pub fn check(what: &'static str, status: Status, tag: &str, text: impl Display) {
+    check_on(what, status, tag, text, Basis::Proven);
+}
+
+pub fn check_on(what: &'static str, status: Status, tag: &str, text: impl Display, basis: Basis) {
     if flags().brief && status == Status::Pass {
         omit(|o| *o.passed.entry(what).or_default() += 1);
     } else {
-        finding(what, status, tag, text);
+        finding_on(what, status, tag, text, basis);
     }
 }
 
 /// A verdict that is always listed, passed or not: on something the design itself asks for (an
 /// obligation, a motion), or one that says something about the machine (the insertion order).
 pub fn finding(what: &str, status: Status, tag: &str, text: impl Display) {
+    finding_on(what, status, tag, text, Basis::Proven);
+}
+
+pub fn finding_on(what: &str, status: Status, tag: &str, text: impl Display, basis: Basis) {
     if heard() {
         if status != Status::Pass {
             told(format_args!("{tag}: {text}\n"));
         }
     } else if flags().json {
-        object(found(what, status, text));
+        let mut v = found(what, status, text);
+        v["basis"] = basis.name().into();
+        object(v);
+    } else if basis != Basis::Proven && status == Status::Pass {
+        println!("{}: {text}", basis.tag());
     } else {
         println!("{tag}: {text}");
     }
@@ -403,6 +438,7 @@ pub fn finding(what: &str, status: Status, tag: &str, text: impl Display) {
 fn found(what: &str, status: Status, text: impl Display) -> Value {
     json!({
         "kind": "check",
+        "basis": Basis::Proven.name(),
         "check": what,
         "status": status.tag().to_lowercase(),
         "text": text.to_string(),
@@ -413,10 +449,21 @@ fn found(what: &str, status: Status, text: impl Display) -> Value {
 /// way was found for: the `part`, how far it comes out of its place (`farthest_mm`, `direction`), and what is
 /// `in_the_way` there.
 pub fn order(what: &str, order: &InsertionOrder) {
+    order_on(what, order, Basis::Proven)
+}
+
+pub fn order_on(what: &str, order: &InsertionOrder, basis: Basis) {
     if !flags().json || order.is_ordered() {
-        return finding(what, order.status(), order.outcome.label(), &order.detail);
+        return finding_on(
+            what,
+            order.status(),
+            order.outcome.label(),
+            &order.detail,
+            basis,
+        );
     }
     let mut all = found(what, order.status(), &order.detail);
+    all["basis"] = basis.name().into();
     let reason = match (order.proof(), &order.no_way) {
         (Some(proof), _) => proof.reason(),
         _ if order.outcome == datum_core::insertion::OrderOutcome::StatedBlocked => {
@@ -455,14 +502,20 @@ pub fn requirement(
     result: &datum_core::discharge::ObligationResult,
     text: impl Display,
     on_the_way: Vec<Value>,
+    basis: Basis,
 ) {
     const WHAT: &str = "obligation";
     let status = result.status;
     if !flags().json || (on_the_way.is_empty() && result.computed.is_none()) {
-        finding(WHAT, status, status.tag(), text);
+        if result.computed.is_some() && status == Status::Pass && basis != Basis::Proven {
+            line(format_args!("obligation {}: {text}", basis.tag()));
+        } else {
+            finding_on(WHAT, status, status.tag(), text, basis);
+        }
         return;
     }
     let mut all = found(WHAT, status, text);
+    all["basis"] = crate::requirements::basis_name(result, basis).into();
     if !on_the_way.is_empty() {
         all["on_the_way"] = on_the_way.into();
     }
@@ -477,15 +530,6 @@ pub fn requirement(
         all["limit_range"] = json!(c.limit_range);
         all["comparison"] = c.op.symbol().into();
         all["limit"] = json!(result.threshold);
-        if let Some(basis) = c.basis {
-            use datum_core::basis::Basis;
-            all["basis"] = match basis {
-                Basis::Proven => "proven",
-                Basis::Tested => "tested",
-                Basis::Assumed => "assumed",
-            }
-            .into();
-        }
         if let Some(point) = &c.open {
             all["open_point"] = point.line().into();
         }
@@ -526,6 +570,7 @@ pub fn table(what: &'static str, status: Status, rows: usize, table: &str, holds
     } else if flags().json {
         object(json!({
             "kind": "table",
+            "basis": Basis::Proven.name(),
             "check": what,
             "status": status.tag().to_lowercase(),
             "lines": lines(table),
@@ -536,16 +581,22 @@ pub fn table(what: &'static str, status: Status, rows: usize, table: &str, holds
 }
 
 /// Instructions for whoever puts the machine together, one step a line.
-pub fn steps(title: &'static str, steps: &str) {
+pub fn steps(title: &'static str, steps: &str, basis: Basis) {
     if heard() {
         return;
     }
     if flags().brief {
         omit(|o| o.steps.push(title));
     } else if flags().json {
-        object(json!({ "kind": "steps", "title": title, "steps": lines(steps) }));
+        object(
+            json!({ "kind": "steps", "title": title, "steps": lines(steps), "basis":basis.name() }),
+        );
     } else {
-        println!("{title}:");
+        if basis == Basis::Proven {
+            println!("{title}:");
+        } else {
+            println!("{title} ({}):", basis.tag());
+        }
         print!("{steps}");
     }
 }
@@ -576,14 +627,29 @@ pub fn omitted() {
     }
 }
 
-static OPEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-pub fn not_checked(what: String) {
-    OPEN.lock().unwrap_or_else(|p| p.into_inner()).push(what);
+/// Open points belong to the caller, outside any replayed report.
+pub fn open(points: &[OpenPoint]) {
+    if heard() {
+        HEARD.with_borrow_mut(|out| out.get_or_insert_default().open.extend_from_slice(points));
+    } else {
+        OPEN.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(points);
+    }
 }
 
-/// Kept with a cached deliverable, then printed at the end of the command.
-pub fn take_open() -> Vec<String> {
+pub fn not_checked(what: String) {
+    open(&[OpenPoint {
+        kind: OpenKind::NotChecked,
+        what,
+        why: None,
+    }]);
+}
+
+pub fn take_open() -> Vec<OpenPoint> {
+    if heard() {
+        return HEARD.with_borrow_mut(|out| std::mem::take(&mut out.get_or_insert_default().open));
+    }
     std::mem::take(&mut *OPEN.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
@@ -591,29 +657,38 @@ pub fn take_open() -> Vec<String> {
 pub fn finish(code: ExitCode) -> ExitCode {
     omitted();
     let points = take_open();
-    let count = points.len();
-    for what in points {
-        let point = datum_core::basis::OpenPoint {
-            kind: datum_core::basis::OpenKind::NotChecked,
-            what,
-            why: None,
-        };
+    let mut tested = 0;
+    let mut assumed = 0;
+    let mut unchecked = 0;
+    for p in points {
+        match p.kind {
+            OpenKind::Tested => tested += 1,
+            OpenKind::Assumed => assumed += 1,
+            OpenKind::NotChecked => unchecked += 1,
+        }
         if flags().json {
-            object(
-                json!({"kind":"check","check":point.what,"status":"not_checked","text":point.line()}),
-            );
+            // A skipped check has a status. A deferred measurement carries its
+            // reason as an open point, without issuing a verdict on it.
+            let item = match (p.kind, &p.why) {
+                (OpenKind::NotChecked, None) => {
+                    json!({"kind":"check","basis":"not_checked","check":p.what,"status":"not_checked","text":p.line()})
+                }
+                _ => {
+                    let basis = p.kind.tag().to_lowercase().replace(' ', "_");
+                    json!({"kind":"open","basis":basis,"what":p.what,"why":p.why})
+                }
+            };
+            object(item);
         } else {
-            println!("{}", point.line());
+            println!("{}", p.line());
         }
     }
     if flags().json {
         // `ExitCode` does not say its number.
         let exit = (0..=u8::MAX).find(|n| code == ExitCode::from(*n));
-        let mut result = json!({ "kind": "result", "exit": exit });
-        if count > 0 {
-            result["not_checked"] = count.into();
-        }
-        object(result);
+        object(
+            json!({ "kind": "result", "exit": exit,"tested":tested,"assumed":assumed,"not_checked":unchecked }),
+        );
     }
     code
 }

@@ -1,7 +1,19 @@
 //! How sure a result is, and what a machine that passes still rests on.
 
 /// What a result rests on, the surest first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Basis {
     /// Shown for every position and every way out that counts.
     #[default]
@@ -13,6 +25,22 @@ pub enum Basis {
 }
 
 impl Basis {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Proven => "proven",
+            Self::Tested => "tested",
+            Self::Assumed => "assumed",
+        }
+    }
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Proven => "PROVEN",
+            Self::Tested => "TESTED",
+            Self::Assumed => "ASSUMED",
+        }
+    }
+
     /// The basis of what rests on both: the weaker one.
     pub fn and(self, other: Basis) -> Basis {
         self.max(other)
@@ -20,7 +48,9 @@ impl Basis {
 }
 
 /// What kind of thing a machine that passes still rests on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum OpenKind {
     Tested,
     Assumed,
@@ -40,7 +70,7 @@ impl OpenKind {
 
 /// One thing that is not proven and does not stop the machine: listed at the end of every report,
 /// refused where everything has to be proven.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct OpenPoint {
     pub kind: OpenKind,
     /// What it is about: "mounting order", "`slot` / `pin` across the slot".

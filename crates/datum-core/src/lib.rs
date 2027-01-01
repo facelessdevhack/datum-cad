@@ -112,6 +112,7 @@ pub mod standard;
 pub mod check;
 pub mod configure;
 pub mod eval;
+pub use eval::curve;
 pub mod export_files;
 /// What the kernel reads for the imports of a design.
 pub mod imported_files;
@@ -244,6 +245,7 @@ pub mod motion_check;
 // fits, and the assembleable / retained / free proofs (analytic, Lipschitz-sound) plus
 // the kernel cross-check that keep a jointed pair from ever falling apart.
 pub mod joint;
+pub mod joint_table;
 // LOCKED SNAP JOINTS (W5c): `ball_joint(…, snap_locked, …)` / `peg_joint(…)` — a soft
 // snap locked by a captive collar, retained by the hooks' strength.
 pub mod joint_lock;

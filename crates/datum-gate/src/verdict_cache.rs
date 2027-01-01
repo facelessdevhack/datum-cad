@@ -411,20 +411,6 @@ impl<T: Outcome> Outcome for (T, Vec<Way>) {
     }
 }
 
-/// An assembly verdict and its open points.
-impl Outcome for (ExitCode, Vec<String>) {
-    fn encode(&self) -> Option<Vec<u8>> {
-        let mut bytes = self.0.encode()?;
-        bytes.extend(serde_json::to_vec(&self.1).ok()?);
-        Some(bytes)
-    }
-
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        let (code, points) = bytes.split_first()?;
-        Some((ExitCode::from(*code), serde_json::from_slice(points).ok()?))
-    }
-}
-
 /// A check that passes or stops the command with an exit code ([`laser_verify`]).
 impl Outcome for Result<(), ExitCode> {
     fn encode(&self) -> Option<Vec<u8>> {

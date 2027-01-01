@@ -692,6 +692,15 @@ impl Rail {
         self.frame_u(self.u_of(s))
     }
 
+    /// Millimetres per radian where the frame turns at a constant rate.
+    pub(crate) fn turn_radius(&self) -> Option<f64> {
+        match &self.spine {
+            Spine::Arc { radius, .. } => Some(*radius),
+            Spine::Helix { radius, pitch } => Some(radius.hypot(pitch / std::f64::consts::TAU)),
+            Spine::Points(_) | Spine::Segments(_) => None,
+        }
+    }
+
     /// The angle (rad) the frame TURNS THROUGH between arc lengths `s0` and `s1` (in either
     /// order): every bend, climb and bank on the way added up, whether or not a later one undoes
     /// it. Not the angle between the two frames ([`Rail::angle`], never more than this) — that is
@@ -715,12 +724,7 @@ impl Rail {
             }
         };
         let (a, b) = (on(a), on(b));
-        let evenly = match &self.spine {
-            Spine::Arc { radius, .. } => Some(*radius),
-            Spine::Helix { radius, pitch } => Some(radius.hypot(pitch / std::f64::consts::TAU)),
-            Spine::Points(_) | Spine::Segments(_) => None,
-        };
-        if let Some(radius) = evenly {
+        if let Some(radius) = self.turn_radius() {
             return Some((b - a) / radius).filter(|t| t.is_finite());
         }
         let table = self.turned.get_or_init(|| self.turn_table()).as_ref()?;
@@ -832,11 +836,24 @@ impl Rail {
         Some(table)
     }
 
+    /// Offsets (mm) from `s` for a difference within one piece of the path, and whether its motion jumps at `s`. The
+    /// frame reads an `s` that misses a joint by rounding as the joint: the offsets count from there.
     pub(crate) fn difference(&self, s: f64, h: f64, before: bool) -> ([f64; 2], bool) {
         match &self.spine {
-            Spine::Segments(path) => path.difference(self.u_of(s), h, before),
+            Spine::Segments(path) => {
+                let read = self.u_of(s);
+                let (offsets, jump) = path.difference(read, h, before);
+                (offsets.map(|by| by + (read - self.base_s(s))), jump)
+            }
             _ => ([-h, h], false),
         }
+    }
+
+    /// The rolling advance ([`Rail::rolling`]) of the frame-fixed `p` per mm of arc length at `s`, at a joint of the
+    /// path that of the piece which ends in it (`before`) or begins.
+    pub(crate) fn rolling_rate(&self, p: V3, s: f64, before: bool) -> Result<f64, RailError> {
+        let (f, d_o, d_q) = self.frame_d_beside(self.u_of(s), p, before)?;
+        Ok(dot(d_q, f.z) / norm(d_o))
     }
 
     /// The world point of the frame-fixed `p` at arc length `s`.
@@ -1135,6 +1152,11 @@ impl LocusTable {
         }
         // The stall check on every quadrature node's neighbourhood is in `gl`.
         Ok(table)
+    }
+
+    /// The frame-fixed point it is the locus of.
+    pub(crate) fn point(&self) -> V3 {
+        self.p
     }
 
     /// The locus length over the whole table (mm).

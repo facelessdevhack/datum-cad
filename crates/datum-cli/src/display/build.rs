@@ -242,11 +242,11 @@ pub(crate) fn construct(
     let report = compiled.joints.as_ref().filter(|_| args.function.is_none());
     let joints = report.map(|report| {
         let one = |(name, j): &(datum_core::joints::JointName, usize)| {
-            let (kind, source) = (ir.mech_joints.get(*j)?.kind, report.sources.get(*j)?);
-            let shown = |at| datum_core::mechanism::shown_value(ir, *j, at);
+            let source = report.sources.get(*j)?;
+            let shown = |at| datum_core::mechanism::shown_value(ir, ir.motion_ref(*j).joint, at);
             Some(JointOwn {
                 name: name.clone(),
-                angular: kind.is_angular(),
+                angular: name.angular,
                 position: source.own.map(shown),
                 source: places.at(source.position.unwrap_or(source.joint)),
             })
@@ -1157,4 +1157,21 @@ struct Members {
     /// Where bolts and springs go: the deliverable's own group.
     group: Option<u32>,
     members: BTreeMap<ShapeId, u32>,
+}
+
+#[test]
+fn viewer_reports_a_link_with_drag_coordinates() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/scissor_lift.datum");
+    let args = BuildArgs {
+        joints: Some(JointValues::default()),
+        ..BuildArgs::default()
+    };
+    let compiled = compile_for_viewer(&path, &args);
+    let (design, _) = compiled.emitted().expect("lift");
+    assert!(!compiled
+        .diagnostics
+        .iter()
+        .any(|d| { d.code.as_deref() == Some("W0637") && d.message.contains("dragging") }));
+    let graph = datum_core::assembly::build_graph(design);
+    assert!(datum_core::drag::Drag::new(design, &graph, &[]).is_some());
 }

@@ -1007,6 +1007,15 @@ pub fn lower_deliverable<B: GeometryBackend>(
     // Connectors as data, between the two members' occurrences.
     for (k, &(connector, a, b)) in plan.connectors.iter().enumerate() {
         let conn = &design.connectors[connector];
+        if let ConnectorKind::Motions { joint, .. } = conn.kind {
+            if let Some(motions) = design.mech_joints[joint].kind.link_motions() {
+                cx.diagnostics.push(Diagnostic::warning(
+                    format!("`link` ({motions}) is exported at the solved pose without a Fusion joint"),
+                    conn.span,
+                ).with_code("W0910"));
+            }
+            continue;
+        }
         let site = format!("connector[{k}] {}", conn.kind.name());
         let member = |occ: usize| match plan.occurrences[occ].placed {
             Placed::Member(m) => plan.members.get(m).copied(),
@@ -1233,6 +1242,40 @@ mod tests {
             "{:?}",
             lowered.diagnostics
         );
+    }
+
+    #[test]
+    fn link_exports_two_placed_occurrences_without_a_joint() {
+        let src = r#"
+struct Fit { d: Length }
+fn product() -> Part {
+    let base = box(8mm,6mm,2mm);
+    let lid = move(box(8mm,6mm,1mm),0mm,0mm,3mm);
+    let m = cylinder(1mm,1mm,datum_z());
+    link(provide(base.upper,Fit { d: 1mm },m),provide(lid.lower,Fit { d: 1mm },m),slide_x(0mm,3mm,2mm));
+    return assembly(base,lid);
+}
+fn main() { process fdm; emit product(); }
+"#;
+        let prepared =
+            prepare(CompileInput::Source(src), None, &BTreeMap::new()).expect("prepared");
+        let lowered = lower(
+            &prepared,
+            &mut Describing::default(),
+            &LowerOptions::default(),
+        )
+        .expect("lowered");
+        let model = &lowered.model;
+        assert!(model.joints.is_empty() && model.loop_joints.is_empty());
+        assert_eq!(model.occurrences.len(), 2);
+        assert_eq!(
+            pose_of(model, &model.occurrences[1].placement).trans,
+            [2., 0., 0.]
+        );
+        assert!(lowered
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("W0910") && d.message.contains("slide_x")));
     }
 
     const PEGBOARD: &str = include_str!("../../tests/acceptance/pegboard.datum");

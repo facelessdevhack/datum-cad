@@ -309,6 +309,7 @@ fn cell_end(row: &str) -> usize {
 
 /// The name a code span begins with: `bolt` of `bolt(a, b, screw)`.
 fn head(span: &str) -> &str {
+    let span = span.trim_start();
     let end = span
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(span.len());
@@ -571,27 +572,27 @@ fn builtins() -> String {
         let section = same.clone().next_back()?.section;
         same.find(|f| f.section == section).map(|f| f.table)
     };
-    let mut out = String::from("datum help <name or section>\n");
+    let mut out = String::from(
+        "Every builtin by section of LANGUAGE.md. Indented calls share the return type above.\n",
+    );
     let mut under = "";
+    let mut previous = None;
     for form in &forms {
         if home(head(&form.signature)) != Some(form.table) {
             continue;
         }
         if form.section != under {
             under = form.section;
-            let title = if under.len() < 20 {
-                under.to_owned()
-            } else {
-                under
-                    .split_whitespace()
-                    .take(2)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            out += &format!("\n{title}\n");
+            previous = None;
+            out += &format!("\n{}\n", section_number(under));
+        }
+        let same = form.returns.is_some() && form.returns == previous;
+        previous = form.returns;
+        if same {
+            out.push_str("  ");
         }
         out += &form.signature;
-        if let Some(returns) = form.returns {
+        if let Some(returns) = form.returns.filter(|_| !same) {
             out += &format!(" -> {returns}");
         }
         out.push('\n');
@@ -612,7 +613,14 @@ fn close_to(word: &str) -> Vec<String> {
                 || datum_core::types::Type::from_builtin_name(n).is_some()
         })
         .chain(GUIDES.map(|(name, _)| name))
-        .chain([RECORDS.0, BUILTINS, LINKS_IMPORT, "links::hinge_pin"])
+        .chain([
+            RECORDS.0,
+            BUILTINS,
+            LINKS_IMPORT,
+            "links::hinge_pin",
+            "links::pin_slot",
+            "links::leadscrew",
+        ])
         .collect();
     names.sort_unstable();
     names.dedup();
@@ -846,6 +854,7 @@ mod tests {
             ("bayonet", "LOCKED by a twist"),
             ("bolt", "a part is held by two"),
             ("connect", "by itself it leaves the part loose"),
+            ("couple", "it holds nothing"),
             ("gear_drive", "it holds nothing"),
             ("glue", "removes all 6 DOF"),
             ("joint", "unable to come apart"),
@@ -893,6 +902,7 @@ mod tests {
         for name in [
             "backtrack",
             "clearance",
+            "couple",
             "drive_force",
             "drive_torque",
             "frame_angle",

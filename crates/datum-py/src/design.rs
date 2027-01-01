@@ -228,6 +228,8 @@ impl PyCheckReport {
 #[pyclass(name = "ObligationOutcome", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyObligationOutcome {
+    #[pyo3(get)]
+    pub basis: Option<String>,
     /// `"PASS"`, `"FAIL"`, or `"INDETERMINATE"`: not measured.
     #[pyo3(get)]
     pub status: String,
@@ -249,6 +251,28 @@ pub struct PyObligationOutcome {
     pub line: usize,
     #[pyo3(get)]
     pub source_line: String,
+}
+
+impl PyObligationOutcome {
+    fn from_result(
+        shared: &DesignShared,
+        r: &discharge::ObligationResult,
+        basis: datum_core::basis::Basis,
+    ) -> Self {
+        let (file, line, _, source_line) = resolve_span(&shared.source_map, r.span);
+        Self {
+            basis: datum_gate::requirements::basis_name(r, basis).map(String::from),
+            status: r.status.tag().into(),
+            description: r.description.clone(),
+            target: r.target.clone(),
+            measured: r.measured,
+            threshold: r.threshold,
+            detail: r.detail.clone(),
+            file,
+            line,
+            source_line,
+        }
+    }
 }
 
 #[pymethods]
@@ -437,6 +461,91 @@ pub struct PyAssemblyReport {
     pub accessibility_report: Option<PyAccessibilityCheckReport>,
     #[pyo3(get)]
     pub motion_report: Option<PyMotionCheckReport>,
+}
+
+impl PyAssemblyReport {
+    fn include(&mut self, r: Self) {
+        self.passed &= r.passed;
+        self.failures.extend(r.failures);
+        self.member_names.extend(r.member_names);
+        self.disconnected.extend(r.disconnected);
+        self.loose_parts.extend(r.loose_parts);
+        self.held_by.extend(r.held_by);
+        self.collisions_passed += r.collisions_passed;
+        self.collisions_failed += r.collisions_failed;
+        self.collisions_indeterminate += r.collisions_indeterminate;
+        self.collision_details.extend(r.collision_details);
+        self.insertion_ordered &= r.insertion_ordered;
+        self.insertion_order.extend(r.insertion_order);
+        self.insertion_detail.push('\n');
+        self.insertion_detail.push_str(&r.insertion_detail);
+        self.accessibility_reachable += r.accessibility_reachable;
+        self.accessibility_obstructed += r.accessibility_obstructed;
+        self.accessibility_indeterminate += r.accessibility_indeterminate;
+        self.accessibility_details.extend(r.accessibility_details);
+        if r.motion_status == "FAIL" || self.motion_status == "PASS" {
+            self.motion_status = r.motion_status;
+        }
+        self.motion_sweeps += r.motion_sweeps;
+        self.motion_details.extend(r.motion_details);
+        self.gaps.extend(r.gaps);
+        if let (Some(a), Some(b)) = (&mut self.collisions_report, r.collisions_report) {
+            a.passed &= b.passed;
+            a.has_collision |= b.has_collision;
+            a.pairs.extend(b.pairs);
+            a.failed_pairs.extend(b.failed_pairs);
+            a.nuts.extend(b.nuts);
+            a.washers.extend(b.washers);
+            a.bolt_hardware.extend(b.bolt_hardware);
+            a.springs.extend(b.springs);
+            a.warnings.extend(b.warnings);
+            a.rendered.push('\n');
+            a.rendered.push_str(&b.rendered);
+        }
+        if let (Some(a), Some(b)) = (&mut self.retention_report, r.retention_report) {
+            a.passed &= b.passed;
+            a.disconnected.extend(b.disconnected);
+            a.loose.extend(b.loose);
+            a.claims.extend(b.claims);
+            a.rests.extend(b.rests);
+            a.diagnostics.extend(b.diagnostics);
+            a.rendered.push('\n');
+            a.rendered.push_str(&b.rendered);
+        }
+        if let (Some(a), Some(b)) = (&mut self.insertion_report, r.insertion_report) {
+            if a.passed || b.outcome == "BLOCKED" {
+                a.outcome = b.outcome;
+            }
+            a.passed &= b.passed;
+            a.order.extend(b.order);
+            a.blocked.extend(b.blocked);
+            a.steps.extend(b.steps);
+            a.stuck_hardware.extend(b.stuck_hardware);
+            a.warnings.extend(b.warnings);
+            a.detail.push('\n');
+            a.detail.push_str(&b.detail);
+            a.rendered.push('\n');
+            a.rendered.push_str(&b.rendered);
+        }
+        if let (Some(a), Some(b)) = (&mut self.accessibility_report, r.accessibility_report) {
+            a.passed &= b.passed;
+            a.has_obstruction |= b.has_obstruction;
+            a.fasteners.extend(b.fasteners);
+            a.warnings.extend(b.warnings);
+            a.rendered.push('\n');
+            a.rendered.push_str(&b.rendered);
+        }
+        if let (Some(a), Some(b)) = (&mut self.motion_report, r.motion_report) {
+            a.passed &= b.passed;
+            a.status = self.motion_status.clone();
+            a.independent_dofs += b.independent_dofs;
+            a.unswept.extend(b.unswept);
+            a.sweeps.extend(b.sweeps);
+            a.diagnostics.extend(b.diagnostics);
+            a.rendered.push('\n');
+            a.rendered.push_str(&b.rendered);
+        }
+    }
 }
 
 #[pymethods]
@@ -1045,6 +1154,7 @@ impl PyDesign {
         format: &str,
         options: StlOptions,
         undecided: &Undecided,
+        proven: bool,
     ) -> Result<(BTreeMap<String, String>, String), String> {
         // With the files of the project.
         let mut map = self.shared.source_map.clone();
@@ -1105,6 +1215,7 @@ impl PyDesign {
         let inputs = self.shared.inputs();
         let roots: Vec<ShapeId> = emits.iter().filter_map(|e| e.shape).collect();
         let checks = Checks {
+            proven: proven || datum_gate::report::proven(project.as_ref()),
             obligations: true,
             fem: false,
         };
@@ -1157,6 +1268,77 @@ impl PyDesign {
         );
         add_new(&mut all_diags, phase_diags);
         (all_diags, deferred_obligations)
+    }
+
+    fn evidence(&self, stage: datum_gate::evidence::Stage, roots: &[ShapeId]) -> (bool, String) {
+        self.evidence_with(stage, roots, &[])
+    }
+
+    fn evidence_with(
+        &self,
+        stage: datum_gate::evidence::Stage,
+        roots: &[ShapeId],
+        measured: &[datum_core::basis::OpenPoint],
+    ) -> (bool, String) {
+        let mut map = self.shared.source_map.clone();
+        let (project, errors) = self.shared.made_from.project(&mut map).unzip();
+        let checks = Checks {
+            proven: datum_gate::report::proven(project.as_ref()),
+            obligations: true,
+            fem: false,
+        };
+        if let Some(errors) = errors.filter(|all| all.iter().any(|d| d.severity == Severity::Error))
+        {
+            return (false, render_all_mapped(&errors, &map, Style::Plain));
+        }
+        let (code, said) = hear(|| {
+            let code =
+                datum_gate::evidence::assess(&self.shared.design, roots, &map, stage, checks);
+            datum_gate::evidence::conclude(code, checks.proven, measured)
+        });
+        (code == std::process::ExitCode::SUCCESS, said)
+    }
+
+    fn before_write(&self, py: Python<'_>, proven: bool) -> PyResult<()> {
+        let (ok, said) = py.detach(|| {
+            let mut map = self.shared.source_map.clone();
+            let (project, errors) = self.shared.made_from.project(&mut map).unzip();
+            if let Some(errors) =
+                errors.filter(|all| all.iter().any(|d| d.severity == Severity::Error))
+            {
+                return (false, render_all_mapped(&errors, &map, Style::Plain));
+            }
+            if !proven && !datum_gate::report::proven(project.as_ref()) {
+                return self.evidence(datum_gate::evidence::Stage::Write, &self.emitted_roots);
+            }
+            let checks = Checks {
+                proven: true,
+                obligations: true,
+                fem: false,
+            };
+            let (result, text) = hear(|| {
+                names_gate(&self.compile_diagnostics, &map)?;
+                datum_gate::gate::pre_write_gate(
+                    &self.shared.design,
+                    &self.emitted_roots,
+                    &map,
+                    checks,
+                    &Undecided::default(),
+                    None,
+                )
+            });
+            (result.is_ok(), text)
+        });
+        if !ok {
+            return Err(PyRuntimeError::new_err(format!(
+                "{said}nothing was written"
+            )));
+        }
+        if !said.is_empty() {
+            let text = CString::new(said.replace('\0', ""))?;
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &text, 1)?;
+        }
+        Ok(())
     }
 
     fn check_inner(&self) -> PyCheckReport {
@@ -1223,7 +1405,65 @@ impl PyDesign {
         Ok(meas)
     }
 
-    fn check_assembly_with_backend(&self, backend: &mut OcctBackend) -> (PyAssemblyReport, Said) {
+    fn requirements(&self, backend: &mut OcctBackend) -> discharge::DischargeReport {
+        discharge::discharge_with_check_view(
+            &self.shared.design,
+            backend,
+            &discharge::DischargeOptions::on_emitted(self.emitted_roots.clone()),
+        )
+    }
+
+    fn check_assembly_with_backend(
+        &self,
+        backend: &mut OcctBackend,
+        measured: &discharge::DischargeReport,
+    ) -> (PyAssemblyReport, Said) {
+        let (mut combined, mut said) = self.one_assembly(backend, measured);
+        let mut seen = std::collections::BTreeSet::from([self.shared.root]);
+        for &root in &self.emitted_roots {
+            if !seen.insert(root) || !self.shared.design.manufacturing.assemblies.contains(&root) {
+                continue;
+            }
+            let other = self.at_root(root);
+            let (r, lines) = other.one_assembly(
+                &mut OcctBackend::new(),
+                &discharge::DischargeReport::default(),
+            );
+            add_new(&mut said.diagnostics, lines.diagnostics);
+            said.lines.extend(lines.lines);
+            combined.include(r);
+        }
+        let (holds, points) = self.evidence_with(
+            datum_gate::evidence::Stage::Assembly,
+            &self.emitted_roots,
+            &datum_gate::requirements::open_points(measured),
+        );
+        combined.passed &= holds;
+        if let Some(retention) = &mut combined.retention_report {
+            retention.passed &= holds;
+            if !points.is_empty() {
+                retention.rendered.push('\n');
+                retention.rendered.push_str(&points);
+            }
+        }
+        if !holds {
+            combined.failures.push(points.trim_end().to_string());
+        }
+        said.lines.extend(points.lines().map(String::from));
+        combined.rendered = said.rendered(&self.shared.source_map);
+        combined.diagnostics = said
+            .diagnostics
+            .iter()
+            .map(|d| PyDiagnostic::from_core(d, &self.shared.source_map))
+            .collect();
+        (combined, said)
+    }
+
+    fn one_assembly(
+        &self,
+        backend: &mut OcctBackend,
+        oblig_report: &discharge::DischargeReport,
+    ) -> (PyAssemblyReport, Said) {
         let (checked, deferred_obligations) = self.check_diagnostics();
         let check = self.check_report(&checked, deferred_obligations);
         let AssemblyMachine {
@@ -1326,6 +1566,11 @@ impl PyDesign {
                 Some(h) => format!("`{part}` held by `{}` — {}", nm(h), claim.detail),
                 None => format!("`{part}` [{}] — {}", claim.status.tag(), claim.detail),
             };
+            let line = if claim.basis == datum_core::basis::Basis::Proven {
+                line
+            } else {
+                format!("{}: {line}", claim.basis.tag())
+            };
             report_lines.push(format!("retention: {line}"));
             held_by.push(line);
         }
@@ -1420,8 +1665,16 @@ impl PyDesign {
         }
 
         // 3. Insertion order & 4. Fastener accessibility judged IN MOUNTING ORDER
-        let (insertion_report, order) =
-            run_insertion(&self.shared, &scoped, &graph, &solved, &names, backend);
+        let support = ret.support(&scoped, &graph);
+        let (insertion_report, order) = run_insertion(
+            &self.shared,
+            &scoped,
+            &graph,
+            &solved,
+            &names,
+            backend,
+            support.overall(),
+        );
         let (accessibility_report, access, covered) = run_accessibility(
             &self.shared,
             &scoped,
@@ -1455,7 +1708,10 @@ impl PyDesign {
                 .unwrap_or_else(|| datum_core::span::Span::new(0, 0));
             all_diags.push(Diagnostic::error(msg, span));
         } else {
-            report_lines.push(format!("insertion order: {}", insertion_order.join(" -> ")));
+            report_lines.push(crate::checks::insertion_line(
+                &insertion_order,
+                support.overall(),
+            ));
         }
 
         let mut accessibility_details = Vec::new();
@@ -1484,7 +1740,8 @@ impl PyDesign {
         }
 
         // 5. Full-range mechanism motion sweep
-        let (motion_report, motion) = run_motion(&self.shared, &scoped, &graph, &names, backend, 0);
+        let (motion_report, motion) =
+            run_motion(&self.shared, &scoped, &graph, &names, backend, 0, &support);
         let motion_status = motion.status().tag().to_string();
         let motion_ok = motion.status() == Status::Pass;
         let mut motion_details = Vec::new();
@@ -1507,7 +1764,8 @@ impl PyDesign {
         }
         for s in &motion.sweeps {
             let spec = &scoped.mech_joints[s.joint];
-            let shown = Shown::of(&scoped, s.joint);
+            let shown = Shown::of(&scoped, s.driver().slot(&scoped));
+            let basis = support.motion(&scoped, &graph, s);
             let certified = s
                 .pairs
                 .iter()
@@ -1520,9 +1778,9 @@ impl PyDesign {
                 .count();
             let header = format!(
                 "motion [{}] of {} #{} from {} to {} ({} samples): {} pair(s) certified clear, {} clear at every sample",
-                s.status().tag(),
+                crate::checks::verdict(s.status(),basis),
                 spec.kind.form(),
-                s.joint,
+                s.driver().number(&scoped),
                 shown.text(s.lo),
                 shown.text(s.hi),
                 s.samples,
@@ -1540,7 +1798,7 @@ impl PyDesign {
                         nm(p.a),
                         nm(p.b),
                         spec.kind.form(),
-                        s.joint,
+                        s.driver().number(&scoped),
                         p.detail
                     );
                     motion_details.push(msg.clone());
@@ -1554,11 +1812,11 @@ impl PyDesign {
                 }
             }
             for &(j_idx, drive_v, coord_v) in &s.out_of_range {
-                let jspec = &scoped.mech_joints[j_idx];
+                let jspec = &scoped.mech_joints[scoped.motion_ref(j_idx).joint];
                 let msg = format!(
                     "motion FAIL: {} #{} reaches {} (out of range) at driver {}",
                     jspec.kind.form(),
-                    j_idx,
+                    scoped.motion_ref(j_idx).number(&scoped),
                     Shown::of(&scoped, j_idx).text(coord_v),
                     shown.text(drive_v)
                 );
@@ -1571,7 +1829,7 @@ impl PyDesign {
                 let msg = format!(
                     "motion FAIL: loop does not close at {} #{} = {}",
                     spec.kind.form(),
-                    s.joint,
+                    s.driver().number(&scoped),
                     shown.text(drive_v)
                 );
                 motion_details.push(msg.clone());
@@ -1583,7 +1841,7 @@ impl PyDesign {
                 let msg = format!(
                     "motion FAIL: unsettled at {} #{} = {}: {why}",
                     spec.kind.form(),
-                    s.joint,
+                    s.driver().number(&scoped),
                     shown.text(*drive_v)
                 );
                 motion_details.push(msg.clone());
@@ -1623,22 +1881,18 @@ impl PyDesign {
         all_diags.extend(motion.statics.diagnostics.clone());
 
         // 6. Discharge all obligations (just like `datum assembly`).
-        let oblig_report = discharge::discharge_with(
-            &scoped,
-            backend,
-            &discharge::DischargeOptions::on_emitted(vec![root]),
-        );
         all_diags.extend(oblig_report.warnings.clone());
         let mut obligations = Vec::with_capacity(oblig_report.results.len());
         for r in &oblig_report.results {
-            let (file, line, _, source_line) = resolve_span(&self.shared.source_map, r.span);
+            let basis = datum_gate::requirements::requirement_basis(&self.shared.design, r);
+            let outcome = PyObligationOutcome::from_result(&self.shared, r, basis);
             let line_msg = format!(
                 "obligation {}: {} — {} ({}:{})",
-                r.status.tag(),
+                crate::checks::verdict(r.status, basis),
                 r.description,
                 r.detail,
-                file,
-                line
+                outcome.file,
+                outcome.line
             );
             report_lines.push(line_msg.clone());
             if r.status != Status::Pass {
@@ -1656,17 +1910,7 @@ impl PyDesign {
                 };
                 all_diags.push(diag);
             }
-            obligations.push(PyObligationOutcome {
-                status: r.status.tag().to_string(),
-                description: r.description.clone(),
-                target: r.target.clone(),
-                measured: r.measured,
-                threshold: r.threshold,
-                detail: r.detail.clone(),
-                file,
-                line,
-                source_line,
-            });
+            obligations.push(outcome);
         }
 
         let passed = disconnected.is_empty()
@@ -1789,11 +2033,7 @@ impl PyDesign {
 
         let measurements = Self::measure_session(&shared, &mut sess, false).ok();
 
-        let report = discharge::discharge_with(
-            &shared.design,
-            &mut *sess.backend,
-            &discharge::DischargeOptions::on_emitted(self.emitted_roots.clone()),
-        );
+        let report = self.requirements(&mut sess.backend);
 
         let mut all_diags = self.compile_diagnostics.clone();
         all_diags.extend(report.warnings.clone());
@@ -1801,15 +2041,16 @@ impl PyDesign {
         let mut failures = Vec::new();
         let mut obligations = Vec::with_capacity(report.results.len());
         for r in &report.results {
-            let (file, line, _, source_line) = resolve_span(&shared.source_map, r.span);
+            let basis = datum_gate::requirements::requirement_basis(&shared.design, r);
+            let outcome = PyObligationOutcome::from_result(&shared, r, basis);
             if r.status != Status::Pass {
                 failures.push(format!(
                     "obligation {}: {} — {} ({}:{})",
                     r.status.tag(),
                     r.description,
                     r.detail,
-                    file,
-                    line
+                    outcome.file,
+                    outcome.line
                 ));
                 let msg = format!("{}: {} — {}", r.status.tag(), r.description, r.detail);
                 let diag = if r.status == Status::Fail {
@@ -1819,24 +2060,19 @@ impl PyDesign {
                 };
                 all_diags.push(diag);
             }
-            obligations.push(PyObligationOutcome {
-                status: r.status.tag().to_string(),
-                description: r.description.clone(),
-                target: r.target.clone(),
-                measured: r.measured,
-                threshold: r.threshold,
-                detail: r.detail.clone(),
-                file,
-                line,
-                source_line,
-            });
+            obligations.push(outcome);
         }
 
         // For an assembly, also verify collisions, loose parts, mounting order, tool access,
         // and motion sweeps on the same cached backend.
         let mut report_lines = Vec::new();
-        let assembly_report = if self.is_assembly() {
-            let (asm, said) = self.check_assembly_with_backend(&mut sess.backend);
+        let has_assembly = self.is_assembly()
+            || self
+                .emitted_roots
+                .iter()
+                .any(|root| shared.design.manufacturing.assemblies.contains(root));
+        let assembly_report = if has_assembly {
+            let (asm, said) = self.check_assembly_with_backend(&mut sess.backend, &report);
             // It looks at the obligations and at much of what the compiler did, too.
             add_new(&mut all_diags, said.diagnostics);
             report_lines = said.lines;
@@ -1858,12 +2094,9 @@ impl PyDesign {
             let other = self.at_root(root);
             let mut found = Vec::new();
             if shared.design.manufacturing.assemblies.contains(&root) {
-                let (asm, said) = other.check_assembly_with_backend(&mut OcctBackend::new());
-                add_new(&mut all_diags, said.diagnostics);
-                report_lines.extend(said.lines);
-                others_passed &= asm.passed;
-                found = asm.failures;
-            } else if let Err(why) = other.get_or_init_session() {
+                continue;
+            }
+            if let Err(why) = other.get_or_init_session() {
                 others_passed = false;
                 found.push(why.to_string());
             }
@@ -2363,7 +2596,17 @@ impl PyDesign {
     /// `ensure`, located frames, seating, unjoined connectors, mechanism fits, part names,
     /// process settings and design for manufacture. An `obligation` is counted, not measured.
     pub fn check(&self, py: Python<'_>) -> PyCheckReport {
-        py.detach(|| self.check_inner())
+        py.detach(|| {
+            let mut r = self.check_inner();
+            let (holds, said) =
+                self.evidence(datum_gate::evidence::Stage::Check, &self.emitted_roots);
+            r.accepted &= holds;
+            r.rendered = crate::checks::append_rendered(
+                r.rendered,
+                &said.lines().map(String::from).collect::<Vec<_>>(),
+            );
+            r
+        })
     }
 
     /// Return the live lowered [`Body`] handles of this design from its cached geometry session.
@@ -2680,40 +2923,43 @@ impl PyDesign {
     pub fn check_assembly(&self, py: Python<'_>) -> PyResult<PyAssemblyReport> {
         self.require_built()?;
         Ok(py.detach(|| {
-            self.with_design_backend(|_, backend| self.check_assembly_with_backend(backend).0)
-                .map_err(|e| e.to_string())
-                .unwrap_or_else(|err_msg| PyAssemblyReport {
-                    passed: false,
-                    member_names: Vec::new(),
-                    disconnected: Vec::new(),
-                    loose_parts: Vec::new(),
-                    held_by: Vec::new(),
-                    collisions_passed: 0,
-                    collisions_failed: 0,
-                    collisions_indeterminate: 0,
-                    collision_details: Vec::new(),
-                    insertion_ordered: false,
-                    insertion_order: Vec::new(),
-                    insertion_detail: err_msg.clone(),
-                    accessibility_reachable: 0,
-                    accessibility_obstructed: 0,
-                    accessibility_indeterminate: 0,
-                    accessibility_details: Vec::new(),
-                    motion_status: "INDETERMINATE".to_string(),
-                    motion_sweeps: 0,
-                    motion_details: Vec::new(),
-                    gaps: Vec::new(),
-                    obligations: Vec::new(),
-                    failures: vec![err_msg.clone()],
-                    diagnostics: Vec::new(),
-                    rendered: err_msg,
-                    collisions_report: None,
-                    retention_report: None,
-                    insertion_report: None,
-                    accessibility_report: None,
-                    motion_report: None,
-                    records: None,
-                })
+            self.with_design_backend(|_, backend| {
+                let measured = self.requirements(backend);
+                self.check_assembly_with_backend(backend, &measured).0
+            })
+            .map_err(|e| e.to_string())
+            .unwrap_or_else(|err_msg| PyAssemblyReport {
+                passed: false,
+                member_names: Vec::new(),
+                disconnected: Vec::new(),
+                loose_parts: Vec::new(),
+                held_by: Vec::new(),
+                collisions_passed: 0,
+                collisions_failed: 0,
+                collisions_indeterminate: 0,
+                collision_details: Vec::new(),
+                insertion_ordered: false,
+                insertion_order: Vec::new(),
+                insertion_detail: err_msg.clone(),
+                accessibility_reachable: 0,
+                accessibility_obstructed: 0,
+                accessibility_indeterminate: 0,
+                accessibility_details: Vec::new(),
+                motion_status: "INDETERMINATE".to_string(),
+                motion_sweeps: 0,
+                motion_details: Vec::new(),
+                gaps: Vec::new(),
+                obligations: Vec::new(),
+                failures: vec![err_msg.clone()],
+                diagnostics: Vec::new(),
+                rendered: err_msg,
+                collisions_report: None,
+                retention_report: None,
+                insertion_report: None,
+                accessibility_report: None,
+                motion_report: None,
+                records: None,
+            })
         }))
     }
 
@@ -2828,10 +3074,19 @@ impl PyDesign {
     /// Run connectivity, no-loose-parts (including multi-body groups), nest/joint retention,
     /// and `rest` contact proofs reusing this design's cached kernel session.
     pub fn check_retention(&self, py: Python<'_>) -> PyResult<PyRetentionCheckReport> {
-        py.detach(|| {
-            self.with_design_backend(|_, backend| self.assembly_machine().retention(backend))
-        })
-        .map_err(PyErr::from)
+        let mut r = py
+            .detach(|| {
+                self.with_design_backend(|_, backend| self.assembly_machine().retention(backend))
+            })
+            .map_err(PyErr::from)?;
+        let (holds, said) =
+            py.detach(|| self.evidence(datum_gate::evidence::Stage::Assembly, &[self.shared.root]));
+        r.passed &= holds;
+        r.rendered = crate::checks::append_rendered(
+            r.rendered,
+            &said.lines().map(String::from).collect::<Vec<_>>(),
+        );
+        Ok(r)
     }
 
     /// Solve a collision-free mounting / disassembly order reusing this design's cached
@@ -2872,7 +3127,9 @@ impl PyDesign {
 
     /// Export this design (single part or multi-part assembly) to a STEP file. A file that the design
     /// was made from is not written over (`E0510`).
-    pub fn export_step(&self, py: Python<'_>, path: &str) -> PyResult<String> {
+    #[pyo3(signature=(path,*,proven=false))]
+    pub fn export_step(&self, py: Python<'_>, path: &str, proven: bool) -> PyResult<String> {
+        self.before_write(py, proven)?;
         let out_path = Path::new(path).to_path_buf();
         py.detach(|| -> Result<_, GeometryError> {
             let target = self.shared.target(&out_path)?;
@@ -2916,7 +3173,7 @@ impl PyDesign {
     /// at z = 0 (3-D printed parts; X and Y stay). An assembly is written as it stands, with its
     /// fabricated parts only (no purchased fasteners), and is never moved. A file that the design was
     /// made from is not written over (`E0510`).
-    #[pyo3(signature = (path, deflection=0.05, ascii=false, on_bed=true))]
+    #[pyo3(signature = (path, deflection=0.05, ascii=false, on_bed=true,*,proven=false))]
     pub fn export_stl(
         &self,
         py: Python<'_>,
@@ -2924,8 +3181,10 @@ impl PyDesign {
         deflection: f64,
         ascii: bool,
         on_bed: bool,
+        proven: bool,
     ) -> PyResult<usize> {
         crate::interop::check_deflection(deflection)?;
+        self.before_write(py, proven)?;
         let out_path = Path::new(path).to_path_buf();
         py.detach(|| -> Result<_, GeometryError> {
             let target = self.shared.target(&out_path)?;
@@ -3127,13 +3386,12 @@ impl PyDesign {
     /// written: a retained joint that fails or cannot be put together, a spring that fails, also in its
     /// motion, a required force, a chain that does not go round, a part that is not where it is required
     /// to be, a name that is not registered, a plate that no laser can cut. So is a proof that could not
-    /// be decided, unless `allow_indeterminate=True`: then the files are written, and a `UserWarning` says
-    /// what is not proven. Nothing else is asked: `check_assembly()` finds collisions, it and `verify()`
-    /// measure the other obligations.
+    /// be decided, unless `allow_indeterminate=True`. A `UserWarning` lists open points.
+    /// Use `proven=True` to refuse them before writing. Run `check_assembly()` for all assembly checks.
     ///
     /// Returns a mapping of `{stem: written_path}` (or `{stem.ext: path}` for `"both"`).
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false, on_bed=true, *, allow_indeterminate=false))]
+    #[pyo3(signature = (out_dir, format="stl", deflection=0.05, ascii=false, on_bed=true, *, allow_indeterminate=false, proven=false))]
     pub fn export_parts(
         &self,
         py: Python<'_>,
@@ -3143,6 +3401,7 @@ impl PyDesign {
         ascii: bool,
         on_bed: bool,
         allow_indeterminate: bool,
+        proven: bool,
     ) -> PyResult<BTreeMap<String, String>> {
         if !matches!(format, "stl" | "step" | "both") {
             return Err(PyValueError::new_err(format!(
@@ -3161,9 +3420,9 @@ impl PyDesign {
         };
         let undecided = Undecided::new(allow_indeterminate);
         let (written, said) = py
-            .detach(|| self.write_parts(dir, format, options, &undecided))
+            .detach(|| self.write_parts(dir, format, options, &undecided, proven))
             .map_err(PyRuntimeError::new_err)?;
-        if undecided.written() {
+        if undecided.written() || !said.is_empty() {
             let said = CString::new(said.replace('\0', ""))?;
             PyErr::warn(py, &py.get_type::<PyUserWarning>(), &said, 1)?;
         }
@@ -3173,14 +3432,16 @@ impl PyDesign {
     /// Export this design as a parametric Fusion 360 TypeScript script via `datum-param`,
     /// preserving all tracked symbolic parameters and expressions! A file that the design was made from
     /// is not written over (`E0510`).
-    #[pyo3(signature = (out_dir, stem=None))]
+    #[pyo3(signature = (out_dir, stem=None,*,proven=false))]
     pub fn export_fusion(
         &self,
         py: Python<'_>,
         out_dir: &str,
         stem: Option<String>,
+        proven: bool,
     ) -> PyResult<PyFusionExportResult> {
         self.require_built()?;
+        self.before_write(py, proven)?;
         let stem = stem.unwrap_or_else(|| self.effective_name());
         if Path::new(&stem).file_name() != Some(stem.as_ref()) {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(

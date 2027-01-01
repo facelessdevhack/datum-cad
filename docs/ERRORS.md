@@ -1319,6 +1319,26 @@ list in parts.
 
 ---
 
+#### E0665 — cannot build or bound a numeric curve
+
+The function needs a numeric first input and result. Any remaining parameters need defaults. Keep loop sizes and list indices
+independent of the input. The diagnostic marks the unsupported operation or the arithmetic
+whose value or slope has no finite bound. Use an ordered, finite interval in the function's
+domain and keep divisors away from zero. Keep intermediate magnitudes at or below
+1e9 in canonical units (mm, radians or bare numbers). Simplify a formula that exceeds
+10,000 distinct nodes across its branches or loses too much precision at a join.
+An open endpoint can still prevent a bound on `x/x` at zero. Write the constant
+directly. For `sqrt(x*x)` across zero use `max(x, -x)` to avoid a singular intermediate.
+Exhausting evaluation fuel is `E0300`.
+
+#### E0666 — jump in a numeric curve
+
+At a branch boundary the two formulas differ by more than 1e-9 in canonical output units.
+The diagnostic gives the input and both sides of the jump. Make the two formulas meet
+there. Crossing the negative horizontal axis in `atan2` can also jump by a full turn.
+An endpoint on the cut is allowed if the angle there agrees with the approaching side.
+Use a comparison of the input with a constant so the compiler can locate the boundary.
+
 ## 4b. Process settings and materials — the `E07xx` band (W2)
 
 `process fdm { … };` (the design's settings block, first statement of `fn main`),
@@ -1853,6 +1873,76 @@ only not found, for example past a third part, that is `W0721`, exit `3`. A ride
 together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the gate and on the
 joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
 parts.
+
+#### E0625 — unavailable or ambiguous joint motion (eval)
+A field names a motion the joint does not have, or a `JointRef` with several motions was
+used where a single `MotionRef` was expected. Choose a field from the list in the error.
+For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.slide_z`.
+
+#### E0626 — joint coordinates are singular or outside the supported angles (check)
+The frame must determine each coordinate uniquely. In a joint with three turns, keep the
+middle turn between −80° and 80°, inclusive. A larger turn can have the same frame as
+a smaller one with both outer angles shifted by half a turn. Two slide directions can
+also coincide after a turn. Change the pose or the order of the motions.
+
+#### E0635 — invalid link or motion (type check, eval)
+
+Give `link` two located faces first, followed by distinct motions. Spread only lists
+of motions. Use no arguments for a free motion, or two finite limits and an optional
+pose. With three turns, keep the middle one within ±80°. See also E0773 for ranges.
+
+#### E0636 — link leaves a part loose (assembly)
+
+A link with an unrestricted motion can close a loop, but cannot alone locate a
+part. Give the motion limits containing zero or a pose, or add its actual guide.
+
+#### E0637 — missing or duplicate assumption (eval)
+
+Write `assume(joint, "reason")` once for a joint. Give a non-blank reason.
+
+#### E0638 — link has no stop (measurement)
+
+The body went 2 mm in a held direction without meeting its partner. Check the
+reported pose, the slot ends and the distance between the finished bodies.
+
+#### E0645 — wrong motion or units in `couple` (type check, eval)
+Choose a motion on each joint. Divide follower units by leader units for a ratio,
+give each point as a pair in leader and follower units, or name a function taking
+one leader coordinate and returning one follower coordinate. Supply defaults for all later parameters.
+
+#### E0646 — invalid motion law (eval)
+Use finite values, at least two points in strictly increasing leader order and
+cover the entire leader range. Inputs within 1e-6 mm or radians of a table endpoint
+use that endpoint. An uncertain enclosure alone leaves the sweep indeterminate.
+At zero a table or function must give
+zero within 1e-6 mm or radians. Offset the law to match the drawn pose.
+
+#### E0647 — conflicting motion drivers (eval, mechanism)
+A follower has an `at`, another leader, or a gear or rack already driving it.
+A cycle can also pass through a train. A rail tied by a rack cannot be a
+`couple` follower. Remove the conflicting declaration at the second location.
+To turn the pinion with a couple, leave its rack free to follow. To drive a
+gear pair from another joint, leave the other shaft free.
+
+#### E0648 — redundant motion ratio (mechanism)
+The gears already impose this ratio within 1e-9. Remove the `couple` and keep
+the gear drive. A conflicting ratio prevents the train from turning (`E0529`).
+
+#### W0635 — unnecessary assumption
+
+Every claim for this joint holds without the assumption. Remove `assume`.
+
+#### W0636 — link push could not be measured
+
+The geometry, pose or continuous sweep was indeterminate. The hold is unverified.
+This includes an overlap indistinguishable from contact, and more range
+corners than can be checked in 33 additional positions.
+
+#### W0637 — link motion unavailable in this output
+
+Drawings and mounting instructions show a solved pose. The viewer can drag
+individual coordinates. `robot-plan` cannot plan link motion and exits 3.
+Fusion writes placed parts without the link joint (W0910, refused by `--strict`).
 
 #### E0770 — `screw` operands are not a printed screw and its hole (eval)
 `screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
@@ -3027,7 +3117,10 @@ model (`docs/targets/MODEL.md`): the part function's parameters become the model
 number its expression, every shape the features of the same meaning. What cannot follow the
 parameters is stated, never dropped.
 
-#### W0910 — a subtree is exported as a frozen body (warning)
+#### W0910 — a frozen body or a link exported at its pose (warning)
+
+A `link` has no Fusion joint. The parts keep their solved poses and the warning
+names the motion omitted. Use `--strict` to refuse this export before writing.
 A shape (and everything it is built from) has no parametric feature form — a gear, an imported
 solid, a `pocket_to_fit`, an insertion bevel or channel, a `swept_volume`, a joint's generated
 geometry, or a construct the target cannot express — so it is exported as its EXACT geometry at export (a
@@ -3166,6 +3259,9 @@ depends on parameter `nut_t` but its joint does not follow it (…): it is expor
 pose at export relative to `block` — a change of it does not move it like datum: re-export``.
 **Fix:** none needed to export; re-export after changing those parameters, or compute the frame
 from the parameters (a locator built by `move` / `rotate` of tracked numbers follows them).
+A `couple` is reported with this code too, since the export has no joint for it: its follower
+stays at its solved pose. Message: ``the motion of lift with turn from `couple` is lost in the
+export. The follower is fixed at its solved pose``. With `--strict` the export is refused.
 
 #### W0921 — a component is frozen because the target cannot build it (warning)
 The target reported constructs of this component it cannot build (`EmitError::Unsupported`: a
@@ -3746,8 +3842,14 @@ carry a normal reaction or tipping moment. A round slide or bolt cannot supply
 a spin reaction, and a dovetail cannot supply a withdrawal-axis reaction.
 Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
-Statics transmits loads through gear trains and racks. It refuses a linkage loop
-that constrains a train joint and an extra hold on a follower. A second
+Statics carries a load through gears, racks and `couple`s by virtual work: a force on
+a follower counts with the rate at which its drive moves it, the slope of the ratio,
+table or function at that position. A load can go through several of them in a row. At a
+corner of a table or a joint of a path there are two answers, one from either side.
+At a corner of a function the force through it is unknown. Statics refuses
+when it needs that slope for a load, a constraint or a requested effort.
+It refuses a linkage loop that constrains a gear or rack joint, a `couple` with a motion
+that closes a loop, and an extra hold on a follower. A second
 coaxial pivot or round slide between the same rigid bodies leaves the shaft
 free to turn. A keyed rail or an offset pivot constrains the turn. Two holds
 can share a torque in unknown proportions.
@@ -3770,7 +3872,9 @@ range, simplify the mechanism, or prescribe the driver.
 #### E0843 — ambiguous or unstable spring equilibrium
 
 The closure rank changes along the settled branch, or a passive coupled mode
-has negative or unresolved restoring curvature at the equilibrium.
+has negative or unresolved restoring curvature at the equilibrium. At a free
+corner the energy must rise in every direction. If no single slope per corner
+can be shown to balance all the free motions together, the rest is undecided.
 
 **Fix:** stabilize the mechanism or prescribe the ambiguous driver.
 

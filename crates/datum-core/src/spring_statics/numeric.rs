@@ -27,9 +27,10 @@ pub(super) fn add_scaled(x: &mut [f64], y: &[f64], scale: f64) {
 
 pub(super) struct Linearization {
     pub gradient: Vec<f64>,
-    /// Signed pinion radians per mm of its carriage in this difference.
-    pub pinions: std::collections::BTreeMap<usize, f64>,
-    pub at_join: bool,
+    /// Signed pinion radians per mm of its carriage.
+    pub pinions: std::collections::BTreeMap<crate::ir::MotionRef, f64>,
+    /// Independent coordinates whose path or table has distinct one-sided rates.
+    pub joins: Vec<usize>,
     pub force_scale: f64,
     pub equality: Vec<Vec<f64>>,
     pub stops: Vec<Vec<f64>>,
@@ -38,12 +39,49 @@ pub(super) struct Linearization {
     equality_basis: std::sync::OnceLock<Basis>,
 }
 
+/// What the measured numbers of a sample change per mm or rad of one joint coordinate moved by itself.
+#[derive(Clone, Default)]
+pub(super) struct Partial {
+    pub equality: Vec<f64>,
+    pub stops: Vec<f64>,
+    pub angular: Vec<[f64; 3]>,
+    pub work: f64,
+    /// The greatest share (either sign) that one force has in `work`.
+    pub largest: f64,
+}
+
+impl Partial {
+    /// Its share in the column of unknown `j`, which it goes along with at `rate`. `own`: it is that unknown itself.
+    pub fn add_to(&self, out: &mut Linearization, j: usize, rate: f64, own: bool) {
+        let add = |to: Option<&mut f64>, by: f64| {
+            if let Some(to) = to {
+                *to = if own { by } else { *to + rate * by };
+            }
+        };
+        for (row, &by) in out.equality.iter_mut().zip(&self.equality) {
+            add(row.get_mut(j), by);
+        }
+        for (row, &by) in out.stops.iter_mut().zip(&self.stops) {
+            add(row.get_mut(j), by);
+        }
+        for (row, turn) in out.angular.iter_mut().zip(&self.angular) {
+            if let Some(to) = row.get_mut(j) {
+                for (to, &by) in to.iter_mut().zip(turn) {
+                    add(Some(to), by);
+                }
+            }
+        }
+        add(out.gradient.get_mut(j), self.work);
+        out.force_scale = out.force_scale.max(rate.abs() * self.largest);
+    }
+}
+
 impl Linearization {
     pub fn new(n: usize, equalities: usize, stops: usize, loads: usize) -> Self {
         Self {
             gradient: vec![0.0; n],
             pinions: Default::default(),
-            at_join: false,
+            joins: Vec::new(),
             force_scale: 0.0,
             equality: vec![vec![0.0; n]; equalities],
             stops: vec![vec![0.0; n]; stops],
@@ -106,7 +144,7 @@ impl Linearization {
                 .iter()
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
-            && self.at_join == other.at_join
+            && self.joins == other.joins
             && self.pinions == other.pinions
             && self.force_scale.to_bits() == other.force_scale.to_bits()
             && rows(&self.equality) == rows(&other.equality)

@@ -192,6 +192,7 @@ impl Views<'_, '_> {
 }
 
 struct Motion {
+    support: crate::retention::Support,
     graph: AssemblyGraph,
     report: Arc<MotionReport>,
     rigid: Vec<usize>,
@@ -246,7 +247,23 @@ impl Motions {
                         backend,
                     ))
                 });
+                let mut held = crate::retention::RetentionReport::default();
+                if scoped.conditional_holds() {
+                    let solved = crate::assembly::solve(&scoped, &graph);
+                    let loose = crate::assembly::loose_parts_with_preload(
+                        &scoped,
+                        &graph,
+                        &solved,
+                        &report.statics.stops,
+                    );
+                    let view = crate::mechanism::retention_view(&scoped);
+                    let mark = backend.arena_mark();
+                    held =
+                        crate::retention::prove_retention(&view, &graph, &solved, &loose, backend);
+                    let _ = backend.arena_truncate(mark);
+                }
                 Motion {
+                    support: held.support(&scoped, &graph),
                     graph,
                     report,
                     rigid,
@@ -254,17 +271,22 @@ impl Motions {
             });
             let req = Requirement::new(views, motion, root, obligation, calc, &built);
             let mut r = motion.judge(views, backend, &req);
+            req.qualify(&mut r);
             if views.poses.poses.len() > 1 {
                 r.detail.push_str(&format!(" (emit #{})", i + 1));
             }
             if r.status == Status::Fail {
                 return r;
             }
-            let tested =
-                |x: &ObligationResult| x.computed.as_ref().is_some_and(|c| c.open.is_some());
+            let basis = |x: &ObligationResult| {
+                x.computed
+                    .as_ref()
+                    .and_then(|c| c.basis)
+                    .unwrap_or_default()
+            };
             if worst.as_ref().is_none_or(|old| {
                 old.status == Status::Pass
-                    && (r.status == Status::Indeterminate || tested(&r) && !tested(old))
+                    && (r.status == Status::Indeterminate || basis(&r) > basis(old))
             }) {
                 worst = Some(r);
             }
@@ -287,6 +309,7 @@ struct Requirement<'a> {
     complete: bool,
     distinct: Option<Vec<[ShapeId; 2]>>,
     fixed: bool,
+    basis: Basis,
 }
 
 impl<'a> Requirement<'a> {
@@ -336,7 +359,17 @@ impl<'a> Requirement<'a> {
                     .filter_map(|&(a, b)| Some([shape(a)?, shape(b)?]))
                     .collect()
             });
+        let fixed = fixed && !calc.calls.iter().all(|m| m.predicate.metric.is_physical());
+        let mut basis = motion
+            .support
+            .bodies(pairs.iter().flat_map(|&(a, b)| [a, b]));
+        if !fixed {
+            for sweep in &motion.report.sweeps {
+                basis = basis.and(motion.support.motion(design, &motion.graph, sweep));
+            }
+        }
         Self {
+            basis,
             root,
             obligation,
             calc,
@@ -344,7 +377,32 @@ impl<'a> Requirement<'a> {
             pairs,
             complete,
             distinct,
-            fixed: fixed && !calc.calls.iter().all(|m| m.predicate.metric.is_physical()),
+            fixed,
+        }
+    }
+
+    fn qualify(&self, result: &mut ObligationResult) {
+        let Some(c) = &mut result.computed else {
+            return;
+        };
+        if self.basis == Basis::Proven {
+            return;
+        }
+        let basis = c.basis.unwrap_or_default().and(self.basis);
+        c.basis = Some(basis);
+        let kind = if basis == Basis::Assumed {
+            OpenKind::Assumed
+        } else {
+            OpenKind::Tested
+        };
+        if let Some(point) = &mut c.open {
+            point.kind = kind;
+        } else if result.status == Status::Pass {
+            c.open = Some(OpenPoint {
+                kind,
+                what: self.obligation.description.clone(),
+                why: Some("depends on the listed joint holds".into()),
+            });
         }
     }
 
@@ -375,7 +433,9 @@ impl<'a> Requirement<'a> {
             if let Some(c) = &mut result.computed {
                 c.basis = Some(Basis::Proven);
             }
-            result.detail.push_str(" (PROVEN in one fixed pose)");
+            result
+                .detail
+                .push_str(&format!(" ({} in one fixed pose)", self.basis.tag()));
         }
         result
     }
@@ -444,7 +504,7 @@ impl Motion {
             || !report.unswept_free.is_empty()
             || !report.unturned.is_empty()
             || report.sweeps.iter().any(|s| {
-                let samples = report.trace.samples.get(&s.joint);
+                let samples = report.trace.samples.get(&(s.joint, s.component));
                 !s.unsolved.is_empty()
                     || !s.undecided.is_empty()
                     || !s.unsettled.is_empty()
@@ -458,7 +518,7 @@ impl Motion {
             let drives = report
                 .sweeps
                 .iter()
-                .map(|s| format!("{} #{}", design.mech_joints[s.joint].kind.form(), s.joint))
+                .map(|s| design.motion_name(s.driver().slot(design)))
                 .collect::<Vec<_>>()
                 .join(", ");
             let why = format!(
@@ -521,8 +581,8 @@ impl Motion {
         let mut uncertain = None;
         for sweep in &report.sweeps {
             let joint = sweep.joint;
-            let name = format!("{} #{joint}", design.mech_joints[joint].kind.form());
-            let Some(samples) = report.trace.samples.get(&joint) else {
+            let name = design.motion_name(sweep.driver().slot(design));
+            let Some(samples) = report.trace.samples.get(&(joint, sweep.component)) else {
                 open = Some(format!("no positions retained for {name}"));
                 continue;
             };
@@ -552,7 +612,7 @@ impl Motion {
                 let mut r = views.at(req, backend);
                 views.sampling(None);
                 let _ = backend.arena_truncate(mark);
-                let shown = Shown::of(design, joint);
+                let shown = Shown::of(design, sweep.driver().slot(design));
                 let position = shown.value(*q);
                 let value = |x: &ObligationResult| {
                     x.computed
@@ -569,7 +629,7 @@ impl Motion {
                     r.detail
                         .push_str(&format!(", {name} at {}", shown.text(*q)));
                     if let Some(c) = &mut r.computed {
-                        c.at = Some((joint, position));
+                        c.at = Some((sweep.driver().slot(design), position));
                         if r.status == Status::Fail {
                             c.basis = Some(Basis::Tested);
                         }
@@ -605,11 +665,15 @@ impl Motion {
                     what: req.obligation.description.clone(),
                     why: Some(format!("{count} samples, between samples untested")),
                 });
-                r.detail.push_str(&format!(" (TESTED at {count} samples)"));
+                r.detail.push_str(&format!(
+                    " ({} at {count} samples)",
+                    req.basis.and(Basis::Tested).tag()
+                ));
             } else {
                 c.basis = Some(Basis::Proven);
                 r.detail.push_str(&format!(
-                    " (PROVEN, gap at least {}mm over the whole motion)",
+                    " ({}, gap at least {}mm over the whole motion)",
+                    req.basis.tag(),
                     trim(least)
                 ));
             }

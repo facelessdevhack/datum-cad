@@ -532,3 +532,135 @@ fn the_sun_holds_the_carrier_and_the_orbiting_planet() {
         assert!((eq.pose.coords[0][0].to_degrees() - 10.0).abs() < 1e-8);
     }
 }
+
+fn two_inputs() -> String {
+    PLAIN.source()
+        .replace("-10mm), ring);", "-10mm));")
+        .replace("pivot(provide(base.c,", "let carrier_turn = pivot(provide(base.c,")
+        .replace("pivot(provide(base.f,", "let sun_turn = pivot(provide(base.f,")
+        .replace("pin(0mm)));\n    pivot(provide(carrier.p", "pin(0mm)), -30deg, 30deg);
+    let ring_turn = pivot(provide(base.r, Seat { d: 4mm }, pin(0mm)), provide(ring.r, Seat { d: 4.6mm }, pin(0mm)), -30deg, 30deg);
+    pivot(provide(carrier.p")
+        .replace("free, planet);", "free, planet, ring);")
+}
+
+#[test]
+fn the_two_inputs_need_one_common_slope_at_a_corner() {
+    // (24 * 0.5 x + 60 * 0.2 y) / 84 = (x+y)/7 rad. The sled and bowls
+    // cost 100 |x+y|/7 + x² + y² N mm. At (0.001,-0.001) the 5 N bias
+    // releases 0.005 - 0.000002 = 0.004998 N mm. Without it zero is stable.
+    let assembly = r#"    let qa = move(pin(0mm), 100mm, 0mm, 0mm);
+    let qb = move(pin(0mm), 120mm, 0mm, 0mm);
+    let y = move(pin(0mm), 140mm, 0mm, 0mm);
+    let za = move(pin(0mm), 160mm, 0mm, 0mm);
+    let zb = move(pin(0mm), 180mm, 0mm, 0mm);
+    let a = move(box(5mm,5mm,1mm),100mm,0mm,50mm);
+    let b = move(box(5mm,5mm,1mm),120mm,0mm,50mm);
+    let sled = move(box(5mm,5mm,1mm),140mm,0mm,50mm);
+    let ba = move(box(5mm,5mm,1mm),160mm,0mm,50mm);
+    let bb = move(box(5mm,5mm,1mm),180mm,0mm,50mm);
+    let al = provide(a.guide, Seat {d: 4.6mm},qa);
+    let bl = provide(b.guide, Seat {d: 4.6mm},qb);
+    let yl = provide(sled.guide, Seat {d: 4.6mm},y);
+    let bal = provide(ba.guide, Seat {d: 4.6mm},za);
+    let bbl = provide(bb.guide, Seat {d: 4.6mm},zb);
+    let x = rail(provide(base.a,Seat {d: 4mm},qa),al,-0.01mm,0.01mm);
+    let w = rail(provide(base.b,Seat {d: 4mm},qb),bl,-0.01mm,0.01mm);
+    let v = rail(provide(base.y,Seat {d: 4mm},y),yl,0mm,1mm);
+    let u = rail(provide(base.za,Seat {d: 4mm},za),bal,0mm,1mm);
+    let t = rail(provide(base.zb,Seat {d: 4mm},zb),bbl,0mm,1mm);
+    couple(x,sun_turn,0.5rad/1mm);
+    couple(w,ring_turn,0.2rad/1mm);
+    couple(carrier_turn,v,[(-180deg,3.141592653589793mm),(0deg,0mm),(180deg,3.141592653589793mm)]);
+    couple(x,u,bowl);
+    couple(w,t,bowl);
+    load(al,(0N,0N,BIAS));
+    load(yl,(0N,0N,-100N));
+    load(bal,(0N,0N,-1N));
+    load(bbl,(0N,0N,-1N));
+    emit assembly(base, carrier, free, planet, ring, a,b,sled,ba,bb);"#;
+    let source = two_inputs()
+        .replace(
+            "fn main()",
+            "fn bowl(q: Length) -> Length { return q*q/1mm; } fn main()",
+        )
+        .replace(
+            "emit assembly(base, carrier, free, planet, ring);",
+            assembly,
+        );
+    let stable = compile(&source.replace("BIAS", "0N"));
+    assert!(stable.accepted(), "{:?}", stable.diagnostics);
+    // Without the bowls the direction (x,-x) costs exactly zero at every distance.
+    let flat = compile(
+        &source
+            .replace("BIAS", "0N")
+            .replace("(0N,0N,-1N)", "(0N,0N,0N)"),
+    );
+    assert!(
+        flat.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0843")),
+        "{:?}",
+        flat.diagnostics
+    );
+    // Equal 5 N pulls need the same slope 5 * 7 / 100 = 0.35 on both rails.
+    let equal = source
+        .replace("BIAS", "5N")
+        .replace("load(yl,", "load(bl,(0N,0N,5N)); load(yl,");
+    let held = compile(&equal);
+    assert!(held.accepted(), "{:?}", held.diagnostics);
+    // A second corner on x can supply the missing 5 N if its slope spans ±10, but not ±1.
+    let both = source.replace("BIAS", "5N").replace(
+        "couple(x,u,bowl);",
+        "couple(x,u,[(-0.01mm,0.1mm),(0mm,0mm),(0.01mm,0.1mm)]);",
+    );
+    let held = compile(&both);
+    assert!(held.accepted(), "{:?}", held.diagnostics);
+    let weak = compile(&both.replace("0.1mm)", "0.01mm)"));
+    assert!(
+        weak.diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0843")),
+        "{:?}",
+        weak.diagnostics
+    );
+    let unstable = compile(&source.replace("BIAS", "5N"));
+    assert!(
+        unstable
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0843")),
+        "{:?}",
+        unstable.diagnostics
+    );
+}
+
+#[test]
+fn the_planetary_inputs_are_independent_of_declaration_order() {
+    // 24s + 60r = 84c and r=s imply c=s. One input remains, with no planet spin relative to the carrier.
+    let src = two_inputs().replace(
+        "emit assembly",
+        "couple(sun_turn,ring_turn,1); emit assembly",
+    );
+    let mut lines: Vec<_> = src.lines().collect();
+    let at = |name| {
+        lines
+            .iter()
+            .position(|line| line.contains(name))
+            .expect("pivot")
+    };
+    let (a, b) = (at("let carrier_turn"), at("let sun_turn"));
+    for sun in [1, 0] {
+        let r = compile(&lines.join("\n"));
+        assert!(r.accepted(), "{:?}", r.diagnostics);
+        let d = r.design.expect("design");
+        let g = datum_core::assembly::build_graph(&d);
+        let p = datum_core::mechanism::solve_pose(&d, &g, &[(sun, 0, 0.1)]);
+        assert!(
+            p.reached() && (0..3).all(|j| (p.coords[j][0] - 0.1).abs() < 1e-8),
+            "{p:?}"
+        );
+        assert!(p.coords[3][0].abs() < 1e-8);
+        lines.swap(a, b);
+    }
+}

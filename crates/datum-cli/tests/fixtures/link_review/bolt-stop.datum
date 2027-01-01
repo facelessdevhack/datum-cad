@@ -1,0 +1,17 @@
+struct Seat { d: Length }
+fn drill(d: Length, y: Length, z: Length, h: Length) -> Solid {
+    return move(cylinder(d,h,datum_z()),0mm,y,z);
+}
+fn main() {
+    process fdm;
+    let base = cut(cut(move(box(12mm,16mm,5mm),-6mm,-8mm,0mm),drill(2.5mm,-3.2mm,0mm,6mm)),drill(2.5mm,3.2mm,0mm,6mm));
+    let lid = cut(cut(move(box(12mm,16mm,4mm),-6mm,-8mm,5mm),drill(3.4mm,-3.2mm,4mm,6mm)),drill(3.4mm,3.2mm,4mm,6mm));
+    let one = drill(3mm,-3.2mm,5mm,1mm);
+    let two = drill(3mm,3.2mm,5mm,1mm);
+    bolt(provide(base.one,Seat { d: 3mm },one),provide(lid.one,Seat { d: 3mm },one),cap_screw(M3,10));
+    bolt(provide(base.two,Seat { d: 3mm },two),provide(lid.two,Seat { d: 3mm },two),cap_screw(M3,10));
+    let pin = move(box(0.5mm,0.5mm,1mm),-0.25mm,-0.25mm,10mm);
+    let m = drill(1mm,0mm,10.5mm,1mm);
+    link(provide(base.guide,Seat { d: 1mm },m),provide(pin.pin,Seat { d: 1mm },m),slide_x(0mm,0.05mm,0mm),slide_z(-0.005mm,0.005mm,0mm),turn_x(-0.1deg,0.1deg,0deg),turn_y(-0.1deg,0.1deg,0deg),turn_z(-0.1deg,0.1deg,0deg));
+    emit assembly(base,lid,pin);
+}

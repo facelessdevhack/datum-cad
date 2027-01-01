@@ -1,0 +1,17 @@
+struct Pin { d: Length }
+fn pin(d: Length, z: Length, h: Length) -> Solid { return move(cylinder(d, h, datum_z()), 0mm, 0mm, z); }
+fn main() {
+    process fdm;
+    let base = fuse(pin(12mm,0mm,2mm), pin(4mm,0mm,13mm));
+    let lower = cut(move(box(12mm,8mm,4mm),-4mm,-4mm,2.1mm),pin(4.6mm,0mm,15mm));
+    let upper = cut(move(box(12mm,8mm,4mm),-8mm,-4mm,7.1mm),pin(4.6mm,0mm,15mm));
+    let collar = cut(pin(12mm,6.2mm,0.8mm),pin(4.02mm,0mm,15mm));
+    let cap = pin(12mm,13mm,2mm);
+    let z = pin(1mm,0mm,1mm);
+    pivot(provide(base.low,Pin { d: 4mm },pin(4mm,2mm,4mm)),provide(lower.p,Pin { d: 4.6mm },pin(4.6mm,2mm,4mm)),0deg,45deg,0deg);
+    pivot(provide(base.high,Pin { d: 4mm },pin(4mm,7mm,4mm)),provide(upper.p,Pin { d: 4.6mm },pin(4.6mm,7mm,4mm)),0deg,45deg);
+    glue(provide(base.collar,Pin { d: 1mm },z),provide(collar.seat,Pin { d: 1mm },z));
+    glue(provide(base.cap,Pin { d: 1mm },z),provide(cap.seat,Pin { d: 1mm },z));
+    assume(link(provide(lower.tie,Pin { d: 1mm },z),provide(upper.tie,Pin { d: 1mm },z)), "tie synchronizes the pivots");
+    emit assembly(base,lower,upper,collar,cap);
+}

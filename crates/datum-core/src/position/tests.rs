@@ -21,17 +21,17 @@ fn design_of(src: &str) -> Design {
     r.design.expect("a design")
 }
 
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn between(&mut self, lo: f64, hi: f64) -> f64 {
+    pub(crate) fn between(&mut self, lo: f64, hi: f64) -> f64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         lo + (hi - lo) * (self.0 >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn sign(&mut self) -> f64 {
+    pub(crate) fn sign(&mut self) -> f64 {
         if self.between(0.0, 1.0) < 0.5 {
             1.0
         } else {

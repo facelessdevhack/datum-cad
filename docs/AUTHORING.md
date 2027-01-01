@@ -908,6 +908,17 @@ fn gear(module: Length, teeth: Count, pa: Angle = 20deg) -> Solid {
 
 `datum verify` measures the built teeth: the obligation PASSES (exit 0).
 
+### One motion follows another with `couple`
+
+For a leadscrew, bind a pivot to `turn` and a rail to `travel`, then write
+`couple(turn, travel, 8mm / 360deg);`. Give the pivot its range and set the
+pose there. For a cam, give pairs of positions in increasing order of the cam angle.
+For example `[(i * 1deg, 6mm * (1 - cos(i * 1deg))) for i in 0..361]` rises to 12 mm
+and comes back over one turn. The motion follows the chords between samples.
+For an exact rise and return, define `fn lift(a: Angle) -> Length { return 6mm * (1 - cos(a)); }`
+and use `couple(turn, travel, lift);`. The input and result match the two motions.
+The function must be continuous and give zero at zero. Give later parameters defaults.
+
 **Choosing teeth and play.** At 20° the rounded corner of the generating rack has radius
 `0.38 · module`. It cuts a curved root in a spur or helical gear. Below 18 teeth the cut
 also removes some involute. A small pinion can then run out of contact before the next
@@ -1755,6 +1766,12 @@ For a loose COLLECTION of solids that is not mounted (a print bed, a kit of sepa
 `union` deliverable still exports as one named, grouped STEP, and `obligation(interference(x) <=
 0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
 imports one product of a supplied STEP.
+
+**`link` and `assume`.** For a joint of your own, return a `[Motion]` from a function and spread it into
+`link(a, b, ..motions)`. For example `[slide_x(-5mm, 5mm), turn_z()]` lets a pin
+move along X and turn about its own Z. See LANGUAGE.md §9.5.
+An external hold like `assume(link(a,b), "a magnet holds it")` appears at
+the end of the report. An assumption cannot undo a measured failure.
 
 ### 6.14 A spring-loaded part
 

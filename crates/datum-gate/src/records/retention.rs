@@ -36,6 +36,7 @@ impl Records<'_> {
             None => (None, false),
         };
         let value = RetentionClaim {
+            basis: r.basis.name().into(),
             part: self.name(r.member),
             partner: self.name(r.claim.partner),
             connector: connector.map(|c| c.kind.name().into()),

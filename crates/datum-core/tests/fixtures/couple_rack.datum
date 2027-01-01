@@ -1,0 +1,28 @@
+struct Seat { d: Length }
+fn up(q: Solid, path: Path) -> Solid { return on_path(rotate(q,1,0,0,-90deg),path,20mm); }
+fn twin_wheel(path: Path, n: Count, z: Length) -> Solid {
+    let gear = rotate(spur_gear(1mm,n,20deg,4mm),0,0,1,180deg/n);
+    return on_path(move(rotate(gear,1,0,0,-90deg),-0.5mm,z,0mm),path,20mm);
+}
+fn main(){
+    process fdm;
+    let path=point_path([(0mm,0mm,0mm),(35mm,0mm,0mm)],(0,0,1));
+    let a=rack_along(path,1mm,20deg,4mm,(5mm,6mm),(-1,0),4.292036732051034mm,30mm);
+    let track=fuse(a,sweep(polygon_profile([(6mm,4mm),(8mm,4mm),(8mm,8mm),(6mm,8mm)]),path));
+    let car=up(move(box(10mm,4mm,2mm),-5mm,-2mm,0mm),path);
+    let left=twin_wheel(path,10,4mm);
+    let frame=on_path(cylinder(1mm,1mm,datum_z()),path,20mm);
+    let axis=up(move(cylinder(1mm,1mm,datum_z()),-0.5mm,0mm,2mm),path);
+    let fit=Seat{d:1mm};
+    let hole=Seat{d:1.6mm};
+    let way=rail_along(track,provide(car.guide,fit,frame),path,20mm,28mm);
+    let wheel = pivot(provide(car.a,fit,axis),provide(left.bore,hole,axis));
+    rack_drive(a,left);
+    let sled = move(box(2mm,2mm,2mm),0mm,60mm,1mm);
+    let mark = move(cylinder(1mm,1mm,datum_z()),0mm,60mm,0mm);
+    let follower = rail(provide(track.u,fit,mark),provide(sled.v,hole,mark),-1mm,3mm);
+    couple(wheel,follower,[(-2000deg,0mm),(-36.03deg,0mm),(-36.02deg,5mm),(-36.01deg,0mm),(0deg,0mm),(36.01deg,0mm),(36.02deg,5mm),(36.03deg,0mm),(2000deg,0mm)]);
+    let stop = reference(move(box(2mm,2mm,2mm),0mm,60mm,5mm));
+    attach(provide(track.stop,fit,mark),provide(stop.mount,fit,mark));
+    emit assembly(track,car,left,sled,stop);
+}
