@@ -24,7 +24,7 @@ use crate::ir::{ConnectorKind, Design, MechKind, MotionRef};
 use crate::joint_table::Motion::{About, Along};
 use crate::path_rail::seat::RackTies;
 use crate::seating::GearSeat;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Two turns (rad) no farther apart than this are one pose.
 const SAME_POSE: f64 = 1e-7;
@@ -278,11 +278,28 @@ fn solve(
         .collect::<Option<_>>()?;
     joints.sort_unstable();
     joints.dedup();
+    // Reduce other shafts first so an internal law keeps its leader independent
+    // of its follower when the mesh equations leave both inputs free.
+    let leaders: BTreeSet<_> = order
+        .design
+        .couples
+        .iter()
+        .filter(|law| joints.binary_search(&law.follower).is_ok())
+        .map(|law| law.leader)
+        .collect();
     joints.sort_by_key(|&j| {
         let (set, at, ranged, index) = order.rank(j);
         let rail = rails.contains_key(&j);
         let prescribed = !rail && order.design.couples.iter().any(|c| c.follower == j);
-        (prescribed, set, at, ranged, !rail, index)
+        (
+            prescribed,
+            set,
+            at,
+            leaders.contains(&j),
+            ranged,
+            !rail,
+            index,
+        )
     });
     let leads = joints.len();
     let mut table = Vec::new();
@@ -914,28 +931,18 @@ impl FastWalk {
         )
     }
 
-    /// How each coordinate changes (mm, rad) per unit of `of` alone with everything that follows it, and whether that
-    /// jumps at `q`: a corner of a table or a joint of a path lies there. `before`: where it jumps, as it comes from
-    /// lower values of `of`, otherwise as it goes on to higher ones. `unknown`: for a follower without a rate at `q`
-    /// (`None`: then there is no answer).
+    /// Changes in mm or rad per unit of `of`, in train order, and whether a tangent jumps.
     pub(crate) fn rates(
         &self,
-        design: &Design,
         q: &[Vec<f64>],
         of: MotionRef,
-        before: bool,
-        unknown: Option<f64>,
-        needed: impl Fn(MotionRef) -> bool,
+        tangent: impl Fn(&Coupling, &[Vec<f64>]) -> Option<(f64, bool)>,
     ) -> Option<(Vec<Vec<f64>>, bool)> {
         let mut rates: Vec<Vec<f64>> = q.iter().map(|row| vec![0.0; row.len()]).collect();
         *of.get_mut(&mut rates)? = 1.0;
         let mut jumps = false;
-        for c in self.couplings.iter().filter(|c| needed(c.follower)) {
-            let (rate, jump) = match (c.tangent(design, q, &rates, before), unknown) {
-                (Some(known), _) => known,
-                (None, Some(rate)) => (rate, false),
-                (None, None) => return None,
-            };
+        for c in &self.couplings {
+            let (rate, jump) = tangent(c, &rates)?;
             *c.follower.get_mut(&mut rates)? = rate;
             jumps |= jump;
         }
@@ -1024,21 +1031,29 @@ impl Coupling {
     }
 
     /// Its signed rate (mm, rad) where its sources change at `rates`, and whether that jumps at `q`
-    /// ([`FastWalk::rates`], also for `before`). A source at rest has no part in it.
+    /// For statics, `Some(before)` selects the effort side at a knot within tolerance.
+    /// Motion uses the actual position. A source at rest has no part in it.
     pub(crate) fn tangent(
         &self,
         design: &Design,
         q: &[Vec<f64>],
         rates: &[Vec<f64>],
-        before: bool,
+        effort_side: Option<bool>,
     ) -> Option<(f64, bool)> {
+        let before = effort_side.unwrap_or(false);
         let moving = |m: MotionRef| m.get(rates).copied().filter(|rate| *rate != 0.0);
         if let Some((i, m)) = self.prescribed {
             let Some(rate) = moving(m) else {
                 return Some((0.0, false));
             };
             let law = &design.couples.get(i)?.law;
-            let (slope, corner) = law.derivative(*m.get(q)?, before == (rate > 0.0))?;
+            let x = *m.get(q)?;
+            let side = before == (rate > 0.);
+            let (slope, corner) = if effort_side.is_some() {
+                law.derivative(x, side)?
+            } else {
+                law.local_derivative(x, side)?
+            };
             return Some((slope * rate, corner));
         }
         let mut jumps = false;

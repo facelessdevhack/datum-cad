@@ -79,11 +79,10 @@ impl Drag {
             joint: of.0,
             component: of.1,
         };
-        let rates = self
-            .walk
-            .rates(&self.design, &at.coordinates, of, false, Some(0.0), |_| {
-                true
-            })?;
+        let rates = self.walk.rates(&at.coordinates, of, |c, rates| {
+            c.tangent(&self.design, &at.coordinates, rates, None)
+                .or(Some((0., false)))
+        })?;
         Some(rates.0)
     }
 
@@ -323,13 +322,13 @@ impl Drag {
         x: &mut DVector<f64>,
     ) -> Vec<usize> {
         let mut inverted = Vec::new();
-        for c in &self.walk.couplings {
+        for (index, c) in self.walk.couplings.iter().enumerate() {
             let Some((i, m)) = c.prescribed else {
                 continue;
             };
             let law = &self.design.couples[i].law;
             let from = at.coordinates[m.joint][m.component];
-            let tangent = law.derivative(from, false);
+            let tangent = law.local_derivative(from, false);
             if !matches!(law, crate::mechanism::couple::Law::Formula(_))
                 && !matches!(tangent, Some((_, true)))
             {
@@ -371,8 +370,7 @@ impl Drag {
                         if s.lo < 0. && s.hi > 0. {
                             return None;
                         }
-                        self.follower_pull(at, grab, sight, c.follower.joint, c.follower.component)?
-                            * part
+                        self.follower_pull(at, grab, sight, index)? * part
                     };
                 let goal = law.value(from)? + requested;
                 let to = law.inverse(from, goal, range)?;
@@ -384,23 +382,18 @@ impl Drag {
     }
 
     /// Project the pointer onto the follower's own motion at a stationary input.
-    fn follower_pull(
-        &self,
-        at: &Pose,
-        grab: &Grab,
-        sight: &Sight,
-        j: usize,
-        k: usize,
-    ) -> Option<f64> {
+    fn follower_pull(&self, at: &Pose, grab: &Grab, sight: &Sight, index: usize) -> Option<f64> {
         let residual = aside(grab, sight, &at.members)?;
         let mut q = at.coordinates.clone();
-        q[j][k] += FD_STEP;
+        let m = self.walk.couplings.get(index)?.follower;
+        *m.get_mut(&mut q)? += FD_STEP;
+        self.walk.couple_from(&self.design, &mut q, index + 1)?;
         let mut members = at.members.clone();
         let mut tangent = None;
         self.walk.sample_edges(
             &self.design,
             &q,
-            &self.walk.reach(j),
+            &self.walk.reach(m.joint),
             (&at.members, &mut members),
             |p| {
                 tangent = aside(grab, sight, p).map(|d| (d - residual) / FD_STEP);

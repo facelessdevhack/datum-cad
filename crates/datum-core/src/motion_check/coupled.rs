@@ -327,7 +327,7 @@ impl Curves<'_> {
                 } else {
                     let mut rates = crate::mechanism::drawn(self.design);
                     *rates.get_mut(input.joint)?.get_mut(input.component)? = 1.;
-                    let (rate, _) = c.tangent(self.design, &self.base, &rates, false)?;
+                    let (rate, _) = c.tangent(self.design, &self.base, &rates, None)?;
                     Bounds {
                         value,
                         slope: Interval::point(rate),

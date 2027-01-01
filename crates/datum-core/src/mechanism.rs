@@ -19,7 +19,7 @@
 //! Everything here is kernel-free, deterministic (fixed operation order, `Vec`s only)
 //! and total (every loop is bounded).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::Transform;
 use crate::diag::{Diagnostic, Label};
@@ -750,10 +750,20 @@ impl FastWalk {
 
     /// None if any follower cannot reach its position. The caller must discard that pose.
     pub(crate) fn couple(&self, design: &Design, q: &mut [Vec<f64>]) -> Option<()> {
+        self.couple_from(design, q, 0)
+    }
+
+    /// Apply the remaining laws after a coordinate has been moved by hand.
+    pub(crate) fn couple_from(
+        &self,
+        design: &Design,
+        q: &mut [Vec<f64>],
+        start: usize,
+    ) -> Option<()> {
         if self.coupling_fault.is_some() {
             return None;
         }
-        for c in &self.couplings {
+        for c in self.couplings.get(start..)? {
             c.apply(design, q)?;
         }
         Some(())
@@ -1542,11 +1552,20 @@ impl StaticsWalk {
         index: usize,
         before: bool,
         needed: &BTreeSet<MotionRef>,
+        slopes: &BTreeMap<MotionRef, f64>,
     ) -> Option<(Vec<Vec<f64>>, bool)> {
         let m = self.motion(index)?;
-        let (rates, mut jumps) = self
-            .walk
-            .rates(design, q, m, before, None, |f| needed.contains(&f))?;
+        let (rates, mut jumps) = self.walk.rates(q, m, |c, rates| {
+            if !needed.contains(&c.follower) {
+                return Some((0., false));
+            }
+            if let Some((_, leader)) = c.prescribed {
+                if let Some(slope) = slopes.get(&c.follower) {
+                    return Some((slope * leader.get(rates)?, false));
+                }
+            }
+            c.tangent(design, q, rates, Some(before))
+        })?;
         // The geometry itself jumps too where a path that one of them goes along has a joint.
         for m in std::iter::once(m).chain(self.followers.iter().copied()) {
             if *m.get(&rates)? != 0.0 {

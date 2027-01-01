@@ -4160,6 +4160,7 @@ A pinion can pull a rail that leads a couple. Its table covers the travel the
 pinion actually gives the rail. In the other direction, a couple may turn an
 independent pinion that pulls one or more racks. A couple may also drive a free
 input of a gear train. For a gear pair, leave the other shaft free to follow.
+A planetary train with two independent inputs can couple one to the other.
 A rail tied by a rack cannot also be a prescribed follower. Cycles through a train are errors.
 
 A branch boundary or table corner is a sweep boundary even through other tables,
@@ -4177,10 +4178,12 @@ Ratios, tables and functions transmit effort by virtual work. Multiply the load
 by the signed slope at each stage. A 100 N opposing load on the lift above needs
 1 N·m at 90° and no drive torque at zero. Following the lift with a table of slope 2
 and a ratio of −½ reverses that torque to −1 N·m. Within 1e-6 mm or rad of a table knot the force has one
-value from each side, and a requirement must hold for both. At a free table
-corner the energy must rise on both sides for the mechanism to settle. At a corner of a function
-statics refuses (`E0841`) if a load or constraint needs the slope. An unloaded
-branch can still follow the motion.
+value from each side, and a requirement must hold for both. A nearby change
+of slope takes precedence over a table endpoint. At a free table
+corner the energy must rise in every free direction, including combined motions.
+One slope between the two sides of each corner must balance all the free coordinates together. At a corner of a function
+statics refuses (`E0841`) if a load or constraint needs the slope. A load doing no work along a follower’s motion, such as a sideways force on
+a vertical rail, needs no slope through that law.
 Gears and racks before or after the couple pass the load on in the same way: 100 N on a
 nut of 8 mm per turn needs 0.127 N·m on its screw, and 0.0637 N·m on a shaft that turns
 twice as fast and drives the screw through a `gear_drive`. Friction and self-locking do
@@ -4625,7 +4628,9 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   be in; and one of several does where they cannot all be in the other places (two screws in two holes). It is
   INDETERMINATE where it is hit in some places only, or where nobody knows them all. A nut is turned
   nobody knows how: what comes nearer than its corners but not nearer than its flats is INDETERMINATE.
-  When choosing a drive, only the range reached at the sampled poses counts as covered.
+  At an interior turning point of a linkage, drive selection allows for the
+  distance to the neighbouring samples. A `couple` follower instead uses the
+  extrema of its law over the stretch its leader visited.
   Independent motions are each swept with the
   others at their pose. Only the joints of the assembly that is reported are swept. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the

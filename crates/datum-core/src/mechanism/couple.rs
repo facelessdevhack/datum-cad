@@ -217,27 +217,39 @@ impl Law {
         self.bounds(p.first()?.0, p.last()?.0)
     }
 
-    /// The nearest table knot within the joint range tolerance, for one-sided rates.
+    /// Nearest change of slope within the joint range tolerance, before plain
+    /// marks and endpoints. Only one-sided rates use the snapped position.
     pub(crate) fn at_knot(&self, x: f64) -> f64 {
         let Self::Table(points) = self else { return x };
-        let i = points.partition_point(|p| p.0 < x);
-        points[i.saturating_sub(1)..]
-            .iter()
-            .take(2)
-            .map(|p| p.0)
-            .filter(|&at| !super::outside_range(x, (at, at)))
-            .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
-            .unwrap_or(x)
+        let close = |v| !super::outside_range(x, (v, v));
+        let start = points.partition_point(|p| p.0 < x && !close(p.0));
+        let corner = |i: usize| {
+            i > 0
+                && i + 1 < points.len()
+                && segment_rate(&points[i - 1..=i]) != segment_rate(&points[i..=i + 1])
+        };
+        (start..points.len())
+            .take_while(|&i| close(points[i].0))
+            .min_by(|&a, &b| {
+                corner(b)
+                    .cmp(&corner(a))
+                    .then_with(|| (points[a].0 - x).abs().total_cmp(&(points[b].0 - x).abs()))
+            })
+            .map_or(x, |i| points[i].0)
     }
 
     /// Follower units per leader unit at `x`, and whether a table has a corner there: then that of the segment which
     /// ends in it (`before`) or begins.
     pub(crate) fn derivative(&self, x: f64, before: bool) -> Option<(f64, bool)> {
+        self.local_derivative(self.at_knot(x), before)
+    }
+
+    /// The actual segment under the pointer, even for moves shorter than the range tolerance.
+    pub(crate) fn local_derivative(&self, x: f64, before: bool) -> Option<(f64, bool)> {
         match self {
             Self::Ratio(r) => Some((*r, false)),
             Self::Formula(_) => Some((self.slope_at(x)?, false)),
             Self::Table(points) => {
-                let x = self.at_knot(x);
                 let last = points.len().checked_sub(1)?;
                 let rate = |end: usize| {
                     let end = end.clamp(1, last);
