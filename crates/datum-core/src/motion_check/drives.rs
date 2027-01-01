@@ -246,13 +246,11 @@ pub(super) struct Drive {
     undecided: bool,
 }
 
-/// The travel of a joint over a sweep: its ends, and how far the true ones may lie beyond them
-/// (an end reached between two samples).
+/// The least and greatest values actually visited by a joint (mm or rad).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Travel {
     pub lo: f64,
     pub hi: f64,
-    slack: (f64, f64),
 }
 
 const SAME: f64 = 1e-6;
@@ -267,30 +265,21 @@ const BEYOND: f64 = 1e-4;
 impl Travel {
     /// Of the values of one joint at the samples in order; `None` without any.
     pub(super) fn of(values: &[f64]) -> Option<Travel> {
-        let end = |sign: f64| {
-            let (at, v) = values
-                .iter()
-                .enumerate()
-                .max_by(|a, b| (sign * a.1).total_cmp(&(sign * b.1)))?;
-            // At an end of the sweep it is the end; inside it the joint turns back near there,
-            // no farther on than it moves to the next sample.
-            let slack = if at == 0 || at + 1 == values.len() {
-                0.0
-            } else {
-                (v - values[at - 1]).abs().max((v - values[at + 1]).abs())
-            };
-            Some((*v, slack))
-        };
-        let ((lo, below), (hi, above)) = (end(-1.0)?, end(1.0)?);
-        Some(Travel {
-            lo,
-            hi,
-            slack: (below, above),
-        })
+        let (&first, rest) = values.split_first()?;
+        Some(rest.iter().fold(
+            Travel {
+                lo: first,
+                hi: first,
+            },
+            |span, &v| Travel {
+                lo: span.lo.min(v),
+                hi: span.hi.max(v),
+            },
+        ))
     }
 
     pub(super) fn covers(&self, (lo, hi): (f64, f64)) -> bool {
-        self.lo - self.slack.0 <= lo + SAME && self.hi + self.slack.1 >= hi - SAME
+        self.lo <= lo + SAME && self.hi >= hi - SAME
     }
 }
 
@@ -808,11 +797,7 @@ pub(super) fn partly(
     moved_with
         .iter()
         .filter_map(|&k| {
-            let whole = Travel {
-                lo,
-                hi,
-                slack: (0.0, 0.0),
-            };
+            let whole = Travel { lo, hi };
             let t = if k == j { whole } else { travel(k)? };
             if design
                 .couples

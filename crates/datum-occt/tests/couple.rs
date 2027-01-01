@@ -224,3 +224,34 @@ fn a_short_stroke_behind_gears_hits_the_wall_between_samples() {
     let clear = nut(&thrown_nut(2.5));
     assert!(clear.status == Status::Pass && clear.certified, "{clear:?}");
 }
+
+#[test]
+fn the_least_gap_counts_reversals_between_samples() {
+    let source = r#"struct Seat { d: Length }
+fn pulse(q: Angle) -> Length {
+    return 0.02mm * (1 - cos(16 * q));
+}
+fn main() {
+    process fdm;
+    let base = move(box(5mm, 5mm, 1mm), -2mm, -2mm, 3.02mm);
+    let crank = move(box(0.1mm, 0.1mm, 0.2mm), 0mm, 0mm, 20mm);
+    let slider = box(1mm, 1mm, 1mm);
+    let mark = cylinder(0.1mm, 0.1mm, datum_z());
+    let a = pivot(provide(base.pin, Seat {d: 0.1mm}, mark),
+                  provide(crank.bore, Seat {d: 0.2mm}, mark), 0deg, 360deg, 0deg);
+    let b = rail(provide(base.guide, Seat {d: 0.1mm}, mark),
+                 provide(slider.guide, Seat {d: 0.2mm}, mark), 0mm, 0.1mm);
+    couple(a, b, pulse);
+    obligation(clearance(base, slider) >= 1mm, fdm);
+    emit assembly(base, crank, slider);
+}
+"#;
+    let report = sweep(source);
+    let gap = report.sweeps[0]
+        .gaps
+        .iter()
+        .find(|p| (p.a, p.b) == (0, 2))
+        .expect("base and slider");
+    // All 17 samples have gap 3.02 - 1 = 2.02 mm. At pi/16 the lift is 0.04 mm.
+    assert!(gap.nearest.least() <= 1.98, "{gap:?}");
+}

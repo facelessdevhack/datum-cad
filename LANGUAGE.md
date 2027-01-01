@@ -4158,10 +4158,13 @@ A follower's range limits its motion. A follower may drive other motions, but
 cannot have an `at` or a second driver. The two motions belong to one assembly.
 A pinion can pull a rail that leads a couple. Its table covers the travel the
 pinion actually gives the rail. In the other direction, a couple may turn an
-independent pinion that pulls one or more racks. A rail tied by a rack cannot
-also be a prescribed follower. Cycles through a train are errors.
+independent pinion that pulls one or more racks. A couple may also drive a free
+input of a gear train. For a gear pair, leave the other shaft free to follow.
+A rail tied by a rack cannot also be a prescribed follower. Cycles through a train are errors.
 
-A branch boundary or table corner is a sweep boundary even through other tables, gears and racks. A sweep whose travel cannot be bounded is INDETERMINATE.
+A branch boundary or table corner is a sweep boundary even through other tables,
+gears and racks. The travel bound counts repeated reversals, including on a curved track. A sweep whose travel cannot be bounded is INDETERMINATE.
+This includes a pinion driven by a rack whose travel through a linkage loop is unknown.
 An unswept leader needs a range. This includes a single selected motion on a
 `rest`. Without a sweep its travel is INDETERMINATE. A pivot keeps its whole
 turns through a closed loop, both as leader and as follower. For example, 270°
@@ -4173,9 +4176,11 @@ For gears that already turn each other, omit the couple even if the ratio agrees
 Ratios, tables and functions transmit effort by virtual work. Multiply the load
 by the signed slope at each stage. A 100 N opposing load on the lift above needs
 1 N·m at 90° and no drive torque at zero. Following the lift with a table of slope 2
-and a ratio of −½ reverses that torque to −1 N·m. At a table knot the force has one
-value from each side, and a requirement must hold for both. At a corner of a function
-statics refuses (`E0841`).
+and a ratio of −½ reverses that torque to −1 N·m. Within 1e-6 mm or rad of a table knot the force has one
+value from each side, and a requirement must hold for both. At a free table
+corner the energy must rise on both sides for the mechanism to settle. At a corner of a function
+statics refuses (`E0841`) if a load or constraint needs the slope. An unloaded
+branch can still follow the motion.
 Gears and racks before or after the couple pass the load on in the same way: 100 N on a
 nut of 8 mm per turn needs 0.127 N·m on its screw, and 0.0637 N·m on a shaft that turns
 twice as fast and drives the screw through a `gear_drive`. Friction and self-locking do
@@ -4189,6 +4194,7 @@ within 1e-9 in the follower's units. A jump, including a full turn at the cut of
 `atan2`, is an error (`E0666`). Keep intermediate magnitudes within 1e9 in mm,
 radians or bare numbers (`E0665`). For a dwell use a constant branch.
 Dragging the follower stays on the current stretch of one slope sign.
+At a corner the drag follows the side that moves the follower toward the pull.
 At zero slope a unique monotone branch can still move by bisection. At an
 ambiguous reversal the follower stays put.
 
@@ -4619,6 +4625,7 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   be in; and one of several does where they cannot all be in the other places (two screws in two holes). It is
   INDETERMINATE where it is hit in some places only, or where nobody knows them all. A nut is turned
   nobody knows how: what comes nearer than its corners but not nearer than its flats is INDETERMINATE.
+  When choosing a drive, only the range reached at the sampled poses counts as covered.
   Independent motions are each swept with the
   others at their pose. Only the joints of the assembly that is reported are swept. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
@@ -4644,8 +4651,9 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **Gaps.** A `gap:` line tells how near moving parts come: `` `car` / `post` — smallest gap seen
   0.300mm, with rail #0 at 5.156mm``, measured by the kernel at that pose (of poses that are as near,
   at the first sample). `elsewhere it may be down
-  to …` is the bound for the poses that were not measured, between the samples too. Beyond 2 mm no
-  number is given. `at any angle of
+  to …` is the bound for the poses that were not measured, between the samples too.
+  For gears and coupled motions this uses both bodies’ travel from the collision check.
+  Beyond 2 mm no number is given. `at any angle of
   the screw` and `with its panel nut` say what was measured beside the part as drawn. A screw (with a
   locator) or washer that something passes nearer than 1 mm, and nearer than the parts it is on, has a line of its
   own under the sweep. No requirement asks about it.
@@ -5151,6 +5159,8 @@ only when its support is independently rigidly anchored to ground, its hit membe
 fixed in all six DOF to the spring-loaded body, and the certified lower reaction bound
 stays strictly positive at the same finished pose with every `load(...)` removed.
 Reported reactions and `stop_reaction` obligations include the declared loads.
+For coupled straight rails the reaction bound includes the slopes at contact and
+across the contact tolerance, including any change in spring force.
 Pin and rail slide-off and nest retention are checked independently.
 
 Each emit with both operands gets its own check. Use separate emits for separate loads,

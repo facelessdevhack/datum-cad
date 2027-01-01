@@ -1870,6 +1870,12 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             let t_sub = crate::profile::Stamp::now();
             if !pls.is_empty() {
                 let swept = nearest::Swept {
+                    path: (!graph.gears.is_empty()
+                        || !graph.racks.is_empty()
+                        || crate::mechanism::couple::in_assembly(design, graph)
+                            .next()
+                            .is_some())
+                    .then_some(&path),
                     base: &base_pl,
                     qs: &qv,
                     shown: Shown::of(design, slot),
@@ -4260,7 +4266,7 @@ impl<B: GeometryBackend> Sampler for PairSampler<'_, B> {
     }
 
     fn along(&self, a: &Pt, b: &Pt) -> Option<PathTravel> {
-        self.t.along(self.ctx.path, a, b)
+        self.t.along(self.ctx.path, a.q, b.q)
     }
 
     fn measure(&mut self, pts: &mut [Pt]) {
@@ -4715,7 +4721,7 @@ impl<B: GeometryBackend> Sampler for SplitSampler<'_, B> {
     }
 
     fn along(&self, a: &Pt, b: &Pt) -> Option<PathTravel> {
-        self.t.along(self.ctx.path, a, b)
+        self.t.along(self.ctx.path, a.q, b.q)
     }
 
     fn measure(&mut self, pts: &mut [Pt]) {
@@ -5228,10 +5234,10 @@ impl PairTask {
 
     /// How the moving body moves past the still one between samples `a` and `b` by the sweep's
     /// paths ([`PathSweep::between`]).
-    fn along(&self, path: &PathSweep, a: &Pt, b: &Pt) -> Option<PathTravel> {
+    fn along(&self, path: &PathSweep, a: f64, b: f64) -> Option<PathTravel> {
         let [i, j] = self.on;
         let (mover, still) = if self.inv { (i, j) } else { (j, i) };
-        path.between(mover, still, path.span(a.q, b.q).as_ref())
+        path.between(mover, still, path.span(a, b).as_ref())
     }
 }
 

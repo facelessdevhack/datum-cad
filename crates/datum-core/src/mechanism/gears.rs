@@ -281,8 +281,7 @@ fn solve(
     joints.sort_by_key(|&j| {
         let (set, at, ranged, index) = order.rank(j);
         let rail = rails.contains_key(&j);
-        let prescribed =
-            !pinions.is_empty() && !rail && order.design.couples.iter().any(|c| c.follower == j);
+        let prescribed = !rail && order.design.couples.iter().any(|c| c.follower == j);
         (prescribed, set, at, ranged, !rail, index)
     });
     let leads = joints.len();
@@ -926,11 +925,12 @@ impl FastWalk {
         of: MotionRef,
         before: bool,
         unknown: Option<f64>,
+        needed: impl Fn(MotionRef) -> bool,
     ) -> Option<(Vec<Vec<f64>>, bool)> {
         let mut rates: Vec<Vec<f64>> = q.iter().map(|row| vec![0.0; row.len()]).collect();
         *of.get_mut(&mut rates)? = 1.0;
         let mut jumps = false;
-        for c in &self.couplings {
+        for c in self.couplings.iter().filter(|c| needed(c.follower)) {
             let (rate, jump) = match (c.tangent(design, q, &rates, before), unknown) {
                 (Some(known), _) => known,
                 (None, Some(rate)) => (rate, false),
@@ -1924,9 +1924,6 @@ pub(crate) fn diagnostics(
             _ => None,
         });
         let Some(by) = ratio else {
-            let leads_rack = solved
-                .iter()
-                .any(|c| c.inverse.is_some() && c.follows(follower));
             let already_driven = solved.iter().any(|c| {
                 c.follower == follower
                     || (c.follows(follower)
@@ -1935,7 +1932,7 @@ pub(crate) fn diagnostics(
                             .at
                             .is_some())
             });
-            if leads_rack && !already_driven {
+            if !already_driven {
                 continue;
             }
             out.push(law.conflict("a `gear_drive` already ties this motion", drive.span));

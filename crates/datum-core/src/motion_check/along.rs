@@ -218,7 +218,7 @@ struct Driven<'a> {
     reach: f64,
 }
 
-/// A curved follower. Its roll is monotone in the one moving input on the stretch.
+/// A carriage on a curved path, driven by a rack or a prescribed motion.
 struct Following<'a> {
     design: &'a Design,
     rail: &'a PathRailSpec,
@@ -228,10 +228,21 @@ struct Following<'a> {
 }
 
 impl Following<'_> {
-    fn across(&self, span: &Span, curves: Option<&super::coupled::Curves>) -> (f64, f64, f64) {
+    fn across(
+        &self,
+        span: &Span,
+        curves: Option<&super::coupled::Curves>,
+        run: f64,
+    ) -> (f64, f64, f64) {
         if let Some(curves) = curves.filter(|c| c.excursion(self.by.follower).is_some()) {
             let Some(values) = curves.positions(self.by.follower, span.from_to) else {
-                return (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                let turn = self
+                    .rail
+                    .frames
+                    .0
+                    .turn_radius()
+                    .map_or(f64::INFINITY, |radius| TURN_SLACK * run / radius);
+                return (run, turn, turn);
             };
             return values
                 .windows(2)
@@ -513,7 +524,7 @@ impl<'a> Driven<'a> {
                 if spin.stroke.is_some() {
                     out.hidden += bend;
                     if let Some(path) = self.paths.iter().find(|p| p.by.follower == spin.motion) {
-                        let (run, turning, back) = path.across(span, self.curves.as_ref());
+                        let (run, turning, back) = path.across(span, self.curves.as_ref(), turn);
                         let way = run + swing(turning, arm + run);
                         out.travel += way;
                         out.approach += way;
@@ -699,9 +710,7 @@ impl Turned {
         })
     }
 
-    /// The pivots of trains that a loop turns. (Of a train that hangs on one loop at one pivot this one is the
-    /// loop's own, which its poses show as they show any linkage; a pinion alone turns no further than its
-    /// carriage goes.)
+    /// The pivots of trains that a loop turns through a pivot or a rack.
     /// `curves`: what the drive does to joints that a `couple` ties. `bounded`: whether the sweep knows how the two sides of
     /// a joint move past each other.
     fn tied(
@@ -730,10 +739,16 @@ impl Turned {
             }
             // (A curve runs from the drive alone. Without a place among the riders it bounds nothing.)
             let traced = curves.is_some_and(|curves| curves.excursion(c.follower).is_some());
-            if c.of.is_empty() || traced && bounded(j) {
+            if traced && bounded(j) {
                 continue;
             }
             let moved = |s: &usize| *s != self.driver.joint && !self.is_still(*s);
+            if c.racks.iter().any(|r| moved(&r.rail.joint)) {
+                tied.joints.push(j);
+            }
+            if c.of.is_empty() {
+                continue;
+            }
             let by: Vec<usize> = c.sources().map(|m| m.joint).filter(moved).collect();
             if by.is_empty() {
                 continue;
@@ -2359,6 +2374,41 @@ fn machine() -> Part {
         // (One mm of way is one mm of its pitch circle, 5 mm from the axis, and a straight way turns no frame.)
         let run = fastest(&d, &graph, 0.into()).run;
         assert!((run - 0.2).abs() < 1e-12, "{run}");
+    }
+
+    #[test]
+    fn a_rack_driven_by_a_loop_leaves_its_pinion_open() {
+        let src = BESIDE.replace(
+            "return assembly(base, sled, pinion);",
+            "
+            let crank = box(2mm, 3mm, 1mm);
+            let rod = box(10mm, 3mm, 1mm);
+            let zero = cylinder(1mm, 1mm, datum_z());
+            let tip = move(zero, 1.5mm, 0mm, 0mm);
+            let end = move(zero, 11.5mm, 0mm, 0mm);
+            let fit = Seat { d: 1mm };
+            let bore = Seat { d: 1.6mm };
+            pivot(provide(base.h, fit, zero), provide(crank.a, bore, zero), -1rad, 1rad, 0rad);
+            pivot(provide(crank.b, fit, tip), provide(rod.a, bore, tip));
+            pivot(provide(sled.h, fit, end), provide(rod.b, bore, end));
+            return assembly(base, sled, pinion, crank, rod);",
+        );
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let (base, coords) = posed(&d, &g, &[]);
+        let boxes = vec![block([-100.; 3], [100.; 3]); g.parts.len()];
+        // Radius 5 mm. A rack stroke of 0.00842 mm gives 0.001684 rad,
+        // beyond the 0.00673 / 5 rad seen without the reversal.
+        let path = PathSweep::of_mechanism(
+            &d,
+            &g,
+            (&base, &boxes),
+            &coords,
+            (2, &[2]),
+            &|_| false,
+            false,
+        );
+        assert!(path.is_tied(2, 0) && path.tied().is_some());
     }
 
     #[test]

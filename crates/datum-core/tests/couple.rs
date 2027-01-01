@@ -960,3 +960,203 @@ fn the_sweep_of_a_geared_couple_bounds_the_nut() {
             .iter()
             .any(|&(j, lo, hi)| j == 2 && (lo + 2.0).abs() < 1e-6 && (hi - 2.0).abs() < 1e-6)));
 }
+
+#[test]
+fn a_free_pivot_must_be_stable_on_both_sides_of_a_table_corner() {
+    // At -0.0001 rad the sled drops 0.001 * 0.0001 / (0.02 * pi / 180) mm.
+    // 100 N releases 0.02865 N mm, more than 20 * (1 - cos(0.0001)) N mm.
+    let source = pair("[(-90deg,-0.001mm),(-0.02deg,-0.001mm),(0deg,0mm),(90deg,0mm)]")
+        .replace("0deg,360deg", "-90deg,90deg")
+        .replace("0mm,12mm", "-2mm,12mm")
+        .replace(
+            "emit assembly",
+            "load(d,(0N,0N,-100N));
+            load(provide(shaft.pull, Fit { d: 1mm }, move(mark, 2mm, 0mm, 1mm)),(10N,0N,0N));
+            emit assembly",
+        );
+    reject(&source, "E0843", &[]);
+    // Reverse the lift. The left slope restores the pivot and the pull restores the flat side.
+    let rising = source.replace("-0.001mm", "0.001mm");
+    design(&rising);
+    // A V-shaped lift increases potential on each side, even without the pull's curvature.
+    design(&rising.replace("(90deg,0mm)", "(90deg,1mm)"));
+    // Reversing the pull lowers energy by 20 * (1 - cos(q)) on the flat right side.
+    reject(&rising.replace("(10N,0N,0N)", "(-10N,0N,0N)"), "E0843", &[]);
+}
+
+#[test]
+fn four_round_trips_along_an_arc_bound_eight_mm() {
+    let source = r#"struct Seat { d: Length }
+fn stroke(q: Angle) -> Length {
+    return 0.5mm * (1 - cos(4 * q));
+}
+fn main() {
+    process fdm;
+    let track = move(box(0.01mm, 0.01mm, 0.01mm), 0mm, 0.1mm, 0mm);
+    let crank = move(box(0.01mm, 0.01mm, 0.01mm), 0mm, 0mm, 1mm);
+    let car = box(0.01mm, 0.01mm, 0.01mm);
+    let m = cylinder(1mm, 1mm, datum_z());
+    let a = pivot(provide(track.pin, Seat {d: 1mm}, m),
+                  provide(crank.bore, Seat {d: 1.6mm}, m), 0deg, 360deg, 0deg);
+    let path = arc_path(100mm, 90deg);
+    let b = rail_along(track, provide(car.guide, Seat {d: 1.6mm}, m), path, 0mm, 2mm);
+    couple(a, b, stroke);
+    emit assembly(track, crank, car);
+}
+"#;
+    let d = design(source);
+    let g = datum_core::assembly::build_graph(&d);
+    let boxes = vec![
+        Some(datum_core::geom::BBox {
+            min: [0.; 3],
+            max: [0.01; 3]
+        });
+        g.parts.len()
+    ];
+    let bound = datum_core::motion_check::test_travel_bound(
+        &d,
+        &g,
+        &boxes,
+        0,
+        [2, 0],
+        [0., std::f64::consts::TAU],
+    );
+    // Four periods, each 0 to 1 mm and back. The frame origin alone travels 4 * 2 = 8 mm.
+    assert!(bound.is_some_and(|x| x.is_finite() && x >= 8.), "{bound:?}");
+}
+
+#[test]
+fn a_rounded_knot_after_a_ratio_has_both_efforts() {
+    use datum_core::spring_statics::Effort;
+    let source = pair("3")
+        .replace("pivot(a,b,0deg,360deg)", "rail(a,b,-1mm,1mm,0.1mm)")
+        .replace("0mm,12mm", "-12mm,12mm")
+        .replace(
+            "emit assembly(base,shaft,sled);",
+            "
+            let last = box(8mm,5mm,2mm);
+            let output = provide(last.pad, Fit { d: 2mm }, bore);
+            let end = rail(provide(base.last, Fit { d: 1mm }, mark),output,-12mm,12mm);
+            couple(travel,end,[(-3mm,-3mm),(0.3mm,0.3mm),(3mm,5.7mm)]);
+            load(output,(0N,0N,-100N));
+            emit assembly(base,shaft,sled,last);",
+        );
+    // 0.1 * 3 = 0.3 mm. At this knot 100 N * 3 * (1 or 2) gives 300 or 600 N.
+    for at in [0.1, 0.1 - 2e-7, 0.1 + 2e-7] {
+        let effort = effort_of(&source, 0, at);
+        assert!(
+            matches!(effort, Effort::Sides([a,b]) if (a-300.).abs()<1e-5 && (b-600.).abs()<1e-5),
+            "{effort:?}"
+        );
+    }
+    assert!((effort_of(&source, 0, 0.100001).value().expect("past") - 600.).abs() < 1e-5);
+}
+
+#[test]
+fn an_external_rail_drives_a_free_gear_pair() {
+    let source = geared_screw("8mm / 360deg", "")
+        .replace(
+            "pivot(provide(frame.p1",
+            "let shaft = pivot(provide(frame.p1",
+        )
+        .replace(
+            "gear_drive(slow, fast);",
+            "
+            let slide = move(box(8mm, 8mm, 2mm), 100mm, 0mm, 20mm);
+            let input = rail(provide(frame.input, Fit { d: 4mm }, mark),
+                provide(slide.pad, Fit { d: 4.6mm }, mark), -1mm, 1mm, 0mm);
+            couple(input, shaft, 1rad/1mm);
+            gear_drive(slow, fast);",
+        )
+        .replace("fast, nut)", "fast, nut, slide)");
+    // 1 rad/mm * (-20/40) * 8 mm/(2 pi rad) * 100 N = -63.662 N.
+    let effort = effort_of(&source, 2, 0.).value().expect("holding force");
+    assert!((effort + 63.662).abs() < 0.001, "{effort}");
+    let held = source.replace("pin0));", "pin0), -180deg, 180deg, 0deg);");
+    reject(&held, "E0647", &["gear_drive"]);
+}
+
+#[test]
+fn an_unloaded_kink_does_not_change_the_holding_torque() {
+    let source = format!(
+        "fn lift(a: Angle) -> Length {{ return max(a/90deg, -a/90deg) * 2mm; }} {}",
+        pair("lift")
+            .replace("0deg,360deg", "-90deg,90deg,0deg")
+            .replace(
+                "emit assembly",
+                "load(b,(0N,0N,0N),(0N*1mm,0N*1mm,100N*1mm)); emit assembly"
+            )
+    );
+    // The unloaded sled does no work. The hold cancels +100 N mm in both directions.
+    let effort = effort_of(&source, 0, 0.).value().expect("unique torque");
+    assert!((effort + 100.).abs() < 1e-5, "{effort}");
+    let zero = source.replace("emit assembly", "load(d,(0N,0N,0N)); emit assembly");
+    assert!((effort_of(&zero, 0, 0.).value().expect("zero load") + 100.).abs() < 1e-5);
+    // A second stage that carries load still needs the kink's slope.
+    let loaded = source.replace(
+        "emit assembly(base,shaft,sled);",
+        "
+        let last = box(8mm,5mm,2mm);
+        let output = provide(last.pad, Fit { d: 2mm }, bore);
+        let end = rail(provide(base.last, Fit { d: 1mm }, mark),output,0mm,12mm);
+        couple(travel,end,1);
+        load(output,(0N,0N,-100N));
+        emit assembly(base,shaft,sled,last);",
+    );
+    reject(&loaded, "E0841", &["corner"]);
+}
+
+fn drag_from_a_corner(source: &str, target: f64) -> [f64; 2] {
+    use datum_core::drag::{Drag, Grab, Sight};
+    let d = design(
+        &source
+            .replace("0deg,360deg", "-1rad,1rad,0rad")
+            .replace("0mm,12mm", "-3mm,3mm"),
+    );
+    let drag = Drag::new(&d, &datum_core::assembly::build_graph(&d), &[]).expect("drag");
+    let grab = Grab {
+        member: 2,
+        point: [0.; 3],
+    };
+    let sight = Sight {
+        from: [0., 0., target],
+        direction: [0., 1., 0.],
+        pixel: 1e-5,
+    };
+    let moved = drag
+        .pull(&drag.home().coordinates, &grab, &sight)
+        .expect("pull");
+    let q = moved.pose.coordinates;
+    [q[0][0], q[1][0]]
+}
+
+#[test]
+fn dragging_off_a_dwell_uses_the_moving_side() {
+    // At 1 mm/rad on the left, -0.5 mm needs -0.5 rad. There is no positive lift.
+    let code = pair("[(-1rad,-1mm),(0rad,0mm),(1rad,0mm)]");
+    let [angle, lift] = drag_from_a_corner(&code, -0.5);
+    assert!(
+        (angle + 0.5).abs() < 1e-5 && (lift + 0.5).abs() < 1e-5,
+        "{angle}, {lift}"
+    );
+    assert_eq!(drag_from_a_corner(&code, 0.5), [0., 0.]);
+    let limited = code.replace("0mm,12mm", "-1mm,0mm");
+    let [angle, _] = drag_from_a_corner(&limited, -0.5);
+    assert!((angle + 0.5).abs() < 1e-5, "{angle}");
+}
+
+#[test]
+fn dragging_through_a_function_kink_uses_each_side() {
+    let code = format!(
+        "fn lift(a: Angle) -> Length {{ return max(a/1rad, 2*a/1rad) * 1mm; }} {}",
+        pair("lift")
+    );
+    // A half millimetre at 1 mm/rad on the left, 2 mm/rad on the right.
+    for (target, want) in [(-0.5, -0.5), (0.5, 0.25)] {
+        let [angle, lift] = drag_from_a_corner(&code, target);
+        assert!(
+            (angle - want).abs() < 1e-5 && (lift - target).abs() < 1e-5,
+            "{angle}, {lift}"
+        );
+    }
+}
