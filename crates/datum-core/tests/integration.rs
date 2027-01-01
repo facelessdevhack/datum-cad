@@ -1100,11 +1100,11 @@ fn a_tooth_thinned_to_a_point_names_the_most_that_it_can_lose() {
         ))
     };
     // d · (π / 2z + inv 20° − inv(acos(d · cos 20° / (d + 2)))) with d = z = 18 is 0.6135 mm, and
-    // 0.001 mm of tip stays.
+    // 0.002 mm of tip stays (0.001 mm and a thousandth of the module for the fitted flanks): 0.6117 mm.
     let refused = gear("0.6130mm");
     let said = &refused.diagnostics[0].message;
-    assert!(said.contains("0.6125mm"), "{said}");
-    assert!(gear("0.6125mm").accepted());
+    assert!(said.contains("0.6116mm"), "{said}");
+    assert!(gear("0.6116mm").accepted());
     // Never more than half of the tooth, however many teeth: π · 2 / 4.
     let wide = compile("fn main() { process fdm; emit spur_gear(2mm, 400, 20deg, 6mm, 1.58mm); }");
     let said = &wide.diagnostics[0].message;
