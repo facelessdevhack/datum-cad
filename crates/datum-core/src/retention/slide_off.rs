@@ -170,13 +170,12 @@ pub(super) struct OnItsPin {
 }
 
 impl OnItsPin {
-    /// One that only says how far it slides.
     #[cfg(test)]
-    pub(super) fn slides(d: [f64; 3], along: [f64; 2]) -> Self {
+    pub(super) fn slides(d: [f64; 3], along: [f64; 2], read: Vec<Rod>) -> Self {
         Self {
             d,
             along,
-            read: Vec::new(),
+            read,
             hub: [0.0; 2],
             is_hub: false,
         }
@@ -1563,7 +1562,7 @@ fn last_clear(
         };
         (clear, into, next) = match is_into(k) {
             true => (clear, k, k.saturating_sub(stride)),
-            false => (k, into, k + stride),
+            false => (k, into, k.saturating_add(stride)),
         };
         stride = stride.saturating_mul(2);
     }
@@ -1906,5 +1905,12 @@ mod tests {
                 }
             }
         }
+    }
+
+    // Value: protects=a stride that has grown to the largest number is not added past it;
+    // fails_when=the search panics in a debug build; why_new=seen in CI; seam=last_clear
+    #[test]
+    fn strides_that_outgrow_the_numbers_still_end() {
+        assert_eq!(last_clear(100, (0, u32::MAX), &mut |k| k >= 40), 39);
     }
 }

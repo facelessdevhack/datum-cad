@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.55.0.0] - 2027-01-01
+
+### Changed
+
+- **The shape of every gear changes.** `spur_gear` and `helical_gear` have smooth involute flanks, circular tips and the
+  rounded root that the ISO 53 rack (corner radius 0.38 modules at 20°) cuts, in place of polygons. Tip and root radius
+  stay. Below about 17 teeth at 20° the root is now undercut, and the contact ratio counts only the flank that is left.
+  The teeth of a helical gear follow a true screw sweep: tip diameter and play are the same over the whole width, and
+  the limit on how far they turn is gone (#702, #707). STEP files of gears are much smaller.
+- **Ring gears have shorter tips**, so that the rounded root of a planet clears them: 60 teeth at 20° now end 0.87
+  modules inside the pitch circle, not 1. Gaps and measured numbers of machines with gears or racks differ.
+- Racks have rounded gaps, straight bevel teeth follow the spherical involute on their cones, and the assembly check
+  reads the flanks that are left on the finished parts.
+- **If you have printed gears already:** module, tooth count, pressure angle, tip and root radius of outer gears are
+  unchanged. Ring tips printed before stand 0.13 modules farther in (60 teeth) than the new design; a new planet
+  beside an old ring was not checked. Print both again.
+
+## [0.52.0.0] - 2026-12-31
+
+### Added
+
+- **Bevel gears.** `bevel_gear(module, teeth, pressure_angle, width, cone_angle [, backlash])` is a gear with straight
+  teeth for shafts that meet, its cone's tip at the origin. `gear_drive` takes two of them: `datum check` compares apex,
+  cone distance, module, pressure angle, the two cone angles and the phase, and `datum assembly` looks at the finished
+  teeth, sweeps them and finds the mounting order. A stop counts only while the teeth hold each other with either gear
+  anywhere its shaft lets it slide: give both shafts stops on both sides, or the result is INDETERMINATE. New example `bevel_differential.datum`: an open differential of four gears.
+- Bevel gears need a contact ratio of at least 1 (spur pairs may lag a little below that, bevel gears are not shown to).
+
+### Changed
+
+- **Machines with gears are swept faster, with the same report.** Between two poses the motion check now uses how the
+  two gears roll, instead of the farthest corner of their boxes. A part that touches its stop is found on the collision
+  meshes first.
+
 ## [0.51.0.0] - 2026-12-31
 
 ### Added

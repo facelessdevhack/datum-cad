@@ -89,6 +89,11 @@ fn fingers_that_meet_once_in_three_turns_are_found_where_the_range_has_it() {
         (2, 3),
         [107.5, 112.5],
     );
+}
+
+#[test]
+fn fingers_that_meet_once_in_three_turns_are_found_before_zero_or_not_at_all() {
+    let meet = [[12.0, 180.0], [12.0, 60.0]];
     only_hit(
         &motion_of(&eightfold("-60deg, 60deg", meet)),
         (2, 3),
@@ -141,6 +146,10 @@ fn a_shaft_that_turns_a_thousand_times_is_decided() {
         (0, 4),
         [from - 1e-3, from + 0.02],
     );
+}
+
+#[test]
+fn a_shaft_that_turns_a_thousand_times_and_hits_nothing_is_decided() {
     // The corner of a finger of 7 mm is hypot(7, 1) = 7.07 mm out, the post begins at 7.5 mm.
     is_clear(&motion_of(&thousandfold(7.0)));
 }
