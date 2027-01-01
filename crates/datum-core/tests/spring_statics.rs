@@ -685,3 +685,51 @@ fn the_pinion_driving_into_a_bend_keeps_both_torques() {
     near(straight, 50.0);
     near(bend, 62.5);
 }
+
+#[test]
+fn follower_stop_bound_includes_the_contact_slope() {
+    // At 0 mm the slope is 1, so 10 N / 1 = 10 N. The secant to 1 mm gives 10 / 2 = 5 N.
+    let source = PLUNGER
+        .replace(
+            "rail(g, c, 0mm, 8mm);",
+            "
+            let travel = rail(g, c, -2mm, 8mm);
+            let input = box(8mm, 8mm, 3mm);
+            let ia = provide(base.input, Seat { d: 1mm }, rail_origin);
+            let ib = provide(input.jaw, Seat { d: 1mm }, carriage_origin);
+            let leader = rail(ia, ib, -2mm, 2mm);
+            couple(leader, travel, [(-2mm,-2mm),(0mm,0mm),(0.1mm,0.1mm),(1mm,2mm),(2mm,3mm)]);",
+        )
+        .replace("spring(a, b, coil, spring_rod(guide, 0.7mm));", "")
+        .replace("load(c,", "load(ib,")
+        .replace(
+            "spring_stop(provide(base.stop",
+            "let lower_stop = spring_stop(provide(base.stop",
+        )
+        .replace(
+            "stop_reaction(stop) >= 3N",
+            "stop_reaction(lower_stop) <= 6N",
+        )
+        .replace(
+            "assembly(base, moving, cap)",
+            "assembly(base, moving, cap, input)",
+        );
+    let result = accepted(&source);
+    let stop = &result.stops[0];
+    near(stop.reaction.value().unwrap(), 10.);
+    assert!(
+        stop.bounds.lower > 6. && stop.bounds.upper.is_some_and(|u| u >= 10.),
+        "{stop:?}"
+    );
+    // Change the slope to 2 within the contact tolerance. Both 10/1 and 10/2 N
+    // must lie in the interval even though the measured contact is on just one side.
+    let near_knot = source.replace(
+        "(0.1mm,0.1mm),(1mm,2mm)",
+        "(0.0000005mm,0.0000005mm),(1mm,1.9999995mm)",
+    );
+    let bounds = accepted(&near_knot).stops[0].bounds;
+    assert!(
+        bounds.lower <= 5. && bounds.upper.is_some_and(|u| u >= 10.),
+        "{bounds:?}"
+    );
+}

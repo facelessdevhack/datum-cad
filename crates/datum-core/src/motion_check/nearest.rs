@@ -197,6 +197,7 @@ pub(super) type Left = BTreeMap<(usize, usize), Checked>;
 
 /// One sweep as [`gaps`] reads it.
 pub(super) struct Swept<'a> {
+    pub path: Option<&'a super::PathSweep<'a>>,
     pub base: &'a [Option<Transform>],
     pub qs: &'a [f64],
     pub shown: Shown,
@@ -303,7 +304,7 @@ pub(super) fn gaps(
                 n.spent = known.by_kernel;
             }
         }
-        if pair.lowest_between().is_none_or(|(_, low)| low >= GAP_MM) {
+        if pair.lowest_between(s).is_none_or(|(_, low)| low >= GAP_MM) {
             out[pair.at].nearest = Nearest::Beyond { least: GAP_MM };
         } else {
             open.push(pair);
@@ -410,9 +411,17 @@ impl Pair {
     }
 
     /// Where the gap may be smallest between two poses beside each other, and how small.
-    fn lowest_between(&self) -> Option<(usize, f64)> {
+    fn lowest_between(&self, s: &Swept<'_>) -> Option<(usize, f64)> {
         let low = |w: &[Node]| {
-            let way = travel_bound(&self.task.mbox, &w[0].rel, &w[1].rel);
+            let [a, b] = self.task.on;
+            let way = match s.path {
+                Some(path) if path.may_move(a, b) => return 0.,
+                Some(path) => self
+                    .task
+                    .along(path, w[0].q, w[1].q)
+                    .map_or(f64::INFINITY, |t| t.approach),
+                None => travel_bound(&self.task.mbox, &w[0].rel, &w[1].rel),
+            };
             (0.5 * (w[0].low + w[1].low - way)).max(0.0)
         };
         let mut best: Option<(usize, f64)> = None;
@@ -578,7 +587,7 @@ impl Pair {
         let mut vain = 0;
         for _ in 0..BETWEEN {
             let best = self.lowest().min(GAP_MM);
-            let Some((k, low)) = self.lowest_between() else {
+            let Some((k, low)) = self.lowest_between(s) else {
                 break;
             };
             if low >= best - GAIN_MM || vain == IN_VAIN || (!meshed && *left == 0) {
@@ -720,7 +729,7 @@ impl Pair {
         let meshed = self.meshes.is_some();
         let mut known = meshed || self.measure(desk, GAIN_MM, left);
         if known {
-            let near = |p: &Self| p.lowest_between().is_some_and(|(_, low)| low < NEAR_MM);
+            let near = |p: &Self| p.lowest_between(s).is_some_and(|(_, low)| low < NEAR_MM);
             if self.asked || near(self) {
                 self.look_between(desk, s, left);
             }
@@ -736,7 +745,7 @@ impl Pair {
             None
         };
         let least = self
-            .lowest_between()
+            .lowest_between(s)
             .map_or(self.lowest(), |(_, low)| low.min(self.lowest()));
         match told {
             _ if known && self.lowest() >= GAP_MM - SAME_MM => Nearest::Beyond {

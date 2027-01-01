@@ -29,8 +29,8 @@ pub(super) struct Linearization {
     pub gradient: Vec<f64>,
     /// Signed pinion radians per mm of its carriage.
     pub pinions: std::collections::BTreeMap<crate::ir::MotionRef, f64>,
-    /// A path, or a table that ties two motions, has a corner here: on its other side everything is different.
-    pub at_join: bool,
+    /// Independent coordinates whose path or table has distinct one-sided rates.
+    pub joins: Vec<usize>,
     pub force_scale: f64,
     pub equality: Vec<Vec<f64>>,
     pub stops: Vec<Vec<f64>>,
@@ -81,7 +81,7 @@ impl Linearization {
         Self {
             gradient: vec![0.0; n],
             pinions: Default::default(),
-            at_join: false,
+            joins: Vec::new(),
             force_scale: 0.0,
             equality: vec![vec![0.0; n]; equalities],
             stops: vec![vec![0.0; n]; stops],
@@ -144,7 +144,7 @@ impl Linearization {
                 .iter()
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
-            && self.at_join == other.at_join
+            && self.joins == other.joins
             && self.pinions == other.pinions
             && self.force_scale.to_bits() == other.force_scale.to_bits()
             && rows(&self.equality) == rows(&other.equality)

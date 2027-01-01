@@ -19,6 +19,13 @@ pub(super) struct Curves<'a> {
     couplings: Vec<Coupling>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Variation {
+    Monotone,
+    Bounded,
+    Unknown,
+}
+
 const TOO_MANY: &str = "the table corners need more samples than the sweep can check";
 const UNBOUNDED: &str = "the motion of a coupled joint between samples cannot be bounded";
 
@@ -196,8 +203,8 @@ impl<'a> Curves<'a> {
         let points = self.by_motion.get(&motion)?;
         let (lo, hi) = (a.min(b), a.max(b));
         if self.analytic.contains_key(&motion) {
-            let v = self.enclose(motion, lo, hi)?.value;
-            return Some(vec![v.lo, v.hi, v.lo]);
+            let (b, variation) = self.enclose(motion, lo, hi)?;
+            return (variation == Variation::Monotone).then(|| vec![b.value.lo, b.value.hi]);
         }
         let mut values = vec![self.at(motion, lo)?];
         let k = points.partition_point(|p| p.0 <= lo);
@@ -237,7 +244,7 @@ impl<'a> Curves<'a> {
         let mut open = false;
         while let Some((a, b, depth)) = pending.pop() {
             let needs_cut = self.analytic.keys().any(|&m| {
-                let Some(Bounds { value: v, .. }) = self.enclose(m, a, b) else {
+                let Some((Bounds { value: v, .. }, _)) = self.enclose(m, a, b) else {
                     return true;
                 };
                 let Some((lo, hi)) = design.motion_coordinate(m.slot(design)).range else {
@@ -273,7 +280,7 @@ impl<'a> Curves<'a> {
 }
 
 impl Curves<'_> {
-    fn enclose(&self, mut m: MotionRef, a: f64, b: f64) -> Option<Bounds> {
+    fn enclose(&self, mut m: MotionRef, a: f64, b: f64) -> Option<(Bounds, Variation)> {
         let mut path = Vec::new();
         for _ in 0..self.analytic.len() {
             let Some(&(parent, i)) = self.analytic.get(&m) else {
@@ -283,8 +290,10 @@ impl Curves<'_> {
             m = parent;
         }
         let mut value = Interval::point(self.at(m, a)?).hull(Interval::point(self.at(m, b)?));
+        let mut variation = Variation::Monotone;
         for &(x, y) in self.by_motion.get(&m)? {
             if x > a && x < b {
+                variation = Variation::Bounded;
                 value = value.hull(Interval::point(y));
             }
         }
@@ -305,6 +314,11 @@ impl Curves<'_> {
                     .chain(&c.inverse)
                     .any(|r| !self.design.rack_drives[r.drive].frames.straight())
                 {
+                    // A monotone roll maps a one-way stroke to one sweep of its image.
+                    // With reversals its image alone cannot bound the accumulated roll.
+                    if variation != Variation::Monotone {
+                        variation = Variation::Unknown;
+                    }
                     Bounds {
                         value,
                         slope: Interval::point(0.),
@@ -321,6 +335,9 @@ impl Curves<'_> {
                     }
                 }
             };
+            if variation == Variation::Monotone && next.slope.lo < 0. && next.slope.hi > 0. {
+                variation = Variation::Bounded;
+            }
             total = Bounds {
                 value: next.value,
                 slope: total.slope * next.slope,
@@ -328,7 +345,7 @@ impl Curves<'_> {
                     .next_up(),
             };
         }
-        (total.slope.finite() && total.join_error.is_finite()).then_some(total)
+        (total.slope.finite() && total.join_error.is_finite()).then_some((total, variation))
     }
 
     pub fn excursion(&self, motion: MotionRef) -> Option<f64> {
@@ -336,7 +353,7 @@ impl Curves<'_> {
         if self.analytic.contains_key(&motion) {
             return Some(
                 self.enclose(motion, points.first()?.0, points.last()?.0)
-                    .map_or(f64::INFINITY, |b| (b.value.hi - b.value.lo).next_up()),
+                    .map_or(f64::INFINITY, |(b, _)| (b.value.hi - b.value.lo).next_up()),
             );
         }
         let lo = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
@@ -354,7 +371,9 @@ impl Curves<'_> {
                 };
                 root = parent;
             }
-            let Some(bounds) = self.enclose(m, a.min(b), a.max(b)) else {
+            let Some((bounds, Variation::Bounded | Variation::Monotone)) =
+                self.enclose(m, a.min(b), a.max(b))
+            else {
                 return Some((f64::INFINITY, f64::INFINITY));
             };
             let width = self.piece_travel(root, [a, b])?.next_up();

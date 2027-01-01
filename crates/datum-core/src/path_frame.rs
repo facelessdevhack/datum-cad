@@ -692,6 +692,15 @@ impl Rail {
         self.frame_u(self.u_of(s))
     }
 
+    /// Millimetres per radian where the frame turns at a constant rate.
+    pub(crate) fn turn_radius(&self) -> Option<f64> {
+        match &self.spine {
+            Spine::Arc { radius, .. } => Some(*radius),
+            Spine::Helix { radius, pitch } => Some(radius.hypot(pitch / std::f64::consts::TAU)),
+            Spine::Points(_) | Spine::Segments(_) => None,
+        }
+    }
+
     /// The angle (rad) the frame TURNS THROUGH between arc lengths `s0` and `s1` (in either
     /// order): every bend, climb and bank on the way added up, whether or not a later one undoes
     /// it. Not the angle between the two frames ([`Rail::angle`], never more than this) — that is
@@ -715,12 +724,7 @@ impl Rail {
             }
         };
         let (a, b) = (on(a), on(b));
-        let evenly = match &self.spine {
-            Spine::Arc { radius, .. } => Some(*radius),
-            Spine::Helix { radius, pitch } => Some(radius.hypot(pitch / std::f64::consts::TAU)),
-            Spine::Points(_) | Spine::Segments(_) => None,
-        };
-        if let Some(radius) = evenly {
+        if let Some(radius) = self.turn_radius() {
             return Some((b - a) / radius).filter(|t| t.is_finite());
         }
         let table = self.turned.get_or_init(|| self.turn_table()).as_ref()?;

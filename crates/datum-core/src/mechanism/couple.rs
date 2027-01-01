@@ -217,6 +217,19 @@ impl Law {
         self.bounds(p.first()?.0, p.last()?.0)
     }
 
+    /// The nearest table knot within the joint range tolerance, for one-sided rates.
+    pub(crate) fn at_knot(&self, x: f64) -> f64 {
+        let Self::Table(points) = self else { return x };
+        let i = points.partition_point(|p| p.0 < x);
+        points[i.saturating_sub(1)..]
+            .iter()
+            .take(2)
+            .map(|p| p.0)
+            .filter(|&at| !super::outside_range(x, (at, at)))
+            .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+            .unwrap_or(x)
+    }
+
     /// Follower units per leader unit at `x`, and whether a table has a corner there: then that of the segment which
     /// ends in it (`before`) or begins.
     pub(crate) fn derivative(&self, x: f64, before: bool) -> Option<(f64, bool)> {
@@ -224,6 +237,7 @@ impl Law {
             Self::Ratio(r) => Some((*r, false)),
             Self::Formula(_) => Some((self.slope_at(x)?, false)),
             Self::Table(points) => {
+                let x = self.at_knot(x);
                 let last = points.len().checked_sub(1)?;
                 let rate = |end: usize| {
                     let end = end.clamp(1, last);

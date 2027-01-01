@@ -1541,9 +1541,12 @@ impl StaticsWalk {
         q: &[Vec<f64>],
         index: usize,
         before: bool,
+        needed: &BTreeSet<MotionRef>,
     ) -> Option<(Vec<Vec<f64>>, bool)> {
         let m = self.motion(index)?;
-        let (rates, mut jumps) = self.walk.rates(design, q, m, before, None)?;
+        let (rates, mut jumps) = self
+            .walk
+            .rates(design, q, m, before, None, |f| needed.contains(&f))?;
         // The geometry itself jumps too where a path that one of them goes along has a joint.
         for m in std::iter::once(m).chain(self.followers.iter().copied()) {
             if *m.get(&rates)? != 0.0 {
@@ -1556,14 +1559,23 @@ impl StaticsWalk {
     }
 
     /// The `couple` whose law has no one slope at the pose `q` on either side: a function with a corner there.
-    pub fn without_slope(&self, design: &Design, q: &[Vec<f64>]) -> Option<usize> {
-        self.walk.couplings.iter().find_map(|c| {
-            let (i, leader) = c.prescribed?;
-            let law = &design.couples.get(i)?.law;
-            law.derivative(*leader.get(q)?, false)
-                .is_none()
-                .then_some(i)
-        })
+    pub fn without_slope(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        needed: &BTreeSet<MotionRef>,
+    ) -> Option<usize> {
+        self.walk
+            .couplings
+            .iter()
+            .filter(|c| needed.contains(&c.follower))
+            .find_map(|c| {
+                let (i, leader) = c.prescribed?;
+                let law = &design.couples.get(i)?.law;
+                law.derivative(*leader.get(q)?, false)
+                    .is_none()
+                    .then_some(i)
+            })
     }
 
     /// How far along `direction` of the independent coordinates, whose train turns at `rates` with it, the pose `q` can go
@@ -1575,10 +1587,30 @@ impl StaticsWalk {
                 (None, Some(_)) => c.follower,
                 (None, None) => return None,
             };
-            let (lo, hi) = design.motion_coordinate(m.slot(design)).range?;
             let (at, rate) = (*m.get(q)?, *m.get(rates)?);
-            let end = if rate > 0.0 { hi } else { lo };
-            (rate != 0.0).then(|| ((end - at) / rate).max(0.0))
+            if rate == 0.0 {
+                return None;
+            }
+            let range = design.motion_coordinate(m.slot(design)).range;
+            let mut room = range.map_or(most, |(lo, hi)| {
+                let end = if rate > 0. { hi } else { lo };
+                ((end - at) / rate).max(0.)
+            });
+            if let Some((i, _)) = c.prescribed {
+                let law = &design.couples.get(i)?.law;
+                let knot = law.at_knot(at);
+                let end = rate.signum() * f64::INFINITY;
+                let mut knots = law.breakpoints(knot.min(end), knot.max(end));
+                let next = if rate > 0. {
+                    knots.next()
+                } else {
+                    knots.next_back()
+                };
+                if let Some(next) = next {
+                    room = room.min(0.5 * (next - at) / rate);
+                }
+            }
+            Some(room)
         });
         ends.fold(most, f64::min)
     }
@@ -1800,12 +1832,24 @@ impl StaticsWalk {
             })
     }
 
-    /// Per coordinate of [`Self::delta`] whether `seen` holds for it or for one that follows it.
-    pub fn with_followers(&self, seen: &[bool]) -> Vec<bool> {
-        let at = |i: usize| seen.get(i).copied().unwrap_or(true);
-        (0..seen.len())
-            .map(|i| at(i) || self.followed_by(i).into_iter().any(at))
-            .collect()
+    /// Trace measured motions back to their inputs in reverse train order.
+    pub fn with_followers(
+        &self,
+        seen: &[bool],
+        asked: impl Iterator<Item = MotionRef>,
+    ) -> BTreeSet<MotionRef> {
+        let mut needed: BTreeSet<_> = seen
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &yes)| self.motion(i).filter(|_| yes))
+            .chain(asked)
+            .collect();
+        for c in self.walk.couplings.iter().rev() {
+            if needed.contains(&c.follower) {
+                needed.extend(c.sources());
+            }
+        }
+        needed
     }
 
     /// The placements and constraints after coordinate `index` (a joint coordinate of

@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::{self, AssemblyGraph, SolveResult, Transform};
+use crate::curve::Interval;
 use crate::diag::{Diagnostic, Label};
 use crate::ir::{ConnectorKind, Design, MechKind, Metric, MotionRef, ShapeId};
 use crate::mechanism::{self, CoordOverride, PoseSolution, StaticsConstraint, StaticsWalk};
@@ -855,6 +856,10 @@ fn solve_root(
     let Some((span, frames)) = source else {
         return Ok(None);
     };
+    let walk = StaticsWalk::new(design, graph, overrides, span)?;
+    if walk.carried_by()[1] {
+        loads.retain(|l| l.spec.force != [0.; 3] || l.spec.couple != [0.; 3]);
+    }
     let mut watched = vec![false; graph.parts.len()];
     let members = springs
         .iter()
@@ -867,7 +872,6 @@ fn solve_root(
             *w = true;
         }
     }
-    let walk = StaticsWalk::new(design, graph, overrides, span)?;
     let alone = observed_coordinates(&walk, &watched, &springs);
     #[cfg(test)]
     let alone = {
@@ -878,12 +882,15 @@ fn solve_root(
             alone
         }
     };
-    let mut observed = walk.with_followers(&alone);
-    observed.truncate(walk.coordinates.len() + walk.virtual_count);
+    let needed = walk.with_followers(&alone, pinions.iter().map(|p| p.0));
+    let observed: Vec<_> = (0..walk.coordinates.len() + walk.virtual_count)
+        .map(|i| walk.motion(i).is_none_or(|m| needed.contains(&m)))
+        .collect();
     let model = Model {
         design,
         graph,
         walk: &walk,
+        needed: &needed,
         observed: &observed,
         alone: &alone,
         pinions: &pinions,
@@ -936,6 +943,7 @@ struct Model<'a> {
     walk: &'a StaticsWalk,
     /// Per unknown, whether it or anything that follows it is among the [`observed_coordinates`].
     observed: &'a [bool],
+    needed: &'a BTreeSet<MotionRef>,
     /// [`observed_coordinates`] of this model.
     alone: &'a [bool],
     /// The pinions whose torque is asked for, each with the carriage that is held.
@@ -1260,7 +1268,8 @@ impl Model<'_> {
     /// The refusal where a `couple` passes force on through a function that has a corner at `x`.
     fn corner(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Diagnostic> {
         let q = self.expand(base, x)?;
-        let law = (self.design.couples).get(self.walk.without_slope(self.design, &q)?)?;
+        let law =
+            (self.design.couples).get(self.walk.without_slope(self.design, &q, self.needed)?)?;
         let [leader, follower] = &law.names;
         let why = format!(
             "the function that ties {follower} to {leader} has a corner at this position, so the force through it \
@@ -1275,15 +1284,15 @@ impl Model<'_> {
         )
     }
 
-    /// How every joint coordinate changes at `x` along `axis` of the unknowns.
-    fn rates_along(&self, base: &[Vec<f64>], x: &[f64], axis: &[f64]) -> Option<Vec<Vec<f64>>> {
-        let q = self.expand(base, x)?;
+    /// How every joint coordinate changes at `q` along `sign * axis` of the unknowns.
+    fn rates_along(&self, q: &[Vec<f64>], axis: &[f64], sign: f64) -> Option<Vec<Vec<f64>>> {
         let mut sum: Vec<Vec<f64>> = q.iter().map(|row| vec![0.0; row.len()]).collect();
         for (j, &by) in axis.iter().enumerate().take(self.walk.coordinates.len()) {
             if by == 0.0 {
                 continue;
             }
-            let (rates, _) = self.walk.rates(self.design, &q, j, false)?;
+            let by = sign * by;
+            let (rates, _) = self.walk.rates(self.design, q, j, by < 0., self.needed)?;
             for (sum, rate) in sum.iter_mut().flatten().zip(rates.iter().flatten()) {
                 *sum += by * rate;
             }
@@ -1297,10 +1306,16 @@ impl Model<'_> {
             return Some([step; 2]);
         }
         let q = self.expand(base, x)?;
-        let mut rates = self.rates_along(base, x, axis)?;
-        let forward = self.walk.room(self.design, &q, &rates, step);
-        rates.iter_mut().flatten().for_each(|rate| *rate = -*rate);
-        Some([forward, self.walk.room(self.design, &q, &rates, step)])
+        let room = |sign| {
+            let rates = self.rates_along(&q, axis, sign)?;
+            Some(self.walk.room(self.design, &q, &rates, step))
+        };
+        let (forward, back) = (room(1.)?, room(-1.)?);
+        if forward > 0. && back > 0. {
+            Some([forward.min(back); 2])
+        } else {
+            Some([forward, back])
+        }
     }
 
     /// The fastest turn of a train that a measurement sees, in rad, along `axis` of the unknowns: a finite step is
@@ -1309,7 +1324,7 @@ impl Model<'_> {
         if !self.walk.geared() {
             return Some(0.0);
         }
-        let rates = self.rates_along(base, x, axis)?;
+        let rates = self.rates_along(&self.expand(base, x)?, axis, 1.)?;
         let seen = (0..self.alone.len()).filter(|&i| self.alone[i]);
         let turns = seen.filter_map(|i| self.walk.motion(i)).filter(|m| {
             let joint = self.design.mech_joints.get(m.joint);
@@ -1324,7 +1339,29 @@ impl Model<'_> {
     }
 
     fn difference(&self, base: &[Vec<f64>], x: &[f64], sample: &Sample) -> Option<Linearization> {
-        self.difference_beside(base, x, sample, false)
+        let mut right = self.difference_beside(base, x, sample, false)?;
+        // A free cusp can balance at zero between two restoring slopes. Keep
+        // the one-sided efforts for held coordinates and active contacts.
+        let free = |d: &Linearization, j: usize| {
+            d.equality.iter().all(|row| row[j] == 0.)
+                && d.stops
+                    .iter()
+                    .zip(&sample.gaps)
+                    .all(|(row, gap)| *gap > GAP_TOL || row[j] == 0.)
+        };
+        let mut incoming = None;
+        for &j in &right.joins {
+            if right.gradient[j] > 0. && free(&right, j) {
+                if incoming.is_none() {
+                    incoming = Some(self.difference_beside(base, x, sample, true)?);
+                }
+                let left = incoming.as_ref()?;
+                if left.gradient[j] <= 0. && free(left, j) {
+                    right.gradient[j] = 0.;
+                }
+            }
+        }
+        Some(right)
     }
 
     /// The derivatives of what is measured for each unknown. Each joint coordinate is moved by itself, and what follows
@@ -1379,8 +1416,10 @@ impl Model<'_> {
             if !self.walk.geared() || still || j >= self.walk.coordinates.len() {
                 continue;
             }
-            let (rates, jumps) = self.walk.rates(self.design, &q, j, before)?;
-            out.at_join |= jumps;
+            let (rates, jumps) = self.walk.rates(self.design, &q, j, before, self.needed)?;
+            if jumps {
+                out.joins.push(j);
+            }
             for (k, m) in self.walk.followers.iter().enumerate() {
                 let rate = *m.get(&rates)?;
                 if rate == 0.0 {
@@ -2479,7 +2518,34 @@ impl Model<'_> {
 
         self.check_seated_reactions(sample, diff, &working, &system)?;
 
-        let (stability, critical, neutral) = self.stability(ramp, x, sample, diff, &system)?;
+        let tangent = critical_tangent(diff, &system);
+        let mut drivers = self.drivers(sample, diff, &system, &all);
+        if !diff.joins.is_empty() {
+            let left = &self
+                .difference_beside(ramp.base, x, sample, true)
+                .ok_or_else(|| fail("the incoming effort could not be evaluated"))?;
+            let balance = |contacts| {
+                System::new(sample, left, contacts, &left.gradient, true)
+                    .ok_or_else(|| fail("the incoming effort could not be balanced"))
+            };
+            let other = balance(&working)?;
+            for axis in &tangent {
+                if diff.joins.iter().any(|&j| axis[j].abs() > RANK_TOL) {
+                    self.check_corner(ramp, x, axis, &working, [&system, &other])?;
+                }
+            }
+            let from_left = self.drivers(sample, left, &other, &balance(&touching)?);
+            for (drive, other) in drivers.iter_mut().zip(from_left) {
+                drive.effort = match (other.effort.value(), drive.effort.value()) {
+                    (Some(a), Some(b)) if a == b => Effort::Unique(a),
+                    (Some(a), Some(b)) => Effort::Sides([a, b]),
+                    _ => Effort::Indeterminate,
+                };
+            }
+        }
+
+        let (stability, critical, neutral) =
+            self.stability(ramp, x, sample, diff, &system, &tangent)?;
         let mut stops = Vec::new();
         for (i, (((s, &frames), &gap), &active)) in self
             .stops
@@ -2532,25 +2598,6 @@ impl Model<'_> {
                 bounds,
             });
         }
-        let mut drivers = self.drivers(sample, diff, &system, &all);
-        if diff.at_join {
-            let left = self
-                .difference_beside(ramp.base, x, sample, true)
-                .ok_or_else(|| fail("the incoming rack effort could not be evaluated"))?;
-            let balance = |contacts| {
-                System::new(sample, &left, contacts, &left.gradient, true)
-                    .ok_or_else(|| fail("the incoming rack effort could not be balanced"))
-            };
-            let from_left = self.drivers(sample, &left, &balance(&working)?, &balance(&touching)?);
-            for (drive, other) in drivers.iter_mut().zip(from_left) {
-                drive.effort = match (other.effort.value(), drive.effort.value()) {
-                    (Some(a), Some(b)) if a == b => Effort::Unique(a),
-                    (Some(a), Some(b)) => Effort::Sides([a, b]),
-                    _ => Effort::Indeterminate,
-                };
-            }
-        }
-
         let loaded_flexure_drives = self
             .walk
             .coordinates
@@ -2658,6 +2705,61 @@ impl Model<'_> {
         Ok(())
     }
 
+    /// Test each side separately. A rising first variation on one side can mask
+    /// negative curvature on the other in the central difference.
+    fn check_corner(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        axis: &[f64],
+        working: &[bool],
+        [right, left]: [&System<'_>; 2],
+    ) -> Result<(), Diagnostic> {
+        let ambiguous = || {
+            self.error(
+                "the energy must rise on both sides of the settled corner",
+                "E0843",
+            )
+        };
+        let turn = self.max_turn(ramp.base, x, axis).ok_or_else(ambiguous)?;
+        let [forward, back] = self
+            .room(ramp.base, x, axis, HESSIAN_FD / turn.max(1.))
+            .ok_or_else(ambiguous)?;
+        for step in [forward, -back] {
+            let sign = step.signum();
+            let change: f64 = axis
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let by = v * sign;
+                    by * if by < 0. {
+                        left.balance[i]
+                    } else {
+                        right.balance[i]
+                    }
+                })
+                .sum();
+            if change > EQUILIBRIUM_TOL * right.scale.max(left.scale) {
+                continue;
+            }
+            if change < -EQUILIBRIUM_TOL * right.scale.max(left.scale) || step == 0. {
+                return Err(ambiguous());
+            }
+            let mut trial = x.to_vec();
+            add_scaled(&mut trial, axis, step);
+            let sample = self.sample(ramp.base, &trial).ok_or_else(ambiguous)?;
+            let diff = self
+                .difference_beside(ramp.base, &trial, &sample, step < 0.)
+                .ok_or_else(ambiguous)?;
+            let system =
+                System::new(&sample, &diff, working, &diff.gradient, true).ok_or_else(ambiguous)?;
+            if dot(&system.balance, axis) * sign <= 0. {
+                return Err(ambiguous());
+            }
+        }
+        Ok(())
+    }
+
     fn stability(
         &self,
         ramp: &Ramp<'_>,
@@ -2665,18 +2767,18 @@ impl Model<'_> {
         base_sample: &Sample,
         diff: &Linearization,
         system: &System<'_>,
+        tangent: &[Vec<f64>],
     ) -> Result<(Stability, usize, Undecided), Diagnostic> {
         let ambiguous = |why| self.error(why, "E0843");
         // Positive reaction gives positive first variation for a separating
         // direction. The remaining critical space needs positive curvature.
         // Include weak contacts only for the unilateral feasibility tests.
-        let tangent = critical_tangent(diff, system);
         if tangent.is_empty() {
             return Ok((Stability::StrictMinimum, 0, Undecided::default()));
         }
-        self.check_branch_rank(ramp, (x, base_sample, diff), &tangent, system)?;
+        self.check_branch_rank(ramp, (x, base_sample, diff), tangent, system)?;
         let reduced = self
-            .reduced_hessian(ramp, (x, base_sample), system, &tangent)
+            .reduced_hessian(ramp, (x, base_sample), system, tangent)
             .ok_or_else(|| {
                 ambiguous("could not determine the second variation at the settled pose")
             })?;
@@ -2852,14 +2954,17 @@ impl Model<'_> {
             None
         };
         let expected = x.len() - tangent.len();
-        let turns: Option<Vec<f64>> = (tangent.iter())
-            .map(|axis| self.max_turn(ramp.base, x, axis))
+        let steps: Option<Vec<_>> = (tangent.iter())
+            .map(|axis| {
+                let turn = self.max_turn(ramp.base, x, axis)?;
+                self.room(ramp.base, x, axis, 0.01 / turn.max(1.0))
+            })
             .collect();
-        let probes: Vec<Vec<f64>> = (tangent.iter().zip(turns.ok_or_else(rank_error)?))
-            .flat_map(|(axis, turn)| {
-                [-0.01, 0.01].map(|step| {
+        let probes: Vec<Vec<f64>> = (tangent.iter().zip(steps.ok_or_else(rank_error)?))
+            .flat_map(|(axis, [forward, back])| {
+                [-back, forward].map(|step| {
                     let mut trial = x.to_vec();
-                    add_scaled(&mut trial, axis, step / turn.max(1.0));
+                    add_scaled(&mut trial, axis, step);
                     trial
                 })
             })
@@ -2913,8 +3018,11 @@ impl Model<'_> {
         let steps = [-0.1, -0.01, 0.01, 0.1];
         let input = steps.into_iter().filter(|_| rate > 1.0);
         for step in steps.map(|s| s / rate).into_iter().chain(input) {
+            let [forward, back] = self
+                .room(ramp.base, x, mode, step.abs())
+                .ok_or_else(ambiguous)?;
             let mut q = x.to_vec();
-            add_scaled(&mut q, mode, step);
+            add_scaled(&mut q, mode, if step > 0. { forward } else { -back });
             let trial = self
                 .sample_near(ramp.base, &q, (x, base))
                 .ok_or_else(ambiguous)?;
@@ -2953,6 +3061,122 @@ impl Model<'_> {
         Ok(())
     }
 
+    /// In mm per mm of the independent rail. Each translation by itself is affine.
+    fn coupled_axial_bounds(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        sample: &Sample,
+        touching: &[bool],
+        i: usize,
+        unique: bool,
+    ) -> Option<ReactionBounds> {
+        if self.walk.carried_by()[0] {
+            return None;
+        }
+        let point = Interval::point;
+        let symmetric = |r: f64| Interval { lo: -r, hi: r };
+        let mut q = self.expand(ramp.base, x)?;
+        let drive = self.walk.motion(0)?;
+        let radius = 32. * GAP_TOL;
+        let mut rates = BTreeMap::from([(
+            drive,
+            (point(*drive.get(&q)?) + symmetric(radius), point(1.)),
+        )]);
+        for c in self
+            .design
+            .couples
+            .iter()
+            .filter(|c| self.needed.contains(&c.follower))
+        {
+            let Some(&(range, rate)) = rates.get(&c.leader) else {
+                continue;
+            };
+            let b = c.law.bounds(range.lo, range.hi)?;
+            let at = *c.leader.get(&q)?;
+            let slope = b
+                .slope
+                .hull(point(c.law.derivative(at, true)?.0))
+                .hull(point(c.law.derivative(at, false)?.0));
+            rates.insert(c.follower, (b.value, rate * slope));
+        }
+        let mut gaps = vec![point(0.); sample.gaps.len()];
+        let mut lengths = vec![point(0.); sample.lengths.len()];
+        let mut work = point(0.);
+        let scale = |s: &Sample| {
+            s.placements
+                .iter()
+                .flatten()
+                .chain(s.stops.iter().flatten())
+                .chain(&s.loads)
+                .map(|f| inf_norm(&f.trans))
+                .chain(s.lengths.iter().map(|g| g.length.abs()))
+                .fold(1., f64::max)
+        };
+        for m in std::iter::once(&drive).chain(
+            self.walk
+                .followers
+                .iter()
+                .filter(|m| self.needed.contains(m)),
+        ) {
+            if m.component != 0
+                || !matches!(
+                    self.design.mech_joints.get(m.joint)?.kind,
+                    MechKind::Rail | MechKind::Slide
+                )
+            {
+                return None;
+            }
+            let rate = rates.get(m)?.1;
+            let v = *m.get(&q)?;
+            *m.get_mut(&mut q)? = v + 1.;
+            let moved = self.geometry(&q, x)?;
+            *m.get_mut(&mut q)? = v;
+            let error = 128. * f64::EPSILON * scale(sample).max(scale(&moved)).max(v.abs());
+            if error >= 1e-7 || !rate.finite() {
+                return None;
+            }
+            let change = |delta| (point(delta) + symmetric(error)) * rate;
+            for ((g, a), b) in gaps.iter_mut().zip(&sample.gaps).zip(&moved.gaps) {
+                *g = *g + change(b - a);
+            }
+            for ((l, a), b) in lengths.iter_mut().zip(&sample.lengths).zip(&moved.lengths) {
+                *l = *l + change(b.length - a.length);
+            }
+            for ((load, a), b) in self.loads.iter().zip(&sample.loads).zip(&moved.loads) {
+                for (d, force) in sub(b.trans, a.trans).into_iter().zip(load.spec.force) {
+                    work = work + change(d) * point(force);
+                }
+            }
+        }
+        let slope = *gaps.get(i)?;
+        if !slope.finite()
+            || gaps
+                .iter()
+                .zip(touching)
+                .any(|(&s, &on)| on && (s * slope).lo <= 0.)
+        {
+            return None;
+        }
+        let dq = symmetric(GAP_TOL + sample.gaps.get(i)?.abs()) / slope;
+        if !dq.finite() || dq.abs_max() >= radius {
+            return None;
+        }
+        for ((s, at), rate) in self.springs.iter().zip(&sample.lengths).zip(lengths) {
+            let SpringKind::Compression(coil) = s.kind else {
+                return None;
+            };
+            let length = point(at.length) + dq * rate;
+            let force = |l| point(coil.force(l).max(0.));
+            work = work + rate * force(length.lo).hull(force(length.hi));
+        }
+        let reaction = -work / slope;
+        reaction.finite().then_some(ReactionBounds {
+            lower: if unique { reaction.lo.max(0.) } else { 0. },
+            upper: Some(reaction.hi.max(0.)),
+        })
+    }
+
     /// The one-coordinate prismatic case is affine in the placements and
     /// stop gaps. The spring law is monotone and piecewise linear. Bound the
     /// scalar balance over the contact residual's positional uncertainty.
@@ -2977,6 +3201,9 @@ impl Model<'_> {
                 .is_some_and(|j| matches!(j.kind, MechKind::Rail | MechKind::Slide))
         {
             return None;
+        }
+        if self.walk.geared() {
+            return self.coupled_axial_bounds(ramp, x, sample, touching, i, unique);
         }
         let sample_at = |travel| {
             let mut probe = vec![0.0; x.len()];

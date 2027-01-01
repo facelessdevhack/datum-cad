@@ -290,3 +290,13 @@ fn a_turn_is_counted_as_the_source_does() {
         }
     }
 }
+
+#[test]
+fn the_drive_covers_only_the_visited_range() {
+    // At 0, 1, 0 mm the greatest visited displacement is 1 mm in either direction.
+    for sign in [-1., 1.] {
+        let travel = Travel::of(&[0., sign, 0.]).expect("three poses");
+        assert!(travel.covers((sign.min(0.), sign.max(0.))));
+        assert!(!travel.covers((2. * sign.min(0.), 2. * sign.max(0.))));
+    }
+}

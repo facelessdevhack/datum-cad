@@ -1921,7 +1921,8 @@ zero within 1e-6 mm or radians. Offset the law to match the drawn pose.
 A follower has an `at`, another leader, or a gear or rack already driving it.
 A cycle can also pass through a train. A rail tied by a rack cannot be a
 `couple` follower. Remove the conflicting declaration at the second location.
-To turn the pinion with a couple, leave its rack free to follow.
+To turn the pinion with a couple, leave its rack free to follow. To drive a
+gear pair from another joint, leave the other shaft free.
 
 #### E0648 — redundant motion ratio (mechanism)
 The gears already impose this ratio within 1e-9. Remove the `couple` and keep
@@ -3845,7 +3846,8 @@ Statics carries a load through gears, racks and `couple`s by virtual work: a for
 a follower counts with the rate at which its drive moves it, the slope of the ratio,
 table or function at that position. A load can go through several of them in a row. At a
 corner of a table or a joint of a path there are two answers, one from either side.
-At a corner of a function the force is unknown and refused.
+At a corner of a function the force through it is unknown. Statics refuses
+when it needs that slope for a load, a constraint or a requested effort.
 It refuses a linkage loop that constrains a gear or rack joint, a `couple` with a motion
 that closes a loop, and an extra hold on a follower. A second
 coaxial pivot or round slide between the same rigid bodies leaves the shaft
@@ -3870,7 +3872,8 @@ range, simplify the mechanism, or prescribe the driver.
 #### E0843 — ambiguous or unstable spring equilibrium
 
 The closure rank changes along the settled branch, or a passive coupled mode
-has negative or unresolved restoring curvature at the equilibrium.
+has negative or unresolved restoring curvature at the equilibrium. At a free
+corner the energy must rise on both sides.
 
 **Fix:** stabilize the mechanism or prescribe the ambiguous driver.
 
