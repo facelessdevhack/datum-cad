@@ -13534,6 +13534,16 @@ bool brep_put_surface(rust::Vec<double>& out, Handle(Geom_Surface) s, const Topo
     Handle(Geom_RectangularTrimmedSurface) box =
         new Geom_RectangularTrimmedSurface(s, u0, u1, v0, v1);
     bs = GeomConvert::SurfaceToBSplineSurface(box);
+    // What is cut out of a Bézier curve comes out over [0, 1].
+    const double first = bs->UKnot(1), last = bs->UKnot(bs->NbUKnots());
+    if (preserved &&
+        std::max(std::abs(first - u0), std::abs(last - u1)) > Precision::PConfusion()) {
+      TColStd_Array1OfReal k(1, bs->NbUKnots());
+      for (Standard_Integer i = 1; i <= k.Upper(); ++i) {
+        k(i) = u0 + (bs->UKnot(i) - first) * (u1 - u0) / (last - first);
+      }
+      bs->SetUKnots(k);
+    }
   }
   if (bs.IsNull()) {
     brep_unsupported("a face lies on a " + brep_surface_name(s) +

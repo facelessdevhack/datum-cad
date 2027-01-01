@@ -34,6 +34,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **A load on the pinion of a rack is no longer lost** (#699): it moves the carriage.
 - A spring or stop result that differs between poses is printed in full each time, not shortened to the first one.
+- A gear whose flanks are cut off along their curve (by a turned-down tip, for example) is a valid body again where
+  datum passes the exact shape on: bodies for Fusion and the Python B-rep. The edges of such a face did not fit its surface.
 
 ## [0.56.0.0] - 2027-01-01
 
