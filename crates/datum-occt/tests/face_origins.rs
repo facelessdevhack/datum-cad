@@ -108,11 +108,11 @@ census! {
         Faces(&[(4, "BSpline", "placed_loft"), (2, "Plane", "placed_loft")]);
     ShapeKind::Gear { .. } => gear, NONE,
         "emit spur_gear(2mm, 12, 20deg, 6mm);",
-        Faces(&[(446, "Plane", "gear")]);
+        Faces(&[(2, "Plane", "gear"), (24,"Cylinder","gear"),(48,"Extrusion","gear")]);
     ShapeKind::RingGear { .. } => ring_gear, NONE,
         "emit ring_gear(2mm, 12, 20deg, 6mm, 36mm);",
-        // Each tooth and its space: 2 flanks of 14 flats, 4 at the roots, 3 on the tip.
-        Faces(&[(1, "Cylinder", "ring_gear"), (2 + 12 * 35, "Plane", "ring_gear")]);
+        // Root rounds, tip and root lands, and two half-cylinders at the rim.
+        Faces(&[(50, "Cylinder", "ring_gear"), (2, "Plane", "ring_gear"),(48,"Extrusion","ring_gear")]);
     ShapeKind::Worm { .. } => worm, NONE,
         "emit worm(1mm, 1, 20deg, 3mm, 5deg);",
         // Both flanks in 6 pieces, on each half turn it reaches into. The top of the thread and the core are true
@@ -120,8 +120,8 @@ census! {
         Faces(&[(3 * 2 * 6, "BSpline", "worm"), (5, "Cylinder", "worm"), (2, "Plane", "worm")]);
     ShapeKind::BevelGear { .. } => bevel_gear, NONE,
         "emit bevel_gear(2mm, 12, 20deg, 5mm, 45deg);",
-        // Each tooth: 2 flanks of 14 flats and one more below the base cone, 4 on the tip, 3 at the roots, both ends.
-        Faces(&[(2 + 12 * (2 * 15 + 4 + 3 + 2), "Plane", "bevel_gear")]);
+        // Two fitted curves and a radial extension per side, two conical lands and both end planes.
+        Faces(&[(26, "Plane", "bevel_gear"),(24,"Cone","bevel_gear"),(72,"BSpline","bevel_gear")]);
     ShapeKind::SurfacePatch { .. } => surface_patch, NONE,
         "emit \
          thicken(surface_patch([[(0mm,0mm,0mm),(10mm,0mm,0mm)],[(0mm,8mm,0mm),(10mm,8mm,2mm)]]), \

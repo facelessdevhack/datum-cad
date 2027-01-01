@@ -1,4 +1,4 @@
-//! Sweeps, lofts, threads and gears.
+//! Sweeps, lofts, and threads.
 //!
 //! * [`spine`]: the spline through the points of a path, what is up along it, and the profile.
 //! * [`stretch`]: the walls along a piece of a spine, and the solid inside all of them.
@@ -17,11 +17,11 @@ mod stretch;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use occt_brepbuilder::{MakeEdge, MakePolygon};
+use occt_brepbuilder::MakeEdge;
 use occt_brepfill::api::ThruSections;
 use occt_gce::gc::MakeArcOfCircle;
 use occt_geom::{Curve, GeomCurve};
-use occt_gp::{gp, Pnt, Trsf, Vec3};
+use occt_gp::{Pnt, Trsf, Vec3};
 use occt_parallel::work;
 use occt_topo::brep::tool::pnt;
 use occt_topo::{Explorer, Shape, ShapeEnum, Vertex, Wire};
@@ -35,10 +35,10 @@ use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Failure, Result};
 use crate::history::FaceHist;
 use crate::primitives::{
-    closed_solid, finite, positive, require_no_crossing, require_no_known_crossing,
-    require_right_side_out, require_volume,
+    closed_solid, positive, require_no_crossing, require_no_known_crossing, require_right_side_out,
+    require_volume,
 };
-use crate::profiles::{drawn, flat_face, section_face};
+use crate::profiles::section_face;
 use crate::transforms::transformed;
 use crate::volumes::signed_volume;
 
@@ -135,53 +135,6 @@ fn along_screw(face: &Shape, height: f64, twist: f64) -> Answer<Shape> {
 }
 
 impl OcctCtx {
-    /// A closed polygon (x and y each) drawn up along Z, turned by `twist` (rad) in all on the way.
-    pub fn gear_prism(&mut self, pts: &[f64], height: f64, twist: f64) -> Result<usize> {
-        called("gear_prism", || {
-            let (corners, []) = pts.as_chunks::<2>() else {
-                fail!("profile needs at least 3 (x, y) points");
-            };
-            if corners.len() < 3 {
-                fail!("profile needs at least 3 (x, y) points");
-            }
-            if !positive(&[height]) || !twist.is_finite() {
-                fail!("height must be positive and finite, twist finite");
-            }
-            if !finite(pts) {
-                fail!("non-finite profile point");
-            }
-            let corners: Vec<Pnt> = corners.iter().map(|&[x, y]| Pnt::new(x, y, 0.0)).collect();
-            let polygon = MakePolygon::from_points(&corners, true)?;
-            if !polygon.is_done() {
-                fail!("could not build the profile wire");
-            }
-            let outline = polygon.wire()?;
-            if twist.abs() < 1e-9 {
-                let solid = drawn(&flat_face(outline)?, [0.0, 0.0, height])?;
-                return self.push(solid, FaceHist::New);
-            }
-            // Flat patches between copies about 7 degrees apart. (`GearTeeth::check_twist` allows as many.)
-            if twist.abs() > 5120.0 * 0.12 {
-                fail!("a twist of {twist} rad takes more than 5120 copies of the outline");
-            }
-            let steps = ((twist.abs() / 0.12).ceil() as usize).max(2);
-            let mut loft = ThruSections::new(true, true, 1e-6);
-            // The sections are copies of one wire: their edges match one by one, and are not to be matched anew.
-            loft.check_compatibility(false);
-            for k in 0..=steps {
-                work::tick();
-                let part = k as f64 / steps as f64;
-                let rise = Trsf::translation(&Vec3::new(0.0, 0.0, height * part));
-                let turn = Trsf::rotation(&gp::OZ, twist * part);
-                let section = transformed(outline, &rise.multiplied(&turn))?;
-                loft.add_wire(&Wire::from_shape_unchecked(section));
-            }
-            let solid = lofted(&mut loft)?;
-            require_right_side_out(signed_volume(&solid)?, "the solid")?;
-            self.push(solid, FaceHist::New)
-        })
-    }
-
     /// Face `h` swept along an arc (`kind` 0: `radius`, `angle`), a helix (`kind` 1: `radius`,
     /// `pitch`, `turns`) or, lying across the Z axis, along a screw (`kind` 2: `pitch` the height, `angle` the
     /// turn). Along a helix the profile stays in the plane through the axis, so a V makes a true thread. (`path_pts` are points on the path, which the numbers give exactly.)

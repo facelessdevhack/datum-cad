@@ -62,6 +62,14 @@ pub(crate) fn mesh_coarsely(s: &Shape, deflection: f64) -> Answer<()> {
     meshed(s, given, deflection)
 }
 
+/// Edge partitions for straight tooth strips. The completed faces are
+/// checked by the same deflection and closure tests as every other mesh.
+pub(crate) fn tooth_edges(s: &Shape, deflection: f64, told: f64) -> Answer<()> {
+    let mut params = asked(deflection);
+    params.control_surface_deflection = false;
+    meshed(s, params, told)
+}
+
 fn meshed(s: &Shape, parameters: Parameters, told: f64) -> Answer<()> {
     match IncrementalMesh::perform(s, parameters) {
         Ok(_) => Ok(()),
@@ -222,7 +230,7 @@ impl MeshedFace {
     }
 
     /// The sides of triangles that lie on an edge, sorted.
-    fn lines_of_edges(&self) -> Vec<Side> {
+    pub(crate) fn lines_of_edges(&self) -> Vec<Side> {
         if let Some(known) = &self.on_edges {
             return known.clone();
         }

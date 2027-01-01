@@ -102,7 +102,7 @@ impl Laid {
             stations: laid.teeth,
             half_gap: PI * m / 4.0 + 0.5 * drive.rack_backlash,
             lean: drive.pressure_angle.tan(),
-            height: [-1.25 * m, m],
+            height: [-crate::gear::smooth::rack_depth(m, drive.pressure_angle), m],
             width: drive.rack_width,
         };
         let stations = laid.gap_stations.array_windows::<2>();

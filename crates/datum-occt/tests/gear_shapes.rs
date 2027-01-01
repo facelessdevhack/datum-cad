@@ -100,54 +100,50 @@ fn a_helical_gear_is_thinned_like_a_spur_gear() {
     );
 }
 
-// Value: protects=a long helical gear has the volume of its section, however far its teeth turn (#702: 3.7 % were missing);
-// fails_when=the number of turned copies that it is drawn from stops growing with the twist; why_new=the cap was
-// 64 copies without a word; seam=the kernel's volume; no_claim=the flats between two copies 0.12 rad apart, which take
-// 0.12² / 6 of the section
+// #702. Integrate the rolled rack as angular slices of area 2 r ψ(r) dr
+// per tooth outside a disc of radius 3.75 mm. Twisting conserves this area.
 #[test]
 fn a_helical_gear_does_not_get_thinner_the_further_its_teeth_turn() {
     // The section with the exact involute, integrated outside of datum.
     for (gear, section, width) in [
         (
             "helical_gear(1mm, 10, 20deg, 150mm, 45deg)",
-            74.487699,
+            75.429068,
             150.0,
         ),
         (
             "helical_gear(1mm, 10, 20deg, 60mm, -45deg)",
-            74.487699,
+            75.429068,
             60.0,
         ),
     ] {
         let shapes = format!("    let g = {gear};\n    emit g;");
         let got = measured(&shapes, &["volume(g) >= 1mm * 1mm * 1mm"])[0] / (section * width);
-        assert!((0.9965..1.0).contains(&got), "{gear}: {got}");
+        assert!((got - 1.0).abs() < 0.0005, "{gear}: {got}");
     }
 }
 
-// Value: protects=a ring gear is the textbook's internal gear: volume (from the exact involute, integrated outside of
-// datum), teeth on the pitch circle, tips 1 module inside it, roots 1.25 outside; fails_when=the outline of the
-// opening is that of an outer gear, thinning makes its teeth thicker, or a small ring gets teeth below its base circle;
-// why_new=`ring_gear` is new; seam=the kernel's volume and distance; no_claim=how it meshes (below)
+// Integrate 2 r ψ(r) dr per opening above the shortened tip disc.
+// On the involute ψ = ψ(base) − inv(acos(base/r)). On the fillet, add
+// acos((r² + C² − ρ²)/(2rC)) to the centre angle, C = R + 1.25m − ρ.
 #[test]
 fn a_ring_gear_has_the_teeth_of_the_textbook() {
     for (gear, volume) in [
-        ("ring_gear(1mm, 60, 20deg, 6mm, 72mm)", 7413.135),
+        ("ring_gear(1mm, 60, 20deg, 6mm, 72mm)", 7369.171635),
         (
             "ring_gear(1mm, 60, 20deg, 6mm, 72mm, 0deg, 0.2mm)",
-            7250.460,
+            7215.556659,
         ),
-        // Its tips stand on the base circle, 14.095 mm from the axis and not 14.
-        ("ring_gear(1mm, 30, 20deg, 6mm, 40mm)", 3263.956),
+        ("ring_gear(1mm, 30, 20deg, 6mm, 40mm)", 3230.884893),
         (
             "ring_gear(1.5mm, 24, 25deg, 5mm, 50mm, 0deg, 0.1mm)",
-            4674.486,
+            4638.807083,
         ),
     ] {
         let shapes = format!("    let r = {gear};\n    emit r;");
         let got = measured(&shapes, &["volume(r) >= 1mm * 1mm * 1mm"])[0];
         assert!(
-            (volume - 1.0..=volume + 1e-3).contains(&got),
+            (got - volume).abs() < 0.5,
             "{gear}: {got}, right is {volume}"
         );
     }
@@ -167,7 +163,10 @@ fn a_ring_gear_has_the_teeth_of_the_textbook() {
         shapes,
         &["clearance(r, core) >= 0mm", "clearance(r, finger) >= 0mm"],
     );
-    for (got, right) in got.into_iter().zip([29.0 - 28.9, 31.25 - 31.2]) {
+    for (got, right) in got
+        .into_iter()
+        .zip([29.129882 - 28.9, 31.25 - 31.2_f64.hypot(0.01)])
+    {
         assert!(
             (-1e-6..2e-3).contains(&(got - right)),
             "{got}, right is {right}"
@@ -217,10 +216,7 @@ fn a_planet_rolls_in_the_ring_with_the_play_of_both() {
             &planet(more[0]),
             18,
         ) {
-            assert!(
-                (-1e-4..3e-3).contains(&(gap - right)),
-                "{gap}, right is {right}"
-            );
+            assert!((gap - right).abs() < 0.001, "{gap}, right is {right}");
         }
     }
 }
@@ -237,10 +233,7 @@ fn a_helical_planet_has_the_hand_of_its_ring() {
     let on_base = (20f64.to_radians().tan() * 20f64.to_radians().cos()).atan();
     let right = 0.05 * 20f64.to_radians().cos() * on_base.cos();
     for gap in in_the_ring("clearance(a, b) >= 0mm", ring, &planet("20deg"), 18) {
-        assert!(
-            (-1e-3..2e-2).contains(&(gap - right)),
-            "{gap}, right is {right}"
-        );
+        assert!((gap - right).abs() < 0.001, "{gap}, right is {right}");
     }
     for common in in_the_ring("interference(a, b) <= 1.0", ring, &planet("-20deg"), 18) {
         assert!(common > 1.0, "{common}");
@@ -276,14 +269,14 @@ fn connect_puts_ring_planet_and_sun_into_each_other() {
         let got = report.results.iter().map(|r| r.measured.expect(&r.detail));
         got.collect::<Vec<_>>()
     };
-    // The play of two teeth thinned by 0.1 mm; the ring's tips 29 mm from the axis, the sun's 13 mm.
+    // The play of two teeth thinned by 0.1 mm; the ring's tips 29.129882 mm from the axis, the sun's 13 mm.
     let play = 0.1 * 20f64.to_radians().cos();
     for order in [
         "connect(mesh(ring), mesh(planet)); connect(mesh(planet), mesh(sun)); emit assembly(ring, planet, sun);",
         "connect(mesh(planet), mesh(ring)); connect(mesh(sun), mesh(planet)); emit assembly(planet, ring, sun);",
     ] {
         let got = machine(order);
-        for (got, right) in got.into_iter().zip([play, play, 16.0]) {
+        for (got, right) in got.into_iter().zip([play, play, 16.129882]) {
             assert!((got - right).abs() < 5e-3, "{order}: {got}, right is {right}");
         }
     }
@@ -397,10 +390,9 @@ fn a_worm_turns_the_helical_gear_of_its_lead_angle() {
         (4.0, 20.0, &[0.0, 0.25, 0.5, 0.75][..]),
         (1.0, -5.0, &[0.25][..]),
     ] {
-        // (The flats of the wheel take from its teeth.)
         for gap in worm_drive("clearance(a, b) >= 0mm", starts, lead, 1.0, places) {
             assert!(
-                (-1e-4..3e-3).contains(&(gap - right(lead))),
+                (gap - right(lead)).abs() < 0.001,
                 "{lead}°: {gap}, right is {}",
                 right(lead)
             );
@@ -432,9 +424,8 @@ fn a_bevel_gear_has_the_teeth_of_the_textbook() {
     ] {
         let shapes = format!("    let g = {gear};\n    emit g;");
         let got = measured(&shapes, &["volume(g) >= 1mm * 1mm * 1mm"])[0];
-        // (The flats of the teeth lie inside.)
         assert!(
-            (-5e-4..0.0).contains(&(got / volume - 1.0)),
+            (got / volume - 1.0).abs() < 1e-4,
             "{gear}: {got}, right is {volume}"
         );
     }

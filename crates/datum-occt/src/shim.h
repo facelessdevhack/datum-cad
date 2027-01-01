@@ -257,12 +257,6 @@ struct OcctCtx {
   // fine); a kernel failure or an invalid / empty result.
   std::size_t revolve_profile(std::size_t h, double ax, double ay, double dx, double dy,
                               double angle);
-  // A gear (or any prismatic solid): extrude a closed 2D profile polygon (given as
-  // flat [x0,y0,x1,y1,...] in the z=0 plane) by `height` along +Z. A non-zero
-  // `twist` (radians, total over the height) produces a HELICAL solid by lofting
-  // progressively rotated copies of the profile; zero twist is a straight prism.
-  std::size_t gear_prism(rust::Slice<const double> pts, double height, double twist);
-
   // Booleans.
   std::size_t cut(std::size_t a, std::size_t b);
   // Boolean intersection a ∩ b (BRepAlgoAPI_Common), REQUIRING IsDone + a non-null

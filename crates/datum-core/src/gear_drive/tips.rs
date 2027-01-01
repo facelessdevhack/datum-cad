@@ -41,6 +41,8 @@ pub(crate) struct Body {
     z: [f64; 2],
     /// By height and tooth, each from half a pitch before its middle to half a pitch behind it, taken back to height 0.
     out: Vec<Vec<[f32; ANGLES]>>,
+    /// Transverse envelope over all heights where the root turns back.
+    undercut: Option<crate::gear::roll::Outline>,
 }
 
 impl Body {
@@ -49,6 +51,7 @@ impl Body {
         Body {
             z,
             out: vec![teeth; SLABS],
+            undercut: None,
         }
     }
 
@@ -82,6 +85,18 @@ impl Body {
         let Some(z) = z else {
             return body;
         };
+        if gear.worm.is_none()
+            && crate::gear::smooth::Flank::new(gear.form).is_ok_and(|f| f.undercut())
+        {
+            let room = super::section::Room {
+                heights: z,
+                radii: [
+                    (gear.pitch_radius() - 2.0 * gear.module).max(0.0),
+                    f64::INFINITY,
+                ],
+            };
+            body.undercut = Some(super::section::outline(gear, mesh, at, &room));
+        }
         let corners: Vec<[f64; 5]> = (mesh.positions.iter())
             .map(|p| own.apply(*p))
             .map(|[x, y, h]| [0.0, 0.0, h, x, y])
@@ -132,6 +147,7 @@ impl Body {
         Body {
             z: self.z,
             out: self.out.iter().map(all).collect(),
+            undercut: self.undercut.clone(),
         }
     }
 
@@ -186,7 +202,7 @@ fn edge(gear: &Gear, teeth: &mut [[f32; ANGLES]], [p, q]: [[f64; 3]; 2]) {
     let polar = |t: f64| {
         let [x, y, z] = [0, 1, 2].map(|i| p[i] + t * (q[i] - p[i]));
         let section = gear.section(z);
-        [y.atan2(x) - section.turn, x.hypot(y) / section.scale]
+        [y.atan2(x) - section.turn, x.hypot(y)]
     };
     // Straight in the part, bent when the teeth are taken back: in steps of a small turn.
     let round =
@@ -331,6 +347,9 @@ impl Rolling {
                 let out = &body[number.rem_euclid(body.len() as i64) as usize];
                 let part = ((on - tooth + 0.5) * ANGLES as f64) as usize;
                 f64::from(out[part.min(ANGLES - 1)]) > point.r + NEAR_MM
+                    && bodies[mate].undercut.as_ref().is_none_or(|outline| {
+                        outline.at_any_tooth((on - tooth) * TAU / self.teeth[mate], point.r)
+                    })
             };
             if !(there(on - deep) && there(on + deep)) {
                 continue;
@@ -386,14 +405,6 @@ impl Rolling {
             most = most.max(gone);
         }
         Ok(2.0 * self.half * most as f64 / CELLS as f64)
-    }
-}
-
-impl Gear {
-    /// Half of the angle (rad) of a tooth at the radius `r`.
-    fn half_at(&self, r: f64) -> f64 {
-        let here = (self.radii().base / r).min(1.0).acos();
-        self.half_at_base() - (here.tan() - here)
     }
 }
 
@@ -462,7 +473,7 @@ impl GearDrive {
                     for j in -across..=across {
                         let on = half * j as f64 / across as f64;
                         let s = rate * (angle - on - gear.section(z).turn - repair);
-                        let r = near / section.scale;
+                        let r = near;
                         let angle = y.atan2(x) - section.turn;
                         // (Most points have nothing beside them, wherever in the play the gears stand.)
                         let ends = [-rolling.half, rolling.half]

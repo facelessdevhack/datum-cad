@@ -11,7 +11,7 @@ use crate::assembly::Transform;
 use crate::collide::{cross, dot, sub};
 use crate::gear::bevel::BevelGear;
 use crate::gear::worm::Worm;
-use crate::gear::{AnyGear, GearRadii, GearTeeth, Section};
+use crate::gear::{AnyGear, GearRadii, GearTeeth};
 use crate::ir::ShapeId;
 use crate::span::Span;
 
@@ -154,23 +154,12 @@ impl Gear {
         }
     }
 
-    /// [`GearTeeth::section`]. (That of a worm turns evenly, and is as large everywhere.)
-    pub fn section(&self, z: f64) -> Section {
-        match self.worm {
-            Some(_) => Section {
-                scale: 1.0,
-                turn: self.turn_per_mm() * z,
-            },
-            None => self.form.section(z),
-        }
-    }
-
-    /// [`GearTeeth::stands_back`]. (A worm is not built of flats.)
-    pub fn stands_back(&self) -> f64 {
+    /// Allowance for the fitted flank, measured across the tooth in mm.
+    pub fn fit_error(&self) -> f64 {
         if let Some(b) = self.bevel {
-            return b.flats() * b.pressure_angle.cos();
+            return b.fit_error() * b.pressure_angle.cos();
         }
-        self.worm.map_or(self.form.stands_back(), |_| 0.0)
+        self.worm.map_or(self.module, |w| w.module) * 0.0005
     }
 
     pub fn pitch_radius(&self) -> f64 {

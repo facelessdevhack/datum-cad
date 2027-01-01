@@ -41,14 +41,6 @@ impl GeometryBackend for Describing {
     fn box3(&mut self, x: f64, y: f64, z: f64) -> GeometryResult<Handle> {
         self.0.box3(x, y, z)
     }
-    fn gear_prism(
-        &mut self,
-        profile: &[(f64, f64)],
-        width: f64,
-        twist: f64,
-    ) -> GeometryResult<Handle> {
-        self.0.gear_prism(profile, width, twist)
-    }
     fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle> {
         self.0.cut(a, b)
     }

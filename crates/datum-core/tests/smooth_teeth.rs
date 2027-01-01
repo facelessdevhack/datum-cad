@@ -160,17 +160,19 @@ fn nearest(at: impl Fn(f64) -> Point, p: Point) -> (f64, f64) {
     (t, dist(at(t), p))
 }
 
-fn check_fit(f: &Flank, curves: &[[Point; 4]], at: fn(&Flank, f64) -> Sample) -> f64 {
+fn check_fit(f: &Flank, curves: &[[Point; 4]], angle: f64, at: fn(&Flank, f64) -> Sample) -> f64 {
     let mut worst = 0.0_f64;
     let mut from = 0.0;
-    for poles in curves {
+    let (s, c) = angle.sin_cos();
+    for original in curves {
+        let poles = original.map(|(x, y)| (x * c - y * s, y * c + x * s));
         let (to, error) = nearest(|t| at(f, t).point, poles[3]);
         assert!(error < 1e-7);
         assert!(dist(poles[0], at(f, from).point) < 1e-7);
         assert!(dist(unit(poles[0], poles[1]), at(f, from).tangent) < 1e-7);
         assert!(dist(unit(poles[2], poles[3]), at(f, to).tangent) < 1e-7);
         let exact = |u| at(f, from + (to - from) * u).point;
-        let drawn = |u| cubic(*poles, u);
+        let drawn = |u| cubic(*original, u);
         for k in 0..=128 {
             let t = f64::from(k) / 128.0;
             worst = worst
@@ -222,13 +224,19 @@ fn kernel_curves_follow_both_parts() {
             }
             assert_eq!(arcs, 2);
             assert!((2..=3).contains(&flank.len()));
+            let angle = |p: Point| p.1.atan2(p.0);
+            let inset = angle(f.involute(0.0).point) - angle(flank[0][0]);
             let end = flank
                 .iter()
-                .position(|p| dist(p[3], f.involute(1.0).point) < 1e-9)
+                .position(|p| {
+                    (p[3].0.hypot(p[3].1) - f.involute(1.0).point.0.hypot(f.involute(1.0).point.1))
+                        .abs()
+                        < 1e-9
+                })
                 .expect("join")
                 + 1;
-            let involute = check_fit(&f, &flank[..end], Flank::involute);
-            let root = check_fit(&f, &flank[end..], Flank::trochoid);
+            let involute = check_fit(&f, &flank[..end], inset, Flank::involute);
+            let root = check_fit(&f, &flank[end..], inset, Flank::trochoid);
             worst = worst.max(involute).max(root);
             assert!(worst < 0.0005, "{g:?}: involute {involute}, root {root}");
         }
@@ -328,8 +336,13 @@ fn every_tooth_count_fits_in_three_curves() {
             match smooth::section(g) {
                 Ok(a) => {
                     let count = a.outer.vertices.len() / teeth as usize;
-                    // At 25 degrees the two rounded rack corners just meet.
-                    let lands = if pressure == 25.0 { 1 } else { 2 };
+                    let lands = a
+                        .outer
+                        .edges()
+                        .take(count)
+                        .filter(|(_, e, _)| matches!(e, Edge::Arc { .. }))
+                        .count();
+                    assert!((1..=2).contains(&lands));
                     assert!((4 + lands..=6 + lands).contains(&count), "{g:?} {count}");
                 }
                 Err(reason) => failures.push((teeth, pressure, reason)),
@@ -342,4 +355,120 @@ fn every_tooth_count_fits_in_three_curves() {
         failures.len(),
         &failures[..failures.len().min(12)]
     );
+}
+
+#[test]
+fn ring_tips_clear_the_entire_rolled_fillet() {
+    // At nominal centre distance the radial circle of each fillet point
+    // intersects the ring tip circle twice. The included angle of the
+    // centres gives both possible rolls, measured along the pitch line.
+    for planet in 12..=40 {
+        let p = gear(planet, 20.0, 0.0);
+        let f = Flank::new(p).expect("planet");
+        let r = f64::from(planet) / 2.0;
+        for teeth in 40..=100 {
+            if teeth <= planet {
+                continue;
+            }
+            let ring = GearTeeth {
+                ring: true,
+                ..gear(teeth, 20.0, 0.0)
+            };
+            let big = f64::from(teeth) / 2.0;
+            let d = big - r;
+            let tip = ring.radii().addendum;
+            let a = 20f64.to_radians();
+            let b = (big * a.cos() / tip).min(1.0).acos();
+            let gap = PI / 4.0 + big * (a.tan() - a - b.tan() + b);
+            for k in 0..=512 {
+                let (x, y) = f.trochoid(f64::from(k) / 512.0).point;
+                let u = x.hypot(y);
+                if u < tip - d || u > tip + d {
+                    continue;
+                }
+                let t = ((tip * tip + d * d - u * u) / (2.0 * d * tip))
+                    .clamp(-1.0, 1.0)
+                    .acos();
+                let seen = (tip * t.sin()).atan2(tip * t.cos() - d);
+                let used = r * y.atan2(x) + (r * seen - big * t).abs();
+                // At either end of the play the rack shifts on the two
+                // members cancel. Thus zero spare here preserves all play.
+                assert!(
+                    used <= gap + 1e-8,
+                    "{planet} in {teeth} loses {} m per side",
+                    used - gap
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn helical_sections_have_the_full_tip_radius() {
+    // #707. A 100 tooth, module 2 gear has 100 + 2 mm tip radius.
+    let g = GearTeeth {
+        module: 2.0,
+        width: 60.0,
+        helix_angle: 20f64.to_radians(),
+        ..gear(100, 20.0, 0.0)
+    };
+    for i in 0..=100 {
+        let z = 0.6 * f64::from(i);
+        let section = g.section(z);
+        assert!((section.scale * g.radii().addendum - 102.0).abs() < 1e-10);
+        assert!((section.turn - z * 20f64.to_radians().tan() / 100.0).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn no_extra_material_on_the_involute_with_zero_backlash() {
+    // At nominal centres the exact involutes touch. A chord or a fit
+    // must not move either gear into its mate. Ring spaces grow instead.
+    for teeth in [8, 10, 12, 17, 18, 23, 24, 40, 60, 100, 200] {
+        for ring in [false, true] {
+            let g = GearTeeth {
+                ring,
+                ..gear(teeth, 20.0, 0.0)
+            };
+            let pitch = f64::from(teeth) / 2.0;
+            let base = pitch * 20f64.to_radians().cos();
+            let top = PI / (2.0 * f64::from(teeth)) + 20f64.to_radians().tan() - 20f64.to_radians();
+            let a = smooth::section(g).expect("gear");
+            for (p, e, q) in a
+                .outer
+                .edges()
+                .take(a.outer.vertices.len() / teeth as usize)
+            {
+                if let Edge::Cubic { first, second } = e {
+                    for i in 0..=200 {
+                        let (x, y) = cubic([p, first, second, q], f64::from(i) / 200.0);
+                        let r = x.hypot(y);
+                        if !ring && r < pitch - 0.25 {
+                            continue;
+                        }
+                        let angle = (base / r).min(1.0).acos();
+                        let excess = r * (y.atan2(x).abs() - top + angle.tan() - angle);
+                        let material = if ring { -excess } else { excess };
+                        assert!(
+                            material < 1e-7,
+                            "{teeth} ring {ring}, r {r}, excess {material}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_screw_is_independent_of_the_old_layer_budget() {
+    // At 45° with pitch radius 5 mm this is 61.6 rad of twist.
+    // 514 sections at 0.12 rad would have needed 5140 tooth copies.
+    for angle in ["45deg", "-45deg"] {
+        let src = format!(
+            "fn main() {{process fdm; emit helical_gear(1mm, 10, 20deg, 308mm, {angle});}}"
+        );
+        let result = datum_core::pipeline::compile(&src);
+        assert!(result.accepted(), "{:?}", result.diagnostics);
+    }
 }

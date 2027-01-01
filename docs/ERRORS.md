@@ -4126,7 +4126,7 @@ disambiguation.
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
 | E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
-| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; helical gears of the wrong hand for each other; a `worm` or a `bevel_gear`, whose shaft is not parallel to its mate’s; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth, more than 10000 or no whole number of them (also in a `GearMesh`) / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / teeth of a `spur_gear` or `helical_gear` that overlap at their roots (many teeth at more than about 33°) / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / teeth that turn too far over the width / a `worm` with more than 12 starts, a lead angle under 0.5°, no core, grooves that close before its roots, too much `backlash` or more than 500 turns of thread / a `bevel_gear` with less than 3 teeth, a cone angle not in 1° to 85°, tips more than 87° from its axis, a `width` of more than 0.9 of its cone distance, spaces that close before the roots or too much `backlash` / `bore_hole has no blank to drill into` |
+| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; helical gears of the wrong hand for each other; a `worm` or a `bevel_gear`, whose shaft is not parallel to its mate’s; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth, more than 10000 or no whole number of them (also in a `GearMesh`) / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / teeth of a `spur_gear` or `helical_gear` that overlap at their roots (many teeth at more than about 33°) / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / a `worm` with more than 12 starts, a lead angle under 0.5°, no core, grooves that close before its roots, too much `backlash` or more than 500 turns of thread / a `bevel_gear` with less than 3 teeth, a cone angle not in 1° to 85°, tips more than 87° from its axis, a `width` of more than 0.9 of its cone distance, spaces that close before the roots or too much `backlash` / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B`; or a `GearMesh` says another module, pressure angle or tooth count than the gear that is drawn in its part | `bore_hole's blank is a construction datum, not a solid` |
 | E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
@@ -4229,14 +4229,14 @@ disambiguation.
 - **`E0408` (check): an ISO fit pair is invalid.** A fit pair like `H7/H7` (two holes) or `g6/g6`
   (two shafts) has no defined interference. **Fix:** pair exactly one hole (uppercase, e.g. `H7`)
   with one shaft (lowercase, e.g. `g6`/`p6`/`s6`).
-- **`E0404` (check / geom): degenerate gear.** A gear with `< 1` tooth or more than 10000, non-positive module/width, or a
+- **`E0404` (check / geom): degenerate gear.** A gear with fewer than three teeth or more than 10000, non-positive module/width, or a
   pressure angle outside `(0°, 85°)`, `a gear has a whole number of teeth, not 30.49` (also of the field `teeth` of a `GearMesh`), or a `backlash` (how much thinner each tooth is, along the pitch
   circle) that is negative, more than half of the tooth (`π · module / 4`) or so much that the teeth end in a
-  point. **Fix:** give a real tooth count (≥ 1; ≥ 8 is the usual
+  point. **Fix:** give a real tooth count (≥ 3, with ≥ 8 the usual
   `require`), positive module/width, a pressure angle like `20deg`, and a `backlash` up to what the error names.
   A `ring_gear` needs an `outer_d` of more than `module · (teeth + 2.5)`, enough teeth (7 at `20deg`) for spaces that are
-  open down to the roots. The teeth of a helical gear or ring turn by no more over its width than the error names: make it
-  narrower, or its helix angle smaller.
+  open down to the roots. A generated flank needs room for a rack corner or a usable involute down to the root.
+  Try a smaller pressure angle if the teeth overlap there.
   A `worm` has 1 to 12 `starts` and a `lead_angle` of 0.5° to 45°. `nothing is left of this worm inside its threads`: its
   pitch radius is `starts · module / (2 · tan(lead_angle))` and must be more than 1.25 modules: a smaller lead angle or
   more starts.
@@ -5094,13 +5094,15 @@ things are refused, each with numbers of which any one is enough:
   of a large gear go into the roots of one with few teeth, or a gear does not fit its ring. Up to 0.002 mm are let pass. **Fix:**
   more `backlash`, or the axes at the distance that the message names; another tooth count; or tips turned down to the radius
   that it names (`intersect` with a cylinder; `cut` one out of a ring gear).
-- `where one gear pushes the other the tips of their teeth meet end on`: a ring gear with too few teeth more than the gear in it (it
-  needs about 9 more). When the ring pushes, the next tip comes on the end of a tooth instead of into the space, and nothing there
-  turns the gears apart. More `backlash` does not help: the flanks that push stand as without any. **Fix:** the tooth count or the
-  tips that the message names.
+- `where one gear pushes the other the tips of their teeth meet end on` means that a planet tip
+  meets the end of a ring tooth away from the line of centres. With 20° teeth at nominal
+  distance, 32 teeth in 40 clear the shortened tips, but 33 in 40 still jam. More
+  `backlash` leaves the loaded flanks in the same position. Use the tooth count or tip
+  radius that the message names.
 
-Tips that only touch before the flanks do are no error: the report says by how much (10 teeth on 20: 0.009 mm), and the driven
-gear is ahead by that at each tooth. Tips count as they are on the finished part, over the width that both gears share and on the
+If a tip pushes a tooth ahead of where its flank would hold it, the report gives the advance.
+The rounded roots clear the tips of a standard 10 and 20 tooth pair at nominal centres.
+Tips count as they are on the finished part, over the width that both gears share and on the
 teeth that come into mesh on the way of the train. Two things are refused although they could work: roots that the finished part
 has deeper than `spur_gear` draws them count as drawn, and a rib on one flank that only passes with the play all on the other side is
 too much.
@@ -5152,14 +5154,10 @@ is in several pieces, or where a `rail` has no range.
 
 The outlines of the finished rack and pinion are rolled past each other as those of two gears are, with one part pushing the other either way:
 
-- `the teeth go … into each other beside the place where their flanks push`: the tips of the rack go into the roots of a pinion with
-  few teeth that stands too near. A whole pinion of module 1 needs its pitch circle about 0.10 mm (8 teeth), 0.06 mm (10), 0.03 mm (12) or 0.01 mm
-  (14) from the pitch line, from 17 teeth on nothing but a little play. **Fix:** the distance or the `backlash` that the message names.
+- `the teeth go … into each other beside the place where their flanks push`: the finished teeth overlap away from the working
+  flanks. Check the pitch-line distance and the `backlash` that the message names.
 - `the tips of the teeth meet something end on`: a ledge or a rib in a gap that the tips pass in the middle of their play and run on when the
   flanks push. **Fix:** take it away; more play does not help.
-
-Below these numbers the tips of the rack still touch a pinion of few teeth a little before the flanks do (`Tips touch up to 0.012mm before
-the flanks do`, 10 teeth 0.15 mm off): the drive is that much uneven, which is no error.
 
 A rack that is printed in pieces is ONE `rack_along` over the whole travel, cut apart (`intersect` with a box for each piece). Two `rack_along`
 one behind the other are two racks, and `rack_drive` takes one.

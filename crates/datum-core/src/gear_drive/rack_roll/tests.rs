@@ -108,24 +108,23 @@ fn straight() -> Rail {
     Rail::arc(1e5, 6e-4).unwrap()
 }
 
-// Value: protects=how far the tips of a rack push a pinion of few teeth ahead is told; fails_when=the rack's teeth stand at
-// other places of the wheel that it is, or the pinion's; why_new=nobody rolled a rack on its pinion; seam=Rolled::passes
-// Expected: `rack.py`: the rack's tip turned onto the outline of the pinion, closed forms.
+// The rack's tip cannot reach beyond the generating corner.
 #[test]
-fn the_tips_of_a_rack_touch_a_pinion_of_few_teeth_early() {
-    for (teeth, off, want) in [
-        (8, 0.15, 0.0303),
-        (9, 0.15, 0.0195),
-        (10, 0.15, 0.0119),
-        (10, 0.1, 0.0168),
-        (12, 0.15, 0.0032),
-        (29, 0.5, 0.0),
-    ] {
+fn the_tips_of_a_straight_rack_clear_an_undercut_pinion() {
+    for teeth in [8, 9, 10, 11, 12, 13, 14, 29] {
         for dir in [1.0, -1.0] {
-            match rolled(straight(), dir, (teeth, off), 0.0) {
-                // (The flats of the pinion lie up to 0.002 mm inside its flank.)
-                Ok(Passing::Free { early, bent: 0.0 }) if (early - want).abs() < 0.0025 => {}
-                other => panic!("{teeth} at {off}, {dir}: {other:?}, not {want}"),
+            for off in [0.05, 0.15] {
+                let got = rolled(straight(), dir, (teeth, off), 0.0);
+                assert!(
+                    matches!(
+                        got,
+                        Ok(Passing::Free {
+                            early: 0.0,
+                            bent: 0.0
+                        })
+                    ),
+                    "{teeth} {dir} {off}: {got:?}"
+                );
             }
         }
     }
@@ -152,21 +151,16 @@ fn on_a_bend_the_teeth_touch_as_early_as_the_outlines_do() {
     }
 }
 
-// Value: protects=teeth that go into each other with the play in equal parts are blocked; fails_when=the play is not that of
-// the distance; why_new=as above; seam=Rolled::passes
-// Expected: `rack.py`: half of the play less how far ahead the rack's tips push, -0.0179 mm for 8 teeth at 0.05 mm.
+// Even the undercut leaves a solid disc inside radius r − 1.25.
+// The rack tip enters that disc with the pinion 0.3 mm too near.
 #[test]
-fn a_pinion_of_few_teeth_too_near_to_its_rack_is_blocked() {
-    for (teeth, off) in [(8, 0.05), (8, 0.0), (10, 0.0)] {
-        let got = rolled(straight(), 1.0, (teeth, off), 0.0);
-        let full = matches!(
-            got,
-            Ok(Passing::Blocked {
-                rolls: Rolls::Full { .. },
-                ..
-            })
+fn a_pinion_too_near_to_its_rack_is_blocked() {
+    for teeth in [8, 10, 12] {
+        let got = rolled(straight(), 1.0, (teeth, -0.3), 0.0);
+        assert!(
+            matches!(got, Ok(Passing::Blocked { .. })),
+            "{teeth}: {got:?}"
         );
-        assert!(full, "{teeth} at {off}: {got:?}");
     }
 }
 

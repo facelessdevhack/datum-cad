@@ -1,5 +1,5 @@
 use datum_core::gear::GearTeeth;
-use datum_core::geom::{smooth_gear, GeometryBackend};
+use datum_core::geom::{gear_body, GeometryBackend};
 use datum_occt::OcctBackend;
 
 #[path = "../../datum-core/src/gear/smooth/envelope.rs"]
@@ -19,7 +19,7 @@ fn gear(teeth: u32, module: f64, helix: f64, ring: bool) -> GearTeeth {
 
 fn measure(g: GearTeeth) -> f64 {
     let mut backend = OcctBackend::new();
-    let body = smooth_gear(&mut backend, g, g.module * (g.teeth as f64 + 10.0))
+    let body = gear_body(&mut backend, g, g.module * (g.teeth as f64 + 10.0))
         .unwrap_or_else(|e| panic!("{g:?}: {e}"));
     assert!(
         backend.valid_single_solid(body).expect("solid check"),
@@ -92,7 +92,7 @@ fn the_screw_turns_one_half_pitch_to_a_space() {
     use std::f64::consts::PI;
     let g = gear(18, 1.0, 45.0, false);
     let mut b = OcctBackend::new();
-    let body = smooth_gear(&mut b, g, 0.0).expect("screw");
+    let body = gear_body(&mut b, g, 0.0).expect("screw");
     let probe = b.cylinder(0.02, 0.02).expect("probe");
     let at = |b: &mut OcctBackend, z: f64| {
         let point = b.translate(probe, 10.06, 0.0, z - 0.01).expect("pose");
@@ -110,25 +110,4 @@ fn rack_pitch_can_be_extruded() {
     let face = b.profile_area(&a).expect("rack face");
     let solid = b.extrude(face, 4.0).expect("rack");
     assert!(b.valid_single_solid(solid).expect("solid check"));
-}
-
-#[test]
-fn the_screw_keeps_the_204_mm_tip_diameter() {
-    // #707. At each height the middle of the tooth is on the
-    // pitch helix. The probe radius is 0.01 mm, leaving 0.05 mm.
-    let g = GearTeeth {
-        width: 60.0,
-        ..gear(100, 2.0, 20.0, false)
-    };
-    let mut b = OcctBackend::new();
-    let body = smooth_gear(&mut b, g, 0.0).expect("screw");
-    let probe = b.cylinder(0.02, 0.02).expect("probe");
-    for z in [0.01, 15.0, 30.0, 45.0, 59.99] {
-        let angle = z * 20f64.to_radians().tan() / 100.0;
-        let point = b
-            .translate(probe, 102.06 * angle.cos(), 102.06 * angle.sin(), z - 0.01)
-            .expect("pose");
-        let gap = b.distance(body, point).expect("distance");
-        assert!((gap - 0.05).abs() < 1e-4, "{z}: {gap}");
-    }
 }

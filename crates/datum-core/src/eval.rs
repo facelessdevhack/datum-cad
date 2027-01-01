@@ -14261,13 +14261,32 @@ impl<'a> Evaluator<'a> {
         let band = geom_stub::sweep(&mut self.design, band_profile, band_path, span);
         let axis = geom_stub::datum_z(&mut self.design, span);
         let (z0, z1) = layout.gap_z;
-        let prism = |me: &mut Self, outline: &[(f64, f64)]| {
-            let outline = outline.iter().map(|&(x, y)| (len(x), len(y))).collect();
-            let profile = geom_stub::polygon_profile(&mut me.design, outline);
+        let prism = |me: &mut Self, outline: &[(f64, f64); 4]| -> EvalOut<ShapeId> {
+            let gap = crate::gear::smooth::rack_gap(module, pressure_angle, backlash, *outline)
+                .map_err(|why| {
+                    me.fatal(format!("`rack_along`: {why}"), span, "E0523");
+                    Abort
+                })?;
+            let point = |(x, y)| (len(x), len(y));
+            let vertices = gap
+                .into_iter()
+                .map(|p| crate::ir::OutlineVertex {
+                    at: point(p.at),
+                    arc_through: p.arc_through.map(point),
+                })
+                .collect();
+            let profile = geom_stub::outline_profile(&mut me.design, vertices);
             let prism = geom_stub::extrude(&mut me.design, profile, len(z1 - z0), axis, span);
-            geom_stub::translate_shape(&mut me.design, prism, len(0.0), len(0.0), len(z0), span)
+            Ok(geom_stub::translate_shape(
+                &mut me.design,
+                prism,
+                len(0.0),
+                len(0.0),
+                len(z0),
+                span,
+            ))
         };
-        let whole_gap = prism(self, &layout.gap_outline);
+        let whole_gap = prism(self, &layout.gap_outline)?;
         let mut gaps: Vec<ShapeId> = Vec::with_capacity(layout.gaps.len());
         // Where the rack closes on itself its first and last gap are one: cut once from a whole
         // ring, else each cuts its half, the last after the others (united they would share all
@@ -14278,11 +14297,11 @@ impl<'a> Evaluator<'a> {
             match &layout.closing {
                 Some(Closing::Ring) if is_last => {}
                 Some(Closing::Halves([first, _])) if k == 0 => {
-                    let half = prism(self, first);
+                    let half = prism(self, first)?;
                     gaps.push(self.place_in_frame(half, frame, span));
                 }
                 Some(Closing::Halves([_, end])) if is_last => {
-                    let half = prism(self, end);
+                    let half = prism(self, end)?;
                     last = Some(self.place_in_frame(half, frame, span));
                 }
                 _ => gaps.push(self.place_in_frame(whole_gap, frame, span)),

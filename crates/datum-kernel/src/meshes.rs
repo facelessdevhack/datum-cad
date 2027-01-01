@@ -1,5 +1,7 @@
 //! Triangles: for the user, for STL files and for the search for collisions.
 
+mod gears;
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::{Arc, PoisonError};
@@ -42,6 +44,10 @@ fn farthest_coordinate(s: &Shape) -> f64 {
 /// What it leaves off by more is split. Where the lines of the edges are what is off, or a face got no triangles, the
 /// whole shape is meshed again, finer. A bound that is not reached is an error, and so is a hole.
 pub(crate) fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> {
+    checked_triangles(s, deflection, false)
+}
+
+fn checked_triangles(s: &Shape, deflection: f64, teeth: bool) -> Answer<Triangles> {
     const ROUNDS: usize = 8;
     let own = private_copy(s)?;
     // Far from the origin points are only known so well, and no splitting brings a triangle nearer than that.
@@ -57,8 +63,15 @@ pub(crate) fn triangles_within(s: &Shape, deflection: f64) -> Answer<Triangles> 
         if round > 0 {
             clean(&own, false)?;
         }
-        mesh(&own, asked, deflection)?;
+        if teeth && round == 0 {
+            crate::meshed::tooth_edges(&own, asked, deflection)?;
+        } else {
+            mesh(&own, asked, deflection)?;
+        }
         let faces = MeshedFace::all(&own)?;
+        if teeth && round == 0 {
+            gears::strips(&faces);
+        }
         strayed = for_faces(&faces, |face| face.split_to(deflection))?
             .into_iter()
             .fold(0.0, f64::max);
@@ -127,6 +140,20 @@ impl OcctCtx {
         called("triangulate", || {
             self.triangles(h, deflection)?
                 .write_to(out_positions, out_indices);
+            Ok(())
+        })
+    }
+
+    pub fn gear_mesh(
+        &self,
+        h: usize,
+        deflection: f64,
+        positions: &mut Vec<f64>,
+        indices: &mut Vec<u32>,
+    ) -> Result<()> {
+        called("gear mesh", || {
+            require_deflection(deflection)?;
+            checked_triangles(self.shape(h)?, deflection, true)?.write_to(positions, indices);
             Ok(())
         })
     }
@@ -326,6 +353,7 @@ impl CollisionMesh {
         require_deflection(deflection)?;
         mesh_coarsely(s, deflection)?;
         let faces = MeshedFace::all(s)?;
+        gears::strips(&faces);
         let known: std::collections::BTreeMap<usize, FaceMesh> = faces
             .iter()
             .map(|face| face.mesh.addr())

@@ -7,8 +7,7 @@ use crate::mechanism::gears::gcd;
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
-/// The outline of a gear across its axis, tooth by tooth; of a ring that of its opening, space by space. Seen from the
-/// axis nothing of it lies behind something else.
+/// The outline of a gear across its axis, tooth by tooth; of a ring that of its opening, space by space. A ray can meet an undercut flank more than once.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outline {
     /// The teeth (spaces) that differ.
@@ -21,10 +20,13 @@ pub struct Outline {
 /// The corners from the middle of the gap before a tooth to that of the gap behind it, the way the gear turns.
 #[derive(Clone, Debug, PartialEq)]
 struct Tooth {
-    /// The angle (rad) from the middle of the tooth, never falling, and the radius (mm).
+    /// The angle (rad) from the middle of the tooth, and the radius (mm).
     polar: Vec<[f64; 2]>,
     /// The same with that middle on `+X`.
     plane: Vec<[f64; 2]>,
+    folded: bool,
+    /// Bounding box of each successive group of edges, in the tooth frame.
+    boxes: Vec<[[f64; 2]; 2]>,
 }
 
 fn at([angle, r]: [f64; 2]) -> [f64; 2] {
@@ -99,12 +101,168 @@ impl Tooth {
     /// Whether two teeth are one, the kernel's rounding aside.
     fn is_like(&self, other: &Tooth) -> bool {
         let near = |(p, q): (&[f64; 2], &[f64; 2])| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-5;
-        self.plane.len() == other.plane.len() && self.plane.iter().zip(&other.plane).all(near)
+        if self.plane.len() == other.plane.len() && self.plane.iter().zip(&other.plane).all(near) {
+            return true;
+        }
+        // Walk both polylines at equal arc length. Between consecutive
+        // stops the difference is affine, so both ends bound it.
+        let (Some(mut p), Some(mut q)) =
+            (self.plane.first().copied(), other.plane.first().copied())
+        else {
+            return false;
+        };
+        let (mut a, mut b) = (&self.plane[1..], &other.plane[1..]);
+        let length = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+        let step =
+            |p: [f64; 2], q: [f64; 2], k: f64| [p[0] + k * (q[0] - p[0]), p[1] + k * (q[1] - p[1])];
+        while near((&p, &q)) {
+            match (a.split_first(), b.split_first()) {
+                (Some((&x, xs)), Some((&y, ys))) => {
+                    let (l, r) = (length(p, x), length(q, y));
+                    if l < r {
+                        p = x;
+                        a = xs;
+                        q = step(q, y, l / r);
+                    } else if r < l {
+                        q = y;
+                        b = ys;
+                        p = step(p, x, r / l);
+                    } else {
+                        p = x;
+                        q = y;
+                        a = xs;
+                        b = ys;
+                    }
+                }
+                (None, _) => return b.iter().all(|v| near((&p, v))),
+                (_, None) => return a.iter().all(|v| near((v, &q))),
+            }
+        }
+        false
     }
 
+    const GROUP: usize = 8;
     fn new(polar: Vec<[f64; 2]>) -> Tooth {
-        let plane = polar.iter().map(|c| at(*c)).collect();
-        Tooth { polar, plane }
+        let plane: Vec<_> = polar.iter().map(|c| at(*c)).collect();
+        let folded = polar.array_windows().any(|[a, b]| a[0] > b[0] + 1e-12);
+        let boxes = (0..plane.len().saturating_sub(1))
+            .step_by(Self::GROUP)
+            .map(|k| {
+                let mut bounds = [plane[k]; 2];
+                for v in &plane[k + 1..(k + Self::GROUP + 1).min(plane.len())] {
+                    for (j, &x) in v.iter().enumerate() {
+                        bounds[0][j] = bounds[0][j].min(x);
+                        bounds[1][j] = bounds[1][j].max(x);
+                    }
+                }
+                bounds
+            })
+            .collect();
+        Tooth {
+            polar,
+            plane,
+            folded,
+            boxes,
+        }
+    }
+
+    /// The material on a ray. Count all crossings past the point when
+    /// the corner of the rack has cut back into the side of the tooth.
+    fn contains(&self, angle: f64, r: f64) -> bool {
+        if self.folded {
+            let (s, c) = angle.sin_cos();
+            let ray = |[x, y]: [f64; 2]| y * c - x * s;
+            let mut inside = false;
+            for &[a, b] in self.plane.array_windows() {
+                let (u, v) = (ray(a), ray(b));
+                if (u > 0.0) != (v > 0.0) {
+                    let t = u / (u - v);
+                    let x = a[0] + t * (b[0] - a[0]);
+                    let y = a[1] + t * (b[1] - a[1]);
+                    if x * c + y * s > r {
+                        inside = !inside;
+                    }
+                }
+            }
+            return inside;
+        }
+        let behind = self
+            .polar
+            .partition_point(|c| c[0] <= angle)
+            .clamp(1, self.polar.len() - 1);
+        r < radius_on(self.plane[behind - 1], self.plane[behind], angle)
+    }
+
+    /// For an undercut, project the finished edges across the tooth
+    /// instead of outwards. Bound the material on both sides at every
+    /// edge endpoint. Between endpoints the upper envelope of lines is
+    /// convex, the lower one concave.
+    fn across(sides: &[Side], half: f64, room: [f64; 2]) -> Option<Tooth> {
+        let mut lines: Vec<_> = sides
+            .iter()
+            .filter_map(|s| {
+                let [p, q] = s.span.map(|a| at([a, radius_on(s.ends[0], s.ends[1], a)]));
+                if (p[0] - q[0]).abs() < 1e-12 {
+                    return None;
+                }
+                Some(if p[0] < q[0] { [p, q] } else { [q, p] })
+            })
+            .collect();
+        // A helical triangle can meet the two sides of the sector
+        // at slightly different radii. Close both seams to the same
+        // inner disc before taking the transverse envelope.
+        let inner = room[0] * half.cos();
+        if inner <= 0.0 {
+            return None;
+        }
+        for angle in [-half, half] {
+            let outer = sides
+                .iter()
+                .filter(|s| s.span[0] <= angle + 1e-10 && s.span[1] >= angle - 1e-10)
+                .map(|s| radius_on(s.ends[0], s.ends[1], angle))
+                .reduce(f64::max)?;
+            if outer <= room[0] + 1e-9 {
+                return None;
+            }
+            lines.push([at([angle, room[0]]), at([angle, outer])]);
+        }
+        lines.sort_by(|a, b| b[0][0].total_cmp(&a[0][0]));
+        let mut stops: Vec<f64> = lines.iter().flat_map(|[p, q]| [p[0], q[0]]).collect();
+        stops.retain(|x| *x >= inner);
+        stops.sort_by(f64::total_cmp);
+        stops.dedup_by(|b, a| *b - *a < 1e-10);
+        let (mut bottom, mut top) = (Vec::new(), Vec::new());
+        let mut active: Vec<[[f64; 2]; 2]> = Vec::new();
+        for &[x, y] in stops.array_windows() {
+            let mid = 0.5 * (x + y);
+            while lines.last().is_some_and(|l| l[0][0] < mid) {
+                active.extend(lines.pop());
+            }
+            active.retain(|l| l[1][0] > mid);
+            if active.is_empty() {
+                return None;
+            }
+            for u in [x, y] {
+                let mut low = f64::INFINITY;
+                let mut high = f64::NEG_INFINITY;
+                for &[p, q] in &active {
+                    let v = p[1] + (u - p[0]) * (q[1] - p[1]) / (q[0] - p[0]);
+                    low = low.min(v);
+                    high = high.max(v);
+                }
+                let polar = |v: f64| [v.atan2(u), u.hypot(v)];
+                bottom.push(polar(low));
+                top.push(polar(high));
+            }
+        }
+        // A cut through the root or a boundary that stops inside this
+        // tooth needs the ordinary conservative envelope.
+        let (p, q) = (bottom.first()?, top.first()?);
+        if p[0] > -half + 1e-6 || q[0] < half - 1e-6 {
+            return None;
+        }
+        bottom.extend(top.into_iter().rev());
+        Some(Tooth::new(straightened(bottom)))
     }
 
     /// With nothing of it outside (in a ring: inside) the radius `tip`.
@@ -171,26 +329,24 @@ fn crossing(p: [f64; 2], q: [f64; 2], from: f64, r: f64) -> [f64; 2] {
 
 impl Outline {
     /// Of a gear as it is drawn.
-    pub fn drawn(gear: &GearTeeth) -> Outline {
-        let teeth = gear.teeth.max(1) as usize;
+    pub fn drawn(gear: &GearTeeth) -> Option<Outline> {
+        let points = super::smooth::samples(*gear).ok()?;
+        let teeth = gear.teeth as usize;
         let half = PI / teeth as f64;
-        let outline: Vec<[f64; 2]> = gear.outline().iter().map(|p| [p.0, p.1]).collect();
-        // (A tooth ends with the two inner corners of the gap behind it.)
-        let each = outline.len() / teeth;
-        let corner = |k: usize| outline[(k + outline.len() - 2) % outline.len()];
-        let polar = |k: usize| {
-            let [x, y] = corner(k);
-            [y.atan2(x), x.hypot(y)]
-        };
-        let end = |k: usize, angle: f64| [angle, radius_on(corner(k), corner(k + 1), angle)];
-        let mut tooth = vec![end(0, -half)];
-        tooth.extend((1..=each).map(polar));
-        tooth.push(end(each, half));
-        Outline {
-            kinds: vec![Tooth::new(tooth)],
+        let mut polar: Vec<_> = points[..=points.len() / teeth]
+            .iter()
+            .map(|&(x, y)| [y.atan2(x), x.hypot(y)])
+            .collect();
+        polar[0][0] = -half;
+        if let Some(last) = polar.last_mut() {
+            last[0] = half;
+        }
+        let tooth = Tooth::new(polar);
+        Some(Outline {
+            kinds: vec![tooth],
             of: vec![0; teeth],
             ring: gear.ring,
-        }
+        })
     }
 
     /// Around all of `sides`, those of each tooth. `tips`: how far each tooth reaches at most (of a ring: how far in).
@@ -199,11 +355,12 @@ impl Outline {
         sides: Vec<Vec<Side>>,
         tips: &[f64],
         room: [f64; 2],
-        ring: bool,
+        gear: &GearTeeth,
     ) -> Outline {
         let count = sides.len();
+        let folded = !gear.ring && super::smooth::Flank::new(*gear).is_ok_and(|f| f.undercut());
         let teeth = sides.into_iter().zip(tips.iter().copied());
-        Outline::some(count, teeth.enumerate().collect(), room, ring)
+        Self::collect(count, teeth.enumerate().collect(), room, gear.ring, folded)
     }
 
     /// The same of a gear with `count` teeth of which only those are there that `teeth` has.
@@ -212,6 +369,16 @@ impl Outline {
         teeth: BTreeMap<usize, (Vec<Side>, f64)>,
         room: [f64; 2],
         ring: bool,
+    ) -> Outline {
+        Self::collect(count, teeth, room, ring, false)
+    }
+
+    fn collect(
+        count: usize,
+        teeth: BTreeMap<usize, (Vec<Side>, f64)>,
+        room: [f64; 2],
+        ring: bool,
+        folded: bool,
     ) -> Outline {
         let half = PI / count as f64;
         let mut kinds: Vec<Tooth> = Vec::new();
@@ -228,9 +395,19 @@ impl Outline {
             false => vec![0; count],
         };
         for (k, (sides, tip)) in teeth {
-            of[k] = kind(Tooth::around(sides, half, room, ring).cut(tip, ring));
+            let across = folded.then(|| Tooth::across(&sides, half, room)).flatten();
+            let whole = across.unwrap_or_else(|| Tooth::around(sides, half, room, ring));
+            of[k] = kind(whole.cut(tip, ring));
         }
         Outline { kinds, of, ring }
+    }
+
+    /// Whether a point on a crossed mate may be inside the side of
+    /// any tooth. A radial upper bound alone fills an undercut.
+    pub(crate) fn at_any_tooth(&self, angle: f64, radius: f64) -> bool {
+        self.kinds
+            .iter()
+            .any(|tooth| !tooth.folded || tooth.contains(angle, radius))
     }
 
     /// With every tooth as far out everywhere as any of them (in a ring: as far in).
@@ -819,9 +996,6 @@ impl Rolling<'_> {
         };
         let own_angle = self.seen(own, angle);
         let here = tooth(0);
-        let behind = here.polar.partition_point(|c| c[0] <= own_angle);
-        let behind = behind.clamp(1, here.polar.len() - 1);
-        let wall = radius_on(here.plane[behind - 1], here.plane[behind], own_angle);
         let mut least = here.from(at([own_angle, r]));
         for side in [1, -1] {
             // (To where the next tooth begins.)
@@ -832,7 +1006,7 @@ impl Rolling<'_> {
                 least = least.min(tooth(side).from(at([from_it, r])));
             }
         }
-        if (r < wall) != gear.ring {
+        if here.contains(own_angle, r) != gear.ring {
             least
         } else {
             -least
@@ -851,8 +1025,17 @@ impl Tooth {
             let off = [q[0] - t * d[0], q[1] - t * d[1]];
             off[0] * off[0] + off[1] * off[1]
         };
-        let least = self.plane.array_windows().map(to);
-        least.fold(f64::INFINITY, f64::min).sqrt()
+        let mut least = f64::INFINITY;
+        for (k, [lo, hi]) in self.boxes.iter().enumerate() {
+            let [dx, dy] = [0, 1].map(|i| (lo[i] - p[i]).max(p[i] - hi[i]).max(0.0));
+            if dx * dx + dy * dy >= least {
+                continue;
+            }
+            let i = k * Self::GROUP;
+            let block = &self.plane[i..(i + Self::GROUP + 1).min(self.plane.len())];
+            least = block.array_windows().map(to).fold(least, f64::min);
+        }
+        least.sqrt()
     }
 }
 
@@ -866,7 +1049,7 @@ pub fn dig(a: &GearTeeth, b: &GearTeeth, distance: f64) -> Option<f64> {
     {
         return None;
     }
-    let drawn = [a, b].map(Outline::drawn);
+    let drawn = [Outline::drawn(a)?, Outline::drawn(b)?];
     let rolling = Rolling {
         gears: [&drawn[0], &drawn[1]],
         distance,

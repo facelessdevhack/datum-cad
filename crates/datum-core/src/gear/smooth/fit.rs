@@ -13,6 +13,7 @@ fn delta(p: Point, q: Point) -> Point {
 pub(super) struct Cubic {
     pub poles: [Point; 4],
     pub error: f64,
+    pub relief: f64,
 }
 
 /// Coordinates in units of the chord, with its ends at (0,0) and (1,0).
@@ -36,7 +37,7 @@ fn ordinate(p: Point, q: Point, x: f64) -> (f64, f64, f64, f64) {
     (a * p.1 + b * q.1, dy / dx, a, b)
 }
 
-pub(super) fn cubic(at: &impl Fn(f64) -> Sample, start: f64, end: f64) -> Cubic {
+pub(super) fn cubic(at: &impl Fn(f64) -> Sample, start: f64, end: f64, side: f64) -> Cubic {
     let left = at(start);
     let right = at(end);
     let d = delta(right.point, left.point);
@@ -90,10 +91,13 @@ pub(super) fn cubic(at: &impl Fn(f64) -> Sample, start: f64, end: f64) -> Cubic 
         }
     }
     let (p, q) = controls(l, r);
+    let mut relief = 0.0_f64;
     let error = (1..128)
         .map(|k| {
             let (x, y) = samples(k, 128.0);
-            (ordinate(p, q, x).0 - y).abs() * length
+            let off = (ordinate(p, q, x).0 - y) * length;
+            relief = relief.max(-side * off);
+            off.abs()
         })
         .try_fold(0.0_f64, |worst, e| e.is_finite().then_some(worst.max(e)))
         .unwrap_or(f64::INFINITY);
@@ -111,5 +115,6 @@ pub(super) fn cubic(at: &impl Fn(f64) -> Sample, start: f64, end: f64) -> Cubic 
             right.point,
         ],
         error,
+        relief,
     }
 }

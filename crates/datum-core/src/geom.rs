@@ -1469,28 +1469,6 @@ pub trait GeometryBackend {
         ))
     }
 
-    /// Extrude a closed 2D `profile` polygon (`(x, y)` mm vertices in the `Z = 0`
-    /// plane, CCW) by `height` mm along `+Z`. A non-zero `twist` (radians, total
-    /// over the height) produces a HELICAL solid (a lofted, progressively-rotated
-    /// sweep); zero twist is a straight prism. This is how a real involute gear
-    /// (spur or helical) is built from [`crate::gear::involute_profile`]. The copies stand at most 0.12 rad
-    /// apart; more than 5120 of them are an error.
-    ///
-    /// The real backends ([`StubBackend`] and the OCCT backend) implement this; the
-    /// default errors so a backend that builds no gears (e.g. a focused test mock)
-    /// need not provide it — a `gear_prism` it never calls surfaces as a clean `Err`,
-    /// never a panic.
-    fn gear_prism(
-        &mut self,
-        _profile: &[(f64, f64)],
-        _height: f64,
-        _twist: f64,
-    ) -> GeometryResult<Handle> {
-        Err(GeometryError::new(
-            "this backend does not build gears (gear_prism unimplemented)",
-        ))
-    }
-
     /// Boolean difference `a − b`: the solid `a` with the solid `b` removed.
     fn cut(&mut self, a: Handle, b: Handle) -> GeometryResult<Handle>;
 
@@ -1977,6 +1955,11 @@ pub trait GeometryBackend {
         Err(GeometryError::new(
             "this backend does not triangulate solids (triangulate unimplemented)",
         ))
+    }
+
+    /// The closed mesh for reading finished straight teeth, in mm.
+    fn gear_mesh(&mut self, h: Handle, deflection: f64) -> GeometryResult<TriMesh> {
+        self.triangulate(h, deflection)
     }
 
     /// The meshes of many bodies for the viewer, in order
@@ -3391,33 +3374,14 @@ pub trait GeometryBackend {
     ) -> GeometryResult<usize>;
 }
 
-/// The body used by gear lowering. Only a ring takes an outer diameter (mm).
-pub fn gear_body(
+fn cut_ring(
     backend: &mut impl GeometryBackend,
-    gear: crate::gear::GearTeeth,
-    diameter: f64,
-) -> GeometryResult<Handle> {
-    if !gear.ring {
-        return backend.gear_prism(&gear.outline(), gear.width, gear.twist());
-    }
-    cut_ring(
-        backend,
-        diameter,
-        gear.width,
-        gear.opening(),
-        |b, outline, height, twist| b.gear_prism(outline, height, twist),
-    )
-}
-
-fn cut_ring<B: GeometryBackend, T>(
-    backend: &mut B,
     diameter: f64,
     width: f64,
-    gone: crate::gear::Opening<T>,
-    draw: impl FnOnce(&mut B, &T, f64, f64) -> GeometryResult<Handle>,
+    gone: crate::gear::Opening,
 ) -> GeometryResult<Handle> {
     let disc = backend.cylinder(diameter, width)?;
-    let tool = draw(backend, &gone.outline, gone.height, gone.twist)?;
+    let tool = screw_section(backend, &gone.outline, gone.height, gone.twist)?;
     let tool = match gone.turn {
         0.0 => tool,
         turn => backend.rotate_z(tool, turn)?,
@@ -3426,8 +3390,8 @@ fn cut_ring<B: GeometryBackend, T>(
     backend.construct(BooleanOp::Cut, &[disc, tool])
 }
 
-/// Smooth gear for kernel tests. Only a ring takes an outer diameter (mm).
-pub fn smooth_gear(
+/// The body used by gear lowering. Only a ring takes an outer diameter (mm).
+pub fn gear_body(
     backend: &mut impl GeometryBackend,
     gear: crate::gear::GearTeeth,
     diameter: f64,
@@ -3435,7 +3399,8 @@ pub fn smooth_gear(
     if !gear.width.is_finite() || gear.width <= 0.0 || !gear.twist().is_finite() {
         return Err(GeometryError::new("invalid gear width or twist"));
     }
-    let mut area = crate::gear::smooth::section(gear).map_err(GeometryError::new)?;
+    let mut area = crate::gear::smooth::section(gear)
+        .map_err(|why| GeometryError::new(why).with_code("E0404"))?;
     let twist = gear.twist();
     if gear.ring {
         if !diameter.is_finite() || diameter * 0.5 <= gear.radii().dedendum {
@@ -3443,13 +3408,7 @@ pub fn smooth_gear(
         }
         // A screw sweep takes the outer wire alone.
         if twist != 0.0 {
-            return cut_ring(
-                backend,
-                diameter,
-                gear.width,
-                gear.opening_with(area),
-                screw_section,
-            );
+            return cut_ring(backend, diameter, gear.width, gear.opening_with(area));
         }
         area = crate::gear::smooth::with_rim(area, diameter);
     }
@@ -3722,13 +3681,6 @@ pub enum StubNode {
     Compound {
         parts: Vec<Handle>,
     },
-    /// `gear_prism(profile, height, twist)` — an extruded gear (the stub records
-    /// the point count + height + twist, not the geometry).
-    GearPrism {
-        points: usize,
-        height: f64,
-        twist: f64,
-    },
     /// `import_step(path)` / `import_stl(path)` (Pillar 5) — a foreign B-rep brought
     /// in from `path`. The dependency-free stub does NO file read; it records the
     /// path + the deterministic placeholder content hash it synthesized (so
@@ -3929,24 +3881,6 @@ impl GeometryBackend for StubBackend {
             profile,
             axis,
             angle,
-        }))
-    }
-
-    fn gear_prism(
-        &mut self,
-        profile: &[(f64, f64)],
-        height: f64,
-        twist: f64,
-    ) -> GeometryResult<Handle> {
-        if profile.len() < 3 {
-            return Err(GeometryError::new(
-                "stub backend: gear_prism() needs at least 3 profile points",
-            ));
-        }
-        Ok(self.push(StubNode::GearPrism {
-            points: profile.len(),
-            height,
-            twist,
         }))
     }
 
@@ -4932,12 +4866,12 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                 );
             }
             // Cap the helix angle: twist = width·tan(β)/r grows without bound as β → 90°, and
-            // a steep helix makes the lofted sweep explosive. 45° is already beyond any
+            // a steep helix is costly to sweep. 45° is already beyond any
             // practical helical gear.
             if helix_angle.value.abs() > 45.0_f64.to_radians() {
                 return reject(
                     "a gear's helix angle must be at most 45° (a steeper helix makes \
-                     the tooth sweep impractical and the loft prohibitively large)",
+                     the tooth sweep impractical)",
                     "E0421",
                 );
             }
@@ -4952,7 +4886,7 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                     }
                     _ => gear.check_roots(),
                 };
-                if let Err(why) = gear.check_backlash().and(ring).and(gear.check_twist()) {
+                if let Err(why) = gear.check_backlash().and(ring) {
                     return reject(&why, "E0404");
                 }
             }
@@ -8850,10 +8784,18 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         let Some(gear) = crate::gear::bevel::BevelGear::of(kind) else {
             return Err(Diagnostic::error("this shape is no bevel gear", span).with_code("E0404"));
         };
-        let drawing = gear.drawing();
+        let drawing = gear
+            .drawing()
+            .map_err(|why| Diagnostic::error(why, span).with_code("E0404"))?;
         let backend = &mut *self.backend;
         let mut build = || {
-            let teeth = backend.build_brep(&drawing.teeth)?;
+            let mut section = |z| {
+                let face = backend.profile_area(&drawing.section.scaled(z))?;
+                backend.translate(face, 0.0, 0.0, z)
+            };
+            let [bottom, top] = drawing.heights;
+            let sections = [section(bottom)?, section(top)?];
+            let teeth = backend.loft_placed(&sections)?;
             let whole = backend.build_brep(&drawing.whole)?;
             let front = backend.build_brep(&drawing.front)?;
             let teeth = backend.construct(BooleanOp::Intersect, &[teeth, whole])?;
@@ -12336,7 +12278,7 @@ mod tests {
     }
 
     #[test]
-    fn lowering_a_spur_gear_is_a_zero_twist_gear_prism() {
+    fn lowering_a_spur_gear_extrudes_the_tooth_section() {
         let src = r#"
             fn main() { process fdm; emit g(); }
             fn g() -> Solid {
@@ -12347,23 +12289,23 @@ mod tests {
         let design = design_of(src);
         let mut b = StubBackend::new();
         let root = lower(&design, &mut b).expect("spur gear lowers");
-        // A bored gear lowers to cut(gear_prism, translated bore cylinder).
+        // A bored gear lowers to cut(extrusion, translated bore cylinder).
         let Some(StubNode::Cut { a, .. }) = b.node(root) else {
             panic!("bored gear root should be a cut, got {:?}", b.node(root));
         };
         assert!(
             matches!(
                 b.node(*a),
-                Some(StubNode::GearPrism { twist, height, points })
-                    if *twist == 0.0 && *height == 6.0 && *points > 17
+                Some(StubNode::Extrude { height, profile })
+                    if *height == 6.0 && matches!(b.node(*profile),Some(StubNode::Profile{points}) if *points>17)
             ),
-            "the gear blank is a zero-twist gear prism with many profile points, got {:?}",
+            "the gear blank is an extrusion of the gear section, got {:?}",
             b.node(*a)
         );
     }
 
     #[test]
-    fn lowering_a_helical_gear_has_a_positive_twist() {
+    fn lowering_a_helical_gear_uses_a_screw_sweep() {
         let src = r#"
             fn main() { process fdm; emit g(); }
             fn g() -> Solid {
@@ -12378,8 +12320,8 @@ mod tests {
             panic!("bored gear root should be a cut, got {:?}", b.node(root));
         };
         assert!(
-            matches!(b.node(*a), Some(StubNode::GearPrism { twist, .. }) if *twist > 0.0),
-            "the helical gear blank has a positive twist, got {:?}",
+            matches!(b.node(*a), Some(StubNode::Sweep { path_points: 2, .. })),
+            "the helical gear blank is a sweep, got {:?}",
             b.node(*a)
         );
     }
@@ -14226,7 +14168,6 @@ mod tests {
                 StubNode::Mirror { .. } => "mirror",
                 StubNode::Translate { .. } => "translate",
                 StubNode::Compound { .. } => "compound",
-                StubNode::GearPrism { .. } => "gear",
                 StubNode::RotateZ { .. } => "rotate_z",
                 StubNode::Rotate { .. } => "rotate",
                 StubNode::Fillet { .. } => "fillet",

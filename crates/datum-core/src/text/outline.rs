@@ -243,7 +243,7 @@ fn edge_bounds(from: (f64, f64), edge: Edge, to: (f64, f64)) -> Bounds {
 
 /// An edge between its two ends, as a curve over t from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Curve {
+pub(crate) struct Curve {
     pub from: (f64, f64),
     pub edge: Edge,
     pub to: (f64, f64),

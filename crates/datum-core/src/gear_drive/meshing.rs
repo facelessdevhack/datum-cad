@@ -17,7 +17,7 @@ use crate::mechanism::gears::{ways, ways_slid, Way};
 use crate::mechanism::UntracedTurn;
 use std::collections::BTreeMap;
 
-/// How far (mm) the triangles of a finished part may lie from it. Its teeth have plane faces, which they meet.
+/// How far (mm) the triangles of a finished part may lie from it. Use finer edges at an internal flank, where chords cut into the opening.
 const DEFLECTION_MM: f64 = 5e-3;
 /// How far (mm) gears slide past each other at most from one look at their teeth to the next, and how often it is looked.
 const SLIDE_MM: f64 = 0.1;
@@ -100,10 +100,10 @@ fn of_gears(
         let Some(drive) = design.gear_drives.get(way.drive) else {
             continue;
         };
-        for m in way.members {
+        for (m, gear) in way.members.into_iter().zip(&drive.gears) {
             meshes
                 .entry(m)
-                .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend));
+                .or_insert_with(|| surface(handles.get(m).copied().flatten(), backend, Some(gear)));
         }
         parts.insert(way.drive, (drive, read(drive, way, meshes, placements)));
     }
@@ -374,13 +374,20 @@ fn tell_farther(
 pub(super) fn surface(
     handle: Option<Handle>,
     backend: &mut impl GeometryBackend,
+    gear: Option<&super::Gear>,
 ) -> Result<TriMesh, String> {
     let handle = handle.ok_or("it is not built")?;
     match backend.connected_pieces(handle).map_err(|e| e.message)? {
         1 => {}
         n => return Err(format!("it is in {n} pieces, which need not turn together")),
     }
-    let mesh = backend.triangulate(handle, DEFLECTION_MM);
+    let mesh = match gear {
+        Some(g) if g.worm.is_none() && g.helix_angle == 0.0 => {
+            let deflection = if g.ring { 0.0015 } else { DEFLECTION_MM };
+            backend.gear_mesh(handle, deflection)
+        }
+        _ => backend.triangulate(handle, DEFLECTION_MM),
+    };
     mesh.map_err(|e| e.message)
 }
 
@@ -394,7 +401,12 @@ pub(crate) fn flanks_of(
     let drive = design.gear_drives.get(way.drive)?;
     let mut of = |side: usize| {
         let m = way.members[side];
-        let mesh = surface(handles.get(m).copied().flatten(), backend).ok()?;
+        let mesh = surface(
+            handles.get(m).copied().flatten(),
+            backend,
+            Some(&drive.gears[side]),
+        )
+        .ok()?;
         let own = placements.get(m).copied().flatten()?.compose(&way.on[side]);
         Some(Flanks::of(&drive.gears[side], &mesh, &own))
     };
@@ -526,13 +538,6 @@ fn teeth_of(
             let how = over(way);
             let [a, b] = [0, 1].map(|k| drive.gears[k].teeth);
             let sits = drive.geometry(&way.frames);
-            let [least, most] = drive.play_built(sits.distance);
-            let built = match most - least > 0.0005 {
-                true => format!(
-                    " to {most:.3}mm, as the flats between the turned copies of a helical outline touch or not"
-                ),
-                false => String::new(),
-            };
             // (What the play is of the whole turn of a gear whose teeth touch at that distance.)
             let turn =
                 |own: usize| (sits.play / drive.working_radius(own, sits.distance)).to_degrees();
@@ -542,7 +547,7 @@ fn teeth_of(
             };
             let said_of = format!(
                 "the finished teeth hold each other {how}: contact ratio {ratio:.2}{}, {a} teeth on {b}, play \
-                 {:.3}mm{built} (the first gear turns {:.2}° in it, the second {:.2}°){}",
+                 {:.3}mm (the first gear turns {:.2}° in it, the second {:.2}°){}",
                 lagging(lag, "the driven gear", nearer),
                 sits.play,
                 turn(0),

@@ -16,7 +16,7 @@ pub(crate) struct Room {
     pub(crate) radii: [f64; 2],
 }
 
-/// A corner of a triangle: on the outline that its section is a turned and smaller copy of, its height, and where it is.
+/// A corner of a triangle: on the outline that its section is a rotation of, its height, and where it is.
 pub(crate) type Corner = [f64; 5];
 
 /// The outline of the finished part's `mesh`, in which the gear's own frame is `at`.
@@ -26,7 +26,7 @@ pub(crate) fn outline(gear: &Gear, mesh: &TriMesh, at: &Transform, room: &Room) 
         let [x, y, z] = own.apply(*p);
         let section = gear.section(z);
         let (sin, cos) = section.turn.sin_cos();
-        let [u, v] = [cos * x + sin * y, cos * y - sin * x].map(|v| v / section.scale);
+        let [u, v] = [cos * x + sin * y, cos * y - sin * x];
         [u, v, z, x, y]
     };
     let corners: Vec<Corner> = mesh.positions.iter().map(corner).collect();
@@ -54,7 +54,7 @@ pub(crate) fn outline(gear: &Gear, mesh: &TriMesh, at: &Transform, room: &Room) 
             }
         }
     }
-    Outline::around(sides, &tips, room.radii, gear.ring)
+    Outline::around(sides, &tips, room.radii, &gear.form)
 }
 
 /// An edge of a section across the axis.

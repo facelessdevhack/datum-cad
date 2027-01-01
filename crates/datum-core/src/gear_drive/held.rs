@@ -237,7 +237,7 @@ impl GearDrive {
         let around = i128::from(teeth[0]) / common * i128::from(teeth[1]);
         // How far the flanks of the first gear run on along the line. Either gear may be the one that stands as the ranges
         // say: the first one is then ahead by as much as its flank is away from the other one's.
-        let behind: f64 = self.gears.iter().map(|g| g.stands_back()).sum();
+        let behind: f64 = self.gears.iter().map(|g| g.fit_error()).sum();
         let ahead = apart.max(0.0) + behind + lag + ON_GEAR_MM;
         let half = 0.5 * around as f64 * pitch;
         let beyond = match wanted {

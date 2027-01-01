@@ -19,9 +19,6 @@ use std::f64::consts::{PI, TAU};
 /// beside the axis of its gear, drawn on the near side of it.
 pub(crate) const RUN_OUT_MM: f64 = 4.0 * ON_GEAR_MM;
 
-/// How far the flanks of two gears may stand behind their curves together, each a row of flats (as a part of the module).
-pub(super) const FLATS: f64 = 1e-3;
-
 /// How the two gears of a [`GearDrive`] sit to each other in one pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshGeometry {
@@ -189,17 +186,6 @@ impl GearDrive {
         let thinner: f64 = self.gears.iter().map(|g| g.backlash).sum();
         2.0 * distance * self.apart() * (inv(self.working_angle(distance)) - inv(self.form().1))
             + thinner * distance / self.nominal_distance()
-    }
-
-    /// The least and the most play of the gears as they are built ([`GearDrive::play`] is that of their numbers): flats
-    /// between the copies of a helical outline stand back behind its teeth.
-    pub fn play_built(&self, distance: f64) -> [f64; 2] {
-        let least = self.play(distance);
-        let behind: f64 = self.gears.iter().map(|g| g.stands_back()).sum();
-        [
-            least,
-            least + 2.0 * behind / self.working_angle(distance).cos(),
-        ]
     }
 
     /// Along the line of contact (mm, counted from where it leaves the base circle of the first gear): what the flanks
@@ -552,17 +538,18 @@ fn digs_in(
             )
     };
     let reach = |drive: &GearDrive| drive.gears.map(|g| g.flank_reach());
-    // As drawn, with the tips that are left.
-    let drawn = |drive: &GearDrive| {
-        [0, 1].map(|k| Outline::drawn(&drive.gears[k].form).with_tips(outlines[k].tips()))
-    };
     let thinner = |by: f64| {
         let mut drive = drive.clone();
         drive
             .gears
             .iter_mut()
             .for_each(|g| g.form.backlash += 0.5 * by);
-        let drawn = drawn(&drive);
+        let [Some(a), Some(b)] = [0, 1]
+            .map(|k| Outline::drawn(&drive.gears[k].form).map(|o| o.with_tips(outlines[k].tips())))
+        else {
+            return false;
+        };
+        let drawn = [a, b];
         pass(&drive, [&drawn[0], &drawn[1]], distance, reach(&drive))
     };
     let half = 0.5 * drive.form().0;
@@ -579,7 +566,10 @@ fn digs_in(
         drive.gears[small].form.teeth = teeth;
         let goes_in = drive.count() * drive.apart() > 0.0 && drive.unlike().is_none();
         let distance = drive.nominal_distance() + farther;
-        let drawn = drive.gears.map(|g| Outline::drawn(&g.form));
+        let [Some(a), Some(b)] = drive.gears.map(|g| Outline::drawn(&g.form)) else {
+            return false;
+        };
+        let drawn = [a, b];
         goes_in && pass(&drive, [&drawn[0], &drawn[1]], distance, reach(&drive))
     };
     let teeth = forms[small].teeth;
@@ -632,11 +622,12 @@ fn digs_in(
     };
     let own = forms[1 - small].teeth;
     let rule = match forms[1 - small].ring {
-        true => format!(
-            "a gear with {teeth} teeth does not roll freely in a ring gear with {own}, which needs about 9 teeth more \
-             than the gear in it, and that gear not too few"
+        true => {
+            format!("a gear with {teeth} teeth does not roll freely in this ring gear with {own}")
+        }
+        false => format!(
+            "the tips of the gear with {own} teeth go into the roots of the one with {teeth}"
         ),
-        false => format!("the tips of the gear with {own} teeth go into the roots of the one with {teeth}"),
     };
     let helps: Vec<String> = [more_play, moved, other, tips]
         .into_iter()
@@ -788,8 +779,7 @@ impl GearDrive {
         let apart = sits.distance + self.apart() * aside;
         let play = 0.5 * self.play(apart).max(0.0) * self.working_angle(apart).cos();
         let phase = sits.phase.abs() * self.working_angle(sits.distance).cos();
-        let twisted: f64 = self.gears.iter().map(|g| g.stands_back()).sum();
-        let behind = twisted + FLATS * self.form().0;
+        let behind: f64 = self.gears.iter().map(|g| g.fit_error()).sum();
         // (Moved by `aside`, a flank gets at most that far along the line of contact.)
         let own = &self.gears[0];
         let along =

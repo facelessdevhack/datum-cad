@@ -92,8 +92,8 @@ impl Pair<'_> {
         one(0) + one(1)
     }
 
-    fn flats(self) -> f64 {
-        self.gears[0].flats() + self.gears[1].flats()
+    fn fit_error(self) -> f64 {
+        self.gears[0].fit_error() + self.gears[1].fit_error()
     }
 
     /// The angle either gear can lag by, times its tooth count.
@@ -108,7 +108,7 @@ impl Pair<'_> {
             let run = aside / a.pressure_angle.cos();
             (0.5 * self.play(axial, s) + run) * a.cone_distance() / s
         });
-        self.phase(frames).abs() + 2.0 * (along[0].max(along[1]) + self.flats()) / a.module
+        self.phase(frames).abs() + 2.0 * (along[0].max(along[1]) + self.fit_error()) / a.module
     }
 
     /// A bound for retention only at a common apex, within placement tolerance.
@@ -368,11 +368,11 @@ impl Pair<'_> {
         if ratio < 1.0 {
             return wrong(format!("the virtual spur gears have contact ratio {ratio:.3}: at least 1 is needed, give them more teeth"));
         }
-        let flats = self.flats();
+        let fit_error = self.fit_error();
         let play = extent.map(|s| self.play(axial, s) * r / s);
         let play = play[0].min(play[1]);
-        if !play.is_finite() || play <= flats {
-            return wrong(format!("bevel gear play {play:.4}mm must exceed the error of the flats ({flats:.4}mm at the large end): increase backlash"));
+        if !play.is_finite() || play <= fit_error {
+            return wrong(format!("bevel gear play {play:.4}mm must exceed the flank fit tolerance ({fit_error:.4}mm at the large end): increase backlash"));
         }
         let phase = self.phase(frames);
         let repair = phase / f64::from(b.teeth);
@@ -381,7 +381,7 @@ impl Pair<'_> {
 }
 
 /// A flank in the frame of tooth zero. Project along rays onto the large end plane.
-/// With reciprocal cone distance for height, straight edges stay straight in each flat.
+/// With reciprocal cone distance for height, straight edges stay straight.
 pub(super) struct Projection {
     pub(super) flank: Vec<[f64; 2]>,
     pub(super) width: f64,
@@ -401,10 +401,8 @@ impl Projection {
             sin,
             cos,
         };
-        projection.flank = gear
-            .flank()
-            .into_iter()
-            .rev()
+        projection.flank = (0..=48)
+            .map(|k| gear.at(f64::from(k) / 48.0).point)
             .filter_map(|(x, y)| projection.project([x, y], 1.0).map(|p| p.0))
             .collect();
         projection

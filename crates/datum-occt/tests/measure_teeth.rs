@@ -1,106 +1,107 @@
-//! Run in release mode with --nocapture. All times are seconds.
-#![cfg(not(debug_assertions))]
-
-use datum_core::gear::GearTeeth;
-use datum_core::geom::{gear_body, smooth_gear, GeometryBackend, GeometryResult, Handle};
+//! Measurements on the same solids as user programs and exports.
+use datum_core::geom::{lower, GeometryBackend, Handle};
+use datum_core::pipeline::compile;
 use datum_occt::OcctBackend;
-use std::f64::consts::PI;
-use std::time::Instant;
 
-fn build(b: &mut OcctBackend, g: GearTeeth, smooth: bool) -> GeometryResult<Handle> {
-    let diameter = g.teeth as f64 + 16.0;
-    if smooth {
-        smooth_gear(b, g, diameter)
-    } else {
-        gear_body(b, g, diameter)
-    }
-}
-
-fn trial(g: GearTeeth, smooth: bool) -> GeometryResult<[f64; 10]> {
-    let mut b = OcctBackend::new();
-    let start = Instant::now();
-    let body = build(&mut b, g, smooth)?;
-    let build_s = start.elapsed().as_secs_f64();
-    let x = if g.ring { g.radii().pitch + 4.5 } else { 0.0 };
-    let drill = b.cylinder(5.0, g.width + 2.0)?;
-    let drill = b.translate(drill, x, 0.0, -1.0)?;
-    let start = Instant::now();
-    let bored = b.cut(body, drill)?;
-    let cut_s = start.elapsed().as_secs_f64();
-    assert!(b.valid_single_solid(bored)?);
-
-    let mate = GearTeeth {
-        teeth: if g.ring { (g.teeth / 2).min(18) } else { 18 },
-        helix_angle: -g.helix_angle,
-        ring: false,
-        ..g
-    };
-    let other = build(&mut b, mate, smooth)?;
-    let (other, d) = if g.ring {
-        (other, g.radii().pitch - mate.radii().pitch)
-    } else {
-        (
-            b.rotate_z(other, PI / mate.teeth as f64)?,
-            g.radii().pitch + mate.radii().pitch,
-        )
-    };
-    let other = b.translate(other, d, 0.0, 0.0)?;
-    let start = Instant::now();
-    let volume = b.common_volume(body, other)?;
-    let common_s = start.elapsed().as_secs_f64();
-    let start = Instant::now();
-    let gap = b.distance(body, other)?;
-    let distance_s = start.elapsed().as_secs_f64();
-    let start = Instant::now();
-    let mesh = b.collision_mesh(body);
-    let mesh_s = start.elapsed().as_secs_f64();
-    assert!(mesh.is_some(), "no mesh for {g:?}, smooth {smooth}");
-    let faces = b.face_count(body)? as f64 / g.teeth as f64;
-    let path = std::env::temp_dir().join(format!("gear-{}.step", std::process::id()));
-    b.write_step(body, &path)?;
-    let step = std::fs::read(&path).expect("STEP contents");
-    let bytes = step.len() as f64;
-    let cylinders = String::from_utf8_lossy(&step)
-        .matches("CYLINDRICAL_SURFACE")
-        .count() as f64;
-    std::fs::remove_file(path).expect("temporary STEP");
-    Ok([
-        build_s, cut_s, common_s, distance_s, mesh_s, faces, bytes, volume, gap, cylinders,
-    ])
+fn made(b: &mut OcctBackend, form: &str) -> Handle {
+    let source = format!("fn main() {{ process fdm; emit {form}; }}");
+    let r = compile(&source);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    lower(&r.design.expect("design"), b).expect("gear")
 }
 
 #[test]
-fn old_and_smooth() {
-    println!(
-        "kind teeth smooth build cut common distance mesh faces/tooth bytes common_mm3 gap_mm cylinders"
-    );
-    for (kind, ring, helix) in [
-        ("spur", false, 0.0_f64),
-        ("helix", false, 20.0),
-        ("ring", true, 0.0),
+fn one_wall_per_curve_in_step() {
+    // At 18 teeth each pitch has two involutes, two corner traces
+    // and two circular lands. The other faces are the two end caps.
+    for form in [
+        "spur_gear(1mm, 18, 20deg, 4mm)",
+        "helical_gear(1mm, 18, 20deg, 4mm, 20deg)",
     ] {
-        for teeth in [18, 24, 60] {
-            let g = GearTeeth {
-                module: 1.0,
-                teeth,
-                pressure_angle: 20f64.to_radians(),
-                width: 4.0,
-                helix_angle: helix.to_radians(),
-                backlash: 0.05,
-                ring,
-            };
-            for smooth in [false, true] {
-                let trials = [(); 3].map(|()| {
-                    trial(g, smooth).unwrap_or_else(|e| panic!("{kind} {teeth} {smooth}: {e}"))
-                });
-                let [build, cut, common, distance, mesh, faces, bytes, volume, gap, cylinders] =
-                    std::array::from_fn(|i| {
-                        let mut column = trials.map(|v| v[i]);
-                        column.sort_by(f64::total_cmp);
-                        column[1]
-                    });
-                println!("{kind} {teeth} {smooth} {build:.6} {cut:.6} {common:.6} {distance:.6} {mesh:.6} {faces:.3} {bytes} {volume:.7} {gap:.6} {cylinders}");
-            }
+        let mut b = OcctBackend::new();
+        let body = made(&mut b, form);
+        let path = std::env::temp_dir().join(format!("teeth-{}.step", std::process::id()));
+        b.write_step(body, &path).expect("STEP");
+        let text = std::fs::read_to_string(&path).expect("read STEP");
+        std::fs::remove_file(path).expect("temporary STEP");
+        assert_eq!(text.matches("ADVANCED_FACE(").count(), 18 * 6 + 2, "{form}");
+    }
+}
+
+#[test]
+fn planetary_pair_has_the_promised_play() {
+    let mut b = OcctBackend::new();
+    let sun = made(
+        &mut b,
+        "rotate(spur_gear(1mm, 24, 20deg, 4mm, 0.05mm), 0, 0, 1, 7.5deg)",
+    );
+    let ring = made(&mut b, "ring_gear(1mm, 60, 20deg, 4mm, 72mm, 0deg, 0.05mm)");
+    let planet = made(&mut b, "spur_gear(1mm, 18, 20deg, 4mm, 0.05mm)");
+    // In the carrier frame the planet rolls through one pitch.
+    // The sun turns back one pitch and the ring forward one pitch.
+    let mut turned = |h, teeth: f64, part: f64| {
+        b.rotate_z(h, part * std::f64::consts::TAU / teeth)
+            .expect("turn")
+    };
+    let poses = (0..8)
+        .map(|k| {
+            let f = f64::from(k) / 8.0;
+            [
+                turned(planet, 18.0, f),
+                turned(sun, 24.0, -f),
+                turned(ring, 60.0, f),
+            ]
+        })
+        .collect::<Vec<_>>();
+    for [p, s, r] in poses {
+        let p = b.translate(p, 21.0, 0.0, 0.0).expect("planet");
+        for mate in [s, r] {
+            let got = b.distance(p, mate).expect("distance");
+            // Half the sum of two 0.05 mm allowances, projected on the line of action.
+            assert!(
+                (got - 0.05 * 20f64.to_radians().cos()).abs() < 0.001,
+                "{got}"
+            );
         }
+    }
+}
+
+#[test]
+fn the_screw_keeps_the_204_mm_tip_diameter() {
+    // #707. At each height the middle of the tooth is on the
+    // pitch helix. The probe radius is 0.01 mm, leaving 0.05 mm.
+    let mut b = OcctBackend::new();
+    let body = made(&mut b, "helical_gear(2mm, 100, 20deg, 60mm, 20deg)");
+    let probe = b.cylinder(0.02, 0.02).expect("probe");
+    for z in [0.01, 15.0, 30.0, 45.0, 59.99] {
+        let angle = z * 20f64.to_radians().tan() / 100.0;
+        let point = b
+            .translate(probe, 102.06 * angle.cos(), 102.06 * angle.sin(), z - 0.01)
+            .expect("pose");
+        let gap = b.distance(body, point).expect("distance");
+        assert!((gap - 0.05).abs() < 1e-4, "{z}: {gap}");
+    }
+}
+
+#[test]
+fn extruded_teeth_use_strips_in_the_collision_mesh() {
+    // At most 24 edges per flank piece or circular land, two triangles
+    // per edge and one more on each end face. No height subdivision.
+    for (n, width) in [(12, 9), (18, 5), (60, 4)] {
+        let mut b = OcctBackend::new();
+        let body = made(
+            &mut b,
+            &format!("spur_gear(1mm, {n}, 20deg, {width}mm, 0.1mm)"),
+        );
+        let body = b.translate(body, 5.0, 0.0, 7.0).expect("placed gear");
+        let blank = b.cylinder(4.0, 30.0).expect("drill");
+        let drill = b.translate(blank, 5.0, 0.0, 0.0).expect("placed drill");
+        let gear = b.cut(body, drill).expect("finished gear");
+        let m = b.collision_mesh(gear).expect("collision mesh");
+        assert!(
+            m.mesh.triangle_count() <= n * 6 * 24 * 4,
+            "{n}: {}",
+            m.mesh.triangle_count()
+        );
     }
 }

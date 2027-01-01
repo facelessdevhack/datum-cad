@@ -11,11 +11,10 @@
 //!
 //! All sizes are those of the large end. Toward the tip of the cone everything gets smaller in proportion.
 
-use super::{
-    flat_inside, make_flank, outline, DrawnFlank, GearRadii, FLANK_FLATS, LEAST_MM, MOST_TEETH,
-};
+use super::{smooth, GearRadii, LEAST_MM, MOST_TEETH};
 use crate::geom::brep::BrepDesc;
 use crate::ir::ShapeKind;
+use crate::text::Area;
 use std::f64::consts::PI;
 
 /// The cone angles (rad) of a bevel gear, and the most (rad) of the cone round its tips.
@@ -41,10 +40,11 @@ pub struct BevelGear {
 }
 
 /// How a bevel gear is drawn: `teeth` without ends (they reach past both), of which `whole` keeps what lies inside the large
-/// end, less `front`, what lies before the small one. All three have flat sides.
+/// end, less `front`, what lies before the small one. `section` is at z = 1 mm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawing {
-    pub teeth: BrepDesc,
+    pub section: Area,
+    pub heights: [f64; 2],
     pub whole: BrepDesc,
     pub front: BrepDesc,
 }
@@ -136,50 +136,28 @@ impl BevelGear {
         half - self.backlash / (2.0 * self.pitch_radius()) + rolled(cones.pitch) - rolled(at)
     }
 
-    fn drawn_flank(&self) -> DrawnFlank {
-        make_flank(
-            &self.cones(),
-            |at| self.half_tooth(at),
-            [0.0; FLANK_FLATS + 1],
-        )
+    /// The positive flank projected onto z = 1 mm, tip to root.
+    pub(crate) fn at(&self, u: f64) -> smooth::Sample {
+        let c = self.cones();
+        let start = self.roll(c.addendum);
+        let roll = start + u * (self.roll(c.base.max(c.dedendum)) - start);
+        let theta = (c.base.cos() * roll.cos()).clamp(-1.0, 1.0).acos();
+        let a = self.half_tooth(theta);
+        let slope = theta.cos() * roll.sin() / c.base.tan();
+        smooth::Sample {
+            point: super::polar(theta.tan(), a),
+            tangent: super::polar(-1.0, a - slope.atan()),
+        }
     }
 
-    /// The section of its teeth 1 mm above the tip of the cone as a closed CCW outline (XY, mm); at another height it is larger
-    /// in proportion. Every side of it and the tip of the cone span one flat of the gear.
-    pub fn outline(&self) -> Vec<(f64, f64)> {
-        outline(
-            &self.cones(),
-            [self.teeth; 2],
-            &self.drawn_flank(),
-            false,
-            on_plane,
-        )
-    }
-
-    /// Corners on the side of +Y of tooth zero, in the same section as `outline`.
-    pub(crate) fn flank(&self) -> Vec<(f64, f64)> {
-        self.drawn_flank()
-            .corners
-            .into_iter()
-            .map(|(at, half)| on_plane(at, half))
-            .collect()
-    }
-
-    /// How far (mm, along the pitch circle of the large end as `backlash`) the flats of a flank lie inside the exact one at
-    /// most.
-    pub fn flats(&self) -> f64 {
-        let corners = self.flank();
-        let angle = corners
-            .iter()
-            .zip(&corners[1..])
-            .map(|(&p, &q)| flat_inside([p, q], |far| self.half_tooth(far.atan())))
-            .fold(0.0, f64::max);
-        angle * self.pitch_radius()
+    /// Maximum fit allowance per flank along the pitch circle, large end (mm).
+    pub fn fit_error(&self) -> f64 {
+        0.0005 * self.module
     }
 
     /// How it is drawn. Each tooth ends in two planes across the pitch cone in the middle of the tooth, `cone_distance` and
     /// `cone_distance − width` from the tip of the cone; inside the roots the gear is flat across its axis.
-    pub fn drawing(&self) -> Drawing {
+    pub fn drawing(&self) -> Result<Drawing, &'static str> {
         let (sin, cos) = self.cone_angle.sin_cos();
         let distance = self.cone_distance();
         // The height of the roots at the large end in the middle of a tooth, and of the tips there.
@@ -200,13 +178,13 @@ impl BevelGear {
             };
             BrepDesc::pointed(section, [foot, scale * top])
         };
-        let outline = self.outline();
-        let teeth = |z: f64| outline.iter().map(|&(x, y)| (x * z, y * z)).collect();
-        Drawing {
-            teeth: BrepDesc::pointed(teeth, [0.95 * small * tips, 1.02 * top]),
+        let heights = [0.95 * small * tips, 1.02 * top];
+        Ok(Drawing {
+            section: smooth::bevel_section(*self, heights[1])?,
+            heights,
             whole: end(1.0, 0.9 * small * tips),
             front: end(small, 0.85 * small * tips),
-        }
+        })
     }
 
     /// Whether a bevel gear of these numbers can be. The error says what is wrong.
@@ -281,11 +259,6 @@ impl BevelGear {
     }
 }
 
-/// A place at the angle `at` (rad) to the axis, turned by `round` (rad) about it, on the plane 1 mm above the tip of the cone.
-fn on_plane(at: f64, round: f64) -> (f64, f64) {
-    (at.tan() * round.cos(), at.tan() * round.sin())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,50 +323,29 @@ mod tests {
         }
     }
 
-    // Value: protects=how far the flats lie inside the exact flank is said in the measure of the backlash, for the largest of
-    // them; fails_when=it is an angle, or taken at a corner; why_new=`bevel_gear` is new; seam=none
     #[test]
-    fn the_flats_are_as_far_inside_as_measured_on_the_sphere() {
-        for (teeth, angles, module) in [
-            (18, [20.0, 45.0], 1.0),
-            (28, [20.0, 63.4], 3.0),
-            (12, [25.0, 20.0], 1.0),
-        ] {
-            let gear = BevelGear {
-                module,
-                ..gear(teeth, angles, 2.0, 0.0)
-            };
-            // Every side of the outline, walked in 200 steps: how much nearer to the middle of its tooth it is than the flank there.
-            let outline = gear.outline();
-            let each = 2.0 * PI / f64::from(teeth);
-            let cones = gear.cones();
-            let mut worst = 0.0_f64;
-            for (p, q) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+    fn projected_beziers_follow_the_spherical_involute() {
+        for (teeth, angles) in [(18, [20.0, 45.0]), (28, [20.0, 63.4]), (12, [25.0, 20.0])] {
+            let g = gear(teeth, angles, 2.0, 0.0);
+            let d = g.drawing().expect("smooth bevel");
+            let mut sides = 0;
+            for (p, e, q) in d.section.outer.edges() {
+                if !matches!(e, crate::text::Edge::Cubic { .. }) {
+                    continue;
+                }
+                let curve = crate::text::Curve::new(p, e, q);
+                sides += 1;
                 for k in 0..=200 {
-                    let t = f64::from(k) / 200.0;
-                    let (x, y) = (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
-                    let at = x.hypot(y).atan();
+                    let (x, y) = curve.at(f64::from(k) / 200.0);
+                    let angle = x.hypot(y).atan();
+                    let pitch = 2.0 * PI / f64::from(teeth);
                     let round = y.atan2(x);
-                    let beside = (round - (round / each).round() * each).abs();
-                    let on_a_flank = [p, q].iter().all(|c| {
-                        let at = c.0.hypot(c.1).atan();
-                        let round = c.1.atan2(c.0);
-                        let beside = (round - (round / each).round() * each).abs();
-                        at > cones.base.max(cones.dedendum) - 1e-9
-                            && (beside - gear.half_tooth(at)).abs() < 1e-9
-                    });
-                    if on_a_flank && (p.0.hypot(p.1) - q.0.hypot(q.1)).abs() > 1e-9 {
-                        let inside = gear.half_tooth(at) - beside;
-                        worst = worst.max(inside * module * f64::from(teeth) / 2.0);
-                    }
+                    let half = (round - (round / pitch).round() * pitch).abs();
+                    let off = (g.half_tooth(angle) - half).abs() * g.pitch_radius();
+                    assert!(off < 0.0005 * g.module, "{g:?}: {off}");
                 }
             }
-            assert!(worst > 1e-5 * module, "{worst}");
-            assert!(
-                (gear.flats() / worst - 1.0).abs() < 0.05,
-                "{} and {worst}",
-                gear.flats()
-            );
+            assert!(sides >= 2 * teeth);
         }
     }
 }

@@ -59,13 +59,10 @@ impl Corner {
         dimensions(m, a, backlash)?;
         let (s, c) = a.sin_cos();
         let land = FRAC_PI_4 - 1.25 * a.tan();
-        if land <= 0.0 {
-            return Err("the pressure angle leaves no room for a rack corner");
-        }
         let radius = if (a - 20f64.to_radians()).abs() < 1e-14 {
             0.38 * m
         } else {
-            m * 0.38_f64.min(0.25_f64.min(land * c) / (1.0 - s))
+            m * 0.38_f64.min(0.25_f64.min(land.max(0.0) * c) / (1.0 - s))
         };
         let depth = 1.25 * m - radius;
         let along = FRAC_PI_4 * m - backlash / 2.0 + depth * a.tan() + radius / c;
@@ -74,6 +71,12 @@ impl Corner {
             depth,
             radius,
         })
+    }
+
+    /// The point of the rack corner on the +X side of a tooth, angle from horizontal.
+    fn rack(self, a: f64) -> Point {
+        let (s, c) = a.sin_cos();
+        (self.along - self.radius * c, -self.depth - self.radius * s)
     }
 
     fn has_land(self, module: f64) -> bool {
@@ -124,7 +127,7 @@ impl Flank {
             return Err("expected an external gear with a supported tooth count");
         }
         let a = gear.pressure_angle;
-        let corner = Corner::new(gear.module, a, gear.backlash)?;
+        let mut corner = Corner::new(gear.module, a, gear.backlash)?;
         let r = gear.radii();
         let tip = roll_angle(r.base, r.addendum);
         if unwound(gear, tip).point.1 <= 0.0 {
@@ -133,7 +136,19 @@ impl Flank {
         let depth = corner.depth + corner.radius * a.sin();
         let mut join = a.tan() - depth / (r.base * a.sin());
         let mut beta = a;
-        if join < 0.0 {
+        if corner.radius == 0.0 {
+            // At a sharp root the involute must itself reach the land.
+            if r.dedendum < r.base {
+                return Err(
+                    "the pressure angle leaves no room for a rack corner below the base circle",
+                );
+            }
+            join = roll_angle(r.base, r.dedendum);
+            corner.along = gear.half_at(r.dedendum) * r.pitch;
+            if !corner.has_land(gear.module) {
+                return Err("the teeth overlap at their roots at this pressure angle");
+            }
+        } else if join < 0.0 {
             // The rack line has rolled past the base. Keep the intersection
             // with the outward branch, comparing both at the same radius.
             let (mut lo, mut hi) = (a, FRAC_PI_2);
@@ -173,6 +188,9 @@ impl Flank {
     }
 
     pub fn trochoid(&self, u: f64) -> Sample {
+        if self.corner.radius == 0.0 {
+            return self.involute(1.0);
+        }
         self.corner.contact(
             self.gear.radii().pitch,
             self.beta + u * (FRAC_PI_2 - self.beta),
@@ -189,20 +207,39 @@ impl Flank {
     }
 }
 
-fn fitted(at: impl Fn(f64) -> Sample, module: f64) -> Result<Vec<fit::Cubic>, &'static str> {
-    let tolerance = 0.00047 * module;
-    let whole = fit::cubic(&at, 0.0, 1.0);
+fn fitted(
+    at: impl Fn(f64) -> Sample,
+    tolerance: f64,
+    side: f64,
+) -> Result<Vec<fit::Cubic>, &'static str> {
+    let whole = fit::cubic(&at, 0.0, 1.0, side);
     if whole.error < tolerance {
         return Ok(vec![whole]);
     }
     for split in [0.5, 0.375, 0.25, 0.625, 0.75, 0.1875, 0.3125] {
-        let a = fit::cubic(&at, 0.0, split);
-        let b = fit::cubic(&at, split, 1.0);
+        let a = fit::cubic(&at, 0.0, split, side);
+        let b = fit::cubic(&at, split, 1.0, side);
         if a.error.max(b.error) < tolerance {
             return Ok(vec![a, b]);
         }
     }
     Err("two cubics cannot follow this curve within the flank tolerance")
+}
+
+/// Normal distance from an involute to one rotated by δ is base · δ.
+/// Turn the fitted flank, including its fillet, by the allowance for
+/// material standing proud. A ring opening takes the opposite turn.
+fn relief(curves: &[fit::Cubic], base: f64) -> f64 {
+    curves.iter().map(|c| c.relief).fold(0.0, f64::max) * 1.01 / base
+}
+
+fn placed(mut flank: Vec<LoopVertex>, tip: Point, turn_by: f64) -> (Vec<LoopVertex>, Point) {
+    let move_point = |p| turn(p, turn_by);
+    for v in &mut flank {
+        v.at = move_point(v.at);
+        v.edge = v.edge.map(move_point);
+    }
+    (flank, move_point(tip))
 }
 
 /// Add a positive-Y side drawn from outside in as an outward flank below +X.
@@ -219,11 +256,19 @@ fn outward(side: &mut Vec<LoopVertex>, curves: &[fit::Cubic]) {
     }
 }
 
-/// A ring fillet lies in a circle of radius at most 0.1 m tangent
-/// internally to the root circle and tangent to the involute.
-fn ring_section(g: GearTeeth) -> Result<Area, &'static str> {
+/// Depth of the end of the rack's straight edge below pitch (mm).
+pub(crate) fn rack_depth(module: f64, angle: f64) -> f64 {
+    Corner::new(module, angle, 0.0).map_or(module, |c| c.depth + c.radius * angle.sin())
+}
+
+struct Fillet {
+    join: f64,
+    start: Point,
+    through: Point,
+}
+
+fn ring_fillet(g: GearTeeth) -> Result<Fillet, &'static str> {
     let r = g.radii();
-    let inner = roll_angle(r.base, r.addendum);
     let mut radius = 0.1 * g.module;
     for _ in 0..24 {
         let outer = r.dedendum - radius;
@@ -238,24 +283,82 @@ fn ring_section(g: GearTeeth) -> Result<Area, &'static str> {
         let start = polar(r.dedendum, centre_angle);
         let normal = g.half_at_base() - join + FRAC_PI_2;
         let mid = polar(radius, 0.5 * (centre_angle + normal));
-        let curves = fitted(|u| unwound(g, join + u * (inner - join)), g.module)?;
-        let mut flank = Vec::new();
-        outward(&mut flank, &curves);
-        flank.push(LoopVertex {
-            at: mirror(unwound(g, join).point),
-            edge: Edge::Arc {
-                through: mirror((centre.0 + mid.0, centre.1 + mid.1)),
-            },
+        return Ok(Fillet {
+            join,
+            start,
+            through: (centre.0 + mid.0, centre.1 + mid.1),
         });
-        return Ok(super::tooth_section(
-            g.teeth,
-            &flank,
-            mirror(start),
-            r.dedendum,
-            Some(r.addendum),
-        ));
     }
     Err("no room for the ring root fillet")
+}
+
+pub(super) fn involute_reach(g: GearTeeth) -> Result<[f64; 2], &'static str> {
+    let r = g.radii();
+    let join = if g.ring {
+        ring_fillet(g)?.join
+    } else {
+        Flank::new(g)?.join
+    };
+    let radius = r.base * join.hypot(1.0);
+    Ok(if g.ring {
+        [r.addendum, radius]
+    } else {
+        [radius, r.addendum]
+    })
+}
+
+fn ring_section(g: GearTeeth) -> Result<Area, &'static str> {
+    let r = g.radii();
+    let inner = roll_angle(r.base, r.addendum);
+    let Fillet {
+        join,
+        start,
+        through,
+    } = ring_fillet(g)?;
+    let curves = fitted(
+        |u| unwound(g, join + u * (inner - join)),
+        0.0002 * g.module,
+        -1.0,
+    )?;
+    let mut flank = Vec::new();
+    outward(&mut flank, &curves);
+    flank.push(LoopVertex {
+        at: mirror(unwound(g, join).point),
+        edge: Edge::Arc {
+            through: mirror(through),
+        },
+    });
+    let (flank, tip) = placed(flank, mirror(start), -relief(&curves, r.base));
+    Ok(super::tooth_section(
+        g.teeth,
+        &flank,
+        tip,
+        r.dedendum,
+        Some(r.addendum),
+    ))
+}
+
+/// Points of the built section for the rolling test. Each tooth starts in
+/// the middle of its preceding gap. Only the curves are sent to the kernel.
+pub(super) fn samples(g: GearTeeth) -> Result<Vec<Point>, &'static str> {
+    let section = section(g)?;
+    let land = matches!(
+        section.outer.vertices.last().map(|v| v.edge),
+        Some(Edge::Arc { .. })
+    );
+    let mut points = Vec::new();
+    for (p, e, q) in section.outer.edges() {
+        let steps = match e {
+            Edge::Arc { .. } => 12,
+            _ => 24,
+        };
+        let curve = crate::text::Curve::new(p, e, q);
+        points.extend((0..steps).map(|k| curve.at(f64::from(k) / f64::from(steps))));
+    }
+    if land {
+        points.rotate_right(6);
+    }
+    Ok(points)
 }
 
 /// Closed CCW section. For an internal gear this is the opening.
@@ -268,21 +371,54 @@ pub fn section(g: GearTeeth) -> Result<Area, &'static str> {
         return ring_section(g);
     }
     let f = Flank::new(g)?;
-    let inv = fitted(|u| f.involute(u), g.module)?;
-    let root = fitted(|u| f.trochoid(u), g.module)?;
+    let r = g.radii();
+    let inv = fitted(
+        |u| f.involute(u),
+        0.00048 * g.module / (1.0 + 1.01 * r.addendum / r.base),
+        1.0,
+    )?;
+    let inset = relief(&inv, r.base);
+    let allowance = 0.00048 * g.module - inset * r.addendum;
+    let root = if f.corner.radius > 0.0 {
+        fitted(|u| f.trochoid(u), allowance, 0.0)?
+    } else {
+        Vec::new()
+    };
     if inv.len() + root.len() > 3 {
         return Err("the flank needs more than three curves");
     }
     let mut flank = Vec::new();
     outward(&mut flank, &root);
     outward(&mut flank, &inv);
-    let r = g.radii();
+    let (flank, tip) = placed(flank, mirror(f.involute(0.0).point), inset);
     Ok(super::tooth_section(
         g.teeth,
         &flank,
-        mirror(f.involute(0.0).point),
+        tip,
         r.addendum,
-        f.corner.has_land(g.module).then_some(r.dedendum),
+        (f.corner.has_land(g.module) || inset * r.dedendum > 1e-6).then_some(r.dedendum),
+    ))
+}
+
+/// Section on the plane z = 1 mm. The small and large ends lie
+/// on rays from the apex through the same points of this section.
+pub(super) fn bevel_section(g: super::bevel::BevelGear, height: f64) -> Result<Area, &'static str> {
+    let c = g.cones();
+    let curves = fitted(|u| g.at(u), 0.0004 * g.module / height, 0.0)?;
+    let mut flank = Vec::new();
+    if c.dedendum < c.base {
+        flank.push(LoopVertex {
+            at: polar(c.dedendum.tan(), -g.half_tooth(c.base)),
+            edge: Edge::Line,
+        });
+    }
+    outward(&mut flank, &curves);
+    Ok(super::tooth_section(
+        g.teeth,
+        &flank,
+        mirror(g.at(0.0).point),
+        c.addendum.tan(),
+        Some(c.dedendum.tan()),
     ))
 }
 
@@ -294,15 +430,8 @@ pub fn rack_section(m: f64, angle: f64, backlash: f64, backing: f64) -> Result<A
     if !(tip > 0.0 && backing > 0.0 && backing.is_finite()) {
         return Err("a rack needs a tip and positive backing thickness");
     }
-    let at = |a: f64| {
-        let (s, c) = a.sin_cos();
-        (
-            corner.along - corner.radius * c,
-            -corner.depth - corner.radius * s,
-        )
-    };
-    let (x, y) = at(angle);
-    let (u, v) = at((angle + FRAC_PI_2) / 2.0);
+    let (x, y) = corner.rack(angle);
+    let (u, v) = corner.rack((angle + FRAC_PI_2) / 2.0);
     let half = FRAC_PI_2 * m;
     let root = -1.25 * m;
     let mut vertices = Vec::new();
@@ -326,6 +455,54 @@ pub fn rack_section(m: f64, angle: f64, backlash: f64, backing: f64) -> Result<A
         outer: Loop { vertices },
         holes: Vec::new(),
     })
+}
+
+/// Gap cutter in the tooth frame. At a loop seam one side can
+/// be a vertical cut through the land or through the opposite round.
+pub(crate) fn rack_gap(
+    m: f64,
+    angle: f64,
+    backlash: f64,
+    [left, right, top, before]: [Point; 4],
+) -> Result<Vec<crate::geom::OutlinePoint>, &'static str> {
+    use crate::geom::OutlinePoint;
+    let c = Corner::new(m, angle, backlash)?;
+    let half = FRAC_PI_2 * m;
+    let land = half - c.along;
+    let point = |side: f64, beta: f64| {
+        let (x, y) = c.rack(beta);
+        (side * (half - x), y)
+    };
+    let end = |x: f64| ((x - land) / c.radius).clamp(0.0, 1.0).acos();
+    let a = end(-right.0);
+    let b = end(left.0);
+    let left_round = before.0 < left.0;
+    let right_round = top.0 > right.0;
+    let p = if left_round {
+        point(-1.0, a)
+    } else {
+        (left.0, point(1.0, b).1)
+    };
+    let q = if right_round {
+        point(1.0, b)
+    } else {
+        (right.0, point(-1.0, a).1)
+    };
+    let mut outline = Vec::new();
+    let mut add = |at, arc_through| outline.push(OutlinePoint { at, arc_through });
+    add(before, None);
+    if left_round {
+        add(point(-1.0, angle), Some(point(-1.0, (a + angle) / 2.0)));
+    }
+    if q.0 - p.0 > 1e-10 * m {
+        add(p, None);
+    }
+    add(q, right_round.then(|| point(1.0, (b + angle) / 2.0)));
+    if right_round {
+        add(point(1.0, angle), None);
+    }
+    add(top, None);
+    Ok(outline)
 }
 
 /// The ring face, with its opening clockwise.

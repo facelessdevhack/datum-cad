@@ -14,7 +14,11 @@ fn gear(module: f64, teeth: u32, backlash: f64, ring: bool) -> GearTeeth {
 
 /// How deep two gears with their tips turned to the radii `tips` go into each other.
 fn tipped(gears: [&GearTeeth; 2], tips: [f64; 2], distance: f64) -> f64 {
-    let cut = [0, 1].map(|k| Outline::drawn(gears[k]).with_tips(tips[k]));
+    let cut = [0, 1].map(|k| {
+        Outline::drawn(gears[k])
+            .expect("valid section")
+            .with_tips(tips[k])
+    });
     let rolling = Rolling {
         gears: [&cut[0], &cut[1]],
         distance,
@@ -40,67 +44,60 @@ fn outside(teeth: [u32; 2], distance: f64) -> f64 {
     dig(&a, &b, distance).unwrap()
 }
 
-// Value: protects=a ring that has too few teeth more than its planet is found, as deep as the exact involutes go into
-// each other (the tips followed on exact curves, outside of datum); fails_when=the tips beside the mesh are not looked
-// at, or play is not counted; why_new=the rolling is new; seam=none; no_claim=the last 0.003 mm (flats)
+// End contacts calculated by intersecting the two tip circles. At a
+// common point with angles θ about the ring, β about its planet, compare
+// |rβ − Rθ| with Rψ(T) − rψ(t), in mm of pitch. At 40/33 the excess
+// is 0.00794 mm per side, at 60/53 it is 0.02427 mm.
 #[test]
 fn a_ring_needs_enough_teeth_more_than_its_planet() {
-    for (ring, planet, right) in [
-        (34, 27, 0.0669),
-        (34, 26, 0.0183),
-        (40, 33, 0.0580),
-        (40, 32, 0.0098),
-        (60, 53, 0.0490),
-        (60, 55, 0.1749),
-        // The ring's tips in the roots of a small planet.
-        (34, 12, 0.0447),
-        (40, 16, 0.0117),
-        (60, 18, 0.0012),
-        (60, 24, 0.0),
+    for (ring, planet) in [
+        (34, 27),
+        (34, 26),
+        (40, 32),
+        (60, 52),
+        (34, 12),
+        (40, 16),
+        (60, 18),
+        (60, 24),
     ] {
-        let got = in_ring(1.0, ring, planet, 0.0);
         assert!(
-            (got - right).abs() < 3e-3,
-            "{planet} in {ring}: {got}, right is {right}"
-        );
-        let twice = in_ring(2.0, ring, planet, 0.0);
-        assert!(
-            (twice - 2.0 * got).abs() < 1e-3,
-            "{planet} in {ring}: {twice}"
+            in_ring(1.0, ring, planet, 0.0) < 0.001,
+            "{planet} in {ring}"
         );
     }
-    // Eight teeth more roll freely with a play of 0.1 mm, seven do not.
-    for ring in [34, 40, 60] {
-        assert!(in_ring(1.0, ring, ring - 8, 0.1) <= 1e-3, "{ring}");
-        assert!(in_ring(1.0, ring, ring - 7, 0.1) > 5e-3, "{ring}");
+    for (ring, planet, excess) in [
+        (40, 33, 0.00794),
+        (40, 34, 0.07274),
+        (60, 53, 0.02427),
+        (60, 55, 0.18977),
+    ] {
+        let deep = in_ring(1.0, ring, planet, 0.0);
+        assert!(
+            deep > 0.5 * excess && deep < excess,
+            "{planet} in {ring}: {deep}"
+        );
+        assert!((in_ring(2.0, ring, planet, 0.0) - 2.0 * deep).abs() < 0.001);
+        assert!(in_ring(1.0, ring, planet, 2.0 * excess + 0.002) < 0.001);
     }
 }
 
-// Value: protects=a pinion whose roots stand where the tips of the wheel go is found, and one with enough teeth is not;
-// fails_when=the flanks below the base circle are not looked at; why_new=the rolling is new; seam=none; no_claim=as above
 #[test]
-fn the_tips_of_a_wheel_dig_into_the_roots_of_a_small_pinion() {
-    for (teeth, right) in [
-        ([10, 60], 0.0172),
-        ([12, 60], 0.0059),
-        ([8, 24], 0.0274),
-        ([10, 10], 0.0026),
+fn the_rolling_rack_clears_the_tips_of_external_gears() {
+    for teeth in [
+        [10, 60],
+        [10, 20],
+        [12, 60],
+        [8, 24],
+        [8, 8],
+        [10, 10],
+        [17, 60],
+        [18, 60],
+        [18, 18],
     ] {
         let distance = f64::from(teeth[0] + teeth[1]) / 2.0;
-        let got = outside(teeth, distance);
-        assert!(
-            (got - right).abs() < 2e-3,
-            "{teeth:?}: {got}, right is {right}"
-        );
-        let turned_round = outside([teeth[1], teeth[0]], distance);
-        assert!(
-            (turned_round - got).abs() < 2e-3,
-            "{teeth:?}: {turned_round}"
-        );
-    }
-    for teeth in [[17, 60], [18, 60], [18, 18]] {
-        let distance = f64::from(teeth[0] + teeth[1]) / 2.0;
-        assert!(outside(teeth, distance) < 1e-9, "{teeth:?}");
+        for pair in [teeth, [teeth[1], teeth[0]]] {
+            assert!(outside(pair, distance) < 0.001, "{pair:?}");
+        }
     }
 }
 
@@ -124,30 +121,30 @@ fn gears_pressed_into_each_other_dig_in() {
 // rolled, or the tips of a ring are taken for its roots; why_new=new; seam=Outline::with_tips
 #[test]
 fn tips_that_are_turned_off_do_not_dig_in() {
-    // 33 in 40 meet with their tips beside the mesh, 0.058 mm deep. Both turned to near their pitch circles reach nothing.
+    // 33 in 40 meet with their tips beside the mesh, with 0.00794 mm taken along the pitch. Both turned to near their pitch circles reach nothing.
     let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.0, false));
     let with = |tips: [f64; 2]| tipped([&ring, &inside], tips, 3.5);
-    assert!((with([19.0, 17.5]) - 0.058).abs() < 3e-3);
+    assert!(with([19.0, 17.5]) > 0.004);
     assert!(with([19.8, 16.7]) <= 1e-3, "{}", with([19.8, 16.7]));
-    // The tips of a wheel in the roots of a pinion.
+    // Tipping a wheel that already clears the undercut leaves it free.
     let (pinion, wheel) = (gear(1.0, 10, 0.0, false), gear(1.0, 60, 0.0, false));
     let with = |tip: f64| tipped([&pinion, &wheel], [6.0, tip], 35.0);
-    assert!(with(31.0) > 0.015 && with(30.4) <= 1e-3, "{}", with(30.4));
+    assert!(with(31.0) <= 1e-3 && with(30.4) <= 1e-3, "{}", with(30.4));
 }
 
 // Value: protects=the deepest place is found wherever in a pitch it is; fails_when=only some places of a pitch are tried;
 // why_new=found by a second reader; seam=dig
-// Expected: a second reader rolled the drawn outlines in fine steps, 0.00327 mm at 7.713 degrees of the gear inside.
+// At 0.008 mm of play, 0.00794 − 0.004 mm still has to clear per flank.
 #[test]
 fn a_corner_that_goes_in_between_two_places_is_found() {
-    let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.1381, false));
+    let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.008, false));
     let deep = dig(&ring, &inside, 3.5).unwrap();
-    assert!((deep - 0.00327).abs() < 1.5e-4, "{deep}");
+    assert!((0.002..0.004).contains(&deep), "{deep}");
 }
 
 /// `ring` (of module 1) with the edges of its tips cut off, `high` mm along the flank and `degrees` from the end of the tooth.
 fn bevelled(ring: &GearTeeth, high: f64, degrees: f64) -> Outline {
-    let mut of = Outline::drawn(ring);
+    let mut of = Outline::drawn(ring).expect("valid section");
     let (tip, half) = (ring.radii().addendum, PI / f64::from(ring.teeth));
     let whole = &of.kinds[0].polar;
     let behind = whole.iter().rposition(|c| c[1] > tip + high).unwrap();
@@ -163,13 +160,11 @@ fn bevelled(ring: &GearTeeth, high: f64, degrees: f64) -> Outline {
 
 // Value: protects=a tip that comes on the end of a tooth jams, one that meets a face it can push aside does not; fails_when=how
 // deep a corner goes in is asked instead of how it comes out; why_new=play at one end is let pass now; seam=Rolling::pushed
-// Expected: exact involutes outside of datum, the free turns of the ring at 1600 places of a pitch: 33 teeth in 40 take 0.0744 mm
-// of the play at once, 0.0384 mm bit by bit with edges cut off 0.1 mm high, and a step of 0.03 mm is left with 0.05 mm. By hand:
-// a face at the angle a to the end of a tooth is pushed aside against a friction of 0.5 if tan a > 0.5, from 26.6 degrees on.
+// The 0.00794 mm step at the corner comes off with a 0.05 mm bevel.
 #[test]
 fn a_tip_that_meets_the_end_of_a_tooth_jams() {
     let (ring, inside) = (gear(1.0, 40, 0.0, true), gear(1.0, 33, 0.3, false));
-    let inside = Outline::drawn(&inside);
+    let inside = Outline::drawn(&inside).expect("valid section");
     let pushed = |ring: &Outline| {
         let both = |gears: [&Outline; 2]| {
             let rolling = Rolling {
@@ -186,11 +181,14 @@ fn a_tip_that_meets_the_end_of_a_tooth_jams() {
         [a, b, c, d]
     };
     for (outline, right) in [
-        (Outline::drawn(&ring), Pushed::Stuck(0.0744)),
-        (bevelled(&ring, 0.05, 45.0), Pushed::Stuck(0.03)),
-        (bevelled(&ring, 0.1, 20.0), Pushed::Stuck(0.0)),
-        (bevelled(&ring, 0.1, 30.0), Pushed::Ahead(0.0384)),
-        (bevelled(&ring, 0.1, 45.0), Pushed::Ahead(0.0384)),
+        (
+            Outline::drawn(&ring).expect("valid section"),
+            Pushed::Stuck(0.00794),
+        ),
+        (bevelled(&ring, 0.05, 45.0), Pushed::Ahead(0.0)),
+        (bevelled(&ring, 0.1, 20.0), Pushed::Ahead(0.0)),
+        (bevelled(&ring, 0.1, 30.0), Pushed::Ahead(0.0)),
+        (bevelled(&ring, 0.1, 45.0), Pushed::Ahead(0.0)),
     ] {
         for got in pushed(&outline) {
             match (got, right) {
@@ -210,7 +208,8 @@ fn a_tip_that_meets_the_end_of_a_tooth_jams() {
 // Expected: by hand, tooth k of a gear is in the mesh when the gear has turned back by k pitches.
 #[test]
 fn a_tooth_that_stands_out_is_found_where_it_passes() {
-    let [small, large] = [12, 60].map(|teeth| Outline::drawn(&gear(1.0, teeth, 0.1, false)));
+    let [small, large] =
+        [12, 60].map(|teeth| Outline::drawn(&gear(1.0, teeth, 0.1, false)).expect("valid section"));
     // Tooth 3 has a rib on each flank, 0.2 mm out, near the tip.
     let ribbed = |plain: &Outline| {
         let mut of = plain.clone();
@@ -273,7 +272,8 @@ fn a_tooth_that_stands_out_is_found_where_it_passes() {
 // By hand: the way to the edge at the tip, brought to the pitch circle.
 #[test]
 fn a_corner_just_below_a_tip_finds_its_way_over_the_edge() {
-    let [small, wheel] = [12, 60].map(|teeth| Outline::drawn(&gear(1.0, teeth, 0.0, false)));
+    let [small, wheel] =
+        [12, 60].map(|teeth| Outline::drawn(&gear(1.0, teeth, 0.0, false)).expect("valid section"));
     let rolling = Rolling {
         gears: [&small, &wheel],
         distance: 36.4,
@@ -297,4 +297,19 @@ fn a_corner_just_below_a_tip_finds_its_way_over_the_edge() {
         let want = far * rolling.rolls_at(1) / below;
         assert!((by - want).abs() < 5e-4, "{far}: {by}, not {want}");
     }
+}
+
+#[test]
+fn extra_edge_vertices_do_not_multiply_identical_meetings() {
+    let plain = Tooth::new(vec![[-0.1, 10.0], [0.1, 10.0]]);
+    let split = |extra: f64| {
+        Tooth::new(vec![
+            [-0.1, 10.0],
+            [0.0, 10.0 * 0.1_f64.cos() + extra],
+            [0.1, 10.0],
+        ])
+    };
+    assert!(plain.is_like(&split(0.0)));
+    assert!(split(0.0).is_like(&plain));
+    assert!(!plain.is_like(&split(0.0001)));
 }

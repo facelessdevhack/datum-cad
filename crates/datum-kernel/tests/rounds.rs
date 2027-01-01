@@ -506,7 +506,8 @@ impl InnerCorner {
         pocket: bool,
     ) -> Result<usize, datum_kernel::Exception> {
         let outline = self.outline.as_flattened();
-        let body = c.as_mut().gear_prism(outline, 60.0, 0.0).unwrap();
+        let face = c.as_mut().profile(outline)?;
+        let body = c.as_mut().extrude(face, 60.0)?;
         let mut body = if let Some(size) = self.dome {
             let ball = c.as_mut().sphere(2.0 * size).unwrap();
             let [x, y, z] = self.middle(size);

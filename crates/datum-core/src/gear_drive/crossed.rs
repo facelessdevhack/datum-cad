@@ -11,7 +11,7 @@
 
 use super::flanks::{Flank, Flanks, Strip};
 use super::held::{Ask, Gap, Hold, Passing, Spot, Touch, Wanted};
-use super::parallel::{wrap, FLATS, RUN_OUT_MM};
+use super::parallel::{wrap, RUN_OUT_MM};
 use super::tips::{Body, Stands, Tips};
 use super::{Gear, GearDrive, Misfit, Pitch, ON_GEAR_MM};
 use crate::assembly::Transform;
@@ -595,8 +595,8 @@ impl GearDrive {
         };
         let (module, angle) = self.normal_form();
         let play = 0.5 * self.play_across(sits.distance + aside).max(0.0) + sits.phase.abs();
-        let twisted: f64 = self.gears.iter().map(|g| g.stands_back()).sum();
-        let along = play * angle.cos() + twisted + FLATS * module + aside;
+        let fit: f64 = self.gears.iter().map(|g| g.fit_error()).sum();
+        let along = play * angle.cos() + fit + aside;
         along * TAU / (PI * module * angle.cos())
     }
 }

@@ -61,11 +61,11 @@ fn jaw(rack: &str, pinion: &str) -> Teeth {
 fn a_whole_rack_and_pinion_hold_each_other() {
     let said = jaw("rack", "gear");
     assert_eq!(said.status, Status::Pass, "{}", said.detail);
-    // By hand: rb = 5 cos 20 = 4.6985, so the flank of the pinion is 3.7315 mm of the line of contact long, of which the
+    // By hand: rb = 5 cos 20 = 4.6985, so the flank of the pinion is 3.7315 − 0.5057 mm of the line of contact long, of which the
     // rack (its tips 4.15 mm from the axis, nearer than the 4.415 mm at which the line leaves the base circle) misses
     // nothing; a pitch along it is pi cos 20 = 2.9521 mm.
     let ratio = said.contact_ratio.expect("a contact ratio");
-    assert!((ratio - 3.7315 / 2.9521).abs() < 0.03, "{ratio}");
+    assert!((ratio - (3.7315 - 0.5057) / 2.9521).abs() < 0.03, "{ratio}");
 }
 
 // Value: protects=#703: a pinion or a rack whose teeth are gone where they are needed is refused; fails_when=the drawn teeth
@@ -142,11 +142,15 @@ fn teeth_that_nothing_touches_may_be_gone() {
 
 // Value: protects=a pinion with low tips passes where their edges push on with little lag, which is told; fails_when=a pair of
 // flanks is asked for at every moment; why_new=a rack drive that works was refused; seam=check_motion
-// Expected: `lag.py` (outlines, by trying) and `rack.py` (closed forms), 0.004 mm farther off: nothing at 5.53 mm, 0.0037 mm at
+// Expected: `lag.py` (outlines, by trying) and `rack.py` (closed forms), 0.004 mm farther off: 0.00143 at 5.53 mm, 0.00413 mm at
 // 5.1 mm, 0.0115 mm at 5.0 mm.
 #[test]
 fn a_pinion_with_low_tips_says_how_far_it_lags() {
-    for (across, want) in [("11.06mm", 0.0), ("10.2mm", 0.0037), ("10.0mm", 0.0115)] {
+    for (across, want) in [
+        ("11.06mm", 0.00143),
+        ("10.2mm", 0.00413),
+        ("10.0mm", 0.0115),
+    ] {
         let said = jaw("rack", &format!("intersect(gear, round(at, {across}))"));
         assert_eq!(said.status, Status::Pass, "{across}: {}", said.detail);
         let told = said.detail.split("the pinion lags up to ").nth(1);
@@ -164,26 +168,12 @@ fn a_pinion_with_low_tips_says_how_far_it_lags() {
 // the play; why_new=the sweep turns the pinion in the middle of its play; seam=check_motion
 #[test]
 fn the_tips_beside_the_flanks_that_push_are_rolled_past_the_mate() {
-    // `rack.py` (closed forms): the rack's tips touch the flank below the base circle 0.0119 mm early.
-    let said = jaw("rack", "gear").detail;
-    let told = said.split("Tips touch up to ").nth(1).expect("early tips");
-    let early: f64 = told
-        .split("mm")
-        .next()
-        .expect("mm")
-        .parse()
-        .expect("a number");
-    assert!((early - 0.0119).abs() < 0.0025, "{said}");
-    // Tips that are turned down to 5 mm lag, and touch no earlier for it.
-    let low = jaw("rack", "intersect(gear, round(at, 10.0mm))").detail;
-    let told = low.split("Tips touch up to ").nth(1).expect("early tips");
-    let early: f64 = told
-        .split("mm")
-        .next()
-        .expect("mm")
-        .parse()
-        .expect("a number");
-    assert!((early - 0.0119).abs() < 0.0025, "{low}");
+    // A straight rack clears the undercut of its pinion.
+    for pinion in ["gear", "intersect(gear, round(at, 10.0mm))"] {
+        let said = jaw("rack", pinion);
+        assert_eq!(said.status, Status::Pass, "{}", said.detail);
+        assert!(!said.detail.contains("Tips touch"), "{}", said.detail);
+    }
     // On both flanks of tooth `k` a ledge that ends 0.5 mm below the pitch line (y = 8.5) and stands out by `wide`. Half of the play
     // is 0.0546 mm, so the tips pass 0.045 mm in the middle of it and come on it end on where the flanks push.
     let ledge = |k: u32, wide: f64| {
@@ -193,10 +183,10 @@ fn the_tips_beside_the_flanks_that_push_are_rolled_past_the_mate() {
                 format!("(station({k}) + {x}mm, {}mm)", 8.0 - v)
             };
             let mut line = [
-                at(-1.25, 0.0),
-                at(-0.5, 0.0),
+                at(-0.95, -0.02),
+                at(-0.5, -0.02),
                 at(-0.5, wide),
-                at(-1.25, wide),
+                at(-0.95, wide),
             ];
             if sign > 0.0 {
                 line.reverse();

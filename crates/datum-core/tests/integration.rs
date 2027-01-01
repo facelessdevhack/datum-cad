@@ -830,7 +830,7 @@ fn for_over_huge_range_is_budget_error_not_hang() {
 #[test]
 fn spur_gear_with_zero_module_is_rejected_e0404() {
     // E0404 fires in `lower()` as in `compile()`: a zero-module gear records a
-    // Gear IR node fine but the lowering pass rejects it before calling gear_prism.
+    // Gear IR node fine but the lowering pass rejects it before building the section.
     use datum_core::geom::{lower, StubBackend};
     let src = r#"
         fn main() { process fdm; emit f(); }
@@ -1138,9 +1138,6 @@ fn a_degenerate_primitive_is_rejected_alike_by_check_and_lowering() {
         ("spur_gear(1mm, 100000000, 20deg, 5mm)", "E0404"),
         ("spur_gear(1mm, 18, 20deg, 6mm, 0.62mm)", "E0404"),
         ("helical_gear(2mm, 17, 20deg, 6mm, 60deg)", "E0421"),
-        // Its teeth turn 512 · 0.12 rad at most: 307.2 mm at 45°.
-        ("helical_gear(1mm, 10, 20deg, 308mm, 45deg)", "E0404"),
-        ("helical_gear(1mm, 10, 20deg, 308mm, -45deg)", "E0404"),
     ] {
         let src = format!("fn main() {{ process fdm; let z = datum_z(); emit {call}; }}");
         let r = compile(&src);

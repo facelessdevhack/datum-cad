@@ -95,7 +95,7 @@ pub(crate) fn tolerance(face: &MeshedFace) -> f64 {
         .fold(tool::tolerance_face(&face.face), f64::max)
 }
 
-fn untrimmed(mut surface: &HSurface) -> &HSurface {
+pub(crate) fn untrimmed(mut surface: &HSurface) -> &HSurface {
     while let Surface::RectangularTrimmed(t) = &**surface {
         work::tick();
         surface = t.basis_surface();
@@ -124,7 +124,7 @@ fn lines(
 /// known: no line, no curve, or one whose chords prove nothing.
 ///
 /// Over each chord the points of the curve are matched with those of the chord one by one.
-fn outline(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f64>> {
+pub(crate) fn outline(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f64>> {
     let mut worst = 0.0_f64;
     for (edge, line) in lines(face) {
         work::tick();
@@ -161,7 +161,11 @@ fn from_end_to_end(line: &PolygonOnTriangulation, first: f64, last: f64) -> Vec<
 }
 
 /// How far `curve` is from the line of `corners`, which it passes at `places`.
-fn off_the_chords(curve: &HCurve, places: &[f64], corners: &[XYZ]) -> Answer<Option<f64>> {
+pub(crate) fn off_the_chords(
+    curve: &HCurve,
+    places: &[f64],
+    corners: &[XYZ],
+) -> Answer<Option<f64>> {
     let mut curve = curve;
     while let Curve::Trimmed(t) = &**curve {
         work::tick();
