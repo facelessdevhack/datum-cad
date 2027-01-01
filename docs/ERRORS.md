@@ -3258,6 +3258,9 @@ depends on parameter `nut_t` but its joint does not follow it (…): it is expor
 pose at export relative to `block` — a change of it does not move it like datum: re-export``.
 **Fix:** none needed to export; re-export after changing those parameters, or compute the frame
 from the parameters (a locator built by `move` / `rotate` of tracked numbers follows them).
+A `couple` is reported with this code too, since the export has no joint for it: its follower
+stays at its solved pose. Message: ``the motion of lift with turn from `couple` is lost in the
+export. The follower is fixed at its solved pose``. With `--strict` the export is refused.
 
 #### W0921 — a component is frozen because the target cannot build it (warning)
 The target reported constructs of this component it cannot build (`EmitError::Unsupported`: a

@@ -5127,7 +5127,8 @@ A +300 N·mm couple on the mate therefore needs +100 N·mm on the first shaft.
 Two coaxial bearings can support the same shaft, even on separate parts fixed
 together. A second free `pivot` or a coaxial round `slide` allows shaft rotation.
 A keyed `rail` blocks it. A linkage loop that constrains a train joint or an
-extra hold on a follower gives `E0841`.
+extra hold on a follower gives `E0841`. A `couple` passes loads on in the same way, and one
+with a motion that closes a loop gives `E0841` too (§9.5).
 
 On a rack put `at` on the driving pinion or the driving carriage. Use
 `drive_torque(axle, hub)` for the motor torque at the pinion. When the carriage

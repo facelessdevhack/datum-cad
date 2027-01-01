@@ -4,6 +4,33 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.59.0.0] - 2027-01-01
+
+### Added
+
+- **`link`: a joint of your own.** You name the directions that may move, and datum holds the rest. It pushes the
+  finished parts both ways in every held direction and reports the joint as TESTED with the play it measured. For
+  example `link(slot, pin, slide_x(-3mm, 0mm), turn_z());` keeps a pin in a slot. `links::pin_slot` from
+  `std/links` is a ready-made one.
+- **`assume`: a hold you take on trust,** with a reason that every report repeats. For example
+  `assume(link(seat, lid), "a magnet holds it");`. It cannot turn a measured failure into a pass.
+- **`couple`: one motion follows another,** by a ratio, a table of points or a function. For example
+  `couple(turn, travel, 8mm / 360deg);` moves a rail 8 mm per turn; `links::leadscrew(turn, travel, 8mm)` is the
+  same. The motion itself is reported as ASSUMED. Loads and drive torque act through couples, gears and racks.
+- **`--proven`** on `check`, `verify`, `assembly`, `build`, `draw` and `export` refuses every open point (tested,
+  assumed, not checked) with exit 3 before a file is written. `proven = true` under `[check]` in `datum.toml` does
+  the same for a project.
+- Joints return values. `let j = rail(…);` gives `j.slide_z` to `couple`, and both `JointRef` and `MotionRef` can be
+  passed to your functions. Joints also take the placed solids themselves, as `pivot(shaft, bore, -30deg, 30deg)`.
+- Examples: `scissor_lift.datum`, `cam_follower.datum`, `geneva.datum`.
+
+### Changed
+
+- Reports end with their open points. A design with only open points still exits 0. In `--json` they are `open`
+  records, and the final record counts `tested`, `assumed` and `not_checked`.
+- A mechanism sweep rejects a half-turn that reverses a direction held by a joint, and checks positions in between
+  even when a turn ends where it started.
+
 ## [0.58.0.0] - 2027-01-01
 
 ### Added
