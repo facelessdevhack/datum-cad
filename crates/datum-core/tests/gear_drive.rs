@@ -110,8 +110,9 @@ fn the_wrong_distance_is_refused_with_the_right_one() {
 
 #[test]
 fn few_teeth_far_apart_let_go_of_each_other() {
-    // Worked out apart (`lag.py`, outlines by trying): 10 teeth have a ratio of 1.18 at 10.2 mm and of 0.94 at 10.49 mm, where
-    // the edges of the tips push on with 0.003 mm of lag; 7 teeth one of 0.86 at 7.49 mm, with 0.048 mm.
+    // With 7 teeth, rolling the rounded cutter leaves the involute from 0.641 mm
+    // on the base tangent. At 7.494 mm the two base tangencies are 3.591 mm apart.
+    // (3.591 - 2*0.641) / (π cos 20°) = 0.782.
     let of = |teeth: u32, turn: f64, distance: f64| {
         Train {
             wheels: &[
@@ -129,7 +130,7 @@ fn few_teeth_far_apart_let_go_of_each_other() {
     refused(
         &of(7, 0.0, 7.49),
         "E0526",
-        &["contact ratio 0.86", "more than 0.0200mm (0.02 modules)"],
+        &["contact ratio 0.782", "more than 0.0200mm (0.02 modules)"],
     );
 }
 
@@ -702,9 +703,9 @@ fn an_axial_helix_can_turn_against_a_fixed_gear() {
 
 #[test]
 fn the_teeth_must_still_push_at_both_ends_of_the_stroke() {
-    // At 7.49 mm a pair of 7-tooth gears has a transverse ratio of about 0.86.
-    // 6 tan(5°)/π adds 0.167, but 1 tan(5°)/π adds only 0.028.
-    let src = |range| sliding_pair([7, 7], 7.49, 5.0, 0.0, range, Some(""));
+    // As above, the transverse ratio is 0.782. Five mm of common width
+    // at 9° adds 5 tan(9°)/π = 0.252, one mm only adds 0.050.
+    let src = |range| sliding_pair([7, 7], 7.49, 9.0, 0.0, range, Some(""));
     accepted(&src("-1mm, 1mm, 0mm"));
     for range in ["-5mm, 0mm, 0mm", "0mm, 5mm, 0mm"] {
         refused(

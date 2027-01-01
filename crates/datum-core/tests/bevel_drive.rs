@@ -135,7 +135,7 @@ fn opposite_turns_in_either_order() {
     }
 }
 
-// Value: protects=both backlashes pay for the flats, and a short line of action is refused;
+// Value: protects=both backlashes cover the flank fit tolerance, and a short line of action is refused;
 // fails_when=a zero gap or contact ratio below one is accepted; why_new=bevel drive; seam=source
 #[test]
 fn play_and_contact() {
@@ -143,7 +143,7 @@ fn play_and_contact() {
     refused(
         &pair(&tight, &tight, 90.0, 10.0),
         "E0526",
-        &["flats", "play", "0.0000mm"],
+        &["fit tolerance", "play", "0.0000mm"],
     );
     turns(&pair(&tight, MITER, 90.0, 10.0));
     turns(&pair(MITER, &tight, 90.0, 10.0));

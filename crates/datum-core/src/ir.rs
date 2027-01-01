@@ -621,8 +621,7 @@ pub enum ShapeKind {
     /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
     /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
     /// `+Z` datum) for `height`, producing a prism. The degenerate ("straight")
-    /// sweep: no path type is needed — the path is the existing `Axis`, exactly as
-    /// `gear_prism` extrudes its tooth profile. Lowers to
+    /// sweep: no path type is needed — the path is the existing `Axis`. Lowers to
     /// [`crate::geom::GeometryBackend::profile`] (a planar face from the profile's
     /// discretized polygon) then [`crate::geom::GeometryBackend::extrude`] (a
     /// `BRepPrimAPI_MakePrism` along `+Z`). A degenerate profile dimension (E0439),

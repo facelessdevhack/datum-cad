@@ -82,6 +82,8 @@ struct Side<'a> {
     mesh: &'a CollisionMesh,
     pose: Transform,
     turning: Turning,
+    /// Translation from the middle to the upper endpoint (mm).
+    advance: V,
     /// Its motion from the middle to either end.
     ends: [Transform; 2],
     /// The third derivative of any of its points is no greater.
@@ -100,6 +102,7 @@ impl<'a> Side<'a> {
             mesh: &body.mesh,
             pose: body.pose,
             turning,
+            advance: [0.0; 3],
             ends: [-half, half].map(|s| turning.after(s)),
             jerk: rate.powi(3) * far.into_iter().fold(0.0, f64::max),
         }
@@ -115,8 +118,8 @@ impl<'a> Side<'a> {
         };
         let [before, after] = self.ends;
         [
-            read(transposed(&before, n), dot(n, at)),
-            read(transposed(&after, n), dot(n, at)),
+            read(transposed(&before, n), dot(n, at) - dot(n, self.advance)),
+            read(transposed(&after, n), dot(n, at) + dot(n, self.advance)),
             read(sub(scale(by, dot(n, by)), scale(n, norm2(by))), 0.0),
         ]
     }
@@ -166,13 +169,31 @@ pub(crate) fn least_gap(
     half: f64,
     (floor, enough): (f64, f64),
 ) -> Option<f64> {
+    advancing_gap((a, b), turning, [0.0; 3], half, (floor, enough))
+}
+
+/// As [`least_gap`] with an additional constant translation rate of
+/// the first body in world coordinates. It adds no acceleration.
+pub(crate) fn advancing_gap(
+    (a, b): (&MeshInstance, &MeshInstance),
+    turning: [Turning; 2],
+    travel: V,
+    half: f64,
+    (floor, enough): (f64, f64),
+) -> Option<f64> {
+    if !travel.iter().all(|v| v.is_finite()) {
+        return None;
+    }
     let known = |t: &Turning| t.at.iter().chain(&t.by).all(|v| v.is_finite());
     if !(a.pose.is_finite() && b.pose.is_finite() && half.is_finite() && turning.iter().all(known))
     {
         return None;
     }
     let s = Stretch {
-        a: Side::of(a, turning[0], half),
+        a: Side {
+            advance: scale(travel, half),
+            ..Side::of(a, turning[0], half)
+        },
         b: Side::of(b, turning[1], half),
         half,
     };
@@ -254,6 +275,29 @@ mod tests {
         at: [0.0; 3],
         by: [0.0; 3],
     };
+
+    #[test]
+    fn screw_bound_includes_the_advance_between_poses() {
+        let moving = block([-1.0; 3], [1.0; 3]);
+        let stop = block([-0.5, -0.5, 2.0], [0.5, 0.5, 3.0]);
+        let spin = Turning {
+            at: [0.0; 3],
+            by: [0.0, 0.0, 0.1],
+        };
+        let gap = |rise| {
+            advancing_gap(
+                (&moving, &stop),
+                [spin, STILL],
+                [0.0, 0.0, rise],
+                0.5,
+                (0.0, 2.0),
+            )
+        };
+        // A 1 mm advance over half the leg reaches the underside of the stop.
+        assert_eq!(gap(2.0), None);
+        assert!(gap(1.0).is_some_and(|g| g > 0.49 && g <= 0.500001));
+        assert_eq!(gap(-3.0), None);
+    }
 
     /// The gap of two meshes a stretch `s` further, by the distance query.
     fn gap_at(a: &MeshInstance, b: &MeshInstance, turning: &[Turning; 2], s: f64) -> f64 {
