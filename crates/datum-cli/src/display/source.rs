@@ -466,6 +466,7 @@ fn builder_name(kind: &ShapeKind) -> &'static str {
         ShapeKind::Gear { .. } => "helical_gear",
         ShapeKind::RingGear { .. } => "ring_gear",
         ShapeKind::Worm { .. } => "worm",
+        ShapeKind::BevelGear { .. } => "bevel_gear",
         ShapeKind::Union => "union",
         ShapeKind::Cut => "cut",
         ShapeKind::CutOpt => "cut_opt",

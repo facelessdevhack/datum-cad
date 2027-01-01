@@ -109,6 +109,8 @@ fn shared(parts: impl IntoIterator<Item = [f64; 2]>) -> [f64; 2] {
 /// Two shafts that cross.
 pub(super) struct Shafts {
     axes: [[f64; 3]; 2],
+    /// Heights of the two nearest points, each in its shaft's own frame (mm).
+    pub(super) nearest: [f64; 2],
     /// Square to both, from the first one to the second one.
     pub(super) apart: [f64; 3],
     pub(super) distance: f64,
@@ -116,29 +118,20 @@ pub(super) struct Shafts {
     angle: f64,
 }
 
-impl Shafts {
-    /// How high (mm) in the frame of gear `k` its shaft is nearest to the other one.
-    pub(super) fn nearest(&self, frames: &[Transform; 2], k: usize) -> f64 {
-        let [own, other] = [self.axes[k], self.axes[1 - k]];
-        let between = sub(frames[1 - k].trans, frames[k].trans);
-        let along = dot(own, other);
-        (dot(between, own) - along * dot(between, other)) / (1.0 - along * along)
-    }
-}
-
 /// `None`: they are parallel, or they meet.
 pub(super) fn shafts(frames: &[Transform; 2]) -> Option<Shafts> {
-    let axes = [0, 1].map(|k| frames[k].z_axis());
-    let square = cross(axes[0], axes[1]);
-    let sine = dot(square, square).sqrt();
+    let basis = super::ShaftAxes::of(frames);
+    let axes = basis.axes;
+    let sine = basis.sine();
     if sine < 1e-9 {
         return None;
     }
-    let between = dot(sub(frames[1].trans, frames[0].trans), square) / sine;
+    let (axial, between) = basis.resolve(sub(frames[1].trans, frames[0].trans));
     let way = if between < 0.0 { -1.0 } else { 1.0 };
     (between.abs() >= ON_GEAR_MM).then(|| Shafts {
         axes,
-        apart: scale(square, way / sine),
+        nearest: axial.map(|h| -h),
+        apart: scale(basis.square, way / sine),
         distance: between.abs(),
         angle: (way * sine).atan2(dot(axes[0], axes[1])),
     })
@@ -240,8 +233,8 @@ impl GearDrive {
             (tips[k] * tips[k] - from * from).max(0.0).sqrt()
         };
         let most = (half(own) * cos + half(mate)) / sin;
-        let own_middle = shafts.nearest(frames, own);
-        let low = -shafts.nearest(frames, mate);
+        let own_middle = shafts.nearest[own];
+        let low = -shafts.nearest[mate];
         let along = dot(shafts.axes[own], shafts.axes[mate]);
         let faces = [low, low + self.gears[mate].width].map(|h| h * along);
         let reach = |face: f64| (face + half(mate) * sin).min(most);
@@ -740,10 +733,7 @@ impl Passing for InTouch {
 pub(super) fn pitch(drive: &GearDrive, frames: &[Transform; 2]) -> Option<Pitch> {
     let shafts = shafts(frames)?;
     let part = drive.gears[0].pitch_radius() / drive.pitch_distance();
-    let foot = add(
-        frames[0].trans,
-        scale(shafts.axes[0], shafts.nearest(frames, 0)),
-    );
+    let foot = add(frames[0].trans, scale(shafts.axes[0], shafts.nearest[0]));
     Some(Pitch {
         point: add(foot, scale(shafts.apart, part * shafts.distance)),
         normal: cross(drive.lie(&shafts).1, shafts.apart),
@@ -822,19 +812,7 @@ pub(super) fn misfit(drive: &GearDrive, frames: &[Transform; 2]) -> Option<Misfi
     if least([true; 2]) < 1.0 {
         return wrong(beside_the_faces(drive, frames, least([true, false]) < 1.0));
     }
-    let play = 0.5 * sits.play.max(0.0);
-    (sits.phase.abs() > play + ON_GEAR_MM).then(|| {
-        let part = sits.phase.abs() / (PI * module);
-        let why = format!(
-            "a tooth stands {:.4}mm ({part:.3} of a tooth pitch, across the teeth) off the middle of the other gear's gap, more \
-             than the {play:.4}mm that the play leaves{}. Turn the second gear by {:.4}° about its own axis (`rotate(gear, 0, \
-             0, 1, …)` before it is moved)",
-            sits.phase.abs(),
-            if part > 0.35 { ": a tooth on a tooth" } else { "" },
-            sits.repair.to_degrees()
-        );
-        ("E0527", why)
-    })
+    super::phase_misfit(sits.phase, PI * module, sits.play, sits.repair, true)
 }
 
 /// What is told of teeth that do not lie along each other, by the angle `tilt`.

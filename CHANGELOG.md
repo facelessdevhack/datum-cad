@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.52.0.0] - 2026-12-31
+## [0.54.0.0] - 2027-01-01
 
 ### Added
 
@@ -15,6 +15,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - `datum assembly` still searches by default. After an order it found, it prints a `steps: [...]` line you can paste. A function you wrote called `way` keeps its meaning.
+
+## [0.52.0.0] - 2026-12-31
+
+### Added
+
+- **Bevel gears.** `bevel_gear(module, teeth, pressure_angle, width, cone_angle [, backlash])` is a gear with straight
+  teeth for shafts that meet, its cone's tip at the origin. `gear_drive` takes two of them: `datum check` compares apex,
+  cone distance, module, pressure angle, the two cone angles and the phase, and `datum assembly` looks at the finished
+  teeth, sweeps them and finds the mounting order. A stop counts only while the teeth hold each other with either gear
+  anywhere its shaft lets it slide: give both shafts stops on both sides, or the result is INDETERMINATE. New example `bevel_differential.datum`: an open differential of four gears.
+- Bevel gears need a contact ratio of at least 1 (spur pairs may lag a little below that, bevel gears are not shown to).
+
+### Changed
+
+- **Machines with gears are swept faster, with the same report.** Between two poses the motion check now uses how the
+  two gears roll, instead of the farthest corner of their boxes. A part that touches its stop is found on the collision
+  meshes first.
 
 ## [0.51.0.0] - 2026-12-31
 

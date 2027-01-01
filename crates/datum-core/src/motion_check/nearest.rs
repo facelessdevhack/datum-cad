@@ -11,6 +11,7 @@
 //! is measured as that check measures it: a large one only where the other part moves
 //! ([`KernelSide`]). The whole of a large one is measured only for a requirement.
 
+use super::desk::{self, Alone, Desk};
 use super::{
     box_gap, clip_reach, corner_travel, moved_box, pair_meshes, relative, travel_bound, KernelSide,
     PairMeshes, PairMotion, PairTask, Probe, Shown, CLIP_MARGIN_MM,
@@ -308,7 +309,7 @@ pub(super) fn gaps(
         for l in std::mem::take(&mut p.looked) {
             let k = p.nodes.partition_point(|n| n.q < l.q);
             if p.nodes.get(k).is_none_or(|n| n.q != l.q) {
-                let Some(n) = p.posed(s, l.q, pose_at) else {
+                let Some(n) = p.posed(s, l.q, &mut Alone { backend, pose_at }) else {
                     continue;
                 };
                 p.nodes.insert(k, n);
@@ -326,21 +327,48 @@ pub(super) fn gaps(
         a.cmp(&b).then(x.total_cmp(&y)).then(p.at.cmp(&r.at))
     });
     let mut unasked = UNASKED;
-    for mut p in open {
-        let asked = p.asked;
-        let small = p.kernel.as_ref().is_some_and(|k| k.worth);
-        let most = match p.meshes {
-            _ if !crate::collide::enabled() => SWITCHED_OFF,
-            None if asked || small => ALONE,
-            _ if !asked && s.crossed.contains(&(out[p.at].a, out[p.at].b)) => SLOW,
-            _ => FEW,
+    let mut open = std::collections::VecDeque::from(open);
+    while !open.is_empty() {
+        // As many as there are threads for, of those that no requirement names no more than have all that they may take of
+        // what is left for these: so none of them hangs on what another one takes.
+        let mut free = unasked;
+        let mut now: Vec<(Pair, usize)> = Vec::new();
+        while now.len() < rayon::current_num_threads() {
+            let Some(p) = open.pop_front() else { break };
+            let small = p.kernel.as_ref().is_some_and(|k| k.worth);
+            let most = match p.meshes {
+                _ if !crate::collide::enabled() => SWITCHED_OFF,
+                None if p.asked || small => ALONE,
+                _ if !p.asked && s.crossed.contains(&(out[p.at].a, out[p.at].b)) => SLOW,
+                _ => FEW,
+            };
+            if p.is_shared() && most > free && !now.is_empty() {
+                open.push_front(p);
+                break;
+            }
+            let most = if p.is_shared() { most.min(free) } else { most };
+            free -= if p.is_shared() { most } else { 0 };
+            now.push((p, most));
+        }
+        let search = |(p, most): &mut (Pair, usize), desk: &mut dyn Desk| {
+            let began = std::time::Instant::now();
+            let mut left = *most;
+            let nearest = p.nearest(desk, s, &mut left);
+            (nearest, *most - left, began.elapsed().as_secs_f64())
         };
-        let shared = !asked && crate::collide::enabled();
-        let most = if shared { most.min(unasked) } else { most };
-        let mut left = most;
-        out[p.at].nearest = p.nearest(backend, s, asked, &mut left, pose_at);
-        if shared {
-            unasked -= most - left;
+        let found = desk::side_by_side(backend, pose_at, &mut now, &search);
+        for ((p, most), (nearest, taken, seconds)) in now.iter().zip(found) {
+            out[p.at].nearest = nearest;
+            if p.is_shared() {
+                unasked -= taken;
+            }
+            if seconds > 0.1 && crate::ride_assembly::profiling() {
+                let of = &out[p.at];
+                eprintln!(
+                    "[assembly-profile]     motion gap #{} / #{} ({taken} of {most} measurements): {seconds:.3} s",
+                    of.a, of.b
+                );
+            }
         }
     }
     out
@@ -358,6 +386,11 @@ fn node(q: f64, rel: Transform, task: &PairTask) -> Node {
 }
 
 impl Pair {
+    /// It takes its measurements from those of all pairs that no requirement names.
+    fn is_shared(&self) -> bool {
+        !self.asked && crate::collide::enabled()
+    }
+
     fn lowest(&self) -> f64 {
         self.nodes
             .iter()
@@ -413,9 +446,9 @@ impl Pair {
     }
 
     /// The pair at driver value `q`, with what the meshes say of the gap.
-    fn posed(&self, s: &Swept<'_>, q: f64, pose_at: &mut PoseAt<'_>) -> Option<Node> {
+    fn posed(&self, s: &Swept<'_>, q: f64, desk: &mut dyn Desk) -> Option<Node> {
         let [a, b] = self.task.on;
-        let rel = relative(s.base, &pose_at(q)?, a, b)?;
+        let rel = relative(s.base, &desk.pose(q)?, a, b)?;
         let rel = if self.task.inv { rel.inverse() } else { rel };
         let mut n = node(q, rel, &self.task);
         if let Some(meshes) = &self.meshes {
@@ -472,10 +505,10 @@ impl Pair {
 
     /// Asks the kernel about node `k`, first where the collision check does. `false`: it cannot
     /// measure.
-    fn ask(&mut self, backend: &mut impl GeometryBackend, k: usize, left: &mut usize) -> bool {
+    fn ask(&mut self, desk: &mut dyn Desk, k: usize, left: &mut usize) -> bool {
         let (rel, task) = (self.nodes[k].rel, &self.task);
         let near = match &mut self.kernel {
-            Some(kernel) if !self.nodes[k].spent => kernel.near(backend, task, &rel),
+            Some(kernel) if !self.nodes[k].spent => desk.near(kernel, task, &rel),
             _ => None,
         };
         self.nodes[k].spent = true;
@@ -489,7 +522,7 @@ impl Pair {
             None => return true,
         };
         *left -= 1;
-        let Some(gap) = kernel_gap(backend, task.m, still, &rel) else {
+        let Some(gap) = desk.gap(task.m, still, &rel) else {
             return false;
         };
         if gap <= reach {
@@ -503,12 +536,7 @@ impl Pair {
 
     /// Measure the poses that may be nearest until no other can be nearer by more than `slack`, or
     /// than [`GAP_MM`]. `false`: a pose could not be measured, or `left` is used up before any was.
-    fn measure(
-        &mut self,
-        backend: &mut impl GeometryBackend,
-        slack: f64,
-        left: &mut usize,
-    ) -> bool {
+    fn measure(&mut self, desk: &mut dyn Desk, slack: f64, left: &mut usize) -> bool {
         loop {
             let limit = match self.measured() {
                 Some(g) if g < GAP_MM - SAME_MM => g - slack,
@@ -527,20 +555,14 @@ impl Pair {
             if *left == 0 {
                 return self.measured().is_some();
             }
-            if !self.ask(backend, k, left) {
+            if !self.ask(desk, k, left) {
                 return false;
             }
         }
     }
 
     /// Between the samples: where the bound is lowest.
-    fn look_between(
-        &mut self,
-        backend: &mut impl GeometryBackend,
-        s: &Swept<'_>,
-        left: &mut usize,
-        pose_at: &mut PoseAt<'_>,
-    ) {
+    fn look_between(&mut self, desk: &mut dyn Desk, s: &Swept<'_>, left: &mut usize) {
         let meshed = self.meshes.is_some();
         let mut vain = 0;
         for _ in 0..BETWEEN {
@@ -552,12 +574,12 @@ impl Pair {
                 break;
             }
             let q = 0.5 * (self.nodes[k].q + self.nodes[k + 1].q);
-            let Some(n) = self.posed(s, q, pose_at) else {
+            let Some(n) = self.posed(s, q, desk) else {
                 break;
             };
             self.nodes.insert(k + 1, n);
             if !meshed {
-                let known = self.ask(backend, k + 1, left);
+                let known = self.ask(desk, k + 1, left);
                 let n = self.nodes[k + 1];
                 if !known || n.gap.is_none() && n.low < best {
                     self.nodes.remove(k + 1);
@@ -570,14 +592,14 @@ impl Pair {
     }
 
     /// Where the cut-out says no more than how far it reaches: takes one that reaches [`GAP_MM`].
-    fn reach_on(&mut self, backend: &mut impl GeometryBackend) {
+    fn reach_on(&mut self, desk: &mut dyn Desk) {
         let limit = self.measured().unwrap_or(GAP_MM).min(GAP_MM) - SAME_MM;
         let short = |n: &Node| n.spent && n.gap.is_none() && n.low < limit;
         if self.whole || !self.nodes.iter().any(short) {
             return;
         }
         let mut kernel = KernelSide::of(&self.task, false, GAP_MM);
-        if !kernel.worth || kernel.cut(backend, &self.task) {
+        if !kernel.worth || desk.cut(&mut kernel, &self.task) {
             self.kernel = Some(kernel);
             for n in self.nodes.iter_mut().filter(|n| n.gap.is_none()) {
                 n.spent = false;
@@ -588,19 +610,18 @@ impl Pair {
     /// The gap at driver value `q` as the kernel measures it, or a bound of it above `most`.
     fn at(
         &mut self,
-        backend: &mut impl GeometryBackend,
+        desk: &mut dyn Desk,
         s: &Swept<'_>,
         (q, most): (f64, f64),
         left: &mut usize,
-        pose_at: &mut PoseAt<'_>,
     ) -> Option<f64> {
         let k = self.nodes.partition_point(|n| n.q < q);
         if self.nodes.get(k).is_none_or(|n| n.q != q) {
-            let n = self.posed(s, q, pose_at)?;
+            let n = self.posed(s, q, desk)?;
             self.nodes.insert(k, n);
         }
         while self.nodes[k].low <= most && self.is_open(&self.nodes[k]) {
-            if *left == 0 || !self.ask(backend, k, left) {
+            if *left == 0 || !self.ask(desk, k, left) {
                 return None;
             }
         }
@@ -612,10 +633,9 @@ impl Pair {
     /// same poses however that sample was found.
     fn look_beside(
         &mut self,
-        backend: &mut impl GeometryBackend,
+        desk: &mut dyn Desk,
         s: &Swept<'_>,
         left: &mut usize,
-        pose_at: &mut PoseAt<'_>,
     ) -> Option<(f64, f64)> {
         let own = self.task.own.clone();
         let qs = own.as_ref().map_or(s.qs, |o| &o.qs);
@@ -625,13 +645,13 @@ impl Pair {
             samples
                 .map(|n| (n.low, n.q))
                 .reduce(|a, b| if b.0 < a.0 - SAME_MM { b } else { a })?;
-        let mut gap = self.at(backend, s, (q, f64::INFINITY), left, pose_at)?;
+        let mut gap = self.at(desk, s, (q, f64::INFINITY), left)?;
         let ends = loop {
             let k = qs.partition_point(|v| *v < q);
             let ends = [k.saturating_sub(1), (k + 1).min(qs.len() - 1)].map(|k| qs[k]);
             let before = q;
             for end in ends {
-                match self.at(backend, s, (end, gap), left, pose_at) {
+                match self.at(desk, s, (end, gap), left) {
                     Some(g) if g < gap - SAME_MM => (gap, q) = (g, end),
                     _ => {}
                 }
@@ -647,7 +667,7 @@ impl Pair {
             let mut level = true;
             for half in halves.into_iter().filter(|h| *h != middle) {
                 let most = before + LEVEL_MM;
-                let Some(g) = self.at(backend, s, (half, most), left, pose_at) else {
+                let Some(g) = self.at(desk, s, (half, most), left) else {
                     return Some((gap, q));
                 };
                 level &= (g - before).abs() <= LEVEL_MM;
@@ -668,18 +688,12 @@ impl Pair {
     }
 
     /// The pose that is told: the first sample as near as the nearest pose, else that one.
-    fn told(
-        &mut self,
-        backend: &mut impl GeometryBackend,
-        s: &Swept<'_>,
-        left: &mut usize,
-        pose_at: &mut PoseAt<'_>,
-    ) -> Option<(f64, f64)> {
-        let beside = self.look_beside(backend, s, left, pose_at);
+    fn told(&mut self, desk: &mut dyn Desk, s: &Swept<'_>, left: &mut usize) -> Option<(f64, f64)> {
+        let beside = self.look_beside(desk, s, left);
         let most = self.measured()? + LEVEL_MM;
         let own = self.task.own.clone();
         for &q in own.as_ref().map_or(s.qs, |o| &o.qs) {
-            let gap = self.at(backend, s, (q, most), left, pose_at);
+            let gap = self.at(desk, s, (q, most), left);
             if let Some(gap) = gap.filter(|g| *g <= most) {
                 return Some((gap, q));
             }
@@ -691,29 +705,22 @@ impl Pair {
         Some((n.gap?, n.q))
     }
 
-    fn nearest(
-        &mut self,
-        backend: &mut impl GeometryBackend,
-        s: &Swept<'_>,
-        asked: bool,
-        left: &mut usize,
-        pose_at: &mut PoseAt<'_>,
-    ) -> Nearest {
+    fn nearest(&mut self, desk: &mut dyn Desk, s: &Swept<'_>, left: &mut usize) -> Nearest {
         let meshed = self.meshes.is_some();
-        let mut known = meshed || self.measure(backend, GAIN_MM, left);
+        let mut known = meshed || self.measure(desk, GAIN_MM, left);
         if known {
             let near = |p: &Self| p.lowest_between().is_some_and(|(_, low)| low < NEAR_MM);
-            if asked || near(self) {
-                self.look_between(backend, s, left, pose_at);
+            if self.asked || near(self) {
+                self.look_between(desk, s, left);
             }
-            known = !meshed || self.measure(backend, MESH_MM, left);
+            known = !meshed || self.measure(desk, MESH_MM, left);
         }
         if known {
-            self.reach_on(backend);
-            known = self.measure(backend, if meshed { MESH_MM } else { GAIN_MM }, left);
+            self.reach_on(desk);
+            known = self.measure(desk, if meshed { MESH_MM } else { GAIN_MM }, left);
         }
         let told = if known && self.lowest() < GAP_MM - SAME_MM {
-            self.told(backend, s, left, pose_at)
+            self.told(desk, s, left)
         } else {
             None
         };
@@ -757,28 +764,38 @@ fn judge(meshes: &PairMeshes, task: &PairTask, n: &mut Node) {
     }
 }
 
-/// The gap the kernel measures between two solids (`0`: they touch or overlap).
-fn kernel_gap(
+/// The gaps the kernel measures, each between a moving solid at a pose and a still one (`0`: they touch or overlap).
+pub(super) fn kernel_gaps(
     backend: &mut impl GeometryBackend,
-    moving: Handle,
-    still: Handle,
-    rel: &Transform,
-) -> Option<f64> {
-    let (axis, angle) = rel.axis_angle()?;
-    let query = PairQuery {
-        a: moving,
-        a_at: Some(Placement {
-            axis,
-            angle,
-            trans: rel.trans,
-        }),
-        b: still,
-        b_at: None,
-        measure: PairMeasure::Separation,
+    of: &[(Handle, Handle, Transform)],
+) -> Vec<Option<f64>> {
+    let query = |(moving, still, rel): &(Handle, Handle, Transform)| {
+        let (axis, angle) = rel.axis_angle()?;
+        Some(PairQuery {
+            a: *moving,
+            a_at: Some(Placement {
+                axis,
+                angle,
+                trans: rel.trans,
+            }),
+            b: *still,
+            b_at: None,
+            measure: PairMeasure::Separation,
+        })
     };
-    let answers = backend.pair_queries_until(&[query], &|_| false);
-    let gap = *answers.first()?.as_ref()?.first.as_ref().ok()?;
-    (gap.is_finite() && gap >= -SAME_MM).then_some(gap.max(0.0))
+    let queries: Vec<Option<PairQuery>> = of.iter().map(query).collect();
+    let known: Vec<PairQuery> = queries.iter().flatten().cloned().collect();
+    let mut answers = match known[..] {
+        [] => Vec::new(),
+        _ => backend.pair_queries_until(&known, &|_| false),
+    }
+    .into_iter();
+    let gap = |query: Option<PairQuery>| {
+        query?;
+        let gap = answers.next()??.first.ok()?;
+        (gap.is_finite() && gap >= -SAME_MM).then_some(gap.max(0.0))
+    };
+    queries.into_iter().map(gap).collect()
 }
 
 /// The pairs of members of `graph` that the `clearance` requirements hold apart, the smaller index

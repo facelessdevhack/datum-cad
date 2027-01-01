@@ -30,7 +30,9 @@
 //! backlash of both as play. (A ring: its spaces are that much wider, `ψ(r)` of a space is larger by as much.)
 //!
 //! Whether two gears roll on each other without digging in: [`roll`]. The screw that turns a helical gear: [`worm`].
+//! Gears that roll on each other like cones: [`bevel`].
 
+pub mod bevel;
 pub mod roll;
 pub mod worm;
 
@@ -54,8 +56,12 @@ pub struct GearRadii {
 /// The standard full-depth radii for `teeth` teeth of the given `module` (mm) and
 /// `pressure_angle` (radians).
 pub fn gear_radii(module: f64, teeth: u32, pressure_angle: f64) -> GearRadii {
-    let z = teeth.max(1) as f64;
-    let pitch = module * z / 2.0;
+    standard_radii(module, f64::from(teeth.max(1)), pressure_angle)
+}
+
+/// Also for the (fractional) tooth count of a bevel gear's virtual spur gear.
+pub(crate) fn standard_radii(module: f64, teeth: f64, pressure_angle: f64) -> GearRadii {
+    let pitch = module * teeth / 2.0;
     GearRadii {
         pitch,
         base: pitch * pressure_angle.cos(),
@@ -168,7 +174,13 @@ impl GearTeeth {
             dedendum: r.addendum,
             ..r
         };
-        outline(&spaces, [self.teeth, drawn], &self.drawn_flank(), true)
+        outline(
+            &spaces,
+            [self.teeth, drawn],
+            &self.drawn_flank(),
+            true,
+            polar,
+        )
     }
 
     fn drawn_flank(&self) -> DrawnFlank {
@@ -213,7 +225,7 @@ impl GearTeeth {
     }
 
     /// Half of the angle (rad) of a tooth, in a ring of a space, on the pitch circle.
-    fn half_on_pitch(&self) -> f64 {
+    pub(crate) fn half_on_pitch(&self) -> f64 {
         let thinner = self.backlash / (2.0 * self.radii().pitch);
         self.quarter_pitch() + if self.ring { thinner } else { -thinner }
     }
@@ -527,6 +539,7 @@ pub enum AnyGear {
     /// `spur_gear`, `helical_gear` or `ring_gear`.
     Round(GearTeeth),
     Worm(worm::Worm),
+    Bevel(bevel::BevelGear),
 }
 
 impl AnyGear {
@@ -535,13 +548,14 @@ impl AnyGear {
         GearTeeth::of(kind)
             .map(AnyGear::Round)
             .or_else(|| worm::Worm::of(kind).map(AnyGear::Worm))
+            .or_else(|| bevel::BevelGear::of(kind).map(AnyGear::Bevel))
     }
 
     /// The gear, if it is none of the kinds that go by other numbers.
     pub fn round(&self) -> Option<GearTeeth> {
         match self {
             AnyGear::Round(gear) => Some(*gear),
-            AnyGear::Worm(_) => None,
+            AnyGear::Worm(_) | AnyGear::Bevel(_) => None,
         }
     }
 
@@ -549,6 +563,7 @@ impl AnyGear {
         match self {
             AnyGear::Round(gear) => gear.radii(),
             AnyGear::Worm(worm) => worm.radii(),
+            AnyGear::Bevel(gear) => gear.radii(),
         }
     }
 
@@ -557,6 +572,7 @@ impl AnyGear {
         match self {
             AnyGear::Round(gear) => AnyGear::Round(gear.mirrored()),
             AnyGear::Worm(worm) => AnyGear::Worm(worm.mirrored()),
+            AnyGear::Bevel(_) => self,
         }
     }
 
@@ -565,6 +581,7 @@ impl AnyGear {
         match self {
             AnyGear::Round(gear) => (gear.module, gear.pressure_angle, gear.teeth),
             AnyGear::Worm(worm) => (worm.module, worm.pressure_angle, worm.starts),
+            AnyGear::Bevel(gear) => (gear.module, gear.pressure_angle, gear.teeth),
         }
     }
 
@@ -575,6 +592,7 @@ impl AnyGear {
             AnyGear::Round(gear) if gear.helix_angle != 0.0 => "helical_gear",
             AnyGear::Round(_) => "spur_gear",
             AnyGear::Worm(_) => "worm",
+            AnyGear::Bevel(_) => "bevel_gear",
         }
     }
 }
@@ -605,7 +623,7 @@ pub fn involute_profile(
     let r = gear_radii(module, teeth, pressure_angle);
     let half_tooth = PI / (2.0 * teeth as f64) - backlash / (2.0 * r.pitch);
     let flank = drawn_flank(&r, pressure_angle, half_tooth, false);
-    outline(&r, [teeth; 2], &flank, false)
+    outline(&r, [teeth; 2], &flank, false, polar)
 }
 
 /// One flank as it is drawn: 14 flats between corners `(radius, angle from the middle of the tooth)`, root to tip.
@@ -628,39 +646,49 @@ fn drawn_flank(r: &GearRadii, pressure_angle: f64, half_pitch: f64, outside: boo
         half_pitch + inv_a - inv(a_r)
     };
 
-    let r_start = r.base.max(r.dedendum); // the involute exists only at r >= base
-    let n_flank = 14; // samples along each involute flank
-
-    // Radii sampled root->tip along a flank.
-    let flank_radii: Vec<f64> = (0..=n_flank)
-        .map(|i| r_start + (r.addendum - r_start) * (i as f64 / n_flank as f64))
-        .collect();
-
-    // How far (rad) the corner at each of these radii goes out: at least as far as the flats beside it lie inside
-    // the curve.
-    let mut out = [0.0_f64; 15];
+    let mut out = [0.0_f64; FLANK_FLATS + 1];
     if outside {
-        let inside = |k: usize| {
-            let [p, q] = [flank_radii[k], flank_radii[k + 1]].map(|rad| polar(rad, psi(rad)));
-            (1..8)
-                .map(|i| {
-                    let t = i as f64 / 8.0;
-                    let (x, y) = (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
-                    psi(x.hypot(y)) - y.atan2(x)
-                })
-                .fold(0.0, f64::max)
-        };
-        for k in 0..n_flank {
-            let by = inside(k);
+        let flank_radii = flank_places(r);
+        for k in 0..FLANK_FLATS {
+            let ends = [flank_radii[k], flank_radii[k + 1]].map(|rad| polar(rad, psi(rad)));
+            let by = flat_inside(ends, psi);
             out[k] = out[k].max(by);
             out[k + 1] = by;
         }
     }
-    let corners = flank_radii.iter().zip(out);
+    make_flank(r, psi, out)
+}
+
+/// The flat pieces of one flank from where its curve begins to the tip.
+const FLANK_FLATS: usize = 14;
+
+/// The places of a flank's corners from its foot to the tip. The involute exists only from the base circle on.
+fn flank_places(r: &GearRadii) -> Vec<f64> {
+    let r_start = r.base.max(r.dedendum);
+    (0..=FLANK_FLATS)
+        .map(|i| r_start + (r.addendum - r_start) * (i as f64 / FLANK_FLATS as f64))
+        .collect()
+}
+
+/// How far (rad, round the axis) the flat between two corners of a flank lies inside the exact flank at most. `psi`: half of
+/// the angle of the tooth, that far from the axis.
+fn flat_inside([p, q]: [(f64, f64); 2], psi: impl Fn(f64) -> f64) -> f64 {
+    (1..8)
+        .map(|i| {
+            let t = i as f64 / 8.0;
+            let (x, y) = (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
+            psi(x.hypot(y)) - y.atan2(x)
+        })
+        .fold(0.0, f64::max)
+}
+
+fn make_flank(r: &GearRadii, psi: impl Fn(f64) -> f64, out: [f64; FLANK_FLATS + 1]) -> DrawnFlank {
+    let r_start = r.base.max(r.dedendum);
+    let corners = flank_places(r).into_iter().zip(out);
     DrawnFlank {
-        corners: corners.map(|(&rad, out)| (rad, psi(rad) + out)).collect(),
+        corners: corners.map(|(rad, out)| (rad, psi(rad) + out)).collect(),
         root: (psi(r_start) + out[0]).max(0.0),
-        tip: psi(r.addendum) + out[n_flank],
+        tip: psi(r.addendum) + out[FLANK_FLATS],
     }
 }
 
@@ -672,9 +700,10 @@ fn polar(rad: f64, a: f64) -> (f64, f64) {
 /// all are drawn, each with `flank` on both sides. `outside`: the flats of its arcs touch them from outside.
 fn outline(
     r: &GearRadii,
-    [teeth, drawn]: [u32; 2],
+    [teeth, count]: [u32; 2],
     flank: &DrawnFlank,
     outside: bool,
+    polar: impl Fn(f64, f64) -> (f64, f64),
 ) -> Vec<(f64, f64)> {
     let z = teeth.max(1) as f64;
     let r_start = r.base.max(r.dedendum);
@@ -687,7 +716,7 @@ fn outline(
     let ang_pitch = 2.0 * PI / z;
     let mut pts: Vec<(f64, f64)> = Vec::new();
 
-    for k in 0..drawn {
+    for k in 0..count {
         let theta = k as f64 * ang_pitch; // this tooth's centreline angle
 
         // Leading (−) flank, root -> tip: polar angle theta − ψ(r), increasing.

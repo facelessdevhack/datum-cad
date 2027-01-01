@@ -89,6 +89,9 @@ impl Flanks {
         }
         let own = at.inverse();
         let straight = |[x, y, z]: [f64; 3]| {
+            if gear.bevel.is_some() {
+                return [x, y, z];
+            }
             let section = gear.section(z);
             let (sin, cos) = section.turn.sin_cos();
             let [x, y] = [cos * x + sin * y, cos * y - sin * x].map(|v| v / section.scale);
@@ -96,7 +99,16 @@ impl Flanks {
         };
         let points: Vec<[f64; 3]> =
             (mesh.positions.iter().map(|p| straight(own.apply(*p)))).collect();
-        let drawn = gear.flank();
+        let cone = gear.bevel.map(super::bevel::Projection::new);
+        let ordinary;
+        let drawn = match &cone {
+            None => {
+                ordinary = gear.flank();
+                &ordinary
+            }
+            Some(c) => &c.flank,
+        };
+        let radial = |[x, y]: [f64; 2]| if cone.is_some() { x } else { x.hypot(y) };
         let teeth = gear.teeth.max(1) as usize;
         let pitch = TAU / teeth as f64;
         let mut pieces: Vec<[Vec<Piece>; 2]> = vec![Default::default(); teeth];
@@ -113,19 +125,39 @@ impl Flanks {
                 let y_there = cos * y - sin * x;
                 [cos * x + sin * y, if back { -y_there } else { y_there }]
             };
-            if let Some(piece) = piece_of(&drawn, [a, b, c].map(|p| (ahead([p[0], p[1]]), p[2]))) {
+            let section = |[x, y, z]: [f64; 3]| {
+                let xy = ahead([x, y]);
+                match &cone {
+                    None => Some((xy, z)),
+                    Some(c) => c.project(xy, z),
+                }
+            };
+            let [Some(a), Some(b), Some(c)] = [a, b, c].map(section) else {
+                continue;
+            };
+            if let Some(piece) = piece_of(drawn, [a, b, c], radial) {
                 // (Outside is where the flank looks.)
-                let out = ahead([normal[0], normal[1]]);
-                let of = drawn_normal(&drawn).map(|x| if gear.ring { -x } else { x });
+                let mut out = ahead([normal[0], normal[1]]);
+                if let Some(cone) = &cone {
+                    out[0] = cone.across(out[0], normal[2]);
+                }
+                let of = drawn_normal(drawn).map(|x| if gear.ring { -x } else { x });
                 if dot(normal, normal) > 0.0 && out[0] * of[0] + out[1] * of[1] > 0.0 {
                     let tooth = (tooth as i64).rem_euclid(teeth as i64) as usize;
                     pieces[tooth][usize::from(back)].push(piece);
                 }
             }
         }
-        let r = |p: Option<&[f64; 2]>| p.map_or(0.0, |p| p[0].hypot(p[1]));
-        let whole = [[r(drawn.last()), r(drawn.first())], [0.0, gear.width]];
-        Flanks::sorted(&pieces, |pieces| built(strips(pieces, whole), gear))
+        let r = |p: Option<&[f64; 2]>| p.copied().map_or(0.0, radial);
+        let width = cone.as_ref().map_or(gear.width, |c| c.width);
+        let whole = [[r(drawn.last()), r(drawn.first())], [0.0, width]];
+        Flanks::sorted(&pieces, |pieces| {
+            let flank = strips(pieces, whole);
+            match &cone {
+                Some(c) => c.on_sphere(flank),
+                None => built(flank, gear),
+            }
+        })
     }
 
     /// Of the `pieces` of all flanks, `read` one by one.
@@ -181,12 +213,15 @@ impl Flanks {
 
     /// As drawn, nothing taken away.
     pub(crate) fn drawn(gear: &Gear) -> Flanks {
-        let strip = Strip {
-            r: gear.flank_reach(),
-            z: vec![[0.0, gear.width]],
+        let flank = match gear.bevel {
+            Some(g) => super::bevel::Projection::new(g).drawn(),
+            None => vec![Strip {
+                r: gear.flank_reach(),
+                z: vec![[0.0, gear.width]],
+            }],
         };
         Flanks {
-            kinds: vec![vec![strip]],
+            kinds: vec![flank],
             of: vec![[0, 0]; gear.teeth.max(1) as usize],
         }
     }
@@ -198,6 +233,19 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
     if gear.scales() == [1.0; 2] {
         return flank;
     }
+    by_height(&flank, [], |z, r| {
+        let [least, most] = gear.scales_in(z);
+        [r[0] * most, r[1] * least]
+    })
+}
+
+/// Map the uninterrupted radial stretches at each height back into flank strips.
+/// `extra` gives any additional breaks along the height (mm).
+pub(super) fn by_height(
+    flank: &Flank,
+    extra: impl IntoIterator<Item = f64>,
+    reach: impl Fn([f64; 2], [f64; 2]) -> [f64; 2],
+) -> Flank {
     let ordered = |mut all: Vec<f64>| {
         all.sort_by(f64::total_cmp);
         all.dedup();
@@ -207,11 +255,11 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
         flank
             .iter()
             .flat_map(|s| s.z.iter().flatten().copied())
+            .chain(extra)
             .collect(),
     );
     let mut there: Vec<Strip> = Vec::new();
     for z in heights.array_windows() {
-        let [least, most] = gear.scales_in(*z);
         let mut joined: Vec<[f64; 2]> = Vec::new();
         let has = |s: &&Strip| s.z.iter().any(|h| h[0] <= z[0] && z[1] <= h[1]);
         for strip in flank.iter().filter(has) {
@@ -220,7 +268,7 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
                 _ => joined.push(strip.r),
             }
         }
-        let as_built = joined.into_iter().map(|r| [r[0] * most, r[1] * least]);
+        let as_built = joined.into_iter().map(|r| reach(*z, r));
         there.extend(
             as_built
                 .filter(|r| r[0] < r[1])
@@ -424,8 +472,12 @@ fn drawn_normal(drawn: &[[f64; 2]]) -> [f64; 2] {
 }
 
 /// A triangle in `(r, z)` where all of it lies on one of the plane faces of the drawn flank.
-fn piece_of(drawn: &[[f64; 2]], corners: [([f64; 2], f64); 3]) -> Option<Piece> {
-    lies_on(drawn, &corners).then(|| corners.map(|([x, y], z)| [x.hypot(y), z]))
+fn piece_of(
+    drawn: &[[f64; 2]],
+    corners: [([f64; 2], f64); 3],
+    radial: impl Fn([f64; 2]) -> f64,
+) -> Option<Piece> {
+    lies_on(drawn, &corners).then(|| corners.map(|(p, z)| [radial(p), z]))
 }
 
 /// Whether a triangle lies on one of the plane faces of a drawn flank.
