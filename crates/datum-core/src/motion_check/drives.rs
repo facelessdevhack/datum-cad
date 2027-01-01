@@ -339,8 +339,10 @@ pub(super) fn choose(
         ranged,
         base_values,
     };
-    let mut order: Vec<usize> = ranged.iter().copied().filter(|&j| stated(j)).collect();
-    order.extend(ranged.iter().copied().filter(|&j| !stated(j)));
+    let following = crate::mechanism::gears::RackWays::of(design, posing.graph);
+    let drivers = ranged.iter().copied().filter(|j| !following.follows(*j));
+    let mut order: Vec<_> = drivers.clone().filter(|&j| stated(j)).collect();
+    order.extend(drivers.filter(|&j| !stated(j)));
     let mut out: Vec<(Motion, Vec<Drive>)> = Vec::new();
     let mut covered: Vec<usize> = Vec::new();
     let mut left_out = Vec::new();
@@ -366,6 +368,7 @@ pub(super) fn choose(
             .collect();
         covered.extend(others.iter().copied());
         let drives = if stated(j)
+            || others.iter().any(|k| following.follows(*k))
             || first.followed(design) && others.iter().all(|&k| first.covers(design, k))
         {
             vec![first]
