@@ -170,13 +170,12 @@ pub(super) struct OnItsPin {
 }
 
 impl OnItsPin {
-    /// One that only says how far it slides.
     #[cfg(test)]
-    pub(super) fn slides(d: [f64; 3], along: [f64; 2]) -> Self {
+    pub(super) fn slides(d: [f64; 3], along: [f64; 2], read: Vec<Rod>) -> Self {
         Self {
             d,
             along,
-            read: Vec::new(),
+            read,
             hub: [0.0; 2],
             is_hub: false,
         }
