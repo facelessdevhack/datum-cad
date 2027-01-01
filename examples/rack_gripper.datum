@@ -1,0 +1,58 @@
+// A hand-operated parallel gripper. Turn the 12-tooth pinion one radian
+// either way from centre. Each jaw moves 6 mm. The gap ranges from 0 to 24 mm.
+// Fit the wheel with the jaws open 18 mm so the teeth pass between the fingers.
+struct Seat { d: Length }
+
+fn post(d: Length, z: Length, h: Length) -> Solid {
+    return move(cylinder(d, h, datum_z()), 0mm, 0mm, z);
+}
+
+fn bar(side: Count, width: Length, length: Length) -> Solid {
+    return move(box(length, width, width), -length / 2, side * 13mm - width / 2, 5mm - width / 2);
+}
+
+fn jaw(base: Solid, side: Count) -> Solid {
+    let path = segment_path((-20mm, 0mm, 0mm), 0deg, [path_line(40mm)]);
+    let offset = 5 * 3.14159265358979mm;
+    let rack = rack_along(path, 1mm, 20deg, 6mm, (side * 6.2mm, 5mm), (-side, 0),
+                          20mm - offset, 20mm + offset, 3mm, 0.1mm);
+    let slide_body = move(box(38mm, 10mm, 9mm), -19mm, side * 13mm - 5mm, 0.5mm);
+    let stem = move(box(5mm, 8mm, 10mm), -side * 8.5mm - 2.5mm, side * 13mm - 4mm, 9mm);
+    let finger = move(box(5mm, 21mm, 8mm), -side * 8.5mm - 2.5mm, side * 6.5mm - 10.5mm, 14mm);
+    let body = cut(fuse(slide_body, rack, stem, finger), bar(side, 4.6mm, 42mm));
+    let axis = move(rotate(cylinder(4mm, 38mm, datum_z()), 0, 1, 0, 90deg), -19mm, side * 13mm, 5mm);
+    rail(provide(base.guide, Seat { d: 4mm }, axis), provide(body.channel, Seat { d: 4.6mm }, axis), -6mm, 6mm);
+    return body;
+}
+
+pub fn gripper(angle: Angle = 0deg) -> Part {
+    let floor = move(box(56mm, 38mm, 4mm), -28mm, -19mm, -4mm);
+    let wall = move(box(4mm, 38mm, 11mm), -30mm, -19mm, -1mm);
+    let base = fuse(floor, wall, bar(1, 4mm, 52mm), bar(-1, 4mm, 52mm),
+                    post(8mm, -1mm, 2.5mm), post(4mm, 1mm, 7.5mm));
+    let wheel = rotate(spur_gear(1mm, 12, 20deg, 6mm), 0, 0, 1, 15deg);
+    let pinion = cut(move(wheel, 0mm, 0mm, 2mm), post(4.6mm, 1mm, 8mm));
+    let shaft = post(4mm, 2mm, 6mm);
+    pivot(provide(base.axle, Seat { d: 4mm }, shaft), provide(pinion.hub, Seat { d: 4.6mm }, shaft),
+          -1rad, 1rad, angle);
+    let left = jaw(base, 1);
+    let right = jaw(base, -1);
+    rack_drive(left, pinion);
+    rack_drive(right, pinion);
+
+    // Close the guides and the post after sliding on the jaws and fitting the wheel.
+    let stop = move(box(4mm, 38mm, 10mm), 26mm, -19mm, 0mm);
+    let foot = move(post(1mm, 0mm, 1mm), 27mm, 0mm, 0mm);
+    let cap = post(8mm, 8.5mm, 2mm);
+    let top = post(4mm, 8.5mm, 1mm);
+    glue(provide(base.end, Seat { d: 1mm }, foot), provide(stop.foot, Seat { d: 1mm }, foot));
+    glue(provide(base.top, Seat { d: 4mm }, top), provide(cap.seat, Seat { d: 4mm }, top));
+    base.name = "base"; left.name = "left"; right.name = "right";
+    pinion.name = "pinion"; cap.name = "cap"; stop.name = "stop";
+    return assembly(base, pinion, left, right, cap, stop);
+}
+
+fn main() {
+    process fdm;
+    emit gripper(0.5rad);
+}

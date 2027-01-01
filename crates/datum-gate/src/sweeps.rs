@@ -4,7 +4,7 @@ use datum_core::diag::SourceMap;
 
 use crate::{gaps, report};
 
-/// Whether the gears of every `gear_drive` have their teeth on the finished parts: a line for each that has or that
+/// Whether the gears of every `gear_drive`, the rack and the pinion of every `rack_drive` have their teeth on the finished parts: a line for each that has or that
 /// nobody could look at, the error (`E0526`) where they are missing.
 pub fn print_teeth(
     design: &datum_core::ir::Design,
@@ -21,11 +21,15 @@ pub fn print_teeth(
             Some(error) => report::diagnostics(&[error], source),
             None => {
                 let [a, b] = t.members.map(|m| names.get(m).map_or("?", String::as_str));
+                let what = match t.drive {
+                    datum_core::gear_drive::meshing::Meshed::Gears(_) => "gears",
+                    datum_core::gear_drive::meshing::Meshed::Rack(_) => "rack",
+                };
                 report::finding(
-                    "gears",
+                    what,
                     t.status,
                     t.status.tag(),
-                    format_args!("gears `{a}` / `{b}` — {}", t.detail),
+                    format_args!("{what} `{a}` / `{b}` — {}", t.detail),
                 );
             }
         }

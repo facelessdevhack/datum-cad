@@ -78,15 +78,22 @@ impl Drag {
         &self,
         at: &Pose,
         unknowns: &Unknowns,
-        mut seen: impl FnMut(usize, &[Option<Transform>]),
+        mut seen: impl FnMut(usize, &[Option<Transform>], f64),
     ) {
         let mut q = at.coordinates.clone();
         let mut members = at.members.clone();
         for (k, (&of, reach)) in unknowns.of.iter().zip(&unknowns.reach).enumerate() {
-            let both = (&at.members[..], &mut members[..]);
-            (self.walk).nudged(&self.design, &mut q, (of, reach, FD_STEP), both, |m| {
-                seen(k, m)
-            });
+            for by in [FD_STEP, -FD_STEP] {
+                let both = (&at.members[..], &mut members[..]);
+                if self
+                    .walk
+                    .nudged(&self.design, &mut q, (of, reach, by), both, |m| {
+                        seen(k, m, by)
+                    })
+                {
+                    break;
+                }
+            }
         }
     }
 
@@ -122,11 +129,11 @@ impl Drag {
             .filter_map(|f| Some((f, *at.coordinates.get(f.joint)?.first()?)))
             .collect();
         if !followers.is_empty() {
-            self.each_nudged(at, unknowns, |k, members| {
+            self.each_nudged(at, unknowns, |k, members, by| {
                 for &(f, value) in &followers {
                     let moved = self.read(f, members, Some(value));
                     if let (Some(v), Some(row)) = (moved, out.get_mut(&f.joint)) {
-                        let slope = (v[0] - value) / FD_STEP * self.weight(f.joint);
+                        let slope = (v[0] - value) / by * self.weight(f.joint);
                         if slope.abs() > ROUNDING {
                             row[k] = slope / unknowns.weight[k];
                         }
@@ -244,9 +251,9 @@ impl Drag {
             member.map(|m| Vector3::from(m.apply(grab.point)))
         };
         let was = place(&at.members);
-        self.each_nudged(at, unknowns, |k, members| {
+        self.each_nudged(at, unknowns, |k, members, by| {
             if let (Some(is), Some(was)) = (place(members), was) {
-                let moved = (is - was) / FD_STEP;
+                let moved = (is - was) / by;
                 let sure = moved.map(|v| if v.abs() > ROUNDING { v } else { 0.0 });
                 slope.set_column(k, &(sure / unknowns.weight[k]));
             }
@@ -381,7 +388,7 @@ impl Drag {
                 return None;
             }
         }
-        let mut pose = self.pose(q, Some(&near.coordinates));
+        let mut pose = self.pose(q, Some(&near.coordinates))?;
         for (&j, &v) in held {
             // A follower was read back from its frames: the same number but for the last digits.
             let read = &mut pose.coordinates[j][0];

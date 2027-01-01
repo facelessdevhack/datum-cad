@@ -220,7 +220,7 @@ pub(super) fn norm(v: Vec3) -> f64 {
 }
 
 /// Turned by `angle` about `axis` through `pivot`, then shifted.
-pub(super) fn turned(pivot: Vec3, axis: Vec3, angle: f64, by: Vec3) -> Transform {
+pub(crate) fn turned(pivot: Vec3, axis: Vec3, angle: f64, by: Vec3) -> Transform {
     let turn = Transform::rotation(axis[0], axis[1], axis[2], angle);
     let Some(mut t) = turn.filter(|_| angle != 0.0) else {
         return shift(by);

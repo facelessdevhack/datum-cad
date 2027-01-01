@@ -31955,10 +31955,16 @@ design: Design {
     ],
     rack_drives: [
         RackDrive {
-            rail_joint: 1,
-            pivot_joint: 0,
-            pivot_connector: 20,
-            pinion_is_hub: false,
+            rack_on: ShapeId(
+                521,
+            ),
+            gear_on: ShapeId(
+                439,
+            ),
+            path: PathId(
+                1,
+            ),
+            frames: RailFrames { length: 46.852060155585306, closed: false },
             rack: ShapeId(
                 521,
             ),

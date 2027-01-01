@@ -4,8 +4,9 @@
 //! of the axes is then the sum of the pitch radii, the contact lies where the sum divides it, and a tooth of the one
 //! goes with a gap of the other (in a ring: with a space, which is what stands on its `+X`).
 
-use super::flanks::{Flank, Flanks, Strip};
-use super::held::{Gap, Hold, Passing, Spot, Touch, Wanted};
+use super::flanks::{columns, joined, Flank, Flanks, Strip};
+use super::held::{Ask, Gap, Hold, Passing, Spot, Touch, Wanted};
+use super::lag::{least_lag, stretch, Seen, MOST_LAG};
 use super::section::Room;
 use super::{GearDrive, Misfit, Pitch, ON_GEAR_MM};
 use crate::assembly::Transform;
@@ -67,8 +68,21 @@ pub(super) fn pitch(drive: &GearDrive, [a, b]: &[Transform; 2]) -> Option<Pitch>
 }
 
 /// How the way between two axes goes on along the line of contact: see [`Line`].
-fn along(base: f64, r: f64) -> f64 {
+pub(super) fn along(base: f64, r: f64) -> f64 {
     base.signum() * (r * r - base * base).max(0.0).sqrt()
+}
+
+/// What two flanks that reach over `ends` of a line of contact (mm, each counted from its own end) cover of it, the line
+/// `whole` mm long.
+fn covered(whole: f64, [own, other]: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    [own, other.map(|s| whole - s)].map(|[a, b]| [a.min(b), a.max(b)])
+}
+
+/// The common part of two involutes along the line between their base circles (mm).
+pub(super) fn spur_zone(whole: f64, base: [f64; 2], reach: [[f64; 2]; 2]) -> [f64; 2] {
+    let ends = [0, 1].map(|k| reach[k].map(|r| along(base[k], r)));
+    let [a, b] = covered(whole, ends);
+    [a[0].max(b[0]), a[1].min(b[1])]
 }
 
 impl GearDrive {
@@ -101,6 +115,61 @@ impl GearDrive {
     pub fn least_overlap(&self) -> f64 {
         let [a, b] = self.gears.map(|g| g.width);
         self.form().0.min(a).min(b)
+    }
+
+    fn short_face(&self, overlap: f64) -> Option<String> {
+        let least = self.least_overlap();
+        if overlap < super::required_width(least) {
+            return Some(match overlap > 0.0 {
+                true => format!(
+                    "the faces of the gears overlap by {:.4}mm along the axis, less than the {least:.4}mm that \
+                     they need (a module, or the narrower face): move one gear along its axis",
+                    overlap
+                ),
+                false => format!(
+                    "the faces of the gears are {:.4}mm apart along the axis, so no tooth meets another: move one \
+                     gear along its axis",
+                    -overlap
+                ),
+            });
+        }
+        None
+    }
+
+    fn contact_misfit(&self, distance: f64, overlap: f64) -> Option<String> {
+        let far = distance + self.apart() * RUN_OUT_MM;
+        let ratio = self.contact_ratio(far, overlap);
+        if ratio < 1.0 && self.lag_drawn(far, overlap).is_none() {
+            let (way, back) = match self.apart() < 0.0 {
+                false => ("farther apart", "closer"),
+                true => ("closer", "farther apart"),
+            };
+            return Some(format!(
+                "the next pair of teeth meets only after the last one has let go (contact ratio \
+                 {ratio:.3} with the axes {RUN_OUT_MM}mm {way}, which a pivot beside the axis of its gear \
+                 can do in a turn). With at least 1 the gears turn each other evenly, below that the edges of the tips have \
+                 to push on, and here the driven gear lags by more than {:.4}mm (0.02 modules) before they do. Move the axes \
+                 {back}, or take more teeth",
+                MOST_LAG * self.form().0
+            ));
+        }
+        None
+    }
+
+    /// The second gear's axial displacement along the first gear's +Z, in mm.
+    pub(crate) fn axial_misfit(&self, frames: &[Transform; 2], height: [f64; 2]) -> Option<String> {
+        let distance = self.geometry(frames).distance;
+        height.into_iter().find_map(|by| {
+            let mut facing = self.facing(frames);
+            facing.along += by;
+            let [low, high] = self.common(&facing);
+            let overlap = high - low;
+            self.short_face(overlap)
+                .or_else(|| self.contact_misfit(distance, overlap))
+                .map(|why| {
+                    format!("at the end of the axial travel ({by:.4}mm from this pose) {why}")
+                })
+        })
     }
 
     /// The pressure angle at which the gears work with their axes `distance` apart.
@@ -141,14 +210,27 @@ impl GearDrive {
 
     /// The same of flanks that reach over the radii `reach` (mm).
     fn zone_of(&self, distance: f64, reach: [[f64; 2]; 2]) -> [f64; 2] {
-        let whole = self.apart() * distance * self.working_angle(distance).sin();
-        let [a, b] = [0, 1].map(|k| {
-            let gear = &self.gears[k];
-            let base = gear.count().signum() * gear.radii().base;
-            let ends = reach[k].map(|r| along(base, r));
-            [ends[0].min(ends[1]), ends[0].max(ends[1])]
+        let [a, b] = self.on_line(self.seen(distance), reach);
+        [a[0].max(b[0]), a[1].min(b[1])]
+    }
+
+    /// The line of contact with the axes `distance` apart.
+    fn seen(&self, distance: f64) -> Seen {
+        Seen {
+            base: self.gears.map(|g| g.count().signum() * g.radii().base),
+            length: self.apart() * distance * self.working_angle(distance).sin(),
+        }
+    }
+
+    /// What the flanks of either gear that reach over the radii `reach` (mm) cover of the line `seen`.
+    fn on_line(&self, seen: Seen, reach: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
+        let ends = [0, 1].map(|k| {
+            reach[k].map(|r| match self.gears[k].bevel {
+                Some(b) => b.roll_at_radius(r),
+                None => along(seen.base[k], r),
+            })
         });
-        [a[0].max(whole - b[1]), a[1].min(whole - b[0])]
+        covered(seen.length, ends)
     }
 
     /// [`MeshGeometry::contact_ratio`] with the axes `distance` apart and the faces `overlap` over each other: the part
@@ -159,7 +241,7 @@ impl GearDrive {
     }
 
     /// The same where the flanks touch along `zone`.
-    fn ratio_of(&self, [from, to]: [f64; 2], overlap: f64) -> f64 {
+    pub(super) fn ratio_of(&self, [from, to]: [f64; 2], overlap: f64) -> f64 {
         // (Teeth that touch at no height do so at none for being helical.)
         if to <= from {
             return 0.0;
@@ -167,6 +249,30 @@ impl GearDrive {
         let (module, angle) = self.form();
         let helix = self.gears[0].helix_angle.tan().abs();
         (to - from) / (PI * module * angle.cos()) + overlap.max(0.0) * helix / (PI * module)
+    }
+
+    /// How far (mm along the pitch circles, up to [`MOST_LAG`]) the gears lag as they are drawn where the next pair of teeth
+    /// meets only after the last one has let go, their axes `distance` apart and the faces `overlap` over each other. `None`:
+    /// farther, or they touch nowhere.
+    fn lag_drawn(&self, distance: f64, overlap: f64) -> Option<f64> {
+        let (module, angle) = self.form();
+        let pitch = PI * module * angle.cos();
+        let leans = overlap.max(0.0) * self.gears[0].helix_angle.tan().abs() * angle.cos();
+        let seen = self.seen(distance);
+        let flanks = self.on_line(seen, self.gears.map(|g| g.flank_reach()));
+        let holds = |lag: f64| {
+            let there = stretch(seen, flanks, lag, [true; 2], pitch);
+            Some(there.is_some_and(|[from, to]| to - from + leans >= pitch))
+        };
+        let cos = self.working_angle(distance).cos();
+        least_lag(MOST_LAG * module * cos, holds).map(|lag| lag / cos)
+    }
+
+    /// Signed offset in radians times teeth, from each tooth zero's angle relative to contact.
+    pub(super) fn phase_error(&self, [own, other]: [f64; 2]) -> f64 {
+        let [z0, z1] = self.gears.map(|g| g.count());
+        let gap = if z0 * z1 < 0.0 { 0.0 } else { PI };
+        wrap(-(z0 * own + z1 * other) - gap, TAU)
     }
 
     /// The gears with their own frames at `frames`, in one common frame.
@@ -181,16 +287,11 @@ impl GearDrive {
         let tilt = dot(c, c).sqrt().atan2(dot(za, zb).abs());
 
         let facing = self.facing(frames);
-        let [low, high] = facing.height([0.0, self.gears[1].width]);
-        let overlap = high.min(self.gears[0].width) - low.max(0.0);
+        let [low, high] = self.common(&facing);
+        let overlap = high - low;
 
-        // The teeth of a gear where it faces the other one, counted about its own axis: 0 where a tooth (in a ring a
-        // space) stands there, half a turn where a gap does. (Helical teeth that go with each other do so at every height.)
-        let [z0, z1] = self.gears.map(|g| g.count());
-        let [own, other] = facing.angle;
-        // Both about the axis of A: a tooth of the one meets a gap of the other.
-        let gap = if z0 * z1 < 0.0 { 0.0 } else { PI };
-        let off = wrap(-(z0 * own + z1 * other) - gap, TAU);
+        let z1 = self.gears[1].count();
+        let off = self.phase_error(facing.angle);
         let turned = if facing.over { -1.0 } else { 1.0 };
         MeshGeometry {
             tilt,
@@ -283,57 +384,14 @@ pub(super) fn misfit(drive: &GearDrive, g: &MeshGeometry) -> Option<Misfit> {
             ),
         ));
     }
-    let ratio = drive.contact_ratio(g.distance + drive.apart() * RUN_OUT_MM, g.overlap);
-    if ratio < 1.0 {
-        let (way, back) = match drive.apart() < 0.0 {
-            false => ("farther apart", "closer"),
-            true => ("closer", "farther apart"),
-        };
-        return Some((
-            "E0526",
-            format!(
-                "{distance}: the next pair of teeth meets only after the last one has let go (contact ratio \
-                 {ratio:.3} with the axes {RUN_OUT_MM}mm {way}, which a pivot beside the axis of its gear \
-                 can do in a turn; at least 1 is needed), so the gears do not turn each other evenly. Move the \
-                 axes {back}, or take more teeth"
-            ),
-        ));
+    if let Some(why) = drive.contact_misfit(g.distance, g.overlap) {
+        return Some(("E0526", format!("{distance}: {why}")));
     }
-    let least = drive.least_overlap();
-    if g.overlap < (least - ON_GEAR_MM).max(0.5 * least) {
-        return Some((
-            "E0526",
-            match g.overlap > 0.0 {
-                true => format!(
-                    "the faces of the gears overlap by {:.4}mm along the axis, less than the {least:.4}mm that \
-                     they need (a module, or the narrower face): move one gear along its axis",
-                    g.overlap
-                ),
-                false => format!(
-                    "the faces of the gears are {:.4}mm apart along the axis, so no tooth meets another: move one \
-                     gear along its axis",
-                    -g.overlap
-                ),
-            },
-        ));
+    if let Some(why) = drive.short_face(g.overlap) {
+        return Some(("E0526", why));
     }
-    let play = 0.5 * g.play.max(0.0);
-    if g.phase.abs() > play + ON_GEAR_MM {
-        let pitch = TAU * g.distance / drive.count().abs();
-        return Some((
-            "E0527",
-            format!(
-                "a tooth stands {:.4}mm ({:.3} of a tooth pitch) off the middle of the other gear's gap, more \
-                 than the {play:.4}mm that the play leaves{}. Turn the second gear by {:.4}° about its own axis \
-                 (`rotate(gear, 0, 0, 1, …)` before it is moved)",
-                g.phase.abs(),
-                g.phase.abs() / pitch,
-                if g.phase.abs() > 0.35 * pitch { ": a tooth on a tooth" } else { "" },
-                g.repair.to_degrees()
-            ),
-        ));
-    }
-    None
+    let pitch = TAU * g.distance / drive.count().abs();
+    super::phase_misfit(g.phase, pitch, g.play, g.repair, false)
 }
 
 /// How deep (mm) the teeth of two gears may go into each other beside the place where they push.
@@ -341,7 +399,7 @@ const DEEP_MM: f64 = 2.0 * ON_GEAR_MM;
 
 /// What the teeth of two gears do beside the place where their flanks push each other.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Rolls {
+pub(super) enum Rolls {
     /// They pass. Some may touch before the flanks do: the driven gear is then ahead by up to `early` mm (along the pitch
     /// circles).
     Free { early: f64 },
@@ -349,6 +407,28 @@ enum Rolls {
     Full { deep: f64 },
     /// Where one gear pushes the other a tip comes on the end of a tooth, so far (mm) from its edge.
     Stuck { off: f64 },
+}
+
+/// How two outlines pass each other, with the axes as they are drawn and [`RUN_OUT_MM`] nearer and farther: `at` has the two
+/// for that, the way of the first one, and how far ([`Rolling::pushed`]) one pushes the other to a side. `None`: too many teeth
+/// pass.
+pub(super) fn rolls<'o>(at: impl Fn(f64) -> (Rolling<'o>, Option<[f64; 2]>, f64)) -> Option<Rolls> {
+    let mut early: f64 = 0.0;
+    for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
+        let (rolling, way, to_side) = at(farther);
+        let deep = rolling.depth(0.0, way, DEEP_MM)?;
+        if deep > 0.0 {
+            return Some(Rolls::Full { deep });
+        }
+        for shift in [to_side, -to_side] {
+            match rolling.pushed(shift, way, DEEP_MM)? {
+                Pushed::Stuck(off) => return Some(Rolls::Stuck { off }),
+                Pushed::Ahead(by) if farther == 0.0 => early = early.max(by),
+                Pushed::Ahead(_) => {}
+            }
+        }
+    }
+    Some(Rolls::Free { early })
 }
 
 impl GearDrive {
@@ -377,8 +457,7 @@ impl GearDrive {
         distance: f64,
         turn: Option<[f64; 2]>,
     ) -> Option<Rolls> {
-        let mut early: f64 = 0.0;
-        for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
+        rolls(|farther| {
             let distance = distance + farther;
             let rolling = Rolling {
                 gears,
@@ -386,21 +465,9 @@ impl GearDrive {
                 angle: facing.angle,
                 over: facing.over,
             };
-            let way = self.way(facing, distance, turn);
-            let deep = rolling.depth(0.0, way, DEEP_MM)?;
-            if deep > 0.0 {
-                return Some(Rolls::Full { deep });
-            }
             let to_side = 0.5 * self.play(distance).max(0.0) * self.count().abs() / distance;
-            for shift in [to_side, -to_side] {
-                match rolling.pushed(shift, way, DEEP_MM)? {
-                    Pushed::Stuck(off) => return Some(Rolls::Stuck { off }),
-                    Pushed::Ahead(by) if farther == 0.0 => early = early.max(by),
-                    Pushed::Ahead(_) => {}
-                }
-            }
-        }
-        Some(Rolls::Free { early })
+            (rolling, self.way(facing, distance, turn), to_side)
+        })
     }
 
     /// The turns (rad) in which a section of the first gear passes its mate while the gear turns over `turn`, whichever of
@@ -446,7 +513,7 @@ impl GearDrive {
 }
 
 /// The least number of hundredths of a millimetre, up to `most`, of which `enough` says so, if it says so of `most`.
-fn least_hundredths(most: f64, enough: impl Fn(f64) -> bool) -> Option<f64> {
+pub(super) fn least_hundredths(most: f64, enough: impl Fn(f64) -> bool) -> Option<f64> {
     let (mut lo, mut hi) = (0, (100.0 * most).floor() as u32);
     if hi < 1 || !enough(0.01 * f64::from(hi)) {
         return None;
@@ -585,13 +652,22 @@ fn digs_in(
 /// How many teeth more or fewer are tried for a gear that digs in.
 const MOST_TEETH_AWAY: u32 = 12;
 
+/// How far teeth let go of each other on a way.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Slack {
+    /// How far (mm along the pitch circles) the driven gear lags at most where the edge of a tooth has to push on, on the
+    /// stretches that this bridges.
+    pub(crate) lag: f64,
+    /// The one that is wanted of the stretches that it does not.
+    pub(crate) gap: Option<Gap>,
+}
+
 /// Along the line of contact (mm): from where it leaves the base circle of the first gear to that of the second. The
 /// base radii are signed as [`Gear::count`], and a gear with a negative one is counted backwards from its own end.
-struct Line {
+pub(super) struct Line {
     /// The distance of the axes it belongs to.
     distance: f64,
-    length: f64,
-    base: [f64; 2],
+    seen: Seen,
     /// The way between two teeth.
     pitch: f64,
     /// Where tooth 0 of the first gear touches it in the drawn pose at height 0, and how much farther on each mm going up.
@@ -606,13 +682,13 @@ struct Line {
 }
 
 /// What two gears on parallel axes are to each other, about the axis of the first one.
-struct Facing {
+pub(super) struct Facing {
     /// Where the tooth on `+X` of each gear stands at height 0 of the first gear, from where the gears touch (rad).
-    angle: [f64; 2],
+    pub(super) angle: [f64; 2],
     /// Whether the second gear's own `+Z` points the other way.
-    over: bool,
+    pub(super) over: bool,
     /// The height of the second gear's frame.
-    along: f64,
+    pub(super) along: f64,
 }
 
 impl Facing {
@@ -659,20 +735,31 @@ impl GearDrive {
 
     /// `off`: how far a tooth stands off the middle of the gap in the drawn pose, along the line of contact.
     fn line(&self, facing: &Facing, distance: f64, way: f64, off: f64) -> Line {
-        let base = self.gears.map(|g| g.count().signum() * g.radii().base);
+        let seen = self.seen(distance);
+        let Seen { base, length } = seen;
         let working = self.working_angle(distance);
-        let length = self.apart() * distance * working.sin();
-        let pitch = (TAU * base[0] / f64::from(self.gears[0].teeth)).abs();
         let [first, other] = [0, 1]
             .map(|k| base[k] * (way * facing.angle[k] + self.gears[k].half_at_base() + working));
         // The teeth that meet are those of the gap that a tooth stands in: with much play it is farther to them than to
         // the next ones.
         let there = 0.5 * self.play(distance) * working.cos() + way * off;
+        self.contact_line((distance, length), way, [first, other], there)
+    }
+
+    /// The line of contact, straight or on a sphere, measured from the first base circle (mm).
+    pub(super) fn contact_line(
+        &self,
+        (distance, length): (f64, f64),
+        way: f64,
+        [first, other]: [f64; 2],
+        there: f64,
+    ) -> Line {
+        let base = self.gears.map(|g| g.count().signum() * g.radii().base);
+        let pitch = (TAU * base[0] / f64::from(self.gears[0].teeth)).abs();
         let meets = ((length - first - other - there) / pitch).round();
         Line {
             distance,
-            length,
-            base,
+            seen: Seen { base, length },
             pitch,
             first,
             rise: base[0] * way * self.gears[0].turn_per_mm(),
@@ -686,6 +773,9 @@ impl GearDrive {
     /// play, with the axes [`RUN_OUT_MM`] beside where they are. (The turn of a gear in rad, times its teeth: the same
     /// for both.)
     pub(crate) fn off_drawn(&self, frames: &[Transform; 2]) -> f64 {
+        if let Some(pair) = self.bevel_pair() {
+            return pair.off(frames);
+        }
         match self.crosses(frames) {
             true => self.off_drawn_across(frames),
             false => self.off(&self.geometry(frames), RUN_OUT_MM, 0.0),
@@ -709,37 +799,46 @@ impl GearDrive {
 
     /// As [`Self::off_drawn`], for the finished gears while the first one turns over `turn`, the axes get up to `aside`
     /// mm from where they are drawn and the second gear stands from `slid[0]` to `slid[1]` mm higher along the first
-    /// one's `+Z`. `None`: it is not shown that their teeth hold each other all the while.
+    /// one's `+Z`. Only the end float `play` adds uncertainty to the tooth equation.
+    /// `None`: it is not shown that their teeth hold each other all the while.
     pub(crate) fn off_held(
         &self,
         frames: &[Transform; 2],
         flanks: [&Flanks; 2],
         turn: [f64; 2],
         (aside, slid): (f64, [f64; 2]),
+        play: [f64; 2],
     ) -> Option<f64> {
-        let found = self.longest_gap(frames, flanks, Some(turn), (aside, slid))?;
-        let gap = found.map_or(0.0, |found| found.pitches);
+        let Slack { lag, gap } = self.slack(frames, flanks, Some(turn), (aside, slid))?;
+        let gap = gap.map_or(0.0, |gap| gap.pitches);
         // Where no flanks touch, a tooth still stands in the way of the next one as soon as it lags by the length of that
         // stretch, as long as it is thicker than that along the line. (That is told of outer teeth only.)
         let thick = self.gears.iter().map(|g| match g.ring {
             true => 0.0,
             false => (0.45 - g.backlash / (PI * g.module)).max(0.0),
         });
-        let slides = slid[0].abs().max(slid[1].abs());
-        (gap <= thick.fold(f64::INFINITY, f64::min))
-            .then(|| self.off(&self.geometry(frames), aside, slides) + gap * TAU)
+        let slides = play[0].abs().max(play[1].abs());
+        (gap <= thick.fold(f64::INFINITY, f64::min)).then(|| {
+            let sits = self.geometry(frames);
+            self.off(&sits, aside, slides) + (gap * TAU).max(self.as_turn(lag, sits.distance))
+        })
     }
 
-    /// The longest stretch on which the finished teeth share less than half of the width that [`Self::hold`] asks, while the
-    /// first gear turns over `turn` (`None`: any angle), the axes get up to `aside` mm from where they are drawn and the
-    /// second gear stands from `slid[0]` to `slid[1]` mm higher along the first one's `+Z`. `None`: that cannot be told.
-    pub(crate) fn longest_gap(
+    /// The turn (rad, times the teeth of the gear that turns by it) of a way of `mm` along the pitch circles.
+    pub(crate) fn as_turn(&self, mm: f64, distance: f64) -> f64 {
+        mm / self.working_radius(0, distance) * f64::from(self.gears[0].teeth)
+    }
+
+    /// Where the finished teeth share less than half of the width that [`Self::hold`] asks, while the first gear turns over
+    /// `turn` (`None`: any angle), the axes get up to `aside` mm from where they are drawn and the second gear stands from
+    /// `slid[0]` to `slid[1]` mm higher along the first one's `+Z`: the longest stretch. `None`: that cannot be told.
+    pub(crate) fn slack(
         &self,
         frames: &[Transform; 2],
         flanks: [&Flanks; 2],
         turn: Option<[f64; 2]>,
         (aside, slid): (f64, [f64; 2]),
-    ) -> Option<Option<Gap>> {
+    ) -> Option<Slack> {
         // (On crossed shafts it is [`Self::gap_across`].)
         if self.crosses(frames) {
             return None;
@@ -758,30 +857,68 @@ impl GearDrive {
         };
         let lasting = flanks[1].lasting(own);
         let off = sits.phase * self.working_angle(sits.distance).cos();
-        let mut gap: Option<Gap> = None;
+        let passing = |line| InMesh {
+            drive: self,
+            facing: &facing,
+            line,
+        };
+        let mut all = Slack {
+            lag: 0.0,
+            gap: None,
+        };
         for farther in [0.0, self.apart() * aside] {
             for way in [1.0, -1.0] {
-                let line = self.line(&facing, sits.distance + farther, way, off);
-                let passing = InMesh {
-                    drive: self,
-                    facing: &facing,
-                    line: &line,
+                let line = passing(self.line(&facing, sits.distance + farther, way, off));
+                let ask = Ask {
+                    turn,
+                    least,
+                    wanted: Wanted::Longest,
+                    lag: 0.0,
                 };
-                let ask = (turn, least, Wanted::Longest);
-                let (_, found) = self.held(&passing, [flanks[0], &lasting], ask)?;
-                let longer = |g: &Gap| gap.as_ref().is_none_or(|h| g.pitches > h.pitches);
-                gap = found.filter(longer).or(gap);
+                let (_, found) = self.held_lagging(&line, [flanks[0], &lasting], ask)?;
+                all.lag = all.lag.max(found.lag);
+                let longer = |g: &Gap| all.gap.as_ref().is_none_or(|h| g.pitches > h.pitches);
+                all.gap = found.gap.filter(longer).or(all.gap);
             }
         }
-        Some(gap)
+        Some(all)
+    }
+
+    /// The contact ratio, and how far the teeth let go of each other.
+    fn held_lagging(
+        &self,
+        passing: &InMesh,
+        flanks: [&Flanks; 2],
+        ask: Ask,
+    ) -> Option<(f64, Slack)> {
+        let (ratio, gap) = self.held(passing, flanks, ask)?;
+        let Some(gap) = gap else {
+            return Some((ratio, Slack { lag: 0.0, gap }));
+        };
+        let cos = self.working_angle(passing.line.distance).cos();
+        let holds = |lag: f64| {
+            let (_, gap) = self.held(passing, flanks, Ask { lag, ..ask })?;
+            Some(gap.is_none())
+        };
+        let slack = match least_lag(MOST_LAG * self.form().0 * cos, holds) {
+            Some(lag) => Slack {
+                lag: lag / cos,
+                gap: None,
+            },
+            None => Slack {
+                lag: 0.0,
+                gap: Some(gap),
+            },
+        };
+        Some((ratio, slack))
     }
 
     /// How much width (mm) the teeth that touch at one time have to share: that of `least_overlap`, of the finished gears.
-    fn least_width(&self, flanks: [&Flanks; 2]) -> f64 {
+    pub(super) fn least_width(&self, flanks: [&Flanks; 2]) -> f64 {
         let [a, b] = flanks.map(Flanks::width);
         let least = self.form().0.min(a).min(b);
         // (A tolerance never makes nothing enough.)
-        (least - ON_GEAR_MM).max(0.5 * least).max(1e-6)
+        super::required_width(least).max(1e-6)
     }
 
     /// The least gap between the tips of one gear (mm, `None`: none passes) and the roots of the other. (Of a ring gear they
@@ -857,7 +994,8 @@ impl GearDrive {
     ///
     /// Teeth touch along the line of contact, one pair after the other, helical ones at another place of it at every
     /// height. All that touch at one time have to share enough of their width, all along the way, whichever of the two
-    /// gears pushes the other and whichever way they turn. Nowhere on it may material of the one gear (`outlines`, over
+    /// gears pushes the other and whichever way they turn; or an edge pushes on up to the next pair of teeth, the driven gear
+    /// no more than [`MOST_LAG`] behind. Nowhere on it may material of the one gear (`outlines`, over
     /// [`Self::rooms`]) come where the other one has some.
     pub(crate) fn hold(
         &self,
@@ -874,30 +1012,56 @@ impl GearDrive {
             Err(hold) => return hold,
         };
         let off = sits.phase * self.working_angle(distance).cos();
+        self.follow_lines(
+            &facing,
+            flanks,
+            (turn, self.least_width(flanks)),
+            early,
+            &[0.0, -RUN_OUT_MM, RUN_OUT_MM],
+            |farther, way| self.line(&facing, distance + farther, way, off),
+        )
+    }
+
+    /// Whether the flanks hold each other along the lines of contact that `line` gives for each of `offsets` and either way of the turn.
+    pub(super) fn follow_lines(
+        &self,
+        facing: &Facing,
+        flanks: [&Flanks; 2],
+        (turn, least): (Option<[f64; 2]>, f64),
+        early: f64,
+        offsets: &[f64],
+        line: impl Fn(f64, f64) -> Line,
+    ) -> Hold {
         let mut ratio = f64::INFINITY;
         let mut gap: Option<Gap> = None;
-        for farther in [0.0, -RUN_OUT_MM, RUN_OUT_MM] {
+        let mut lag: f64 = 0.0;
+        for &farther in offsets {
             for way in [1.0, -1.0] {
-                let line = self.line(&facing, distance + farther, way, off);
                 let passing = InMesh {
                     drive: self,
-                    facing: &facing,
-                    line: &line,
+                    facing,
+                    line: line(farther, way),
                 };
-                let ask = (turn, self.least_width(flanks), Wanted::Nearest);
-                let Some((mean, found)) = self.held(&passing, flanks, ask) else {
+                let ask = Ask {
+                    turn,
+                    least,
+                    wanted: Wanted::Nearest,
+                    lag: 0.0,
+                };
+                let Some((mean, found)) = self.held_lagging(&passing, flanks, ask) else {
                     return Hold::TooMany;
                 };
                 if farther == 0.0 {
                     ratio = ratio.min(mean);
                 }
+                lag = lag.max(found.lag);
                 let nearer = |g: &Gap| gap.as_ref().is_none_or(|h| g.turn.abs() < h.turn.abs());
-                gap = found.filter(nearer).or(gap);
+                gap = found.gap.filter(nearer).or(gap);
             }
         }
         match gap {
             Some(gap) => Hold::Gap(gap),
-            None => Hold::Whole { ratio, early },
+            None => Hold::Whole { ratio, early, lag },
         }
     }
 
@@ -906,6 +1070,9 @@ impl GearDrive {
         if !(touch.at[0] <= at && at <= touch.at[3]) {
             return None;
         }
+        if line.rise == 0.0 {
+            return Some(at);
+        }
         let h = facing.height([0.0, self.gears[1].width]);
         let h = [h[0].max(0.0), h[1].min(self.gears[0].width)];
         let zone = self.zone(line.distance);
@@ -913,31 +1080,23 @@ impl GearDrive {
         Some(0.5 * (ends[0] + ends[1]))
     }
 
-    /// How two flanks touch, where the pair of teeth passes height 0 of the first gear at 0 on the line.
-    fn touches(&self, facing: &Facing, line: &Line, of: [&Flank; 2]) -> Vec<Touch> {
-        let ends = |a: f64, b: f64| [a.min(b), a.max(b)];
-        let own = of[0].iter().map(|s| {
-            let [a, b] = s.r.map(|r| along(line.base[0], r));
-            (ends(a, b), &s.z)
-        });
-        let own: Vec<_> = own.collect();
-        let other = of[1].iter().map(|s| {
-            let [a, b] = s.r.map(|r| line.length - along(line.base[1], r));
-            let z = s.z.iter().map(|z| facing.height(*z));
-            (ends(a, b), z.collect::<Vec<_>>())
+    /// What two flanks cover of the line of contact, by the heights along the first gear's axis at which that is the same.
+    fn sections(&self, facing: &Facing, line: &Line, of: [&Flank; 2]) -> Vec<Section> {
+        let [own, other] = [0, 1].map(|side| {
+            let columns = columns(of[side]).into_iter().map(move |c| {
+                let on = c.r.iter().map(|r| self.on_line(line.seen, [*r; 2])[side]);
+                let heights = if side == 0 { c.z } else { facing.height(c.z) };
+                (heights, joined(on.collect()))
+            });
+            columns.collect::<Vec<_>>()
         });
         let mut out = Vec::new();
-        for (s, z) in other {
-            for (t, w) in &own {
-                let both = [s[0].max(t[0]), s[1].min(t[1])];
-                if both[1] <= both[0] {
-                    continue;
-                }
-                for (a, b) in z.iter().flat_map(|a| w.iter().map(move |b| (a, b))) {
-                    let h = [a[0].max(b[0]), a[1].min(b[1])];
-                    if h[1] > h[0] {
-                        out.push(Touch::of(both, h, line.rise));
-                    }
+        for (a, on_own) in &own {
+            for (b, on_other) in &other {
+                let heights = [a[0].max(b[0]), a[1].min(b[1])];
+                if heights[1] > heights[0] {
+                    let flanks = [on_own.clone(), on_other.clone()];
+                    out.push(Section { heights, flanks });
                 }
             }
         }
@@ -945,14 +1104,45 @@ impl GearDrive {
     }
 }
 
+/// Two flanks along the line of contact.
+struct Sections {
+    of: Vec<Section>,
+    /// The heights at which they touch.
+    heights: Vec<[f64; 2]>,
+}
+
+/// What two flanks cover of the line of contact at some heights.
+#[derive(Clone, Debug, PartialEq)]
+struct Section {
+    /// Along the first gear's axis.
+    heights: [f64; 2],
+    /// Of either gear, in order and apart from each other.
+    flanks: [Vec<[f64; 2]>; 2],
+}
+
+impl Section {
+    /// Where on the line they touch: see [`stretch`].
+    fn touching(&self, line: &Line, lag: f64, goes_on: [bool; 2]) -> Vec<[f64; 2]> {
+        let [own, other] = &self.flanks;
+        let pairs = own.iter().flat_map(|a| other.iter().map(move |b| [*a, *b]));
+        joined(
+            pairs
+                .filter_map(|of| stretch(line.seen, of, lag, goes_on, line.pitch))
+                .collect(),
+        )
+    }
+}
+
 /// The gears of a pair on parallel axes along one of their lines of contact.
 struct InMesh<'a> {
     drive: &'a GearDrive,
     facing: &'a Facing,
-    line: &'a Line,
+    line: Line,
 }
 
 impl Passing for InMesh<'_> {
+    type Met = Sections;
+
     fn pitch(&self) -> f64 {
         self.line.pitch
     }
@@ -962,7 +1152,7 @@ impl Passing for InMesh<'_> {
     }
 
     fn rate(&self) -> f64 {
-        self.line.way * self.line.base[0]
+        self.line.way * self.line.seen.base[0]
     }
 
     fn apart(&self) -> f64 {
@@ -981,15 +1171,46 @@ impl Passing for InMesh<'_> {
         [side, if self.facing.over { 1 - side } else { side }]
     }
 
-    fn touches(&self, of: [&Flank; 2]) -> Vec<Touch> {
-        self.drive.touches(self.facing, self.line, of)
+    fn met(&self, of: [&Flank; 2]) -> Sections {
+        let of = self.drive.sections(self.facing, &self.line, of);
+        let touch = |s: &&Section| !s.touching(&self.line, 0.0, [false; 2]).is_empty();
+        let heights = joined(of.iter().filter(touch).map(|s| s.heights).collect());
+        Sections { of, heights }
+    }
+
+    fn touches(&self, met: &Sections, lag: f64, beside: Option<[&Sections; 2]>) -> Vec<Touch> {
+        let beside = beside.map_or([&[][..]; 2], |b| b.map(|pair| &pair.heights[..]));
+        let mut out = Vec::new();
+        for section in &met.of {
+            let [lo, hi] = section.heights;
+            let ends = beside.iter().copied().flatten().flatten().copied();
+            let mut stops: Vec<f64> = ends
+                .filter(|z| lo < *z && *z < hi)
+                .chain([lo, hi])
+                .collect();
+            stops.sort_by(f64::total_cmp);
+            stops.dedup();
+            for &[lo, hi] in stops.array_windows() {
+                let goes_on = beside.map(|z| z.iter().any(|z| z[0] <= lo && hi <= z[1]));
+                let on = section.touching(&self.line, lag, goes_on);
+                let of = |s| Touch::of(s, [lo, hi], self.line.rise);
+                out.extend(on.into_iter().map(of));
+            }
+        }
+        out
     }
 
     fn spots(&self, whole: &[Touch], at: f64) -> Option<[Spot; 2]> {
-        let line = self.line;
+        let line = &self.line;
         let contact = |t| self.drive.contact_at(self.facing, line, t, at);
         let at = whole.iter().find_map(contact)?;
-        let r = |side: usize| line.base[side].hypot([at, line.length - at][side]);
+        let r = |side: usize| {
+            let roll = [at, line.seen.length - at][side];
+            match self.drive.gears[side].bevel {
+                Some(b) => b.radius_at_roll(roll),
+                None => line.seen.base[side].hypot(roll),
+            }
+        };
         Some([0, 1].map(|side| Spot {
             r: r(side),
             z: None,

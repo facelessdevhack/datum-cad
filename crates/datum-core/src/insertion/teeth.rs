@@ -26,7 +26,7 @@ pub(super) fn helical(design: &Design, graph: &AssemblyGraph) -> Vec<Way> {
 }
 
 /// The ways out along the teeth that the parts `unit` have in the state `present`: the shortest first.
-fn screws(
+pub(super) fn screws(
     design: &Design,
     solved: &SolveResult,
     helical: &[Way],

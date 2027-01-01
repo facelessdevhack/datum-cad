@@ -1,0 +1,19 @@
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    let ledge = cut(move(box(40mm, 30mm, 10mm), 10mm, 5mm, 4mm), move(cylinder(5mm, 4mm, z), 30mm, 20mm, 10.5mm));
+    let post = move(box(4mm, 4mm, 19mm), 0mm, 0mm, 4mm);
+    let frame = fuse(box(60mm, 40mm, 4mm), ledge, post, move(post, 56mm, 0mm, 0mm), move(post, 0mm, 36mm, 0mm),
+                     move(post, 56mm, 36mm, 0mm), move(box(60mm, 40mm, 4mm), 0mm, 0mm, 23mm));
+    let flat = cut(move(box(30mm, 20mm, 4mm), 15mm, 10mm, 14mm), move(box(8.4mm, 8.4mm, 4mm), 25.8mm, 15.8mm, 14.3mm));
+    let board = fuse(flat, move(cylinder(4mm, 3mm, z), 30mm, 20mm, 11mm));
+    let seat = move(cylinder(1mm, 0.2mm, z), 30mm, 20mm, 14mm);
+    rest(provide(frame.seat, Seat { d: 1mm }, seat), provide(board.foot, Seat { d: 1mm }, seat));
+    let servo = (move(box(8mm, 8mm, 19.5mm - 14.3mm), 26mm, 16mm, 14.3mm));
+    let foot = move(m, 30mm, 20mm, 14.3mm);
+    glue(provide(board.servo, Seat { d: 1mm }, foot), provide(servo.foot, Seat { d: 1mm }, foot));
+    let board_unit = assembly(board, steps: [servo]);
+    emit assembly(frame, steps: [way(board_unit, (0mm, -40mm, 0mm), (0mm, 0mm, -3.2mm))]);
+}

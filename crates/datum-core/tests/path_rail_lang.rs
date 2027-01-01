@@ -110,8 +110,8 @@ fn a_driven_pose_is_placed_and_read_back_and_the_pinion_rolls() {
     let d = design(&src(ON, ", 60.0mm", "18deg", DRIVE));
     let g = build_graph(&d);
     let solved = solve(&d, &g);
-    let rj = d.rack_drives[0].rail_joint;
-    let pj = d.rack_drives[0].pivot_joint;
+    let ties = *build_graph(&d).racks[0].tied().expect("both joints");
+    let (rj, pj) = (ties.rail, ties.pivot);
     let rail = &d.path_rails[0];
     let u = 60.0 - rail.home;
     let values = datum_core::mechanism::joint_values(&d, &g, &solved);
@@ -119,7 +119,7 @@ fn a_driven_pose_is_placed_and_read_back_and_the_pinion_rolls() {
     assert!((read - u).abs() < 1e-6, "read back {read} for {u}");
     // The pinion turned by the rolling advance over the pitch radius (5 mm), in one sense.
     let drive = &d.rack_drives[0];
-    let rolled = drive.rolled(rail, 60.0).unwrap() - drive.rolled(rail, rail.home).unwrap();
+    let rolled = drive.rolled(60.0).unwrap() - drive.rolled(rail.home).unwrap();
     let turn = solved.coords[pj][0];
     assert!(
         (turn.abs() - rolled / 5.0).abs() < 1e-9 && turn != 0.0,
@@ -171,11 +171,10 @@ fn a_pinion_out_of_phase_is_e0527_and_a_drive_without_a_pivot_e0526() {
         "{}",
         d.message
     );
-    // The drive written before the pivot: it turns on no pivot yet.
-    let s = src(ON, "", "18deg", "").replace(
-        "    pivot(provide(carriage.post",
-        "    rack_drive(rack, pinion);\n    pivot(provide(carriage.post",
-    );
+    // Without a pivot.
+    let s = src(ON, "", "18deg", DRIVE);
+    let pivot = s.lines().find(|l| l.contains("pivot(")).expect("the pivot");
+    let s = s.replace(pivot, "");
     let d = rejected(&s, "E0526");
     assert!(d.message.contains("turns on no `pivot`"), "{}", d.message);
     // A pinion of another module.

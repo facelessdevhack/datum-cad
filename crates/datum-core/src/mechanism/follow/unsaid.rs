@@ -338,7 +338,9 @@ impl Leg<'_> {
     /// Whether a joint of these loops is outside its range in `q`, as `E0777` measures it.
     fn past_a_stop(&self, q: &[Vec<f64>]) -> bool {
         let mut q = q.to_vec();
-        self.walk.couple(self.design, &mut q);
+        if self.walk.couple(self.design, &mut q).is_none() {
+            return true;
+        }
         let placed = self.walk.place(self.design, &q);
         let past = |j: usize, x: f64| {
             let spec = &self.design.mech_joints[j];
@@ -432,14 +434,21 @@ impl Leg<'_> {
             let mut seen = |by: f64| {
                 let mut read = Vec::new();
                 let nudge = (unknown, reach, by);
-                self.walk
-                    .nudged(self.design, &mut near, nudge, (&is, &mut moving), |p| {
-                        read = look(p)
-                    });
-                DVector::from_vec(read)
+                let valid =
+                    self.walk
+                        .nudged(self.design, &mut near, nudge, (&is, &mut moving), |p| {
+                            read = look(p)
+                        });
+                valid.then(|| DVector::from_vec(read))
             };
-            let change = seen(STEP) - seen(-STEP);
-            columns.push(change / (2.0 * STEP * self.scale(unknown)));
+            let here = || DVector::from_vec(look(&is));
+            let (change, step) = match (seen(STEP), seen(-STEP)) {
+                (Some(a), Some(b)) => (a - b, 2.0 * STEP),
+                (Some(a), None) => (a - here(), STEP),
+                (None, Some(b)) => (here() - b, STEP),
+                (None, None) => (DVector::zeros(look(&is).len()), STEP),
+            };
+            columns.push(change / (step * self.scale(unknown)));
         }
         DMatrix::from_columns(&columns)
     }
@@ -476,8 +485,7 @@ impl Leg<'_> {
     ) -> Vec<Joint> {
         let design = self.design;
         let takes_one = |j: usize| {
-            design.mech_joints[j].kind != MechKind::Rest
-                && self.walk.couplings.iter().all(|c| c.pivot != j)
+            design.mech_joints[j].kind != MechKind::Rest && self.walk.coupling(j).is_none()
         };
         let mut found: Vec<(f64, Joint)> = Vec::new();
         for (k, &(joint, c)) in self.unknowns.iter().enumerate() {

@@ -288,6 +288,19 @@ fn a_blocked_keyed_turn_writes_nothing() {
         "{stderr}"
     );
     assert!(!out.exists());
+    let step = dir.join("post.step");
+    let (code, _, stderr) = run(
+        &[
+            "assembly",
+            &src,
+            "--no-order",
+            "-o",
+            step.to_str().expect("STEP path"),
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(!step.exists());
 }
 
 #[test]

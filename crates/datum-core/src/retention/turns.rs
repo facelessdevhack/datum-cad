@@ -5,7 +5,8 @@
 //! to any angle: that something holds the turn of a `rail` is its word alone. Where the rest of the machine ties the turn to its
 //! drives (a link of a four-bar, a carriage on two rods, a pinion on its rack) it takes only the
 //! angles those give it: the drives are moved over their ranges and the turn is followed. A gear of a train
-//! takes those that the teeth and the ranges of the train give it, as long as it is in its mate ([`super::meshed`]);
+//! takes those that the teeth and the ranges of the train give it, as long as it is in its mate ([`super::meshed`]), and so
+//! does a pinion with its rack;
 //! without a range in the train that is any angle.
 //!
 //! Tied is what every connector together leaves no freedom to: with the drives held still, a turn
@@ -16,6 +17,7 @@ use super::plan_view::Arc;
 use super::slide_off::Scene;
 use crate::assembly::{world_interface_frame, AssemblyEdge, SolveResult, Transform};
 use crate::ir::{ConnectorKind, Dof, DofSet, MechKind};
+use crate::path_rail::seat::{is_rolled, tied};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
@@ -39,17 +41,32 @@ const ARM_MM: f64 = 10.0;
 
 /// The angles of connector `ci`: what the machine leaves of those its own kind and range allow.
 ///
-/// `trains`: the least and the greatest coordinate (rad) of the pivots that gears turn and hold ([`super::meshed`]).
-pub(super) fn of(scene: &Scene, ci: usize, trains: &BTreeMap<usize, [f64; 2]>) -> Vec<Arc> {
+/// `trains`: the least and the greatest coordinate (rad) of the pivots that gears turn and hold, `racks`: by rack drive,
+/// how far (rad) each pinion that its rack holds may stand off that ([`super::meshed`]).
+pub(super) fn of(
+    scene: &Scene,
+    ci: usize,
+    trains: &BTreeMap<usize, [f64; 2]>,
+    racks: &BTreeMap<usize, f64>,
+) -> Vec<Arc> {
     let declared = declared(scene, ci);
     if declared.iter().all(|a| a.0 == a.1) {
         return declared;
     }
-    // (That a pinion stays in its rack is not shown: beside gears it is not taken for granted.)
-    let of_a_rack = |ci: usize| (scene.design.rack_drives.iter()).any(|d| d.pivot_connector == ci);
-    let follow = scene.graph.gears.is_empty() || !of_a_rack(ci);
-    let geared = geared(scene, ci, trains);
-    let tied = geared.or_else(|| follow.then(|| driven(scene, ci)).flatten());
+    let follows = || {
+        let mut own = tied(scene.graph)
+            .filter(|(_, t)| t.connector == ci)
+            .peekable();
+        let off = if own.peek().is_some() {
+            own.filter_map(|(drive, _)| racks.get(&drive).copied())
+                .min_by(f64::total_cmp)?
+        } else {
+            0.0
+        };
+        let (from, to) = driven(scene, ci)?;
+        Some((from - off, to + off))
+    };
+    let tied = geared(scene, ci, trains).or_else(follows);
     let Some((from, to)) = tied else {
         return declared;
     };
@@ -162,8 +179,8 @@ fn driven(scene: &Scene, ci: usize) -> Option<Arc> {
     }
     let ties = Ties::read(scene, &loops, ci)?;
     let mut held = ties.held;
-    // (A pinion does as its rack says: it is no drive.)
-    let geared = |j: usize| design.rack_drives.iter().any(|d| d.pivot_joint == j);
+    let ways = crate::mechanism::gears::RackWays::of(design, scene.graph);
+    let geared = |j: usize| is_rolled(scene.graph, j) || ways.follows(j);
     // The drives, those with a value of their own first: they lead, and what follows them is none.
     let ranged = |j: &usize| {
         design
@@ -193,6 +210,9 @@ fn driven(scene: &Scene, ci: usize) -> Option<Arc> {
     let pinions = ties.joints.iter().filter(|t| geared(t.0));
     held.extend(pinions.map(|t| t.1.clone()));
     if !racked && !depends(held, ties.asked?) {
+        return None;
+    }
+    if racked && drives.is_empty() {
         return None;
     }
     if drives.is_empty() || ties.straight {
@@ -344,15 +364,11 @@ fn loops_of(scene: &Scene, ci: usize) -> (Vec<usize>, bool) {
             next.extend((0..edges.len()).filter(|&f| blocks[f] == Some(block)));
         }
         let connector = edges[e].connector;
-        for rack in design
-            .rack_drives
-            .iter()
-            .filter(|d| d.pivot_connector == connector)
-        {
+        for (_, rack) in tied(scene.graph).filter(|(_, t)| t.connector == connector) {
             racked |= connector == ci;
             let rail = |f: &usize| {
                 let conn = design.connectors.get(edges[*f].connector);
-                conn.and_then(|c| c.kind.mech_joint()) == Some(rack.rail_joint)
+                conn.and_then(|c| c.kind.mech_joint()) == Some(rack.rail)
             };
             next.extend((0..edges.len()).find(rail));
         }
@@ -554,7 +570,7 @@ impl Ties {
         // (What a joint without a range does is not known either.)
         let known = |j: usize| {
             let ranged = design.mech_joints.get(j).is_some_and(|s| s.range.is_some());
-            Some(j) != own && (ranged || design.rack_drives.iter().any(|d| d.pivot_joint == j))
+            Some(j) != own && (ranged || is_rolled(scene.graph, j))
         };
         all.extend(
             ties.joints

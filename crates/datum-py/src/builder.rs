@@ -2055,6 +2055,7 @@ pub fn record_obligation(
         }
         let span = b.capture_span(py);
         b.design.obligations.push(Obligation {
+            calculation: None,
             description: predicate.description.clone(),
             target: target.to_string(),
             predicate: Some(ObligationPredicate {

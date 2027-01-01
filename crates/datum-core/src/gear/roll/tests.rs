@@ -266,3 +266,35 @@ fn a_tooth_that_stands_out_is_found_where_it_passes() {
     }
     assert_eq!(wrong, []);
 }
+
+// Value: protects=how far a gear has to be ahead for a corner to be out of a tooth is found also where the corner lies just below
+// the tip and goes along it; fails_when=the steps, as long as the corner is deep, end before the edge and the whole play is told; why_new=a
+// rack round an arc with 0.06 mm to go was told to jam; seam=Rolling::out_of
+// By hand: the way to the edge at the tip, brought to the pitch circle.
+#[test]
+fn a_corner_just_below_a_tip_finds_its_way_over_the_edge() {
+    let [small, wheel] = [12, 60].map(|teeth| Outline::drawn(&gear(1.0, teeth, 0.0, false)));
+    let rolling = Rolling {
+        gears: [&small, &wheel],
+        distance: 36.4,
+        angle: [0.0; 2],
+        over: false,
+    };
+    let tip = wheel.tips();
+    let land = wheel.kinds[0].polar.iter().filter(|c| c[1] > tip - 1e-9);
+    let edge = land.map(|c| c[0]).fold(0.0, f64::max);
+    // (The flats of the tip lie up to 0.0002 mm inside its circle.)
+    let below = tip - 3e-4;
+    for far in [0.02, 0.06, 0.2] {
+        let corner = Corner {
+            own: 0,
+            beside: [0; 5],
+            angle: 0.0,
+            r: 36.4 - below,
+            turns: [-1.0, 1.0],
+        };
+        let by = rolling.out_of(&corner, 0.0, far / below - edge, 1, 0.5);
+        let want = far * rolling.rolls_at(1) / below;
+        assert!((by - want).abs() < 5e-4, "{far}: {by}, not {want}");
+    }
+}

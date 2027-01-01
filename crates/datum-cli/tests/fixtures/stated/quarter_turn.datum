@@ -1,0 +1,9 @@
+fn main() {
+    process fdm;
+    let hole=move(rotate(printed_thread_hole(6mm,1mm,6mm),1,0,0,180deg),10mm,10mm,8mm);
+    let base=cut(box(20mm,20mm,8mm),hole);
+    let thread=printed_thread(6mm,1mm,4.25mm);
+    let bolt=fuse(move(cylinder(10mm,3mm,datum_z()),0mm,0mm,-3mm),thread);
+    screw(hole,thread);
+    emit assembly(base,steps:[way(bolt,(30mm,0mm,0mm))]);
+}

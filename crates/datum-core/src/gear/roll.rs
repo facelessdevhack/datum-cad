@@ -201,18 +201,35 @@ impl Outline {
         room: [f64; 2],
         ring: bool,
     ) -> Outline {
-        let half = PI / sides.len() as f64;
+        let count = sides.len();
+        let teeth = sides.into_iter().zip(tips.iter().copied());
+        Outline::some(count, teeth.enumerate().collect(), room, ring)
+    }
+
+    /// The same of a gear with `count` teeth of which only those are there that `teeth` has.
+    pub(crate) fn some(
+        count: usize,
+        teeth: BTreeMap<usize, (Vec<Side>, f64)>,
+        room: [f64; 2],
+        ring: bool,
+    ) -> Outline {
+        let half = PI / count as f64;
         let mut kinds: Vec<Tooth> = Vec::new();
-        let teeth = sides.into_iter().zip(tips);
-        let of = teeth.map(|(sides, tip)| {
-            let tooth = Tooth::around(sides, half, room, ring).cut(*tip, ring);
+        let mut kind = |tooth: Tooth| {
             let known = kinds.iter().position(|k| k.is_like(&tooth));
             known.unwrap_or_else(|| {
                 kinds.push(tooth);
                 kinds.len() - 1
             })
-        });
-        let of = of.collect();
+        };
+        let bare = teeth.len() < count;
+        let mut of = match bare {
+            true => vec![kind(Tooth::around(Vec::new(), half, room, ring)); count],
+            false => vec![0; count],
+        };
+        for (k, (sides, tip)) in teeth {
+            of[k] = kind(Tooth::around(sides, half, room, ring).cut(tip, ring));
+        }
         Outline { kinds, of, ring }
     }
 
@@ -306,7 +323,7 @@ const FRICTION: f64 = 0.5;
 /// A corner this deep (mm) in the mate touches it.
 const TOUCHES_MM: f64 = 1e-6;
 
-/// The most steps out of the mate at one place.
+/// The steps out of the mate at one place: so many by what the depth says at least, then as many over the whole play.
 const MOST_STEPS_OUT: usize = 400;
 
 /// How many places of a tooth pitch are looked at, and into how many parts the way between two of them is cut where the
@@ -740,27 +757,53 @@ impl Rolling<'_> {
         let long = self.along_pitch();
         let most = 2.0 * shift.abs() * long;
         let teeth = self.gears[driven].count();
-        let mut by = 0.0;
-        for _ in 0..MOST_STEPS_OUT {
+        let at = |by: f64| {
             let turned = -shift.signum() * by / long / teeth;
             let [depth, from_axis, _] = match driven == corner.own {
                 true => self.place(corner, turn + turned, mate),
                 false => self.place(corner, turn, mate + turned),
             };
+            (depth, from_axis)
+        };
+        // No nearer than its depth is it out of there, but just below a face that it goes along it may have far to go.
+        let (mut within, mut by) = (0.0, 0.0);
+        for step in 0..2 * MOST_STEPS_OUT {
+            let (depth, from_axis) = at(by);
             if depth <= TOUCHES_MM {
-                return by;
+                return match step > MOST_STEPS_OUT {
+                    true => Self::edge_of(within, by, |by| at(by).0),
+                    false => by,
+                };
             }
-            let lever = if driven == corner.own {
-                corner.r
-            } else {
-                from_axis
+            let lever = match driven == corner.own {
+                true => corner.r,
+                false => from_axis,
             };
-            by += (depth * self.rolls_at(driven) / lever).max(DEPTH_MM);
+            let least = match step >= MOST_STEPS_OUT {
+                true => most / MOST_STEPS_OUT as f64,
+                false => 0.0,
+            };
+            within = by;
+            by += (depth * self.rolls_at(driven) / lever)
+                .max(DEPTH_MM)
+                .max(least);
             if by >= most {
                 break;
             }
         }
         most
+    }
+
+    /// Where between `within` the mate and `out` of it a corner comes out, by its `depth` at each place.
+    fn edge_of(mut within: f64, mut out: f64, depth: impl Fn(f64) -> f64) -> f64 {
+        while out - within > DEPTH_MM {
+            let middle = 0.5 * (within + out);
+            match depth(middle) <= TOUCHES_MM {
+                true => out = middle,
+                false => within = middle,
+            }
+        }
+        out
     }
 
     /// How deep (mm) a point lies in gear `own`, negative outside of it: `r` mm from its axis and `angle` from the middle

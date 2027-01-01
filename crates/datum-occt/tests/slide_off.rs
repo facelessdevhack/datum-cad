@@ -1430,9 +1430,13 @@ fn a_rocker_is_held_over_the_angles_its_crank_gives_it() {
     assert!((5.0..=20.1).contains(&turn), "{why}");
 }
 
+/// What keeps the pinion of [`pinion_under_a_tab`] in its rack: a collar on the post, 0.1 mm below it.
+const COLLAR: &str =
+    ", move(rotate(cylinder(5mm, 6.4mm, datum_z()), 1, 0, 0, -90deg), 2.75mm, 3.5mm, 0mm)";
+
 /// A pinion (module 0.5, 12 teeth) on the post of a carriage that travels `turns` turns of it along a
-/// straight rack; an arm on top of the pinion lies under a tab of the carriage beside the post. With
-/// `cover` the arm swings a rocker by 20 degrees to and fro, through a link: on a second post, 30 mm
+/// straight rack, with 0.1 mm of play in a groove; an arm on top of the pinion lies under a tab of the carriage beside the post. With
+/// `cover` nothing guides the carriage, and the arm swings a rocker by 20 degrees to and fro, through a link: on a second post, 30 mm
 /// beside, under a plate that reaches `cover` mm past the middle of the rocker's arm.
 fn pinion_under_a_tab(turns: f64, cover: Option<f64>) -> String {
     let on = |solid: &str| format!("on_path({solid}, path, home)");
@@ -1443,19 +1447,31 @@ fn pinion_under_a_tab(turns: f64, cover: Option<f64>) -> String {
         )
     };
     let gear = "rotate(rotate(spur_gear(0.5mm, 12, 20deg, 4mm), 0, 0, 1, 15deg), 1, 0, 0, -90deg)";
+    // (The groove holds the foot of the carriage up and down, its back and the wall of the rack to the sides.)
+    let floor =
+        "sweep(polygon_profile([(-15mm, -8mm), (15mm, -8mm), (15mm, 0mm), (-15mm, 0mm)]), path)";
+    let groove = "sweep(polygon_profile([(-12mm, -1mm), (-8.3mm, -1mm), (-8.3mm, 0.9mm), (-10.1mm, 0.9mm), (-10.1mm, 4.1mm), \
+         (-8.3mm, 4.1mm), (-8.3mm, 6mm), (-12mm, 6mm)]), path)";
+    let (floor, foot) = match cover {
+        None => (
+            format!("fuse({floor}, {groove})"),
+            "slab(-10mm, 6.25mm, 1mm, 4mm, -8mm, 8mm)",
+        ),
+        Some(_) => (floor.to_string(), "slab(-8mm, 3mm, 1mm, 4mm, -8mm, 8mm)"),
+    };
     let mut body = vec![
         "let path = point_path([(0mm, 0mm, 0mm), (80mm, 0mm, 0mm), (160mm, 0mm, 0mm)], (0, 0, 1));
     let home = 20.70796mm;".to_string(),
-        "let floor = sweep(polygon_profile([(-15mm, -8mm), (15mm, -8mm), (15mm, 0mm), (-15mm, 0mm)]), path);".to_string(),
-        "let rack = rack_along(path, 0.5mm, 20deg, 6mm, (6mm, 12mm), (-1, 0), 5mm, 155mm);".to_string(),
+        format!("let floor = {floor};"),
+        "let rack = rack_along(path, 0.5mm, 20deg, 6mm, (5.85mm, 12mm), (-1, 0), 5mm, 155mm);".to_string(),
         // (Walls near both ends of its way: the carriage's own claims are quick then.)
         format!(
             "let end = slab(-14mm, 5mm, -1mm, 6mm, -1mm, 1mm);
-    let track = fuse(floor, sweep(polygon_profile([(6.5mm, -1mm), (12mm, -1mm), (12mm, 15mm), (6.5mm, 15mm)]), path), rack, on_path(end, path, home - 10.5mm), on_path(end, path, home + {}mm));",
+    let track = fuse(floor, sweep(polygon_profile([(6.35mm, -1mm), (12mm, -1mm), (12mm, 15mm), (6.35mm, 15mm)]), path), rack, on_path(end, path, home - 10.5mm), on_path(end, path, home + {}mm));",
             turns * 3.0 * std::f64::consts::TAU + 10.5
         ),
         format!(
-            "let post = fuse(slab(-8mm, 3mm, 1mm, 4mm, -8mm, 8mm), {});",
+            "let post = fuse({foot}, {}{COLLAR});",
             up(3.0, 2.75, 3.0, 24.0)
         ),
         "let tab = fuse(slab(-8mm, -5mm, 1mm, 22mm, -8mm, 8mm), slab(-6mm, 4mm, 19mm, 22mm, 4.5mm, 8mm));".to_string(),
@@ -1547,6 +1563,16 @@ fn a_pinion_turns_as_far_as_its_carriage_rolls_it() {
         let [(up, why), (down, _)] = slides_off_of(2, &pinion_under_a_tab(turns, None), 2);
         assert_eq!((up, down), (right, Pass), "{turns}: {why}");
     }
+    // With its axis 0.25 mm off the pitch line, half a module: in its play and 0.3 mm aside on its pin it turns 7.8 deg past
+    // the 7.2 deg of its carriage's way, and the tab holds it up to 28 deg.
+    let farther = pinion_under_a_tab(0.02, None).replace("(5.85mm, 12mm)", "(6mm, 12mm)");
+    let [(up, why), (down, _)] = slides_off_of(2, &farther, 2);
+    assert_eq!((up, down), (Pass, Pass), "{why}");
+    // Without the collar it goes 6 mm down: its teeth, 10 to 14 mm up, are out of the rack then, 9 to 15 mm up, and it turns
+    // beside the tab.
+    let falls = pinion_under_a_tab(0.02, None).replace(COLLAR, "");
+    let [(up, why), _] = slides_off_of(2, &falls, 2);
+    assert_eq!(up, Fail, "{why}");
 }
 
 // Value: protects=what a pinion drives through a loop turns as far as the carriage's whole way takes it,

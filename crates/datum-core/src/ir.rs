@@ -756,6 +756,16 @@ pub enum ShapeKind {
         lead_angle: Quantity,
         backlash: Option<Quantity>,
     },
+    /// `bevel_gear(module, teeth, pa, width, cone_angle [, backlash])`: straight teeth on a cone whose tip is the origin
+    /// ([`crate::gear::bevel::BevelGear`]). All sizes are those of the large end; `width` lies along the cone.
+    BevelGear {
+        module: Quantity,
+        teeth: Quantity,
+        pressure_angle: Quantity,
+        width: Quantity,
+        cone_angle: Quantity,
+        backlash: Option<Quantity>,
+    },
     /// `union(a, b, ...)`.
     Union,
     /// `cut(base, tool)` — general boolean DIFFERENCE `base − tool`: the solid
@@ -2318,12 +2328,9 @@ pub struct Obligation {
     pub description: String,
     /// The named target this obligation is checked against (e.g. "fdm").
     pub target: String,
-    /// A structured, machine-dischargeable form of the predicate, when the
-    /// evaluator could recognize it (a `clearance`/`interference` comparison over
-    /// two parts). `None` for a predicate the evaluator could not normalize — the
-    /// M2 discharge engine then reports it as *indeterminate* (an unsupported
-    /// predicate kind), never a silent pass.
+    /// One normalized comparison, or a calculation. Neither for an unsupported predicate.
     pub predicate: Option<ObligationPredicate>,
+    pub calculation: Option<Box<Calculation>>,
     /// The source span of the `obligation(...)` call.
     pub span: Span,
     /// Why there is no `predicate` and how to get one, where the evaluator can tell: a shape
@@ -2338,6 +2345,7 @@ impl std::fmt::Debug for Obligation {
             description,
             target,
             predicate,
+            calculation,
             span,
             way_out,
         } = self;
@@ -2346,6 +2354,9 @@ impl std::fmt::Debug for Obligation {
             .field("target", target)
             .field("predicate", predicate)
             .field("span", span);
+        if let Some(calculation) = calculation {
+            out.field("calculation", calculation);
+        }
         if let Some(way_out) = way_out {
             out.field("way_out", way_out);
         }
@@ -2353,14 +2364,56 @@ impl std::fmt::Debug for Obligation {
     }
 }
 
-/// A normalized, machine-dischargeable obligation predicate.
-///
-/// The evaluator recognizes obligation predicates of the shape
-/// `metric(a, b) <op> threshold` where `metric` is a geometric measurement
-/// (`clearance` or `interference`) over two parts, `<op>` is a comparison, and
-/// `threshold` is a compile-time-known dimensioned value. Anything else is left
-/// `None` on the [`Obligation`] (an unsupported predicate => indeterminate).
-///
+/// A comparison of two postfix expressions in canonical units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Calculation {
+    pub always: bool,
+    pub calls: Vec<Measurement>,
+    pub left: Vec<Term>,
+    pub op: CompareOp,
+    pub right: Vec<Term>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measurement {
+    pub name: String,
+    /// The same operand resolution as a single comparison. Only its measured range enters the calculation.
+    pub predicate: ObligationPredicate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Term {
+    Number(f64),
+    Call(usize),
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+impl Obligation {
+    pub fn always(&self) -> bool {
+        self.calculation.as_ref().is_some_and(|c| c.always)
+    }
+
+    pub fn measurements(&self) -> impl Iterator<Item = &ObligationPredicate> {
+        self.predicate.iter().chain(
+            self.calculation
+                .iter()
+                .flat_map(|c| c.calls.iter().map(|m| &m.predicate)),
+        )
+    }
+
+    pub(crate) fn measurements_mut(&mut self) -> impl Iterator<Item = &mut ObligationPredicate> {
+        self.predicate.iter_mut().chain(
+            self.calculation
+                .iter_mut()
+                .flat_map(|c| c.calls.iter_mut().map(|m| &mut m.predicate)),
+        )
+    }
+}
+
+/// One measurement compared to a threshold.
 /// The two parts are named by their [`ShapeId`]s, resolved at `obligation(...)`
 /// time, so the discharge engine can build and measure exactly the referenced
 /// geometry.
@@ -2817,6 +2870,16 @@ pub enum CompareOp {
 }
 
 impl CompareOp {
+    pub(crate) fn flipped(self) -> Self {
+        match self {
+            Self::Ge => Self::Le,
+            Self::Le => Self::Ge,
+            Self::Gt => Self::Lt,
+            Self::Lt => Self::Gt,
+            Self::Eq => Self::Eq,
+        }
+    }
+
     /// The source symbol for this operator.
     pub fn symbol(self) -> &'static str {
         match self {
@@ -2856,6 +2919,26 @@ pub struct DimProvenance {
     pub shape: ShapeId,
     pub dim_index: usize,
     pub provenance: Provenance,
+}
+
+/// One relative move in world millimetres and radians, in insertion order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leg {
+    pub delta: [f64; 3],
+    pub rotation: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub member: ShapeId,
+    pub legs: Vec<Leg>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatedOrder {
+    pub root: ShapeId,
+    pub members: Vec<Step>,
 }
 
 /// The fully-normalized design graph for one compilation. Produced by the
@@ -2899,6 +2982,11 @@ pub struct Design {
     /// All PARTs in the design, in source order (Milestone 4). A leaf solid / norm
     /// part, or an assembly of sub-parts joined by [`Design::connectors`].
     pub parts: Vec<Part>,
+    pub stated_orders: Vec<StatedOrder>,
+    /// Source expressions for pasting an order, with element index for spreads.
+    pub assembly_sources: BTreeMap<ShapeId, Vec<(Span, Option<usize>)>>,
+    /// A request of `datum assembly`. Other callers always need an order.
+    pub order_policy: Option<crate::insertion::OrderPolicy>,
     /// All statically-evaluated `require(...)` predicates, in source order. The
     /// checker rejects the design if any does not hold.
     pub requirements: Vec<Requirement>,
@@ -3272,6 +3360,9 @@ impl std::fmt::Debug for Design {
             connections,
             connectors,
             parts,
+            stated_orders,
+            order_policy: _,
+            assembly_sources: _,
             requirements,
             ensures,
             obligations,
@@ -3346,6 +3437,9 @@ impl std::fmt::Debug for Design {
             .field("targets", targets)
             .field("dim_provenance", dim_provenance)
             .field("member_names", member_names);
+        if !stated_orders.is_empty() {
+            d.field("stated_orders", stated_orders);
+        }
         // Omitted while it records nothing beyond the pre-W2 surface (`process fdm;`,
         // `part.process = cnc_mill;`), so the golden IR dump of every design that does
         // not use settings blocks or materials stays byte-identical (D9).

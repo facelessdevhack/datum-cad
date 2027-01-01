@@ -3660,6 +3660,7 @@ pub(crate) fn shape_kind_label(kind: &ShapeKind) -> String {
         ShapeKind::Gear { .. } => "gear",
         ShapeKind::RingGear { .. } => "ring_gear",
         ShapeKind::Worm { .. } => "worm",
+        ShapeKind::BevelGear { .. } => "bevel_gear",
         ShapeKind::Union => "union",
         ShapeKind::Cut => "cut",
         ShapeKind::CutOpt => "cut_opt",
