@@ -82,6 +82,7 @@ pub(crate) fn kind_slug(kind: &ShapeKind) -> &'static str {
         ShapeKind::Gear { .. } => "gear",
         ShapeKind::RingGear { .. } => "ring_gear",
         ShapeKind::Worm { .. } => "worm",
+        ShapeKind::BevelGear { .. } => "bevel_gear",
         ShapeKind::Union => "union",
         ShapeKind::Cut => "cut",
         ShapeKind::CutOpt => "cut_opt",
@@ -296,6 +297,24 @@ pub(crate) fn extract_params(kind: &ShapeKind) -> BTreeMap<String, ParamVal> {
                 number("outer_diameter_mm", outer_diameter.value);
             }
             out.insert(counted.to_string(), count_param(count.value));
+        }
+        ShapeKind::BevelGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            cone_angle,
+            backlash,
+        } => {
+            let mut number = |name: &str, v: f64| out.insert(name.to_string(), ParamVal::Float(v));
+            number("module_mm", module.value);
+            number("width_mm", width.value);
+            number("pressure_angle_deg", pressure_angle.value.to_degrees());
+            number("cone_angle_deg", cone_angle.value.to_degrees());
+            if let Some(backlash) = backlash {
+                number("backlash_mm", backlash.value);
+            }
+            out.insert("teeth".to_string(), count_param(teeth.value));
         }
         ShapeKind::LinearPattern { count, spacing } => {
             out.insert("count".to_string(), count_param(count.value));

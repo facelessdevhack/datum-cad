@@ -312,6 +312,7 @@ pub fn construction_frame(design: &Design, id: ShapeId) -> Result<crate::ir::Mat
             | ShapeKind::Gear { .. }
             | ShapeKind::RingGear { .. }
             | ShapeKind::Worm { .. }
+            | ShapeKind::BevelGear { .. }
             | ShapeKind::ImportedSolid { .. }
             | ShapeKind::Opaque => break,
             // Every other op keeps its base operand's coordinates.

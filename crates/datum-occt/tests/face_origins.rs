@@ -118,6 +118,10 @@ census! {
         // Both flanks in 6 pieces, on each half turn it reaches into. The top of the thread and the core are true
         // cylinders.
         Faces(&[(3 * 2 * 6, "BSpline", "worm"), (5, "Cylinder", "worm"), (2, "Plane", "worm")]);
+    ShapeKind::BevelGear { .. } => bevel_gear, NONE,
+        "emit bevel_gear(2mm, 12, 20deg, 5mm, 45deg);",
+        // Each tooth: 2 flanks of 14 flats and one more below the base cone, 4 on the tip, 3 at the roots, both ends.
+        Faces(&[(2 + 12 * (2 * 15 + 4 + 3 + 2), "Plane", "bevel_gear")]);
     ShapeKind::SurfacePatch { .. } => surface_patch, NONE,
         "emit \
          thicken(surface_patch([[(0mm,0mm,0mm),(10mm,0mm,0mm)],[(0mm,8mm,0mm),(10mm,8mm,2mm)]]), \

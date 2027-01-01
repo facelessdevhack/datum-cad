@@ -229,13 +229,13 @@ impl Between {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::assembly::Transform;
     use crate::collide::CollisionMesh;
     use std::sync::Arc;
 
-    fn block(min: V, max: V) -> MeshInstance {
+    pub(in crate::collide) fn block(min: V, max: V) -> MeshInstance {
         let at = |c: u32| std::array::from_fn(|k| if c >> k & 1 == 0 { min[k] } else { max[k] });
         let corners: Vec<V> = (0..8).map(at).collect();
         let tris = [

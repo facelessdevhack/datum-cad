@@ -4465,8 +4465,9 @@ fn builtin(name: &str) -> Option<Builtin> {
                 Type::Solid,
             )
         },
-        // `worm(module, starts, pressure_angle, length, lead_angle [, backlash])`
-        "worm" => Builtin {
+        // `worm(module, starts, pressure_angle, length, lead_angle [, backlash])`,
+        // `bevel_gear(module, teeth, pressure_angle, width, cone_angle [, backlash])`
+        "worm" | "bevel_gear" => Builtin {
             required: Some(5),
             ..b(
                 vec![

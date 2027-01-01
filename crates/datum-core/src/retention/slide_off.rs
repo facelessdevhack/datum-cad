@@ -141,6 +141,8 @@ pub(super) struct AxialShared {
     pub(super) nests: super::nest::Lifted,
     /// What holds a member on the guide of a mechanism connector.
     caged: BTreeMap<(usize, usize), Caged>,
+    /// Pivots whose end float sets the contact of a pair of pitch cones.
+    pub(super) bevel_pivots: std::collections::BTreeSet<usize>,
     /// The claims on the pins of a machine with gears or racks, and the angles that its trains give it ([`super::meshed`]), once
     /// they were asked for.
     in_trains: Vec<(usize, RetentionClaim)>,
@@ -805,6 +807,16 @@ fn both_ways(
     let mut met = drawn.each_ref().map(|drawn| drawn.met);
     let rolls = |joint| crate::path_rail::seat::is_rolled(scene.graph, joint);
     if !scene.graph.gears.is_empty() || conn.kind.mech_joint().is_some_and(rolls) {
+        let bevel = conn
+            .kind
+            .mech_joint()
+            .is_some_and(|j| shared.bevel_pivots.contains(&j));
+        // First place to try for a stop, in mm beyond contact. The cage must still prove it there.
+        let past = if bevel {
+            3.0 * super::wall::LEVEL_MM
+        } else {
+            PAST_TOUCH_MM
+        };
         for (k, met) in met.iter_mut().enumerate() {
             let d = drawn_way(d, k);
             let Some((stop, at)) = met else {
@@ -816,7 +828,7 @@ fn both_ways(
                 touches(scene, backend, (traced, *stop), d, (*at, TOUCH_HALVINGS))
             });
             shared.touched.insert(ask, touch);
-            *at = at.min(touch + PAST_TOUCH_MM);
+            *at = at.min(touch + past);
         }
     }
     let way = |k: usize| {
@@ -1454,6 +1466,60 @@ fn common(
     most
 }
 
+/// What the collision meshes say of a part of `moving`, moved by `v`, and `stop`.
+struct ByMeshes {
+    /// Whether they share more than the limit; `None`: that is not proven either way.
+    proven: Option<bool>,
+    /// The members that leave it open.
+    open: Vec<usize>,
+    /// Whether it looks as if they did.
+    seems: bool,
+}
+
+/// [`ByMeshes`], `limit` in mm³.
+fn by_meshes(
+    scene: &Scene,
+    backend: &mut impl GeometryBackend,
+    (moving, stop): (&[usize], usize),
+    v: [f64; 3],
+    limit: f64,
+) -> ByMeshes {
+    use crate::collide::{judge, proves_overlap, Verdict};
+    let mut mesh = |m: usize| {
+        let h = scene.handles.get(m).copied().flatten();
+        let h = h.filter(|_| crate::collide::enabled())?;
+        backend.collision_mesh(h)
+    };
+    let still = mesh(stop);
+    let (mut open, mut seems) = (Vec::new(), false);
+    for &m in moving {
+        let Some((a, b)) = mesh(m).zip(still.as_ref()) else {
+            open.push(m);
+            continue;
+        };
+        let a = a.moved(&Transform::translation(v[0], v[1], v[2]));
+        if proves_overlap(&a, b, limit) {
+            return ByMeshes {
+                proven: Some(true),
+                open: Vec::new(),
+                seems: true,
+            };
+        }
+        match judge(&a, b, limit, 1.0) {
+            Verdict::Apart(_) => {}
+            told => {
+                open.push(m);
+                seems |= told != Verdict::Touch;
+            }
+        }
+    }
+    ByMeshes {
+        proven: open.is_empty().then_some(false),
+        open,
+        seems,
+    }
+}
+
 /// After how much (mm) along `d` the body `own`, as it is drawn, touches part `stop`, which it has run into after `to`:
 /// that way is halved so many times.
 pub(super) fn touches(
@@ -1463,17 +1529,44 @@ pub(super) fn touches(
     d: [f64; 3],
     (to, halvings): (f64, usize),
 ) -> f64 {
-    let (mut clear, mut into) = (0.0, to);
-    for _ in 0..halvings {
-        let at = 0.5 * (clear + into);
-        let shared = common(scene, backend, (own, &[stop]), d.map(|x| x * at));
-        // (Little enough that they still count as apart where they stand.)
-        match shared > 0.1 * MOTION_CLEARANCE_ALLOWANCE {
-            true => into = at,
-            false => clear = at,
-        }
+    let steps = 1u32 << halvings.min(30);
+    let after = |k: u32| to * (f64::from(k) / f64::from(steps));
+    // (Little enough that they still count as apart where they stand.)
+    let limit = 0.1 * MOTION_CLEARANCE_ALLOWANCE;
+    // Halved with the meshes first, which cost little: the kernel has to look at both sides of the place they show only.
+    let seems = last_clear(steps, (0, steps), &mut |k| {
+        by_meshes(scene, backend, (own, stop), d.map(|x| x * after(k)), limit).seems
+    });
+    let clear = last_clear(steps, (seems + 1, 1), &mut |k| {
+        let v = d.map(|x| x * after(k));
+        let told = by_meshes(scene, backend, (own, stop), v, limit);
+        let kernel = || common(scene, backend, (&told.open, &[stop]), v) > limit;
+        told.proven.unwrap_or_else(kernel)
+    });
+    after(clear + 1)
+}
+
+/// The last of `0..steps` where a way is clear that is clear at 0 and `is_into` something from some step on, at `steps` at
+/// the latest: looked for from `about` on, in strides ever longer than the first one, then by halves.
+fn last_clear(
+    steps: u32,
+    (about, stride): (u32, u32),
+    is_into: &mut dyn FnMut(u32) -> bool,
+) -> u32 {
+    let (mut clear, mut into, mut next, mut stride) = (0, steps, about, stride);
+    while into - clear > 1 {
+        // (First on both sides of where it is thought to be.)
+        let k = match stride <= 2 || stride < (into - clear) / 2 {
+            true => next.clamp(clear + 1, into - 1),
+            false => clear + (into - clear) / 2,
+        };
+        (clear, into, next) = match is_into(k) {
+            true => (clear, k, k.saturating_sub(stride)),
+            false => (k, into, k.saturating_add(stride)),
+        };
+        stride = stride.saturating_mul(2);
     }
-    into
+    clear
 }
 
 /// How far (mm) `own` slides along `d` until no box of it is beside or before a box of `theirs`
@@ -1784,4 +1877,40 @@ fn axial_sweep_once(
     out.hits = swept.hits;
     out.tainted |= swept.tainted;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::last_clear;
+
+    // Value: protects=the place where a part touches is the same wherever the search for it begins, with few questions where
+    // it begins right; fails_when=the strides step over an answer, or never end; why_new=new; seam=last_clear
+    #[test]
+    fn a_touch_is_found_from_wherever_the_search_begins() {
+        for steps in [1u32, 2, 3, 16, 256] {
+            for first in 1..=steps {
+                for about in 0..=steps + 1 {
+                    let mut asked = 0;
+                    let found = last_clear(steps, (about, 1), &mut |k| {
+                        asked += 1;
+                        assert!(k > 0 && k < steps, "{k} of {steps}");
+                        k >= first
+                    });
+                    assert_eq!(found, first - 1, "{first} of {steps} from {about}");
+                    assert!(asked <= 2 * steps.ilog2() + 1, "{asked} for {steps}");
+                    assert!(
+                        about != first || asked <= 2,
+                        "{asked} from {about} of {steps}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Value: protects=a stride that has grown to the largest number is not added past it;
+    // fails_when=the search panics in a debug build; why_new=seen in CI; seam=last_clear
+    #[test]
+    fn strides_that_outgrow_the_numbers_still_end() {
+        assert_eq!(last_clear(100, (0, u32::MAX), &mut |k| k >= 40), 39);
+    }
 }

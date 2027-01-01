@@ -103,29 +103,42 @@ impl Train {
     }
 }
 
+/// Which of the two pairs of a train with this way up, helix angle and sector stand.
+fn train(lift: f64, helix: f64, sector: bool) -> [Status; 2] {
+    Train {
+        lift,
+        helix,
+        sector,
+    }
+    .stand()
+}
+
 // Value: protects=the teeth that a helical gear's slide on its pin brings to a mate are asked for; fails_when=the ways of a
 // train count the ranges and the play only; why_new=a sector gear on the shaft of a sliding helical gear passed;
 // seam=gear_drive::meshing
+// By hand: the middle part turns 27.5 * 24 / 18 = 36.7 deg, 37 with the play. The tooth at 30 deg holds on its near flank,
+// 5 deg before its middle, until this is 14.5 deg past the line between the axes (tips at 10 mm): at 39.5 deg only the one
+// at 50 deg is left. A way of 1 mm turns the part by tan 20 deg / 9 mm = 2.32 deg: with 0.1 mm more of the first gear 0.5 mm
+// leave it at 38.4 deg (the first test below), 2 mm bring it to 41.9 deg (the second one).
+#[test]
+fn a_helical_gear_that_slides_a_short_way_turns_its_shaft_within_its_teeth() {
+    assert_eq!(train(0.5, 20.0, true), [Status::Pass; 2]);
+}
+
 #[test]
 fn a_helical_gear_that_slides_turns_its_shaft_so_much_farther() {
-    // By hand: the middle part turns 27.5 * 24 / 18 = 36.7 deg, 37 with the play. The tooth at 30 deg holds on its near flank,
-    // 5 deg before its middle, until this is 14.5 deg past the line between the axes (tips at 10 mm): at 39.5 deg only the one
-    // at 50 deg is left. A way of 1 mm turns the part by tan 20 deg / 9 mm = 2.32 deg: with 0.1 mm more of the first gear 0.5 mm
-    // leave it at 38.4 deg, 2 mm bring it to 41.9 deg.
-    let train = |lift, helix, sector| {
-        Train {
-            lift,
-            helix,
-            sector,
-        }
-        .stand()
-    };
-    assert_eq!(train(0.5, 20.0, true), [Status::Pass; 2]);
     assert_eq!(
         train(2.0, 20.0, true),
         [Status::Pass, Status::Indeterminate]
     );
-    // Straight teeth do not turn it, and with all its teeth it does not matter how far it turns.
+}
+
+#[test]
+fn straight_teeth_that_slide_do_not_turn_their_shaft() {
     assert_eq!(train(2.0, 0.0, true), [Status::Pass; 2]);
+}
+
+#[test]
+fn a_gear_with_all_its_teeth_may_be_turned_as_far_as_a_slide_leads_it() {
     assert_eq!(train(2.0, 20.0, false), [Status::Pass; 2]);
 }
