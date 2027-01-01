@@ -50,7 +50,8 @@ of its own, with its text behind it.
 
 Messages that say the same about several places, apart from numbers and quoted names, stand together. The first one is written in
 full. Each further one is a line with its place and, where they are not all alike, its own numbers and names. An error shows its
-source line each time.
+source line each time. When the same obligation at one source location yields different measurements
+in different poses, each result is printed in full.
 
 ```text
 [W0486] Warning: polygon_profile has 12 consecutive vertices on a circle (centre (0.000000, 0.000000) mm, radius 20.000000 mm, span 360.000deg). Use circle_profile(diameter) for an exact curve

@@ -59,9 +59,16 @@ impl MeshContext {
     }
     /// IMeshTools_MeshBuilder::Perform: false where a step has nothing to go on with.
     pub fn perform(&mut self) -> Result<bool> {
-        Ok(self.build_model()?
-            && self.discretize_edges()
-            && self.heal_model()
+        self.with_edges(|_| {})
+    }
+    fn with_edges(&mut self, adjust: impl FnOnce(&mut ModelData)) -> Result<bool> {
+        if !self.build_model()? || !self.discretize_edges() {
+            return Ok(false);
+        }
+        if let Some(model) = &mut self.model {
+            adjust(model);
+        }
+        Ok(self.heal_model()
             && self.pre_process_model()?
             && self.discretize_faces()?
             && self.uncross_faces()?
@@ -102,14 +109,18 @@ impl IncrementalMesh {
         })
     }
     /// The same, Err where OCCT raises.
-    pub fn perform(shape: &Shape, mut parameters: Parameters) -> Result<Self> {
+    pub fn perform(shape: &Shape, parameters: Parameters) -> Result<Self> {
+        Self::with_edges(shape, parameters, |_| {})
+    }
+    /// Adjust the shared edge partitions before healing the wires and triangulating the faces.
+    pub fn with_edges(shape: &Shape, mut parameters: Parameters, adjust: impl FnOnce(&mut ModelData)) -> Result<Self> {
         if parameters.deflection < precision::confusion() || parameters.angle < precision::angular() {
             return Err(Error::Failure("BRepMesh_IncrementalMesh::initParameters : invalid parameter value"));
         }
         parameters.init();
         parameters.clean_model = false;
         let mut context = MeshContext::new(shape.clone(), parameters.clone());
-        context.perform()?;
+        context.with_edges(adjust)?;
         let faces = context.model.iter().flat_map(|m| &m.faces);
         let mut status =
             faces.fold(STATUS_NO_ERROR, |s, f| f.wires.iter().fold(s | f.status, |s, w| s | w.status));

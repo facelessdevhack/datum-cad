@@ -290,7 +290,12 @@ impl Record {
                     v0,
                     v1,
                 )?;
-                surface_to_bspline_surface(&part.into())?
+                let mut spline = surface_to_bspline_surface(&part.into())?;
+                // (What is cut out of a Bezier curve comes out over 0 to 1.)
+                if let Some(knots) = keeps.then(|| spread(spline.u_knots(), u0, u1)).flatten() {
+                    spline.set_u_knots(1, &knots)?;
+                }
+                spline
             }
         };
         // A closed spline, as files of other programs have it, becomes one with ends, over the range of the face.
@@ -352,6 +357,15 @@ fn moved_to(knots: &[f64], at: f64) -> Option<Vec<f64>> {
     let first = *knots.first()?;
     ((first - at).abs() > precision::p_confusion())
         .then(|| knots.iter().map(|k| k - first + at).collect())
+}
+
+/// Knots from `from` to `to`, if these are not.
+fn spread(knots: &[f64], from: f64, to: f64) -> Option<Vec<f64>> {
+    let (first, last) = (*knots.first()?, *knots.last()?);
+    let off = (first - from).abs().max((last - to).abs());
+    let scale = (to - from) / (last - first);
+    (off > precision::p_confusion())
+        .then(|| knots.iter().map(|k| from + (k - first) * scale).collect())
 }
 
 fn box_of(face: &Face) -> Answer<[f64; 4]> {

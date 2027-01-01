@@ -219,6 +219,10 @@ fn primitives_round_trip_exactly() {
             "return extrude(spline_profile([(6mm, 0mm), (2mm, 4mm), (-5mm, 2mm), (-4mm, -2mm), (0mm, -3mm)]), 5mm, datum_z());",
         ),
         (
+            "gear cut off inside its flanks",
+            "return intersect(spur_gear(1mm, 18, 20deg, 8mm), move(cylinder(18mm, 3mm, datum_z()), 0mm, 0mm, 2mm));",
+        ),
+        (
             "lofted closed splines",
             "return loft([spline_profile([(6mm, 0mm), (2mm, 4mm), (-5mm, 2mm), (-4mm, -2mm), (0mm, -3mm)]), spline_profile([(4mm, 0mm), (1mm, 3mm), (-3mm, 2mm), (-3mm, -1mm), (0mm, -2mm)])], 8mm, datum_z());",
         ),

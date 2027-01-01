@@ -738,6 +738,64 @@ pub(crate) fn turns_until_home(
     free.iter().find(|f| f.pivot == pivot)?.turns.map(|t| t.0)
 }
 
+/// Fastest turn in a train, per mm or rad of one joint and per rad its path frame turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Rate {
+    pub run: f64,
+    pub bend: f64,
+}
+
+impl Rate {
+    pub fn turn(self, rail: Option<&crate::path_rail::PathRailSpec>, a: f64, b: f64) -> f64 {
+        let path = rail.filter(|_| self.bend > 0.0);
+        let turning = path.map_or(0.0, |r| {
+            r.frames
+                .0
+                .turning(r.shown(a), r.shown(b))
+                .unwrap_or(f64::INFINITY)
+        });
+        self.over((b - a).abs(), turning)
+    }
+
+    /// Maximum radians over a travel and a path-frame turn, both nonnegative.
+    pub(crate) fn over(self, travel: f64, turning: f64) -> f64 {
+        let run = self.run * travel;
+        if self.bend == 0.0 {
+            run
+        } else {
+            run + self.bend * turning
+        }
+    }
+}
+
+impl FastWalk {
+    pub(crate) fn fastest(
+        &self,
+        design: &Design,
+        j: usize,
+        include: impl Fn(usize) -> bool,
+    ) -> Rate {
+        let own = match design.mech_joints.get(j).map(|m| m.kind) {
+            Some(MechKind::Pivot) => 1.0,
+            _ => 0.0,
+        };
+        let rates = self
+            .couplings
+            .iter()
+            .filter(|c| c.inverse.is_none() && c.follows(j) && include(c.follower));
+        rates.filter_map(|c| c.rate(design, j, &|_| true)).fold(
+            Rate {
+                run: own,
+                bend: 0.0,
+            },
+            |m, Rate { run, bend }| Rate {
+                run: run.max(m.run),
+                bend: bend.max(m.bend),
+            },
+        )
+    }
+}
+
 impl Coupling {
     /// The joints whose coordinate it follows.
     pub(crate) fn sources(&self) -> impl Iterator<Item = usize> + '_ {
@@ -811,7 +869,7 @@ impl Coupling {
         design: &Design,
         j: usize,
         still: &dyn Fn(usize) -> bool,
-    ) -> Option<(f64, f64)> {
+    ) -> Option<Rate> {
         if self.sources().any(|s| s != j && !still(s)) {
             return None;
         }
@@ -825,7 +883,10 @@ impl Coupling {
             run += by;
             bend += by.abs() * x.hypot(y).hypot(d.pitch_z);
         }
-        Some((run.abs(), bend))
+        Some(Rate {
+            run: run.abs(),
+            bend,
+        })
     }
 }
 
@@ -1227,17 +1288,37 @@ impl RackWays {
         }
     }
 
+    pub(super) fn checked_range(
+        &self,
+        design: &Design,
+        rail: usize,
+        span: crate::span::Span,
+    ) -> Result<Option<(f64, f64)>, Diagnostic> {
+        self.range(design, rail).map_err(|why| {
+            let mut error =
+                Diagnostic::error(format!("`rack_drive`: {why}"), span).with_code("E0777");
+            if let Some(m) = design.mech_joints.get(rail) {
+                error = error.with_label(Label::new(m.span, "the travel allowed here"));
+            }
+            error
+        })
+    }
+
     pub(crate) fn of(design: &Design, graph: &AssemblyGraph) -> RackWays {
         if graph.racks.is_empty() {
             return RackWays::default();
         }
         let couplings = Train::drawn(design, graph).couplings(&Order { design, set: &[] });
+        Self::from_couplings(design, &couplings)
+    }
+
+    pub(super) fn from_couplings(design: &Design, couplings: &[Coupling]) -> RackWays {
         let way = |c: &Coupling| {
             let r = c.inverse?;
             let d = design.rack_drives.get(r.drive)?;
             let joint = design.mech_joints.get(r.rail)?;
             let (lo, hi) = joint.range?;
-            let [a, b] = reached(design, &[(c.follower, 1)], &couplings)?;
+            let [a, b] = reached(design, &[(c.follower, 1)], couplings)?;
             let end = |turn: f64| {
                 c.coordinate(design, turn).ok_or_else(|| {
                     let show = |u| super::reported(design, r.rail, u);
@@ -1305,9 +1386,8 @@ impl Train {
     /// Of the machine as it is drawn.
     fn drawn(design: &Design, graph: &AssemblyGraph) -> Train {
         let drawn = super::drawn(design);
-        let (solved, _) = crate::assembly::walk_with(design, graph, &drawn);
-        let tree = FastWalk::build(design, graph, &drawn).tree;
-        Train::of(design, graph, &tree, &solved)
+        let (walk, solved) = FastWalk::at(design, graph, &drawn, None);
+        Train::of(design, graph, &walk.tree, &solved)
     }
 
     /// Read off the members as they stand in `solved`, joined by `tree`.
@@ -1466,8 +1546,8 @@ pub(crate) fn diagnostics(
     if graph.gears.is_empty() && graph.racks.is_empty() {
         return Vec::new();
     }
-    let tree = FastWalk::build(design, graph, &super::drawn(design)).tree;
-    let train = Train::of(design, graph, &tree, solved);
+    let (walk, _) = FastWalk::at(design, graph, &super::drawn(design), None);
+    let train = Train::of(design, graph, &walk.tree, solved);
     let turns = super::turning::Turns::of(design, graph, solved);
     let racks = train.axial_ways(design, graph);
     let mut out = Vec::new();

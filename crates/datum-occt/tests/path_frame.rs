@@ -9,7 +9,7 @@
 //! solid with one tooth per `π · module` of its pitch line.
 
 use datum_core::geom::{lower, GeometryBackend, Handle, PathUp, PointClass, PointPathSpec};
-use datum_core::path_frame::{rack_layout, PathFrame, RackSpec, Rail};
+use datum_core::path_frame::{rack_layout, PathFrame, RackSpec, Rail, RACK_CLOSED_MM};
 use datum_core::pipeline::compile;
 use datum_core::route::Route;
 use datum_occt::OcctBackend;
@@ -438,6 +438,29 @@ fn on_path_places_a_slab_of_the_section_inside_the_sweep() {
     }
 }
 
+/// Half the width (mm) of a gap of a 20° rack of module 1, `y` over its pitch line.
+fn half_gap(y: f64) -> f64 {
+    PI / 4.0 + y * 20f64.to_radians().tan()
+}
+
+/// The area (mm²) of such a gap from its floor, 1.25 under the pitch line, to `top` over it. The ISO 53 round of
+/// radius 0.38 fills its two corners: the floor turns by 70° into a flank, and between an arc and its tangents that
+/// turn by 2a lies r² (tan a - a).
+fn gap_area(top: f64) -> f64 {
+    let a = 35f64.to_radians();
+    (half_gap(-1.25) + half_gap(top)) * (top + 1.25) - 2.0 * 0.38 * 0.38 * (a.tan() - a)
+}
+
+/// The same with the teeth outward on a pitch circle of radius `r`, up to the circle of their tips.
+fn ring_gap_area(r: f64) -> f64 {
+    // The flank x = half_gap(y) meets x² + (r + y)² = (r + 1)².
+    let (w, t) = (half_gap(0.0), 20f64.to_radians().tan());
+    let (a, b, c) = (1.0 + t * t, r + w * t, w * w - 2.0 * r - 1.0);
+    let y = ((b * b - a * c).sqrt() - b) / a;
+    let x = half_gap(y);
+    gap_area(y) + (r + 1.0).powi(2) * (x / (r + 1.0)).asin() - x * (r + y)
+}
+
 #[test]
 fn a_rack_along_the_climbing_s_builds_as_one_solid_with_one_tooth_per_pitch() {
     let spec = ramp(PathUp::Fixed((0.0, 0.0, 1.0)));
@@ -483,17 +506,14 @@ fn a_rack_along_the_climbing_s_builds_as_one_solid_with_one_tooth_per_pitch() {
         "the rack is one valid solid"
     );
     let v = b.volume(h).unwrap();
-    // The band minus the gaps inside it: each gap removes its trapezoid between root and tip
-    // (½ (gap at root + gap at tip) · 2.25 m) over the 5 mm face width.
-    let tan = 20f64.to_radians().tan();
-    let gap_area = 0.5 * ((PI / 2.0 - 2.5 * tan) + (PI / 2.0 + 2.0 * tan)) * 2.25;
+    // The band minus the gaps inside it, over the 5 mm face width.
     let band = (1.0 + 1.25 + 3.25) * 5.0;
     let band_len = rail
         .locus([-20.75, 34.0, 0.0], layout.band_from, layout.band_to)
         .unwrap()
         .length();
     let full_gaps = layout.gaps.len() as f64 - 1.0; // the two end gaps are half in the band
-    let expect = band * band_len - full_gaps * gap_area * 5.0;
+    let expect = band * band_len - full_gaps * gap_area(1.0) * 5.0;
     eprintln!("[path-frame] rack volume {v:.2} mm³ (estimate {expect:.2}), built in {built:.2?}");
     assert!(
         (v - expect).abs() < 0.03 * expect,
@@ -510,8 +530,6 @@ fn a_rack_along_the_climbing_s_builds_as_one_solid_with_one_tooth_per_pitch() {
 /// rack is refused (`E0524`, with its `s`), never built with plain band where teeth belong.
 #[test]
 fn an_offset_rack_cuts_every_gap_on_a_straight_and_is_refused_where_it_would_not() {
-    let tan = 20f64.to_radians().tan();
-    let gap_area = 0.5 * ((PI / 2.0 - 2.5 * tan) + (PI / 2.0 + 2.0 * tan)) * 2.25;
     for (x, dir) in [(-20.75, 1.0), (20.75, -1.0)] {
         let body = format!(
             "let path = point_path([(0mm, 0mm, 0mm), (100mm, 0mm, 0mm), (200mm, 0mm, 0mm)], (0, 0, 1));\n\
@@ -542,16 +560,13 @@ fn an_offset_rack_cuts_every_gap_on_a_straight_and_is_refused_where_it_would_not
             backlash: 0.0,
         };
         let layout = rack_layout(&rail, &rack).expect("layout");
-        let teeth = layout.teeth.len() as f64;
-        assert!((teeth - 170.0 / PI).abs() <= 1.0, "{teeth} teeth");
-        let band = (1.0 + 1.25 + 2.5) * 3.4 * (layout.band_to - layout.band_from);
-        let one_gap = gap_area * 3.4;
-        let expect = band - (layout.gaps.len() as f64 - 1.0) * one_gap;
+        // 54 pitches of pi mm fit in the 170 mm: 55 teeth. The band is as many pitches long and ends in the middle of
+        // the two gaps outside, so each pitch of it has one gap.
+        assert_eq!(layout.teeth.len(), 55);
+        let expect = 55.0 * 3.4 * ((1.0 + 1.25 + 2.5) * PI - gap_area(1.0));
         eprintln!("[path-frame] offset rack dir {dir}: volume {v:.3} mm³ (estimate {expect:.3})");
-        assert!(
-            (v - expect).abs() < 0.25 * one_gap,
-            "rack volume {v} vs {expect}"
-        );
+        // (One corner without its round is 0.044 mm³.)
+        assert!((v - expect).abs() < 0.01, "rack volume {v} vs {expect}");
         // On the ramp: refused where the band would miss.
         let path = ramp_source("(0, 0, 1)");
         let src = format!(
@@ -648,15 +663,17 @@ fn a_rack_all_round_a_loop_closes_on_itself() {
             s.spawn(move || {
                 let got = open_ring_rack(58.0 + x, 8.0, 0.0, 1.0);
                 // 100 pitches of the band's ring (from 4.25 mm under the pitch line to 1 mm over
-                // it, 4 mm wide) less 100 gaps of 13.32 mm³, each 0.04 less where its flat
-                // section ends at the round tip. One gap left uncut, or one tooth lost, is over
-                // 13.
+                // it, 4 mm wide) less 100 gaps. The ring is whole where its ends are closer than
+                // RACK_CLOSED_MM. One corner of a gap without its round is 0.052 mm³; the spline
+                // through the 72 points is 1e-5 mm off the circle, which makes 0.001.
                 let ring = PI * ((51.0 + x).powi(2) - (45.75 + x).powi(2)) * 4.0;
-                let gap = 4.0
-                    * 2.0
-                    * (PI / 4.0 * 2.25 + 20f64.to_radians().tan() * (1.0 - 1.5625_f64) / 2.0);
-                let want = ring * 50.0 / (50.0 + x) - 100.0 * gap;
-                assert!((got - want).abs() < 6.0, "x = {x}: {got} mm³, want {want}");
+                let part = if TAU * x < RACK_CLOSED_MM {
+                    1.0
+                } else {
+                    50.0 / (50.0 + x)
+                };
+                let want = ring * part - 100.0 * 4.0 * ring_gap_area(50.0 + x);
+                assert!((got - want).abs() < 0.01, "x = {x}: {got} mm³, want {want}");
                 eprintln!("[path-frame] closed rack, x = {x}: {got:.3} mm³ for {want:.3}");
             });
         }

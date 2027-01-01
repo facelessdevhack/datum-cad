@@ -22,8 +22,8 @@ use datum_core::assembly_export::plan_deliverable;
 use datum_core::geom::origin::{FaceOrigin, OriginStep};
 use datum_core::geom::parallel::jobs_adopted;
 use datum_core::geom::{
-    face_origins, lower_shape_to, lower_with_placements, member_transforms, BrepDesc, BrepFrame,
-    BrepSurface, GeometryBackend, Handle, GEOM_CACHE_MIN_BUILD,
+    face_origins, lower_shape_to, lower_with_placements, member_transforms, BSplineSurface,
+    BrepDesc, BrepFrame, BrepSurface, GeometryBackend, Handle, GEOM_CACHE_MIN_BUILD,
 };
 use datum_core::ir::{Design, ShapeId, ShapeKind};
 use datum_core::joint::scoped_design;
@@ -108,11 +108,11 @@ census! {
         Faces(&[(4, "BSpline", "placed_loft"), (2, "Plane", "placed_loft")]);
     ShapeKind::Gear { .. } => gear, NONE,
         "emit spur_gear(2mm, 12, 20deg, 6mm);",
-        Faces(&[(446, "Plane", "gear")]);
+        Faces(&[(2, "Plane", "gear"), (24,"Cylinder","gear"),(48,"Extrusion","gear")]);
     ShapeKind::RingGear { .. } => ring_gear, NONE,
         "emit ring_gear(2mm, 12, 20deg, 6mm, 36mm);",
-        // Each tooth and its space: 2 flanks of 14 flats, 4 at the roots, 3 on the tip.
-        Faces(&[(1, "Cylinder", "ring_gear"), (2 + 12 * 35, "Plane", "ring_gear")]);
+        // Root rounds, tip and root lands, and two half-cylinders at the rim.
+        Faces(&[(50, "Cylinder", "ring_gear"), (2, "Plane", "ring_gear"),(48,"Extrusion","ring_gear")]);
     ShapeKind::Worm { .. } => worm, NONE,
         "emit worm(1mm, 1, 20deg, 3mm, 5deg);",
         // Both flanks in 6 pieces, on each half turn it reaches into. The top of the thread and the core are true
@@ -120,8 +120,8 @@ census! {
         Faces(&[(3 * 2 * 6, "BSpline", "worm"), (5, "Cylinder", "worm"), (2, "Plane", "worm")]);
     ShapeKind::BevelGear { .. } => bevel_gear, NONE,
         "emit bevel_gear(2mm, 12, 20deg, 5mm, 45deg);",
-        // Each tooth: 2 flanks of 14 flats and one more below the base cone, 4 on the tip, 3 at the roots, both ends.
-        Faces(&[(2 + 12 * (2 * 15 + 4 + 3 + 2), "Plane", "bevel_gear")]);
+        // Two fitted curves and a radial extension per side, two conical lands and both end planes.
+        Faces(&[(26, "Plane", "bevel_gear"),(24,"Cone","bevel_gear"),(72,"BSpline","bevel_gear")]);
     ShapeKind::SurfacePatch { .. } => surface_patch, NONE,
         "emit \
          thicken(surface_patch([[(0mm,0mm,0mm),(10mm,0mm,0mm)],[(0mm,8mm,0mm),(10mm,8mm,2mm)]]), \
@@ -795,7 +795,94 @@ fn frame_of(
     at
 }
 
-/// Whether surface `a`, moved by `at`, is the surface `b` (as a point set, untrimmed).
+/// The point of a curve at `t`, by de Boor's steps. Poles: x, y and z times the weight, and the weight. Every knot is
+/// listed as often as it counts.
+fn de_boor(knots: &[f64], degree: usize, poles: &[[f64; 4]], t: f64) -> [f64; 4] {
+    let span = degree + knots[degree + 1..poles.len()].partition_point(|k| *k <= t);
+    let mut d = poles[span - degree..=span].to_vec();
+    for step in 1..=degree {
+        for m in (step..=degree).rev() {
+            let i = span - degree + m;
+            let part = (t - knots[i]) / (knots[i + degree + 1 - step] - knots[i]);
+            d[m] = std::array::from_fn(|c| (1.0 - part) * d[m - 1][c] + part * d[m][c]);
+        }
+    }
+    d[degree]
+}
+
+fn listed(knots: &[f64], mults: &[u32]) -> Vec<f64> {
+    let each = knots.iter().zip(mults);
+    each.flat_map(|(k, n)| vec![*k; *n as usize]).collect()
+}
+
+fn spline_point(s: &BSplineSurface, u: f64, v: f64) -> [f64; 3] {
+    let row = |i: usize| -> Vec<[f64; 4]> {
+        let weighted = |k: usize| {
+            let (w, [x, y, z]) = (s.weights.as_ref().map_or(1.0, |w| w[k]), s.poles[k]);
+            [x * w, y * w, z * w, w]
+        };
+        (i * s.nv..(i + 1) * s.nv).map(weighted).collect()
+    };
+    let (along_u, along_v) = (
+        listed(&s.u_knots, &s.u_mults),
+        listed(&s.v_knots, &s.v_mults),
+    );
+    let at_v = |i| de_boor(&along_v, s.v_degree as usize, &row(i), v);
+    let across: Vec<[f64; 4]> = (0..s.nu).map(at_v).collect();
+    let [x, y, z, w] = de_boor(&along_u, s.u_degree as usize, &across, u);
+    [x / w, y / w, z / w]
+}
+
+/// Whether `piece` is the part of `whole`, moved by `at`, over its own parameters, to `near` mm. (What is extruded from
+/// a spline is described over the parameters of its face only, so a trimmed face has other poles than the whole one.)
+fn is_piece(piece: &BSplineSurface, whole: &BSplineSurface, at: &Xform, near: f64) -> bool {
+    if [piece, whole].iter().any(|s| s.u_periodic || s.v_periodic) {
+        return false;
+    }
+    // Between two knots of either one both are quotients of polynomials of degree p, which are the same if they agree
+    // at 2p + 1 places.
+    let places = |p: &[f64], w: &[f64], degree: u32| -> Option<Vec<f64>> {
+        let (from, to) = (p[0], p[p.len() - 1]);
+        if from < w[0] - 1e-7 || to > w[w.len() - 1] + 1e-7 {
+            return None;
+        }
+        let inside = w.iter().filter(|k| from < **k && **k < to);
+        let mut knots: Vec<f64> = p.iter().chain(inside).copied().collect();
+        knots.sort_by(f64::total_cmp);
+        let n = 2 * degree + 1;
+        let within = |k: &[f64]| {
+            let (a, b) = (k[0], k[1]);
+            (0..n).map(move |i| a + (b - a) * (f64::from(i) + 0.5) / f64::from(n))
+        };
+        Some(knots.windows(2).flat_map(within).collect())
+    };
+    let us = places(
+        &piece.u_knots,
+        &whole.u_knots,
+        piece.u_degree.max(whole.u_degree),
+    );
+    let vs = places(
+        &piece.v_knots,
+        &whole.v_knots,
+        piece.v_degree.max(whole.v_degree),
+    );
+    let (Some(us), Some(vs)) = (us, vs) else {
+        return false;
+    };
+    us.iter().all(|u| {
+        vs.iter().all(|v| {
+            let (p, q) = (
+                at.apply(spline_point(whole, *u, *v)),
+                spline_point(piece, *u, *v),
+            );
+            let [x, y, z] = [0, 1, 2].map(|i| p[i] - q[i]);
+            (x * x + y * y + z * z).sqrt() < near
+        })
+    })
+}
+
+/// Whether surface `a`, moved by `at`, is the surface `b` (as a point set, untrimmed; a spline surface ends where its
+/// description does, so there `b` has to be a piece of it).
 fn same_surface(a: &BrepSurface, at: &Xform, b: &BrepSurface) -> bool {
     use BrepSurface::*;
     const NEAR: f64 = 1e-5;
@@ -875,15 +962,48 @@ fn same_surface(a: &BrepSurface, at: &Xform, b: &BrepSurface) -> bool {
                 && (s - t).abs() < NEAR
                 && len(sub(at.apply(f.origin), g.origin)) < NEAR
         }
-        (BSpline(a), BSpline(b)) => {
-            a.poles.len() == b.poles.len()
-                && a.poles
-                    .iter()
-                    .zip(&b.poles)
-                    .all(|(p, q)| len(sub(at.apply(*p), *q)) < NEAR)
-        }
+        (BSpline(a), BSpline(b)) => is_piece(b, a, at, NEAR),
         _ => false,
     }
+}
+
+// Value: protects=the check of the examples takes a trimmed flank for the one it was cut from and for no other;
+// fails_when=a spline face is compared by its poles, or any spline face passes for any other; why_new=the comparison
+// has a spline formula of its own; seam=none
+#[test]
+fn a_piece_of_a_flank_is_of_that_flank_and_no_other() {
+    let flanks = |body: &str| -> Vec<BrepSurface> {
+        let design = source(&format!("fn main() {{ process fdm; {body} }}"));
+        let mut b = plain();
+        let h = datum_core::geom::lower(&design, &mut b).expect("lowers");
+        let faces = b.describe_brep(h).expect("a description").faces;
+        let splines = faces.into_iter().map(|f| f.surface);
+        splines
+            .filter(|s| matches!(s, BrepSurface::BSpline(_)))
+            .collect()
+    };
+    let gear = "spur_gear(1mm, 18, 20deg, 8mm)";
+    let whole = flanks(&format!("emit {gear};"));
+    // Up to the pitch circle, from 2 to 5 mm: trimmed both ways.
+    let low = "move(cylinder(18mm, 3mm, datum_z()), 0mm, 0mm, 2mm)";
+    let pieces = flanks(&format!("emit intersect({gear}, {low});"));
+    assert!(pieces.len() >= 36, "{}", pieces.len());
+    let found = |at: Xform| -> Vec<usize> {
+        let of = |p| whole.iter().filter(|w| same_surface(w, &at, p)).count();
+        pieces.iter().map(of).collect()
+    };
+    let all = |n: usize| vec![n; pieces.len()];
+    assert_eq!(found(Xform::identity()), all(1));
+    let tooth = std::f64::consts::TAU / 18.0;
+    assert_eq!(found(Xform::rotation(0.0, 0.0, 1.0, tooth)), all(1));
+    assert_eq!(found(Xform::rotation(0.0, 0.0, 1.0, 0.5 * tooth)), all(0));
+    assert_eq!(found(Xform::rotation(0.0, 0.0, 1.0, 2e-6)), all(0));
+    let larger = |w| {
+        pieces
+            .iter()
+            .any(|p| same_surface(p, &Xform::identity(), w))
+    };
+    assert!(!whole.iter().any(larger));
 }
 
 /// Whether a node of this kind makes faces of its own. The others only keep, trim, move and

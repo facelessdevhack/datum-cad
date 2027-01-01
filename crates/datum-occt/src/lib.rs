@@ -452,12 +452,6 @@ mod ffi {
             dy: f64,
             angle: f64,
         ) -> Result<usize>;
-        fn gear_prism(
-            self: Pin<&mut OcctCtx>,
-            pts: &[f64],
-            height: f64,
-            twist: f64,
-        ) -> Result<usize>;
         fn cut(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse(self: Pin<&mut OcctCtx>, a: usize, b: usize) -> Result<usize>;
         fn fuse_many(self: Pin<&mut OcctCtx>, parts: &[usize]) -> Result<usize>;
@@ -3507,6 +3501,44 @@ fn outline_record(at: (f64, f64), edge: Edge) -> [f64; 7] {
     [at.0, at.1, kind, a.0, a.1, b.0, b.1]
 }
 
+fn triangle_buffers(positions: Vec<f64>, indices: Vec<u32>) -> GeometryResult<TriMesh> {
+    // The shim contract is 3 doubles per vertex and 3 indices per triangle; a buffer
+    // whose length is not a multiple of 3 is a bug, surfaced as a clean Err (never a
+    // silently-truncated mesh downstream).
+    if !positions.len().is_multiple_of(3) {
+        return Err(GeometryError::new(format!(
+            "triangulate: positions buffer length {} is not a multiple of 3",
+            positions.len()
+        )));
+    }
+    if !indices.len().is_multiple_of(3) {
+        return Err(GeometryError::new(format!(
+            "triangulate: indices buffer length {} is not a multiple of 3",
+            indices.len()
+        )));
+    }
+    let vertex_count = positions.len() / 3;
+    let mesh_positions: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
+    let mut tris: Vec<[u32; 3]> = Vec::with_capacity(indices.len() / 3);
+    for c in indices.as_chunks::<3>().0 {
+        // Every index must address a real vertex — an out-of-range index is a bug
+        // (a malformed mesh), surfaced as a clean Err rather than an out-of-bounds
+        // read in the consumer.
+        for &i in c {
+            if (i as usize) >= vertex_count {
+                return Err(GeometryError::new(format!(
+                    "triangulate: triangle index {i} out of range (only {vertex_count} vertices)"
+                )));
+            }
+        }
+        tris.push(*c);
+    }
+    Ok(TriMesh {
+        positions: mesh_positions,
+        tris,
+    })
+}
+
 impl GeometryBackend for OcctBackend {
     fn cylinder(&mut self, diameter: f64, height: f64) -> GeometryResult<Handle> {
         self.ctx
@@ -3562,24 +3594,6 @@ impl GeometryBackend for OcctBackend {
         self.ctx
             .pin_mut()
             .revolve_profile(profile.0, ax, ay, dx, dy, angle)
-            .map(Handle)
-            .map_err(err)
-    }
-
-    fn gear_prism(
-        &mut self,
-        profile: &[(f64, f64)],
-        height: f64,
-        twist: f64,
-    ) -> GeometryResult<Handle> {
-        let mut flat = Vec::with_capacity(profile.len() * 2);
-        for (x, y) in profile {
-            flat.push(*x);
-            flat.push(*y);
-        }
-        self.ctx
-            .pin_mut()
-            .gear_prism(&flat, height, twist)
             .map(Handle)
             .map_err(err)
     }
@@ -3725,7 +3739,7 @@ impl GeometryBackend for OcctBackend {
 
     fn profile(&mut self, polygon: &[(f64, f64)]) -> GeometryResult<Handle> {
         // Flatten the (x, y) polygon to the interleaved [x0, y0, x1, y1, …] the shim
-        // takes (like gear_prism). The polygon is already deterministic (datum-core
+        // takes. The polygon is already deterministic (datum-core
         // computed it); the shim only builds the wire/face.
         let mut flat = Vec::with_capacity(polygon.len() * 2);
         for (x, y) in polygon {
@@ -5318,41 +5332,18 @@ impl GeometryBackend for OcctBackend {
             .triangulate(h.0, deflection, &mut positions, &mut indices)
             .map_err(err)?;
 
-        // The shim contract is 3 doubles per vertex and 3 indices per triangle; a buffer
-        // whose length is not a multiple of 3 is a bug, surfaced as a clean Err (never a
-        // silently-truncated mesh downstream).
-        if !positions.len().is_multiple_of(3) {
-            return Err(GeometryError::new(format!(
-                "triangulate: positions buffer length {} is not a multiple of 3",
-                positions.len()
-            )));
-        }
-        if !indices.len().is_multiple_of(3) {
-            return Err(GeometryError::new(format!(
-                "triangulate: indices buffer length {} is not a multiple of 3",
-                indices.len()
-            )));
-        }
-        let vertex_count = positions.len() / 3;
-        let mesh_positions: Vec<[f64; 3]> = positions.as_chunks::<3>().0.to_vec();
-        let mut tris: Vec<[u32; 3]> = Vec::with_capacity(indices.len() / 3);
-        for c in indices.as_chunks::<3>().0 {
-            // Every index must address a real vertex — an out-of-range index is a bug
-            // (a malformed mesh), surfaced as a clean Err rather than an out-of-bounds
-            // read in the consumer.
-            for &i in c {
-                if (i as usize) >= vertex_count {
-                    return Err(GeometryError::new(format!(
-                        "triangulate: triangle index {i} out of range (only {vertex_count} vertices)"
-                    )));
-                }
-            }
-            tris.push(*c);
-        }
-        Ok(TriMesh {
-            positions: mesh_positions,
-            tris,
-        })
+        triangle_buffers(positions, indices)
+    }
+
+    #[cfg(not(feature = "opencascade"))]
+    fn gear_mesh(&mut self, h: Handle, deflection: f64) -> GeometryResult<TriMesh> {
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        self.ctx
+            .pin_mut()
+            .gear_mesh(h.0, deflection, &mut positions, &mut indices)
+            .map_err(err)?;
+        triangle_buffers(positions, indices)
     }
 
     fn display_meshes_as_made(
@@ -5963,88 +5954,6 @@ mod tests {
 
         let _ = std::fs::remove_file(&stl);
         let _ = std::fs::remove_file(&step);
-    }
-
-    #[test]
-    fn gear_prism_extrudes_a_profile_to_a_solid_with_volume() {
-        // A straight prism (zero twist) of a real involute gear profile is a solid
-        // with positive volume; a helical (twisted) extrude of the same profile is
-        // also a valid solid. Determinism caveat: assert structure, never bytes.
-        use datum_core::gear::involute_profile;
-        let profile = involute_profile(2.0, 12, 20.0_f64.to_radians(), 0.0);
-
-        let mut b = OcctBackend::new();
-        let spur = b.gear_prism(&profile, 6.0, 0.0).expect("spur prism");
-        let v_spur = b.volume(spur).expect("spur volume");
-        assert!(
-            v_spur > 0.0,
-            "a gear prism has positive volume, got {v_spur}"
-        );
-
-        let helical = b
-            .gear_prism(&profile, 10.0, 0.3)
-            .expect("helical loft (twist 0.3 rad)");
-        let v_hel = b.volume(helical).expect("helical volume");
-        assert!(
-            v_hel > 0.0,
-            "a helical gear has positive volume, got {v_hel}"
-        );
-
-        // The straight prism exports a valid STL with many triangles (teeth).
-        let stl = tmp("gear.stl");
-        let tris = b.write_stl(spur, &stl, 0.1).expect("write gear stl");
-        assert!(tris > 50, "a toothed gear has many triangles, got {tris}");
-        let bytes = std::fs::read(&stl).expect("read stl");
-        assert!(bytes.starts_with(b"solid"), "ascii STL starts with `solid`");
-        let _ = std::fs::remove_file(&stl);
-    }
-
-    /// Ruled walls between turned copies of the profile: half way between two of them each corner lies in the middle of
-    /// a chord, so the section there is the profile times cos(turn / 2) (Simpson's rule is exact for the volume).
-    #[test]
-    fn a_twisted_gear_with_many_teeth_has_the_volume_of_its_sections() {
-        let gear = datum_core::gear::involute_profile(1.0, 40, 20.0_f64.to_radians(), 0.0);
-        let square = vec![(2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0)];
-        for (profile, height, twist) in [
-            (&gear, 10.0, 0.55),
-            (&gear, 20.0, -1.1),
-            (&gear, 6.0, 0.3),
-            // (More than 64 copies.)
-            (&square, 100.0, 40.0),
-        ] {
-            let next = profile.iter().skip(1).chain(&profile[..1]);
-            let area = profile
-                .iter()
-                .zip(next)
-                .map(|(p, q)| p.0 * q.1 - p.1 * q.0)
-                .sum::<f64>()
-                .abs()
-                / 2.0;
-            let sections = (f64::abs(twist) / 0.12).ceil().max(2.0);
-            let middle = area * (twist / sections / 2.0).cos().powi(2);
-            let right = height / 6.0 * (2.0 * area + 4.0 * middle);
-            let mut b = OcctBackend::new();
-            let gear = b.gear_prism(profile, height, twist).unwrap();
-            let got = b.volume(gear).unwrap();
-            assert!(
-                (got - right).abs() < 1e-6 * right,
-                "twist {twist}: volume {got}, right is {right}"
-            );
-        }
-    }
-
-    #[test]
-    fn gear_prism_rejects_a_degenerate_profile_not_crashing() {
-        let mut b = OcctBackend::new();
-        // Too few points.
-        assert!(b.gear_prism(&[(0.0, 0.0), (1.0, 0.0)], 5.0, 0.0).is_err());
-        // Non-finite height / twist.
-        let sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
-        assert!(b.gear_prism(&sq, f64::INFINITY, 0.0).is_err());
-        assert!(b.gear_prism(&sq, 5.0, f64::NAN).is_err());
-        assert!(b.gear_prism(&sq, -1.0, 0.0).is_err());
-        // A twist that takes more copies than are drawn (never fewer copies than it takes).
-        assert!(b.gear_prism(&sq, 5.0, 1e9).is_err());
     }
 
     #[test]

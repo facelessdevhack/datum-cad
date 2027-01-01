@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.57.0.0] - 2027-01-01
+## [0.58.0.0] - 2027-01-01
 
 ### Added
 
@@ -14,6 +14,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - The order found by datum assembly now includes named spring sites and link lists.
 - Datum explains when a bench group would have to carry a loaded spring or a chain whose movement it cannot check.
 - Spring checks include support under the first seat, seating order and the hold needed while a bolt goes in.
+
+## [0.57.0.0] - 2027-01-01
+
+### Added
+
+- **Springs, loads and drive torque act through gears and racks.** An assembly with a `gear_drive`, or a `rack_drive` beside a
+  `rail` or `slide`, was refused with `E0841`. Now `drive_torque` and `drive_force` give the holding effort through gear trains,
+  planetary gears, worms, bevel gears and racks, and a machine with springs comes to rest where all parts of the train are
+  in balance. A 20-tooth gear holding a 60-tooth gear against 300 N·mm needs 100 N·mm. Friction is not counted, and a worm
+  gets no credit for holding itself.
+- Still refused with `E0841`: a linkage loop that holds a joint of the train, and a second hold on a following shaft.
+
+### Changed
+
+- **The shape of every gear changes.** `spur_gear` and `helical_gear` have smooth involute flanks, circular tips and the
+  rounded root that the ISO 53 rack (corner radius 0.38 modules at 20°) cuts, in place of polygons. Tip and root radius
+  stay. Below about 17 teeth at 20° the root is now undercut, and the contact ratio counts only the flank that is left.
+  The teeth of a helical gear follow a true screw sweep: tip diameter and play are the same over the whole width, and
+  the limit on how far they turn is gone (#702, #707). STEP files of gears are much smaller.
+- **Ring gears have shorter tips**, so that the rounded root of a planet clears them: 60 teeth at 20° now end 0.87
+  modules inside the pitch circle, not 1. Gaps and measured numbers of machines with gears or racks differ.
+- Racks have rounded gaps, straight bevel teeth follow the spherical involute on their cones, and the assembly check
+  reads the flanks that are left on the finished parts.
+- **If you have printed gears already:** module, tooth count, pressure angle, tip and root radius of outer gears are
+  unchanged. Ring tips printed before stand 0.13 modules farther in (60 teeth) than the new design; a new planet
+  beside an old ring was not checked. Print both again.
+
+### Fixed
+
+- **A load on the pinion of a rack is no longer lost** (#699): it moves the carriage.
+- A spring or stop result that differs between poses is printed in full each time, not shortened to the first one.
+- A gear whose flanks are cut off along their curve (by a turned-down tip, for example) is a valid body again where
+  datum passes the exact shape on: bodies for Fusion and the Python B-rep. The edges of such a face did not fit its surface.
 
 ## [0.56.0.0] - 2027-01-01
 

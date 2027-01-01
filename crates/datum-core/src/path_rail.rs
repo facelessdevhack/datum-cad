@@ -42,7 +42,7 @@ pub(crate) mod teeth;
 use std::sync::Arc;
 
 use crate::assembly::Transform;
-use crate::ir::{PathId, ShapeId};
+use crate::ir::{Design, MechKind, PathId, ShapeId};
 use crate::path_frame::{LocusTable, PathFrame, Rail};
 use crate::span::Span;
 
@@ -215,6 +215,14 @@ impl PathRailSpec {
             (off.distance_from_origin() <= READ_BACK_MM && off.axis_angle()?.1 <= READ_BACK_RAD)
                 .then_some(u)
         })
+    }
+}
+
+/// The `rail_along` of mechanism joint `j`.
+pub(crate) fn of_joint(design: &Design, j: usize) -> Option<&PathRailSpec> {
+    match design.mech_joints.get(j)?.kind {
+        MechKind::PathRail { rail } => design.path_rails.get(rail),
+        _ => None,
     }
 }
 
@@ -594,7 +602,7 @@ fn norm(a: [f64; 3]) -> f64 {
 }
 
 /// The angle (rad) between two LINES (direction either way).
-fn line_angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn line_angle(a: [f64; 3], b: [f64; 3]) -> f64 {
     let c = (dot(a, b) / (norm(a) * norm(b)).max(1e-300))
         .abs()
         .clamp(0.0, 1.0);
