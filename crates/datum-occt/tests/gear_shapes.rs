@@ -231,18 +231,32 @@ fn a_planet_rolls_in_the_ring_with_the_play_of_both() {
 // two turned copies they stand up to 0.001 mm beside the exact teeth
 #[test]
 fn a_helical_planet_has_the_hand_of_its_ring() {
-    let ring = "ring_gear(1mm, 60, 20deg, 10mm, 72mm, 20deg, 0.1mm)";
-    let planet = |helix: &str| format!("helical_gear(1mm, 18, 20deg, 10mm, {helix})");
     // Across the flanks the play is shorter by cos 20° and by the cosine of the helix on the base circle.
     let on_base = (20f64.to_radians().tan() * 20f64.to_radians().cos()).atan();
     let right = 0.05 * 20f64.to_radians().cos() * on_base.cos();
-    for gap in in_the_ring("clearance(a, b) >= 0mm", ring, &planet("20deg"), 18) {
+    for gap in in_the_ring("clearance(a, b) >= 0mm", RING_20, &planet_20("20deg"), 18) {
         assert!(
             (-1e-3..2e-2).contains(&(gap - right)),
             "{gap}, right is {right}"
         );
     }
-    for common in in_the_ring("interference(a, b) <= 1.0", ring, &planet("-20deg"), 18) {
+}
+
+/// A right-handed ring of 60 and a planet of 18 of the given helix angle, both at 20 degrees.
+const RING_20: &str = "ring_gear(1mm, 60, 20deg, 10mm, 72mm, 20deg, 0.1mm)";
+
+fn planet_20(helix: &str) -> String {
+    format!("helical_gear(1mm, 18, 20deg, 10mm, {helix})")
+}
+
+#[test]
+fn a_helical_planet_of_the_other_hand_does_not_go_into_the_ring() {
+    for common in in_the_ring(
+        "interference(a, b) <= 1.0",
+        RING_20,
+        &planet_20("-20deg"),
+        18,
+    ) {
         assert!(common > 1.0, "{common}");
     }
 }

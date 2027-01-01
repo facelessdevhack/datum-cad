@@ -233,11 +233,13 @@ pub(super) struct PathSweep<'a> {
     tied: Tied,
 }
 
-/// The pivots of a train of gears that a LOOP turns: how far between two samples nobody can say.
+/// Train joints whose motion between samples cannot be bounded.
 #[derive(Default)]
 struct Tied {
     joints: Vec<usize>,
-    /// Per pivot which members hang on it.
+    /// The first carriage for which the train gives no bound.
+    carriage: Option<(usize, &'static str)>,
+    /// Per joint which members hang on it.
     below: Vec<Vec<bool>>,
     /// One of them closes or moves a loop: everything in motion may move with it.
     all: bool,
@@ -616,7 +618,12 @@ impl Turned {
     /// The pivots of trains that a loop turns. (Of a train that hangs on one loop at one pivot this one is the
     /// loop's own, which its poses show as they show any linkage; a pinion alone turns no further than its
     /// carriage goes.)
-    fn tied(&self, graph: &AssemblyGraph) -> Tied {
+    fn tied(
+        &self,
+        design: &Design,
+        graph: &AssemblyGraph,
+        bounded: impl Fn(usize) -> bool,
+    ) -> Tied {
         let mut tied = Tied::default();
         let edge = |k: usize| {
             let turned = |e: &crate::mechanism::TreeEdge| matches!(e.motion, crate::mechanism::EdgeMotion::Joint { joint, .. } if joint == k);
@@ -627,7 +634,16 @@ impl Turned {
             let at = graph.edges.iter().position(|e| Some(e.connector) == at);
             at.is_none_or(|e| on_a_loop(graph, e))
         };
-        for c in self.walk.couplings.iter().filter(|c| !c.of.is_empty()) {
+        for c in &self.walk.couplings {
+            let j = c.follower;
+            if c.inverse.is_some() && !self.is_still(j) && !bounded(j) {
+                tied.carriage
+                    .get_or_insert((j, design.mech_joints[j].kind.form()));
+                tied.joints.push(j);
+            }
+            if c.of.is_empty() {
+                continue;
+            }
             let moved = |s: &usize| *s != self.j && !self.is_still(*s);
             let by: Vec<usize> = c.sources().filter(moved).collect();
             if by.is_empty() {
@@ -706,16 +722,27 @@ impl<'a> PathSweep<'a> {
         let joint = |e: &AssemblyEdge| design.connectors.get(e.connector)?.kind.mech_joint();
         let j = train.j;
         let n = graph.parts.len();
+        let mut steps = Vec::new();
         let moves: Vec<bool> = graph
             .edges
             .iter()
             .enumerate()
             .map(|(i, e)| {
                 joint(e).is_some_and(|k| {
-                    k == j
+                    // A slide on a loop may spin even where its travel is given.
+                    if design.mech_joints[k].kind == MechKind::Slide && on_a_loop(graph, i) {
+                        return true;
+                    }
+                    let moving = k == j
                         || crate::path_rail::seat::is_rolled(graph, k)
                         || !train.is_still(k)
-                        || loops(k, i)
+                        || loops(k, i);
+                    if moving {
+                        if let Some(spin) = train.spin(design, k) {
+                            steps.push((e, spin));
+                        }
+                    }
+                    moving
                 })
             })
             .collect();
@@ -756,10 +783,9 @@ impl<'a> PathSweep<'a> {
             Some((rail, frames(e)?, [(track, true), (carriage, false)]))
         });
         // The pivots whose turn the drive bounds, and every body that hangs on such ones only.
-        let spins = graph.edges.iter().zip(&moves).filter(|(_, m)| **m);
-        let spins: Vec<(usize, usize, Spin, Transform)> = spins
-            .filter_map(|(e, _)| {
-                let spin = train.spin(design, joint(e)?)?;
+        let spins: Vec<(usize, usize, Spin, Transform)> = steps
+            .into_iter()
+            .filter_map(|(e, spin)| {
                 let (a, b) = frames(e)?;
                 let axis = if spin.stroke.is_some() { b } else { a };
                 Some((body[e.a], body[e.b], spin, axis))
@@ -816,7 +842,9 @@ impl<'a> PathSweep<'a> {
             out
         });
         out.geared = path_rail(design, j).is_none() || !graph.gears.is_empty();
-        out.tied = train.tied(graph);
+        out.tied = train.tied(design, graph, |k| {
+            edge_of(k).is_some_and(|e| out.bounds(e.a, e.b))
+        });
         out.unread = out.driven.is_none() && path_rail(design, j).is_some();
         for (e, moves) in graph.edges.iter().zip(&moves) {
             let Some((k, rail)) = joint(e)
@@ -994,7 +1022,7 @@ impl<'a> PathSweep<'a> {
             || self.open && !self.bounds(m, other) && self.body.get(m) != self.body.get(other)
     }
 
-    /// Whether a pivot between `m` and `other` turns with gears that a loop drives ([`Tied`]).
+    /// Whether a train joint between `m` and `other` has no bound ([`Tied`]).
     pub(super) fn is_tied(&self, m: usize, other: usize) -> bool {
         let hangs = |on: &Vec<bool>| on.get(m) != on.get(other);
         !self.tied.joints.is_empty()
@@ -1005,6 +1033,11 @@ impl<'a> PathSweep<'a> {
 
     /// Why no pair that [`PathSweep::is_tied`] is certified, if there is one.
     pub(super) fn tied(&self) -> Option<String> {
+        if let Some((j, form)) = self.tied.carriage {
+            return Some(format!(
+                "the train drives `{form}` #{j}, but its travel between samples is not bounded. The carriage may reverse between two poses"
+            ));
+        }
         let joint = self.tied.joints.first()?;
         Some(format!(
             "pivot #{joint} turns with gears that a loop of the mechanism drives, and how far a loop turns them \
@@ -2066,11 +2099,7 @@ fn main() {
         assert_eq!(at(&fine), None);
     }
 
-    // Value: protects=the sweep of a plain rail takes samples for the pinion that it rolls; fails_when=a long rail with a
-    // small pinion is sampled as if nothing turned; why_new=only a machine with a `gear_drive` was asked; seam=fastest
-    #[test]
-    fn a_pinion_beside_a_plain_rail_counts_as_a_gear_of_its_sweep() {
-        let source = "
+    const BESIDE: &str = "
 struct Seat { d: Length }
 fn main() { process fdm; emit machine(); }
 fn machine() -> Part {
@@ -2087,10 +2116,62 @@ fn machine() -> Part {
     rack_drive(base, pinion);
     return assembly(base, sled, pinion);
 }";
-        let d = crate::motion_check::tests::design_of(source);
+
+    // Value: protects=the sweep of a plain rail takes samples for the pinion that it rolls; fails_when=a long rail with a
+    // small pinion is sampled as if nothing turned; why_new=only a machine with a `gear_drive` was asked; seam=fastest
+    #[test]
+    fn a_pinion_beside_a_plain_rail_counts_as_a_gear_of_its_sweep() {
+        let d = crate::motion_check::tests::design_of(BESIDE);
         let graph = crate::assembly::build_graph(&d);
         // (One mm of way is one mm of its pitch circle, 5 mm from the axis, and a straight way turns no frame.)
         let run = fastest(&d, &graph, 0).run;
         assert!((run - 0.2).abs() < 1e-12, "{run}");
+    }
+
+    #[test]
+    fn a_slide_on_a_loop_has_no_pure_translation_bound() {
+        let src = BESIDE.replace("rail(provide", "slide(provide").replace(
+            "    rack_drive(base, pinion);",
+            "    let second = move(mark, 0mm, -20mm, 0mm);
+    slide(provide(base.other, Seat { d: 4mm }, second), provide(sled.other, Seat { d: 4.6mm }, second), -15mm, 15mm);
+    rack_drive(base, pinion);",
+        );
+        let d = design_of(&src);
+        let g = build_graph(&d);
+        let (base, coords) = posed(&d, &g, &[]);
+        let boxes = vec![block([-10.0; 3], [10.0; 3]); g.parts.len()];
+        for driver in [0, 1] {
+            let path = PathSweep::of_mechanism(
+                &d,
+                &g,
+                (&base, &boxes),
+                &coords,
+                (driver, &[driver]),
+                &|k| k == driver,
+                false,
+            );
+            assert!(!path.bounds(1, 0), "slide #{driver}");
+            assert!(path.between(1, 0, path.span(0.0, 1.0).as_ref()).is_none());
+        }
+    }
+
+    include!("../../tests/fixtures/two_rack_follower.rs");
+
+    #[test]
+    fn a_curved_follower_of_two_racks_has_no_bound_for_its_flag_either() {
+        let d = design_of(&two_rack_follower());
+        let g = build_graph(&d);
+        let (base, coords) = posed(&d, &g, &[]);
+        let boxes = vec![block([-30.0; 3], [30.0; 3]); g.parts.len()];
+        let train = Turned::of(&d, &g, (0, &[0]), &|_| false, false);
+        let follower = train.walk.coupling(6).expect("output rail");
+        assert_eq!(follower.racks.iter().filter(|r| r.rail == 0).count(), 2);
+        let path = PathSweep::of_train(&d, &g, (&base, &boxes), &coords, &train, &|_, _| false);
+        for m in [7, 8] {
+            assert!(!path.bounds(m, 0));
+            assert!(path.may_move(m, 0) && path.is_tied(m, 0), "member {m}");
+        }
+        assert!(!path.is_tied(7, 8) && !path.is_tied(0, 1));
+        assert!(path.tied().expect("unbounded").contains("rail_along"));
     }
 }

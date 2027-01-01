@@ -240,7 +240,7 @@ fn miter_drive(teeth: u32, trim: Option<f64>, a: &str, b: &str, travel: f64) -> 
     // At 45° the back of the blank stands at z = teeth/2 + 1.25/sqrt(2),
     // the front at that height times (1 - width/R). Leave about 0.02 mm on each end.
     let (width, lo, hi) = if teeth == 8 {
-        (2, 3.14, 4.90)
+        (2, 3.135, 4.90)
     } else {
         (4, 6.76, 9.90)
     };
@@ -392,4 +392,24 @@ fn bevel_ratio_is_measured_after_dressing() {
         "{:?}",
         too_short.teeth
     );
+}
+
+include!("../../datum-core/tests/fixtures/two_rack_follower.rs");
+
+#[test]
+fn a_curved_follower_of_two_racks_cannot_pass_on_poses_alone() {
+    let report = motion_of(&two_rack_follower());
+    let sweep = report
+        .sweeps
+        .iter()
+        .find(|s| s.joint == 0)
+        .expect("input rail");
+    let pair = |a, b| sweep.pairs.iter().find(|p| (p.a, p.b) == (a, b));
+    for (a, b) in [(0, 7), (0, 8), (1, 7), (4, 7)] {
+        let p = pair(a, b).unwrap_or_else(|| panic!("missing pair {a}/{b}"));
+        assert_eq!(p.status, Status::Indeterminate, "{p:?}");
+        assert!(!p.certified && p.detail.contains("rail_along"), "{p:?}");
+    }
+    assert!(pair(7, 8).is_none());
+    assert!(!sweep.others_apart);
 }

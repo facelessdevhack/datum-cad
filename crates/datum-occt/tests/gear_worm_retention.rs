@@ -64,8 +64,12 @@ fn a_wheel_is_held_over_the_angles_that_its_worm_gives_it() {
     // degrees of the wheel.
     let half_a_turn = [", -180deg, 180deg", ""];
     assert!(wheel_is_held(0.5, half_a_turn));
-    assert!(!wheel_is_held(0.5, ["", ", -60deg, 60deg"]));
-    assert!(!wheel_is_held(0.5, ["", ""]));
     // The teeth touch within 0.24 mm of the middle of the wheel's 4 mm: it is out of the thread after 1.8 mm, and turns freely.
     assert!(!wheel_is_held(3.0, half_a_turn));
+}
+
+#[test]
+fn a_wheel_that_turns_past_its_roof_is_not_held() {
+    assert!(!wheel_is_held(0.5, ["", ", -60deg, 60deg"]));
+    assert!(!wheel_is_held(0.5, ["", ""]));
 }
