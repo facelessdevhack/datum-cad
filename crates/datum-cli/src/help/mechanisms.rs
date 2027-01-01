@@ -3,7 +3,7 @@ pub const ADVICE: &[(&[&str], &str)] = &[
     (&["pin slot", "slot joint", "slot"],
         "Import std/links and call `links::pin_slot` with the slot, pin and two travel limits.\nIts `link` holds only across the slot. Use `assume` with a reason for an external hold."),
     (&["cam", "cam follower"],
-        "Use `pivot` for the cam and `rail` for the follower. Give `couple` a table of angle and lift pairs.\nThe table prescribes the motion. Surface contact is assumed."),
+        "Use `pivot` for the cam and `rail` for the follower. Give `couple` a table of angle and lift pairs, or a function of the angle.\nThat prescribes the motion. Surface contact is assumed. See examples/cam_follower.datum."),
     (&["Geneva"],
         "Mount both wheels with `pivot`. Use `couple` with a table of angles for the indexing stroke and dwell. See examples/geneva.datum."),
     (&["ratchet"],

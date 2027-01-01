@@ -1257,6 +1257,24 @@ impl Model<'_> {
         v + FD != v && v - FD != v
     }
 
+    /// The refusal where a `couple` passes force on through a function that has a corner at `x`.
+    fn corner(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Diagnostic> {
+        let q = self.expand(base, x)?;
+        let law = (self.design.couples).get(self.walk.without_slope(self.design, &q)?)?;
+        let [leader, follower] = &law.names;
+        let why = format!(
+            "the function that ties {follower} to {leader} has a corner at this position, so the force through it \
+             is not one number. Put `at` beside the corner, or give the `couple` a table: its corners have an \
+             effort from either side"
+        );
+        let label = Label::new(self.span, "statics declared here");
+        Some(
+            Diagnostic::error(why, law.span)
+                .with_code("E0841")
+                .with_label(label),
+        )
+    }
+
     /// How every joint coordinate changes at `x` along `axis` of the unknowns.
     fn rates_along(&self, base: &[Vec<f64>], x: &[f64], axis: &[f64]) -> Option<Vec<Vec<f64>>> {
         let q = self.expand(base, x)?;
@@ -1754,9 +1772,10 @@ impl Model<'_> {
         let sample = self
             .sample(&base, &x)
             .ok_or_else(|| fail("the closed seed pose could not be evaluated"))?;
-        let seed_diff = self
-            .difference(&base, &x, &sample)
-            .ok_or_else(|| fail("the closed seed derivatives could not be evaluated"))?;
+        let seed_diff = self.difference(&base, &x, &sample).ok_or_else(|| {
+            let corner = self.corner(&base, &x);
+            corner.unwrap_or_else(|| fail("the closed seed derivatives could not be evaluated"))
+        })?;
         let seed_x = x.clone();
         self.check_couples(&seed_diff, &sample)?;
         let equality_rank = seed_diff.equality_basis().rank();

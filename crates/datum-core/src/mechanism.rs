@@ -1555,6 +1555,17 @@ impl StaticsWalk {
         Some((rates, jumps))
     }
 
+    /// The `couple` whose law has no one slope at the pose `q` on either side: a function with a corner there.
+    pub fn without_slope(&self, design: &Design, q: &[Vec<f64>]) -> Option<usize> {
+        self.walk.couplings.iter().find_map(|c| {
+            let (i, leader) = c.prescribed?;
+            let law = &design.couples.get(i)?.law;
+            law.derivative(*leader.get(q)?, false)
+                .is_none()
+                .then_some(i)
+        })
+    }
+
     /// How far along `direction` of the independent coordinates, whose train turns at `rates` with it, the pose `q` can go
     /// before a law or a rack ends, at most `most`.
     pub fn room(&self, design: &Design, q: &[Vec<f64>], rates: &[Vec<f64>], most: f64) -> f64 {

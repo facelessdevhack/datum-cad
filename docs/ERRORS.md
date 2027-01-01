@@ -3842,6 +3842,7 @@ Statics carries a load through gears, racks and `couple`s by virtual work: a for
 a follower counts with the rate at which its drive moves it, the slope of the ratio,
 table or function at that position. A load can go through several of them in a row. At a
 corner of a table or a joint of a path there are two answers, one from either side.
+At a corner of a function the force is unknown and refused.
 It refuses a linkage loop that constrains a gear or rack joint, a `couple` with a motion
 that closes a loop, and an extra hold on a follower. A second
 coaxial pivot or round slide between the same rigid bodies leaves the shaft

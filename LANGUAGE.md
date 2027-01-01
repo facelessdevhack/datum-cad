@@ -4174,7 +4174,8 @@ Ratios, tables and functions transmit effort by virtual work. Multiply the load
 by the signed slope at each stage. A 100 N opposing load on the lift above needs
 1 N·m at 90° and no drive torque at zero. Following the lift with a table of slope 2
 and a ratio of −½ reverses that torque to −1 N·m. At a table knot the force has one
-value from each side, and a requirement must hold for both.
+value from each side, and a requirement must hold for both. At a corner of a function
+statics refuses (`E0841`).
 Gears and racks before or after the couple pass the load on in the same way: 100 N on a
 nut of 8 mm per turn needs 0.127 N·m on its screw, and 0.0637 N·m on a shaft that turns
 twice as fast and drives the screw through a `gear_drive`. Friction and self-locking do

@@ -909,6 +909,20 @@ fn a_corner_of_a_table_has_an_effort_from_either_side() {
 }
 
 #[test]
+fn a_corner_of_a_function_has_no_effort_and_says_so() {
+    let source = geared_screw("bent", ", 0deg");
+    let source = format!(
+        "fn bent(a: Angle) -> Length {{ return max(a * (2mm / 90deg), a * (6mm / 90deg)); }} {source}"
+    );
+    reject(&source, "E0841", &["corner", "screw", "travel"]);
+    // Beside it the force is known: the steep side is up, where the fast shaft turns back.
+    let source = source.replace("180deg, 0deg", "180deg, -1rad");
+    let got = effort_of(&source, 1, -1.0).value().expect("unique");
+    let want = -100.0 * 6.0 / std::f64::consts::FRAC_PI_2 / 2.0;
+    assert!((got - want).abs() < 1e-3, "{got} N mm");
+}
+
+#[test]
 fn the_sweep_of_a_geared_couple_bounds_the_nut() {
     let source = geared_screw("8mm / 360deg", "").replace(
         "load(provide(nut.tip, Fit { d: 1mm }, mark), (0N, 0N, -100N));",

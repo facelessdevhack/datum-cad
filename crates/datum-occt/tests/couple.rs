@@ -180,3 +180,47 @@ fn review_earlier_pulse_precedes_broad_rise() {
         "{p:?}"
     );
 }
+
+/// A nut that a screw behind a 2:1 gear pair throws up 2 mm within one degree of the screw, under a wall `gap` above it.
+fn thrown_nut(gap: f64) -> MotionReport {
+    let wall = 34.0 + gap;
+    sweep(&format!(
+        "struct Fit {{ d: Length }}
+         fn main() {{ process fdm;
+            let pin0 = cylinder(4mm, 30mm, datum_z());
+            let pin1 = move(cylinder(4mm, 30mm, datum_z()), 30.1mm, 0mm, 0mm);
+            let post = move(box(4mm, 4mm, 60mm), 70mm, 0mm, 0mm);
+            let wall = move(box(6mm, 6mm, 5mm), 70mm, 10mm, {wall}mm);
+            let frame = fuse(box(200mm, 40mm, 5mm), pin0, pin1, post, wall);
+            let mark = move(cylinder(4mm, 60mm, datum_z()), 70mm, 0mm, 0mm);
+            let slow = cut(move(spur_gear(1mm, 40, 20deg, 6mm), 0mm, 0mm, 10mm), cylinder(4.6mm, 30mm, datum_z()));
+            let fast = cut(move(rotate(spur_gear(1mm, 20, 20deg, 6mm), 0, 0, 1, 9deg), 30.1mm, 0mm, 10mm),
+                           move(cylinder(4.6mm, 30mm, datum_z()), 30.1mm, 0mm, 0mm));
+            let nut = cut(move(box(16mm, 30mm, 4mm), 70mm, 0mm, 30mm), move(box(4.6mm, 4.6mm, 60mm), 70mm, 0mm, 0mm));
+            let screw = pivot(provide(frame.p0, Fit {{ d: 4mm }}, pin0), provide(slow.bore, Fit {{ d: 4.6mm }}, pin0));
+            pivot(provide(frame.p1, Fit {{ d: 4mm }}, pin1), provide(fast.bore, Fit {{ d: 4.6mm }}, pin1), -180deg, 180deg);
+            gear_drive(slow, fast);
+            let travel = rail(provide(frame.way, Fit {{ d: 4mm }}, mark), provide(nut.way, Fit {{ d: 4.6mm }}, mark), 0mm, 2mm);
+            couple(screw, travel, [(-90deg, 0mm), (40deg, 0mm), (40.5deg, 2mm), (41deg, 0mm), (90deg, 0mm)]);
+            emit assembly(frame, slow, fast, nut); }}"
+    ))
+}
+
+#[test]
+fn a_short_stroke_behind_gears_hits_the_wall_between_samples() {
+    let nut = |r: &MotionReport| {
+        let pairs = r.sweeps.iter().flat_map(|s| &s.pairs);
+        pairs
+            .into_iter()
+            .find(|p| p.a == 0 && p.b == 3)
+            .cloned()
+            .expect("frame and nut")
+    };
+    let hit = thrown_nut(1.5);
+    assert_eq!(hit.status(), Status::Fail, "{hit:?}");
+    // 1.5 of 2 mm: 0.125° of the screw beside its peak at 40.5°, 0.25° of the fast shaft, which turns the other way.
+    let at = nut(&hit).at.expect("a place").to_degrees();
+    assert!((at + 81.0).abs() <= 0.25 + 0.02, "{at}");
+    let clear = nut(&thrown_nut(2.5));
+    assert!(clear.status == Status::Pass && clear.certified, "{clear:?}");
+}
