@@ -139,6 +139,7 @@ impl Removal {
         (!self.bench.is_empty()).then(|| Subassembly {
             members: std::iter::once(self.base).chain(members).collect(),
             axis: [0.0; 3],
+            ..Default::default()
         })
     }
 }

@@ -270,7 +270,11 @@ fn design_sha(design: &Design) -> String {
         design.union_names,
         design.spread_names,
         design.check_view,
-        design.view_subset
+        (
+            &design.view_subset,
+            design.order_policy,
+            &design.assembly_sources
+        )
     );
     hex(&h.0.finalize())
 }
@@ -404,6 +408,20 @@ impl<T: Outcome> Outcome for (T, Vec<Way>) {
         let verdict = T::decode(r.bytes()?)?;
         let ways = serde_json::from_slice(r.bytes()?).ok()?;
         r.0.is_empty().then_some((verdict, ways))
+    }
+}
+
+/// An assembly verdict and its open points.
+impl Outcome for (ExitCode, Vec<String>) {
+    fn encode(&self) -> Option<Vec<u8>> {
+        let mut bytes = self.0.encode()?;
+        bytes.extend(serde_json::to_vec(&self.1).ok()?);
+        Some(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let (code, points) = bytes.split_first()?;
+        Some((ExitCode::from(*code), serde_json::from_slice(points).ok()?))
     }
 }
 
