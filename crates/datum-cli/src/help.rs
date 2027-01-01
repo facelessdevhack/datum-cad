@@ -518,9 +518,7 @@ fn builtins() -> String {
         let section = same.clone().next_back()?.section;
         same.find(|f| f.section == section).map(|f| f.table)
     };
-    let mut out = String::from(
-        "Every builtin, by section of LANGUAGE.md. More: `datum help cylinder`, `datum help 8.1`.\n",
-    );
+    let mut out = String::from("datum help <name or section>\n");
     let mut under = "";
     for form in &forms {
         if home(head(&form.signature)) != Some(form.table) {
@@ -528,7 +526,16 @@ fn builtins() -> String {
         }
         if form.section != under {
             under = form.section;
-            out += &format!("\n{under}\n");
+            let title = if under.len() < 20 {
+                under.to_owned()
+            } else {
+                under
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            out += &format!("\n{title}\n");
         }
         out += &form.signature;
         if let Some(returns) = form.returns {
@@ -796,7 +803,17 @@ mod tests {
         let mut rows: Vec<&str> = (LANGUAGE.blocks().iter())
             .filter(|b| b.kind == Kind::Row && b.section == "9. Contracts and connectors")
             .flat_map(Block::subjects)
-            .filter(|name| !["Form", "ensure", "obligation", "provide", "require"].contains(name))
+            .filter(|name| {
+                ![
+                    "Form",
+                    "always",
+                    "ensure",
+                    "obligation",
+                    "provide",
+                    "require",
+                ]
+                .contains(name)
+            })
             .collect();
         rows.sort_unstable();
         rows.dedup();

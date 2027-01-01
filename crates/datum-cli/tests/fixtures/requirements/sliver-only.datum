@@ -1,0 +1,11 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let base = move(box(2mm, 2mm, 2mm), 1.99999mm, 0mm, 2.45mm);
+    let car = box(2mm, 2mm, 2mm);
+    let shaft = cylinder(1mm, 1mm, datum_z());
+    rail(provide(base.guide, Fit {d:1mm}, shaft),
+         provide(car.hub, Fit {d:1.6mm}, shaft), 0mm, 0.5mm, 0mm);
+    obligation(always(clearance(car, base) >= 0mm), fdm);
+    emit assembly(base, car);
+}

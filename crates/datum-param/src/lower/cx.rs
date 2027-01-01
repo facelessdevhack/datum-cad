@@ -959,7 +959,7 @@ fn import_dependent_shapes(design: &Design) -> Vec<bool> {
     // may recompose its geometry from other views' placed members.
     if design.check_view
         || design.obligations.iter().any(|o| {
-            o.predicate.as_ref().is_some_and(|p| {
+            o.measurements().any(|p| {
                 matches!(
                     design.shapes.get(p.a.0).map(|s| &s.kind),
                     Some(ShapeKind::PocketToFit { .. } | ShapeKind::InsertionBevel { .. })
