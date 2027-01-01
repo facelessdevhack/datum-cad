@@ -247,6 +247,16 @@ fn the_first_seat_cannot_be_pushed_back_out() {
 }
 
 #[test]
+fn the_search_does_not_ask_for_the_first_seats_support() {
+    let src = include_str!("../../datum-cli/tests/fixtures/twin_lid.datum").replace(
+        "let base = fuse(base, move(box(62mm, 40mm, 2mm), 0mm, -10mm, -2mm));",
+        "",
+    );
+    let (order, text) = check(&src);
+    assert!(order.is_ordered(), "{text}");
+}
+
+#[test]
 fn stated_twin_lid_is_released_once_after_the_clamp() {
     let (order, text) = check(&twin_lid());
     assert!(order.is_ordered(), "{text}");
