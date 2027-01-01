@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A chain can go in before its cover. Later parts must clear the closed chain.
 - The order found by datum assembly now includes named spring sites and link lists.
 - Datum explains when a bench group would have to carry a loaded spring or a chain whose movement it cannot check.
-- Spring checks include support under the first seat, seating order and the hold needed while a bolt goes in.
+- Spring checks include the seating order and the hold needed while a bolt goes in; with `steps:` also the support under the first seat.
 
 ## [0.57.0.0] - 2027-01-01
 
