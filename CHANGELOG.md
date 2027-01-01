@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.55.0.0] - 2027-01-01
+## [0.57.0.0] - 2027-01-01
 
 ### Changed
 
@@ -20,6 +20,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **If you have printed gears already:** module, tooth count, pressure angle, tip and root radius of outer gears are
   unchanged. Ring tips printed before stand 0.13 modules farther in (60 teeth) than the new design; a new planet
   beside an old ring was not checked. Print both again.
+
+## [0.55.0.0] - 2027-01-01
+
+### Added
+
+- An `obligation` can calculate with several measurements of clearance, interference, volume, mass and weight,
+  for example `volume(a) / volume(b) >= 1.5`. Each measurement keeps its own error band, and `--json` lists them
+  with the bounds of the result.
+- `always(…)` asks a requirement over the whole motion, also against fixed `reference(…)` walls outside the
+  machine. The report says whether the gap is proven or only tested at the positions, and names the combinations
+  of drives that were not covered.
+
+## [0.54.0.0] - 2027-01-01
+
+### Added
+
+- You can give `assembly` a mounting order with `steps: [...]` and describe a route with `way(...)`. datum checks the route from outside and names the step and leg of a measured obstruction.
+- Bench groups carry their fastenings with them. A printed screw starts its approach at the thread entry angle.
+- `datum assembly --no-order`: the search is skipped, and skipped checks stay visible even if another check fails.
+
+### Changed
+
+- `datum assembly` still searches by default. After an order it found, it prints a `steps: [...]` line you can paste. A function you wrote called `way` keeps its meaning.
 
 ## [0.52.0.0] - 2026-12-31
 

@@ -74,16 +74,34 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
   the loop closed, not stretched out flat.
 - **Play:** draw it: in FDM a bore 0.6 mm wider than its pin (`W0770`), the pin in its middle. **Springs:** `datum help 9.6`.
 
+## Give the mounting order
+
+In the lift above you can use `assembly(base, steps: [table, cap])`. Give the base once,
+then each member in the order you put it on. For a corner, write
+`way(table, (0mm, 20mm, 0mm), (0mm, 0mm, -40mm))` as one entry. The first leg starts
+outside the machine. The last reaches the seat or the start of the joint's own motion.
+
+An assembly inside the list goes together on the bench and goes in as a unit.
+See [stated_steps.datum](../examples/stated_steps.datum). For a machine with springs or
+a chain, leave out `steps:`. The search runs by default. `datum assembly --no-order` can
+skip an unstated order when no joint needs that proof. Read the `NOT CHECKED` lines.
+
 ## Say what it must do
 
-`obligation(<one measurement> <= <value>, fdm)`, also `<`, `>=`, `>`:
+`obligation(<measurement or calculation> <= <value>, fdm)`, also `<`, `>=`, `>`:
 
 | Measurement | Holds |
 | --- | --- |
 | `point_distance(goal, tip, (guide, hub, 33mm))` | where the drive stands at 33 mm; without that: always |
 | `frame_angle(goal, tip)` · `backtrack(from, to, tip)` | always: how far it turns · goes back (`datum help 9.8`) |
-| `clearance(a, b)` | ONLY as built; the `gap:` line under it tells the way |
+| `clearance(a, b)` | as built. Wrap the comparison in `always(…)` for the whole motion |
 
+- **Motion envelope.** To stay inside a space, make its walls with `reference(cut(outside, inside))`
+  and ask `obligation(always(clearance(table, walls) >= 0mm), fdm);`. Contact is allowed. Overlap fails at
+  the reported drive position. Walls left outside the emitted assembly stand still for this check.
+  The sweep bounds the gap to them between samples, and the mounting order leaves them out. A calculation
+  with several gaps is TESTED at the measured positions. Several independent
+  drives leave positions where they move together open (LANGUAGE.md §9.7).
 - **Keep-out:** a `reference(…)`, `attach`ed to the ground or to the part it travels with. For a gap all the way draw it that much
   larger, not a second one round it: two may not overlap. If it closes the machine in, add `place(room);`, else no part gets in.
 - **Force:** `drive_force(guide, hub)`, `drive_torque(axle, hub)` against `load(tip, (0N, 0N, -5N));`, signed: ask `<= 6N` and
@@ -106,7 +124,7 @@ The calculation gives no credit for a self-locking worm.
 collision, nothing in a keep-out (`certified clear`: nor between the samples), what can move, nothing slides off, a mounting order
 with room for the tool.
 
-Do not filter out the `gap:` lines. Only they say how near parts come on the whole way:
+For an ordinary clearance requirement, the `gap:` lines say how near parts come on the whole way.
 
 ```
 PASS: clearance(table, lamp) >= 1mm — measured clearance 34.5mm

@@ -1,0 +1,20 @@
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let m = cylinder(1mm, 1mm, z);
+    // The upper half with a T-slot in its lower side, open towards +X.
+    let slot = fuse(move(box(41mm, 10.4mm, 5.2mm), 10mm, 14.8mm, 9.8mm), move(box(41mm, 5.4mm, 6mm), 10mm, 17.3mm, 5mm));
+    let upper = cut(move(box(50mm, 40mm, 15mm), 0mm, 0mm, 5mm), slot);
+    // The lower half: a floor with a wall at both ends, one of them before the slot's mouth.
+    let wall = box(8mm, 40mm, 30mm);
+    let lower = fuse(move(box(76mm, 40mm, 5mm), -13mm, 0mm, 0mm), move(wall, 52mm, 0mm, 0mm), move(wall, -13mm, 0mm, 0mm));
+    let on = move(m, 5mm, 5mm, 5mm);
+    glue(provide(lower.on, Seat { d: 1mm }, on), provide(upper.on, Seat { d: 1mm }, on));
+    // The runner: 30 mm long, and it has to go 40 mm to be out.
+    let runner = fuse(move(box(30mm, 10mm, 4.8mm), 10.2mm, 15mm, 10mm), move(box(30mm, 5mm, 4mm), 10.2mm, 17.5mm, 6.2mm));
+    let along = move(rotate(cylinder(1mm, 30mm, z), 0, 1, 0, 90deg), 10.2mm, 20mm, 12mm);
+    rail(provide(upper.slot, Seat { d: 1mm }, along), provide(runner.end, Seat { d: 1mm }, along), 0mm, 1mm);
+    let unit = assembly(upper, steps: [way(runner, (-40mm, 0mm, 0mm))]);
+    emit assembly(lower, steps: [way(unit, (0mm, 0mm, -40mm))]);
+}

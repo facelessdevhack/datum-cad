@@ -1580,7 +1580,8 @@ All take **positional arguments only**.
 | `printed_thread_hole_iso(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
-| `assembly(a, …)` | variadic `Part`, **min 1** | `Part`, the machine: the first member is the ground, every other one is placed and held by connectors, or it is loose: `emit assembly(base, table, cap);` (§9.5) |
+| `assembly(a, …)` | variadic `Part`, **min 1**, or `assembly(base, steps: [...])` | `Part`. The first member is the ground. Connectors place and hold the others (§9.5). |
+| `way(part, leg, …)` | one `Part`, 1 to 32 legs | One entry of an assembly's `steps:` list (§9.5). |
 
 - `cylinder`'s first argument is a **diameter**, not a radius. Diameter and height must be
   **positive**, and so must the diameter of a `bore_hole` (else `E0422`).
@@ -2441,7 +2442,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | the sum of the pitch radii (also of a `worm` and its wheel, whose shafts cross), for a `ring_gear` and the gear inside it their difference; `E0312` if there is none |
-| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: of that `datum assembly` proves that nothing collides, and the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
+| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** unless wrapped in `always` (§9.7). In `datum assembly` the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³), what the solids of one part share counted once; an assembly sums its parts — same restriction as `clearance` (`E0313`) |
@@ -2728,7 +2729,8 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`, or where a part is: `point_distance`, `frame_angle`, `backtrack`, §9.8) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a post-build comparison under `process`. Use `+ - * /` with measurements and numbers on either side (§9.7), or compare one FEM, spring, effort or position measurement with a value (§9.2, §9.6, §9.8). A constant can be any numeric expression, including a module-qualified call like `core::chain_hold()`. |
+| `always(pred)` | 1 | `Bool` | the entire first argument of `obligation`. Check the comparison through the motion of the emitted machine, e.g. `obligation(always(clearance(table, walls) >= 0mm), fdm);` (§9.7, `E0655`). |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces: a gear mesh, a shaft in a bore (stays free to turn and to slide) or face on face (stays free to shift and to turn), so by itself it leaves the part loose; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener[, washer][, nut])` | 3–5 | `Face`, `Face`, `StandardPart`[, `StandardPart`[, `StandardPart`]] | joins two provided interfaces. After a cap screw, in any order: a `plain_washer` under its head, and a `hex_nut` or a `thread_insert` that it is put into, of the same size. One bolt leaves the spin about its axis free: a part is held by two. |
@@ -4035,6 +4037,33 @@ links are checked against the structure, not against each other.
 
 ### 9.5 Mechanism assemblies — printed screws, pivots, slides, rests, poses
 
+**Stating the mounting order with `steps:` and `way`.** Use `assembly(base, steps: [post, head, way(slider, (0mm, 0mm, -60mm), (0mm, 20mm, 0mm))])`
+to check a particular order. Give one base, then just this named argument. Give each member once.
+The nonempty list accepts solids, parts, nested assemblies and `..parts` to spread a list.
+A list of parts can also come from an expression such as `steps: parts`. Write `way` directly
+in a literal step list. A module defining its own `fn way` keeps that function, including in
+step lists. To use the built-in route in that module, rename the function.
+An order belongs to its assembly even when the parts are listed again in another frame.
+An order outside every emitted machine is an error (E0617).
+Names and exports follow the same rules as `assembly(base, post, head, slider)`.
+
+A leg is a nonzero translation `(dx, dy, dz)` or a translation with a turn
+`((dx, dy, dz), (rx, ry, rz))`, three lengths and three angles. All must be finite.
+Write 1 to 32 legs in the order of insertion, ending at the seat. The example lowers
+the slider first and pushes it 20 mm along +Y. Displacements are in the assembly frame.
+The three angles turn around X, then Y, then Z about the centre of the moving bounding box.
+Each orientation interval uses the shortest arc. The first leg extends outwards until the
+moving bodies clear the whole machine. A joint finishes the insertion from where its
+parts first engage. For a printed screw, the approach ends at the orientation where its
+thread begins to mesh. A keyed part turns into its seat after the straight push.
+
+An entry without `way` uses its straight joint directions. A nested assembly is built separately
+on the bench before it moves in as one body, including its bought parts and internal fastenings.
+A later step has to clear all of these. Other bolts and washers go in when their parts are in
+place, later if necessary for clearance. Springs and chains still require an unstated order.
+A failure of this order leaves other orders possible. See [the example](examples/stated_steps.datum).
+
+
 A MACHINE is written as parts in their own frames joined by connectors and composed with
 `assembly(...)` — never as solids moved into place and `union`ed (that only gets the clearances
 someone thought to write down). `datum assembly` then places every part, proves it held, proves
@@ -5104,6 +5133,37 @@ fn main() { process fdm; emit hinged_clip(); }
 
 ### 9.7 What an obligation is measured on
 
+Compare two expressions using `<`, `<=`, `>`, `>=` or `==`. Both sides can combine `clearance`, `interference`,
+`volume`, `mass` and `weight` with numbers and `+ - * /`. Name the shapes first. The ordinary rules for units
+apply. A bare integer `0` compared with a calculation takes its unit. For example,
+`obligation(clearance(a, b) + clearance(b, c) <= 5mm, fdm);` limits the sum of two gaps.
+
+Each measurement uses the geometry and uncertainty of its own check. For instance, adding 1 mm to
+both sides of a lower clearance limit still checks the turn envelope of a screwed part. Expressions
+without measurements evaluate as usual, so `0mm + 0mm` is exactly `0mm`. Arithmetic with measurements
+rounds the ends of the possible range outwards. A comparison passes or fails only if every possible
+value gives that answer. Overlapping bands, even for `==`, leave it INDETERMINATE. A divisor whose
+range includes zero always leaves it INDETERMINATE. The existing limit rules for a single measurement
+and a constant still apply.
+
+**Over the motion.** Wrap the whole comparison in `always(…)`. A machine without a drive has one
+pose. One measurement also decides the gap of parts fixed to each other. A member has zero clearance
+to itself, including when one side names a group containing the other side.
+
+A lower limit such as `obligation(always(clearance(table, lamp) >= 1mm), fdm);` is PROVEN when
+every moving pair is covered over the whole range. The lower bound must clear the same uncertainty
+band as a measured gap. A smaller gap seen along the way fails with the drive position. At a zero
+limit contact is allowed and overlap fails. Uncertain overlap, missing positions or an insufficient
+bound leave the requirement INDETERMINATE. A minimum cannot prove an upper limit.
+
+For other calculations each sweep sample is checked, including the additional positions measured
+between the original samples. The first violation names the drive and position. A pass is TESTED.
+Independent drives are swept one at a time with the others parked. Combinations of drives remain an
+open point even if one of the individual sweeps leaves a limit undecided. `datum verify` and
+`datum assembly` list open points even with `--brief`. The JSON check includes the measurements
+in source order and the ranges of the two expressions, `result_range` and `limit_range` (§9.7,
+[CLI.md](docs/CLI.md)).
+
 An obligation speaks about what is emitted, and nothing else that stands in the source changes a
 verdict. An operand is measured where the emitted deliverables place it, and how much that says depends on
 what they hold of it:
@@ -5216,7 +5276,7 @@ every part is held against every tray for what a part too near violates (`interf
 themselves FAILS whatever stands beside them, and `== x` has to hold of them, too. If one tray sees the others at
 more than 2048 places, the first three are INDETERMINATE unless one tray fails them. (Where a connector places something, nothing says how
 a seated part stands to another body.)
-In a machine that moves (§9.5) a `clearance` or `interference` between its parts is measured in
+Without `always`, a `clearance` or `interference` between the parts of a moving machine (§9.5) is measured in
 the built position, and the line says which: `; as built, with rail #0 at 0.000mm`. `datum verify`
 ends with `NOT CHECKED: the motion of …` for every drive it did not take through its range; `datum
 assembly` does that.

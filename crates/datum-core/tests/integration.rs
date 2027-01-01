@@ -200,12 +200,12 @@ fn shipped_pass_and_interference_examples_compile_and_carry_predicates() {
 }
 
 #[test]
-fn indeterminate_example_compiles_with_an_unmeasurable_obligation() {
+fn indeterminate_example_compiles_with_an_undecidable_obligation() {
     // BUG D1 fixture guard: the shipped `indeterminate_obligation.datum` must
-    // COMPILE (so geometry builds + exports) yet carry an obligation with NO
-    // structured predicate — the metric-vs-metric form the discharge engine cannot
-    // measure, so it reports INDETERMINATE and the CLI exits 3. (The CLI test asserts
-    // the exit code; this asserts the IR shape the fixture relies on.)
+    // COMPILE (so geometry builds + exports) yet carry an obligation that compares a
+    // measurement with itself, so the two error bands overlap, it reports
+    // INDETERMINATE and the CLI exits 3. (The CLI test asserts the exit code; this
+    // asserts the IR shape the fixture relies on.)
     let r = compile_example("indeterminate_obligation.datum");
     assert!(
         r.accepted(),
@@ -214,10 +214,11 @@ fn indeterminate_example_compiles_with_an_unmeasurable_obligation() {
     );
     let design = r.design.expect("IR");
     assert_eq!(design.obligations.len(), 1, "one obligation");
-    assert!(
-        design.obligations[0].predicate.is_none(),
-        "the metric-vs-metric obligation must have NO structured predicate, so it \
-         discharges INDETERMINATE (never a silent pass)"
+    let calculation = design.obligations[0].calculation.as_ref();
+    assert_eq!(
+        calculation.map(|c| c.calls.len()),
+        Some(2),
+        "both sides are measured, each with its own band"
     );
 }
 

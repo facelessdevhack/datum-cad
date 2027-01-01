@@ -1,0 +1,17 @@
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let z = datum_z();
+    let hole = cylinder(3.6mm, 20mm, z);
+    let tap = cylinder(2.6mm, 8mm, z);
+    let base = cut(move(box(28mm, 20mm, 8mm), -8mm, -10mm, 0mm), union(tap, move(tap, 12mm, 0mm, 0mm)));
+    let plate = cut(move(box(28mm, 20mm, 7mm), -8mm, -10mm, 8mm), union(hole, move(hole, 12mm, 0mm, 0mm)));
+    let lid = move(box(28mm, 20mm, 2mm), -8mm, -10mm, 23mm);
+    let seat = move(cylinder(3mm, 1mm, z), 0mm, 0mm, 8mm);
+    for i in 0..2 {
+        let at = move(seat, i * 12mm, 0mm, 0mm);
+        bolt(provide(base.h, Seat { d: 3mm }, at), provide(plate.h, Seat { d: 3mm }, at), cap_screw(M3, 12), plain_washer(M3));
+    }
+    glue(provide(base.l, Seat { d: 1mm }, seat), provide(lid.l, Seat { d: 1mm }, seat));
+    emit assembly(base, plate, lid);
+}

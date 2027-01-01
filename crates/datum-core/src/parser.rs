@@ -1042,21 +1042,38 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                 span: span.into(),
             });
         let positional_arg = inner.clone().map(Arg::positional);
-        // A SPREAD argument `..xs` — flattens a list into the surrounding variadic
-        // call. It is the ONLY position a spread can be produced, so `..xs` outside an
-        // arg list is a parse error. Tried FIRST: `..` starts nothing else here.
-        let spread_arg = just(Token::DotDot)
+        let spread = just(Token::DotDot)
             .ignore_then(inner.clone())
-            .map_with_span(|list, span: std::ops::Range<usize>| {
-                Arg::positional(Expr::Spread {
-                    list: Box::new(list),
-                    span: span.into(),
-                })
+            .map_with_span(|list, span: std::ops::Range<usize>| Expr::Spread {
+                list: Box::new(list),
+                span: span.into(),
             });
+        let steps = just(Token::Ident("steps".into()))
+            .map_with_span(|_, s: std::ops::Range<usize>| Spanned::new("steps".into(), s.into()))
+            .then_ignore(just(Token::Colon))
+            .then(
+                spread
+                    .clone()
+                    .or(inner.clone())
+                    .separated_by(just(Token::Comma))
+                    .allow_trailing()
+                    .delimited_by(just(Token::LBracket), just(Token::RBracket))
+                    .map_with_span(|elems, s: std::ops::Range<usize>| Expr::List {
+                        elems,
+                        span: s.into(),
+                    }),
+            )
+            .map_with_span(|(name, value), s: std::ops::Range<usize>| Arg {
+                name: Some(name),
+                value,
+                span: s.into(),
+            })
+            .boxed();
+        let spread_arg = spread.map(Arg::positional);
         // `named_arg` must be tried first among the non-spread forms: a positional arg
         // could begin with an ident, so we commit to the named form only when
         // `ident :` is present. `spread_arg` is unambiguous (leads with `..`).
-        let arg = choice((spread_arg, named_arg, positional_arg));
+        let arg = choice((spread_arg, named_arg, steps, positional_arg));
 
         // postfix: atom ( '.' ident | '(' args ')' | '[' expr ']' )*
         enum Postfix {
@@ -1091,8 +1108,31 @@ fn expr_parser_cfg(struct_lit_ok: bool) -> impl Parser<Token, Expr, Error = PErr
                         span,
                     }
                 }
-                Postfix::Call(args, call_span) => {
+                Postfix::Call(mut args, call_span) => {
                     let span = base.span().merge(call_span);
+                    // A computed list supplies exactly the same members as [..list].
+                    if matches!(&base,Expr::Ident{name,..} if name=="assembly") {
+                        if let Some(arg) = args.last_mut().filter(|a| {
+                            a.name.as_ref().is_some_and(|n| n.node == "steps")
+                                && !matches!(a.value, Expr::List { .. })
+                        }) {
+                            let at = arg.value.span();
+                            let list = std::mem::replace(
+                                &mut arg.value,
+                                Expr::List {
+                                    elems: Vec::new(),
+                                    span: at,
+                                },
+                            );
+                            arg.value = Expr::List {
+                                elems: vec![Expr::Spread {
+                                    list: Box::new(list),
+                                    span: at,
+                                }],
+                                span: at,
+                            };
+                        }
+                    }
                     Expr::Call {
                         callee: Box::new(base),
                         args,

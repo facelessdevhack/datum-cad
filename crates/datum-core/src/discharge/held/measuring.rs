@@ -106,7 +106,7 @@ pub(super) fn cut_out(
     is_made: impl Fn(ShapeId) -> Option<bool>,
 ) -> BTreeMap<ShapeId, CutOut> {
     let predicates = design.obligations.iter();
-    let predicates = predicates.filter_map(|o| o.predicate.as_ref());
+    let predicates = predicates.flat_map(|o| o.measurements());
     let mut leaves: BTreeSet<ShapeId> = predicates
         .flat_map(|pred| parts_of(design, &[pred.a, pred.b]))
         .collect();

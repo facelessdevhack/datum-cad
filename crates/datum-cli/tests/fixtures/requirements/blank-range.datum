@@ -1,0 +1,8 @@
+fn main() {
+    process fdm;
+    let blank = box(20mm,20mm,10mm);
+    let half = cut(blank, box(10mm,20mm,10mm));
+    let b = move(box(10mm,20mm,10mm), 22mm, 0mm, 0mm);
+    obligation(volume(blank) / volume(b) <= 2.5, fdm);
+    emit union(half,b);
+}
