@@ -197,7 +197,7 @@ pub(super) type Left = BTreeMap<(usize, usize), Checked>;
 
 /// One sweep as [`gaps`] reads it.
 pub(super) struct Swept<'a> {
-    pub path: Option<&'a super::PathSweep<'a>>,
+    pub path: &'a super::PathSweep<'a>,
     pub base: &'a [Option<Transform>],
     pub qs: &'a [f64],
     pub shown: Shown,
@@ -414,15 +414,19 @@ impl Pair {
     fn lowest_between(&self, s: &Swept<'_>) -> Option<(usize, f64)> {
         let low = |w: &[Node]| {
             let [a, b] = self.task.on;
-            let way = match s.path {
-                Some(path) if path.may_move(a, b) => return 0.,
-                Some(path) => self
-                    .task
-                    .along(path, w[0].q, w[1].q)
-                    .map_or(f64::INFINITY, |t| t.approach),
-                None => travel_bound(&self.task.mbox, &w[0].rel, &w[1].rel),
-            };
-            (0.5 * (w[0].low + w[1].low - way)).max(0.0)
+            if !s.path.bends(a, b) {
+                // The motion runs evenly between the two poses, which bound the way.
+                let way = travel_bound(&self.task.mbox, &w[0].rel, &w[1].rel);
+                return (0.5 * (w[0].low + w[1].low - way)).max(0.0);
+            }
+            if s.path.may_move(a, b) {
+                return 0.;
+            }
+            let way =
+                (self.task.along(s.path, w[0].q, w[1].q)).map_or(f64::INFINITY, |t| t.approach);
+            // Every pose between is within the whole way of both ends, and the two ways to them add up to it.
+            let from_an_end = w[0].low.max(w[1].low) - way;
+            from_an_end.max(0.5 * (w[0].low + w[1].low - way)).max(0.0)
         };
         let mut best: Option<(usize, f64)> = None;
         for (k, w) in self.nodes.windows(2).enumerate() {

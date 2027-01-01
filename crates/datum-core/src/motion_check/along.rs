@@ -300,6 +300,9 @@ pub(super) struct PathSweep<'a> {
     /// Which rigid body each member is of (its lowest member; empty: not asked).
     body: Vec<usize>,
     tied: Tied,
+    /// The motions that need not run evenly between two samples: a `couple` by a table or a function, and what a
+    /// train passes it on to.
+    bent: std::collections::BTreeSet<MotionRef>,
 }
 
 /// Train joints whose motion between samples cannot be bounded.
@@ -895,6 +898,23 @@ impl<'a> PathSweep<'a> {
             }
             Some((rail, frames(e)?, [(track, true), (carriage, false)]))
         });
+        // (The couplings stand in the order of what they depend on.)
+        for c in &train.walk.couplings {
+            let by_law = c.prescribed.is_some_and(|(i, _)| {
+                !matches!(
+                    design.couples[i].law,
+                    crate::mechanism::couple::Law::Ratio(_)
+                )
+            });
+            let racked = c
+                .racks
+                .iter()
+                .chain(&c.inverse)
+                .any(|r| out.bent.iter().any(|m| m.joint == r.rail.joint));
+            if by_law || racked || c.sources().any(|m| out.bent.contains(&m)) {
+                out.bent.insert(c.follower);
+            }
+        }
         // The pivots whose turn the drive bounds, and every body that hangs on such ones only.
         let prescribed = train
             .walk
@@ -1207,6 +1227,21 @@ impl<'a> PathSweep<'a> {
     pub(super) fn may_move(&self, m: usize, other: usize) -> bool {
         self.is_tied(m, other)
             || self.open && !self.bounds(m, other) && self.body.get(m) != self.body.get(other)
+    }
+
+    /// Whether the motion of `m` past `other` can turn back or change its pace between two samples: a bent motion
+    /// is between them, or the chain of one of the two is not known while there is a bent motion.
+    pub(super) fn bends(&self, m: usize, other: usize) -> bool {
+        if self.bent.is_empty() || self.body.get(m) == self.body.get(other) {
+            return false;
+        }
+        let rider = |i: usize| self.driven.as_ref()?.riders.get(i)?.as_ref();
+        let (Some(a), Some(b)) = (rider(m), rider(other)) else {
+            return true;
+        };
+        let common = a.common(b);
+        let mut between = a.spins[common..].iter().chain(&b.spins[common..]);
+        between.any(|spin| self.bent.contains(&spin.motion))
     }
 
     /// Whether a train joint between `m` and `other` has no bound ([`Tied`]).

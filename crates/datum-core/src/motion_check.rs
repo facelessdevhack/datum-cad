@@ -1870,12 +1870,7 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             let t_sub = crate::profile::Stamp::now();
             if !pls.is_empty() {
                 let swept = nearest::Swept {
-                    path: (!graph.gears.is_empty()
-                        || !graph.racks.is_empty()
-                        || crate::mechanism::couple::in_assembly(design, graph)
-                            .next()
-                            .is_some())
-                    .then_some(&path),
+                    path: &path,
                     base: &base_pl,
                     qs: &qv,
                     shown: Shown::of(design, slot),

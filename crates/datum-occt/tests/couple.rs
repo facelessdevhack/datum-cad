@@ -255,3 +255,16 @@ fn main() {
     // All 17 samples have gap 3.02 - 1 = 2.02 mm. At pi/16 the lift is 0.04 mm.
     assert!(gap.nearest.least() <= 1.98, "{gap:?}");
 }
+
+#[test]
+fn a_gap_on_a_rack_machine_is_told_from_the_poses() {
+    let r = sweep(include_str!("../../../examples/rack_gripper.datum"));
+    // Pinion and cap. No `couple`: nothing here turns back between two samples, so the
+    // poses bound the gap, as closely as without the general joints.
+    let gap = r.sweeps[0]
+        .gaps
+        .iter()
+        .find(|p| (p.a, p.b) == (1, 4))
+        .expect("pinion and cap");
+    assert!(gap.nearest.least() >= 0.455, "{gap:?}");
+}
