@@ -359,6 +359,7 @@ mod tests {
     fn a_further_one_names_the_file_it_is_in() {
         let files = [("a.datum", 0), ("lib/b.datum", 19), ("lib/c.datum", 38)];
         let files = files.map(|(path, start)| SourceFile {
+            bundled: false,
             path: path.into(),
             start,
             len: 18,

@@ -5,6 +5,7 @@
 //! | what | where it is listed |
 //! |------|--------------------|
 //! | the `.datum` files of the design and of its imports, its fonts, the project file and its name registry as the naming checks read them | [`Sources::files`] |
+//! | compiled-in modules and the folders where a local override would take precedence | [`Sources::bundled`], [`Sources::importers`] |
 //! | a link on the way to a font, STEP or STL file that leads somewhere else now | [`Sources::links`] |
 //! | a file that is new in a folder of the design | [`Sources::folders`] |
 //! | STEP and STL files, and what a STEP file loads | [`Sources::files`], [`Source::by_kernel`]; when nobody can say what it loads: [`Source::unfollowed`] |
@@ -20,6 +21,7 @@
 //! ([`crate::gate_cache`], [`crate::verdict_cache`]) hold what the text files have become, the
 //! exact IR, with the contents of the imported files and the same [`Program`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,7 +30,9 @@ use std::time::UNIX_EPOCH;
 use datum_core::imported_files::Contents;
 #[cfg(feature = "occt")]
 use datum_core::imported_files::{follow, Followed};
-use datum_core::module::{canonicalize_existing_prefix, resolve_entry};
+use datum_core::module::{
+    canonicalize_existing_prefix, resolve_entry, uses_bundled_links, LINKS_IMPORT,
+};
 use datum_core::naming::find_up;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +44,12 @@ pub struct Sources {
     /// Everything the build depends on, imports, STEP files and what those load included, as the
     /// build child listed it; only the design when the child did not get that far.
     pub files: Vec<Source>,
+    /// Diagnostic names and hashes of modules compiled into the program.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bundled: BTreeMap<String, String>,
+    /// Directories that imported the bundled module without a local override.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub importers: BTreeSet<PathBuf>,
     /// The paths of imports that are not the plain path of their file.
     #[serde(default)]
     pub links: Vec<Link>,
@@ -184,6 +194,12 @@ impl Sources {
             .or_else(|| self.links.iter().find(moved).map(|l| l.written.clone()))
             .or_else(|| self.looked_for.iter().find_map(LookedFor::changed))
             .or_else(|| self.folders.iter().find_map(new))
+            .or_else(|| {
+                self.importers
+                    .iter()
+                    .find(|dir| !uses_bundled_links(dir, LINKS_IMPORT))
+                    .map(|dir| dir.join("std"))
+            })
     }
 }
 
@@ -213,6 +229,8 @@ impl Sources {
         };
         let (files, looked_for) = (&self.files, &self.looked_for);
         files.len() == other.files.len()
+            && self.bundled == other.bundled
+            && self.importers == other.importers
             && self.links == other.links
             && looked_for.len() == other.looked_for.len()
             && files.iter().zip(&other.files).all(|(a, b)| a.same_as(b))
