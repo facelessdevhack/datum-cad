@@ -4,14 +4,14 @@ source: crates/datum-cli/tests/golden_check.rs
 $ datum check examples/indeterminate_obligation.datum
 exit: 0
 stdout: 227 bytes, sha256 6cf0519eb822c63a9f006eeea3c4547ee664925f41f9d5e15d19fa846be54204
-stderr: 175 bytes, sha256 e3189e5d4fb46116ec12623eb4ef0268adc00319067a04b8bcd69bb093467271
+stderr: 175 bytes, sha256 fd9f9f916295f76f0abc651963b19589801f0ec3674616634c38c77d3ef82a4b
 ----- stdout -----
 OK: spaced [fdm] {assembly: 2 parts joined by 1 connector(s); positions derived — see `datum assembly`} compiled; 1 obligation deferred to post-build; default process fdm
 DFM: manufacturability checks passed for spaced (fdm)
 ----- stderr -----
 [N0001] Advice: 1 obligation deferred to post-build
-  at examples/indeterminate_obligation.datum:44:5-60
-    44 |     obligation(clearance(g1, g2) >= clearance(g1, g2), fdm);
+  at examples/indeterminate_obligation.datum:42:5-60
+    42 |     obligation(clearance(g1, g2) >= clearance(g1, g2), fdm);
 ----- evaluated values (in-process compile_path, {:#?}) -----
 default_process: Some("fdm")
 deferred_obligations: 1
@@ -31,7 +31,7 @@ emits: [
                 2,
             ),
         ),
-        span: 1083..1137,
+        span: 991..1045,
     },
 ]
 args of `spaced`: Ok(
@@ -57,10 +57,10 @@ args of `spaced`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1447..1469,
+                    1355..1377,
                 ),
                 set_at: Some(
-                    1464..1469,
+                    1372..1377,
                 ),
             },
             ArgRow {
@@ -77,10 +77,10 @@ args of `spaced`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1471..1485,
+                    1379..1393,
                 ),
                 set_at: Some(
-                    1483..1485,
+                    1391..1393,
                 ),
             },
             ArgRow {
@@ -97,10 +97,10 @@ args of `spaced`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1487..1501,
+                    1395..1409,
                 ),
                 set_at: Some(
-                    1499..1501,
+                    1407..1409,
                 ),
             },
             ArgRow {
@@ -117,10 +117,10 @@ args of `spaced`: Ok(
                 description: None,
                 group: None,
                 declared_at: Some(
-                    1503..1520,
+                    1411..1428,
                 ),
                 set_at: Some(
-                    1515..1520,
+                    1423..1428,
                 ),
             },
         ],
@@ -238,7 +238,7 @@ design: Design {
                 },
                 backlash: None,
             },
-            span: 1303..1338,
+            span: 1211..1246,
             inputs: [],
         },
         Shape {
@@ -268,7 +268,7 @@ design: Design {
                 },
                 backlash: None,
             },
-            span: 1303..1338,
+            span: 1211..1246,
             inputs: [],
         },
         Shape {
@@ -276,7 +276,7 @@ design: Design {
                 2,
             ),
             kind: Union,
-            span: 2070..2086,
+            span: 1892..1908,
             inputs: [
                 ShapeId(
                     0,
@@ -312,7 +312,7 @@ design: Design {
                     dim: Count,
                 },
             },
-            span: 1344..1414,
+            span: 1252..1322,
             frame: None,
             locator: None,
         },
@@ -337,7 +337,7 @@ design: Design {
                     dim: Count,
                 },
             },
-            span: 1344..1414,
+            span: 1252..1322,
             frame: None,
             locator: None,
         },
@@ -346,7 +346,7 @@ design: Design {
         Connection {
             lhs: 0,
             rhs: 1,
-            span: 1711..1746,
+            span: 1619..1654,
         },
     ],
     connectors: [
@@ -362,7 +362,7 @@ design: Design {
             ),
             panel_nut: None,
             nut: None,
-            span: 1711..1746,
+            span: 1619..1654,
         },
     ],
     parts: [
@@ -376,7 +376,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 2079..2081,
+            span: 1901..1903,
         },
         Part {
             id: PartId(
@@ -388,7 +388,7 @@ design: Design {
                 ),
             ),
             process: None,
-            span: 2083..2085,
+            span: 1905..1907,
         },
         Part {
             id: PartId(
@@ -408,19 +408,19 @@ design: Design {
                 ],
             },
             process: None,
-            span: 2070..2086,
+            span: 1892..1908,
         },
     ],
     requirements: [
         Requirement {
             holds: true,
             description: "teeth >= 8",
-            span: 1274..1284,
+            span: 1182..1192,
         },
         Requirement {
             holds: true,
             description: "teeth >= 8",
-            span: 1274..1284,
+            span: 1182..1192,
         },
     ],
     ensures: [],
@@ -429,7 +429,59 @@ design: Design {
             description: "clearance(g1, g2) >= clearance(g1, g2)",
             target: "fdm",
             predicate: None,
-            span: 2002..2057,
+            span: 1824..1879,
+            calculation: Calculation {
+                always: false,
+                calls: [
+                    Measurement {
+                        name: "clearance(g1, g2)",
+                        predicate: ObligationPredicate {
+                            metric: Clearance,
+                            a: ShapeId(
+                                0,
+                            ),
+                            b: ShapeId(
+                                1,
+                            ),
+                            op: Ge,
+                            threshold: Quantity {
+                                value: 0.0,
+                                dim: Count,
+                            },
+                            span: 1835..1852,
+                        },
+                    },
+                    Measurement {
+                        name: "clearance(g1, g2)",
+                        predicate: ObligationPredicate {
+                            metric: Clearance,
+                            a: ShapeId(
+                                0,
+                            ),
+                            b: ShapeId(
+                                1,
+                            ),
+                            op: Le,
+                            threshold: Quantity {
+                                value: 0.0,
+                                dim: Count,
+                            },
+                            span: 1856..1873,
+                        },
+                    },
+                ],
+                left: [
+                    Call(
+                        0,
+                    ),
+                ],
+                op: Ge,
+                right: [
+                    Call(
+                        1,
+                    ),
+                ],
+            },
         },
     ],
     standard_parts: [],
