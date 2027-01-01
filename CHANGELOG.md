@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.54.0.0] - 2027-01-01
+## [0.55.0.0] - 2027-01-01
 
 ### Added
 
@@ -19,6 +19,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **A load on the pinion of a rack is no longer lost** (#699): it moves the carriage.
 - A spring or stop result that differs between poses is printed in full each time, not shortened to the first one.
+
+## [0.54.0.0] - 2027-01-01
+
+### Added
+
+- You can give `assembly` a mounting order with `steps: [...]` and describe a route with `way(...)`. datum checks the route from outside and names the step and leg of a measured obstruction.
+- Bench groups carry their fastenings with them. A printed screw starts its approach at the thread entry angle.
+- `datum assembly --no-order`: the search is skipped, and skipped checks stay visible even if another check fails.
+
+### Changed
+
+- `datum assembly` still searches by default. After an order it found, it prints a `steps: [...]` line you can paste. A function you wrote called `way` keeps its meaning.
 
 ## [0.52.0.0] - 2026-12-31
 

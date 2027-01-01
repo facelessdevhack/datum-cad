@@ -1148,6 +1148,17 @@ impl<'d> Maker<'d> {
             if source.manufacturing.assemblies.contains(&shape) {
                 design.manufacturing.assemblies.insert(made);
             }
+            if let Some(args) = source.assembly_sources.get(&shape) {
+                design.assembly_sources.insert(made, args.clone());
+            }
+            if let Some(order) = source.stated_orders.iter().find(|o| o.root == shape) {
+                let mut copy = order.clone();
+                copy.root = made;
+                for (step, &input) in copy.members.iter_mut().zip(&design.shapes[made.0].inputs) {
+                    step.member = input;
+                }
+                design.stated_orders.push(copy);
+            }
             if let Some(names) = source.union_names.get(&shape) {
                 design.union_names.insert(made, names.clone());
             }

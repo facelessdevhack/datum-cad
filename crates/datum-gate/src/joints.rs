@@ -85,7 +85,10 @@ pub fn joint_orders(
             Some((g, o)) if g == graph => o.clone(),
             _ => {
                 // The deliverable's own lowering: the design scoped to it.
-                let design = datum_core::joint::scoped_design(design, js.root);
+                let mut design = datum_core::joint::scoped_design(design, js.root);
+                if design.order_policy == Some(datum_core::insertion::OrderPolicy::Skip) {
+                    design.to_mut().order_policy = None;
+                }
                 let solved = datum_core::assembly::solve(&design, graph);
                 // Printed screws / mechanism joints: the order is searched on the CHECK
                 // VIEW (threads as cylinders, screwed parts as their turn envelopes), the

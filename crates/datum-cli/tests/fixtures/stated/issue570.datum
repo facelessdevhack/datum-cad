@@ -1,0 +1,15 @@
+struct Seat { d: Length }
+fn blk(x0: Length, x1: Length, y0: Length, y1: Length, z0: Length, z1: Length) -> Solid {
+    return move(box(x1 - x0, y1 - y0, z1 - z0), x0, y0, z0);
+}
+fn along_x(l: Length, x: Length) -> Solid {
+    return move(rotate(cylinder(1mm, l, datum_z()), 0, 1, 0, 90deg), x, 0mm, 18mm);
+}
+fn main() {
+    process fdm;
+    let base = cut(fuse(blk(-20.000mm, 40.000mm, -16.000mm, 16.000mm, 0.000mm, 25.000mm), blk(-20.000mm, 92.440mm, -16.000mm, 16.000mm, 0.000mm, 4.000mm), blk(82.440mm, 92.440mm, -16.000mm, 16.000mm, 0.000mm, 90.000mm), blk(-24.000mm, 92.440mm, -20.000mm, -16.000mm, 0.000mm, 90.000mm), blk(-24.000mm, 92.440mm, 16.000mm, 20.000mm, 0.000mm, 90.000mm), blk(-24.000mm, -20.000mm, -20.000mm, 20.000mm, 0.000mm, 90.000mm), blk(66.370mm, 92.440mm, -16.000mm, 16.000mm, 56.580mm, 61.580mm)), fuse(blk(13.450mm, 41.000mm, -2.000mm, 2.000mm, 20.000mm, 26.000mm), blk(13.450mm, 41.000mm, -4.000mm, 4.000mm, 17.000mm, 21.000mm)));
+    let pump = (fuse(blk(11.520mm, 55.230mm, -10.000mm, 10.000mm, 25.000mm, 43.050mm), blk(13.450mm, 18.330mm, -1.800mm, 1.800mm, 20.000mm, 26.000mm), blk(13.450mm, 18.330mm, -3.800mm, 3.800mm, 17.200mm, 19.800mm)));
+    rail(provide(base.groove, Seat { d: 1mm }, along_x(26.550mm, 13.450mm)),
+         provide(pump.tenon, Seat { d: 1mm }, along_x(4.880mm, 13.450mm)), 0mm, 0.2mm);
+    emit assembly(base, steps: [way(pump, (0mm, 0mm, -80mm), (29mm, 0mm, 0mm), (0mm, 0mm, -9mm), (-27mm, 0mm, 0mm))]);
+}

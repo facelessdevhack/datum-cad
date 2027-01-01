@@ -1,0 +1,17 @@
+// Lower the block and its cap as one, then slide them to the right.
+struct Seat { d: Length }
+
+fn main() {
+    process fdm;
+    let base = box(32mm, 20mm, 3mm);
+    let block = move(box(8mm, 10mm, 6mm), 18mm, 5mm, 3mm);
+    let cap = move(box(10mm, 12mm, 2mm), 17mm, 4mm, 9mm);
+
+    let foot = move(cylinder(2mm, 1mm, datum_z()), 22mm, 10mm, 3mm);
+    let top = move(foot, 0mm, 0mm, 6mm);
+    glue(provide(base.on, Seat { d: 2mm }, foot), provide(block.foot, Seat { d: 2mm }, foot));
+    glue(provide(block.top, Seat { d: 2mm }, top), provide(cap.under, Seat { d: 2mm }, top));
+
+    let head = assembly(block, steps: [cap]);
+    emit assembly(base, steps: [way(head, (0mm, 0mm, -20mm), (12mm, 0mm, 0mm))]);
+}

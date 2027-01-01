@@ -1580,7 +1580,8 @@ All take **positional arguments only**.
 | `printed_thread_hole_iso(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `union(a, …)` | variadic `Solid`, **min 1** | `Solid` |
 | `fuse(a, b, …)` | variadic `Solid`, **min 2** | `Solid` |
-| `assembly(a, …)` | variadic `Part`, **min 1** | `Part`, the machine: the first member is the ground, every other one is placed and held by connectors, or it is loose: `emit assembly(base, table, cap);` (§9.5) |
+| `assembly(a, …)` | variadic `Part`, **min 1**, or `assembly(base, steps: [...])` | `Part`. The first member is the ground. Connectors place and hold the others (§9.5). |
+| `way(part, leg, …)` | one `Part`, 1 to 32 legs | One entry of an assembly's `steps:` list (§9.5). |
 
 - `cylinder`'s first argument is a **diameter**, not a radius. Diameter and height must be
   **positive**, and so must the diameter of a `bore_hole` (else `E0422`).
@@ -4019,6 +4020,33 @@ links are checked against the structure, not against each other.
 ---
 
 ### 9.5 Mechanism assemblies — printed screws, pivots, slides, rests, poses
+
+**Stating the mounting order with `steps:` and `way`.** Use `assembly(base, steps: [post, head, way(slider, (0mm, 0mm, -60mm), (0mm, 20mm, 0mm))])`
+to check a particular order. Give one base, then just this named argument. Give each member once.
+The nonempty list accepts solids, parts, nested assemblies and `..parts` to spread a list.
+A list of parts can also come from an expression such as `steps: parts`. Write `way` directly
+in a literal step list. A module defining its own `fn way` keeps that function, including in
+step lists. To use the built-in route in that module, rename the function.
+An order belongs to its assembly even when the parts are listed again in another frame.
+An order outside every emitted machine is an error (E0617).
+Names and exports follow the same rules as `assembly(base, post, head, slider)`.
+
+A leg is a nonzero translation `(dx, dy, dz)` or a translation with a turn
+`((dx, dy, dz), (rx, ry, rz))`, three lengths and three angles. All must be finite.
+Write 1 to 32 legs in the order of insertion, ending at the seat. The example lowers
+the slider first and pushes it 20 mm along +Y. Displacements are in the assembly frame.
+The three angles turn around X, then Y, then Z about the centre of the moving bounding box.
+Each orientation interval uses the shortest arc. The first leg extends outwards until the
+moving bodies clear the whole machine. A joint finishes the insertion from where its
+parts first engage. For a printed screw, the approach ends at the orientation where its
+thread begins to mesh. A keyed part turns into its seat after the straight push.
+
+An entry without `way` uses its straight joint directions. A nested assembly is built separately
+on the bench before it moves in as one body, including its bought parts and internal fastenings.
+A later step has to clear all of these. Other bolts and washers go in when their parts are in
+place, later if necessary for clearance. Springs and chains still require an unstated order.
+A failure of this order leaves other orders possible. See [the example](examples/stated_steps.datum).
+
 
 A MACHINE is written as parts in their own frames joined by connectors and composed with
 `assembly(...)` — never as solids moved into place and `union`ed (that only gets the clearances
