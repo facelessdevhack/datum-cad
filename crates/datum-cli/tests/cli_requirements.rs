@@ -362,7 +362,9 @@ fn review_json_has_numeric_result_range() {
         "{bounds}"
     );
     assert!(
-        bounds[1].as_f64().is_some_and(|v| (2. ..2.001).contains(&v)),
+        bounds[1]
+            .as_f64()
+            .is_some_and(|v| (2. ..2.001).contains(&v)),
         "{bounds}"
     );
 }
